@@ -206,6 +206,7 @@ test.describe('states', () => {
 			state: 'vpn_down',
 			interface: { interface: 'wg0', state: 'down', reason: 'missing' }
 		});
+		const events = await liveEvents(page, crawlerEvent({ paused: true, vpn_down: 'missing' }));
 		await go('/insights');
 		await expect(page.getByTestId('insights-vpn-down')).toHaveText(
 			"VPN down: wg0 isn't there. Crawling stopped to keep your traffic on the VPN, and resumes on its own."
@@ -216,7 +217,17 @@ test.describe('states', () => {
 		// The person's own pause stays theirs: the bar offers Pause, not Resume.
 		await expect(page.getByTestId('insights-pause')).toBeVisible();
 		await expect(page.getByTestId('insights-resume')).toHaveCount(0);
+		await expect(page.getByTestId('insights-health-sentence')).toContainText('VPN down');
 		await expectNoA11yViolations(page);
+		// Held frames don't refetch; the VPN coming back does, and the line goes.
+		const fetched = mock.calls('getCrawler').length;
+		await events.send('crawler', crawlerEvent({ paused: true, vpn_down: 'missing' }));
+		await expect(page.getByTestId('insights-vpn-down')).toBeVisible();
+		expect(mock.calls('getCrawler').length).toBe(fetched);
+		serve(mock, {}, {});
+		await events.send('crawler', crawlerEvent({ paused: false }));
+		await expect(page.getByTestId('insights-vpn-down')).toHaveCount(0);
+		await expect.poll(() => mock.calls('getCrawler').length).toBeGreaterThan(fetched);
 	});
 
 	test("paused shows the scene copy; the context bar's Resume that refetches", async ({

@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { vpnDownText } from './vpn';
-import type { CrawlerStatus } from './state.svelte';
+import { crawlerChanged, type CrawlerStatus } from './state.svelte';
+import { healthSentence } from './health';
+import { overviewFixture } from './fixtures';
 
 const status = (over: Partial<CrawlerStatus> = {}): CrawlerStatus => ({
 	dht: null,
@@ -40,5 +42,46 @@ describe('vpnDownText', () => {
 	it('words a reason it does not know, or none, without failing', () => {
 		expect(vpnDownText(down('something_new'))).toContain("wg0 can't be used");
 		expect(vpnDownText(down(null))).toContain("wg0 can't be used");
+	});
+});
+
+describe('crawlerChanged', () => {
+	const frame = (paused: boolean, vpn_down: 'missing' | null = null) => ({ paused, vpn_down });
+	it('refetches when the VPN goes down or comes back, not on every held frame', () => {
+		const up = status();
+		const held = down('missing');
+		expect(crawlerChanged(up, frame(true, 'missing'))).toBe(true);
+		// While held, every frame reads paused: nothing changed since GET /crawler said vpn_down.
+		expect(crawlerChanged(held, frame(true, 'missing'))).toBe(false);
+		// Back: the frame is no longer held, though `paused` matches the person's setting.
+		expect(crawlerChanged(held, frame(false))).toBe(true);
+		expect(crawlerChanged(up, frame(false))).toBe(false);
+	});
+
+	it("still follows the person's own pause outside the hold", () => {
+		expect(crawlerChanged(status(), frame(true))).toBe(true);
+		expect(crawlerChanged(status({ paused: true, state: 'paused' }), frame(true))).toBe(false);
+	});
+});
+
+describe('the health sentence while the VPN is down', () => {
+	it('says VPN down instead of paused', () => {
+		const overview = overviewFixture({
+			exceptions: [],
+			kpi: { ...overviewFixture().kpi, health: { state: 'paused', reason: 'paused' } }
+		});
+		const input = {
+			phase: 'ready' as const,
+			overview,
+			startup: 'no' as const,
+			stalled: false,
+			rangeText: 'the last 7 days',
+			locale: 'en'
+		};
+		expect(healthSentence(input).text).toContain('Lodestar is paused');
+		const vpn = healthSentence({ ...input, vpnDown: true });
+		expect(vpn.kind).toBe('paused');
+		expect(vpn.text).toContain('VPN down');
+		expect(vpn.text).not.toContain('paused');
 	});
 });

@@ -32,18 +32,13 @@ fn the_interface_rule_as_each_platform_reads_it() {
         check_interface("WireGuard Tunnel", true),
         Err(WINDOWS_INTERFACE.into())
     );
-    // Elsewhere, Linux's rule (`Interface::parse`).
+    // Elsewhere, the platform's own rule (`Interface::parse`, which reads
+    // the build's platform): a newline is refused by both.
     assert_eq!(check_interface("wg0", false), Ok(()));
-    assert_eq!(check_interface("tun0", false), Ok(()));
-    for bad in [
-        "a/b",
-        "a:b",
-        ".",
-        "..",
-        "has space",
-        "wg\n0",
-        &"x".repeat(16),
-    ] {
+    assert!(check_interface("wg\n0", false).is_err());
+    // Linux's rule in particular (Windows' friendly names allow these).
+    #[cfg(not(windows))]
+    for bad in ["a/b", "a:b", ".", "..", "has space", &"x".repeat(16)] {
         let e = check_interface(bad, false).unwrap_err();
         assert!(e.starts_with("Not a valid interface name"), "{bad:?}: {e}");
     }
@@ -227,18 +222,26 @@ fn an_invalid_saved_interface_fails_closed() {
     );
 }
 
-/// A value that isn't even a string is skipped: the section couldn't be
-/// built from it, and the start then has no interface to fail on, so
-/// only a typed value is kept.
+/// A value that isn't even a string (a hand edit), or isn't JSON, can't
+/// be kept, so it's replaced by the field's poison: the start fails on it
+/// as on any invalid name, never crawling by any route.
 #[test]
-fn an_untyped_saved_interface_is_skipped() {
-    let dir = tempfile::tempdir().unwrap();
-    open(dir.path())
-        .lock()
-        .unwrap()
-        .set_settings_text(&[("settings.crawler.interface", "7")])
-        .unwrap();
-    let c = config(dir.path(), None, &[]);
-    let r = registry(dir.path(), &c);
-    assert_eq!(r.get::<Crawler>().interface, "");
+fn an_untyped_saved_interface_fails_closed_too() {
+    for text in ["7", "null", "not json"] {
+        let dir = tempfile::tempdir().unwrap();
+        open(dir.path())
+            .lock()
+            .unwrap()
+            .set_settings_text(&[("settings.crawler.interface", text)])
+            .unwrap();
+        let c = config(dir.path(), None, &[]);
+        let r = registry(dir.path(), &c);
+        assert_eq!(r.get::<Crawler>().interface, "/", "{text}");
+        let e = r.effective_config(&c).dht.crawl_interface().unwrap_err();
+        assert!(
+            e.to_string()
+                .contains("lodestar settings reset crawler.interface"),
+            "{text}: {e}"
+        );
+    }
 }

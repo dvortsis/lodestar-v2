@@ -162,8 +162,10 @@ pub struct Field {
     /// instead of skipped, so the start fails on it (the config's own
     /// check) rather than run without it. For a setting whose absence is
     /// unsafe: `crawler.interface` (X-vpn-bind-ui), where skipping it would
-    /// crawl by any route.
-    pub fail_closed: bool,
+    /// crawl by any route. A saved value that isn't even of the field's type
+    /// (not JSON, or not a string) is replaced by this value instead, which
+    /// the config's check always refuses, so it fails the start too.
+    pub fail_closed: Option<&'static str>,
 }
 
 impl Field {
@@ -186,7 +188,7 @@ impl Field {
             danger: None,
             secret: false,
             secret_keys: &[],
-            fail_closed: false,
+            fail_closed: None,
         }
     }
 
@@ -218,9 +220,9 @@ impl Field {
     }
 
     /// See [`Field::fail_closed`](Field#structfield.fail_closed).
-    pub const fn fail_closed(self) -> Field {
+    pub const fn fail_closed(self, poison: &'static str) -> Field {
         Field {
-            fail_closed: true,
+            fail_closed: Some(poison),
             ..self
         }
     }
@@ -862,10 +864,14 @@ impl<T: Section> Entry<T> {
             } else {
                 match serde_json::from_str::<Value>(&text) {
                     Ok(v) => v,
-                    Err(_) => {
-                        ignored("not_json");
-                        continue;
-                    }
+                    // A fail-closed field's poison fails the start instead.
+                    Err(_) => match field.fail_closed {
+                        Some(poison) => Value::from(poison),
+                        None => {
+                            ignored("not_json");
+                            continue;
+                        }
+                    },
                 }
             };
             // Part of it refused by a newer rule: the rest is kept, and the
@@ -895,13 +901,22 @@ impl<T: Section> Entry<T> {
                     }
                     saved.insert(field.name.to_string(), value);
                 }
-                // Kept: the start then fails on it, never running without
-                // it. Typed, so the section still builds.
-                Err(_) if field.fail_closed && typed::<T>(&trial, field).is_ok() => {
-                    saved.insert(field.name.to_string(), value);
-                }
                 // The message can quote the value: never logged.
-                Err(_) => ignored("invalid"),
+                Err(_) => match field.fail_closed {
+                    None => ignored("invalid"),
+                    // Kept: the start then fails on it, never running
+                    // without it. Typed, so the section still builds; one
+                    // that isn't is replaced by the poison, which fails the
+                    // start the same way.
+                    Some(poison) => {
+                        let kept = if typed::<T>(&trial, field).is_ok() {
+                            value
+                        } else {
+                            Value::from(poison)
+                        };
+                        saved.insert(field.name.to_string(), kept);
+                    }
+                },
             }
         }
         let effective = entry.effective_map(&saved);

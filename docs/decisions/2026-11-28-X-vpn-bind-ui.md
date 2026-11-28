@@ -13,7 +13,13 @@ Slice B of X-vpn-bind (`2026-11-28-X-vpn-bind.md`, #1167). Owner §2.85 (D8): th
 - **A saved value that fails its check at load is kept and applied, not skipped** (`Field::fail_closed`). The settings registry's rule elsewhere is to skip an invalid saved value with a warning; for this field that would crawl by any route. Cases: a hand edit, a later rule change, data moved to Windows, or `config.toml` changed to a specific `dht.bind` after the save.
 - The start then fails through slice A's own check (`Dht::crawl_interface`). Each of its refusals now ends by naming `lodestar settings reset crawler.interface`, since the value may be the app's and the UI can't be reached while the server won't start.
 - **No new log event or reason value:** the start error says it all, and `golden/logs_catalog.txt` is untouched.
-- A saved value that isn't even a string is still skipped: the section can't be built from it. Only a hand edit of the database can make one; the app only saves strings.
+- **A saved value that isn't even a string** (a hand edit, or not JSON) is replaced by the field's poison, `/`, rather than skipped (self-review: skipping it would crawl by any route). `/` is never an interface name, so the start fails the same way, naming the reset command.
+
+- **Importing on Windows:** an export from another platform that carries `crawler.interface` refuses the whole import on Windows with the Windows message. That's the same fail-closed rule; the import is all or nothing.
+- **Insights while the VPN is down:**
+  - The health sentence and the stale banner say "VPN down" rather than "paused".
+  - On a first start with the VPN down, the starting scene shows rather than the paused scene.
+  - The overview refetches `GET /crawler` when the stream's hold changes, not on every held frame: the frame's `paused` is the pause applied, and `GET /crawler`'s is the person's own (self-review).
 
 ## What it doesn't cover (brief step 4)
 - **A note shows only while a value is set:** "The torrent cache and source plugins don't use this. Set each source's own route in Sources." This is the security review's info finding on slice A's "Not crawl traffic" list.
@@ -51,3 +57,4 @@ Measured with `npm run size:ci` on main at 02c5949f and on this branch, in gzip 
 | Insights overview | 48,510 | 49,103 | 48.512 → 49.11 KB | The VPN-down line, six reasons (en, zh) and `vpn.ts` |
 | Insights stage pages | 30,850 | 30,856 | 30.85 → 30.86 KB | Shared-chunk drift |
 | Wizard steps | 55,450 | 55,542 | 55.488 → 55.55 KB | SettingField's set note |
+| Search results (lazy) | 44,404 | 44,418 | 44,416 → 44,480 B | `pillState`'s vpn_down branch in `shell/status.ts`, which this chunk carries; rounded up to the entry's 64 B step. Flagged grant (runner, after #1181 merged) |

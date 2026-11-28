@@ -141,7 +141,10 @@ impl Section for Crawler {
             .restart()
             .group("vpn")
             .keywords()
-            .fail_closed(),
+            // `/` is never an interface name (Linux's rule), and Windows
+            // refuses any name: a saved value of the wrong type fails the
+            // start as an invalid name.
+            .fail_closed("/"),
     ];
 
     fn from_config(config: &Config) -> Self {
