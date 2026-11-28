@@ -1511,24 +1511,24 @@ export default [
 	// Svelte runtime only this route uses since #132 moved it out of /search's first load); 28.06 KB
 	// after #139 and #154 regrouped the shared chunks it pulls in (Button, Badge, transitions,
 	// messages). Limit: measured + 10%.
-	// X-help (runner §2.26, ruling up to +96 B on a first load, limits at measured, rounded up to the step):
+	// X-help (runner §2.26, ruling up to +96 B on a first load, limits at measured, rounded up to the 0.01 KB step):
 	// each screen's Help link (an anchor, its own "Help" message and `resolve('/help')`) adds 59 to 92 B
 	// to the route entries below and 69 B to every Settings first view (the shell's link). Search has no
 	// link in its header (+45 B: the route table's two new routes). The routes /help and /help/[slug]
 	// have entries of their own.
 	// runner §2.26, X-detail-depth-compare: the "Differences only" switch, its count line and the
 	// equality check (measured 31,790 B; the four messages in both languages are most of it).
+	routeEntry('Compare route (own JS + CSS)', own('/compare'), '22.92 KB'),
 	// X-help: the help landing (topics, term list, search box) and a topic (its text, the term popover
 	// and, on "Something's wrong", the logs and report sections): lazy routes, outside the Search budget.
 	// The popover ("What's this?", Bits UI) loads after the topic is shown: its own entry.
-	routeEntry('Help route (own JS + CSS)', own('/help'), '12.59 KB'),
+	routeEntry('Help route (own JS + CSS)', own('/help'), '12.68 KB'),
 	routeEntry(
 		'Help topic route (own JS + CSS)',
 		own('/help/[slug]', { onDemand: termHelpLazy }),
-		'11.64 KB'
+		'11.84 KB'
 	),
-	entry('Help term popover (on demand)', onDemandOf('/help/[slug]', termHelpLazy), '36 KB'),
-	routeEntry('Compare route (own JS + CSS)', own('/compare'), '22.92 KB'),
+	entry('Help term popover (on demand)', onDemandOf('/help/[slug]', termHelpLazy), '36.05 KB'),
 	// Measured 42.8 KB: over the 15 KB target because the screen is a virtualised list (12 KB with
 	// the Svelte runtime only lazy routes use), an 11 KB page with both languages' messages, the key
 	// registry, the API client and the formatters. Limit: the §10.1 cap for route JS.
@@ -1578,7 +1578,7 @@ export default [
 	// X-session-draft-keep (runner §2.26): 45 → 45.5 KB, measured 45.45, for the same safety code.
 	// UP-2 (runner §2.26): 32.44 → 32.55 KB, measured 32,542 B, for the Add torrent files registry
 	// entry and the watch section's group heading.
-	routeEntry('Settings section (own JS + CSS)', settingsSectionView, '32.63 KB'),
+	routeEntry('Settings section (own JS + CSS)', settingsSectionView, '32.64 KB'),
 	// The engine's on-demand code on a Settings screen, still gated: 34.34 KB with S-settings-1's
 	// screen (limit = measured + 10%). The production screen now uses it: missing chunks fail.
 	entry('Settings controls (on demand)', settingsLazy, '38 KB'),
@@ -1708,21 +1708,21 @@ export default [
 					: name === 'BlocklistsScreen'
 						? '30.4 KB'
 						: name === 'CompanionsScreen'
-							? '33.15 KB'
+							? '33.16 KB'
 							: name === 'SourcesScreen'
 								? '34.3 KB'
 								: name === 'NotificationsScreen'
-									? '45.94 KB'
+									? '45.95 KB'
 									: name === 'InsightsScreen'
 										? '45.74 KB'
 										: name === 'LanguageScreen'
-											? '45.5 KB'
+											? '45.51 KB'
 											: name === 'LoggingScreen'
-												? '45.13 KB'
+												? '45.14 KB'
 												: name === 'IntegrationsScreen'
-													? '45.11 KB'
+													? '45.12 KB'
 													: name === 'UploadScreen'
-														? '27.75 KB'
+														? '27.76 KB'
 														: '45 KB'
 		)
 	),

@@ -71,7 +71,7 @@ test('links into the full guide open in a new tab and nothing is fetched until f
 test('an unknown topic is the not-found page', async ({ page, go }) => {
 	await go('/help/no-such-topic');
 	await expect(page.getByTestId('state-screen')).toBeVisible();
-	await expect(page.getByRole('heading', { level: 1 })).not.toHaveText('Help');
+	await expect(page.getByRole('heading', { level: 1, name: 'Page not found' })).toBeVisible();
 });
 
 test('a screen’s Help link opens its topic', async ({ page, go }) => {

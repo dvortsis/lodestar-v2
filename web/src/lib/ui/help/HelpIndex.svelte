@@ -21,7 +21,7 @@
 	const terms = $derived(TERM_KEYS.filter((k) => has(TERMS[k].label(), TERMS[k].text())));
 </script>
 
-<svelte:head><title>{m.help_title()}</title></svelte:head>
+<svelte:head><title>{m.help_title()} · Lodestar</title></svelte:head>
 
 <div class={PAGE_FRAME} data-page-frame="">
 	<div class={PAGE_BODY_WIDE}>
@@ -35,9 +35,9 @@
 			placeholder={m.help_search_placeholder()}
 			bind:value={query}
 		/>
-		{#if !chapters.length && !terms.length}
-			<p role="status" data-testid="help-none">{m.help_none()}</p>
-		{/if}
+		<p role="status" data-testid="help-none" class:sr-only={chapters.length || terms.length}>
+			{!chapters.length && !terms.length ? m.help_none() : ''}
+		</p>
 		{#if chapters.length}
 			<section class="flex flex-col gap-2" aria-labelledby="help-topics">
 				<h2 id="help-topics" class="text-title font-semibold">{m.help_chapters()}</h2>

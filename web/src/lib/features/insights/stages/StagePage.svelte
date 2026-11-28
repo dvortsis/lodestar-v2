@@ -318,7 +318,7 @@
 				</ol>
 			</nav>
 			<h1 class={PAGE_H1} tabindex="-1">{names[stage]()}</h1>
-			<a class="link ls-focus w-fit text-small" href="{resolve('/help')}/insights"
+			<a class="link ls-focus target w-fit text-small" href="{resolve('/help')}/insights"
 				>{m.help_link_stages()}</a
 			>
 

@@ -39,11 +39,11 @@
 	];
 </script>
 
-<svelte:head><title>{chapter.title()}</title></svelte:head>
+<svelte:head><title>{chapter.title()} · Lodestar</title></svelte:head>
 
 <div class={PAGE_FRAME} data-page-frame="">
 	<div class={PAGE_BODY_MANUSCRIPT}>
-		<p><a class="link ls-focus text-small" href={resolve('/help')}>{m.help_back()}</a></p>
+		<p><a class="link ls-focus target text-small" href={resolve('/help')}>{m.help_back()}</a></p>
 		<h1 class={PAGE_H1} tabindex="-1">{chapter.title()}</h1>
 		<p class="text-body-lg text-muted-text">{chapter.lead()}</p>
 		<ul class="flex list-disc flex-col gap-2 ps-4" data-testid="help-items">

@@ -7,11 +7,17 @@ import TermHelp from './TermHelp.svelte';
 import { TERM_KEYS, TERMS } from './terms';
 
 const repository = vi.hoisted(() => ({
-	value: 'https://github.com/example/lodestar' as string | null
+	value: 'https://github.com/example/lodestar' as string | null,
+	calls: 0
 }));
 vi.mock('./repository', async (original) => ({
 	...(await original<typeof import('./repository')>()),
-	loadRepository: () => Promise.resolve(repository.value)
+	loadRepository: () => {
+		repository.calls++;
+		return repository.value === 'reject'
+			? Promise.reject(new Error('x'))
+			: Promise.resolve(repository.value);
+	}
 }));
 
 describe('help topics', () => {
@@ -56,13 +62,14 @@ describe('TermHelp', () => {
 		expect(button.getAttribute('aria-expanded')).toBe('false');
 	});
 
-	it('opens from the keyboard (Enter on the focused button)', async () => {
+	it('is a button whose aria-expanded follows the popover', async () => {
+		// The keyboard path (Tab, Enter, Esc, focus back) is in e2e/help.keyboard.test.ts.
 		render(TermHelp, { term: 'estimate' });
 		const button = screen.getByRole('button', { name: /What's this\?/ });
-		button.focus();
-		await fireEvent.keyDown(button, { key: 'Enter' });
+		expect(button.getAttribute('aria-expanded')).toBe('false');
 		await fireEvent.click(button);
 		expect(await screen.findByTestId('term-help-text', {}, { timeout: 10_000 })).toBeTruthy();
+		expect(button.getAttribute('aria-expanded')).toBe('true');
 	});
 });
 
@@ -79,7 +86,15 @@ describe('/help', () => {
 		});
 		expect(screen.getByText(TERMS.junk.text())).toBeTruthy();
 		await fireEvent.input(box, { target: { value: 'zzzz no such thing' } });
-		await waitFor(() => expect(screen.getByTestId('help-none')).toBeTruthy(), { timeout: 10_000 });
+		await waitFor(
+			() =>
+				expect(screen.getByTestId('help-none').textContent?.trim()).toBe(
+					'Nothing in Help matches that.'
+				),
+			{
+				timeout: 10_000
+			}
+		);
 	});
 });
 
@@ -101,12 +116,16 @@ describe('a help topic', () => {
 		expect(link.getAttribute('rel')).toContain('noopener');
 	});
 
-	it('shows text only, with no external link, when the build names no repository', async () => {
-		repository.value = null;
-		render(HelpChapter, { slug: 'search' });
-		await Promise.resolve();
-		expect(screen.queryByTestId('help-guide')).toBeNull();
-		expect(screen.getByText(/docs\/user/)).toBeTruthy();
+	it('shows text only, with no external link, when the build names no repository or the lookup fails', async () => {
+		for (const value of [null, 'reject'] as const) {
+			repository.value = value;
+			const { unmount } = render(HelpChapter, { slug: 'search' });
+			await waitFor(() => expect(repository.calls).toBeGreaterThan(0), { timeout: 10_000 });
+			expect(screen.queryByTestId('help-guide')).toBeNull();
+			expect(screen.getByText(/docs\/user/)).toBeTruthy();
+			unmount();
+			repository.calls = 0;
+		}
 	});
 
 	it('"Something\'s wrong" says what to check, where the logs are and how to report', async () => {

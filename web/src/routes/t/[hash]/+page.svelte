@@ -57,12 +57,12 @@
 				class="flex max-w-(--manuscript-width) flex-wrap items-start justify-between gap-x-4 gap-y-2"
 			>
 				<h1 class={PAGE_H1} tabindex="-1">{showBidi(model.title) || m.torrent()}</h1>
-				<a class="link ls-focus w-fit text-small" href="{resolve('/help')}/torrent"
-					>{m.help_link_torrent()}</a
-				>
 				<div class="ls-detail-row ls-detail-page-actions">
 					<DetailActions detail={model.detail} mode="page" />
 				</div>
+				<a class="link ls-focus target w-fit text-small" href="{resolve('/help')}/torrent"
+					>{m.help_link_torrent()}</a
+				>
 			</header>
 			<DetailView {model} mode="page" />
 		</div>

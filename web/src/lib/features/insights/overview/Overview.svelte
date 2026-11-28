@@ -190,8 +190,9 @@
 		>
 			<!-- The print report has its own title (PrintReport). -->
 			<h1 class="{PAGE_H1} print:hidden" tabindex="-1">{m.insights_overview_title()}</h1>
-			<a class="link ls-focus w-fit text-small print:hidden" href="{resolve('/help')}/insights"
-				>{m.help_link_insights()}</a
+			<a
+				class="link ls-focus target w-fit text-small print:hidden"
+				href="{resolve('/help')}/insights">{m.help_link_insights()}</a
 			>
 			{#if Print && overview}
 				<Print {rangeText} compare={query.compare} tz={displayTimeZone()} />

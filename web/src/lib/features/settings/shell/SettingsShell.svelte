@@ -48,7 +48,7 @@
 					href={href('/settings')}
 					aria-current={overview ? 'page' : undefined}>{m.settings_shell_title()}</a
 				>
-				<a class="link ls-focus w-fit text-small" href="{resolve('/help')}/settings"
+				<a class="link ls-focus target w-fit text-small" href="{resolve('/help')}/settings"
 					>{m.help_link_settings()}</a
 				>
 				<label class="flex flex-col gap-2 text-small">

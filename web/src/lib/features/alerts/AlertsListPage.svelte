@@ -134,12 +134,12 @@
 			<h1 id="alerts-heading" class={PAGE_H1} tabindex="-1" bind:this={heading}>
 				{m.alerts_title()}
 			</h1>
-			<a class="link ls-focus w-fit text-small" href="{resolve('/help')}/alerts"
-				>{m.help_link_alerts()}</a
-			>
 			<Button variant="primary" onclick={openCreate} data-testid="alerts-new">
 				{m.alerts_new()}
 			</Button>
+			<a class="link ls-focus target w-fit text-small" href="{resolve('/help')}/alerts"
+				>{m.help_link_alerts()}</a
+			>
 		</header>
 
 		{#if list.error}

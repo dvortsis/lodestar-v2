@@ -1,7 +1,7 @@
 // The build's repository, for the links from /help into the full guide on GitHub. It comes from
 // GET /system, the server's own address, and the links open only when the user follows them (§1.2.3).
 // Null when the request fails or the build names no plain https repository: help then shows text only.
-import { api, isAbort } from '$lib/api/client';
+import { api } from '$lib/api/client';
 
 /**
  * `https://host/owner/repo` when `repository` is a plain https URL, else null. The same rule as
@@ -23,8 +23,7 @@ function repoBase(repository: string | null | undefined): string | null {
 export async function loadRepository(): Promise<string | null> {
 	try {
 		return repoBase((await api.get('/system')).repository);
-	} catch (e) {
-		if (isAbort(e)) throw e;
+	} catch {
 		return null;
 	}
 }

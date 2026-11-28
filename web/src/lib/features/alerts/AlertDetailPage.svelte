@@ -201,7 +201,7 @@
 					<h1 class={PAGE_H1} tabindex="-1" data-testid="alert-name">
 						{d.search ? d.search.name : m.alerts_title()}
 					</h1>
-					<a class="link ls-focus w-fit text-small" href="{resolve('/help')}/alerts"
+					<a class="link ls-focus target w-fit text-small" href="{resolve('/help')}/alerts"
 						>{m.help_link_alert()}</a
 					>
 					{#if d.search?.paused}

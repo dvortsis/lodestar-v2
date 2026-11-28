@@ -190,7 +190,7 @@
 <div class={PAGE_FRAME} data-page-frame="">
 	<div class={PAGE_BODY_WIDE}>
 		<h1 id="compare-heading" class={PAGE_H1} tabindex="-1">{m.compare_title()}</h1>
-		<a class="link ls-focus w-fit text-small" href="{resolve('/help')}/compare"
+		<a class="link ls-focus target w-fit text-small" href="{resolve('/help')}/compare"
 			>{m.help_link_compare()}</a
 		>
 
