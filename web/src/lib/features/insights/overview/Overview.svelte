@@ -268,13 +268,14 @@
 					</Banner>
 				{/if}
 
-				{#if paused || insights.startup === 'yes'}
+				<!-- Held by the VPN guard (X-vpn-bind-ui): the context bar says why, and there's nothing to
+				     Resume, so the paused scene (which says to) stays out. -->
+				{#if (paused && insights.crawler?.state !== 'vpn_down') || insights.startup === 'yes'}
 					<Lazy
 						load={() => import('./States.svelte')}
 						props={{
 							kind: paused ? ('paused' as const) : ('starting' as const),
-							live: insights.live,
-							vpnDown: insights.crawler?.state === 'vpn_down'
+							live: insights.live
 						}}
 						height="ins-sk-panel"
 					/>

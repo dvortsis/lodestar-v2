@@ -73,8 +73,6 @@
 	"insights_overview_stalled_body": "It is running, but nothing new is being stored. The stage strip below shows where.",
 	"insights_overview_paused_title": "The crawler is paused",
 	"insights_overview_paused_body": "Nothing new is being discovered. The numbers below show what was collected before. Resume to start discovering again.",
-	"insights_overview_vpn_title": "VPN down",
-	"insights_overview_vpn_body": "Crawling stopped to keep your traffic on the VPN. The numbers below show what was collected before. Crawling resumes on its own when the VPN interface is back.",
 	"insights_overview_starting_title": "Lodestar is searching the network",
 	"insights_overview_starting_body": "Leave it running. Torrents become searchable once their metadata is fetched, and the charts take over once something is searchable. The index keeps growing over days and weeks.",
 	"insights_overview_starting_nodes": "DHT nodes",

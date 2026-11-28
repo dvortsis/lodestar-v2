@@ -210,8 +210,9 @@ test.describe('states', () => {
 		await expect(page.getByTestId('insights-vpn-down')).toHaveText(
 			"VPN down: wg0 isn't there. Crawling stopped to keep your traffic on the VPN, and resumes on its own."
 		);
-		await expect(page.getByTestId('insights-paused')).toContainText('VPN down');
-		await expect(page.getByTestId('insights-paused')).not.toContainText('Resume');
+		// The paused scene says to Resume: not while the VPN guard holds the crawl.
+		await expect(page.getByTestId('insights-kpis')).toBeVisible();
+		await expect(page.getByTestId('insights-paused')).toHaveCount(0);
 		// The person's own pause stays theirs: the bar offers Pause, not Resume.
 		await expect(page.getByTestId('insights-pause')).toBeVisible();
 		await expect(page.getByTestId('insights-resume')).toHaveCount(0);
