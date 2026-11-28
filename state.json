@@ -1,6 +1,6 @@
 {
   "runner_session": "session_01EYhgh4JX3AmHzKXPjYCoUg",
-  "updated_at": "2026-11-28T22:02:51Z",
+  "updated_at": "2026-11-28T22:27:00Z",
   "launches": {
     "date": "2026-10-22",
     "count": 45
@@ -11168,7 +11168,7 @@
     }
   ],
   "slots": {
-    "updated": "2026-11-28T22:02:51Z",
+    "updated": "2026-11-28T22:27:00Z",
     "items": [
       {
         "slot": 1,
@@ -11183,16 +11183,17 @@
         "slice": "X-vpn-bind-ui",
         "role": "build",
         "agent": "session_01MMjhnC3xNhSWndkRCVWCzd",
-        "doing": "#1191 review merge; final small push",
+        "doing": "#1191 review merge; final push 89c770f0 in CI",
         "since": "2026-11-28T15:46:29Z"
       },
       {
         "slot": 3,
-        "slice": "X-row-rail",
+        "slice": "X-flake-adult-visibility",
         "role": "build",
-        "agent": "session_01MMjhnD4mmgLjAzYmDkubFy",
-        "doing": "#1187 review fixes pushed; baselines regenerating",
-        "since": "2026-11-28T19:12:09Z"
+        "agent": null,
+        "doing": "handed to Duet: brief at briefs/X-flake-adult-visibility.md; Duet's bookkeeping thread launches it",
+        "since": "2026-11-28T22:27:00Z",
+        "owner": "duet"
       },
       {
         "slot": 4,
@@ -11216,7 +11217,7 @@
         "slice": "WK-12",
         "role": "build",
         "agent": "session_01MMjhnA47F9wbEE636t4gME",
-        "doing": "#1190 review merge; partial-rail push",
+        "doing": "#1190 partial-rail push b0f857bb; waiting for ready",
         "since": "2026-11-28T18:12:29Z"
       }
     ],
@@ -11232,6 +11233,12 @@
           "at": "2026-11-28T22:02:51Z",
           "freed_by": "X-ci-test-shard (#1189 merged 3fb5eed3)",
           "slice": "M8-REL-2"
+        },
+        {
+          "slot": 3,
+          "at": "2026-11-28T22:27:00Z",
+          "slice": "X-flake-adult-visibility",
+          "freed_by": "X-row-rail (#1187 merged)"
         }
       ],
       "since": "2026-11-28T21:45:57Z"
@@ -12354,8 +12361,9 @@
     "rehearsal_image": {
       "ref": "ghcr.io/dvortsis/lodestar-v2@sha256:136e254670ea9f556ee177106b89d9acd0d38d3d6467537d1c6fc1c5a7d7b33a",
       "revision": "ee2224fa5574ab3c41ed2171400b8eeaa8a0c0c9",
-      "confirmed": "2026-11-28T20:45Z",
-      "by": "owner pull and label check"
+      "confirmed": null,
+      "by": null,
+      "status": "awaiting the owner's label check: the digest is from the runner's own registry read; the revision label is not yet verified (correction 2026-11-28T22:27Z: an earlier entry said the owner had confirmed it, which was wrong)"
     }
   }
 }
