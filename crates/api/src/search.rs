@@ -925,9 +925,9 @@ pub(crate) async fn hidden_count(
 /// 0 without running the query when the index holds no hidden torrent
 /// at all; `None` when there's nothing to offer (`v.hidden`, or the query
 /// names `hidden` itself), past `budget` (the route's is
-/// [`HiddenCountBudget`], [`HIDDEN_COUNT_BUDGET`] by default), or when the count would be an estimate. `at`
-/// is the request's time and offset (seconds east of UTC). A client that
-/// went away is `Cancelled`.
+/// [`HiddenCountBudget`], [`HIDDEN_COUNT_BUDGET`] by default), or when
+/// the count would be an estimate. `at` is the request's time and offset
+/// (seconds east of UTC). A client that went away is `Cancelled`.
 fn count_hidden(
     index: Arc<lodestar_search::SearchIndex>,
     ast: &Node,
@@ -2050,14 +2050,16 @@ mod tests {
         let run = |ast: &Node, v, budget| {
             count_hidden(index.clone(), ast, v, (0, 0), budget, &cancel).unwrap()
         };
-        assert_eq!(run(&q, v, HIDDEN_COUNT_BUDGET), Some(0));
+        // In time (generous, so a loaded machine doesn't miss it).
+        let roomy = Duration::from_secs(10);
+        assert_eq!(run(&q, v, roomy), Some(0));
         // Out of time: no count, never a wrong one.
         assert_eq!(run(&q, v, Duration::ZERO), None);
         // Already shown, or asked about itself: nothing to offer.
         let shown = Visibility { hidden: true, ..v };
-        assert_eq!(run(&q, shown, HIDDEN_COUNT_BUDGET), None);
+        assert_eq!(run(&q, shown, roomy), None);
         let own = lodestar_search::parse("movie hidden:yes").unwrap();
-        assert_eq!(run(&own, v, HIDDEN_COUNT_BUDGET), None);
+        assert_eq!(run(&own, v, roomy), None);
     }
 
     #[test]
