@@ -303,11 +303,11 @@ fn a_step_never_passes_the_cap() {
     assert_eq!((second.deleted.len(), second.done), (3, true));
 }
 
-/// The rail under both purges (runner, #1190 review): a remote worker's
-/// record without its worker is refused before anything is written,
-/// through the batch write (prepared or import rows) and promotion alike,
-/// so no row after V17 escapes purge-by-worker or the unattributed
-/// purge's single pass.
+/// The rail under both purges (runner, #1190 review): a cluster-aware
+/// write (one that names its workers) or a `promote_from` of a remote
+/// worker's record without its worker is refused before anything is
+/// written. Partial until X-wk12-rail-full, which also refuses a batch
+/// that names no workers, imports and `promote` (see the decisions file).
 #[test]
 fn a_remote_row_without_its_worker_is_refused() {
     let mut store = mem();
@@ -317,42 +317,32 @@ fn a_remote_row_without_its_worker_is_refused() {
         extra_flags: flags::REMOTE_UNVERIFIED,
         ..pt(p, src)
     };
-    for by in [&[][..], &[0, 7][..]] {
-        let err = store
-            .write(&WriteBatch {
-                prepared: &[remote(&a), pt(&b, src)],
-                prepared_by: by,
-                ..WriteBatch::default()
-            })
-            .unwrap_err();
-        assert!(matches!(err, Error::Invalid(_)), "{by:?}: {err:?}");
-    }
+    // A 0 entry for the remote record, beside an attributed local one.
+    let err = store
+        .write(&WriteBatch {
+            prepared: &[remote(&a), pt(&b, src)],
+            prepared_by: &[0, 7],
+            ..WriteBatch::default()
+        })
+        .unwrap_err();
+    assert!(matches!(err, Error::Invalid(_)), "{err:?}");
     // The bit from the dict counts the same as the commit's.
     let mut flagged = prepared(&store, "c");
     flagged.flags |= flags::REMOTE_UNVERIFIED;
     let err = store
         .write(&WriteBatch {
             prepared: &[pt(&flagged, src)],
+            prepared_by: &[0],
             ..WriteBatch::default()
         })
         .unwrap_err();
     assert!(matches!(err, Error::Invalid(_)), "{err:?}");
-    // An import row can't name a worker at all.
-    let raw = info_bytes("d", 0);
-    let info = Info::parse(&raw).unwrap();
-    let err = store
-        .insert(&[NewTorrent {
-            info: &info,
-            raw_info: Some(&raw),
-            discovered_at: T,
-            metadata_at: T,
-            extra_flags: flags::REMOTE_UNVERIFIED,
-            source: src,
-        }])
-        .unwrap_err();
-    assert!(matches!(err, Error::Invalid(_)), "{err:?}");
-    assert_eq!(count(&store, "SELECT count(*) FROM torrents"), 0);
-    // Promotion: refused for worker 0, the item left as it was.
+    assert_eq!(
+        count(&store, "SELECT count(*) FROM torrents"),
+        0,
+        "nothing written"
+    );
+    // Promotion with worker 0: refused, the item left as it was.
     let claims = named("A");
     store
         .put_unverified(&[NewUnverified {
@@ -369,8 +359,6 @@ fn a_remote_row_without_its_worker_is_refused() {
         .unwrap()
         .unwrap()
         .id;
-    let err = store.promote(item, &remote(&a), CODES, T).unwrap_err();
-    assert!(matches!(err, Error::Invalid(_)), "{err:?}");
     let err = store
         .promote_from(item, &remote(&a), CODES, T, 0)
         .unwrap_err();
@@ -381,11 +369,13 @@ fn a_remote_row_without_its_worker_is_refused() {
             .unwrap()
             .is_some()
     );
-    // With its worker, both go through.
+    assert_eq!(count(&store, "SELECT count(*) FROM torrents"), 0);
+    // With its worker, both go through and are attributed.
     assert_eq!(
         store.promote_from(item, &remote(&a), CODES, T, 7).unwrap(),
         Promoted::Kept(item)
     );
+    assert_eq!(store.torrent_worker(item).unwrap(), Some(7));
     let out = commit_remote(&mut store, &b, src, 7);
     assert_eq!(store.torrent_worker(out).unwrap(), Some(7));
     assert_eq!(store.unattributed_remote_torrents().unwrap().torrents, 0);

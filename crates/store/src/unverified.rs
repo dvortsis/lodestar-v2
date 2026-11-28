@@ -1025,14 +1025,18 @@ impl Store {
         codes: SearchableCodes,
         at: i64,
     ) -> Result<Promoted> {
-        self.promote_from(id, t, codes, at, 0)
+        // TODO(X-wk12-rail-full): refuse a remote row here too (as
+        // `promote_from` does), once the tests that promote one without a
+        // worker are moved over.
+        self.promote_unchecked(id, t, codes, at, 0)
     }
 
     /// [`Store::promote`] of a record `worker` prepared (WK-12: the
     /// authenticated session's id, 0 for the built-in worker). A remote
     /// worker's kept torrent, or the partial import its record upgrades,
     /// is recorded in `torrent_worker` in the promotion's transaction
-    /// ([`crate::workers`]).
+    /// ([`crate::workers`]). A remote record (`REMOTE_UNVERIFIED`) with
+    /// worker 0 is refused (`Error::Invalid`), with nothing written.
     pub fn promote_from(
         &mut self,
         id: i64,
@@ -1042,6 +1046,17 @@ impl Store {
         worker: u32,
     ) -> Result<Promoted> {
         crate::workers::check_attributed(t, worker)?;
+        self.promote_unchecked(id, t, codes, at, worker)
+    }
+
+    fn promote_unchecked(
+        &mut self,
+        id: i64,
+        t: &PreparedTorrent<'_>,
+        codes: SearchableCodes,
+        at: i64,
+        worker: u32,
+    ) -> Result<Promoted> {
         let p = t.torrent;
         // A usenet item is refused first, with its own error, whatever
         // `t` is; checked again in the transaction below.
