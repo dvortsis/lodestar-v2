@@ -8,6 +8,7 @@ import { expectNoA11yViolations } from './a11y';
 import { snapshotName } from './support/policy';
 import { ROUTES } from './support/routes';
 import { expectPageSnapshot, freezeClock } from './snapshot';
+import { settle } from './support/settle';
 import { expect, test } from './support/test';
 
 for (const route of ROUTES) {
@@ -17,8 +18,8 @@ for (const route of ROUTES) {
 		await go(route.path);
 		await expect(page.locator('html')).toHaveAttribute('data-theme', themeId);
 		await expect(page.locator('html')).toHaveCSS('color-scheme', colorMode);
-		if (route.heading)
-			await expect(page.getByRole('heading', { name: route.heading })).toBeVisible();
+		// Settled before axe and the shot: a still skeleton passes the snapshot's stability check.
+		await settle(page, route);
 		await expectNoA11yViolations(page);
 		const name = snapshotName(route, { shots, density, themeId });
 		if (name) await expectPageSnapshot(page, name);
