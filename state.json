@@ -1,6 +1,6 @@
 {
   "runner_session": "session_01EYhgh4JX3AmHzKXPjYCoUg",
-  "updated_at": "2026-11-28T22:27:00Z",
+  "updated_at": "2026-11-28T23:28:00Z",
   "launches": {
     "date": "2026-10-22",
     "count": 45
@@ -11168,14 +11168,14 @@
     }
   ],
   "slots": {
-    "updated": "2026-11-28T22:27:00Z",
+    "updated": "2026-11-28T23:28:00Z",
     "items": [
       {
         "slot": 1,
         "slice": "X-flake-trio",
         "role": "build",
         "agent": "session_01MMjhnCaYdt2afPjajfhKF6",
-        "doing": "building (step 0 approved 19:59Z)",
+        "doing": "#1195 review fix first: scrub test TIMES=64; load check running",
         "since": "2026-11-28T19:36:45Z"
       },
       {
@@ -11200,7 +11200,7 @@
         "slice": "X-help",
         "role": "build",
         "agent": "session_01MMjhnAWKbEq68zeMH94EZr",
-        "doing": "building (Search link ruled out)",
+        "doing": "#1192 review fixes pushed; e2e baselines regenerating",
         "since": "2026-11-28T19:38:41Z"
       },
       {
@@ -11214,11 +11214,11 @@
       },
       {
         "slot": 6,
-        "slice": "WK-12",
+        "slice": "X-wk12-rail-full",
         "role": "build",
-        "agent": "session_01MMjhnA47F9wbEE636t4gME",
-        "doing": "#1190 partial-rail push b0f857bb; waiting for ready",
-        "since": "2026-11-28T18:12:29Z"
+        "agent": "session_01MMjhn9SMCFAw9Wgk4qT5vi",
+        "doing": "launched; step 0 (true failing-test list, helpers, size)",
+        "since": "2026-11-28T23:28:00Z"
       }
     ],
     "compacted": "2026-11-15T05:18Z: owner asked (via the dashboard session) to reorganize; 26 archived/retired/idle rows dropped, active rows renumbered 1-4 (old 7->1, 15->2, 30->3, 32->4). Cloud-testing and the Fable slot are tracked in `extra`, not here (slices.yaml limits.extra_shared).",
