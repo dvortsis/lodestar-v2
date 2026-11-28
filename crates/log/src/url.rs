@@ -3302,27 +3302,30 @@ mod tests {
         assert!(scrub_text(&plain).contains(r#"path: "/announce""#));
     }
 
-    /// Asserts that scrubbing `unit` repeated to 16x `small` bytes, once,
-    /// takes at most 2.5x as long as scrubbing `small` bytes 16 times over
-    /// (X-flake-trio). The two do the same work if the scrubber is linear,
-    /// so they take about as long (1x here, at most about 2x under heavy
-    /// load); a quadratic one takes up to 16x for the long text. Equal
-    /// work means equal spans, so load on the machine slows both much
-    /// alike: timing one short run against one long one doesn't, as a
-    /// short run fits between another process's turns.
+    /// Asserts that scrubbing `unit` repeated to `times` x `small` bytes,
+    /// once, takes at most 2.5x as long as scrubbing `small` bytes `times`
+    /// times over (X-flake-trio). The two do the same work if the scrubber
+    /// is linear, so they take about as long (1x here, at most about 2x
+    /// under heavy load). Equal work means equal spans, so load on the
+    /// machine slows both much alike: timing one short run against one
+    /// long one doesn't, as a short run fits between another process's
+    /// turns.
+    ///
+    /// What it catches: with a quadratic term `q` times the linear work at
+    /// `small` bytes, the ratio is `(1 + times * q) / (1 + q)`, over 2.5x
+    /// once `q > 1.5 / (times - 1.5)`: 0.024 for 64 times, 0.111 for 16.
     ///
     /// Each time is the least of interleaved runs. It passes as soon as
     /// the least times are within the bound (after two runs each, the
     /// first warming up), and fails once it has never got there in `RUNS`
     /// runs, or in three and 10 s, so a quadratic scrubber fails in bounded
-    /// time. Load can make one pass early only by slowing the 16 short
-    /// runs more than the long one, which equal spans make unlikely; it
-    /// mostly delays a linear one. The 10 s only bounds the tries: no time
-    /// on its own is ever checked.
-    fn assert_linear(unit: &str, small: usize) {
+    /// time. Load can make one pass early only by slowing the short runs
+    /// more than the long one, which equal spans make unlikely; it mostly
+    /// delays a linear one. The 10 s only bounds the tries: no time on its
+    /// own is ever checked.
+    fn assert_linear(unit: &str, small: usize, times: usize) {
         const RUNS: usize = 20;
-        const TIMES: usize = 16;
-        let large = small * TIMES;
+        let large = small * times;
         let texts = [small, large].map(|n| unit.repeat(n / unit.len()));
         let mut best = [std::time::Duration::MAX; 2];
         let mut ratio = f64::INFINITY;
@@ -3330,9 +3333,9 @@ mod tests {
         let mut run = 0;
         while run < RUNS && (run < 3 || started.elapsed() < std::time::Duration::from_secs(10)) {
             run += 1;
-            for ((text, best), times) in texts.iter().zip(&mut best).zip([TIMES, 1]) {
+            for ((text, best), n) in texts.iter().zip(&mut best).zip([times, 1]) {
                 let t = std::time::Instant::now();
-                for _ in 0..times {
+                for _ in 0..n {
                     std::hint::black_box(scrub_text(std::hint::black_box(text)));
                 }
                 *best = (*best).min(t.elapsed());
@@ -3343,7 +3346,7 @@ mod tests {
             }
         }
         panic!(
-            "{unit:?}: {:?} for {large} bytes once, {:?} for {small} {TIMES} times \
+            "{unit:?}: {:?} for {large} bytes once, {:?} for {small} {times} times \
              ({ratio:.2}x, over 2.5x in {run} runs)",
             best[1], best[0]
         );
@@ -3351,10 +3354,10 @@ mod tests {
 
     #[test]
     fn scrub_text_is_linear() {
-        // 32 KiB 16 times against 512 KiB once, of each: see
-        // `assert_linear`. A run takes milliseconds in a debug build, and
-        // a quadratic term a tenth of the linear work at 32 KiB still
-        // shows.
+        // 32 KiB 64 times against 2 MiB once, of each: see
+        // `assert_linear`. It fails a quadratic term over 0.024 of the
+        // linear work at 32 KiB, at least what the old test (256 KiB
+        // against 4 MiB, 64x) failed: over 0.031 at 32 KiB.
         for unit in [
             "a://",
             "magnet:",
@@ -3390,7 +3393,7 @@ mod tests {
             "token=magnet%3A&dn=",
             "pass: magnet%3A%26dn%3D",
         ] {
-            assert_linear(unit, 32 << 10);
+            assert_linear(unit, 32 << 10, 64);
         }
     }
 
@@ -4434,9 +4437,11 @@ pass:"S3CRET"#,
             "pass: magnet%3A%26dn%3D",
         ] {
             // A mebibyte once against 64 KiB 16 times: stray separators
-            // stay linear at the larger size too. The ratio only, as `assert_linear`
-            // explains, never a time on its own (X-flake-trio).
-            assert_linear(unit, 64 << 10);
+            // stay linear at the larger size too, failing a quadratic term
+            // over 0.111 of the linear work at 64 KiB. The ratio only, as
+            // `assert_linear` explains, never a time on its own
+            // (X-flake-trio).
+            assert_linear(unit, 64 << 10, 16);
         }
     }
 
