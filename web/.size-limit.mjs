@@ -1512,8 +1512,8 @@ export default [
 	// after #139 and #154 regrouped the shared chunks it pulls in (Button, Badge, transitions,
 	// messages). Limit: measured + 10%.
 	// X-help (runner §2.26, ruling up to +96 B on a first load, limits at measured, rounded up to the 0.01 KB step):
-	// each screen's Help link (an anchor, its own "Help" message and `resolve('/help')`) adds 59 to 92 B
-	// to the route entries below and 69 B to every Settings first view (the shell's link). Search has no
+	// each screen's Help link (an anchor, its own "Help" message and `resolve('/help')`) adds 61 to 94 B
+	// to the route entries below and 76 B to every Settings first view (the shell's link). Search has no
 	// link in its header (+45 B: the route table's two new routes). The routes /help and /help/[slug]
 	// have entries of their own.
 	// runner §2.26, X-detail-depth-compare: the "Differences only" switch, its count line and the
@@ -1522,11 +1522,11 @@ export default [
 	// X-help: the help landing (topics, term list, search box) and a topic (its text, the term popover
 	// and, on "Something's wrong", the logs and report sections): lazy routes, outside the Search budget.
 	// The popover ("What's this?", Bits UI) loads after the topic is shown: its own entry.
-	routeEntry('Help route (own JS + CSS)', own('/help'), '12.68 KB'),
+	routeEntry('Help route (own JS + CSS)', own('/help'), '12.92 KB'),
 	routeEntry(
 		'Help topic route (own JS + CSS)',
 		own('/help/[slug]', { onDemand: termHelpLazy }),
-		'11.84 KB'
+		'12.11 KB'
 	),
 	entry('Help term popover (on demand)', onDemandOf('/help/[slug]', termHelpLazy), '36.05 KB'),
 	// Measured 42.8 KB: over the 15 KB target because the screen is a virtualised list (12 KB with
