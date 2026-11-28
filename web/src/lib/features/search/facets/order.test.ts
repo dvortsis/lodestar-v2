@@ -121,3 +121,19 @@ describe('Discovered typed dates (UI review U15)', () => {
 		expect(from.getAttribute('aria-invalid')).toBe('true');
 	});
 });
+
+describe('Discovered typed dates: a half-typed date', () => {
+	it('says what to change and leaves the clause alone, rather than opening that end', async () => {
+		const onchange = vi.fn();
+		render(FacetRail, props({ onchange }));
+		await fireEvent.click(screen.getByTestId('facet-discovered-custom'));
+		const from = screen.getByTestId('facet-discovered-from') as HTMLInputElement;
+		// A browser reports a partly typed date as "" with `validity.badInput` set.
+		Object.defineProperty(from, 'validity', { value: { badInput: true }, configurable: true });
+		await fireEvent.change(from);
+		await waitFor(() =>
+			expect(screen.getByTestId('facet-discovered-dates-error').textContent).toContain('year')
+		);
+		expect(onchange).not.toHaveBeenCalled();
+	});
+});

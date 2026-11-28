@@ -1,6 +1,6 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { createRawSnippet } from 'svelte';
-import { render, screen } from '@testing-library/svelte';
+import { fireEvent, render, screen } from '@testing-library/svelte';
 import ResultRow from './ResultRow.svelte';
 import type { SearchHit } from './ResultRow.svelte';
 import { hit } from './fixtures';
@@ -210,5 +210,33 @@ describe('ResultRow, Compact', () => {
 	it('keeps the suspect words for screen readers', () => {
 		render(ResultRow, { hit: hit(9, { swarm_suspect: true }), density: 'compact', testid: 'r' });
 		expect(screen.getByTestId('r-suspect').className).toContain('sr-only');
+	});
+});
+
+describe('ResultRow, the +N chip', () => {
+	it('shows what did not fit, says it to a screen reader, and lets the click open the row', async () => {
+		const opened = vi.fn();
+		document.body.addEventListener('click', opened);
+		render(ResultRow, {
+			hit: hit(4, {
+				content_type: 'movie',
+				resolution: '1080p',
+				flags: ['private', 'imported'],
+				swarm_suspect: true
+			}),
+			density: 'comfortable',
+			testid: 'r',
+			maxBadges: 3
+		});
+		const chip = screen.getByTestId('r-badges-more');
+		// Five badges, room for three: the chip takes one slot, the suspect badge stays, one badge shows.
+		expect(chip.tagName).toBe('SPAN');
+		expect(chip.textContent).toContain('+3');
+		expect(chip.querySelector('.sr-only')?.textContent).toMatch(/3 more facts/);
+		expect(screen.getByTestId('r-suspect')).toBeTruthy();
+		// Not a control, so the list's activation (a click on the row) gets it.
+		await fireEvent.click(chip);
+		expect(opened).toHaveBeenCalledTimes(1);
+		document.body.removeEventListener('click', opened);
 	});
 });

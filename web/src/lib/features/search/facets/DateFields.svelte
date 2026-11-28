@@ -21,7 +21,14 @@
 		error = null;
 	});
 
+	let fromEl = $state<HTMLInputElement>();
+	let toEl = $state<HTMLInputElement>();
 	function apply() {
+		// A half-typed date reads as "" to the field: say so, rather than opening that end of the range.
+		if (fromEl?.validity.badInput || toEl?.validity.badInput) {
+			error = m.search_facets_dates_bad();
+			return;
+		}
 		const r = rangeOfTyped(from, to);
 		if (!r.ok) {
 			error = r.reason === 'order' ? m.search_facets_dates_order() : m.search_facets_dates_bad();
@@ -39,6 +46,7 @@
 			type="date"
 			class="fr-date-input"
 			bind:value={from}
+			bind:this={fromEl}
 			onchange={apply}
 			aria-invalid={error ? 'true' : undefined}
 			aria-describedby={error ? 'fr-dates-error' : undefined}
@@ -51,6 +59,7 @@
 			type="date"
 			class="fr-date-input"
 			bind:value={to}
+			bind:this={toEl}
 			onchange={apply}
 			aria-invalid={error ? 'true' : undefined}
 			aria-describedby={error ? 'fr-dates-error' : undefined}

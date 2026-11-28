@@ -188,8 +188,14 @@
 	}
 }
 @container result-row (max-width: 480px) {
+	/* Out of sight, not out of the accessibility tree: the number beside it is aria-hidden. */
 	.rr-swarm-words {
-		display: none;
+		position: absolute;
+		width: 1px;
+		height: 1px;
+		overflow: hidden;
+		clip-path: inset(50%);
+		white-space: nowrap;
 	}
 	.rr-swarm-num {
 		display: inline-flex;

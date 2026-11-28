@@ -43,10 +43,21 @@
 		matched?: boolean;
 		/** Search's row actions (copy, more), loaded lazily by the list; Discover and Alerts have none. */
 		actions?: Snippet<[SearchHit]>;
+		/** How many badges fit before "+N" (a test passes fewer; the row's default is the spec's five). */
+		maxBadges?: number;
 		/** A feature's own fact, first on the facts line so it never clips (Alerts: "Matched 3 h ago"). */
 		extra?: Snippet;
 	}
-	let { hit, density, testid: id, root = true, matched = false, actions, extra }: Props = $props();
+	let {
+		hit,
+		density,
+		testid: id,
+		root = true,
+		matched = false,
+		maxBadges,
+		actions,
+		extra
+	}: Props = $props();
 
 	const locale = $derived(currentLocale());
 	const comfortable = $derived(density === 'comfortable');
@@ -76,8 +87,9 @@
 			imported: m.search_results_flag_imported()
 		})
 	);
-	const collapsed = $derived(collapseBadges(all));
-	// Compact has no badge line: only what must never go missing (unverified, suspect) shows.
+	const collapsed = $derived(collapseBadges(all, maxBadges));
+	// Compact has no badge line: only the badges that never give way show (unverified, suspect, and an
+	// adult torrent's kind: content safety, §20).
 	const shown = $derived(comfortable ? collapsed.shown : all.filter((b) => b.keep));
 	// Search passes row actions and so can filter; Discover and Alerts rows show plain tags.
 	const filterable = $derived(actions !== undefined);
@@ -138,15 +150,14 @@
 						{/if}
 					{/each}
 					{#if comfortable && collapsed.hidden !== null}
-						<!-- Opens the row (the click bubbles to the list's activation): the drawer holds the rest. -->
-						<button
-							type="button"
-							class="rr-badge rr-badge-btn rr-optional"
-							tabindex="-1"
-							aria-label={m.search_results_badges_more({
-								count: formatCount(collapsed.hidden, locale)
-							})}
-							data-testid="{id}-badges-more">+{formatCount(collapsed.hidden, locale)}</button
+						<!-- Not a control: the click is the row's, which opens the drawer that holds the rest. -->
+						<span class="rr-badge rr-optional" data-testid="{id}-badges-more"
+							><span aria-hidden="true">+{formatCount(collapsed.hidden, locale)}</span><span
+								class="sr-only"
+								>{m.search_results_badges_more({
+									count: formatCount(collapsed.hidden, locale)
+								})}</span
+							></span
 						>
 					{/if}
 				</span>

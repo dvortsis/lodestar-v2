@@ -31,7 +31,30 @@ for (const width of [390, 1024, 1440, 2560]) {
 		await expect(row(page, 4)).toBeVisible();
 		const part = (p: string) => page.getByTestId(`result-${hashOf(1)}-${p}`);
 		// Availability is one fact in words and number; size and discovered stay at every width.
-		await expect(part('seeders')).toHaveText('512 seeders');
+		// What a screen reader gets: the text outside aria-hidden. "512 seeders" at every width.
+		const spoken = await part('swarm').evaluate((el) => {
+			const out: string[] = [];
+			const walk = (n: Node) => {
+				if (n.nodeType === 3) out.push(n.textContent ?? '');
+				else if (n instanceof Element && n.getAttribute('aria-hidden') !== 'true')
+					n.childNodes.forEach(walk);
+			};
+			walk(el);
+			return out.join('').replace(/\s+/g, ' ').trim();
+		});
+		expect(spoken).toBe('512 seeders');
+		// What is seen: the words when the row is wide, the arrow and number when it is narrow.
+		const words = await part('seeders').boundingBox();
+		const num = part('swarm').locator('.rr-swarm-num');
+		if (width === 390) {
+			expect(words!.width).toBeLessThanOrEqual(1);
+			await expect(num).toBeVisible();
+			await expect(num).toHaveText('512');
+		}
+		if (width === 2560) {
+			expect(words!.width).toBeGreaterThan(20);
+			await expect(num).toBeHidden();
+		}
 		await expect(part('size')).toBeVisible();
 		await expect(part('discovered')).toBeVisible();
 		// The technical facts are the drawer's, not the row's.
@@ -55,11 +78,16 @@ test('clicking a badge filters by it and does not open the row', async ({ page, 
 	await expect(badge).toHaveAccessibleName('Filter by 1080p');
 	await badge.click();
 	await expect.poll(() => q(page)).toBe('lantern res:1080p');
-	await expect(page.getByTestId('drawer')).toHaveCount(0);
 	// "Filter by 1080p" adds only: a second click keeps the filter, it doesn't widen the results.
+	// The Seeders click after it is the barrier: edits apply in order, so once it shows, the second
+	// badge click has been handled, and the query still holds res:1080p.
 	await page.getByTestId(`result-${hashOf(1)}-badge-res`).click();
-	await page.waitForLoadState('networkidle');
-	expect(q(page)).toBe('lantern res:1080p');
+	await page.getByTestId('facet-seeders-5').click();
+	await expect.poll(() => q(page)).toBe('lantern res:1080p seeders:>=5');
+	// Neither badge click opened the row: after that barrier the drawer is still shut and we're on /search.
+	// (A pointer resting on a row may prefetch its detail; opening is what counts.)
+	await expect(page.getByTestId('drawer')).toHaveCount(0);
+	expect(new URL(page.url()).pathname).toBe('/search');
 });
 
 test('the rail keeps its decided order, and Seeders offers plain presets', async ({
