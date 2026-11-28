@@ -848,12 +848,19 @@ fn search_disabled() -> ApiError {
 pub const HIDDEN_COUNT_BUDGET: Duration = RECOVERY_BUDGET;
 
 /// The hidden-count route's budget knob: a router layer of
-/// `Extension(HiddenCountBudget(..))` replaces [`HIDDEN_COUNT_BUDGET`],
-/// which applies without one. A test fixture sets a generous one, so its
-/// exact counts don't depend on a loaded machine's speed; the server sets
-/// none.
+/// `Extension(HiddenCountBudget(..))` replaces the default,
+/// [`HIDDEN_COUNT_BUDGET`]. Production never sets it, so the route keeps
+/// 20 ms: the count is a hint beside the results and mustn't cost a
+/// search more than recovery's counts do. A test fixture sets a generous
+/// one, so its exact counts don't depend on a loaded machine's speed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct HiddenCountBudget(pub Duration);
+
+impl Default for HiddenCountBudget {
+    fn default() -> Self {
+        Self(HIDDEN_COUNT_BUDGET)
+    }
+}
 
 /// What "N hidden · Show" says beside the results: the matches of the
 /// query a filter rule hid, which `hidden=true` would add. The UI asks
@@ -877,7 +884,7 @@ pub(crate) async fn hidden_count(
     headers: HeaderMap,
     Json(p): Json<SearchRequest>,
 ) -> ApiResult<axum::Json<SearchHiddenCount>> {
-    let budget = budget.map_or(HIDDEN_COUNT_BUDGET, |Extension(b)| b.0);
+    let HiddenCountBudget(budget) = budget.map(|Extension(b)| b).unwrap_or_default();
     same_origin_json(&headers)?;
     let Some(search) = s.index.clone() else {
         return Err(search_disabled());
@@ -2023,6 +2030,12 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn the_hidden_count_keeps_its_20_ms_without_a_layer() {
+        assert_eq!(HiddenCountBudget::default().0, HIDDEN_COUNT_BUDGET);
+        assert_eq!(HIDDEN_COUNT_BUDGET, Duration::from_millis(20));
     }
 
     #[test]
