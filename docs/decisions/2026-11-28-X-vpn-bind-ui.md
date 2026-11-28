@@ -34,3 +34,16 @@ Slice B of X-vpn-bind (`2026-11-28-X-vpn-bind.md`, #1167). Owner §2.85 (D8): th
 
 ## zh
 - Every new zh string is machine-drafted, as the glossary marks them (`vpn_down`, `crawl_interface`: TBD; machine-drafted).
+
+## Size budgets (runner, §2.26)
+Measured with `npm run size:ci` on main at 02c5949f and on this branch, in gzip bytes. Each limit is raised to the measured size, rounded up to the next 0.01 KB. The shell and first-load entries are unchanged, and so is `pipeline`. Every entry below is lazy or a screen's first view. The text is the user's protection, so the six plain reasons and the help stay as trimmed (runner).
+
+| Entry | Before | After | Limit | Why |
+|---|---|---|---|---|
+| Settings section | 32,540 | 33,132 | 32.55 → 33.14 KB | The field's label, help, set note and keywords (en, zh), and the set note in SettingField |
+| Settings messages | 4,800 | 5,299 | 4.8 → 5.3 KB | The same strings |
+| Settings upload watch part | 25,220 | 25,327 | 25.22 → 25.33 KB | SettingField's set note |
+| Settings Notifications, Insights, Language, Logging and Integrations screens | 45,870 / 45,660 / 45,430 / 45,060 / 45,040 | 45,982 / 45,775 / 45,539 / 45,169 / 45,150 | 45.99 / 45.78 / 45.54 / 45.17 / 45.15 KB | SettingField's set note |
+| Insights overview | 48,510 | 49,103 | 48.512 → 49.11 KB | The VPN-down line, six reasons (en, zh) and `vpn.ts` |
+| Insights stage pages | 30,850 | 30,856 | 30.85 → 30.86 KB | Shared-chunk drift |
+| Wizard steps | 55,450 | 55,542 | 55.488 → 55.55 KB | SettingField's set note |
