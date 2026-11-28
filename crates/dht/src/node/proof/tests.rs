@@ -1178,7 +1178,13 @@ async fn a_spilled_cooldown_is_restored_and_the_next_run_samples_at_once() {
         let mut r = Run::boot(&d, &c, true);
         advance(horizon()).await;
         r.tick();
-        r.sampler = Sampler::split_with_capacity(if spill { 1 } else { 2 });
+        // The spill filter's keys are pinned (X-flake-trio). Under random
+        // keys (the build without `testing` seams), addr(3) shares addr(1)'s
+        // /24, so its blocks and key byte, and the filter matches it on 12
+        // hashed bits: a 1-in-4,096 false positive that failed "others are
+        // free" below. These keys place the two apart, so the check is exact.
+        r.sampler = Sampler::split_with_capacity(if spill { 1 } else { 2 })
+            .with_spill_keys([7, 11], Instant::now());
         let t0 = Instant::now();
         r.sampled(addr(1), 1, Duration::from_secs(3600));
         // With one place, this moves addr(1)'s cooldown to the filter.
