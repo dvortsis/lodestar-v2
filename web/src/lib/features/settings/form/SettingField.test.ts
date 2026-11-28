@@ -135,18 +135,22 @@ describe('SettingField', () => {
 		expect(described.map((id) => document.getElementById(id)?.textContent)).toContain('seconds');
 	});
 
-	it('shows a set note only while the field holds a value', async () => {
+	it('adds a set note to the help only while the field holds a value, read with the control', async () => {
 		show('crawler.interface');
-		expect(screen.getByLabelText('VPN interface')).toBeTruthy();
-		expect(screen.queryByTestId('field-set-note')).toBeNull();
-		form.set('crawler.interface', 'wg0');
-		const note = await screen.findByTestId('field-set-note');
-		expect(note.textContent).toContain("The torrent cache and other sources don't use this");
-		// Read with the field, not only shown under it.
 		const input = screen.getByLabelText('VPN interface');
-		expect(input.getAttribute('aria-describedby')!.split(' ')).toContain(note.id);
+		const described = () =>
+			input
+				.getAttribute('aria-describedby')!
+				.split(' ')
+				.map((id) => document.getElementById(id)?.textContent ?? '')
+				.join(' ');
+		const note = "The torrent cache and other sources don't use this";
+		expect(described()).toContain('Limit crawling to one network interface');
+		expect(described()).not.toContain(note);
+		form.set('crawler.interface', 'wg0');
+		await waitFor(() => expect(described()).toContain(note));
 		form.set('crawler.interface', '');
-		await waitFor(() => expect(screen.queryByTestId('field-set-note')).toBeNull());
+		await waitFor(() => expect(described()).not.toContain(note));
 	});
 
 	it('anchors the field for #section.field deep links', () => {

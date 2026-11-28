@@ -34,14 +34,15 @@
 	const f = $derived(form.field(key));
 	const spec = $derived(f.spec);
 	const label = $derived(fieldLabel(spec));
-	const help = $derived(fieldHelp(spec));
+	// The set note (what a setting doesn't cover) joins the help while it holds a value, so it's
+	// read with the control like the rest of the help.
 	const setNote = $derived(fieldSetNote(key, f.value));
+	const help = $derived(setNote ? `${fieldHelp(spec) ?? ''} ${setNote}`.trim() : fieldHelp(spec));
 	const choice = $derived(widgetFor(spec));
 	// A toggle carries its own label (the `Toggle` primitive); the header keeps marker and menu.
 	const ownLabel = $derived('builtin' in choice && choice.builtin === 'toggle');
 	const uid = $props.id();
 	const labelId = `${uid}-label`;
-	const setNoteId = `${uid}-set-note`;
 
 	// Automatic (`x-auto`): on stages the sentinel; off shows the control. `manual` keeps the
 	// control open while its value happens to equal the sentinel (an empty text, a typed 0).
@@ -189,13 +190,7 @@
 					</IconButton>
 				{/if}
 			</div>
-			{@const controlProps = {
-				...cp,
-				'aria-labelledby': ownLabel ? undefined : labelId,
-				// The set note (what the setting doesn't cover) is read with the field.
-				'aria-describedby':
-					[cp['aria-describedby'], setNote ? setNoteId : ''].filter(Boolean).join(' ') || undefined
-			}}
+			{@const controlProps = { ...cp, 'aria-labelledby': ownLabel ? undefined : labelId }}
 			<div class="flex flex-col gap-2" data-control>
 				{#if hasAuto}
 					<div class="flex flex-wrap items-center gap-3">
@@ -242,13 +237,6 @@
 
 	{#if f.conflict && Edit.part}
 		<Edit.part.FieldConflict {form} {key} />
-	{/if}
-
-	{#if setNote}
-		<p id={setNoteId} class="flex items-center gap-1 text-small" data-testid="field-set-note">
-			<IconInfo class="size-(--icon-size-row) shrink-0 text-info" aria-hidden="true" />
-			{setNote}
-		</p>
 	{/if}
 
 	{#if f.note}

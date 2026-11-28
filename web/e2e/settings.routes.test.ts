@@ -290,11 +290,11 @@ test('the VPN interface explains what it covers, and shows the server refusing a
 	await expect(input).toHaveValue('');
 	await expect(page.getByText(/If it goes down, crawling pauses/)).toBeVisible();
 	await expect(page.getByText(/Not available on Windows yet\./)).toBeVisible();
-	await expect(page.getByTestId('field-set-note')).toHaveCount(0);
+	const note =
+		"The torrent cache and other sources don't use this: each has its own network setting in Sources.";
+	await expect(page.getByText(note)).toHaveCount(0);
 	await input.fill('wg0');
-	await expect(page.getByTestId('field-set-note')).toHaveText(
-		"The torrent cache and other sources don't use this: each has its own network setting in Sources."
-	);
+	await expect(input).toHaveAccessibleDescription(new RegExp(note.slice(0, 40)));
 	await page.getByRole('button', { name: 'Save changes', exact: true }).click();
 	await expect(
 		page.getByTestId('error-summary').getByRole('link', { name: /Leave it empty/ })

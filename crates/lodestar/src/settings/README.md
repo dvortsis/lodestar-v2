@@ -56,7 +56,7 @@ A later slice adds:
    - `check`: any validation beyond type and bounds. It runs on the section the whole patch makes, so it may compare fields.
    - `check_config`: a save's check against the configuration the server started from, for a rule spanning a value no section holds (`crawler.interface` against `config.toml`'s `dht.bind` addresses). Runs after `check`, on saves only.
    - `.fail_closed(poison)` on a field whose absence is unsafe (`crawler.interface`): a saved value that fails its check at load is kept and applied instead of skipped, so the start fails on the config's own check rather than run without it. A value not of the field's type (not JSON, a number for a string) is replaced by `poison`, a value the config's check always refuses.
-   - A field may have a `settings.<section>.<field>.set_note` message: the form shows it under the field only while its value isn't empty or off (what `crawler.interface` doesn't cover).
+   - A field may have a `settings.<section>.<field>.set_note` message: the form adds it to the field's help only while its value isn't empty or off (what `crawler.interface` doesn't cover).
    - `CONFIRMATIONS` / `confirm`: patch keys that aren't fields but confirm a change (`content`'s `confirm_adult`), checked against the whole patch after the fields' own checks and never saved. `if_revision` is reserved in every section, and so are the section names `preview`, `test`, `export` and `import` (the API's own routes).
    - `preview`: estimates (`sockets`, `url`, `memory_mib`…) and warnings for the fields marked `.preview()`.
    - Mark enum fields `#[schema(inline)]` and leave them undocumented, so the schema has no `$ref` (forms can't follow one) and no `oneOf` wrapper.

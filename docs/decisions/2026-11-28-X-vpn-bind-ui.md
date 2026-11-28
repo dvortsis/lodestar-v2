@@ -24,8 +24,8 @@ Slice B of X-vpn-bind (`2026-11-28-X-vpn-bind.md`, #1167). Owner §2.85 (D8): th
 ## What it doesn't cover (brief step 4)
 - **A note shows only while a value is set:** "The torrent cache and other sources don't use this: each has its own network setting in Sources." This is the security review's info finding on slice A's "Not crawl traffic" list.
   - The torrent cache is itself a source plugin (`sources.config.torrent_cache`, `torrent_cache.rs`), and its traffic goes through its own network setting in Sources (SRC-5). So the sentence is true for both (runner, after the self-review; the earlier "Set each source's own route" read as if the cache had none).
-  - The note is in the field's `aria-describedby`, so it's read with the field. The existing field note (`f.note`, the merge's "locked" note) isn't, which is the same gap: a follow-up for the runner to queue.
-- It's a message convention, not a schema key: `settings.<section>.<field>.set_note`, shown under any field whose value isn't empty or off (`fieldSetNote`). No other field has one.
+  - The note joins the field's help while a value is set, so it's read with the control through the help's `aria-describedby` (runner, after the self-review). A separate described-by id cost about 80 B on every settings screen; this costs less than the earlier separate line did. The existing field note (`f.note`, the merge's "locked" note) isn't described by its control, which is the same gap: a follow-up for the runner to queue.
+- It's a message convention, not a schema key: `settings.<section>.<field>.set_note`, added to the help of any field whose value isn't empty or off (`fieldSetNote`). No other field has one.
 - **The remote-worker limit isn't in the help** (runner, Q3). Fields have no Learn more, so it's left to D-vpn-guide; the worker's own start error already says why.
 
 ## "VPN down" (glossary `vpn_down`)
