@@ -33,6 +33,13 @@ The runner wrote this note and keeps it current. It's separate from `HANDOVER.md
 7. **Docs:** D-search-rescue-guide, then the Alerts guide chapter (from X-help). Sonnet, docs, using the `user-docs` skill.
 8. **The post-D1 M8 slices,** as their deps merge (see `runner/slices.yaml`): M8-DR-a, M8-POL, M8-PURGE, M8-DOC-*. The runner keeps the M8-SEC-* security reviews.
 
+## How a Duet slice says it's ready
+Duet's build threads can't message the runner. runner-state stays single-writer (the runner), so they signal on the PR itself:
+1. When the PR is green and self-reviewed, the build thread posts a PR comment whose first line is exactly `ready <full 40-character sha>`, and nothing else on that line. Follow the steward skill for the rest of the comment.
+2. The runner checks every hour: it lists open PRs on `slice/<id>` branches for Duet-owned slots, subscribes to them, and reads their newest comments. It also wakes on any new comment on a subscribed PR.
+3. The runner answers on the PR: review findings, or "merged". A build thread waits for that answer rather than asking again.
+4. A step-0 question (scope, a size raise, a refinement of an owner decision) goes the same way, as a PR comment (open a draft PR early if needed) whose first line is `runner question:`. If there's no PR yet, the bookkeeping thread relays the question through the Duet chat that sent the split. The runner answers on the PR, or to that chat.
+
 ## Rules Duet follows (the same as the runner's)
 - **Merging.** Only the runner merges (CLAUDE.md, owner §2.22). A Duet slice drives its PR with `.claude/skills/steward/SKILL.md` and sends the runner `ready <PR> <full sha>`. The runner then:
   - runs a fresh Opus review, plus `/security-review` where the work is security-sensitive (any untrusted-input parser, an on-disk format, auth, network policy, `ci.yml`, `.github/scripts/`);
