@@ -1566,7 +1566,7 @@ export default [
 	// keeps a focused row active through a new resetKey (the list's side of #1115's table fix).
 	// X-import-verified-no (runner §2.26): 35.10 → 35.39 KB, measured 35,390 B (+290 B): the Imported badge and its help.
 	// X-row-rail (runner §2.26, 2026-11-28): 35.39 KB → 35,584 B, measured 35,547 B (+0.16 kB: the row chunk), rounded up to 64 B.
-	routeEntry('Alert route (own JS + CSS)', alertView, '35584 B'),
+	routeEntry('Alert route (own JS + CSS)', alertView, '35.63 KB'),
 	routeEntry(
 		'Settings overview (own JS + CSS)',
 		own('/settings', { onDemand: [...settingsFirstView, ...settingsAbout] }),
@@ -1992,7 +1992,7 @@ export default [
 	// shared message barrel and chunk names moved; Settings and Welcome moved by +9 and −2 B too).
 	// X-detail-attributes-ui (runner §2.26): 15.71 KB → 15,744 B, measured 15,718 B (+13 B, the message barrel); rounded up to 64 B.
 	// X-row-rail (runner §2.26, 2026-11-28): 15,744 → 15,808 B, measured 15,748 B (+4 B), rounded up to 64 B.
-	routeEntry('/t/[hash] route (own JS + CSS)', torrentView, '15808 B'),
+	routeEntry('/t/[hash] route (own JS + CSS)', torrentView, '15.84 KB'),
 	entry(
 		'Detail sections (on demand)',
 		[
