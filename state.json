@@ -1,6 +1,6 @@
 {
   "runner_session": "session_01EYhgh4JX3AmHzKXPjYCoUg",
-  "updated_at": "2026-11-28T21:38:49Z",
+  "updated_at": "2026-11-28T21:45:57Z",
   "launches": {
     "date": "2026-10-22",
     "count": 45
@@ -11074,7 +11074,7 @@
     }
   ],
   "limits": {
-    "phase_total": 4,
+    "phase_total": 6,
     "note": "owner §2.36 (2026-11-04): up to 12 slots; cut to 4 at 2026-11-06T00:00Z by trig_01RJzwL47gE81BrRv2vR2cx4 (running ones finish). §2.33 auto-approve best-practice decisions. Owner 2026-11-05 ~01:20Z: memory/performance and soak r5 first; keep other slots busy with work that does not compete. The 2026-11-02 two-slot cut and launch pause are superseded. Owner 2026-11-05 ~02:45Z (§2.41): until 2026-11-06T00:00Z, launch the next ready slice whenever a slot is free (critical path, then unlocks); a slot stays empty only for a recorded reason (status idle, reason in doing); hourly check from the dashboard session.",
     "source": "owner §2.59 2026-11-12T06:03Z: \"Reduce max sessions to 8. Allow sessions to finish.\" (replaces §2.56 12)",
     "rule_2_59": "9 active at the time: none stopped; each finishes its slice incl. review rounds; no launch and no follow-on slice while >= 8 active; finished slots are removed until <= 8.",
@@ -11160,10 +11160,15 @@
     {
       "at": "2026-11-28T19:29:15Z",
       "text": "Owner answers in the runner session: (A) D1 scope list approved as proposed (move OUT-1/3, UN-3/4, IRC-2/3, SRC-3b, ENR-13b, G-v07-scale and all 19 unmerged v0.8 slices to 1.1; keep WK-12/13/16/19/WK-G, Track Q, M8, RX-2; Track U becomes fill, unfinished at the cut moves to 1.1; rewire M8 and R-v1-cut deps; fold G-v07 safety checks into G-v1-audits; M6 manual installs on the 1.0 RC). (B) v0.5.2 is not published as a public release: 'We can wait until a major version' (next public release is 1.0). Also: the recurring review updates the roadmap dashboard's plan and estimates."
+    },
+    {
+      "at": "2026-11-28T21:44Z",
+      "via": "Duet chat card the owner allowed",
+      "text": "Claude Duet takes over four slices as the runner's wrap up, until the runner runs 2 and Duet runs 4; don't refill, hand the slot to Duet; record Duet-owned in runner-state with the next brief; Duet keeps the night rule; put other guidance in the handover note."
     }
   ],
   "slots": {
-    "updated": "2026-11-28T21:38:49Z",
+    "updated": "2026-11-28T21:45:57Z",
     "items": [
       {
         "slot": 1,
@@ -11215,7 +11220,14 @@
       }
     ],
     "compacted": "2026-11-15T05:18Z: owner asked (via the dashboard session) to reorganize; 26 archived/retired/idle rows dropped, active rows renumbered 1-4 (old 7->1, 15->2, 30->3, 32->4). Cloud-testing and the Fable slot are tracked in `extra`, not here (slices.yaml limits.extra_shared).",
-    "stand_in": "From 2026-11-24T06:19Z the owner's Claude Duet chat does the runner's work while the runner session is paused to save credit (owner: 'behave as the runner does'). One thread session per build slot claims and frees its own slot; a bookkeeping thread keeps state and the dashboard current. Slots stay at 4 (owner 06:26Z: 'You can leave it at 4 slots'). Ended 2026-11-27: the owner resumed the runner (owner-decisions §2.84, PR #1130); the stand-in stays paused."
+    "stand_in": "From 2026-11-24T06:19Z the owner's Claude Duet chat does the runner's work while the runner session is paused to save credit (owner: 'behave as the runner does'). One thread session per build slot claims and frees its own slot; a bookkeeping thread keeps state and the dashboard current. Slots stay at 4 (owner 06:26Z: 'You can leave it at 4 slots'). Ended 2026-11-27: the owner resumed the runner (owner-decisions §2.84, PR #1130); the stand-in stays paused.",
+    "split": {
+      "rule": "owner 2026-11-28T21:44Z (via Duet chat, owner-allowed): Duet takes over four slots as runner slices wrap up, until runner runs 2 and Duet runs 4. Runner does not refill a freed slot until at 2; it marks it owner:duet and writes the next brief. Note: DUET-SLOTS.md.",
+      "runner_target": 2,
+      "duet_target": 4,
+      "handed": [],
+      "since": "2026-11-28T21:45:57Z"
+    }
   },
   "soak_notes_r4": "h16.77 provisional fit 12.88 MiB/h [10.95,14.81] (h12-16.7, incomplete). Likely FAIL. Step up to 418-471 MiB band; collector CPU/h rising with corpus; mmap cache bounded. X-merge-policy prioritised; rc.4 path if fail.",
   "owner_actions": [

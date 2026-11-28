@@ -1,0 +1,67 @@
+# Duet slots: handover note from the runner
+
+The runner wrote this note and keeps it current. It's separate from `HANDOVER.md`: the runner is **not** paused, so the watchdog keeps running. Don't create `HANDOVER.md`.
+
+## The split (owner, 2026-11-28T21:44Z)
+"Claude Duet (his main chat) takes over four slices as yours wrap up, until you're running 2 and Duet runs 4."
+
+- **Six build slots in total** (`runner/slices.yaml` `limits.phase_total` 6, owner-decisions §2.91).
+- **The runner doesn't refill a freed slot until it is down to 2.** It hands the freed slot to Duet instead.
+- **For each slot handed over:**
+  - state.json `slots.items` gets `"owner": "duet"`;
+  - the runner writes the next slice's brief to `briefs/<id>.md`;
+  - the runner adds a line under "Handed over" below.
+- **Duet's bookkeeping thread** reads state.json and this note, launches the slice, and fills in the slot's `agent`, `doing` and `since`. When Duet's slice finishes, Duet refills its own slot from "Duet's queue" below, or asks the runner for a brief.
+- **The runner keeps 2 slots** for the critical-path core work, listed under "Runner's slots".
+
+## Handed over
+| Slot | When (UTC) | Slice | Brief | Notes |
+|---|---|---|---|---|
+| (none yet) | | | | |
+
+## Runner's slots (2, once the split is reached)
+1. X-wk12-rail-full, starting right after WK-12 (#1190) merges. Then WK-13, which waits for it.
+2. X-vpn-bind-win (Windows `unsafe`, §2.90), starting after X-vpn-bind-ui (#1191) merges. Then the core M8-SEC slices.
+
+## Duet's queue (in order; the runner writes each brief before the hand-over)
+1. **M8-REL-2:** only after X-ci-test-shard (#1189) merges, since both edit `ci.yml`. Any PR touching `ci.yml` or `.github/scripts/` needs a runner `/security-review`.
+2. **X-flake-adult-visibility:** `adult_visibility::the_hidden_count_never_counts_adult_while_it_is_hidden` flaked once under load and passed 5 of 5 on re-run. Fixed once (CLAUDE.md); Opus, core (search).
+3. **X-hidden-count-drawer-wrap:** Sonnet, UI, fill work (Track U, D1). It's in `runner/slices.yaml`.
+4. **X-shell-home-help-link:** X-shell-home's empty state links to /help, lazily, with no cost on the Search route (from X-help's ruling B). Sonnet, UI.
+5. **X-field-note-describedby:** the existing settings `f.note` isn't in the input's `aria-describedby` (from X-vpn-bind-ui). Sonnet, UI.
+6. **The test-timing follow-ups from #1184:** preload `ActionsMenu.svelte` in both DetailActions specs, and replace `files/build.test.ts`'s under-a-second assert with a condition wait. Sonnet, test scaffolding.
+7. **Docs:** D-search-rescue-guide, then the Alerts guide chapter (from X-help). Sonnet, docs, using the `user-docs` skill.
+8. **The post-D1 M8 slices,** as their deps merge (see `runner/slices.yaml`): M8-DR-a, M8-POL, M8-PURGE, M8-DOC-*. The runner keeps the M8-SEC-* security reviews.
+
+## Rules Duet follows (the same as the runner's)
+- **Merging.** Only the runner merges (CLAUDE.md, owner §2.22). A Duet slice drives its PR with `.claude/skills/steward/SKILL.md` and sends the runner `ready <PR> <full sha>`. The runner then:
+  - runs a fresh Opus review, plus `/security-review` where the work is security-sensitive (any untrusted-input parser, an on-disk format, auth, network policy, `ci.yml`, `.github/scripts/`);
+  - checks that ci-ok, web-ok and e2e-ok are green on the newest head, with no merge-tree conflict;
+  - merges with a merge commit, `expectedHeadSha`, and the title "Merge #N: <exact title>".
+- **Slices.**
+  - The branch is `slice/<id>` and the PR title is exactly `<id>: <title>`. Two running slices never overlap `owns`.
+  - **Models:** core work (bencode, KRPC, metainfo, storage, DHT, peer protocol, search, concurrency, untrusted input) is Opus only; UI, docs and CI use Sonnet (CLAUDE.md).
+  - Sessions run in Auto mode, never Plan.
+  - Push once per round of fixes.
+  - No fixed sleeps in tests: condition waits have deadlines of at least 10 s.
+  - Never skip a test.
+- **Runner's calls.**
+  - Size-limit raises, scope changes and refinements of owner decisions go to the runner at step 0, or when they come up.
+  - The runner's standing size rule (§2.26): measured, rounded up to the entry's step, at most +64 B.
+  - Search's first load is held tight: no first-load growth without a runner ruling.
+- **The night rule (owner §2.89):** no CPU load tests 06:00Z–15:00Z (05:00Z–14:00Z from 2027-03-14T09:00Z to 2027-11-07T08:00Z). Soaks may run any time.
+- **Host-run holds.**
+  - Never touch the owner's soak host, Windows host or Unraid box.
+  - The X-test-vm Aggressive screen is barred at night and during every measured window: the rehearsal, CR-R1 days 1 and 2 (from 2026-11-29T06:00:52Z at the earliest), and the drills.
+  - **The crawler run path stays with the runner:** the rehearsal (pinned image in state.json `crawler.rehearsal_image`), CR-R1, CR-COMB and G-v06-crawler.
+- **Hygiene in everything written to the repo or runner-state:**
+  - no model identifiers;
+  - no emails;
+  - no 12-digit numbers other than 111122223333 and 999988887777;
+  - no CI, job, run or comment ids;
+  - no IPs other than loopback or documentation ranges;
+  - no host paths;
+  - times in UTC with `Z`;
+  - no AWS or cloud calls.
+- **Security detail.** Unfixed security findings are named only by id, severity and surface, never with detail, on any branch.
+- **Coordination.** Messages between sessions say who decided, give numbered steps, and ask for a reply when one is needed. A refused action is never routed through another session. Leave these alone: #632, #920, #821 and the agent-mailbox branch.
