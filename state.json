@@ -1,6 +1,6 @@
 {
   "runner_session": "session_01EYhgh4JX3AmHzKXPjYCoUg",
-  "updated_at": "2026-11-28T21:47:10Z",
+  "updated_at": "2026-11-28T22:02:51Z",
   "launches": {
     "date": "2026-10-22",
     "count": 45
@@ -11168,7 +11168,7 @@
     }
   ],
   "slots": {
-    "updated": "2026-11-28T21:45:57Z",
+    "updated": "2026-11-28T22:02:51Z",
     "items": [
       {
         "slot": 1,
@@ -11204,11 +11204,12 @@
       },
       {
         "slot": 5,
-        "slice": "X-ci-test-shard",
+        "slice": "M8-REL-2",
         "role": "build",
-        "agent": "session_01MMjhnCaX9NvW9ERGxQKgiX",
-        "doing": "#1189 CI run 2",
-        "since": "2026-11-28T18:01:42Z"
+        "agent": null,
+        "doing": "handed to Duet: brief at briefs/M8-REL-2.md; Duet's bookkeeping thread launches it",
+        "since": "2026-11-28T22:02:51Z",
+        "owner": "duet"
       },
       {
         "slot": 6,
@@ -11225,7 +11226,14 @@
       "rule": "owner 2026-11-28T21:44Z (via Duet chat, owner-allowed): Duet takes over four slots as runner slices wrap up, until runner runs 2 and Duet runs 4. Runner does not refill a freed slot until at 2; it marks it owner:duet and writes the next brief. Note: DUET-SLOTS.md.",
       "runner_target": 2,
       "duet_target": 4,
-      "handed": [],
+      "handed": [
+        {
+          "slot": 5,
+          "at": "2026-11-28T22:02:51Z",
+          "freed_by": "X-ci-test-shard (#1189 merged 3fb5eed3)",
+          "slice": "M8-REL-2"
+        }
+      ],
       "since": "2026-11-28T21:45:57Z"
     }
   },

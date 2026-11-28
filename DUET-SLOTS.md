@@ -17,14 +17,14 @@ The runner wrote this note and keeps it current. It's separate from `HANDOVER.md
 ## Handed over
 | Slot | When (UTC) | Slice | Brief | Notes |
 |---|---|---|---|---|
-| (none yet) | | | | |
+| 5 | 2026-11-28T22:02:51Z | M8-REL-2 | `briefs/M8-REL-2.md` | freed by X-ci-test-shard (#1189 merged). All deps met: M8-REL-1 merged, v051-soak-verdict and owner-m8-q2 met. Step 0 first. |
 
 ## Runner's slots (2, once the split is reached)
 1. X-wk12-rail-full, starting right after WK-12 (#1190) merges. Then WK-13, which waits for it.
 2. X-vpn-bind-win (Windows `unsafe`, §2.90), starting after X-vpn-bind-ui (#1191) merges. Then the core M8-SEC slices.
 
 ## Duet's queue (in order; the runner writes each brief before the hand-over)
-1. **M8-REL-2:** only after X-ci-test-shard (#1189) merges, since both edit `ci.yml`. Any PR touching `ci.yml` or `.github/scripts/` needs a runner `/security-review`.
+1. ~~M8-REL-2~~ handed over in slot 5. Any PR touching `ci.yml` or `.github/scripts/` needs a runner `/security-review`.
 2. **X-flake-adult-visibility:** `adult_visibility::the_hidden_count_never_counts_adult_while_it_is_hidden` flaked once under load and passed 5 of 5 on re-run. Fixed once (CLAUDE.md); Opus, core (search).
 3. **X-hidden-count-drawer-wrap:** Sonnet, UI, fill work (Track U, D1). It's in `runner/slices.yaml`.
 4. **X-shell-home-help-link:** X-shell-home's empty state links to /help, lazily, with no cost on the Search route (from X-help's ruling B). Sonnet, UI.
