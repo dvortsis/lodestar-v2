@@ -22,7 +22,9 @@ Slice B of X-vpn-bind (`2026-11-28-X-vpn-bind.md`, #1167). Owner §2.85 (D8): th
   - The overview refetches `GET /crawler` when the stream's hold changes, not on every held frame: the frame's `paused` is the pause applied, and `GET /crawler`'s is the person's own (self-review).
 
 ## What it doesn't cover (brief step 4)
-- **A note shows only while a value is set:** "The torrent cache and source plugins don't use this. Set each source's own route in Sources." This is the security review's info finding on slice A's "Not crawl traffic" list.
+- **A note shows only while a value is set:** "The torrent cache and other sources don't use this: each has its own network setting in Sources." This is the security review's info finding on slice A's "Not crawl traffic" list.
+  - The torrent cache is itself a source plugin (`sources.config.torrent_cache`, `torrent_cache.rs`), and its traffic goes through its own network setting in Sources (SRC-5). So the sentence is true for both (runner, after the self-review; the earlier "Set each source's own route" read as if the cache had none).
+  - The note is in the field's `aria-describedby`, so it's read with the field. The existing field note (`f.note`, the merge's "locked" note) isn't, which is the same gap: a follow-up for the runner to queue.
 - It's a message convention, not a schema key: `settings.<section>.<field>.set_note`, shown under any field whose value isn't empty or off (`fieldSetNote`). No other field has one.
 - **The remote-worker limit isn't in the help** (runner, Q3). Fields have no Learn more, so it's left to D-vpn-guide; the worker's own start error already says why.
 
@@ -54,7 +56,7 @@ Measured with `npm run size:ci` on main at 02c5949f and on this branch, in gzip 
 | Settings messages | 4,800 | 5,299 | 4.8 → 5.3 KB | The same strings |
 | Settings upload watch part | 25,220 | 25,327 | 25.22 → 25.33 KB | SettingField's set note |
 | Settings Notifications, Insights, Language, Logging and Integrations screens | 45,870 / 45,660 / 45,430 / 45,060 / 45,040 | 45,982 / 45,775 / 45,539 / 45,169 / 45,150 | 45.99 / 45.78 / 45.54 / 45.17 / 45.15 KB | SettingField's set note |
-| Insights overview | 48,510 | 49,103 | 48.512 → 49.11 KB | The VPN-down line, six reasons (en, zh) and `vpn.ts` |
+| Insights overview | 48,510 | 49,244 | 48.512 → 49.25 KB | The VPN-down line, six reasons (en, zh) and `vpn.ts` (49,103 B, 49.11 KB); then the VPN-down health sentence and stale banner (en, zh) and the hold-aware refetch, from the self-review. Flagged grant (runner) |
 | Insights stage pages | 30,850 | 30,856 | 30.85 → 30.86 KB | Shared-chunk drift |
 | Wizard steps | 55,450 | 55,542 | 55.488 → 55.55 KB | SettingField's set note |
 | Search results (lazy) | 44,404 | 44,418 | 44,416 → 44,480 B | `pillState`'s vpn_down branch in `shell/status.ts`, which this chunk carries; rounded up to the entry's 64 B step. Flagged grant (runner, after #1181 merged) |

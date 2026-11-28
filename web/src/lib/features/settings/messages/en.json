@@ -128,7 +128,7 @@
 	"settings_crawler_paused_help": "Pause new crawler work.",
 	"settings_crawler_interface_label": "VPN interface",
 	"settings_crawler_interface_help": "Limit crawling to one network interface, such as your VPN's (wg0, tun0). If it goes down, crawling pauses instead of using your normal connection. Leave empty to use any connection. Not available on Windows yet.",
-	"settings_crawler_interface_set_note": "The torrent cache and source plugins don't use this. Set each source's own route in Sources.",
+	"settings_crawler_interface_set_note": "The torrent cache and other sources don't use this: each has its own network setting in Sources.",
 	"settings_crawler_interface_keywords": "vpn network interface wireguard openvpn tun wg0 leak",
 	"settings_transport_utp_label": "uTP (not active yet)",
 	"settings_transport_utp_help": "Fetch metadata over uTP (BEP 29) as well as TCP. Not active yet: uTP has no effect until a later release, so changing this only changes what is saved.",

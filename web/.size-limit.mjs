@@ -2046,8 +2046,9 @@ export default [
 		'Insights overview (own JS + CSS)',
 		own('/insights', { onDemand: [/uplot/i, /insights\/print\/PrintReport/, /privacy\/door/] }),
 		// X-vpn-bind-ui (runner §2.26): 48.512 → 49.11 KB, measured 49,103 B: the VPN-down line and its
-		// six plain reasons (en and zh) and `vpn.ts`.
-		'49.11 KB'
+		// six plain reasons (en and zh) and `vpn.ts`. Then 49.11 → 49.25 KB (flagged), measured 49,244 B:
+		// the VPN-down health sentence and stale banner (en and zh) and the hold-aware refetch.
+		'49.25 KB'
 	),
 	entry(
 		'Insights stage charts (uPlot, on demand)',

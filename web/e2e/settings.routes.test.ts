@@ -293,7 +293,7 @@ test('the VPN interface explains what it covers, and shows the server refusing a
 	await expect(page.getByTestId('field-set-note')).toHaveCount(0);
 	await input.fill('wg0');
 	await expect(page.getByTestId('field-set-note')).toHaveText(
-		"The torrent cache and source plugins don't use this. Set each source's own route in Sources."
+		"The torrent cache and other sources don't use this: each has its own network setting in Sources."
 	);
 	await page.getByRole('button', { name: 'Save changes', exact: true }).click();
 	await expect(

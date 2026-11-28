@@ -141,7 +141,10 @@ describe('SettingField', () => {
 		expect(screen.queryByTestId('field-set-note')).toBeNull();
 		form.set('crawler.interface', 'wg0');
 		const note = await screen.findByTestId('field-set-note');
-		expect(note.textContent).toContain("The torrent cache and source plugins don't use this.");
+		expect(note.textContent).toContain("The torrent cache and other sources don't use this");
+		// Read with the field, not only shown under it.
+		const input = screen.getByLabelText('VPN interface');
+		expect(input.getAttribute('aria-describedby')!.split(' ')).toContain(note.id);
 		form.set('crawler.interface', '');
 		await waitFor(() => expect(screen.queryByTestId('field-set-note')).toBeNull());
 	});

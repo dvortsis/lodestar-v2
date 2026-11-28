@@ -42,7 +42,7 @@
 	"settings_crawler_paused_help": "暂停新的爬取工作。",
 	"settings_crawler_interface_label": "VPN 网络接口",
 	"settings_crawler_interface_help": "只通过一个网络接口（例如 VPN 的 wg0、tun0）进行爬取。接口断开时，爬取会暂停，而不会改用普通连接。留空则使用任意连接。暂不支持 Windows。",
-	"settings_crawler_interface_set_note": "种子缓存和来源插件不使用此设置。请在“来源”中为每个来源设置其网络路由。",
+	"settings_crawler_interface_set_note": "种子缓存和其他来源不使用此设置：每个来源在“来源”中都有自己的网络设置。",
 	"settings_crawler_interface_keywords": "vpn 网络 接口 network interface wireguard openvpn tun wg0 泄露",
 	"settings_transport_utp_label": "uTP（尚未生效）",
 	"settings_transport_utp_help": "除 TCP 外，也通过 uTP（BEP 29）获取元数据。尚未生效：在后续版本之前 uTP 不起作用，更改此项只会改变已保存的设置。",
