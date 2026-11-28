@@ -772,6 +772,21 @@ impl Store {
         if !batch.prepared_by.is_empty() && batch.prepared_by.len() != batch.prepared.len() {
             return Err(Error::Invalid("prepared_by must match prepared"));
         }
+        // A remote worker's row always records its worker (WK-12), so
+        // purge-by-worker reaches every one and the unattributed purge's
+        // single pass stays complete: nothing after V17 may write a
+        // remote row without it.
+        if batch
+            .torrents
+            .iter()
+            .any(|t| t.extra_flags & flags::REMOTE_UNVERIFIED != 0)
+        {
+            return Err(Error::Invalid("a remote row needs its worker"));
+        }
+        for (i, pt) in batch.prepared.iter().enumerate() {
+            let by = batch.prepared_by.get(i).copied().unwrap_or(0);
+            workers::check_attributed(pt, by)?;
+        }
         let tx = begin_write(conn)?;
         // Disabled and purged sources' bits are never written (SRC-14b):
         // read once, in the write's transaction, so a purge (which

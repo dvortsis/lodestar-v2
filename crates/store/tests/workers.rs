@@ -303,6 +303,109 @@ fn a_step_never_passes_the_cap() {
     assert_eq!((second.deleted.len(), second.done), (3, true));
 }
 
+/// The rail under both purges (runner, #1190 review): a remote worker's
+/// record without its worker is refused before anything is written,
+/// through the batch write (prepared or import rows) and promotion alike,
+/// so no row after V17 escapes purge-by-worker or the unattributed
+/// purge's single pass.
+#[test]
+fn a_remote_row_without_its_worker_is_refused() {
+    let mut store = mem();
+    let src = dht(&mut store);
+    let (a, b) = (prepared(&store, "a"), prepared(&store, "b"));
+    let remote = |p| PreparedTorrent {
+        extra_flags: flags::REMOTE_UNVERIFIED,
+        ..pt(p, src)
+    };
+    for by in [&[][..], &[0, 7][..]] {
+        let err = store
+            .write(&WriteBatch {
+                prepared: &[remote(&a), pt(&b, src)],
+                prepared_by: by,
+                ..WriteBatch::default()
+            })
+            .unwrap_err();
+        assert!(matches!(err, Error::Invalid(_)), "{by:?}: {err:?}");
+    }
+    // The bit from the dict counts the same as the commit's.
+    let mut flagged = prepared(&store, "c");
+    flagged.flags |= flags::REMOTE_UNVERIFIED;
+    let err = store
+        .write(&WriteBatch {
+            prepared: &[pt(&flagged, src)],
+            ..WriteBatch::default()
+        })
+        .unwrap_err();
+    assert!(matches!(err, Error::Invalid(_)), "{err:?}");
+    // An import row can't name a worker at all.
+    let raw = info_bytes("d", 0);
+    let info = Info::parse(&raw).unwrap();
+    let err = store
+        .insert(&[NewTorrent {
+            info: &info,
+            raw_info: Some(&raw),
+            discovered_at: T,
+            metadata_at: T,
+            extra_flags: flags::REMOTE_UNVERIFIED,
+            source: src,
+        }])
+        .unwrap_err();
+    assert!(matches!(err, Error::Invalid(_)), "{err:?}");
+    assert_eq!(count(&store, "SELECT count(*) FROM torrents"), 0);
+    // Promotion: refused for worker 0, the item left as it was.
+    let claims = named("A");
+    store
+        .put_unverified(&[NewUnverified {
+            network: Network::Bt,
+            key: &a.info_hash.0,
+            source: src,
+            private_source: false,
+            claims: Some(&claims),
+            at: T,
+        }])
+        .unwrap();
+    let item = store
+        .unverified(Network::Bt, &a.info_hash.0)
+        .unwrap()
+        .unwrap()
+        .id;
+    let err = store.promote(item, &remote(&a), CODES, T).unwrap_err();
+    assert!(matches!(err, Error::Invalid(_)), "{err:?}");
+    let err = store
+        .promote_from(item, &remote(&a), CODES, T, 0)
+        .unwrap_err();
+    assert!(matches!(err, Error::Invalid(_)), "{err:?}");
+    assert!(
+        store
+            .unverified(Network::Bt, &a.info_hash.0)
+            .unwrap()
+            .is_some()
+    );
+    // With its worker, both go through.
+    assert_eq!(
+        store.promote_from(item, &remote(&a), CODES, T, 7).unwrap(),
+        Promoted::Kept(item)
+    );
+    let out = commit_remote(&mut store, &b, src, 7);
+    assert_eq!(store.torrent_worker(out).unwrap(), Some(7));
+    assert_eq!(store.unattributed_remote_torrents().unwrap().torrents, 0);
+}
+
+fn commit_remote(store: &mut Store, p: &Prepared, source: SourceId, worker: u32) -> i64 {
+    store
+        .write(&WriteBatch {
+            prepared: &[PreparedTorrent {
+                extra_flags: flags::REMOTE_UNVERIFIED,
+                ..pt(p, source)
+            }],
+            prepared_by: &[worker],
+            ..WriteBatch::default()
+        })
+        .unwrap()
+        .prepared[0]
+        .id()
+}
+
 /// Ruling 4 (c): the rows a pre-V17 build's workers wrote, with
 /// `REMOTE_UNVERIFIED` and no `torrent_worker` row, are counted and purged
 /// on their own; local rows and attributed remote rows stay.
@@ -327,9 +430,20 @@ fn unattributed_remote_rows_are_purged_alone() {
             .id()
     };
     // As a v0.5.2 coordinator stored them: flagged, no worker recorded.
+    // This build refuses to write such a row, so they're made with SQL.
     let old: Vec<i64> = ps[..5]
         .iter()
-        .map(|p| write(&mut store, p, true, &[]))
+        .map(|p| {
+            let id = write(&mut store, p, false, &[]);
+            store
+                .connection()
+                .execute(
+                    "UPDATE torrents SET flags = flags | ?2 WHERE id = ?1",
+                    [id, flags::REMOTE_UNVERIFIED],
+                )
+                .unwrap();
+            id
+        })
         .collect();
     let attributed: Vec<i64> = ps[5..7]
         .iter()
@@ -562,7 +676,9 @@ fn a_purged_workers_torrents_leave_the_snapshots() {
 /// WK-12's step measurement (runner ruling 6): on a store of 1M torrents
 /// with file lists, how long one purge step of each size holds the write
 /// lock. Run with `cargo test --release -p lodestar-store --test workers
-/// purge_step_time -- --ignored --nocapture`.
+/// purge_step_time -- --ignored --nocapture`. Sizes over
+/// [`MAX_WORKER_PURGE_STEP`] are clamped to it; the decisions file's 2048
+/// and 4096 rows were measured with the cap raised to 4096 for that run.
 #[test]
 #[ignore = "measurement; writes a ~700 MB store"]
 fn purge_step_time() {

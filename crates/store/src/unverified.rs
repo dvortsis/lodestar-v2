@@ -1041,6 +1041,7 @@ impl Store {
         at: i64,
         worker: u32,
     ) -> Result<Promoted> {
+        crate::workers::check_attributed(t, worker)?;
         let p = t.torrent;
         // A usenet item is refused first, with its own error, whatever
         // `t` is; checked again in the transaction below.

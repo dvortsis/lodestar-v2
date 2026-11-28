@@ -89,6 +89,18 @@ pub(crate) fn record(tx: &Connection, id: Option<i64>, worker: u32) -> Result<()
     Ok(())
 }
 
+/// Refuses a remote worker's record (`REMOTE_UNVERIFIED`, from the dict
+/// or the commit) without that worker, before anything is written: every
+/// row a remote worker writes after V17 is attributed, which is what makes
+/// purge-by-worker reach all of them and one pass of
+/// [`Store::purge_unattributed_remote_step`] complete.
+pub(crate) fn check_attributed(t: &crate::PreparedTorrent<'_>, worker: u32) -> Result<()> {
+    if (t.torrent.flags | t.extra_flags) & crate::flags::REMOTE_UNVERIFIED != 0 && worker == 0 {
+        return Err(Error::Invalid("a remote row needs its worker"));
+    }
+    Ok(())
+}
+
 impl Store {
     /// The remote worker whose record wrote torrent `id`'s metadata;
     /// `None` for the built-in worker, an import, a row from before V17,
