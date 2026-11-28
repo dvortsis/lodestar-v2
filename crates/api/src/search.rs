@@ -847,6 +847,14 @@ fn search_disabled() -> ApiError {
 /// more per search than this.
 pub const HIDDEN_COUNT_BUDGET: Duration = RECOVERY_BUDGET;
 
+/// The hidden-count route's budget knob: a router layer of
+/// `Extension(HiddenCountBudget(..))` replaces [`HIDDEN_COUNT_BUDGET`],
+/// which applies without one. A test fixture sets a generous one, so its
+/// exact counts don't depend on a loaded machine's speed; the server sets
+/// none.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HiddenCountBudget(pub Duration);
+
 /// What "N hidden · Show" says beside the results: the matches of the
 /// query a filter rule hid, which `hidden=true` would add. The UI asks
 /// once the first page is on screen, so the first page never waits for
@@ -865,9 +873,11 @@ pub const HIDDEN_COUNT_BUDGET: Duration = RECOVERY_BUDGET;
 )]
 pub(crate) async fn hidden_count(
     State(s): State<ApiState>,
+    budget: Option<Extension<HiddenCountBudget>>,
     headers: HeaderMap,
     Json(p): Json<SearchRequest>,
 ) -> ApiResult<axum::Json<SearchHiddenCount>> {
+    let budget = budget.map_or(HIDDEN_COUNT_BUDGET, |Extension(b)| b.0);
     same_origin_json(&headers)?;
     let Some(search) = s.index.clone() else {
         return Err(search_disabled());
@@ -886,7 +896,7 @@ pub(crate) async fn hidden_count(
             &ast,
             visibility,
             (unix_now(), tz * 60),
-            HIDDEN_COUNT_BUDGET,
+            budget,
             &cancel,
         )
         .map_err(search_error)?;
@@ -908,7 +918,7 @@ pub(crate) async fn hidden_count(
 /// 0 without running the query when the index holds no hidden torrent
 /// at all; `None` when there's nothing to offer (`v.hidden`, or the query
 /// names `hidden` itself), past `budget` (the route's is
-/// [`HIDDEN_COUNT_BUDGET`]), or when the count would be an estimate. `at`
+/// [`HiddenCountBudget`], [`HIDDEN_COUNT_BUDGET`] by default), or when the count would be an estimate. `at`
 /// is the request's time and offset (seconds east of UTC). A client that
 /// went away is `Cancelled`.
 fn count_hidden(
