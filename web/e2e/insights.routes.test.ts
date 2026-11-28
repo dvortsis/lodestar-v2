@@ -221,7 +221,18 @@ test.describe('states', () => {
 		await expectNoA11yViolations(page);
 		// Held frames don't refetch; the VPN coming back does, and the line goes.
 		const fetched = mock.calls('getCrawler').length;
-		await events.send('crawler', crawlerEvent({ paused: true, vpn_down: 'missing' }));
+		// Each frame is applied (the status pill shows its searchable count), so the count is
+		// checked after the held frame landed, not before.
+		await events.send(
+			'crawler',
+			crawlerEvent({ paused: true, vpn_down: 'missing', searchable: 7 })
+		);
+		await expect(page.getByTestId('status-pill-count')).toHaveText('· 7 searchable');
+		await events.send(
+			'crawler',
+			crawlerEvent({ paused: true, vpn_down: 'missing', searchable: 8 })
+		);
+		await expect(page.getByTestId('status-pill-count')).toHaveText('· 8 searchable');
 		await expect(page.getByTestId('insights-vpn-down')).toBeVisible();
 		expect(mock.calls('getCrawler').length).toBe(fetched);
 		serve(mock, {}, {});

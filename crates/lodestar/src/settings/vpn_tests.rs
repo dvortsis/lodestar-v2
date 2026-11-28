@@ -135,7 +135,7 @@ fn a_specific_dht_bind_in_the_file_refuses_the_save() {
     let dir = tempfile::tempdir().unwrap();
     let c = config(
         dir.path(),
-        Some("[dht]\nbind = [\"192.168.1.5:6881\"]\n"),
+        Some("[dht]\nbind = [\"192.0.2.5:6881\"]\n"),
         &[],
     );
     let r = registry(dir.path(), &c);
@@ -165,7 +165,7 @@ fn a_file_changed_after_the_save_still_fails_the_start() {
         .unwrap();
     let c = config(
         dir.path(),
-        Some("[dht]\nbind = [\"192.168.1.5:6881\"]\n"),
+        Some("[dht]\nbind = [\"192.0.2.5:6881\"]\n"),
         &[],
     );
     let r = registry(dir.path(), &c);
@@ -244,4 +244,43 @@ fn an_untyped_saved_interface_fails_closed_too() {
             "{text}: {e}"
         );
     }
+}
+
+/// An import is a save, so it's refused the same way: here over a file's
+/// specific `dht.bind` (and on Windows, any name), all or nothing.
+#[test]
+fn an_import_carrying_an_interface_is_refused_like_a_save() {
+    let dir = tempfile::tempdir().unwrap();
+    let c = config(
+        dir.path(),
+        Some("[dht]\nbind = [\"192.0.2.5:6881\"]\n"),
+        &[],
+    );
+    let r = registry(dir.path(), &c);
+    let text = "lodestar_settings = 1\n[crawler]\nintensity = \"low\"\ninterface = \"wg0\"\n";
+    let err = r
+        .import(
+            lodestar_api::settings::SettingsImport {
+                toml: text.to_string(),
+                ..Default::default()
+            },
+            false,
+        )
+        .unwrap_err();
+    assert_eq!(err.section.as_deref(), Some("crawler"));
+    match err.error {
+        SettingsError::Invalid { field, message } => {
+            assert_eq!(field, "interface");
+            // Windows refuses the name first, as at start.
+            let expected = if cfg!(windows) {
+                WINDOWS_INTERFACE
+            } else {
+                BIND_WITH_INTERFACE
+            };
+            assert!(message.contains(expected), "{message}");
+        }
+        other => panic!("{other:?}"),
+    }
+    // All or nothing: the intensity beside it wasn't saved either.
+    assert_eq!(r.get::<Crawler>(), Crawler::default());
 }

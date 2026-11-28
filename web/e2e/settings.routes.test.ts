@@ -288,7 +288,7 @@ test('the VPN interface explains what it covers, and shows the server refusing a
 	await expect(page.getByRole('heading', { name: 'VPN', exact: true })).toBeVisible();
 	const input = page.getByRole('textbox', { name: 'VPN interface', exact: true });
 	await expect(input).toHaveValue('');
-	await expect(page.getByText(/If it goes down, crawling pauses/)).toBeVisible();
+	await expect(page.getByText(/If it goes down, crawling stops/)).toBeVisible();
 	await expect(page.getByText(/Not available on Windows yet\./)).toBeVisible();
 	const note =
 		"The torrent cache and other sources don't use this: each has its own network setting in Sources.";
