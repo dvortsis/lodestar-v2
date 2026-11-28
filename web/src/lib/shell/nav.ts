@@ -23,7 +23,7 @@ export const DESTINATIONS: readonly Destination[] = [
 ];
 
 export interface MoreItem {
-	id: 'import' | 'backup' | 'logs' | 'syntax' | 'about';
+	id: 'import' | 'backup' | 'logs' | 'syntax' | 'help' | 'about';
 	href: string;
 	label: () => string;
 }
@@ -36,6 +36,7 @@ export interface MoreItem {
 export const MORE: readonly MoreItem[] = [
 	{ id: 'import', href: '/settings/import', label: () => m.shell_more_import() },
 	{ id: 'logs', href: '/logs', label: () => m.shell_more_logs() },
+	{ id: 'help', href: '/help', label: () => m.help_title() },
 	{ id: 'about', href: '/settings/about', label: () => m.shell_more_about() }
 ];
 

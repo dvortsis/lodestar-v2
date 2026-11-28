@@ -179,6 +179,9 @@
 	<div class={PAGE_BODY_FULL}>
 		<div class="contents" style:--row-h="{rowHeight}px">
 			<h1 class={PAGE_H1} tabindex="-1">{m.discover_title()}</h1>
+			<a class="link ls-focus w-fit text-small" href="{resolve('/help')}/discover"
+				>{m.help_link_discover()}</a
+			>
 
 			<nav aria-label={m.discover_tabs_label()} class="dsc-tabs-box">
 				<ul class="dsc-tabs">

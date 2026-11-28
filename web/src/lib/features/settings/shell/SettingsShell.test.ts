@@ -33,7 +33,7 @@ const until = (check: () => void) => waitFor(check, { timeout: 10_000 });
 const links = () =>
 	screen
 		.getAllByRole('link')
-		.slice(1)
+		.slice(2) // the "Settings" title, then the Help link (X-help)
 		.map((link) => link.textContent?.trim());
 
 afterEach(() => {
@@ -72,6 +72,8 @@ const EN = [
 it('renders every title at once, in navigation order', () => {
 	render(SettingsShell, { children });
 	expect(links()).toEqual(EN);
+	// X-help: one Help link beside the title, to the Settings topic.
+	expect(screen.getByRole('link', { name: 'Help' }).getAttribute('href')).toBe('/help/settings');
 });
 
 it('renders the titles in Chinese, in the same order', () => {

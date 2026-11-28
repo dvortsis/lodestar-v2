@@ -178,6 +178,8 @@ const ownChunk = (sourceKey, onDemand = [], collectOnDemand = false, beyond = []
 	return collectOnDemand ? [...later].filter((f) => !now.has(f)) : [...now];
 };
 const onDemandOf = (route, onDemand) => walk(route, onDemand, true);
+// X-help: a help topic loads its "What's this?" popover after it is shown.
+const termHelpLazy = [/ui\/help\/TermHelp\.svelte$/];
 
 // The filters change flows load only through their one door (S-filters-2c): `flows-door.ts`, then
 // `flows-root.ts`. Every view that can start a change (Settings → Filters & Safety, a result's More
@@ -1509,9 +1511,24 @@ export default [
 	// Svelte runtime only this route uses since #132 moved it out of /search's first load); 28.06 KB
 	// after #139 and #154 regrouped the shared chunks it pulls in (Button, Badge, transitions,
 	// messages). Limit: measured + 10%.
+	// X-help (runner §2.26, ruling up to +96 B on a first load, limits at measured, rounded up to the step):
+	// each screen's Help link (an anchor, its own "Help" message and `resolve('/help')`) adds 59 to 92 B
+	// to the route entries below and 69 B to every Settings first view (the shell's link). Search has no
+	// link in its header (+45 B: the route table's two new routes). The routes /help and /help/[slug]
+	// have entries of their own.
 	// runner §2.26, X-detail-depth-compare: the "Differences only" switch, its count line and the
 	// equality check (measured 31,790 B; the four messages in both languages are most of it).
-	routeEntry('Compare route (own JS + CSS)', own('/compare'), '22.88 KB'),
+	// X-help: the help landing (topics, term list, search box) and a topic (its text, the term popover
+	// and, on "Something's wrong", the logs and report sections): lazy routes, outside the Search budget.
+	// The popover ("What's this?", Bits UI) loads after the topic is shown: its own entry.
+	routeEntry('Help route (own JS + CSS)', own('/help'), '12.59 KB'),
+	routeEntry(
+		'Help topic route (own JS + CSS)',
+		own('/help/[slug]', { onDemand: termHelpLazy }),
+		'11.64 KB'
+	),
+	entry('Help term popover (on demand)', onDemandOf('/help/[slug]', termHelpLazy), '36 KB'),
+	routeEntry('Compare route (own JS + CSS)', own('/compare'), '22.92 KB'),
 	// Measured 42.8 KB: over the 15 KB target because the screen is a virtualised list (12 KB with
 	// the Svelte runtime only lazy routes use), an 11 KB page with both languages' messages, the key
 	// registry, the API client and the formatters. Limit: the §10.1 cap for route JS.
@@ -1548,7 +1565,7 @@ export default [
 	// X-web-followups-1124 (a raise for the runner's §2.26 call): 35.03 → 35.10 KB, measured 35,099 B (+69 B): VirtualList
 	// keeps a focused row active through a new resetKey (the list's side of #1115's table fix).
 	// X-import-verified-no (runner §2.26): 35.10 → 35.39 KB, measured 35,390 B (+290 B): the Imported badge and its help.
-	routeEntry('Alert route (own JS + CSS)', alertView, '35.39 KB'),
+	routeEntry('Alert route (own JS + CSS)', alertView, '35.47 KB'),
 	routeEntry(
 		'Settings overview (own JS + CSS)',
 		own('/settings', { onDemand: [...settingsFirstView, ...settingsAbout] }),
@@ -1561,7 +1578,7 @@ export default [
 	// X-session-draft-keep (runner §2.26): 45 → 45.5 KB, measured 45.45, for the same safety code.
 	// UP-2 (runner §2.26): 32.44 → 32.55 KB, measured 32,542 B, for the Add torrent files registry
 	// entry and the watch section's group heading.
-	routeEntry('Settings section (own JS + CSS)', settingsSectionView, '32.55 KB'),
+	routeEntry('Settings section (own JS + CSS)', settingsSectionView, '32.63 KB'),
 	// The engine's on-demand code on a Settings screen, still gated: 34.34 KB with S-settings-1's
 	// screen (limit = measured + 10%). The production screen now uses it: missing chunks fail.
 	entry('Settings controls (on demand)', settingsLazy, '38 KB'),
@@ -1685,27 +1702,27 @@ export default [
 			`Settings ${name} (first view)`,
 			files,
 			name === 'FiltersScreen'
-				? '31.72 KB'
+				? '31.79 KB'
 				: name === 'JobsScreen'
 					? '28.5 KB'
 					: name === 'BlocklistsScreen'
 						? '30.4 KB'
 						: name === 'CompanionsScreen'
-							? '33.08 KB'
+							? '33.15 KB'
 							: name === 'SourcesScreen'
-								? '34.23 KB'
+								? '34.3 KB'
 								: name === 'NotificationsScreen'
-									? '45.87 KB'
+									? '45.94 KB'
 									: name === 'InsightsScreen'
-										? '45.67 KB'
+										? '45.74 KB'
 										: name === 'LanguageScreen'
-											? '45.43 KB'
+											? '45.5 KB'
 											: name === 'LoggingScreen'
-												? '45.06 KB'
+												? '45.13 KB'
 												: name === 'IntegrationsScreen'
-													? '45.04 KB'
+													? '45.11 KB'
 													: name === 'UploadScreen'
-														? '27.68 KB'
+														? '27.75 KB'
 														: '45 KB'
 		)
 	),
@@ -1969,7 +1986,7 @@ export default [
 	// X-gs-followups (runner §2.26): 15.69 → 15.71 KB, measured 15,705 B (+18 B, no /t code: the
 	// shared message barrel and chunk names moved; Settings and Welcome moved by +9 and −2 B too).
 	// X-detail-attributes-ui (runner §2.26): 15.71 KB → 15,744 B, measured 15,718 B (+13 B, the message barrel); rounded up to 64 B.
-	routeEntry('/t/[hash] route (own JS + CSS)', torrentView, '15744 B'),
+	routeEntry('/t/[hash] route (own JS + CSS)', torrentView, '15.83 KB'),
 	entry(
 		'Detail sections (on demand)',
 		[
@@ -2023,7 +2040,7 @@ export default [
 		// X-insights-story-stages (runner §2.26, flagged to the owner §2.19): 40.66 → 41.12 KB, the one-reading
 		// sentence (~145 B), the auto-fit KPI row (~140 B), the Harvested time-base line and, after the
 		// review, the row's shrink to 9.5 rem and the harvested chart's own time base (~61 B together).
-		'30.85 KB'
+		'30.95 KB'
 	),
 	// X-insights-story-stages (runner §2.26): the overview's first view, `/insights`: its own JS and CSS,
 	// the panels that mount after first paint included. uPlot, the print layout (loaded after mount) and
@@ -2033,7 +2050,7 @@ export default [
 	routeEntry(
 		'Insights overview (own JS + CSS)',
 		own('/insights', { onDemand: [/uplot/i, /insights\/print\/PrintReport/, /privacy\/door/] }),
-		'48.512 KB'
+		'48.62 KB'
 	),
 	entry(
 		'Insights stage charts (uPlot, on demand)',

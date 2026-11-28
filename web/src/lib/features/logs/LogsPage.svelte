@@ -259,6 +259,9 @@
 		<div bind:this={root} class="logs flex flex-col gap-2">
 			<div class="flex flex-wrap items-center gap-x-4 gap-y-1">
 				<h1 id="logs-h" class={PAGE_H1} tabindex="-1">{m.logs_title()}</h1>
+				<a class="link ls-focus w-fit text-small" href="{resolve('/help')}/logs"
+					>{m.help_link_logs()}</a
+				>
 				<span class="text-small text-muted-text" data-testid="logs-status">{showStatus}</span>
 				{#if logging}
 					<a class="text-small underline" href={loggingHref}>{logging.chip}</a>

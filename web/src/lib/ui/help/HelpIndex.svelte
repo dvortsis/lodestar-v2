@@ -1,0 +1,75 @@
+<script lang="ts">
+	// /help (§10.14.1): the topics by task, a search over them and the plain meaning of each term.
+	// Everything is bundled text; nothing is fetched.
+	import { m } from '$lib/paraglide/messages.js';
+	import Input from '../fields/Input.svelte';
+	import { PAGE_BODY_WIDE, PAGE_FRAME, PAGE_H1 } from '../layout/classes';
+	import { CHAPTER_ORDER, CHAPTERS } from './chapters';
+	import { resolve } from '$app/paths';
+	import { TERM_KEYS, TERMS } from './terms';
+
+	let query = $state('');
+	const needle = $derived(query.trim().toLowerCase());
+	const has = (...parts: string[]) => !needle || parts.join(' ').toLowerCase().includes(needle);
+
+	const chapters = $derived(
+		CHAPTER_ORDER.filter((slug) => {
+			const c = CHAPTERS[slug];
+			return has(c.title(), c.lead(), ...c.items.map((i) => i()));
+		})
+	);
+	const terms = $derived(TERM_KEYS.filter((k) => has(TERMS[k].label(), TERMS[k].text())));
+</script>
+
+<svelte:head><title>{m.help_title()}</title></svelte:head>
+
+<div class={PAGE_FRAME} data-page-frame="">
+	<div class={PAGE_BODY_WIDE}>
+		<header class="flex flex-col gap-2">
+			<h1 class={PAGE_H1} tabindex="-1">{m.help_title()}</h1>
+			<p class="max-w-(--prose-measure) text-muted-text">{m.help_lead()}</p>
+		</header>
+		<Input
+			type="search"
+			aria-label={m.help_search_label()}
+			placeholder={m.help_search_placeholder()}
+			bind:value={query}
+		/>
+		{#if !chapters.length && !terms.length}
+			<p role="status" data-testid="help-none">{m.help_none()}</p>
+		{/if}
+		{#if chapters.length}
+			<section class="flex flex-col gap-2" aria-labelledby="help-topics">
+				<h2 id="help-topics" class="text-title font-semibold">{m.help_chapters()}</h2>
+				<ul class="flex flex-col gap-2">
+					{#each chapters as slug (slug)}
+						<li>
+							<a
+								class="link ls-focus font-semibold"
+								href="{resolve('/help')}/{slug}"
+								data-testid="help-topic-{slug}">{CHAPTERS[slug].title()}</a
+							>
+							<span class="block text-muted-text">{CHAPTERS[slug].lead()}</span>
+						</li>
+					{/each}
+				</ul>
+			</section>
+		{/if}
+		{#if terms.length}
+			<section class="flex flex-col gap-2" aria-labelledby="help-terms">
+				<h2 id="help-terms" class="text-title font-semibold">{m.help_terms()}</h2>
+				<dl class="flex flex-col gap-3">
+					{#each terms as key (key)}
+						<div id="term-{key}">
+							<dt class="font-semibold">{TERMS[key].label()}</dt>
+							<dd class="max-w-(--prose-measure)">{TERMS[key].text()}</dd>
+						</div>
+					{/each}
+				</dl>
+			</section>
+		{/if}
+		<p>
+			<a class="link ls-focus" href="{resolve('/help')}/problem">{m.help_problem_link()}</a>
+		</p>
+	</div>
+</div>
