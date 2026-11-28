@@ -24,7 +24,11 @@ Slice B of X-vpn-bind (`2026-11-28-X-vpn-bind.md`, #1167). Owner §2.85 (D8): th
 - **Insights Overview:** while `GET /crawler` has `state: "vpn_down"`, the crawler row says "VPN down: {reason}. Crawling stopped to keep your traffic on the VPN, and resumes on its own.", with the interface's name and the reason in plain words. An unknown or missing reason code reads "{interface} can't be used". The Pause/Resume button stays the user's own pause.
 - **The paused scene is left out while the VPN is down.** Insights' `kpi.health` reads `paused` then, and that scene says "Resume to start discovering again", which can't help when the person didn't pause. The context-bar line says why instead, once.
 - **It reads as protection, not an error:** the pause icon and the normal text colour, never the error or warning tone.
-- **Status pill:** pending `CrawlerEvent.vpn_down` (runner, Q2, sequenced after X-healthz-count-async).
+- **Status pill** (runner, Q2): "VPN down", with the searchable count and an announced explanation: "Crawling stopped to keep your traffic on the VPN. It resumes on its own when the VPN is back."
+  - It ranks above "Paused". A pending restart still wins over it, as it does over a pause. It uses the pause icon and no new shell import.
+  - It reads the new `/events` `crawler` field `vpn_down`: the reason code as an enum (`missing`, `down`, `no_address`, `bind_failed`, `unsupported`).
+  - The field is left out while the interface is up or none is set, so every other install's frame is unchanged. An unknown code from a newer pipeline reads as `down`.
+  - `/events` requires a session (`auth::protected`), and the field never carries the interface's name. The name shows only through `GET /crawler`, which is authenticated too.
 - **Reasons:**
   - missing: "{interface} isn't there"
   - down: "{interface} is down"

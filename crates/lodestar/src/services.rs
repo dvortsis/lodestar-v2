@@ -689,6 +689,7 @@ impl Services {
             move || {
                 let get = |a: &std::sync::atomic::AtomicU64| a.load(Ordering::Relaxed);
                 let p = monitor.pool_stats();
+                let st = control.status();
                 CrawlerEvent {
                     at: crate::unix_now().max(0) as u64,
                     dht_nodes: dht
@@ -699,10 +700,16 @@ impl Services {
                     fetch_pending: get(&p.pending),
                     fetched: get(&p.fetched),
                     harvested: get(&monitor.intake_stats().received),
-                    paused: control.status().paused,
+                    paused: st.paused,
                     searchable: index.as_ref().map(|i| i.index().num_docs()),
                     stored: get(&monitor.writer_stats().stored),
                     torrents: monitor.torrents(),
+                    // X-vpn-bind-ui: the reason only, never the name.
+                    // An unknown code still reads as down (`down`).
+                    vpn_down: st.vpn.and_then(|v| v.down).map(|code| {
+                        lodestar_api::dto::events::VpnDown::from_code(code)
+                            .unwrap_or(lodestar_api::dto::events::VpnDown::Down)
+                    }),
                 }
             }
         };
