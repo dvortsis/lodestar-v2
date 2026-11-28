@@ -58,6 +58,7 @@ Terms the core terms depend on, and the truthful-state strings from §10.14.
 | `swarm_suspect` | Suspect seeders | One tracker reports a swarm nobody else sees. | 可疑做种数 (TBD) |
 | `composition` | Composition | The share of a torrent's bytes (not counting padding files) in each file category group ("82% video"). | 内容构成 (TBD) |
 | `category_group` | File type | A colour group of file categories: Video, Audio, Images, Documents, Archives, Software, Other. | 文件类型 (TBD) |
+| `vpn_down` | VPN down | The crawl stopped by itself because the VPN interface it's limited to (Settings → Crawler → VPN interface) is missing, down or has no address. It protects the person's traffic, and it isn't their fault or an error: crawling resumes on its own when the interface is back. Shown in the status pill and on Insights with the reason ("wg0 is down"). Not "Paused", which is the person's own pause. | VPN 已断开 (TBD; machine-drafted) |
 | `content_type` | Type | What the torrent is: Movie, TV, Music, Audiobook, Ebook, Comic, Software, Game, Images, Video, Other, Adult. | 类型 (TBD) |
 | `adult_kind` | Adult type | The kind of adult item: Scene, Movie, Photos, Comics, Game, VR, Audio (§20.9). Shown only when "Show adult content" is on. | 成人类型 (TBD) |
 | `hidden_by_filters` | Hidden by filters | Hidden by a content-filter rule, with a "why" per item (§20). Distinct from junk. Search's toolbar counts them for the query beside the results ("12 hidden by filters · Show"), and Show adds exactly those: never Adult while it's hidden. Where the toolbar is too narrow for the full words it reads "12 filtered · Show", a short form of this term, not another concept; the full words stay its accessible description. | 已被过滤器隐藏 (TBD); short form 已过滤 (TBD) |
@@ -119,6 +120,7 @@ Category labels (facets, file tree) and the group each colours as
 | `setting_restart` | Applies after restart | Saved, but the running server uses the old value until it restarts. | 重启后生效 (TBD) |
 | `setting_changed` | Changed from default | Any value other than the default, whatever its source. | 已更改 (TBD) |
 | `setting_automatic` | Automatic | The value follows another setting; the effective value is shown next to it ("Automatic · 400 at Balanced"). | 自动 (TBD) |
+| `crawl_interface` | VPN interface | The network interface crawling is limited to (`crawler.interface`, `dht.interface` in `config.toml`), such as `wg0` or `tun0`. Empty means any connection. It covers only crawl traffic: not the torrent cache or the source plugins, which have their own route settings. | VPN 网络接口 (TBD; machine-drafted) |
 | `log_event` | Log event | One kind of thing that can be written to the log ("Each failed metadata fetch"), which you can turn on or off. | 日志事件 (TBD) |
 | `log_data_kind` | Data in log lines | One kind of information a log line may contain (info hashes, torrent names, file names and paths…), switched per output. | 日志内容 (TBD) |
 | `log_private` | Private | The default data preset: no torrent or peer identifiers in any line. | 私密 (TBD) |

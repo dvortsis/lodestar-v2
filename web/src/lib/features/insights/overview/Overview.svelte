@@ -273,7 +273,8 @@
 						load={() => import('./States.svelte')}
 						props={{
 							kind: paused ? ('paused' as const) : ('starting' as const),
-							live: insights.live
+							live: insights.live,
+							vpnDown: insights.crawler?.state === 'vpn_down'
 						}}
 						height="ins-sk-panel"
 					/>

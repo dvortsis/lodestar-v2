@@ -158,6 +158,12 @@ pub struct Field {
     /// secret field: sealed at rest, never returned, exported or echoed;
     /// an item sent back without one keeps the saved one ([`keep_secrets`]).
     pub secret_keys: &'static [&'static str],
+    /// A saved value that fails its check at load is kept and applied
+    /// instead of skipped, so the start fails on it (the config's own
+    /// check) rather than run without it. For a setting whose absence is
+    /// unsafe: `crawler.interface` (X-vpn-bind-ui), where skipping it would
+    /// crawl by any route.
+    pub fail_closed: bool,
 }
 
 impl Field {
@@ -180,6 +186,7 @@ impl Field {
             danger: None,
             secret: false,
             secret_keys: &[],
+            fail_closed: false,
         }
     }
 
@@ -206,6 +213,14 @@ impl Field {
     pub const fn restart(self) -> Field {
         Field {
             restart_required: true,
+            ..self
+        }
+    }
+
+    /// See [`Field::fail_closed`](Field#structfield.fail_closed).
+    pub const fn fail_closed(self) -> Field {
+        Field {
+            fail_closed: true,
             ..self
         }
     }
@@ -669,6 +684,15 @@ pub trait Section:
     fn check(&self, _field: &str) -> Result<(), String> {
         Ok(())
     }
+    /// Checks of `field` against the rest of the configuration the server
+    /// started from (defaults, file, environment), for a rule that spans a
+    /// value no section holds: `crawler.interface` with `config.toml`'s
+    /// `dht.bind` addresses. Runs on every save after [`Section::check`],
+    /// never at load (a saved value the file no longer allows fails the
+    /// start through the config's own check).
+    fn check_config(&self, _field: &str, _config: &Config) -> Result<(), String> {
+        Ok(())
+    }
     /// A repair of `field`'s saved `value` at start, before it's checked:
     /// for a value an older build saved that a newer rule refuses, keeping
     /// what is still valid (preferences' shortcut keys). `None`, the
@@ -718,6 +742,9 @@ struct Entry<T: Section> {
     /// The values the services started with.
     running: Map<String, Value>,
     tx: watch::Sender<T>,
+    /// The configuration the server started from, for
+    /// [`Section::check_config`].
+    config: Arc<Config>,
 }
 
 impl<T: Section> std::fmt::Debug for Entry<T> {
@@ -791,6 +818,7 @@ impl<T: Section> Entry<T> {
             state: Mutex::default(),
             running: Map::new(),
             tx: watch::Sender::new(T::from_config(config)),
+            config: Arc::new(config.clone()),
         };
         // Saved values a newer or older build, or a hand edit, left
         // invalid are skipped, never fatal.
@@ -865,6 +893,11 @@ impl<T: Section> Entry<T> {
                             field = field.name
                         );
                     }
+                    saved.insert(field.name.to_string(), value);
+                }
+                // Kept: the start then fails on it, never running without
+                // it. Typed, so the section still builds.
+                Err(_) if field.fail_closed && typed::<T>(&trial, field).is_ok() => {
                     saved.insert(field.name.to_string(), value);
                 }
                 // The message can quote the value: never logged.
@@ -1028,6 +1061,7 @@ impl<T: Section> Entry<T> {
         for f in &ordered {
             section
                 .check(f.name)
+                .and_then(|()| section.check_config(f.name, &self.config))
                 .map_err(|message| SettingsError::Invalid {
                     field: f.name.to_string(),
                     message,
@@ -1781,3 +1815,5 @@ mod repair_tests;
 mod screen_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod vpn_tests;

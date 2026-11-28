@@ -10,8 +10,10 @@
 	interface Props {
 		kind: 'paused' | 'starting';
 		live: CrawlerEvent | undefined;
+		/** Paused by the VPN guard (X-vpn-bind-ui), not by the person: no "Resume" advice. */
+		vpnDown?: boolean;
 	}
-	let { kind, live }: Props = $props();
+	let { kind, live, vpnDown = false }: Props = $props();
 	const locale = $derived(currentLocale());
 </script>
 
@@ -19,8 +21,8 @@
 	<!-- The context bar keeps the one Resume button (§10.14: one next step), so none here. -->
 	<div class="ins-plain">
 		<EmptyState
-			title={m.insights_overview_paused_title()}
-			text={m.insights_overview_paused_body()}
+			title={vpnDown ? m.insights_overview_vpn_title() : m.insights_overview_paused_title()}
+			text={vpnDown ? m.insights_overview_vpn_body() : m.insights_overview_paused_body()}
 			data-testid="insights-paused"
 		>
 			{#snippet illustration()}<StateScene id="offline_idle" />{/snippet}

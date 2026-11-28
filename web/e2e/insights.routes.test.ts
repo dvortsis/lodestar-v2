@@ -193,6 +193,31 @@ test.describe('states', () => {
 		await expect(page.getByTestId('insights-stale')).toContainText('Counting has stalled');
 	});
 
+	test('VPN down says the crawl stopped to protect you, with the reason, and offers no Resume', async ({
+		page,
+		mock,
+		go
+	}) => {
+		const paused = {
+			kpi: { ...overviewFixture().kpi, health: { state: 'paused' as const, reason: 'paused' } }
+		};
+		serve(mock, paused, {
+			paused: false,
+			state: 'vpn_down',
+			interface: { interface: 'wg0', state: 'down', reason: 'missing' }
+		});
+		await go('/insights');
+		await expect(page.getByTestId('insights-vpn-down')).toHaveText(
+			"VPN down: wg0 isn't there. Crawling stopped to keep your traffic on the VPN, and resumes on its own."
+		);
+		await expect(page.getByTestId('insights-paused')).toContainText('VPN down');
+		await expect(page.getByTestId('insights-paused')).not.toContainText('Resume');
+		// The person's own pause stays theirs: the bar offers Pause, not Resume.
+		await expect(page.getByTestId('insights-pause')).toBeVisible();
+		await expect(page.getByTestId('insights-resume')).toHaveCount(0);
+		await expectNoA11yViolations(page);
+	});
+
 	test("paused shows the scene copy; the context bar's Resume that refetches", async ({
 		page,
 		mock,

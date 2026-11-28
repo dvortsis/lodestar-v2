@@ -86,7 +86,8 @@ function settingsValues(section: string, revision = 3) {
 					max_sockets: value(100),
 					timeout_secs: value(12),
 					max_metadata_mib: value(4),
-					paused: value(false)
+					paused: value(false),
+					interface: value('')
 				}
 			: section === 'transport'
 				? { utp: value(false), fallback_to_tcp: value(true) }
@@ -269,6 +270,39 @@ test('saves Crawler with its revision, and shows no switch for the stored-only t
 		{ crawler: { paused: true, if_revision: 3 } }
 	]);
 	await expect(page.getByRole('switch', { name: 'Pause crawling' })).toBeChecked();
+});
+
+test('the VPN interface explains what it covers, and shows the server refusing a value', async ({
+	page,
+	go,
+	mock
+}) => {
+	// The message a Windows server gives (X-vpn-bind-win pending): the UI shows the server's words.
+	const refusal =
+		"Not available on Windows yet: Lodestar can't yet stop crawl traffic from leaving by another network adapter there. Leave it empty.";
+	mock.error('patchSettingsBatch', 422, 'invalid_setting', refusal, {
+		section: 'crawler',
+		field: 'interface'
+	});
+	await go('/settings/crawler');
+	await expect(page.getByRole('heading', { name: 'VPN', exact: true })).toBeVisible();
+	const input = page.getByRole('textbox', { name: 'VPN interface', exact: true });
+	await expect(input).toHaveValue('');
+	await expect(page.getByText(/If it goes down, crawling pauses/)).toBeVisible();
+	await expect(page.getByText(/Not available on Windows yet\./)).toBeVisible();
+	await expect(page.getByTestId('field-set-note')).toHaveCount(0);
+	await input.fill('wg0');
+	await expect(page.getByTestId('field-set-note')).toHaveText(
+		"The torrent cache and source plugins don't use this. Set each source's own route in Sources."
+	);
+	await page.getByRole('button', { name: 'Save changes', exact: true }).click();
+	await expect(
+		page.getByTestId('error-summary').getByRole('link', { name: /Leave it empty/ })
+	).toBeVisible();
+	expect(mock.calls('patchSettingsBatch').map((request) => request.postDataJSON())).toEqual([
+		{ crawler: { interface: 'wg0', if_revision: 3 } }
+	]);
+	await expectNoA11yViolations(page);
 });
 
 test('server validation reveals and focuses a collapsed Advanced field', async ({ page, mock }) => {

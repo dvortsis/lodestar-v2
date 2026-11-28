@@ -18,7 +18,7 @@
 	import { controlOf, lazyOf } from './controls.svelte';
 	import { lazyPart } from './lazy.svelte';
 	import { loadEdit, loadedEdit, loadedPreview, type SettingsForm } from './form.svelte';
-	import { fieldHelp, fieldLabel } from './messages';
+	import { fieldHelp, fieldLabel, fieldSetNote } from './messages';
 	import { fieldAnchor } from './schema';
 	import type { FieldKey } from './types';
 	import { widgetFor } from './widgets';
@@ -35,6 +35,7 @@
 	const spec = $derived(f.spec);
 	const label = $derived(fieldLabel(spec));
 	const help = $derived(fieldHelp(spec));
+	const setNote = $derived(fieldSetNote(key, f.value));
 	const choice = $derived(widgetFor(spec));
 	// A toggle carries its own label (the `Toggle` primitive); the header keeps marker and menu.
 	const ownLabel = $derived('builtin' in choice && choice.builtin === 'toggle');
@@ -234,6 +235,13 @@
 
 	{#if f.conflict && Edit.part}
 		<Edit.part.FieldConflict {form} {key} />
+	{/if}
+
+	{#if setNote}
+		<p class="flex items-center gap-1 text-small" data-testid="field-set-note">
+			<IconInfo class="size-(--icon-size-row) shrink-0 text-info" aria-hidden="true" />
+			{setNote}
+		</p>
 	{/if}
 
 	{#if f.note}
