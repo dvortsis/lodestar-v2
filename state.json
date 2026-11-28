@@ -1,6 +1,6 @@
 {
   "runner_session": "session_01EYhgh4JX3AmHzKXPjYCoUg",
-  "updated_at": "2026-11-28T19:38:41Z",
+  "updated_at": "2026-11-28T21:38:49Z",
   "launches": {
     "date": "2026-10-22",
     "count": 45
@@ -4119,7 +4119,7 @@
   },
   "blocked_on_owner": [],
   "launches_today": 34,
-  "last_heartbeat": "2026-11-28T18:39:02Z",
+  "last_heartbeat": "2026-11-28T21:38:49Z",
   "owner_questions": [],
   "last_owner_push": "2026-10-22T14:19Z F1b sign-off reminder (blocks W6, X-email)",
   "runner_prs_open": [
@@ -11163,14 +11163,14 @@
     }
   ],
   "slots": {
-    "updated": "2026-11-28T19:38:41Z",
+    "updated": "2026-11-28T21:38:49Z",
     "items": [
       {
         "slot": 1,
         "slice": "X-flake-trio",
         "role": "build",
         "agent": "session_01MMjhnCaYdt2afPjajfhKF6",
-        "doing": "step 0: root causes of the dht proof, log scrub_text and core_rejudge flakes",
+        "doing": "building (step 0 approved 19:59Z)",
         "since": "2026-11-28T19:36:45Z"
       },
       {
@@ -11178,7 +11178,7 @@
         "slice": "X-vpn-bind-ui",
         "role": "build",
         "agent": "session_01MMjhnC3xNhSWndkRCVWCzd",
-        "doing": "#1181 merged; bring main in, push, open PR (#1185 merged)",
+        "doing": "#1191 review merge; final small push",
         "since": "2026-11-28T15:46:29Z"
       },
       {
@@ -11186,7 +11186,7 @@
         "slice": "X-row-rail",
         "role": "build",
         "agent": "session_01MMjhnD4mmgLjAzYmDkubFy",
-        "doing": "resumed after #1184 merged: size grants, ruling C, self-review, PR",
+        "doing": "#1187 review fixes pushed; baselines regenerating",
         "since": "2026-11-28T19:12:09Z"
       },
       {
@@ -11194,7 +11194,7 @@
         "slice": "X-help",
         "role": "build",
         "agent": "session_01MMjhnAWKbEq68zeMH94EZr",
-        "doing": "step 0: screens, guide chapters, glossary terms, hooks",
+        "doing": "building (Search link ruled out)",
         "since": "2026-11-28T19:38:41Z"
       },
       {
@@ -11202,7 +11202,7 @@
         "slice": "X-ci-test-shard",
         "role": "build",
         "agent": "session_01MMjhnCaX9NvW9ERGxQKgiX",
-        "doing": "step 0 approved: 4 shards x OS, literal matrix; building",
+        "doing": "#1189 CI run 2",
         "since": "2026-11-28T18:01:42Z"
       },
       {
@@ -11210,7 +11210,7 @@
         "slice": "WK-12",
         "role": "build",
         "agent": "session_01MMjhnA47F9wbEE636t4gME",
-        "doing": "step 0: V17 design (critical path)",
+        "doing": "#1190 review merge; partial-rail push",
         "since": "2026-11-28T18:12:29Z"
       }
     ],
@@ -11348,7 +11348,7 @@
       "effect": "AWS stop = 90% of the lower of $130.56 and $133.72 = $117.50 of new AWS spend from 2026-11-23T00:31Z (r15 rule; conservative: spend since 00:31Z already counts against it). Replaces the interim $100 stop."
     }
   ],
-  "heartbeat": "2026-11-28T18:39:02Z",
+  "heartbeat": "2026-11-28T21:38:49Z",
   "updated": "2026-11-28T11:10:27Z",
   "pause": {
     "state": "resumed",
