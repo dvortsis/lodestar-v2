@@ -30,7 +30,9 @@ The same coverage, the same 60 s per target, in at most 6 jobs.
    - the job's permissions, pins and `runs-on`.
 
    Don't change any other job.
-4. **Runner guard:** the matrix stays computed from `changes`, as today's is. If `.github/scripts/runner_guard.py` or its tests check the fuzz matrix's shape, update them only for the new name and output, and say so in the PR.
+4. **Runner guard:** the matrix stays computed from `changes`, as today's is. `.github/scripts/runner_guard.py` and its tests are **not yours**: the guard is security-sensitive, so it's never edited on Sonnet (CLAUDE.md). If they check the fuzz matrix's shape and fail, stop and tell the runner (a `runner question:` comment); the runner or an Opus slice makes that edit.
+5. **`ci.yml` is shared** with M8-REL-2 (one relevance step, slot 5). Whichever lands second merges `main`.
+6. **Owner review:** until the owner answers queue item 50, the owner reviews `ci.yml` and `.github/scripts/` changes before merge (`docs/operations/bench-runner.md` step 3). The runner asks the owner when it's ready.
 
 ## Rules
 - Never shorten the 60 s or drop a target: that would loosen a gate.
@@ -38,7 +40,6 @@ The same coverage, the same 60 s per target, in at most 6 jobs.
 - **Owns:**
   - `.github/scripts/ci_changes.py` and its tests;
   - the `fuzz` job in `.github/workflows/ci.yml`;
-  - `.github/scripts/runner_guard.py` and its tests, only if step 4 needs them;
   - `docs/decisions/*-X-ci-fuzz-pack.md`.
 - **Evidence in the PR body:**
   - on the PR's own CI, the number of fuzz jobs and their total runner-minutes, against a recent store PR's 58 jobs;
