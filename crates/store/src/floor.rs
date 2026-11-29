@@ -288,7 +288,43 @@ pub(crate) fn list_added(
     if !applies_to_floor(c, id)? {
         return Ok(Vec::new());
     }
+    clear_unstored_under(c, &added)?;
     crate::delete_stored_under(c, &added)
+}
+
+/// Deletes, in `c`'s transaction, the unverified items (BitTorrent's) and
+/// import candidates under any of `hashes`, journalled for the snapshot
+/// purge: what a `cs_hashes` row's own triggers do, for a floor entry
+/// that isn't one (a floor-marked list's). Returns how many went.
+pub(crate) fn clear_unstored_under(c: &Connection, hashes: &[[u8; 20]]) -> Result<usize> {
+    let mut journal_item = c.prepare_cached(
+        "INSERT INTO snapshot_deletions (hash, at)
+         SELECT key, unixepoch() FROM unverified_items WHERE network = 0 AND key = ?1
+         ON CONFLICT (hash) DO UPDATE SET at = max(at, excluded.at)",
+    )?;
+    let mut item = c.prepare_cached("DELETE FROM unverified_items WHERE network = 0 AND key = ?1")?;
+    let mut journal_candidate = c.prepare_cached(
+        "INSERT INTO snapshot_deletions (hash, at)
+         SELECT hash, unixepoch() FROM import_candidates WHERE hash = ?1
+         UNION ALL
+         SELECT hash, unixepoch() FROM import_candidates
+         WHERE hash_v2 IS NOT NULL AND substr(hash_v2, 1, 20) = ?1
+         ON CONFLICT (hash) DO UPDATE SET at = max(at, excluded.at)",
+    )?;
+    let mut candidate = c.prepare_cached("DELETE FROM import_candidates WHERE hash = ?1")?;
+    let mut candidate_v2 = c.prepare_cached(
+        "DELETE FROM import_candidates
+         WHERE hash_v2 IS NOT NULL AND substr(hash_v2, 1, 20) = ?1",
+    )?;
+    let mut n = 0;
+    for h in hashes {
+        let h = &h[..];
+        journal_item.execute([h])?;
+        n += item.execute([h])?;
+        journal_candidate.execute([h])?;
+        n += candidate.execute([h])? + candidate_v2.execute([h])?;
+    }
+    Ok(n)
 }
 
 impl Store {
@@ -765,7 +801,7 @@ mod cost {
         );
         assert_eq!(by_torrent.len() as u64, matches);
         let t = Instant::now();
-        let by_hash = store.sweep_by_hash(&lists).unwrap();
+        let (by_hash, _) = store.sweep_by_hash(&lists).unwrap();
         println!(
             "by hash: {:.2} s, deleted {}",
             t.elapsed().as_secs_f64(),

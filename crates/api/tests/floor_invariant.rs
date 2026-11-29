@@ -357,18 +357,26 @@ impl World {
             }
             Step::Downgrade(k) => {
                 self.judged.clear();
-                let raw = raw(k);
-                let info = Info::parse(&raw).unwrap();
-                // Behind the floor's back.
+                // Behind the floor's back: a row written straight to the
+                // table, as no write path of this build would.
+                let hs = hashes(k);
+                let v2 = hs.get(1).map(|h| {
+                    let mut v = [k; 32];
+                    v[..20].copy_from_slice(h);
+                    v
+                });
                 self.store()
-                    .insert(&[lodestar_store::NewTorrent {
-                        info: &info,
-                        raw_info: Some(&raw),
-                        discovered_at: T,
-                        metadata_at: T,
-                        extra_flags: 0,
-                        source: SourceId::new(0).unwrap(),
-                    }])
+                    .connection()
+                    .execute(
+                        "INSERT OR IGNORE INTO torrents (info_hash, info_hash_v2, name, size,
+                             piece_len, piece_count, file_count, info_size, flags,
+                             discovered_at, metadata_at, last_seen_at)
+                         VALUES (?1, ?2, 'x', 1, 1, 1, 1, 1, 0, 1, 1, 1)",
+                        lodestar_store::rusqlite::params![
+                            &hs[0][..],
+                            v2.as_ref().map(|v| &v[..])
+                        ],
+                    )
                     .unwrap();
                 self.store = None;
                 self.reopen();

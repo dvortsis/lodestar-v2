@@ -431,3 +431,176 @@ fn removing_an_override_exception_or_allow_puts_the_rejudge_due() {
     assert!(!s.remove_allow(a).unwrap());
     assert_eq!(s.core_rejudge_due(2).unwrap(), None);
 }
+
+/// Sets up a source and an import job, for unverified items and import
+/// candidates.
+fn unstored_tables(s: &Store) {
+    s.conn
+        .execute_batch(
+            "INSERT OR IGNORE INTO sources (id, plugin, version, state, added_at)
+                 VALUES (0, 'dht', '1', 0, 0);
+             INSERT INTO import_sources (id, adapter, dataset, schema_sig)
+                 VALUES (1, 'magnetico', x'01', x'02');
+             INSERT INTO import_jobs (id, source, adapter_ver, contract_ver, phase, control,
+                 options, created_at, updated_at) VALUES (1, 1, 1, 1, 2, 0, x'', 0, 0);",
+        )
+        .unwrap();
+}
+
+/// An unverified item under `item`, and import candidates under `cand` and
+/// under another hash whose truncated v2 is `cand_v2`.
+fn unstored(s: &Store, item: [u8; 20], cand: [u8; 20], cand_v2: [u8; 20]) {
+    let mut v2 = [7u8; 32];
+    v2[..20].copy_from_slice(&cand_v2);
+    let other = [cand[0] ^ 0xff; 20];
+    s.conn
+        .execute(
+            "INSERT INTO unverified_items (network, key, source_id, sources, flags, claims,
+                 first_at, last_at) VALUES (0, ?1, 0, 1, 0, NULL, 0, 0)",
+            [&item[..]],
+        )
+        .unwrap();
+    s.conn
+        .execute(
+            "INSERT INTO import_candidates (hash, job, name, missing, privacy, at)
+                 VALUES (?1, 1, CAST('a' AS BLOB), 6, 0, 0)",
+            [&cand[..]],
+        )
+        .unwrap();
+    s.conn
+        .execute(
+            "INSERT INTO import_candidates (hash, hash_v2, job, name, missing, privacy, at)
+                 VALUES (?1, ?2, 1, CAST('b' AS BLOB), 6, 0, 0)",
+            params![&other[..], &v2[..]],
+        )
+        .unwrap();
+}
+
+fn count(s: &Store, sql: &str) -> i64 {
+    s.conn.query_row(sql, [], |r| r.get(0)).unwrap()
+}
+
+fn unstored_left(s: &Store) -> (i64, i64) {
+    (
+        count(s, "SELECT count(*) FROM unverified_items"),
+        count(s, "SELECT count(*) FROM import_candidates"),
+    )
+}
+
+/// What a floor-marked list adds takes the unverified items and import
+/// candidates under it too, as a floor hash's own triggers do: when its
+/// version is applied, when a held version is accepted, and when it's
+/// switched on again. Each is journalled for the snapshot purge.
+#[test]
+fn a_floor_list_clears_unverified_items_and_candidates() {
+    let (a, b, c) = ([0x31; 20], [0x32; 20], [0x33; 20]);
+    // Applied.
+    let mut s = store();
+    unstored_tables(&s);
+    unstored(&s, a, b, c);
+    let l = list(&mut s, true);
+    updated(&mut s, l, &[a, b, c]);
+    assert_eq!(unstored_left(&s), (0, 0));
+    assert!(count(&s, "SELECT count(*) FROM snapshot_deletions") >= 3);
+    // A held version, then accepted.
+    let mut s = store();
+    unstored_tables(&s);
+    let l = list(&mut s, true);
+    updated(&mut s, l, &[[0x3f; 20]]);
+    unstored(&s, a, b, c);
+    held_back(&mut s, l, &[[0x3f; 20], a, b, c]);
+    assert_eq!(unstored_left(&s), (1, 2), "held: nothing yet");
+    assert!(s.resolve_held(l, true, T).unwrap());
+    assert_eq!(unstored_left(&s), (0, 0));
+    // Switched on again.
+    let mut s = store();
+    unstored_tables(&s);
+    let l = list(&mut s, true);
+    updated(&mut s, l, &[a, b, c]);
+    assert!(s.set_subscription_enabled(l, false).unwrap());
+    unstored(&s, a, b, c);
+    assert!(s.set_subscription_enabled(l, true).unwrap());
+    assert_eq!(unstored_left(&s), (0, 0));
+    // A list that isn't part of the floor leaves them.
+    let mut s = store();
+    unstored_tables(&s);
+    unstored(&s, a, b, c);
+    let plain = list(&mut s, false);
+    updated(&mut s, plain, &[a, b, c]);
+    assert_eq!(unstored_left(&s), (1, 2));
+}
+
+/// The start-up sweep takes the unverified items and import candidates
+/// under a held hash too, whichever side it walks.
+#[test]
+fn the_sweep_clears_unverified_items_and_candidates() {
+    for by_torrent in [false, true] {
+        let mut s = store();
+        unstored_tables(&s);
+        let l = list(&mut s, true);
+        updated(&mut s, l, &[[0x41; 20]]);
+        // Behind the floor's back: written after the list.
+        unstored(&s, [0x41; 20], [0x42; 20], [0x41; 20]);
+        hold_row(&s, "tombstones", [0x42; 20]);
+        // Not held: stays.
+        s.conn
+            .execute(
+                "INSERT INTO unverified_items (network, key, source_id, sources, flags, claims,
+                     first_at, last_at) VALUES (0, ?1, 0, 1, 0, NULL, 0, 0)",
+                [&[0x4f; 20][..]],
+            )
+            .unwrap();
+        let lists = super::floor::list_hashes(&s.conn).unwrap();
+        let swept = s.sweep_held_stored_by(by_torrent, &lists).unwrap();
+        // The item under the list's hash, the candidate under the
+        // tombstone, and the one whose truncated v2 is listed.
+        assert_eq!(swept.unstored, 3, "by torrent: {by_torrent}");
+        assert_eq!(unstored_left(&s), (1, 0), "by torrent: {by_torrent}");
+    }
+}
+
+/// Each walk crosses its batch boundaries: held torrents at the last
+/// place of one batch, the first of the next and the one after are all
+/// deleted, and nothing unheld beside them.
+#[test]
+fn each_walk_crosses_its_batch_boundaries() {
+    let n = crate::SWEEP_BATCH;
+    for by_torrent in [false, true] {
+        let mut s = store();
+        // Ids 1..=2n+2 stored, in that order: by torrent, positions
+        // n-1, n and n+1 sit either side of the first boundary.
+        let h = |i: usize| {
+            let mut h = [0u8; 20];
+            h[..8].copy_from_slice(&(i as u64).to_be_bytes());
+            h[19] = 1;
+            h
+        };
+        let ids: Vec<i64> = (0..2 * n + 2).map(|i| stored(&s, h(i), None)).collect();
+        // By hash, the held side is walked: as many held hashes as
+        // there are stored torrents, in key order (`h` sorts by `i`),
+        // most of them stored under nothing.
+        let picks = [n - 1, n, n + 1];
+        let mut floor: Vec<[u8; 20]> = picks.iter().map(|&i| h(i)).collect();
+        floor.extend((0..2 * n).map(|i| {
+            let mut x = h(i);
+            x[19] = 2;
+            x
+        }));
+        s.conn.execute_batch("BEGIN").unwrap();
+        for f in &floor {
+            s.conn
+                .execute(
+                    "INSERT INTO cs_hashes (hash, origin, added_at) VALUES (?1, 2, 1)",
+                    [&f[..]],
+                )
+                .unwrap();
+        }
+        s.conn.execute_batch("COMMIT").unwrap();
+        let swept = s.sweep_held_stored_by(by_torrent, &Default::default()).unwrap();
+        let mut deleted = swept.deleted;
+        deleted.sort();
+        let want: Vec<i64> = picks.iter().map(|&i| ids[i]).collect();
+        assert_eq!(deleted, want, "by torrent: {by_torrent}");
+        assert!(is_stored(&s, ids[n - 2]) && is_stored(&s, ids[n + 2]));
+    }
+}

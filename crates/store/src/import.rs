@@ -1559,19 +1559,19 @@ fn store_hold(
     )?;
     let mut quarantined = tx.prepare_cached("SELECT 1 FROM quarantine WHERE hash = ?1")?;
     let mut held = None;
+    // Only under the hashes that are held: a record can pair a held hash
+    // with another torrent's, so what's stored under the other stays.
+    let mut under = Vec::new();
     for h in hashes {
         if dropped.exists([&h.0[..]])? {
             held = Some(Held::Tombstone);
-            break;
-        }
-        if quarantined.exists([&h.0[..]])? {
-            held = Some(Held::Quarantine);
+            under.push(h.0);
+        } else if quarantined.exists([&h.0[..]])? {
+            held = held.or(Some(Held::Quarantine));
+            under.push(h.0);
         }
     }
-    if held.is_some() {
-        let raw: Vec<[u8; 20]> = hashes.iter().map(|h| h.0).collect();
-        deleted.extend(crate::delete_stored_under(tx, &raw)?);
-    }
+    deleted.extend(crate::delete_stored_under(tx, &under)?);
     Ok(held)
 }
 
@@ -1696,13 +1696,14 @@ fn by_hash_rule(rule: &str) -> bool {
 }
 
 /// Whether stored torrent `id` has verified, complete metadata: a whole
-/// file list, fetched rather than imported (an import never claims
-/// verified metadata).
+/// file list, fetched by this node rather than imported (an import never
+/// claims verified metadata) or prepared by a remote worker this node
+/// hasn't verified yet (`REMOTE_UNVERIFIED`).
 fn verified_whole(tx: &Transaction<'_>, id: i64) -> Result<bool> {
     let fl: i64 = tx
         .prepare_cached("SELECT flags FROM torrents WHERE id = ?1")?
         .query_row([id], |r| r.get(0))?;
-    if fl & flags::FILES_PARTIAL != 0 {
+    if fl & (flags::FILES_PARTIAL | flags::REMOTE_UNVERIFIED) != 0 {
         return Ok(false);
     }
     Ok(quality(tx, id)?.is_none_or(|q| q.verification == Verification::Verified))
@@ -1714,21 +1715,33 @@ fn verified_whole(tx: &Transaction<'_>, id: i64) -> Result<bool> {
 /// hashes is deleted. A content rule's hold judged from the record's own
 /// (unverified) text over a verified, complete row only records the hits:
 /// the row is judged by its own metadata (no tombstone, no quarantine).
+///
+/// `own_hashes`: the record's hashes come from its own info dict, so a
+/// hash rule's hold is about the stored torrent too. A candidate's are
+/// only claimed (its v2 hash is the import's text): a hash rule's hold on
+/// one is judged like a content rule's, and only the stored row `id`
+/// itself is ever deleted, never another torrent stored under a hash the
+/// candidate pairs with it.
 fn held_over_stored(
     tx: &Transaction<'_>,
     id: i64,
     hashes: &[InfoHash],
     decision: &Decision<'_>,
+    own_hashes: bool,
     deleted: &mut Vec<i64>,
 ) -> Result<()> {
-    let by_hash = decision
-        .hits
-        .iter()
-        .any(|f| f.held.is_some() && by_hash_rule(f.rule));
-    if by_hash || !verified_whole(tx, id)? {
+    let by_hash = own_hashes
+        && decision
+            .hits
+            .iter()
+            .any(|f| f.held.is_some() && by_hash_rule(f.rule));
+    if by_hash {
         filter::write(tx, decision.hits)?;
         let raw: Vec<[u8; 20]> = hashes.iter().map(|h| h.0).collect();
         deleted.extend(crate::delete_stored_under(tx, &raw)?);
+    } else if !verified_whole(tx, id)? {
+        filter::write(tx, decision.hits)?;
+        deleted.extend(crate::delete_stored_ids(tx, &[id])?);
     } else {
         let hits: Vec<Filtered<'_>> = decision
             .hits
@@ -1764,7 +1777,7 @@ fn commit_torrent(
         // whatever becomes of this record.
         adult_claimed(tx, id, &hashes, adult_mark)?;
         if let Some(held) = t.decision.held() {
-            held_over_stored(tx, id, &hashes, &t.decision, deleted)?;
+            held_over_stored(tx, id, &hashes, &t.decision, true, deleted)?;
             return Ok(held_outcome(held));
         }
         merge(tx, id, batch, t.privacy)?;
@@ -1847,7 +1860,7 @@ fn commit_candidate(
         // stored row, whatever becomes of this record.
         adult_claimed(tx, id, &hashes, adult_mark)?;
         if let Some(held) = cand.decision.held() {
-            held_over_stored(tx, id, &hashes, &cand.decision, deleted)?;
+            held_over_stored(tx, id, &hashes, &cand.decision, false, deleted)?;
             return Ok(held_outcome(held));
         }
         merge(tx, id, batch, cand.privacy)?;
@@ -2759,6 +2772,108 @@ mod tests {
             })
             .unwrap();
         assert_eq!(n(&store, "SELECT count(*) FROM torrents"), 0);
+    }
+
+    /// A candidate pairs a stored torrent's hash with a held one as its
+    /// claimed v2: the record is refused, and nothing stored under the
+    /// hash that isn't held goes. A hash rule's hold on a candidate is
+    /// judged like a content rule's over a verified, whole row: the row
+    /// stays. Over a row a remote worker prepared and this node hasn't
+    /// verified, a content rule's hold wins.
+    #[test]
+    fn a_candidate_deletes_only_what_its_holds_cover() {
+        let n = |s: &Store, sql: &str| -> i64 { s.conn.query_row(sql, [], |r| r.get(0)).unwrap() };
+        let stored_at = |s: &Store, h: [u8; 20], fl: i64| {
+            s.conn
+                .execute(
+                    "INSERT INTO torrents (info_hash, name, size, piece_len, piece_count,
+                         file_count, info_size, flags, discovered_at, metadata_at,
+                         last_seen_at)
+                     VALUES (?1, 'x', 1, 1, 1, 1, 1, ?2, 0, 0, 0)",
+                    params![&h[..], fl],
+                )
+                .unwrap();
+        };
+        let commit = |s: &mut Store, cand: ImportCandidate<'_>| {
+            let src = s.register_source("magnetico", "1", T).unwrap();
+            let job = reading(s);
+            let records = [ImportRecord::Candidate(cand)];
+            s.commit_import_batch(&ImportBatch {
+                job: job.id,
+                seq: 1,
+                position: b"",
+                source: src,
+                source_bytes: 0,
+                at: T,
+                class_gen: None,
+                records: &records,
+            })
+            .unwrap();
+        };
+        let mut v2 = [9u8; 32];
+        v2[..20].copy_from_slice(&[6; 20]);
+        // Stored under [5]; [6] is in the floor; the candidate is [5] with
+        // [6] as its claimed v2.
+        let mut store = Store::open_in_memory(StoreConfig::default()).unwrap();
+        stored_at(&store, [5; 20], 0);
+        store
+            .conn
+            .execute(
+                "INSERT INTO cs_hashes (hash, origin, added_at) VALUES (?1, 2, 1)",
+                [&[6u8; 20][..]],
+            )
+            .unwrap();
+        commit(
+            &mut store,
+            ImportCandidate {
+                hash: InfoHash([5; 20]),
+                hash_v2: Some(lodestar_metainfo::InfoHashV2(v2)),
+                name: Some(b"c"),
+                size: None,
+                privacy: Privacy::Unknown,
+                source_at: None,
+                decision: PASS,
+            },
+        );
+        assert_eq!(n(&store, "SELECT count(*) FROM torrents"), 1);
+
+        let hashes = [[5u8; 20], [6; 20]];
+        let hit = |rule| Filtered {
+            hashes: &hashes,
+            rule,
+            action: 4,
+            held: Some(Held::Tombstone),
+            sealed: None,
+            evidence: &[],
+            at: T,
+            expires_at: T,
+            adult_hold: false,
+        };
+        for (rule, fl, stays) in [
+            ("L-3", 0, true),
+            ("P-1", flags::REMOTE_UNVERIFIED, false),
+        ] {
+            let mut store = Store::open_in_memory(StoreConfig::default()).unwrap();
+            stored_at(&store, [5; 20], fl);
+            let hits = [hit(rule)];
+            commit(
+                &mut store,
+                ImportCandidate {
+                    hash: InfoHash([5; 20]),
+                    hash_v2: Some(lodestar_metainfo::InfoHashV2(v2)),
+                    name: Some(b"c"),
+                    size: None,
+                    privacy: Privacy::Unknown,
+                    source_at: None,
+                    decision: Decision {
+                        hits: &hits,
+                        marks: 0,
+                    },
+                },
+            );
+            assert_eq!(n(&store, "SELECT count(*) FROM torrents") == 1, stays, "{rule}");
+            assert_eq!(n(&store, "SELECT count(*) FROM filter_hits"), 1, "{rule}");
+        }
     }
 
     #[test]

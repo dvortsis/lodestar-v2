@@ -1884,12 +1884,20 @@ impl FiltersApi {
     }
 
     fn reload(&self, store: &Store) -> ApiResult<()> {
+        // The state first: its core epoch is read before everything else
+        // the engine takes, so the engine never claims a core change it
+        // hasn't loaded.
+        let state = store.filter_state().map_err(internal)?;
         let set = store.rule_set().map_err(internal)?;
         let class_rules = store.class_rules().map_err(internal)?;
-        let state = store.filter_state().map_err(internal)?;
         for _note in self.engine.update_engine(|e| {
             // The core as of this epoch: the core re-judge waits for it.
             e.core_epoch = state.core_epoch;
+            // Payload signatures only ever join here; none is removed
+            // through the API (the start loads the set whole).
+            for sig in &state.cs_sigs {
+                e.core.cs.add_sig(*sig);
+            }
             for (rule, on) in &state.switches {
                 if let Some(r) = CoreRule::from_id(rule) {
                     let _ = e.core.switches.set(r, *on);
@@ -2123,6 +2131,26 @@ impl FiltersApi {
     ) -> ApiResult<ApplyResponse> {
         let mut guard = self.store();
         let store = &mut *guard;
+        let out = self.apply_locked(store, change, assessment, now);
+        if out.is_err() {
+            // A step that failed after an earlier one committed (a core
+            // change among them) still leaves the engine as the store is:
+            // the core re-judge waits for the engine to catch up with the
+            // store's core, so it must not be left behind. Best effort:
+            // the error stands either way.
+            let _ = self.reload(store);
+        }
+        out
+    }
+
+    /// [`FiltersApi::apply`] under the store lock.
+    fn apply_locked(
+        &self,
+        store: &mut Store,
+        change: &Change,
+        assessment: Assessment,
+        now: i64,
+    ) -> ApiResult<ApplyResponse> {
         // Pack versions are seeded before anything writes a switch or an
         // exception, so the seeding's SC-1 → SC-2 copy sees the set as it
         // was (RP-0).

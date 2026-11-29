@@ -461,9 +461,16 @@ pub const SWEEP_BATCH: usize = 2_000;
 /// floor-marked lists.
 const SWEPT_TABLES: [&str; 3] = ["cs_hashes", "tombstones", "quarantine"];
 
+/// Whether a hash is in one of [`SWEPT_TABLES`].
+const SWEPT_HELD: &str = "SELECT EXISTS (SELECT 1 FROM tombstones WHERE hash = ?1)
+         OR EXISTS (SELECT 1 FROM quarantine WHERE hash = ?1)
+         OR EXISTS (SELECT 1 FROM cs_hashes WHERE hash = ?1)";
+
 /// What [`Store::sweep_held_stored`] did.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Swept {
+    /// The unverified items and import candidates it deleted.
+    pub unstored: usize,
     /// The stored torrents it deleted.
     pub deleted: Vec<i64>,
     /// It walked the stored torrents (there were fewer of them than held
@@ -566,10 +573,11 @@ pub enum Inserted {
     /// this way; [`Store::insert`] and `WriteBatch::torrents` (imports)
     /// never return it.
     Refused,
-    /// Not written: one of its swarm hashes is held (a tombstone or a
-    /// quarantine row), read in the write's own transaction, so a hold
-    /// written since the batch was judged still keeps it out. Only
-    /// [`WriteBatch::prepared`] returns it.
+    /// Not written: one of its swarm hashes is held (a tombstone, a
+    /// quarantine row or the floor), read in the write's own transaction,
+    /// so a hold written since the batch was judged still keeps it out.
+    /// Both [`WriteBatch::prepared`] and `WriteBatch::torrents` (and so
+    /// [`Store::insert`]) return it.
     Held,
 }
 
@@ -577,9 +585,8 @@ impl Inserted {
     /// The torrent's id.
     ///
     /// # Panics
-    /// On [`Inserted::Refused`] or [`Inserted::Held`], which only
-    /// `WriteBatch::prepared` returns: read those with
-    /// [`stored`](Self::stored).
+    /// On [`Inserted::Refused`] or [`Inserted::Held`]: read a write that
+    /// can meet either with [`stored`](Self::stored).
     pub fn id(self) -> i64 {
         self.stored()
             .expect("only WriteBatch::prepared is refused; read it with stored()")
@@ -821,6 +828,12 @@ impl Store {
                 source: t.source,
                 verified: t.raw_info.is_some(),
             };
+            // Under a held hash, nothing is stored: as for a prepared
+            // torrent below.
+            if is_held(&tx, pt.torrent.swarm_hashes())? {
+                out.push(Inserted::Held);
+                continue;
+            }
             out.push(commit_one(&tx, codec, &pt)?.0);
         }
         let mut prepared = Vec::with_capacity(batch.prepared.len());
@@ -1229,22 +1242,36 @@ impl Store {
             held = held.saturating_add(n as u64);
         }
         let by_torrent = self.torrent_bound()? < held;
-        let deleted = if by_torrent {
-            self.sweep_by_torrent(&lists)?
+        self.sweep_held_stored_by(by_torrent, &lists)
+    }
+
+    /// [`Store::sweep_held_stored`] walking the side `by_torrent` names.
+    pub(crate) fn sweep_held_stored_by(
+        &mut self,
+        by_torrent: bool,
+        lists: &BTreeSet<[u8; 20]>,
+    ) -> Result<Swept> {
+        let (deleted, unstored) = if by_torrent {
+            let deleted = self.sweep_by_torrent(lists)?;
+            (deleted, self.sweep_unstored_by_row(lists)?)
         } else {
-            self.sweep_by_hash(&lists)?
+            self.sweep_by_hash(lists)?
         };
-        if !deleted.is_empty() {
+        if !deleted.is_empty() || unstored > 0 {
             self.scrub_wal();
         }
         Ok(Swept {
+            unstored,
             deleted,
             by_torrent,
         })
     }
 
-    fn sweep_by_hash(&mut self, lists: &BTreeSet<[u8; 20]>) -> Result<Vec<i64>> {
+    /// Held hashes in key order: what's stored under them, and the
+    /// unverified items and import candidates under them, go.
+    fn sweep_by_hash(&mut self, lists: &BTreeSet<[u8; 20]>) -> Result<(Vec<i64>, usize)> {
         let mut ids = Vec::new();
+        let mut unstored = 0;
         for table in SWEPT_TABLES {
             let mut after: Vec<u8> = Vec::new();
             loop {
@@ -1260,6 +1287,7 @@ impl Store {
                     .filter_map(|h| <[u8; 20]>::try_from(&h[..]).ok())
                     .collect();
                 ids.extend(delete_stored_under(&tx, &hashes)?);
+                unstored += floor::clear_unstored_under(&tx, &hashes)?;
                 tx.commit()?;
                 match held.last() {
                     Some(h) if held.len() == SWEEP_BATCH => after.clone_from(h),
@@ -1271,9 +1299,55 @@ impl Store {
         for chunk in lists.chunks(SWEEP_BATCH) {
             let tx = begin_write(&mut self.conn)?;
             ids.extend(delete_stored_under(&tx, chunk)?);
+            unstored += floor::clear_unstored_under(&tx, chunk)?;
             tx.commit()?;
         }
-        Ok(ids)
+        Ok((ids, unstored))
+    }
+
+    /// The unverified items (BitTorrent's) and import candidates in id
+    /// order, for the walk by torrent: each under a held hash goes, as
+    /// [`floor::clear_unstored_under`] deletes them. Returns how many.
+    fn sweep_unstored_by_row(&mut self, lists: &BTreeSet<[u8; 20]>) -> Result<usize> {
+        let mut n = 0;
+        for sql in [
+            "SELECT id, key, NULL FROM unverified_items
+             WHERE network = 0 AND id > ?1 ORDER BY id LIMIT ?2",
+            "SELECT id, hash, substr(hash_v2, 1, 20) FROM import_candidates
+             WHERE id > ?1 ORDER BY id LIMIT ?2",
+        ] {
+            let mut after = i64::MIN;
+            loop {
+                let tx = begin_write(&mut self.conn)?;
+                let rows: Vec<(i64, Vec<u8>, Option<Vec<u8>>)> = tx
+                    .prepare_cached(sql)?
+                    .query_map(params![after, SWEEP_BATCH as i64], |r| {
+                        Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+                    })?
+                    .collect::<std::result::Result<_, _>>()?;
+                let mut hit = Vec::new();
+                {
+                    let mut held = tx.prepare_cached(SWEPT_HELD)?;
+                    for (_, a, b) in &rows {
+                        for h in std::iter::once(a).chain(b) {
+                            let Ok(h) = <[u8; 20]>::try_from(&h[..]) else {
+                                continue;
+                            };
+                            if lists.contains(&h) || held.query_row([&h[..]], |r| r.get(0))? {
+                                hit.push(h);
+                            }
+                        }
+                    }
+                }
+                n += floor::clear_unstored_under(&tx, &hit)?;
+                tx.commit()?;
+                match rows.last() {
+                    Some((id, ..)) if rows.len() == SWEEP_BATCH => after = *id,
+                    _ => break,
+                }
+            }
+        }
+        Ok(n)
     }
 
     fn sweep_by_torrent(&mut self, lists: &BTreeSet<[u8; 20]>) -> Result<Vec<i64>> {
@@ -1291,11 +1365,7 @@ impl Store {
                 })?
                 .collect::<std::result::Result<_, _>>()?;
             {
-                let mut held = tx.prepare_cached(
-                    "SELECT EXISTS (SELECT 1 FROM tombstones WHERE hash = ?1)
-                         OR EXISTS (SELECT 1 FROM quarantine WHERE hash = ?1)
-                         OR EXISTS (SELECT 1 FROM cs_hashes WHERE hash = ?1)",
-                )?;
+                let mut held = tx.prepare_cached(SWEPT_HELD)?;
                 // Cached: the delete carries Insights' trigger.
                 let mut delete = tx.prepare_cached("DELETE FROM torrents WHERE id = ?1")?;
                 let mut log =
@@ -2001,6 +2071,22 @@ pub(crate) fn delete_stored_under(tx: &Connection, hashes: &[[u8; 20]]) -> Resul
         return Err(Error::Invalid("fail point"));
     }
     Ok(ids)
+}
+
+/// Deletes stored torrents `ids`, in `tx`'s transaction, and logs each for
+/// the search indexer. Returns the ids that were stored.
+pub(crate) fn delete_stored_ids(tx: &Connection, ids: &[i64]) -> Result<Vec<i64>> {
+    // Cached: the delete carries Insights' trigger.
+    let mut delete = tx.prepare_cached("DELETE FROM torrents WHERE id = ?1")?;
+    let mut log = tx.prepare_cached("INSERT INTO reindex_log (torrent_id) VALUES (?1)")?;
+    let mut out = Vec::new();
+    for &id in ids {
+        if delete.execute([id])? > 0 {
+            log.execute([id])?;
+            out.push(id);
+        }
+    }
+    Ok(out)
 }
 
 #[cfg(test)]

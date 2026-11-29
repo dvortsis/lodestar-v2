@@ -187,7 +187,12 @@ pub(crate) fn rejudge_with(
     };
     // A pass about to start on an empty store has nothing to judge: mark
     // it instead (only then, not on every batch).
-    if before == CorePass::starting(before.start) {
+    if before
+        == (CorePass {
+            epoch: before.epoch,
+            ..CorePass::starting(before.start)
+        })
+    {
         seed_if_empty(store)?;
         match store.core_rejudge_due(CORE_VERSION)? {
             Some(pass) => before = pass,
