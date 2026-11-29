@@ -21,7 +21,7 @@
   <DonateLink/>
   <Requires></Requires>
   <Icon>https://raw.githubusercontent.com/dvortsis/lodestar-v2/main/packaging/icons/lodestar-256.png</Icon>
-  <Config Name="Web UI" Target="8090" Default="8090" Mode="tcp" Description="Web UI and API." Type="Port" Display="always" Required="true" Mask="false">8090</Config>
+  <Config Name="Web UI" Target="8090" Default="8090" Mode="tcp" Description="Web UI and API. Keep it on your home network: do not forward it on your router. Reach it from outside through a VPN such as WireGuard or Tailscale." Type="Port" Display="always" Required="true" Mask="false">8090</Config>
   <Config Name="DHT / peers (UDP)" Target="6881" Default="6881" Mode="udp" Description="DHT traffic. Forward this UDP port on your router for best reach." Type="Port" Display="always" Required="true" Mask="false">6881</Config>
     <Config Name="Peers (TCP)" Target="6881" Default="6881" Mode="tcp" Description="Reserved for incoming peer connections (planned). Lodestar only makes outbound fetches today, so nothing listens here yet." Type="Port" Display="advanced" Required="false" Mask="false">6881</Config>
     <Config Name="Cluster (TCP)" Target="8091" Default="" Mode="tcp" Description="Only if you add workers (Settings, Workers, Allow workers): the port workers connect to. Leave empty if you have no workers. Keep it on your home network or a private link; do not forward it on your router." Type="Port" Display="advanced" Required="false" Mask="false"></Config>
