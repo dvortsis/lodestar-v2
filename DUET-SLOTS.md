@@ -11,7 +11,7 @@ The runner wrote this note and keeps it current. It's separate from `HANDOVER.md
   - state.json `slots.items` gets `"owner": "duet"`;
   - the runner writes the next slice's brief to `briefs/<id>.md`;
   - the runner adds a line under "Handed over" below.
-- **Duet's bookkeeping thread** reads state.json and this note, launches the slice, and fills in the slot's `agent`, `doing` and `since`. When Duet's slice finishes, Duet refills its own slot from "Duet's queue" below, or asks the runner for a brief.
+- **Duet's bookkeeping thread** reads state.json and this note, launches the slice, and fills in the slot's `session` (its session id), `doing` and `since`. `agent` is the dashboard's vendor field and stays `"claude"`. When Duet's slice finishes, Duet refills its own slot from "Duet's queue" below, or asks the runner for a brief.
 - **The runner keeps 2 slots** for the critical-path core work, listed under "Runner's slots".
 
 ## Handed over

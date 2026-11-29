@@ -1,6 +1,6 @@
 {
   "runner_session": "session_01EYhgh4JX3AmHzKXPjYCoUg",
-  "updated_at": "2026-11-29T00:03:30Z",
+  "updated_at": "2026-11-29T00:40:00Z",
   "launches": {
     "date": "2026-10-22",
     "count": 45
@@ -11168,29 +11168,31 @@
     }
   ],
   "slots": {
-    "updated": "2026-11-29T00:03:30Z",
+    "updated": "2026-11-29T00:40:00Z",
     "items": [
       {
         "slot": 1,
         "slice": "X-flake-trio",
         "role": "build",
-        "agent": "session_01MMjhnCaYdt2afPjajfhKF6",
+        "agent": "claude",
         "doing": "#1195 review fix first: scrub test TIMES=64; load check running",
-        "since": "2026-11-28T19:36:45Z"
+        "since": "2026-11-28T19:36:45Z",
+        "session": "session_01MMjhnCaYdt2afPjajfhKF6"
       },
       {
         "slot": 2,
         "slice": "X-vpn-bind-win",
         "role": "build",
-        "agent": "session_01MMjhn8U3MnwgsVqJr2SmY1",
+        "agent": "claude",
         "doing": "launched; step 0 (the unsafe block, pin sites, dependency, size)",
-        "since": "2026-11-29T00:03:30Z"
+        "since": "2026-11-29T00:03:30Z",
+        "session": "session_01MMjhn8U3MnwgsVqJr2SmY1"
       },
       {
         "slot": 3,
         "slice": "X-flake-adult-visibility",
         "role": "build",
-        "agent": null,
+        "agent": "claude",
         "doing": "handed to Duet: brief at briefs/X-flake-adult-visibility.md; Duet's bookkeeping thread launches it",
         "since": "2026-11-28T22:27:00Z",
         "owner": "duet"
@@ -11199,15 +11201,16 @@
         "slot": 4,
         "slice": "X-help",
         "role": "build",
-        "agent": "session_01MMjhnAWKbEq68zeMH94EZr",
+        "agent": "claude",
         "doing": "#1192 review fixes pushed; e2e baselines regenerating",
-        "since": "2026-11-28T19:38:41Z"
+        "since": "2026-11-28T19:38:41Z",
+        "session": "session_01MMjhnAWKbEq68zeMH94EZr"
       },
       {
         "slot": 5,
         "slice": "M8-REL-2",
         "role": "build",
-        "agent": null,
+        "agent": "claude",
         "doing": "handed to Duet: brief at briefs/M8-REL-2.md; Duet's bookkeeping thread launches it",
         "since": "2026-11-28T22:02:51Z",
         "owner": "duet"
@@ -11216,9 +11219,10 @@
         "slot": 6,
         "slice": "X-wk12-rail-full",
         "role": "build",
-        "agent": "session_01MMjhn9SMCFAw9Wgk4qT5vi",
+        "agent": "claude",
         "doing": "launched; step 0 (true failing-test list, helpers, size)",
-        "since": "2026-11-28T23:28:00Z"
+        "since": "2026-11-28T23:28:00Z",
+        "session": "session_01MMjhn9SMCFAw9Wgk4qT5vi"
       }
     ],
     "compacted": "2026-11-15T05:18Z: owner asked (via the dashboard session) to reorganize; 26 archived/retired/idle rows dropped, active rows renumbered 1-4 (old 7->1, 15->2, 30->3, 32->4). Cloud-testing and the Fable slot are tracked in `extra`, not here (slices.yaml limits.extra_shared).",
