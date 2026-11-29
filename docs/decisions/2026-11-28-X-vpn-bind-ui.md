@@ -1,4 +1,4 @@
-# X-vpn-bind-ui decisions (PR pending)
+# X-vpn-bind-ui decisions (#1191)
 
 Slice B of X-vpn-bind (`2026-11-28-X-vpn-bind.md`, #1167). Owner §2.85 (D8): the VPN is optional and works with any provider. This slice adds the Settings field for slice A's `dht.interface`, and shows "VPN down" where the crawl's state shows.
 
