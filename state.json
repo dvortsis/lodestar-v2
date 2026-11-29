@@ -1,6 +1,6 @@
 {
   "runner_session": "session_01EYhgh4JX3AmHzKXPjYCoUg",
-  "updated_at": "2026-11-29T22:15:15Z",
+  "updated_at": "2026-11-29T22:48:33Z",
   "launches": {
     "date": "2026-10-22",
     "count": 45
@@ -11194,17 +11194,17 @@
     }
   ],
   "slots": {
-    "updated": "2026-11-29T22:12:43Z",
+    "updated": "2026-11-29T22:48:33Z",
     "items": [
       {
         "slot": 1,
-        "slice": null,
+        "slice": "X-flake-insights-vpn-pill",
         "role": "build",
         "agent": "claude",
-        "doing": "free: X-ci-fuzz-pack merged (#1197); Duet refills",
+        "doing": "Duet: VPN-down e2e waits for the status pill count (PR to come)",
         "owner": "duet",
-        "session": null,
-        "status": "idle"
+        "session": "session_01MMjhn8b9kN6tUprSGBfS3M",
+        "since": "2026-11-29T22:11:13Z"
       },
       {
         "slot": 2,
@@ -11226,13 +11226,13 @@
       },
       {
         "slot": 4,
-        "slice": null,
+        "slice": "X-shell-home-help-link",
         "role": "build",
         "agent": "claude",
-        "doing": "free: X-flake-pool-pause merged (#1198); Duet refills",
+        "doing": "Duet: Search home links to Help (#1225, step 0 answered)",
         "owner": "duet",
-        "session": null,
-        "status": "idle"
+        "session": "session_01MMjhn8w737F6WE9haPfdYk",
+        "since": "2026-11-29T22:05:08Z"
       },
       {
         "slot": 5,
