@@ -151,7 +151,8 @@ impl Store {
     /// Switches a list on or off. Switching a floor-marked list on deletes
     /// every stored torrent under what it holds (its applied version and
     /// its pending removals) in the same transaction: they're in the
-    /// floor again.
+    /// floor again. Switching any other content list on puts what's
+    /// stored under it aside until today's filter judges it.
     pub fn set_subscription_enabled(&mut self, id: i64, enabled: bool) -> Result<bool> {
         let tx = crate::begin_write(&mut self.conn)?;
         let was: Option<bool> = tx
@@ -174,6 +175,12 @@ impl Store {
                     held.extend_from_slice(&h);
                 }
                 deleted = crate::floor::list_added(&tx, id, None, &held)?;
+            }
+        } else if enabled && was == Some(false) {
+            // Any other dropping list switched on again: what it holds is
+            // put aside until today's filter judges it.
+            if let Some(held) = applied(&tx, id)? {
+                crate::list_pending::list_added(&tx, id, None, &held)?;
             }
         }
         tx.commit()?;
@@ -214,6 +221,9 @@ impl Store {
                 // The gate let this version through: what it adds to the
                 // floor leaves the store with it.
                 deleted = crate::floor::list_added(&tx, id, old.as_deref(), data)?;
+                // What it adds to any other dropping list is put aside
+                // until today's filter judges it.
+                crate::list_pending::list_added(&tx, id, old.as_deref(), data)?;
                 tx.execute("DELETE FROM subscription_data WHERE sub_id = ?1", [id])?;
                 tx.execute(
                     "INSERT INTO subscription_data (sub_id, pending, entries, data)
@@ -294,6 +304,7 @@ impl Store {
             crate::floor::note_list_version(&tx, id, old.as_deref(), &held)?;
             // Accepted: what it adds to the floor leaves the store with it.
             deleted = crate::floor::list_added(&tx, id, old.as_deref(), &held)?;
+            crate::list_pending::list_added(&tx, id, old.as_deref(), &held)?;
             tx.execute(
                 "DELETE FROM subscription_data WHERE sub_id = ?1 AND pending = 0",
                 [id],

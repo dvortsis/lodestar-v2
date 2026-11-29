@@ -1027,7 +1027,7 @@ impl Store {
         codes: SearchableCodes,
         at: i64,
     ) -> Result<Promoted> {
-        self.promote_from(id, t, codes, at, 0)
+        self.promote_from(id, t, codes, at, 0, None)
     }
 
     /// [`Store::promote`] of a record `worker` prepared (WK-12: the
@@ -1036,6 +1036,8 @@ impl Store {
     /// is recorded in `torrent_worker` in the promotion's transaction
     /// ([`crate::workers`]). A remote record (`REMOTE_UNVERIFIED`) with
     /// worker 0 is refused (`Error::Invalid`), with nothing written.
+    /// `lists_epoch` is the judging engine's, as
+    /// [`crate::WriteBatch::lists_epoch`].
     pub fn promote_from(
         &mut self,
         id: i64,
@@ -1043,6 +1045,7 @@ impl Store {
         codes: SearchableCodes,
         at: i64,
         worker: u32,
+        lists_epoch: Option<i64>,
     ) -> Result<Promoted> {
         crate::workers::check_attributed(t, worker)?;
         let p = t.torrent;
@@ -1183,6 +1186,9 @@ impl Store {
         // in this transaction, so the reclassification after it is retried.
         if let Promoted::Kept(t) | Promoted::Merged(t) = out {
             crate::mark_adult_found(&tx, self.adult_mark, t)?;
+            // Judged by an engine older than the store's lists: put aside
+            // until today's filter judges it.
+            crate::list_pending::note_written(&tx, lists_epoch.unwrap_or(0), &[t])?;
         }
         // A promotion isn't a deletion: nothing is journalled.
         delete_item(&tx, id, false)?;

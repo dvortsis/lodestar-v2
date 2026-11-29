@@ -4,9 +4,10 @@
 //! the pipeline, with their filter hits, beside a torrent a rule of yours
 //! sent to the review queue. Version 2 of both is accepted, as the API
 //! accepts it (`upgrade::accept`, then the engine loaded again), and the
-//! pipeline runs again under it: every review row, hit, tombstone and
-//! stored flag is as it was, while a new copy of the same torrent is now
-//! judged by version 2, which lets it through.
+//! pipeline runs again under it: every review row, hit and tombstone is
+//! as it was, while the stored torrents are judged again by version 2
+//! (§20.3), which lets them through, so their marks go, and a new copy of
+//! the same torrent is stored unmarked.
 
 use std::collections::BTreeMap;
 use std::sync::atomic::Ordering;
@@ -304,6 +305,18 @@ async fn accepting_a_version_releases_no_stored_hold() {
         pipeline.writer_stats().stored.load(Ordering::Relaxed) == 1
     })
     .await;
+    // The acceptance changed the packs, so the stored torrents are judged
+    // again (§20.3): the marks version 1 gave go once version 2 judges
+    // them, read beside the running pipeline.
+    let marks = |key: &InfoHash| {
+        let s = Store::open(&db, StoreConfig::default()).unwrap();
+        let id = s.find(key).unwrap().expect("stored");
+        s.torrent_any(id).unwrap().unwrap().flags & (flags::HIDDEN | flags::FLAGGED)
+    };
+    until("the marks follow version 2", || {
+        marks(&keys[0]) == 0 && marks(&keys[1]) == 0
+    })
+    .await;
     let store = pipeline.shutdown().await.unwrap();
     assert_eq!(
         hit(&store, &keys[3]),
@@ -329,8 +342,12 @@ async fn accepting_a_version_releases_no_stored_hold() {
         before[..4],
         "no review row, tombstone, hit or exception released"
     );
-    assert_eq!(without_copy(&after[4]), before[4], "no stored flag cleared");
-    assert_ne!(stored(&store, &keys[0]) & flags::HIDDEN, 0);
-    assert_ne!(stored(&store, &keys[1]) & flags::FLAGGED, 0);
+    assert_ne!(
+        without_copy(&after[4]),
+        before[4],
+        "the marks were judged again"
+    );
+    assert_eq!(stored(&store, &keys[0]) & flags::HIDDEN, 0);
+    assert_eq!(stored(&store, &keys[1]) & flags::FLAGGED, 0);
     assert_eq!(store.quarantined(10).unwrap().len(), 1);
 }

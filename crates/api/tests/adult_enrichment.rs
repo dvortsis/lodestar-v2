@@ -749,6 +749,17 @@ async fn the_section_is_there_only_with_show_adult_content_on() {
     let r = detail(&f, &cookie, item::MATCHED, ip(1)).await;
     assert_eq!(r.status, StatusCode::NOT_FOUND);
     assert!(!r.text.contains("adult_enrichment"));
+    // An Adult torrent waiting to be judged answers 404 torrent_not_found.
+    lodestar_store::rusqlite::Connection::open(f._dir.path().join("t.db"))
+        .unwrap()
+        .execute(
+            "UPDATE torrents SET flags = flags | ?2 WHERE id = ?1",
+            [f.ids[item::TWO], lodestar_store::flags::LIST_PENDING],
+        )
+        .unwrap();
+    let r = detail(&f, &cookie, item::TWO, ip(1)).await;
+    assert_eq!(r.status, StatusCode::NOT_FOUND);
+    assert_eq!(r.json()["error"]["code"], "torrent_not_found", "{}", r.text);
 }
 
 #[tokio::test]

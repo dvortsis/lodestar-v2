@@ -448,8 +448,10 @@ impl Store {
 /// verified), and, when `?type` is a content type code (Adult's, while "Show
 /// adult content" is off), never one classified as it. A torrent counts
 /// as classified only with a `torrent_parsed` row (as `Store::enrichment`
-/// reads it), so this is exactly the API's per-row `withheld` rule.
-const SHOWN: &str = "(t.flags & :hidden) = 0
+/// reads it), so this is exactly the API's per-row `withheld` rule. A
+/// torrent the store doesn't serve ([`flags::UNSERVED`], whose value the
+/// literal is; a test keeps them equal) is never shown.
+const SHOWN: &str = "(t.flags & :hidden) = 0 AND (t.flags & 32768) = 0
     AND NOT (:type IS NOT NULL AND coalesce(t.content_type, 0) = :type
              AND EXISTS (SELECT 1 FROM torrent_parsed p WHERE p.torrent_id = t.id))";
 
@@ -762,14 +764,14 @@ fn insert_alerts(
 ) -> Result<()> {
     let mut insert = tx.prepare_cached(
         "INSERT INTO alerts (saved_search_id, torrent_id, created_at)
-         SELECT ?1, id, ?3 FROM torrents WHERE id = ?2
+         SELECT ?1, id, ?3 FROM torrents WHERE id = ?2 AND flags & ?4 = 0
          ON CONFLICT DO NOTHING",
     )?;
     let mut ids = r.torrent_ids.to_vec();
     ids.sort_unstable();
     ids.dedup();
     for t in ids.into_iter().filter(|&t| t > after) {
-        if insert.execute(params![r.saved_search_id, t, now])? > 0 {
+        if insert.execute(params![r.saved_search_id, t, now, flags::UNSERVED])? > 0 {
             created.push(Alert {
                 id: tx.last_insert_rowid(),
                 saved_search_id: r.saved_search_id,
@@ -827,6 +829,33 @@ mod tests {
         assert_eq!((due[0].torrent_id, due[0].searches_through), (0, a));
         assert!(s.record_promoted(10, &[], 0).unwrap().is_empty());
         assert_eq!(seqs(&s, i64::MAX), vec![100]);
+    }
+
+    /// No alert is recorded, or shown, for a torrent the store doesn't
+    /// serve: one waiting to be judged gets no alert, and one recorded
+    /// before it began waiting isn't listed or counted meanwhile.
+    #[test]
+    fn a_torrent_not_served_has_no_alert_shown() {
+        let mut s = test_store(10);
+        let a = s.create_saved_search(&input("a"), 0, 0).unwrap();
+        s.record_percolation(5, &[hits(a, &[5])], 1).unwrap();
+        let aside = |s: &Store, id: i64| {
+            s.conn
+                .execute(
+                    "UPDATE torrents SET flags = flags | ?2 WHERE id = ?1",
+                    params![id, flags::LIST_PENDING],
+                )
+                .unwrap();
+        };
+        aside(&s, 5);
+        aside(&s, 7);
+        let created = s.record_percolation(10, &[hits(a, &[6, 7])], 2).unwrap();
+        let t = |v: Vec<Alert>| v.iter().map(|x| x.torrent_id).collect::<Vec<_>>();
+        assert_eq!(t(created), [6], "no alert for a torrent waiting");
+        assert_eq!(t(s.shown_alerts(a, None, 10, None, false).unwrap()), [6]);
+        assert_eq!(s.unread_shown(None).unwrap(), 1);
+        // SHOWN's literal is the store's own bit.
+        assert!(SHOWN.contains(&format!("(t.flags & {}) = 0", flags::UNSERVED)));
     }
 
     /// A promoted torrent's alert is recorded after alerts on higher

@@ -74,7 +74,7 @@ pub struct PendingFloor {
     pub hashes: Vec<[u8; 20]>,
 }
 
-fn unpack(data: &[u8]) -> Set {
+pub(crate) fn unpack(data: &[u8]) -> Set {
     data.chunks_exact(20)
         .map(|c| <[u8; 20]>::try_from(c).expect("20 bytes"))
         .collect()
