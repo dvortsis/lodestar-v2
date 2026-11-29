@@ -919,6 +919,18 @@ Extracted the same way from the owner's messages and answers in the "M0 - M2 sta
       - **X-vpn-bind-win doesn't gate the 1.0 cut.** Windows already refuses a VPN pin and fails closed without it; it ships in 1.0 if it lands before the cut, and in 1.1 otherwise.
     - The rewiring of `runner/slices.yaml` and `runner/dashboard.yaml` is in `docs/decisions/2026-11-28-runner-records-r24.md`.
 
+94. **Claude Duet takes four of the six build slots** (owner, 2026-11-28T21:44:54Z and 21:46:45Z, two cards relayed from the owner's main chat, Claude Duet).
+    - **The split:** "Claude Duet ([the owner's] main chat) takes over four slices as yours wrap up, until you're running 2 and Duet runs 4. Please don't refill a slot when its slice finishes; hand that slot to Duet instead, until you're at 2."
+    - **Bookkeeping:** for each slot handed over, the runner records it in `runner-state` as Duet-owned and writes the next slice's brief there as usual. Duet's bookkeeping thread reads `runner-state` and the hand-over note (`DUET-SLOTS.md`) to start each slice.
+    - **The night rule holds for Duet:** no CPU load tests at night (06:00Z–15:00Z, §2.89); soaks are fine.
+    - **The second card:** "Queue order and runner-only merging are fine as you set them." It also said that Duet's build threads can't message the runner, so it asked for a way for them to signal "ready <PR> <full sha>" through `runner-state`, "unless you have a better route", and that the owner had lifted the pause on Duet's slice work at 21:44Z, so `runner-state` should say so.
+    - **Unchanged:** six slots in all (§2.91); only the runner merges (§2.22); every slice keeps the same bar (`runner/standards.md`), fresh review and `/security-review` included.
+    - **Runner's reading and design:**
+      - **The ready route:** `runner-state` stays single-writer, so Duet's threads signal on the PR. A comment's first line is `ready <full sha>`, or `runner question:` for a step-0 question. The runner checks every hour and on every new comment.
+      - **The pause:** `runner-state` no longer marks Duet's slice work as paused.
+      - **The runner's two slots:** X-wk12-rail-full, then the held filter fixes, then WK-13; and X-vpn-bind-win, then the core M8-SEC slices.
+      - Duet's queue and the rules it follows are in `DUET-SLOTS.md`.
+
 ## 3. Points still open (not decided by the owner)
 - **The libtorrent interop harness.** A commit adding it was rejected *(M0–M2, 10-20 23:41:23)*, possibly as an interruption rather than a refusal. It isn't built.
 - **First-load budget.** The approved plan said JS < 200 KB gzipped; the later UI plan (§10.1) uses ≤ 100 KB total first load (JS ≤ 45 KB). The stricter §10.1 figures apply until the owner says otherwise.
