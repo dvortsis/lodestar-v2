@@ -1,8 +1,9 @@
 //! How the programs Lodestar starts on Windows are started: by absolute
 //! path from `System32` under the Windows folder as the kernel's own
-//! `\SystemRoot` link names it ([`system_root`]), with no window,
-//! `System32` as the working folder, and a minimal environment
-//! ([`minimal_env`]).
+//! `\SystemRoot` link names it ([`system_root`]), with no window and
+//! `System32` as the working folder. The update helper's get
+//! [`minimal_env`] ([`system_command`]); the service's and the portable
+//! build's get [`service_env`] ([`service_side_command`]).
 
 use std::ffi::OsString;
 #[cfg(windows)]
@@ -38,9 +39,9 @@ fn drive_path(p: &Path) -> Option<PathBuf> {
         .then(|| PathBuf::from(s))
 }
 
-/// A program from `System32` ([`system_root`]) by absolute path, as
-/// every program Lodestar starts on Windows is: no window, the working
-/// folder `System32`, and only [`minimal_env`]'s variables.
+/// A program from `System32` ([`system_root`]) by absolute path, as the
+/// update helper starts its own: no window, the working folder
+/// `System32`, and only [`minimal_env`]'s variables.
 #[cfg(windows)]
 pub fn system_command(relative: &str) -> io::Result<std::process::Command> {
     let root = system_root()?;
@@ -55,13 +56,13 @@ pub fn system_command(relative: &str) -> io::Result<std::process::Command> {
 /// folder `System32`, and this process's environment with
 /// [`service_env`]'s changes.
 #[cfg(windows)]
-pub fn service_command(relative: &str) -> io::Result<std::process::Command> {
+pub fn service_side_command(relative: &str) -> io::Result<std::process::Command> {
     use std::os::windows::process::CommandExt;
     let root = system_root()?;
     let system32 = root.join("System32");
     let mut cmd = std::process::Command::new(system32.join(relative));
     cmd.creation_flags(NO_WINDOW).current_dir(&system32);
-    service_env(&mut cmd, &root);
+    service_env(&mut cmd, &root, std::env::vars_os().map(|(k, _)| k));
     Ok(cmd)
 }
 
@@ -69,16 +70,48 @@ pub fn service_command(relative: &str) -> io::Result<std::process::Command> {
 #[cfg(windows)]
 const NO_WINDOW: u32 = 0x0800_0000;
 
-/// The variables a service-side program never gets from this process:
-/// the relaunch token, and the module path.
-pub const NOT_PASSED_ON: &[&str] = &["LODESTAR_RELAUNCH_TOKEN", "PSModulePath"];
+/// The variables a service-side program never gets from this process,
+/// by name (any case): the relaunch token, the module path, the
+/// execution-policy override, and the .NET profiler and app-domain
+/// settings.
+pub const NOT_PASSED_ON: &[&str] = &[
+    "LODESTAR_RELAUNCH_TOKEN",
+    "PSModulePath",
+    "PSExecutionPolicyPreference",
+    "COR_ENABLE_PROFILING",
+    "COR_PROFILER",
+    "APPDOMAIN_MANAGER_ASM",
+    "APPDOMAIN_MANAGER_TYPE",
+];
 
-/// A service-side program's environment: this process's own, without
-/// [`NOT_PASSED_ON`], and with the Windows folder's own variables and the
-/// search path set from `root` as [`minimal_env`] sets them.
-pub fn service_env(cmd: &mut std::process::Command, root: &Path) {
+/// The families of variables a service-side program never gets, by name
+/// prefix (any case): .NET's runtime settings and profiler paths.
+pub const NOT_PASSED_ON_PREFIXES: &[&str] = &["COMPLUS_", "DOTNET_", "COR_PROFILER_PATH"];
+
+/// Whether `name` is one [`service_env`] drops.
+fn dropped(name: &str) -> bool {
+    let upper = name.to_ascii_uppercase();
+    NOT_PASSED_ON.iter().any(|n| n.eq_ignore_ascii_case(name))
+        || NOT_PASSED_ON_PREFIXES.iter().any(|p| upper.starts_with(p))
+}
+
+/// A service-side program's environment: this process's own (`names`
+/// lists its variables), without [`NOT_PASSED_ON`] and
+/// [`NOT_PASSED_ON_PREFIXES`], and with the Windows folder's own
+/// variables and the search path set from `root` as [`minimal_env`] sets
+/// them.
+pub fn service_env(
+    cmd: &mut std::process::Command,
+    root: &Path,
+    names: impl Iterator<Item = OsString>,
+) {
     for name in NOT_PASSED_ON {
         cmd.env_remove(name);
+    }
+    for name in names {
+        if dropped(&name.to_string_lossy()) {
+            cmd.env_remove(name);
+        }
     }
     windows_folder_env(cmd, root);
 }
@@ -224,19 +257,51 @@ mod tests {
     }
 
     /// A service-side program keeps this process's environment, the
-    /// `LODESTAR_*` settings among it, but never the relaunch token or the
-    /// module path, and gets the Windows folder's own variables.
+    /// `LODESTAR_*` settings and the lockdown policy among it, but never
+    /// the relaunch token, the module path, the execution-policy
+    /// override or .NET's profiler and runtime settings, in any case; and
+    /// it gets the Windows folder's own variables.
     #[test]
-    fn service_programs_keep_the_environment_but_its_token_and_module_path() {
+    fn service_programs_keep_the_environment_but_what_steers_their_runtime() {
         let mut cmd = std::process::Command::new("x");
         let root = Path::new(r"D:\Win");
-        service_env(&mut cmd, root);
-        let removed: Vec<String> = cmd
+        let names = [
+            "LODESTAR_DATA_DIR",
+            "__PSLockdownPolicy",
+            "TEMP",
+            "psmodulepath",
+            "PSExecutionPolicyPreference",
+            "cor_enable_profiling",
+            "COR_PROFILER",
+            "COR_PROFILER_PATH_64",
+            "COMPlus_EnableDiagnostics",
+            "DOTNET_STARTUP_HOOKS",
+            "APPDOMAIN_MANAGER_ASM",
+            "AppDomain_Manager_Type",
+        ];
+        service_env(&mut cmd, root, names.iter().map(OsString::from));
+        let removed: std::collections::BTreeSet<String> = cmd
             .get_envs()
             .filter(|(_, v)| v.is_none())
-            .map(|(k, _)| k.to_string_lossy().into_owned())
+            .map(|(k, _)| k.to_string_lossy().to_ascii_uppercase())
             .collect();
-        assert_eq!(removed, ["LODESTAR_RELAUNCH_TOKEN", "PSModulePath"]);
+        for k in [
+            "LODESTAR_RELAUNCH_TOKEN",
+            "PSMODULEPATH",
+            "PSEXECUTIONPOLICYPREFERENCE",
+            "COR_ENABLE_PROFILING",
+            "COR_PROFILER",
+            "COR_PROFILER_PATH_64",
+            "COMPLUS_ENABLEDIAGNOSTICS",
+            "DOTNET_STARTUP_HOOKS",
+            "APPDOMAIN_MANAGER_ASM",
+            "APPDOMAIN_MANAGER_TYPE",
+        ] {
+            assert!(removed.contains(k), "{k} reaches it: {removed:?}");
+        }
+        for k in ["LODESTAR_DATA_DIR", "__PSLOCKDOWNPOLICY", "TEMP"] {
+            assert!(!removed.contains(k), "{k} is dropped");
+        }
         let set: Vec<String> = cmd
             .get_envs()
             .filter(|(_, v)| v.is_some())
@@ -252,8 +317,7 @@ mod tests {
         ] {
             assert!(set.iter().any(|s| s == k), "{k}: {set:?}");
         }
-        assert_eq!(set.len(), 6, "nothing else is changed: {set:?}");
-        #[cfg(windows)]
+        assert_eq!(set.len(), 6, "nothing else is set: {set:?}");
         assert_eq!(NOT_PASSED_ON[0], crate::windows::relaunch::MARKER);
     }
 

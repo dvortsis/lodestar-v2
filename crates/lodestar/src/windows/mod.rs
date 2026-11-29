@@ -178,14 +178,14 @@ const SUCCESSOR_FLAGS: u32 = NORMAL_PRIORITY;
 const WATCH_FLAGS: u32 = NO_WINDOW | NORMAL_PRIORITY;
 
 /// A command for a tool in `System32`, started as the service and the
-/// portable build start theirs ([`launch::service_command`]): by absolute
+/// portable build start theirs ([`launch::service_side_command`]): by absolute
 /// path from the Windows folder the kernel names, no window, `System32`
 /// as its working folder, and this process's environment without the
 /// relaunch token or the module path. `None` if the Windows folder can't
 /// be found.
 #[cfg(windows)]
 fn system32_command(relative: &str) -> Option<std::process::Command> {
-    launch::service_command(relative).ok()
+    launch::service_side_command(relative).ok()
 }
 
 /// Windows PowerShell 5.1 from System32 ([`system32_command`]). Its
