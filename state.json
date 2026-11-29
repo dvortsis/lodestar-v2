@@ -1,6 +1,6 @@
 {
   "runner_session": "session_01EYhgh4JX3AmHzKXPjYCoUg",
-  "updated_at": "2026-11-29T23:31:52Z",
+  "updated_at": "2026-11-29T23:50:08Z",
   "launches": {
     "date": "2026-10-22",
     "count": 45
@@ -11199,26 +11199,26 @@
     }
   ],
   "slots": {
-    "updated": "2026-11-29T23:31:52Z",
+    "updated": "2026-11-29T23:50:08Z",
     "items": [
       {
         "slot": 1,
-        "slice": "X-flake-insights-vpn-pill",
-        "role": "build",
-        "agent": "claude",
-        "doing": "Duet: VPN-down e2e waits for the status pill count (PR to come)",
-        "owner": "duet",
-        "session": "session_01MMjhn8b9kN6tUprSGBfS3M",
-        "since": "2026-11-29T22:11:13Z"
-      },
-      {
-        "slot": 2,
         "owner": "duet",
         "slice": null,
         "status": "idle",
         "role": "build",
         "agent": "claude",
-        "doing": "handed to Duet: next X-sec-S5-02-04 (briefs/X-sec-S5-02-04.md); held detail by runner message once the session is recorded"
+        "doing": "free: X-flake-insights-vpn-pill merged (#1227); Duet refills (next: 3e X-sec-S5-01)"
+      },
+      {
+        "slot": 2,
+        "owner": "duet",
+        "slice": "X-sec-S5-02-04",
+        "role": "build",
+        "agent": "claude",
+        "doing": "Duet: S5-02/S5-04 held fix; detail sent by runner message; step 0 pending",
+        "session": "session_01MMjhn8WMXD1fYjTTcwWFcc",
+        "since": "2026-11-29T23:05:57Z"
       },
       {
         "slot": 3,
@@ -11243,20 +11243,22 @@
       {
         "slot": 5,
         "owner": "duet",
-        "slice": null,
-        "status": "idle",
+        "slice": "X-stop-clean-on-save-fail",
         "role": "build",
         "agent": "claude",
-        "doing": "free: M8-REL-2 merged (#1193); Duet refills (next: 3b X-stop-clean-on-save-fail)"
+        "doing": "Duet: #1228, step 0 answered (fix A)",
+        "session": "session_01MMjhnDA8ynGKdRqxmxH9Zs",
+        "since": "2026-11-29T23:10:45Z"
       },
       {
         "slot": 6,
         "owner": "duet",
-        "slice": null,
-        "status": "idle",
+        "slice": "X-sec-S8-29-31",
         "role": "build",
         "agent": "claude",
-        "doing": "handed to Duet: next X-sec-S8-29-31 (briefs/X-sec-S8-29-31.md); held detail by runner message once the session is recorded"
+        "doing": "Duet: S8-29/30/31 held fix; detail sent by runner message; step 0 pending",
+        "session": "session_01MMjhn8wSPHhH5gBp7hEwPD",
+        "since": "2026-11-29T23:33:36Z"
       }
     ],
     "compacted": "2026-11-15T05:18Z: owner asked (via the dashboard session) to reorganize; 26 archived/retired/idle rows dropped, active rows renumbered 1-4 (old 7->1, 15->2, 30->3, 32->4). Cloud-testing and the Fable slot are tracked in `extra`, not here (slices.yaml limits.extra_shared).",
