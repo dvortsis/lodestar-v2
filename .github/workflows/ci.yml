@@ -534,9 +534,11 @@ jobs:
     name: fuzz (shard ${{ matrix.shard }})
     needs: changes
     if: needs.changes.outputs.fuzz != '[]'
-    # A shard of 10 targets takes about 18 minutes. A hung target fails its
-    # shard instead of holding ci-ok for six hours.
-    timeout-minutes: 35
+    # A shard of 10 targets takes about 18 minutes. 60 leaves room for one
+    # input that hangs until libFuzzer's default 1200 s per-input timeout, so
+    # it is still reported with its timeout file, while a target hung for good
+    # fails its shard instead of holding ci-ok for six hours.
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:

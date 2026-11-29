@@ -519,7 +519,7 @@ class FuzzJob(unittest.TestCase):
         body = self.job("fuzz")
         for line in ("    name: fuzz (shard ${{ matrix.shard }})\n",
                      "    if: needs.changes.outputs.fuzz != '[]'\n",
-                     "    timeout-minutes: 35\n",
+                     "    timeout-minutes: 60\n",
                      "      fail-fast: false\n",
                      "        include: ${{ fromJSON(needs.changes.outputs.fuzz_shards) }}\n",
                      "    runs-on: ubuntu-latest\n",
