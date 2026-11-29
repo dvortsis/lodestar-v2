@@ -186,6 +186,7 @@ impl Context {
         )
     }
 
+    #[cfg(test)]
     fn updates(&self) -> PathBuf {
         self.data_dir.join(UPDATES)
     }
