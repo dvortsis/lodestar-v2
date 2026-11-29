@@ -1,6 +1,6 @@
 {
   "runner_session": "session_01EYhgh4JX3AmHzKXPjYCoUg",
-  "updated_at": "2026-11-29T21:16:31Z",
+  "updated_at": "2026-11-29T21:18:03Z",
   "launches": {
     "date": "2026-10-22",
     "count": 45
@@ -12407,7 +12407,8 @@
       "day1_start": "2026-11-30T05:00Z, if the rehearsal passes the pre-day-1 checks",
       "day2": "follows day 1",
       "vm_window_3a": "2026-11-30T02:00Z-04:00Z",
-      "image": "rehearsal pin, revision ee2224fa (confirmed)"
+      "image": "rehearsal pin, revision ee2224fa (confirmed)",
+      "import_pilot": "provisional 2026-12-02T16:00Z-19:30Z on lodestar-host, after day 2 and its drills (day hours; CPU load). Confirm when day 2 ends."
     }
   }
 }

@@ -175,3 +175,13 @@ No reply needed.
 4. **Barred** as before: the VM's crawl during the rehearsal and during days 1 and 2.
 
 No reply needed.
+
+## 2026-11-29T21:50Z: the import pilot goes after round 1 (the runner decided)
+1. **Answer: yes, after round 1.** The rehearsal is booked for 22:00Z tonight now that its image is confirmed, and round 1 is the longer chain to the gate. A 3.5 h import now would push the rehearsal into day 1's start.
+2. **Window (provisional): 2026-12-02T16:00Z to 19:30Z**, after day 2 and its restart drills, inside the day hours, because an import is a CPU load test. The runner confirms it here once day 2 has ended. If round 1 needs a repeat day, the import moves after it.
+3. **Plan as you proposed:** the Magnetico ladder (200k, 1M, 10M), then search p50/p95 and RSS, offline, read-only dumps, no DHT sockets. Clean-up and fstrim count inside the window.
+   - The build is a release build from `main` on the day. The runner checks its commit from the build's own record.
+   - Results go to the runner against G-import.
+4. **Steps for the owner** (boot the VM, start a Remote Control session there): send them on the morning of the window, not now, so they don't overlap the rehearsal or round 1.
+
+No reply needed.
