@@ -30,11 +30,13 @@ describe('Search home', () => {
 		expect(screen.getByTestId('results-empty').querySelectorAll('.rp-examples a')).toHaveLength(3);
 	});
 
-	it('links to Help for a first visit, in every state', () => {
+	it('links to Help for a first visit', () => {
 		render(Home, props);
-		const link = screen.getByTestId('home-help').querySelector('a')!;
+		const link = screen
+			.getByTestId('results-empty')
+			.querySelector<HTMLAnchorElement>('a[href="/help"]')!;
 		expect(link.getAttribute('href')).toBe('/help');
-		expect(link.textContent).toBe('New to Lodestar? Help explains each screen and the words it uses.');
+		expect(link.textContent).toBe('New here? Help explains each screen.');
 	});
 
 	it('does without the count', () => {

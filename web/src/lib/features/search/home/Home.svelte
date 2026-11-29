@@ -76,7 +76,7 @@
 	<!-- Help for a first visit (X-help's follow-up): a plain anchor in this lazy chunk, so the Search
 	     route's first load doesn't grow (X-help ruling B). Static text, above the lists that arrive
 	     late, so nothing moves. -->
-	<p class="rp-empty-note" data-testid="home-help">
+	<p>
 		<a class="rp-link" href={resolve('/help')}>{m.search_home_help()}</a>
 	</p>
 	{#if recent.length}
