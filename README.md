@@ -109,16 +109,25 @@ mkdir lodestar && cd lodestar
 curl -fsSLO https://raw.githubusercontent.com/dvortsis/lodestar-v2/v0.5.1/docker-compose.yml
 ```
 
-Open `docker-compose.yml` in a text editor and set `image:` to `ghcr.io/dvortsis/lodestar-v2:0.5.1`. Save it, then run in the same terminal:
+Open `docker-compose.yml` in a text editor and set `image:` to `ghcr.io/dvortsis/lodestar-v2:0.5.1`. In the v0.5.1 file, also change `- "8090:8090/tcp"` to `- "${LODESTAR_WEB_IP:-127.0.0.1}:8090:8090/tcp"`. Save it.
+
+The web UI then opens only on the Docker host. On a home server, save the server's home-network address in `.env` so other computers at home can open it ([Chapter 2](docs/user/02-install-lodestar-on-unraid-and-docker.md#24-install-with-docker-compose), steps 5 and 6):
+
+```bash
+echo "LODESTAR_WEB_IP=<your-address>" > .env
+```
+
+Then run in the same terminal:
 
 ```bash
 docker compose up -d
 ```
 
-Then run this command in the same terminal to read the one-time setup token, and open `http://<server-ip>:8090`:
+Then run these commands in the same terminal to read the one-time setup token and the address to open, such as `http://192.168.1.20:8090`:
 
 ```bash
 docker compose logs lodestar
+docker compose port lodestar 8090
 ```
 
 Enter the setup token, read and accept the Legal Notice, then create your admin password. On v0.5.1, sampling waits six hours after each start; newer builds have no wait. Search remains available either way, and the index grows over days.
