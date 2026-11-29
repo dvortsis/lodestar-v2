@@ -11168,7 +11168,7 @@
     }
   ],
   "slots": {
-    "updated": "2026-11-29T04:07:14Z",
+    "updated": "2026-11-29T04:34:15Z",
     "items": [
       {
         "slot": 1,
@@ -11181,12 +11181,11 @@
       },
       {
         "slot": 2,
-        "slice": "M8-SEC-8",
-        "role": "review",
+        "slice": "X-sec-S8-32",
+        "role": "build",
         "agent": "claude",
-        "doing": "step 0: threat model, entry points, unsafe list, pinned head",
-        "since": "2026-11-29T04:07:14Z",
-        "session": "session_01MMjhnCLvqWVPyBHjB69xrq"
+        "doing": "launching: held fix (detail by message); M8-SEC-8 merged #1201",
+        "since": "2026-11-29T04:34:15Z"
       },
       {
         "slot": 3,
