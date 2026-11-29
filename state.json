@@ -11184,8 +11184,9 @@
         "slice": "X-sec-S8-32",
         "role": "build",
         "agent": "claude",
-        "doing": "launching: held fix (detail by message); M8-SEC-8 merged #1201",
-        "since": "2026-11-29T04:34:15Z"
+        "doing": "held detail sent by message; step 0 design (no new unsafe preferred)",
+        "since": "2026-11-29T04:34:15Z",
+        "session": "session_01MMjhn8iqqvkGvfFSu3qWLg"
       },
       {
         "slot": 3,
