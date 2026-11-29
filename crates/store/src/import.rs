@@ -922,6 +922,14 @@ impl Store {
         if batch.seq == 0 {
             return Err(Error::Invalid("import batches are numbered from 1"));
         }
+        // WK-12's rail: an import names no worker, so a row carrying
+        // `REMOTE_UNVERIFIED` could never be attributed. Refused before
+        // the transaction, so the job's cursor and every table stay put.
+        for r in batch.records {
+            if let ImportRecord::Torrent(t) = r {
+                crate::workers::check_import(t.torrent, 0)?;
+            }
+        }
         let Store {
             conn,
             codec,

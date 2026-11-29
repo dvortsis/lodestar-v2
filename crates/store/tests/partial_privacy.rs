@@ -9,6 +9,9 @@ use lodestar_store::claims::Claims;
 use lodestar_store::unverified::{Network, NewUnverified};
 use lodestar_store::{NewTorrent, SourceId, Store, StoreConfig, flags};
 
+#[path = "support/remote.rs"]
+mod remote;
+
 const DHT: SourceId = SourceId::new(0).unwrap();
 
 fn raw(name: &str) -> Vec<u8> {
@@ -47,11 +50,18 @@ fn partial(store: &mut Store, name: &str, extra: i64, bep27: bool) -> InfoHash {
             raw_info: None,
             discovered_at: 1_700_000_000,
             metadata_at: 1_700_000_000,
-            extra_flags: flags::IMPORTED | flags::FILES_PARTIAL | extra,
+            extra_flags: flags::IMPORTED
+                | flags::FILES_PARTIAL
+                | (extra & !flags::REMOTE_UNVERIFIED),
             source: DHT,
         }])
         .unwrap()[0]
         .id();
+    // A remote row comes only from a worker's record (WK-12's rail):
+    // set its bit as one would leave it.
+    if extra & flags::REMOTE_UNVERIFIED != 0 {
+        remote::mark_remote_unverified(store, id);
+    }
     let row = store.torrent(id).unwrap().unwrap();
     let want = flags::FILES_PARTIAL | extra | if bep27 { flags::PRIVATE } else { 0 };
     assert_eq!(row.flags & want, want, "{name} is stored as built");

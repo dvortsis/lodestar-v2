@@ -753,6 +753,11 @@ impl Store {
     /// gain the new source's bit. New torrents take their ids from the
     /// shared sequence. Touches add source bits to stored torrents. Counters
     /// are added to what's stored.
+    ///
+    /// `Error::Invalid`, with nothing written, for a `REMOTE_UNVERIFIED`
+    /// row without its remote worker: an import row carrying the bit, or a
+    /// prepared row carrying it whose `prepared_by` entry is 0 or missing
+    /// (WK-12's rail).
     pub fn write(&mut self, batch: &WriteBatch<'_>) -> Result<Written> {
         let Store {
             conn,
@@ -774,16 +779,14 @@ impl Store {
         }
         // A remote worker's row always records its worker (WK-12), so
         // purge-by-worker reaches every one and the unattributed purge's
-        // single pass stays complete. Refused for every cluster-aware
-        // caller (one that names the batch's workers; the writer always
-        // does).
-        // TODO(X-wk12-rail-full): refuse it with an empty `prepared_by`
-        // too, and for `torrents` (imports), once the WK-9 privacy-gate
-        // tests that write remote rows without a worker are moved over.
-        if !batch.prepared_by.is_empty() {
-            for (pt, &by) in batch.prepared.iter().zip(batch.prepared_by) {
-                workers::check_attributed(pt, by)?;
-            }
+        // single pass stays complete. Checked on every path before
+        // anything is written: an import never carries the bit, and a
+        // prepared row carrying it needs its worker in `prepared_by`.
+        for (t, p) in batch.torrents.iter().zip(&own) {
+            workers::check_import(p, t.extra_flags)?;
+        }
+        for (i, pt) in batch.prepared.iter().enumerate() {
+            workers::check_attributed(pt, batch.prepared_by.get(i).copied().unwrap_or(0))?;
         }
         let tx = begin_write(conn)?;
         // Disabled and purged sources' bits are never written (SRC-14b):
@@ -941,12 +944,24 @@ impl Store {
     /// marks. Either way the decision is a filter hit, except a mark the
     /// torrent already has: that's the same verdict again, so nothing is
     /// written for it.
+    ///
+    /// `Error::Invalid`, with nothing written, when a refiled torrent's
+    /// `flags` carry anything but the filter marks ([`flags::HIDDEN`],
+    /// [`flags::DEMOTED`], [`flags::FLAGGED`]).
     pub fn set_enrichments_at(
         &mut self,
         generation: i64,
         batch: &[(i64, Enriched)],
         refiled: &[Refiled<'_>],
     ) -> Result<Option<usize>> {
+        // A refile sets filter marks only. Any other bit (a privacy bit
+        // above all: WK-12's rail) is refused before the transaction.
+        const MARKS: i64 = flags::HIDDEN | flags::DEMOTED | flags::FLAGGED;
+        if refiled.iter().any(|r| r.flags & !MARKS != 0) {
+            return Err(Error::Invalid(
+                "a refiled torrent's flags may only be filter marks",
+            ));
+        }
         let tx = begin_write(&mut self.conn)?;
         if rules::class_gen(&tx)? != generation {
             return Ok(None);

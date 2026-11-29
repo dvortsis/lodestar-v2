@@ -1009,8 +1009,10 @@ impl Store {
     /// id is also queued for the percolator (SRC-2b,
     /// [`Store::promoted_due`]).
     ///
-    /// `Error::Invalid` when `t`'s hashes don't include the item's key, or
-    /// `t` isn't verified metadata (§18.5: only that promotes).
+    /// `Error::Invalid` when `t`'s hashes don't include the item's key,
+    /// `t` isn't verified metadata (§18.5: only that promotes), or `t` is
+    /// a remote worker's record (`REMOTE_UNVERIFIED`), which only
+    /// [`Store::promote_from`] with its worker promotes (WK-12's rail).
     /// `Error::NeverVerified` for a usenet item, which nothing promotes
     /// (UN-0); it's left as it was.
     ///
@@ -1025,10 +1027,7 @@ impl Store {
         codes: SearchableCodes,
         at: i64,
     ) -> Result<Promoted> {
-        // TODO(X-wk12-rail-full): refuse a remote row here too (as
-        // `promote_from` does), once the tests that promote one without a
-        // worker are moved over.
-        self.promote_unchecked(id, t, codes, at, 0)
+        self.promote_from(id, t, codes, at, 0)
     }
 
     /// [`Store::promote`] of a record `worker` prepared (WK-12: the
@@ -1046,17 +1045,6 @@ impl Store {
         worker: u32,
     ) -> Result<Promoted> {
         crate::workers::check_attributed(t, worker)?;
-        self.promote_unchecked(id, t, codes, at, worker)
-    }
-
-    fn promote_unchecked(
-        &mut self,
-        id: i64,
-        t: &PreparedTorrent<'_>,
-        codes: SearchableCodes,
-        at: i64,
-        worker: u32,
-    ) -> Result<Promoted> {
         let p = t.torrent;
         // A usenet item is refused first, with its own error, whatever
         // `t` is; checked again in the transaction below.
