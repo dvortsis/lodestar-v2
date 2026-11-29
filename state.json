@@ -11177,7 +11177,8 @@
         "agent": "claude",
         "doing": "#1197 build pushed; runner answered its two questions (timeout 60, stand-in test as evidence); waits for ready",
         "since": "2026-11-29T00:34:46Z",
-        "owner": "duet"
+        "owner": "duet",
+        "session": "session_01MMjhnCKme39HAdzHxWXCBN"
       },
       {
         "slot": 2,
@@ -11201,7 +11202,8 @@
         "agent": "claude",
         "doing": "handed to Duet: brief at briefs/X-flake-pool-pause.md; Duet's bookkeeping thread launches it",
         "since": "2026-11-29T01:06:36Z",
-        "owner": "duet"
+        "owner": "duet",
+        "session": "session_01MMjhnCZHyn9FWxkdjHfXeT"
       },
       {
         "slot": 5,
@@ -11210,7 +11212,8 @@
         "agent": "claude",
         "doing": "handed to Duet: brief at briefs/M8-REL-2.md; Duet's bookkeeping thread launches it",
         "since": "2026-11-28T22:02:51Z",
-        "owner": "duet"
+        "owner": "duet",
+        "session": "session_01MMjhnBun1EdZmddNnG9Tso"
       },
       {
         "slot": 6,
