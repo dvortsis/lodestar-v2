@@ -815,6 +815,18 @@ fn a_held_hash_holds_its_hybrids_other_hash() {
                 }
             }
             let item = keyed_by(&s, y);
+            // A row stored under the v2 hash alone (another record's).
+            let mut only_y = [6u8; 32];
+            only_y[..20].copy_from_slice(&y);
+            s.conn
+                .execute(
+                    "INSERT INTO torrents (info_hash, info_hash_v2, name, size, piece_len,
+                         piece_count, file_count, info_size, flags, discovered_at,
+                         metadata_at, last_seen_at)
+                     VALUES (?1, ?2, 'x', 1, 1, 1, 1, 1, 0, 1, 1, 1)",
+                    params![&[0xeeu8; 20][..], &only_y[..]],
+                )
+                .unwrap();
             let info = lodestar_metainfo::Info::parse(&raw).unwrap();
             let p = s.preparer().prepare(&info, Some(&raw)).unwrap();
             let pt = PreparedTorrent {

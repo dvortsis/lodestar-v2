@@ -306,13 +306,13 @@ pub(crate) fn hold_pair(c: &Connection, hashes: &[[u8; 20]]) -> Result<()> {
     sync_lists(c)?;
     let held = |h: &[u8; 20]| -> Result<Option<&'static str>> {
         for (table, sql) in [
-            ("tombstones", "SELECT 1 FROM tombstones WHERE hash = ?1"),
-            ("quarantine", "SELECT 1 FROM quarantine WHERE hash = ?1"),
             (
                 "floor",
                 "SELECT 1 FROM cs_hashes WHERE hash = ?1
                  UNION ALL SELECT 1 FROM temp.floor_lists WHERE hash = ?1",
             ),
+            ("tombstones", "SELECT 1 FROM tombstones WHERE hash = ?1"),
+            ("quarantine", "SELECT 1 FROM quarantine WHERE hash = ?1"),
         ] {
             if c.prepare_cached(sql)?.exists([&h[..]])? {
                 return Ok(Some(table));
@@ -320,11 +320,17 @@ pub(crate) fn hold_pair(c: &Connection, hashes: &[[u8; 20]]) -> Result<()> {
         }
         Ok(None)
     };
+    // A floor hash first: what the floor holds outlasts any row a copy
+    // could expire or release with.
     let mut from = None;
     for h in hashes {
-        if let Some(t) = held(h)? {
-            from = Some((*h, t));
-            break;
+        match held(h)? {
+            Some("floor") => {
+                from = Some((*h, "floor"));
+                break;
+            }
+            Some(t) if from.is_none() => from = Some((*h, t)),
+            _ => {}
         }
     }
     let Some((src, table)) = from else {
