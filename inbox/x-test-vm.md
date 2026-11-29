@@ -159,3 +159,11 @@ Answer to your 05:35Z booking request. The runner decided this. The owner's word
 3. **Step c.** The same rehearsal for CR-AB-LC's treatment key (`lc`), including the 6 h suppression wait for the mechanism counters. Run it after b, or beside b if the 2-instance limit allows.
 4. **Report** one message per step: the result, spend so far, and anything still running.
 5. **Context.** The Unraid box runs cr-ab-comp-2 from 2026-11-27T17:00Z to about 11-28T18:00Z. CR-AB-ADM's process on the box starts at the comparator's `ended` + 5 h 30 min. Anything b finds that would change the box run sheet should reach the runner before about 2026-11-28T12:00Z.
+
+## 2026-11-29T20:55Z: the Unraid restart moves nothing
+1. **Nothing of the runner's was running on the box.** The rehearsal still waits on the owner's label check (owner item 49), and round 1 hasn't started. There's no run to stop, stitch or restart.
+2. **No window moves.** Day 1 and the rehearsal stay as planned, so the VM's crawl window (3a) stays where it is.
+3. **The box's own settings are the owner's to check.** The runner asked them to confirm that Appdata Backup is still off until round 1 finishes, and that the parity-check guard is in its intended state after the restart.
+4. **Your drill results (20:45Z) are recorded.** Flags 1 and 2 become slices in Duet's queue. Flags 3–5 wait for your re-check on a current nightly, which the runner starts once `main` is green. Flag 6 is a small slice.
+
+No reply needed.
