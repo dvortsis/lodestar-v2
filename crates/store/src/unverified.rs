@@ -1083,6 +1083,13 @@ impl Store {
         }
         if held(&tx, &hashes)? {
             delete_item(&tx, id, true)?;
+            // A dict verified here proves its swarm hashes are one
+            // torrent's: the hold covers them all (a remote worker's other
+            // hash is only its word), and nothing stays stored under any.
+            if worker == 0 && crate::locally_verified(t) {
+                crate::floor::hold_pair(&tx, &hashes)?;
+            }
+            crate::delete_stored_under(&tx, &hashes)?;
             tx.commit()?;
             self.scrub_wal();
             return Ok(Promoted::Held);
@@ -1998,9 +2005,12 @@ fn torrent_hashes(conn: &Connection, id: i64) -> Result<Option<Vec<[u8; 20]>>> {
 /// Whether any of the hashes is tombstoned, on the CS-1 list or
 /// quarantined.
 fn held(conn: &Connection, hashes: &[[u8; 20]]) -> Result<bool> {
+    // What floor-marked lists hold, as of this transaction.
+    crate::floor::sync_lists(conn)?;
     let mut stmt = conn.prepare_cached(
         "SELECT 1 FROM tombstones WHERE hash = ?1
          UNION ALL SELECT 1 FROM cs_hashes WHERE hash = ?1
+         UNION ALL SELECT 1 FROM temp.floor_lists WHERE hash = ?1
          UNION ALL SELECT 1 FROM quarantine WHERE hash = ?1",
     )?;
     for h in hashes {

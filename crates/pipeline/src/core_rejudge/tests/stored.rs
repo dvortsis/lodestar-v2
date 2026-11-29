@@ -327,6 +327,7 @@ fn another_versions_pass_starts_again() {
         found: 7,
         held: 7,
         unreadable: 7,
+        epoch: 0,
     };
     store.set_core_rejudge(CORE_VERSION - 1, &stale).unwrap();
     assert_eq!(pass(&mut store), Some(CorePass::starting(0)));
@@ -1196,4 +1197,82 @@ fn a_stopped_batch_whose_rules_change_holds_nothing_and_runs_again() {
     assert!(is_breaker(&e));
     assert_eq!(marked.into_inner(), [later.1]);
     assert!(!stored(&store, later.0), "retry: held");
+}
+
+/// The files [`add_pack`] stores for `files` (1 MiB each).
+fn pack_infos(files: &[String]) -> Vec<lodestar_classify::FileInfo> {
+    files
+        .iter()
+        .map(|f| {
+            lodestar_classify::FileInfo::new(f.split('/').map(str::to_owned).collect(), 1 << 20)
+        })
+        .collect()
+}
+
+/// A change to the core on a store already judged by today's (a payload
+/// signature added, a rule switched back on) puts the pass due again in
+/// the same transaction, and the pass holds what the core now holds: a
+/// stored torrent whose specific payload matches, never one whose payload
+/// isn't specific enough to match on (CS-8a's specificity rule). Torrents
+/// stay stored until the pass reaches them.
+#[test]
+fn a_change_to_the_core_judges_a_judged_store_again() {
+    let mut store = Store::open_in_memory(StoreConfig::default()).unwrap();
+    let sealer = Sealer::new(&[9; 32]);
+    let big: Vec<String> = (0..60).map(|i| format!("Set/part{i:02}.bin")).collect();
+    let small: Vec<String> = (0..2).map(|i| format!("Two/part{i}.bin")).collect();
+    let (specific, _) = add_pack(&mut store, "Plain.Set", &big);
+    let (vague, _) = add_pack(&mut store, "Plain.Two", &small);
+    let (plain, _) = add(&mut store, "Another.Film.2001.1080p.mkv");
+    store.seed_core_marker(CORE_VERSION).unwrap();
+    store.finish_core_rejudge(CORE_VERSION).unwrap();
+    assert_eq!(pass(&mut store), None, "judged by today's core");
+
+    let sigs: Vec<lodestar_filter::PayloadSig> = [&big, &small]
+        .into_iter()
+        .map(|f| lodestar_filter::payload_sig(&pack_infos(f)).unwrap())
+        .collect();
+    assert!(sigs[0].specific && !sigs[1].specific);
+    let mut cs = CsList::default();
+    for s in &sigs {
+        store.add_cs_sig(s.sig, 1).unwrap();
+        cs.add_sig(s.sig);
+    }
+    let mut engine = Engine::new(Core::new(
+        Lists {
+            sexual: TermSet::of(&["lexa"]),
+            child_roles: TermSet::of(&["rolea"]),
+            codes: TermSet::of(&["codex"]),
+        },
+        cs,
+        Switches::default(),
+    ));
+    let due = pass(&mut store).expect("due again");
+    assert_eq!((due.phase, due.after), (1, 0));
+    assert!(stored(&store, specific), "shown until the pass reaches it");
+    // An engine loaded before the change judges nothing under it: the
+    // pass waits for the reload, its place unmoved.
+    let behind = Handle::new(engine.clone());
+    let (b, _) = batch(&mut store, &behind, &sealer, 10);
+    let b = b.unwrap();
+    assert!(b.engine_behind && b.judged == 0);
+    assert_eq!(pass(&mut store), Some(due));
+    assert!(stored(&store, specific));
+    engine.core_epoch = store.filter_state().unwrap().core_epoch;
+    let filter = Handle::new(engine);
+    run(&mut store, &filter, &sealer, 2);
+    assert!(!stored(&store, specific));
+    assert!(stored(&store, vague) && stored(&store, plain));
+    assert_eq!(pass(&mut store), None);
+
+    // Switched off and on again: due again, and nothing more to hold.
+    store.set_core_switch("CS-8a", false).unwrap();
+    assert_eq!(pass(&mut store), None);
+    store.set_core_switch("CS-8a", true).unwrap();
+    assert!(pass(&mut store).is_some());
+    let epoch = store.filter_state().unwrap().core_epoch;
+    filter.update_engine(|e| e.core_epoch = epoch);
+    run(&mut store, &filter, &sealer, 2);
+    assert!(stored(&store, vague) && stored(&store, plain));
+    assert_eq!(pass(&mut store), None);
 }

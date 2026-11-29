@@ -519,6 +519,10 @@ pub struct Engine {
     /// reload never copies it. [`crate::load`] fills it at start.
     pub spam_sigs: Arc<crate::spam_sigs::SpamSigs>,
     pub version: u64,
+    /// The store's core epoch (`filter.core.epoch`) this engine's core was
+    /// loaded from: the core re-judge judges a pass put due at a later one
+    /// only once the engine has caught up with it.
+    pub core_epoch: i64,
     /// This engine's own number: a new one for every engine made, copied
     /// or swapped in ([`Handle::update_engine`]), so a [`Trail`] is read
     /// only by the engine that made it.
@@ -545,6 +549,7 @@ impl Clone for Engine {
             stand_ins: self.stand_ins.clone(),
             spam_sigs: self.spam_sigs.clone(),
             version: self.version,
+            core_epoch: self.core_epoch,
             generation: next_generation(),
         }
     }
@@ -569,6 +574,7 @@ impl Engine {
             stand_ins: Vec::new(),
             spam_sigs: Arc::default(),
             version: 1,
+            core_epoch: 0,
             generation: next_generation(),
         }
     }
