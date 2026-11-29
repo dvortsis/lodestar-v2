@@ -1417,7 +1417,9 @@ mod source_scan {
     /// Calls that open a file by path without [`super::options`].
     const BYPASSES: &[&str] = &[
         "OpenOptions::new()",
+        "File::options()",
         "File::open(",
+        "File::open_buffered(",
         "File::create(",
         "File::create_new(",
         "fs::read(",
@@ -1426,17 +1428,19 @@ mod source_scan {
         "fs::copy(",
     ];
 
-    /// The only places a bypass may stand, as (file, the line's text),
-    /// and why.
-    const ALLOWED: &[(&str, &str, &str)] = &[
+    /// The only places a bypass may stand, as (file, the line's text,
+    /// the code line before it), and why.
+    const ALLOWED: &[(&str, &str, &str, &str)] = &[
         (
             "layout.rs",
             "OpenOptions::new()",
+            "{",
             "`options` itself, on Unix: std's defaults",
         ),
         (
             "layout.rs",
             "let mut o = OpenOptions::new();",
+            "pub fn options() -> OpenOptions {",
             "`win::options` itself, which adds the quality of service",
         ),
     ];
@@ -1462,8 +1466,8 @@ mod source_scan {
         while i < lines.len() {
             let line = lines[i];
             let next = lines.get(i + 1).map(|l| l.trim_start()).unwrap_or("");
-            if line.trim_start().starts_with("#[cfg(")
-                && line.contains("test")
+            let attr = line.trim();
+            if (attr == "#[cfg(test)]" || attr.starts_with("#[cfg(all(test,"))
                 && (next.starts_with("mod ") || next.starts_with("pub mod "))
                 && next.ends_with('{')
             {
@@ -1496,10 +1500,12 @@ mod source_scan {
             let text = std::fs::read_to_string(path).unwrap();
             let name = path.strip_prefix(&root).unwrap().to_string_lossy();
             let name = name.replace('\\', "/");
-            for (n, line) in code_lines(&text) {
+            let lines = code_lines(&text);
+            for (i, (n, line)) in lines.iter().enumerate() {
+                let before = i.checked_sub(1).map_or("", |j| lines[j].1.trim());
                 let allowed = ALLOWED
                     .iter()
-                    .any(|(f, l, _)| *f == name && line.trim() == *l);
+                    .any(|(f, l, b, _)| *f == name && line.trim() == *l && before == *b);
                 if !allowed && BYPASSES.iter().any(|b| line.contains(b)) {
                     found.push(format!("{name}:{n}: {}", line.trim()));
                 }
@@ -1514,9 +1520,18 @@ mod source_scan {
 
     #[test]
     fn the_scan_skips_test_modules_and_comments_only() {
-        let text =
-            "fn a() {}\n// File::open(x)\n#[cfg(test)]\nmod tests {\n    fn b() {}\n}\nfn c() {}\n";
+        let text = "fn a() {}\n// File::open(x)\n#[cfg(test)]\nmod tests {\n    fn b() {}\n}\n\
+                    #[cfg(not(test))]\nmod real {\n}\nfn c() {}\n";
         let kept: Vec<&str> = code_lines(text).into_iter().map(|(_, l)| l).collect();
-        assert_eq!(kept, ["fn a() {}", "fn c() {}"]);
+        assert_eq!(
+            kept,
+            [
+                "fn a() {}",
+                "#[cfg(not(test))]",
+                "mod real {",
+                "}",
+                "fn c() {}"
+            ]
+        );
     }
 }

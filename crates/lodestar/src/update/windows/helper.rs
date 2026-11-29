@@ -1411,10 +1411,13 @@ impl Windows {
     /// How many processes the account `sid` owns, by each process's
     /// owner SID ([`OWNERS_SCRIPT`], [`count_owned`]). Output that doesn't
     /// parse is an error, and so is an owner that still can't be read at a
-    /// second look ([`Self::owners`] again): never a count of 0.
+    /// second look ([`Self::owners`] again): an error, not a count.
     pub fn processes_owned_by(sid: &str) -> io::Result<usize> {
         let first = Self::owners()?;
-        let second = if first.values().any(Option::is_none) {
+        let second = if first
+            .iter()
+            .any(|(pid, sid)| sid.is_none() && !OWNERLESS.contains(pid))
+        {
             Some(Self::owners()?)
         } else {
             None
@@ -1479,7 +1482,6 @@ pub fn start_type_of(text: &str) -> Option<Start> {
     })
 }
 
-/// The CSV rows in `tasklist /fo csv /nh` output.
 /// Each process id [`OWNERS_SCRIPT`] listed, with its owner's SID, or
 /// `None` where the owner couldn't be read.
 pub type Owners = std::collections::BTreeMap<u32, Option<String>>;
@@ -5656,7 +5658,8 @@ mod tests {
             root.display(),
             Path::new(&env).display()
         );
-        let out = Windows::powershell("(Get-Location).Path; $env:SystemRoot").unwrap();
+        // The runner's own PATH is long; the child's is the fixed one.
+        let out = Windows::powershell("(Get-Location).Path; $env:SystemRoot; $env:PATH").unwrap();
         let lines: Vec<&str> = out.lines().collect();
         assert!(
             Path::new(lines[0])
@@ -5670,7 +5673,15 @@ mod tests {
                 .eq_ignore_ascii_case(root.as_os_str()),
             "{out}"
         );
-        assert!(!out.contains("LODESTAR_"), "{out}");
+        let system32 = root.join("System32");
+        let path = format!(
+            "{};{};{};{}",
+            system32.display(),
+            root.display(),
+            system32.join("Wbem").display(),
+            system32.join(r"WindowsPowerShell\v1.0").display()
+        );
+        assert!(lines[2].eq_ignore_ascii_case(&path), "{out}");
     }
 
     const SERVICE: &str = "S-1-5-80-1-2-3-4-5";
