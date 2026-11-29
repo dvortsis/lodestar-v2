@@ -1,6 +1,6 @@
 {
   "runner_session": "session_01EYhgh4JX3AmHzKXPjYCoUg",
-  "updated_at": "2026-11-29T03:38:52Z",
+  "updated_at": "2026-11-29T06:38:50Z",
   "launches": {
     "date": "2026-10-22",
     "count": 45
@@ -4119,7 +4119,7 @@
   },
   "blocked_on_owner": [],
   "launches_today": 34,
-  "last_heartbeat": "2026-11-29T03:38:52Z",
+  "last_heartbeat": "2026-11-29T06:38:50Z",
   "owner_questions": [],
   "last_owner_push": "2026-10-22T14:19Z F1b sign-off reminder (blocks W6, X-email)",
   "runner_prs_open": [
@@ -11168,7 +11168,7 @@
     }
   ],
   "slots": {
-    "updated": "2026-11-29T06:27:00Z",
+    "updated": "2026-11-29T06:38:50Z",
     "items": [
       {
         "slot": 1,
@@ -11184,7 +11184,7 @@
         "slice": "X-sec-S8-32",
         "role": "build",
         "agent": "claude",
-        "doing": "PR #1203 open (one push); CI running; the runner reviews it in parallel",
+        "doing": "PR #1203 open; two CI fixes ready locally (generated lists for the new crate); one push after the Windows jobs and the runner review",
         "since": "2026-11-29T04:34:15Z",
         "session": "session_01MMjhn8iqqvkGvfFSu3qWLg"
       },
@@ -11193,7 +11193,7 @@
         "slice": "X-flake-adult-visibility",
         "role": "build",
         "agent": "claude",
-        "doing": "handed to Duet: brief at briefs/X-flake-adult-visibility.md; Duet's bookkeeping thread launches it",
+        "doing": "#1194 green on 76b1eddc; runner-reviewed, no findings; merges on ready",
         "since": "2026-11-28T22:27:00Z",
         "owner": "duet"
       },
@@ -11392,7 +11392,7 @@
       "effect": "AWS stop = 90% of the lower of $130.56 and $133.72 = $117.50 of new AWS spend from 2026-11-23T00:31Z (r15 rule; conservative: spend since 00:31Z already counts against it). Replaces the interim $100 stop."
     }
   ],
-  "heartbeat": "2026-11-29T03:38:52Z",
+  "heartbeat": "2026-11-29T06:38:50Z",
   "updated": "2026-11-28T11:10:27Z",
   "pause": {
     "state": "resumed",
