@@ -22,6 +22,8 @@ use std::path::Path;
 use lodestar_update::trust::{MAX_TRUST, OverlayMark};
 use lodestar_update::{Embedded, TrustState};
 
+use super::layout::Bin;
+
 pub const FILE: &str = "trust.json";
 
 /// What reading `trust.json` found.
@@ -56,6 +58,26 @@ impl Loaded {
 /// no trust in the overlay. `overlays` also gives a missing file its
 /// high-water marks.
 pub fn load(dir: &Path, embedded: &Embedded, overlays: &[OverlayMark]) -> Loaded {
+    loaded_from(read_capped(&dir.join(FILE)), embedded, overlays)
+}
+
+/// [`load`] from the folder `bin` holds: on Windows `trust.json` is
+/// opened beneath its pinned handle ([`Bin::open_file`]), so no path to
+/// it is resolved.
+pub fn load_in(bin: &Bin, embedded: &Embedded, overlays: &[OverlayMark]) -> Loaded {
+    let read = match bin.open_file(FILE) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+        Ok(file) => capped(file).map(Some),
+    };
+    loaded_from(read, embedded, overlays)
+}
+
+fn loaded_from(
+    read: io::Result<Option<Vec<u8>>>,
+    embedded: &Embedded,
+    overlays: &[OverlayMark],
+) -> Loaded {
     // A damaged file still takes the overlays' statements and marks, so a
     // revocation or a newer manifest an overlay carries isn't lost; only
     // when they disagree with the chain is it the embedded floor alone.
@@ -66,7 +88,7 @@ pub fn load(dir: &Path, embedded: &Embedded, overlays: &[OverlayMark]) -> Loaded
                 .unwrap_or_default(),
         )
     };
-    match read_capped(&dir.join(FILE)) {
+    match read {
         // A rebuild that fails (an overlay's statements disagree with
         // the chain) is damage: nothing is written that could lower a
         // mark.
@@ -131,13 +153,17 @@ pub fn save(dir: &Path, loaded: &Loaded, next: TrustState) -> io::Result<Option<
 /// At most [`MAX_TRUST`] + 1 bytes (a larger file fails to load);
 /// `None` when it doesn't exist.
 fn read_capped(path: &Path) -> io::Result<Option<Vec<u8>>> {
-    let file = match super::layout::open_nofollow(path) {
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
-        other => other?,
-    };
+    match super::layout::open_nofollow(path) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+        Ok(file) => capped(file).map(Some),
+    }
+}
+
+fn capped(file: std::fs::File) -> io::Result<Vec<u8>> {
     let mut out = Vec::new();
     file.take(MAX_TRUST as u64 + 1).read_to_end(&mut out)?;
-    Ok(Some(out))
+    Ok(out)
 }
 
 fn write_atomic(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {

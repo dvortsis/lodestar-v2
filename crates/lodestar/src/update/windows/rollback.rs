@@ -38,7 +38,9 @@
 //!      `skipped`;
 //!   2. the snapshot to restore chosen by name alone: the earliest
 //!      pre-migration snapshot the failed version took (one not there
-//!      before the install); its SHA-256 recorded. SYSTEM never opens the
+//!      before the install); the service, started for that alone under its
+//!      own account, scrubs it against the store, then is disabled and
+//!      stopped again; its SHA-256 recorded. SYSTEM never opens the
 //!      store;
 //!   3. **the store first:** the snapshot renamed over `lodestar.db` (its
 //!      `-wal`, `-shm` and `-journal` removed) beneath the pinned data
@@ -71,6 +73,7 @@
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use lodestar_store::snapshots::{self, Kind as SnapKind};
 use lodestar_update::Sha256;
@@ -80,7 +83,7 @@ use sha2::Digest;
 
 use super::helper::{self, Context, Outcome, Start, System};
 use super::msi::{self, PINS, Pins, Refusal};
-use crate::update::layout::{self, Bin};
+use crate::update::layout;
 
 /// In staging.
 pub const JOURNAL: &str = "journal.json";
@@ -90,8 +93,8 @@ pub const MARKER: &str = "rollback.json";
 const FORMAT: u32 = 1;
 /// The store, in the data folder (the default `Config::db_path`), and the
 /// stem its snapshots are named by.
-const STORE: &str = "lodestar.db";
-const STEM: &str = "lodestar";
+pub(crate) const STORE: &str = "lodestar.db";
+pub(crate) const STEM: &str = "lodestar";
 /// The reinstall's own log, so the failed install's stays.
 const ROLLBACK_LOG: &str = "msiexec-rollback.log";
 
@@ -259,7 +262,7 @@ pub fn write_result(ctx: &Context, r: &MsiResult) -> Result<(), Refusal> {
 /// the copy creates the file (`create`), once it has checked and pinned
 /// staging; a check that finds no file finds no copy.
 pub fn msi_lock(ctx: &Context, create: bool) -> std::io::Result<Option<std::fs::File>> {
-    let f = std::fs::OpenOptions::new()
+    let f = layout::options()
         .read(true)
         .write(true)
         .create(create)
@@ -404,7 +407,7 @@ pub fn installing(
     from: &Version,
     to: &Version,
 ) -> Result<Journal, Refusal> {
-    let before = snapshots::list(&ctx.data_dir.join(STORE))
+    let before = store_snapshots(ctx)
         .map_err(|e| Refusal::Io(format!("listing the store's snapshots: {e}")))?;
     Ok(Journal {
         format: FORMAT,
@@ -564,7 +567,7 @@ fn plan_with_record(
     let rec = installed(ctx, running)?;
     previous_msi(ctx, &rec.from).map_err(ManualRefusal::NoPreviousVersion)?;
     if let Some(name) = &rec.snapshot {
-        let all = snapshots::list(&ctx.data_dir.join(STORE))
+        let all = store_snapshots(ctx)
             .map_err(|e| ManualRefusal::Io(format!("the store's snapshots: {e}")))?;
         if !all.iter().any(|s| &s.name == name) {
             return Err(ManualRefusal::SnapshotMissing(format!(
@@ -592,8 +595,7 @@ fn manual_snapshot(ctx: &Context, j: &Journal) -> Result<Option<String>, String>
         return Err(format!("{INSTALLED} is for another update"));
     }
     if let Some(name) = &rec.snapshot {
-        let all = snapshots::list(&ctx.data_dir.join(STORE))
-            .map_err(|e| format!("the store's snapshots: {e}"))?;
+        let all = store_snapshots(ctx).map_err(|e| format!("the store's snapshots: {e}"))?;
         if !all.iter().any(|s| &s.name == name) {
             return Err(format!("the snapshot {name} that {} took is gone", rec.to));
         }
@@ -667,7 +669,7 @@ pub fn manual_journal(
         return Err(ManualRefusal::Io("the request's id is invalid".into()));
     }
     let (plan, rec) = plan_with_record(ctx, running)?;
-    let all = snapshots::list(&ctx.data_dir.join(STORE))
+    let all = store_snapshots(ctx)
         .map_err(|e| ManualRefusal::Io(format!("the store's snapshots: {e}")))?;
     let before = all
         .into_iter()
@@ -873,6 +875,7 @@ pub fn resume(
 }
 
 /// Why the rollback stopped.
+#[derive(Debug)]
 enum Stop {
     /// For the next run to retry; the service stays disabled.
     Retry(String),
@@ -1135,7 +1138,7 @@ fn steps(ctx: &Context, sys: &dyn System, j: &mut Journal) -> Result<(), Stop> {
             // Undone only while nothing was changed: a run that wrote the
             // marker (and the skip) and crashed before saving step 1 halts.
             manual_snapshot(ctx, j).map_err(|why| {
-                if std::fs::symlink_metadata(ctx.data_dir.join("bin").join(MARKER)).is_ok() {
+                if marker_present(ctx) {
                     Stop::Halt(why)
                 } else {
                     Stop::Undo(why)
@@ -1143,7 +1146,7 @@ fn steps(ctx: &Context, sys: &dyn System, j: &mut Journal) -> Result<(), Stop> {
             })?;
         }
         let bin = halt_on(
-            Bin::existing(&ctx.data_dir)
+            helper::data_bin(ctx)
                 .map_err(|e| format!("bin: {e}"))
                 .and_then(|b| b.ok_or_else(|| "bin is missing".to_string())),
         )?;
@@ -1166,7 +1169,7 @@ fn steps(ctx: &Context, sys: &dyn System, j: &mut Journal) -> Result<(), Stop> {
         save(j, &snapshot, done)?;
     }
     if done < 2 {
-        snapshot = halt_on(choose(ctx, &j.snapshots_before))?;
+        snapshot = choose(ctx, sys, &j.snapshots_before)?;
         if is_manual(j) {
             // Exactly the recorded one, or the store would be kept (or the
             // wrong one restored) under a version that can't read it.
@@ -1372,19 +1375,41 @@ fn stopped(sys: &dyn System) -> Result<(), Stop> {
         .map_err(|e| Stop::Retry(format!("disabling the service: {e}")))?;
     sys.stop_service()
         .map_err(|e| Stop::Retry(format!("the service didn't stop: {e}")))?;
-    no_service_processes(sys).map_err(Stop::Retry)
+    no_service_processes(sys).map_err(|e| Stop::Retry(e.to_string()))
+}
+
+/// Why the service's account may still run something.
+#[derive(Debug)]
+pub enum NotClear {
+    /// That many processes still run as it.
+    Running(usize),
+    /// The listing couldn't confirm which account owns some processes.
+    OwnersUnread(helper::OwnersUnread),
+    /// The processes couldn't be listed.
+    Unlisted(String),
+}
+
+impl std::fmt::Display for NotClear {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            NotClear::Running(n) => write!(f, "{n} process(es) still run as the service's account"),
+            NotClear::OwnersUnread(u) => u.fmt(f),
+            NotClear::Unlisted(e) => write!(f, "the service's processes can't be listed: {e}"),
+        }
+    }
 }
 
 /// Hardening (#640's security review): nothing may still run as the
 /// service's account once it has stopped, before SYSTEM changes the data
 /// folder or runs an installer whose custom actions walk it.
-pub fn no_service_processes(sys: &dyn System) -> Result<(), String> {
+pub fn no_service_processes(sys: &dyn System) -> Result<(), NotClear> {
     match sys.service_processes() {
         Ok(0) => Ok(()),
-        Ok(n) => Err(format!(
-            "{n} process(es) still run as the service's account"
-        )),
-        Err(e) => Err(format!("the service's processes can't be listed: {e}")),
+        Ok(n) => Err(NotClear::Running(n)),
+        Err(e) => Err(match helper::owners_unread(&e) {
+            Some(u) => NotClear::OwnersUnread(u),
+            None => NotClear::Unlisted(e.to_string()),
+        }),
     }
 }
 
@@ -1394,16 +1419,30 @@ pub fn no_service_processes(sys: &dyn System) -> Result<(), String> {
 /// just stopped may not have let go of it yet. No marker, no lock: a
 /// version installed by hand may be serving, holding it for good.
 fn remove_marker(ctx: &Context, sys: &dyn System) -> bool {
-    let marker = ctx.data_dir.join("bin").join(MARKER);
-    if std::fs::symlink_metadata(&marker).is_err() {
+    let bin = match helper::data_bin(ctx) {
+        Ok(Some(bin)) => bin,
+        // No `bin`, no marker.
+        Ok(None) => return true,
+        Err(_) => return false,
+    };
+    if !bin.exists(MARKER) {
         return true;
     }
-    if let Ok(Some(bin)) = Bin::existing(&ctx.data_dir)
-        && let Ok(_lock) = helper::take_lock(sys, &bin, ctx.lock_wait)
-    {
+    if let Ok(_lock) = helper::take_lock(sys, &bin, ctx.lock_wait) {
         let _ = bin.remove(MARKER);
     }
-    std::fs::symlink_metadata(marker).is_err()
+    !bin.exists(MARKER)
+}
+
+/// Whether the marker is in `<data>\bin`, looked up beneath the pinned
+/// data folder ([`helper::data_bin`], [`layout::Bin::exists`]). A `bin` that
+/// can't be opened counts as holding it.
+fn marker_present(ctx: &Context) -> bool {
+    match helper::data_bin(ctx) {
+        Ok(Some(bin)) => bin.exists(MARKER),
+        Ok(None) => false,
+        Err(_) => true,
+    }
 }
 
 /// The MSI for `from`, found by its pins in staging's `previous\` (as the
@@ -1434,21 +1473,136 @@ fn previous_msi(ctx: &Context, from: &str) -> Result<(PathBuf, Pins), String> {
     Err(why)
 }
 
+/// A snapshot beside the store, by name: what [`store_snapshots`] lists.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct StoreSnapshot {
+    name: String,
+    kind: SnapKind,
+}
+
+/// The store's snapshots in the data folder: the entries whose names
+/// `snapshots::parse_name` takes and whose listed type is a regular file,
+/// sorted by kind, then name (version order). Only names and the listing's
+/// own entry types are read: no entry is opened or followed.
+fn store_snapshots(ctx: &Context) -> std::io::Result<Vec<StoreSnapshot>> {
+    let entries = match std::fs::read_dir(&ctx.data_dir) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        r => r?,
+    };
+    let mut out = Vec::new();
+    for entry in entries {
+        let entry = entry?;
+        let Some(name) = entry.file_name().to_str().map(str::to_string) else {
+            continue;
+        };
+        let Some(kind) = snapshots::parse_name(STEM, &name) else {
+            continue;
+        };
+        if entry.file_type().is_ok_and(|t| t.is_file()) {
+            out.push(StoreSnapshot { name, kind });
+        }
+    }
+    out.sort_by(|a, b| (a.kind, &a.name).cmp(&(b.kind, &b.name)));
+    Ok(out)
+}
+
 /// The snapshot to restore: the earliest pre-migration snapshot that
 /// wasn't there before the install (the failed version's first
 /// migration), or none when it took none (the store is kept). Chosen by
 /// name alone: SYSTEM never opens the store, and a planted one gains
 /// nothing (the service account can write the store itself, and the old
 /// version checks it when it opens it).
-fn choose(ctx: &Context, before: &[String]) -> Result<Option<SnapshotRef>, String> {
-    let Some(s) = earliest_new(ctx, before)? else {
+///
+/// Before it's hashed, the service scrubs it against the store, under its
+/// own account ([`scrub_as_service`]): SYSTEM still never opens either.
+fn choose(ctx: &Context, sys: &dyn System, before: &[String]) -> Result<Option<SnapshotRef>, Stop> {
+    let Some(s) = halt_on(earliest_new(ctx, before))? else {
         return Ok(None);
     };
-    let (sha, _) = hash(&s.path).map_err(|e| format!("{}: {e}", s.name))?;
+    scrub_as_service(ctx, sys, &s.name)?;
+    // Hashed through a handle opened beneath the pinned data folder.
+    let (sha, _) = layout::pin_dir(&ctx.data_dir)
+        .and_then(|data| data.open_file(&s.name))
+        .and_then(|f| hash_file(&f))
+        .map_err(|e| Stop::Halt(format!("{}: {e}", s.name)))?;
     Ok(Some(SnapshotRef {
         name: s.name,
         sha256: sha.to_hex(),
     }))
+}
+
+/// How long the service's scrub may take: purging a large store is slow,
+/// which a one-off rollback can afford.
+const SCRUB_WAIT: Duration = Duration::from_secs(60 * 60);
+
+/// `snapshot` scrubbed against the store by the service, started for that
+/// alone under its own account ([`System::scrub_snapshot`],
+/// `windows::service::scrub_start`). The start type is manual only for
+/// that start: after it the service is disabled and stopped again, with
+/// nothing left running as its account.
+///
+/// Done only when the service left `windows::service::SCRUB_RESULT` with
+/// this snapshot's name and this start's fresh nonce: the file is removed
+/// before the start and after it's read, so an earlier run's never counts.
+/// A scrub that didn't finish, or didn't within [`SCRUB_WAIT`], halts:
+/// the snapshot isn't restored and the store stays as it is. The halt
+/// disables and stops the service too, so it does even when this stop
+/// didn't work.
+fn scrub_as_service(ctx: &Context, sys: &dyn System, snapshot: &str) -> Result<(), Stop> {
+    use crate::windows::service::{SCRUB_RESULT, ScrubResult};
+    let bin = halt_on(
+        helper::data_bin(ctx)
+            .map_err(|e| format!("bin: {e}"))
+            .and_then(|b| b.ok_or_else(|| "bin is missing".to_string())),
+    )?;
+    let clear = || {
+        bin.remove(SCRUB_RESULT)
+            .map_err(|e| format!("removing {SCRUB_RESULT}: {e}"))
+    };
+    // A scrub an earlier run started (it crashed meanwhile) is stopped
+    // first, so this start isn't refused as already running.
+    stopped(sys)?;
+    halt_on(clear())?;
+    let nonce = halt_on(scrub_nonce())?;
+    let ran = sys
+        .set_start(Start::Manual)
+        .map_err(|e| format!("allowing the service's start: {e}"))
+        .and_then(|()| sys.scrub_snapshot(&ctx.data_dir, snapshot, &nonce, SCRUB_WAIT));
+    let stop = stopped(sys);
+    let finished = ran.and_then(|()| {
+        let found = bin
+            .read::<ScrubResult>(SCRUB_RESULT)
+            .map_err(|e| format!("reading {SCRUB_RESULT}: {e}"))?;
+        clear()?;
+        let want = ScrubResult {
+            snapshot: snapshot.to_string(),
+            nonce: nonce.clone(),
+        };
+        if found.as_ref() == Some(&want) {
+            Ok(())
+        } else {
+            Err("it stopped without finishing; the reason is in the service's start log".into())
+        }
+    });
+    if let Err(why) = finished {
+        return Err(Stop::Halt(format!(
+            "the service couldn't check the snapshot {snapshot} against the store: {why}"
+        )));
+    }
+    if stop.is_err() {
+        // Retried by the next run; disabled meanwhile, whichever part of
+        // the stop failed.
+        let _ = sys.set_start(Start::Disabled);
+    }
+    stop
+}
+
+/// A scrub start's nonce: 32 lowercase hex digits
+/// (`windows::service::is_nonce`).
+fn scrub_nonce() -> Result<String, String> {
+    let mut b = [0u8; 16];
+    getrandom::fill(&mut b).map_err(|_| "no randomness for the scrub's nonce".to_string())?;
+    Ok(b.iter().map(|x| format!("{x:02x}")).collect())
 }
 
 /// [`choose`]'s snapshot, by name only (nothing hashed).
@@ -1457,9 +1611,9 @@ fn choose_name(ctx: &Context, before: &[String]) -> Result<Option<String>, Strin
 }
 
 /// The earliest pre-migration snapshot not in `before`.
-fn earliest_new(ctx: &Context, before: &[String]) -> Result<Option<snapshots::Snapshot>, String> {
-    let all = snapshots::list(&ctx.data_dir.join(STORE))
-        .map_err(|e| format!("the store's snapshots can't be listed: {e}"))?;
+fn earliest_new(ctx: &Context, before: &[String]) -> Result<Option<StoreSnapshot>, String> {
+    let all =
+        store_snapshots(ctx).map_err(|e| format!("the store's snapshots can't be listed: {e}"))?;
     Ok(all
         .into_iter()
         .filter(|s| !before.contains(&s.name))
@@ -1473,36 +1627,44 @@ fn earliest_new(ctx: &Context, before: &[String]) -> Result<Option<snapshots::Sn
 
 /// Step 3: the snapshot over the store, beneath the pinned data folder.
 fn restore(ctx: &Context, sys: &dyn System, s: &SnapshotRef) -> Result<(), String> {
-    let _pin = layout::pin_dir(&ctx.data_dir).map_err(|e| format!("the data folder: {e}"))?;
-    let dir = &ctx.data_dir;
+    // Every change below goes beneath this pin's handle (`layout::Pin`):
+    // no path through the data folder is resolved again.
+    let data = layout::pin_dir(&ctx.data_dir).map_err(|e| format!("the data folder: {e}"))?;
     if s.name.contains(['/', '\\']) || snapshots::parse_name(STEM, &s.name).is_none() {
         return Err("the snapshot's name isn't one beside the store".into());
     }
-    let snap = dir.join(&s.name);
-    let store = dir.join(STORE);
-    if std::fs::symlink_metadata(&snap).is_err() {
-        // Gone: done only if the store is that snapshot.
-        let (sha, _) = hash(&store).map_err(|e| format!("the store: {e}"))?;
-        return if sha.to_hex() == s.sha256 {
-            Ok(())
-        } else {
-            Err(format!(
-                "the snapshot {} is gone and the store isn't it",
-                s.name
-            ))
-        };
-    }
+    // Held from its hash to its rename: on Windows nobody else can write,
+    // rename or delete it meanwhile.
+    let snap = match data.open_held(&s.name) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            // Gone: done only if the store is that snapshot.
+            let (sha, _) = data
+                .open_file(STORE)
+                .and_then(|f| hash_file(&f))
+                .map_err(|e| format!("the store: {e}"))?;
+            return if sha.to_hex() == s.sha256 {
+                Ok(())
+            } else {
+                Err(format!(
+                    "the snapshot {} is gone and the store isn't it",
+                    s.name
+                ))
+            };
+        }
+        Err(e) => return Err(format!("{}: {e}", s.name)),
+        Ok(f) => f,
+    };
     // A snapshot with its own journal or WAL beside it was mid-write:
     // SYSTEM never opens SQLite to settle it, so it isn't restored.
     for side in ["-wal", "-journal"] {
-        if std::fs::symlink_metadata(dir.join(format!("{}{side}", s.name))).is_ok() {
+        if data.exists(&format!("{}{side}", s.name)) {
             return Err(format!(
                 "the snapshot {} has a {side} file beside it",
                 s.name
             ));
         }
     }
-    let (sha, _) = hash(&snap).map_err(|e| format!("{}: {e}", s.name))?;
+    let (sha, _) = hash_file(snap.file()).map_err(|e| format!("{}: {e}", s.name))?;
     if sha.to_hex() != s.sha256 {
         return Err(format!(
             "the snapshot {} changed since it was chosen",
@@ -1510,7 +1672,7 @@ fn restore(ctx: &Context, sys: &dyn System, s: &SnapshotRef) -> Result<(), Strin
         ));
     }
     for side in ["-wal", "-shm", "-journal"] {
-        match std::fs::remove_file(dir.join(format!("{STORE}{side}"))) {
+        match data.remove(&format!("{STORE}{side}")) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
                 return Err(format!("removing the store's {side} file: {e}"));
             }
@@ -1518,11 +1680,13 @@ fn restore(ctx: &Context, sys: &dyn System, s: &SnapshotRef) -> Result<(), Strin
         }
     }
     sys.copied("sides_removed");
-    // Still a regular file of its own, right before the rename.
-    if !std::fs::symlink_metadata(&snap).is_ok_and(|m| m.is_file()) {
+    // Still a regular file of its own, right before the rename (by the
+    // held handle, which names the snapshot whatever path leads to it).
+    if !snap.file().metadata().is_ok_and(|m| m.is_file()) {
         return Err(format!("the snapshot {} isn't a regular file", s.name));
     }
-    layout::rename_retrying(&snap, &store).map_err(|e| format!("restoring the store: {e}"))
+    data.rename_held(&snap, &s.name, STORE)
+        .map_err(|e| format!("restoring the store: {e}"))
 }
 
 /// After a rollback, the reinstalled MSI is the current one again.
@@ -1547,7 +1711,11 @@ fn rotate_back(ctx: &Context, from: &str) {
 /// The SHA-256 and size of a file opened as itself (never through a link
 /// the service account planted).
 pub(super) fn hash(path: &Path) -> std::io::Result<(Sha256, u64)> {
-    let mut f = layout::open_nofollow(path)?;
+    hash_file(&layout::open_nofollow(path)?)
+}
+
+/// [`hash`] of a file already open.
+fn hash_file(mut f: &std::fs::File) -> std::io::Result<(Sha256, u64)> {
     let mut h = sha2::Sha256::new();
     let mut buf = vec![0u8; 64 * 1024];
     let mut size = 0u64;
@@ -1573,7 +1741,10 @@ mod tests {
     use lodestar_update::doc::Target;
     use lodestar_update::testing::TestTrust;
 
+    use crate::update::layout::Bin;
+
     use super::*;
+    use crate::update::restore_scrub::fixture::{Holds, change_live, seed};
     use crate::update::windows::msi::Staging;
 
     const OLD_MSI: &[u8] = b"the 0.6.0 msi";
@@ -1581,10 +1752,34 @@ mod tests {
     /// A request id, as the helper's requests have (`msi::valid_id`).
     const ID: &str = "0123456789abcdef";
 
+    /// What the service's scrub start does in a [`Fake`].
+    enum Scrub {
+        /// Finishes without touching the snapshot (the tests' stores
+        /// aren't databases), leaving the result as the service would.
+        Pass,
+        /// Scrubs for real, as the service would.
+        Real,
+        /// Stops without finishing.
+        Fail,
+        /// Leaves a result from another start (another nonce).
+        Stale,
+        /// Leaves a result with this start's nonce for another snapshot.
+        OtherSnapshot,
+        /// Doesn't stop within its wait.
+        Late,
+        /// Doesn't stop within its wait, and won't stop when asked.
+        Stuck,
+        /// Finishes, then won't stop when asked.
+        DoneStuck,
+    }
+
     /// A Windows that does what it's asked: every call is recorded.
     struct Fake {
         start: Start,
         unhealthy: bool,
+        scrub: Scrub,
+        /// The service is running (only a late scrub's start leaves it so).
+        running: Mutex<bool>,
         calls: Mutex<Vec<String>>,
     }
 
@@ -1593,6 +1788,8 @@ mod tests {
             Fake {
                 start,
                 unhealthy: false,
+                scrub: Scrub::Pass,
+                running: Mutex::new(false),
                 calls: Mutex::new(Vec::new()),
             }
         }
@@ -1616,10 +1813,55 @@ mod tests {
         }
         fn stop_service(&self) -> io::Result<()> {
             self.note("stop");
+            if matches!(self.scrub, Scrub::Stuck | Scrub::DoneStuck)
+                && *self.running.lock().unwrap()
+            {
+                return Err(io::Error::other("the service didn't stop"));
+            }
+            *self.running.lock().unwrap() = false;
             Ok(())
         }
         fn start_service(&self) {
             self.note("start");
+        }
+        fn scrub_snapshot(
+            &self,
+            data: &Path,
+            snapshot: &str,
+            nonce: &str,
+            _: Duration,
+        ) -> Result<(), String> {
+            use crate::windows::service::{SCRUB_RESULT, ScrubResult};
+            self.note(format!("scrub {snapshot}"));
+            let leave_for = |snapshot: &str, nonce: &str| {
+                let result = ScrubResult {
+                    snapshot: snapshot.into(),
+                    nonce: nonce.into(),
+                };
+                Bin::open(data)
+                    .unwrap()
+                    .write(SCRUB_RESULT, &result)
+                    .unwrap();
+            };
+            let leave = |nonce: &str| leave_for(snapshot, nonce);
+            match self.scrub {
+                Scrub::Pass => leave(nonce),
+                Scrub::DoneStuck => {
+                    leave(nonce);
+                    *self.running.lock().unwrap() = true;
+                }
+                Scrub::Real => {
+                    let _ = crate::windows::service::scrub_start(data, snapshot, nonce);
+                }
+                Scrub::Fail => {}
+                Scrub::Stale => leave("ffffffffffffffffffffffffffffffff"),
+                Scrub::OtherSnapshot => leave_for("lodestar.pre-v9.db", nonce),
+                Scrub::Late | Scrub::Stuck => {
+                    *self.running.lock().unwrap() = true;
+                    return Err("it didn't finish within 60 minutes".into());
+                }
+            }
+            Ok(())
         }
         fn msiexec(&self, _: &[OsString]) -> io::Result<i32> {
             unreachable!("msiexec runs through run_msiexec")
@@ -1727,6 +1969,37 @@ mod tests {
         layout::read_json(&env.ctx.staging.dir.join(INSTALLED)).unwrap()
     }
 
+    /// The store's snapshots are listed by name and listed type only:
+    /// regular files with a snapshot's name, in version order. A folder or
+    /// a link under such a name isn't one.
+    #[test]
+    fn snapshots_are_regular_files_listed_by_name() {
+        let env = env();
+        let data = &env.ctx.data_dir;
+        std::fs::write(data.join("lodestar.pre-v9.db"), b"nine").unwrap();
+        std::fs::write(data.join("lodestar.pre-v9.1.db"), b"nine again").unwrap();
+        std::fs::write(data.join("other.pre-v9.db"), b"not the store's").unwrap();
+        std::fs::create_dir(data.join("lodestar.pre-v10.db")).unwrap();
+        let link = data.join("lodestar.pre-v11.db");
+        #[cfg(windows)]
+        std::os::windows::fs::symlink_file(data.join(STORE), &link).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(data.join(STORE), &link).unwrap();
+        let names: Vec<String> = store_snapshots(&env.ctx)
+            .unwrap()
+            .into_iter()
+            .map(|s| s.name)
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "lodestar.pre-v5.db",
+                "lodestar.pre-v9.db",
+                "lodestar.pre-v9.1.db"
+            ]
+        );
+    }
+
     #[test]
     fn a_passed_probation_records_the_install_and_its_snapshot() {
         let env = env();
@@ -1755,7 +2028,10 @@ mod tests {
         let plan = manual_plan(&env.ctx, &v("0.7.0")).unwrap();
         assert_eq!(plan.snapshot, None);
         let j = manual_journal(&env.ctx, &v("0.7.0"), ID).unwrap();
-        assert_eq!(choose(&env.ctx, &j.snapshots_before).unwrap(), None);
+        assert_eq!(
+            choose(&env.ctx, &Fake::new(Start::Auto), &j.snapshots_before).unwrap(),
+            None
+        );
     }
 
     #[test]
@@ -1865,7 +2141,9 @@ mod tests {
         assert!(is_manual(&j));
         assert_eq!(j.id, "manual-0123456789abcdef");
         assert_eq!((j.from.as_str(), j.to.as_str()), ("0.6.0", "0.7.0"));
-        let chosen = choose(&env.ctx, &j.snapshots_before).unwrap().unwrap();
+        let chosen = choose(&env.ctx, &Fake::new(Start::Auto), &j.snapshots_before)
+            .unwrap()
+            .unwrap();
         assert_eq!(chosen.name, SNAP);
         let long = "a".repeat(65);
         for bad in [
@@ -2085,7 +2363,7 @@ mod tests {
             let env = env();
             installed_and_passed(&env);
             let mut j = manual_journal(&env.ctx, &v("0.7.0"), ID).unwrap();
-            let snap = choose(&env.ctx, &j.snapshots_before).unwrap();
+            let snap = choose(&env.ctx, &Fake::new(Start::Auto), &j.snapshots_before).unwrap();
             assert_eq!(snap.as_ref().map(|s| s.name.as_str()), Some(SNAP));
             j.touched = true;
             j.state = State::RollingBack {
@@ -2193,6 +2471,185 @@ mod tests {
         assert!(record(env).is_none());
         std::fs::remove_file(&data).unwrap();
         std::fs::rename(&aside, &data).unwrap();
+    }
+
+    /// 0.7.0 installed from 0.6.0 over real stores: `SNAP` taken before
+    /// its migration, then the store changed (a deletion and every kind of
+    /// hold). The journal, and what the store holds then.
+    fn installed_over_real_stores(env: &Env) -> (Journal, Holds) {
+        let j = installing(&env.ctx, "0123abcd", &v("0.6.0"), &v("0.7.0")).unwrap();
+        write(&env.ctx, &j).unwrap();
+        let data = &env.ctx.data_dir;
+        let store = data.join(STORE);
+        std::fs::remove_file(&store).unwrap();
+        drop(lodestar_store::Store::open(&store, lodestar_store::StoreConfig::default()).unwrap());
+        seed(&store);
+        let conn = lodestar_store::rusqlite::Connection::open(&store).unwrap();
+        conn.execute("VACUUM INTO ?1", [data.join(SNAP).to_str().unwrap()])
+            .unwrap();
+        drop(conn);
+        let now = crate::cli::util::unix_now();
+        change_live(&store, now);
+        let conn = lodestar_store::rusqlite::Connection::open(&store).unwrap();
+        conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")
+            .unwrap();
+        drop(conn);
+        (j, Holds::read(&store, now))
+    }
+
+    /// The store an MSI rollback restores keeps every deletion and hold
+    /// the store had, after a failed probation and after a manual Roll
+    /// back alike: the service scrubbed the snapshot first.
+    #[test]
+    fn the_restored_store_keeps_every_deletion_and_hold() {
+        for manual_rollback in [false, true] {
+            let env = env();
+            let (j, holds) = installed_over_real_stores(&env);
+            let fake = Fake {
+                unhealthy: !manual_rollback,
+                scrub: Scrub::Real,
+                ..Fake::new(Start::Auto)
+            };
+            let out = probation(&env.ctx, &fake, j, false);
+            let out = if manual_rollback {
+                assert!(matches!(out, Outcome::Installed { .. }), "{out:?}");
+                manual(&env.ctx, &fake, &v("0.7.0"), ID).unwrap()
+            } else {
+                out
+            };
+            assert!(matches!(out, Outcome::RolledBack { .. }), "{out:?}");
+            assert!(!env.ctx.data_dir.join(SNAP).exists());
+            holds.assert_in(&env.ctx.data_dir.join(STORE));
+            let calls = fake.calls();
+            assert!(calls.contains(&format!("scrub {SNAP}")), "{calls:?}");
+        }
+    }
+
+    /// The service starts only for the scrub, and is disabled and stopped
+    /// again on every path: finished, failed, finished by another start,
+    /// finished for another snapshot, past its wait, and past its wait
+    /// without stopping. A scrub that
+    /// didn't finish halts with the snapshot and the store as they were,
+    /// the service disabled, and the steps to recover.
+    #[test]
+    fn the_scrub_leaves_the_service_disabled_on_every_path() {
+        use crate::windows::service::SCRUB_RESULT;
+        for scrub in [
+            Scrub::Pass,
+            Scrub::Fail,
+            Scrub::Stale,
+            Scrub::OtherSnapshot,
+            Scrub::Late,
+            Scrub::Stuck,
+        ] {
+            let done = matches!(scrub, Scrub::Pass);
+            let env = env();
+            installed_and_passed(&env);
+            // A result an earlier run left never counts.
+            Bin::open(&env.ctx.data_dir)
+                .unwrap()
+                .write(
+                    SCRUB_RESULT,
+                    &crate::windows::service::ScrubResult {
+                        snapshot: SNAP.into(),
+                        nonce: "0".repeat(32),
+                    },
+                )
+                .unwrap();
+            let fake = Fake {
+                scrub,
+                ..Fake::new(Start::Auto)
+            };
+            let out = manual(&env.ctx, &fake, &v("0.7.0"), ID).unwrap();
+            let calls = fake.calls();
+            let at = calls.iter().position(|c| c == "set_start Manual").unwrap();
+            assert_eq!(
+                calls[at + 1..at + 4],
+                [
+                    format!("scrub {SNAP}"),
+                    "set_start Disabled".into(),
+                    "stop".into()
+                ],
+                "{calls:?}"
+            );
+            // Manual for that start alone (the start type found was Auto).
+            assert_eq!(
+                calls.iter().filter(|c| *c == "set_start Manual").count(),
+                1,
+                "{calls:?}"
+            );
+            assert!(
+                !env.ctx.data_dir.join("bin").join(SCRUB_RESULT).exists(),
+                "{calls:?}"
+            );
+            let store = std::fs::read(env.ctx.data_dir.join(STORE)).unwrap();
+            if done {
+                assert!(matches!(out, Outcome::RolledBack { .. }), "{out:?}");
+                assert_eq!(store, b"old store");
+                continue;
+            }
+            let Outcome::RollbackHalted { why, recovery } = out else {
+                panic!("{out:?}");
+            };
+            assert!(why.contains("couldn't check the snapshot"), "{why}");
+            assert!(
+                recovery.contains("To recover, an administrator"),
+                "{recovery}"
+            );
+            assert_eq!(store, b"new store");
+            assert!(env.ctx.data_dir.join(SNAP).exists());
+            assert!(env.ctx.data_dir.join("bin").join(MARKER).exists());
+            assert_eq!(
+                calls.iter().rfind(|c| c.starts_with("set_start")).unwrap(),
+                "set_start Disabled"
+            );
+            assert!(!calls[at + 1..].contains(&"start".to_string()), "{calls:?}");
+            let events: Vec<_> = calls.iter().filter(|c| c.starts_with("event")).collect();
+            assert!(
+                events.len() == 1 && events[0].contains("To recover, an administrator"),
+                "{events:?}"
+            );
+            assert!(matches!(
+                read(&env.ctx).unwrap().unwrap().state,
+                State::Halted { .. }
+            ));
+        }
+    }
+
+    /// A scrub that finished but whose service won't stop afterwards is
+    /// retried by the next run, with the service disabled meanwhile.
+    #[test]
+    fn a_finished_scrub_that_wont_stop_is_retried_disabled() {
+        let env = env();
+        installed_and_passed(&env);
+        let fake = Fake {
+            scrub: Scrub::DoneStuck,
+            ..Fake::new(Start::Auto)
+        };
+        let out = manual(&env.ctx, &fake, &v("0.7.0"), ID).unwrap();
+        assert!(matches!(out, Outcome::RollbackPending { .. }), "{out:?}");
+        let calls = fake.calls();
+        assert_eq!(
+            calls.iter().rfind(|c| c.starts_with("set_start")).unwrap(),
+            "set_start Disabled",
+            "{calls:?}"
+        );
+        assert_eq!(
+            std::fs::read(env.ctx.data_dir.join(STORE)).unwrap(),
+            b"new store"
+        );
+        assert!(env.ctx.data_dir.join(SNAP).exists());
+        // The next run stops the service before it starts it again.
+        let fake = Fake::new(Start::Auto);
+        let out = resume(&env.ctx, &fake, &v("0.7.0")).unwrap().unwrap();
+        assert!(matches!(out, Outcome::RolledBack { .. }), "{out:?}");
+        let calls = fake.calls();
+        let at = calls.iter().position(|c| c == "set_start Manual").unwrap();
+        assert_eq!(
+            calls[at - 2..at],
+            ["set_start Disabled", "stop"],
+            "{calls:?}"
+        );
     }
 
     #[test]

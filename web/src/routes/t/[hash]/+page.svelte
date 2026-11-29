@@ -60,6 +60,9 @@
 				<div class="ls-detail-row ls-detail-page-actions">
 					<DetailActions detail={model.detail} mode="page" />
 				</div>
+				<a class="link ls-focus target w-fit text-small" href="{resolve('/help')}/torrent"
+					>{m.help_link_torrent()}</a
+				>
 			</header>
 			<DetailView {model} mode="page" />
 		</div>

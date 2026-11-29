@@ -5,7 +5,8 @@
 //! 1. (the supervisor) stop the child: SIGTERM, 30 s, SIGKILL, wait;
 //! 2. write the journal, with the snapshot chosen only when
 //!    `<failed>/migration.json` exists and the newest `pre-v<from+1>`
-//!    snapshot it took verifies (settled, `quick_check`, schema = `from`);
+//!    snapshot it took verifies (settled, scrubbed against the store by
+//!    [`restore_scrub`], `quick_check`, schema = `from`);
 //!    its SHA-256 is recorded before step 4. With the marker but no such
 //!    snapshot, the rollback is refused unless the store is still at
 //!    `from`: the previous version couldn't read it;
@@ -41,6 +42,7 @@ use sha2::Digest as _;
 use super::history::{self, Entry, Outcome};
 use super::layout::{self, Bin};
 use super::pending::{self, Active, Kind, Migration, Pending};
+use super::restore_scrub;
 use crate::cli::util;
 
 pub const FILE: &str = "rollback.json";
@@ -159,7 +161,7 @@ pub fn begin(
 
 /// The snapshot a rollback of `failed` would restore (its name), or why
 /// it's refused. It writes nothing but the snapshot itself: choosing one
-/// first scrubs it of every recorded source purge (SRC-14b), which a
+/// first scrubs it against the store ([`restore_scrub`]), which a
 /// rollback would do anyway.
 pub fn preview(ctx: &Ctx, failed: &str, previous: &str) -> Result<Option<String>, String> {
     restore_plan(ctx, failed, previous).map(|s| s.map(|s| s.name))
@@ -413,14 +415,11 @@ fn choose_snapshot(db: &Path, from: i64, before: &[String]) -> Option<SnapshotRe
         .filter(|s| matches!(s.kind, SnapKind::PreMigration { version, .. } if version == from + 1))
         .max_by_key(|s| s.kind)?;
     snapshots::settle(&snap.path).ok()?;
-    // Every source purge the store records goes into the snapshot before
-    // it's verified and hashed (SRC-14b): restored as it was, it would
-    // bring a purged source's credentials and consent back. A snapshot
-    // that can't be scrubbed isn't used.
-    if db.is_file() {
-        let live = util::open_read_only(db).ok()?;
-        snapshots::apply_source_purges(&live, &snap.path, util::unix_now()).ok()?;
-    }
+    // Scrubbed against the store before it's verified and hashed
+    // ([`restore_scrub`]): the restored store keeps every deletion, hold
+    // and purge the store recorded. A snapshot that can't be scrubbed, or
+    // no store to scrub it against, isn't used.
+    restore_scrub::scrub(db, &snap.path, util::unix_now()).ok()?;
     let conn = util::open_read_only(&snap.path).ok()?;
     util::quick_check(&conn).ok()?;
     if util::schema_version(&conn).ok()? != from {
@@ -768,6 +767,82 @@ mod tests {
         let bytes = fs::read(&s.ctx.db).unwrap();
         assert!(!bytes.windows(13).any(|w| w == b"SEALED-SECRET"));
         assert!(!bytes.windows(11).any(|w| w == b"CONSENT-ACK"));
+    }
+
+    /// Every update rollback (the probation's and a manual Roll back,
+    /// previewed first or not) restores a store that keeps every deletion
+    /// and hold the live store had when it began.
+    #[test]
+    fn an_update_rollback_keeps_every_deletion_and_hold() {
+        use crate::update::restore_scrub::fixture::{Holds, change_live, seed};
+        for (reason, preview_first) in [("failed", false), ("manual", true)] {
+            let s = setup();
+            let latest = lodestar_store::latest_schema_version();
+            let snap = s
+                .ctx
+                .db
+                .with_file_name(format!("lodestar.pre-v{}.db", latest + 1));
+            seed(&snap);
+            seed(&s.ctx.db);
+            let now = util::unix_now();
+            change_live(&s.ctx.db, now);
+            let holds = Holds::read(&s.ctx.db, now);
+            if preview_first {
+                assert!(preview(&s.ctx, "0.9.0", "image").unwrap().is_some());
+            }
+            let j = begin(&s.ctx, "0.9.0", "image", reason, None, None, 77).unwrap();
+            assert!(
+                j.snapshot.is_some(),
+                "{reason}: the scrubbed snapshot verifies"
+            );
+            finish(&s.ctx, j).unwrap();
+            holds.assert_in(&s.ctx.db);
+        }
+    }
+
+    /// A snapshot the scrub can't finish is never restored: the rollback
+    /// is refused and the live store stays as it was.
+    #[test]
+    fn a_failed_scrub_keeps_the_live_store() {
+        for migrated in [false, true] {
+            let s = setup();
+            let latest = lodestar_store::latest_schema_version();
+            let snap = s
+                .ctx
+                .db
+                .with_file_name(format!("lodestar.pre-v{}.db", latest + 1));
+            // A snapshot at the right schema that the purge can't write.
+            let conn = lodestar_store::rusqlite::Connection::open(&snap).unwrap();
+            conn.execute_batch("DROP TABLE quarantine;").unwrap();
+            drop(conn);
+            if migrated {
+                let conn = lodestar_store::rusqlite::Connection::open(&s.ctx.db).unwrap();
+                conn.execute(
+                    "INSERT INTO schema_migrations (version, applied_at) VALUES (?1, 0)",
+                    [latest + 1],
+                )
+                .unwrap();
+            }
+            // The live store as a crashed child left it, WAL included.
+            let before = fs::read(&s.ctx.db).unwrap();
+            let wal = util::side_files(&s.ctx.db)[0].clone();
+            let wal_before = fs::read(&wal).unwrap();
+            let r = begin(&s.ctx, "0.9.0", "image", "failed", None, None, 77);
+            if migrated {
+                // The previous version couldn't read the live store.
+                assert!(matches!(r, Err(NotBegun::Refused(_))), "{r:?}");
+                assert!(current(&s.ctx.bin).unwrap().is_none());
+                assert_eq!(fs::read(&s.ctx.db).unwrap(), before);
+                assert_eq!(fs::read(&wal).unwrap(), wal_before);
+            } else {
+                // Still at the schema it migrated from: kept as it is.
+                let j = r.unwrap();
+                assert!(j.snapshot.is_none());
+                finish(&s.ctx, j).unwrap();
+                assert_eq!(marker(&s.ctx.db), "second");
+            }
+            assert!(snap.exists());
+        }
     }
 
     /// §12.2: no rollback can undo a revocation. `trust.json` (the

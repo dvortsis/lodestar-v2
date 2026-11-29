@@ -114,6 +114,11 @@ fs4 = { version = "0.13.1", default-features = false, features = ["sync"] }
 # a safe call, since the workspace forbids `unsafe`. Already in the lock
 # through walkdir.
 same-file = "1.0.6"
+# The update helper's writes as SYSTEM beneath the data folder: every
+# create, rename and delete relative to a pinned folder handle, never by
+# path (X-sec-S8-32). The crate holds the `unsafe` the workspace forbids
+# here.
+lodestar-winfs = { path = "../winfs" }
 
 # One allocator for Rust and C in the static musl release build: `override`
 # makes mimalloc define `malloc`, `free`, `calloc`, `realloc` and the rest, so

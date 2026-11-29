@@ -126,6 +126,7 @@ fn import(store: &mut Store, dataset: &[u8], names: &[&str]) -> i64 {
             source_bytes: 1,
             at: T + 20,
             class_gen: None,
+            lists_epoch: None,
             records: &records,
         })
         .unwrap();

@@ -19,6 +19,9 @@ use lodestar_sources::{
 };
 use lodestar_store::{NewTorrent, Store, StoreConfig, flags};
 
+#[path = "support/remote.rs"]
+mod remote;
+
 fn info_dict(name: &str, bep27: bool) -> Vec<u8> {
     let mut f = BTreeMap::new();
     f.insert(b"length".to_vec(), OwnedValue::Int(1_000_000));
@@ -136,11 +139,18 @@ fn import_partial(store: &mut Store, raw: &[u8], extra: i64) -> InfoHash {
             raw_info: None,
             discovered_at: 1_600_000_000,
             metadata_at: 1_600_000_000,
-            extra_flags: flags::IMPORTED | flags::FILES_PARTIAL | extra,
+            extra_flags: flags::IMPORTED
+                | flags::FILES_PARTIAL
+                | (extra & !flags::REMOTE_UNVERIFIED),
             source: src,
         }])
         .unwrap()[0]
         .id();
+    // A remote row comes only from a worker's record (WK-12's rail):
+    // set its bit as one would leave it.
+    if extra & flags::REMOTE_UNVERIFIED != 0 {
+        remote::mark_remote_unverified(store, id);
+    }
     let row = store.torrent(id).unwrap().unwrap();
     let want = flags::FILES_PARTIAL | extra | if bep27 { flags::PRIVATE } else { 0 };
     assert_eq!(row.flags & want, want);

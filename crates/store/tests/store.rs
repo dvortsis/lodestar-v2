@@ -423,6 +423,7 @@ fn counters_add_up_inside_writes() {
             swarm: &[],
             prepared_by: &[],
             class_gen: None,
+            lists_epoch: None,
         })
         .unwrap();
     // A counters-only transaction (nothing to ingest).

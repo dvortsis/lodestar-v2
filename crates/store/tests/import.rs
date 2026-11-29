@@ -114,6 +114,7 @@ fn batch<'a>(
         source_bytes: 100,
         at: T,
         class_gen: None,
+        lists_epoch: None,
         records,
     }
 }

@@ -556,6 +556,7 @@ pub async fn run(
             source_bytes: batch.source_bytes,
             at: now,
             class_gen: Some(opts.filter.class_gen),
+            lists_epoch: Some(opts.filter.engine.lists_epoch),
             records: &records,
         });
         match committed {

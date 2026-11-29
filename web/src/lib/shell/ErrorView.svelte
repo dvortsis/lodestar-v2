@@ -21,6 +21,7 @@
 	{#snippet actions()}
 		<a href={resolve('/search')} class="btn btn-primary">{m.shell_state_home()}</a>
 		{#if !notFound}
+			<a href="{resolve('/help')}/problem" class="btn btn-ghost">{m.help_problem_link()}</a>
 			<button
 				type="button"
 				class="btn btn-outline border-field-border"

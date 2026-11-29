@@ -1,6 +1,12 @@
 # Lodestar: run with `docker compose up -d`, then open http://localhost:8090.
 # The first-run setup token is in the log: `docker compose logs lodestar`.
 #
+# The web UI answers only on this machine by default. To open it from
+# another computer on your home network, put your server's home-network
+# address in a file named `.env` next to this one, for example:
+#   LODESTAR_WEB_IP=192.168.1.20
+# then run `docker compose up -d` again. See "Who can open the web UI" below.
+#
 # Docs: packaging/docker/README.md
 services:
   lodestar:
@@ -34,20 +40,32 @@ services:
     #   8090/tcp  web UI and API
     #   6881/udp  DHT (forward this one on your router for the best reach)
     #   6881/tcp  reserved for incoming peer connections; nothing listens yet
+    #
+    # Who can open the web UI: the address before the first port number.
+    #   127.0.0.1 (the default)  only this machine. Use it on a desktop, and
+    #       on a rented server (VPS): reach it there over an SSH tunnel or a
+    #       VPN such as Tailscale or WireGuard.
+    #   your server's home-network address (LODESTAR_WEB_IP in `.env`)
+    #       computers on your home network. Use it on a home server.
+    # Don't publish 8090 without an address: Docker then opens it on every
+    # network the host has. ufw and firewalld don't filter ports Docker
+    # publishes, so a host firewall doesn't stop that.
     ports:
-      - "8090:8090/tcp"
+      - "${LODESTAR_WEB_IP:-127.0.0.1}:8090:8090/tcp"
       - "6881:6881/udp"
       - "6881:6881/tcp"
       # Cluster port, for workers (Settings, Workers, Allow workers). Uncomment
-      # only if you add workers, and keep it on your home network or a private
-      # link: don't forward it on your router.
-      # - "8091:8091/tcp"
+      # only if you add workers, with your server's home-network or private-link
+      # address in front, and don't forward it on your router.
+      # - "192.168.1.20:8091:8091/tcp"
 
     # For better DHT reachability on Linux, host networking skips Docker's
     # UDP NAT, so remote nodes see the real address and port. To use it,
     # delete the `ports:` block above and uncomment the next line. The
     # container then binds 8090 and 6881 on the host directly (the
-    # LODESTAR_HTTP_BIND and LODESTAR_DHT_PORT variables change them). Host
+    # LODESTAR_HTTP_BIND and LODESTAR_DHT_PORT variables change them). Set
+    # LODESTAR_HTTP_BIND to "127.0.0.1:8090" or "<home-network address>:8090"
+    # under `environment:` so the web UI isn't on every network. Host
     # networking doesn't work on Docker Desktop for Mac or Windows.
     # network_mode: host
 

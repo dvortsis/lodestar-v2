@@ -1,12 +1,12 @@
 //! `crawler.interface` (X-vpn-bind-ui): the field's round trip to
-//! `dht.interface`, the platform's name rule and Windows' refusal through
-//! a save, the `dht.bind` rule from `config.toml`, and the fail-closed
-//! saved value.
+//! `dht.interface`, the platform's name rule through a save (Windows
+//! included, since X-vpn-bind-win), the `dht.bind` rule from
+//! `config.toml`, and the fail-closed saved value.
 
 use lodestar_api::settings::{SettingSource, SettingsApi, SettingsError};
 use serde_json::{Value, json};
 
-use super::crawler::{Crawler, WINDOWS_INTERFACE, check_interface};
+use super::crawler::{Crawler, INVALID_INTERFACE, check_interface};
 use super::tests::{config, open, patch, registry};
 use crate::config::BIND_WITH_INTERFACE;
 
@@ -20,31 +20,35 @@ fn refused(r: &super::Registry, value: Value) -> String {
     }
 }
 
-/// The decision itself, as each platform takes it, on every platform.
+/// The rule as this platform takes it: any valid name, Windows too.
 #[test]
 fn the_interface_rule_as_each_platform_reads_it() {
     // Empty is any route, everywhere.
-    assert_eq!(check_interface("", true), Ok(()));
-    assert_eq!(check_interface("", false), Ok(()));
-    // Windows refuses any name until X-vpn-bind-win, even a valid one.
-    assert_eq!(check_interface("wg0", true), Err(WINDOWS_INTERFACE.into()));
-    assert_eq!(
-        check_interface("WireGuard Tunnel", true),
-        Err(WINDOWS_INTERFACE.into())
-    );
-    // Elsewhere, the platform's own rule (`Interface::parse`, which reads
-    // the build's platform): a newline is refused by both.
-    assert_eq!(check_interface("wg0", false), Ok(()));
-    assert!(check_interface("wg\n0", false).is_err());
+    assert_eq!(check_interface(""), Ok(()));
+    // A valid name is accepted everywhere, Windows included.
+    assert_eq!(check_interface("wg0"), Ok(()));
+    // A newline is refused by both rules.
+    assert_eq!(check_interface("wg\n0"), Err(INVALID_INTERFACE.into()));
     // Linux's rule in particular (Windows' friendly names allow these).
     #[cfg(not(windows))]
     for bad in ["a/b", "a:b", ".", "..", "has space", &"x".repeat(16)] {
-        let e = check_interface(bad, false).unwrap_err();
+        let e = check_interface(bad).unwrap_err();
         assert!(e.starts_with("Not a valid interface name"), "{bad:?}: {e}");
+    }
+    // Windows' friendly names: spaces inside, none at either end.
+    #[cfg(windows)]
+    {
+        assert_eq!(check_interface("WireGuard Tunnel"), Ok(()));
+        for bad in [" wg0", "wg0 ", &"x".repeat(257)] {
+            assert_eq!(
+                check_interface(bad),
+                Err(INVALID_INTERFACE.into()),
+                "{bad:?}"
+            );
+        }
     }
 }
 
-#[cfg(not(windows))]
 #[test]
 fn the_interface_round_trips_to_dht_interface() {
     let dir = tempfile::tempdir().unwrap();
@@ -82,10 +86,6 @@ fn the_interface_round_trips_to_dht_interface() {
 #[test]
 fn the_file_sets_it_too() {
     let dir = tempfile::tempdir().unwrap();
-    // On Windows the file's value fails the load itself (slice A).
-    if cfg!(windows) {
-        return;
-    }
     let c = config(dir.path(), Some("[dht]\ninterface = \"wg0\"\n"), &[]);
     let r = registry(dir.path(), &c);
     let s = r.section("crawler").unwrap();
@@ -93,13 +93,18 @@ fn the_file_sets_it_too() {
     assert_eq!(s.fields["interface"].source, SettingSource::File);
 }
 
-#[cfg(not(windows))]
 #[test]
 fn invalid_names_are_refused_with_the_server_message() {
     let dir = tempfile::tempdir().unwrap();
     let c = config(dir.path(), None, &[]);
     let r = registry(dir.path(), &c);
-    for bad in ["a/b", "has space", &"x".repeat(16)] {
+    let long = "x".repeat(if cfg!(windows) { 257 } else { 16 });
+    let bad: &[&str] = if cfg!(windows) {
+        &[" wg0", "wg0 ", &long]
+    } else {
+        &["a/b", "has space", &long]
+    };
+    for &bad in bad {
         let message = refused(&r, json!(bad));
         assert!(
             message.starts_with("Not a valid interface name"),
@@ -112,15 +117,23 @@ fn invalid_names_are_refused_with_the_server_message() {
     assert_eq!(r.get::<Crawler>().interface, "");
 }
 
-/// Windows refuses a save through the real PATCH, and allows the empty
-/// value.
+/// Windows accepts a save through the real PATCH (X-vpn-bind-win), and
+/// it's the crawl's interface at the next start.
 #[cfg(windows)]
 #[test]
-fn windows_refuses_a_saved_interface() {
+fn windows_accepts_a_saved_interface() {
     let dir = tempfile::tempdir().unwrap();
     let c = config(dir.path(), None, &[]);
+    registry(dir.path(), &c)
+        .patch("crawler", patch(json!({ "interface": "WireGuard Tunnel" })))
+        .unwrap();
+    // At the next start it's the crawl's interface.
     let r = registry(dir.path(), &c);
-    assert_eq!(refused(&r, json!("WireGuard Tunnel")), WINDOWS_INTERFACE);
+    let eff = r.effective_config(&c);
+    assert_eq!(
+        eff.dht.crawl_interface().unwrap().unwrap().name(),
+        "WireGuard Tunnel"
+    );
     r.patch("crawler", patch(json!({ "interface": "" })))
         .unwrap();
     assert_eq!(r.effective_config(&c).dht.interface, None);
@@ -129,7 +142,6 @@ fn windows_refuses_a_saved_interface() {
 /// A specific `dht.bind` address in `config.toml` can't go with an
 /// interface: the save says so, rather than leave a server that won't
 /// start.
-#[cfg(not(windows))]
 #[test]
 fn a_specific_dht_bind_in_the_file_refuses_the_save() {
     let dir = tempfile::tempdir().unwrap();
@@ -155,7 +167,6 @@ fn a_specific_dht_bind_in_the_file_refuses_the_save() {
 /// Saved when the file allowed it, then the file changed: the start
 /// still fails on it (the config's own check), never crawling by any
 /// route.
-#[cfg(not(windows))]
 #[test]
 fn a_file_changed_after_the_save_still_fails_the_start() {
     let dir = tempfile::tempdir().unwrap();
@@ -180,13 +191,13 @@ fn a_file_changed_after_the_save_still_fails_the_start() {
 }
 
 /// A saved value that's invalid at load (a hand edit, an older rule, or
-/// data moved to Windows) is kept, so the start fails on it instead of
+/// data moved between platforms) is kept, so the start fails on it instead of
 /// crawling by any route; every other invalid saved value is skipped.
 #[test]
 fn an_invalid_saved_interface_fails_closed() {
     let dir = tempfile::tempdir().unwrap();
-    // Invalid on every platform: Linux's rule and Windows' refusal.
-    let bad = if cfg!(windows) { "wg0" } else { "a/b" };
+    // Invalid by this platform's rule: Windows' leading space, Linux's `/`.
+    let bad = if cfg!(windows) { " wg0" } else { "a/b" };
     open(dir.path())
         .lock()
         .unwrap()
@@ -236,7 +247,7 @@ fn an_untyped_saved_interface_fails_closed_too() {
             .unwrap();
         let c = config(dir.path(), None, &[]);
         let r = registry(dir.path(), &c);
-        assert_eq!(r.get::<Crawler>().interface, "/", "{text}");
+        assert_eq!(r.get::<Crawler>().interface, " /", "{text}");
         let e = r.effective_config(&c).dht.crawl_interface().unwrap_err();
         assert!(
             e.to_string()
@@ -247,7 +258,7 @@ fn an_untyped_saved_interface_fails_closed_too() {
 }
 
 /// An import is a save, so it's refused the same way: here over a file's
-/// specific `dht.bind` (and on Windows, any name), all or nothing.
+/// specific `dht.bind`, all or nothing, on every platform.
 #[test]
 fn an_import_carrying_an_interface_is_refused_like_a_save() {
     let dir = tempfile::tempdir().unwrap();
@@ -271,13 +282,7 @@ fn an_import_carrying_an_interface_is_refused_like_a_save() {
     match err.error {
         SettingsError::Invalid { field, message } => {
             assert_eq!(field, "interface");
-            // Windows refuses the name first, as at start.
-            let expected = if cfg!(windows) {
-                WINDOWS_INTERFACE
-            } else {
-                BIND_WITH_INTERFACE
-            };
-            assert!(message.contains(expected), "{message}");
+            assert!(message.contains(BIND_WITH_INTERFACE), "{message}");
         }
         other => panic!("{other:?}"),
     }

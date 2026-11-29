@@ -27,6 +27,9 @@ use lodestar_store::{NewTorrent, SavedSearchInput, SearchHits, Store, StoreConfi
 use serde_json::{Value, json};
 use tower::ServiceExt;
 
+#[path = "support/remote.rs"]
+mod remote;
+
 const PASSWORD: &str = "correct horse battery";
 /// Names a public caller must never see: the private source's id and
 /// display name, and what it claimed.
@@ -324,16 +327,20 @@ fn fixture_with(import: bool, remote: bool) -> Fixture {
         let raw = metainfo("Remote.Worker.Find", &[("find.mkv", 1 << 20)]);
         let info = Info::parse(&raw).unwrap();
         let worker = store.register_source("dht", "1", 1_700_000_000).unwrap();
-        store
+        let id = store
             .insert(&[NewTorrent {
                 info: &info,
                 raw_info: Some(&raw),
                 discovered_at: 1_700_000_300,
                 metadata_at: 1_700_000_301,
-                extra_flags: flags::REMOTE_UNVERIFIED,
+                extra_flags: 0,
                 source: worker,
             }])
-            .unwrap();
+            .unwrap()[0]
+            .id();
+        // Only a worker's record writes the bit (WK-12's rail): set it as
+        // one would leave it.
+        remote::mark_remote_unverified(&store, id);
         hex(&info.primary_hash().0)
     });
     let index = SearchIndex::in_memory().unwrap();
@@ -429,6 +436,7 @@ fn import_magnetico(store: &mut Store, name: &str) -> String {
             source_bytes: 1,
             at: T + 20,
             class_gen: None,
+            lists_epoch: None,
             records: &records,
         })
         .unwrap();

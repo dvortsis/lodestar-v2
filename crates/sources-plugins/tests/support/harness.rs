@@ -66,3 +66,19 @@ pub async fn until(what: &str, mut f: impl FnMut() -> bool) {
 pub fn n(c: &AtomicU64) -> u64 {
     c.load(Ordering::Relaxed)
 }
+
+/// Sets `REMOTE_UNVERIFIED` on stored torrent `id`, with SQL. Since
+/// X-wk12-rail-full the store refuses a remote row written without its
+/// remote worker (imports never carry the bit), so a gate test that only
+/// needs a remote-flagged row writes an ordinary one and sets the bit here.
+/// Kept identical to crates/{api,pipeline,store}/tests/support/remote.rs.
+pub fn mark_remote_unverified(store: &lodestar_store::Store, id: i64) {
+    let changed = store
+        .connection()
+        .execute(
+            "UPDATE torrents SET flags = flags | ?2 WHERE id = ?1",
+            [id, lodestar_store::flags::REMOTE_UNVERIFIED],
+        )
+        .unwrap();
+    assert_eq!(changed, 1, "torrent {id} is stored");
+}

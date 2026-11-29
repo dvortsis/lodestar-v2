@@ -8,13 +8,20 @@ use std::collections::{BTreeMap, BTreeSet};
 use lodestar_bencode::{OwnedValue, to_vec};
 use lodestar_metainfo::Info;
 use lodestar_store::claims::{Claims, Confidence, Provenance};
+use lodestar_store::import::{
+    Completeness, Decision, ImportBatch, ImportCandidate, ImportRecord, ImportTorrent,
+    NewImportJob, Phase, Privacy, Verification,
+};
 use lodestar_store::unverified::{Network, NewUnverified, Promoted};
 use lodestar_store::workers::{MAX_WORKER_PURGE_STEP, WorkerTorrents};
 use lodestar_store::{
-    Error, Inserted, NewTorrent, Prepared, PreparedTorrent, SourceId, Store, StoreConfig,
-    WriteBatch, flags,
+    Error, Filtered, Inserted, NewTorrent, Prepared, PreparedTorrent, Refiled, SourceId, Store,
+    StoreConfig, Touch, WriteBatch, flags,
 };
 use proptest::prelude::*;
+
+#[path = "support/remote.rs"]
+mod remote;
 
 const T: i64 = 1_700_000_000;
 const CODES: lodestar_store::SearchableCodes = lodestar_store::SearchableCodes {
@@ -255,7 +262,9 @@ fn a_remote_promotion_records_its_worker() {
     };
     let (ia, ib) = (item(&store, &a), item(&store, &b));
     assert_eq!(
-        store.promote_from(ia, &pt(&a, src), CODES, T, 7).unwrap(),
+        store
+            .promote_from(ia, &pt(&a, src), CODES, T, 7, None)
+            .unwrap(),
         Promoted::Kept(ia)
     );
     assert_eq!(
@@ -306,8 +315,7 @@ fn a_step_never_passes_the_cap() {
 /// The rail under both purges (runner, #1190 review): a cluster-aware
 /// write (one that names its workers) or a `promote_from` of a remote
 /// worker's record without its worker is refused before anything is
-/// written. Partial until X-wk12-rail-full, which also refuses a batch
-/// that names no workers, imports and `promote` (see the decisions file).
+/// written. The other paths are in `the_rail_covers_every_write_path`.
 #[test]
 fn a_remote_row_without_its_worker_is_refused() {
     let mut store = mem();
@@ -360,7 +368,7 @@ fn a_remote_row_without_its_worker_is_refused() {
         .unwrap()
         .id;
     let err = store
-        .promote_from(item, &remote(&a), CODES, T, 0)
+        .promote_from(item, &remote(&a), CODES, T, 0, None)
         .unwrap_err();
     assert!(matches!(err, Error::Invalid(_)), "{err:?}");
     assert!(
@@ -372,13 +380,329 @@ fn a_remote_row_without_its_worker_is_refused() {
     assert_eq!(count(&store, "SELECT count(*) FROM torrents"), 0);
     // With its worker, both go through and are attributed.
     assert_eq!(
-        store.promote_from(item, &remote(&a), CODES, T, 7).unwrap(),
+        store
+            .promote_from(item, &remote(&a), CODES, T, 7, None)
+            .unwrap(),
         Promoted::Kept(item)
     );
     assert_eq!(store.torrent_worker(item).unwrap(), Some(7));
     let out = commit_remote(&mut store, &b, src, 7);
     assert_eq!(store.torrent_worker(out).unwrap(), Some(7));
     assert_eq!(store.unattributed_remote_torrents().unwrap().torrents, 0);
+}
+
+/// X-wk12-rail-full: every other path that could write a remote row
+/// without its worker is refused too, before anything is written (the
+/// whole batch, the import and local rows beside it included):
+/// - a batch that names no workers;
+/// - an import row (`WriteBatch::torrents`, `Store::insert`,
+///   `Store::commit_import_batch`);
+/// - `Store::promote`;
+/// - a refile's flags (`Store::set_enrichments_at`).
+///
+/// Ordinary imports, local rows and attributed remote rows still go
+/// through.
+#[test]
+fn the_rail_covers_every_write_path() {
+    let mut store = mem();
+    let src = dht(&mut store);
+    let (a, b) = (prepared(&store, "a"), prepared(&store, "b"));
+    let remote = |p| PreparedTorrent {
+        extra_flags: flags::REMOTE_UNVERIFIED,
+        ..pt(p, src)
+    };
+    let mut flagged = prepared(&store, "c");
+    flagged.flags |= flags::REMOTE_UNVERIFIED;
+    let raw = info_bytes("imported", 2);
+    let info = Info::parse(&raw).unwrap();
+    let import = |extra_flags| NewTorrent {
+        info: &info,
+        raw_info: None,
+        discovered_at: T,
+        metadata_at: T,
+        extra_flags,
+        source: src,
+    };
+    let refused = |store: &mut Store, batch: &WriteBatch<'_>| {
+        let err = store.write(batch).unwrap_err();
+        assert!(matches!(err, Error::Invalid(_)), "{err:?}");
+        assert_eq!(
+            count(store, "SELECT count(*) FROM torrents"),
+            0,
+            "nothing written"
+        );
+    };
+    // A batch that names no workers: the commit's bit or the dict's.
+    for p in [remote(&a), pt(&flagged, src)] {
+        refused(
+            &mut store,
+            &WriteBatch {
+                torrents: &[import(flags::IMPORTED)],
+                prepared: &[pt(&b, src), p],
+                ..WriteBatch::default()
+            },
+        );
+    }
+    // An import row carrying the bit, with or without workers named for
+    // the prepared rows beside it, and through `Store::insert`.
+    let remote_import = flags::IMPORTED | flags::REMOTE_UNVERIFIED;
+    refused(
+        &mut store,
+        &WriteBatch {
+            torrents: &[import(remote_import)],
+            ..WriteBatch::default()
+        },
+    );
+    refused(
+        &mut store,
+        &WriteBatch {
+            torrents: &[import(remote_import)],
+            prepared: &[remote(&b)],
+            prepared_by: &[7],
+            ..WriteBatch::default()
+        },
+    );
+    let err = store.insert(&[import(remote_import)]).unwrap_err();
+    assert!(matches!(err, Error::Invalid(_)), "{err:?}");
+    assert_eq!(count(&store, "SELECT count(*) FROM torrents"), 0);
+    // `Store::promote` of a remote record (either bit): refused, the item
+    // left as it was.
+    let claims = named("A");
+    store
+        .put_unverified(&[NewUnverified {
+            network: Network::Bt,
+            key: &a.info_hash.0,
+            source: src,
+            private_source: false,
+            claims: Some(&claims),
+            at: T,
+        }])
+        .unwrap();
+    let item = store
+        .unverified(Network::Bt, &a.info_hash.0)
+        .unwrap()
+        .unwrap()
+        .id;
+    let mut flagged_a = a.clone();
+    flagged_a.flags |= flags::REMOTE_UNVERIFIED;
+    for t in [remote(&a), pt(&flagged_a, src)] {
+        let err = store.promote(item, &t, CODES, T).unwrap_err();
+        assert!(matches!(err, Error::Invalid(_)), "{err:?}");
+        assert_eq!(
+            store
+                .unverified(Network::Bt, &a.info_hash.0)
+                .unwrap()
+                .map(|i| i.id),
+            Some(item)
+        );
+    }
+    assert_eq!(count(&store, "SELECT count(*) FROM torrents"), 0);
+    assert_eq!(count(&store, "SELECT count(*) FROM torrent_worker"), 0);
+    // An owner import batch (IMP-1) whose row carries the dict's bit:
+    // refused before its transaction, so the job's cursor and seq and
+    // every table read the same as before.
+    let job = import_job(&mut store);
+    let e = prepared(&store, "e");
+    let records = [
+        import_record(&flagged),
+        import_record(&e),
+        ImportRecord::Candidate(ImportCandidate {
+            hash: lodestar_metainfo::InfoHash([9; 20]),
+            hash_v2: None,
+            name: Some(b"Candidate"),
+            size: None,
+            privacy: Privacy::Unknown,
+            source_at: None,
+            decision: PASS,
+        }),
+    ];
+    let job_before = store.import_job(job).unwrap().unwrap();
+    let tables_before = table_counts(&store);
+    let err = store
+        .commit_import_batch(&import_batch(job, src, &records))
+        .unwrap_err();
+    assert!(matches!(err, Error::Invalid(_)), "{err:?}");
+    let job_after = store.import_job(job).unwrap().unwrap();
+    assert_eq!(
+        (job_after.seq, &job_after.position),
+        (job_before.seq, &job_before.position)
+    );
+    assert!(job_after == job_before, "the job is unchanged");
+    assert_eq!(table_counts(&store), tables_before);
+    // Without the bit, the same batch commits.
+    store
+        .commit_import_batch(&import_batch(job, src, &records[1..]))
+        .unwrap();
+    assert_eq!(store.import_job(job).unwrap().unwrap().seq, 1);
+    let imported_e = store.find(&e.info_hash).unwrap().unwrap();
+    assert_eq!(store.torrent_worker(imported_e).unwrap(), None);
+    // What's legitimate still goes through: an ordinary import, a local
+    // row with no workers named, a local promotion, and an attributed
+    // remote row; only the remote one is attributed.
+    let out = store
+        .write(&WriteBatch {
+            torrents: &[import(flags::IMPORTED)],
+            prepared: &[pt(&b, src)],
+            ..WriteBatch::default()
+        })
+        .unwrap();
+    let (imported, local) = (out.torrents[0].id(), out.prepared[0].id());
+    assert_eq!(
+        store.promote(item, &pt(&a, src), CODES, T).unwrap(),
+        Promoted::Kept(item)
+    );
+    let attributed = commit_remote(&mut store, &flagged, src, 7);
+    for id in [imported, local, item] {
+        assert_eq!(store.torrent_worker(id).unwrap(), None, "{id}");
+    }
+    assert_eq!(store.torrent_worker(attributed).unwrap(), Some(7));
+    assert_eq!(store.unattributed_remote_torrents().unwrap().torrents, 0);
+    // A refile (§20.9) sets filter marks only: a privacy bit there is
+    // refused before its transaction, and the row and its filter hits
+    // stay as they were. A mark still goes through.
+    let generation = store.class_gen().unwrap();
+    let hashes = [b.info_hash.0];
+    let refile = |flags| Refiled {
+        id: local,
+        filtered: Filtered {
+            hashes: &hashes,
+            rule: "U-1",
+            action: 3,
+            held: None,
+            sealed: None,
+            evidence: &[],
+            at: T,
+            expires_at: 0,
+            adult_hold: false,
+        },
+        flags,
+    };
+    let row_before = store.torrent(local).unwrap().unwrap().flags;
+    let tables_before = table_counts(&store);
+    for bit in [
+        flags::REMOTE_UNVERIFIED,
+        flags::PRIVATE,
+        flags::HIDDEN | flags::REMOTE_UNVERIFIED,
+    ] {
+        let err = store
+            .set_enrichments_at(generation, &[], &[refile(bit)])
+            .unwrap_err();
+        assert!(matches!(err, Error::Invalid(_)), "{bit:#x}: {err:?}");
+    }
+    assert_eq!(store.torrent(local).unwrap().unwrap().flags, row_before);
+    assert_eq!(table_counts(&store), tables_before);
+    assert_eq!(store.unattributed_remote_torrents().unwrap().torrents, 0);
+    store
+        .set_enrichments_at(generation, &[], &[refile(flags::HIDDEN)])
+        .unwrap()
+        .unwrap();
+    assert_ne!(
+        store.torrent(local).unwrap().unwrap().flags & flags::HIDDEN,
+        0
+    );
+    // A refused batch's touches aren't applied either.
+    let feed = store.register_source("nyaa", "1", T).unwrap();
+    let before = store.torrent(local).unwrap().unwrap();
+    let stored = count(&store, "SELECT count(*) FROM torrents");
+    let touch = Touch {
+        hash: b.info_hash,
+        sources: 1 << feed.get(),
+        at: T + 7200,
+        public: true,
+    };
+    let err = store
+        .write(&WriteBatch {
+            prepared: &[remote(&prepared(&store, "d"))],
+            touches: &[touch],
+            ..WriteBatch::default()
+        })
+        .unwrap_err();
+    assert!(matches!(err, Error::Invalid(_)), "{err:?}");
+    let after = store.torrent(local).unwrap().unwrap();
+    assert_eq!(
+        (after.sources, after.last_seen_at),
+        (before.sources, before.last_seen_at)
+    );
+    assert_eq!(count(&store, "SELECT count(*) FROM torrents"), stored);
+}
+
+const PASS: Decision<'static> = Decision {
+    hits: &[],
+    marks: 0,
+};
+
+/// An IMP-1 job in `reading`, for the import-batch path.
+fn import_job(store: &mut Store) -> i64 {
+    let job = store
+        .create_import_job(&NewImportJob {
+            adapter: "dht",
+            adapter_ver: 1,
+            dataset: b"ds",
+            schema_sig: b"sig",
+            options: b"{}",
+            credential: None,
+            at: T,
+        })
+        .unwrap();
+    let job = store
+        .set_import_phase(job.id, job.revision, Phase::Ready, T)
+        .unwrap();
+    store
+        .set_import_phase(job.id, job.revision, Phase::Reading, T)
+        .unwrap()
+        .id
+}
+
+fn import_record(p: &Prepared) -> ImportRecord<'_> {
+    ImportRecord::Torrent(ImportTorrent {
+        torrent: p,
+        completeness: Completeness::ReportedComplete,
+        verification: Verification::Unverified,
+        privacy: Privacy::Public,
+        repair: 0,
+        source_at: None,
+        files_dropped: 0,
+        decision: PASS,
+    })
+}
+
+fn import_batch<'a>(
+    job: i64,
+    source: SourceId,
+    records: &'a [ImportRecord<'a>],
+) -> ImportBatch<'a> {
+    ImportBatch {
+        job,
+        seq: 1,
+        position: b"pos",
+        source,
+        source_bytes: 1,
+        at: T,
+        class_gen: None,
+        lists_epoch: None,
+        records,
+    }
+}
+
+/// Every table's row count, by name.
+fn table_counts(store: &Store) -> Vec<(String, i64)> {
+    let names: Vec<String> = {
+        let conn = store.connection();
+        let mut stmt = conn
+            .prepare("SELECT name FROM sqlite_schema WHERE type = 'table' ORDER BY name")
+            .unwrap();
+        stmt.query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+    };
+    names
+        .into_iter()
+        .map(|n| {
+            let c = count(store, &format!("SELECT count(*) FROM \"{n}\""));
+            (n, c)
+        })
+        .collect()
 }
 
 fn commit_remote(store: &mut Store, p: &Prepared, source: SourceId, worker: u32) -> i64 {
@@ -425,13 +749,7 @@ fn unattributed_remote_rows_are_purged_alone() {
         .iter()
         .map(|p| {
             let id = write(&mut store, p, false, &[]);
-            store
-                .connection()
-                .execute(
-                    "UPDATE torrents SET flags = flags | ?2 WHERE id = ?1",
-                    [id, flags::REMOTE_UNVERIFIED],
-                )
-                .unwrap();
+            remote::mark_remote_unverified(&store, id);
             id
         })
         .collect();

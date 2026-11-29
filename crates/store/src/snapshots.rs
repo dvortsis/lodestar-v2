@@ -314,7 +314,7 @@ pub(crate) struct Plan {
 impl Plan {
     /// The newest schema version this table knows. A new migration must
     /// say here what its schema means for the purge.
-    pub(crate) const KNOWN_THROUGH: i64 = 17;
+    pub(crate) const KNOWN_THROUGH: i64 = 18;
 
     /// Per schema version (see the PR's table and `docs/decisions`):
     ///
@@ -412,6 +412,8 @@ impl Plan {
             // V17 (WK-12) adds `torrent_worker`, which holds no names and
             // goes with its torrents (`ON DELETE CASCADE`), so a worker's
             // purged torrents leave every snapshot by the journal.
+            // V18 (X-filter03-fix-b) adds `list_pending`, ids only, which
+            // goes with its torrents the same way.
             15..=Self::KNOWN_THROUGH => Some(Plan {
                 torrents: true,
                 filter: true,
@@ -1539,6 +1541,49 @@ fn purge_one(
         if let Some(live) = holds {
             carry_holds(&tx, live)?;
             carry_lists(&tx, live)?;
+            // The copy now holds the live core's switches, signatures and
+            // floor lists, which its torrents weren't judged by: its core
+            // re-judge is due from the start, and its floor lists'
+            // generation moves past both stores', so no connection's copy
+            // of them is taken for current.
+            crate::filter::core_due_from_start(&tx)?;
+            let generation = |c: &Connection| -> rusqlite::Result<i64> {
+                Ok(c.query_row(
+                    "SELECT value FROM settings WHERE key = ?1",
+                    [crate::LISTS_GEN_KEY],
+                    |r| r.get(0),
+                )
+                .optional()?
+                .unwrap_or(0))
+            };
+            let next = generation(&tx)?.max(generation(live)?) + 1;
+            tx.execute(
+                "INSERT INTO settings (key, value) VALUES (?1, ?2)
+                 ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+                params![crate::LISTS_GEN_KEY, next],
+            )?;
+            // The other dropping lists the copy takes weren't the ones its
+            // torrents were judged by: what's stored under them is put
+            // aside until today's filter judges it (in an older copy, whose
+            // build doesn't know the put-aside, held as the list holds),
+            // and the lists epoch moves past both stores', so an engine
+            // loaded from either judges nothing written under them.
+            torrents += crate::list_pending::hide_under_lists(&tx, now)?;
+            let epoch = |c: &Connection| -> rusqlite::Result<i64> {
+                Ok(c.query_row(
+                    "SELECT value FROM settings WHERE key = ?1",
+                    [crate::LISTS_EPOCH_KEY],
+                    |r| r.get(0),
+                )
+                .optional()?
+                .unwrap_or(0))
+            };
+            let next = epoch(&tx)?.max(epoch(live)?) + 1;
+            tx.execute(
+                "INSERT INTO settings (key, value) VALUES (?1, ?2)
+                 ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+                params![crate::LISTS_EPOCH_KEY, next],
+            )?;
         }
         let mut quarantine = 0;
         if plan.filter {
@@ -2652,8 +2697,10 @@ mod tests {
     }
 
     /// A rollback keeps the copy's own core marker, never the store's: the
-    /// restored torrents were judged by the core the copy records, so
-    /// they're judged again if that one is older.
+    /// restored torrents were judged by the core the copy records. They're
+    /// judged again from the start all the same, since the copy now holds
+    /// the store's core (switches, signatures, floor lists), and the floor
+    /// lists' generation moves past both stores'.
     #[test]
     fn a_rollback_keeps_the_copys_core_marker() {
         let dir = tempfile::tempdir().unwrap();
@@ -2664,16 +2711,161 @@ mod tests {
         };
         store.set_core_rejudge(9, &pass).unwrap();
         store.finish_core_rejudge(9).unwrap();
+        store.add_cs_sig(77, T).unwrap();
+        store
+            .connection()
+            .execute(
+                "INSERT INTO settings (key, value) VALUES (?1, 4)",
+                [crate::LISTS_GEN_KEY],
+            )
+            .unwrap();
         let copy = dir.path().join("marker.tmp");
         drop(fixture(&copy, Plan::KNOWN_THROUGH));
         purge_for_restore(store.connection(), &copy, T + 2 * DAY).unwrap();
-        assert_eq!(
+        let get = |key: &str| {
             rows(
                 &copy,
-                "SELECT key FROM settings WHERE key LIKE 'filter.core.%'"
-            ),
-            Vec::<String>::new()
-        );
+                &format!("SELECT value FROM settings WHERE key = '{key}'"),
+            )
+        };
+        assert_eq!(get(crate::CORE_JUDGED_KEY), Vec::<String>::new());
+        assert_eq!(get(crate::CORE_SEEN_KEY), Vec::<String>::new());
+        // Due from the start, at the copy's own version (none: 1).
+        assert_eq!(get(crate::CORE_PASS_KEY), ["1"]);
+        assert_eq!(get(crate::CORE_AFTER_KEY), ["0"]);
+        assert_eq!(rows(&copy, "SELECT sig FROM cs_sigs"), ["77"]);
+        assert_eq!(get(crate::LISTS_GEN_KEY), ["5"]);
+    }
+
+    /// A rollback's copy takes the live store's lists. What's stored in
+    /// it under a dropping list that isn't part of the floor (as its v1
+    /// hash or its truncated v2 hash): in a V18 copy, put aside until
+    /// judged (the bit, its row, logged for the indexer); in an older copy,
+    /// whose build doesn't know the put-aside, held as the list holds
+    /// (deleted, with a tombstone or a quarantine row with no name, the
+    /// strongest action winning), journalled, logged and counted. Either
+    /// way the lists epoch moves past both stores'.
+    #[test]
+    fn a_rollback_copy_follows_the_lists_it_takes() {
+        for version in [Plan::KNOWN_THROUGH, 17] {
+            let dir = tempfile::tempdir().unwrap();
+            let (mut store, _db) = live(dir.path());
+            let (dropped, quarantined, both, v2) =
+                ([0xd1u8; 20], [0xd2u8; 20], [0xd3u8; 20], [0xd4u8; 20]);
+            let mut ids = Vec::new();
+            // The quarantining list first, so its id is the lower.
+            for (hashes, action, url) in [
+                (vec![quarantined, both], 3u8, "https://lists.invalid/q"),
+                (vec![dropped, both, v2], 4u8, "https://lists.invalid/d"),
+            ] {
+                let id = store
+                    .add_subscription(&crate::NewSubscription {
+                        url,
+                        name: "plain",
+                        kind: 0,
+                        format: None,
+                        action,
+                        floor: false,
+                        interval_secs: 86_400,
+                    })
+                    .unwrap();
+                let data: Vec<u8> = hashes.iter().flatten().copied().collect();
+                store
+                    .record_refresh(
+                        id,
+                        T,
+                        &crate::Refresh::Updated {
+                            data: &data,
+                            entries: hashes.len() as i64,
+                            etag: None,
+                            last_modified: None,
+                        },
+                    )
+                    .unwrap();
+                ids.push(id);
+            }
+            store
+                .connection()
+                .execute(
+                    "UPDATE settings SET value = 3 WHERE key = ?1",
+                    [crate::LISTS_EPOCH_KEY],
+                )
+                .unwrap();
+            let copy = dir.path().join("lists.tmp");
+            let hybrid = [0xd5u8; 20];
+            {
+                let c = fixture(&copy, version);
+                let mut v2_full = [0x77u8; 32];
+                v2_full[..20].copy_from_slice(&v2);
+                for (h, h2) in [
+                    (dropped, None),
+                    (quarantined, None),
+                    (both, None),
+                    (hybrid, Some(v2_full)),
+                    ([0xd6; 20], None),
+                ] {
+                    c.execute(
+                        "INSERT INTO torrents (info_hash, info_hash_v2, name, size, piece_len,
+                             piece_count, file_count, info_size, flags, discovered_at,
+                             metadata_at, last_seen_at)
+                         VALUES (?1, ?2, 'x', 1, 1, 1, 1, 1, 0, 1, 1, 1)",
+                        params![&h[..], h2.as_ref().map(|v| &v[..])],
+                    )
+                    .unwrap();
+                }
+            }
+            let counted = purge_for_restore(store.connection(), &copy, T + 2 * DAY).unwrap();
+            let one = |sql: &str| rows(&copy, sql);
+            let logged = one("SELECT torrent_id FROM reindex_log ORDER BY torrent_id");
+            let epoch = one(&format!(
+                "SELECT value FROM settings WHERE key = '{}'",
+                crate::LISTS_EPOCH_KEY
+            ));
+            assert_eq!(epoch, ["4"], "past both stores'");
+            assert_eq!(logged, ["1", "2", "3", "4"]);
+            if version == Plan::KNOWN_THROUGH {
+                let bit = crate::flags::LIST_PENDING;
+                assert_eq!(
+                    one(&format!(
+                        "SELECT id FROM torrents WHERE flags & {bit} ORDER BY id"
+                    )),
+                    ["1", "2", "3", "4"]
+                );
+                assert_eq!(
+                    one("SELECT id FROM list_pending ORDER BY id"),
+                    ["1", "2", "3", "4"]
+                );
+                assert_eq!(counted, Some(0), "nothing deleted");
+            } else {
+                assert_eq!(one("SELECT id FROM torrents"), ["5"], "the others held");
+                assert_eq!(counted, Some(4), "the held ones counted");
+                let (q, d) = (format!("L-{}", ids[0]), format!("L-{}", ids[1]));
+                let hex = |h: [u8; 20]| h.iter().map(|b| format!("{b:02X}")).collect::<String>();
+                let mut tombs = vec![
+                    format!("{} {d}", hex(dropped)),
+                    format!("{} {d}", hex(both)),
+                    format!("{} {d}", hex(v2)),
+                    format!("{} {d}", hex(hybrid)),
+                ];
+                tombs.sort();
+                assert_eq!(
+                    one("SELECT hex(hash) || ' ' || rule FROM tombstones ORDER BY hex(hash)"),
+                    tombs,
+                    "the dropping list wins where both hold it, and every swarm hash is held"
+                );
+                assert_eq!(
+                    one(
+                        "SELECT hex(hash) || ' ' || rule || ' ' || (sealed IS NULL) FROM quarantine"
+                    ),
+                    [format!("{} {q} 1", hex(quarantined))],
+                    "a quarantining list's row, with no name"
+                );
+                let journal = one("SELECT hex(hash) FROM snapshot_deletions ORDER BY hex(hash)");
+                for h in [dropped, quarantined, both, hybrid] {
+                    assert!(journal.contains(&hex(h)), "journalled: {journal:?}");
+                }
+            }
+        }
     }
 
     /// Every table's rows, for comparing a copy's holds.
@@ -3016,7 +3208,11 @@ mod tests {
                     &copy,
                     "SELECT key, value FROM settings WHERE key LIKE 'floor.%' ORDER BY key"
                 ),
-                ["floor.pending:list:1 h23", "floor.pending:list:3 h21"],
+                [
+                    "floor.lists.gen 1",
+                    "floor.pending:list:1 h23",
+                    "floor.pending:list:3 h21"
+                ],
                 "v{version}"
             );
         }
@@ -3783,8 +3979,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (mut store, db) = live(dir.path());
         let marker = "reported-after-import-marker-a61c";
-        insert_torrent(store.connection(), 1, [7; 20], marker);
         store.add_cs_hashes(&[[7; 20]], 2, T - 30 * DAY).unwrap();
+        // Stored behind the floor's back.
+        insert_torrent(store.connection(), 1, [7; 20], marker);
         let snap = take(&store, &db, 10, T);
         // Purged once with nothing to do, so the next pass is incremental.
         assert_eq!(store.purge_snapshots(T + DAY, 0), PurgeReport::default());

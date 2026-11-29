@@ -1,11 +1,13 @@
 //! `/parse` and `/search` (§8, §9): the query language over the index,
 //! with display rows read from SQLite.
 
+use std::net::IpAddr;
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use axum::Router;
-use axum::extract::{Extension, State};
+use axum::extract::{Extension, FromRequestParts, State};
+use axum::http::request::Parts;
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::routing::{get, post};
 use hmac::{Hmac, KeyInit, Mac};
@@ -34,7 +36,7 @@ use crate::dto::search::{
 };
 use crate::dto::suggest::CharRange;
 use crate::error::{ApiError, ApiResult, internal};
-use crate::extract::{Json, Query, same_origin_json};
+use crate::extract::{Json, Query, peer_ip, same_origin_json};
 use crate::insights::codes::metric;
 use crate::torrents::{Catalogue, Viewer};
 use crate::{ApiState, INTEREST_TOP, auth, swarm, torrents};
@@ -448,11 +450,11 @@ pub(crate) fn sort_param(s: Option<&str>) -> ApiResult<Sort> {
 pub(crate) async fn search_route(
     State(s): State<ApiState>,
     access: Option<Extension<Access>>,
-    headers: HeaderMap,
+    client: LeaseClient,
     Query(p): Query<SearchRequest>,
 ) -> ApiResult<axum::Json<SearchResponse>> {
     let viewer = Viewer::of(access.as_ref().map(|a| &a.0));
-    get_search(s, Some(viewer), headers, p).await
+    get_search(s, Some(viewer), client, p).await
 }
 
 /// `GET /search` for another handler's page (Discover's Newest), whose
@@ -460,22 +462,22 @@ pub(crate) async fn search_route(
 /// `verified`.
 pub(crate) async fn search_get(
     State(s): State<ApiState>,
-    headers: HeaderMap,
+    client: LeaseClient,
     Query(p): Query<SearchRequest>,
 ) -> ApiResult<axum::Json<SearchResponse>> {
-    get_search(s, None, headers, p).await
+    get_search(s, None, client, p).await
 }
 
 async fn get_search(
     s: ApiState,
     viewer: Option<Viewer>,
-    headers: HeaderMap,
+    client: LeaseClient,
     p: SearchRequest,
 ) -> ApiResult<axum::Json<SearchResponse>> {
     if p.ast.is_some() {
         return Err(ast_on_get());
     }
-    run_search(s, viewer, &headers, p).await
+    run_search(s, viewer, client, p).await
 }
 
 /// Searches with query text or a query AST. The body also takes
@@ -494,6 +496,7 @@ async fn get_search(
 pub(crate) async fn search_post(
     State(s): State<ApiState>,
     access: Option<Extension<Access>>,
+    client: LeaseClient,
     headers: HeaderMap,
     Json(p): Json<SearchRequest>,
 ) -> ApiResult<axum::Json<SearchResponse>> {
@@ -501,7 +504,7 @@ pub(crate) async fn search_post(
     run_search(
         s,
         Some(Viewer::of(access.as_ref().map(|a| &a.0))),
-        &headers,
+        client,
         p,
     )
     .await
@@ -512,7 +515,7 @@ pub(crate) async fn search_post(
 async fn run_search(
     s: ApiState,
     viewer: Option<Viewer>,
-    headers: &HeaderMap,
+    LeaseClient(client): LeaseClient,
     p: SearchRequest,
 ) -> ApiResult<axum::Json<SearchResponse>> {
     let Some(search) = s.index.clone() else {
@@ -565,7 +568,6 @@ async fn run_search(
     let shown = base.query();
     let mut notices = base.notices;
     let fingerprint = fingerprint(&shown, visibility, sort);
-    let client = client_of(headers);
     let cursor = p
         .cursor
         .as_deref()
@@ -847,6 +849,21 @@ fn search_disabled() -> ApiError {
 /// more per search than this.
 pub const HIDDEN_COUNT_BUDGET: Duration = RECOVERY_BUDGET;
 
+/// The hidden-count route's budget knob: a router layer of
+/// `Extension(HiddenCountBudget(..))` replaces the default,
+/// [`HIDDEN_COUNT_BUDGET`]. Production never sets it, so the route keeps
+/// 20 ms: the count is a hint beside the results and mustn't cost a
+/// search more than recovery's counts do. A test fixture sets a generous
+/// one, so its exact counts don't depend on a loaded machine's speed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HiddenCountBudget(pub Duration);
+
+impl Default for HiddenCountBudget {
+    fn default() -> Self {
+        Self(HIDDEN_COUNT_BUDGET)
+    }
+}
+
 /// What "N hidden · Show" says beside the results: the matches of the
 /// query a filter rule hid, which `hidden=true` would add. The UI asks
 /// once the first page is on screen, so the first page never waits for
@@ -865,9 +882,11 @@ pub const HIDDEN_COUNT_BUDGET: Duration = RECOVERY_BUDGET;
 )]
 pub(crate) async fn hidden_count(
     State(s): State<ApiState>,
+    budget: Option<Extension<HiddenCountBudget>>,
     headers: HeaderMap,
     Json(p): Json<SearchRequest>,
 ) -> ApiResult<axum::Json<SearchHiddenCount>> {
+    let HiddenCountBudget(budget) = budget.map(|Extension(b)| b).unwrap_or_default();
     same_origin_json(&headers)?;
     let Some(search) = s.index.clone() else {
         return Err(search_disabled());
@@ -886,7 +905,7 @@ pub(crate) async fn hidden_count(
             &ast,
             visibility,
             (unix_now(), tz * 60),
-            HIDDEN_COUNT_BUDGET,
+            budget,
             &cancel,
         )
         .map_err(search_error)?;
@@ -908,9 +927,9 @@ pub(crate) async fn hidden_count(
 /// 0 without running the query when the index holds no hidden torrent
 /// at all; `None` when there's nothing to offer (`v.hidden`, or the query
 /// names `hidden` itself), past `budget` (the route's is
-/// [`HIDDEN_COUNT_BUDGET`]), or when the count would be an estimate. `at`
-/// is the request's time and offset (seconds east of UTC). A client that
-/// went away is `Cancelled`.
+/// [`HiddenCountBudget`], [`HIDDEN_COUNT_BUDGET`] by default), or when
+/// the count would be an estimate. `at` is the request's time and offset
+/// (seconds east of UTC). A client that went away is `Cancelled`.
 fn count_hidden(
     index: Arc<lodestar_search::SearchIndex>,
     ast: &Node,
@@ -1423,19 +1442,62 @@ fn recovery_key(ast: &Node, v: Visibility, sort: Sort, limit: usize, tz: i32) ->
     out
 }
 
-/// Who holds a lease: the session (leases are capped per client, and
-/// another session's cursor reads as expired).
-pub(crate) fn client_of(headers: &HeaderMap) -> u64 {
-    let session = headers
-        .get_all(header::COOKIE)
-        .iter()
-        .filter_map(|v| v.to_str().ok())
-        .find_map(|c| auth::cookie_value(c, auth::COOKIE));
-    let Some(session) = session else {
-        return 0;
+/// Who holds a lease (leases are capped per client, regex work is shared
+/// out per client, and another client's cursor reads as expired). Only a
+/// verified identity names a client: a signed-in session, an API key or
+/// feed token, or the trusted proxy's user; anyone else is their address.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct LeaseClient(pub u64);
+
+impl FromRequestParts<ApiState> for LeaseClient {
+    type Rejection = std::convert::Infallible;
+
+    async fn from_request_parts(parts: &mut Parts, s: &ApiState) -> Result<Self, Self::Rejection> {
+        let peer = peer_ip(&parts.extensions);
+        let access = parts.extensions.get::<Access>();
+        Ok(lease_client(&s.auth, peer, access, &parts.headers))
+    }
+}
+
+/// [`LeaseClient`] for a request from TCP peer `peer`, in order: the
+/// session a verified cookie names, the API key or feed token the guard
+/// let through, the user a trusted proxy signs in, and the client's
+/// address. Each kind hashes under its own tag, so they never collide.
+pub(crate) fn lease_client(
+    auth: &auth::Auth,
+    peer: IpAddr,
+    access: Option<&Access>,
+    headers: &HeaderMap,
+) -> LeaseClient {
+    let key = |tag: &[u8], id: &[u8]| {
+        let mut h = Sha256::new();
+        h.update(b"lodestar-lease-client-v1|");
+        h.update(tag);
+        h.update(b"|");
+        h.update(id);
+        let d = h.finalize();
+        LeaseClient(u64::from_le_bytes(d[..8].try_into().expect("8 bytes")))
     };
-    let d = Sha256::digest(session.as_bytes());
-    u64::from_le_bytes(d[..8].try_into().expect("8 bytes"))
+    let session = headers
+        .get(header::COOKIE)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|c| auth.session_id(c));
+    if let Some(id) = session {
+        return key(b"session", id.as_bytes());
+    }
+    match access {
+        Some(Access::Key { id, .. }) => return key(b"key", &id.to_le_bytes()),
+        Some(Access::Feed { id, .. }) => return key(b"feed", &id.to_le_bytes()),
+        Some(Access::Session) | None => {}
+    }
+    if let Some(user) = auth.proxy_user(peer, headers) {
+        return key(b"proxy", user.as_bytes());
+    }
+    let ip = match auth.client_ip(peer, headers) {
+        IpAddr::V4(v4) => v4.octets().to_vec(),
+        IpAddr::V6(v6) => v6.octets().to_vec(),
+    };
+    key(b"ip", &ip)
 }
 
 /// This process's cursor keys. Leases live in memory, so a cursor from
@@ -2016,6 +2078,12 @@ mod tests {
     }
 
     #[test]
+    fn the_hidden_count_keeps_its_20_ms_without_a_layer() {
+        assert_eq!(HiddenCountBudget::default().0, HIDDEN_COUNT_BUDGET);
+        assert_eq!(HIDDEN_COUNT_BUDGET, Duration::from_millis(20));
+    }
+
+    #[test]
     fn the_hidden_count_is_left_out_past_its_budget_and_with_nothing_to_offer() {
         let index = Arc::new(lodestar_search::SearchIndex::in_memory().unwrap());
         let q = lodestar_search::parse("movie").unwrap();
@@ -2027,14 +2095,16 @@ mod tests {
         let run = |ast: &Node, v, budget| {
             count_hidden(index.clone(), ast, v, (0, 0), budget, &cancel).unwrap()
         };
-        assert_eq!(run(&q, v, HIDDEN_COUNT_BUDGET), Some(0));
+        // In time (generous, so a loaded machine doesn't miss it).
+        let roomy = Duration::from_secs(10);
+        assert_eq!(run(&q, v, roomy), Some(0));
         // Out of time: no count, never a wrong one.
         assert_eq!(run(&q, v, Duration::ZERO), None);
         // Already shown, or asked about itself: nothing to offer.
         let shown = Visibility { hidden: true, ..v };
-        assert_eq!(run(&q, shown, HIDDEN_COUNT_BUDGET), None);
+        assert_eq!(run(&q, shown, roomy), None);
         let own = lodestar_search::parse("movie hidden:yes").unwrap();
-        assert_eq!(run(&own, v, HIDDEN_COUNT_BUDGET), None);
+        assert_eq!(run(&own, v, roomy), None);
     }
 
     #[test]
@@ -2308,5 +2378,187 @@ mod tests {
         let mut hit = bare_hit(name);
         enrich(&mut hit, Some(Enriched { data, ..e }));
         assert_eq!(hit.resolution, None);
+    }
+
+    mod lease_clients {
+        use std::net::Ipv4Addr;
+
+        use axum::http::HeaderValue;
+        use proptest::prelude::*;
+
+        use super::*;
+        use crate::auth::{Auth, ProxyConfig};
+
+        const PROXY: IpAddr = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 1));
+        const BROWSER: IpAddr = IpAddr::V4(Ipv4Addr::new(192, 0, 2, 7));
+        const OTHER: IpAddr = IpAddr::V4(Ipv4Addr::new(192, 0, 2, 8));
+
+        /// A set-up instance and one signed-in session's `Cookie` header.
+        fn signed_in() -> (tempfile::TempDir, Auth, String) {
+            let dir = tempfile::tempdir().unwrap();
+            let auth = Auth::load(&dir.path().join("auth.json"), false).unwrap();
+            let token = auth.setup_token().unwrap();
+            let set = auth
+                .setup(BROWSER, &token, "correct horse battery")
+                .unwrap();
+            let cookie = set.split(';').next().unwrap().to_string();
+            (dir, auth, cookie)
+        }
+
+        fn behind_proxy(auth: &Auth) {
+            auth.set_proxy(ProxyConfig {
+                enabled: true,
+                trusted: vec!["10.0.0.1/32".into()],
+                ..ProxyConfig::default()
+            })
+            .unwrap();
+        }
+
+        fn headers(pairs: &[(&'static str, &str)]) -> HeaderMap {
+            let mut h = HeaderMap::new();
+            for (k, v) in pairs {
+                h.append(*k, HeaderValue::from_str(v).unwrap());
+            }
+            h
+        }
+
+        fn client(auth: &Auth, peer: IpAddr, pairs: &[(&'static str, &str)]) -> LeaseClient {
+            lease_client(auth, peer, None, &headers(pairs))
+        }
+
+        /// Session values that don't verify: free text, and the signed
+        /// shape with any expiry, nonce and tag.
+        fn unverified() -> impl Strategy<Value = String> {
+            prop_oneof![
+                "[A-Za-z0-9._=-]{0,80}",
+                (any::<u64>(), "[0-9a-f]{0,40}", "[0-9a-f]{0,80}")
+                    .prop_map(|(e, n, m)| format!("{e}.{n}.{m}")),
+            ]
+        }
+
+        /// A session value that doesn't verify is read as no session:
+        /// the client is the same one as with no cookie at all, for a
+        /// direct browser and for a trusted proxy's user alike.
+        #[test]
+        fn an_unverified_session_names_no_client() {
+            let (_dir, auth, _) = signed_in();
+            behind_proxy(&auth);
+            let user = ("remote-user", "alice");
+            let (direct, proxied) = (client(&auth, BROWSER, &[]), client(&auth, PROXY, &[user]));
+            proptest::test_runner::TestRunner::default()
+                .run(&unverified(), |value| {
+                    let cookie = format!("{}={value}", auth::COOKIE);
+                    prop_assert_eq!(client(&auth, BROWSER, &[("cookie", &cookie)]), direct);
+                    prop_assert_eq!(client(&auth, PROXY, &[user, ("cookie", &cookie)]), proxied);
+                    Ok(())
+                })
+                .unwrap();
+        }
+
+        /// A verified session is one client for its whole sign-in, and
+        /// another sign-in is another client.
+        #[test]
+        fn a_verified_session_is_its_own_client() {
+            let (_dir, auth, cookie) = signed_in();
+            let mine = client(&auth, BROWSER, &[("cookie", &cookie)]);
+            assert_eq!(mine, client(&auth, OTHER, &[("cookie", &cookie)]));
+            assert_ne!(mine, client(&auth, BROWSER, &[]));
+            let again = auth.login(BROWSER, "correct horse battery").unwrap();
+            let again = again.split(';').next().unwrap();
+            assert_ne!(mine, client(&auth, BROWSER, &[("cookie", again)]));
+        }
+
+        /// Each user a trusted proxy signs in is its own client; the
+        /// header from anywhere else names nobody.
+        #[test]
+        fn proxy_users_are_their_own_clients() {
+            let (_dir, auth, _) = signed_in();
+            behind_proxy(&auth);
+            let alice = client(&auth, PROXY, &[("remote-user", "alice")]);
+            let bob = client(&auth, PROXY, &[("remote-user", "bob")]);
+            assert_ne!(alice, bob);
+            assert_eq!(alice, client(&auth, PROXY, &[("remote-user", "alice")]));
+            assert_ne!(alice, client(&auth, PROXY, &[]));
+            // Not from a trusted peer: the header is ignored.
+            assert_eq!(
+                client(&auth, BROWSER, &[("remote-user", "alice")]),
+                client(&auth, BROWSER, &[])
+            );
+            // Users outside the allow list name nobody either.
+            auth.set_proxy(ProxyConfig {
+                enabled: true,
+                trusted: vec!["10.0.0.1/32".into()],
+                allowed_users: vec!["alice".into()],
+                ..ProxyConfig::default()
+            })
+            .unwrap();
+            assert_eq!(alice, client(&auth, PROXY, &[("remote-user", "alice")]));
+            assert_eq!(
+                client(&auth, PROXY, &[("remote-user", "bob")]),
+                client(&auth, PROXY, &[])
+            );
+        }
+
+        /// Without a verified identity the client is its address, the
+        /// forwarded one behind a trusted proxy.
+        #[test]
+        fn anyone_else_is_their_address() {
+            let (_dir, auth, _) = signed_in();
+            assert_ne!(client(&auth, BROWSER, &[]), client(&auth, OTHER, &[]));
+            behind_proxy(&auth);
+            let fwd = |ip: &str| client(&auth, PROXY, &[("x-forwarded-for", ip)]);
+            assert_eq!(fwd("192.0.2.7"), client(&auth, BROWSER, &[]));
+            assert_ne!(fwd("192.0.2.7"), fwd("192.0.2.8"));
+            // A dual-stack listener's mapped peer is the same address.
+            let mapped = IpAddr::V6(Ipv4Addr::new(192, 0, 2, 8).to_ipv6_mapped());
+            assert_eq!(client(&auth, mapped, &[]), client(&auth, OTHER, &[]));
+        }
+
+        /// One request with several identities is the first of: its
+        /// verified session, its key or feed token, its proxy user.
+        #[test]
+        fn the_first_verified_identity_names_the_client() {
+            let (_dir, auth, cookie) = signed_in();
+            behind_proxy(&auth);
+            let key = Access::Key { id: 1, scopes: 1 };
+            let user = ("remote-user", "alice");
+            let session = client(&auth, BROWSER, &[("cookie", &cookie)]);
+            let with = |access: Option<&Access>, pairs: &[(&'static str, &str)]| {
+                lease_client(&auth, PROXY, access, &headers(pairs))
+            };
+            assert_eq!(with(None, &[user, ("cookie", &cookie)]), session);
+            assert_eq!(with(Some(&key), &[("cookie", &cookie)]), session);
+            assert_eq!(
+                with(Some(&key), &[user]),
+                lease_client(&auth, BROWSER, Some(&key), &HeaderMap::new())
+            );
+        }
+
+        /// Each API key and feed token is its own client, apart from
+        /// every other kind of client.
+        #[test]
+        fn keys_and_feed_tokens_are_their_own_clients() {
+            let (_dir, auth, _) = signed_in();
+            let h = HeaderMap::new();
+            let of = |a: Access| lease_client(&auth, BROWSER, Some(&a), &h);
+            let key = |id| Access::Key { id, scopes: 1 };
+            let feed = |id| Access::Feed {
+                id,
+                saved_search_id: None,
+            };
+            let all = [
+                of(key(1)),
+                of(key(2)),
+                of(feed(1)),
+                of(feed(2)),
+                lease_client(&auth, BROWSER, None, &h),
+            ];
+            for (i, a) in all.iter().enumerate() {
+                for b in &all[i + 1..] {
+                    assert_ne!(a, b);
+                }
+            }
+            assert_eq!(of(key(1)), lease_client(&auth, OTHER, Some(&key(1)), &h));
+        }
     }
 }

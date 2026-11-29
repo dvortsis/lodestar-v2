@@ -347,15 +347,14 @@ pub fn parse_reg_value(text: &str, name: &str) -> Option<String> {
 #[cfg(windows)]
 pub fn system_program_files() -> Option<PathBuf> {
     program_files(std::env::var_os("ProgramFiles"), || {
-        let root = std::env::var_os("SystemRoot")?;
-        let out = std::process::Command::new(Path::new(&root).join(r"System32\reg.exe"))
+        let out = crate::windows::launch::service_side_command("reg.exe")
+            .ok()?
             .args([
                 "query",
                 r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion",
                 "/v",
                 "ProgramFilesDir",
             ])
-            .env_remove(crate::windows::relaunch::MARKER)
             .output()
             .ok()?;
         Some(String::from_utf8_lossy(&out.stdout).into_owned())
@@ -434,13 +433,7 @@ impl Installer {
 /// with it.
 #[cfg(windows)]
 pub fn start_task() -> io::Result<()> {
-    use std::os::windows::process::CommandExt;
-    let root =
-        std::env::var_os("SystemRoot").ok_or_else(|| io::Error::other("SystemRoot isn't set"))?;
-    let mut cmd = std::process::Command::new(Path::new(&root).join(r"System32\schtasks.exe"));
-    super::helper::clean_env(&mut cmd);
-    let out = cmd
-        .creation_flags(0x0800_0000)
+    let out = crate::windows::launch::service_side_command("schtasks.exe")?
         .args(["/Run", "/TN", TASK])
         .output()?;
     if out.status.success() {

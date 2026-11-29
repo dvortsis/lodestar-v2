@@ -1701,6 +1701,7 @@ dependencies = [
  "lodestar-store",
  "lodestar-tracker-scrape",
  "lodestar-update",
+ "lodestar-winfs",
  "mimalloc",
  "proptest",
  "reqwest",
@@ -1965,6 +1966,7 @@ dependencies = [
  "if-addrs",
  "socket2",
  "tokio",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -2189,6 +2191,15 @@ dependencies = [
  "rand 0.10.3",
  "socket2",
  "tokio",
+]
+
+[[package]]
+name = "lodestar-winfs"
+version = "0.5.0"
+dependencies = [
+ "proptest",
+ "tempfile",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
