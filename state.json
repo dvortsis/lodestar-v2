@@ -1,6 +1,6 @@
 {
   "runner_session": "session_01EYhgh4JX3AmHzKXPjYCoUg",
-  "updated_at": "2026-11-29T22:02:36Z",
+  "updated_at": "2026-11-29T22:12:43Z",
   "launches": {
     "date": "2026-10-22",
     "count": 45
@@ -9706,6 +9706,11 @@
         "Duet PRs may merge without a ready signal once reviewed and green"
       ],
       "record": "r31 owner-decisions"
+    },
+    {
+      "at": "2026-11-29T22:12:43Z",
+      "rule": "Owner queue item 50 answered: the owner reviews only changes to runner_guard.py, runner-guard.yml and bench-10m.yml. The runner keeps a fresh review plus /security-review on every ci.yml and .github/scripts/ change. r31 corrects docs/operations/bench-runner.md step 3; the runner-guard.yml header edit is itself owner-reviewed.",
+      "record": "r31 owner-decisions"
     }
   ],
   "last_daily_summary": "2026-11-01T12:58Z",
@@ -11184,17 +11189,17 @@
     }
   ],
   "slots": {
-    "updated": "2026-11-29T22:02:36Z",
+    "updated": "2026-11-29T22:12:43Z",
     "items": [
       {
         "slot": 1,
-        "slice": "X-ci-fuzz-pack",
+        "slice": null,
         "role": "build",
         "agent": "claude",
-        "doing": "#1197: E2E flake re-run (insights test, not the PR's); then ready and merge",
-        "since": "2026-11-29T00:34:46Z",
+        "doing": "free: X-ci-fuzz-pack merged (#1197); Duet refills",
         "owner": "duet",
-        "session": "session_01MMjhnCKme39HAdzHxWXCBN"
+        "session": null,
+        "status": "idle"
       },
       {
         "slot": 2,

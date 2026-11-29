@@ -38,6 +38,7 @@ Duet runs all six build slots, and the runner runs none.
 | 1 | 2026-11-29T00:34:46Z | X-ci-fuzz-pack | `briefs/X-ci-fuzz-pack.md` | freed by X-flake-trio (#1195 merged). Sonnet, CI, without `runner_guard.py`. Shares `ci.yml` with M8-REL-2: whichever lands second merges `main`. Step 0 first. |
 | 4 | 2026-11-29T01:06:36Z | X-flake-pool-pause | `briefs/X-flake-pool-pause.md` | freed by X-help (#1192 merged). Opus core. Step 0 first: root cause and choice (a) or (a)+(b); any change to the actor needs the runner's ruling. Load loop outside 06:00Z–15:00Z only. The split is now complete: Duet 4 (slots 1, 3, 4, 5), runner 2 (slots 2, 6). |
 | 4 | 2026-11-29T22:05:00Z | (Duet refills) | | freed by X-flake-pool-pause (#1198 merged). Next from the queue: item 3a or 3b. |
+| 1 | 2026-11-29T22:12:43Z | (Duet refills) | | freed by X-ci-fuzz-pack (#1197 merged). |
 
 ## Runner's slots (history: from 2026-11-29T18:25Z the runner runs none)
 1. X-wk12-rail-full, starting right after WK-12 (#1190) merges. Then WK-13, which waits for it.
