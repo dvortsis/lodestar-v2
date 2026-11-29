@@ -11168,7 +11168,7 @@
     }
   ],
   "slots": {
-    "updated": "2026-11-29T08:20:13Z",
+    "updated": "2026-11-29T09:04Z",
     "items": [
       {
         "slot": 1,
@@ -11181,12 +11181,10 @@
       },
       {
         "slot": 2,
-        "slice": "M8-SEC-5",
-        "role": "review",
+        "status": "idle",
         "agent": "claude",
-        "doing": "step 0: threat model and reading list to the runner",
-        "since": "2026-11-29T08:20:13Z",
-        "session": "session_01MMjhnAv27mQvJvKJAYzgV2"
+        "doing": "M8-SEC-5 merged (#1208); next: fix slices after the r28 records PR",
+        "since": "2026-11-29T09:04Z"
       },
       {
         "slot": 3,
