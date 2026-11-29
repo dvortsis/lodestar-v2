@@ -201,7 +201,7 @@ fn put_setting(tx: &Transaction<'_>, key: &str, value: i64) -> Result<()> {
 /// core version the store records as judged, so a newer build's pass
 /// replaces it. [`CORE_EPOCH_KEY`] moves, so a batch judged before this
 /// never records its place over it. Torrents stay shown under their
-/// earlier judgment until the pass reaches them (owner, Q2).
+/// earlier judgment until the pass reaches them.
 pub(crate) fn core_due_from_start(c: &Connection) -> Result<()> {
     let get = |key: &str| -> Result<Option<i64>> {
         Ok(

@@ -1699,7 +1699,7 @@ impl FiltersApi {
                 // releases nothing.
                 if *accept && effect.floor_growth {
                     // Not weakening, but every new entry is locked in the
-                    // floor: the effect warning and the password (Q1).
+                    // floor: the effect warning and the password.
                     a.confirm = true;
                     a.warning = Some(subscriptions::floor_growth_warning(&sub));
                 }
@@ -2598,7 +2598,7 @@ impl FiltersApi {
                 let effect = subscriptions::held_effect(store, &sub)?.ok_or_else(nothing_held)?;
                 let loosens = *accept && effect.loosens && !sub.floor;
                 // A floor-marked list's grown version locks its entries in
-                // the floor: the password confirmed that very version (Q1).
+                // the floor: the password confirmed that very version.
                 let locks = *accept && effect.floor_growth;
                 if (loosens || locks)
                     && (!out.assessment.confirm || held.as_deref() != Some(effect.version.as_str()))

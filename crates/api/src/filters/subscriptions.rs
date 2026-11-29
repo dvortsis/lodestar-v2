@@ -184,7 +184,7 @@ pub(super) struct HeldEffect {
     pub dropped: HashSet<[u8; 20]>,
     /// A floor-marked list's held version grew past §20.13's sanity gate:
     /// accepting it locks every new entry in the floor, so it takes the
-    /// effect warning and the password (owner, Q1).
+    /// effect warning and the password.
     pub floor_growth: bool,
 }
 
@@ -281,7 +281,7 @@ pub(super) fn floor_leaving(
 }
 
 /// The effect warning for accepting a floor-marked list's version that
-/// grew past the sanity gate (Q1).
+/// grew past the sanity gate.
 pub(super) fn floor_growth_warning(sub: &Subscription) -> String {
     format!(
         "{} is part of the locked floor, and this version grew more than {MAX_GROWTH}-fold, so \
