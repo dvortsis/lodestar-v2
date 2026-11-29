@@ -1247,6 +1247,7 @@ fn commit(store: &mut Store, job: i64, seq: u64, b: &Batch) -> BatchCommitted {
             source_bytes: b.source_bytes,
             at: NOW,
             class_gen: None,
+            lists_epoch: None,
             records: &records,
         })
         .unwrap()

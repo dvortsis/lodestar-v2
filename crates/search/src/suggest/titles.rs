@@ -250,6 +250,10 @@ impl TitleSet {
                 let flags: i64 = row.get(1).map_err(lodestar_store::Error::from)?;
                 let ct: Option<u8> = row.get(2).map_err(lodestar_store::Error::from)?;
                 let data: Vec<u8> = row.get(3).map_err(lodestar_store::Error::from)?;
+                // Not served while it waits to be judged: no title of it.
+                if flags & flags::UNSERVED != 0 {
+                    continue;
+                }
                 let Ok(record) = Record::decode(&data) else {
                     continue;
                 };

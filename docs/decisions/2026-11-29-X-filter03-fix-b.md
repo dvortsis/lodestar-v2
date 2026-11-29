@@ -1,0 +1,86 @@
+# X-filter03-fix-b decisions
+
+FILTER-03, blocking, child-safety core, part 2: stored torrents follow the other dropping lists' changes and the rules' marks. The detail stays held under `docs/security/v1/README.md` §5. Calls were made by message.
+
+## Calls
+- **What's stored under a hash another dropping list adds waits to be judged, from the list change's own transaction.** It applies to every enabled content list that isn't part of the floor, whose additions delete instead (`2026-11-29-X-filter03-fix.md`).
+  - The paths: a list's new version (what it adds over the last), a held version once it's accepted, and a list switched on again (what it holds).
+  - Each stored torrent under an added hash, as its v1 hash or its truncated v2 hash, gets `flags::LIST_PENDING` and a `list_pending` row, and is logged for the search indexer. A failure keeps neither change.
+  - The same transaction moves `filter.lists.epoch`.
+- **A write judged by an engine older than the store's lists waits too.**
+  - An engine records the lists epoch it was loaded from, read before the lists.
+  - Each write that stores torrents (the writer's commit, its promotions, an import batch) carries the epoch of the engine that judged it, read before judging. Its own transaction compares that epoch with the store's.
+  - When the store's epoch has moved past it, what the write stored waits. A write that names no epoch counts as judged before any list change.
+- **Nothing serves a torrent waiting to be judged.**
+  - The store's own read of a torrent for serving (`Store::torrent`) leaves it out. That one read is behind every page, feed and hand-off: `/search` and its pages, Discover, the torrent's own page by hash, export, Torznab, the saved-search feed, collections, your marks, comparisons, siblings, Send to client, the status page's latest list and the torrent cache's lookups.
+  - The SQL that reads `torrents` itself for serving uses the same bit: the alerts shown and counted, the alert a percolation records, and the typeahead's titles.
+  - The search index reads through the same call, so a waiting torrent leaves the index at its next commit and comes back once it's judged and served again.
+  - Identification and adult enrichment treat a waiting torrent as filtered, so its name isn't sent to an outside service meanwhile.
+  - The pipeline's own work (judging, enrichment, enrichment answers checked against the stored name, privacy and adult checks) reads `Store::torrent_any`. An identification is refused for a waiting torrent, as for a private one.
+  - Swarm health doesn't scrape a waiting torrent: it's queued again for a later round.
+  - A classification correction for a waiting torrent is refused before anything is written.
+  - A source scan (`crates/store/tests/serving_reads.rs`) pins the files that call `torrent_any` to that work. Outside the store, every file whose SQL reads `torrents` either uses the bit or is listed with what it reads (counts, ids, test setups, an importer's own source database). The store's own reads are covered by its tests.
+- **The writer judges what waits once its engine has caught up.** It runs beside the core re-judge.
+  - Each batch judges the waiting torrents in id order with the full filter, then writes the result in one transaction:
+    - a torrent the filter holds back is deleted, with its tombstone or quarantine row written (a quarantine's name sealed);
+    - any other gets exactly the marks today's rules give it, and is served again.
+  - An engine behind the store's lists judges nothing: the batch waits for its reload, and the writer looks again when the engine changes. The list refresher loads the lists again each minute while the engine is behind the store's, so a failed load is retried. A load that read older lists than the engine holds leaves the engine as it is.
+  - A torrent that can't be judged is held, as in the re-judge.
+  - A batch that mostly won't read writes only the holds of those that did. The rest keep waiting, unserved; the next batch starts past them, after a backoff, and they're judged again once the sweep comes round.
+  - Each batch is bounded by the re-judge's batch time. A restart goes on from the rows left.
+- **At every start, a torrent this build's writes didn't store waits to be judged.**
+  - Each write moves `filter.lists.through` to the highest id it stored, in its own transaction. V18's migration starts the marker at the highest id stored.
+  - At a start, every torrent above it (a row written some other way since) waits. This runs before the API serves anything.
+  - An older build refuses a V18 store, so it only runs on one through a rollback's copy, which already has what's stored under the lists it takes wait (below). A copy from before V18 runs the migration again, which counts the older build's rows as judged: that build judged them by the lists that store held.
+- **A rollback's copy, which takes the live store's lists, has what's stored under the other dropping lists wait.** Its lists epoch moves past both stores'.
+  - Each torrent it puts aside is logged for the indexer. A copy from before `list_pending` gets the bit alone.
+  - The migration gives each such torrent its row, and the re-judge, due from the start, clears it as it judges each.
+- **§20.3's re-evaluation: every change to the filter has the stored torrents judged again, and each gets what today's filter gives it.**
+  - These now put the re-judge due from the first stored torrent, in the change's own transaction:
+    - a rule of yours added, edited or removed;
+    - a pack switched;
+    - a pack rule's override set or removed;
+    - pack versions recorded, when they change;
+    - an override, exception or Always allow added.
+  - These already did: the core's switches, payload signatures, removals and Undo.
+  - The re-judge keeps every rule's decision, not only holds and the core's. A held torrent is held as before. Any other gets exactly the marks its decision gives (Hide, Demote, Flag), none without one, so a mark no rule gives any more is cleared.
+  - The marks are only ever set by rules: ingest, imports and the refile paths write them from a filter decision. A person's own hide lives in `user_items`, which the re-judge never touches.
+  - **Marks it can't judge again are kept.** SP-3 (a publisher's rate) and SP-4 (a clone's original) judge only at commit, so a mark either gives also sets `flags::MARKS_KEPT`. So does every mark stored before V18, whose rule isn't recorded. On such a torrent the re-judge only adds marks, never clears one.
+  - A mark it newly sets is a filter hit; one already there writes none.
+  - Each change moves the core epoch and the pass's start, so a burst of changes is one walk from the last change, never one stacked per change.
+  - Measured cost: about 123–139 s per million stored torrents, so about 23 minutes at 10M, in bounded batches beside ingest (the runner, under owner §2.26).
+- **Accepting a pack version** releases no hold, review row, hit or exception, and takes the password where it narrows, as before (RP-G). The re-judge that follows it sets the stored torrents' marks to what the accepted version gives (the runner's call).
+- **Schema V18 adds `list_pending`.**
+  - It holds ids only, one per waiting torrent, and goes with its torrent (`ON DELETE CASCADE`).
+  - The migration gives a row to each torrent that already has the bit, and sets `flags::MARKS_KEPT` on each torrent with a mark.
+  - An older build refuses the V18 store as too new and changes nothing.
+  - The pre-V18 snapshot restores and opens under either build.
+  - The snapshot purge's plan for V18 is V17's.
+
+## Tests
+- **Store:**
+  - `list_pending_tests.rs`:
+    - each add path waits under either hash form, and a held version only once it's accepted;
+    - IP lists and floor lists don't put anything aside;
+    - a failure injected after the change keeps neither change;
+    - a write judged by an older engine, or naming none, waits;
+    - a judgment sets exactly its marks, writes a hit only for a new one, and serves again only once current;
+    - kept marks are only added to;
+    - nothing serves a waiting torrent.
+  - `saved.rs`: a waiting torrent gets no alert and isn't shown or counted.
+  - `schema.rs`: V18 on a populated V17 store, down to the snapshot under a V17 build, and up again. Older builds refuse the store.
+  - `tests/serving_reads.rs`: a source scan that fails on a `torrent_any` caller outside the pipeline's own work, or on SQL outside the store that reads `torrents` without filtering what isn't served and isn't listed.
+- **Pipeline:**
+  - `core_rejudge/tests/pending.rs`:
+    - the waiting torrents are judged only by an engine that caught up;
+    - each is served again or held back;
+    - one that won't read is held;
+    - a rule added hides a stored torrent and its removal clears the mark;
+    - a burst of changes is one walk from the last.
+  - `accept_holds.rs`: the marks follow an accepted version once it judges them; no hold is released.
+- **API:**
+  - `list_pending_serve.rs`: right after a list adds a stored torrent's hash, `/search` (hidden torrents shown or not), Torznab and its page by hash leave it out. Counts and facets follow within a condition wait, and it's served again once judged.
+  - `floor_invariant.rs`, the property test, gains another dropping list that grows with the engine reloaded at once or later. Over the same interleavings:
+    - no reader serves a waiting torrent, and the index doesn't hold it;
+    - no torrent under that list's hashes is ever served;
+    - once judged by an engine that caught up, none is stored under them.

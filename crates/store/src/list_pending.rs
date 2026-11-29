@@ -1,0 +1,254 @@
+//! Stored torrents waiting to be judged by today's filter (§20.3,
+//! `docs/decisions/2026-11-29-X-filter03-fix-b.md`): those under a hash a
+//! dropping list adds, put aside in the list change's own transaction, and
+//! those an engine older than the store's lists wrote. Each has
+//! [`flags::LIST_PENDING`] and a `list_pending` row. Nothing serves one
+//! ([`Store::serves`]) until the filter judges it: a hold deletes it, any
+//! other verdict clears the bit ([`Store::set_rejudged_at`]).
+
+use rusqlite::{Connection, OptionalExtension, params};
+
+use crate::{Result, Store, flags};
+
+/// The `settings` key counting changes that add hashes to a dropping list
+/// that isn't part of the floor: each one moves it in its own transaction.
+/// An engine records the value it was loaded from, and a write judged by
+/// an engine behind it is put aside until judged again.
+pub const LISTS_EPOCH_KEY: &str = "filter.lists.epoch";
+
+/// The store's [`LISTS_EPOCH_KEY`], read in `c`'s transaction (0 before
+/// any list added a hash).
+pub(crate) fn epoch(c: &Connection) -> Result<i64> {
+    Ok(c.query_row(
+        "SELECT value FROM settings WHERE key = ?1",
+        [LISTS_EPOCH_KEY],
+        |r| r.get(0),
+    )
+    .optional()?
+    .unwrap_or(0))
+}
+
+fn bump_epoch(c: &Connection) -> Result<()> {
+    c.execute(
+        "INSERT INTO settings (key, value) VALUES (?1, 1)
+         ON CONFLICT (key) DO UPDATE SET value = value + 1",
+        [LISTS_EPOCH_KEY],
+    )?;
+    Ok(())
+}
+
+/// Puts stored torrents `ids` aside, in `c`'s transaction, and logs each
+/// it changes for the search indexer. Returns how many it put aside.
+pub(crate) fn hide_ids(c: &Connection, ids: &[i64]) -> Result<usize> {
+    let mut mark = c.prepare_cached(
+        "UPDATE torrents SET flags = flags | ?2 WHERE id = ?1 AND flags & ?2 = 0",
+    )?;
+    let mut row = c.prepare_cached("INSERT OR IGNORE INTO list_pending (id) VALUES (?1)")?;
+    let mut log = c.prepare_cached("INSERT INTO reindex_log (torrent_id) VALUES (?1)")?;
+    let mut n = 0;
+    for &id in ids {
+        if mark.execute(params![id, flags::LIST_PENDING])? > 0 {
+            log.execute([id])?;
+            n += 1;
+        }
+        row.execute([id])?;
+    }
+    #[cfg(test)]
+    if n > 0 && FAIL_AFTER_HIDE.with(std::cell::Cell::get) {
+        return Err(crate::Error::Invalid("fail point"));
+    }
+    Ok(n)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Fails [`hide_ids`] once it has put something aside, for the tests
+    /// that a failed transaction keeps neither change.
+    pub(crate) static FAIL_AFTER_HIDE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Puts aside, in `c`'s transaction, every stored torrent under any of
+/// `hashes` (as its own v1 hash or its truncated v2 hash).
+pub(crate) fn hide_under(c: &Connection, hashes: &[[u8; 20]]) -> Result<usize> {
+    let mut v1 = c.prepare_cached("SELECT id FROM torrents WHERE info_hash = ?1")?;
+    let mut v2 = c.prepare_cached(
+        "SELECT id FROM torrents
+         WHERE info_hash_v2 IS NOT NULL AND substr(info_hash_v2, 1, 20) = ?1",
+    )?;
+    let mut ids = Vec::new();
+    for h in hashes {
+        for stmt in [&mut v1, &mut v2] {
+            let mut rows = stmt.query([&h[..]])?;
+            while let Some(r) = rows.next()? {
+                ids.push(r.get::<_, i64>(0)?);
+            }
+        }
+    }
+    ids.sort_unstable();
+    ids.dedup();
+    hide_ids(c, &ids)
+}
+
+/// List `id`'s hashes change from `old` to `new` (packed data), in `c`'s
+/// transaction. When it's an enabled content list that isn't part of the
+/// floor (whose additions delete instead; every other content list drops
+/// or quarantines, as the filter applies it), and it adds any hash, the
+/// stored torrents under what it adds are put aside and
+/// [`LISTS_EPOCH_KEY`] moves. Returns how many were put aside.
+pub(crate) fn list_added(c: &Connection, id: i64, old: Option<&[u8]>, new: &[u8]) -> Result<usize> {
+    let applies: bool = c.query_row(
+        "SELECT EXISTS (SELECT 1 FROM subscriptions
+                 WHERE id = ?1 AND enabled AND NOT floor AND kind = 0)",
+        [id],
+        |r| r.get(0),
+    )?;
+    if !applies {
+        return Ok(0);
+    }
+    let old = old.map(crate::floor::unpack).unwrap_or_default();
+    let added: Vec<[u8; 20]> = crate::floor::unpack(new)
+        .difference(&old)
+        .copied()
+        .collect();
+    if added.is_empty() {
+        return Ok(0);
+    }
+    bump_epoch(c)?;
+    hide_under(c, &added)
+}
+
+/// The `settings` key holding the highest torrent id this build's writes
+/// have stored (each moves it in its own transaction), from V18's
+/// migration on. A torrent above it was stored some other way, so it
+/// waits to be judged at the next start ([`Store::put_aside_unjudged`]).
+pub const LISTS_THROUGH_KEY: &str = "filter.lists.through";
+
+/// After a write judged by an engine loaded at lists epoch `judged`, in
+/// the write's transaction: when the store's lists moved past it, the
+/// torrents `ids` it wrote are put aside to be judged again. Either way
+/// [`LISTS_THROUGH_KEY`] covers them.
+pub(crate) fn note_written(c: &Connection, judged: i64, ids: &[i64]) -> Result<usize> {
+    let Some(&top) = ids.iter().max() else {
+        return Ok(0);
+    };
+    c.prepare_cached(
+        "INSERT INTO settings (key, value) VALUES (?1, ?2)
+         ON CONFLICT (key) DO UPDATE SET value = max(value, excluded.value)",
+    )?
+    .execute(params![LISTS_THROUGH_KEY, top])?;
+    if judged >= epoch(c)? {
+        return Ok(0);
+    }
+    hide_ids(c, ids)
+}
+
+/// Puts aside, in `c`'s transaction, what's stored under every enabled
+/// content list that isn't part of the floor (a rollback's copy, which
+/// took the live store's lists). A copy from before `list_pending`
+/// existed gets the bit alone: the re-judge, due from the start, clears it
+/// as it judges each.
+pub(crate) fn hide_under_lists(c: &Connection) -> rusqlite::Result<usize> {
+    let has = |name: &str| -> rusqlite::Result<bool> {
+        c.query_row(
+            "SELECT EXISTS (SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = ?1)",
+            [name],
+            |r| r.get(0),
+        )
+    };
+    // A copy older than the lists holds none.
+    if !has("subscriptions")? {
+        return Ok(0);
+    }
+    let table = has("list_pending")?;
+    let log = has("reindex_log")?;
+    let lists: Vec<Vec<u8>> = c
+        .prepare(
+            "SELECT d.data FROM subscriptions s
+             JOIN subscription_data d ON d.sub_id = s.id AND d.pending = 0
+             WHERE s.enabled AND NOT s.floor AND s.kind = 0",
+        )?
+        .query_map([], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    let mut v1 = c.prepare_cached("SELECT id FROM torrents WHERE info_hash = ?1")?;
+    let mut v2 = c.prepare_cached(
+        "SELECT id FROM torrents
+         WHERE info_hash_v2 IS NOT NULL AND substr(info_hash_v2, 1, 20) = ?1",
+    )?;
+    let mut ids = Vec::new();
+    for data in &lists {
+        for h in data.chunks_exact(20) {
+            for stmt in [&mut v1, &mut v2] {
+                let mut rows = stmt.query([h])?;
+                while let Some(r) = rows.next()? {
+                    ids.push(r.get::<_, i64>(0)?);
+                }
+            }
+        }
+    }
+    ids.sort_unstable();
+    ids.dedup();
+    let mut mark = c.prepare_cached(
+        "UPDATE torrents SET flags = flags | ?2 WHERE id = ?1 AND flags & ?2 = 0",
+    )?;
+    let mut n = 0;
+    for &id in &ids {
+        let changed = mark.execute(params![id, flags::LIST_PENDING])?;
+        n += changed;
+        if table {
+            c.execute("INSERT OR IGNORE INTO list_pending (id) VALUES (?1)", [id])?;
+        }
+        // Logged for the indexer, so an index kept with the copy drops it.
+        if changed > 0 && log {
+            c.execute("INSERT INTO reindex_log (torrent_id) VALUES (?1)", [id])?;
+        }
+    }
+    Ok(n)
+}
+
+impl Store {
+    /// The store's [`LISTS_EPOCH_KEY`]: an engine records it, read before
+    /// the lists it loads.
+    pub fn lists_epoch(&self) -> Result<i64> {
+        epoch(&self.conn)
+    }
+
+    /// Up to `limit` stored torrents waiting to be judged, after id
+    /// `after`, in id order.
+    pub fn list_pending_after(&self, after: i64, limit: usize) -> Result<Vec<i64>> {
+        Ok(self
+            .conn
+            .prepare_cached("SELECT id FROM list_pending WHERE id > ?1 ORDER BY id LIMIT ?2")?
+            .query_map(params![after, limit as i64], |r| r.get(0))?
+            .collect::<std::result::Result<_, _>>()?)
+    }
+
+    /// Puts aside, at a start, every stored torrent above
+    /// [`LISTS_THROUGH_KEY`]: one this build's writes didn't store (a row
+    /// written some other way since) wasn't judged by today's lists.
+    /// Returns how many it put aside.
+    pub fn put_aside_unjudged(&mut self) -> Result<usize> {
+        let tx = crate::begin_write(&mut self.conn)?;
+        let seen: i64 = tx
+            .query_row(
+                "SELECT value FROM settings WHERE key = ?1",
+                [LISTS_THROUGH_KEY],
+                |r| r.get(0),
+            )
+            .optional()?
+            .unwrap_or(0);
+        let ids: Vec<i64> = tx
+            .prepare("SELECT id FROM torrents WHERE id > ?1 AND flags & ?2 = 0")?
+            .query_map(params![seen, flags::LIST_PENDING], |r| r.get(0))?
+            .collect::<std::result::Result<_, _>>()?;
+        let n = hide_ids(&tx, &ids)?;
+        tx.commit()?;
+        Ok(n)
+    }
+
+    /// How many stored torrents wait to be judged.
+    pub fn list_pending_count(&self) -> Result<i64> {
+        Ok(self
+            .conn
+            .query_row("SELECT count(*) FROM list_pending", [], |r| r.get(0))?)
+    }
+}

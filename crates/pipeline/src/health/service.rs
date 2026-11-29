@@ -461,6 +461,9 @@ struct Scheduler {
 struct Loaded {
     hash: InfoHash,
     private: bool,
+    /// Waiting to be judged by today's filter: not scraped yet, and
+    /// queued again ([`lodestar_store::flags::UNSERVED`]).
+    waiting: bool,
     before: Option<Before>,
     /// When a tracker or the DHT last answered for it.
     scraped_at: Option<i64>,
@@ -618,6 +621,8 @@ impl Scheduler {
         let mut items = Vec::with_capacity(self.cfg.round_size);
         let mut hashes = Vec::with_capacity(self.cfg.round_size);
         let mut dht_wanted = Vec::with_capacity(self.cfg.round_size);
+        // Waiting to be judged: queued again after this round.
+        let mut later = Vec::new();
         // Torrents dropped below don't scrape, so top the round up from
         // the lanes, a few passes at most.
         for _ in 0..4 {
@@ -640,6 +645,11 @@ impl Scheduler {
                 if l.private {
                     inc(&self.stats.private_skipped);
                     dropped.push(id);
+                    continue;
+                }
+                if l.waiting {
+                    dropped.push(id);
+                    later.push((lane, id));
                     continue;
                 }
                 let skip = match lane {
@@ -674,6 +684,9 @@ impl Scheduler {
             if items.len() >= self.cfg.round_size {
                 break;
             }
+        }
+        for (lane, id) in later {
+            self.lanes.push(lane, id);
         }
         if items.is_empty() {
             return;
@@ -903,8 +916,9 @@ impl Scheduler {
 
 /// A torrent's hash, privacy and last scrape (blocking).
 fn load(s: &mut Store, id: i64) -> Option<Loaded> {
-    let row = s.torrent(id).ok()??;
+    let row = s.torrent_any(id).ok()??;
     let private = row.flags & flags::PRIVACY != 0;
+    let waiting = row.flags & flags::UNSERVED != 0;
     let swarm = s.swarm(id).ok().flatten();
     let before = swarm.as_ref().map(|w| Before {
         seen: Seen {
@@ -927,6 +941,7 @@ fn load(s: &mut Store, id: i64) -> Option<Loaded> {
     Some(Loaded {
         hash: row.info_hash,
         private,
+        waiting,
         before,
         scraped_at,
         next_scrape_at,

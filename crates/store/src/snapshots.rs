@@ -314,7 +314,7 @@ pub(crate) struct Plan {
 impl Plan {
     /// The newest schema version this table knows. A new migration must
     /// say here what its schema means for the purge.
-    pub(crate) const KNOWN_THROUGH: i64 = 17;
+    pub(crate) const KNOWN_THROUGH: i64 = 18;
 
     /// Per schema version (see the PR's table and `docs/decisions`):
     ///
@@ -412,6 +412,8 @@ impl Plan {
             // V17 (WK-12) adds `torrent_worker`, which holds no names and
             // goes with its torrents (`ON DELETE CASCADE`), so a worker's
             // purged torrents leave every snapshot by the journal.
+            // V18 (X-filter03-fix-b) adds `list_pending`, ids only, which
+            // goes with its torrents the same way.
             15..=Self::KNOWN_THROUGH => Some(Plan {
                 torrents: true,
                 filter: true,
@@ -1559,6 +1561,27 @@ fn purge_one(
                 "INSERT INTO settings (key, value) VALUES (?1, ?2)
                  ON CONFLICT (key) DO UPDATE SET value = excluded.value",
                 params![crate::LISTS_GEN_KEY, next],
+            )?;
+            // The other dropping lists it now holds weren't the ones its
+            // torrents were judged by: what's stored under them is put
+            // aside until today's filter judges it, and the lists epoch
+            // moves past both stores', so an engine loaded from either
+            // judges nothing written under them.
+            crate::list_pending::hide_under_lists(&tx)?;
+            let epoch = |c: &Connection| -> rusqlite::Result<i64> {
+                Ok(c.query_row(
+                    "SELECT value FROM settings WHERE key = ?1",
+                    [crate::LISTS_EPOCH_KEY],
+                    |r| r.get(0),
+                )
+                .optional()?
+                .unwrap_or(0))
+            };
+            let next = epoch(&tx)?.max(epoch(live)?) + 1;
+            tx.execute(
+                "INSERT INTO settings (key, value) VALUES (?1, ?2)
+                 ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+                params![crate::LISTS_EPOCH_KEY, next],
             )?;
         }
         let mut quarantine = 0;

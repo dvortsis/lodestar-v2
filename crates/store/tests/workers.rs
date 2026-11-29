@@ -262,7 +262,9 @@ fn a_remote_promotion_records_its_worker() {
     };
     let (ia, ib) = (item(&store, &a), item(&store, &b));
     assert_eq!(
-        store.promote_from(ia, &pt(&a, src), CODES, T, 7).unwrap(),
+        store
+            .promote_from(ia, &pt(&a, src), CODES, T, 7, None)
+            .unwrap(),
         Promoted::Kept(ia)
     );
     assert_eq!(
@@ -366,7 +368,7 @@ fn a_remote_row_without_its_worker_is_refused() {
         .unwrap()
         .id;
     let err = store
-        .promote_from(item, &remote(&a), CODES, T, 0)
+        .promote_from(item, &remote(&a), CODES, T, 0, None)
         .unwrap_err();
     assert!(matches!(err, Error::Invalid(_)), "{err:?}");
     assert!(
@@ -378,7 +380,9 @@ fn a_remote_row_without_its_worker_is_refused() {
     assert_eq!(count(&store, "SELECT count(*) FROM torrents"), 0);
     // With its worker, both go through and are attributed.
     assert_eq!(
-        store.promote_from(item, &remote(&a), CODES, T, 7).unwrap(),
+        store
+            .promote_from(item, &remote(&a), CODES, T, 7, None)
+            .unwrap(),
         Promoted::Kept(item)
     );
     assert_eq!(store.torrent_worker(item).unwrap(), Some(7));
@@ -675,6 +679,7 @@ fn import_batch<'a>(
         source_bytes: 1,
         at: T,
         class_gen: None,
+        lists_epoch: None,
         records,
     }
 }

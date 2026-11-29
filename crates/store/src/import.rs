@@ -404,6 +404,9 @@ pub struct ImportBatch<'a> {
     /// The classification-rules generation the records were enriched
     /// under, as [`crate::WriteBatch::class_gen`].
     pub class_gen: Option<i64>,
+    /// The lists epoch of the engine that judged the records, as
+    /// [`crate::WriteBatch::lists_epoch`].
+    pub lists_epoch: Option<i64>,
     pub records: &'a [ImportRecord<'a>],
 }
 
@@ -1008,6 +1011,16 @@ impl Store {
             }
             outcomes.push(outcome);
         }
+        // Judged by an engine older than the store's lists: put aside
+        // until today's filter judges it.
+        let stored: Vec<i64> = outcomes
+            .iter()
+            .filter_map(|o| match o {
+                RecordOutcome::New(id) | RecordOutcome::Merged(id) => Some(*id),
+                _ => None,
+            })
+            .collect();
+        crate::list_pending::note_written(&tx, batch.lists_epoch.unwrap_or(0), &stored)?;
         let stale_class = match batch.class_gen {
             Some(g) if rules::class_gen(&tx)? != g => {
                 let mut stmt = tx.prepare_cached(
@@ -2281,6 +2294,7 @@ mod tests {
                 source_bytes: 64,
                 at: T,
                 class_gen: None,
+                lists_epoch: None,
                 records: &records,
             };
             let untouched = state(&store, job.id);
@@ -2353,6 +2367,7 @@ mod tests {
             source_bytes: 0,
             at: T,
             class_gen: None,
+            lists_epoch: None,
             records: &records,
         };
         assert!(store.commit_import_batch(&batch).is_err());
@@ -2389,6 +2404,7 @@ mod tests {
                 source_bytes: 0,
                 at: T,
                 class_gen: None,
+                lists_epoch: None,
                 records: &candidates,
             })
             .unwrap();
@@ -2436,6 +2452,7 @@ mod tests {
                 source_bytes: 0,
                 at: T,
                 class_gen: None,
+                lists_epoch: None,
                 records: &records,
             })
             .unwrap();
@@ -2499,6 +2516,7 @@ mod tests {
                 source_bytes: 0,
                 at: T,
                 class_gen: None,
+                lists_epoch: None,
                 records: &more,
             })
             .unwrap();
@@ -2609,6 +2627,7 @@ mod tests {
             source_bytes: 0,
             at: T,
             class_gen: None,
+            lists_epoch: None,
             records: &records,
         };
         let row = |store: &Store, p: &Prepared| -> Option<(u64, i64)> {
@@ -2785,6 +2804,7 @@ mod tests {
                     source_bytes: 0,
                     at: T,
                     class_gen: None,
+                    lists_epoch: None,
                     records: &records,
                 })
                 .unwrap();
@@ -2838,6 +2858,7 @@ mod tests {
                     source_bytes: 0,
                     at: T,
                     class_gen: None,
+                    lists_epoch: None,
                     records: &records,
                 })
                 .unwrap();
@@ -2943,6 +2964,7 @@ mod tests {
                     source_bytes: 0,
                     at: T,
                     class_gen: None,
+                    lists_epoch: None,
                     records: &records,
                 })
                 .unwrap();
@@ -2987,6 +3009,7 @@ mod tests {
                 source_bytes: 0,
                 at: T,
                 class_gen: None,
+                lists_epoch: None,
                 records: &records,
             })
             .unwrap();
@@ -3025,6 +3048,7 @@ mod tests {
                 source_bytes: 0,
                 at: T,
                 class_gen: None,
+                lists_epoch: None,
                 records: &records,
             })
             .unwrap();

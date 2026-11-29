@@ -443,15 +443,27 @@ pub async fn refresh_due(
         .await;
         changed |= recorded.unwrap_or(false);
     }
-    if changed {
-        let (st, filter, ips) = (store.clone(), filter.clone(), ips.clone());
-        let applied = tokio::task::spawn_blocking(move || apply(&lock(&st), &filter, &ips)).await;
-        if let Ok(Err(e)) = applied {
-            log_event!(
-                events::FILTERS_SUBSCRIPTIONS_APPLY_FAILED,
-                error = Error::new(&e)
-            );
+    // Loaded again after a change, and whenever the engine is behind the
+    // store's lists (an earlier load failed, or a change elsewhere didn't
+    // load them): what waits to be judged is judged only once it's not.
+    let (st, filter, ips) = (store.clone(), filter.clone(), ips.clone());
+    let applied = tokio::task::spawn_blocking(move || {
+        let s = lock(&st);
+        let behind = s
+            .lists_epoch()
+            .is_ok_and(|epoch| epoch > filter.current().lists_epoch);
+        if changed || behind {
+            apply(&s, &filter, &ips)
+        } else {
+            Ok(())
         }
+    })
+    .await;
+    if let Ok(Err(e)) = applied {
+        log_event!(
+            events::FILTERS_SUBSCRIPTIONS_APPLY_FAILED,
+            error = Error::new(&e)
+        );
     }
     due.len()
 }

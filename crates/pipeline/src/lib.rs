@@ -1266,6 +1266,7 @@ impl Pipeline {
             health: health.clone(),
             candidates: Default::default(),
             core_rejudge: Default::default(),
+            list_pending: Default::default(),
             hold_retry: Default::default(),
             sweep: Default::default(),
             verify: unverified::Verify {
@@ -1574,6 +1575,10 @@ fn prepare(
     // store, and before the API serves anything (it starts after the
     // pipeline).
     store.sweep_held_stored()?;
+    // And every torrent stored above `filter.lists.through` (one this
+    // build's writes didn't store) is put aside until today's filter
+    // judges it, before the API serves anything.
+    store.put_aside_unjudged()?;
     // Imports with incomplete file lists get their info dicts fetched, if
     // there's a peer finder to find them peers. Public ones only:
     // `partial_hashes` never returns a key with a `flags::PRIVACY` bit

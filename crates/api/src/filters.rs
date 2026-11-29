@@ -3284,6 +3284,14 @@ impl FiltersApi {
             .find(&lodestar_metainfo::InfoHash(hash))
             .map_err(internal)?
             .ok_or_else(|| not_found("torrent_not_found", "There's no torrent with that hash."))?;
+        // One the store doesn't serve (waiting to be judged) is no torrent
+        // here: nothing is written for it.
+        if store.torrent(id).map_err(internal)?.is_none() {
+            return Err(not_found(
+                "torrent_not_found",
+                "There's no torrent with that hash.",
+            ));
+        }
         let fix = lodestar_classify::Correction {
             adult: body.adult,
             not_junk: body.not_junk,

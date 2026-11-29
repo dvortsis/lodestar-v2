@@ -436,6 +436,7 @@ fn import_magnetico(store: &mut Store, name: &str) -> String {
             source_bytes: 1,
             at: T + 20,
             class_gen: None,
+            lists_epoch: None,
             records: &records,
         })
         .unwrap();
