@@ -27,6 +27,8 @@ The runner wrote this note and keeps it current. It's separate from `HANDOVER.md
 ## Duet's queue (in order; the runner writes each brief before the hand-over)
 1. ~~M8-REL-2~~ handed over in slot 5. Any PR touching `ci.yml` or `.github/scripts/` needs a runner `/security-review`.
 2. ~~X-flake-adult-visibility~~ handed over in slot 3.
+2a. **X-ci-fuzz-pack** (first, ahead of everything below): the fuzz matrix packed into at most 6 jobs, 60 s per target as before. It is the cause of the about-50-min CI queue (throughput review 2026-11-29T00:20Z). Sonnet, CI; brief `briefs/X-ci-fuzz-pack.md`; runner `/security-review`.
+2b. **X-flake-pool-pause:** the sources pool pause test race (failed on main 2026-11-28T19:11Z). Opus, core; brief `briefs/X-flake-pool-pause.md`.
 3. **X-hidden-count-drawer-wrap:** Sonnet, UI, fill work (Track U, D1). It's in `runner/slices.yaml`.
 4. **X-shell-home-help-link:** X-shell-home's empty state links to /help, lazily, with no cost on the Search route (from X-help's ruling B). Sonnet, UI.
 5. **X-field-note-describedby:** the existing settings `f.note` isn't in the input's `aria-describedby` (from X-vpn-bind-ui). Sonnet, UI.
