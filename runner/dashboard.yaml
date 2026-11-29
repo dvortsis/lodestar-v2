@@ -995,6 +995,7 @@ placement:
   - X-filter01-rejudge
   - X-filter03-fix
   - X-filter03-fix-b
+  - X-filter03-fix-c
   - X-filter03-leftovers
   - X-sec-S8-28
   - X-sec-S8-29-31
@@ -1006,6 +1007,8 @@ placement:
   - X-sec-S8-41
   - X-sec-S8-42
   - X-sec-S5-11-12
+  - X-upd-notice-owners
+  - X-stream-client-key
   - X-sec-S5-03-10
   - X-sec-S5-02-04
   - X-sec-S5-01
@@ -1970,6 +1973,7 @@ roadmap:
     - X-filter01-fix
     - X-filter03-fix
     - X-filter03-fix-b
+    - X-filter03-fix-c
     - X-filter03-leftovers
     - X-sec-S8-28
     - X-sec-S8-29-31
@@ -2234,7 +2238,7 @@ owner_queue:
   when: Any time
 - n: 60
   type: review
-  action: 'Runner calls since r26 you may want to veto (§2.19; "Flags for the owner" in docs/decisions/2026-11-29-runner-records-r27.md): X-sec-S8-32 needs no new minimum Windows version; cr-ab-comp-2 stays valid with the test VM''s overlap as a caveat; a held ruling on X-filter03-fix. Since r27 (docs/decisions/2026-11-29-runner-records-r28.md): the compose file keeps the web UI on the Docker host unless you set LODESTAR_WEB_IP'
+  action: 'Runner calls since r26 you may want to veto (§2.19; "Flags for the owner" in docs/decisions/2026-11-29-runner-records-r27.md): X-sec-S8-32 needs no new minimum Windows version; cr-ab-comp-2 stays valid with the test VM''s overlap as a caveat; a held ruling on X-filter03-fix. Since r27 (docs/decisions/2026-11-29-runner-records-r28.md): the compose file keeps the web UI on the Docker host unless you set LODESTAR_WEB_IP. Since r28 (docs/decisions/2026-11-29-runner-records-r29.md): the search lease counts per client (64 per client, a proxy user one client on every device); three held rulings on the FILTER-03 fix, given to you directly'
   unblocks: Nothing; these go ahead unless you object
   when: Any time
 - n: 61
