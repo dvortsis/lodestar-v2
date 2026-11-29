@@ -11,11 +11,11 @@ The method is [`README.md`](README.md). Blocking and important findings are held
 ## 2. Threat model
 - **Assets:**
   - the data folder: the store and its WAL, snapshots, backups, hot columns, the search index, sealed quarantine names, `seal.key`, `auth.json`, API keys and sessions at rest;
-  - the protection that `secure_delete` and the snapshot purge give (owner-decisions §2.16, §2.17, §2.21), including the child-safety core's holds;
+  - the protection that `secure_delete` and the snapshot purge give (owner-decisions §2.16, §2.17, §2.21);
   - the host: the service account (PUID/PGID, systemd's DynamicUser, `NT SERVICE\Lodestar`), the install folder and binary, and the SYSTEM update helper.
 - **Attackers:**
   - a local user on the host without Lodestar's privileges;
-  - code running as Lodestar's own account, as the Windows update helper (which runs as SYSTEM) sees it;
+  - a compromised Lodestar process;
   - anyone holding a copy of the data folder (the reader §2.17 names);
   - a crafted file the user restores or imports;
   - a container co-tenant, or a mount the user sets up wrongly;
@@ -37,7 +37,7 @@ The method is [`README.md`](README.md). Blocking and important findings are held
 ## 3. What was checked
 - **Method:** four fresh Opus reviewers read the surface by hand at the pinned head. They were given the code and the spec (architecture §7, §11 and §12; owner-decisions §2.16, §2.17, §2.21, §2.35 and §2.90; the decisions those cite), not anyone's opinion of it. The review session checked every blocking and important finding against the code before rating it.
 - **Checked at entry-point level:**
-  - **The store:** every store connection's pragmas, migrations, snapshots and their purge, import, the CLI's store commands, SQL construction, API keys at rest, the stored blob and hot-column formats.
+  - **The store:** store connection setup, migrations, snapshots and their purge, import, the CLI's store commands, SQL construction, API keys at rest, the stored blob and hot-column formats.
   - **The host:** the privilege drop and the data-folder hand-over, file modes, log files, temporary files, the update journal, staging and overlays, the watch folder, `build.rs`.
   - **Windows:** the installed ACL, Repair, the service account and its privileges, the update task and helper, `msiexec`, the PowerShell calls, firewall rules, the Defender exclusion, uninstall.
   - **Packaging:**
@@ -56,7 +56,7 @@ The method is [`README.md`](README.md). Blocking and important findings are held
   | `crates/network-policy/src/iface.rs:262` Windows `setsockopt` `IP_UNICAST_IF` / `IPV6_UNICAST_IF` | §2.90 | The call matches windows-sys 0.61.2's signature `(SOCKET, i32, i32, PCSTR, i32)`. The socket is borrowed for the whole call. `optval` points at a `u32` on the stack, with `optlen` 4. Byte order is network order for v4 and host order for v6. Index 0 or none, and IPv4-mapped addresses, are refused before the call. `SOCKET_ERROR` becomes a refused pin, so it fails closed. Holds. |
 
   - **The `allow`s:** each `#[allow(unsafe_code)]` sits on the one statement that holds its block, with a `// SAFETY:` comment. There's no module-level or crate-level `allow`, and no `expect(unsafe_code)`.
-  - **The lints:** both crates with an exception set `deny`, as §2.35 and §2.90 require. The lint setup in every other crate was checked too; see §4.
+  - **The lints:** both crates with an exception set `deny`, as §2.35 and §2.90 require. The lint setup in every crate was checked.
   - **Tests re-run at the head:** `cargo test -p lodestar-store memstats` (3 passed) and `cargo test -p lodestar-network-policy` (25 passed).
 - **The `.rs` files under `docs/`** (five, all evidence) aren't compiled. No `Cargo.toml`, `#[path]` or `include!` names them.
 - **`/security-review`:** run as the supplementary pass, on a local scratch branch that was never pushed. The branch's diff adds 32 of the surface's files to an empty base.
@@ -65,7 +65,7 @@ The method is [`README.md`](README.md). Blocking and important findings are held
 - **Fuzzing:** none; this surface has no fuzz target.
 
 ## 4. Findings
-The Surface column uses README §1's surfaces only. Each polish row is one backlog item, which may need more than one change.
+The Surface column uses surface 8's parts (store, host, Windows host, packaging, CI) and the names of README §1's surfaces. Each polish row is one backlog item, which may need more than one change.
 
 | Id | Severity | Status | Surface | Summary |
 |---|---|---|---|---|
@@ -90,7 +90,7 @@ The Surface column uses README §1's surfaces only. Each polish row is one backl
 | S8-46 | polish | backlog | host | **Which folder the privilege drop hands over.** It finds the data folder from `LODESTAR_DATA_DIR` only, so a `--config` that sets `data_dir` is ignored for the hand-over. With neither set, root creates and chowns a relative `./data` in the working folder. A bare-metal `sudo lodestar <cmd>` with `PUID` unset hands the tree to 65532. These are operator mistakes waiting to happen, not attacks. |
 | S8-47 | polish | backlog | host | **The update journal's step 4.** It renames the snapshot over the store without checking again the SHA-256 recorded at step 2; the hash is checked only when a step repeats. Changing the snapshot in between needs write access to the data folder. |
 | S8-48 | polish | backlog | host | **Unbounded reads and truncating creates.** `config.toml` is read whole, following links, with no size cap. The log index and the `.gz.part` files are created with create and truncate, not `O_EXCL`. That's harmless in a private folder. |
-| S8-49 | polish | backlog | store | **Hot-column files.** `hot.rs` `load` trusts the length in a `.col` file whose stamp matches. That length can be up to 2³⁰ entries for each of the six columns, so the load can allocate tens of GiB. A short read part-way through returns an error rather than asking for a rebuild. Writing such a file needs write access to the data folder. |
+| S8-49 | polish | withdrawn at review | store | **Hot-column files: withdrawn.** The first reading was that `hot.rs` `load` trusts a `.col` file's length and that a short read gives an error rather than a rebuild. Neither holds at the head. `load` checks the length against `MAX_ID` and against the file's real size, so the allocation is bounded by what is on disk. Its only caller (`open_hot`, `crates/pipeline/src/lib.rs`) maps any error to a rebuild. |
 | S8-50 | polish | backlog | host | **Recognising Lodestar's data folder.** The check uses generic marker names (`config.toml` or `index`, of any type) (`data_dir.rs`). If the data path is pointed by mistake at another app's appdata folder, that folder is chowned to PUID and set to 0700, which breaks the other app. That's a misconfiguration, not an attack. Requiring `lodestar.db`, `seal.key` or `auth.json`, or checking the entry's type, would avoid it. |
 | S8-51 | polish | backlog | packaging | **Container hardening.** The compose file and the Unraid templates set no `no-new-privileges`, no `cap_drop` and no read-only root filesystem. The binary itself sets `no_new_privs` and drops every capability, and CI checks that. The docs' recipe of `cap_drop: ALL` plus `SETUID`, `SETGID` and `CHOWN` fails closed when an existing tree holds owner-only folders belonging to another uid, because the walk then needs `DAC_READ_SEARCH`. |
 | S8-52 | polish | backlog | packaging | **The tarball run by hand.** `./lodestar serve` from the tarball listens on `0.0.0.0:8090`, while the tarball's `README.txt` says to open localhost. The setup token still guards the first claim. Either bind 127.0.0.1 when it's run by hand, or say in `README.txt` that it listens on the LAN. |
@@ -102,4 +102,5 @@ The Surface column uses README §1's surfaces only. Each polish row is one backl
 ## 5. Cross-surface notes
 - **S8-34** also belongs to M8-SEC-7.
 - **S8-39** belongs to M8-SEC-4.
+- **S8-42** also belongs to M8-SEC-5.
 - **Store operations the API reaches** are listed for M8-SEC-2, which reviews their authorization. The runner has the list.
