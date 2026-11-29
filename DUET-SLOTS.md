@@ -10,7 +10,11 @@ Duet runs all six build slots, and the runner runs none.
   - the plan, the briefs and runner-state;
   - guidance through PR comments and this note;
   - the crawler run path.
-- **Held fixes in Duet slots:** a held-fix brief names the finding by id, severity and surface only. The detail goes from the runner to the launched session by message, never in a file or a PR comment. A question about held detail never goes in a PR comment, and the bookkeeping thread relays it as for step 0. (The runner asked the owner to confirm this channel, 2026-11-29T18:30Z.)
+- **Held fixes in Duet slots:** a held-fix brief names the finding by id, severity and surface only. The detail goes from the runner to the launched session by message, never in a file or a PR comment. A question about held detail never goes in a PR comment, and the bookkeeping thread relays it as for step 0. The owner approved this channel on 2026-11-29T18:44Z. Steps:
+  1. Duet launches the held fix from its brief.
+  2. The bookkeeping thread records the session id in the slot's `session`.
+  3. The runner sends that session the held detail by message.
+  4. The session's held-detail questions come back through the Duet chat.
 - **The night rule is unchanged:** no CPU load tests 06:00Z–15:00Z (05:00Z–14:00Z in the summer-time window below). Soaks may run at any time.
 - The "Runner's slots" section below is history: the runner refills no slot.
 
