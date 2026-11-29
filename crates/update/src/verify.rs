@@ -87,8 +87,9 @@ pub struct Overlay {
     pub channel: Channel,
     pub signer: PublicKey,
     /// Revoked by a statement after this build's embedded ones (the
-    /// overlay's own, here; the updater also checks `trust.json`): it
-    /// starts, with a notice.
+    /// overlay's own, here): it starts, with a notice. The updater and the
+    /// supervisor also ask the trust state (`TrustState::revokes`), which
+    /// holds the revocations `trust.json` carries.
     pub revoked_later: bool,
     pub withdrawn: bool,
     pub migrates: bool,
@@ -132,10 +133,19 @@ pub fn check(
     let mut next = state.advance(&chain);
     let sha256 = Sha256::of(&body);
     let marks = next.marks(channel);
-    if parsed.timestamp < marks.hwm_ts {
+    // No manifest dated before this build was made lists it or anything
+    // newer, so the mark is never below the build's own time, less a day
+    // for the clock the build's commit was dated by.
+    let floor = embedded.built.saturating_sub(MAX_AHEAD);
+    let (hwm, hwm_sha256) = if floor > marks.hwm_ts {
+        (floor, None)
+    } else {
+        (marks.hwm_ts, marks.hwm_sha256)
+    };
+    if parsed.timestamp < hwm {
         return Err(Error::Older);
     }
-    if !Marks::passes(marks.hwm_ts, marks.hwm_sha256, parsed.timestamp, sha256) {
+    if !Marks::passes(hwm, hwm_sha256, parsed.timestamp, sha256) {
         return Err(Error::SameTimestamp);
     }
     let m = next.channels.entry(channel).or_default();
@@ -375,6 +385,7 @@ pub fn overlay(
             timestamp: parsed.timestamp,
             sha256: Sha256::of(manifest),
             statements: parsed.statements,
+            signer,
         },
     })
 }

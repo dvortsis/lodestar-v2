@@ -646,6 +646,7 @@ fn rebuild_keeps_the_newest_overlay_mark() {
         timestamp: ts,
         sha256: Sha256::of(&ts.to_le_bytes()),
         statements: vec![],
+        signer: t.release.public(),
     };
     let s = TrustState::rebuild(&emb, &[mark(T + 5), mark(T + 9), mark(T + 1)]).unwrap();
     assert_eq!(s.marks(Channel::Beta).hwm_ts, T + 9);
@@ -873,4 +874,71 @@ fn merge_keeps_a_stored_digest_and_takes_later_marks_at_the_same_sequence() {
         (10, sha, 9)
     );
     assert_eq!(merged.marks(Channel::Beta).hwm_ts, 7);
+}
+
+/// `check` holds each channel's mark at least at the build's own time less
+/// a day: a manifest dated before that is `Older`, one at or after it is
+/// accepted, a higher stored mark still rules, and a build that doesn't
+/// know its time keeps the stored marks.
+#[test]
+fn check_holds_the_mark_at_least_at_the_build_time() {
+    let t = trust();
+    let built = t.embedded(vec![]).built_at(T + 1_000 + DAY);
+    let first = TrustState::rebuild(&built, &[]).unwrap();
+    let at = |ts| {
+        envelope(
+            &signed_manifest(&t.release, Channel::Stable, ts, "0.5.4"),
+            None,
+        )
+    };
+    for ts in [T, T + 999] {
+        assert_eq!(
+            check(&at(ts), Channel::Stable, T + 2_000, &built, &first).unwrap_err(),
+            Error::Older,
+            "dated {ts}"
+        );
+    }
+    for ts in [T + 1_000, T + 1_500] {
+        let c = check(&at(ts), Channel::Stable, T + 2_000, &built, &first).unwrap();
+        assert_eq!(c.next.marks(Channel::Stable).hwm_ts, ts);
+    }
+    // A stored mark past the build's time still rules.
+    let mut later = first.clone();
+    later.channels.entry(Channel::Stable).or_default().hwm_ts = T + 1_200;
+    assert_eq!(
+        check(&at(T + 1_100), Channel::Stable, T + 2_000, &built, &later).unwrap_err(),
+        Error::Older
+    );
+    // Unknown build time: no floor beyond the stored marks.
+    let unknown = t.embedded(vec![]);
+    assert!(check(&at(T), Channel::Stable, T + 2_000, &unknown, &first).is_ok());
+}
+
+/// A mark from an overlay whose signer the state revokes is never taken,
+/// by a rebuild or on top of a found state; one from the current key is.
+#[test]
+fn a_revoked_signers_overlay_never_raises_a_mark() {
+    let t = trust();
+    let k5 = TestKey::new(5);
+    let rot = statement(&t.recovery, 1, Role::Release, &k5.public(), T);
+    let emb = t.embedded(vec![]);
+    let mark = |ts: u64, signer: &TestKey, statements: Vec<_>| OverlayMark {
+        channel: Channel::Stable,
+        timestamp: ts,
+        sha256: Sha256::of(&ts.to_le_bytes()),
+        statements,
+        signer: signer.public(),
+    };
+    let old = mark(T + 900, &t.release, vec![]);
+    let new = mark(T + 50, &k5, vec![rot.clone()]);
+    let s = TrustState::rebuild(&emb, &[old.clone(), new.clone()]).unwrap();
+    assert!(s.revokes(&t.release.public()));
+    assert_eq!(s.marks(Channel::Stable).hwm_ts, T + 50);
+
+    // A state that already holds the rotation skips it the same way.
+    let mut found = TrustState::rebuild(&t.embedded(vec![rot]), &[]).unwrap();
+    found.take_marks(&[old]);
+    assert_eq!(found.marks(Channel::Stable).hwm_ts, T);
+    found.take_marks(&[new]);
+    assert_eq!(found.marks(Channel::Stable).hwm_ts, T + 50);
 }

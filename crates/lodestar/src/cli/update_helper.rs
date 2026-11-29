@@ -74,7 +74,7 @@ fn install() -> ExitCode {
     let Ok(exe) = std::env::current_exe() else {
         return refused(&msi::Refusal::NotInstalled);
     };
-    let embedded = match lodestar_update::Embedded::builtin() {
+    let embedded = match crate::update::built_root() {
         Ok(e) => e,
         Err(e) => return refused(&e.code()),
     };
@@ -127,7 +127,7 @@ fn copy() -> ExitCode {
     let Ok(exe) = std::env::current_exe() else {
         return refused(&msi::Refusal::NotInstalled);
     };
-    let embedded = match lodestar_update::Embedded::builtin() {
+    let embedded = match crate::update::built_root() {
         Ok(e) => e,
         Err(e) => return refused(&e.code()),
     };

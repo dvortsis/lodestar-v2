@@ -108,6 +108,9 @@ pub struct OverlayMark {
     pub timestamp: u64,
     pub sha256: Sha256,
     pub statements: Vec<SignedStatement>,
+    /// The key that signed the overlay's manifest: a mark whose signer the
+    /// rebuilt or raised state revokes is never taken.
+    pub signer: PublicKey,
 }
 
 impl TrustState {
@@ -205,7 +208,7 @@ impl TrustState {
             next.seq = chain.seq();
             next.statements = chain.signed();
         }
-        next.revoked = union(&self.revoked, &revoked_lines(chain));
+        next.revoked = bounded(&self.revoked, &revoked_lines(chain));
         next
     }
 
@@ -216,14 +219,24 @@ impl TrustState {
         let sources: Vec<&[SignedStatement]> = overlays.iter().map(|o| &o.statements[..]).collect();
         let chain = Chain::from_sources(embedded, &sources)?;
         let mut state = TrustState::default().advance(&chain);
-        for o in overlays {
-            let m = state.channels.entry(o.channel).or_default();
+        state.take_marks(overlays);
+        Ok(state)
+    }
+
+    /// Each channel's high-water mark raised to its newest overlay's,
+    /// skipping any overlay whose signer this state revokes.
+    pub fn take_marks(&mut self, overlays: &[OverlayMark]) {
+        let taken: Vec<&OverlayMark> = overlays
+            .iter()
+            .filter(|o| !self.revokes(&o.signer))
+            .collect();
+        for o in taken {
+            let m = self.channels.entry(o.channel).or_default();
             if o.timestamp > m.hwm_ts {
                 m.hwm_ts = o.timestamp;
                 m.hwm_sha256 = Some(o.sha256);
             }
         }
-        Ok(state)
     }
 
     /// The forward-only merge of a new state (from a check) into the one
@@ -236,7 +249,7 @@ impl TrustState {
     /// each mark is likewise the later of the two. On a tie a stored
     /// digest is kept. Statements compare by their signed bodies, so a
     /// file in another textual form still merges. Revocations are the
-    /// union.
+    /// union, held to [`MAX_REVOKED`] (the new state's first).
     pub fn merge(old: &TrustState, new: TrustState) -> TrustState {
         // Statements compare by their signed bodies, not their text.
         let (Some(old_bodies), Some(new_bodies)) =
@@ -266,12 +279,16 @@ impl TrustState {
             base.seq = new.seq;
             base.statements = new.statements;
         }
-        base.revoked = union(&old.revoked, &new.revoked);
+        base.revoked = bounded(&old.revoked, &new.revoked);
         base
     }
 
-    /// Whether this state revokes `key` (its stored revocations; `check`
-    /// also refuses keys the embedded chain revokes).
+    /// Whether this state revokes `key`. Its stored list holds every key
+    /// its own chain replaced (`advance` adds them) and those another
+    /// build recorded, so on a state from `trust_file::load` (raised to
+    /// the embedded and overlay statements) this is the one test of a
+    /// signer: the updater and the supervisor ask it of the running
+    /// overlay, and [`take_marks`](Self::take_marks) of each overlay mark.
     pub fn revokes(&self, key: &PublicKey) -> bool {
         self.revoked.contains(&key.to_base64())
     }
@@ -290,12 +307,29 @@ fn revoked_lines(chain: &Chain) -> Vec<String> {
 /// build with other generation-0 keys may have recorded.
 pub const MAX_REVOKED: usize = crate::chain::MAX_CHAIN + 3;
 
-fn union(a: &[String], b: &[String]) -> Vec<String> {
-    let mut out = a.to_vec();
-    for k in b {
+/// `a` and `b` together, each key once, in their order, and never more
+/// than [`MAX_REVOKED`], so a written state always loads again. Past the
+/// cap, `b` (the revocations just derived or just checked) comes first and
+/// `a`'s other entries fill what room is left.
+fn bounded(a: &[String], b: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let add = |out: &mut Vec<String>, k: &String| {
         if !out.contains(k) {
             out.push(k.clone());
         }
+    };
+    for k in a.iter().chain(b) {
+        add(&mut out, k);
+    }
+    if out.len() <= MAX_REVOKED {
+        return out;
+    }
+    out.clear();
+    for k in b.iter().chain(a) {
+        if out.len() == MAX_REVOKED {
+            break;
+        }
+        add(&mut out, k);
     }
     out
 }

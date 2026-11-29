@@ -112,6 +112,9 @@ pub struct Context {
     pub target: Option<Target>,
     pub now: u64,
     pub embedded: Embedded,
+    /// This build's channel (`LODESTAR_BUILD_CHANNEL`): its build time
+    /// counts only on the channels that list it (`floor_for`).
+    pub build_channel: String,
     pub lock_wait: Duration,
 }
 
@@ -144,6 +147,7 @@ impl Context {
             target,
             now,
             embedded,
+            build_channel: env!("LODESTAR_BUILD_CHANNEL").to_string(),
             lock_wait: LOCK_WAIT,
         })
     }
@@ -622,9 +626,11 @@ fn attempt(
         return Err(Refusal::Manifest("trust_damaged"));
     }
     let floor = trust_floor(ctx, loaded.state());
-    let checked =
-        lodestar_update::check(&envelope, request.channel, ctx.now, &ctx.embedded, &floor)
-            .map_err(|e| Refusal::Manifest(e.code()))?;
+    // The build's own time counts where this channel lists the build.
+    let embedded =
+        crate::update::floor_for_build(&ctx.build_channel, ctx.embedded.clone(), request.channel);
+    let checked = lodestar_update::check(&envelope, request.channel, ctx.now, &embedded, &floor)
+        .map_err(|e| Refusal::Manifest(e.code()))?;
     // Forward only: an older manifest is refused from now on.
     trust_file::save(&staging.dir, &loaded, checked.next.clone())
         .map_err(io_refusal("trust.json"))?;
@@ -2218,6 +2224,7 @@ mod tests {
                 target: Some(Target::X86_64WindowsMsvc),
                 now: NOW,
                 embedded: trust.embedded(vec![]),
+                build_channel: "dev".into(),
                 lock_wait: Duration::from_millis(300),
             };
             std::fs::create_dir_all(ctx.updates()).unwrap();
@@ -2412,6 +2419,34 @@ mod tests {
         let fake = Fake::default();
         assert_eq!(refused(env.run(&fake)), "older_than_mark");
         assert!(fake.ran.lock().unwrap().is_none());
+    }
+
+    /// The helper holds the high-water mark at least at this build's own
+    /// time on a channel that lists this build (`floor_for_build`): a
+    /// manifest dated before it is refused there; elsewhere it's judged by
+    /// the stored marks alone.
+    #[test]
+    fn the_helper_holds_the_mark_at_the_build_time() {
+        for (build, refuses) in [("stable", true), ("beta", false), ("dev", false)] {
+            let mut env = Env::new("0.6.0");
+            // Its floor (a day before the build's time) falls after the manifest.
+            env.ctx.embedded = env
+                .ctx
+                .embedded
+                .clone()
+                .built_at(NOW - 60 + lodestar_update::DAY);
+            env.ctx.build_channel = build.into();
+            let older = env.envelope(Channel::Stable, NOW - 3600, "0.7.0", MSI);
+            env.leave("0.7.0", Channel::Stable, &older, MSI);
+            let fake = Fake::default();
+            let result = env.run(&fake);
+            if refuses {
+                assert_eq!(refused(result), "older_than_mark", "{build}");
+                assert!(fake.ran.lock().unwrap().is_none());
+            } else {
+                assert_eq!(result.unwrap().code(), "installed", "{build}");
+            }
+        }
     }
 
     #[test]

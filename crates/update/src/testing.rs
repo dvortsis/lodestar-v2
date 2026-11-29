@@ -142,6 +142,7 @@ impl TestTrust {
             nightly: Some(self.nightly.public()),
             freshness: Some(self.freshness.public()),
             statements,
+            built: 0,
         }
     }
 }
