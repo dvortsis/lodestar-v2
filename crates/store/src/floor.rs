@@ -293,13 +293,16 @@ pub(crate) fn list_added(
 }
 
 /// Extends a hold to every swarm hash of one torrent, in `c`'s
-/// transaction, once a verified info dict has proved `hashes` are one
-/// torrent's: a hash without a hold row of its own gets the first held
-/// hash's (a tombstone or quarantine row copied, or for a floor hash a
-/// floor tombstone). The rows' own triggers then clear the unverified
-/// items and import candidates under them. Nothing is changed when none is
-/// held. Returns how many rows were added.
-pub(crate) fn hold_pair(c: &Connection, hashes: &[[u8; 20]]) -> Result<usize> {
+/// transaction, once an info dict verified on this node has proved
+/// `hashes` are one torrent's: a hash without a hold row of its own gets
+/// the first held hash's tombstone or quarantine row, copied (so a release
+/// by rule frees both), and the rows' own triggers clear the unverified
+/// items and import candidates under it. When the held hash is a floor
+/// hash, no row is written (the floor's own entries decide what it holds,
+/// and a removal from it stays whole): the other hashes' unverified items
+/// and import candidates are cleared directly. Nothing changes when none
+/// is held.
+pub(crate) fn hold_pair(c: &Connection, hashes: &[[u8; 20]]) -> Result<()> {
     sync_lists(c)?;
     let held = |h: &[u8; 20]| -> Result<Option<&'static str>> {
         for (table, sql) in [
@@ -325,31 +328,33 @@ pub(crate) fn hold_pair(c: &Connection, hashes: &[[u8; 20]]) -> Result<usize> {
         }
     }
     let Some((src, table)) = from else {
-        return Ok(0);
+        return Ok(());
     };
-    let mut n = 0;
     for h in hashes.iter().filter(|h| **h != src) {
         if held(h)?.is_some() {
             continue;
         }
-        n += match table {
-            "tombstones" => c.execute(
-                "INSERT OR IGNORE INTO tombstones (hash, rule, at)
-                 SELECT ?1, rule, at FROM tombstones WHERE hash = ?2",
-                params![&h[..], &src[..]],
-            )?,
-            "quarantine" => c.execute(
-                "INSERT OR IGNORE INTO quarantine (hash, rule, sealed, at, expires_at)
-                 SELECT ?1, rule, sealed, at, expires_at FROM quarantine WHERE hash = ?2",
-                params![&h[..], &src[..]],
-            )?,
-            _ => c.execute(
-                "INSERT OR IGNORE INTO tombstones (hash, rule, at) VALUES (?1, 'CS-1b', unixepoch())",
-                [&h[..]],
-            )?,
-        };
+        match table {
+            "tombstones" => {
+                c.execute(
+                    "INSERT OR IGNORE INTO tombstones (hash, rule, at)
+                     SELECT ?1, rule, at FROM tombstones WHERE hash = ?2",
+                    params![&h[..], &src[..]],
+                )?;
+            }
+            "quarantine" => {
+                c.execute(
+                    "INSERT OR IGNORE INTO quarantine (hash, rule, sealed, at, expires_at)
+                     SELECT ?1, rule, sealed, at, expires_at FROM quarantine WHERE hash = ?2",
+                    params![&h[..], &src[..]],
+                )?;
+            }
+            _ => {
+                clear_unstored_under(c, std::slice::from_ref(h))?;
+            }
+        }
     }
-    Ok(n)
+    Ok(())
 }
 
 /// Deletes, in `c`'s transaction, the unverified items (BitTorrent's) and

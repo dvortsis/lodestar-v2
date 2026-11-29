@@ -831,7 +831,7 @@ impl Store {
             // Under a held hash, nothing is stored: as for a prepared
             // torrent below.
             if is_held(&tx, pt.torrent.swarm_hashes())? {
-                if pt.verified {
+                if locally_verified(&pt) {
                     let hs: Vec<[u8; 20]> = pt.torrent.swarm_hashes().map(|h| h.0).collect();
                     floor::hold_pair(&tx, &hs)?;
                 }
@@ -1767,6 +1767,13 @@ fn delete_held(tx: &Connection, filtered: &[Filtered<'_>]) -> Result<Vec<i64>> {
 /// the lowest live one that also found it in this batch. With none left,
 /// nothing is written ([`Inserted::Refused`]). As [`commit_one`], with
 /// whether the row's info-derived columns are `t`'s.
+/// Whether `t`'s info dict was verified by this node: its swarm hashes
+/// then come from bytes hashed here, not a remote worker's word
+/// (`REMOTE_UNVERIFIED`).
+pub(crate) fn locally_verified(t: &PreparedTorrent<'_>) -> bool {
+    t.verified && (t.torrent.flags | t.extra_flags) & flags::REMOTE_UNVERIFIED == 0
+}
+
 fn commit_live(
     tx: &Connection,
     codec: &BlobCodec,
@@ -1776,9 +1783,10 @@ fn commit_live(
 ) -> Result<(Inserted, bool)> {
     // Held since it was judged: nothing is stored under a held hash.
     if is_held(tx, t.torrent.swarm_hashes())? {
-        // A verified dict proves its swarm hashes are one torrent's: the
-        // hold covers them all.
-        if t.verified {
+        // A dict verified here proves its swarm hashes are one torrent's:
+        // the hold covers them all. A remote worker's isn't proof (its
+        // other hash is the worker's word).
+        if locally_verified(t) {
             let hs: Vec<[u8; 20]> = t.torrent.swarm_hashes().map(|h| h.0).collect();
             floor::hold_pair(tx, &hs)?;
         }

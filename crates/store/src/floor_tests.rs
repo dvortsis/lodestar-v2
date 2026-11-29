@@ -774,14 +774,16 @@ fn held_under(s: &Store, h: [u8; 20]) -> bool {
 
 /// A hybrid whose v1 hash is held never comes in under its v2 hash: a
 /// fetch (prepared or not) or a promotion of an item keyed by the v2 hash
-/// is held before anything is stored, and its verified dict carries the
-/// hold to the v2 hash, so the unverified items and import candidates
-/// keyed by that hash go in the same transaction. That holds whatever
-/// held the v1 hash: a tombstone, a quarantine row, the floor, or a held
-/// candidate that claimed another v2 hash.
+/// is held before anything is stored, and the unverified items and import
+/// candidates keyed by the v2 hash go in the same transaction. A
+/// tombstone or quarantine row is copied to the v2 hash as it is (rule,
+/// sealed name, times), a kept or adult hold included; a floor hash writes
+/// no row for it. That holds whatever held the v1 hash: a tombstone, a
+/// quarantine row (a kept one, an adult one), the floor or a floor-marked
+/// list.
 #[test]
 fn a_held_hash_holds_its_hybrids_other_hash() {
-    for (k, how) in ["tombstone", "quarantine", "floor", "list", "candidate"]
+    for (k, how) in ["tombstone", "quarantine", "kept", "adult", "floor", "list"]
         .into_iter()
         .enumerate()
     {
@@ -793,19 +795,23 @@ fn a_held_hash_holds_its_hybrids_other_hash() {
                 "tombstone" => hold_row(&s, "tombstones", x),
                 "quarantine" => hold_row(&s, "quarantine", x),
                 "floor" => s.add_cs_hashes(&[x], 1, T).unwrap(),
-                "list" => {
-                    let l = list(&mut s, true);
-                    updated(&mut s, l, &[x]);
-                }
-                _ => {
-                    // A held candidate keyed by X claimed some other v2:
-                    // only X is held.
+                "kept" | "adult" => {
+                    let rule = if how == "kept" {
+                        "CS-0a"
+                    } else {
+                        "CS-5a+adult"
+                    };
                     s.conn
                         .execute(
-                            "INSERT INTO tombstones (hash, rule, at) VALUES (?1, 'P-1', 1)",
-                            [&x[..]],
+                            "INSERT INTO quarantine (hash, rule, sealed, at, expires_at)
+                             VALUES (?1, ?2, x'0102', 7, 77)",
+                            params![&x[..], rule],
                         )
                         .unwrap();
+                }
+                _ => {
+                    let l = list(&mut s, true);
+                    updated(&mut s, l, &[x]);
                 }
             }
             let item = keyed_by(&s, y);
@@ -860,8 +866,62 @@ fn a_held_hash_holds_its_hybrids_other_hash() {
                 }
             }
             assert_eq!(count(&s, "SELECT count(*) FROM torrents"), 0, "{what}");
-            assert!(held_under(&s, y), "{what}: the hold covers the v2 hash");
             assert_eq!(unstored_left(&s), (0, 0), "{what}");
+            let row = |h: [u8; 20]| -> Vec<String> {
+                let mut out = Vec::new();
+                for sql in [
+                    "SELECT rule || ' ' || at FROM tombstones WHERE hash = ?1",
+                    "SELECT rule || ' ' || quote(sealed) || ' ' || at || ' ' || expires_at
+                     FROM quarantine WHERE hash = ?1",
+                ] {
+                    let mut stmt = s.conn.prepare(sql).unwrap();
+                    out.extend(
+                        stmt.query_map([&h[..]], |r| r.get::<_, String>(0))
+                            .unwrap()
+                            .map(Result::unwrap),
+                    );
+                }
+                out
+            };
+            if matches!(how, "floor" | "list") {
+                // No row: the floor's own entries decide what it holds.
+                assert!(row(y).is_empty(), "{what}");
+            } else {
+                assert!(held_under(&s, y), "{what}: the hold covers the v2 hash");
+                assert_eq!(row(y), row(x), "{what}: copied as it is");
+            }
         }
     }
+}
+
+/// A remote worker's hybrid isn't proof that its hashes are one
+/// torrent's: a held result leaves the other hash's hold rows as they
+/// were.
+#[test]
+fn a_remote_hybrid_extends_no_hold() {
+    let mut s = store();
+    unstored_tables(&s);
+    let (raw, x, y) = hybrid("remote");
+    hold_row(&s, "tombstones", x);
+    keyed_by(&s, y);
+    let info = lodestar_metainfo::Info::parse(&raw).unwrap();
+    let p = s.preparer().prepare(&info, Some(&raw)).unwrap();
+    let pt = PreparedTorrent {
+        torrent: &p,
+        discovered_at: 1,
+        metadata_at: 1,
+        extra_flags: crate::flags::REMOTE_UNVERIFIED,
+        source: SourceId::new(0).unwrap(),
+        verified: true,
+    };
+    let w = s
+        .write(&WriteBatch {
+            prepared: std::slice::from_ref(&pt),
+            prepared_by: &[3],
+            ..WriteBatch::default()
+        })
+        .unwrap();
+    assert!(matches!(w.prepared[..], [Inserted::Held]));
+    assert!(!held_under(&s, y));
+    assert_eq!(unstored_left(&s), (1, 1));
 }

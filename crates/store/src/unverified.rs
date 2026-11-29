@@ -1083,9 +1083,12 @@ impl Store {
         }
         if held(&tx, &hashes)? {
             delete_item(&tx, id, true)?;
-            // The verified dict proves its swarm hashes are one torrent's:
-            // the hold covers them all, and nothing stays stored under any.
-            crate::floor::hold_pair(&tx, &hashes)?;
+            // A dict verified here proves its swarm hashes are one
+            // torrent's: the hold covers them all (a remote worker's other
+            // hash is only its word), and nothing stays stored under any.
+            if worker == 0 && crate::locally_verified(t) {
+                crate::floor::hold_pair(&tx, &hashes)?;
+            }
             crate::delete_stored_under(&tx, &hashes)?;
             tx.commit()?;
             self.scrub_wal();
