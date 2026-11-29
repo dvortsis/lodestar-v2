@@ -64,7 +64,8 @@ class ValidateTemplates(unittest.TestCase):
 
     def test_the_refusal_ignores_letter_case(self):
         text = (HERE / "lodestar.xml").read_text(encoding="utf-8")
-        shouted = text.replace('Description="Web UI and API."', 'Description="Not Used Yet."', 1)
+        # Replace the Web UI port's description, whatever it says.
+        shouted = re.sub(r'(<Config Name="Web UI"[^>]*?Description=")[^"]*', r"\1Not Used Yet.", text, count=1)
         self.assertNotEqual(shouted, text)
         errors = self.check_text("lodestar.xml", shouted)
         self.assertTrue(any("not used yet" in e for e in errors), errors)

@@ -2,9 +2,11 @@
 # (v0.6 or newer). It keeps no database and no web UI.
 #
 # 0. In the main Lodestar: Settings, Workers, turn on "Allow workers", and
-#    publish its cluster port 8091/tcp (in its compose file, uncomment
-#    `- "8091:8091/tcp"`). Keep that port on your home network or a private
-#    link (Tailscale, WireGuard); don't forward it on your router.
+#    publish its cluster port 8091/tcp (in its compose file, uncomment the
+#    8091 line and put its home-network or private-link address in front,
+#    such as `- "192.168.1.20:8091:8091/tcp"`). Never publish it without an
+#    address: Docker then opens it on every network, and ufw or firewalld
+#    don't filter it. Don't forward it on your router.
 # 1. In the main Lodestar: Settings, Workers, Add worker. Copy the address and
 #    the one-time token (single-use, valid for 15 minutes).
 # 2. Set LODESTAR_JOIN below to the address, then start the worker with the
