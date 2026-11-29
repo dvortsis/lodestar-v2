@@ -11184,8 +11184,9 @@
         "slice": "M8-SEC-8",
         "role": "review",
         "agent": "claude",
-        "doing": "launching: read-only security review (store, host, packaging, unsafe); X-vpn-bind-win merged #1199",
-        "since": "2026-11-29T04:07:14Z"
+        "doing": "step 0: threat model, entry points, unsafe list, pinned head",
+        "since": "2026-11-29T04:07:14Z",
+        "session": "session_01MMjhnCLvqWVPyBHjB69xrq"
       },
       {
         "slot": 3,
