@@ -1,6 +1,6 @@
 {
   "runner_session": "session_01EYhgh4JX3AmHzKXPjYCoUg",
-  "updated_at": "2026-11-29T22:49:50Z",
+  "updated_at": "2026-11-29T23:03:42Z",
   "launches": {
     "date": "2026-10-22",
     "count": 45
@@ -11199,7 +11199,7 @@
     }
   ],
   "slots": {
-    "updated": "2026-11-29T22:48:33Z",
+    "updated": "2026-11-29T23:03:42Z",
     "items": [
       {
         "slot": 1,
@@ -11213,11 +11213,12 @@
       },
       {
         "slot": 2,
-        "slice": "X-sec-S5-03-10",
+        "owner": "duet",
+        "slice": null,
+        "status": "idle",
         "role": "build",
         "agent": "claude",
-        "doing": "#1224: one fix round from the runner's review (tests, build-channel floor, polish); then ready",
-        "since": "2026-11-29T17:47Z"
+        "doing": "handed to Duet: next X-sec-S5-02-04 (briefs/X-sec-S5-02-04.md); held detail by runner message once the session is recorded"
       },
       {
         "slot": 3,
