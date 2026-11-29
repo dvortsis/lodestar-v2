@@ -931,6 +931,11 @@ Extracted the same way from the owner's messages and answers in the "M0 - M2 sta
       - **The runner's two slots:** X-wk12-rail-full, then the held filter fixes, then WK-13; and X-vpn-bind-win, then the core M8-SEC slices.
       - Duet's queue and the rules it follows are in `DUET-SLOTS.md`.
 
+95. **Two Windows-only `unsafe` blocks in `crates/winfs`: "Go with you recommendation"** (owner, 2026-11-29T05:58Z, in the runner session, answering queue item 59 for X-sec-S8-32, a held finding: blocking, surface Windows host).
+    - **The exception.** A new Windows-only crate, `crates/winfs`, may hold exactly two `unsafe` blocks: one `NtCreateFile` call and one `NtSetInformationFile` call. They open, create, rename and delete files relative to a held folder handle, as `docs/decisions/2026-11-29-X-sec-S8-32.md` records. It's built like §2.35 and §2.90: the crate's lint is `deny` instead of `forbid`, each `allow` sits on the smallest block with a `// SAFETY:` comment, and the only dependency is `windows-sys` at `=0.61.2`, already locked.
+    - **The bar:** a refused open is an error and nothing falls back to a path. The slice had a fresh Opus review and a `/security-review` before merge (#1203).
+    - **Unchanged:** any other `unsafe` still needs the owner (§2.35).
+
 ## 3. Points still open (not decided by the owner)
 - **The libtorrent interop harness.** A commit adding it was rejected *(M0–M2, 10-20 23:41:23)*, possibly as an interruption rather than a refusal. It isn't built.
 - **First-load budget.** The approved plan said JS < 200 KB gzipped; the later UI plan (§10.1) uses ≤ 100 KB total first load (JS ≤ 45 KB). The stricter §10.1 figures apply until the owner says otherwise.

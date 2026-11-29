@@ -549,6 +549,7 @@ placement:
   - X-api-openapi-400s
   - X-testvm-delete-on-termination
   - X-testvm-iam-volumes
+  - X-pia-login-case
   - X-fleet-stacked-arms
   - X-block-on-only-mode
   - X-infra-filter-workflows
@@ -1493,7 +1494,7 @@ roadmap:
     - CR-1c
   - id: crab
     label: Comparator on the new host
-    plain: 'Done: cr-ab-comp-2, the pinned bitmagnet comparator, ran on lodestar-host from 2026-11-27T17:00:06Z to 2026-11-28T18:00:52Z and stored 456,140 torrents, 316.65 a minute. All 19 checks passed and its report is valid. It calibrates the host and its VPN network for round 1.'
+    plain: 'Done: cr-ab-comp-2, the pinned bitmagnet comparator, ran on lodestar-host from 2026-11-27T17:00:06Z to 2026-11-28T18:00:52Z and stored 456,140 torrents, 316.65 a minute. All 19 checks passed and its report is valid. It calibrates the host and its VPN network for round 1. Caveat (runner records r27): a problem-finding crawl from the test VM ran on the same home uplink from 2026-11-28T08:36:41Z to 11:02:01Z, through its own VPN exit; the comparator''s worst hour fell outside that overlap and its gate is an absolute rate, so the runner kept the result valid.'
     col: 1
     row: 0
     members:
@@ -2214,11 +2215,6 @@ owner_queue:
   action: 'Runner calls since r25 you may want to veto (§2.19; "Flags for the owner" in docs/decisions/2026-11-29-runner-records-r26.md): X-filter03-fix started before X-flake-adult-visibility merged; its split into two parts; two held step-0 rulings; the order of the new security fixes; X-vpn-bind-win''s family check reverted to the address''s'
   unblocks: Nothing; these go ahead unless you object
   when: Any time
-- n: 59
-  type: question
-  action: 'A decision on the fix for S8-32 (held; blocking, surface Windows host). The runner gives you the detail, its recommendation and the alternative directly'
-  unblocks: X-sec-S8-32, which the 1.0 cut needs. The slice builds locally but isn't pushed until you answer
-  when: As soon as you can; the runner brings you the code first
 
 gates:
 - id: G-v05
