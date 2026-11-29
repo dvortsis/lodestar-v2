@@ -1135,7 +1135,7 @@ fn steps(ctx: &Context, sys: &dyn System, j: &mut Journal) -> Result<(), Stop> {
             // Undone only while nothing was changed: a run that wrote the
             // marker (and the skip) and crashed before saving step 1 halts.
             manual_snapshot(ctx, j).map_err(|why| {
-                if std::fs::symlink_metadata(ctx.data_dir.join("bin").join(MARKER)).is_ok() {
+                if marker_present(ctx) {
                     Stop::Halt(why)
                 } else {
                     Stop::Undo(why)
@@ -1394,16 +1394,30 @@ pub fn no_service_processes(sys: &dyn System) -> Result<(), String> {
 /// just stopped may not have let go of it yet. No marker, no lock: a
 /// version installed by hand may be serving, holding it for good.
 fn remove_marker(ctx: &Context, sys: &dyn System) -> bool {
-    let marker = ctx.data_dir.join("bin").join(MARKER);
-    if std::fs::symlink_metadata(&marker).is_err() {
+    let bin = match helper::data_bin(ctx) {
+        Ok(Some(bin)) => bin,
+        // No `bin`, no marker.
+        Ok(None) => return true,
+        Err(_) => return false,
+    };
+    if !bin.exists(MARKER) {
         return true;
     }
-    if let Ok(Some(bin)) = helper::data_bin(ctx)
-        && let Ok(_lock) = helper::take_lock(sys, &bin, ctx.lock_wait)
-    {
+    if let Ok(_lock) = helper::take_lock(sys, &bin, ctx.lock_wait) {
         let _ = bin.remove(MARKER);
     }
-    std::fs::symlink_metadata(marker).is_err()
+    !bin.exists(MARKER)
+}
+
+/// Whether the marker is in `<data>\bin`, looked up beneath the pinned
+/// data folder ([`helper::data_bin`], [`layout::Bin::exists`]). A `bin` that
+/// can't be opened counts as holding it.
+fn marker_present(ctx: &Context) -> bool {
+    match helper::data_bin(ctx) {
+        Ok(Some(bin)) => bin.exists(MARKER),
+        Ok(None) => false,
+        Err(_) => true,
+    }
 }
 
 /// The MSI for `from`, found by its pins in staging's `previous\` (as the

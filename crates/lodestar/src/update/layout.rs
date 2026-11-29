@@ -290,34 +290,10 @@ impl Bin {
         }
     }
 
-    /// Opens the regular file `name` in this folder for reading, as
-    /// itself: a link, junction or other reparse point is refused, as is
-    /// anything but a regular file. On Windows it's opened beneath the
-    /// folder's pinned handle (`lodestar-winfs`), so no path to it is
-    /// resolved; on Unix it's [`open_nofollow`].
+    /// Opens the regular file `name` in this folder for reading
+    /// ([`open_file_in`]).
     pub fn open_file(&self, name: &str) -> io::Result<File> {
-        #[cfg(windows)]
-        {
-            let file = lodestar_winfs::open(
-                &self.pin,
-                name,
-                &lodestar_winfs::Beneath {
-                    share_write: true,
-                    ..lodestar_winfs::Beneath::file()
-                },
-            )?;
-            if !file.metadata()?.is_file() {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    format!("{} isn't a regular file", self.path(name).display()),
-                ));
-            }
-            Ok(file)
-        }
-        #[cfg(unix)]
-        {
-            open_nofollow(&self.path(name))
-        }
+        open_file_in(self.at(), name)
     }
 
     /// Writes a state file durably (see [`write_atomic`]).
@@ -399,8 +375,10 @@ impl Bin {
         }
     }
 
+    /// Whether an entry `name` is in this folder (a link counts). On
+    /// Windows it's looked up beneath the pinned handle ([`entry_in`]).
     pub fn exists(&self, name: &str) -> bool {
-        fs::symlink_metadata(self.path(name)).is_ok()
+        entry_in(self.at(), name)
     }
 
     /// The overlay folders: names that are strict versions, each a real
@@ -586,6 +564,60 @@ struct Dir<'a> {
     handle: &'a File,
 }
 
+/// Opens the regular file `name` in `dir` for reading, as itself: a link,
+/// junction or other reparse point is refused, as is anything but a
+/// regular file. On Windows it's opened beneath the folder's pinned
+/// handle (`lodestar-winfs`), so no path to it is resolved; on Unix it's
+/// [`open_nofollow`].
+fn open_file_in(dir: Dir<'_>, name: &str) -> io::Result<File> {
+    #[cfg(windows)]
+    {
+        let file = lodestar_winfs::open(
+            dir.handle,
+            name,
+            &lodestar_winfs::Beneath {
+                share_write: true,
+                ..lodestar_winfs::Beneath::file()
+            },
+        )?;
+        if !file.metadata()?.is_file() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("{} isn't a regular file", dir.path.join(name).display()),
+            ));
+        }
+        Ok(file)
+    }
+    #[cfg(unix)]
+    {
+        open_nofollow(&dir.path.join(name))
+    }
+}
+
+/// Whether an entry `name` is in `dir`, whatever it is (a link counts).
+/// On Windows it's opened beneath the folder's handle for its attributes
+/// only: missing is the only "no", and any other answer (a folder, a link
+/// it refuses, one it can't open) is "yes". On Unix it's
+/// `symlink_metadata`.
+fn entry_in(dir: Dir<'_>, name: &str) -> bool {
+    #[cfg(windows)]
+    {
+        let how = lodestar_winfs::Beneath {
+            read: false,
+            share_write: true,
+            ..lodestar_winfs::Beneath::file()
+        };
+        match lodestar_winfs::open(dir.handle, name, &how) {
+            Err(e) => e.kind() != io::ErrorKind::NotFound,
+            Ok(_) => true,
+        }
+    }
+    #[cfg(unix)]
+    {
+        fs::symlink_metadata(dir.path.join(name)).is_ok()
+    }
+}
+
 /// Removes the file `name` from `dir`. On Windows by its handle, opened
 /// as itself beneath the folder's: a link is removed itself.
 fn remove_in(dir: Dir<'_>, name: &str) -> io::Result<()> {
@@ -755,6 +787,17 @@ impl Pin {
         {
             pin_dir(&path)
         }
+    }
+
+    /// Whether an entry `name` is in this folder ([`entry_in`]).
+    pub fn exists(&self, name: &str) -> bool {
+        entry_in(self.at(), name)
+    }
+
+    /// Opens the regular file `name` in this folder for reading
+    /// ([`open_file_in`]).
+    pub fn open_file(&self, name: &str) -> io::Result<File> {
+        open_file_in(self.at(), name)
     }
 
     /// [`write_atomic`] of `name` in this folder, beneath its handle.

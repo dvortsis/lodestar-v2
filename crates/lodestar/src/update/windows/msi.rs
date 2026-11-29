@@ -347,7 +347,7 @@ pub fn parse_reg_value(text: &str, name: &str) -> Option<String> {
 #[cfg(windows)]
 pub fn system_program_files() -> Option<PathBuf> {
     program_files(std::env::var_os("ProgramFiles"), || {
-        let out = super::helper::system_command("reg.exe")
+        let out = crate::windows::launch::system_command("reg.exe")
             .ok()?
             .args([
                 "query",
@@ -433,7 +433,7 @@ impl Installer {
 /// with it.
 #[cfg(windows)]
 pub fn start_task() -> io::Result<()> {
-    let out = super::helper::system_command("schtasks.exe")?
+    let out = crate::windows::launch::system_command("schtasks.exe")?
         .args(["/Run", "/TN", TASK])
         .output()?;
     if out.status.success() {
