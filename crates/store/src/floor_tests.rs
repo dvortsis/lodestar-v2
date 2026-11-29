@@ -614,8 +614,8 @@ fn each_walk_crosses_its_batch_boundaries() {
     }
 }
 
-/// The walk of unverified items and candidates by row, and the walk of a
-/// floor-marked list's hashes, cross their batch boundaries too: matches
+/// The walk of unverified items by row, and the walk of a floor-marked
+/// list's hashes, cross their batch boundaries too: matches
 /// at positions n-1, n and n+1 all go, and nothing beside them.
 #[test]
 fn the_row_and_list_walks_cross_their_batch_boundaries() {

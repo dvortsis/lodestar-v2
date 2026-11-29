@@ -1709,20 +1709,6 @@ fn verified_whole(tx: &Transaction<'_>, id: i64) -> Result<bool> {
     Ok(quality(tx, id)?.is_none_or(|q| q.verification == Verification::Verified))
 }
 
-/// A record held back by its decision over stored torrent `id`. A hold by
-/// a hash rule, or one over a stored row that's unverified or partial,
-/// wins: the hold is written and every stored torrent under the record's
-/// hashes is deleted. A content rule's hold judged from the record's own
-/// (unverified) text over a verified, complete row only records the hits:
-/// the row is judged by its own metadata (no tombstone, no quarantine).
-///
-/// `own_hashes`: the record's hashes are its own: a torrent record's come
-/// from its info dict, and a candidate's are when it has one hash or each
-/// is the stored row's own ([`owns_hashes`]). Then a hash rule's hold is
-/// about the stored torrent too. A candidate that pairs the stored row
-/// with a different, only claimed v2 hash: a hash rule's hold on it is
-/// judged like a content rule's, and only the stored row `id` itself is
-/// ever deleted, never another torrent stored under the claimed hash.
 /// A candidate's hits, as written: under its own hash only. Its v2 hash
 /// is only claimed (the import's text), so no hold is written under it:
 /// that would hold another torrent the candidate names.
@@ -1733,6 +1719,23 @@ fn own_hits<'a>(cand_hash: &'a [[u8; 20]; 1], hits: &[Filtered<'a>]) -> Vec<Filt
             ..*f
         })
         .collect()
+}
+
+/// Whether stored row `id`, and with `under` every stored row under those
+/// hashes, has verified, whole metadata ([`verified_whole`]): which row a
+/// lookup finds first never decides it.
+fn all_verified_whole(tx: &Transaction<'_>, id: i64, under: Option<&[[u8; 20]]>) -> Result<bool> {
+    if !verified_whole(tx, id)? {
+        return Ok(false);
+    }
+    for h in under.unwrap_or_default() {
+        for other in crate::all_by_hash(tx, h)? {
+            if !verified_whole(tx, other)? {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(true)
 }
 
 /// Whether a candidate's `hashes` are all its own: a single hash, or each
@@ -1752,6 +1755,21 @@ fn owns_hashes(tx: &Transaction<'_>, id: i64, hashes: &[InfoHash]) -> Result<boo
         .all(|h| h.0[..] == v1[..] || v2.as_deref() == Some(&h.0[..])))
 }
 
+/// A record held back by its decision over stored torrent `id`. A hold by
+/// a hash rule, or one over a stored row under the record's hashes that's
+/// unverified, partial or a remote worker's not yet verified, wins: the
+/// hold is written and every stored torrent under the record's hashes is
+/// deleted. A content rule's hold judged from the record's own
+/// (unverified) text over a verified, complete row only records the hits:
+/// the row is judged by its own metadata (no tombstone, no quarantine).
+///
+/// `own_hashes`: the record's hashes are its own: a torrent record's come
+/// from its info dict, and a candidate's are when it has one hash or each
+/// is the stored row's own ([`owns_hashes`]). Then a hash rule's hold is
+/// about the stored torrent too. A candidate that pairs the stored row
+/// with a different, only claimed v2 hash: a hash rule's hold on it is
+/// judged like a content rule's, and only the stored row `id` itself is
+/// ever deleted, never another torrent stored under the claimed hash.
 fn held_over_stored(
     tx: &Transaction<'_>,
     id: i64,
@@ -1769,7 +1787,7 @@ fn held_over_stored(
     if by_hash {
         filter::write(tx, decision.hits)?;
         deleted.extend(crate::delete_stored_under(tx, &raw)?);
-    } else if !verified_whole(tx, id)? {
+    } else if !all_verified_whole(tx, id, own_hashes.then_some(&raw[..]))? {
         if own_hashes {
             filter::write(tx, decision.hits)?;
             deleted.extend(crate::delete_stored_under(tx, &raw)?);
@@ -2921,7 +2939,11 @@ mod tests {
                     records: &records,
                 })
                 .unwrap();
+            // Both go, the v2-only row too though it's verified and whole:
+            // nothing stays stored under a held hash.
             assert_eq!(n(&store, "SELECT count(*) FROM torrents"), 0);
+            assert_eq!(n(&store, "SELECT count(*) FROM tombstones"), 2);
+            assert_eq!(n(&store, "SELECT count(*) FROM reindex_log"), 2);
         }
         // A hash already held: the record is refused and the stored torrent
         // under it deleted, as the hold's own write would have.
@@ -3069,6 +3091,48 @@ mod tests {
             assert_eq!(n(&store, &held_v2), 0, "{rule}");
             store.sweep_held_stored().unwrap();
             assert_eq!(left(&store), if stays { 2 } else { 1 }, "{rule}");
+        }
+        // A hybrid candidate whose two hashes are both the stored row's own,
+        // found by either: a hash rule's hold deletes the row and holds
+        // both hashes.
+        for (own, other) in [([5u8; 20], [6u8; 20]), ([6; 20], [5; 20])] {
+            let mut store = Store::open_in_memory(StoreConfig::default()).unwrap();
+            let mut row_v2 = [4u8; 32];
+            row_v2[..20].copy_from_slice(&[6; 20]);
+            store
+                .conn
+                .execute(
+                    "INSERT INTO torrents (info_hash, info_hash_v2, name, size, piece_len,
+                         piece_count, file_count, info_size, flags, discovered_at,
+                         metadata_at, last_seen_at)
+                     VALUES (?1, ?2, 'x', 1, 1, 1, 1, 1, 0, 0, 0, 0)",
+                    params![&[5u8; 20][..], &row_v2[..]],
+                )
+                .unwrap();
+            let mut claimed = [9u8; 32];
+            claimed[..20].copy_from_slice(&other);
+            let both = [own, other];
+            let hits = [Filtered {
+                hashes: &both,
+                ..hit("CS-1b")
+            }];
+            commit(
+                &mut store,
+                ImportCandidate {
+                    hash: InfoHash(own),
+                    hash_v2: Some(lodestar_metainfo::InfoHashV2(claimed)),
+                    name: Some(b"c"),
+                    size: None,
+                    privacy: Privacy::Unknown,
+                    source_at: None,
+                    decision: Decision {
+                        hits: &hits,
+                        marks: 0,
+                    },
+                },
+            );
+            assert_eq!(n(&store, "SELECT count(*) FROM torrents"), 0, "{own:?}");
+            assert_eq!(n(&store, "SELECT count(*) FROM tombstones"), 2, "{own:?}");
         }
         // A held candidate with nothing stored under its own hash holds
         // only that hash too.
