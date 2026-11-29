@@ -1920,7 +1920,10 @@ export default [
 	// anything (toolbar.css).
 	// runner §2.26 (X-hidden-count-grouped): 5.60 → 5.65 KB, measured 5,647 B: the grouped count's own
 	// note rule (a class from the count's kind, and its container queries in toolbar.css).
-	entry('Results toolbar (lazy)', toolbarLazy, '5.65 KB'),
+	// runner §2.26 (X-hidden-count-drawer-wrap): 5.65 → 5.70 KB, measured 5,691 B: a grouped count's
+	// own control layout (container queries in toolbar.css) that keeps it from wrapping the toolbar
+	// where the drawer narrows it.
+	entry('Results toolbar (lazy)', toolbarLazy, '5.70 KB'),
 	// X-ui-guards (runner §2.26): 2,938 → 2,576 B with Bold icons (its glyphs moved to the results
 	// chunk); the limit falls to the measured size, rounded up at 0.01 kB, so the bytes aren't respent.
 	// GS-5 (runner §2.26): +1 B of shared-chunk noise (no live-banner code changed), rounded up to 0.01 KB.

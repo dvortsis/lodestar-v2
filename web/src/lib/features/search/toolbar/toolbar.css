@@ -141,6 +141,37 @@
 		display: none;
 	}
 }
+/* A grouped count ("≈ 123.5M groups · ≈ 123.5M torrents", up to 269 px) is too long for the rules
+   above where the drawer (or a narrow window) leaves 528-864 px of toolbar: the count alone wrapped
+   the controls to a second row. For a grouped count only (`tb-grp`; the count and .tb-controls are
+   siblings), so a plain count keeps every threshold: Group versions stays in More below 54rem (the
+   full line is 843 px), Sort and View keep their names without visible labels below 49rem (765 px
+   needed), and below 43rem (679 px needed) Select and Save join it in More. */
+@container tb (width < 54rem) {
+	.tb-grp ~ .tb-controls .tb-narrow {
+		display: block;
+	}
+	.tb-grp ~ .tb-controls .tb-group {
+		display: none;
+	}
+}
+@container tb (width < 49rem) {
+	.tb-grp ~ .tb-controls .tb-lbl > span {
+		position: absolute;
+		overflow: hidden;
+		width: 1px;
+		height: 1px;
+		clip-path: inset(50%);
+	}
+}
+@container tb (width < 43rem) {
+	.tb-grp ~ .tb-controls .tb-wide {
+		display: none;
+	}
+	.tb-grp ~ .tb-controls .tb-phone {
+		display: inline-flex;
+	}
+}
 .tb-lbl {
 	display: flex;
 	align-items: center;

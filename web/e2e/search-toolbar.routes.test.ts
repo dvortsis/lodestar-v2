@@ -666,9 +666,25 @@ for (const { lang, total, text, label } of WORST) {
 	}
 }
 
+// The toolbar settles (the drawer making room): its box is the same two frames running.
+async function settled(page: Page) {
+	const toolbar = page.getByTestId('results-toolbar');
+	let last = '';
+	await expect(async () => {
+		await page.evaluate(
+			() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))
+		);
+		const b = JSON.stringify(await toolbar.boundingBox());
+		const same = b === last;
+		last = b;
+		expect(same).toBe(true);
+	}).toPass({ timeout: 10_000 });
+}
+
 // A grouped count ("N groups · N torrents") is a long line, so its hidden note shows only from 72rem
-// of toolbar (1,152 px) and not at all below it; the controls keep their labels. Nothing moves when
-// the note arrives, at any width, in either language.
+// of toolbar (1,152 px) and not at all below it. The toolbar is one row at every width, with the
+// drawer open or closed (X-hidden-count-drawer-wrap: the drawer's 528-840 px boxes wrapped it), and
+// nothing moves when the note arrives, in either language.
 const GROUPED = [
 	{
 		lang: 'en',
@@ -712,6 +728,8 @@ const FULL_FROM = 72 * 16; // 72rem of toolbar, in px
 const SHOWS_AT: Record<number, boolean> = {
 	900: false,
 	1024: false,
+	1064: false,
+	1144: false,
 	1366: false,
 	1600: true,
 	2048: true,
@@ -721,11 +739,22 @@ for (const { lang, label, extra, text } of GROUPED) {
 	for (const [width, drawer] of [
 		[900, false],
 		[1024, false],
+		// Just above the grouped layout's 49rem and 54rem steps (boxes of about 785 and 865 px; 900 px
+		// is its 43rem step, a 688 px box).
+		[1064, false],
+		[1144, false],
 		[1366, false],
 		[1600, false],
 		[2048, false],
 		[2560, false],
-		[2560, true]
+		[2560, true],
+		// With the drawer open the box is about 528 to 840 px (X-hidden-count-drawer-wrap).
+		[1368, true],
+		[1440, true],
+		[1536, true],
+		[1600, true],
+		[1680, true],
+		[1760, true]
 	] as const) {
 		test.describe(`a grouped count in ${lang} (${text.slice(0, 7)}) at ${width} px${drawer ? ' with the drawer open' : ''}`, () => {
 			test.use({ locale: lang });
@@ -746,21 +775,18 @@ for (const { lang, label, extra, text } of GROUPED) {
 					await expect(page.getByTestId('drawer')).toBeVisible();
 				}
 				const toolbar = page.getByTestId('results-toolbar');
-				// The toolbar settles (the drawer making room): its box is the same two frames running.
-				// A count this long can wrap a narrow line by itself; the note must not change that.
-				let last = '';
-				await expect(async () => {
-					await page.evaluate(
-						() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))
-					);
-					const b = JSON.stringify(await toolbar.boundingBox());
-					const same = b === last;
-					last = b;
-					expect(same).toBe(true);
-				}).toPass({ timeout: 10_000 });
+				await settled(page);
 				const before = await toolbar.boundingBox();
 				const first = (await row(page, 1).boundingBox())?.y;
 				const sort = await page.getByLabel(label).boundingBox();
+				// One row: as tall as a dense control. The widths say what didn't fit if it wraps.
+				const widths = await toolbar.evaluate((el) => {
+					const r = document.createRange();
+					r.selectNodeContents(el.querySelector('[data-testid="results-count"]')!);
+					const w = (e: Element) => Math.round(e.getBoundingClientRect().width * 10) / 10;
+					return `box ${w(el)}, count ${Math.round(r.getBoundingClientRect().width * 10) / 10}, controls ${w(el.querySelector('.tb-controls')!)}`;
+				});
+				expect(before?.height, widths).toBe(sort?.height);
 				release();
 				const show = page.getByTestId('results-hidden-show');
 				await expect(show).toHaveCount(1);
@@ -780,6 +806,94 @@ for (const { lang, label, extra, text } of GROUPED) {
 		});
 	}
 }
+
+// The grouped layout above is a grouped count's only: a plain count keeps its thresholds, with the
+// drawer open too (X-hidden-count-drawer-wrap).
+for (const [width, drawer] of [
+	[1024, false],
+	[1368, true],
+	[1760, true]
+] as const) {
+	test(`a plain count keeps the controls in their places at ${width} px${drawer ? ' with the drawer open' : ''}`, async ({
+		page,
+		go,
+		mock
+	}) => {
+		await page.setViewportSize({ width, height: 900 });
+		server(mock, () => body(hits(3), { total: 3 }));
+		await go('/search?q=lantern&group=0');
+		await expect(row(page, 1)).toBeVisible();
+		if (drawer) {
+			await row(page, 2).click();
+			await expect(page.getByTestId('drawer')).toBeVisible();
+		}
+		await settled(page);
+		const toolbar = page.getByTestId('results-toolbar');
+		const tb = (await toolbar.boundingBox())!;
+		// Select stays among the controls at every one of these boxes (it goes into More only on a
+		// phone); Group versions is inline from 52rem of toolbar, as before.
+		await expect(page.getByTestId('select-mode')).toBeVisible();
+		const inline = toolbar.locator('.tb-controls > .tb-group');
+		if (tb.width >= 52 * 16) await expect(inline).toBeVisible();
+		else await expect(inline).toBeHidden();
+		expect(tb.height).toBe((await page.getByLabel('Sort').boundingBox())?.height);
+	});
+}
+
+const GROUPS = { total: 199_999, collapsed: true, groups: 150_000 } as never;
+
+// Between 52rem and 54rem of toolbar (a 1,760 px window with the drawer open), Group versions waits
+// in More beside a grouped count.
+test('beside a grouped count at 52 to 54rem of toolbar, Group versions waits in More', async ({
+	page,
+	go,
+	mock
+}) => {
+	await page.setViewportSize({ width: 1760, height: 900 });
+	server(mock, () => body(hits(3), GROUPS));
+	await go('/search?q=lantern&group=1');
+	await expect(row(page, 1)).toBeVisible();
+	await row(page, 2).click();
+	await expect(page.getByTestId('drawer')).toBeVisible();
+	await settled(page);
+	const toolbar = page.getByTestId('results-toolbar');
+	const tb = (await toolbar.boundingBox())!;
+	expect(tb.width).toBeGreaterThanOrEqual(52 * 16);
+	expect(tb.width).toBeLessThan(54 * 16);
+	await expect(toolbar.locator('.tb-controls > .tb-group')).toBeHidden();
+	await expect(toolbar.getByRole('button', { name: 'More' })).toBeVisible();
+});
+
+// Below 43rem of toolbar (a 1,368 px window with the drawer open), a grouped count sends Select and
+// Save into More, where they work as on a phone.
+test('beside a grouped count below 43rem of toolbar, Select and Save are in More', async ({
+	page,
+	go,
+	mock
+}) => {
+	await page.setViewportSize({ width: 1368, height: 900 });
+	server(mock, () => body(hits(3), GROUPS));
+	await go('/search?q=lantern&group=1');
+	await expect(row(page, 1)).toBeVisible();
+	await row(page, 2).click();
+	await expect(page.getByTestId('drawer')).toBeVisible();
+	await settled(page);
+	const toolbar = page.getByTestId('results-toolbar');
+	expect((await toolbar.boundingBox())!.width).toBeLessThan(43 * 16);
+	await expect(page.getByTestId('select-mode')).toBeHidden();
+	for (const name of ['Sort', 'View'])
+		await expect(page.getByRole('combobox', { name, exact: true })).toBeVisible();
+	await toolbar.getByRole('button', { name: 'More' }).click();
+	const pop = toolbar.locator('.tb-pop');
+	await expect(pop).toBeVisible();
+	await expect(pop.getByRole('button', { name: 'Save search' })).toBeVisible();
+	const select = pop.getByRole('button', { name: 'Select', exact: true });
+	await expect(select).toHaveAttribute('aria-pressed', 'false');
+	await select.click();
+	await expect(pop).toBeHidden();
+	await expect(page.getByTestId('select-mode')).toHaveAttribute('aria-pressed', 'true');
+	await expectNoA11yViolations(page);
+});
 
 test('below 46rem of toolbar Sort and View keep their names, without visible labels', async ({
 	page,
