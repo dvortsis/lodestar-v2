@@ -235,7 +235,7 @@ async fn start_returns_after_the_floor_sweep() {
     ];
     let ids: Vec<(i64, InfoHash)> = raws.iter().map(|r| import_partial(&mut store, r)).collect();
     // In the floor before they were stored, behind its back (as an older
-    // build or a restored copy left them).
+    // build or a restored copy holds them).
     for (sql, h) in [
         (
             "INSERT INTO cs_hashes (hash, origin, added_at) VALUES (?1, 2, 1)",

@@ -302,7 +302,8 @@ pub(crate) fn clear_unstored_under(c: &Connection, hashes: &[[u8; 20]]) -> Resul
          SELECT key, unixepoch() FROM unverified_items WHERE network = 0 AND key = ?1
          ON CONFLICT (hash) DO UPDATE SET at = max(at, excluded.at)",
     )?;
-    let mut item = c.prepare_cached("DELETE FROM unverified_items WHERE network = 0 AND key = ?1")?;
+    let mut item =
+        c.prepare_cached("DELETE FROM unverified_items WHERE network = 0 AND key = ?1")?;
     let mut journal_candidate = c.prepare_cached(
         "INSERT INTO snapshot_deletions (hash, at)
          SELECT hash, unixepoch() FROM import_candidates WHERE hash = ?1

@@ -235,7 +235,7 @@ fn keeping_a_lists_pending_removals_deletes_under_them() {
     let l = list(&mut s, true);
     updated(&mut s, l, &[[1; 20], [2; 20]]);
     updated(&mut s, l, &[[1; 20]]);
-    // Stored by a path that doesn't judge (an older build, say).
+    // Stored behind the floor's back.
     let a = stored(&s, [2; 20], None);
     s.resolve_pending_floor(&FloorSource::List(l), None, false, T)
         .unwrap();
@@ -539,9 +539,9 @@ fn the_sweep_clears_unverified_items_and_candidates() {
         unstored_tables(&s);
         let l = list(&mut s, true);
         updated(&mut s, l, &[[0x41; 20]]);
-        // Behind the floor's back: written after the list.
-        unstored(&s, [0x41; 20], [0x42; 20], [0x41; 20]);
         hold_row(&s, "tombstones", [0x42; 20]);
+        // Behind the floor's back: written after the list and the hold.
+        unstored(&s, [0x41; 20], [0x42; 20], [0x41; 20]);
         // Not held: stays.
         s.conn
             .execute(
@@ -596,7 +596,9 @@ fn each_walk_crosses_its_batch_boundaries() {
                 .unwrap();
         }
         s.conn.execute_batch("COMMIT").unwrap();
-        let swept = s.sweep_held_stored_by(by_torrent, &Default::default()).unwrap();
+        let swept = s
+            .sweep_held_stored_by(by_torrent, &Default::default())
+            .unwrap();
         let mut deleted = swept.deleted;
         deleted.sort();
         let want: Vec<i64> = picks.iter().map(|&i| ids[i]).collect();

@@ -2133,12 +2133,19 @@ impl FiltersApi {
         let store = &mut *guard;
         let out = self.apply_locked(store, change, assessment, now);
         if out.is_err() {
-            // A step that failed after an earlier one committed (a core
-            // change among them) still leaves the engine as the store is:
-            // the core re-judge waits for the engine to catch up with the
-            // store's core, so it must not be left behind. Best effort:
+            // A step that failed after an earlier one committed a core
+            // change leaves the engine behind the store's core, and the
+            // core re-judge waits for it to catch up: reload. Best effort:
             // the error stands either way.
-            let _ = self.reload(store);
+            let behind = store
+                .setting_i64(lodestar_store::CORE_EPOCH_KEY)
+                .ok()
+                .flatten()
+                .unwrap_or(0)
+                > self.engine.current().core_epoch;
+            if behind {
+                let _ = self.reload(store);
+            }
         }
         out
     }
@@ -2693,6 +2700,10 @@ impl FiltersApi {
                 out.settled = Some(done.settled.len());
             }
             Change::Undo => self.undo(store)?,
+        }
+        #[cfg(test)]
+        if FAIL_AFTER_CHANGE.with(std::cell::Cell::get) {
+            return Err(internal("fail point"));
         }
         if let Some(p) = previous {
             store.save_previous(&p).map_err(internal)?;
@@ -4161,6 +4172,13 @@ fn apply_change(
 }
 
 #[cfg(test)]
+thread_local! {
+    /// Fails [`FiltersApi::apply`] once the change itself has committed,
+    /// for the test that a failure then leaves the engine as the store is.
+    static FAIL_AFTER_CHANGE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use lodestar_filter::{Core, CsList, Lists, Switches};
@@ -5177,6 +5195,28 @@ mod tests {
 
     fn memory_api() -> FiltersApi {
         test_api(Store::open_in_memory(Default::default()).unwrap())
+    }
+
+    /// An apply that fails after its change to the core committed still
+    /// brings the engine up to the store's core, so the core re-judge
+    /// (which waits for that) isn't left waiting.
+    #[test]
+    fn a_failed_apply_leaves_the_engine_at_the_stores_core() {
+        let api = memory_api();
+        apply_change(&api, core("CS-3a", false));
+        FAIL_AFTER_CHANGE.with(|f| f.set(true));
+        let failed = api.apply(&core("CS-3a", true), Assessment::default(), 1);
+        FAIL_AFTER_CHANGE.with(|f| f.set(false));
+        assert!(failed.is_err());
+        let store = api.store();
+        let epoch = store
+            .setting_i64(lodestar_store::CORE_EPOCH_KEY)
+            .unwrap()
+            .unwrap();
+        assert!(epoch > 0, "the change committed");
+        assert_eq!(api.engine.current().core_epoch, epoch);
+        // And the pass it put due can run with this engine.
+        assert!(store.core_switch("CS-3a").unwrap());
     }
 
     /// An Undo that puts back a child-safety rule switched off counts

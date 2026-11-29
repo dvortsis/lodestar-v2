@@ -2679,14 +2679,18 @@ mod tests {
                 )
                 .unwrap();
         };
-        // (rule, the stored row's flags, whether the row stays)
+        // (rule, the stored row's flags, whether the row stays). A
+        // candidate's hashes are only claimed, so a hash rule's hold on
+        // one is judged as a content rule's; a torrent record's own hashes
+        // are its info dict's (below).
         let cases = [
             ("P-1", 0, true),
             ("U-4", 0, true),
-            ("L-3", 0, false),
-            ("CS-1b", 0, false),
-            ("worker-floor:2", 0, false),
+            ("L-3", 0, true),
+            ("CS-1b", 0, true),
+            ("worker-floor:2", 0, true),
             ("P-1", flags::FILES_PARTIAL, false),
+            ("L-3", flags::FILES_PARTIAL, false),
         ];
         for (rule, fl, stays) in cases {
             let mut store = Store::open_in_memory(StoreConfig::default()).unwrap();
@@ -2736,6 +2740,57 @@ mod tests {
             assert_eq!(tombs == 0, stays, "{rule} {fl}");
             assert_eq!(hits, 1, "{rule} {fl}: the hit is recorded either way");
             assert_eq!(n(&store, "SELECT count(*) FROM reindex_log") == 0, stays);
+        }
+        // A torrent record held by a hash rule over a verified, whole row
+        // with its hash: the hold wins and the row goes.
+        for (rule, stays) in [("L-3", false), ("CS-1b", false), ("P-1", true)] {
+            let mut store = Store::open_in_memory(StoreConfig::default()).unwrap();
+            let src = store.register_source("magnetico", "1", T).unwrap();
+            let job = reading(&mut store);
+            let p = prepared(&store, "held.record");
+            stored_at(&store, p.info_hash.0, 0);
+            let hashes = [p.info_hash.0];
+            let hit = [Filtered {
+                hashes: &hashes,
+                rule,
+                action: 4,
+                held: Some(Held::Tombstone),
+                sealed: None,
+                evidence: &[],
+                at: T,
+                expires_at: T,
+                adult_hold: false,
+            }];
+            let records = [ImportRecord::Torrent(ImportTorrent {
+                torrent: &p,
+                completeness: Completeness::Partial,
+                verification: Verification::Unknown,
+                privacy: Privacy::Unknown,
+                repair: 0,
+                source_at: None,
+                files_dropped: 0,
+                decision: Decision {
+                    hits: &hit,
+                    marks: 0,
+                },
+            })];
+            store
+                .commit_import_batch(&ImportBatch {
+                    job: job.id,
+                    seq: 1,
+                    position: b"",
+                    source: src,
+                    source_bytes: 0,
+                    at: T,
+                    class_gen: None,
+                    records: &records,
+                })
+                .unwrap();
+            assert_eq!(
+                n(&store, "SELECT count(*) FROM torrents") == 1,
+                stays,
+                "{rule}"
+            );
         }
         // A hash already held: the record is refused and the stored torrent
         // under it deleted, as the hold's own write would have.
@@ -2849,10 +2904,7 @@ mod tests {
             expires_at: T,
             adult_hold: false,
         };
-        for (rule, fl, stays) in [
-            ("L-3", 0, true),
-            ("P-1", flags::REMOTE_UNVERIFIED, false),
-        ] {
+        for (rule, fl, stays) in [("L-3", 0, true), ("P-1", flags::REMOTE_UNVERIFIED, false)] {
             let mut store = Store::open_in_memory(StoreConfig::default()).unwrap();
             stored_at(&store, [5; 20], fl);
             let hits = [hit(rule)];
@@ -2871,7 +2923,11 @@ mod tests {
                     },
                 },
             );
-            assert_eq!(n(&store, "SELECT count(*) FROM torrents") == 1, stays, "{rule}");
+            assert_eq!(
+                n(&store, "SELECT count(*) FROM torrents") == 1,
+                stays,
+                "{rule}"
+            );
             assert_eq!(n(&store, "SELECT count(*) FROM filter_hits"), 1, "{rule}");
         }
     }

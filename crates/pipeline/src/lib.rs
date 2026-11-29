@@ -1569,11 +1569,10 @@ fn prepare(
         .map(|(_, id)| *id)
         .collect();
     queue.retain(|q| !saved_refetch(q, &finders));
-    // Every start: whatever is stored under a held hash (the floor, a
-    // tombstone, quarantine) is deleted before anything is queued from the
-    // store, and before the API serves anything (it starts after the
-    // pipeline). A supervisor restore can bring back rows the deletions
-    // journal removed.
+    // Every start, so any restored copy is swept: whatever is stored under
+    // a held hash (the floor, a tombstone, quarantine) is deleted before
+    // anything is queued from the store, and before the API serves anything
+    // (it starts after the pipeline).
     store.sweep_held_stored()?;
     // Imports with incomplete file lists get their info dicts fetched, if
     // there's a peer finder to find them peers. Public ones only:

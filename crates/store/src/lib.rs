@@ -1222,9 +1222,8 @@ impl Store {
     /// hold's own write does, and logs them for the search indexer: the
     /// floor's hashes (`cs_hashes`, and what the floor-marked lists that
     /// are on hold, pending removals included), tombstones and quarantine.
-    /// It runs on every start, before anything is served (a supervisor
-    /// restore can bring back rows the deletions journal removed): each
-    /// call walks again and deletes whatever it finds stored under a held
+    /// It runs on every start, before anything is served, so any restored
+    /// copy is swept: each call walks again and deletes whatever it finds stored under a held
     /// hash, which is nothing the call before deleted, and keeps no
     /// marker.
     ///

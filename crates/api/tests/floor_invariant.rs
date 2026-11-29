@@ -5,8 +5,7 @@
 //! none has a specific payload the floor's signatures name. The steps are
 //! the floor growing (a config file, a floor-marked list, a report, a
 //! payload signature), intake (judged at one step, written at a later
-//! one), a snapshot, a restore of it without the deletions journal, a
-//! crash and restart, and a torrent stored behind the floor's back
+//! one), a snapshot and a restore of it, a crash and restart, and a torrent stored behind the floor's back
 //! before this build starts again. Each restart runs what a start runs: the config
 //! files synced, the start-up sweep, and the core re-judge to its end.
 
@@ -112,8 +111,7 @@ enum Step {
     /// Its payload signature joins the floor.
     Sig(u8),
     Snapshot,
-    /// The snapshot is put back over the store, without the deletions
-    /// journal (as a supervisor restore does), then a start.
+    /// The snapshot is put back over the store as a file, then a start.
     Restore,
     /// The process stops at once, then a start.
     Crash,
@@ -372,10 +370,7 @@ impl World {
                              piece_len, piece_count, file_count, info_size, flags,
                              discovered_at, metadata_at, last_seen_at)
                          VALUES (?1, ?2, 'x', 1, 1, 1, 1, 1, 0, 1, 1, 1)",
-                        lodestar_store::rusqlite::params![
-                            &hs[0][..],
-                            v2.as_ref().map(|v| &v[..])
-                        ],
+                        lodestar_store::rusqlite::params![&hs[0][..], v2.as_ref().map(|v| &v[..])],
                     )
                     .unwrap();
                 self.store = None;
