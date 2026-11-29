@@ -39,6 +39,7 @@ describe('overflow menu', () => {
 		expect(screen.getAllByRole('menuitem').map((i) => i.textContent?.trim())).toEqual([
 			'Import',
 			'Logs',
+			'Help',
 			'About',
 			'Sign out'
 		]);
