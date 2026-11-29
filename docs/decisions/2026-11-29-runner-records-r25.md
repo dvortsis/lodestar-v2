@@ -6,14 +6,14 @@ This file records the owner's split of the build slots with Claude Duet (owner-d
 - **§2.94, Claude Duet takes four of the six slots** (2026-11-28T21:44:54Z and 21:46:45Z). As each of the runner's slices merges, its slot goes to Duet until the runner runs 2 and Duet 4.
   - **Handed over so far:** slot 5, M8-REL-2 (2026-11-28T22:02:51Z, freed by X-ci-test-shard, #1189), and slot 3, X-flake-adult-visibility (2026-11-28T22:27:00Z, freed by X-row-rail, #1187).
   - **Next:** slot 1 when X-flake-trio (#1195) merges, then slot 4 when X-help (#1192) merges. Duet's queue starts with X-ci-fuzz-pack and X-flake-pool-pause.
-  - **The runner keeps:** slot 6, X-wk12-rail-full, then WK-13; slot 2, X-vpn-bind-win, then the core M8-SEC slices. The held filter fixes go into the runner's next free slot (see the review below).
+  - **The runner keeps:** slot 6, X-wk12-rail-full, then the held filter fixes, then WK-13; slot 2, X-vpn-bind-win, then the core M8-SEC slices (see the review below).
   - **Where it's kept:** `runner-state` has the slots (`owner: duet`), the briefs, and `DUET-SLOTS.md`, which holds the queue, the ready signal and the rules Duet follows.
 - **Not yet answered:** whether the rehearsal image's revision label is right (queue item 49). The runner had recorded it in `runner-state` as confirmed by the owner. That was wrong: no owner message confirmed it. The record now says it's unconfirmed.
 
 ## New slice entries
 **To build:**
 - **Duet's queue:**
-  - X-ci-fuzz-pack (Sonnet, CI): the fix for the CI queue.
+  - X-ci-fuzz-pack (Sonnet, CI): the fix for the CI queue. It doesn't own `runner_guard.py` or its test (flag 11).
   - X-flake-pool-pause (Opus): the sources pool's pause race that turned `main` red at 2026-11-28T19:11Z.
   - X-flake-adult-visibility (Opus, now in slot 3).
   - X-shell-home-help-link and X-field-note-describedby (Sonnet).
@@ -50,7 +50,7 @@ This file records the owner's split of the build slots with Claude Duet (owner-d
   - the sources pool's pause test (X-flake-pool-pause). The pool's biased select polls replies before it reads commands, so cancelled lookups can be sent again before the pause lands.
 - **The plan:** 60 nodes to G-v1. The longest chain is nine steps: X-filter03-fix → X-apifeat01-fix → X-filter13-fix → X-filter14-fix → X-filter12-fix → X-filter02-fix → R-v1-cut → G-v1-ci → G-v1.
   - X-filter03-fix is ready: its owner choice is met, and X-filter15-fix is merged.
-  - It takes the runner's next free slot, ahead of WK-13 and the M8-SEC work, once X-wk12-rail-full and X-flake-adult-visibility have merged: its component-level owns overlap both (docs/security/v1/README.md §5). X-vpn-bind-win isn't a 1.0 cut gate (§2.93).
+  - It takes the runner's next free slot, ahead of WK-13 and the M8-SEC work, once X-wk12-rail-full, X-flake-adult-visibility and X-flake-trio have merged: its component-level owns overlap all three (docs/security/v1/README.md §5). X-vpn-bind-win isn't a 1.0 cut gate (§2.93).
 - **Estimates** (`notes.now`):
   - v0.6 crawler gate: 2026-12-05;
   - 1.0 cut: 2026-12-05, or 2026-12-06 in the slow case;
@@ -102,4 +102,11 @@ This file records the owner's split of the build slots with Claude Duet (owner-d
      - a mechanical check that every target is in exactly one shard.
    - **The Windows shard step runs under pwsh,** because Git bash's default owner broke the ACL tests. A test pins it.
    - **The branch `wip/X-ci-test-shard`:** the session's own delete of it was refused. The runner declined to delete it for the session, since a refused action isn't routed through another session. It's queue item 51.
-10. **The owner-review list in `bench-runner.md` and `runner-guard.yml` is out of date** now that the test matrix is literal. The runner proposes a shorter list (queue item 50), and changes neither file until the owner answers.
+10. **The owner-review list in `bench-runner.md` and `runner-guard.yml` is out of date** now that the test matrix is literal. The runner proposes a shorter list (queue item 50), and changes neither file until the owner answers. Until then, X-ci-fuzz-pack and X-ci-shard-followups wait for the owner's own review before merge, as that list says.
+11. **The fuzz jobs packed into six (X-ci-fuzz-pack).**
+    - Each target keeps its 60 s, but the jobs share one build each, and a job's targets run one after another. A slow target delays the others in its job, not the PR's other jobs.
+    - The slice is Sonnet (CI workflows, CLAUDE.md). `runner_guard.py` and its test, the security guard for the self-hosted runner, stay out of its owns. If they need the new job name, the runner or an Opus slice makes that edit.
+    - It shares `ci.yml` with M8-REL-2's one relevance step. Whichever lands second merges `main`.
+
+## Also in the owner queue
+- **Item 52, the 10M benchmark runner:** the runner asks for it to be set up before the cut, so G-v1-10m doesn't wait for registration after it. The steps are `docs/operations/bench-runner.md` 1 to 4. The fork-run rule and the ruleset patterns come from M8-PERF-3 (r24, flag 6).

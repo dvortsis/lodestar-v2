@@ -923,9 +923,13 @@ Extracted the same way from the owner's messages and answers in the "M0 - M2 sta
     - **The split:** "Claude Duet ([the owner's] main chat) takes over four slices as yours wrap up, until you're running 2 and Duet runs 4. Please don't refill a slot when its slice finishes; hand that slot to Duet instead, until you're at 2."
     - **Bookkeeping:** for each slot handed over, the runner records it in `runner-state` as Duet-owned and writes the next slice's brief there as usual. Duet's bookkeeping thread reads `runner-state` and the hand-over note (`DUET-SLOTS.md`) to start each slice.
     - **The night rule holds for Duet:** no CPU load tests at night (06:00Z–15:00Z, §2.89); soaks are fine.
-    - **The second card:** "Queue order and runner-only merging are fine as you set them." Duet's build threads can't message the runner, so they signal on the PR: a comment whose first line is `ready <full sha>`, or `runner question:` for a step-0 question. The runner checks every hour and on every new comment. The pause on Duet's slice work in `runner-state` is lifted.
+    - **The second card:** "Queue order and runner-only merging are fine as you set them." It also said that Duet's build threads can't message the runner, so it asked for a way for them to signal "ready <PR> <full sha>" through `runner-state`, "unless you have a better route", and that the owner had lifted the pause on Duet's slice work at 21:44Z, so `runner-state` should say so.
     - **Unchanged:** six slots in all (§2.91); only the runner merges (§2.22); every slice keeps the same bar (`runner/standards.md`), fresh review and `/security-review` included.
-    - **Runner's reading:** the runner keeps X-wk12-rail-full (then WK-13) and X-vpn-bind-win (then the core M8-SEC slices). Duet's queue and the rules it follows are in `DUET-SLOTS.md`.
+    - **Runner's reading and design:**
+      - **The ready route:** `runner-state` stays single-writer, so Duet's threads signal on the PR. A comment's first line is `ready <full sha>`, or `runner question:` for a step-0 question. The runner checks every hour and on every new comment.
+      - **The pause:** `runner-state` no longer marks Duet's slice work as paused.
+      - **The runner's two slots:** X-wk12-rail-full, then the held filter fixes, then WK-13; and X-vpn-bind-win, then the core M8-SEC slices.
+      - Duet's queue and the rules it follows are in `DUET-SLOTS.md`.
 
 ## 3. Points still open (not decided by the owner)
 - **The libtorrent interop harness.** A commit adding it was rejected *(M0–M2, 10-20 23:41:23)*, possibly as an interruption rather than a refusal. It isn't built.
