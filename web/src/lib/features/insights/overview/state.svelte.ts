@@ -183,7 +183,7 @@ export function createInsights() {
 			'crawler',
 			(d) => {
 				live = d;
-				if (crawler && crawler.paused !== d.paused) {
+				if (crawler && crawlerChanged(crawler, d)) {
 					void fetchCrawler();
 					void fetchOverview(query, true);
 				}
@@ -265,3 +265,17 @@ export function createInsights() {
 }
 
 export type InsightsState = ReturnType<typeof createInsights>;
+
+/**
+ * Whether a live frame says the crawler's state moved since `GET /crawler` answered. A frame's
+ * `paused` is the pause applied, which the VPN guard's hold (X-vpn-bind-ui) sets too, while
+ * `GET /crawler`'s is the person's own: so compare the hold first, and the pause only outside it.
+ */
+export function crawlerChanged(
+	status: Pick<CrawlerStatus, 'paused' | 'state'>,
+	frame: Pick<CrawlerEvent, 'paused' | 'vpn_down'>
+): boolean {
+	const held = !!frame.vpn_down;
+	if ((status.state === 'vpn_down') !== held) return true;
+	return !held && status.paused !== frame.paused;
+}

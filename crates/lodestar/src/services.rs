@@ -689,6 +689,7 @@ impl Services {
             move || {
                 let get = |a: &std::sync::atomic::AtomicU64| a.load(Ordering::Relaxed);
                 let p = monitor.pool_stats();
+                let st = control.status();
                 CrawlerEvent {
                     at: crate::unix_now().max(0) as u64,
                     dht_nodes: dht
@@ -699,10 +700,13 @@ impl Services {
                     fetch_pending: get(&p.pending),
                     fetched: get(&p.fetched),
                     harvested: get(&monitor.intake_stats().received),
-                    paused: control.status().paused,
+                    paused: st.paused,
                     searchable: index.as_ref().map(|i| i.index().num_docs()),
                     stored: get(&monitor.writer_stats().stored),
                     torrents: monitor.torrents(),
+                    // X-vpn-bind-ui: the reason only, never the name.
+                    // An unknown code still reads as down (`down`).
+                    vpn_down: st.vpn.and_then(|v| v.down).map(vpn_reason),
                 }
             }
         };
@@ -1468,11 +1472,50 @@ mod bounded_tests {
     }
 }
 
+/// X-vpn-bind-ui: a VPN guard's reason code (`iface::Down::code`) as the
+/// stream's crawler frame carries it. An unknown code still reads as down.
+fn vpn_reason(code: &str) -> lodestar_api::dto::events::VpnDown {
+    lodestar_api::dto::events::VpnDown::from_code(code)
+        .unwrap_or(lodestar_api::dto::events::VpnDown::Down)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
+
+    /// Every reason the VPN guard gives reaches the status pill as itself,
+    /// never the "down" fallback. The match is exhaustive, so a new
+    /// `iface::Down` variant fails to compile here until it's mapped.
+    #[test]
+    fn every_vpn_reason_reaches_the_stream_as_itself() {
+        use lodestar_network_policy::iface::Down;
+        for d in [
+            Down::Missing,
+            Down::Down,
+            Down::NoAddress,
+            Down::BindFailed,
+            Down::Unsupported,
+        ] {
+            match d {
+                Down::Missing
+                | Down::Down
+                | Down::NoAddress
+                | Down::BindFailed
+                | Down::Unsupported => {}
+            }
+            assert_eq!(
+                serde_json::to_value(vpn_reason(d.code())).unwrap(),
+                d.code(),
+                "{d:?}"
+            );
+        }
+        assert_eq!(
+            vpn_reason("something_new"),
+            lodestar_api::dto::events::VpnDown::Down
+        );
+    }
 
     /// Start opens the user-data connection through `open_user_data`, so
     /// a stored `verified:yes,no` reads `yes,imported,no` before the

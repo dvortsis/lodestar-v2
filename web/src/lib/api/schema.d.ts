@@ -4541,6 +4541,13 @@ export interface components {
              *     the start-up count runs.
              */
             torrents: number | null;
+            /**
+             * @description X-vpn-bind: why the crawl's VPN interface is down, while it holds
+             *     the crawl (`paused` is then true too, whatever the user chose);
+             *     absent or null while it's up or no interface is set. The status
+             *     pill's "VPN down". Never the interface's name.
+             */
+            vpn_down?: null | ("missing" | "down" | "no_address" | "bind_failed" | "unsupported");
         };
         /**
          * @description X-vpn-bind: the network interface the crawl is limited to

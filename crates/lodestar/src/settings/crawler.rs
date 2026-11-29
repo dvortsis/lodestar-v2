@@ -10,6 +10,11 @@
 //! here so it survives a restart, applied to the running pipeline by
 //! [`follow_control`], and never set in `config.toml` or the
 //! environment.
+//!
+//! `interface` (X-vpn-bind-ui) limits the crawl to one network interface
+//! (`dht.interface`), at the next start. Empty is any route. Its saved
+//! value is fail-closed ([`Field::fail_closed`]): one that turns invalid
+//! fails the start instead of being skipped.
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -22,7 +27,14 @@ use tokio::task::JoinHandle;
 use utoipa::ToSchema;
 
 use super::{Auto, Field, Preview, Section};
-use crate::config::{Config, EncryptionName, IntensityName};
+use crate::config::{
+    BIND_WITH_INTERFACE, Config, EncryptionName, IntensityName, InterfaceRefusal,
+    bind_allows_interface, crawl_interface_name,
+};
+
+/// Why a VPN interface can't be saved on Windows (X-vpn-bind-win).
+pub const WINDOWS_INTERFACE: &str = "Not available on Windows yet: Lodestar can't yet stop \
+     crawl traffic from leaving by another network adapter there. Leave it empty.";
 
 /// How hard the DHT crawler works (architecture §5).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
@@ -73,6 +85,10 @@ pub struct Crawler {
     /// Harvesting and metadata fetching are paused; the DHT node still
     /// answers other nodes.
     pub paused: bool,
+    /// The network interface the crawl is limited to (`wg0`, `tun0`), at
+    /// the next start; empty for any route. Not null: in a patch, null
+    /// resets a field.
+    pub interface: String,
 }
 
 impl Default for Crawler {
@@ -120,6 +136,15 @@ impl Section for Crawler {
             .advanced()
             .unit("mebibytes"),
         Field::new("paused").group("intensity"),
+        Field::new("interface")
+            .file("dht.interface")
+            .restart()
+            .group("vpn")
+            .keywords()
+            // `/` is never an interface name (Linux's rule), and Windows
+            // refuses any name: a saved value of the wrong type fails the
+            // start as an invalid name.
+            .fail_closed("/"),
     ];
 
     fn from_config(config: &Config) -> Self {
@@ -142,6 +167,7 @@ impl Section for Crawler {
             max_metadata_mib: config.fetch.max_metadata_mib as u64,
             // Only ever saved in the app.
             paused: false,
+            interface: config.dht.interface.clone().unwrap_or_default(),
         }
     }
 
@@ -153,6 +179,23 @@ impl Section for Crawler {
             }
             _ => Preview::default(),
         }
+    }
+
+    fn check(&self, field: &str) -> Result<(), String> {
+        match field {
+            "interface" => check_interface(&self.interface, cfg!(windows)),
+            _ => Ok(()),
+        }
+    }
+
+    fn check_config(&self, field: &str, config: &Config) -> Result<(), String> {
+        if field == "interface"
+            && !self.interface.is_empty()
+            && !bind_allows_interface(&config.dht.bind)
+        {
+            return Err(format!("In config.toml, {BIND_WITH_INTERFACE}."));
+        }
+        Ok(())
     }
 
     fn apply(&self, field: &str, config: &mut Config) {
@@ -173,7 +216,25 @@ impl Section for Crawler {
             "max_metadata_mib" => config.fetch.max_metadata_mib = self.max_metadata_mib as usize,
             // The services read it from the registry, not the config.
             "paused" => {}
+            // Empty is any route, as unset is.
+            "interface" => {
+                config.dht.interface = (!self.interface.is_empty()).then(|| self.interface.clone())
+            }
             _ => {}
+        }
+    }
+}
+
+/// `crawler.interface` as it's checked on Windows (`windows`) or
+/// elsewhere: `config.toml`'s own rule ([`crawl_interface_name`]), so the
+/// two never disagree, with messages for the form.
+pub fn check_interface(name: &str, windows: bool) -> Result<(), String> {
+    match crawl_interface_name(Some(name), windows) {
+        Ok(_) => Ok(()),
+        Err(InterfaceRefusal::Windows) => Err(WINDOWS_INTERFACE.into()),
+        // Only off Windows (Windows refuses first): Linux's rule.
+        Err(InterfaceRefusal::Invalid(_)) => {
+            Err("Not a valid interface name: 1 to 15 characters, with no spaces, / or :.".into())
         }
     }
 }

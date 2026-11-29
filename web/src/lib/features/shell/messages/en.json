@@ -30,6 +30,8 @@
 	"shell_status_crawling": "Working",
 	"shell_status_idle": "Ready",
 	"shell_status_paused": "Paused",
+	"shell_status_vpn_down": "VPN down",
+	"shell_status_vpn_down_help": "Crawling stopped to keep your traffic on the VPN. It resumes on its own when the VPN is back.",
 	"shell_status_rebuilding": "Rebuilding index",
 	"shell_status_failed": "Index rebuild failed",
 	"shell_status_starting": "Starting",

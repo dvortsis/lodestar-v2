@@ -300,26 +300,64 @@ impl Dht {
 
     /// [`crawl_interface`](Self::crawl_interface) as it reads on Windows
     /// (`windows`) or elsewhere, so both are tested everywhere.
+    ///
+    /// The value may have been saved in the app (`crawler.interface`,
+    /// kept even when invalid so the start fails on it), so each refusal
+    /// says how to reset that too.
     fn crawl_interface_on(&self, windows: bool) -> Result<Option<Interface>, ConfigError> {
-        let iface = match self.interface.as_deref() {
-            None | Some("") => return Ok(None),
-            Some(_) if windows => return Err(windows_refused()),
-            Some(name) => {
-                Interface::parse(name).map_err(|e| ConfigError(format!("dht.interface: {e}")))?
+        let refused = |why: String| ConfigError(format!("{why}{RESET_SAVED_INTERFACE}"));
+        let iface = match crawl_interface_name(self.interface.as_deref(), windows) {
+            Ok(None) => return Ok(None),
+            Ok(Some(iface)) => iface,
+            Err(InterfaceRefusal::Windows) => return Err(refused(windows_refused())),
+            Err(InterfaceRefusal::Invalid(e)) => {
+                return Err(refused(format!("dht.interface: {e}")));
             }
         };
-        // A specific `dht.bind` address may belong to another interface
-        // (Linux would then send through the VPN with that address), and
-        // Windows binds the interface's own address anyway.
-        if self.bind.iter().any(|a| !a.ip().is_unspecified()) {
-            return Err(ConfigError(
-                "dht.interface: dht.bind must use the unspecified address (0.0.0.0 or [::]) \
-                 with an interface; the interface's own address is used"
-                    .into(),
-            ));
+        if !bind_allows_interface(&self.bind) {
+            return Err(refused(format!("dht.interface: {BIND_WITH_INTERFACE}")));
         }
         Ok(Some(iface))
     }
+}
+
+/// Why a crawl interface name is refused ([`crawl_interface_name`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InterfaceRefusal {
+    /// Windows, until X-vpn-bind-win ([`windows_refused`]).
+    Windows,
+    /// Not a valid name on this platform ([`Interface::parse`]).
+    Invalid(lodestar_network_policy::iface::InvalidName),
+}
+
+/// X-vpn-bind: the one rule for a crawl interface name, as `config.toml`'s
+/// load and the Settings field (`crawler.interface`) both apply it. Unset
+/// or empty is any route; on Windows (`windows`) any other value is
+/// refused; elsewhere it must pass [`Interface::parse`].
+pub fn crawl_interface_name(
+    name: Option<&str>,
+    windows: bool,
+) -> Result<Option<Interface>, InterfaceRefusal> {
+    match name {
+        None | Some("") => Ok(None),
+        Some(_) if windows => Err(InterfaceRefusal::Windows),
+        Some(name) => Interface::parse(name)
+            .map(Some)
+            .map_err(InterfaceRefusal::Invalid),
+    }
+}
+
+/// Why a specific `dht.bind` address can't go with an interface: it may
+/// belong to another interface (Linux would then send through the VPN
+/// with that address), and Windows binds the interface's own address
+/// anyway.
+pub const BIND_WITH_INTERFACE: &str = "dht.bind must use the unspecified address (0.0.0.0 or \
+     [::]) with an interface; the interface's own address is used";
+
+/// Whether every `dht.bind` address may go with a crawl interface: only
+/// the unspecified ones may.
+pub fn bind_allows_interface(bind: &[SocketAddr]) -> bool {
+    bind.iter().all(|a| a.ip().is_unspecified())
 }
 
 /// X-vpn-bind: a crawl interface is refused on Windows until
@@ -327,13 +365,16 @@ impl Dht {
 /// send path open, and closing it (`IP_UNICAST_IF`) needs `unsafe`, which
 /// the workspace forbids; the owner decides. Nothing may run with the
 /// setting there meanwhile (fail closed).
-fn windows_refused() -> ConfigError {
-    ConfigError(
-        "dht.interface isn't supported on Windows yet (pending X-vpn-bind-win): \
-         remove it from config.toml, or run Lodestar where its whole network is the VPN"
-            .into(),
-    )
+fn windows_refused() -> String {
+    "dht.interface isn't supported on Windows yet (pending X-vpn-bind-win): \
+     remove it from config.toml, or run Lodestar where its whole network is the VPN"
+        .into()
 }
+
+/// Appended to every start refusal of the crawl interface: the value may
+/// be the one saved in the app.
+const RESET_SAVED_INTERFACE: &str = " (if it was saved in the app as the VPN interface, \
+     `lodestar settings reset crawler.interface` removes it)";
 
 /// The crawler switches' effective values (X-dht-switch-identity), one per
 /// `[dht]` switch, in a fixed order with names from code. The serving

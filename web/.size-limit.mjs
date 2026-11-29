@@ -1562,7 +1562,9 @@ export default [
 	// X-session-draft-keep (runner §2.26): 45 → 45.5 KB, measured 45.45, for the same safety code.
 	// UP-2 (runner §2.26): 32.44 → 32.55 KB, measured 32,542 B, for the Add torrent files registry
 	// entry and the watch section's group heading.
-	routeEntry('Settings section (own JS + CSS)', settingsSectionView, '32.55 KB'),
+	// X-vpn-bind-ui (runner §2.26): 32.55 → 33.14 KB, measured 33,132 B: the VPN interface field's
+	// label, help, set note and keywords (en and zh) and the shared SettingField's set note.
+	routeEntry('Settings section (own JS + CSS)', settingsSectionView, '33.14 KB'),
 	// The engine's on-demand code on a Settings screen, still gated: 34.34 KB with S-settings-1's
 	// screen (limit = measured + 10%). The production screen now uses it: missing chunks fail.
 	entry('Settings controls (on demand)', settingsLazy, '38 KB'),
@@ -1576,7 +1578,8 @@ export default [
 	// hashes; the names are measurement-only, their offset is −18 to +32 B.
 	// UP-2 (runner §2.26): 4.26 → 4.8 KB, measured 4,798 B, for the watch section's labels and group
 	// heading in en and zh.
-	entry('Settings messages (on demand)', settingsMessagesLazy, '4.8 KB'),
+	// X-vpn-bind-ui (runner §2.26): 4.8 → 5.3 KB, measured 5,299 B: the VPN interface field's strings.
+	entry('Settings messages (on demand)', settingsMessagesLazy, '5.3 KB'),
 	entry('Settings connection messages (on demand)', settingsConnectionMaps, '4.3 KB'),
 	entry('Settings connection screens (on demand)', settingsConnectionsLazy, '14.2 KB'),
 	// Security's password dialog, lock-out banner and navigation icon: measured + 10%.
@@ -1632,7 +1635,9 @@ export default [
 	entry('Settings logging files and preview (on demand)', settingsLoggingFilesLazy, '10.8 KB'),
 	// UP-2 (runner §2.26): Add torrent files' watch part (its form and the engine), loaded after the
 	// upload part paints; measured 25,216 B, limit rounded up to the next 0.01 KB.
-	entry('Settings upload watch part (on demand)', settingsUploadWatchLazy, '25.22 KB'),
+	// X-vpn-bind-ui (runner §2.26): 25.22 → 25.33 KB, measured 25,327 B: the shared SettingField's
+	// set note (a field's `set_note` message while it holds a value).
+	entry('Settings upload watch part (on demand)', settingsUploadWatchLazy, '25.33 KB'),
 	// Each hand-built screen's first view (the route without the form, plus its body), against the
 	// 45 KB route cap (§10.1).
 	// A new registry entry adds ≈ 65–85 B to every one of these and to "Settings section" (its
@@ -1681,6 +1686,10 @@ export default [
 	// main came in (runner, 2026-11-27): Companions 33 → 33.08 (33,074 B).
 	// UP-2 (runner §2.26): 27.42 → 27.68 KB, measured 27,679 B (+259 B): the two final states
 	// (proxy_too_large, turned_away), their messages and the Retry hold.
+	// X-vpn-bind-ui (runner §2.26): the shared SettingField's set note, +106 to +112 B each, measured
+	// and rounded up to the next 0.01 KB: Notifications 45.87 → 45.99 (45,982 B), Insights 45.67 →
+	// 45.78 (45,775 B), Language 45.43 → 45.54 (45,539 B), Logging 45.06 → 45.17 (45,169 B),
+	// Integrations 45.04 → 45.15 (45,150 B).
 	...settingsHandBuilt.map(({ name, files }) =>
 		entry(
 			`Settings ${name} (first view)`,
@@ -1696,15 +1705,15 @@ export default [
 							: name === 'SourcesScreen'
 								? '34.23 KB'
 								: name === 'NotificationsScreen'
-									? '45.87 KB'
+									? '45.99 KB'
 									: name === 'InsightsScreen'
-										? '45.67 KB'
+										? '45.78 KB'
 										: name === 'LanguageScreen'
-											? '45.43 KB'
+											? '45.54 KB'
 											: name === 'LoggingScreen'
-												? '45.06 KB'
+												? '45.17 KB'
 												: name === 'IntegrationsScreen'
-													? '45.04 KB'
+													? '45.15 KB'
 													: name === 'UploadScreen'
 														? '27.68 KB'
 														: '45 KB'
@@ -1852,6 +1861,7 @@ export default [
 	// UX-start (runner §2.26): 44.09 -> 44.224 KB, measured 44,195 B (one trim round, compacting pillState's branches, saved nothing): shell/status.ts, which this chunk carries, gained the "warming up" branch and the found/stored fields.
 	// X-zero-rescue (runner §2.26): 44,224 → 44,416 B, measured 44,377 B (+153 B), rounded up to 64 B: the panel's lazy mount of the rescue chunk and the hint it hides. The rescue itself is its own entry below.
 	// X-row-rail (runner §2.26, 2026-11-28): 44,416 → 44,672 B, measured 44,634 B (+0.22 kB, ceiling 45.0 kB): the row's badges.ts, +N chip, badge buttons and seeders words.
+	// X-vpn-bind-ui: pillState's vpn_down branch in shell/status.ts (+14 B) fits under it: 44,648 B measured with X-row-rail merged.
 	entry('Search results (lazy)', resultsFirst, '44672 B'),
 	// X-shell-home (runner r14): measured 2.704 KB (the chunk, with the modules only it reaches), rounded up to 0.01 KB. The home loads on the results path too (the page's Promise.all), so every entry that loads after the results counts it as already loaded.
 	// runner §2.26 (X-hidden-count): 2.71 → 2.72 KB, measured 2,717 B: "Search {count} searchable
@@ -2029,7 +2039,9 @@ export default [
 		// X-insights-story-stages (runner §2.26, flagged to the owner §2.19): 40.66 → 41.12 KB, the one-reading
 		// sentence (~145 B), the auto-fit KPI row (~140 B), the Harvested time-base line and, after the
 		// review, the row's shrink to 9.5 rem and the harvested chart's own time base (~61 B together).
-		'30.85 KB'
+		// X-vpn-bind-ui (runner §2.26): 30.85 → 30.86 KB, measured 30,856 B: shared-chunk drift from the
+		// overview's VPN-down line.
+		'30.86 KB'
 	),
 	// X-insights-story-stages (runner §2.26): the overview's first view, `/insights`: its own JS and CSS,
 	// the panels that mount after first paint included. uPlot, the print layout (loaded after mount) and
@@ -2039,7 +2051,10 @@ export default [
 	routeEntry(
 		'Insights overview (own JS + CSS)',
 		own('/insights', { onDemand: [/uplot/i, /insights\/print\/PrintReport/, /privacy\/door/] }),
-		'48.512 KB'
+		// X-vpn-bind-ui (runner §2.26): 48.512 → 49.11 KB, measured 49,103 B: the VPN-down line and its
+		// six plain reasons (en and zh) and `vpn.ts`. Then 49.11 → 49.25 KB (flagged), measured 49,244 B:
+		// the VPN-down health sentence and stale banner (en and zh) and the hold-aware refetch.
+		'49.25 KB'
 	),
 	entry(
 		'Insights stage charts (uPlot, on demand)',
@@ -2060,7 +2075,8 @@ export default [
 	// SettingsForm, so it carries that code too, until X-settings-leave-guard-split.
 	// UX-start: 54.4 -> 55.488 KB, measured 55,446 B: the live counts (LiveCounts and the events client they
 	// read) load with the steps after "How it works".
-	entry('Wizard steps (on demand)', wizardLazy, '55.488 KB'),
+	// X-vpn-bind-ui (runner §2.26): 55.488 → 55.55 KB, measured 55,542 B: the shared SettingField's set note.
+	entry('Wizard steps (on demand)', wizardLazy, '55.55 KB'),
 	// S-blocklists: the wizard's blocklist step, measured separately so the limit above stays.
 	entry('Blocklist wizard step (on demand)', blocklistStepLazy, '8.3 KB')
 	// Placeholders for later slices. Fill `path` from the manifest when the chunk exists:

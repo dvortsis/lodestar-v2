@@ -18,7 +18,7 @@
 	import { controlOf, lazyOf } from './controls.svelte';
 	import { lazyPart } from './lazy.svelte';
 	import { loadEdit, loadedEdit, loadedPreview, type SettingsForm } from './form.svelte';
-	import { fieldHelp, fieldLabel } from './messages';
+	import { fieldHelp, fieldLabel, fieldSetNote } from './messages';
 	import { fieldAnchor } from './schema';
 	import type { FieldKey } from './types';
 	import { widgetFor } from './widgets';
@@ -34,7 +34,10 @@
 	const f = $derived(form.field(key));
 	const spec = $derived(f.spec);
 	const label = $derived(fieldLabel(spec));
-	const help = $derived(fieldHelp(spec));
+	// The set note (what a setting doesn't cover) joins the help while it holds a value, so it's
+	// read with the control like the rest of the help.
+	const setNote = $derived(fieldSetNote(key, f.value));
+	const help = $derived(setNote ? `${fieldHelp(spec) ?? ''} ${setNote}`.trim() : fieldHelp(spec));
 	const choice = $derived(widgetFor(spec));
 	// A toggle carries its own label (the `Toggle` primitive); the header keeps marker and menu.
 	const ownLabel = $derived('builtin' in choice && choice.builtin === 'toggle');

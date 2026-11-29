@@ -93,3 +93,13 @@ export function fieldHelp(spec: FieldSpec): string | undefined {
 		warnOnce(spec.helpKey, `no message for ${spec.helpKey}`);
 	return text;
 }
+
+/**
+ * A note shown under a field only while it holds a value (not empty, not off): the message
+ * `settings.<section>.<field>.set_note`, when the section has one (`crawler.interface` says
+ * what its setting doesn't cover). Undefined otherwise.
+ */
+export function fieldSetNote(key: string, value: unknown): string | undefined {
+	if (value === undefined || value === null || value === '' || value === false) return undefined;
+	return settingText(`settings.${key}.set_note`);
+}
