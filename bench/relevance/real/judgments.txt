@@ -1,0 +1,384 @@
+# Graded judgments for the real-name relevance set (bench/README.md,
+# "Relevance"). The grammar and grades are the synthetic set's
+# (bench/relevance/judgments.txt):
+#   3  exactly what the query asks
+#   2  a right answer (another good release of it)
+#   1  related, acceptable further down
+#   0  judged not relevant (the same as unjudged)
+#   x  must never be shown (here only a negated word)
+#
+# Judgments describe the ideal ranking, not today's, and were written
+# before the ranker was run on this corpus. Real names glue words
+# together (archlinux, ElephantsDream, Win for Windows) and leave words
+# out (no "wikipedia" in a dump's name), so some queries score below 1
+# until search learns those cases.
+
+# ---- Debian: versions, editions, architectures, a negation ------------------
+? debian
+= Any current Debian image is the answer; Debian 11 is the older release.
+3 deb12-net deb12-dvd deb12-gnome deb12-kde deb12-arm
+2 deb11-net deb11-dvd
+
+? debian 12 netinst
+= The amd64 netinst is the usual pick; arm64 is the same image for another machine.
+3 deb12-net
+2 deb12-arm
+1 deb12-dvd deb11-net
+
+? debian 12 arm64
+= Only one Debian 12 image is for arm64.
+3 deb12-arm
+1 deb12-net deb12-dvd
+
+? debian live gnome
+= The GNOME live image; the KDE live image is the nearest other choice.
+3 deb12-gnome
+1 deb12-kde
+
+? debian 11
+= Both Debian 11 images; Debian 12 is a different release.
+3 deb11-net deb11-dvd
+
+? debian -netinst
+= Every Debian image except the netinst ones, current release first.
+3 deb12-dvd deb12-gnome deb12-kde
+2 deb11-dvd
+x deb12-net deb12-arm deb11-net
+
+# ---- Ubuntu and its flavours ------------------------------------------------
+? ubuntu 24.04
+= Ubuntu 24.04 desktop and server; arm64 and the flavours are related.
+3 ub2404-desk ub2404-srv
+2 ub2404-arm
+1 kub2404 xub2404
+
+? ubuntu 24.04 server
+= The amd64 live server first; the arm64 one is the same release for another machine.
+3 ub2404-srv
+2 ub2404-arm
+1 ub2204-srv
+
+? ubuntu server arm64
+= Only one server image is for arm64.
+3 ub2404-arm
+1 ub2404-srv ub2204-srv
+
+? ubuntu 22.04 desktop
+= The 22.04 desktop; its server image and the newer desktop are related.
+3 ub2204-desk
+1 ub2204-srv ub2404-desk
+
+? ubuntu -server
+= Desktop images only; no server image may appear.
+3 ub2404-desk ub2410-desk ub2204-desk
+1 kub2404 xub2404
+x ub2404-srv ub2404-arm ub2204-srv
+
+? kubuntu
+= The KDE flavour; plain Ubuntu and Xubuntu are related desktops.
+3 kub2404
+1 ub2404-desk xub2404
+
+? xubuntu 24.04
+= The Xfce flavour of 24.04.
+3 xub2404
+1 kub2404 ub2404-desk
+
+# ---- Fedora -----------------------------------------------------------------
+? fedora workstation 41
+= Workstation 41; Workstation 40 is the previous release of it.
+3 fed41-ws
+2 fed40-ws
+1 fed41-kde fed41-srv
+
+? fedora kde
+= The KDE spin.
+3 fed41-kde
+1 fed41-ws
+
+? fedora server
+= The server DVD.
+3 fed41-srv
+1 fed41-ws
+
+# ---- Other Linux distributions ----------------------------------------------
+? arch linux
+= The Arch ISO, whose name glues the two words into archlinux.
+3 arch
+
+? linux mint 22 xfce
+= Mint 22 Xfce; its other editions are related. The name glues the first two words.
+3 mint22-xfce
+1 mint22-cin mint22-mate
+
+? linuxmint cinnamon
+= The current Cinnamon edition first, then 21.3 and LMDE's Cinnamon.
+3 mint22-cin
+2 mint213-cin
+1 lmde6 mint22-xfce mint22-mate
+
+? lmde
+= Linux Mint Debian Edition; Mint's own Cinnamon images are related.
+3 lmde6
+1 mint22-cin mint213-cin
+
+? opensuse tumbleweed
+= Tumbleweed; Leap is the other openSUSE.
+3 suse-tw
+1 suse-leap
+
+? rocky 9.5 minimal
+= The minimal image; the DVD is the full one; AlmaLinux's minimal is the twin distribution.
+3 rocky-min
+2 rocky-dvd
+1 alma-min
+
+? almalinux dvd
+= The AlmaLinux DVD; its minimal image and Rocky's DVD are related.
+3 alma-dvd
+1 alma-min rocky-dvd
+
+? alpine extended
+= The extended image; standard is the smaller one.
+3 alpine-ext
+1 alpine-std
+
+? kali linux live
+= The live image; the installer is another good image of the same release.
+3 kali-live
+2 kali-inst
+
+? tails
+= Both Tails images, USB and ISO.
+3 tails-img tails-iso
+
+# ---- BSD systems ------------------------------------------------------------
+? freebsd 14.1
+= The 14.1 amd64 images first; its arm64 image, then 13.4.
+3 fbsd141-dvd fbsd141-disc
+2 fbsd141-arm
+1 fbsd134-disc
+
+? freebsd arm64
+= The aarch64 memstick is the only arm64 FreeBSD image.
+3 fbsd141-arm
+1 fbsd141-dvd fbsd141-disc
+
+? netbsd
+= The NetBSD image.
+3 netbsd10
+
+# ---- Free software ----------------------------------------------------------
+? blender
+= The Blender program, any platform; the open movies don't carry its name.
+3 blend-lin blend-win blend-mac
+
+? blender 4.2 linux
+= The Linux tarball; the Windows and macOS builds are the same release.
+3 blend-lin
+1 blend-win blend-mac
+
+? libreoffice 24.8
+= Both installers; the help pack is an add-on.
+3 lo-win lo-deb
+1 lo-help
+
+? libreoffice -helppack
+= The installers without the help pack.
+3 lo-win lo-deb
+x lo-help
+
+? gimp
+= The GIMP installer.
+3 gimp-win
+
+? vlc 3.0.21
+= The Windows build; the source tarball is the same release.
+3 vlc-win
+2 vlc-src
+
+? krita
+= The Krita installer.
+3 krita-win
+
+# ---- Blender open movies ----------------------------------------------------
+? big buck bunny
+= The film in a watchable copy; the 4K copy's name is only bbb_sunflower.
+3 bbb-1080 bbb-wt bbb-4k
+2 bbb-720
+
+? big buck bunny 1080p
+= The 1080p file; the other copies are the same film.
+3 bbb-1080
+1 bbb-wt bbb-720 bbb-4k
+
+? sintel
+= The film first, at any resolution; the trailer and soundtrack after.
+3 sintel-1080 sintel-4k sintel-720
+1 sintel-tr sintel-ost
+
+? sintel 4k
+= Only one copy is 4K.
+3 sintel-4k
+1 sintel-1080 sintel-720
+
+? sintel soundtrack
+= The soundtrack album; the film is related.
+3 sintel-ost
+1 sintel-1080
+
+? sintel -trailer
+= The film without its trailer.
+3 sintel-1080 sintel-4k sintel-720
+1 sintel-ost
+x sintel-tr
+
+? tears of steel
+= The film; the 720p copy is a lesser copy of it.
+3 tos-1080 tos-wt
+2 tos-720
+
+? elephants dream
+= Both copies; the archive folder glues the words into ElephantsDream.
+3 ed-dir ed-mp4
+
+? cosmos laundromat
+= The film.
+3 cosmos
+
+? sprite fright
+= The film.
+3 sprite
+
+? spring 1080p
+= Blender's Spring; no other torrent is called spring.
+3 spring
+
+# ---- Public-domain films: ambiguous titles ----------------------------------
+? nosferatu
+= The 1922 film.
+3 nosf
+
+? metropolis 1927
+= Fritz Lang's film; the year rules out anything else called metropolis.
+3 metro
+
+? the general 1926
+= Keaton's film; "general" alone is a common word.
+3 general
+
+? cabinet of dr caligari
+= The 1920 film.
+3 caligari
+
+? voyage dans la lune
+= Méliès' film under its French title.
+3 trip
+
+? great train robbery
+= The 1903 film.
+3 train
+
+? nanook of the north
+= The 1922 documentary.
+3 nanook
+
+# ---- Books against their audiobooks -----------------------------------------
+? pride and prejudice
+= The book first; the LibriVox reading is another good copy of the work.
+3 pp-book
+2 pp-lv
+
+? pride and prejudice librivox
+= The LibriVox reading; the book is related.
+3 pp-lv
+1 pp-book
+
+? pride and prejudice audiobook
+= The LibriVox reading, though its name says librivox, not audiobook.
+3 pp-lv
+1 pp-book
+
+? frankenstein
+= The novel first, then its reading.
+3 frank-book
+2 frank-lv
+
+? dracula bram stoker
+= The novel first; the reading's folder lacks the author.
+3 drac-book
+2 drac-lv
+
+? sherlock holmes
+= The Adventures, as a book and a reading; the Hound is another Holmes book.
+3 holmes-book
+2 holmes-lv
+1 hound-book
+
+? arthur conan doyle
+= Both Doyle books; the reading's folder lacks his name.
+3 holmes-book hound-book
+1 holmes-lv
+
+? h g wells
+= Both Wells novels.
+3 time-book wotw-book
+
+? war of the worlds
+= The novel.
+3 wotw-book
+
+? moby dick
+= The novel.
+3 moby-book
+
+? alice in wonderland
+= The first Alice book; Through the Looking-Glass is its sequel.
+3 alice-book
+1 glass-book
+
+? lewis carroll
+= Both Alice books.
+3 alice-book glass-book
+
+? jules verne
+= The one Verne novel.
+3 leagues-book
+
+# ---- CC0 music --------------------------------------------------------------
+? goldberg variations
+= The FLAC album first, then the MP3; the Well-Tempered Clavier is the same player's other Bach.
+3 goldberg
+2 goldberg-mp3
+1 wtc
+
+? goldberg variations flac
+= Only one Goldberg album is FLAC.
+3 goldberg
+1 goldberg-mp3
+
+? well tempered clavier
+= The album; the Goldberg albums are related.
+3 wtc
+1 goldberg goldberg-mp3
+
+# ---- Open data --------------------------------------------------------------
+? enwiki
+= The English article dump; its index is related.
+3 enwiki
+1 enwiki-idx
+
+? wikipedia dump
+= The article dumps, though no dump's name says wikipedia.
+3 enwiki dewiki
+1 enwiki-idx enwikt
+
+? planet osm pbf
+= The PBF planet; the bz2 planet and the extract are related.
+3 osm-pbf
+1 osm-bz2 osm-de
+
+? germany osm
+= The Germany extract; the planet holds it too.
+3 osm-de
+1 osm-pbf

@@ -431,6 +431,8 @@ jobs:
       # NDCG@10 on the judgment set against bench/relevance/baseline.txt
       # (tolerance 0.001), plus no hidden or negated torrent in any result.
       - run: cargo run --release -p lodestar-bench --bin relevance -- --gate
+      # The real-name set (M8-REL-2) against bench/relevance/real/baseline.txt.
+      - run: cargo run --release -p lodestar-bench --bin relevance -- --dir bench/relevance/real --gate
 
   filter-budget:
     name: filter budget (§20.8)
