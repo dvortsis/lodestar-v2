@@ -1006,9 +1006,8 @@ impl Supervisor {
                 notices.push("bad_overlay".into());
                 return;
             }
-            // Compared from below the running version, the target's own
-            // signer must be current.
-            Ok(v) if from != *running && overlay::signer_revoked(&self.bin, &v.overlay) => {
+            // The target's own signer must be current.
+            Ok(v) if overlay::signer_revoked(&self.bin, &v.overlay) => {
                 say!("{to} is signed by a key the trust state revokes; staying on {running}");
                 return;
             }

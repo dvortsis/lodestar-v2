@@ -103,17 +103,10 @@ pub fn listed_by(build: &str, channel: lodestar_update::Channel) -> bool {
     )
 }
 
-/// `embedded` for a check of `channel`: its build time counts only where
-/// that channel's manifests list this build (a build on another channel
-/// may be newer than every one of them).
-pub fn floor_for(
-    embedded: lodestar_update::Embedded,
-    channel: lodestar_update::Channel,
-) -> lodestar_update::Embedded {
-    floor_for_build(env!("LODESTAR_BUILD_CHANNEL"), embedded, channel)
-}
-
-/// [`floor_for`] for a build on channel `build`.
+/// `embedded` for a check of `channel` by a build on channel `build`
+/// (`LODESTAR_BUILD_CHANNEL`): its build time counts only where that
+/// channel's manifests list the build (one on another channel may be newer
+/// than every one of them).
 pub fn floor_for_build(
     build: &str,
     embedded: lodestar_update::Embedded,
@@ -209,6 +202,7 @@ pub fn start(
             kind: win::detect(&win::signals(&config.data_dir)),
             target: lodestar_update::Target::from_triple(env!("LODESTAR_BUILD_TARGET")),
             db: config.db_path(),
+            build_channel: env!("LODESTAR_BUILD_CHANNEL").to_string(),
             checked_data: crate::windows::service::same_dir(
                 &config.data_dir,
                 &crate::windows::service::default_data_dir(std::env::var("ProgramData").ok()),
@@ -253,7 +247,8 @@ pub fn start(
                 .unwrap_or_else(build_version),
             supervised: child.is_some_and(|c| c.supervised),
             notices: hint.map(|h| h.notices.clone()).unwrap_or_default(),
-            // Only from the supervisor named in the hint.
+            build_channel: env!("LODESTAR_BUILD_CHANNEL").to_string(),
+            // Read when this process is the supervised child the hint names.
             image_schema: hint
                 .filter(|_| child.is_some_and(|c| c.supervised))
                 .and_then(|h| {
@@ -309,11 +304,12 @@ mod tests {
         let e = lodestar_update::testing::TestTrust::default()
             .embedded(vec![])
             .built_at(100);
-        let kept = Channel::ALL
-            .into_iter()
-            .filter(|c| floor_for(e.clone(), *c).built == 100)
-            .collect::<Vec<_>>();
-        let build = env!("LODESTAR_BUILD_CHANNEL");
-        assert_eq!(kept, listed(build));
+        for build in ["stable", "beta", "nightly", "dev"] {
+            let kept = Channel::ALL
+                .into_iter()
+                .filter(|c| floor_for_build(build, e.clone(), *c).built == 100)
+                .collect::<Vec<_>>();
+            assert_eq!(kept, listed(build), "{build}");
+        }
     }
 }

@@ -113,7 +113,7 @@ pub struct Context {
     pub now: u64,
     pub embedded: Embedded,
     /// This build's channel (`LODESTAR_BUILD_CHANNEL`): its build time
-    /// counts only on the channels that list it (`floor_for`).
+    /// counts only on the channels that list it (`floor_for_build`).
     pub build_channel: String,
     pub lock_wait: Duration,
 }
@@ -2422,9 +2422,9 @@ mod tests {
     }
 
     /// The helper holds the high-water mark at least at this build's own
-    /// time on a channel that lists this build (`floor_for_build`): a
-    /// manifest dated before it is refused there; elsewhere it's judged by
-    /// the stored marks alone.
+    /// time less a day, above a lower stored mark, on a channel that lists
+    /// this build (`floor_for_build`): a manifest dated between the two is
+    /// refused there; elsewhere the stored mark alone judges it.
     #[test]
     fn the_helper_holds_the_mark_at_the_build_time() {
         for (build, refuses) in [("stable", true), ("beta", false), ("dev", false)] {
@@ -2436,6 +2436,17 @@ mod tests {
                 .clone()
                 .built_at(NOW - 60 + lodestar_update::DAY);
             env.ctx.build_channel = build.into();
+            // The helper's own stored mark, below the manifest.
+            let mut stored = lodestar_update::TrustState::default();
+            let m = stored.channels.entry(Channel::Stable).or_default();
+            m.hwm_ts = NOW - 7_200;
+            m.hwm_sha256 = Some(lodestar_update::Sha256::of(b"an earlier manifest"));
+            std::fs::create_dir_all(&env.ctx.staging.dir).unwrap();
+            std::fs::write(
+                env.ctx.staging.dir.join(trust_file::FILE),
+                stored.to_bytes().unwrap(),
+            )
+            .unwrap();
             let older = env.envelope(Channel::Stable, NOW - 3600, "0.7.0", MSI);
             env.leave("0.7.0", Channel::Stable, &older, MSI);
             let fake = Fake::default();

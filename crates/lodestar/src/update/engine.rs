@@ -259,6 +259,9 @@ pub struct Context {
     /// The newest store schema the image opens (the hint's); `None` when
     /// it doesn't say.
     pub image_schema: Option<i64>,
+    /// This build's channel (`LODESTAR_BUILD_CHANNEL`): its build time
+    /// counts only on the channels that list it (`floor_for_build`).
+    pub build_channel: String,
     /// `CARGO_PKG_REPOSITORY`.
     pub repository: String,
     /// The store, whose size a release that migrates needs free again
@@ -854,7 +857,7 @@ impl Engine {
         save: bool,
     ) -> Result<Verified, &'static str> {
         let embedded = (self.inner.keys)().map_err(lodestar_update::Error::code)?;
-        let embedded = super::floor_for(embedded, channel);
+        let embedded = super::floor_for_build(&self.inner.ctx.build_channel, embedded, channel);
         let now = (self.inner.clock)();
         let bin = bin.clone();
         let ctx = &self.inner.ctx;
@@ -1896,6 +1899,8 @@ mod tests {
         "https://github.com/dvortsis/lodestar-v2/releases/download/update-manifest/stable.json";
 
     struct Env {
+        /// The test keys' build time (0 unless a test sets it).
+        built: Arc<std::sync::atomic::AtomicU64>,
         dir: tempfile::TempDir,
         fake: Arc<Fake>,
         trust: Arc<TestTrust>,
@@ -1997,6 +2002,8 @@ mod tests {
         let sink = events.clone();
         let keys = trust.clone();
         let overlay_keys = trust.clone();
+        let built = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let built_at = built.clone();
         let clock = Arc::new(std::sync::atomic::AtomicI64::new(NOW));
         let time = clock.clone();
         let passes: Hook = Arc::new(|_| Ok(()));
@@ -2052,6 +2059,7 @@ mod tests {
             supervised,
             notices: vec![],
             image_schema: None,
+            build_channel: "dev".into(),
             repository: "https://github.com/dvortsis/lodestar-v2".into(),
             db: dir.path().join("lodestar.db"),
             dev: false,
@@ -2065,7 +2073,11 @@ mod tests {
             (jiff::tz::TimeZone::UTC, "UTC".into()),
             Seams {
                 clock: Box::new(move || time.load(std::sync::atomic::Ordering::Relaxed)),
-                keys: Box::new(move || Ok(keys.embedded(vec![]))),
+                keys: Box::new(move || {
+                    Ok(keys
+                        .embedded(vec![])
+                        .built_at(built_at.load(std::sync::atomic::Ordering::Relaxed)))
+                }),
                 fault: Box::new(move |step| {
                     let f = lock(&hook).clone();
                     f(step)
@@ -2090,6 +2102,7 @@ mod tests {
             on_verify,
             restart_requested,
             engine,
+            built,
         }
     }
 
@@ -3229,47 +3242,126 @@ mod tests {
         }
     }
 
-    /// A running overlay whose signer is revoked (here, by the
-    /// supervisor's hint) shows `revoked_key`, and when the store is at a
-    /// schema the image opens, a current release newer than the image is
-    /// offered and Install now takes it. A store newer than the image
-    /// opens, or an image that doesn't say, keeps the running version as
-    /// the baseline: a release that might not open the store is never
-    /// offered.
-    #[tokio::test]
-    async fn a_revoked_running_overlay_is_offered_a_current_release() {
-        let latest = lodestar_store::latest_schema_version();
-        let revoked = |schema: Option<i64>| {
-            move |c: &mut Context| {
-                c.running = Version::new(0, 9, 0);
-                c.notices = vec!["revoked_key".into()];
-                c.image_schema = schema;
-            }
-        };
-        let offered = |e: &Env| {
-            let s = e.engine.status();
-            assert!(s.running.revoked_key);
-            assert!(s.notices.contains(&"revoked_key".to_string()));
-            s.releases
-                .into_iter()
-                .map(|r| r.version)
-                .collect::<Vec<_>>()
-        };
-        let six = Version::new(0, 6, 0);
+    /// Where a rotation away from the running overlay's signer is known
+    /// from.
+    #[derive(Debug, Clone, Copy)]
+    enum Source {
+        /// The supervisor's start (its hint).
+        Hint,
+        /// `trust.json`.
+        TrustFile,
+        /// The running overlay's own manifest statements.
+        Own,
+        /// Another installed overlay's manifest statements.
+        Other,
+        /// The checked manifest's statements.
+        Checked,
+    }
 
-        let e = env_edit(Mode::Notify, None, true, revoked(Some(latest)));
-        e.serve(NOW - 100, "0.6.0", None);
-        e.engine.run_check().await.unwrap();
-        assert_eq!(offered(&e), ["0.6.0"]);
-        assert!(e.engine.may_install(&six, false).is_ok());
+    const SOURCES: [Source; 5] = [
+        Source::Hint,
+        Source::TrustFile,
+        Source::Own,
+        Source::Other,
+        Source::Checked,
+    ];
 
-        // Not revoked, the same release isn't a candidate.
+    /// An installed overlay `version`, signed by `key` with `statements`,
+    /// as the supervisor verifies it.
+    fn install_overlay(
+        e: &Env,
+        version: &str,
+        key: &lodestar_update::testing::TestKey,
+        statements: &[lodestar_update::SignedStatement],
+    ) {
+        let bin = Bin::open(&e.data).unwrap();
+        let dir = bin.overlay(&Version::parse(version).unwrap());
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut m = manifest(Channel::Stable, (NOW - 1_000) as u64, version, BINARY);
+        m["statements"] = serde_json::to_value(statements).unwrap();
+        let body = bytes(&m);
+        let signed = key.signed(&body);
+        std::fs::write(dir.join(super::super::overlay::MANIFEST), &body).unwrap();
+        std::fs::write(dir.join(super::super::overlay::SIGNATURE), &signed.minisig).unwrap();
+        std::fs::write(dir.join(super::super::overlay::BINARY), BINARY).unwrap();
+    }
+
+    /// An engine running overlay 0.9.0 (image 0.5.0, which opens up to
+    /// `image_schema`), whose signer `source` revokes (`revoked`) or, as a
+    /// control, whose signer is the current key; a current 0.6.0 served
+    /// and checked.
+    async fn running_overlay(source: Source, revoked: bool, image_schema: Option<i64>) -> Env {
+        use lodestar_update::Role;
+        use lodestar_update::testing::{TestKey, statement};
+        let k5 = TestKey::new(5);
         let e = env_edit(Mode::Notify, None, true, |c| {
             c.running = Version::new(0, 9, 0);
-            c.image_schema = Some(latest);
+            c.image_schema = image_schema;
+            if matches!(source, Source::Hint) && revoked {
+                c.notices = vec!["revoked_key".into()];
+            }
         });
-        e.serve(NOW - 100, "0.6.0", None);
+        let rot = statement(&e.trust.recovery, 1, Role::Release, &k5.public(), 1);
+        let rotated = || std::slice::from_ref(&rot);
+        if !revoked {
+            install_overlay(&e, "0.9.0", &k5, rotated());
+        } else {
+            match source {
+                Source::Hint => {}
+                Source::Own => install_overlay(&e, "0.9.0", &e.trust.release, rotated()),
+                _ => install_overlay(&e, "0.9.0", &e.trust.release, &[]),
+            }
+            match source {
+                Source::TrustFile => {
+                    let state = lodestar_update::TrustState::rebuild(
+                        &e.trust.embedded(vec![rot.clone()]),
+                        &[],
+                    )
+                    .unwrap();
+                    let bin = Bin::open(&e.data).unwrap();
+                    std::fs::write(bin.dir().join(trust_file::FILE), state.to_bytes().unwrap())
+                        .unwrap();
+                }
+                Source::Other => install_overlay(&e, "0.8.0", &k5, rotated()),
+                _ => {}
+            }
+        }
+        // The served manifest: signed by the key current for this source.
+        match (source, revoked) {
+            (Source::Hint, true) => e.serve(NOW - 100, "0.6.0", None),
+            // An overlay its own statements revoke gives no mark, so the
+            // manifest carries the chain, as every published one does.
+            (Source::Checked | Source::Own, true) => {
+                e.serve_with(NOW - 100, "0.6.0", Some(&k5), |m| {
+                    m["statements"] = serde_json::to_value(rotated()).unwrap();
+                })
+            }
+            _ => e.serve(NOW - 100, "0.6.0", Some(&k5)),
+        }
         e.engine.run_check().await.unwrap();
+        e
+    }
+
+    /// Whichever source revokes the running overlay's signer (the
+    /// supervisor's start, `trust.json`, its own statements, another
+    /// installed overlay's or the checked manifest's), the status shows
+    /// `revoked_key` and offers a current release newer than the image,
+    /// which Install now takes. Signed by the current key, it's neither
+    /// flagged nor offered anything below it.
+    #[tokio::test]
+    async fn a_revoked_running_overlay_is_flagged_and_offered_whichever_source() {
+        let latest = lodestar_store::latest_schema_version();
+        let six = Version::new(0, 6, 0);
+        for source in SOURCES {
+            let e = running_overlay(source, true, Some(latest)).await;
+            let s = e.engine.status();
+            assert!(s.running.revoked_key, "{source:?}");
+            assert!(s.notices.contains(&"revoked_key".to_string()), "{source:?}");
+            let offered: Vec<_> = s.releases.iter().map(|r| r.version.clone()).collect();
+            assert_eq!(offered, ["0.6.0"], "{source:?}");
+            assert!(e.engine.may_install(&six, false).is_ok(), "{source:?}");
+        }
+        let e = running_overlay(Source::TrustFile, false, Some(latest)).await;
         let s = e.engine.status();
         assert!(!s.running.revoked_key);
         assert!(s.releases.is_empty(), "{:?}", s.releases);
@@ -3277,75 +3369,44 @@ mod tests {
             e.engine.may_install(&six, false),
             Err(UpdatesError::InstallUnavailable("not_candidate"))
         );
-
-        // A store at a schema newer than the image opens, or an image that
-        // doesn't say what it opens: nothing below the running version.
-        for schema in [Some(latest - 1), None] {
-            let e = env_edit(Mode::Notify, None, true, revoked(schema));
-            drop(
-                lodestar_store::Store::open(
-                    e.dir.path().join("lodestar.db"),
-                    lodestar_store::StoreConfig::default(),
-                )
-                .unwrap(),
-            );
-            e.serve(NOW - 100, "0.6.0", None);
-            e.engine.run_check().await.unwrap();
-            assert!(offered(&e).is_empty(), "{schema:?}");
-            assert_eq!(
-                e.engine.may_install(&six, false),
-                Err(UpdatesError::InstallUnavailable("not_candidate"))
-            );
-        }
     }
 
-    /// A check against a `trust.json` that revokes the running overlay's
-    /// signer flags it: the status shows `revoked_key` and offers a current
-    /// release newer than the image for Install now. With the running
-    /// overlay signed by the current key, nothing is flagged.
+    /// Whichever source revokes the running overlay's signer, a store at a
+    /// schema newer than the image opens, or an image that doesn't say
+    /// what it opens, keeps the running version as the baseline: nothing
+    /// below it is offered.
     #[tokio::test]
-    async fn a_check_flags_a_running_overlay_the_trust_state_revokes() {
-        use lodestar_update::testing::{TestKey, statement};
-        use lodestar_update::{Role, TrustState};
+    async fn a_store_the_image_cant_open_keeps_the_running_baseline() {
         let latest = lodestar_store::latest_schema_version();
-        let k5 = TestKey::new(5);
-        for (signer_is_current, expect) in [(false, true), (true, false)] {
-            let e = env_edit(Mode::Notify, None, true, |c| {
-                c.running = Version::new(0, 9, 0);
-                c.image_schema = Some(latest);
-            });
-            let rotation = statement(&e.trust.recovery, 1, Role::Release, &k5.public(), 1);
-            let bin = Bin::open(&e.data).unwrap();
-            // The running overlay, verified as the supervisor verifies it.
-            let dir = bin.overlay(&Version::new(0, 9, 0));
-            std::fs::create_dir_all(&dir).unwrap();
-            let mut m = manifest(Channel::Stable, (NOW - 1_000) as u64, "0.9.0", BINARY);
-            if signer_is_current {
-                m["statements"] = serde_json::to_value(vec![rotation.clone()]).unwrap();
-            }
-            let body = bytes(&m);
-            let key = if signer_is_current {
-                &k5
-            } else {
-                &e.trust.release
-            };
-            let signed = key.signed(&body);
-            std::fs::write(dir.join(super::super::overlay::MANIFEST), &body).unwrap();
-            std::fs::write(dir.join(super::super::overlay::SIGNATURE), &signed.minisig).unwrap();
-            std::fs::write(dir.join(super::super::overlay::BINARY), BINARY).unwrap();
-            let state = TrustState::rebuild(&e.trust.embedded(vec![rotation]), &[]).unwrap();
-            std::fs::write(bin.dir().join(trust_file::FILE), state.to_bytes().unwrap()).unwrap();
-            e.serve(NOW - 100, "0.6.0", Some(&k5));
-            e.engine.run_check().await.unwrap();
-            let s = e.engine.status();
-            assert_eq!(s.running.revoked_key, expect, "{signer_is_current}");
-            assert_eq!(s.notices.contains(&"revoked_key".to_string()), expect);
-            let offered: Vec<_> = s.releases.iter().map(|r| r.version.clone()).collect();
-            if expect {
-                assert_eq!(offered, ["0.6.0"]);
-                assert!(e.engine.may_install(&Version::new(0, 6, 0), false).is_ok());
-            } else {
-                assert!(offered.is_empty(), "{offered:?}");
+        for source in SOURCES {
+            for schema in [Some(latest - 1), None] {
+                let dir = tempfile::tempdir().unwrap();
+                drop(
+                    lodestar_store::Store::open(
+                        dir.path().join("lodestar.db"),
+                        lodestar_store::StoreConfig::default(),
+                    )
+                    .unwrap(),
+                );
+                let e = running_overlay(source, true, schema).await;
+                // The store sits where the engine reads it.
+                std::fs::copy(
+                    dir.path().join("lodestar.db"),
+                    e.dir.path().join("lodestar.db"),
+                )
+                .unwrap();
+                e.engine.run_check().await.unwrap();
+                let s = e.engine.status();
+                assert!(s.running.revoked_key, "{source:?} {schema:?}");
+                assert!(
+                    s.releases.is_empty(),
+                    "{source:?} {schema:?}: {:?}",
+                    s.releases
+                );
+                assert_eq!(
+                    e.engine.may_install(&Version::new(0, 6, 0), false),
+                    Err(UpdatesError::InstallUnavailable("not_candidate"))
+                );
             }
         }
     }
@@ -3378,6 +3439,41 @@ mod tests {
         let old = s.releases.iter().find(|r| r.version == "0.6.0").unwrap();
         assert!(old.blocked_by.iter().any(|b| b.code == "mode"));
         assert!(e.engine.may_install(&Version::new(1, 0, 0), false).is_ok());
+    }
+
+    /// Writes a stored trust state whose Stable mark is at `ts`.
+    fn stored_mark(bin: &Bin, ts: u64) {
+        let mut stored = lodestar_update::TrustState::default();
+        let m = stored
+            .channels
+            .entry(lodestar_update::Channel::Stable)
+            .or_default();
+        m.hwm_ts = ts;
+        m.hwm_sha256 = Some(lodestar_update::Sha256::of(b"an earlier manifest"));
+        std::fs::write(bin.dir().join(trust_file::FILE), stored.to_bytes().unwrap()).unwrap();
+    }
+
+    /// The engine holds the high-water mark at least at this build's time
+    /// less a day, above a lower stored mark, on a channel that lists the
+    /// build: a manifest dated between the two is refused for a stable
+    /// build, and judged by the stored mark alone for a development build.
+    #[tokio::test]
+    async fn the_engine_holds_the_mark_at_the_build_time() {
+        for (build, refuses) in [("stable", true), ("dev", false)] {
+            let e = env_edit(Mode::Notify, None, true, |c| c.build_channel = build.into());
+            e.built.store(
+                (NOW - 60) as u64 + lodestar_update::DAY,
+                std::sync::atomic::Ordering::Relaxed,
+            );
+            stored_mark(&Bin::open(&e.data).unwrap(), (NOW - 7_200) as u64);
+            e.serve(NOW - 3_600, "0.6.0", None);
+            let result = e.engine.run_check().await;
+            if refuses {
+                assert_eq!(result, Err("older_than_mark"), "{build}");
+            } else {
+                assert_eq!(result, Ok(()), "{build}");
+            }
+        }
     }
 
     /// `active` naming the running version, the image before it.

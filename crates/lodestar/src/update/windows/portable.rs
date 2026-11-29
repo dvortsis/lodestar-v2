@@ -711,7 +711,9 @@ fn rolling_back(sys: &dyn Sys, bin: &Bin, db: &Path, mut j: Journal) -> Start {
             return Start::Refuse;
         }
         if write(bin, &j).is_err() {
-            return Start::Normal;
+            // `RollingBack` without the step: the next start chooses it, and
+            // until then nothing opens the store.
+            return Start::Refuse;
         }
     }
     let Ok(moved) = files_back(sys, bin, &j) else {

@@ -1086,15 +1086,47 @@ fn a_revoked_running_overlay_switches_to_a_version_above_the_image() {
     assert_eq!(r.stop(), 0);
 }
 
-/// The supervisor's start flags a running overlay whose signer the stored
-/// trust state revokes: the child's `GET /updates` shows `revoked_key`
-/// before any check.
+/// The supervisor's start flags a running overlay whose signer is
+/// revoked, by the stored trust state or by its own manifest's statements:
+/// the child's `GET /updates` shows `revoked_key` before any check.
 #[test]
 fn a_revoked_running_overlay_is_flagged_at_start() {
-    let env = Env::new();
-    env.stage(NEW, None, now() + 86_400);
-    env.activate(NEW, false);
-    revoke_new_signer(&env);
+    use lodestar_update::Role;
+    use lodestar_update::testing::{TestKey, statement};
+    for own in [false, true] {
+        let env = Env::new();
+        if own {
+            let t = &env.trust;
+            let rotation = statement(
+                &t.recovery,
+                1,
+                Role::Release,
+                &TestKey::new(5).public(),
+                now() - 60,
+            );
+            let statements = serde_json::to_value(vec![rotation]).unwrap();
+            env.stage_by(NEW, None, now() + 86_400, &t.release, statements);
+        } else {
+            env.stage(NEW, None, now() + 86_400);
+            revoke_new_signer(&env);
+        }
+        env.activate(NEW, false);
+        let status = updates_status(&env);
+        assert_eq!(status["running"]["version"], NEW, "{own}: {status}");
+        assert_eq!(status["running"]["revoked_key"], true, "{own}: {status}");
+        assert!(
+            status["notices"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("revoked_key")),
+            "{own}: {status}"
+        );
+    }
+}
+
+/// Starts the supervisor in `env`, signs in to its child through the
+/// first-run setup, and returns the child's `GET /updates`.
+fn updates_status(env: &Env) -> Value {
     let mut child = env
         .command(&env.overrides(json!({})), &[])
         .env("LODESTAR_LOG", "info")
@@ -1162,16 +1194,8 @@ fn a_revoked_running_overlay_is_flagged_at_start() {
     assert!(updates.starts_with("HTTP/1.0 200"), "{updates}");
     let (_, body) = updates.split_once("\r\n\r\n").unwrap();
     let status: Value = serde_json::from_str(body).unwrap();
-    assert_eq!(status["running"]["version"], NEW, "{status}");
-    assert_eq!(status["running"]["revoked_key"], true, "{status}");
-    assert!(
-        status["notices"]
-            .as_array()
-            .unwrap()
-            .contains(&json!("revoked_key")),
-        "{status}"
-    );
     assert_eq!(r.stop(), 0);
+    status
 }
 
 /// `active` naming a version no newer than the one it replaced (a

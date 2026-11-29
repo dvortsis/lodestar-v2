@@ -877,41 +877,44 @@ fn merge_keeps_a_stored_digest_and_takes_later_marks_at_the_same_sequence() {
 }
 
 /// `check` holds each channel's mark at least at the build's own time less
-/// a day: a manifest dated before that is `Older`, one at or after it is
-/// accepted, a higher stored mark still rules, and `built` 0 adds nothing
-/// to the stored marks.
+/// a day, above a lower stored mark: a manifest dated between the two is
+/// `Older`, one at or after the floor is accepted, a stored mark above the
+/// floor rules, and `built` 0 leaves the stored mark alone.
 #[test]
 fn check_holds_the_mark_at_least_at_the_build_time() {
     let t = trust();
     let built = t.embedded(vec![]).built_at(T + 1_000 + DAY);
-    let first = TrustState::rebuild(&built, &[]).unwrap();
+    let mut stored = TrustState::default();
+    let m = stored.channels.entry(Channel::Stable).or_default();
+    m.hwm_ts = T + 500;
+    m.hwm_sha256 = Some(Sha256::of(b"an earlier manifest"));
     let at = |ts| {
         envelope(
             &signed_manifest(&t.release, Channel::Stable, ts, "0.5.4"),
             None,
         )
     };
-    for ts in [T, T + 999] {
+    for ts in [T + 600, T + 999] {
         assert_eq!(
-            check(&at(ts), Channel::Stable, T + 2_000, &built, &first).unwrap_err(),
+            check(&at(ts), Channel::Stable, T + 2_000, &built, &stored).unwrap_err(),
             Error::Older,
             "dated {ts}"
         );
     }
     for ts in [T + 1_000, T + 1_500] {
-        let c = check(&at(ts), Channel::Stable, T + 2_000, &built, &first).unwrap();
+        let c = check(&at(ts), Channel::Stable, T + 2_000, &built, &stored).unwrap();
         assert_eq!(c.next.marks(Channel::Stable).hwm_ts, ts);
     }
-    // A stored mark past the build's time still rules.
-    let mut later = first.clone();
-    later.channels.entry(Channel::Stable).or_default().hwm_ts = T + 1_200;
+    // A stored mark above the floor rules.
+    let mut higher = stored.clone();
+    higher.channels.entry(Channel::Stable).or_default().hwm_ts = T + 1_200;
     assert_eq!(
-        check(&at(T + 1_100), Channel::Stable, T + 2_000, &built, &later).unwrap_err(),
+        check(&at(T + 1_100), Channel::Stable, T + 2_000, &built, &higher).unwrap_err(),
         Error::Older
     );
-    // `built` 0: the stored marks alone.
-    let unknown = t.embedded(vec![]);
-    assert!(check(&at(T), Channel::Stable, T + 2_000, &unknown, &first).is_ok());
+    // `built` 0: the stored mark alone.
+    let unset = t.embedded(vec![]);
+    assert!(check(&at(T + 600), Channel::Stable, T + 2_000, &unset, &stored).is_ok());
 }
 
 /// A mark from an overlay whose signer the state revokes is never taken,

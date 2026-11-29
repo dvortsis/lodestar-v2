@@ -302,41 +302,78 @@ mod tests {
         }
     }
 
-    /// A signer the trust state revokes counts as revoked; the current
-    /// key, or no `trust.json`, doesn't; reading never writes it.
-    #[test]
-    fn the_trust_state_revokes_a_running_overlays_signer() {
-        let dir = tempfile::tempdir().unwrap();
-        let bin = Bin::open(dir.path()).unwrap();
-        let t = TestTrust::default();
-        let emb = t.embedded(vec![]);
-        let old = overlay_by(&t.release, "0.9.0");
-        assert!(!signer_revoked_with(&bin, &old, &emb));
-        assert!(!bin.dir().join(super::super::trust_file::FILE).exists());
+    /// Where a rotation of the release key is known from.
+    #[derive(Debug, Clone, Copy)]
+    enum Source {
+        /// This build's embedded statements.
+        Embedded,
+        /// The overlay's own manifest statements.
+        Own,
+        /// `trust.json`.
+        TrustFile,
+    }
 
+    /// Whichever source carries a rotation away from the key that signed
+    /// the running overlay, that signer counts as revoked, and the key it
+    /// rotated to doesn't. A stored list naming the current key revokes
+    /// nothing, and reading the trust state never writes it.
+    #[test]
+    fn a_rotated_signer_is_revoked_whichever_source_carries_it() {
+        let t = TestTrust::default();
         let k5 = TestKey::new(5);
         let rot = statement(&t.recovery, 1, Role::Release, &k5.public(), 1);
-        let state = TrustState::rebuild(&t.embedded(vec![rot]), &[]).unwrap();
-        let file = bin.dir().join(super::super::trust_file::FILE);
-        std::fs::write(&file, state.to_bytes().unwrap()).unwrap();
-        let before = std::fs::read(&file).unwrap();
-        assert!(signer_revoked_with(&bin, &old, &emb));
-        assert!(!signer_revoked_with(&bin, &overlay_by(&k5, "0.9.1"), &emb));
-        assert_eq!(std::fs::read(&file).unwrap(), before);
+        for source in [Source::Embedded, Source::Own, Source::TrustFile] {
+            let dir = tempfile::tempdir().unwrap();
+            let bin = Bin::open(dir.path()).unwrap();
+            let file = bin.dir().join(super::super::trust_file::FILE);
+            let emb = match source {
+                Source::Embedded => t.embedded(vec![rot.clone()]),
+                _ => t.embedded(vec![]),
+            };
+            let mut old = overlay_by(&t.release, "0.9.0");
+            let mut new = overlay_by(&k5, "0.9.1");
+            match source {
+                Source::Own => {
+                    old.mark.statements = vec![rot.clone()];
+                    new.mark.statements = vec![rot.clone()];
+                }
+                Source::TrustFile => {
+                    let state = TrustState::rebuild(&t.embedded(vec![rot.clone()]), &[]).unwrap();
+                    std::fs::write(&file, state.to_bytes().unwrap()).unwrap();
+                }
+                Source::Embedded => {}
+            }
+            let before = std::fs::read(&file).ok();
+            assert!(signer_revoked_with(&bin, &old, &emb), "{source:?}");
+            assert!(!signer_revoked_with(&bin, &new, &emb), "{source:?}");
+            assert_eq!(std::fs::read(&file).ok(), before, "{source:?}");
+        }
 
+        // The overlay's own later revocation counts as well.
+        let dir = tempfile::tempdir().unwrap();
+        let bin = Bin::open(dir.path()).unwrap();
+        let emb = t.embedded(vec![]);
         let later = Overlay {
             revoked_later: true,
             ..overlay_by(&k5, "0.9.1")
         };
         assert!(signer_revoked_with(&bin, &later, &emb));
 
-        // A `trust.json` listing the current key revokes nothing.
+        // A stored list naming the current key revokes nothing.
         let listed = TrustState {
             revoked: vec![t.release.public().to_base64()],
             ..TrustState::default()
         };
-        std::fs::write(&file, listed.to_bytes().unwrap()).unwrap();
-        assert!(!signer_revoked_with(&bin, &old, &emb));
+        std::fs::write(
+            bin.dir().join(super::super::trust_file::FILE),
+            listed.to_bytes().unwrap(),
+        )
+        .unwrap();
+        assert!(!signer_revoked_with(
+            &bin,
+            &overlay_by(&t.release, "0.9.0"),
+            &emb
+        ));
     }
 
     /// Updates are compared from the running version unless its signer is
