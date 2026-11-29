@@ -1,6 +1,6 @@
 {
   "runner_session": "session_01EYhgh4JX3AmHzKXPjYCoUg",
-  "updated_at": "2026-11-28T23:28:00Z",
+  "updated_at": "2026-11-29T00:03:30Z",
   "launches": {
     "date": "2026-10-22",
     "count": 45
@@ -11168,7 +11168,7 @@
     }
   ],
   "slots": {
-    "updated": "2026-11-28T23:28:00Z",
+    "updated": "2026-11-29T00:03:30Z",
     "items": [
       {
         "slot": 1,
@@ -11180,11 +11180,11 @@
       },
       {
         "slot": 2,
-        "slice": "X-vpn-bind-ui",
+        "slice": "X-vpn-bind-win",
         "role": "build",
-        "agent": "session_01MMjhnC3xNhSWndkRCVWCzd",
-        "doing": "#1191 review merge; final push 89c770f0 in CI",
-        "since": "2026-11-28T15:46:29Z"
+        "agent": "session_01MMjhn8U3MnwgsVqJr2SmY1",
+        "doing": "launched; step 0 (the unsafe block, pin sites, dependency, size)",
+        "since": "2026-11-29T00:03:30Z"
       },
       {
         "slot": 3,
