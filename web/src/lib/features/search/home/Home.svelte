@@ -74,10 +74,10 @@
 	</ul>
 	<Button onclick={focusBar}>{m.search_results_empty_focus()}</Button>
 	<!-- Help for a first visit (X-help's follow-up): a plain anchor in this lazy chunk, so the Search
-	     route's first load doesn't grow (X-help ruling B). Static text, above the lists that arrive
-	     late, so nothing moves. -->
+	     route's first load doesn't grow (X-help ruling B). Static text, above the recent and saved
+	     lists, so nothing moves. `target`: a standalone link, 44 px under a coarse pointer. -->
 	<p>
-		<a class="rp-link" href={resolve('/help')}>{m.search_home_help()}</a>
+		<a class="rp-link target" href={resolve('/help')}>{m.search_home_help()}</a>
 	</p>
 	{#if recent.length}
 		<h3 class="rp-empty-sub">{m.search_home_recent()}</h3>

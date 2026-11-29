@@ -32,11 +32,8 @@ describe('Search home', () => {
 
 	it('links to Help for a first visit', () => {
 		render(Home, props);
-		const link = screen
-			.getByTestId('results-empty')
-			.querySelector<HTMLAnchorElement>('a[href="/help"]')!;
+		const link = screen.getByRole('link', { name: 'New here? Help explains each screen.' });
 		expect(link.getAttribute('href')).toBe('/help');
-		expect(link.textContent).toBe('New here? Help explains each screen.');
 	});
 
 	it('does without the count', () => {
