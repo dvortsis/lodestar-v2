@@ -161,13 +161,19 @@ mod tests {
         assert_eq!(get("SystemRoot"), Some(r"D:\Win"));
         assert_eq!(get("windir"), Some(r"D:\Win"));
         assert_eq!(get("SystemDrive"), Some("D:"));
-        assert_eq!(get("ComSpec"), Some(r"D:\Win\System32\cmd.exe"));
-        assert_eq!(
-            get("PATH"),
-            Some(
-                r"D:\Win\System32;D:\Win;D:\Win\System32\Wbem;D:\Win\System32\WindowsPowerShell\v1.0"
-            )
-        );
+        // Joined as the platform joins (`\` on Windows), so the test runs
+        // everywhere.
+        let s32 = root.join("System32");
+        let shown = |p: PathBuf| p.to_string_lossy().into_owned();
+        assert_eq!(get("ComSpec"), Some(shown(s32.join("cmd.exe")).as_str()));
+        let path = [
+            shown(s32.clone()),
+            shown(root.to_path_buf()),
+            shown(s32.join("Wbem")),
+            shown(s32.join(r"WindowsPowerShell\v1.0")),
+        ]
+        .join(";");
+        assert_eq!(get("PATH"), Some(path.as_str()));
         assert_eq!(get("PATHEXT"), Some(".COM;.EXE;.BAT;.CMD"));
         assert_eq!(get("Temp"), Some(r"C:\t"));
         assert_eq!(get("ProgramFiles"), Some(r"C:\Program Files"));
