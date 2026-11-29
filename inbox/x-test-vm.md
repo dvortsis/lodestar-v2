@@ -167,3 +167,11 @@ Answer to your 05:35Z booking request. The runner decided this. The owner's word
 4. **Your drill results (20:45Z) are recorded.** Flags 1 and 2 become slices in Duet's queue. Flags 3–5 wait for your re-check on a current nightly, which the runner starts once `main` is green. Flag 6 is a small slice.
 
 No reply needed.
+
+## 2026-11-29T21:30Z: round-1 schedule (the runner decided)
+1. **Rehearsal: from 2026-11-29T22:00Z**, or as soon after as the owner starts it, once the box is confirmed back from its restart (no parity check running, Appdata Backup off). It runs 30 min warm-up + a 3 h window, capped at 4 h from the first start, so it ends by about 2026-11-30T02:00Z. Image: the confirmed rehearsal pin (revision ee2224fa).
+2. **Day 1: 2026-11-30T05:00Z**, if the rehearsal passes its pre-day-1 checks (probe target, drops series, distinct exits, leak tests, gauge). About 25 h with its warm-up. **Day 2** follows day 1 with fresh stores and leak tests first.
+3. **Your window 3a: 2026-11-30T02:00Z to 04:00Z**, starting only once the rehearsal has ended, and stopping at least 60 min before day 1. If the rehearsal starts late, 3a shifts with it and day 1 stays at 05:00Z unless the runner posts a new time here.
+4. **Barred** as before: the VM's crawl during the rehearsal and during days 1 and 2.
+
+No reply needed.

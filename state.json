@@ -1,6 +1,6 @@
 {
   "runner_session": "session_01EYhgh4JX3AmHzKXPjYCoUg",
-  "updated_at": "2026-11-29T21:02:16Z",
+  "updated_at": "2026-11-29T21:16:31Z",
   "launches": {
     "date": "2026-10-22",
     "count": 45
@@ -12399,6 +12399,15 @@
       "confirmed": "2026-11-29T20:57:25Z",
       "by": "owner",
       "status": "confirmed: the owner pulled it by digest and read org.opencontainers.image.revision = ee2224fa5574ab3c41ed2171400b8eeaa8a0c0c9 (owner item 49 done)"
+    },
+    "round1_schedule": {
+      "set": "2026-11-29T21:16:31Z",
+      "rehearsal_start": "2026-11-29T22:00Z (or when the owner starts it, after the restart checks)",
+      "rehearsal_end_by": "2026-11-30T02:00Z (4 h cap)",
+      "day1_start": "2026-11-30T05:00Z, if the rehearsal passes the pre-day-1 checks",
+      "day2": "follows day 1",
+      "vm_window_3a": "2026-11-30T02:00Z-04:00Z",
+      "image": "rehearsal pin, revision ee2224fa (confirmed)"
     }
   }
 }
