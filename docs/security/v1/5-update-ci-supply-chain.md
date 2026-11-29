@@ -58,11 +58,7 @@ The method is [`README.md`](README.md). Blocking and important findings are held
   - `cargo deny check advisories` 0.20.2 (CI's version), run offline against a fresh clone of the RustSec database from 2026-11-28, for the workspace and `fuzz/`: both `advisories ok`.
   - `npm audit --omit=dev`: in `web/`, 1 high and 1 low (S8-86); in `tools/status-connector/`, 1 moderate (S8-87).
 - **Fuzzing:** the surface has no fuzz target. The envelope and minisign parsers have property tests (`crates/update/src/tests/props.rs`).
-- **Needs the owner to confirm** (repository settings that can't be checked from the repository):
-  - the fork pull request approval setting;
-  - each environment's deployment-branch policy and reviewers;
-  - whether a `v*` tag ruleset exists;
-  - whether any signing or certificate secret also exists at repository level.
+- **Some repository settings can't be checked from the repository** and need the owner's confirmation. The runner has the list.
 - **No workflow was triggered,** no secret was touched, and the self-hosted runner was not contacted.
 
 ## 4. Findings
@@ -71,7 +67,7 @@ The Surface column uses the README §1 surfaces and names the part of this revie
 
 | Id | Severity | Status | Surface | Summary |
 |---|---|---|---|---|
-| S8-57 | blocking | withdrawn: duplicate of an earlier held finding | update | — |
+| S8-57 | n/a | withdrawn | update | — |
 | S8-58 | important | held | update, API | held until a release with the fix (§5) |
 | S8-59 | important | held | update | held until a release with the fix (§5) |
 | S8-60 | important | held | update, key chain | held until a release with the fix (§5) |
@@ -79,7 +75,7 @@ The Surface column uses the README §1 surfaces and names the part of this revie
 | S8-62 | important | held | CI, release | held until a release with the fix (§5) |
 | S8-63 | important | held | CI, supply chain | held until a release with the fix (§5) |
 | S8-64 | important | held | CI, status connector | held until a release with the fix (§5) |
-| S8-65 | important (plausible) | held | CI, operator | held until a release with the fix (§5) |
+| S8-65 | important | held | CI, operator | held until a release with the fix (§5) |
 | S8-66 | important | held | CI, self-hosted runner | held until a release with the fix (§5) |
 | S8-67 | important | held | key chain | held until a release with the fix (§5) |
 | S8-78 | important | held | Windows host | held until a release with the fix (§5) |
