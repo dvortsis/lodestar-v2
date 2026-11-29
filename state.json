@@ -11168,7 +11168,7 @@
     }
   ],
   "slots": {
-    "updated": "2026-11-29T07:42:19Z",
+    "updated": "2026-11-29T08:20:13Z",
     "items": [
       {
         "slot": 1,
@@ -11181,12 +11181,11 @@
       },
       {
         "slot": 2,
-        "slice": "X-sec-S8-40",
-        "role": "build",
+        "slice": "M8-SEC-5",
+        "role": "review",
         "agent": "claude",
-        "doing": "step 0: plan to the runner (held detail sent by message)",
-        "since": "2026-11-29T07:42:19Z",
-        "session": "session_01MMjhn8NsZ727Xa2YPiGpKd"
+        "doing": "launching: step 0 (threat model to the runner)",
+        "since": "2026-11-29T08:20:13Z"
       },
       {
         "slot": 3,
