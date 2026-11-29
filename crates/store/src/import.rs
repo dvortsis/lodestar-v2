@@ -2374,6 +2374,64 @@ mod tests {
         assert_eq!(state(&store, job.id).1, 0);
     }
 
+    /// An import batch judged by an engine behind the store's lists, or
+    /// naming none, has what it stores wait to be judged; one judged by a
+    /// current engine doesn't.
+    #[test]
+    fn an_import_judged_by_an_older_engine_waits() {
+        let mut store = Store::open_in_memory(StoreConfig::default()).unwrap();
+        let src = store.register_source("magnetico", "1", T).unwrap();
+        let job = reading(&mut store);
+        store
+            .connection()
+            .execute(
+                "INSERT INTO settings (key, value) VALUES (?1, 2)",
+                [crate::LISTS_EPOCH_KEY],
+            )
+            .unwrap();
+        let names = ["Older", "Unjudged", "Current"];
+        let epochs = [Some(1), None, Some(2)];
+        let ps: Vec<_> = names.iter().map(|n| prepared(&store, n)).collect();
+        for (i, (p, epoch)) in ps.iter().zip(epochs).enumerate() {
+            let records = [ImportRecord::Torrent(ImportTorrent {
+                torrent: p,
+                completeness: Completeness::ReportedComplete,
+                verification: Verification::Unknown,
+                privacy: Privacy::Public,
+                repair: 0,
+                source_at: None,
+                files_dropped: 0,
+                decision: PASS,
+            })];
+            store
+                .commit_import_batch(&ImportBatch {
+                    job: job.id,
+                    seq: i as u64 + 1,
+                    position: b"",
+                    source: src,
+                    source_bytes: 0,
+                    at: T,
+                    class_gen: None,
+                    lists_epoch: epoch,
+                    records: &records,
+                })
+                .unwrap();
+        }
+        let waits = |name: &str| -> bool {
+            store
+                .connection()
+                .query_row(
+                    "SELECT flags & ?2 != 0 FROM torrents WHERE name = ?1",
+                    params![name, crate::flags::LIST_PENDING],
+                    |r| r.get(0),
+                )
+                .unwrap()
+        };
+        assert!(waits("Older") && waits("Unjudged"));
+        assert!(!waits("Current"));
+        assert_eq!(store.list_pending_count().unwrap(), 2);
+    }
+
     /// A candidate under a pure v2 torrent's truncated hash goes when the
     /// torrent is stored, by any path, and isn't journalled.
     #[test]

@@ -13,12 +13,14 @@ FILTER-03, blocking, child-safety core, part 2: stored torrents follow the other
   - When the store's epoch has moved past it, what the write stored waits. A write that names no epoch counts as judged before any list change.
 - **Nothing serves a torrent waiting to be judged.**
   - The store's own read of a torrent for serving (`Store::torrent`) leaves it out. That one read is behind every page, feed and hand-off: `/search` and its pages, Discover, the torrent's own page by hash, export, Torznab, the saved-search feed, collections, your marks, comparisons, siblings, Send to client, the status page's latest list and the torrent cache's lookups.
-  - The SQL that reads `torrents` itself for serving uses the same bit: the alerts shown and counted, the alert a percolation records, and the typeahead's titles.
+  - The SQL that reads `torrents` itself for serving uses the same bit: the alerts shown and counted, the alert a percolation records, and the typeahead's titles, which leave a waiting torrent out from the next title rebuild (at most a minute after the index commits, or ten build times if that's longer).
   - The search index reads through the same call, so a waiting torrent leaves the index at its next commit and comes back once it's judged and served again.
   - Identification and adult enrichment treat a waiting torrent as filtered, so its name isn't sent to an outside service meanwhile.
   - The pipeline's own work (judging, enrichment, enrichment answers checked against the stored name, privacy and adult checks) reads `Store::torrent_any`. An identification is refused for a waiting torrent, as for a private one.
   - Swarm health doesn't scrape a waiting torrent: it's queued again for a later round.
   - A classification correction for a waiting torrent is refused before anything is written.
+  - The torrent's own page answers a waiting torrent as not found before its Adult check, the same answer as for a torrent that isn't stored.
+  - SP-4's set of original signatures reads stored payloads with `Store::torrent_any`, whether or not they're served.
   - A source scan (`crates/store/tests/serving_reads.rs`) pins the files that call `torrent_any` to that work. Outside the store, every file whose SQL reads `torrents` either uses the bit or is listed with what it reads (counts, ids, test setups, an importer's own source database). The store's own reads are covered by its tests.
 - **The writer judges what waits once its engine has caught up.** It runs beside the core re-judge.
   - Each batch judges the waiting torrents in id order with the full filter, then writes the result in one transaction:
@@ -31,10 +33,10 @@ FILTER-03, blocking, child-safety core, part 2: stored torrents follow the other
 - **At every start, a torrent this build's writes didn't store waits to be judged.**
   - Each write moves `filter.lists.through` to the highest id it stored, in its own transaction. V18's migration starts the marker at the highest id stored.
   - At a start, every torrent above it (a row written some other way since) waits. This runs before the API serves anything.
-  - An older build refuses a V18 store, so it only runs on one through a rollback's copy, which already has what's stored under the lists it takes wait (below). A copy from before V18 runs the migration again, which counts the older build's rows as judged: that build judged them by the lists that store held.
-- **A rollback's copy, which takes the live store's lists, has what's stored under the other dropping lists wait.** Its lists epoch moves past both stores'.
-  - Each torrent it puts aside is logged for the indexer. A copy from before `list_pending` gets the bit alone.
-  - The migration gives each such torrent its row, and the re-judge, due from the start, clears it as it judges each.
+  - An older build refuses a V18 store, so it only runs on one through a rollback's copy, which already holds what's stored under the lists it takes (below). A copy from before V18 runs the migration again, which counts the older build's rows as judged: that build judged them by the lists that store held.
+- **A rollback's copy takes the live store's lists, and what's stored under the other dropping lists follows them.** Its lists epoch moves past both stores'.
+  - A V18 copy has each put aside until judged, with its row, logged for the indexer.
+  - An older copy's build doesn't know the put-aside, so the list's action is applied there: each torrent is deleted, with a tombstone (a dropping list) or a quarantine row with no name (a quarantining one) under every swarm hash, under the list's rule, and logged for the indexer. Its deletion is journalled as any other.
 - **§20.3's re-evaluation: every change to the filter has the stored torrents judged again, and each gets what today's filter gives it.**
   - These now put the re-judge due from the first stored torrent, in the change's own transaction:
     - a rule of yours added, edited or removed;
@@ -48,7 +50,7 @@ FILTER-03, blocking, child-safety core, part 2: stored torrents follow the other
   - **Marks it can't judge again are kept.** SP-3 (a publisher's rate) and SP-4 (a clone's original) judge only at commit, so a mark either gives also sets `flags::MARKS_KEPT`. So does every mark stored before V18, whose rule isn't recorded. On such a torrent the re-judge only adds marks, never clears one.
   - A mark it newly sets is a filter hit; one already there writes none.
   - Each change moves the core epoch and the pass's start, so a burst of changes is one walk from the last change, never one stacked per change.
-  - Measured cost: about 123–139 s per million stored torrents, so about 23 minutes at 10M, in bounded batches beside ingest (the runner, under owner §2.26).
+  - The walk runs in bounded batches beside ingest (the runner, under owner §2.26).
 - **Accepting a pack version** releases no hold, review row, hit or exception, and takes the password where it narrows, as before (RP-G). The re-judge that follows it sets the stored torrents' marks to what the accepted version gives (the runner's call).
 - **Schema V18 adds `list_pending`.**
   - It holds ids only, one per waiting torrent, and goes with its torrent (`ON DELETE CASCADE`).

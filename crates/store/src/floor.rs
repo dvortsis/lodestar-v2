@@ -809,53 +809,6 @@ mod cost {
         out
     }
 
-    /// One connection's copy of what the floor-marked lists hold rebuilt
-    /// whole after [`super::LISTS_GEN_KEY`] moves, at `LISTS_COST_HASHES`
-    /// entries in one list (default 1M).
-    #[test]
-    #[ignore = "a measurement, run by hand in release"]
-    fn lists_rebuild_cost() {
-        let n = env("LISTS_COST_HASHES", 1_000_000);
-        let dir = tempfile::tempdir().unwrap();
-        let mut store = Store::open(dir.path().join("cost.db"), StoreConfig::default()).unwrap();
-        let id = store
-            .add_subscription(&NewSubscription {
-                url: "https://lists.invalid/floor",
-                name: "floor",
-                kind: 0,
-                format: None,
-                action: 0,
-                floor: true,
-                interval_secs: 86_400,
-            })
-            .unwrap();
-        let data: Vec<u8> = (0..n).flat_map(|i| h(4, i)).collect();
-        store
-            .conn
-            .execute(
-                "INSERT INTO subscription_data (sub_id, pending, entries, data)
-                 VALUES (?1, 0, ?2, ?3)",
-                params![id, n as i64, data],
-            )
-            .unwrap();
-        for round in 0..3 {
-            let tx = store.conn.transaction().unwrap();
-            super::bump_lists(&tx).unwrap();
-            let t = Instant::now();
-            super::sync_lists(&tx).unwrap();
-            let rebuilt = t.elapsed();
-            let t = Instant::now();
-            super::sync_lists(&tx).unwrap();
-            let current = t.elapsed();
-            tx.commit().unwrap();
-            println!(
-                "{n} hashes, round {round}: rebuild {:.3} s, current {:.6} s",
-                rebuilt.as_secs_f64(),
-                current.as_secs_f64()
-            );
-        }
-    }
-
     #[test]
     #[ignore = "a measurement, run by hand in release"]
     fn sweep_cost() {

@@ -23,6 +23,8 @@ const TORRENT_ANY: &[&str] = &[
     "pipeline/src/identify.rs",
     "pipeline/src/unverified.rs",
     "pipeline/src/writer.rs",
+    // The filters' own work: SP-4's set from stored payloads.
+    "api/src/filters.rs",
     // The store itself.
     "store/src/",
 ];

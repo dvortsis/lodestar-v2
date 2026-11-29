@@ -142,12 +142,22 @@ pub(crate) fn note_written(c: &Connection, judged: i64, ids: &[i64]) -> Result<u
     hide_ids(c, ids)
 }
 
-/// Puts aside, in `c`'s transaction, what's stored under every enabled
-/// content list that isn't part of the floor (a rollback's copy, which
-/// took the live store's lists). A copy from before `list_pending`
-/// existed gets the bit alone: the re-judge, due from the start, clears it
-/// as it judges each.
-pub(crate) fn hide_under_lists(c: &Connection) -> rusqlite::Result<usize> {
+/// How long a quarantine a rollback's copy writes lasts: the default
+/// quarantine's.
+const COPY_QUARANTINE_SECS: i64 = 30 * 86_400;
+
+/// What's stored under every enabled content list that isn't part of the
+/// floor, in a rollback's copy (which took the live store's lists), in
+/// `c`'s transaction, at `now`:
+/// - a copy with `list_pending` (V18 on) has each put aside, logged for the
+///   indexer, until today's filter judges it;
+/// - an older copy, whose build doesn't know the put-aside, has the list's
+///   action applied: each is deleted with a tombstone (a dropping list) or
+///   a quarantine row with no name (a quarantining one) under every swarm
+///   hash, and logged for the indexer, as a list holds a torrent.
+///
+/// Returns how many torrents it put aside or held.
+pub(crate) fn hide_under_lists(c: &Connection, now: i64) -> rusqlite::Result<usize> {
     let has = |name: &str| -> rusqlite::Result<bool> {
         c.query_row(
             "SELECT EXISTS (SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = ?1)",
@@ -161,42 +171,46 @@ pub(crate) fn hide_under_lists(c: &Connection) -> rusqlite::Result<usize> {
     }
     let table = has("list_pending")?;
     let log = has("reindex_log")?;
-    let lists: Vec<Vec<u8>> = c
+    let lists: Vec<(i64, u8, Vec<u8>)> = c
         .prepare(
-            "SELECT d.data FROM subscriptions s
+            "SELECT s.id, s.action, d.data FROM subscriptions s
              JOIN subscription_data d ON d.sub_id = s.id AND d.pending = 0
-             WHERE s.enabled AND NOT s.floor AND s.kind = 0",
+             WHERE s.enabled AND NOT s.floor AND s.kind = 0
+             ORDER BY s.id",
         )?
-        .query_map([], |r| r.get(0))?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
         .collect::<rusqlite::Result<_>>()?;
     let mut v1 = c.prepare_cached("SELECT id FROM torrents WHERE info_hash = ?1")?;
     let mut v2 = c.prepare_cached(
         "SELECT id FROM torrents
          WHERE info_hash_v2 IS NOT NULL AND substr(info_hash_v2, 1, 20) = ?1",
     )?;
-    let mut ids = Vec::new();
-    for data in &lists {
+    // Each torrent under the first list (by id) that holds it.
+    let mut found: std::collections::BTreeMap<i64, (i64, u8)> = std::collections::BTreeMap::new();
+    for (list, action, data) in &lists {
         for h in data.chunks_exact(20) {
             for stmt in [&mut v1, &mut v2] {
                 let mut rows = stmt.query([h])?;
                 while let Some(r) = rows.next()? {
-                    ids.push(r.get::<_, i64>(0)?);
+                    found.entry(r.get::<_, i64>(0)?).or_insert((*list, *action));
                 }
             }
         }
     }
-    ids.sort_unstable();
-    ids.dedup();
-    let mut mark = c.prepare_cached(
-        "UPDATE torrents SET flags = flags | ?2 WHERE id = ?1 AND flags & ?2 = 0",
-    )?;
     let mut n = 0;
-    for &id in &ids {
-        let changed = mark.execute(params![id, flags::LIST_PENDING])?;
-        n += changed;
-        if table {
+    for (&id, &(list, action)) in &found {
+        let changed = if table {
+            let changed = c
+                .prepare_cached(
+                    "UPDATE torrents SET flags = flags | ?2 WHERE id = ?1 AND flags & ?2 = 0",
+                )?
+                .execute(params![id, flags::LIST_PENDING])?;
             c.execute("INSERT OR IGNORE INTO list_pending (id) VALUES (?1)", [id])?;
-        }
+            changed
+        } else {
+            hold_in_copy(c, id, list, action, now)?
+        };
+        n += changed;
         // Logged for the indexer, so an index kept with the copy drops it.
         if changed > 0 && log {
             c.execute("INSERT INTO reindex_log (torrent_id) VALUES (?1)", [id])?;
@@ -204,6 +218,49 @@ pub(crate) fn hide_under_lists(c: &Connection) -> rusqlite::Result<usize> {
     }
     Ok(n)
 }
+
+/// Holds stored torrent `id` in an older copy under list `list`'s rule, as
+/// its `action` holds (quarantine, or else drop, as the filter applies a
+/// list), and deletes it. Returns whether it was stored.
+fn hold_in_copy(
+    c: &Connection,
+    id: i64,
+    list: i64,
+    action: u8,
+    now: i64,
+) -> rusqlite::Result<usize> {
+    let row: Option<(Vec<u8>, Option<Vec<u8>>)> = c
+        .query_row(
+            "SELECT info_hash, info_hash_v2 FROM torrents WHERE id = ?1",
+            [id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    let Some((v1, v2)) = row else {
+        return Ok(0);
+    };
+    let rule = format!("L-{list}");
+    let mut hashes = vec![v1];
+    hashes.extend(v2.filter(|v| v.len() >= 20).map(|v| v[..20].to_vec()));
+    for h in hashes.iter().filter(|h| h.len() == 20) {
+        if action == QUARANTINE {
+            c.execute(
+                "INSERT OR IGNORE INTO quarantine (hash, rule, sealed, at, expires_at)
+                 VALUES (?1, ?2, NULL, ?3, ?4)",
+                params![h, rule, now, now + COPY_QUARANTINE_SECS],
+            )?;
+        } else {
+            c.execute(
+                "INSERT OR IGNORE INTO tombstones (hash, rule, at) VALUES (?1, ?2, ?3)",
+                params![h, rule, now],
+            )?;
+        }
+    }
+    c.execute("DELETE FROM torrents WHERE id = ?1", [id])
+}
+
+/// A list's quarantine action code (the filter's `Action::Quarantine`).
+const QUARANTINE: u8 = 3;
 
 impl Store {
     /// The store's [`LISTS_EPOCH_KEY`]: an engine records it, read before

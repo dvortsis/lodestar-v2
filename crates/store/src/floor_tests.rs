@@ -972,3 +972,62 @@ fn a_remote_promotion_extends_no_hold() {
     // The candidate keyed by the other hash stays: nothing was extended.
     assert_eq!(count(&s, "SELECT count(*) FROM import_candidates"), 1);
 }
+
+/// A promotion judged by an engine behind the store's lists, or naming
+/// none, has what it stores wait to be judged; one judged by a current
+/// engine doesn't.
+#[test]
+fn a_promotion_judged_by_an_older_engine_waits() {
+    let mut s = store();
+    unstored_tables(&s);
+    s.conn
+        .execute(
+            "INSERT INTO settings (key, value) VALUES (?1, 2)",
+            [crate::LISTS_EPOCH_KEY],
+        )
+        .unwrap();
+    let codes = crate::SearchableCodes {
+        stage: 5,
+        newly: 10,
+        delay: 11,
+    };
+    for (name, epoch, waits) in [
+        ("promoted.older", Some(1), true),
+        ("promoted.unjudged", None, true),
+        ("promoted.current", Some(2), false),
+    ] {
+        let (raw, x, _) = hybrid(name);
+        // An item whose id came from the sequence, as an item's does.
+        let item: i64 = s
+            .conn
+            .query_row("SELECT next FROM id_seq", [], |r| r.get(0))
+            .unwrap();
+        s.conn
+            .execute("UPDATE id_seq SET next = next + 1", [])
+            .unwrap();
+        s.conn
+            .execute(
+                "INSERT INTO unverified_items (id, network, key, source_id, sources, flags,
+                     claims, first_at, last_at) VALUES (?1, 0, ?2, 0, 1, 0, NULL, 0, 0)",
+                params![item, &x[..]],
+            )
+            .unwrap();
+        let info = lodestar_metainfo::Info::parse(&raw).unwrap();
+        let p = s.preparer().prepare(&info, Some(&raw)).unwrap();
+        let pt = PreparedTorrent {
+            torrent: &p,
+            discovered_at: 1,
+            metadata_at: 1,
+            extra_flags: 0,
+            source: SourceId::new(0).unwrap(),
+            verified: true,
+        };
+        let got = s.promote_from(item, &pt, codes, T, 0, epoch).unwrap();
+        let crate::unverified::Promoted::Kept(id) = got else {
+            panic!("{name}: {got:?}");
+        };
+        let flags = s.torrent_any(id).unwrap().unwrap().flags;
+        assert_eq!(flags & crate::flags::LIST_PENDING != 0, waits, "{name}");
+    }
+    assert_eq!(s.list_pending_count().unwrap(), 2);
+}

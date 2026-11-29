@@ -1564,10 +1564,11 @@ fn purge_one(
             )?;
             // The other dropping lists it now holds weren't the ones its
             // torrents were judged by: what's stored under them is put
-            // aside until today's filter judges it, and the lists epoch
-            // moves past both stores', so an engine loaded from either
-            // judges nothing written under them.
-            crate::list_pending::hide_under_lists(&tx)?;
+            // aside until today's filter judges it (in an older copy, whose
+            // build doesn't know the put-aside, held as the list holds),
+            // and the lists epoch moves past both stores', so an engine
+            // loaded from either judges nothing written under them.
+            crate::list_pending::hide_under_lists(&tx, now)?;
             let epoch = |c: &Connection| -> rusqlite::Result<i64> {
                 Ok(c.query_row(
                     "SELECT value FROM settings WHERE key = ?1",
@@ -2734,6 +2735,105 @@ mod tests {
         assert_eq!(get(crate::CORE_AFTER_KEY), ["0"]);
         assert_eq!(rows(&copy, "SELECT sig FROM cs_sigs"), ["77"]);
         assert_eq!(get(crate::LISTS_GEN_KEY), ["5"]);
+    }
+
+    /// A rollback's copy takes the live store's lists. What's stored in
+    /// it under a dropping list that isn't part of the floor: in a V18
+    /// copy, put aside until judged (the bit, its row, logged for the
+    /// indexer, the lists epoch past both stores'); in an older copy,
+    /// whose build doesn't know the put-aside, held as the list holds
+    /// (deleted, with a tombstone or a quarantine row), and logged.
+    #[test]
+    fn a_rollback_copy_follows_the_lists_it_takes() {
+        for version in [Plan::KNOWN_THROUGH, 17] {
+            let dir = tempfile::tempdir().unwrap();
+            let (mut store, _db) = live(dir.path());
+            let (dropped, quarantined) = ([0xd1u8; 20], [0xd2u8; 20]);
+            let mut ids = Vec::new();
+            for (h, action, url) in [
+                (dropped, 4u8, "https://lists.invalid/a"),
+                (quarantined, 3u8, "https://lists.invalid/b"),
+            ] {
+                let id = store
+                    .add_subscription(&crate::NewSubscription {
+                        url,
+                        name: "plain",
+                        kind: 0,
+                        format: None,
+                        action,
+                        floor: false,
+                        interval_secs: 86_400,
+                    })
+                    .unwrap();
+                store
+                    .record_refresh(
+                        id,
+                        T,
+                        &crate::Refresh::Updated {
+                            data: &h,
+                            entries: 1,
+                            etag: None,
+                            last_modified: None,
+                        },
+                    )
+                    .unwrap();
+                ids.push(id);
+            }
+            store
+                .connection()
+                .execute(
+                    "UPDATE settings SET value = 3 WHERE key = ?1",
+                    [crate::LISTS_EPOCH_KEY],
+                )
+                .unwrap();
+            let copy = dir.path().join("lists.tmp");
+            {
+                let c = fixture(&copy, version);
+                for h in [dropped, quarantined, [0xd3; 20]] {
+                    c.execute(
+                        "INSERT INTO torrents (info_hash, name, size, piece_len, piece_count,
+                             file_count, info_size, flags, discovered_at, metadata_at,
+                             last_seen_at)
+                         VALUES (?1, 'x', 1, 1, 1, 1, 1, 0, 1, 1, 1)",
+                        [&h[..]],
+                    )
+                    .unwrap();
+                }
+            }
+            purge_for_restore(store.connection(), &copy, T + 2 * DAY).unwrap();
+            let one = |sql: &str| rows(&copy, sql);
+            let logged = one("SELECT torrent_id FROM reindex_log ORDER BY torrent_id");
+            let epoch = one(&format!(
+                "SELECT value FROM settings WHERE key = '{}'",
+                crate::LISTS_EPOCH_KEY
+            ));
+            assert_eq!(epoch, ["4"], "past both stores'");
+            if version == Plan::KNOWN_THROUGH {
+                let bit = crate::flags::LIST_PENDING;
+                assert_eq!(
+                    one(&format!(
+                        "SELECT id FROM torrents WHERE flags & {bit} ORDER BY id"
+                    )),
+                    ["1", "2"]
+                );
+                assert_eq!(one("SELECT id FROM list_pending ORDER BY id"), ["1", "2"]);
+                assert_eq!(logged, ["1", "2"]);
+            } else {
+                assert_eq!(one("SELECT id FROM torrents"), ["3"], "the others held");
+                let rule = |l: i64| format!("L-{l}");
+                assert_eq!(
+                    one("SELECT rule FROM tombstones"),
+                    [rule(ids[0])],
+                    "a dropping list's tombstone"
+                );
+                assert_eq!(
+                    one("SELECT rule || ' ' || (sealed IS NULL) FROM quarantine"),
+                    [format!("{} 1", rule(ids[1]))],
+                    "a quarantining list's row, with no name"
+                );
+                assert_eq!(logged, ["1", "2"]);
+            }
+        }
     }
 
     /// Every table's rows, for comparing a copy's holds.

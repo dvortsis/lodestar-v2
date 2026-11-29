@@ -876,8 +876,10 @@ fn stored_payloads(store: &mut Store, hashes: &[[u8; 20]]) -> ApiResult<Vec<Stor
         if !seen.insert(id) {
             continue;
         }
+        // Whether or not it's served: SP-4's set is the filter's own work,
+        // and an original waiting to be judged keeps its signature.
         let (Some(row), Some(tree)) = (
-            store.torrent(id).map_err(internal)?,
+            store.torrent_any(id).map_err(internal)?,
             store.files(id).map_err(internal)?,
         ) else {
             continue;
