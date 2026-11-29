@@ -271,6 +271,20 @@ mod windows {
         assert_eq!(plain.bytes(), &[1u8][..]);
     }
 
+    /// An open the kernel refuses (as one below the Windows floor refuses
+    /// `OBJ_DONT_REPARSE`) is an error carrying the mapped Win32 code,
+    /// never a fallback; a success without a handle is an error too.
+    #[test]
+    fn a_refused_open_is_an_error_never_a_fallback() {
+        use super::super::windows::status_error;
+        let e = status_error(0xC000_000Du32 as i32, 87, "x");
+        assert_eq!(e.raw_os_error(), Some(87));
+        let e = status_error(0xC000_050Bu32 as i32, 4395, "x");
+        assert_eq!(e.kind(), io::ErrorKind::PermissionDenied);
+        let e = status_error(0, 0, "x");
+        assert!(e.raw_os_error().is_none());
+    }
+
     /// A handle held by `open` can't be deleted or renamed by another
     /// opener: `FILE_SHARE_DELETE` is never granted.
     #[test]

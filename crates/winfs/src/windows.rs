@@ -137,7 +137,9 @@ enum Links {
 /// a reparse point met on the way refuses it (`OBJ_DONT_REPARSE`). The
 /// entry is opened as itself, and a reparse point under the name (a
 /// link or junction) is refused too. A created file inherits the
-/// folder's ACL.
+/// folder's ACL. On a Windows build older than 10 1709 / Server 2019,
+/// which doesn't know `OBJ_DONT_REPARSE`, every open is refused
+/// (`STATUS_INVALID_PARAMETER`, error 87); nothing falls back to a path.
 pub fn open(dir: &File, name: &str, how: &Beneath) -> io::Result<File> {
     nt_open(dir, name, how, false, Links::Refuse)
 }
@@ -220,7 +222,7 @@ fn nt_open(dir: &File, name: &str, how: &Beneath, delete: bool, links: Links) ->
 /// The error an `NtCreateFile` status means: a reparse point met on the
 /// way is a refusal, a success without a handle can't be used, and the
 /// rest are the Win32 error the status maps to (`dos`).
-fn status_error(status: i32, dos: u32, name: &str) -> io::Error {
+pub(crate) fn status_error(status: i32, dos: u32, name: &str) -> io::Error {
     if status == STATUS_REPARSE_POINT_ENCOUNTERED {
         return io::Error::new(
             io::ErrorKind::PermissionDenied,
