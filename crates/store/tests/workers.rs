@@ -8,6 +8,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use lodestar_bencode::{OwnedValue, to_vec};
 use lodestar_metainfo::Info;
 use lodestar_store::claims::{Claims, Confidence, Provenance};
+use lodestar_store::import::{
+    Completeness, Decision, ImportBatch, ImportCandidate, ImportRecord, ImportTorrent,
+    NewImportJob, Phase, Privacy, Verification,
+};
 use lodestar_store::unverified::{Network, NewUnverified, Promoted};
 use lodestar_store::workers::{MAX_WORKER_PURGE_STEP, WorkerTorrents};
 use lodestar_store::{
@@ -387,7 +391,7 @@ fn a_remote_row_without_its_worker_is_refused() {
 /// without its worker is refused too, before anything is written (the
 /// whole batch, the import and local rows beside it included): a batch
 /// that names no workers, an import row (`WriteBatch::torrents`,
-/// `Store::insert`) and `Store::promote`. Ordinary imports, local rows
+/// `Store::insert`, `Store::commit_import_batch`) and `Store::promote`. Ordinary imports, local rows
 /// and attributed remote rows still go through.
 #[test]
 fn the_rail_covers_every_write_path() {
@@ -485,6 +489,44 @@ fn the_rail_covers_every_write_path() {
     }
     assert_eq!(count(&store, "SELECT count(*) FROM torrents"), 0);
     assert_eq!(count(&store, "SELECT count(*) FROM torrent_worker"), 0);
+    // An owner import batch (IMP-1) whose row carries the dict's bit:
+    // refused before its transaction, so the job's cursor and seq and
+    // every table read the same as before.
+    let job = import_job(&mut store);
+    let e = prepared(&store, "e");
+    let records = [
+        import_record(&flagged),
+        import_record(&e),
+        ImportRecord::Candidate(ImportCandidate {
+            hash: lodestar_metainfo::InfoHash([9; 20]),
+            hash_v2: None,
+            name: Some(b"Candidate"),
+            size: None,
+            privacy: Privacy::Unknown,
+            source_at: None,
+            decision: PASS,
+        }),
+    ];
+    let job_before = store.import_job(job).unwrap().unwrap();
+    let tables_before = table_counts(&store);
+    let err = store
+        .commit_import_batch(&import_batch(job, src, &records))
+        .unwrap_err();
+    assert!(matches!(err, Error::Invalid(_)), "{err:?}");
+    let job_after = store.import_job(job).unwrap().unwrap();
+    assert_eq!(
+        (job_after.seq, &job_after.position),
+        (job_before.seq, &job_before.position)
+    );
+    assert!(job_after == job_before, "the job is unchanged");
+    assert_eq!(table_counts(&store), tables_before);
+    // Without the bit, the same batch commits.
+    store
+        .commit_import_batch(&import_batch(job, src, &records[1..]))
+        .unwrap();
+    assert_eq!(store.import_job(job).unwrap().unwrap().seq, 1);
+    let imported_e = store.find(&e.info_hash).unwrap().unwrap();
+    assert_eq!(store.torrent_worker(imported_e).unwrap(), None);
     // What's legitimate still goes through: an ordinary import, a local
     // row with no workers named, a local promotion, and an attributed
     // remote row; only the remote one is attributed.
@@ -530,6 +572,84 @@ fn the_rail_covers_every_write_path() {
         (before.sources, before.last_seen_at)
     );
     assert_eq!(count(&store, "SELECT count(*) FROM torrents"), stored);
+}
+
+const PASS: Decision<'static> = Decision {
+    hits: &[],
+    marks: 0,
+};
+
+/// An IMP-1 job in `reading`, for the import-batch path.
+fn import_job(store: &mut Store) -> i64 {
+    let job = store
+        .create_import_job(&NewImportJob {
+            adapter: "dht",
+            adapter_ver: 1,
+            dataset: b"ds",
+            schema_sig: b"sig",
+            options: b"{}",
+            credential: None,
+            at: T,
+        })
+        .unwrap();
+    let job = store
+        .set_import_phase(job.id, job.revision, Phase::Ready, T)
+        .unwrap();
+    store
+        .set_import_phase(job.id, job.revision, Phase::Reading, T)
+        .unwrap()
+        .id
+}
+
+fn import_record(p: &Prepared) -> ImportRecord<'_> {
+    ImportRecord::Torrent(ImportTorrent {
+        torrent: p,
+        completeness: Completeness::ReportedComplete,
+        verification: Verification::Unverified,
+        privacy: Privacy::Public,
+        repair: 0,
+        source_at: None,
+        files_dropped: 0,
+        decision: PASS,
+    })
+}
+
+fn import_batch<'a>(
+    job: i64,
+    source: SourceId,
+    records: &'a [ImportRecord<'a>],
+) -> ImportBatch<'a> {
+    ImportBatch {
+        job,
+        seq: 1,
+        position: b"pos",
+        source,
+        source_bytes: 1,
+        at: T,
+        class_gen: None,
+        records,
+    }
+}
+
+/// Every table's row count, by name.
+fn table_counts(store: &Store) -> Vec<(String, i64)> {
+    let names: Vec<String> = {
+        let conn = store.connection();
+        let mut stmt = conn
+            .prepare("SELECT name FROM sqlite_schema WHERE type = 'table' ORDER BY name")
+            .unwrap();
+        stmt.query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+    };
+    names
+        .into_iter()
+        .map(|n| {
+            let c = count(store, &format!("SELECT count(*) FROM \"{n}\""));
+            (n, c)
+        })
+        .collect()
 }
 
 fn commit_remote(store: &mut Store, p: &Prepared, source: SourceId, worker: u32) -> i64 {

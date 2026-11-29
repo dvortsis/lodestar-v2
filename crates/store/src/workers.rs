@@ -101,13 +101,16 @@ pub(crate) fn check_attributed(t: &crate::PreparedTorrent<'_>, worker: u32) -> R
     Ok(())
 }
 
-/// Refuses an import row (`WriteBatch::torrents`, [`Store::insert`])
-/// carrying `REMOTE_UNVERIFIED`, before anything is written: an import
-/// names no worker, so such a row could never be attributed. A remote
-/// worker's record goes through `WriteBatch::prepared` with its worker.
+/// Refuses an import row (`WriteBatch::torrents`, [`Store::insert`],
+/// [`Store::commit_import_batch`]) carrying `REMOTE_UNVERIFIED`, before
+/// anything is written: an import names no worker, so such a row could
+/// never be attributed. A remote worker's record goes through
+/// `WriteBatch::prepared` with its worker.
 pub(crate) fn check_import(p: &crate::Prepared, extra_flags: i64) -> Result<()> {
     if (p.flags | extra_flags) & crate::flags::REMOTE_UNVERIFIED != 0 {
-        return Err(Error::Invalid("an import can't carry a remote row"));
+        return Err(Error::Invalid(
+            "an import row carried the remote-unverified bit",
+        ));
     }
     Ok(())
 }
