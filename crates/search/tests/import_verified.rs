@@ -27,6 +27,7 @@ const T: i64 = 1_700_000_000;
 const PASS: Decision<'static> = Decision {
     hits: &[],
     marks: 0,
+    matched: None,
 };
 
 fn prepared(store: &Store, name: &str) -> Prepared {

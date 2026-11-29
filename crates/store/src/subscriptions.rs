@@ -168,8 +168,11 @@ impl Store {
         )?;
         let mut deleted = Vec::new();
         if is_floor(&tx, id)? && was != Some(enabled) {
-            crate::floor::bump_lists(&tx)?;
-            if enabled {
+            // Switched off, the floor loses what it held; switched on, it
+            // gains it, recorded with what it adds.
+            if !enabled {
+                crate::floor::bump_lists(&tx)?;
+            } else {
                 let mut held = applied(&tx, id)?.unwrap_or_default();
                 for h in pending_floor_tx(&tx, id)? {
                     held.extend_from_slice(&h);

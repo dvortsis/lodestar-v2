@@ -29,7 +29,110 @@ pub(crate) const MIGRATIONS: &[(i64, &str)] = &[
     (16, V16),
     (17, V17),
     (18, V18),
+    (19, V19),
 ];
+
+/// X-filter03-fix-c (`docs/decisions/2026-11-29-X-filter03-fix-c.md`):
+/// `swarm_pairs` records which v1 hash and (truncated) v2 hash an info
+/// dict verified on this node proved to be one hybrid swarm
+/// ([`crate::pairs`]): a hold under either covers the other. It starts
+/// with the stored hybrids this node fetched and verified itself (no
+/// import, no partial file list, no remote worker's row). A hold row
+/// written under either hash clears the unverified items and import
+/// candidates under the other, as the hold tables' own triggers do under
+/// the hash itself. `floor_lists_delta` holds, per change to what
+/// floor-marked lists hold that only adds, the hashes it added
+/// ([`crate::floor::sync_lists`]). Hashes only, no names. Additive only:
+/// an older build refuses the newer store (its schema version is too
+/// new) rather than ignore the tables.
+const V19: &str = "
+CREATE TABLE swarm_pairs (
+    v1 BLOB NOT NULL CHECK (length(v1) = 20),
+    v2 BLOB NOT NULL CHECK (length(v2) = 20),
+    PRIMARY KEY (v1, v2)
+) STRICT, WITHOUT ROWID;
+CREATE INDEX swarm_pairs_v2 ON swarm_pairs (v2);
+INSERT OR IGNORE INTO swarm_pairs (v1, v2)
+    SELECT info_hash, substr(info_hash_v2, 1, 20) FROM torrents
+    WHERE info_hash_v2 IS NOT NULL AND substr(info_hash_v2, 1, 20) != info_hash
+      AND flags & 16544 = 0;
+CREATE TRIGGER paired_tombstoned AFTER INSERT ON tombstones BEGIN
+    INSERT INTO snapshot_deletions (hash, at)
+        SELECT key, unixepoch() FROM unverified_items
+        WHERE network = 0 AND key IN (SELECT v2 FROM swarm_pairs WHERE v1 = new.hash
+                                      UNION SELECT v1 FROM swarm_pairs WHERE v2 = new.hash)
+        ON CONFLICT (hash) DO UPDATE SET at = max(at, excluded.at);
+    DELETE FROM unverified_items
+        WHERE network = 0 AND key IN (SELECT v2 FROM swarm_pairs WHERE v1 = new.hash
+                                      UNION SELECT v1 FROM swarm_pairs WHERE v2 = new.hash);
+    INSERT INTO snapshot_deletions (hash, at)
+        SELECT hash, unixepoch() FROM import_candidates
+        WHERE hash IN (SELECT v2 FROM swarm_pairs WHERE v1 = new.hash
+                       UNION SELECT v1 FROM swarm_pairs WHERE v2 = new.hash)
+           OR (hash_v2 IS NOT NULL
+               AND substr(hash_v2, 1, 20) IN (SELECT v2 FROM swarm_pairs WHERE v1 = new.hash
+                                              UNION SELECT v1 FROM swarm_pairs WHERE v2 = new.hash))
+        ON CONFLICT (hash) DO UPDATE SET at = max(at, excluded.at);
+    DELETE FROM import_candidates
+        WHERE hash IN (SELECT v2 FROM swarm_pairs WHERE v1 = new.hash
+                       UNION SELECT v1 FROM swarm_pairs WHERE v2 = new.hash)
+           OR (hash_v2 IS NOT NULL
+               AND substr(hash_v2, 1, 20) IN (SELECT v2 FROM swarm_pairs WHERE v1 = new.hash
+                                              UNION SELECT v1 FROM swarm_pairs WHERE v2 = new.hash));
+END;
+CREATE TRIGGER paired_quarantined AFTER INSERT ON quarantine BEGIN
+    INSERT INTO snapshot_deletions (hash, at)
+        SELECT key, unixepoch() FROM unverified_items
+        WHERE network = 0 AND key IN (SELECT v2 FROM swarm_pairs WHERE v1 = new.hash
+                                      UNION SELECT v1 FROM swarm_pairs WHERE v2 = new.hash)
+        ON CONFLICT (hash) DO UPDATE SET at = max(at, excluded.at);
+    DELETE FROM unverified_items
+        WHERE network = 0 AND key IN (SELECT v2 FROM swarm_pairs WHERE v1 = new.hash
+                                      UNION SELECT v1 FROM swarm_pairs WHERE v2 = new.hash);
+    INSERT INTO snapshot_deletions (hash, at)
+        SELECT hash, unixepoch() FROM import_candidates
+        WHERE hash IN (SELECT v2 FROM swarm_pairs WHERE v1 = new.hash
+                       UNION SELECT v1 FROM swarm_pairs WHERE v2 = new.hash)
+           OR (hash_v2 IS NOT NULL
+               AND substr(hash_v2, 1, 20) IN (SELECT v2 FROM swarm_pairs WHERE v1 = new.hash
+                                              UNION SELECT v1 FROM swarm_pairs WHERE v2 = new.hash))
+        ON CONFLICT (hash) DO UPDATE SET at = max(at, excluded.at);
+    DELETE FROM import_candidates
+        WHERE hash IN (SELECT v2 FROM swarm_pairs WHERE v1 = new.hash
+                       UNION SELECT v1 FROM swarm_pairs WHERE v2 = new.hash)
+           OR (hash_v2 IS NOT NULL
+               AND substr(hash_v2, 1, 20) IN (SELECT v2 FROM swarm_pairs WHERE v1 = new.hash
+                                              UNION SELECT v1 FROM swarm_pairs WHERE v2 = new.hash));
+END;
+CREATE TRIGGER paired_floored AFTER INSERT ON cs_hashes BEGIN
+    INSERT INTO snapshot_deletions (hash, at)
+        SELECT key, unixepoch() FROM unverified_items
+        WHERE network = 0 AND key IN (SELECT v2 FROM swarm_pairs WHERE v1 = new.hash
+                                      UNION SELECT v1 FROM swarm_pairs WHERE v2 = new.hash)
+        ON CONFLICT (hash) DO UPDATE SET at = max(at, excluded.at);
+    DELETE FROM unverified_items
+        WHERE network = 0 AND key IN (SELECT v2 FROM swarm_pairs WHERE v1 = new.hash
+                                      UNION SELECT v1 FROM swarm_pairs WHERE v2 = new.hash);
+    INSERT INTO snapshot_deletions (hash, at)
+        SELECT hash, unixepoch() FROM import_candidates
+        WHERE hash IN (SELECT v2 FROM swarm_pairs WHERE v1 = new.hash
+                       UNION SELECT v1 FROM swarm_pairs WHERE v2 = new.hash)
+           OR (hash_v2 IS NOT NULL
+               AND substr(hash_v2, 1, 20) IN (SELECT v2 FROM swarm_pairs WHERE v1 = new.hash
+                                              UNION SELECT v1 FROM swarm_pairs WHERE v2 = new.hash))
+        ON CONFLICT (hash) DO UPDATE SET at = max(at, excluded.at);
+    DELETE FROM import_candidates
+        WHERE hash IN (SELECT v2 FROM swarm_pairs WHERE v1 = new.hash
+                       UNION SELECT v1 FROM swarm_pairs WHERE v2 = new.hash)
+           OR (hash_v2 IS NOT NULL
+               AND substr(hash_v2, 1, 20) IN (SELECT v2 FROM swarm_pairs WHERE v1 = new.hash
+                                              UNION SELECT v1 FROM swarm_pairs WHERE v2 = new.hash));
+END;
+CREATE TABLE floor_lists_delta (
+    gen  INTEGER PRIMARY KEY,
+    data BLOB NOT NULL
+) STRICT;
+";
 
 /// X-filter03-fix-b (`docs/decisions/2026-11-29-X-filter03-fix-b.md`):
 /// the stored torrents under a dropping list's new hashes, or written by an
@@ -1775,12 +1878,12 @@ mod tests {
 
     /// Older builds opening this build's store refuse it as newer and
     /// change nothing: no migration, no snapshot, the file as it was. The
-    /// v0.5.1 code path (migrations through V12) and V13–V17 builds all
-    /// refuse a V18 store, and so do their read-only connections.
+    /// v0.5.1 code path (migrations through V12) and V13–V18 builds all
+    /// refuse a V19 store, and so do their read-only connections.
     #[test]
     fn older_builds_refuse_a_newer_store_untouched() {
         let latest = latest_schema_version();
-        assert_eq!(latest, 18);
+        assert_eq!(latest, 19);
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("lodestar.db");
         drop(crate::Store::open(&path, crate::StoreConfig::default()).unwrap());
@@ -1794,7 +1897,7 @@ mod tests {
         };
         let (files, bytes) = (listing(), std::fs::read(&path).unwrap());
 
-        for older in [12, 13, 14, 15, 16, 17] {
+        for older in [12, 13, 14, 15, 16, 17, 18] {
             let mut conn = Connection::open(&path).unwrap();
             configure(&conn, 0).unwrap();
             let err =
@@ -2122,7 +2225,7 @@ mod tests {
         };
 
         // Up.
-        migrate_with(&mut conn, Some(&path), MIGRATIONS).unwrap();
+        migrate_with(&mut conn, Some(&path), &MIGRATIONS[..18]).unwrap();
         assert_eq!(version(&conn), 18);
         let snapshot = dir.path().join("lodestar.pre-v18.db");
         assert!(snapshot.exists(), "pre-V18 snapshot");
@@ -2145,7 +2248,7 @@ mod tests {
             .unwrap();
         assert_eq!(kept, [5], "a mark from before keeps");
         let mut fresh = Connection::open_in_memory().unwrap();
-        migrate_with(&mut fresh, None, MIGRATIONS).unwrap();
+        migrate_with(&mut fresh, None, &MIGRATIONS[..18]).unwrap();
         assert_eq!(schema_of(&fresh), schema_of(&conn));
         conn.execute("DELETE FROM torrents WHERE id = 4", [])
             .unwrap();
@@ -2155,7 +2258,7 @@ mod tests {
             "a row goes with its torrent"
         );
         // Once only.
-        migrate_with(&mut conn, Some(&path), MIGRATIONS).unwrap();
+        migrate_with(&mut conn, Some(&path), &MIGRATIONS[..18]).unwrap();
         assert!(!dir.path().join("lodestar.pre-v18.1.db").exists());
         drop(conn);
 
@@ -2179,16 +2282,115 @@ mod tests {
         assert_eq!(objects, 0, "no V18 object in a V17 store");
         conn.execute("DELETE FROM torrents WHERE id = 3", [])
             .unwrap();
-        drop(conn);
-        // The V17 snapshot opens as a store of this build too.
-        drop(crate::Store::open(&path, crate::StoreConfig::default()).unwrap());
-        let conn = Connection::open(&path).unwrap();
 
-        // Up again: on that open.
+        // Up again.
+        migrate_with(&mut conn, Some(&path), &MIGRATIONS[..18]).unwrap();
         assert_eq!(version(&conn), 18);
         assert!(dir.path().join("lodestar.pre-v18.1.db").exists());
         assert_eq!(count(&conn, "torrents"), 49);
         assert_eq!(count(&conn, "list_pending"), 2);
+    }
+
+    /// V19 on a V18 store with data, then down and up again
+    /// (X-filter03-fix-c):
+    /// - up: it runs once, keeps every row, takes the pre-V19 snapshot and
+    ///   records the pairs of the stored hybrids this node fetched and
+    ///   verified (no import, partial file list or remote worker's row),
+    ///   and a fresh store ends with the same schema;
+    /// - down: the update rollback restores the snapshot, a V18 store,
+    ///   which a V18 build opens and writes;
+    /// - up again: the snapshot opens as a store of this build, with a
+    ///   second snapshot.
+    #[test]
+    fn v19_upgrades_a_v18_store_and_comes_back_after_a_rollback() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("lodestar.db");
+        let mut conn = Connection::open(&path).unwrap();
+        configure(&conn, 0).unwrap();
+        migrate_with(&mut conn, Some(&path), &MIGRATIONS[..18]).unwrap();
+        fill_torrents(&conn, 50);
+        // Hybrids: a fetched one, an imported one, a partial one and a
+        // remote worker's; and a pure v2 one, whose two forms are one.
+        for (id, fl) in [
+            (1, 0),
+            (2, crate::flags::IMPORTED),
+            (3, crate::flags::FILES_PARTIAL),
+            (4, crate::flags::REMOTE_UNVERIFIED),
+        ] {
+            conn.execute(
+                "UPDATE torrents SET info_hash_v2 = randomblob(32), flags = ?2 WHERE id = ?1",
+                [id, fl],
+            )
+            .unwrap();
+        }
+        conn.execute(
+            "UPDATE torrents SET info_hash_v2 = CAST(info_hash || randomblob(12) AS BLOB) WHERE id = 5",
+            [],
+        )
+        .unwrap();
+        let count = |conn: &Connection, table: &str| -> i64 {
+            conn.query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0))
+                .unwrap()
+        };
+
+        // Up.
+        migrate_with(&mut conn, Some(&path), MIGRATIONS).unwrap();
+        assert_eq!(version(&conn), 19);
+        let snapshot = dir.path().join("lodestar.pre-v19.db");
+        assert!(snapshot.exists(), "pre-V19 snapshot");
+        assert_eq!(count(&conn, "torrents"), 50);
+        let paired: Vec<i64> = conn
+            .prepare(
+                "SELECT t.id FROM swarm_pairs p
+                 JOIN torrents t ON t.info_hash = p.v1 AND substr(t.info_hash_v2, 1, 20) = p.v2",
+            )
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(paired, [1], "only the hybrid fetched and verified here");
+        assert_eq!(count(&conn, "floor_lists_delta"), 0);
+        let mut fresh = Connection::open_in_memory().unwrap();
+        migrate_with(&mut fresh, None, MIGRATIONS).unwrap();
+        assert_eq!(schema_of(&fresh), schema_of(&conn));
+        // Once only.
+        migrate_with(&mut conn, Some(&path), MIGRATIONS).unwrap();
+        assert!(!dir.path().join("lodestar.pre-v19.1.db").exists());
+        drop(conn);
+
+        // Down: the snapshot replaces the store, and a V18 build runs on it.
+        for side in ["lodestar.db-wal", "lodestar.db-shm"] {
+            let _ = std::fs::remove_file(dir.path().join(side));
+        }
+        std::fs::copy(&snapshot, &path).unwrap();
+        let mut conn = Connection::open(&path).unwrap();
+        configure(&conn, 0).unwrap();
+        migrate_with(&mut conn, Some(&path), &MIGRATIONS[..18]).unwrap();
+        assert_eq!(version(&conn), 18);
+        assert_eq!(count(&conn, "torrents"), 50, "the snapshot's rows");
+        let objects: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM sqlite_schema
+                 WHERE name LIKE 'swarm_pairs%' OR name LIKE 'paired_%'
+                    OR name LIKE 'floor_lists_delta%'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(objects, 0, "no V19 object in a V18 store");
+        conn.execute("DELETE FROM torrents WHERE id = 3", [])
+            .unwrap();
+        drop(conn);
+        // The V18 snapshot opens as a store of this build too.
+        drop(crate::Store::open(&path, crate::StoreConfig::default()).unwrap());
+        let conn = Connection::open(&path).unwrap();
+
+        // Up again: on that open.
+        assert_eq!(version(&conn), 19);
+        assert!(dir.path().join("lodestar.pre-v19.1.db").exists());
+        assert_eq!(count(&conn, "torrents"), 49);
+        assert_eq!(count(&conn, "swarm_pairs"), 1);
     }
 
     /// V17's cost (WK-12) on V16 stores of 1M and 2M torrents with file

@@ -1194,6 +1194,19 @@ impl Writer {
             self.gate.exclude(Excluded::SourceStopped, 1);
             self.end_lease(c, Some(Loss::Evicted));
         }
+        // Held by the store in the write (a hold on its hashes or a hash
+        // paired with them): intake refuses those hashes from then on.
+        if let Some(store) = &self.store {
+            let hashes: Vec<[u8; 20]> = outcome
+                .blocked
+                .iter()
+                .flat_map(|&i| committing[i].results.torrent.swarm_hashes().map(|h| h.0))
+                .collect();
+            if let Err(e) = self.held.insert_held(&hashes, |hs| store.held_among(hs)) {
+                let error = crate::log_events::store_error(&e);
+                lodestar_log::log_event!(crate::log_events::STORE_WRITE_FAILED, error = error);
+            }
+        }
         for i in outcome.blocked {
             let c = &committing[i];
             if !c.leased {
@@ -3946,6 +3959,7 @@ mod tests {
                 decision: Pass {
                     hits: &[],
                     marks: 0,
+                    matched: None,
                 },
             })
         };
@@ -4113,6 +4127,7 @@ mod tests {
                     decision: Pass {
                         hits: &[],
                         marks: 0,
+                        matched: None,
                     },
                 })],
             })
@@ -6998,6 +7013,32 @@ mod tests {
             assert_eq!(find(&w, key), None);
             assert_eq!(w.stats.stored.load(Ordering::Relaxed), 0);
             assert_eq!(w.stats.blocked.load(Ordering::Relaxed), 1);
+        }
+
+        /// A result whose hash is paired with a held one is blocked at
+        /// commit, and intake's set refuses its hash from then on.
+        #[tokio::test]
+        async fn a_result_paired_with_a_held_hash_is_refused_after() {
+            let (mut w, c, retry) = parts();
+            let r = results_named("Big Buck Bunny");
+            let key = r.key;
+            let partner = [0x7e; 20];
+            let conn = w.store.as_ref().unwrap().connection();
+            conn.execute(
+                "INSERT INTO swarm_pairs (v1, v2) VALUES (?1, ?2)",
+                [&key.0[..], &partner[..]],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO tombstones (hash, rule, at) VALUES (?1, 'U-1', 1)",
+                [&partner[..]],
+            )
+            .unwrap();
+            assert!(!w.held.contains(&key.0));
+            commit(&mut w, &c, r, &retry).await;
+            assert_eq!(find(&w, key), None);
+            assert_eq!(w.stats.blocked.load(Ordering::Relaxed), 1);
+            assert!(w.held.contains(&key.0), "intake's set holds its hash");
         }
 
         /// One batch with two results for the same key, one held at commit:

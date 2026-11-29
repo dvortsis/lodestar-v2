@@ -140,15 +140,28 @@ pub fn reclassify_row(
 /// in place of the marks it had (§20.3's re-evaluation). `None` when no
 /// rule acts on it, so it keeps no mark. With it, whether the hold is an
 /// adult hold (as [`Reclassified`]'s).
+///
+/// It's classified with your Not junk correction, as the stored row was,
+/// and judged under the hashes paired with its own too (`stored`).
 pub fn rejudge_core(
     row: &TorrentRow,
     files: &[FileInfo],
-    also_adult: bool,
+    stored: &Stored<'_>,
     engine: &Engine,
     now: i64,
 ) -> Option<(Decision, bool)> {
-    let (_, class) = enrich_corrected(&row.name, files, Correction::default());
-    let hashes = row_hashes(row);
+    let not_junk = Correction {
+        adult: None,
+        not_junk: stored.not_junk,
+    };
+    let (_, class) = enrich_corrected(&row.name, files, not_junk);
+    let also_adult = stored.also_adult;
+    let mut hashes = row_hashes(row);
+    for p in stored.partners {
+        if !hashes.contains(p) {
+            hashes.push(*p);
+        }
+    }
     let item = Item {
         hashes: &hashes,
         name: &row.name,
@@ -162,6 +175,20 @@ pub fn rejudge_core(
     let relabelled = class.content_type != ContentType::Adult;
     let held_as_adult = relabelled && adult_hold(&d);
     Some((d, held_as_adult))
+}
+
+/// What a stored torrent's judgment ([`rejudge_core`]) reads besides its
+/// row and files.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Stored<'a> {
+    /// Read as Adult too: your Is adult correction, or an always-adult
+    /// source.
+    pub also_adult: bool,
+    /// Your Not junk correction: no junk score and no reasons.
+    pub not_junk: bool,
+    /// The hashes paired with the torrent's own: a hybrid's other form
+    /// that the stored row doesn't carry.
+    pub partners: &'a [[u8; 20]],
 }
 
 /// Whether holding a torrent relabelled adult on decision `d` is an adult

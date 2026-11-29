@@ -1611,6 +1611,23 @@ impl Engine {
             .last()
     }
 
+    /// The first of `hashes` that hash rule decision `d` matches on its
+    /// own: the floor's hash entries or the list `d` names. `None` for a
+    /// decision by any other rule, or when none of them alone matches.
+    pub fn matched_hash(&self, d: &Decision, hashes: &[[u8; 20]]) -> Option<[u8; 20]> {
+        hashes.iter().copied().find(|h| {
+            let one = std::slice::from_ref(h);
+            match d.rule {
+                RuleRef::Core(_) => self
+                    .core
+                    .blocked_hash(one)
+                    .is_some_and(|hit| RuleRef::Core(hit.rule) == d.rule),
+                RuleRef::List(_) => self.listed(one).any(|l| l.rule == d.rule),
+                _ => false,
+            }
+        })
+    }
+
     /// Whether this engine would hold back (quarantine or drop) a held
     /// torrent, judged from what's kept of it: its hash, and the name its
     /// quarantine sealed, classified from that name as an import candidate

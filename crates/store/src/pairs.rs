@@ -1,0 +1,356 @@
+//! Hybrid swarms: which v1 hash and truncated v2 hash an info dict
+//! verified on this node proved to be one torrent's (`swarm_pairs`,
+//! schema V19, `docs/decisions/2026-11-29-X-filter03-fix-c.md`).
+//!
+//! A hold under either hash of a pair covers the other: every hold check
+//! on a write path asks [`held_hashes`], every delete under a held hash
+//! reaches what's stored under its partner, and a release lifts the copy
+//! of the hold its partner was given. Only proof is recorded: a dict
+//! hashed here, never an import's or a remote worker's word.
+
+use std::collections::BTreeSet;
+
+use rusqlite::{Connection, OptionalExtension, params};
+
+use crate::Result;
+
+/// Records, in `c`'s transaction, that `hashes` (one torrent's swarm
+/// hashes, v1 first, from an info dict verified on this node) are one
+/// swarm's. A single hash records nothing.
+pub(crate) fn record(c: &Connection, hashes: &[[u8; 20]]) -> Result<()> {
+    if let [v1, v2] = hashes
+        && v1 != v2
+    {
+        c.prepare_cached("INSERT OR IGNORE INTO swarm_pairs (v1, v2) VALUES (?1, ?2)")?
+            .execute(params![&v1[..], &v2[..]])?;
+    }
+    Ok(())
+}
+
+/// The hashes `h` is paired with: its v2 hash when it's a v1 hash, and
+/// the other way round.
+pub(crate) fn partners(c: &Connection, h: &[u8; 20]) -> Result<Vec<[u8; 20]>> {
+    let mut stmt = c.prepare_cached(
+        "SELECT v2 FROM swarm_pairs WHERE v1 = ?1
+         UNION SELECT v1 FROM swarm_pairs WHERE v2 = ?1",
+    )?;
+    let rows = stmt.query_map([&h[..]], |r| r.get::<_, Vec<u8>>(0))?;
+    let mut out = Vec::new();
+    for row in rows {
+        out.extend(<[u8; 20]>::try_from(row?).ok());
+    }
+    Ok(out)
+}
+
+/// `hashes` and then every hash paired with one of them that isn't among
+/// them, each once, in that order.
+pub(crate) fn with_partners(c: &Connection, hashes: &[[u8; 20]]) -> Result<Vec<[u8; 20]>> {
+    let mut seen: BTreeSet<[u8; 20]> = hashes.iter().copied().collect();
+    let mut out: Vec<[u8; 20]> = Vec::with_capacity(hashes.len());
+    for h in hashes {
+        if !out.contains(h) {
+            out.push(*h);
+        }
+    }
+    for h in hashes {
+        for p in partners(c, h)? {
+            if seen.insert(p) {
+                out.push(p);
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// The hashes paired with one of `hashes` that aren't among them.
+pub(crate) fn outside(c: &Connection, hashes: &[[u8; 20]]) -> Result<Vec<[u8; 20]>> {
+    let mut out = Vec::new();
+    for h in hashes {
+        for p in partners(c, h)? {
+            if !hashes.contains(&p) && !out.contains(&p) {
+                out.push(p);
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// How a hash is held.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Hold {
+    /// The floor's hash entries (`cs_hashes`) or what floor-marked lists
+    /// hold (`temp.floor_lists`).
+    Floor,
+    Tombstone,
+    Quarantine,
+}
+
+/// How `h` itself is held, if it is: the floor first, then a tombstone,
+/// then quarantine. Reads `temp.floor_lists` as the caller's
+/// [`crate::floor::sync_lists`] left it.
+pub(crate) fn hold_of(c: &Connection, h: &[u8; 20]) -> Result<Option<Hold>> {
+    for (hold, sql) in [
+        (
+            Hold::Floor,
+            "SELECT 1 FROM cs_hashes WHERE hash = ?1
+             UNION ALL SELECT 1 FROM temp.floor_lists WHERE hash = ?1",
+        ),
+        (Hold::Tombstone, "SELECT 1 FROM tombstones WHERE hash = ?1"),
+        (Hold::Quarantine, "SELECT 1 FROM quarantine WHERE hash = ?1"),
+    ] {
+        if c.prepare_cached(sql)?.exists([&h[..]])? {
+            return Ok(Some(hold));
+        }
+    }
+    Ok(None)
+}
+
+/// The one hold check of the write paths: the first of `hashes`, or of
+/// the hashes paired with them, that's held, with how. Brings this
+/// connection's copy of the floor-marked lists up to date first, in `c`'s
+/// transaction.
+pub(crate) fn held_hashes(c: &Connection, hashes: &[[u8; 20]]) -> Result<Option<([u8; 20], Hold)>> {
+    crate::floor::sync_lists(c)?;
+    for h in with_partners(c, hashes)? {
+        if let Some(hold) = hold_of(c, &h)? {
+            return Ok(Some((h, hold)));
+        }
+    }
+    Ok(None)
+}
+
+/// A hold table's row under a hash: its rule and time, which a copy made
+/// for its partner shares.
+pub(crate) type RowKey = (String, i64);
+
+/// The rows under `hash` in `table` (`tombstones` or `quarantine`) that
+/// `filter` (SQL over `rule`) selects, read before a release deletes them.
+pub(crate) fn rows_of(
+    c: &Connection,
+    table: &str,
+    hash: &[u8; 20],
+    filter: &str,
+) -> Result<Vec<RowKey>> {
+    let mut stmt = c.prepare_cached(&format!(
+        "SELECT rule, at FROM {table} WHERE hash = ?1 AND {filter}"
+    ))?;
+    let rows = stmt.query_map([&hash[..]], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+/// Releases, in `c`'s transaction, the copies of the rows `rows` a
+/// release removed under `hash` in `table`: each row under a hash paired
+/// with `hash` with the same rule and time, as
+/// [`crate::floor::hold_pair`] copies a hold. Returns the partners whose
+/// row went.
+pub(crate) fn release_copies(
+    c: &Connection,
+    table: &str,
+    hash: &[u8; 20],
+    rows: &[RowKey],
+) -> Result<Vec<[u8; 20]>> {
+    let mut out = Vec::new();
+    if rows.is_empty() {
+        return Ok(out);
+    }
+    let mut del = c.prepare_cached(&format!(
+        "DELETE FROM {table} WHERE hash = ?1 AND rule = ?2 AND at = ?3"
+    ))?;
+    for p in partners(c, hash)? {
+        let mut n = 0;
+        for (rule, at) in rows {
+            n += del.execute(params![&p[..], rule, at])?;
+        }
+        if n > 0 {
+            out.push(p);
+        }
+    }
+    Ok(out)
+}
+
+/// Whether a tombstone or quarantine row holds `h`, or any hold holds a
+/// hash paired with it: what a release asks before calling a hash free.
+pub(crate) fn row_held(c: &Connection, h: &[u8; 20]) -> Result<bool> {
+    let mut stmt = c.prepare_cached(
+        "SELECT 1 FROM quarantine WHERE hash = ?1
+         UNION ALL SELECT 1 FROM tombstones WHERE hash = ?1",
+    )?;
+    if stmt.exists([&h[..]])? {
+        return Ok(true);
+    }
+    let partners = partners(c, h)?;
+    if partners.is_empty() {
+        return Ok(false);
+    }
+    crate::floor::sync_lists(c)?;
+    for p in partners {
+        if hold_of(c, &p)?.is_some() {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// A rollback's copy and the live store's pairs, in the copy's
+/// transaction `tx`, once it has taken the live store's holds and lists.
+///
+/// A copy with `swarm_pairs` takes the live store's pairs, and its build's
+/// start-up sweep removes what's stored under a held hash's partner.
+///
+/// An older copy's build doesn't know the pairs, so they're applied to it:
+/// for each pair with one hash held there and the other not, the other
+/// gets a copy of the hold's tombstone or quarantine row (a floor hash's
+/// partner a tombstone under the floor's rule, never a floor entry), and
+/// every stored torrent under either hash is deleted and logged for the
+/// indexer. Returns how many it deleted.
+pub(crate) fn carry_to_copy(
+    tx: &Connection,
+    live: &Connection,
+    now: i64,
+) -> rusqlite::Result<usize> {
+    let has = |c: &Connection, name: &str| -> rusqlite::Result<bool> {
+        c.query_row(
+            "SELECT EXISTS (SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = ?1)",
+            [name],
+            |r| r.get(0),
+        )
+    };
+    if !has(live, "swarm_pairs")? {
+        return Ok(0);
+    }
+    let mut stmt = live.prepare("SELECT v1, v2 FROM swarm_pairs")?;
+    let pairs: Vec<(Vec<u8>, Vec<u8>)> = stmt
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    if has(tx, "swarm_pairs")? {
+        let mut add = tx.prepare("INSERT OR IGNORE INTO swarm_pairs (v1, v2) VALUES (?1, ?2)")?;
+        for (a, b) in &pairs {
+            add.execute(params![a, b])?;
+        }
+        return Ok(0);
+    }
+    // What the floor-marked lists the copy took hold: the live store's.
+    let lists = crate::floor::list_hashes(live).map_err(|e| match e {
+        crate::Error::Sqlite(e) => e,
+        other => rusqlite::Error::ToSqlConversionFailure(Box::new(other)),
+    })?;
+    let log = has(tx, "reindex_log")?;
+    let mut deleted = 0;
+    for (a, b) in &pairs {
+        let (Ok(a), Ok(b)) = (<[u8; 20]>::try_from(&a[..]), <[u8; 20]>::try_from(&b[..])) else {
+            continue;
+        };
+        let (ha, hb) = (copy_hold(tx, &a, &lists)?, copy_hold(tx, &b, &lists)?);
+        match (&ha, &hb) {
+            (None, None) => continue,
+            (Some(src), None) => give_copy(tx, &b, src, now)?,
+            (None, Some(src)) => give_copy(tx, &a, src, now)?,
+            (Some(_), Some(_)) => {}
+        }
+        for h in [a, b] {
+            let ids: Vec<i64> = tx
+                .prepare_cached(
+                    "SELECT id FROM torrents WHERE info_hash = ?1
+                     UNION SELECT id FROM torrents
+                     WHERE info_hash_v2 IS NOT NULL AND substr(info_hash_v2, 1, 20) = ?1",
+                )?
+                .query_map([&h[..]], |r| r.get(0))?
+                .collect::<rusqlite::Result<_>>()?;
+            for id in ids {
+                if tx.execute("DELETE FROM torrents WHERE id = ?1", [id])? > 0 {
+                    deleted += 1;
+                    if log {
+                        tx.execute("INSERT INTO reindex_log (torrent_id) VALUES (?1)", [id])?;
+                    }
+                }
+            }
+        }
+    }
+    Ok(deleted)
+}
+
+/// How a hash is held in an older copy, with what its partner's copy of
+/// the hold takes.
+enum CopyHold {
+    Floor(&'static str),
+    Tombstone(String, i64),
+    Quarantine(String, Option<Vec<u8>>, i64, i64),
+}
+
+fn copy_hold(
+    tx: &Connection,
+    h: &[u8; 20],
+    lists: &BTreeSet<[u8; 20]>,
+) -> rusqlite::Result<Option<CopyHold>> {
+    let [confirmed, imported, _] = crate::filter::FLOOR_RULES;
+    let origin: Option<i64> = tx
+        .prepare_cached("SELECT origin FROM cs_hashes WHERE hash = ?1")?
+        .query_row([&h[..]], |r| r.get(0))
+        .optional()?;
+    if let Some(origin) = origin {
+        // An imported entry is CS-1b's; one you confirmed or reported, CS-1a's.
+        return Ok(Some(CopyHold::Floor(
+            if origin == i64::from(crate::floor::IMPORTED) {
+                imported
+            } else {
+                confirmed
+            },
+        )));
+    }
+    if lists.contains(h) {
+        return Ok(Some(CopyHold::Floor(imported)));
+    }
+    if let Some((rule, at)) = tx
+        .prepare_cached("SELECT rule, at FROM tombstones WHERE hash = ?1")?
+        .query_row([&h[..]], |r| Ok((r.get(0)?, r.get(1)?)))
+        .optional()?
+    {
+        return Ok(Some(CopyHold::Tombstone(rule, at)));
+    }
+    tx.prepare_cached("SELECT rule, sealed, at, expires_at FROM quarantine WHERE hash = ?1")?
+        .query_row([&h[..]], |r| {
+            Ok(CopyHold::Quarantine(
+                r.get(0)?,
+                r.get(1)?,
+                r.get(2)?,
+                r.get(3)?,
+            ))
+        })
+        .optional()
+}
+
+fn give_copy(tx: &Connection, h: &[u8; 20], src: &CopyHold, now: i64) -> rusqlite::Result<()> {
+    match src {
+        CopyHold::Floor(rule) => tx.execute(
+            "INSERT OR IGNORE INTO tombstones (hash, rule, at) VALUES (?1, ?2, ?3)",
+            params![&h[..], rule, now],
+        )?,
+        CopyHold::Tombstone(rule, at) => tx.execute(
+            "INSERT OR IGNORE INTO tombstones (hash, rule, at) VALUES (?1, ?2, ?3)",
+            params![&h[..], rule, at],
+        )?,
+        CopyHold::Quarantine(rule, sealed, at, expires_at) => tx.execute(
+            "INSERT OR IGNORE INTO quarantine (hash, rule, sealed, at, expires_at)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![&h[..], rule, sealed, at, expires_at],
+        )?,
+    };
+    Ok(())
+}
+
+impl crate::Store {
+    /// The hashes paired with one of `hashes` that aren't among them: what
+    /// a judgment of a stored torrent reads besides its own hashes.
+    pub fn swarm_partners(&self, hashes: &[[u8; 20]]) -> Result<Vec<[u8; 20]>> {
+        outside(&self.conn, hashes)
+    }
+
+    /// Whether any of `hashes`, or a hash paired with one of them, is held
+    /// ([`held_hashes`]), read in one transaction of its own.
+    pub fn held_with_partners(&self, hashes: &[[u8; 20]]) -> Result<bool> {
+        let tx = self.conn.unchecked_transaction()?;
+        let held = held_hashes(&tx, hashes)?.is_some();
+        tx.commit()?;
+        Ok(held)
+    }
+}
