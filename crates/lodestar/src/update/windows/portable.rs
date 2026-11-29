@@ -36,12 +36,16 @@
 //!    self-test within [`PROBATION`] of its services starting
 //!    ([`self_test`]). Passed: `previous.exe` and the journal go.
 //! 4. **Rolling back** (the self-test failed or timed out, the start
-//!    failed, or a start past [`MAX_ATTEMPTS`]): the new program is renamed
-//!    to `bin\failed.exe`, `previous.exe` back to `lodestar.exe`, and the
-//!    old version is relaunched. At its start, before anything opens the
-//!    store, it restores the failed version's earliest pre-migration
-//!    snapshot (if it took one), scrubbed against the store first, marks
-//!    the version `failed` in `skipped`, and clears the journal.
+//!    failed, or a start past [`MAX_ATTEMPTS`]): a failure while running
+//!    spends the attempts and relaunches the new program, so the rollback
+//!    always begins at a start, before anything opens the store. There the
+//!    new version chooses the failed version's earliest pre-migration
+//!    snapshot (if it took one), scrubbed against the store, and records it
+//!    with its SHA-256; the new program is renamed to `bin\failed.exe`,
+//!    `previous.exe` back to `lodestar.exe`, and the old version is
+//!    relaunched. At its start it renames the recorded snapshot over the
+//!    store, marks the version `failed` in `skipped`, and clears the
+//!    journal.
 //!
 //! **The one gap:** between the two renames of a swap or a rollback there
 //! is no `lodestar.exe`. Everything slow comes first (the file that moves
@@ -84,6 +88,10 @@ pub const PROGRAM: &str = "lodestar.exe";
 const FORMAT: u32 = 1;
 /// Starts the new version gets before it's rolled back (§12.2).
 pub const MAX_ATTEMPTS: u32 = 3;
+/// The attempts a failed self-test leaves ([`failed`]): past
+/// [`MAX_ATTEMPTS`] whatever a give-back takes from it, so the next start
+/// rolls back.
+const SPENT: u32 = u32::MAX;
 /// How long the new version has to pass its self-test once its services
 /// have started, migrations included (§12.2's 5 minutes).
 pub const PROBATION: Duration = Duration::from_secs(5 * 60);
@@ -549,14 +557,14 @@ fn judge(sys: &dyn Sys, bin: &Bin, db: &Path, bin_dir: &Path) -> Start {
 /// [`MAX_ATTEMPTS`] rolls back; anything else is rolled back.
 fn swapped(sys: &dyn Sys, bin: &Bin, db: &Path, mut j: Journal) -> Start {
     let start = if sys.version() != j.to || !is(&sys.program(), &j.new_sha256) {
-        roll_back(sys, bin, j, "not_started")
+        roll_back(sys, bin, db, j, "not_started")
     } else {
         j.attempts = j.attempts.saturating_add(1);
         if j.attempts > MAX_ATTEMPTS {
-            roll_back(sys, bin, j, "attempts")
+            roll_back(sys, bin, db, j, "attempts")
         } else if write(bin, &j).is_err() {
             // An attempt that can't be counted can't end: roll back.
-            roll_back(sys, bin, j, "attempt_unrecorded")
+            roll_back(sys, bin, db, j, "attempt_unrecorded")
         } else {
             return Start::Probation;
         }
@@ -571,9 +579,22 @@ fn swapped(sys: &dyn Sys, bin: &Bin, db: &Path, mut j: Journal) -> Start {
 }
 
 /// Step 4's file half, then a relaunch of the old version (or, when this
-/// is it, the rest of step 4 at once).
-fn roll_back(sys: &dyn Sys, bin: &Bin, mut j: Journal, why: &'static str) -> Start {
-    log_event!(UPDATE_PROBATION_FAILED, check = why);
+/// is it, the rest of step 4 at once). Only at a start, before anything
+/// opens the store.
+///
+/// The store's step is chosen here first ([`choose`]: scrubbed against
+/// the store, then hashed) and recorded with the state, so the version
+/// that restores it renames the recorded snapshot once its hash matches
+/// ([`restore_store`]). One that can't be chosen refuses the start: the
+/// programs stay as they are and the next start tries again.
+fn roll_back(sys: &dyn Sys, bin: &Bin, db: &Path, mut j: Journal, why: &'static str) -> Start {
+    // Spent attempts: [`failed`] logged the check that failed.
+    if j.attempts != SPENT {
+        log_event!(UPDATE_PROBATION_FAILED, check = why);
+    }
+    if !chosen(db, &mut j) {
+        return Start::Refuse;
+    }
     j.state = State::RollingBack;
     if write(bin, &j).is_err() {
         // Still `Swapped` on disk: the files are left, and the next start
@@ -582,8 +603,41 @@ fn roll_back(sys: &dyn Sys, bin: &Bin, mut j: Journal, why: &'static str) -> Sta
     }
     match files_back(sys, bin, &j) {
         Ok(moved) => relaunch_if(moved, &sys.version(), &j.from),
-        Err(_) => Start::Normal,
+        Err(_) => stays(bin, j),
     }
+}
+
+/// The store's step chosen (scrubbed, then hashed) into `j` unless it
+/// already is; `false` when it can't be: the start is refused then.
+fn chosen(db: &Path, j: &mut Journal) -> bool {
+    if j.restore.is_some() {
+        return true;
+    }
+    match choose(db, &j.snapshots_before) {
+        Ok(c) => {
+            j.restore = Some(c);
+            true
+        }
+        Err(_) => {
+            log_event!(UPDATE_INSTALL_FAILED, error = "store_not_restored");
+            false
+        }
+    }
+}
+
+/// The new program stays in place this start (its files couldn't be
+/// moved), and opens the store: what was chosen is dropped, so the next
+/// start chooses and scrubs again against the store as this run leaves
+/// it, and rolls back then ([`SPENT`]). Without that written, nothing
+/// opens the store: the start is refused, and the next one tries again.
+fn stays(bin: &Bin, mut j: Journal) -> Start {
+    j.state = State::Swapped;
+    j.restore = None;
+    j.attempts = SPENT;
+    if write(bin, &j).is_err() {
+        return Start::Refuse;
+    }
+    Start::Normal
 }
 
 /// The new program to `failed.exe`, the old one back in place. `true`
@@ -642,11 +696,25 @@ fn relaunch_if(moved: bool, me: &str, from: &str) -> Start {
 
 /// `RollingBack` at a start: the files back, then, in the old version,
 /// the store and the skip, and the journal goes.
-fn rolling_back(sys: &dyn Sys, bin: &Bin, db: &Path, j: Journal) -> Start {
+fn rolling_back(sys: &dyn Sys, bin: &Bin, db: &Path, mut j: Journal) -> Start {
+    // Not the old version: the store's step is chosen before the old
+    // program is back, as `roll_back` does.
+    if sys.version() != j.from && j.restore.is_none() {
+        if !chosen(db, &mut j) {
+            return Start::Refuse;
+        }
+        if write(bin, &j).is_err() {
+            return Start::Normal;
+        }
+    }
     let Ok(moved) = files_back(sys, bin, &j) else {
-        // The program in place is whichever is there; the next start
-        // tries again.
-        return Start::Normal;
+        // The program in place is whichever is there, and it opens the
+        // store: the next start chooses again and tries again.
+        return if j.restore.is_some() {
+            stays(bin, j)
+        } else {
+            Start::Normal
+        };
     };
     if sys.version() != j.from {
         // Not the old version: relaunch into it if this start just put it
@@ -655,7 +723,6 @@ fn rolling_back(sys: &dyn Sys, bin: &Bin, db: &Path, j: Journal) -> Start {
     }
     // A store the failed version migrated can't be opened by this one:
     // until it's restored, neither version starts and the journal stays.
-    let mut j = j;
     if j.restore.is_none() {
         match choose(db, &j.snapshots_before) {
             Ok(chosen) => j.restore = Some(chosen),
@@ -778,20 +845,25 @@ pub fn passed(sys: &dyn Sys, data_dir: &Path) {
     log_event!(UPDATE_PROBATION_PASSED);
 }
 
-/// The self-test failed (`why` names the check) or the start did: the
-/// files are swapped back. `true` when the caller should relaunch the old
-/// version; `false` leaves it to the next start.
+/// The self-test failed (`why` names the check) or the start did, while
+/// this run may still hold the store: its attempts are spent
+/// ([`SPENT`]), so the next start of the program in place (this one,
+/// relaunched once this run has exited) rolls back before anything opens
+/// the store ([`roll_back`]). `true` when the caller should relaunch it;
+/// `false` leaves it to the next start.
 pub fn failed(sys: &dyn Sys, data_dir: &Path, why: &'static str) -> bool {
     let Ok(Some(bin)) = Bin::existing(data_dir) else {
         return false;
     };
-    let Ok(Some(j)) = read(&bin) else {
+    let Ok(Some(mut j)) = read(&bin) else {
         return false;
     };
     if j.state != State::Swapped || j.to != sys.version() {
         return false;
     }
-    roll_back(sys, &bin, j, why) == Start::Relaunch
+    log_event!(UPDATE_PROBATION_FAILED, check = why);
+    j.attempts = SPENT;
+    write(&bin, &j).is_ok()
 }
 
 /// A graceful stop before the self-test passed (Ctrl+C) isn't a failure:
@@ -1209,9 +1281,9 @@ pub mod serve {
     }
 
     /// After `Services::start`, on probation: the self-test in the
-    /// background. Passed, the update is kept; failed, the old program is
-    /// put back and this run restarts into it (Restart now's relaunch,
-    /// from `lodestar.exe`).
+    /// background. Passed, the update is kept; failed, this run restarts
+    /// (Restart now's relaunch, from `lodestar.exe`), and that start rolls
+    /// back to the old program before anything opens the store.
     pub fn after_start(data: PathBuf, probe: super::Probe, lock: Lock) -> super::Verdict {
         let verdict = super::Verdict::default();
         let decide = verdict.clone();
@@ -1236,10 +1308,10 @@ pub mod serve {
             .flatten()
             .unwrap_or(false);
             // Decided: the notifier's next try takes the lock. Released
-            // before a relaunch, so the old version's start can take it.
+            // before a relaunch, so the relaunched copy's start can take it.
             drop(lock);
-            // Restart now's relaunch, from `lodestar.exe` (the old program
-            // again); if it can't start, this run keeps serving and says so.
+            // Restart now's relaunch, from `lodestar.exe`, whose start rolls
+            // back; if it can't start, this run keeps serving and says so.
             if back && System.restart().is_err() {
                 lodestar_log::log_event!(
                     crate::update::log_events::UPDATE_INSTALL_FAILED,
@@ -1250,11 +1322,12 @@ pub mod serve {
         verdict
     }
 
-    /// `Services::start` failed on probation: the old program goes back
-    /// and starts now. `Some` exit code then.
+    /// `Services::start` failed on probation: the program in place starts
+    /// again now, and that start rolls back to the old program. `Some` exit
+    /// code then.
     pub fn start_failed(data: &Path, lock: Lock) -> Option<u8> {
         let back = super::failed(&System, data, "start");
-        // Released before the relaunch: the old version's start takes it.
+        // Released before the relaunch: the relaunched copy's start takes it.
         drop(lock);
         if !back {
             return None;
@@ -1670,11 +1743,11 @@ mod tests {
         f.run_as("0.5.4");
         stopped(&f, &f.data());
         assert_eq!(f.journal().unwrap().attempts, 1);
-        // Nor once it's rolling back: the count says it ran.
+        // Nor once it failed: its attempts stay spent.
         f.run_as("0.5.5");
         assert!(failed(&f, &f.data(), "/healthz"));
         stopped(&f, &f.data());
-        assert_eq!(f.journal().unwrap().attempts, 1);
+        assert!(f.journal().unwrap().attempts > MAX_ATTEMPTS);
     }
 
     #[test]
@@ -1716,7 +1789,12 @@ mod tests {
         f.install().unwrap();
         f.run_as("0.5.5");
         assert_eq!(at_start(&f, &f.data(), &f.db()), Start::Probation);
+        // While it runs, nothing moves: its relaunch rolls back at its
+        // start, before anything opens the store.
         assert!(failed(&f, &f.data(), "/healthz"));
+        assert_eq!(f.program_bytes().as_deref(), Some(NEW));
+        assert_eq!(f.journal().unwrap().state, State::Swapped);
+        assert_eq!(at_start(&f, &f.data(), &f.db()), Start::Relaunch);
         assert_eq!(f.program_bytes().as_deref(), Some(OLD));
         assert_eq!(f.journal().unwrap().state, State::RollingBack);
         // Not twice.
@@ -1736,13 +1814,48 @@ mod tests {
         f.run_as("0.5.5");
         assert_eq!(at_start(&f, &f.data(), &f.db()), Start::Probation);
         f.fault.set(Some(Point::Back));
-        assert!(!failed(&f, &f.data(), "/healthz"));
+        assert!(failed(&f, &f.data(), "/healthz"));
+        assert_eq!(at_start(&f, &f.data(), &f.db()), Start::Normal);
         assert_eq!(f.program_bytes().as_deref(), Some(NEW));
-        assert_eq!(f.journal().unwrap().state, State::RollingBack);
+        // It stays and opens the store: nothing chosen is kept, and the
+        // next start rolls back.
+        let j = f.journal().unwrap();
+        assert_eq!((j.state, j.restore), (State::Swapped, None));
+        assert!(j.attempts > MAX_ATTEMPTS);
         f.fault.set(None);
         // The new version starts again and puts the old one back.
         assert_eq!(at_start(&f, &f.data(), &f.db()), Start::Relaunch);
         assert_eq!(f.program_bytes().as_deref(), Some(OLD));
+    }
+
+    /// A start that chose the snapshot but couldn't move the files serves
+    /// with the store: whatever that run records is in the store the
+    /// rollback finally restores, because the next start chooses and
+    /// scrubs again.
+    #[test]
+    fn a_run_after_a_choice_that_couldnt_move_the_files_keeps_its_changes() {
+        use crate::update::restore_scrub::fixture::{Holds, change_live, seed};
+        let f = Fake::new();
+        f.install().unwrap();
+        f.run_as("0.5.5");
+        at_start(&f, &f.data(), &f.db());
+        f.migrate();
+        let snap = f.data().join("lodestar.pre-v5.db");
+        seed(&snap);
+        seed(&f.db());
+        assert!(failed(&f, &f.data(), "/healthz"));
+        f.fault.set(Some(Point::Back));
+        assert_eq!(at_start(&f, &f.data(), &f.db()), Start::Normal);
+        f.fault.set(None);
+        // That run serves, and records a deletion and holds.
+        let now = crate::cli::util::unix_now();
+        change_live(&f.db(), now);
+        let holds = Holds::read(&f.db(), now);
+        assert_eq!(at_start(&f, &f.data(), &f.db()), Start::Relaunch);
+        f.run_as("0.5.4");
+        assert_eq!(at_start(&f, &f.data(), &f.db()), Start::Normal);
+        assert_eq!(label(&f.db()), "store at v4");
+        holds.assert_in(&f.db());
     }
 
     #[test]
@@ -1777,6 +1890,8 @@ mod tests {
         f.migrate();
         std::fs::write(f.data().join("lodestar.db-wal"), b"wal").unwrap();
         assert!(failed(&f, &f.data(), "/healthz"));
+        // The new program's relaunch chooses and puts the old one back.
+        assert_eq!(at_start(&f, &f.data(), &f.db()), Start::Relaunch);
         f.run_as("0.5.4");
         f
     }
@@ -1803,7 +1918,10 @@ mod tests {
     }
 
     /// The restored store keeps every deletion and hold the store the
-    /// failed version left had.
+    /// failed version left had. The new version chooses, scrubs and
+    /// records the snapshot at its start; the restore checks the recorded
+    /// name and hash, and succeeds with a live store that can't be read by
+    /// then.
     #[test]
     fn the_restored_store_keeps_every_deletion_and_hold() {
         use crate::update::restore_scrub::fixture::{Holds, change_live, seed};
@@ -1819,27 +1937,63 @@ mod tests {
         change_live(&f.db(), now);
         let holds = Holds::read(&f.db(), now);
         assert!(failed(&f, &f.data(), "/healthz"));
+        assert_eq!(at_start(&f, &f.data(), &f.db()), Start::Relaunch);
+        let j = f.journal().unwrap();
+        assert_eq!(j.state, State::RollingBack);
+        let Some(Some(chosen)) = j.restore else {
+            panic!("{:?}", j.restore);
+        };
+        assert_eq!(chosen.name, "lodestar.pre-v5.db");
+        holds.assert_in(&snap);
+        // The store the restore replaces can't be read by now.
+        std::fs::write(f.db(), b"not a database").unwrap();
         f.run_as("0.5.4");
         assert_eq!(at_start(&f, &f.data(), &f.db()), Start::Normal);
         assert_eq!(label(&f.db()), "store at v4");
         holds.assert_in(&f.db());
+        assert!(f.journal().is_none());
     }
 
-    /// A snapshot the scrub can't finish is never restored: neither
-    /// version starts, the store stays, and the next start tries again.
+    /// A start that fails rolls back the same way: the relaunched new
+    /// program chooses and records the snapshot before the old one runs.
+    #[test]
+    fn a_failed_start_rolls_back_from_the_new_programs_next_start() {
+        let f = Fake::new();
+        f.install().unwrap();
+        f.run_as("0.5.5");
+        assert_eq!(at_start(&f, &f.data(), &f.db()), Start::Probation);
+        f.migrate();
+        assert!(failed(&f, &f.data(), "start"));
+        assert_eq!(f.program_bytes().as_deref(), Some(NEW));
+        assert_eq!(at_start(&f, &f.data(), &f.db()), Start::Relaunch);
+        assert!(matches!(f.journal().unwrap().restore, Some(Some(_))));
+        f.run_as("0.5.4");
+        assert_eq!(at_start(&f, &f.data(), &f.db()), Start::Normal);
+        assert_eq!(label(&f.db()), "store at v4");
+    }
+
+    /// A snapshot the scrub can't finish is never restored: the new
+    /// version refuses to start, the programs, the store and the snapshot
+    /// stay, and the next start tries again.
     #[test]
     fn a_failed_scrub_keeps_the_store() {
-        let f = migrated_twice();
+        let f = Fake::new();
+        f.install().unwrap();
+        f.run_as("0.5.5");
+        at_start(&f, &f.data(), &f.db());
+        f.migrate();
         let snap = f.data().join("lodestar.pre-v5.db");
         let conn = lodestar_store::rusqlite::Connection::open(&snap).unwrap();
         conn.execute_batch("DROP TABLE quarantine;").unwrap();
         drop(conn);
+        assert!(failed(&f, &f.data(), "/healthz"));
         let before = std::fs::read(f.db()).unwrap();
         assert_eq!(at_start(&f, &f.data(), &f.db()), Start::Refuse);
         assert_eq!(std::fs::read(f.db()).unwrap(), before);
         assert!(snap.exists());
+        assert_eq!(f.program_bytes().as_deref(), Some(NEW));
         let j = f.journal().unwrap();
-        assert_eq!((j.state, j.restore), (State::RollingBack, None));
+        assert_eq!((j.state, j.restore), (State::Swapped, None));
     }
 
     #[test]
@@ -1924,7 +2078,8 @@ mod tests {
         assert_eq!(at_start(&f, &f.data(), &f.db()), Start::Probation);
         // Rolling back: the old program can't go back, so the new one does.
         f.fault.set(Some(Point::PutBack));
-        assert!(!failed(&f, &f.data(), "/healthz"));
+        assert!(failed(&f, &f.data(), "/healthz"));
+        assert_eq!(at_start(&f, &f.data(), &f.db()), Start::Normal);
         assert_eq!(f.program_bytes().as_deref(), Some(NEW));
         f.fault.set(None);
         assert_eq!(at_start(&f, &f.data(), &f.db()), Start::Relaunch);
@@ -2179,7 +2334,8 @@ mod tests {
         assert_eq!(at_start(&f, &f.data(), &f.db()), Start::Probation);
         std::fs::write(f.data().join("bin").join(PREVIOUS), b"planted").unwrap();
         f.seen.borrow_mut().clear();
-        assert!(!failed(&f, &f.data(), "/healthz"));
+        assert!(failed(&f, &f.data(), "/healthz"));
+        assert_eq!(at_start(&f, &f.data(), &f.db()), Start::Normal);
         assert_eq!(f.program_bytes().as_deref(), Some(NEW));
         assert!(f.at(FAILED).is_none());
         // Refused before the new program was moved out at all.
@@ -2207,7 +2363,8 @@ mod tests {
         assert_eq!(at_start(&f, &f.data(), &f.db()), Start::Probation);
         f.tamper_file.set(PREVIOUS);
         f.tamper.set(Some(Point::PutBack));
-        let back = failed(&f, &f.data(), "/healthz");
+        assert!(failed(&f, &f.data(), "/healthz"));
+        let back = at_start(&f, &f.data(), &f.db()) == Start::Relaunch;
         assert_eq!(f.tampered.get(), !cfg!(windows));
         assert_ne!(f.program_bytes().as_deref(), Some(&b"swapped in"[..]));
         if !cfg!(windows) {

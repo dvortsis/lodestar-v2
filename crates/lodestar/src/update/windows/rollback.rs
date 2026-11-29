@@ -1763,6 +1763,8 @@ mod tests {
         Fail,
         /// Leaves a result from another start (another nonce).
         Stale,
+        /// Leaves a result with this start's nonce for another snapshot.
+        OtherSnapshot,
         /// Doesn't stop within its wait.
         Late,
         /// Doesn't stop within its wait, and won't stop when asked.
@@ -1831,7 +1833,7 @@ mod tests {
         ) -> Result<(), String> {
             use crate::windows::service::{SCRUB_RESULT, ScrubResult};
             self.note(format!("scrub {snapshot}"));
-            let leave = |nonce: &str| {
+            let leave_for = |snapshot: &str, nonce: &str| {
                 let result = ScrubResult {
                     snapshot: snapshot.into(),
                     nonce: nonce.into(),
@@ -1841,6 +1843,7 @@ mod tests {
                     .write(SCRUB_RESULT, &result)
                     .unwrap();
             };
+            let leave = |nonce: &str| leave_for(snapshot, nonce);
             match self.scrub {
                 Scrub::Pass => leave(nonce),
                 Scrub::DoneStuck => {
@@ -1852,6 +1855,7 @@ mod tests {
                 }
                 Scrub::Fail => {}
                 Scrub::Stale => leave("ffffffffffffffffffffffffffffffff"),
+                Scrub::OtherSnapshot => leave_for("lodestar.pre-v9.db", nonce),
                 Scrub::Late | Scrub::Stuck => {
                     *self.running.lock().unwrap() = true;
                     return Err("it didn't finish within 60 minutes".into());
@@ -2523,7 +2527,8 @@ mod tests {
 
     /// The service starts only for the scrub, and is disabled and stopped
     /// again on every path: finished, failed, finished by another start,
-    /// past its wait, and past its wait without stopping. A scrub that
+    /// finished for another snapshot, past its wait, and past its wait
+    /// without stopping. A scrub that
     /// didn't finish halts with the snapshot and the store as they were,
     /// the service disabled, and the steps to recover.
     #[test]
@@ -2533,6 +2538,7 @@ mod tests {
             Scrub::Pass,
             Scrub::Fail,
             Scrub::Stale,
+            Scrub::OtherSnapshot,
             Scrub::Late,
             Scrub::Stuck,
         ] {
