@@ -865,6 +865,10 @@ mod tests {
     use lodestar_filter::{Core, CsList, Lists, Sealer, Switches, TermSet};
     use lodestar_store::StoreConfig;
 
+    /// The re-judge over a store, batch by batch (formerly the integration
+    /// test `tests/core_rejudge.rs`).
+    mod stored;
+
     fn add(store: &mut Store, name: &str) -> (i64, [u8; 20]) {
         use lodestar_bencode::{OwnedValue, to_vec};
         let raw = to_vec(&OwnedValue::Dict(
