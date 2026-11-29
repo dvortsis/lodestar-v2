@@ -876,8 +876,10 @@ fn stored_payloads(store: &mut Store, hashes: &[[u8; 20]]) -> ApiResult<Vec<Stor
         if !seen.insert(id) {
             continue;
         }
+        // Whether or not it's served: SP-4's set is the filter's own work,
+        // and an original waiting to be judged keeps its signature.
         let (Some(row), Some(tree)) = (
-            store.torrent(id).map_err(internal)?,
+            store.torrent_any(id).map_err(internal)?,
             store.files(id).map_err(internal)?,
         ) else {
             continue;
@@ -3284,6 +3286,14 @@ impl FiltersApi {
             .find(&lodestar_metainfo::InfoHash(hash))
             .map_err(internal)?
             .ok_or_else(|| not_found("torrent_not_found", "There's no torrent with that hash."))?;
+        // One the store doesn't serve (waiting to be judged) is no torrent
+        // here: nothing is written for it.
+        if store.torrent(id).map_err(internal)?.is_none() {
+            return Err(not_found(
+                "torrent_not_found",
+                "There's no torrent with that hash.",
+            ));
+        }
         let fix = lodestar_classify::Correction {
             adult: body.adult,
             not_junk: body.not_junk,

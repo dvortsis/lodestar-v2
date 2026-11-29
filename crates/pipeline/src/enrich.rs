@@ -138,7 +138,7 @@ fn enrich_ids(
     let mut batch = Vec::with_capacity(ids.len());
     let mut refilings = Vec::new();
     for &id in ids {
-        if let (Some(row), Some(tree)) = (store.torrent(id)?, store.files(id)?) {
+        if let (Some(row), Some(tree)) = (store.torrent_any(id)?, store.files(id)?) {
             let own = store.correction(id)?.map(correction).unwrap_or_default();
             // An always-adult source among its finders: Is adult, unless
             // your own correction says otherwise.
@@ -207,7 +207,7 @@ pub fn adult_by_source(
         if due.contains(&id) || store.content_type(id)? == Some(ContentType::Adult.code()) {
             continue;
         }
-        let Some(row) = store.torrent(id)? else {
+        let Some(row) = store.torrent_any(id)? else {
             continue;
         };
         let own = store.correction(id)?.map(correction).unwrap_or_default();
@@ -228,7 +228,7 @@ pub fn adult_by_source(
 /// Whether stored torrent `id` holds an identification that could resolve
 /// its title ([`crate::identify::stored_title`]).
 fn identified(store: &Store, id: i64) -> Result<bool, lodestar_store::Error> {
-    let Some(row) = store.torrent(id)? else {
+    let Some(row) = store.torrent_any(id)? else {
         return Ok(false);
     };
     // Only an ambiguous name is resolved: the rest needn't be marked.
@@ -380,7 +380,7 @@ pub fn apply_matches(
         if batch.iter().any(|(b, _)| *b == id) || deferred.contains(&id) {
             continue;
         }
-        let (Some(row), Some(tree)) = (store.torrent(id)?, store.files(id)?) else {
+        let (Some(row), Some(tree)) = (store.torrent_any(id)?, store.files(id)?) else {
             continue;
         };
         if store.content_type(id)? != Some(ContentType::Adult.code()) {

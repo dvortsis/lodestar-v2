@@ -523,6 +523,11 @@ pub struct Engine {
     /// loaded from: the core re-judge judges a pass put due at a later one
     /// only once the engine has caught up with it.
     pub core_epoch: i64,
+    /// The store's lists epoch (`filter.lists.epoch`) this engine's hash
+    /// lists were loaded from, read before them ([`crate::lists::apply`]):
+    /// a write it judged is put aside when the store's lists moved past it,
+    /// and what's put aside is judged only by an engine that caught up.
+    pub lists_epoch: i64,
     /// This engine's own number: a new one for every engine made, copied
     /// or swapped in ([`Handle::update_engine`]), so a [`Trail`] is read
     /// only by the engine that made it.
@@ -550,6 +555,7 @@ impl Clone for Engine {
             spam_sigs: self.spam_sigs.clone(),
             version: self.version,
             core_epoch: self.core_epoch,
+            lists_epoch: self.lists_epoch,
             generation: next_generation(),
         }
     }
@@ -575,6 +581,7 @@ impl Engine {
             spam_sigs: Arc::default(),
             version: 1,
             core_epoch: 0,
+            lists_epoch: 0,
             generation: next_generation(),
         }
     }

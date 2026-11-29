@@ -28,6 +28,9 @@ pub mod identify_sweep;
 pub mod import;
 mod insights;
 mod insights_days;
+mod list_pending;
+#[cfg(test)]
+mod list_pending_tests;
 pub mod memstats;
 mod reporting;
 mod rules;
@@ -74,6 +77,7 @@ pub use insights_days::{
     Aggregation, CompactOptions, Compacted, InsightsState, RepairCodes, RepairOptions, Repaired,
     repair_rollups,
 };
+pub use list_pending::{LISTS_EPOCH_KEY, LISTS_THROUGH_KEY};
 pub use reporting::{QueryCount, QueryLogEntry, QueryLogging, Resolved};
 pub use rules::{
     ClassCorrection, ExceptionRow, MARK_CHUNK, OverrideRow, PACKS_APPLIED_KEYS, PACKS_SEEDED_KEY,
@@ -126,6 +130,20 @@ pub mod flags {
     /// Nothing clears it until WK-13's re-verification does (a complete
     /// row is never rewritten by a later commit), which errs closed.
     pub const REMOTE_UNVERIFIED: i64 = 1 << 14;
+    /// Waiting to be judged by today's filter (a `list_pending` row): it's
+    /// under a hash a dropping list added, or was written by an engine
+    /// older than the store's lists. Nothing serves it
+    /// ([`crate::Store::serves`]) until the judgment clears the bit or
+    /// holds the torrent.
+    pub const LIST_PENDING: i64 = 1 << 15;
+    /// Its filter marks came from a rule judged only at commit (SP-3's
+    /// rate, SP-4's original), or from before V18, so the re-judge of
+    /// stored torrents ([`crate::Store::set_rejudged_at`]) keeps them,
+    /// adding what today's rules give, and never clears one.
+    pub const MARKS_KEPT: i64 = 1 << 16;
+    /// What no reader serves ([`crate::Store::serves`]): a row with any of
+    /// these bits isn't shown, sent or indexed.
+    pub const UNSERVED: i64 = LIST_PENDING;
     /// What every §18.7 privacy gate (scrapes, cache lookups, ENR-1, Send
     /// to client) refuses: a BEP 27 private torrent, a private source's
     /// find, or a remote row whose `PRIVATE` isn't verified yet.
@@ -520,6 +538,12 @@ pub struct WriteBatch<'a> {
     /// made under (§20.9). If it has changed since, the torrents are
     /// written but marked for enriching again ([`Written::stale_class`]).
     pub class_gen: Option<i64>,
+    /// The lists epoch ([`list_pending::LISTS_EPOCH_KEY`]) of the engine
+    /// that judged the batch's torrents, read before it judged them; `None`
+    /// counts as an engine that saw no list change. When the store's lists
+    /// moved past it, what the batch stores is put aside until today's
+    /// filter judges it ([`flags::LIST_PENDING`]).
+    pub lists_epoch: Option<i64>,
 }
 
 /// A stored torrent seen again: its swarm hash, the sources (a bitset)
@@ -878,6 +902,14 @@ impl Store {
                 mark_adult_found(&tx, adult_mark, id)?;
             }
         }
+        // Judged by an engine older than the store's lists: put aside
+        // until today's filter judges it.
+        let stored: Vec<i64> = out
+            .iter()
+            .chain(&prepared)
+            .filter_map(|i| i.stored())
+            .collect();
+        list_pending::note_written(&tx, batch.lists_epoch.unwrap_or(0), &stored)?;
         let swarm = batch
             .swarm
             .iter()
@@ -1034,6 +1066,92 @@ impl Store {
         Ok(Some(done))
     }
 
+    /// Writes a re-judge batch (§20.3) in one transaction, only if the
+    /// classification rules are still at `generation` (`None`, with nothing
+    /// written, when they moved). A refiled torrent that's held back is
+    /// deleted, its hashes tombstoned or quarantined, as in
+    /// [`Store::set_enrichments_at`]. Every other torrent in `judged` gets
+    /// exactly the filter marks its refiling carries (none without one), so
+    /// a mark no rule gives any more is cleared, unless its marks are kept
+    /// ([`flags::MARKS_KEPT`]: then they're only added to); a mark it newly gets is a
+    /// filter hit. When `lists_epoch` (the judging engine's) has reached
+    /// the store's, each also leaves the torrents waiting to be judged
+    /// ([`flags::LIST_PENDING`]); otherwise it keeps waiting.
+    ///
+    /// `Error::Invalid`, with nothing written, when a refiled torrent's
+    /// `flags` carry anything but the filter marks.
+    pub fn set_rejudged_at(
+        &mut self,
+        generation: i64,
+        lists_epoch: i64,
+        refiled: &[Refiled<'_>],
+        judged: &[i64],
+    ) -> Result<Option<usize>> {
+        const MARKS: i64 = flags::HIDDEN | flags::DEMOTED | flags::FLAGGED;
+        if refiled.iter().any(|r| r.flags & !MARKS != 0) {
+            return Err(Error::Invalid(
+                "a refiled torrent's flags may only be filter marks",
+            ));
+        }
+        let tx = begin_write(&mut self.conn)?;
+        if rules::class_gen(&tx)? != generation {
+            return Ok(None);
+        }
+        let current = lists_epoch >= list_pending::epoch(&tx)?;
+        let mut filtered: Vec<Filtered<'_>> = Vec::with_capacity(refiled.len());
+        let mut deleted = false;
+        let mut marks: HashMap<i64, &Refiled<'_>> = HashMap::new();
+        for r in refiled {
+            if r.filtered.held.is_some() {
+                deleted |= !delete_stored_ids(&tx, &[r.id])?.is_empty();
+                filtered.push(r.filtered);
+            } else {
+                marks.insert(r.id, r);
+            }
+        }
+        let mut written = 0;
+        for &id in judged {
+            let Some(was) = tx
+                .prepare_cached("SELECT flags FROM torrents WHERE id = ?1")?
+                .query_row([id], |r| r.get::<_, i64>(0))
+                .optional()?
+            else {
+                continue;
+            };
+            let refiling = marks.get(&id);
+            let want = refiling.map_or(0, |r| r.flags);
+            // Marks it can't judge again are kept (`MARKS_KEPT`).
+            let mut now = if was & flags::MARKS_KEPT != 0 {
+                was | want
+            } else {
+                (was & !MARKS) | want
+            };
+            if current {
+                now &= !flags::LIST_PENDING;
+                tx.prepare_cached("DELETE FROM list_pending WHERE id = ?1")?
+                    .execute([id])?;
+            }
+            if now != was {
+                tx.prepare_cached("UPDATE torrents SET flags = ?2 WHERE id = ?1")?
+                    .execute(params![id, now])?;
+                tx.prepare_cached("INSERT INTO reindex_log (torrent_id) VALUES (?1)")?
+                    .execute([id])?;
+                written += 1;
+            }
+            if let Some(r) = refiling
+                && want & !was != 0
+            {
+                filtered.push(r.filtered);
+            }
+        }
+        filter::write(&tx, &filtered)?;
+        tx.commit()?;
+        if deleted {
+            self.scrub_wal();
+        }
+        Ok(Some(written))
+    }
+
     /// Calls `f` with every 20-byte swarm hash stored: the primary hash of
     /// each torrent, plus the truncated v2 hash of hybrids.
     pub fn for_each_swarm_hash(&self, mut f: impl FnMut(InfoHash)) -> Result<()> {
@@ -1079,7 +1197,25 @@ impl Store {
         find_any(&self.conn, std::iter::once(*hash))
     }
 
+    /// Stored torrent `id`, as everything that serves a torrent reads it:
+    /// `None` when it isn't stored, or isn't served ([`Store::serves`]).
+    /// The pipeline's own work (judging, enrichment, privacy and adult
+    /// checks) reads [`Store::torrent_any`].
     pub fn torrent(&self, id: i64) -> Result<Option<TorrentRow>> {
+        Ok(self.torrent_any(id)?.filter(Store::serves))
+    }
+
+    /// Whether a stored torrent may be served (search, its page, export,
+    /// Torznab, feeds, alerts, sending to a client, the index): not while
+    /// it waits to be judged by today's filter ([`flags::LIST_PENDING`]).
+    /// SQL that reads `torrents` itself to serve rows uses
+    /// [`flags::UNSERVED`].
+    pub fn serves(row: &TorrentRow) -> bool {
+        row.flags & flags::UNSERVED == 0
+    }
+
+    /// Stored torrent `id`, whether or not it's served.
+    pub fn torrent_any(&self, id: i64) -> Result<Option<TorrentRow>> {
         let row = self
             .conn
             .prepare_cached(

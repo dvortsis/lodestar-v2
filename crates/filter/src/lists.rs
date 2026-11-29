@@ -561,6 +561,9 @@ const BROAD: f64 = 0.10;
 /// Rebuilds the filter's list layers and the shared IP set from every
 /// enabled subscription's applied version.
 pub fn apply(store: &Store, filter: &Handle, ips: &SharedIps) -> Result<(), String> {
+    // Read first: the lists read after it are at least as new, so the
+    // engine never claims a list change it hasn't loaded.
+    let epoch = store.lists_epoch().map_err(|e| e.to_string())?;
     let subs = store.subscriptions().map_err(|e| e.to_string())?;
     let mut ip_sets = Vec::new();
     let mut content = Vec::new();
@@ -607,6 +610,12 @@ pub fn apply(store: &Store, filter: &Handle, ips: &SharedIps) -> Result<(), Stri
     }
     ips.replace(set);
     filter.update_engine(|e| {
+        // Another load read newer lists and swapped them in first: this
+        // one's are older, so the engine keeps those.
+        if epoch < e.lists_epoch {
+            return;
+        }
+        e.lists_epoch = epoch;
         // A list that's no longer subscribed stops applying too, so
         // nothing released for it is held by it again.
         let known: HashSet<u32> = subs.iter().map(|s| s.id as u32).collect();

@@ -92,6 +92,7 @@ fn imported(store: &mut Store, names: &[String]) -> ImportJob {
                 source_bytes: 0,
                 at: T,
                 class_gen: None,
+                lists_epoch: None,
                 records: &records,
             })
             .unwrap();

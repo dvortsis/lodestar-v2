@@ -126,6 +126,7 @@ fn import(store: &mut Store, adapter: &str, records: &[(Prepared, Completeness)]
             source_bytes: 1,
             at: T + 20,
             class_gen: None,
+            lists_epoch: None,
             records: &records,
         })
         .unwrap();

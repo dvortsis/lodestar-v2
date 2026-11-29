@@ -450,6 +450,9 @@ pub fn build(dir: &Path, anchor: i64) -> Result<Manifest, Error> {
         ..StoreConfig::default()
     };
     let mut store = Store::open(dir.join(DB), config)?;
+    // Judged by today's filter as it's built, so a server on it judges
+    // nothing again: what it marks hidden is the fixture's own.
+    lodestar_pipeline::core_rejudge::seed_if_empty(&mut store)?;
     for (plugin, _) in SOURCES {
         store.register_source(plugin, env!("CARGO_PKG_VERSION"), clock.first_run)?;
     }
@@ -557,6 +560,7 @@ pub fn build(dir: &Path, anchor: i64) -> Result<Manifest, Error> {
     }
 
     let user = write_user_data(&mut store, &clock, &specs, &ids, &facts)?;
+    lodestar_pipeline::core_rejudge::note_judged(&mut store)?;
     store.checkpoint()?;
     drop(store);
 

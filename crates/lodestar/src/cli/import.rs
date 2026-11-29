@@ -792,6 +792,7 @@ fn bind_legacy_cursor(store: &mut Store, job: &ImportJob, path: &Path, position:
             source_bytes: 0,
             at: now,
             class_gen: None,
+            lists_epoch: None,
             records: &[],
         })
         .map_err(failed("binding the cursor"))?;
