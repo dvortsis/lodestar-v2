@@ -41,6 +41,7 @@ Duet runs all six build slots, and the runner runs none.
 | 1 | 2026-11-29T22:12:43Z | (Duet refills) | | freed by X-ci-fuzz-pack (#1197 merged). |
 | 2 | 2026-11-29T23:03:42Z | X-sec-S5-02-04 | `briefs/X-sec-S5-02-04.md` | freed by X-sec-S5-03-10 (#1224 merged). Opus core, held: post the session id on #1220, then the runner sends the detail by message. Step 0 after the detail. Takes this slot ahead of Duet's queue. |
 | 5 | 2026-11-29T23:09:11Z | (Duet refills) | | freed by M8-REL-2 (#1193 merged). Next from the queue: 3b. |
+| 6 | 2026-11-29T23:31:52Z | X-sec-S8-29-31 | `briefs/X-sec-S8-29-31.md` | freed by X-filter03-fix-c (#1226 merged). Opus core, held, blocking: post the session id on #1220, then the runner sends the detail by message. Takes this slot ahead of Duet's queue. The split is complete: Duet runs all six slots. |
 
 ## Runner's slots (history: from 2026-11-29T18:25Z the runner runs none)
 1. X-wk12-rail-full, starting right after WK-12 (#1190) merges. Then WK-13, which waits for it.
@@ -55,6 +56,8 @@ Duet runs all six build slots, and the runner runs none.
 3a. **X-flake-insights-vpn-pill:** brief `briefs/X-flake-insights-vpn-pill.md`. Sonnet, UI test. Before item 4.
 3b. **X-stop-clean-on-save-fail:** brief `briefs/X-stop-clean-on-save-fail.md`. Opus, core. From X-test-vm's drills. Before item 4.
 3d. **X-rel-real-docs:** Haiku/Sonnet docs. `bench/relevance/real/SOURCES.md` names Wiktionary (English) and the Project Gutenberg DVD (April 2010) in their publishers' rows; `bench/README.md` "Relevance" describes the real-name set and rewriting its baseline (`--dir bench/relevance/real`). No brief needed beyond this line; owns those two files. Any time.
+3e. **X-sec-S5-01:** brief `briefs/X-sec-S5-01.md`. Opus core, held (detail by runner message after the session id is posted on #1220). Next free slot, ahead of 3b.
+3f. **X-filter03-leftovers:** brief `briefs/X-filter03-leftovers.md`. Opus core, held. Only after X-sec-S8-29-31 and X-sec-S5-01 merge.
 3c. **X-healthz-store-writes:** brief `briefs/X-healthz-store-writes.md`. Opus, core. #1224 merged, so it can start. Before item 4.
 4. **X-shell-home-help-link:** X-shell-home's empty state links to /help, lazily, with no cost on the Search route (from X-help's ruling B). Sonnet, UI.
 5. **X-field-note-describedby:** the existing settings `f.note` isn't in the input's `aria-describedby` (from X-vpn-bind-ui). Sonnet, UI.

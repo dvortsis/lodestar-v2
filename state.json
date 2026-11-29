@@ -1,6 +1,6 @@
 {
   "runner_session": "session_01EYhgh4JX3AmHzKXPjYCoUg",
-  "updated_at": "2026-11-29T23:09:11Z",
+  "updated_at": "2026-11-29T23:31:52Z",
   "launches": {
     "date": "2026-10-22",
     "count": 45
@@ -11199,7 +11199,7 @@
     }
   ],
   "slots": {
-    "updated": "2026-11-29T23:09:11Z",
+    "updated": "2026-11-29T23:31:52Z",
     "items": [
       {
         "slot": 1,
@@ -11251,11 +11251,12 @@
       },
       {
         "slot": 6,
-        "slice": "X-filter03-fix-c",
+        "owner": "duet",
+        "slice": null,
+        "status": "idle",
         "role": "build",
         "agent": "claude",
-        "doing": "#1223: one fix round from the runner's review; brings main in; then ready",
-        "since": "2026-11-29T17:59Z"
+        "doing": "handed to Duet: next X-sec-S8-29-31 (briefs/X-sec-S8-29-31.md); held detail by runner message once the session is recorded"
       }
     ],
     "compacted": "2026-11-15T05:18Z: owner asked (via the dashboard session) to reorganize; 26 archived/retired/idle rows dropped, active rows renumbered 1-4 (old 7->1, 15->2, 30->3, 32->4). Cloud-testing and the Fable slot are tracked in `extra`, not here (slices.yaml limits.extra_shared).",
