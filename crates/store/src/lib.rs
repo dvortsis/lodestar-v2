@@ -833,9 +833,9 @@ impl Store {
             if is_held(&tx, pt.torrent.swarm_hashes())? {
                 if locally_verified(&pt) {
                     let hs: Vec<[u8; 20]> = pt.torrent.swarm_hashes().map(|h| h.0).collect();
-                    floor::hold_pair(&tx, &hs)?;
-                    // Nothing stays stored under a hash it now holds.
-                    delete_stored_under(&tx, &hs)?;
+                    // Nothing stays stored under a hash the hold now covers.
+                    let extended = floor::hold_pair(&tx, &hs)?;
+                    delete_stored_under(&tx, &extended)?;
                 }
                 out.push(Inserted::Held);
                 continue;
@@ -1790,9 +1790,9 @@ fn commit_live(
         // other hash is the worker's word).
         if locally_verified(t) {
             let hs: Vec<[u8; 20]> = t.torrent.swarm_hashes().map(|h| h.0).collect();
-            floor::hold_pair(tx, &hs)?;
-            // Nothing stays stored under a hash it now holds.
-            delete_stored_under(tx, &hs)?;
+            // Nothing stays stored under a hash the hold now covers.
+            let extended = floor::hold_pair(tx, &hs)?;
+            delete_stored_under(tx, &extended)?;
         }
         return Ok((Inserted::Held, false));
     }

@@ -301,8 +301,9 @@ pub(crate) fn list_added(
 /// hash, no row is written (the floor's own entries decide what it holds,
 /// and a removal from it stays whole): the other hashes' unverified items
 /// and import candidates are cleared directly. Nothing changes when none
-/// is held.
-pub(crate) fn hold_pair(c: &Connection, hashes: &[[u8; 20]]) -> Result<()> {
+/// is held. Returns the hashes it extended the hold to, for the caller to
+/// delete what's stored under them.
+pub(crate) fn hold_pair(c: &Connection, hashes: &[[u8; 20]]) -> Result<Vec<[u8; 20]>> {
     sync_lists(c)?;
     let held = |h: &[u8; 20]| -> Result<Option<&'static str>> {
         for (table, sql) in [
@@ -334,12 +335,14 @@ pub(crate) fn hold_pair(c: &Connection, hashes: &[[u8; 20]]) -> Result<()> {
         }
     }
     let Some((src, table)) = from else {
-        return Ok(());
+        return Ok(Vec::new());
     };
+    let mut extended = Vec::new();
     for h in hashes.iter().filter(|h| **h != src) {
         if held(h)?.is_some() {
             continue;
         }
+        extended.push(*h);
         match table {
             "tombstones" => {
                 c.execute(
@@ -360,7 +363,7 @@ pub(crate) fn hold_pair(c: &Connection, hashes: &[[u8; 20]]) -> Result<()> {
             }
         }
     }
-    Ok(())
+    Ok(extended)
 }
 
 /// Deletes, in `c`'s transaction, the unverified items (BitTorrent's) and
