@@ -11168,7 +11168,7 @@
     }
   ],
   "slots": {
-    "updated": "2026-11-29T06:38:50Z",
+    "updated": "2026-11-29T06:52:32Z",
     "items": [
       {
         "slot": 1,
@@ -11184,7 +11184,7 @@
         "slice": "X-sec-S8-32",
         "role": "build",
         "agent": "claude",
-        "doing": "PR #1203 open; two CI fixes ready locally (generated lists for the new crate); one push after the Windows jobs and the runner review",
+        "doing": "PR #1203: runner review done, no blocking; one push with the review items and two CI fixes, then ready",
         "since": "2026-11-29T04:34:15Z",
         "session": "session_01MMjhn8iqqvkGvfFSu3qWLg"
       },
@@ -11220,7 +11220,7 @@
         "slice": "X-filter03-fix",
         "role": "build",
         "agent": "claude",
-        "doing": "step 0 go for part A (part B is X-filter03-fix-b); building; merges main once #1194 lands",
+        "doing": "PR #1204 open (one push); CI running; the runner reviews it in parallel",
         "since": "2026-11-29T03:10:34Z",
         "session": "session_01MMjhn9iBSpYZefFjiahJsc"
       }
