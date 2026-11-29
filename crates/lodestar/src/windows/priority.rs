@@ -82,7 +82,7 @@ pub fn set_class(pid: u32, class: &str) -> Result<(), String> {
 
 #[cfg(windows)]
 fn run(script: &str) -> Result<String, String> {
-    let mut cmd = super::powershell_command().ok_or("SystemRoot isn't set")?;
+    let mut cmd = super::powershell_command().ok_or("the Windows folder can't be found")?;
     let out = cmd
         .args([
             "-NoLogo",

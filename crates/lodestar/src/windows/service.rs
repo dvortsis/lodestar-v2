@@ -754,11 +754,12 @@ fn write_event_note(
     super::process::run_bounded(cmd, "eventcreate", limit)
 }
 
-/// The refusal note's `eventcreate`, started as the update helper starts
-/// its own: from `System32` by absolute path with no console window
-/// ([`super::system32_command`]), and with every `LODESTAR_*` variable
-/// removed ([`crate::update::windows::helper::clean_env`]), so both writers
-/// spawn the same way (rv-728 N4). `None` without `%SystemRoot%`.
+/// The refusal note's `eventcreate`, from `System32` by absolute path with
+/// no console window ([`super::system32_command`]), and with every
+/// `LODESTAR_*` variable removed
+/// ([`crate::update::windows::helper::clean_env`]), as the update helper
+/// leaves none for its own (rv-728 N4). `None` when the Windows folder
+/// can't be found.
 #[cfg(windows)]
 fn event_note_command(kind: &str, id: u16, text: &str) -> Option<std::process::Command> {
     let mut cmd = super::system32_command("eventcreate.exe")?;
