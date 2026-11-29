@@ -11168,7 +11168,7 @@
     }
   ],
   "slots": {
-    "updated": "2026-11-29T15:39:28Z",
+    "updated": "2026-11-29T17:47Z",
     "items": [
       {
         "slot": 1,
@@ -11181,12 +11181,12 @@
       },
       {
         "slot": 2,
-        "slice": "X-sec-S8-28",
-        "role": "build",
-        "agent": "claude",
+        "slice": "X-sec-S5-03-10",
+        "role": "held fix",
+        "agent": "pending launch",
         "session": "session_01MMjhn8qHJbZ2Vg2AfQhkFF",
-        "doing": "X-sec-S8-28: plan approved 14:30Z (all rollback paths, one shared scrub); building locally; one push after a fresh hygiene check and /security-review",
-        "since": "2026-11-29T14:23:31Z"
+        "doing": "launching; step 0 plan",
+        "since": "2026-11-29T17:47Z"
       },
       {
         "slot": 3,
