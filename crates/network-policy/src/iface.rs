@@ -183,6 +183,8 @@ fn pin_os(
         }
     };
     let ip = family(link, addr)?;
+    no_mapped(addr.ip())?;
+    no_mapped(ip)?;
     if !addr.ip().is_unspecified() && addr.ip() != ip {
         return Err(io::Error::new(
             io::ErrorKind::AddrNotAvailable,
@@ -193,6 +195,21 @@ fn pin_os(
     // this interface only, whatever the routing table says.
     set_unicast_if(socket, addr.is_ipv6(), unicast_index(link)?)?;
     Ok(SocketAddr::new(ip, addr.port()))
+}
+
+/// Refuses an IPv4-mapped IPv6 address (`::ffff:a.b.c.d`) as a pinned
+/// socket's address: a dual-stack socket would send it as IPv4, which
+/// `IPV6_UNICAST_IF` may not cover. A refused pin ([`is_unicast_if`]),
+/// before any option is set.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn no_mapped(ip: IpAddr) -> io::Result<()> {
+    match ip {
+        IpAddr::V6(v6) if v6.to_ipv4_mapped().is_some() => Err(unicast_if_failed(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "an IPv4-mapped address can't be pinned by IPV6_UNICAST_IF",
+        ))),
+        _ => Ok(()),
+    }
 }
 
 /// The index a pin sets ([`set_unicast_if`]): the guard's last check's.
@@ -1288,6 +1305,17 @@ mod tests {
         assert_eq!((level, name), (ws::IPPROTO_IP, ws::IP_UNICAST_IF));
         let (level, name, _) = unicast_if(true, 1);
         assert_eq!((level, name), (ws::IPPROTO_IPV6, ws::IPV6_UNICAST_IF));
+    }
+
+    /// An IPv4-mapped address is a refused pin; IPv4 and ordinary IPv6
+    /// addresses, the unspecified ones included, aren't.
+    #[test]
+    fn a_mapped_address_is_a_refused_pin() {
+        let e = Pinned::wrap(no_mapped("::ffff:10.64.0.2".parse().unwrap()).unwrap_err());
+        assert!(is_unicast_if(&e) && is_refused(&e) && !is_gone(&e), "{e}");
+        for ok in ["10.64.0.2", "0.0.0.0", "::", "2001:db8::2", "::1"] {
+            assert!(no_mapped(ok.parse().unwrap()).is_ok(), "{ok}");
+        }
     }
 
     /// A link with no index, or index 0 (Windows' "unset"), can't be
