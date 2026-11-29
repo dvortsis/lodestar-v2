@@ -613,3 +613,66 @@ fn each_walk_crosses_its_batch_boundaries() {
         assert!(is_stored(&s, ids[n - 2]) && is_stored(&s, ids[n + 2]));
     }
 }
+
+/// The walk of unverified items and candidates by row, and the walk of a
+/// floor-marked list's hashes, cross their batch boundaries too: matches
+/// at positions n-1, n and n+1 all go, and nothing beside them.
+#[test]
+fn the_row_and_list_walks_cross_their_batch_boundaries() {
+    let n = crate::SWEEP_BATCH;
+    let h = |i: usize, tag: u8| {
+        let mut h = [0u8; 20];
+        h[..8].copy_from_slice(&(i as u64).to_be_bytes());
+        h[19] = tag;
+        h
+    };
+    let picks = [n - 1, n, n + 1];
+    // By row: items in id order, the picks under held hashes.
+    let mut s = store();
+    unstored_tables(&s);
+    for &i in &picks {
+        hold_row(&s, "tombstones", h(i, 1));
+    }
+    s.conn.execute_batch("BEGIN").unwrap();
+    for i in 0..2 * n + 2 {
+        s.conn
+            .execute(
+                "INSERT INTO unverified_items (id, network, key, source_id, sources, flags,
+                     claims, first_at, last_at) VALUES (?1, 0, ?2, 0, 1, 0, NULL, 0, 0)",
+                params![i as i64 + 1, &h(i, 1)[..]],
+            )
+            .unwrap();
+    }
+    s.conn.execute_batch("COMMIT").unwrap();
+    let swept = s
+        .sweep_held_stored_by(true, true, &Default::default())
+        .unwrap();
+    assert_eq!(swept.unstored, 3);
+    for i in [n - 2, n + 2] {
+        assert_eq!(
+            count(
+                &s,
+                &format!("SELECT count(*) FROM unverified_items WHERE id = {}", i + 1)
+            ),
+            1
+        );
+    }
+    // A floor-marked list's hashes, walked in chunks: the picks stored.
+    let mut s = store();
+    let l = list(&mut s, true);
+    let listed: Vec<[u8; 20]> = (0..2 * n + 2).map(|i| h(i, 2)).collect();
+    updated(&mut s, l, &listed);
+    // Behind the floor's back: stored after the list.
+    let ids: Vec<i64> = (0..2 * n + 2)
+        .map(|i| stored(&s, if picks.contains(&i) { h(i, 2) } else { h(i, 3) }, None))
+        .collect();
+    let lists = super::floor::list_hashes(&s.conn).unwrap();
+    let mut deleted = s
+        .sweep_held_stored_by(false, false, &lists)
+        .unwrap()
+        .deleted;
+    deleted.sort();
+    let want: Vec<i64> = picks.iter().map(|&i| ids[i]).collect();
+    assert_eq!(deleted, want);
+    assert!(is_stored(&s, ids[n - 2]) && is_stored(&s, ids[n + 2]));
+}

@@ -1716,12 +1716,13 @@ fn verified_whole(tx: &Transaction<'_>, id: i64) -> Result<bool> {
 /// (unverified) text over a verified, complete row only records the hits:
 /// the row is judged by its own metadata (no tombstone, no quarantine).
 ///
-/// `own_hashes`: the record's hashes come from its own info dict, so a
-/// hash rule's hold is about the stored torrent too. A candidate's are
-/// only claimed (its v2 hash is the import's text): a hash rule's hold on
-/// one is judged like a content rule's, and only the stored row `id`
-/// itself is ever deleted, never another torrent stored under a hash the
-/// candidate pairs with it.
+/// `own_hashes`: the record's hashes are its own: a torrent record's come
+/// from its info dict, and a candidate's are when it has one hash or each
+/// is the stored row's own ([`owns_hashes`]). Then a hash rule's hold is
+/// about the stored torrent too. A candidate that pairs the stored row
+/// with a different, only claimed v2 hash: a hash rule's hold on it is
+/// judged like a content rule's, and only the stored row `id` itself is
+/// ever deleted, never another torrent stored under the claimed hash.
 /// A candidate's hits, as written: under its own hash only. Its v2 hash
 /// is only claimed (the import's text), so no hold is written under it:
 /// that would hold another torrent the candidate names.
@@ -1732,6 +1733,23 @@ fn own_hits<'a>(cand_hash: &'a [[u8; 20]; 1], hits: &[Filtered<'a>]) -> Vec<Filt
             ..*f
         })
         .collect()
+}
+
+/// Whether a candidate's `hashes` are all its own: a single hash, or each
+/// one of stored row `id`'s own (its v1 hash or its truncated v2 hash).
+/// Only a v2 hash that differs from the stored row's is merely claimed.
+fn owns_hashes(tx: &Transaction<'_>, id: i64, hashes: &[InfoHash]) -> Result<bool> {
+    if hashes.len() <= 1 {
+        return Ok(true);
+    }
+    let (v1, v2): (Vec<u8>, Option<Vec<u8>>) = tx
+        .prepare_cached(
+            "SELECT info_hash, substr(info_hash_v2, 1, 20) FROM torrents WHERE id = ?1",
+        )?
+        .query_row([id], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    Ok(hashes
+        .iter()
+        .all(|h| h.0[..] == v1[..] || v2.as_deref() == Some(&h.0[..])))
 }
 
 fn held_over_stored(
@@ -1747,18 +1765,19 @@ fn held_over_stored(
             .hits
             .iter()
             .any(|f| f.held.is_some() && by_hash_rule(f.rule));
+    let raw: Vec<[u8; 20]> = hashes.iter().map(|h| h.0).collect();
     if by_hash {
         filter::write(tx, decision.hits)?;
-        let raw: Vec<[u8; 20]> = hashes.iter().map(|h| h.0).collect();
         deleted.extend(crate::delete_stored_under(tx, &raw)?);
     } else if !verified_whole(tx, id)? {
         if own_hashes {
             filter::write(tx, decision.hits)?;
+            deleted.extend(crate::delete_stored_under(tx, &raw)?);
         } else {
             let own = [hashes[0].0];
             filter::write(tx, &own_hits(&own, decision.hits))?;
+            deleted.extend(crate::delete_stored_ids(tx, &[id])?);
         }
-        deleted.extend(crate::delete_stored_ids(tx, &[id])?);
     } else {
         let hits: Vec<Filtered<'_>> = decision
             .hits
@@ -1877,7 +1896,8 @@ fn commit_candidate(
         // stored row, whatever becomes of this record.
         adult_claimed(tx, id, &hashes, adult_mark)?;
         if let Some(held) = cand.decision.held() {
-            held_over_stored(tx, id, &hashes, &cand.decision, false, deleted)?;
+            let own = owns_hashes(tx, id, &hashes)?;
+            held_over_stored(tx, id, &hashes, &cand.decision, own, deleted)?;
             return Ok(held_outcome(held));
         }
         merge(tx, id, batch, cand.privacy)?;
@@ -2697,16 +2717,15 @@ mod tests {
                 )
                 .unwrap();
         };
-        // (rule, the stored row's flags, whether the row stays). A
-        // candidate's hashes are only claimed, so a hash rule's hold on
-        // one is judged as a content rule's; a torrent record's own hashes
-        // are its info dict's (below).
+        // (rule, the stored row's flags, whether the row stays), for a
+        // candidate with one hash, which is its own. One that pairs a
+        // different, claimed v2 hash is below.
         let cases = [
             ("P-1", 0, true),
             ("U-4", 0, true),
-            ("L-3", 0, true),
-            ("CS-1b", 0, true),
-            ("worker-floor:2", 0, true),
+            ("L-3", 0, false),
+            ("CS-1b", 0, false),
+            ("worker-floor:2", 0, false),
             ("P-1", flags::FILES_PARTIAL, false),
             ("L-3", flags::FILES_PARTIAL, false),
         ];
@@ -2809,6 +2828,100 @@ mod tests {
                 stays,
                 "{rule}"
             );
+        }
+        // A content rule's hold on a hybrid torrent record over a partial
+        // row: both rows under its hashes go (a v1-only row and a row under
+        // its truncated v2 hash alone), as its hold covers both.
+        {
+            use lodestar_bencode::{OwnedValue, to_vec};
+            let b = |s: &[u8]| OwnedValue::Bytes(s.to_vec());
+            let leaf = OwnedValue::Dict(
+                [(
+                    b"".to_vec(),
+                    OwnedValue::Dict(
+                        [
+                            (b"length".to_vec(), OwnedValue::Int(5)),
+                            (b"pieces root".to_vec(), b(&[5; 32])),
+                        ]
+                        .into_iter()
+                        .collect(),
+                    ),
+                )]
+                .into_iter()
+                .collect(),
+            );
+            let raw = to_vec(&OwnedValue::Dict(
+                [
+                    (
+                        b"file tree".to_vec(),
+                        OwnedValue::Dict([(b"h".to_vec(), leaf)].into_iter().collect()),
+                    ),
+                    (b"length".to_vec(), OwnedValue::Int(5)),
+                    (b"meta version".to_vec(), OwnedValue::Int(2)),
+                    (b"name".to_vec(), b(b"h")),
+                    (b"piece length".to_vec(), OwnedValue::Int(16_384)),
+                    (b"pieces".to_vec(), b(&[0; 20])),
+                ]
+                .into_iter()
+                .collect(),
+            ));
+            let info = lodestar_metainfo::Info::parse(&raw).unwrap();
+            let mut store = Store::open_in_memory(StoreConfig::default()).unwrap();
+            let p = store.preparer().prepare(&info, None).unwrap();
+            let src = store.register_source("magnetico", "1", T).unwrap();
+            let job = reading(&mut store);
+            let hs: Vec<[u8; 20]> = p.swarm_hashes().map(|h| h.0).collect();
+            assert_eq!(hs.len(), 2);
+            stored_at(&store, hs[0], flags::FILES_PARTIAL);
+            let mut v2_only = [3u8; 32];
+            v2_only[..20].copy_from_slice(&hs[1]);
+            store
+                .conn
+                .execute(
+                    "INSERT INTO torrents (info_hash, info_hash_v2, name, size, piece_len,
+                         piece_count, file_count, info_size, flags, discovered_at,
+                         metadata_at, last_seen_at)
+                     VALUES (?1, ?2, 'x', 1, 1, 1, 1, 1, 0, 0, 0, 0)",
+                    params![&[0x77u8; 20][..], &v2_only[..]],
+                )
+                .unwrap();
+            let hit = [Filtered {
+                hashes: &hs,
+                rule: "P-1",
+                action: 4,
+                held: Some(Held::Tombstone),
+                sealed: None,
+                evidence: &[],
+                at: T,
+                expires_at: T,
+                adult_hold: false,
+            }];
+            let records = [ImportRecord::Torrent(ImportTorrent {
+                torrent: &p,
+                completeness: Completeness::Partial,
+                verification: Verification::Unknown,
+                privacy: Privacy::Unknown,
+                repair: 0,
+                source_at: None,
+                files_dropped: 0,
+                decision: Decision {
+                    hits: &hit,
+                    marks: 0,
+                },
+            })];
+            store
+                .commit_import_batch(&ImportBatch {
+                    job: job.id,
+                    seq: 1,
+                    position: b"",
+                    source: src,
+                    source_bytes: 0,
+                    at: T,
+                    class_gen: None,
+                    records: &records,
+                })
+                .unwrap();
+            assert_eq!(n(&store, "SELECT count(*) FROM torrents"), 0);
         }
         // A hash already held: the record is refused and the stored torrent
         // under it deleted, as the hold's own write would have.

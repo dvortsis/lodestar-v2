@@ -1228,9 +1228,12 @@ impl Store {
     /// and keeps no marker.
     ///
     /// It walks whichever side is smaller: the held hashes in key order,
-    /// or the stored torrents in id order (by [`Store::torrent_bound`]),
-    /// in batches of [`SWEEP_BATCH`], one short transaction each. Returns
-    /// the deleted ids and which side it walked.
+    /// or the stored torrents in id order (by [`Store::torrent_bound`]);
+    /// and, for the unverified items and import candidates under a held
+    /// hash, the held hashes or those rows, chosen on their own. Each walk
+    /// goes in batches of [`SWEEP_BATCH`], one short transaction each.
+    /// Returns the deleted torrents' ids, how many items and candidates
+    /// went, and which side it walked for the torrents.
     pub fn sweep_held_stored(&mut self) -> Result<Swept> {
         let lists = floor::list_hashes(&self.conn)?;
         let mut held = lists.len() as u64;
