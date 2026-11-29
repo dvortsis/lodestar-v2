@@ -3,7 +3,7 @@
 This file records:
 - the slice entries and plan changes since r25 (#1196);
 - the fix slices for the store and host review's held findings (M8-SEC-8, #1201);
-- the ownership the runner granted to slices that have since merged;
+- the ownership the runner granted to slices that have merged or are in flight;
 - the runner's calls since r25.
 
 The rulings are the runner's under §2.19 and §2.26. A ruling that only grants owns or records a slice isn't flagged. The owner can veto any flagged call (queue item 58).
@@ -29,7 +29,6 @@ Held findings are named here by id, severity and surface only (`docs/security/v1
 - **The FILTER-03 fix in two parts:**
   - X-filter03-fix-b is X-filter03-fix's second part (see flag 2).
   - X-filter03-leftovers holds the items part A named out of its own scope. Part of it waits on an owner answer (queue item 56).
-  - Two of its first items moved to other held fix slices. The leftovers slice keeps the rest.
   - X-apifeat01-fix now waits for X-filter03-fix-b too: the Track Q filter fixes run one at a time.
 - **Follow-ups:**
   - X-win-temp-log-owner: polish item S8-43, the follow-up `docs/decisions/2026-11-07-X-win-refusal-ux.md` specified. It comes after X-sec-S8-33-38.
@@ -43,7 +42,7 @@ Held findings are named here by id, severity and surface only (`docs/security/v1
   - a Windows example in the VPN binding's help text (X-vpn-bind-win);
   - X-help's comment on its size limit.
 
-## Ownership the runner granted (recorded on the merged entries)
+## Ownership the runner granted (recorded on the slices' entries, merged or in flight)
 - **X-vpn-bind-win (#1199):** `fuzz/Cargo.lock`, for the lock line its dependency edge adds.
 - **X-wk12-rail-full (#1200):** the rail-check hunk of `crates/store/src/import.rs`. Its own self-review found the path (its decisions file).
 - **X-filter03-fix:** `crates/store/tests/**`.
@@ -52,11 +51,11 @@ Held findings are named here by id, severity and surface only (`docs/security/v1
 1. **X-filter03-fix started before X-flake-adult-visibility (#1194) merged.** Its brief said it starts after.
    - Its component-level owns overlap #1194's. It merges `main` once #1194 lands.
    - Starting early takes it off the 1.0 cut's longest chain sooner.
-2. **X-filter03-fix split at step 0,** because its design was over the runner's split threshold of about 3k changed lines (`runner/README.md`).
+2. **X-filter03-fix split at step 0 into two parts** (the runner's call).
    - Part A stays in X-filter03-fix. Part B is X-filter03-fix-b.
 3. **Two of X-filter03-fix's step-0 rulings are held.** Their detail and the runner's measurements go to the owner directly.
 4. **The order of the new security fixes.**
-   - Held fixes run only in the runner's two slots, because only the runner's sessions get their detail. X-sec-S8-32 took slot 2 ahead of M8-SEC-3, M8-SEC-5 and M8-SEC-7, as it's a blocking finding.
+   - Held fixes run only in the runner's two slots, because only the runner's sessions get their detail. The one exception is the owner-started reviewer session, which builds X-update01-store01-fix (§2.71). That slice shares `crates/lodestar/src/update/**` with X-sec-S8-28 and X-sec-S8-32, so it never runs beside either. X-sec-S8-32 took slot 2 ahead of M8-SEC-3, M8-SEC-5 and M8-SEC-7, as it's a blocking finding.
    - **In slot 6:** X-filter03-fix, then X-filter03-fix-b or X-sec-S8-29-31.
    - **The runner's estimate:** with the existing Track Q chain, the held fixes are 23 slices. 12 earlier ones are still open: 10 in Track Q, plus X-sec-S8-16 and X-sec-S8-18. To those come the FILTER-03 fix's 2 new parts and the 9 above. Most of them run in a row. Queue item 57 asks the owner for a third slot from Duet while they last.
    - **X-sec-S8-32's step 0:**

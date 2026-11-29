@@ -2206,7 +2206,7 @@ owner_queue:
   when: Before X-filter03-leftovers starts
 - n: 57
   type: question
-  action: 'May the runner take a third build slot from Duet''s four (so 3 and 3) while the held security fixes last? Their detail goes to a session by message only, and only the runner''s sessions get it, so they run in the runner''s two slots. Those now hold the held Track Q fixes, plus 9 new fix slices from the store and host review and the FILTER-03 fix''s 2 new parts, many of them in a row. The runner recommends yes, until the held fixes are merged'
+  action: 'May the runner take a third build slot from Duet''s four (so 3 and 3) while the held security fixes last? Their detail goes to a session by message only, and only the runner''s sessions get it (and the owner-started reviewer session, for X-update01-store01-fix), so they run in the runner''s two slots. Those now hold the held Track Q fixes, plus 9 new fix slices from the store and host review and the FILTER-03 fix''s 2 new parts, many of them in a row. The runner recommends yes, until the held fixes are merged'
   unblocks: 'Time on the 1.0 cut. By the runner''s estimate the held fixes are about 23 slices, most of them in a row: about 2.5 days in two slots (5 in the slow case, close to the 2026-12-05 cut estimate), or about 1.7 days in three (3.3 in the slow case)'
   when: Any time; the sooner, the more it saves
 - n: 58
