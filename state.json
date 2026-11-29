@@ -1,6 +1,6 @@
 {
   "runner_session": "session_01EYhgh4JX3AmHzKXPjYCoUg",
-  "updated_at": "2026-11-29T18:40:23Z",
+  "updated_at": "2026-11-29T18:48:13Z",
   "launches": {
     "date": "2026-10-22",
     "count": 45
@@ -11168,7 +11168,7 @@
     }
   ],
   "slots": {
-    "updated": "2026-11-29T18:40Z",
+    "updated": "2026-11-29T18:48Z",
     "items": [
       {
         "slot": 1,
@@ -11189,12 +11189,10 @@
       },
       {
         "slot": 3,
-        "slice": "X-flake-adult-visibility",
-        "role": "build",
-        "agent": "claude",
-        "doing": "#1194 ready on 76b1eddc; runner merging after the merged-tree test",
-        "since": "2026-11-28T22:27:00Z",
-        "owner": "duet"
+        "status": "idle",
+        "owner": "duet",
+        "doing": "free after X-flake-adult-visibility merged (#1194); Duet refills it from its queue",
+        "since": "2026-11-29T18:48Z"
       },
       {
         "slot": 4,
