@@ -40,6 +40,7 @@ Duet runs all six build slots, and the runner runs none.
 | 4 | 2026-11-29T22:05:00Z | (Duet refills) | | freed by X-flake-pool-pause (#1198 merged). Next from the queue: item 3a or 3b. |
 | 1 | 2026-11-29T22:12:43Z | (Duet refills) | | freed by X-ci-fuzz-pack (#1197 merged). |
 | 2 | 2026-11-29T23:03:42Z | X-sec-S5-02-04 | `briefs/X-sec-S5-02-04.md` | freed by X-sec-S5-03-10 (#1224 merged). Opus core, held: post the session id on #1220, then the runner sends the detail by message. Step 0 after the detail. Takes this slot ahead of Duet's queue. |
+| 5 | 2026-11-29T23:09:11Z | (Duet refills) | | freed by M8-REL-2 (#1193 merged). Next from the queue: 3b. |
 
 ## Runner's slots (history: from 2026-11-29T18:25Z the runner runs none)
 1. X-wk12-rail-full, starting right after WK-12 (#1190) merges. Then WK-13, which waits for it.
@@ -53,6 +54,7 @@ Duet runs all six build slots, and the runner runs none.
 3. **X-hidden-count-drawer-wrap:** Sonnet, UI, fill work (Track U, D1). It's in `runner/slices.yaml`.
 3a. **X-flake-insights-vpn-pill:** brief `briefs/X-flake-insights-vpn-pill.md`. Sonnet, UI test. Before item 4.
 3b. **X-stop-clean-on-save-fail:** brief `briefs/X-stop-clean-on-save-fail.md`. Opus, core. From X-test-vm's drills. Before item 4.
+3d. **X-rel-real-docs:** Haiku/Sonnet docs. `bench/relevance/real/SOURCES.md` names Wiktionary (English) and the Project Gutenberg DVD (April 2010) in their publishers' rows; `bench/README.md` "Relevance" describes the real-name set and rewriting its baseline (`--dir bench/relevance/real`). No brief needed beyond this line; owns those two files. Any time.
 3c. **X-healthz-store-writes:** brief `briefs/X-healthz-store-writes.md`. Opus, core. #1224 merged, so it can start. Before item 4.
 4. **X-shell-home-help-link:** X-shell-home's empty state links to /help, lazily, with no cost on the Search route (from X-help's ruling B). Sonnet, UI.
 5. **X-field-note-describedby:** the existing settings `f.note` isn't in the input's `aria-describedby` (from X-vpn-bind-ui). Sonnet, UI.

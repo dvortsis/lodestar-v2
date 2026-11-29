@@ -1,6 +1,6 @@
 {
   "runner_session": "session_01EYhgh4JX3AmHzKXPjYCoUg",
-  "updated_at": "2026-11-29T23:03:42Z",
+  "updated_at": "2026-11-29T23:09:11Z",
   "launches": {
     "date": "2026-10-22",
     "count": 45
@@ -11199,7 +11199,7 @@
     }
   ],
   "slots": {
-    "updated": "2026-11-29T23:03:42Z",
+    "updated": "2026-11-29T23:09:11Z",
     "items": [
       {
         "slot": 1,
@@ -11242,13 +11242,12 @@
       },
       {
         "slot": 5,
-        "slice": "M8-REL-2",
+        "owner": "duet",
+        "slice": null,
+        "status": "idle",
         "role": "build",
         "agent": "claude",
-        "doing": "#1193: bringing main in after #1219; then ready",
-        "since": "2026-11-28T22:02:51Z",
-        "owner": "duet",
-        "session": "session_01MMjhnBun1EdZmddNnG9Tso"
+        "doing": "free: M8-REL-2 merged (#1193); Duet refills (next: 3b X-stop-clean-on-save-fail)"
       },
       {
         "slot": 6,
