@@ -98,12 +98,13 @@ fn write_store(path: &Path, label: &str) {
     }
 }
 
+/// The store's label, read the way the next start opens it. The test
+/// kills `serve` once the rollback is done, which can land inside the
+/// restored store's first write and leave a hot journal; a read-only
+/// connection can't roll that back and fails with `SQLITE_READONLY`
+/// instead, so this opens read-write and lets SQLite recover it.
 fn label(path: &Path) -> String {
-    let conn = lodestar_store::rusqlite::Connection::open_with_flags(
-        path,
-        lodestar_store::rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-    )
-    .unwrap();
+    let conn = lodestar_store::rusqlite::Connection::open(path).unwrap();
     conn.query_row("SELECT value FROM settings WHERE key = 'label'", [], |r| {
         r.get(0)
     })
