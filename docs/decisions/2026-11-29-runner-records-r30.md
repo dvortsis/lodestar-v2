@@ -5,12 +5,12 @@ This file records the slices the runner added at the 18:03Z throughput review, a
 ## Plan changes
 - **X-docker-build-date (new, helper):** the Docker image records its build date.
   - The system page shows no build date in the image, because the image build has no commit to read it from.
-  - The image takes the tagged commit's time as `SOURCE_DATE_EPOCH`.
+  - The image takes the built commit's time as `SOURCE_DATE_EPOCH`.
   - The release workflow checks that every built binary reports a build date before it publishes.
   - R-v1-cut gains it.
 - **X-win-service-smoke (new):** one Windows CI job installs the service from a built MSI and runs its update and rollback steps through the real service control manager. Today they're tested only through fakes.
   - It changes no product code; anything it finds goes to the runner.
-  - It follows X-sec-S5-03-10 and never runs beside another slice that changes `ci.yml`.
+  - It follows the slices that change the update engine, so it tests the engine as 1.0 ships it, and never runs beside another slice that changes `ci.yml`.
   - R-v1-cut gains it.
 
 ## Runner calls
