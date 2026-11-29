@@ -40,8 +40,8 @@
 //!    to `bin\failed.exe`, `previous.exe` back to `lodestar.exe`, and the
 //!    old version is relaunched. At its start, before anything opens the
 //!    store, it restores the failed version's earliest pre-migration
-//!    snapshot (if it took one), marks the version `failed` in `skipped`,
-//!    and clears the journal.
+//!    snapshot (if it took one), scrubbed against the store first, marks
+//!    the version `failed` in `skipped`, and clears the journal.
 //!
 //! **The one gap:** between the two renames of a swap or a rollback there
 //! is no `lodestar.exe`. Everything slow comes first (the file that moves
@@ -71,6 +71,7 @@ use crate::update::layout::{self, Bin, Lock};
 use crate::update::log_events::{
     UPDATE_INSTALL_FAILED, UPDATE_PROBATION_FAILED, UPDATE_PROBATION_PASSED, UPDATE_STATE_UNSAVED,
 };
+use crate::update::restore_scrub;
 
 /// In `<data>\bin`.
 pub const JOURNAL: &str = "portable.json";
@@ -852,7 +853,8 @@ where
 }
 
 /// The failed version's earliest pre-migration snapshot (one not there
-/// before the install), with its SHA-256; `None` when it took none (the
+/// before the install), scrubbed against the store, with its SHA-256
+/// taken after; `None` when it took none (the
 /// store is kept: this version's own open refuses a newer schema). As the
 /// MSI's rollback, by name alone.
 fn choose(db: &Path, before: &[String]) -> io::Result<Option<Snapshot>> {
@@ -868,6 +870,10 @@ fn choose(db: &Path, before: &[String]) -> io::Result<Option<Snapshot>> {
     else {
         return Ok(None);
     };
+    // Scrubbed against the store before it's hashed, so the store it
+    // restores keeps every deletion and hold the store recorded
+    // ([`restore_scrub`]). One that can't be scrubbed isn't restored.
+    restore_scrub::scrub(db, &s.path, crate::cli::util::unix_now()).map_err(io::Error::other)?;
     let (sha, _) = hash(&s.path)?;
     Ok(Some(Snapshot {
         name: s.name,
@@ -1359,6 +1365,14 @@ mod tests {
             let (part, pin) = self.release();
             install(self, &self.data(), &self.db(), &self.bin(), &part, &pin)
         }
+        /// What the new version's migrations leave: `pre-v5` and `pre-v6`
+        /// snapshots and a newer store, each a real store labelled with
+        /// the schema it stands for, and a WAL beside the store.
+        fn migrate(&self) {
+            write_store(&self.data().join("lodestar.pre-v5.db"), "store at v4");
+            write_store(&self.data().join("lodestar.pre-v6.db"), "store at v5");
+            write_store(&self.db(), "store at v6");
+        }
         /// Nothing changed: the old program in place, nothing staged.
         fn untouched(&self) {
             assert_eq!(self.program_bytes().as_deref(), Some(OLD));
@@ -1404,6 +1418,41 @@ mod tests {
                 Ok(())
             }
         }
+    }
+
+    /// A store at `path` whose `label` setting says what it stands for.
+    fn write_store(path: &Path, label: &str) {
+        let _ = std::fs::remove_file(path);
+        let store =
+            lodestar_store::Store::open(path, lodestar_store::StoreConfig::default()).unwrap();
+        store
+            .connection()
+            .execute(
+                "INSERT INTO settings (key, value) VALUES ('label', ?1)",
+                [label],
+            )
+            .unwrap();
+        store
+            .connection()
+            .execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")
+            .unwrap();
+        drop(store);
+        for side in crate::cli::util::side_files(path) {
+            let _ = std::fs::remove_file(side);
+        }
+    }
+
+    /// The `label` of the store at `path`.
+    fn label(path: &Path) -> String {
+        let conn = lodestar_store::rusqlite::Connection::open_with_flags(
+            path,
+            lodestar_store::rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )
+        .unwrap();
+        conn.query_row("SELECT value FROM settings WHERE key = 'label'", [], |r| {
+            r.get(0)
+        })
+        .unwrap()
     }
 
     /// A zip of stored entries, as `Compress-Archive` would hold them.
@@ -1705,14 +1754,12 @@ mod tests {
         f.run_as("0.5.5");
         at_start(&f, &f.data(), &f.db());
         // The new version migrates: a snapshot, a newer store, a WAL.
-        std::fs::write(f.data().join("lodestar.pre-v5.db"), b"store at v4").unwrap();
-        std::fs::write(f.data().join("lodestar.pre-v6.db"), b"store at v5").unwrap();
-        std::fs::write(f.db(), b"store at v6").unwrap();
+        f.migrate();
         std::fs::write(f.data().join("lodestar.db-wal"), b"wal").unwrap();
         assert!(failed(&f, &f.data(), "/healthz"));
         f.run_as("0.5.4");
         assert_eq!(at_start(&f, &f.data(), &f.db()), Start::Normal);
-        assert_eq!(std::fs::read(f.db()).unwrap(), b"store at v4");
+        assert_eq!(label(&f.db()), "store at v4");
         assert!(!f.data().join("lodestar.db-wal").exists());
         assert!(
             before.exists(),
@@ -1727,9 +1774,7 @@ mod tests {
         f.install().unwrap();
         f.run_as("0.5.5");
         at_start(&f, &f.data(), &f.db());
-        std::fs::write(f.data().join("lodestar.pre-v5.db"), b"store at v4").unwrap();
-        std::fs::write(f.data().join("lodestar.pre-v6.db"), b"store at v5").unwrap();
-        std::fs::write(f.db(), b"store at v6").unwrap();
+        f.migrate();
         std::fs::write(f.data().join("lodestar.db-wal"), b"wal").unwrap();
         assert!(failed(&f, &f.data(), "/healthz"));
         f.run_as("0.5.4");
@@ -1742,19 +1787,59 @@ mod tests {
         let f = migrated_twice();
         f.fault.set(Some(Point::Restored));
         assert_eq!(at_start(&f, &f.data(), &f.db()), Start::Refuse);
-        assert_eq!(std::fs::read(f.db()).unwrap(), b"store at v4");
+        assert_eq!(label(&f.db()), "store at v4");
         f.fault.set(None);
         assert_eq!(at_start(&f, &f.data(), &f.db()), Start::Normal);
-        assert_eq!(std::fs::read(f.db()).unwrap(), b"store at v4");
+        assert_eq!(label(&f.db()), "store at v4");
         assert!(f.journal().is_none());
         // After the side files go, before the rename.
         let f = migrated_twice();
         f.fault.set(Some(Point::Sides));
         assert_eq!(at_start(&f, &f.data(), &f.db()), Start::Refuse);
-        assert_eq!(std::fs::read(f.db()).unwrap(), b"store at v6");
+        assert_eq!(label(&f.db()), "store at v6");
         f.fault.set(None);
         assert_eq!(at_start(&f, &f.data(), &f.db()), Start::Normal);
-        assert_eq!(std::fs::read(f.db()).unwrap(), b"store at v4");
+        assert_eq!(label(&f.db()), "store at v4");
+    }
+
+    /// The restored store keeps every deletion and hold the store the
+    /// failed version left had.
+    #[test]
+    fn the_restored_store_keeps_every_deletion_and_hold() {
+        use crate::update::restore_scrub::fixture::{Holds, change_live, seed};
+        let f = Fake::new();
+        f.install().unwrap();
+        f.run_as("0.5.5");
+        at_start(&f, &f.data(), &f.db());
+        f.migrate();
+        let snap = f.data().join("lodestar.pre-v5.db");
+        seed(&snap);
+        seed(&f.db());
+        let now = crate::cli::util::unix_now();
+        change_live(&f.db(), now);
+        let holds = Holds::read(&f.db(), now);
+        assert!(failed(&f, &f.data(), "/healthz"));
+        f.run_as("0.5.4");
+        assert_eq!(at_start(&f, &f.data(), &f.db()), Start::Normal);
+        assert_eq!(label(&f.db()), "store at v4");
+        holds.assert_in(&f.db());
+    }
+
+    /// A snapshot the scrub can't finish is never restored: neither
+    /// version starts, the store stays, and the next start tries again.
+    #[test]
+    fn a_failed_scrub_keeps_the_store() {
+        let f = migrated_twice();
+        let snap = f.data().join("lodestar.pre-v5.db");
+        let conn = lodestar_store::rusqlite::Connection::open(&snap).unwrap();
+        conn.execute_batch("DROP TABLE quarantine;").unwrap();
+        drop(conn);
+        let before = std::fs::read(f.db()).unwrap();
+        assert_eq!(at_start(&f, &f.data(), &f.db()), Start::Refuse);
+        assert_eq!(std::fs::read(f.db()).unwrap(), before);
+        assert!(snap.exists());
+        let j = f.journal().unwrap();
+        assert_eq!((j.state, j.restore), (State::RollingBack, None));
     }
 
     #[test]
@@ -1766,13 +1851,17 @@ mod tests {
         f.fault.set(None);
         std::fs::write(f.data().join("lodestar.pre-v5.db"), b"swapped").unwrap();
         assert_eq!(at_start(&f, &f.data(), &f.db()), Start::Refuse);
-        assert_eq!(std::fs::read(f.db()).unwrap(), b"store at v6");
+        assert_eq!(label(&f.db()), "store at v6");
         assert_eq!(f.journal().unwrap().state, State::RollingBack);
-        // A snapshot with its own WAL beside it was mid-write.
+        // A snapshot with its own WAL beside it since it was chosen (and
+        // scrubbed) is being written.
         let f = migrated_twice();
+        f.fault.set(Some(Point::Sides));
+        assert_eq!(at_start(&f, &f.data(), &f.db()), Start::Refuse);
+        f.fault.set(None);
         std::fs::write(f.data().join("lodestar.pre-v5.db-wal"), b"").unwrap();
         assert_eq!(at_start(&f, &f.data(), &f.db()), Start::Refuse);
-        assert_eq!(std::fs::read(f.db()).unwrap(), b"store at v6");
+        assert_eq!(label(&f.db()), "store at v6");
         // Gone, and the store isn't it.
         let f = migrated_twice();
         f.fault.set(Some(Point::Sides));
@@ -1780,7 +1869,7 @@ mod tests {
         f.fault.set(None);
         std::fs::remove_file(f.data().join("lodestar.pre-v5.db")).unwrap();
         assert_eq!(at_start(&f, &f.data(), &f.db()), Start::Refuse);
-        assert_eq!(std::fs::read(f.db()).unwrap(), b"store at v6");
+        assert_eq!(label(&f.db()), "store at v6");
     }
 
     #[test]

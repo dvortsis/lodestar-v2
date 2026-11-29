@@ -205,6 +205,19 @@ pub trait System {
     /// Stops the service, returning once it has stopped.
     fn stop_service(&self) -> io::Result<()>;
     fn start_service(&self);
+    /// Starts the stopped service for one scrub of `snapshot` in
+    /// `data_dir` (`windows::service::RESTORE_SCRUB` with `nonce`), under
+    /// its own account, and waits up to `wait` for it to stop; the reason
+    /// when the start isn't accepted or it doesn't stop in time. Whether
+    /// it finished is `windows::service::SCRUB_RESULT`, which the caller
+    /// reads; the caller also puts the start type back and stops it.
+    fn scrub_snapshot(
+        &self,
+        data_dir: &Path,
+        snapshot: &str,
+        nonce: &str,
+        wait: Duration,
+    ) -> Result<(), String>;
     /// Runs `msiexec` with `args`; its exit code. The helper's copy runs
     /// it ([`run_copy`]), never the program in Program Files.
     fn msiexec(&self, args: &[OsString]) -> io::Result<i32>;
@@ -1620,6 +1633,38 @@ impl System for Windows {
         let _ = Self::sc(&["start", crate::windows::service::NAME]);
     }
 
+    /// `sc start` with the scrub's arguments; the service finds its own
+    /// data folder, so `_data_dir` is for tests' fakes.
+    fn scrub_snapshot(
+        &self,
+        _data_dir: &Path,
+        snapshot: &str,
+        nonce: &str,
+        wait: Duration,
+    ) -> Result<(), String> {
+        use crate::windows::service::{NAME, RESTORE_SCRUB};
+        let out = Self::command("sc.exe")
+            .and_then(|mut c| {
+                c.args(["start", NAME, RESTORE_SCRUB, snapshot, nonce])
+                    .output()
+            })
+            .map_err(|e| format!("starting the service: {e}"))?;
+        if !out.status.success() {
+            return Err(format!(
+                "the service didn't start: {}",
+                String::from_utf8_lossy(&out.stdout).trim()
+            ));
+        }
+        if Self::wait_for("STOPPED", wait) {
+            Ok(())
+        } else {
+            Err(format!(
+                "it didn't finish within {} minutes",
+                wait.as_secs() / 60
+            ))
+        }
+    }
+
     fn set_start(&self, start: Start) -> io::Result<()> {
         let mode = match start {
             Start::Disabled => "disabled",
@@ -2008,6 +2053,24 @@ mod tests {
                 *self.running.lock().unwrap() = false;
                 Ok(())
             }
+        }
+        /// Finishes, as the service would, without opening the tests'
+        /// stores (they aren't databases).
+        fn scrub_snapshot(
+            &self,
+            data: &Path,
+            snapshot: &str,
+            nonce: &str,
+            _: Duration,
+        ) -> Result<(), String> {
+            self.note("scrub");
+            let result = crate::windows::service::ScrubResult {
+                snapshot: snapshot.into(),
+                nonce: nonce.into(),
+            };
+            Bin::open(data)
+                .and_then(|b| b.write(crate::windows::service::SCRUB_RESULT, &result))
+                .map_err(|e| e.to_string())
         }
         fn start_service(&self) {
             if let Some(m) = &self.watch_marker {
@@ -2576,6 +2639,15 @@ mod tests {
             }
             fn start_service(&self) {
                 self.fake.start_service()
+            }
+            fn scrub_snapshot(
+                &self,
+                d: &Path,
+                n: &str,
+                c: &str,
+                w: Duration,
+            ) -> Result<(), String> {
+                self.fake.scrub_snapshot(d, n, c, w)
             }
             fn msiexec(&self, a: &[OsString]) -> io::Result<i32> {
                 self.fake.msiexec(a)
@@ -3423,7 +3495,7 @@ mod tests {
     const BOOT: u64 = rollback::BOOT_SLACK;
 
     /// Every call of a whole rollback after a failed probation, in order.
-    const ROLLBACK: [&str; 16] = [
+    const ROLLBACK: [&str; 22] = [
         "copied manifest.json",
         "copied lodestar-0.7.0.msi",
         "stop",
@@ -3431,7 +3503,14 @@ mod tests {
         // Step 1: disabled, stopped, marker and skip.
         "disabled",
         "stop",
-        // Step 2: the snapshot chosen.
+        // Step 2: the service stopped, started to scrub the snapshot, then
+        // disabled and stopped again; the snapshot chosen.
+        "disabled",
+        "stop",
+        "manual",
+        "scrub",
+        "disabled",
+        "stop",
         "copied chosen",
         // Step 3: stopped again, the store restored.
         "disabled",
@@ -3601,9 +3680,9 @@ mod tests {
                     .exists()
             );
             // The old MSI runs again only if its step wasn't recorded done
-            // (call 12 is that msiexec); never twice after it.
+            // (call 18 is that msiexec); never twice after it.
             let reran = boot.ran.lock().unwrap().clone().map(|r| r.1);
-            if crash <= 12 {
+            if crash <= 18 {
                 assert_eq!(reran.as_deref(), Some(OLD_MSI), "crash {crash}");
             } else {
                 assert_eq!(reran, None, "crash {crash}");
@@ -3762,8 +3841,13 @@ mod tests {
             "{calls:?}"
         );
         assert!(!calls[4..].contains(&"start".to_string()), "{calls:?}");
-        assert!(!calls[4..].contains(&"manual".to_string()), "{calls:?}");
         assert!(!calls[4..].contains(&"auto".to_string()), "{calls:?}");
+        // Manual only for the scrub's own start, then disabled again.
+        for (i, c) in calls.iter().enumerate().skip(4) {
+            if c == "manual" {
+                assert_eq!(calls[i + 1..i + 3], ["scrub", "disabled"], "{calls:?}");
+            }
+        }
         // How to recover, in the Event Log and in result.json. The Event
         // Log's has the same steps with the folders by role and no reason
         // text; result.json's has the full paths (X-event-log-followups).
@@ -3814,7 +3898,7 @@ mod tests {
             assert_eq!(env.run(&fake).unwrap().code(), "rolled_back");
             let calls = fake.calls();
             assert_eq!(calls[calls.len() - 3], note, "{calls:?}");
-            assert_eq!(calls.iter().filter(|c| *c == "disabled").count(), 3);
+            assert_eq!(calls.iter().filter(|c| *c == "disabled").count(), 5);
         }
     }
 
@@ -5243,6 +5327,15 @@ mod tests {
             }
             fn start_service(&self) {
                 self.0.start_service()
+            }
+            fn scrub_snapshot(
+                &self,
+                d: &Path,
+                n: &str,
+                c: &str,
+                w: Duration,
+            ) -> Result<(), String> {
+                self.0.scrub_snapshot(d, n, c, w)
             }
             fn msiexec(&self, a: &[OsString]) -> io::Result<i32> {
                 self.0.msiexec(a)

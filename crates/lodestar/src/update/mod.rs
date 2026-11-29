@@ -49,6 +49,8 @@ pub mod pending;
 pub mod policy;
 #[cfg(unix)]
 pub mod probation;
+// Every rollback path's scrub of the store it restores: Unix and Windows.
+pub mod restore_scrub;
 #[cfg(unix)]
 pub mod rollback_cache;
 #[cfg(unix)]
