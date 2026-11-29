@@ -8,7 +8,7 @@ From lowest to highest: the built-in **default**, **`config.toml`**, a value **s
 
 - A field the environment sets is read-only in the app. `PATCH` refuses it with `409 set_by_environment`, naming the variable, and a saved value never overrides it.
 - **`null` resets a field.** In a `PATCH`, it removes the field's saved value in the same transaction as the rest of the patch. The file's value or the default then applies again, and the change is published like any other. This is how a saved value that turns out wrong is undone, so no section field is itself nullable: `crawler.max_sockets` uses 0 for "follow the intensity".
-- A saved value that's no longer valid (an older build's, a hand edit) is skipped with a warning at start, never fatal. A saved value that shadows a different `config.toml` value is logged once at start (`section.field` only, never the value), with how to reset it.
+- A saved value that's no longer valid (an older build's, a hand edit) is skipped with a warning at start, never fatal. The exception is a `.fail_closed()` field (`crawler.interface`): its value is kept, and the start fails on it instead of running without it. One that isn't even of its type is replaced by the field's poison value, which fails the start the same way. A saved value that shadows a different `config.toml` value is logged once at start (`section.field` only, never the value), with how to reset it.
 - At start, `Services::start` applies **only the saved fields** to the `Config` every service is built from (`Registry::effective_config`). File and environment values reach the services exactly as written. For example, two DHT sockets on different ports keep their ports unless a port was saved.
 - `lodestar healthcheck` probes the effective HTTP bind: the environment's, else a saved one (read from the store, read-only), else the file's (`network::effective_bind`).
 
@@ -54,6 +54,9 @@ A later slice adds:
    - `from_config` / `apply`: how it reads `Config`, and how one saved field is written back into it. A section no config key backs (like `transport`) returns its `Default` and applies nothing.
    - No field may be nullable: `null` in a patch means reset. Use a sentinel value instead (`max_sockets: 0`).
    - `check`: any validation beyond type and bounds. It runs on the section the whole patch makes, so it may compare fields.
+   - `check_config`: a save's check against the configuration the server started from, for a rule spanning a value no section holds (`crawler.interface` against `config.toml`'s `dht.bind` addresses). Runs after `check`, on saves only.
+   - `.fail_closed(poison)` on a field whose absence is unsafe (`crawler.interface`): a saved value that fails its check at load is kept and applied instead of skipped, so the start fails on the config's own check rather than run without it. A value not of the field's type (not JSON, a number for a string) is replaced by `poison`, a value the config's check always refuses.
+   - A field may have a `settings.<section>.<field>.set_note` message: the form adds it to the field's help only while its value isn't empty or off (what `crawler.interface` doesn't cover).
    - `CONFIRMATIONS` / `confirm`: patch keys that aren't fields but confirm a change (`content`'s `confirm_adult`), checked against the whole patch after the fields' own checks and never saved. `if_revision` is reserved in every section, and so are the section names `preview`, `test`, `export` and `import` (the API's own routes).
    - `preview`: estimates (`sockets`, `url`, `memory_mib`…) and warnings for the fields marked `.preview()`.
    - Mark enum fields `#[schema(inline)]` and leave them undocumented, so the schema has no `$ref` (forms can't follow one) and no `oneOf` wrapper.

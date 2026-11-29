@@ -876,8 +876,10 @@ fn stored_payloads(store: &mut Store, hashes: &[[u8; 20]]) -> ApiResult<Vec<Stor
         if !seen.insert(id) {
             continue;
         }
+        // Whether or not it's served: SP-4's set is the filter's own work,
+        // and an original waiting to be judged keeps its signature.
         let (Some(row), Some(tree)) = (
-            store.torrent(id).map_err(internal)?,
+            store.torrent_any(id).map_err(internal)?,
             store.files(id).map_err(internal)?,
         ) else {
             continue;
@@ -1697,6 +1699,12 @@ impl FiltersApi {
                 // whether it shrank or grew. A floor-marked list's removals
                 // wait for a decision of their own (§2.7), so accepting one
                 // releases nothing.
+                if *accept && effect.floor_growth {
+                    // Not weakening, but every new entry is locked in the
+                    // floor: the effect warning and the password.
+                    a.confirm = true;
+                    a.warning = Some(subscriptions::floor_growth_warning(&sub));
+                }
                 if *accept && effect.loosens && !sub.floor {
                     let (quarantine, tombstones, _) =
                         subscriptions::dropped_holds(&store, *id, &effect.dropped)?;
@@ -1878,10 +1886,20 @@ impl FiltersApi {
     }
 
     fn reload(&self, store: &Store) -> ApiResult<()> {
+        // The state first: its core epoch is read before everything else
+        // the engine takes, so the engine never claims a core change it
+        // hasn't loaded.
+        let state = store.filter_state().map_err(internal)?;
         let set = store.rule_set().map_err(internal)?;
         let class_rules = store.class_rules().map_err(internal)?;
-        let state = store.filter_state().map_err(internal)?;
         for _note in self.engine.update_engine(|e| {
+            // The core as of this epoch: the core re-judge waits for it.
+            e.core_epoch = state.core_epoch;
+            // Payload signatures only ever join here; none is removed
+            // through the API (the start loads the set whole).
+            for sig in &state.cs_sigs {
+                e.core.cs.add_sig(*sig);
+            }
             for (rule, on) in &state.switches {
                 if let Some(r) = CoreRule::from_id(rule) {
                     let _ = e.core.switches.set(r, *on);
@@ -2115,6 +2133,33 @@ impl FiltersApi {
     ) -> ApiResult<ApplyResponse> {
         let mut guard = self.store();
         let store = &mut *guard;
+        let out = self.apply_locked(store, change, assessment, now);
+        if out.is_err() {
+            // A step that failed after an earlier one committed a core
+            // change leaves the engine behind the store's core, and the
+            // core re-judge waits for it to catch up: reload. Best effort:
+            // the error stands either way.
+            let behind = store
+                .setting_i64(lodestar_store::CORE_EPOCH_KEY)
+                .ok()
+                .flatten()
+                .unwrap_or(0)
+                > self.engine.current().core_epoch;
+            if behind {
+                let _ = self.reload(store);
+            }
+        }
+        out
+    }
+
+    /// [`FiltersApi::apply`] under the store lock.
+    fn apply_locked(
+        &self,
+        store: &mut Store,
+        change: &Change,
+        assessment: Assessment,
+        now: i64,
+    ) -> ApiResult<ApplyResponse> {
         // Pack versions are seeded before anything writes a switch or an
         // exception, so the seeding's SC-1 → SC-2 copy sees the set as it
         // was (RP-0).
@@ -2434,17 +2479,18 @@ impl FiltersApi {
             Change::ReportAbuse { hashes } => {
                 let hs: Vec<[u8; 20]> =
                     hashes.iter().map(|h| hex20(h)).collect::<ApiResult<_>>()?;
-                store
-                    .add_cs_hashes(&hs, Origin::Reported.code(), now)
+                // In the floor and gone from the store in one transaction;
+                // the indexer drops the documents on its next catch-up.
+                let deleted = store
+                    .floor_hashes(&hs, Origin::Reported.code(), now)
                     .map_err(internal)?;
-                // Refused from now on, and gone from the store; the
-                // indexer drops the documents on its next catch-up.
+                // Refused from now on.
                 self.engine.update(|c| {
                     for h in &hs {
                         c.cs.add_hash(*h, Origin::Reported);
                     }
                 });
-                out.deleted = Some(store.delete_torrents(&hs).map_err(internal)?.len());
+                out.deleted = Some(deleted.len());
             }
             Change::RemoveCs1 { hashes } => {
                 let hs: Vec<[u8; 20]> =
@@ -2518,15 +2564,15 @@ impl FiltersApi {
                 if !held {
                     return Err(gone());
                 }
-                store
-                    .add_cs_hashes(&[h], Origin::Confirmed.code(), now)
+                // In the floor, its quarantine row and sealed name gone,
+                // and every stored torrent under it deleted (a quarantined
+                // torrent isn't stored, but another of its swarm hashes may
+                // have been), in one transaction.
+                let deleted = store
+                    .confirm_cs_hash(&h, Origin::Confirmed.code(), now)
                     .map_err(internal)?;
-                // Deletes the sealed name with the quarantine row.
-                store.release(&h).map_err(internal)?;
                 self.engine.update(|c| c.cs.add_hash(h, Origin::Confirmed));
-                // A quarantined torrent isn't stored, but another of its
-                // swarm hashes may have been.
-                out.deleted = Some(store.delete_torrents(&[h]).map_err(internal)?.len());
+                out.deleted = Some(deleted.len());
             }
             Change::RevealName { hash } => {
                 let h = hex20(hash)?;
@@ -2590,7 +2636,10 @@ impl FiltersApi {
                 let sub = subscriptions::subscription(store, *id)?;
                 let effect = subscriptions::held_effect(store, &sub)?.ok_or_else(nothing_held)?;
                 let loosens = *accept && effect.loosens && !sub.floor;
-                if loosens
+                // A floor-marked list's grown version locks its entries in
+                // the floor: the password confirmed that very version.
+                let locks = *accept && effect.floor_growth;
+                if (loosens || locks)
                     && (!out.assessment.confirm || held.as_deref() != Some(effect.version.as_str()))
                 {
                     return Err(changed_since_preview());
@@ -2653,6 +2702,10 @@ impl FiltersApi {
                 out.settled = Some(done.settled.len());
             }
             Change::Undo => self.undo(store)?,
+        }
+        #[cfg(test)]
+        if FAIL_AFTER_CHANGE.with(std::cell::Cell::get) {
+            return Err(internal("fail point"));
         }
         if let Some(p) = previous {
             store.save_previous(&p).map_err(internal)?;
@@ -3233,6 +3286,14 @@ impl FiltersApi {
             .find(&lodestar_metainfo::InfoHash(hash))
             .map_err(internal)?
             .ok_or_else(|| not_found("torrent_not_found", "There's no torrent with that hash."))?;
+        // One the store doesn't serve (waiting to be judged) is no torrent
+        // here: nothing is written for it.
+        if store.torrent(id).map_err(internal)?.is_none() {
+            return Err(not_found(
+                "torrent_not_found",
+                "There's no torrent with that hash.",
+            ));
+        }
         let fix = lodestar_classify::Correction {
             adult: body.adult,
             not_junk: body.not_junk,
@@ -4118,6 +4179,13 @@ fn apply_change(
         }
     }
     f.apply(&body.change, assessment, now).map(Json)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Fails [`FiltersApi::apply`] once the change itself has committed,
+    /// for the test that a failure then leaves the engine as the store is.
+    static FAIL_AFTER_CHANGE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 #[cfg(test)]
@@ -5137,6 +5205,28 @@ mod tests {
 
     fn memory_api() -> FiltersApi {
         test_api(Store::open_in_memory(Default::default()).unwrap())
+    }
+
+    /// An apply that fails after its change to the core committed still
+    /// brings the engine up to the store's core, so the core re-judge
+    /// (which waits for that) isn't left waiting.
+    #[test]
+    fn a_failed_apply_leaves_the_engine_at_the_stores_core() {
+        let api = memory_api();
+        apply_change(&api, core("CS-3a", false));
+        FAIL_AFTER_CHANGE.with(|f| f.set(true));
+        let failed = api.apply(&core("CS-3a", true), Assessment::default(), 1);
+        FAIL_AFTER_CHANGE.with(|f| f.set(false));
+        assert!(failed.is_err());
+        let store = api.store();
+        let epoch = store
+            .setting_i64(lodestar_store::CORE_EPOCH_KEY)
+            .unwrap()
+            .unwrap();
+        assert!(epoch > 0, "the change committed");
+        assert_eq!(api.engine.current().core_epoch, epoch);
+        // And the pass it put due can run with this engine.
+        assert!(store.core_switch("CS-3a").unwrap());
     }
 
     /// An Undo that puts back a child-safety rule switched off counts

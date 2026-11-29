@@ -55,6 +55,11 @@
 	gap: calc(var(--spacing) * 1);
 	color: var(--color-error);
 }
+.ins-note {
+	display: flex;
+	align-items: center;
+	gap: calc(var(--spacing) * 1);
+}
 .ins-sentence {
 	max-width: var(--prose-measure);
 }

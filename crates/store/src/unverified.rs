@@ -1009,8 +1009,10 @@ impl Store {
     /// id is also queued for the percolator (SRC-2b,
     /// [`Store::promoted_due`]).
     ///
-    /// `Error::Invalid` when `t`'s hashes don't include the item's key, or
-    /// `t` isn't verified metadata (§18.5: only that promotes).
+    /// `Error::Invalid` when `t`'s hashes don't include the item's key,
+    /// `t` isn't verified metadata (§18.5: only that promotes), or `t` is
+    /// a remote worker's record (`REMOTE_UNVERIFIED`), which only
+    /// [`Store::promote_from`] with its worker promotes (WK-12's rail).
     /// `Error::NeverVerified` for a usenet item, which nothing promotes
     /// (UN-0); it's left as it was.
     ///
@@ -1025,6 +1027,27 @@ impl Store {
         codes: SearchableCodes,
         at: i64,
     ) -> Result<Promoted> {
+        self.promote_from(id, t, codes, at, 0, None)
+    }
+
+    /// [`Store::promote`] of a record `worker` prepared (WK-12: the
+    /// authenticated session's id, 0 for the built-in worker). A remote
+    /// worker's kept torrent, or the partial import its record upgrades,
+    /// is recorded in `torrent_worker` in the promotion's transaction
+    /// ([`crate::workers`]). A remote record (`REMOTE_UNVERIFIED`) with
+    /// worker 0 is refused (`Error::Invalid`), with nothing written.
+    /// `lists_epoch` is the judging engine's, as
+    /// [`crate::WriteBatch::lists_epoch`].
+    pub fn promote_from(
+        &mut self,
+        id: i64,
+        t: &PreparedTorrent<'_>,
+        codes: SearchableCodes,
+        at: i64,
+        worker: u32,
+        lists_epoch: Option<i64>,
+    ) -> Result<Promoted> {
+        crate::workers::check_attributed(t, worker)?;
         let p = t.torrent;
         // A usenet item is refused first, with its own error, whatever
         // `t` is; checked again in the transaction below.
@@ -1063,6 +1086,13 @@ impl Store {
         }
         if held(&tx, &hashes)? {
             delete_item(&tx, id, true)?;
+            // A dict verified here proves its swarm hashes are one
+            // torrent's: the hold covers them all (a remote worker's other
+            // hash is only its word), and nothing stays stored under any.
+            if worker == 0 && crate::locally_verified(t) {
+                crate::floor::hold_pair(&tx, &hashes)?;
+            }
+            crate::delete_stored_under(&tx, &hashes)?;
             tx.commit()?;
             self.scrub_wal();
             return Ok(Promoted::Held);
@@ -1096,8 +1126,10 @@ impl Store {
             }
             // As `commit_one`: an import's partial file list gets the
             // fetched one.
-            if t.extra_flags & flags::FILES_PARTIAL == 0 {
-                crate::upgrade_partial(&tx, existing, t)?;
+            if t.extra_flags & flags::FILES_PARTIAL == 0
+                && crate::upgrade_partial(&tx, existing, t)?
+            {
+                crate::workers::record(&tx, Some(existing), worker)?;
             }
             if let Some(blob) = row_claims {
                 tx.prepare_cached(
@@ -1147,12 +1179,16 @@ impl Store {
                 .execute([id])?;
             crate::saved::queue_promoted(&tx, tx.last_insert_rowid())?;
             crate::insights::count_promoted(&tx, id, at, codes)?;
+            crate::workers::record(&tx, Some(id), worker)?;
             Promoted::Kept(id)
         };
         // Found by an always-adult source and not stored adult yet: marked
         // in this transaction, so the reclassification after it is retried.
         if let Promoted::Kept(t) | Promoted::Merged(t) = out {
             crate::mark_adult_found(&tx, self.adult_mark, t)?;
+            // Judged by an engine older than the store's lists: put aside
+            // until today's filter judges it.
+            crate::list_pending::note_written(&tx, lists_epoch.unwrap_or(0), &[t])?;
         }
         // A promotion isn't a deletion: nothing is journalled.
         delete_item(&tx, id, false)?;
@@ -1975,9 +2011,12 @@ fn torrent_hashes(conn: &Connection, id: i64) -> Result<Option<Vec<[u8; 20]>>> {
 /// Whether any of the hashes is tombstoned, on the CS-1 list or
 /// quarantined.
 fn held(conn: &Connection, hashes: &[[u8; 20]]) -> Result<bool> {
+    // What floor-marked lists hold, as of this transaction.
+    crate::floor::sync_lists(conn)?;
     let mut stmt = conn.prepare_cached(
         "SELECT 1 FROM tombstones WHERE hash = ?1
          UNION ALL SELECT 1 FROM cs_hashes WHERE hash = ?1
+         UNION ALL SELECT 1 FROM temp.floor_lists WHERE hash = ?1
          UNION ALL SELECT 1 FROM quarantine WHERE hash = ?1",
     )?;
     for h in hashes {

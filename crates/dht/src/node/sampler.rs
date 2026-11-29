@@ -199,6 +199,17 @@ impl Sampler {
         }
     }
 
+    /// The sampler with its spill filter made now, under `keys`, so a test
+    /// can pin where each address lands in it (the filter otherwise draws
+    /// random keys at its first move).
+    #[cfg(test)]
+    pub fn with_spill_keys(self, keys: [u64; 2], base: Instant) -> Self {
+        Self {
+            spill: Some(spill::Spill::with_keys(base, keys)),
+            ..self
+        }
+    }
+
     /// Whether the table lets `addr` be sampled now.
     fn table_eligible(&self, addr: &SocketAddr, now: Instant) -> bool {
         match self.states.get(addr) {

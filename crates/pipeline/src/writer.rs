@@ -150,6 +150,9 @@ pub(crate) struct Writer {
     pub candidates: CandidateSweep,
     /// The core re-judge of stored torrents after a core change.
     pub core_rejudge: CoreSweep,
+    /// Judging the stored torrents waiting for today's filter
+    /// ([`crate::core_rejudge::judge_pending`]).
+    pub list_pending: PendingSweep,
     /// Holds a commit decided but couldn't write: written again until they
     /// are, never dropped.
     pub hold_retry: HoldRetry,
@@ -256,6 +259,26 @@ impl CandidateSweep {
     }
 }
 
+/// Judging the stored torrents waiting for today's filter: its place is
+/// the store's `list_pending` rows, so a restart goes on from them.
+#[derive(Debug, Default)]
+pub(crate) struct PendingSweep {
+    /// None was waiting at the last look. The flush tick looks again.
+    pub done: bool,
+    /// The last id judged: the next batch starts after it, and from the
+    /// first once none waits past it.
+    pub after: i64,
+    /// The wait after a store error, or for the engine to catch up.
+    pub backoff: Backoff,
+}
+
+impl PendingSweep {
+    /// Has a batch to judge now.
+    fn ready(&self) -> bool {
+        !self.done && self.backoff.ready()
+    }
+}
+
 /// The core re-judge's progress this run ([`crate::core_rejudge`]): its
 /// place is in the store, so a restart resumes it there.
 #[derive(Debug, Default)]
@@ -276,6 +299,10 @@ pub(crate) struct CoreSweep {
     pub stall_retry_at: Option<i64>,
     /// Tries in a row the breaker stopped again: each waits twice as long.
     pub stall_tries: u32,
+    /// The engine version it last looked at: a change to the core puts the
+    /// pass due in the store ([`lodestar_store::CORE_EPOCH_KEY`]), and the
+    /// engine moves with it, so a new version has it look again.
+    pub version: Option<u64>,
 }
 
 impl CoreSweep {
@@ -507,6 +534,7 @@ impl Writer {
                 // fair share between ingest batches.
                 () = std::future::ready(()), if self.backfill_ready() => self.backfill().await,
                 () = std::future::ready(()), if self.core_rejudge.yields() && self.candidates.ready() => self.refile_candidates().await,
+                () = std::future::ready(()), if self.list_pending.ready() => self.judge_pending().await,
                 () = std::future::ready(()), if self.core_rejudge.ready() => self.rejudge_core().await,
                 () = std::future::ready(()), if self.core_rejudge.yields() && self.sweep.ready() => self.refile_unverified().await,
                 () = std::future::ready(()), if self.hold_retry.ready() => self.retry_holds().await,
@@ -519,6 +547,9 @@ impl Writer {
                     self.candidates.backoff.retry_due(unix_now());
                     self.core_rejudge.backoff.retry_due(unix_now());
                     self.core_rejudge.stall_due(unix_now());
+                    self.list_pending.backoff.retry_due(unix_now());
+                    // A write may have put torrents aside since: look again.
+                    self.list_pending.done = false;
                     self.sweep.backoff.retry_due(unix_now());
                     self.backfill_backoff.retry_due(unix_now());
                     self.hold_retry.backoff.retry_due(unix_now());
@@ -849,6 +880,9 @@ impl Writer {
         // themselves: a batch judged under rules older than the store's
         // generation is marked for enriching again (§20.9).
         let class_gen = self.store.as_ref().and_then(|s| s.class_gen().ok());
+        // The lists epoch before the rules that judge the batch: what they
+        // judged is put aside when the store's lists moved past it.
+        let lists_epoch = self.filter.current().lists_epoch;
         let committing = self.judge(committing).await;
         let cohorts = self.funnel.drain();
         let mut counters = self.rollups.drain();
@@ -914,6 +948,7 @@ impl Writer {
             };
             let promo = Promo {
                 engine: &engine,
+                lists_epoch,
                 ctx: unverified::Ctx {
                     sealer: sealer.as_deref(),
                     quarantine_secs,
@@ -1632,6 +1667,15 @@ impl Writer {
     /// finished), starts it again from the first candidate.
     fn note_engine(&mut self) {
         let version = self.filter.current().version;
+        if self.core_rejudge.version != Some(version) {
+            // A change to the core may have put the pass due again: look.
+            self.core_rejudge.version = Some(version);
+            self.core_rejudge.done = false;
+            // A pass waiting for this engine goes on now.
+            self.core_rejudge.backoff.succeeded();
+            self.list_pending.done = false;
+            self.list_pending.backoff = Backoff::default();
+        }
         if self.candidates.version != Some(version) {
             self.candidates = CandidateSweep {
                 version: Some(version),
@@ -1983,6 +2027,75 @@ impl Writer {
     /// the store was judged by an older one ([`crate::core_rejudge`]).
     /// What it holds is marked for intake before the write, as the
     /// backfill's holds are.
+    /// One batch of the stored torrents waiting for today's filter: held
+    /// back or served again ([`crate::core_rejudge::judge_pending`]).
+    async fn judge_pending(&mut self) {
+        let store = self.store.take().expect("store");
+        let filter = self.filter.clone();
+        let sealer = self.sealer.clone();
+        let quarantine_secs = self.cfg.quarantine_secs;
+        let held = self.held.clone();
+        let adult = self.adult;
+        let after = self.list_pending.after;
+        let (store, result) = tokio::task::spawn_blocking(move || {
+            let mut store = store;
+            let ctx = crate::enrich::Backfill {
+                filter: Some(&filter),
+                sealer: sealer.as_deref(),
+                quarantine_secs,
+                adult,
+            };
+            let pending = std::cell::RefCell::new(None);
+            let mark = |_st: &Store, hs: &[[u8; 20]]| {
+                *pending.borrow_mut() = Some(held.pend(hs));
+            };
+            let result = crate::core_rejudge::judge_pending(
+                &mut store,
+                &filter,
+                after,
+                CORE_REJUDGE_BATCH,
+                &ctx,
+                &mark,
+            );
+            // Committed, rejected or failed: the store says which hold.
+            hold_committed(&store, pending.into_inner(), false);
+            (store, result)
+        })
+        .await
+        .expect("pending judge task");
+        self.store = Some(store);
+        match result {
+            // Waits for the engine's reload (`note_engine` looks again).
+            Ok(Some(b)) if b.engine_behind => self.list_pending.backoff.failed(unix_now()),
+            Ok(Some(b)) if b.wrapped => self.list_pending.after = 0,
+            Ok(Some(b)) => {
+                self.list_pending.after = b.last;
+                if b.tripped {
+                    // Most of it wouldn't read: those keep waiting,
+                    // unserved, and are judged again on a later round.
+                    self.list_pending.backoff.failed(unix_now());
+                } else {
+                    self.list_pending.backoff.succeeded();
+                }
+            }
+            Ok(None) => {
+                self.list_pending.done = true;
+                self.list_pending.after = 0;
+                self.list_pending.backoff.succeeded();
+            }
+            Err(e) => {
+                // The store failed: the same place again after a backoff.
+                // The error carries no name.
+                self.list_pending.backoff.failed(unix_now());
+                self.stats.errors.fetch_add(1, Ordering::Relaxed);
+                lodestar_log::log_event!(
+                    crate::log_events::CORE_REJUDGE_FAILED,
+                    error = crate::log_events::store_error(&e)
+                );
+            }
+        }
+    }
+
     async fn rejudge_core(&mut self) {
         let store = self.store.take().expect("store");
         let filter = self.filter.clone();
@@ -2019,6 +2132,7 @@ impl Writer {
         .expect("core rejudge task");
         self.store = Some(store);
         let stalled = match &result {
+            Ok(Some(b)) if b.engine_behind => None,
             Ok(Some(b)) => Some(b.stalled),
             Ok(None) => Some(Default::default()),
             Err(_) => None,
@@ -2032,6 +2146,11 @@ impl Writer {
                 .store(st.rows, Ordering::Relaxed);
         }
         match result {
+            Ok(Some(b)) if b.engine_behind => {
+                // Waits for the engine's reload, which looks again at once
+                // (`note_engine`); until then it backs off like a failure.
+                self.core_rejudge.backoff.failed(unix_now());
+            }
             Ok(Some(b)) => {
                 let counts = |p: lodestar_store::CorePass| {
                     (p.found as u64, p.held as u64, p.unreadable as u64)
@@ -2302,7 +2421,7 @@ fn judge(
 fn stored_private(store: &Store, r: &Results) -> bool {
     r.torrent.swarm_hashes().any(|h| {
         let torrent = match store.find(&h) {
-            Ok(Some(id)) => store.torrent(id).map_or(true, |t| {
+            Ok(Some(id)) => store.torrent_any(id).map_or(true, |t| {
                 t.is_some_and(|t| t.flags & flags::PRIVATE_SOURCE != 0)
             }),
             Ok(None) => false,
@@ -2334,7 +2453,7 @@ fn source_adult(store: &Store, adult: AdultSources, c: &Committing, unverified: 
     let stored = r.torrent.swarm_hashes().any(|h| match store.find(&h) {
         Ok(None) => false,
         Ok(Some(id)) => store
-            .torrent(id)
+            .torrent_any(id)
             .map_or(true, |t| t.is_some_and(|t| adult.any(t.sources))),
         Err(_) => true,
     });
@@ -2873,6 +2992,11 @@ fn transaction(
         events,
         filtered: &filtered,
         class_gen,
+        lists_epoch: Some(promo.lists_epoch),
+        prepared_by: &rest
+            .iter()
+            .map(|&i| committing[i].results.worker.0)
+            .collect::<Vec<_>>(),
         ..WriteBatch::default()
     }) {
         Ok(w) => w,
@@ -2944,6 +3068,8 @@ fn transaction(
 /// claims again under, and how to hold and mark what they hold.
 struct Promo<'a> {
     engine: &'a Engine,
+    /// The lists epoch of the engine that judged the batch.
+    lists_epoch: i64,
     ctx: unverified::Ctx<'a>,
     stats: &'a UnverifiedStats,
     mark: &'a dyn Fn(&Store, &[[u8; 20]]),
@@ -3056,7 +3182,14 @@ fn promote(
             torrent: fixed.as_ref().unwrap_or(pt.torrent),
             ..*pt
         };
-        match store.promote(item.id, &t, unverified::SEARCHABLE, now)? {
+        match store.promote_from(
+            item.id,
+            &t,
+            unverified::SEARCHABLE,
+            now,
+            r.worker.0,
+            Some(promo.lists_epoch),
+        )? {
             Promoted::Kept(id) => {
                 stats.promoted.fetch_add(1, Ordering::Relaxed);
                 if mismatch {
@@ -3083,11 +3216,27 @@ fn promote(
 /// The flag bits for a rule that keeps a torrent but changes how it's
 /// shown (§20.3).
 fn marks(decision: Option<&Decision>) -> i64 {
-    match decision.map(|d| d.action) {
+    let mark = match decision.map(|d| d.action) {
         Some(Action::Hide) => flags::HIDDEN,
         Some(Action::Demote) => flags::DEMOTED,
         Some(Action::Flag) => flags::FLAGGED,
         _ => 0,
+    };
+    // SP-3 and SP-4 judge only here, at commit (a publisher's rate, a
+    // clone's original): a re-judge of the stored torrent can't judge them
+    // again, so it keeps the marks they gave.
+    let at_commit = decision.is_some_and(|d| {
+        matches!(
+            d.rule,
+            lodestar_filter::RuleRef::Pack(
+                lodestar_filter::packs::PackRule::Sp3 | lodestar_filter::packs::PackRule::Sp4
+            )
+        )
+    });
+    if mark != 0 && at_commit {
+        mark | flags::MARKS_KEPT
+    } else {
+        mark
     }
 }
 
@@ -3215,6 +3364,7 @@ mod tests {
                 done: true,
                 ..Default::default()
             },
+            list_pending: Default::default(),
             hold_retry: Default::default(),
             sweep: unverified::Sweep {
                 done: true,
@@ -3808,6 +3958,7 @@ mod tests {
                 source_bytes: 0,
                 at: 1,
                 class_gen: None,
+                lists_epoch: None,
                 records: &[record(1, b"Rolea Lexa clip"), record(2, b"Plain Film")],
             })
             .unwrap();
@@ -3951,6 +4102,7 @@ mod tests {
                 source_bytes: 0,
                 at: 1,
                 class_gen: None,
+                lists_epoch: None,
                 records: &[ImportRecord::Candidate(ImportCandidate {
                     hash: InfoHash([1; 20]),
                     hash_v2: None,
@@ -4539,6 +4691,49 @@ mod tests {
                 panic!("{put:?}")
             };
             (store, id)
+        }
+
+        /// WK-12: the commit records the authenticated session's worker
+        /// (`Results.worker`) for a remote result it stores, whether it's
+        /// inserted or promotes an unverified item under the item's id, in
+        /// the store's own transaction; a built-in worker's result records
+        /// nothing, so purge-by-worker reaches exactly the remote rows.
+        #[tokio::test]
+        async fn a_commit_records_the_remote_worker_and_never_the_local_one() {
+            let funnel = Arc::new(FunnelCounts::default());
+            let coordinator = Arc::new(Coordinator::new(1, 600, funnel));
+            let promoted = results_named("Some Show S01E01");
+            assert_eq!(promoted.worker, WorkerId(7));
+            let (store, item) = with_item(promoted.key.0);
+            let mut w = writer(store, coordinator.clone(), Arc::new(GateStats::new(0)));
+            let (retry, _rx) = mpsc::channel(4);
+            let inserted = results_named("Some Show S01E02");
+            let mut local = results_named("Some Show S01E03");
+            local.worker = WorkerId::LOCAL;
+            let keys = [promoted.key, inserted.key, local.key];
+            w.commit(
+                vec![
+                    leased(&coordinator, promoted),
+                    leased(&coordinator, inserted),
+                    leased(&coordinator, local),
+                ],
+                vec![],
+                vec![],
+                vec![],
+                &retry,
+            )
+            .await;
+            assert_eq!(w.stats.unverified.promoted.load(Ordering::Relaxed), 1);
+            let store = w.store.as_ref().unwrap();
+            let ids: Vec<i64> = keys
+                .iter()
+                .map(|k| store.find(k).unwrap().expect("stored"))
+                .collect();
+            assert_eq!(ids[0], item, "promoted under the item's id");
+            assert_eq!(store.torrent_worker(ids[0]).unwrap(), Some(7));
+            assert_eq!(store.torrent_worker(ids[1]).unwrap(), Some(7));
+            assert_eq!(store.torrent_worker(ids[2]).unwrap(), None);
+            assert_eq!(store.worker_torrents(7).unwrap().torrents, 2);
         }
 
         /// A promoted item (stored under its own id) whose verified
@@ -6216,8 +6411,10 @@ mod tests {
         w.commit(batch, vec![], vec![], vec![], &retry).await;
         let (flags, hits) = stored_as(&w, &stuffed());
         assert!(flags & flags::HIDDEN != 0 && hits == ["SP-2"], "{hits:?}");
+        assert_eq!(flags & flags::MARKS_KEPT, 0, "SP-2's mark is judged again");
         let (flags, hits) = stored_as(&w, "Holiday Video 2024");
         assert!(flags & flags::HIDDEN != 0 && hits == ["SP-4"], "{hits:?}");
+        assert_ne!(flags & flags::MARKS_KEPT, 0, "SP-4's mark is kept");
         assert_eq!(w.filter.current().spam_sigs.len(), 1, "the clone adds none");
         assert_eq!(sig_rows(&w).len(), 1, "one row");
         // A later clone, with SP-4 off: it passes.

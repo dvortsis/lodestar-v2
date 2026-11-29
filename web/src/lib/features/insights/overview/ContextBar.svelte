@@ -16,6 +16,7 @@
 	import { m } from '$lib/paraglide/messages.js';
 	import { compareAllowed, dayOf, lastDay, type InsightsQuery, type RangeId } from './query';
 	import type { CrawlerAction, CrawlerStatus, Intensity } from './state.svelte';
+	import { vpnDownText } from './vpn';
 
 	interface Props {
 		height?: number;
@@ -59,6 +60,8 @@
 		onundo,
 		onundohold
 	}: Props = $props();
+
+	const vpnDown = $derived(vpnDownText(crawler));
 
 	const locale = $derived(currentLocale());
 	let shown = $state<RangeId>('7d');
@@ -263,6 +266,11 @@
 			<span class="ins-muted ins-sentence" data-testid="insights-intensity-effect"
 				>{intensityEffect}</span
 			>
+			{#if vpnDown}
+				<span class="ins-note ins-sentence" data-testid="insights-vpn-down">
+					<IconPause class="ins-icon-s" aria-hidden="true" />{vpnDown}
+				</span>
+			{/if}
 		{:else}
 			<span class="ins-muted">{m.insights_overview_crawler_unknown()}</span>
 		{/if}

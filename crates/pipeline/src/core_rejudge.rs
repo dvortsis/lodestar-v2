@@ -89,6 +89,9 @@ pub struct CoreRejudged {
     pub cleared: Option<Stall>,
     /// The stalled ranges still to judge after this batch.
     pub stalled: Stalled,
+    /// The core changed in the store since the engine was loaded: nothing
+    /// was judged, and the pass waits for the engine to catch up.
+    pub engine_behind: bool,
 }
 
 /// Marks an empty store as judged by today's core: what this build stores
@@ -184,12 +187,28 @@ pub(crate) fn rejudge_with(
     };
     // A pass about to start on an empty store has nothing to judge: mark
     // it instead (only then, not on every batch).
-    if before == CorePass::starting(before.start) {
+    if before
+        == (CorePass {
+            epoch: before.epoch,
+            ..CorePass::starting(before.start)
+        })
+    {
         seed_if_empty(store)?;
         match store.core_rejudge_due(CORE_VERSION)? {
             Some(pass) => before = pass,
             None => return Ok(None),
         }
+    }
+    // A change to the core put this pass due before the engine was
+    // reloaded with it: judging now would record the old core's verdicts
+    // under the new epoch. Wait for the reload.
+    if filter.current().core_epoch < before.epoch {
+        return Ok(Some(CoreRejudged {
+            before,
+            after: before,
+            engine_behind: true,
+            ..CoreRejudged::default()
+        }));
     }
     let mut stalls = load_stalls(store, before.start)?;
     if before.phase >= RETRY_PHASE {
@@ -206,7 +225,15 @@ pub(crate) fn rejudge_with(
             // The end of the second phase: done, unless ranges the breaker
             // stopped are still to judge.
             if stalls.is_empty() {
-                finish(store)?;
+                if !finish(store, before.epoch)? {
+                    // The core changed since this pass was read: it starts
+                    // again where that change put it.
+                    return Ok(Some(CoreRejudged {
+                        before,
+                        after: before,
+                        ..CoreRejudged::default()
+                    }));
+                }
                 return Ok(Some(CoreRejudged {
                     before,
                     after: before,
@@ -253,7 +280,8 @@ pub(crate) fn rejudge_with(
         // judge again later, before the pass moves past it, so a restart
         // between the two only notes it again.
         let holds = b.read_holds();
-        let Some(applied) = apply_holds(store, generation, &holds, ctx, mark)? else {
+        let Some(applied) = apply_holds(store, generation, engine.lists_epoch, &holds, ctx, mark)?
+        else {
             return Ok(Some(CoreRejudged {
                 rejected: true,
                 before,
@@ -286,7 +314,7 @@ pub(crate) fn rejudge_with(
             ..CoreRejudged::default()
         }));
     }
-    let Some(applied) = apply(store, generation, &b, ctx, mark)? else {
+    let Some(applied) = apply(store, generation, engine.lists_epoch, &b, ctx, mark)? else {
         return Ok(Some(CoreRejudged {
             rejected: true,
             before,
@@ -311,6 +339,119 @@ pub(crate) fn rejudge_with(
         after,
         stalled: totals(&stalls),
         ..CoreRejudged::default()
+    }))
+}
+
+/// One batch of judging the stored torrents waiting to be judged by
+/// today's filter (`list_pending`, [`lodestar_store::flags::LIST_PENDING`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PendingJudged {
+    /// Torrents judged.
+    pub judged: usize,
+    /// Swarm hashes of the torrents it held back: intake must refuse them.
+    pub held: Vec<[u8; 20]>,
+    /// The classification rules changed during the batch, so nothing was
+    /// written: run it again.
+    pub rejected: bool,
+    /// The store's lists moved past the engine's: nothing was judged, and
+    /// it waits for the engine to catch up.
+    pub engine_behind: bool,
+    /// The last id the batch reached: the next batch starts after it.
+    pub last: i64,
+    /// Most of the batch wouldn't read ([`BREAKER`]): only the holds of
+    /// those that did were written, the rest keep waiting, unserved, and
+    /// the next batch starts after it, so the ids past it aren't held up.
+    pub tripped: bool,
+    /// Nothing waits after `after`: the next batch starts from the first.
+    pub wrapped: bool,
+}
+
+/// Judges, by today's filter, up to `limit` of the stored torrents waiting
+/// to be judged after id `after` (or as many as [`BATCH_TIME`] allows, at
+/// least one), in one transaction: one it holds back is deleted with its
+/// hold written, any other gets exactly the marks today's rules give it
+/// and is served again. Only an engine that has caught up with the store's
+/// lists judges them. A torrent that can't be judged is held, as in the
+/// re-judge. A batch that mostly won't read writes only the holds of those
+/// that did ([`PendingJudged::tripped`]). `None` when none waits at all.
+pub fn judge_pending(
+    store: &mut Store,
+    filter: &Handle,
+    after: i64,
+    limit: usize,
+    ctx: &Backfill<'_>,
+    mark: &dyn Fn(&Store, &[[u8; 20]]),
+) -> Result<Option<PendingJudged>, Error> {
+    judge_pending_with(
+        store,
+        filter,
+        after,
+        limit,
+        ctx,
+        mark,
+        &rejudge_core,
+        BATCH_TIME,
+    )
+}
+
+/// [`judge_pending`] with the judge and the batch's time given.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the batch's inputs, as rejudge_with's"
+)]
+pub(crate) fn judge_pending_with(
+    store: &mut Store,
+    filter: &Handle,
+    after: i64,
+    limit: usize,
+    ctx: &Backfill<'_>,
+    mark: &dyn Fn(&Store, &[[u8; 20]]),
+    judge: &Judge<'_>,
+    batch_time: Duration,
+) -> Result<Option<PendingJudged>, Error> {
+    // The generation first, then the rules, as the backfill reads them.
+    let generation = store.class_gen()?;
+    let engine = filter.current();
+    let ids = store.list_pending_after(after, limit.max(1))?;
+    if ids.is_empty() {
+        if after > 0 && store.list_pending_count()? > 0 {
+            return Ok(Some(PendingJudged {
+                wrapped: true,
+                ..PendingJudged::default()
+            }));
+        }
+        return Ok(None);
+    }
+    // Lists the engine hasn't loaded would judge them by the lists they replace.
+    if engine.lists_epoch < store.lists_epoch()? {
+        return Ok(Some(PendingJudged {
+            engine_behind: true,
+            ..PendingJudged::default()
+        }));
+    }
+    let b = judge_ids(store, &ids, after, 0, &engine, ctx, judge, batch_time)?;
+    if b.tripped() {
+        let holds = b.read_holds();
+        let applied = apply_holds(store, generation, engine.lists_epoch, &holds, ctx, mark)?;
+        return Ok(Some(PendingJudged {
+            judged: holds.judged,
+            held: applied.map(|a| a.held).unwrap_or_default(),
+            last: b.last,
+            tripped: true,
+            ..PendingJudged::default()
+        }));
+    }
+    let Some(applied) = apply(store, generation, engine.lists_epoch, &b, ctx, mark)? else {
+        return Ok(Some(PendingJudged {
+            rejected: true,
+            ..PendingJudged::default()
+        }));
+    };
+    Ok(Some(PendingJudged {
+        judged: b.judged,
+        held: applied.held,
+        last: b.last,
+        ..PendingJudged::default()
     }))
 }
 
@@ -488,9 +629,11 @@ fn add_stall(stalls: &mut Vec<Stall>, new: Stall) -> bool {
 
 /// Records the store as judged by today's core, the stalled ranges' key
 /// first: a restart between the two finds no range left and finishes.
-fn finish(store: &mut Store) -> Result<(), Error> {
+/// `false`, with nothing recorded as judged, when the core changed since
+/// the pass was read ([`CorePass::epoch`]): it starts again.
+fn finish(store: &mut Store, epoch: i64) -> Result<bool, Error> {
     store.update_settings_text(&[], &[STALLS_KEY])?;
-    store.finish_core_rejudge(CORE_VERSION)
+    store.finish_core_rejudge_from(CORE_VERSION, epoch)
 }
 
 /// One batch from the first stalled range, in that range's phase. The
@@ -514,7 +657,13 @@ fn retry_stall(
     mut stalls: Vec<Stall>,
 ) -> Result<Option<CoreRejudged>, Error> {
     let Some(&stall) = stalls.first() else {
-        finish(store)?;
+        if !finish(store, before.epoch)? {
+            return Ok(Some(CoreRejudged {
+                before,
+                after: before,
+                ..CoreRejudged::default()
+            }));
+        }
         return Ok(Some(CoreRejudged {
             before,
             after: before,
@@ -560,7 +709,8 @@ fn retry_stall(
         // Hold what today's core holds among the torrents that did read,
         // then send the range to the back of the list, whole.
         let holds = b.read_holds();
-        let Some(applied) = apply_holds(store, generation, &holds, ctx, mark)? else {
+        let Some(applied) = apply_holds(store, generation, engine.lists_epoch, &holds, ctx, mark)?
+        else {
             return Ok(Some(CoreRejudged {
                 rejected: true,
                 before,
@@ -579,7 +729,7 @@ fn retry_stall(
         }
         return Err(Error::Invalid(BREAKER));
     }
-    let Some(applied) = apply(store, generation, &b, ctx, mark)? else {
+    let Some(applied) = apply(store, generation, engine.lists_epoch, &b, ctx, mark)? else {
         return Ok(Some(CoreRejudged {
             rejected: true,
             before,
@@ -622,6 +772,9 @@ fn retry_stall(
 /// One batch's judgments, before anything is written.
 struct Batch {
     refilings: Vec<Refiling>,
+    /// The ids judged from rows that read: each gets exactly the marks
+    /// its refiling carries, none without one.
+    read: Vec<i64>,
     /// The ids among `refilings` held because they wouldn't read.
     unread: Vec<i64>,
     judged: usize,
@@ -654,6 +807,7 @@ impl Batch {
         Batch {
             judged: refilings.len(),
             refilings,
+            read: Vec::new(),
             unread: Vec::new(),
             left: 0,
             unjudged: 0,
@@ -685,6 +839,7 @@ fn judge_ids(
     let started = Instant::now();
     let mut b = Batch {
         refilings: Vec::new(),
+        read: Vec::new(),
         unread: Vec::new(),
         judged: 0,
         left: 0,
@@ -730,6 +885,8 @@ fn judge_ids(
                 b.unjudged += usize::from(unread);
                 if unread {
                     b.unread.push(id);
+                } else {
+                    b.read.push(id);
                 }
                 b.refilings.extend(refiling);
             }
@@ -745,11 +902,15 @@ struct Applied {
 }
 
 /// Writes a batch's refilings in one transaction (a held torrent is
-/// deleted with its hold written), marking the hashes it holds for intake
-/// first. `None` when the rules changed under it, so nothing was written.
+/// deleted with its hold written; every other torrent judged gets exactly
+/// the marks today's rules give it), marking the hashes it holds for
+/// intake first. `None` when the rules changed under it, so nothing was
+/// written. `lists_epoch` is the judging engine's
+/// ([`Store::set_rejudged_at`]).
 fn apply(
     store: &mut Store,
     generation: i64,
+    lists_epoch: i64,
     b: &Batch,
     ctx: &Backfill<'_>,
     mark: &dyn Fn(&Store, &[[u8; 20]]),
@@ -773,7 +934,7 @@ fn apply(
         mark(store, &held);
     }
     if store
-        .set_enrichments_at(generation, &[], &refiled)?
+        .set_rejudged_at(generation, lists_epoch, &refiled, &b.read)?
         .is_none()
     {
         return Ok(None);
@@ -786,6 +947,7 @@ fn apply(
 fn apply_holds(
     store: &mut Store,
     generation: i64,
+    lists_epoch: i64,
     holds: &Batch,
     ctx: &Backfill<'_>,
     mark: &dyn Fn(&Store, &[[u8; 20]]),
@@ -796,7 +958,7 @@ fn apply_holds(
             held_back: 0,
         }));
     }
-    apply(store, generation, holds, ctx, mark)
+    apply(store, generation, lists_epoch, holds, ctx, mark)
 }
 
 /// The pass's totals with a written batch counted.
@@ -825,7 +987,7 @@ fn judge_row(
     now: i64,
     judge: &Judge<'_>,
 ) -> Result<Row, Error> {
-    let Some(row) = store.torrent(id)? else {
+    let Some(row) = store.torrent_any(id)? else {
         return Ok(Row::Gone);
     };
     let files = match store.files_bounded(id, &FILES_BOUND)? {
@@ -841,7 +1003,8 @@ fn judge_row(
     };
     // The first phase judges what the earlier core may have judged
     // differently, the second every other torrent.
-    if rejudge_first(&item) != (phase == 1) {
+    // Phase 0 (torrents waiting to be judged) judges every one.
+    if phase != 0 && rejudge_first(&item) != (phase == 1) {
         return Ok(Row::Left);
     }
     let own = store
@@ -864,6 +1027,11 @@ mod tests {
     use super::*;
     use lodestar_filter::{Core, CsList, Lists, Sealer, Switches, TermSet};
     use lodestar_store::StoreConfig;
+
+    /// The re-judge over a store, batch by batch (formerly the integration
+    /// test `tests/core_rejudge.rs`).
+    mod pending;
+    mod stored;
 
     fn add(store: &mut Store, name: &str) -> (i64, [u8; 20]) {
         use lodestar_bencode::{OwnedValue, to_vec};

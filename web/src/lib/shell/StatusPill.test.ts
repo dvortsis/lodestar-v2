@@ -27,6 +27,18 @@ describe('StatusPill', () => {
 		expect(screen.getByTestId('status-pill-count').textContent).toBe('· 2.5K searchable');
 	});
 
+	it('says VPN down as protection, with the count and an announced explanation', () => {
+		pill({ kind: 'vpn_down', ...none, searchable: 2500 });
+		expect(screen.getByTestId('status-pill').dataset.state).toBe('vpn_down');
+		expect(screen.getByTestId('status-pill-text').textContent).toBe('VPN down');
+		expect(screen.getByTestId('status-pill-count').textContent).toBe('· 2.5K searchable');
+		expect(screen.getByTestId('status-pill-announce').textContent).toBe(
+			'Crawling stopped to keep your traffic on the VPN. It resumes on its own when the VPN is back.'
+		);
+		// Not the warning tone: nothing for the person to fix.
+		expect(screen.getByTestId('status-pill').className).not.toContain('warning');
+	});
+
 	it('counts searchable torrents, the figure Search and Insights show', () => {
 		pill({ kind: 'idle', ...none, searchable: 1 });
 		expect(screen.getByTestId('status-pill-count').textContent).toBe('· 1 searchable');

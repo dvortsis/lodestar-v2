@@ -30,6 +30,8 @@
 	"shell_status_crawling": "运行中",
 	"shell_status_idle": "就绪",
 	"shell_status_paused": "已暂停",
+	"shell_status_vpn_down": "VPN 已断开",
+	"shell_status_vpn_down_help": "为确保流量只走 VPN，爬取已停止。VPN 恢复后会自动继续。",
 	"shell_status_rebuilding": "正在重建索引",
 	"shell_status_failed": "索引重建失败",
 	"shell_status_starting": "正在启动",

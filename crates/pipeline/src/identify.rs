@@ -319,7 +319,8 @@ pub fn check_with(
         return Ok(Err(why));
     }
     // An unverified item's id isn't a torrent's: not stored.
-    let (Some(row), Some(hashes)) = (store.torrent(id)?, store.torrent_swarm_hashes(id)?) else {
+    let (Some(row), Some(hashes)) = (store.torrent_any(id)?, store.torrent_swarm_hashes(id)?)
+    else {
         return Ok(Err(Ineligible::NotStored));
     };
     // A partial import's file list came from another indexer's database,
@@ -328,7 +329,7 @@ pub fn check_with(
     g.private_source = row.flags & flags::PRIVACY != 0;
     g.held =
         store.held_among(&hashes)?.into_iter().any(|h| h) || engine.blocked_hash(&hashes).is_some();
-    g.filtered = row.flags & flags::HIDDEN != 0;
+    g.filtered = row.flags & (flags::HIDDEN | flags::UNSERVED) != 0;
     let own = own_correction(store, &row, ctx.adult, id)?;
     let stored_type = store.content_type(id)?;
     g.adult = stored_type == Some(ContentType::Adult.code()) || own.adult == Some(true);
@@ -447,7 +448,8 @@ pub fn adult_now(
     id: i64,
     now: i64,
 ) -> Result<bool, lodestar_store::Error> {
-    let (Some(row), Some(hashes)) = (store.torrent(id)?, store.torrent_swarm_hashes(id)?) else {
+    let (Some(row), Some(hashes)) = (store.torrent_any(id)?, store.torrent_swarm_hashes(id)?)
+    else {
         return Ok(true);
     };
     let own = own_correction(store, &row, adult, id)?;

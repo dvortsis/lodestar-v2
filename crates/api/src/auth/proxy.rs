@@ -201,21 +201,27 @@ impl Proxy {
         self.trusted.iter().any(|c| c.contains(ip))
     }
 
-    /// Whether the user header signs this request in: proxy auth is on,
-    /// the TCP peer is trusted, and the header holds exactly one allowed
-    /// user name.
+    /// Whether the user header signs this request in (see [`Proxy::user`]).
+    #[cfg(test)]
     pub(crate) fn signs_in(&self, peer: IpAddr, headers: &HeaderMap) -> bool {
+        self.user(peer, headers).is_some()
+    }
+
+    /// The user the header signs in: proxy auth is on, the TCP peer is
+    /// trusted, and the header holds exactly one allowed user name.
+    /// `None` otherwise.
+    pub(crate) fn user<'h>(&self, peer: IpAddr, headers: &'h HeaderMap) -> Option<&'h str> {
         if !self.config.enabled || !self.trusts(peer) {
-            return false;
+            return None;
         }
         let mut values = headers.get_all(&self.header).iter();
         let (Some(value), None) = (values.next(), values.next()) else {
-            return false;
+            return None;
         };
-        let Some(user) = value.to_str().ok().and_then(user_name) else {
-            return false;
-        };
-        self.config.allowed_users.is_empty() || self.config.allowed_users.iter().any(|u| u == user)
+        let user = value.to_str().ok().and_then(user_name)?;
+        (self.config.allowed_users.is_empty()
+            || self.config.allowed_users.iter().any(|u| u == user))
+        .then_some(user)
     }
 
     /// The client's address: the peer, or behind a trusted proxy the

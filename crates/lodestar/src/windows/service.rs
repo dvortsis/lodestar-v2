@@ -635,6 +635,104 @@ pub fn rollback_refusal(data_dir: &Path) -> Option<String> {
         .map(|e| e.to_string())
 }
 
+/// The start argument the update helper starts the service with when an
+/// MSI rollback restores a snapshot: then the service only scrubs that
+/// snapshot against the store ([`scrub_start`]) and stops, so SYSTEM
+/// never opens the store. `sc start Lodestar --restore-scrub <snapshot>
+/// <nonce>`.
+pub const RESTORE_SCRUB: &str = "--restore-scrub";
+
+/// In `<data>\bin`: what a finished scrub leaves for the helper, the
+/// snapshot's name and the start's nonce ([`ScrubResult`]). A scrub
+/// start always ends with exit code 0 (the SCM's failure actions never
+/// restart it), so only this file says it finished; the helper removes
+/// it before the start and after reading it, so a stale one never counts.
+pub const SCRUB_RESULT: &str = "restore-scrub.json";
+
+/// [`SCRUB_RESULT`]'s contents.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ScrubResult {
+    pub snapshot: String,
+    pub nonce: String,
+}
+
+/// What a start's arguments (the SCM's, the service's name first) ask.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Start {
+    /// A normal start: no arguments, or none this build reads.
+    Normal,
+    /// [`RESTORE_SCRUB`], a snapshot's name and a nonce (32 lowercase hex
+    /// digits), exactly.
+    Scrub { snapshot: String, nonce: String },
+    /// [`RESTORE_SCRUB`] in any other shape: refused.
+    BadScrub,
+}
+
+/// Whether `s` is a scrub start's nonce: 32 lowercase hex digits.
+pub fn is_nonce(s: &str) -> bool {
+    s.len() == 32 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// [`Start`] from the SCM's arguments.
+pub fn start_of(args: &[std::ffi::OsString]) -> Start {
+    match args {
+        [_, flag, rest @ ..] if flag == RESTORE_SCRUB => match rest {
+            [snapshot, nonce] => match (snapshot.to_str(), nonce.to_str()) {
+                (Some(snapshot), Some(nonce)) if is_nonce(nonce) => Start::Scrub {
+                    snapshot: snapshot.to_string(),
+                    nonce: nonce.to_string(),
+                },
+                _ => Start::BadScrub,
+            },
+            _ => Start::BadScrub,
+        },
+        _ => Start::Normal,
+    }
+}
+
+/// The scrub mode's work: `snapshot` (a pre-migration snapshot's name
+/// beside the store) scrubbed against the store in `data_dir`
+/// ([`crate::update::restore_scrub`]), then [`SCRUB_RESULT`] written with
+/// `nonce`. Only while the rollback marker is there, for a name
+/// `snapshots::parse_name` reads as a pre-migration snapshot of this
+/// store. The store is opened read-only; the snapshot and the result are
+/// the only files it changes.
+pub fn scrub_start(data_dir: &Path, snapshot: &str, nonce: &str) -> Result<(), String> {
+    use crate::update::windows::rollback::{MARKER, STEM, STORE};
+    use lodestar_store::snapshots::{self, Kind};
+    let none = || "no update rollback is under way, so there's nothing to scrub".to_string();
+    let bin = crate::update::layout::Bin::existing(data_dir)
+        .map_err(|e| format!("the data folder's bin: {e}"))?
+        .ok_or_else(none)?;
+    let marker = data_dir.join("bin").join(MARKER);
+    if !std::fs::symlink_metadata(&marker).is_ok_and(|m| m.is_file()) {
+        return Err(none());
+    }
+    if !is_nonce(nonce)
+        || snapshot.contains(['/', '\\', ':'])
+        || !matches!(
+            snapshots::parse_name(STEM, snapshot),
+            Some(Kind::PreMigration { .. })
+        )
+    {
+        return Err("the snapshot to scrub isn't one beside the store".into());
+    }
+    crate::update::restore_scrub::scrub(
+        &data_dir.join(STORE),
+        &data_dir.join(snapshot),
+        crate::cli::util::unix_now(),
+    )?;
+    bin.write(
+        SCRUB_RESULT,
+        &ScrubResult {
+            snapshot: snapshot.to_string(),
+            nonce: nonce.to_string(),
+        },
+    )
+    .map_err(|e| format!("writing {SCRUB_RESULT}: {e}"))
+}
+
 /// The Windows Application event log source the service writes under.
 /// The update helper writes as "Lodestar update helper"
 /// (`update/windows/helper.rs`). The MSI registers both as `eventcreate`
@@ -754,11 +852,12 @@ fn write_event_note(
     super::process::run_bounded(cmd, "eventcreate", limit)
 }
 
-/// The refusal note's `eventcreate`, started as the update helper starts
-/// its own: from `System32` by absolute path with no console window
-/// ([`super::system32_command`]), and with every `LODESTAR_*` variable
-/// removed ([`crate::update::windows::helper::clean_env`]), so both writers
-/// spawn the same way (rv-728 N4). `None` without `%SystemRoot%`.
+/// The refusal note's `eventcreate`, from `System32` by absolute path with
+/// no console window ([`super::system32_command`]), and with every
+/// `LODESTAR_*` variable removed
+/// ([`crate::update::windows::helper::clean_env`]), as the update helper
+/// leaves none for its own (rv-728 N4). `None` when the Windows folder
+/// can't be found.
 #[cfg(windows)]
 fn event_note_command(kind: &str, id: u16, text: &str) -> Option<std::process::Command> {
     let mut cmd = super::system32_command("eventcreate.exe")?;
@@ -1461,11 +1560,11 @@ mod scm {
             .filter(|n| !n.is_empty())
             .unwrap_or(NAME)
             .to_string();
-        let _ = EXIT.set(run(&name));
+        let _ = EXIT.set(run(&name, &super::start_of(&args)));
     }
 
     /// The service's life: register, run, report the end.
-    fn run(name: &str) -> u32 {
+    fn run(name: &str, start: &super::Start) -> u32 {
         let (stop_tx, stop_rx) = watch::channel(false);
         let handler = move |control| match control {
             ServiceControl::Stop | ServiceControl::Shutdown | ServiceControl::Preshutdown => {
@@ -1499,6 +1598,17 @@ mod scm {
         // The folder's ACL names the service's own SID; without it, the
         // check refuses the folder.
         let own = acl::service_sid(name).ok();
+        // The update helper's scrub start does that alone, then stops.
+        if *start != super::Start::Normal {
+            scrub_only(own.as_deref(), start, &stop_rx);
+            report(
+                status,
+                ServiceState::Stopped,
+                ServiceControlAccept::empty(),
+                0,
+            );
+            return 0;
+        }
         // A loop only for the rollback marker: once it goes, the same
         // process starts normally, from a fresh load.
         let code = loop {
@@ -1591,6 +1701,58 @@ mod scm {
             code,
         );
         code
+    }
+
+    /// A [`super::RESTORE_SCRUB`] start: the snapshot scrubbed against the
+    /// store in the data folder ([`super::scrub_start`]). Whatever happens
+    /// the exit code is 0, so the SCM's failure actions never restart it:
+    /// only [`super::SCRUB_RESULT`] says it finished, and a refusal or
+    /// failure goes to the temp log. A stop ends the process at once; the
+    /// purge is one SQLite transaction, so the snapshot is left whole
+    /// either way (the helper then refuses it). No network, API or crawl
+    /// starts.
+    fn scrub_only(own: Option<&str>, start: &super::Start, stop: &watch::Receiver<bool>) {
+        let super::Start::Scrub { snapshot, nonce } = start.clone() else {
+            log_refusal("the restore scrub's arguments aren't one snapshot's name and a nonce");
+            return;
+        };
+        let data_dir = match load(own) {
+            Err((_, why, _)) => {
+                log_refusal(&why);
+                return;
+            }
+            Ok((_, data_dir, _)) => data_dir,
+        };
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = done_tx.send(super::scrub_start(&data_dir, &snapshot, &nonce));
+        });
+        loop {
+            match done_rx.recv_timeout(Duration::from_millis(200)) {
+                Ok(Ok(())) => return,
+                Ok(Err(why)) => {
+                    log_refusal(&format!("the restore scrub didn't finish: {why}"));
+                    return;
+                }
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                    log_refusal("the restore scrub stopped without finishing");
+                    return;
+                }
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) if *stop.borrow() => {
+                    log_refusal("the restore scrub was stopped before it finished");
+                    if let Some(status) = STATUS.get() {
+                        report(
+                            *status,
+                            ServiceState::Stopped,
+                            ServiceControlAccept::empty(),
+                            0,
+                        );
+                    }
+                    std::process::exit(0);
+                }
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+            }
+        }
     }
 
     /// The config and the data folder, with `%ProgramData%\Lodestar` made
@@ -1854,6 +2016,102 @@ mod scm {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const NONCE: &str = "0123456789abcdef0123456789abcdef";
+
+    #[test]
+    fn a_scrub_start_is_the_flag_a_name_and_a_nonce_exactly() {
+        let args = |a: &[&str]| -> Vec<std::ffi::OsString> { a.iter().map(Into::into).collect() };
+        assert_eq!(start_of(&args(&["Lodestar"])), Start::Normal);
+        assert_eq!(start_of(&args(&[])), Start::Normal);
+        assert_eq!(start_of(&args(&["Lodestar", "other"])), Start::Normal);
+        assert_eq!(
+            start_of(&args(&[
+                "Lodestar",
+                RESTORE_SCRUB,
+                "lodestar.pre-v5.db",
+                NONCE
+            ])),
+            Start::Scrub {
+                snapshot: "lodestar.pre-v5.db".into(),
+                nonce: NONCE.into()
+            }
+        );
+        for nonce in [
+            "",
+            "0123",
+            "0123456789ABCDEF0123456789abcdef",
+            "g123456789abcdef0123456789abcdef",
+        ] {
+            assert_eq!(
+                start_of(&args(&[
+                    "Lodestar",
+                    RESTORE_SCRUB,
+                    "lodestar.pre-v5.db",
+                    nonce
+                ])),
+                Start::BadScrub,
+                "{nonce}"
+            );
+        }
+        assert_eq!(
+            start_of(&args(&["Lodestar", RESTORE_SCRUB])),
+            Start::BadScrub
+        );
+        assert_eq!(
+            start_of(&args(&["Lodestar", RESTORE_SCRUB, "a", NONCE, "b"])),
+            Start::BadScrub
+        );
+    }
+
+    /// The scrub mode runs only during a rollback, only on a pre-migration
+    /// snapshot beside the store, and leaves every hold in it.
+    #[test]
+    fn the_scrub_mode_scrubs_only_a_snapshot_beside_the_store() {
+        use crate::update::restore_scrub::fixture::{Holds, change_live, seed};
+        use crate::update::windows::rollback::{MARKER, STORE};
+        let tmp = tempfile::tempdir().unwrap();
+        let data = tmp.path();
+        let store = data.join(STORE);
+        drop(lodestar_store::Store::open(&store, lodestar_store::StoreConfig::default()).unwrap());
+        seed(&store);
+        let snap = "lodestar.pre-v5.db";
+        let conn = lodestar_store::rusqlite::Connection::open(&store).unwrap();
+        conn.execute("VACUUM INTO ?1", [data.join(snap).to_str().unwrap()])
+            .unwrap();
+        drop(conn);
+        let now = crate::cli::util::unix_now();
+        change_live(&store, now);
+        let holds = Holds::read(&store, now);
+        let before = std::fs::read(data.join(snap)).unwrap();
+        // No rollback under way.
+        assert!(scrub_start(data, snap, NONCE).is_err());
+        std::fs::create_dir_all(data.join("bin")).unwrap();
+        std::fs::write(data.join("bin").join(MARKER), b"{}").unwrap();
+        for bad in [
+            "lodestar.db",
+            "lodestar.rollback-1.db",
+            "../lodestar.pre-v5.db",
+            "sub\\lodestar.pre-v5.db",
+            "C:lodestar.pre-v5.db",
+            "other.pre-v5.db",
+        ] {
+            assert!(scrub_start(data, bad, NONCE).is_err(), "{bad}");
+        }
+        assert!(scrub_start(data, snap, "not a nonce").is_err());
+        assert_eq!(std::fs::read(data.join(snap)).unwrap(), before);
+        let bin = crate::update::layout::Bin::existing(data).unwrap().unwrap();
+        assert!(bin.read::<ScrubResult>(SCRUB_RESULT).unwrap().is_none());
+        scrub_start(data, snap, NONCE).unwrap();
+        holds.assert_in(&data.join(snap));
+        assert_eq!(
+            bin.read::<ScrubResult>(SCRUB_RESULT).unwrap(),
+            Some(ScrubResult {
+                snapshot: snap.into(),
+                nonce: NONCE.into()
+            })
+        );
+    }
 
     /// A path in the temp log reads as Windows users read and paste it:
     /// plain quotes, single backslashes (X-win-log-path-display).

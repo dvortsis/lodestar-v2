@@ -398,6 +398,9 @@ impl FilterSnapshot {
                     cs_sigs,
                     switches,
                     held: Vec::new(),
+                    // The coordinator's rules as they are now, not this
+                    // store's: nothing here waits on this store's epoch.
+                    core_epoch: i64::MAX,
                 },
                 rules: RuleSet {
                     rules,
@@ -1379,7 +1382,12 @@ mod tests {
         FilterSnapshot {
             key: WireKey::new(DAY, [9; 32]),
             filter: StoreFilter {
-                state: FilterState::default(),
+                // A decoded snapshot is the coordinator's current rules: it
+                // never waits on the receiving store's core epoch.
+                state: FilterState {
+                    core_epoch: i64::MAX,
+                    ..FilterState::default()
+                },
                 rules: RuleSet {
                     rules,
                     ..RuleSet::default()

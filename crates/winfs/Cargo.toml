@@ -1,0 +1,38 @@
+[package]
+name = "lodestar-winfs"
+description = "Windows file operations relative to an open folder handle, never by path"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+repository.workspace = true
+
+# The workspace's lints, except `unsafe_code`: "deny" here instead of
+# "forbid", so `src/windows.rs` can allow its two Windows calls (one
+# `NtCreateFile`, one `NtSetInformationFile`) and nothing else
+# (the decisions file lists each block). Keep the rest in
+# step with the root Cargo.toml's [workspace.lints]: Cargo can't take the
+# workspace's table and override one lint of it.
+[lints.rust]
+unsafe_code = "deny"
+missing_debug_implementations = "warn"
+
+[lints.clippy]
+dbg_macro = "warn"
+todo = "warn"
+chunks_exact_to_as_chunks = "allow"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "=0.61.2", features = [
+    "Wdk_Foundation",
+    "Wdk_Storage_FileSystem",
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_IO",
+] }
+
+[dev-dependencies]
+proptest = "=1.11.0"
+tempfile = "3.27.0"

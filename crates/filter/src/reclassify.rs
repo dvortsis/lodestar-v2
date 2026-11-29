@@ -135,10 +135,11 @@ pub fn reclassify_row(
 /// correction or rule never takes it out of the Adult-only core checks,
 /// and as Adult too where your correction, your rules or an always-adult
 /// source make it adult (`also_adult` for the first and last), the
-/// stricter verdict kept. The decision is applied when it holds the
-/// torrent back, whatever rule decided, or when it's the core's: the
-/// packs' and your rules' marks have their own re-evaluation (§20.3).
-/// With it, whether the hold is an adult hold (as [`Reclassified`]'s).
+/// stricter verdict kept. Whichever rule decided, the decision is what
+/// today's filter gives the torrent: a hold, or a mark the re-judge sets
+/// in place of the marks it had (§20.3's re-evaluation). `None` when no
+/// rule acts on it, so it keeps no mark. With it, whether the hold is an
+/// adult hold (as [`Reclassified`]'s).
 pub fn rejudge_core(
     row: &TorrentRow,
     files: &[FileInfo],
@@ -156,9 +157,7 @@ pub fn rejudge_core(
     };
     let facts = facts(row, &class, now);
     let (v, _) = engine.judge_classified_with(&item, Some(&facts), now, also_adult, None);
-    let d = v.decision.filter(|d| {
-        matches!(d.action, Action::Drop | Action::Quarantine) || matches!(d.rule, RuleRef::Core(_))
-    })?;
+    let d = v.decision?;
     // Held only because it was read as adult, which detection didn't say.
     let relabelled = class.content_type != ContentType::Adult;
     let held_as_adult = relabelled && adult_hold(&d);

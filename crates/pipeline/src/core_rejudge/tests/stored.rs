@@ -4,21 +4,44 @@
 //! judged already is left alone. Stand-in
 //! terms as in the core's tests: `lexa` for a sexual term, `rolea` for a
 //! child role.
+//!
+//! Unit tests, not an integration test (X-flake-trio): every batch here
+//! runs under [`UNREACHED`], so none ends on the clock and what a batch
+//! holds never hangs on the machine's speed. The real [`BATCH_TIME`]'s
+//! cut is `the_batch_time_ends_a_batch`'s to test.
+//!
+//! [`BATCH_TIME`]: crate::core_rejudge::BATCH_TIME
 
 use std::cell::RefCell;
 
+use crate::core_rejudge::{CoreRejudged, rejudge_with};
+use crate::enrich::Backfill;
 use lodestar_bencode::{OwnedValue, to_vec};
 use lodestar_filter::{
     CORE_VERSION, Core, CsList, Engine, Handle, Lists, Sealer, Switches, TermSet,
 };
 use lodestar_metainfo::Info;
-use lodestar_pipeline::core_rejudge::{CoreRejudged, rejudge_stored};
-use lodestar_pipeline::enrich::Backfill;
 use lodestar_store::{
     CORE_AFTER_KEY, CORE_FOUND_KEY, CORE_HELD_KEY, CORE_JUDGED_KEY, CORE_PASS_KEY, CORE_PHASE_KEY,
     CORE_SEEN_KEY, CORE_START_KEY, CORE_UNREADABLE_KEY, CorePass, NewTorrent, SourceId, Store,
     StoreConfig,
 };
+
+use super::UNREACHED;
+
+/// [`crate::core_rejudge::rejudge_stored`] with a batch time no test
+/// reaches: a batch ends at its limit or the range's end, never on the
+/// clock, however slow the machine.
+fn rejudge_stored(
+    store: &mut Store,
+    filter: &Handle,
+    limit: usize,
+    ctx: &Backfill<'_>,
+    mark: &dyn Fn(&Store, &[[u8; 20]]),
+) -> Result<Option<CoreRejudged>, lodestar_store::Error> {
+    let judge = lodestar_filter::reclassify::rejudge_core;
+    rejudge_with(store, filter, limit, ctx, mark, &judge, UNREACHED)
+}
 
 fn add(store: &mut Store, name: &str) -> (i64, [u8; 20]) {
     add_pack(store, name, &[])
@@ -304,6 +327,7 @@ fn another_versions_pass_starts_again() {
         found: 7,
         held: 7,
         unreadable: 7,
+        epoch: 0,
     };
     store.set_core_rejudge(CORE_VERSION - 1, &stale).unwrap();
     assert_eq!(pass(&mut store), Some(CorePass::starting(0)));
@@ -335,7 +359,7 @@ fn what_an_older_build_stored_since_is_judged_again() {
     // Stored by the older build: the marker doesn't move.
     let (since, since_hash) = add(&mut store, &long("rolea lexa again.mkv"));
     // So an import starting now mustn't mark what it stores as judged.
-    assert!(!lodestar_pipeline::core_rejudge::is_current(&mut store).unwrap());
+    assert!(!crate::core_rejudge::is_current(&mut store).unwrap());
     assert_eq!(
         store.core_rejudge_due(CORE_VERSION).unwrap(),
         Some(CorePass::starting(before))
@@ -352,7 +376,7 @@ fn what_an_older_build_stored_since_is_judged_again() {
     assert_eq!(store.core_rejudge_due(CORE_VERSION).unwrap(), None);
     // This build records what it stores itself.
     let (own, _) = add(&mut store, "Plain.Film.mkv");
-    lodestar_pipeline::core_rejudge::note_judged(&mut store).unwrap();
+    crate::core_rejudge::note_judged(&mut store).unwrap();
     assert_eq!(store.setting_i64(CORE_SEEN_KEY).unwrap(), Some(own));
     assert_eq!(store.core_rejudge_due(CORE_VERSION).unwrap(), None);
 }
@@ -466,7 +490,7 @@ fn a_file_list_past_what_the_core_reads_is_held() {
 /// on.
 #[test]
 fn a_batch_that_mostly_wont_read_holds_nothing() {
-    use lodestar_pipeline::core_rejudge::BREAKER_ROWS;
+    use crate::core_rejudge::BREAKER_ROWS;
     let mut store = Store::open_in_memory(StoreConfig::default()).unwrap();
     let ids: Vec<i64> = (0..BREAKER_ROWS * 2)
         .map(|i| add(&mut store, &long(&format!("Plain.Film.{i}.mkv"))).0)
@@ -606,7 +630,7 @@ fn corrections_are_judged_as_ingest_judges_them() {
 /// ingest reads it: the Adult-only core holds it, as an adult hold.
 #[test]
 fn an_always_adult_sources_find_is_read_as_adult() {
-    use lodestar_pipeline::source_adult::AdultSources;
+    use crate::source_adult::AdultSources;
     let mut store = Store::open_in_memory(StoreConfig::default()).unwrap();
     let (found, hash) = add(&mut store, &long(&format!("Plain {SPREAD}.mp4")));
     let (filter, sealer) = (stand_in(), Sealer::new(&[9; 32]));
@@ -689,7 +713,7 @@ fn a_restored_copy_without_a_marker_is_judged_again() {
 /// it stores next; a store with torrents isn't.
 #[test]
 fn an_empty_store_is_marked_as_judged() {
-    use lodestar_pipeline::core_rejudge::seed_if_empty;
+    use crate::core_rejudge::seed_if_empty;
     let mut empty = Store::open_in_memory(StoreConfig::default()).unwrap();
     seed_if_empty(&mut empty).unwrap();
     assert_eq!(empty.core_rejudge_due(CORE_VERSION).unwrap(), None);
@@ -703,7 +727,11 @@ fn an_empty_store_is_marked_as_judged() {
 /// stored, single files and packs of 20 to 200 files, 2% of them judged
 /// in the first phase, in memory and on disk (closed and reopened before
 /// the run, so the page cache is the OS's). A synthetic stand-in for a
-/// real store: prints the rates; run with `--ignored`.
+/// real store: prints the rates; run with `--ignored`. Its batches end at
+/// their limit of 256, never at [`BATCH_TIME`] as in production, since
+/// X-flake-trio moved it here: rates from before then aren't comparable.
+///
+/// [`BATCH_TIME`]: crate::core_rejudge::BATCH_TIME
 #[test]
 #[ignore]
 fn rejudge_rate() {
@@ -789,7 +817,7 @@ fn mend_rows(store: &mut Store, saved: &[(i64, i64)]) {
 type Fixture = (Store, Vec<i64>, Vec<i64>, Vec<(i64, i64)>);
 
 fn stalled_store() -> Fixture {
-    use lodestar_pipeline::core_rejudge::BREAKER_ROWS;
+    use crate::core_rejudge::BREAKER_ROWS;
     let mut store = Store::open_in_memory(StoreConfig::default()).unwrap();
     let n = BREAKER_ROWS * 2;
     let mut good = Vec::new();
@@ -819,7 +847,7 @@ fn stalled_store() -> Fixture {
 /// left. Nothing in the range is held or removed.
 #[test]
 fn a_stalled_range_is_skipped_and_the_pass_stays_unfinished() {
-    use lodestar_pipeline::core_rejudge::{RETRY_PHASE, Stalled, is_breaker, stalled};
+    use crate::core_rejudge::{RETRY_PHASE, Stalled, is_breaker, stalled};
     let (mut store, good, bad, _) = stalled_store();
     let filter = stand_in();
     let sealer = Sealer::new(&[9; 32]);
@@ -872,7 +900,7 @@ fn a_stalled_range_is_skipped_and_the_pass_stays_unfinished() {
     }
     // Unfinished: the pass waits on the range, and the store isn't current.
     assert_eq!(pass(&mut store).unwrap().phase, RETRY_PHASE);
-    assert!(!lodestar_pipeline::core_rejudge::is_current(&mut store).unwrap());
+    assert!(!crate::core_rejudge::is_current(&mut store).unwrap());
     // Tried again while it still won't read: the breaker stops it, and
     // nothing is held.
     let ctx = Backfill {
@@ -898,7 +926,7 @@ fn a_stalled_range_is_skipped_and_the_pass_stays_unfinished() {
 /// as judged. The ranges are in the store, so a restart keeps them.
 #[test]
 fn a_stalled_range_that_reads_again_is_judged_and_the_pass_finishes() {
-    use lodestar_pipeline::core_rejudge::{STALLS_KEY, Stalled, stalled};
+    use crate::core_rejudge::{STALLS_KEY, Stalled, stalled};
     let (mut store, _, bad, saved) = stalled_store();
     let filter = stand_in();
     let sealer = Sealer::new(&[9; 32]);
@@ -921,14 +949,14 @@ fn a_stalled_range_that_reads_again_is_judged_and_the_pass_finishes() {
     assert_eq!(stalled(&mut store).unwrap(), Stalled::default());
     assert_eq!(store.setting_text(STALLS_KEY).unwrap(), None);
     assert_eq!(pass(&mut store), None);
-    assert!(lodestar_pipeline::core_rejudge::is_current(&mut store).unwrap());
+    assert!(crate::core_rejudge::is_current(&mut store).unwrap());
 }
 
 /// A stalled range that reads again in part: what reads is judged, and
 /// the range shrinks to what's left of it.
 #[test]
 fn a_stalled_range_is_judged_in_batches() {
-    use lodestar_pipeline::core_rejudge::stalled;
+    use crate::core_rejudge::stalled;
     let (mut store, _, bad, saved) = stalled_store();
     let filter = stand_in();
     let sealer = Sealer::new(&[9; 32]);
@@ -947,7 +975,7 @@ fn a_stalled_range_is_judged_in_batches() {
 /// second, which reads and is judged.
 #[test]
 fn a_range_that_never_reads_doesnt_hold_up_the_next() {
-    use lodestar_pipeline::core_rejudge::{BREAKER_ROWS, is_breaker, stalled};
+    use crate::core_rejudge::{BREAKER_ROWS, is_breaker, stalled};
     let mut store = Store::open_in_memory(StoreConfig::default()).unwrap();
     let n = BREAKER_ROWS * 2;
     let mut runs = [Vec::new(), Vec::new()];
@@ -990,7 +1018,7 @@ fn a_range_that_never_reads_doesnt_hold_up_the_next() {
 /// reported once: the batches after the first only extend it.
 #[test]
 fn a_run_of_stopped_batches_is_reported_once() {
-    use lodestar_pipeline::core_rejudge::{BREAKER_ROWS, stalled};
+    use crate::core_rejudge::{BREAKER_ROWS, stalled};
     let mut store = Store::open_in_memory(StoreConfig::default()).unwrap();
     let n = BREAKER_ROWS * 2;
     let ids: Vec<i64> = (0..n * 3)
@@ -1016,7 +1044,7 @@ fn a_run_of_stopped_batches_is_reported_once() {
 /// again.
 #[test]
 fn a_stopped_batch_still_holds_what_did_read() {
-    use lodestar_pipeline::core_rejudge::{BREAKER_ROWS, is_breaker, stalled};
+    use crate::core_rejudge::{BREAKER_ROWS, is_breaker, stalled};
     let mut store = Store::open_in_memory(StoreConfig::default()).unwrap();
     let n = BREAKER_ROWS * 2;
     // Mostly unreadable: two the core holds, the rest plain films.
@@ -1085,7 +1113,7 @@ fn a_stopped_batch_still_holds_what_did_read() {
 /// judged again.
 #[test]
 fn a_stopped_batch_whose_rules_change_holds_nothing_and_runs_again() {
-    use lodestar_pipeline::core_rejudge::{BREAKER_ROWS, is_breaker, stalled};
+    use crate::core_rejudge::{BREAKER_ROWS, is_breaker, stalled};
     let mut store = Store::open_in_memory(StoreConfig::default()).unwrap();
     let n = BREAKER_ROWS * 2;
     // Mostly unreadable. The core holds one torrent of each phase (a long
@@ -1149,7 +1177,7 @@ fn a_stopped_batch_whose_rules_change_holds_nothing_and_runs_again() {
     // The retries: the third one reads now, its neighbours still don't.
     assert_eq!(
         pass(&mut store).unwrap().phase,
-        lodestar_pipeline::core_rejudge::RETRY_PHASE
+        crate::core_rejudge::RETRY_PHASE
     );
     mend_rows(&mut store, &later_saved);
     let before = pass(&mut store).unwrap();
@@ -1169,4 +1197,82 @@ fn a_stopped_batch_whose_rules_change_holds_nothing_and_runs_again() {
     assert!(is_breaker(&e));
     assert_eq!(marked.into_inner(), [later.1]);
     assert!(!stored(&store, later.0), "retry: held");
+}
+
+/// The files [`add_pack`] stores for `files` (1 MiB each).
+fn pack_infos(files: &[String]) -> Vec<lodestar_classify::FileInfo> {
+    files
+        .iter()
+        .map(|f| {
+            lodestar_classify::FileInfo::new(f.split('/').map(str::to_owned).collect(), 1 << 20)
+        })
+        .collect()
+}
+
+/// A change to the core on a store already judged by today's (a payload
+/// signature added, a rule switched back on) puts the pass due again in
+/// the same transaction, and the pass holds what the core now holds: a
+/// stored torrent whose specific payload matches, never one whose payload
+/// isn't specific enough to match on (CS-8a's specificity rule). Torrents
+/// stay stored until the pass reaches them.
+#[test]
+fn a_change_to_the_core_judges_a_judged_store_again() {
+    let mut store = Store::open_in_memory(StoreConfig::default()).unwrap();
+    let sealer = Sealer::new(&[9; 32]);
+    let big: Vec<String> = (0..60).map(|i| format!("Set/part{i:02}.bin")).collect();
+    let small: Vec<String> = (0..2).map(|i| format!("Two/part{i}.bin")).collect();
+    let (specific, _) = add_pack(&mut store, "Plain.Set", &big);
+    let (vague, _) = add_pack(&mut store, "Plain.Two", &small);
+    let (plain, _) = add(&mut store, "Another.Film.2001.1080p.mkv");
+    store.seed_core_marker(CORE_VERSION).unwrap();
+    store.finish_core_rejudge(CORE_VERSION).unwrap();
+    assert_eq!(pass(&mut store), None, "judged by today's core");
+
+    let sigs: Vec<lodestar_filter::PayloadSig> = [&big, &small]
+        .into_iter()
+        .map(|f| lodestar_filter::payload_sig(&pack_infos(f)).unwrap())
+        .collect();
+    assert!(sigs[0].specific && !sigs[1].specific);
+    let mut cs = CsList::default();
+    for s in &sigs {
+        store.add_cs_sig(s.sig, 1).unwrap();
+        cs.add_sig(s.sig);
+    }
+    let mut engine = Engine::new(Core::new(
+        Lists {
+            sexual: TermSet::of(&["lexa"]),
+            child_roles: TermSet::of(&["rolea"]),
+            codes: TermSet::of(&["codex"]),
+        },
+        cs,
+        Switches::default(),
+    ));
+    let due = pass(&mut store).expect("due again");
+    assert_eq!((due.phase, due.after), (1, 0));
+    assert!(stored(&store, specific), "shown until the pass reaches it");
+    // An engine loaded before the change judges nothing under it: the
+    // pass waits for the reload, its place unmoved.
+    let behind = Handle::new(engine.clone());
+    let (b, _) = batch(&mut store, &behind, &sealer, 10);
+    let b = b.unwrap();
+    assert!(b.engine_behind && b.judged == 0);
+    assert_eq!(pass(&mut store), Some(due));
+    assert!(stored(&store, specific));
+    engine.core_epoch = store.filter_state().unwrap().core_epoch;
+    let filter = Handle::new(engine);
+    run(&mut store, &filter, &sealer, 2);
+    assert!(!stored(&store, specific));
+    assert!(stored(&store, vague) && stored(&store, plain));
+    assert_eq!(pass(&mut store), None);
+
+    // Switched off and on again: due again, and nothing more to hold.
+    store.set_core_switch("CS-8a", false).unwrap();
+    assert_eq!(pass(&mut store), None);
+    store.set_core_switch("CS-8a", true).unwrap();
+    assert!(pass(&mut store).is_some());
+    let epoch = store.filter_state().unwrap().core_epoch;
+    filter.update_engine(|e| e.core_epoch = epoch);
+    run(&mut store, &filter, &sealer, 2);
+    assert!(stored(&store, vague) && stored(&store, plain));
+    assert_eq!(pass(&mut store), None);
 }

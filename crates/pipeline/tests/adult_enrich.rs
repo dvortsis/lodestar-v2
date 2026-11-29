@@ -48,6 +48,9 @@ use lodestar_store::{
 use proptest::prelude::*;
 use tokio::sync::mpsc;
 
+#[path = "support/remote.rs"]
+mod remote;
+
 const T: i64 = 1_700_000_000;
 const DEADLINE: Duration = Duration::from_secs(10);
 
@@ -117,11 +120,16 @@ fn put_raw(
             raw_info: None,
             discovered_at: T,
             metadata_at: T,
-            extra_flags: extra,
+            extra_flags: extra & !flags::REMOTE_UNVERIFIED,
             source,
         }])
         .unwrap()[0]
         .id();
+    // A remote row comes only from a worker's record (WK-12's rail):
+    // set its bit as one would leave it.
+    if extra & flags::REMOTE_UNVERIFIED != 0 {
+        remote::mark_remote_unverified(store, id);
+    }
     let files = file_infos(&info.files, info.path_encoding);
     let e = enrich_with_rule(name, &files, adult.then_some(true));
     store.set_enrichments(&[(id, e)]).unwrap();

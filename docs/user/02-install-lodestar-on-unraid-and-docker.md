@@ -165,14 +165,45 @@ To install with the named volume:
     curl -fsSLO https://raw.githubusercontent.com/dvortsis/lodestar-v2/v0.5.1/docker-compose.yml
     ```
 
-3. Open `docker-compose.yml` in a text editor. Set `image:` to `ghcr.io/dvortsis/lodestar-v2:0.5.1`, save it, then run in the same terminal:
+   In step 3, also change the v0.5.1 file's line `- "8090:8090/tcp"` to `- "${LODESTAR_WEB_IP:-127.0.0.1}:8090:8090/tcp"`, as newer files already have it.
+3. Open `docker-compose.yml` in a text editor. Set `image:` to `ghcr.io/dvortsis/lodestar-v2:0.5.1` and save it.
+4. Choose who can open the web UI. By default only the Docker host itself can, which suits a desktop or a rented server.
+
+   | Where Lodestar runs | Who opens the web UI | What to do |
+   |---|---|---|
+   | Your own computer | You, on that computer | Nothing. Open `http://localhost:8090`. |
+   | **A home server (most setups)** | Computers on your home network | Set `LODESTAR_WEB_IP` to the server's address, as below. |
+   | A rented server ([VPS](glossary.md#vps)) | You, over a tunnel or VPN | Nothing. Reach it as in [section 3.1](03-keep-lodestar-safe.md#on-a-rented-server). |
+
+5. On a home server only, find its address:
+
+    ```bash
+    hostname -I
+    ```
+
+   **Result:** The command prints the server's addresses. Pick the one on your home network, usually starting with `192.168.` or `10.`. Skip `172.17.0.1`, which is Docker's own, and `100.` addresses, which belong to Tailscale. In your router, give the server a [DHCP reservation](glossary.md#dhcp-reservation), so this address doesn't change.
+6. On a home server only, save that address in a file named `.env` next to `docker-compose.yml`. Replace `<your-address>` with it:
+
+    ```bash
+    echo "LODESTAR_WEB_IP=<your-address>" > .env
+    ```
+
+   **Result:** `cat .env` prints one line, such as `LODESTAR_WEB_IP=192.168.1.20`.
+7. Start Lodestar in the same terminal:
 
     ```bash
     docker compose up -d
     ```
 
    **Result:** Docker pulls the image and starts the container `lodestar`. The pinned image uses v0.5.1.
-4. Check that it is healthy:
+8. Check which address the web UI uses:
+
+    ```bash
+    docker compose port lodestar 8090
+    ```
+
+   **Result:** The command prints `127.0.0.1:8090` by default, or your server's address, such as `192.168.1.20:8090`. If it prints `0.0.0.0:8090`, the web UI is open on every network the host has: fix the `ports:` line as in step 2, then run `docker compose up -d` again.
+9. Check that it is healthy:
 
     ```bash
     docker inspect --format '{{.State.Health.Status}}' lodestar
@@ -209,7 +240,7 @@ To keep the data in a folder you own instead:
 
    **Result:** Lodestar makes `data` belong to your user on start.
 
-Do not use `network_mode: host` unless you need it. It skips Docker's network translation for better DHT reach, but it exposes port `8090` on every host interface.
+Do not use `network_mode: host` unless you need it. It skips Docker's network translation for better DHT reach, but `LODESTAR_WEB_IP` then has no effect and Lodestar listens on every network the host has. If you use it, add `LODESTAR_HTTP_BIND: "192.168.1.20:8090"` under `environment:`, with your server's address, or `127.0.0.1:8090` on a rented server.
 
 Use `ghcr.io/dvortsis/lodestar-v2:0.5.1` in the `image:` field to update only when you decide.
 
@@ -292,7 +323,7 @@ To create the admin password:
     ```
 
 2. Find the line that contains `enter setup token` and copy the word right after it. The line also has a time and a level at its start.
-3. Open `http://<server-ip>:8090` in your browser. Replace `<server-ip>` with your server's address, or use `localhost` on the same machine.
+3. Open `http://<server-ip>:8090` in your browser. Replace `<server-ip>` with your server's address, or use `localhost` on the same machine. With Compose, use the address `docker compose port lodestar 8090` printed in [section 2.4](#24-install-with-docker-compose) step 8.
 4. Enter the token, then select **Continue**.
 5. Read the **Legal Notice**. It says what Lodestar does on your network, what it finds, and what is yours to decide. Scroll the box to read all of it. Select **I have read the Legal Notice**, then **Continue**.
 6. Choose a password from your password manager, enter it twice, and select **Create password and sign in**.

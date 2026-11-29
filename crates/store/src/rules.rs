@@ -190,6 +190,17 @@ fn pack_version_rows(conn: &rusqlite::Connection) -> Result<PackVersionRows> {
     })
 }
 
+/// Pack `id`'s switch, when one is set.
+fn pack_switch(conn: &rusqlite::Connection, id: &str) -> Result<Option<bool>> {
+    Ok(conn
+        .query_row(
+            "SELECT enabled FROM pack_switches WHERE id = ?1",
+            [id],
+            |r| r.get(0),
+        )
+        .optional()?)
+}
+
 fn upsert_setting(conn: &rusqlite::Connection, key: &str, value: &str) -> Result<()> {
     conn.execute(
         "INSERT INTO settings (key, value) VALUES (?1, ?2)
@@ -266,17 +277,22 @@ impl Store {
     /// Writes (`Some`) or removes (`None`) one pack rule's override row.
     /// The value is the filter engine's encoding; it holds no author, time
     /// or reason.
+    /// The stored torrents are judged again (§20.3), put due in the same
+    /// transaction.
     pub fn set_pack_override(&mut self, rule: &str, value: Option<&str>) -> Result<()> {
+        let tx = crate::begin_write(&mut self.conn)?;
         match value {
-            Some(v) => put_pack_override(&self.conn, rule, &Ok(v.to_owned())),
+            Some(v) => put_pack_override(&tx, rule, &Ok(v.to_owned()))?,
             None => {
-                self.conn.execute(
+                tx.execute(
                     "DELETE FROM settings WHERE key = ?1",
                     [format!("{PACK_OVERRIDE_PREFIX}{rule}")],
                 )?;
-                Ok(())
             }
         }
+        crate::filter::core_due_from_start(&tx)?;
+        tx.commit()?;
+        Ok(())
     }
 
     /// The pack-version rows alone.
@@ -362,8 +378,10 @@ impl Store {
         switch: Option<(&str, bool)>,
     ) -> Result<()> {
         let tx = crate::begin_write(&mut self.conn)?;
+        let mut changed = false;
         for (key, text) in PACKS_APPLIED_KEYS.iter().zip(applied) {
             if let Some(text) = text {
+                changed |= stored_text(&tx, key)? != Some(Ok(text.to_owned()));
                 upsert_setting(&tx, key, text)?;
             }
         }
@@ -372,10 +390,16 @@ impl Store {
             [PACKS_SEEDED_KEY],
         )?;
         if let Some((id, on)) = switch {
+            changed |= pack_switch(&tx, id)? != Some(on);
             tx.execute(
                 "INSERT OR REPLACE INTO pack_switches (id, enabled) VALUES (?1, ?2)",
                 params![id, on],
             )?;
+        }
+        // Other pack rules, or a pack switched: the stored torrents are
+        // judged again (§20.3).
+        if changed {
+            crate::filter::core_due_from_start(&tx)?;
         }
         tx.commit()?;
         Ok(())
@@ -441,7 +465,9 @@ impl Store {
         Ok(true)
     }
 
-    /// Adds a rule at the end of the list.
+    /// Adds a rule at the end of the list. Each change to your rules or
+    /// the packs has the stored torrents judged again (§20.3), put due in
+    /// the change's own transaction.
     pub fn add_rule(
         &mut self,
         query: &str,
@@ -449,16 +475,21 @@ impl Store {
         shadow_until: Option<i64>,
         unless_query: Option<&str>,
     ) -> Result<i64> {
-        self.conn.execute(
+        let tx = crate::begin_write(&mut self.conn)?;
+        tx.execute(
             "INSERT INTO filter_rules (position, query, action, shadow_until, unless_query)
              VALUES ((SELECT coalesce(max(position), 0) + 1 FROM filter_rules), ?1, ?2, ?3, ?4)",
             params![query, action, shadow_until, unless_query],
         )?;
-        Ok(self.conn.last_insert_rowid())
+        let id = tx.last_insert_rowid();
+        crate::filter::core_due_from_start(&tx)?;
+        tx.commit()?;
+        Ok(id)
     }
 
     pub fn update_rule(&mut self, r: &RuleRow) -> Result<bool> {
-        Ok(self.conn.execute(
+        let tx = crate::begin_write(&mut self.conn)?;
+        let n = tx.execute(
             "UPDATE filter_rules SET query = ?2, action = ?3, enabled = ?4, shadow_until = ?5,
                  unless_query = ?6 WHERE id = ?1",
             params![
@@ -469,21 +500,35 @@ impl Store {
                 r.shadow_until,
                 r.unless_query
             ],
-        )? > 0)
+        )?;
+        if n > 0 {
+            crate::filter::core_due_from_start(&tx)?;
+        }
+        tx.commit()?;
+        Ok(n > 0)
     }
 
     pub fn remove_rule(&mut self, id: i64) -> Result<bool> {
-        Ok(self
-            .conn
-            .execute("DELETE FROM filter_rules WHERE id = ?1", [id])?
-            > 0)
+        let tx = crate::begin_write(&mut self.conn)?;
+        let n = tx.execute("DELETE FROM filter_rules WHERE id = ?1", [id])?;
+        if n > 0 {
+            crate::filter::core_due_from_start(&tx)?;
+        }
+        tx.commit()?;
+        Ok(n > 0)
     }
 
     pub fn set_pack_switch(&mut self, id: &str, enabled: bool) -> Result<()> {
-        self.conn.execute(
+        let tx = crate::begin_write(&mut self.conn)?;
+        let changed = pack_switch(&tx, id)? != Some(enabled);
+        tx.execute(
             "INSERT OR REPLACE INTO pack_switches (id, enabled) VALUES (?1, ?2)",
             params![id, enabled],
         )?;
+        if changed {
+            crate::filter::core_due_from_start(&tx)?;
+        }
+        tx.commit()?;
         Ok(())
     }
 
@@ -498,7 +543,8 @@ impl Store {
         expires_at: Option<i64>,
         shadow_until: Option<i64>,
     ) -> Result<i64> {
-        self.conn.execute(
+        let tx = crate::begin_write(&mut self.conn)?;
+        tx.execute(
             "INSERT INTO override_list
                  (kind, value, strength, scope, created_at, expires_at, shadow_until)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
@@ -512,42 +558,70 @@ impl Store {
                 shadow_until
             ],
         )?;
-        Ok(self.conn.last_insert_rowid())
+        let id = tx.last_insert_rowid();
+        // A mark it lifts goes from the stored torrents too (§20.3).
+        crate::filter::core_due_from_start(&tx)?;
+        tx.commit()?;
+        Ok(id)
     }
 
+    /// Removing it can make the core hold a stored torrent it let
+    /// through: the core re-judge is put due in the same transaction.
     pub fn remove_override(&mut self, id: i64) -> Result<bool> {
-        Ok(self
-            .conn
-            .execute("DELETE FROM override_list WHERE id = ?1", [id])?
-            > 0)
+        let tx = crate::begin_write(&mut self.conn)?;
+        let n = tx.execute("DELETE FROM override_list WHERE id = ?1", [id])?;
+        if n > 0 {
+            crate::filter::core_due_from_start(&tx)?;
+        }
+        tx.commit()?;
+        Ok(n > 0)
     }
 
+    /// A mark it lifts goes from the stored torrents too (§20.3).
     pub fn add_exception(&mut self, rule: &str, kind: u8, value: &[u8]) -> Result<i64> {
-        self.conn.execute(
+        let tx = crate::begin_write(&mut self.conn)?;
+        tx.execute(
             "INSERT INTO filter_exceptions (rule, kind, value) VALUES (?1, ?2, ?3)",
             params![rule, kind, value],
         )?;
-        Ok(self.conn.last_insert_rowid())
+        let id = tx.last_insert_rowid();
+        crate::filter::core_due_from_start(&tx)?;
+        tx.commit()?;
+        Ok(id)
     }
 
+    /// Removing it can make the core hold a stored torrent it let
+    /// through: the core re-judge is put due in the same transaction.
     pub fn remove_exception(&mut self, id: i64) -> Result<bool> {
-        Ok(self
-            .conn
-            .execute("DELETE FROM filter_exceptions WHERE id = ?1", [id])?
-            > 0)
+        let tx = crate::begin_write(&mut self.conn)?;
+        let n = tx.execute("DELETE FROM filter_exceptions WHERE id = ?1", [id])?;
+        if n > 0 {
+            crate::filter::core_due_from_start(&tx)?;
+        }
+        tx.commit()?;
+        Ok(n > 0)
     }
 
+    /// A mark it lifts goes from the stored torrents too (§20.3).
     pub fn add_allow(&mut self, query: &str) -> Result<i64> {
-        self.conn
-            .execute("INSERT INTO filter_allow (query) VALUES (?1)", [query])?;
-        Ok(self.conn.last_insert_rowid())
+        let tx = crate::begin_write(&mut self.conn)?;
+        tx.execute("INSERT INTO filter_allow (query) VALUES (?1)", [query])?;
+        let id = tx.last_insert_rowid();
+        crate::filter::core_due_from_start(&tx)?;
+        tx.commit()?;
+        Ok(id)
     }
 
+    /// Removing it can make the core hold a stored torrent it let
+    /// through: the core re-judge is put due in the same transaction.
     pub fn remove_allow(&mut self, id: i64) -> Result<bool> {
-        Ok(self
-            .conn
-            .execute("DELETE FROM filter_allow WHERE id = ?1", [id])?
-            > 0)
+        let tx = crate::begin_write(&mut self.conn)?;
+        let n = tx.execute("DELETE FROM filter_allow WHERE id = ?1", [id])?;
+        if n > 0 {
+            crate::filter::core_due_from_start(&tx)?;
+        }
+        tx.commit()?;
+        Ok(n > 0)
     }
 
     pub fn add_fixture(&mut self, rule: &str, must_match: bool, tokens: &[u8]) -> Result<i64> {
@@ -572,8 +646,11 @@ impl Store {
     /// pack-version rows are left as they are: Undo restores rule-set
     /// edits, never versions, so it can't undo an acceptance or accept a
     /// pending version.
+    /// The core re-judge is put due in the same transaction: the set
+    /// replaced (Undo) can make the core hold more.
     pub fn replace_rule_set(&mut self, set: &RuleSet) -> Result<()> {
-        let tx = self.conn.transaction()?;
+        let tx = crate::begin_write(&mut self.conn)?;
+        crate::filter::core_due_from_start(&tx)?;
         for table in [
             "filter_rules",
             "pack_switches",

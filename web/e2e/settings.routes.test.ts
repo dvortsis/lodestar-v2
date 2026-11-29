@@ -86,7 +86,8 @@ function settingsValues(section: string, revision = 3) {
 					max_sockets: value(100),
 					timeout_secs: value(12),
 					max_metadata_mib: value(4),
-					paused: value(false)
+					paused: value(false),
+					interface: value('')
 				}
 			: section === 'transport'
 				? { utp: value(false), fallback_to_tcp: value(true) }
@@ -269,6 +270,38 @@ test('saves Crawler with its revision, and shows no switch for the stored-only t
 		{ crawler: { paused: true, if_revision: 3 } }
 	]);
 	await expect(page.getByRole('switch', { name: 'Pause crawling' })).toBeChecked();
+});
+
+test('the VPN interface explains what it covers, and shows the server refusing a value', async ({
+	page,
+	go,
+	mock
+}) => {
+	// The server's message for a name its platform refuses: the UI shows the server's words.
+	const refusal = 'Not a valid interface name: 1 to 15 characters, with no spaces, / or :.';
+	mock.error('patchSettingsBatch', 422, 'invalid_setting', refusal, {
+		section: 'crawler',
+		field: 'interface'
+	});
+	await go('/settings/crawler');
+	await expect(page.getByRole('heading', { name: 'VPN', exact: true })).toBeVisible();
+	const input = page.getByRole('textbox', { name: 'VPN interface', exact: true });
+	await expect(input).toHaveValue('');
+	await expect(page.getByText(/If it goes down, crawling stops/)).toBeVisible();
+	await expect(page.getByText(/Not available on Windows/)).toHaveCount(0);
+	const note =
+		"The torrent cache and other sources don't use this: each has its own network setting in Sources.";
+	await expect(page.getByText(note)).toHaveCount(0);
+	await input.fill('wg0');
+	await expect(input).toHaveAccessibleDescription(new RegExp(note.slice(0, 40)));
+	await page.getByRole('button', { name: 'Save changes', exact: true }).click();
+	await expect(
+		page.getByTestId('error-summary').getByRole('link', { name: /Not a valid interface name/ })
+	).toBeVisible();
+	expect(mock.calls('patchSettingsBatch').map((request) => request.postDataJSON())).toEqual([
+		{ crawler: { interface: 'wg0', if_revision: 3 } }
+	]);
+	await expectNoA11yViolations(page);
 });
 
 test('server validation reveals and focuses a collapsed Advanced field', async ({ page, mock }) => {

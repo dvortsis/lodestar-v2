@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { PAGE_BODY_WIDE, PAGE_FRAME, PAGE_H1 } from '$lib/ui/layout/classes';
+	import { resolve } from '$app/paths';
 	// One alert (§10.8): the saved search's header and its alerts, newest first, with a "New
 	// since …" mark where the server's `read` flags change. New alerts never move the list under
 	// the reader: an event only raises the "N new · Show" banner (§10.4's Live rule).
@@ -200,6 +201,9 @@
 					<h1 class={PAGE_H1} tabindex="-1" data-testid="alert-name">
 						{d.search ? d.search.name : m.alerts_title()}
 					</h1>
+					<a class="link ls-focus target w-fit text-small" href="{resolve('/help')}/alerts"
+						>{m.help_link_alert()}</a
+					>
 					{#if d.search?.paused}
 						<Badge variant="warning"
 							><IconPause class="size-4 shrink-0" aria-hidden="true" /><span

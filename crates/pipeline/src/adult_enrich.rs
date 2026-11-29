@@ -462,7 +462,8 @@ pub fn check_with(
         return Ok(Err(why));
     }
     // An unverified item's id isn't a torrent's: not stored.
-    let (Some(row), Some(hashes)) = (store.torrent(id)?, store.torrent_swarm_hashes(id)?) else {
+    let (Some(row), Some(hashes)) = (store.torrent_any(id)?, store.torrent_swarm_hashes(id)?)
+    else {
         return Ok(Err(Ineligible::NotStored));
     };
     // A partial import's file list came from another indexer's database,
@@ -475,7 +476,7 @@ pub fn check_with(
     let stored_adult = store.content_type(id)? == Some(ContentType::Adult.code());
     let not_adult = own.is_some_and(|c| c.adult == Some(false));
     g.adult = stored_adult || (ctx.adult.any(row.sources) && !not_adult);
-    g.filtered = row.flags & flags::HIDDEN != 0;
+    g.filtered = row.flags & (flags::HIDDEN | flags::UNSERVED) != 0;
     g.pending = store
         .enrichment(id)?
         .is_none_or(|e| e.version != ENRICHMENT_VERSION);
@@ -810,7 +811,7 @@ impl AdultEnrichSource {
                 let stored_adult = store.content_type(id)? == Some(ContentType::Adult.code());
                 if stored_adult
                     || (!adult.is_empty()
-                        && store.torrent(id)?.is_some_and(|r| adult.any(r.sources)))
+                        && store.torrent_any(id)?.is_some_and(|r| adult.any(r.sources)))
                 {
                     keep.push(id);
                 }

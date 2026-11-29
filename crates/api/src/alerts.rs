@@ -487,6 +487,11 @@ pub(crate) async fn feed(
     Ok(resp)
 }
 
+// The integration tests' helper, shared: test-only.
+#[cfg(test)]
+#[path = "../tests/support/remote.rs"]
+mod remote;
+
 #[cfg(test)]
 mod tests {
     use lodestar_classify::Correction;
@@ -541,19 +546,23 @@ mod tests {
             for (name, extra) in [("Public.Cut.1080p", 0), ("Private.Cut.1080p", bit)] {
                 let raw = info(name);
                 let parsed = lodestar_metainfo::Info::parse(&raw).unwrap();
-                ids.push(
-                    store
-                        .insert(&[NewTorrent {
-                            info: &parsed,
-                            raw_info: Some(&raw),
-                            discovered_at: 0,
-                            metadata_at: 0,
-                            extra_flags: extra,
-                            source: SourceId::new(0).unwrap(),
-                        }])
-                        .unwrap()[0]
-                        .id(),
-                );
+                let id = store
+                    .insert(&[NewTorrent {
+                        info: &parsed,
+                        raw_info: Some(&raw),
+                        discovered_at: 0,
+                        metadata_at: 0,
+                        extra_flags: extra & !flags::REMOTE_UNVERIFIED,
+                        source: SourceId::new(0).unwrap(),
+                    }])
+                    .unwrap()[0]
+                    .id();
+                // A remote row comes only from a worker's record (WK-12's
+                // rail): set its bit as one would leave it.
+                if extra & flags::REMOTE_UNVERIFIED != 0 {
+                    super::remote::mark_remote_unverified(&store, id);
+                }
+                ids.push(id);
             }
             let search = store
                 .create_saved_search(

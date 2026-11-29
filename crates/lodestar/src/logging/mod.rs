@@ -96,6 +96,8 @@ pub const TARGETS: &[(&str, Component)] = &[
     ("lodestar", Component::System),
     ("lodestar_log", Component::System),
     ("lodestar_update", Component::System),
+    // Handle-relative file calls the update helper uses (X-sec-S8-32).
+    ("lodestar_winfs", Component::System),
     // The fixture generator, linked into `serve --fixture`.
     ("lodestar_bench", Component::System),
     ("lodestar_api", Component::Api),

@@ -318,6 +318,9 @@
 				</ol>
 			</nav>
 			<h1 class={PAGE_H1} tabindex="-1">{names[stage]()}</h1>
+			<a class="link ls-focus target w-fit text-small" href="{resolve('/help')}/insights"
+				>{m.help_link_stages()}</a
+			>
 
 			<nav aria-label={m.insights_overview_strip_label()} data-testid="insights-strip">
 				<ol class="ins-row">

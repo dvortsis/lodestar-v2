@@ -393,20 +393,20 @@ fn a_held_hash_never_comes_back() {
                 "{how:?}"
             );
         }
-        // A torrent stored anyway (by mistake), outside the write path.
+        // A torrent stored anyway (by mistake), outside the write path,
+        // which refuses a held hash: a row written straight to the table.
         let raw = info_bytes("held again");
         let info = Info::parse(&raw).unwrap();
-        let tid = store
-            .insert(&[lodestar_store::NewTorrent {
-                info: &info,
-                raw_info: None,
-                discovered_at: T,
-                metadata_at: T,
-                extra_flags: 0,
-                source: dht,
-            }])
-            .unwrap()[0]
-            .id();
+        store
+            .connection()
+            .execute(
+                "INSERT INTO torrents (info_hash, name, size, piece_len, piece_count, file_count,
+                     info_size, flags, discovered_at, metadata_at, last_seen_at)
+                 VALUES (?1, 'held again', 1, 1, 1, 1, 1, 0, ?2, ?2, ?2)",
+                params![&info.primary_hash().0[..], T],
+            )
+            .unwrap();
+        let tid = store.connection().last_insert_rowid();
         assert!(!store.put_claims(tid, nyaa, &c, false).unwrap(), "{how:?}");
         assert_eq!(count(&store, "SELECT count(*) FROM unverified_items"), 0);
         assert_eq!(count(&store, "SELECT count(*) FROM torrent_claims"), 0);

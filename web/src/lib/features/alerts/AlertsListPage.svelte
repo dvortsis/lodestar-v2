@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { PAGE_BODY_WIDE, PAGE_FRAME, PAGE_H1, PAGE_HEADER } from '$lib/ui/layout/classes';
+	import { resolve } from '$app/paths';
 	// The Alerts list (§10.8): one row per saved search, in the server's order, with the server's
 	// counts. A table from `large` up, a stacked list below, from one data path. Live: an `alerts`
 	// event refetches the list, and the rows change in place (no reordering, no animation).
@@ -136,6 +137,9 @@
 			<Button variant="primary" onclick={openCreate} data-testid="alerts-new">
 				{m.alerts_new()}
 			</Button>
+			<a class="link ls-focus target w-fit text-small" href="{resolve('/help')}/alerts"
+				>{m.help_link_alerts()}</a
+			>
 		</header>
 
 		{#if list.error}

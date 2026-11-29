@@ -36,6 +36,7 @@
 		crawling: IconBroadcast,
 		idle: IconPause,
 		paused: IconPause,
+		vpn_down: IconPause,
 		rebuilding: IconRebuild,
 		failed: IconWarning,
 		starting: IconStarting,
@@ -51,6 +52,7 @@
 		crawling: () => m.shell_status_crawling(),
 		idle: () => m.shell_status_idle(),
 		paused: () => m.shell_status_paused(),
+		vpn_down: () => m.shell_status_vpn_down(),
 		rebuilding: () => m.shell_status_rebuilding(),
 		failed: () => m.shell_status_failed(),
 		starting: () => m.shell_status_starting(),
@@ -62,6 +64,7 @@
 	// words alone say "Stalled"; this says what it means and where to look).
 	const help: Partial<Record<PillKind, () => string>> = {
 		restart: () => m.shell_status_restart_help(),
+		vpn_down: () => m.shell_status_vpn_down_help(),
 		starting: () => m.shell_status_starting_help(),
 		warming: () => m.shell_status_warming_help(),
 		stalled: () =>
@@ -74,6 +77,7 @@
 			state.kind === 'restart' ||
 			state.kind === 'idle' ||
 			state.kind === 'paused' ||
+			state.kind === 'vpn_down' ||
 			state.kind === 'starting' ||
 			state.kind === 'warming' ||
 			state.kind === 'stalled'

@@ -104,8 +104,10 @@ Prowlarr joins the URL and the API Path into one address. With **API Path** at `
 
 When Prowlarr runs in its own [container](glossary.md#container), a packaged, running copy of an app:
 
-- Use the server's own address, such as `http://192.168.1.20:8090/api/v1/torznab`. `localhost` inside the Prowlarr container means Prowlarr itself, not Lodestar.
-- If both containers are on the same custom Docker network, you can use the container's name instead, such as `http://lodestar:8090/api/v1/torznab`.
+- `localhost` inside the Prowlarr container means Prowlarr itself, not Lodestar.
+- With Docker Compose, run `docker compose port lodestar 8090` where Lodestar runs. If it prints your server's address, such as `192.168.1.20:8090`, use `http://192.168.1.20:8090/api/v1/torznab`.
+- If it prints `127.0.0.1:8090`, other containers can't reach that address. Put Prowlarr and Lodestar on the same custom Docker network and use the container's name, `http://lodestar:8090/api/v1/torznab`. Or set `LODESTAR_WEB_IP` as in [section 2.4](02-install-lodestar-on-unraid-and-docker.md#24-install-with-docker-compose).
+- On Unraid, use the server's own address, such as `http://192.168.1.20:8090/api/v1/torznab`.
 - If Lodestar runs through gluetun, use the server address and the port you published on gluetun.
 
 </details>

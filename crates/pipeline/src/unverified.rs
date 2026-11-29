@@ -978,11 +978,17 @@ pub fn ingest(
             } else {
                 store.find(&d.found.key)?
             };
+            // The stored row whether or not it's served: an adult section
+            // is judged against it (and may hold it) while it waits to be
+            // judged. An identification is refused for one that waits, as
+            // for a private one: nothing is shown with it meanwhile.
             let row = match id {
-                Some(id) => store.torrent(id)?,
+                Some(id) => store.torrent_any(id)?,
                 None => None,
             };
-            let Some(row) = row.filter(|r| !identification || r.flags & flags::PRIVACY == 0) else {
+            let Some(row) = row
+                .filter(|r| !identification || r.flags & (flags::PRIVACY | flags::UNSERVED) == 0)
+            else {
                 UnverifiedStats::add(&stats.refused, 1);
                 continue;
             };
@@ -1006,7 +1012,7 @@ pub fn ingest(
         // stored under the key too, as an adult section is (ENR-9b).
         let verified = match (&on, &c.details) {
             (None, Some(_)) => match store.find(&d.found.key)? {
-                Some(id) => store.torrent(id)?.map(|r| r.name),
+                Some(id) => store.torrent_any(id)?.map(|r| r.name),
                 None => None,
             },
             _ => None,
@@ -1425,7 +1431,7 @@ pub fn refile_step(
                 // An enrichment match or a details section is judged with
                 // the torrent's name, as at ingest (ENR-1, ENR-9b).
                 let context = if claims.adult.is_some() || claims.details.is_some() {
-                    store.torrent(c.torrent_id)?.map(|r| r.name)
+                    store.torrent_any(c.torrent_id)?.map(|r| r.name)
                 } else {
                     None
                 };
