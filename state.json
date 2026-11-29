@@ -11168,7 +11168,7 @@
     }
   ],
   "slots": {
-    "updated": "2026-11-29T09:04Z",
+    "updated": "2026-11-29T09:05Z",
     "items": [
       {
         "slot": 1,
@@ -11181,10 +11181,12 @@
       },
       {
         "slot": 2,
-        "status": "idle",
+        "slice": "X-sec-S5-11-12",
+        "role": "build",
         "agent": "claude",
-        "doing": "M8-SEC-5 merged (#1208); next: fix slices after the r28 records PR",
-        "since": "2026-11-29T09:04Z"
+        "session": "session_01MMjhnAbtCGSp3bWPqSq2cK",
+        "doing": "step 0: plan for the M8-SEC-5 Windows host fix",
+        "since": "2026-11-29T09:05Z"
       },
       {
         "slot": 3,
