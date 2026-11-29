@@ -1005,6 +1005,12 @@ placement:
   - X-sec-S8-40
   - X-sec-S8-41
   - X-sec-S8-42
+  - X-sec-S5-11-12
+  - X-sec-S5-03-10
+  - X-sec-S5-02-04
+  - X-sec-S5-01
+  - X-sec-S5-05-07
+  - X-sec-S5-08-09
   - X-win-temp-log-owner
   - X-apifeat01-fix
   - X-filter01-hardening
@@ -1432,6 +1438,11 @@ conditions:
     who: you
     label: You decide S8-37, S8-39 and S8-41 from the store and host review (the runner gives you the detail directly)
     note: 'M8-SEC-8 (#1201) marked them "open: the owner decides"; queue item 55'
+  owner-s5-settings:
+    met: false
+    who: you
+    label: You confirm the repository settings M8-SEC-5 could not check from the repository (the runner gives you the list directly)
+    note: 'M8-SEC-5 (#1208); queue item 61'
 roadmap:
   steps:
   - id: soak
@@ -1969,6 +1980,12 @@ roadmap:
     - X-sec-S8-40
     - X-sec-S8-41
     - X-sec-S8-42
+    - X-sec-S5-11-12
+    - X-sec-S5-03-10
+    - X-sec-S5-02-04
+    - X-sec-S5-01
+    - X-sec-S5-05-07
+    - X-sec-S5-08-09
     - X-apifeat01-fix
     - X-filter15-fix
     - X-filter13-fix
@@ -2217,9 +2234,14 @@ owner_queue:
   when: Any time
 - n: 60
   type: review
-  action: 'Runner calls since r26 you may want to veto (§2.19; "Flags for the owner" in docs/decisions/2026-11-29-runner-records-r27.md): X-sec-S8-32 needs no new minimum Windows version; cr-ab-comp-2 stays valid with the test VM''s overlap as a caveat; a held ruling on X-filter03-fix'
+  action: 'Runner calls since r26 you may want to veto (§2.19; "Flags for the owner" in docs/decisions/2026-11-29-runner-records-r27.md): X-sec-S8-32 needs no new minimum Windows version; cr-ab-comp-2 stays valid with the test VM''s overlap as a caveat; a held ruling on X-filter03-fix. Since r27 (docs/decisions/2026-11-29-runner-records-r28.md): the compose file keeps the web UI on the Docker host unless you set LODESTAR_WEB_IP'
   unblocks: Nothing; these go ahead unless you object
   when: Any time
+- n: 61
+  type: decision
+  action: Confirm the repository settings M8-SEC-5 could not check from the repository. The runner gives you the list directly; nothing about them goes in the repository
+  unblocks: X-sec-S5-05-07 and X-sec-S5-08-09
+  when: Before those two slices launch
 gates:
 - id: G-v05
   name: v0.5 MVP exit
