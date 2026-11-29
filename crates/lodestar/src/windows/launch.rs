@@ -12,16 +12,22 @@ use std::path::{Path, PathBuf};
 
 /// The Windows folder, as the kernel's own `\SystemRoot` link names it
 /// (opened and its final path read back), never from an environment
-/// variable. Read once.
+/// variable. Read once it's found; a failure is tried again next time.
 #[cfg(windows)]
 pub fn system_root() -> io::Result<PathBuf> {
-    static ROOT: std::sync::OnceLock<Result<PathBuf, String>> = std::sync::OnceLock::new();
-    ROOT.get_or_init(|| {
-        let p = std::fs::canonicalize(r"\\?\GLOBALROOT\SystemRoot").map_err(|e| e.to_string())?;
-        drive_path(&p).ok_or_else(|| format!("{} isn't a folder on a drive", p.display()))
-    })
-    .clone()
-    .map_err(|e| io::Error::other(format!("the Windows folder: {e}")))
+    static ROOT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    if let Some(root) = ROOT.get() {
+        return Ok(root.clone());
+    }
+    let p = std::fs::canonicalize(r"\\?\GLOBALROOT\SystemRoot")
+        .map_err(|e| io::Error::other(format!("the Windows folder: {e}")))?;
+    let root = drive_path(&p).ok_or_else(|| {
+        io::Error::other(format!(
+            "the Windows folder: {} isn't a folder on a drive",
+            p.display()
+        ))
+    })?;
+    Ok(ROOT.get_or_init(|| root).clone())
 }
 
 /// `\\?\C:\…` as `C:\…`; `None` for any other form.

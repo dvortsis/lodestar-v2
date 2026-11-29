@@ -1458,7 +1458,11 @@ fn choose(ctx: &Context, before: &[String]) -> Result<Option<SnapshotRef>, Strin
     let Some(s) = earliest_new(ctx, before)? else {
         return Ok(None);
     };
-    let (sha, _) = hash(&s.path).map_err(|e| format!("{}: {e}", s.name))?;
+    // Hashed through a handle opened beneath the pinned data folder.
+    let (sha, _) = layout::pin_dir(&ctx.data_dir)
+        .and_then(|data| data.open_file(&s.name))
+        .and_then(|f| hash_file(&f))
+        .map_err(|e| format!("{}: {e}", s.name))?;
     Ok(Some(SnapshotRef {
         name: s.name,
         sha256: sha.to_hex(),
@@ -1490,17 +1494,18 @@ fn restore(ctx: &Context, sys: &dyn System, s: &SnapshotRef) -> Result<(), Strin
     // Every change below goes beneath this pin's handle (`layout::Pin`):
     // no path through the data folder is resolved again.
     let data = layout::pin_dir(&ctx.data_dir).map_err(|e| format!("the data folder: {e}"))?;
-    let dir = data.path();
     if s.name.contains(['/', '\\']) || snapshots::parse_name(STEM, &s.name).is_none() {
         return Err("the snapshot's name isn't one beside the store".into());
     }
-    let store = dir.join(STORE);
     // Held from its hash to its rename: on Windows nobody else can write,
     // rename or delete it meanwhile.
     let snap = match data.open_held(&s.name) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             // Gone: done only if the store is that snapshot.
-            let (sha, _) = hash(&store).map_err(|e| format!("the store: {e}"))?;
+            let (sha, _) = data
+                .open_file(STORE)
+                .and_then(|f| hash_file(&f))
+                .map_err(|e| format!("the store: {e}"))?;
             return if sha.to_hex() == s.sha256 {
                 Ok(())
             } else {
@@ -1516,7 +1521,7 @@ fn restore(ctx: &Context, sys: &dyn System, s: &SnapshotRef) -> Result<(), Strin
     // A snapshot with its own journal or WAL beside it was mid-write:
     // SYSTEM never opens SQLite to settle it, so it isn't restored.
     for side in ["-wal", "-journal"] {
-        if std::fs::symlink_metadata(dir.join(format!("{}{side}", s.name))).is_ok() {
+        if data.exists(&format!("{}{side}", s.name)) {
             return Err(format!(
                 "the snapshot {} has a {side} file beside it",
                 s.name
@@ -1539,8 +1544,9 @@ fn restore(ctx: &Context, sys: &dyn System, s: &SnapshotRef) -> Result<(), Strin
         }
     }
     sys.copied("sides_removed");
-    // Still a regular file of its own, right before the rename.
-    if !std::fs::symlink_metadata(dir.join(&s.name)).is_ok_and(|m| m.is_file()) {
+    // Still a regular file of its own, right before the rename (by the
+    // held handle, which names the snapshot whatever path leads to it).
+    if !snap.file().metadata().is_ok_and(|m| m.is_file()) {
         return Err(format!("the snapshot {} isn't a regular file", s.name));
     }
     data.rename_held(&snap, &s.name, STORE)

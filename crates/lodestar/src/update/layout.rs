@@ -568,18 +568,21 @@ struct Dir<'a> {
 /// junction or other reparse point is refused, as is anything but a
 /// regular file. On Windows it's opened beneath the folder's pinned
 /// handle (`lodestar-winfs`), so no path to it is resolved; on Unix it's
-/// [`open_nofollow`].
+/// [`open_nofollow`]. A sharing conflict (a writer's rename of the same
+/// name in progress) is retried as [`rename_retrying`] retries.
 fn open_file_in(dir: Dir<'_>, name: &str) -> io::Result<File> {
     #[cfg(windows)]
     {
-        let file = lodestar_winfs::open(
-            dir.handle,
-            name,
-            &lodestar_winfs::Beneath {
-                share_write: true,
-                ..lodestar_winfs::Beneath::file()
-            },
-        )?;
+        let how = lodestar_winfs::Beneath {
+            share_write: true,
+            ..lodestar_winfs::Beneath::file()
+        };
+        let mut opened = None;
+        retry(win::sharing_conflict, || {
+            opened = Some(lodestar_winfs::open(dir.handle, name, &how)?);
+            Ok(())
+        })?;
+        let file = opened.ok_or_else(|| io::Error::other("no file opened"))?;
         if !file.metadata()?.is_file() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,

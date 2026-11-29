@@ -5432,6 +5432,33 @@ mod tests {
         assert_eq!(trust_floor(&env.ctx, &own), own);
     }
 
+    /// Lookups in the data folder go beneath its pins: a request is
+    /// waiting only when one is there, a folder that won't pin counts as
+    /// one waiting (the run goes on to refuse it), and a link in an
+    /// entry's place counts as an entry.
+    #[test]
+    fn lookups_in_the_data_folder_go_beneath_its_pins() {
+        let env = Env::new("0.6.0");
+        assert!(!request_waiting(&env.ctx));
+        env.offer("0.7.0");
+        assert!(request_waiting(&env.ctx));
+
+        let bin = data_bin(&env.ctx).unwrap().unwrap();
+        assert!(!bin.exists("rollback.json"));
+        let elsewhere = env.ctx.data_dir.with_file_name("elsewhere");
+        let updates = env.ctx.updates();
+        std::fs::rename(&updates, &elsewhere).unwrap();
+        link_file(&bin.path("rollback.json"), &elsewhere.join(REQUEST));
+        assert!(bin.exists("rollback.json"));
+
+        link_dir(&updates, &elsewhere);
+        assert!(request_waiting(&env.ctx));
+
+        let none = Env::new("0.6.0");
+        std::fs::remove_dir_all(&none.ctx.data_dir).unwrap();
+        assert!(!request_waiting(&none.ctx));
+    }
+
     /// The data folder's revocations never reach the helper's own state,
     /// and a damaged `trust.json` there is ignored.
     #[test]
@@ -5670,9 +5697,15 @@ mod tests {
     fn processes_are_listed_by_owner_for_real() {
         let own = crate::windows::acl::process_sid().expect("this process's SID");
         let list = Windows::owners().unwrap();
+        // As the check does: an owner unread at the first look is looked
+        // at once more, so a process that came and went meanwhile isn't
+        // counted.
+        let again = Windows::owners().unwrap();
         let missed = |f: fn(&Owner) -> bool| {
             list.iter()
-                .filter(|(pid, o)| !OWNERLESS.contains(pid) && f(o))
+                .filter(|(pid, o)| {
+                    !OWNERLESS.contains(pid) && f(o) && again.get(pid).is_some_and(f)
+                })
                 .count()
         };
         let by_wmi = missed(|o| o.wmi.is_none());
