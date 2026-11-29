@@ -4,6 +4,8 @@
 //! test that only needs a remote-flagged row for a gate writes an ordinary
 //! row and sets the bit here, as a v0.5.2 store or a remote record would
 //! hold it. Test-only: never part of a production API.
+//! Kept identical to crates/{api,store}/tests/support/remote.rs and to the
+//! copy in crates/sources-plugins/tests/support/harness.rs.
 #![allow(dead_code)]
 
 use lodestar_store::{Store, flags};

@@ -944,12 +944,24 @@ impl Store {
     /// marks. Either way the decision is a filter hit, except a mark the
     /// torrent already has: that's the same verdict again, so nothing is
     /// written for it.
+    ///
+    /// `Error::Invalid`, with nothing written, when a refiled torrent's
+    /// `flags` carry anything but the filter marks ([`flags::HIDDEN`],
+    /// [`flags::DEMOTED`], [`flags::FLAGGED`]).
     pub fn set_enrichments_at(
         &mut self,
         generation: i64,
         batch: &[(i64, Enriched)],
         refiled: &[Refiled<'_>],
     ) -> Result<Option<usize>> {
+        // A refile sets filter marks only. Any other bit (a privacy bit
+        // above all: WK-12's rail) is refused before the transaction.
+        const MARKS: i64 = flags::HIDDEN | flags::DEMOTED | flags::FLAGGED;
+        if refiled.iter().any(|r| r.flags & !MARKS != 0) {
+            return Err(Error::Invalid(
+                "a refiled torrent's flags may only be filter marks",
+            ));
+        }
         let tx = begin_write(&mut self.conn)?;
         if rules::class_gen(&tx)? != generation {
             return Ok(None);

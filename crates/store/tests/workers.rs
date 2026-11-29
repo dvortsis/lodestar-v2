@@ -15,8 +15,8 @@ use lodestar_store::import::{
 use lodestar_store::unverified::{Network, NewUnverified, Promoted};
 use lodestar_store::workers::{MAX_WORKER_PURGE_STEP, WorkerTorrents};
 use lodestar_store::{
-    Error, Inserted, NewTorrent, Prepared, PreparedTorrent, SourceId, Store, StoreConfig, Touch,
-    WriteBatch, flags,
+    Error, Filtered, Inserted, NewTorrent, Prepared, PreparedTorrent, Refiled, SourceId, Store,
+    StoreConfig, Touch, WriteBatch, flags,
 };
 use proptest::prelude::*;
 
@@ -389,10 +389,15 @@ fn a_remote_row_without_its_worker_is_refused() {
 
 /// X-wk12-rail-full: every other path that could write a remote row
 /// without its worker is refused too, before anything is written (the
-/// whole batch, the import and local rows beside it included): a batch
-/// that names no workers, an import row (`WriteBatch::torrents`,
-/// `Store::insert`, `Store::commit_import_batch`) and `Store::promote`. Ordinary imports, local rows
-/// and attributed remote rows still go through.
+/// whole batch, the import and local rows beside it included):
+/// - a batch that names no workers;
+/// - an import row (`WriteBatch::torrents`, `Store::insert`,
+///   `Store::commit_import_batch`);
+/// - `Store::promote`;
+/// - a refile's flags (`Store::set_enrichments_at`).
+///
+/// Ordinary imports, local rows and attributed remote rows still go
+/// through.
 #[test]
 fn the_rail_covers_every_write_path() {
     let mut store = mem();
@@ -548,6 +553,49 @@ fn the_rail_covers_every_write_path() {
     }
     assert_eq!(store.torrent_worker(attributed).unwrap(), Some(7));
     assert_eq!(store.unattributed_remote_torrents().unwrap().torrents, 0);
+    // A refile (§20.9) sets filter marks only: a privacy bit there is
+    // refused before its transaction, and the row and its filter hits
+    // stay as they were. A mark still goes through.
+    let generation = store.class_gen().unwrap();
+    let hashes = [b.info_hash.0];
+    let refile = |flags| Refiled {
+        id: local,
+        filtered: Filtered {
+            hashes: &hashes,
+            rule: "U-1",
+            action: 3,
+            held: None,
+            sealed: None,
+            evidence: &[],
+            at: T,
+            expires_at: 0,
+            adult_hold: false,
+        },
+        flags,
+    };
+    let row_before = store.torrent(local).unwrap().unwrap().flags;
+    let tables_before = table_counts(&store);
+    for bit in [
+        flags::REMOTE_UNVERIFIED,
+        flags::PRIVATE,
+        flags::HIDDEN | flags::REMOTE_UNVERIFIED,
+    ] {
+        let err = store
+            .set_enrichments_at(generation, &[], &[refile(bit)])
+            .unwrap_err();
+        assert!(matches!(err, Error::Invalid(_)), "{bit:#x}: {err:?}");
+    }
+    assert_eq!(store.torrent(local).unwrap().unwrap().flags, row_before);
+    assert_eq!(table_counts(&store), tables_before);
+    assert_eq!(store.unattributed_remote_torrents().unwrap().torrents, 0);
+    store
+        .set_enrichments_at(generation, &[], &[refile(flags::HIDDEN)])
+        .unwrap()
+        .unwrap();
+    assert_ne!(
+        store.torrent(local).unwrap().unwrap().flags & flags::HIDDEN,
+        0
+    );
     // A refused batch's touches aren't applied either.
     let feed = store.register_source("nyaa", "1", T).unwrap();
     let before = store.torrent(local).unwrap().unwrap();

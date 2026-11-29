@@ -71,6 +71,7 @@ pub fn n(c: &AtomicU64) -> u64 {
 /// X-wk12-rail-full the store refuses a remote row written without its
 /// remote worker (imports never carry the bit), so a gate test that only
 /// needs a remote-flagged row writes an ordinary one and sets the bit here.
+/// Kept identical to crates/{api,pipeline,store}/tests/support/remote.rs.
 pub fn mark_remote_unverified(store: &lodestar_store::Store, id: i64) {
     let changed = store
         .connection()
