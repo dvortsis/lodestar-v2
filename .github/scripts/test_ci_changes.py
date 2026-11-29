@@ -4,6 +4,7 @@
 Run: python3 .github/scripts/test_ci_changes.py
 """
 
+import json
 import os
 import re
 import subprocess
@@ -446,6 +447,174 @@ class EndToEnd(unittest.TestCase):
         out = subprocess.run([sys.executable, str(HERE / "ci_changes.py"), "pull_request", "a", "b", '["full-ci"]'],
                              check=True, capture_output=True, text=True).stdout
         self.assertIn("advisories=true", out)
+
+
+
+class FuzzShards(unittest.TestCase):
+    """The fuzz job's matrix (X-ci-fuzz-pack): at most FUZZ_SHARDS jobs, every target in exactly one."""
+
+    def test_the_cap_is_six(self):
+        self.assertEqual(ci_changes.FUZZ_SHARDS, 6)
+
+    def test_every_target_appears_once_in_at_most_six_stable_round_robin_groups(self):
+        for n in (0, 1, 6, 7, 58):
+            names = [f"t{i:02d}" for i in range(n)]
+            shards = ci_changes.fuzz_shards(names)
+            self.assertEqual(len(shards), min(6, n), n)
+            self.assertEqual([s["shard"] for s in shards], [str(i + 1) for i in range(len(shards))], n)
+            flat = [t for s in shards for t in s["targets"]]
+            self.assertEqual(sorted(flat), names, n)
+            self.assertEqual(len(flat), len(set(flat)), n)
+            for i, s in enumerate(shards):
+                self.assertEqual(s["targets"], names[i::len(shards)], n)
+                self.assertTrue(s["targets"], n)
+            # Stable: the same input gives the same split, and it survives the JSON output.
+            self.assertEqual(ci_changes.fuzz_shards(list(names)), shards, n)
+            self.assertEqual(json.loads(json.dumps(shards)), shards, n)
+
+    def test_the_shard_sizes_differ_by_at_most_one(self):
+        sizes = [len(s["targets"]) for s in ci_changes.fuzz_shards([str(i) for i in range(58)])]
+        self.assertEqual(sizes, [10, 10, 10, 10, 9, 9])
+
+    def test_none_selected_gives_no_shards(self):
+        self.assertEqual(json.dumps(ci_changes.fuzz_shards([])), "[]")
+
+    def test_a_full_run_shards_every_target_and_matches_the_list(self):
+        out = subprocess.run([sys.executable, str(HERE / "ci_changes.py"), "push", "a", "b"],
+                             check=True, capture_output=True, text=True).stdout
+        kv = dict(line.split("=", 1) for line in out.splitlines())
+        listed = json.loads(kv["fuzz"])
+        shards = json.loads(kv["fuzz_shards"])
+        self.assertEqual(listed, ci_changes.FUZZ)
+        self.assertTrue(listed)
+        self.assertLessEqual(len(shards), 6)
+        self.assertEqual(sorted(t for s in shards for t in s["targets"]), sorted(listed))
+
+    def test_a_pr_that_selects_no_target_gives_empty_lists(self):
+        kv = EndToEnd.run_pr(self, {"docs/x.md": "x"})
+        self.assertEqual((kv["fuzz"], kv["fuzz_shards"]), ("[]", "[]"))
+
+
+class FuzzJob(unittest.TestCase):
+    """ci.yml's fuzz job and ci-ok (stdlib only: no YAML parser)."""
+
+    def setUp(self):
+        self.text = (ci_changes.ROOT / ".github/workflows/ci.yml").read_text()
+
+    def job(self, name):
+        m = re.search(rf"^  {re.escape(name)}:\n(.*?)(?=^  [a-z][a-z0-9_-]*:\n|\Z)", self.text, re.M | re.S)
+        self.assertIsNotNone(m, name)
+        return m.group(1)
+
+    def run_script(self):
+        body = self.job("fuzz")
+        m = re.search(r"\n      - id: run\n(?:        .*\n)*?        run: \|\n((?:          .*\n|\n)*)", body)
+        self.assertIsNotNone(m, "no run step")
+        return "".join(line[10:] + "\n" for line in m.group(1).splitlines())
+
+    def test_the_changes_job_passes_the_shards_on(self):
+        self.assertIn("      fuzz_shards: ${{ steps.c.outputs.fuzz_shards }}\n", self.job("changes"))
+
+    def test_the_job_keeps_its_condition_and_runs_the_shards(self):
+        body = self.job("fuzz")
+        for line in ("    name: fuzz (shard ${{ matrix.shard }})\n",
+                     "    if: needs.changes.outputs.fuzz != '[]'\n",
+                     "    timeout-minutes: 35\n",
+                     "      fail-fast: false\n",
+                     "        include: ${{ fromJSON(needs.changes.outputs.fuzz_shards) }}\n",
+                     "    runs-on: ubuntu-latest\n",
+                     "      - run: cargo +nightly fuzz build --target x86_64-unknown-linux-gnu\n"):
+            self.assertIn(line, body)
+
+    def test_each_target_gets_exactly_sixty_seconds(self):
+        body = self.job("fuzz")
+        self.assertEqual(body.count("-max_total_time="), 1)
+        self.assertIn(" -- -max_total_time=60; then\n", body)
+
+    def test_ci_ok_passes_a_skipped_fuzz_job_and_fails_a_failed_shard(self):
+        body = self.job("ci-ok")
+        needs = re.search(r"needs: \[(.*?)\]", body).group(1).split(", ")
+        self.assertIn("fuzz", needs)
+        script = re.search(r"run: \|\n(.*)", body, re.S).group(1)
+        script = "\n".join(line[10:] for line in script.splitlines())
+
+        def run(results):
+            return subprocess.run(["bash", "-e", "-c", script], env={"RESULTS": results, "PATH": "/usr/bin:/bin"},
+                                  capture_output=True, text=True).returncode
+
+        # needs.fuzz.result is the matrix's aggregate: one failed shard makes it "failure".
+        self.assertEqual(run('["success", "skipped"]'), 0)
+        self.assertNotEqual(run('["success", "failure"]'), 0)
+        self.assertNotEqual(run('["success", "cancelled"]'), 0)
+
+    def shard(self, targets, failing, seeds=()):
+        """Run the job's run step with a stand-in cargo that fails for `failing`."""
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            bin_dir = tmp / "bin"
+            bin_dir.mkdir()
+            log = tmp / "calls"
+            cargo = bin_dir / "cargo"
+            cargo.write_text("#!/bin/bash\n"
+                             f"echo \"$*\" >> {str(log)!r}\n"
+                             f"case \" {' '.join(failing)} \" in *\" $6 \"*) exit 1;; esac\n")
+            cargo.chmod(0o755)
+            work = tmp / "work"
+            for s in seeds:
+                (work / "fuzz/seeds" / s).mkdir(parents=True)
+            work.mkdir(exist_ok=True)
+            out, summary = tmp / "out", tmp / "summary"
+            env = {"PATH": f"{bin_dir}:/usr/bin:/bin", "TARGETS": json.dumps(targets), "SHARD": "3",
+                   "GITHUB_OUTPUT": str(out), "GITHUB_STEP_SUMMARY": str(summary)}
+            r = subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", self.run_script()],
+                               env=env, cwd=work, capture_output=True, text=True)
+            calls = log.read_text().splitlines() if log.exists() else []
+            return (r.returncode, calls, out.read_text() if out.exists() else "",
+                    summary.read_text() if summary.exists() else "")
+
+    def test_every_target_runs_with_todays_command_and_passing_shard_reports_no_failure(self):
+        code, calls, out, summary = self.shard(["alpha", "beta"], failing=[], seeds=["beta"])
+        self.assertEqual(code, 0)
+        self.assertEqual(calls, [
+            "+nightly fuzz run --target x86_64-unknown-linux-gnu alpha -- -max_total_time=60",
+            "+nightly fuzz run --target x86_64-unknown-linux-gnu beta fuzz/corpus/beta fuzz/seeds/beta -- -max_total_time=60",
+        ])
+        self.assertEqual(out, "any_failed=false\n")
+        self.assertIn("| `alpha` | passed |", summary)
+        self.assertIn("| `beta` | passed |", summary)
+
+    def test_a_failure_doesnt_stop_the_others_and_names_only_the_failed_folders(self):
+        code, calls, out, summary = self.shard(["alpha", "beta", "gamma"], failing=["alpha", "gamma"])
+        # The step itself succeeds so the upload runs; the job's last step fails it.
+        self.assertEqual(code, 0)
+        self.assertEqual([c.split()[5] for c in calls], ["alpha", "beta", "gamma"])
+        self.assertIn("any_failed=true\n", out)
+        self.assertIn("failed=alpha gamma\n", out)
+        self.assertIn("failed_paths<<FAILED_PATHS\nfuzz/artifacts/alpha\nfuzz/artifacts/gamma\nFAILED_PATHS\n", out)
+        self.assertIn("| `beta` | passed |", summary)
+        self.assertIn("| `gamma` | failed |", summary)
+        self.assertIn("Failed: alpha gamma. Their crash folders are in the fuzz-artifacts-shard-3 artifact.", summary)
+
+    def test_an_empty_or_odd_target_list_fails_the_step(self):
+        self.assertNotEqual(self.shard([], failing=[])[0], 0)
+        code, calls, _, _ = self.shard(["--help"], failing=[])
+        self.assertNotEqual(code, 0)
+        self.assertEqual(calls, [])
+
+    def test_the_upload_and_the_last_step_follow_the_run_steps_outputs(self):
+        body = self.job("fuzz")
+        upload = ("      - if: always() && steps.run.outputs.any_failed == 'true'\n"
+                  "        uses: actions/upload-artifact@v4\n"
+                  "        with:\n"
+                  "          name: fuzz-artifacts-shard-${{ matrix.shard }}\n"
+                  "          path: ${{ steps.run.outputs.failed_paths }}\n")
+        self.assertIn(upload, body)
+        self.assertEqual(body.count("actions/upload-artifact"), 1)
+        last = body.rstrip("\n").split("\n      - ")[-1]
+        self.assertTrue(last.startswith("if: always() && steps.run.outputs.any_failed == 'true'\n"), last)
+        self.assertIn("exit 1", last)
+        # The script reads the targets from env, never from an expression.
+        self.assertNotIn("${{", self.run_script())
 
 
 if __name__ == "__main__":

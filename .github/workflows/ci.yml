@@ -53,6 +53,7 @@ jobs:
       log_bench: ${{ steps.c.outputs.log_bench }}
       mmap_retention: ${{ steps.c.outputs.mmap_retention }}
       fuzz: ${{ steps.c.outputs.fuzz }}
+      fuzz_shards: ${{ steps.c.outputs.fuzz_shards }}
       soak_tools: ${{ steps.c.outputs.soak_tools }}
       unraid: ${{ steps.c.outputs.unraid }}
       companion_pins: ${{ steps.c.outputs.companion_pins }}
@@ -523,14 +524,23 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo test -p lodestar-sources-importers --no-fail-fast
 
+  # The selected fuzz targets, packed into at most six shards (X-ci-fuzz-pack):
+  # one job per target spent about 3 minutes of setup per minute of fuzzing and
+  # filled the account's runners. Each target still runs for exactly 60 s with
+  # its own seeds and corpus. A failing target doesn't stop the others; the
+  # failed targets' crash folders upload together as fuzz-artifacts-shard-<n>,
+  # and the job summary names them.
   fuzz:
-    name: fuzz (${{ matrix.target }})
+    name: fuzz (shard ${{ matrix.shard }})
     needs: changes
     if: needs.changes.outputs.fuzz != '[]'
+    # A shard of 10 targets takes about 18 minutes. A hung target fails its
+    # shard instead of holding ci-ok for six hours.
+    timeout-minutes: 35
     strategy:
       fail-fast: false
       matrix:
-        target: ${{ fromJSON(needs.changes.outputs.fuzz) }}
+        include: ${{ fromJSON(needs.changes.outputs.fuzz_shards) }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -543,12 +553,74 @@ jobs:
           workspaces: fuzz
       # The prebuilt cargo-fuzz is a musl binary and would default to its
       # own target triple; build for the runner's glibc target instead.
-      - run: cargo +nightly fuzz run --target x86_64-unknown-linux-gnu ${{ matrix.target }} $(test -d fuzz/seeds/${{ matrix.target }} && mkdir -p fuzz/corpus/${{ matrix.target }} && echo fuzz/corpus/${{ matrix.target }} fuzz/seeds/${{ matrix.target }}) -- -max_total_time=60
-      - if: failure()
+      # Every target once, so each run below starts from a built binary.
+      - run: cargo +nightly fuzz build --target x86_64-unknown-linux-gnu
+      - id: run
+        env:
+          TARGETS: ${{ toJSON(matrix.targets) }}
+          SHARD: ${{ matrix.shard }}
+        shell: bash
+        run: |
+          mapfile -t targets < <(jq -r '.[]' <<<"$TARGETS")
+          if [ "${#targets[@]}" -eq 0 ] || [ "${#targets[@]}" -ne "$(jq length <<<"$TARGETS")" ]; then
+            echo "::error::The shard's target list is empty or unreadable."; exit 1
+          fi
+          {
+            echo "### Fuzz targets"
+            echo
+            echo "| Target | Result | Seconds |"
+            echo "| --- | --- | --- |"
+          } >> "$GITHUB_STEP_SUMMARY"
+          failed=()
+          for t in "${targets[@]}"; do
+            # Target names are fuzz/fuzz_targets/*.rs file stems.
+            if ! [[ "$t" =~ ^[a-z0-9_]+$ ]]; then
+              echo "::error::Unexpected fuzz target name."; exit 1
+            fi
+            corpus=()
+            if test -d "fuzz/seeds/$t"; then
+              mkdir -p "fuzz/corpus/$t"
+              corpus=("fuzz/corpus/$t" "fuzz/seeds/$t")
+            fi
+            start=$SECONDS
+            echo "::group::$t"
+            if cargo +nightly fuzz run --target x86_64-unknown-linux-gnu "$t" "${corpus[@]}" -- -max_total_time=60; then
+              result=passed
+            else
+              result=failed
+              failed+=("$t")
+              echo "::error::fuzz target $t failed"
+            fi
+            echo "::endgroup::"
+            echo "| \`$t\` | $result | $((SECONDS - start)) |" >> "$GITHUB_STEP_SUMMARY"
+          done
+          if [ "${#failed[@]}" -eq 0 ]; then
+            echo "any_failed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          {
+            echo
+            echo "Failed: ${failed[*]}. Their crash folders are in the fuzz-artifacts-shard-$SHARD artifact."
+          } >> "$GITHUB_STEP_SUMMARY"
+          {
+            echo "any_failed=true"
+            echo "failed=${failed[*]}"
+            echo "failed_paths<<FAILED_PATHS"
+            printf 'fuzz/artifacts/%s\n' "${failed[@]}"
+            echo "FAILED_PATHS"
+          } >> "$GITHUB_OUTPUT"
+      # Only the failed targets' folders, as before; each keeps its target's name.
+      - if: always() && steps.run.outputs.any_failed == 'true'
         uses: actions/upload-artifact@v4
         with:
-          name: fuzz-artifacts-${{ matrix.target }}
-          path: fuzz/artifacts/${{ matrix.target }}
+          name: fuzz-artifacts-shard-${{ matrix.shard }}
+          path: ${{ steps.run.outputs.failed_paths }}
+      - if: always() && steps.run.outputs.any_failed == 'true'
+        env:
+          FAILED: ${{ steps.run.outputs.failed }}
+        run: |
+          echo "::error::Fuzz targets failed: $FAILED"
+          exit 1
 
   # The one check branch protection requires. It covers the correctness jobs;
   # a skipped job counts as passing. The timing budgets (search latency,
