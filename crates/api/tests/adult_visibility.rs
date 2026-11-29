@@ -12,12 +12,13 @@
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
-use axum::Router;
 use axum::body::Body;
 use axum::extract::ConnectInfo;
 use axum::http::{Request, StatusCode, header};
-use lodestar_api::{AdultVisibility, ApiState, Auth, router};
+use axum::{Extension, Router};
+use lodestar_api::{AdultVisibility, ApiState, Auth, HiddenCountBudget, router};
 use lodestar_bencode::{OwnedValue, to_vec};
 use lodestar_classify::Correction;
 use lodestar_metainfo::Info;
@@ -172,7 +173,10 @@ fn build(seeders: Option<[Option<u32>; 5]>, hidden: &[usize]) -> Fixture {
             user_data: None,
             hot,
             events: None,
-        }),
+        })
+        // Exact counts in these tests mustn't depend on a loaded runner
+        // meeting the route's 20 ms; past-the-budget has a unit test.
+        .layer(Extension(HiddenCountBudget(Duration::from_secs(10)))),
     );
     let mut f = Fixture {
         app,
