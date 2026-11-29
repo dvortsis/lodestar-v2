@@ -11168,7 +11168,7 @@
     }
   ],
   "slots": {
-    "updated": "2026-11-29T00:39:13Z",
+    "updated": "2026-11-29T01:06:36Z",
     "items": [
       {
         "slot": 1,
@@ -11199,12 +11199,12 @@
       },
       {
         "slot": 4,
-        "slice": "X-help",
+        "slice": "X-flake-pool-pause",
         "role": "build",
         "agent": "claude",
-        "doing": "#1192 ready refused: conflict with main in web/.size-limit.mjs; merging main and re-measuring",
-        "since": "2026-11-28T19:38:41Z",
-        "session": "session_01MMjhnAWKbEq68zeMH94EZr"
+        "doing": "handed to Duet: brief at briefs/X-flake-pool-pause.md; Duet's bookkeeping thread launches it",
+        "since": "2026-11-29T01:06:36Z",
+        "owner": "duet"
       },
       {
         "slot": 5,
@@ -11249,9 +11249,16 @@
           "at": "2026-11-29T00:34:46Z",
           "slice": "X-ci-fuzz-pack",
           "freed_by": "X-flake-trio (#1195 merged ff21a094)"
+        },
+        {
+          "slot": 4,
+          "at": "2026-11-29T01:06:36Z",
+          "slice": "X-flake-pool-pause",
+          "freed_by": "X-help (#1192 merged 518469c7)"
         }
       ],
-      "since": "2026-11-28T21:45:57Z"
+      "since": "2026-11-28T21:45:57Z",
+      "reached": "2026-11-29T01:06:36Z"
     }
   },
   "soak_notes_r4": "h16.77 provisional fit 12.88 MiB/h [10.95,14.81] (h12-16.7, incomplete). Likely FAIL. Step up to 418-471 MiB band; collector CPU/h rising with corpus; mmap cache bounded. X-merge-policy prioritised; rc.4 path if fail.",

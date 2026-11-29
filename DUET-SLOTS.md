@@ -20,6 +20,7 @@ The runner wrote this note and keeps it current. It's separate from `HANDOVER.md
 | 5 | 2026-11-28T22:02:51Z | M8-REL-2 | `briefs/M8-REL-2.md` | freed by X-ci-test-shard (#1189 merged). All deps met: M8-REL-1 merged, v051-soak-verdict and owner-m8-q2 met. Step 0 first. |
 | 3 | 2026-11-28T22:27:00Z | X-flake-adult-visibility | `briefs/X-flake-adult-visibility.md` | freed by X-row-rail (#1187 merged). Opus core. Step 0 first. |
 | 1 | 2026-11-29T00:34:46Z | X-ci-fuzz-pack | `briefs/X-ci-fuzz-pack.md` | freed by X-flake-trio (#1195 merged). Sonnet, CI, without `runner_guard.py`. Shares `ci.yml` with M8-REL-2: whichever lands second merges `main`. Step 0 first. |
+| 4 | 2026-11-29T01:06:36Z | X-flake-pool-pause | `briefs/X-flake-pool-pause.md` | freed by X-help (#1192 merged). Opus core. Step 0 first: root cause and choice (a) or (a)+(b); any change to the actor needs the runner's ruling. Load loop outside 06:00Z–15:00Z only. The split is now complete: Duet 4 (slots 1, 3, 4, 5), runner 2 (slots 2, 6). |
 
 ## Runner's slots (2, once the split is reached)
 1. X-wk12-rail-full, starting right after WK-12 (#1190) merges. Then WK-13, which waits for it.
@@ -29,7 +30,7 @@ The runner wrote this note and keeps it current. It's separate from `HANDOVER.md
 1. ~~M8-REL-2~~ handed over in slot 5. Any PR touching `ci.yml` or `.github/scripts/` needs a runner `/security-review`.
 2. ~~X-flake-adult-visibility~~ handed over in slot 3.
 2a. ~~X-ci-fuzz-pack~~ handed over in slot 1.
-2b. **X-flake-pool-pause:** the sources pool pause test race (failed on main 2026-11-28T19:11Z). Opus, core; brief `briefs/X-flake-pool-pause.md`.
+2b. ~~X-flake-pool-pause~~ handed over in slot 4. The split is complete: from here Duet refills its own four slots from item 3 on.
 3. **X-hidden-count-drawer-wrap:** Sonnet, UI, fill work (Track U, D1). It's in `runner/slices.yaml`.
 4. **X-shell-home-help-link:** X-shell-home's empty state links to /help, lazily, with no cost on the Search route (from X-help's ruling B). Sonnet, UI.
 5. **X-field-note-describedby:** the existing settings `f.note` isn't in the input's `aria-describedby` (from X-vpn-bind-ui). Sonnet, UI.
