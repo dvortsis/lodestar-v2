@@ -849,6 +849,21 @@ fn search_disabled() -> ApiError {
 /// more per search than this.
 pub const HIDDEN_COUNT_BUDGET: Duration = RECOVERY_BUDGET;
 
+/// The hidden-count route's budget knob: a router layer of
+/// `Extension(HiddenCountBudget(..))` replaces the default,
+/// [`HIDDEN_COUNT_BUDGET`]. Production never sets it, so the route keeps
+/// 20 ms: the count is a hint beside the results and mustn't cost a
+/// search more than recovery's counts do. A test fixture sets a generous
+/// one, so its exact counts don't depend on a loaded machine's speed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HiddenCountBudget(pub Duration);
+
+impl Default for HiddenCountBudget {
+    fn default() -> Self {
+        Self(HIDDEN_COUNT_BUDGET)
+    }
+}
+
 /// What "N hidden · Show" says beside the results: the matches of the
 /// query a filter rule hid, which `hidden=true` would add. The UI asks
 /// once the first page is on screen, so the first page never waits for
@@ -867,9 +882,11 @@ pub const HIDDEN_COUNT_BUDGET: Duration = RECOVERY_BUDGET;
 )]
 pub(crate) async fn hidden_count(
     State(s): State<ApiState>,
+    budget: Option<Extension<HiddenCountBudget>>,
     headers: HeaderMap,
     Json(p): Json<SearchRequest>,
 ) -> ApiResult<axum::Json<SearchHiddenCount>> {
+    let HiddenCountBudget(budget) = budget.map(|Extension(b)| b).unwrap_or_default();
     same_origin_json(&headers)?;
     let Some(search) = s.index.clone() else {
         return Err(search_disabled());
@@ -888,7 +905,7 @@ pub(crate) async fn hidden_count(
             &ast,
             visibility,
             (unix_now(), tz * 60),
-            HIDDEN_COUNT_BUDGET,
+            budget,
             &cancel,
         )
         .map_err(search_error)?;
@@ -910,9 +927,9 @@ pub(crate) async fn hidden_count(
 /// 0 without running the query when the index holds no hidden torrent
 /// at all; `None` when there's nothing to offer (`v.hidden`, or the query
 /// names `hidden` itself), past `budget` (the route's is
-/// [`HIDDEN_COUNT_BUDGET`]), or when the count would be an estimate. `at`
-/// is the request's time and offset (seconds east of UTC). A client that
-/// went away is `Cancelled`.
+/// [`HiddenCountBudget`], [`HIDDEN_COUNT_BUDGET`] by default), or when
+/// the count would be an estimate. `at` is the request's time and offset
+/// (seconds east of UTC). A client that went away is `Cancelled`.
 fn count_hidden(
     index: Arc<lodestar_search::SearchIndex>,
     ast: &Node,
@@ -2061,6 +2078,12 @@ mod tests {
     }
 
     #[test]
+    fn the_hidden_count_keeps_its_20_ms_without_a_layer() {
+        assert_eq!(HiddenCountBudget::default().0, HIDDEN_COUNT_BUDGET);
+        assert_eq!(HIDDEN_COUNT_BUDGET, Duration::from_millis(20));
+    }
+
+    #[test]
     fn the_hidden_count_is_left_out_past_its_budget_and_with_nothing_to_offer() {
         let index = Arc::new(lodestar_search::SearchIndex::in_memory().unwrap());
         let q = lodestar_search::parse("movie").unwrap();
@@ -2072,14 +2095,16 @@ mod tests {
         let run = |ast: &Node, v, budget| {
             count_hidden(index.clone(), ast, v, (0, 0), budget, &cancel).unwrap()
         };
-        assert_eq!(run(&q, v, HIDDEN_COUNT_BUDGET), Some(0));
+        // In time (generous, so a loaded machine doesn't miss it).
+        let roomy = Duration::from_secs(10);
+        assert_eq!(run(&q, v, roomy), Some(0));
         // Out of time: no count, never a wrong one.
         assert_eq!(run(&q, v, Duration::ZERO), None);
         // Already shown, or asked about itself: nothing to offer.
         let shown = Visibility { hidden: true, ..v };
-        assert_eq!(run(&q, shown, HIDDEN_COUNT_BUDGET), None);
+        assert_eq!(run(&q, shown, roomy), None);
         let own = lodestar_search::parse("movie hidden:yes").unwrap();
-        assert_eq!(run(&own, v, HIDDEN_COUNT_BUDGET), None);
+        assert_eq!(run(&own, v, roomy), None);
     }
 
     #[test]
