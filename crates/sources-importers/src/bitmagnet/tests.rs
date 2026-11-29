@@ -203,7 +203,8 @@ fn rows_missing_a_name_or_size_are_kept_as_candidates() {
         assert_eq!(
             c.import(Decision {
                 hits: &[],
-                marks: 0
+                marks: 0,
+                matched: None,
             })
             .privacy,
             Privacy::Private

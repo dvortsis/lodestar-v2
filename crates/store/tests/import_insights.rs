@@ -24,6 +24,7 @@ const CODES: SearchableCodes = SearchableCodes {
 const PASS: Decision<'static> = Decision {
     hits: &[],
     marks: 0,
+    matched: None,
 };
 
 fn prepared(store: &Store, name: &str) -> Prepared {

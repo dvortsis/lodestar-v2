@@ -11,15 +11,15 @@ use crate::{
     NewSubscription, PreparedTorrent, Refresh, SourceId, Store, StoreConfig, WriteBatch,
 };
 
-const T: i64 = 1_700_000_000;
+pub(crate) const T: i64 = 1_700_000_000;
 
-fn store() -> Store {
+pub(crate) fn store() -> Store {
     Store::open_in_memory(StoreConfig::default()).unwrap()
 }
 
 /// Stores a torrent under `v1`, and for a hybrid under `v2` as well (its
 /// truncated v2 hash). Returns its id.
-fn stored(s: &Store, v1: [u8; 20], v2: Option<[u8; 20]>) -> i64 {
+pub(crate) fn stored(s: &Store, v1: [u8; 20], v2: Option<[u8; 20]>) -> i64 {
     let v2 = v2.map(|h| {
         let mut v = [9u8; 32];
         v[..20].copy_from_slice(&h);
@@ -36,7 +36,7 @@ fn stored(s: &Store, v1: [u8; 20], v2: Option<[u8; 20]>) -> i64 {
     s.conn.last_insert_rowid()
 }
 
-fn is_stored(s: &Store, id: i64) -> bool {
+pub(crate) fn is_stored(s: &Store, id: i64) -> bool {
     s.conn
         .query_row(
             "SELECT EXISTS (SELECT 1 FROM torrents WHERE id = ?1)",
@@ -47,7 +47,7 @@ fn is_stored(s: &Store, id: i64) -> bool {
 }
 
 /// The torrents logged for the search indexer.
-fn reindexed(s: &Store) -> Vec<i64> {
+pub(crate) fn reindexed(s: &Store) -> Vec<i64> {
     s.conn
         .prepare("SELECT torrent_id FROM reindex_log ORDER BY seq")
         .unwrap()
@@ -67,7 +67,7 @@ fn in_cs(s: &Store, h: [u8; 20]) -> bool {
         .unwrap()
 }
 
-fn list(s: &mut Store, floor: bool) -> i64 {
+pub(crate) fn list(s: &mut Store, floor: bool) -> i64 {
     s.add_subscription(&NewSubscription {
         url: if floor {
             "https://lists.invalid/floor"
@@ -88,7 +88,7 @@ fn packed(hashes: &[[u8; 20]]) -> Vec<u8> {
     hashes.iter().flatten().copied().collect()
 }
 
-fn updated(s: &mut Store, id: i64, hashes: &[[u8; 20]]) {
+pub(crate) fn updated(s: &mut Store, id: i64, hashes: &[[u8; 20]]) {
     let data = packed(hashes);
     s.record_refresh(
         id,
@@ -119,7 +119,7 @@ fn held_back(s: &mut Store, id: i64, hashes: &[[u8; 20]]) {
     .unwrap();
 }
 
-fn failing<R>(f: impl FnOnce() -> R) -> R {
+pub(crate) fn failing<R>(f: impl FnOnce() -> R) -> R {
     FAIL_AFTER_DELETE.with(|c| c.set(true));
     let out = f();
     FAIL_AFTER_DELETE.with(|c| c.set(false));
@@ -303,7 +303,7 @@ fn a_write_judged_before_the_floor_grew_is_refused() {
     assert!(matches!(w.prepared[..], [Inserted::Held]));
 }
 
-fn hold_row(s: &Store, table: &str, h: [u8; 20]) {
+pub(crate) fn hold_row(s: &Store, table: &str, h: [u8; 20]) {
     let sql = if table == "tombstones" {
         "INSERT INTO tombstones (hash, rule, at) VALUES (?1, 'P-1', 1)".to_owned()
     } else {
@@ -335,16 +335,18 @@ fn held_everywhere(s: &mut Store) -> (Vec<i64>, i64) {
 
 #[test]
 fn the_start_up_sweep_runs_every_start_from_either_side() {
-    for extra in [0, 20] {
+    for extra in [0, 20 * crate::HELD_WEIGHT as u16] {
         let mut s = store();
         let (held, free) = held_everywhere(&mut s);
         // Held hashes nothing is stored under: with no more torrents, the
         // stored side is the smaller one...
         let unstored: Vec<[u8; 20]> = (0..10u8).map(|i| [200 + i; 20]).collect();
         s.add_cs_hashes(&unstored, 1, T).unwrap();
-        // ...and with these unheld torrents, the bigger one.
+        // ...and with these unheld torrents, the costlier one.
         for i in 0..extra {
-            stored(&s, [100 + i; 20], None);
+            let mut h = [100; 20];
+            h[..2].copy_from_slice(&i.to_be_bytes());
+            stored(&s, h, None);
         }
         let swept = s.sweep_held_stored().unwrap();
         assert_eq!(swept.by_torrent, extra == 0, "{extra}");
@@ -437,7 +439,7 @@ fn removing_an_override_exception_or_allow_puts_the_rejudge_due() {
 
 /// Sets up a source and an import job, for unverified items and import
 /// candidates.
-fn unstored_tables(s: &Store) {
+pub(crate) fn unstored_tables(s: &Store) {
     s.conn
         .execute_batch(
             "INSERT OR IGNORE INTO sources (id, plugin, version, state, added_at)
@@ -479,11 +481,11 @@ fn unstored(s: &Store, item: [u8; 20], cand: [u8; 20], cand_v2: [u8; 20]) {
         .unwrap();
 }
 
-fn count(s: &Store, sql: &str) -> i64 {
+pub(crate) fn count(s: &Store, sql: &str) -> i64 {
     s.conn.query_row(sql, [], |r| r.get(0)).unwrap()
 }
 
-fn unstored_left(s: &Store) -> (i64, i64) {
+pub(crate) fn unstored_left(s: &Store) -> (i64, i64) {
     (
         count(s, "SELECT count(*) FROM unverified_items"),
         count(s, "SELECT count(*) FROM import_candidates"),
@@ -711,7 +713,7 @@ fn the_row_and_list_walks_cross_their_batch_boundaries() {
 }
 
 /// A hybrid info dict: its raw bytes, v1 hash and truncated v2 hash.
-fn hybrid(name: &str) -> (Vec<u8>, [u8; 20], [u8; 20]) {
+pub(crate) fn hybrid(name: &str) -> (Vec<u8>, [u8; 20], [u8; 20]) {
     use lodestar_bencode::{OwnedValue, to_vec};
     let b = |s: &[u8]| OwnedValue::Bytes(s.to_vec());
     let leaf = OwnedValue::Dict(
@@ -752,7 +754,7 @@ fn hybrid(name: &str) -> (Vec<u8>, [u8; 20], [u8; 20]) {
 }
 
 /// An unverified item and an import candidate keyed by `key` alone.
-fn keyed_by(s: &Store, key: [u8; 20]) -> i64 {
+pub(crate) fn keyed_by(s: &Store, key: [u8; 20]) -> i64 {
     s.conn
         .execute(
             "INSERT INTO unverified_items (network, key, source_id, sources, flags, claims,
@@ -771,7 +773,7 @@ fn keyed_by(s: &Store, key: [u8; 20]) -> i64 {
     id
 }
 
-fn held_under(s: &Store, h: [u8; 20]) -> bool {
+pub(crate) fn held_under(s: &Store, h: [u8; 20]) -> bool {
     s.held_among(&[h]).unwrap()[0]
 }
 
@@ -1030,4 +1032,167 @@ fn a_promotion_judged_by_an_older_engine_waits() {
         assert_eq!(flags & crate::flags::LIST_PENDING != 0, waits, "{name}");
     }
     assert_eq!(s.list_pending_count().unwrap(), 2);
+}
+
+/// Two stores on one file, as the writer's and the API's connections.
+fn two(dir: &std::path::Path) -> (Store, Store) {
+    let path = dir.join("lodestar.db");
+    let a = Store::open(&path, StoreConfig::default()).unwrap();
+    let b = Store::open(&path, StoreConfig::default()).unwrap();
+    (a, b)
+}
+
+/// `s`'s copy of what floor-marked lists hold, brought up to date in a
+/// transaction of its own, and how many whole rebuilds that took.
+fn synced(s: &Store) -> (std::collections::BTreeSet<[u8; 20]>, u64) {
+    let before = super::floor::REBUILDS.with(std::cell::Cell::get);
+    let tx = s.conn.unchecked_transaction().unwrap();
+    super::floor::sync_lists(&tx).unwrap();
+    let got = tx
+        .prepare("SELECT hash FROM temp.floor_lists")
+        .unwrap()
+        .query_map([], |r| r.get::<_, Vec<u8>>(0))
+        .unwrap()
+        .map(|h| <[u8; 20]>::try_from(h.unwrap()).unwrap())
+        .collect();
+    tx.commit().unwrap();
+    (
+        got,
+        super::floor::REBUILDS.with(std::cell::Cell::get) - before,
+    )
+}
+
+/// A copy behind by changes that only added catches up by what they
+/// added, without a rebuild, while their added hashes are kept; one
+/// behind a change that took something away, or further behind than the
+/// kept changes, is rebuilt. Either way it holds what the lists hold.
+#[test]
+fn a_copy_behind_only_additions_catches_up_by_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut a, b) = two(dir.path());
+    let l = list(&mut a, true);
+    let h = |i: u8| [i; 20];
+    updated(&mut a, l, &[h(1)]);
+    let truth = |a: &Store| super::floor::list_hashes(&a.conn).unwrap();
+    assert_eq!(synced(&b), (truth(&a), 1), "first sync: whole");
+    updated(&mut a, l, &[h(1), h(2)]);
+    updated(&mut a, l, &[h(1), h(2), h(3)]);
+    assert_eq!(synced(&b), (truth(&a), 0), "two additions behind");
+    assert_eq!(synced(&b).1, 0, "current: nothing to do");
+    // Switched off: what it held leaves the floor.
+    a.set_subscription_enabled(l, false).unwrap();
+    assert_eq!(synced(&b), (truth(&a), 1), "a removal: rebuilt");
+    assert!(truth(&a).is_empty());
+    // Switched on again: an addition.
+    a.set_subscription_enabled(l, true).unwrap();
+    assert_eq!(synced(&b), (truth(&a), 0));
+    // Further behind than the kept changes.
+    for i in 0..super::floor::LIST_DELTAS as u8 + 1 {
+        let hs: Vec<[u8; 20]> = (1..=4 + i).map(h).collect();
+        updated(&mut a, l, &hs);
+    }
+    assert_eq!(synced(&b), (truth(&a), 1), "too far behind: rebuilt");
+    assert_eq!(
+        count(&a, "SELECT count(*) FROM floor_lists_delta"),
+        super::floor::LIST_DELTAS,
+        "only the latest are kept"
+    );
+    // An addition too large to keep: rebuilt.
+    let big: Vec<[u8; 20]> = (0..=super::floor::DELTA_MAX as u32)
+        .map(|i| {
+            let mut h = [0xaa; 20];
+            h[..4].copy_from_slice(&i.to_be_bytes());
+            h
+        })
+        .collect();
+    synced(&b);
+    updated(&mut a, l, &big);
+    assert_eq!(synced(&b), (truth(&a), 1), "a large addition: rebuilt");
+}
+
+mod sync_props {
+    use proptest::prelude::*;
+
+    use super::*;
+
+    #[derive(Debug, Clone)]
+    enum Op {
+        /// A new version of list 0 or 1: these hashes (from a few).
+        Version(usize, Vec<u8>),
+        Enabled(usize, bool),
+        /// Settles list 0 or 1's pending removals, out of the floor or
+        /// kept in it.
+        Settle(usize, bool),
+        Remove(usize),
+        /// The second store's copy brought up to date.
+        Sync,
+    }
+
+    fn op() -> impl Strategy<Value = Op> {
+        prop_oneof![
+            4 => (0..2usize, proptest::collection::vec(0..12u8, 0..6))
+                .prop_map(|(l, hs)| Op::Version(l, hs)),
+            1 => (0..2usize, any::<bool>()).prop_map(|(l, on)| Op::Enabled(l, on)),
+            1 => (0..2usize, any::<bool>()).prop_map(|(l, r)| Op::Settle(l, r)),
+            1 => (0..2usize).prop_map(Op::Remove),
+            3 => Just(Op::Sync),
+        ]
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(64))]
+
+        /// Over any sequence of changes, a copy brought up to date at any
+        /// point holds exactly what the floor-marked lists hold.
+        #[test]
+        fn a_synced_copy_holds_what_the_lists_hold(ops in proptest::collection::vec(op(), 1..40)) {
+            let dir = tempfile::tempdir().unwrap();
+            let (mut a, b) = two(dir.path());
+            let mut ids = [list(&mut a, true), 0];
+            ids[1] = a
+                .add_subscription(&NewSubscription {
+                    url: "https://lists.invalid/floor-2",
+                    name: "list",
+                    kind: 0,
+                    format: None,
+                    action: 0,
+                    floor: true,
+                    interval_secs: 86_400,
+                })
+                .unwrap();
+            for op in ops {
+                match op {
+                    Op::Version(l, hs) => {
+                        if ids[l] != 0 {
+                            let hs: Vec<[u8; 20]> = hs.iter().map(|i| [*i; 20]).collect();
+                            updated(&mut a, ids[l], &hs);
+                        }
+                    }
+                    Op::Enabled(l, on) => {
+                        if ids[l] != 0 {
+                            a.set_subscription_enabled(ids[l], on).unwrap();
+                        }
+                    }
+                    Op::Settle(l, remove) => {
+                        if ids[l] != 0 {
+                            a.resolve_pending_floor(&FloorSource::List(ids[l]), None, remove, T)
+                                .unwrap();
+                        }
+                    }
+                    Op::Remove(l) => {
+                        if ids[l] != 0 {
+                            a.remove_subscription(ids[l]).unwrap();
+                            ids[l] = 0;
+                        }
+                    }
+                    Op::Sync => {
+                        let truth = super::super::floor::list_hashes(&a.conn).unwrap();
+                        prop_assert_eq!(synced(&b).0, truth);
+                    }
+                }
+            }
+            let truth = super::super::floor::list_hashes(&a.conn).unwrap();
+            prop_assert_eq!(synced(&b).0, truth);
+        }
+    }
 }

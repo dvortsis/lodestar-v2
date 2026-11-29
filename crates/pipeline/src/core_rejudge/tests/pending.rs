@@ -323,3 +323,77 @@ fn a_burst_of_changes_puts_one_walk_due_from_the_last() {
     rejudge(&mut store, &filter);
     assert!(store.core_rejudge_due(CORE_VERSION).unwrap().is_none());
 }
+
+/// A stored torrent is judged under the hashes paired with its own too: a
+/// dropping list holding only its partner puts it aside and holds it back,
+/// with the hold under its own hash.
+#[test]
+fn a_waiting_torrent_is_judged_under_its_partners_too() {
+    let mut store = Store::open_in_memory(StoreConfig::default()).unwrap();
+    let (a, ha) = add(&mut store, "Garden Walk 2020");
+    let (b, _) = add(&mut store, "Lake Walk 2021");
+    let partner = [0x5a; 20];
+    store
+        .connection()
+        .execute(
+            "INSERT INTO swarm_pairs (v1, v2) VALUES (?1, ?2)",
+            [&ha[..], &partner[..]],
+        )
+        .unwrap();
+    let list = dropping_list(&mut store, &[partner]);
+    assert_eq!(waiting(&store), 1);
+    assert!(
+        store.torrent(a).unwrap().is_none(),
+        "not served while waiting"
+    );
+    let filter = handle();
+    let epoch = store.lists_epoch().unwrap();
+    filter.update_engine(|e| {
+        e.lists_epoch = epoch;
+        e.set_list(
+            Some(ListLayer {
+                id: list as u32,
+                action: Action::Drop,
+                hashes: Arc::new(HashSet::from([partner])),
+            }),
+            list as u32,
+        );
+    });
+    let (r, _) = judge(&mut store, &filter);
+    assert_eq!(r.unwrap().judged, 1);
+    assert!(store.torrent_any(a).unwrap().is_none(), "held back");
+    assert_eq!(store.held_among(&[ha]).unwrap(), [true]);
+    assert!(store.torrent(b).unwrap().is_some());
+}
+
+/// The re-judge classifies with your Not junk correction: a junk-score
+/// rule marks the torrent you didn't correct, never the one you did.
+#[test]
+fn the_rejudge_classifies_with_a_not_junk_correction() {
+    let mut store = Store::open_in_memory(StoreConfig::default()).unwrap();
+    lodestar_store::Store::seed_core_marker(&mut store, CORE_VERSION).unwrap();
+    let (corrected, _) = add(&mut store, "Garden.Walk.2020.mp4.exe");
+    let (plain, _) = add(&mut store, "Lake.Walk.2021.mp4.exe");
+    assert!(
+        store
+            .set_correction(
+                corrected,
+                lodestar_store::ClassCorrection {
+                    adult: None,
+                    not_junk: true,
+                },
+            )
+            .unwrap()
+    );
+    let filter = handle();
+    store
+        .add_rule("junk:>=50", Action::Hide.code(), None, None)
+        .unwrap();
+    rejudge(&mut store, &filter);
+    assert_ne!(flags_of(&store, plain) & flags::HIDDEN, 0, "marked");
+    assert_eq!(
+        flags_of(&store, corrected) & flags::HIDDEN,
+        0,
+        "kept as you said"
+    );
+}

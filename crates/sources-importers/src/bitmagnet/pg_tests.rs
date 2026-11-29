@@ -20,6 +20,7 @@ const NOW: i64 = 1_700_000_000;
 const PASS: Decision<'static> = Decision {
     hits: &[],
     marks: 0,
+    matched: None,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
