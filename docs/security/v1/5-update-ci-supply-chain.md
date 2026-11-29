@@ -1,0 +1,102 @@
+# 1.0 security review 5: the update engine, signing and the key chain; workflows, the self-hosted runner, pinning and dependencies
+
+The method is [`README.md`](README.md). Blocking and important findings are held (§5): this page names only their id, severity, surface and status. Their detail is with the runner.
+
+## 1. Head
+- **Commit reviewed:** `648915068c425f94256ae5fe883fc1609ff56b80` (`main`).
+- **Date:** 2026-11-29 (UTC). The review started at 08:05Z.
+- **Slice:** M8-SEC-5.
+
+## 2. Threat model
+- **Assets:**
+  - the release, nightly and freshness signing keys and their passwords, and the authority of the offline recovery key;
+  - the trust state: `trust.json`'s sequence number, high-water and freshness marks and revocations, and each build's embedded trust floor;
+  - the installed binary or overlay, and the host that runs it: the supervisor as PID 1, the Windows SYSTEM update helper;
+  - the user's data across an update and a rollback;
+  - the "no telemetry" promise and the egress policy;
+  - repository secrets and tokens, and `GITHUB_TOKEN`'s write scopes;
+  - the published images and release assets, and the self-hosted benchmark runner's host.
+- **Attackers:**
+  - a network attacker or malicious mirror serving manifests, freshness statements, key statements, signatures and artifacts;
+  - the holder of one leaked release, nightly or freshness key (never the recovery key);
+  - a local user on the host without Lodestar's privileges (on Windows, a standard user against the SYSTEM helper);
+  - a LAN client, with or without a login;
+  - a malicious fork pull request author, or any GitHub user who can open pull requests, issues or comments;
+  - a compromised dependency, action or base image;
+  - someone who can write to `<data>` (§12.2's accepted residual, checked only for scope).
+- **Entry points:**
+  - **Verification:** the manifest envelope, minisign signatures, freshness statements and key statements (`crates/update`), and the embedded keys (`packaging/keys`, `crates/update/keys`).
+  - **The engine:** check, download, stage, install, probation, rollback, skip and pause (`crates/lodestar/src/update`), with `trust.json`, `active`, `pending`, the journal and the overlay folders.
+  - **Windows:** the update helper, the MSI and portable paths and their rollback (`crates/lodestar/src/update/windows`), `crates/winfs`, and the WiX package.
+  - **The API:** the `/updates*` routes (`crates/api/src/updates.rs`).
+  - **Workflows:** every file in `.github/workflows` and the scripts they run, with their triggers, permissions, secrets, environments, artifacts and caches.
+  - **The supply chain:** action pins, `Cargo.lock`, `fuzz/Cargo.lock`, `deny.toml`, the two `package-lock.json` files, the Dockerfile's base images and the release build's tool installs.
+- **Trust boundaries:**
+  - network bytes into signature verification, and a verified manifest into filesystem paths;
+  - `<data>` files into the supervisor and the SYSTEM helper;
+  - pull request, issue and comment text into workflows and privileged jobs;
+  - environment-scoped secrets into the jobs that refs can reach;
+  - third-party code into build output.
+
+## 3. What was checked
+- **Hand reads.** Four fresh Opus reviewers each read one part of the surface. Each was given the code and the spec sections, not anyone's view of the code:
+  1. the signature and key-chain core, and `trust.json`;
+  2. the Linux and Docker engine, the supervisor and the update routes;
+  3. the Windows helper, `crates/winfs` (both `unsafe` blocks included) and the WiX package;
+  4. every workflow, its scripts and the self-hosted runner.
+
+  This session then checked every blocking and important finding against the code itself.
+- **Checks at each entry point:** bounds on sizes, counts, depth and time; panics and allocations reachable from untrusted bytes; authentication on every route; secrets in logs; failing closed; and each `unsafe` invariant.
+  - **Spec checked (§12.2):** channel binding, the role and sequence rules, the 1-day-ahead and 30-day expiry checks, high-water and freshness marks, forward-only trust state, the trust floor, verify-before-run, probation and rollback.
+  - **Workflows:** `pull_request_target`, `issue_comment`, `workflow_run` and reusable workflows; event text reaching `run:` or prompts; environment gating by ref; artifact and cache flow into privileged jobs; and action pins.
+- **`/security-review`:** it ran as the supplementary pass, on a local scratch branch that was never pushed. That branch's diff added the workflows, their scripts, `crates/update/src` and the update routes (32 files) to an empty base. It reported no finding. The engine and the Windows code (about 30k lines without tests) are too large for one pass; the hand reads cover them.
+- **Tests re-run at the head:**
+  - `cargo test -p lodestar-update -p lodestar-winfs`: 44 passed, 0 failed.
+  - `cargo test -p lodestar --bin lodestar update::`: 342 passed, 0 failed.
+- **Dependencies:**
+  - `cargo deny check advisories` 0.20.2 (CI's version), run offline against a fresh clone of the RustSec database from 2026-11-28, for the workspace and `fuzz/`: both `advisories ok`.
+  - `npm audit --omit=dev`: in `web/`, 1 high and 1 low (S5-29); in `tools/status-connector/`, 1 moderate (S5-30).
+- **Fuzzing:** the surface has no fuzz target. The envelope and minisign parsers have property tests (`crates/update/src/tests/props.rs`).
+- **Some repository settings can't be checked from the repository** and need the owner's confirmation. The runner has the list.
+- **No workflow was triggered,** no secret was touched, and the self-hosted runner was not contacted.
+
+## 4. Findings
+
+The Surface column names the part of this review's surface a finding is in.
+
+| Id | Severity | Status | Surface | Summary |
+|---|---|---|---|---|
+| S5-01 | important | held | update, API | held until a release with the fix (§5) |
+| S5-02 | important | held | update | held until a release with the fix (§5) |
+| S5-03 | important | held | update, key chain | held until a release with the fix (§5) |
+| S5-04 | important | held | update | held until a release with the fix (§5) |
+| S5-05 | important | held | CI, release | held until a release with the fix (§5) |
+| S5-06 | important | held | CI, supply chain | held until a release with the fix (§5) |
+| S5-07 | important | held | CI, status connector | held until a release with the fix (§5) |
+| S5-08 | important | held | CI, operator | held until a release with the fix (§5) |
+| S5-09 | important | held | CI, self-hosted runner | held until a release with the fix (§5) |
+| S5-10 | important | held | key chain | held until a release with the fix (§5) |
+| S5-11 | important | held | Windows host | held until a release with the fix (§5) |
+| S5-12 | important | held | Windows host | held until a release with the fix (§5) |
+| S5-13 | polish | backlog | update | **Working-folder names can be versions.** Staging (`<v>.tmp`, `install.rs`), downloads (`<v>.part`, `download.rs`) and failed overlays (`<v>.bad`, `supervisor.rs`) add a suffix to the version. A semver pre-release such as `1.0.0-a.tmp` is a valid version, so staging `1.0.0-a` removes the folder of release `1.0.0-a.tmp`. Only a signed manifest can name such versions. **Fix:** use a suffix that no version can contain, such as a leading `.`. |
+| S5-14 | polish | backlog | update | **Overlay verification hashes before checking the signature.** `overlay::verify` makes a sealed copy of up to 256 MiB and hashes it before checking the manifest's signature. The engine does this for every overlay on every check. Someone who can write `<data>` can plant many large fake overlays and cost repeated copies. **Fix:** check the signature, the release and the artifact size first, then copy and hash. |
+| S5-15 | polish | backlog | update | **The skip list's cap can drop supervisor entries.** Past 64 entries, `pending.rs` trims from the front after the user's own entries are gone, so `failed` and `manual` entries can go. That would weaken "once per failed version". Needs 64 failed versions. **Fix:** never trim supervisor entries; leave them to `prune_skipped`. |
+| S5-16 | polish | backlog | update | **A queued install doesn't re-check manual steps.** `engine.rs` runs a queued version as confirmed. If that version's manifest entry later gains manual steps, it installs without a new confirmation. **Fix:** store the confirmation with the queued version and re-check `manual_steps` when it runs. |
+| S5-17 | polish | backlog | update | **Install now under Off.** **Install now** and queued installs still run when the mode is Off, including when `LODESTAR_UPDATES=off` locks it (`policy.rs`, `engine.rs`). Only signed releases can install. Whether a host lock of Off should forbid manual installs is not recorded. **Fix:** decide it in a decisions file, then enforce it or document it. |
+| S5-18 | polish | backlog | update | **"Not busy" only knows about rebuilds.** The probe that defers an install (`services.rs`) reports only an index rebuild. It doesn't check jobs in the API's job registry (exports, for example), or a backup. An automatic install can stop the service in the middle of one. **Fix:** include the job registry, and backups where they exist. |
+| S5-19 | polish | backlog | update | **The channel-key check looks at the first key generation only.** `engine.rs` tests `keys.nightly.is_some()`. A nightly key introduced by a statement would make automatic installs report `channel_unavailable` while checks still verify. This fails closed. **Fix:** ask the merged chain for the role's current key. |
+| S5-20 | polish | backlog | key chain | **The freshness expiry isn't kept.** `trust.json` keeps the freshness mark, but not the newest accepted freshness statement's expiry. A network attacker who strips the statement from the envelope makes the manifest not current. That is a denial of service, which a network attacker can cause anyway. **Fix:** keep the newest freshness expiry beside the mark. |
+| S5-21 | polish | backlog | update | **The test trust root in debug builds.** `LODESTAR_UPDATE_TEST` (`update/testing.rs`) replaces the trust root, and only `cfg(debug_assertions)` keeps it out of release builds. **Fix:** a CI assertion that the release binaries don't contain the string. |
+| S5-22 | polish | backlog | Windows host | **Old helper copies are cleaned before staging is checked.** On the quick path, the helper deletes old `run-*` copies before `secure_staging` and `pin_dir`. Staging is under `%ProgramFiles%\Lodestar`, which standard users can't write. **Fix:** secure and pin staging first. |
+| S5-23 | polish | backlog | Windows host | **Two `SAFETY` comments in `crates/winfs`.** Both invariants hold. The `NtCreateFile` comment doesn't say that the handle is opened for synchronous I/O, which `std::fs::File` relies on. `set_info` takes any `&File`, while its comment relies on the handle being synchronous, as every current caller's handle is. **Fix:** state the synchronous-handle invariant, and narrow `set_info` and `set_either` to the opened-handle type. |
+| S5-24 | polish | backlog | CI | **Checkouts keep their credentials.** Several jobs check out without `persist-credentials: false`, leaving the job's token in `.git/config` for later steps. **Fix:** add `persist-credentials: false`. |
+| S5-25 | polish | backlog | CI | **`operator-tripwire.yml` has no branch filter.** Its `pull_request_target` trigger has no `branches: [main]`, so a pull request against another branch runs that branch's copy of the workflow. The workflow's hourly sweep catches pull requests against an older base. **Fix:** add `branches: [main]`. |
+| S5-26 | polish | backlog | CI | **`minisign` from apt in the signing jobs.** `freshness.yml` and `release.yml`'s signing jobs install `minisign` with apt while the private key is in the job. `ci.yml` already uses a SHA-256-pinned `minisign` download. **Fix:** use that pinned download in the signing jobs. |
+| S5-27 | polish | backlog | CI | **The `update-manifest` concurrency group.** The `freshness` and `release` manifest jobs share it with `cancel-in-progress: false`. A newer pending run replaces an older pending one, so a freshness run can cancel a queued release-manifest job. Only someone with write access, or the schedule, can cause this. **Fix:** give each its own group, or document it. |
+| S5-28 | polish | backlog | CI | **`postgres:16` is pinned by tag.** The service image in `ci.yml` has no digest. That job has no secrets. **Fix:** pin it by digest. |
+| S5-29 | polish | backlog | dependencies | **`web/`: `@sveltejs/kit` 2.70.3.** `npm audit --omit=dev` reports a high advisory (several SvelteKit advisories), plus a low one through `cookie` < 0.7.0. None reaches Lodestar: the UI is a static SPA (`adapter-static`, `ssr = false`, `prerender = false`), and every advisory is in server-side rendering, form actions, remote functions or `adapter-node`. **Fix:** update SvelteKit in a normal dependency bump. |
+| S5-30 | polish | backlog | dependencies | **`tools/status-connector`: `yaml` 2.8.1.** It has a moderate advisory: a stack overflow from deeply nested YAML. The Worker parses only this repository's own `runner/*.yaml` from `main`. **Fix:** update to a fixed release. |
+| S5-31 | polish | backlog | CI | **"Main only" is checked inside the workflow.** `companion-pins.yml` and `freshness.yml` check for `main` inside the workflow file itself. A dispatch from another branch runs that branch's copy, which can drop the check. `companion-pins` holds no secrets. **Fix:** rely on, and document, the environment branch policy. |
+
+## 5. Cross-surface notes
+- **S5-18** also belongs to M8-SEC-2, and S5-22 and S5-23 to M8-SEC-8.
