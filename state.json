@@ -1,6 +1,6 @@
 {
   "runner_session": "session_01EYhgh4JX3AmHzKXPjYCoUg",
-  "updated_at": "2026-11-29T22:48:33Z",
+  "updated_at": "2026-11-29T22:49:50Z",
   "launches": {
     "date": "2026-10-22",
     "count": 45
@@ -9715,6 +9715,11 @@
     {
       "at": "2026-11-29T22:15:15Z",
       "rule": "The owner no longer reviews any code changes, including runner_guard.py, runner-guard.yml and bench-10m.yml (this replaces the item-50 list). The runner gives every change to those three files, ci.yml and .github/scripts/ a fresh review plus /security-review, and lands runner_guard.py, runner-guard.yml and bench-10m.yml changes in their own small PRs. Unchanged: owner rules and numbers, loosening security or content-safety decisions, permissions and the owner's machines stay the owner's; GitHub's release-environment approval and v* tag protection are settings only the owner can change.",
+      "record": "r31 owner-decisions"
+    },
+    {
+      "at": "2026-11-29T22:49:50Z",
+      "rule": "No updates to the owner about Lodestar unless the runner needs something from them. Status, merges, reviews and routine progress stay in runner-state and the PRs; message the owner only for a decision, an action only they can take, or something blocked on them.",
       "record": "r31 owner-decisions"
     }
   ],
