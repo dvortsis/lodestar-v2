@@ -25,6 +25,40 @@ To reach Lodestar from outside your home:
 
 A [port forward](glossary.md#port-forwarding) is a router rule that sends traffic from the internet to one device. A VPN instead makes your remote device act as if it were at home.
 
+### Choose who can open the web UI with Docker
+<!-- index: LODESTAR_WEB_IP; 127.0.0.1; ufw; firewalld; VPS; published port -->
+
+With Docker Compose, the address in front of `8090` in the `ports:` line decides who can open the web UI. The compose file sets it from `LODESTAR_WEB_IP`, and uses `127.0.0.1`, the server itself, when that isn't set.
+
+| Setup | `LODESTAR_WEB_IP` | Who can open the web UI |
+|---|---|---|
+| Your own computer | Not set (recommended) | Only that computer |
+| Home server | The server's home-network address, such as `192.168.1.20` (recommended) | Devices on your home network, and on your VPN to it |
+| Rented server ([VPS](glossary.md#vps)) | Not set (recommended) | Only the server; you connect through a tunnel |
+| Any | `0.0.0.0`, or no address in the `ports:` line | Every network the server has, the internet too on a VPS. **Unsafe.** |
+
+The diagram shows a home server with `LODESTAR_WEB_IP` set to its home-network address.
+
+```mermaid
+flowchart LR
+    L[Laptop on your home network] --> A[192.168.1.20:8090] --> W[Lodestar web UI]
+    I[Anyone on the internet] -. no route .-> A
+```
+
+*Figure 3.1: Only devices on your home network reach the web UI.*
+
+In words: your laptop reaches the server's home-network address and opens the web UI. Nothing on the internet has a way in, because the router forwards nothing to it.
+
+> [!WARNING]
+> A firewall on the server, such as ufw or firewalld, doesn't filter ports Docker publishes. Docker's own rules come first. Choose the address in the `ports:` line instead of relying on the firewall.
+
+#### On a rented server
+
+A VPS has no home router in front of it. Keep `LODESTAR_WEB_IP` unset, so the web UI answers only on the server itself, and reach it through one of these:
+
+- **An [SSH tunnel](glossary.md#ssh-tunnel) (simplest).** On your computer, run `ssh -L 8090:127.0.0.1:8090 <user>@<vps-address>` and keep it open, then open `http://localhost:8090`.
+- **A VPN such as Tailscale or WireGuard.** Set `LODESTAR_WEB_IP` to the server's VPN address, such as a Tailscale `100.` address. Then only devices on your VPN reach it.
+
 > [!WARNING]
 > Behind a [TLS reverse proxy](glossary.md#tls-reverse-proxy), set the environment variable `LODESTAR_SECURE_COOKIES=true`. The proxy must still be reachable only over your VPN or your LAN.
 
@@ -63,7 +97,7 @@ flowchart LR
     B[Your browser] --> G
 ```
 
-*Figure 3.1: Lodestar's traffic leaves through gluetun.*
+*Figure 3.2: Lodestar's traffic leaves through gluetun.*
 
 In words: Lodestar sends everything through the gluetun container to your VPN provider and on to the network. Your browser also reaches the web UI through gluetun.
 
@@ -71,7 +105,7 @@ To use it:
 
 1. Install gluetun first. The template expects the container to be named `gluetun`.
 2. Add Lodestar's post-rules to gluetun, as in [Close gluetun's gap when the VPN drops](#close-gluetuns-gap-when-the-vpn-drops) below.
-3. In the gluetun container, publish port `8090`, the web UI port. Lodestar can't publish ports itself.
+3. In the gluetun container, publish port `8090`, the web UI port. Lodestar can't publish ports itself. Don't forward it on your router; from outside, use a VPN, as in section 3.1.
 4. Install the **Lodestar-gluetun** template. If your VPN container has another name, replace `gluetun` in `--network=container:gluetun` in **Extra Parameters**.
    **Result:** Lodestar starts on gluetun's network.
 5. Open the web UI at your server address and the port you published on gluetun.
@@ -125,8 +159,9 @@ To run it:
           - ./post-rules.txt:/iptables/post-rules.txt:ro
         ports:
           # Lodestar's web UI. Lodestar shares gluetun's network,
-          # so its ports are published here.
-          - "8090:8090/tcp"
+          # so its ports are published here. Set LODESTAR_WEB_IP in
+          # .env to open it on your home network (section 3.1).
+          - "${LODESTAR_WEB_IP:-127.0.0.1}:8090:8090/tcp"
 
       lodestar:
         image: ghcr.io/dvortsis/lodestar-v2:0.5.1
@@ -153,6 +188,8 @@ To run it:
 
 4. Replace each `FILL_IN_YOURSELF` with the values from your VPN provider's WireGuard setup page. Keep `VPN_INTERFACE: wg0`: the post-rules name the tunnel `wg0`.
 
+   On a home server, also save the server's address in `.env`, as in [section 2.4](02-install-lodestar-on-unraid-and-docker.md#24-install-with-docker-compose) steps 5 and 6. The web UI then opens from your home network.
+
    gluetun's own documentation lists the provider names it accepts. A provider it doesn't list (`VPN_SERVICE_PROVIDER: custom`) also needs its endpoint and public key: see gluetun's [custom provider page](https://github.com/qdm12/gluetun-wiki/blob/main/setup/providers/custom.md).
 5. Check that your Docker Compose is version 2.17 or later, then check the file and start gluetun alone:
 
@@ -177,7 +214,7 @@ To run it:
     ```
 
    **Result:** Docker starts Lodestar once gluetun reports healthy. If gluetun can't connect, Lodestar doesn't start.
-8. Create the admin password as in [section 2.5](02-install-lodestar-on-unraid-and-docker.md#25-create-the-admin-password). Open the web UI at `http://<server-ip>:8090`, the port published on gluetun.
+8. Create the admin password as in [section 2.5](02-install-lodestar-on-unraid-and-docker.md#25-create-the-admin-password). Run `docker compose port gluetun 8090` and open the address it prints, such as `http://192.168.1.20:8090`.
 
 **(Newer than v0.5.1)** When gluetun restarts, Lodestar notices it has lost its network within about half a minute and restarts itself. The web UI comes back as soon as Lodestar has started again. If Lodestar shows as stopped after gluetun was down for a while, start Lodestar again. Docker doesn't retry a start that fails because gluetun isn't running.
 

@@ -23,6 +23,9 @@ use lodestar_tracker_scrape::testing::{http_tracker, udp_tracker};
 use lodestar_tracker_scrape::{Counts, HttpConfig, TrackerUrl, UdpConfig};
 use tokio::sync::mpsc;
 
+#[path = "support/remote.rs"]
+mod remote;
+
 const SWARM: Counts = Counts {
     seeders: 12,
     completed: 300,
@@ -57,15 +60,16 @@ fn seed(path: &std::path::Path, names: &[&str]) -> Vec<(i64, InfoHash)> {
                     raw_info: Some(&raw),
                     discovered_at: 1,
                     metadata_at: 1,
-                    extra_flags: if name.starts_with("remote") {
-                        lodestar_store::flags::REMOTE_UNVERIFIED
-                    } else {
-                        0
-                    },
+                    extra_flags: 0,
                     source,
                 }])
                 .unwrap()[0]
                 .id();
+            // A remote row comes only from a worker's record (WK-12's
+            // rail): set its bit as one would leave it.
+            if name.starts_with("remote") {
+                remote::mark_remote_unverified(&store, id);
+            }
             (id, info.primary_hash())
         })
         .collect()

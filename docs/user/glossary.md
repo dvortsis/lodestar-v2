@@ -22,6 +22,10 @@ A separate program that Lodestar works with, such as qBittorrent, Prowlarr or gl
 
 A packaged, running copy of an app. An update replaces it, so only mapped folders keep their files.
 
+## DHCP reservation
+
+A router setting that always gives one device the same address on your home network. Routers also call it a static lease or a fixed IP.
+
 ## DHT
 
 Distributed hash table: the way BitTorrent nodes find torrents and each other without a central server. It uses UDP.
@@ -72,7 +76,7 @@ A router rule that sends traffic from the internet to one device on your network
 
 ## Port mapping
 
-A rule that connects a port on your server to the port an app listens on inside its container.
+A rule that connects a port on your server to the port an app listens on inside its container. An address in front, as in `127.0.0.1:8090:8090`, limits it to that one address. `127.0.0.1` means the server itself. Without an address, Docker opens the port on every network the server has.
 
 ## Probation
 
@@ -102,6 +106,10 @@ The Windows feature that shows "Windows protected your PC" for apps it doesn't r
 
 The database Lodestar stores its torrents in. It needs fast local storage.
 
+## SSH tunnel
+
+A private connection from your computer to a server over SSH. It lets you open a page that the server shows only to itself, as if you were sitting at the server.
+
 ## TLS reverse proxy
 
 A web server in front of an app that adds HTTPS. Lodestar needs `LODESTAR_SECURE_COOKIES=true` behind one.
@@ -125,6 +133,10 @@ Putting the previous version back after an update fails its probation, on its ow
 ## VPN
 
 A private tunnel to another network. It can hide your home IP address from peers and let you reach home safely from outside.
+
+## VPS
+
+A rented server in a data centre, also called a cloud server. It sits on the internet, with no home router in front of it.
 
 <!-- nav:start -->
 ---

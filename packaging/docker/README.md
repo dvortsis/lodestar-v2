@@ -19,14 +19,19 @@ docker compose logs lodestar  # the first-run setup token is in the log
 ```
 
 Then open <http://localhost:8090> and enter the token to create the admin
-password. Or with plain `docker`:
+password. The web UI answers only on the Docker host by default; on a home
+server, put `LODESTAR_WEB_IP=<the server's home-network address>` in `.env`
+next to the compose file (see [Who can open the web UI](#who-can-open-the-web-ui)).
+Or with plain `docker`:
 
 ```sh
 docker run -d --name lodestar --restart unless-stopped --stop-timeout=60 \
-  -p 8090:8090 -p 6881:6881/udp -p 6881:6881/tcp \
+  -p 127.0.0.1:8090:8090 -p 6881:6881/udp -p 6881:6881/tcp \
   -v lodestar-data:/data \
   ghcr.io/dvortsis/lodestar-v2:latest
 ```
+
+On a home server, replace `127.0.0.1` with the server's home-network address.
 
 ## Tags
 
@@ -48,6 +53,22 @@ releases.
 | `6881/udp` | DHT. Forward it on your router for the best reach.               |
 | `6881/tcp` | Reserved for incoming peer connections; nothing listens yet.     |
 
+### Who can open the web UI
+
+The address in front of `8090` decides it. Compose takes it from
+`LODESTAR_WEB_IP` and uses `127.0.0.1` when that's unset.
+
+| Setup       | Address                                  | Reachable from                                     |
+| ----------- | ---------------------------------------- | -------------------------------------------------- |
+| Desktop     | `127.0.0.1` (default)                    | that machine only                                  |
+| Home server | its home-network IP, e.g. `192.168.1.20` | your home network                                  |
+| VPS         | `127.0.0.1` (default)                    | the VPS; use `ssh -L 8090:127.0.0.1:8090` or a VPN |
+
+Never publish `8090` or `8091` without an address, or on `0.0.0.0`: Docker
+opens it on every interface. ufw and firewalld don't filter ports Docker
+publishes, so a host firewall won't stop it. `check_compose.py` in this folder
+checks the compose files and docs for that.
+
 ### Bridge or host networking
 
 The compose file uses **bridge networking** with explicit mappings: it works
@@ -57,7 +78,9 @@ other DHT nodes can only reach you if the host's `6881/udp` is forwarded.
 On Linux, **`network_mode: host`** skips that NAT and gives the best DHT
 reachability. Remove the `ports:` block and uncomment `network_mode: host`.
 The container then listens on host ports 8090 and 6881; change them with
-`LODESTAR_HTTP_BIND` and `LODESTAR_DHT_PORT`. Host mode isn't available on
+`LODESTAR_HTTP_BIND` and `LODESTAR_DHT_PORT`. `LODESTAR_WEB_IP` has no effect
+in host mode: set `LODESTAR_HTTP_BIND` to `127.0.0.1:8090` or
+`<home-network IP>:8090` so the web UI isn't on every interface. Host mode isn't available on
 Docker Desktop (macOS, Windows).
 
 ### IPv6

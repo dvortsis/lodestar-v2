@@ -277,9 +277,8 @@ test('the VPN interface explains what it covers, and shows the server refusing a
 	go,
 	mock
 }) => {
-	// The message a Windows server gives (X-vpn-bind-win pending): the UI shows the server's words.
-	const refusal =
-		"Not available on Windows yet: Lodestar can't yet stop crawl traffic from leaving by another network adapter there. Leave it empty.";
+	// The server's message for a name its platform refuses: the UI shows the server's words.
+	const refusal = 'Not a valid interface name: 1 to 15 characters, with no spaces, / or :.';
 	mock.error('patchSettingsBatch', 422, 'invalid_setting', refusal, {
 		section: 'crawler',
 		field: 'interface'
@@ -289,7 +288,7 @@ test('the VPN interface explains what it covers, and shows the server refusing a
 	const input = page.getByRole('textbox', { name: 'VPN interface', exact: true });
 	await expect(input).toHaveValue('');
 	await expect(page.getByText(/If it goes down, crawling stops/)).toBeVisible();
-	await expect(page.getByText(/Not available on Windows yet\./)).toBeVisible();
+	await expect(page.getByText(/Not available on Windows/)).toHaveCount(0);
 	const note =
 		"The torrent cache and other sources don't use this: each has its own network setting in Sources.";
 	await expect(page.getByText(note)).toHaveCount(0);
@@ -297,7 +296,7 @@ test('the VPN interface explains what it covers, and shows the server refusing a
 	await expect(input).toHaveAccessibleDescription(new RegExp(note.slice(0, 40)));
 	await page.getByRole('button', { name: 'Save changes', exact: true }).click();
 	await expect(
-		page.getByTestId('error-summary').getByRole('link', { name: /Leave it empty/ })
+		page.getByTestId('error-summary').getByRole('link', { name: /Not a valid interface name/ })
 	).toBeVisible();
 	expect(mock.calls('patchSettingsBatch').map((request) => request.postDataJSON())).toEqual([
 		{ crawler: { interface: 'wg0', if_revision: 3 } }

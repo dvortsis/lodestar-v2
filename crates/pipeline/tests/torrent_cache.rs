@@ -12,6 +12,9 @@ use lodestar_store::claims::Claims;
 use lodestar_store::unverified::{Network, NewUnverified};
 use lodestar_store::{NewTorrent, SourceState, Store, StoreConfig, flags};
 
+#[path = "support/remote.rs"]
+mod remote;
+
 const T: i64 = 1_700_000_000;
 
 /// The core with stand-in term lists: `lexa` is sexual, `rolea` a child
@@ -460,16 +463,20 @@ fn a_remote_unverified_torrent_stored_after_a_key_was_queued_refuses_it() {
     items(&mut store, src, &[key]);
     let filter = stand_in();
     assert_eq!(check(&store, &filter, key), Ok(()));
-    store
+    let id = store
         .insert(&[NewTorrent {
             info: &info,
             raw_info: Some(&raw),
             discovered_at: T,
             metadata_at: T,
-            extra_flags: flags::FILES_PARTIAL | flags::REMOTE_UNVERIFIED,
+            extra_flags: flags::FILES_PARTIAL,
             source: src,
         }])
-        .unwrap();
+        .unwrap()[0]
+        .id();
+    // A remote row comes only from a worker's record (WK-12's rail):
+    // set its bit as one would leave it.
+    remote::mark_remote_unverified(&store, id);
     assert_eq!(check(&store, &filter, key), Err(Withheld::Private));
 }
 

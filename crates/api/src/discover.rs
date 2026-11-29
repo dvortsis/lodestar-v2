@@ -7,7 +7,7 @@
 //! Compare.
 
 use axum::extract::State;
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::StatusCode;
 use axum::routing::get;
 use axum::{Json, Router};
 use lodestar_classify::ContentType;
@@ -96,7 +96,7 @@ fn tab(kind: Option<&str>) -> ApiResult<Option<&'static str>> {
 )]
 pub(crate) async fn discover(
     State(s): State<ApiState>,
-    headers: HeaderMap,
+    client: search::LeaseClient,
     Query(p): Query<DiscoverQuery>,
 ) -> ApiResult<Json<DiscoverResponse>> {
     let kind = tab(p.kind.as_deref())?;
@@ -118,7 +118,7 @@ pub(crate) async fn discover(
         cursor: p.cursor,
         ..SearchRequest::default()
     };
-    let page = search::search_get(State(s), headers, Query(request))
+    let page = search::search_get(State(s), client, Query(request))
         .await?
         .0;
     Ok(Json(DiscoverResponse {
@@ -197,7 +197,7 @@ mod tests {
                 kind,
                 ..DiscoverQuery::default()
             };
-            let _newest = discover(State(s.clone()), HeaderMap::new(), Query(p))
+            let _newest = discover(State(s.clone()), search::LeaseClient(0), Query(p))
                 .await
                 .unwrap();
         }
@@ -206,7 +206,7 @@ mod tests {
         let _page = search::search_route(
             State(s),
             None,
-            HeaderMap::new(),
+            search::LeaseClient(0),
             Query(SearchRequest::default()),
         )
         .await

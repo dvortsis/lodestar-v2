@@ -519,11 +519,16 @@ fn put(store: &mut Store, name: &str, source: SourceId, extra: i64) -> (i64, Inf
             raw_info: None,
             discovered_at: T,
             metadata_at: T,
-            extra_flags: extra,
+            extra_flags: extra & !flags::REMOTE_UNVERIFIED,
             source,
         }])
         .unwrap()[0]
         .id();
+    // A remote row comes only from a worker's record (WK-12's rail):
+    // set its bit as one would leave it.
+    if extra & flags::REMOTE_UNVERIFIED != 0 {
+        harness::mark_remote_unverified(store, id);
+    }
     let files = file_infos(&info.files, info.path_encoding);
     store
         .set_enrichments(&[(id, enrich_with_rule(name, &files, None))])

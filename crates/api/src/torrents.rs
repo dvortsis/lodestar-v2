@@ -683,6 +683,9 @@ fn load(s: &ApiState, hash: &str, adult_shown: bool) -> ApiResult<(TorrentRow, F
         )
     };
     let id = store.find(&hash).map_err(internal)?.ok_or_else(not_found)?;
+    // One the store doesn't serve is no torrent here; this is checked
+    // first.
+    let row = store.torrent(id).map_err(internal)?.ok_or_else(not_found)?;
     if !adult_shown
         && store
             .enrichment(id)
@@ -695,7 +698,6 @@ fn load(s: &ApiState, hash: &str, adult_shown: bool) -> ApiResult<(TorrentRow, F
             "This torrent is Adult, which is hidden: turn on Show adult content in Settings to see it.",
         ));
     }
-    let row = store.torrent(id).map_err(internal)?.ok_or_else(not_found)?;
     let tree = store.files(id).map_err(internal)?.ok_or_else(not_found)?;
     Ok((row, tree))
 }
