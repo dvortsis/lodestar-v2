@@ -802,7 +802,7 @@ mod cost {
         );
         assert_eq!(by_torrent.len() as u64, matches);
         let t = Instant::now();
-        let (by_hash, _) = store.sweep_by_hash(&lists).unwrap();
+        let (by_hash, _) = store.sweep_by_hash(&lists, true).unwrap();
         println!(
             "by hash: {:.2} s, deleted {}",
             t.elapsed().as_secs_f64(),

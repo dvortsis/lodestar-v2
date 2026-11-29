@@ -1722,6 +1722,18 @@ fn verified_whole(tx: &Transaction<'_>, id: i64) -> Result<bool> {
 /// one is judged like a content rule's, and only the stored row `id`
 /// itself is ever deleted, never another torrent stored under a hash the
 /// candidate pairs with it.
+/// A candidate's hits, as written: under its own hash only. Its v2 hash
+/// is only claimed (the import's text), so no hold is written under it:
+/// that would hold another torrent the candidate names.
+fn own_hits<'a>(cand_hash: &'a [[u8; 20]; 1], hits: &[Filtered<'a>]) -> Vec<Filtered<'a>> {
+    hits.iter()
+        .map(|f| Filtered {
+            hashes: cand_hash,
+            ..*f
+        })
+        .collect()
+}
+
 fn held_over_stored(
     tx: &Transaction<'_>,
     id: i64,
@@ -1740,7 +1752,12 @@ fn held_over_stored(
         let raw: Vec<[u8; 20]> = hashes.iter().map(|h| h.0).collect();
         deleted.extend(crate::delete_stored_under(tx, &raw)?);
     } else if !verified_whole(tx, id)? {
-        filter::write(tx, decision.hits)?;
+        if own_hashes {
+            filter::write(tx, decision.hits)?;
+        } else {
+            let own = [hashes[0].0];
+            filter::write(tx, &own_hits(&own, decision.hits))?;
+        }
         deleted.extend(crate::delete_stored_ids(tx, &[id])?);
     } else {
         let hits: Vec<Filtered<'_>> = decision
@@ -1867,7 +1884,8 @@ fn commit_candidate(
         return Ok(RecordOutcome::Merged(id));
     }
     if let Some(held) = cand.decision.held() {
-        filter::write(tx, cand.decision.hits)?;
+        let own = [cand.hash.0];
+        filter::write(tx, &own_hits(&own, cand.decision.hits))?;
         return Ok(held_outcome(held));
     }
     // Never an empty name or a zero size: those are missing.
@@ -2907,6 +2925,9 @@ mod tests {
         for (rule, fl, stays) in [("L-3", 0, true), ("P-1", flags::REMOTE_UNVERIFIED, false)] {
             let mut store = Store::open_in_memory(StoreConfig::default()).unwrap();
             stored_at(&store, [5; 20], fl);
+            // Another torrent, stored under the hash the candidate claims
+            // as its v2.
+            stored_at(&store, [6; 20], 0);
             let hits = [hit(rule)];
             commit(
                 &mut store,
@@ -2923,13 +2944,41 @@ mod tests {
                     },
                 },
             );
-            assert_eq!(
-                n(&store, "SELECT count(*) FROM torrents") == 1,
-                stays,
-                "{rule}"
-            );
+            let left = |s: &Store| n(s, "SELECT count(*) FROM torrents");
+            assert_eq!(left(&store), if stays { 2 } else { 1 }, "{rule}");
             assert_eq!(n(&store, "SELECT count(*) FROM filter_hits"), 1, "{rule}");
+            // No hold under the claimed hash: the next start's sweep
+            // leaves the other torrent.
+            let held_v2 = format!(
+                "SELECT count(*) FROM tombstones WHERE hash = x'{}'",
+                "06".repeat(20)
+            );
+            assert_eq!(n(&store, &held_v2), 0, "{rule}");
+            store.sweep_held_stored().unwrap();
+            assert_eq!(left(&store), if stays { 2 } else { 1 }, "{rule}");
         }
+        // A held candidate with nothing stored under its own hash holds
+        // only that hash too.
+        let mut store = Store::open_in_memory(StoreConfig::default()).unwrap();
+        stored_at(&store, [6; 20], 0);
+        let hits = [hit("P-1")];
+        commit(
+            &mut store,
+            ImportCandidate {
+                hash: InfoHash([8; 20]),
+                hash_v2: Some(lodestar_metainfo::InfoHashV2(v2)),
+                name: Some(b"c"),
+                size: None,
+                privacy: Privacy::Unknown,
+                source_at: None,
+                decision: Decision {
+                    hits: &hits,
+                    marks: 0,
+                },
+            },
+        );
+        store.sweep_held_stored().unwrap();
+        assert_eq!(n(&store, "SELECT count(*) FROM torrents"), 1);
     }
 
     #[test]

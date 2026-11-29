@@ -5,9 +5,10 @@
 //! none has a specific payload the floor's signatures name. The steps are
 //! the floor growing (a config file, a floor-marked list, a report, a
 //! payload signature), intake (judged at one step, written at a later
-//! one), a snapshot and a restore of it, a crash and restart, and a torrent stored behind the floor's back
-//! before this build starts again. Each restart runs what a start runs: the config
-//! files synced, the start-up sweep, and the core re-judge to its end.
+//! one), a snapshot and a restore of it, a crash and restart, and a
+//! torrent stored behind the floor's back before this build starts again.
+//! Each restart runs what a start runs: the config files synced, the
+//! start-up sweep, and the core re-judge to its end.
 
 use std::path::{Path, PathBuf};
 

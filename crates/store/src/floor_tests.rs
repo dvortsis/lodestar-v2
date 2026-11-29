@@ -534,7 +534,7 @@ fn a_floor_list_clears_unverified_items_and_candidates() {
 /// under a held hash too, whichever side it walks.
 #[test]
 fn the_sweep_clears_unverified_items_and_candidates() {
-    for by_torrent in [false, true] {
+    for (by_torrent, by_row) in [(false, false), (true, true), (true, false), (false, true)] {
         let mut s = store();
         unstored_tables(&s);
         let l = list(&mut s, true);
@@ -551,11 +551,12 @@ fn the_sweep_clears_unverified_items_and_candidates() {
             )
             .unwrap();
         let lists = super::floor::list_hashes(&s.conn).unwrap();
-        let swept = s.sweep_held_stored_by(by_torrent, &lists).unwrap();
+        let swept = s.sweep_held_stored_by(by_torrent, by_row, &lists).unwrap();
         // The item under the list's hash, the candidate under the
         // tombstone, and the one whose truncated v2 is listed.
-        assert_eq!(swept.unstored, 3, "by torrent: {by_torrent}");
-        assert_eq!(unstored_left(&s), (1, 0), "by torrent: {by_torrent}");
+        let how = format!("by torrent {by_torrent}, by row {by_row}");
+        assert_eq!(swept.unstored, 3, "{how}");
+        assert_eq!(unstored_left(&s), (1, 0), "{how}");
     }
 }
 
@@ -580,12 +581,18 @@ fn each_walk_crosses_its_batch_boundaries() {
         // there are stored torrents, in key order (`h` sorts by `i`),
         // most of them stored under nothing.
         let picks = [n - 1, n, n + 1];
-        let mut floor: Vec<[u8; 20]> = picks.iter().map(|&i| h(i)).collect();
-        floor.extend((0..2 * n).map(|i| {
-            let mut x = h(i);
-            x[19] = 2;
-            x
-        }));
+        // Unstored fillers sort right after the stored hash of the same
+        // index; leaving the picks' own fillers out puts the picks at held
+        // positions n-1, n and n+1 as well.
+        let floor: Vec<[u8; 20]> = (0..2 * n + 2)
+            .map(|i| {
+                let mut x = h(i);
+                if !picks.contains(&i) {
+                    x[19] = 2;
+                }
+                x
+            })
+            .collect();
         s.conn.execute_batch("BEGIN").unwrap();
         for f in &floor {
             s.conn
@@ -597,7 +604,7 @@ fn each_walk_crosses_its_batch_boundaries() {
         }
         s.conn.execute_batch("COMMIT").unwrap();
         let swept = s
-            .sweep_held_stored_by(by_torrent, &Default::default())
+            .sweep_held_stored_by(by_torrent, false, &Default::default())
             .unwrap();
         let mut deleted = swept.deleted;
         deleted.sort();

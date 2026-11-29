@@ -589,7 +589,7 @@ impl Inserted {
     /// can meet either with [`stored`](Self::stored).
     pub fn id(self) -> i64 {
         self.stored()
-            .expect("only WriteBatch::prepared is refused; read it with stored()")
+            .expect("refused or held; read it with stored()")
     }
 
     /// The torrent's id; `None` when it was [`Refused`](Inserted::Refused)
@@ -1223,9 +1223,9 @@ impl Store {
     /// floor's hashes (`cs_hashes`, and what the floor-marked lists that
     /// are on hold, pending removals included), tombstones and quarantine.
     /// It runs on every start, before anything is served, so any restored
-    /// copy is swept: each call walks again and deletes whatever it finds stored under a held
-    /// hash, which is nothing the call before deleted, and keeps no
-    /// marker.
+    /// copy is swept: each call walks again and deletes whatever it finds
+    /// stored under a held hash, which is nothing the call before deleted,
+    /// and keeps no marker.
     ///
     /// It walks whichever side is smaller: the held hashes in key order,
     /// or the stored torrents in id order (by [`Store::torrent_bound`]),
@@ -1241,20 +1241,43 @@ impl Store {
             held = held.saturating_add(n as u64);
         }
         let by_torrent = self.torrent_bound()? < held;
-        self.sweep_held_stored_by(by_torrent, &lists)
+        // The unverified items and import candidates are swept from the
+        // smaller side as well, on their own.
+        let rows: i64 = self.conn.query_row(
+            "SELECT (SELECT count(*) FROM unverified_items WHERE network = 0)
+                  + (SELECT count(*) FROM import_candidates)",
+            [],
+            |r| r.get(0),
+        )?;
+        let unstored_by_row = (rows as u64) < held;
+        self.sweep_held_stored_by(by_torrent, unstored_by_row, &lists)
     }
 
-    /// [`Store::sweep_held_stored`] walking the side `by_torrent` names.
+    /// [`Store::sweep_held_stored`] walking the sides it names: the stored
+    /// torrents (`by_torrent`) or the held hashes, and the unverified items
+    /// and import candidates (`unstored_by_row`) or the held hashes. One
+    /// walk of the held hashes serves both when neither is walked by row.
     pub(crate) fn sweep_held_stored_by(
         &mut self,
         by_torrent: bool,
+        unstored_by_row: bool,
         lists: &BTreeSet<[u8; 20]>,
     ) -> Result<Swept> {
-        let (deleted, unstored) = if by_torrent {
-            let deleted = self.sweep_by_torrent(lists)?;
-            (deleted, self.sweep_unstored_by_row(lists)?)
-        } else {
-            self.sweep_by_hash(lists)?
+        let (deleted, unstored) = match (by_torrent, unstored_by_row) {
+            (false, false) => self.sweep_by_hash(lists, true)?,
+            (by_torrent, by_row) => {
+                let deleted = if by_torrent {
+                    self.sweep_by_torrent(lists)?
+                } else {
+                    self.sweep_by_hash(lists, false)?.0
+                };
+                let unstored = if by_row {
+                    self.sweep_unstored_by_row(lists)?
+                } else {
+                    self.sweep_by_hash_unstored(lists)?
+                };
+                (deleted, unstored)
+            }
         };
         if !deleted.is_empty() || unstored > 0 {
             self.scrub_wal();
@@ -1268,7 +1291,41 @@ impl Store {
 
     /// Held hashes in key order: what's stored under them, and the
     /// unverified items and import candidates under them, go.
-    fn sweep_by_hash(&mut self, lists: &BTreeSet<[u8; 20]>) -> Result<(Vec<i64>, usize)> {
+    /// With `unstored_too`, the unverified items and import candidates
+    /// under them go too.
+    fn sweep_by_hash(
+        &mut self,
+        lists: &BTreeSet<[u8; 20]>,
+        unstored_too: bool,
+    ) -> Result<(Vec<i64>, usize)> {
+        self.walk_held(lists, |tx, hashes, ids, unstored| {
+            ids.extend(delete_stored_under(tx, hashes)?);
+            if unstored_too {
+                *unstored += floor::clear_unstored_under(tx, hashes)?;
+            }
+            Ok(())
+        })
+    }
+
+    /// The held hashes in key order: only the unverified items and import
+    /// candidates under them go.
+    fn sweep_by_hash_unstored(&mut self, lists: &BTreeSet<[u8; 20]>) -> Result<usize> {
+        Ok(self
+            .walk_held(lists, |tx, hashes, _, unstored| {
+                *unstored += floor::clear_unstored_under(tx, hashes)?;
+                Ok(())
+            })?
+            .1)
+    }
+
+    /// Calls `each` with every batch of held hashes (each hold table in
+    /// key order, then the floor-marked lists), in a short transaction of
+    /// its own.
+    fn walk_held(
+        &mut self,
+        lists: &BTreeSet<[u8; 20]>,
+        mut each: impl FnMut(&Connection, &[[u8; 20]], &mut Vec<i64>, &mut usize) -> Result<()>,
+    ) -> Result<(Vec<i64>, usize)> {
         let mut ids = Vec::new();
         let mut unstored = 0;
         for table in SWEPT_TABLES {
@@ -1285,8 +1342,7 @@ impl Store {
                     .iter()
                     .filter_map(|h| <[u8; 20]>::try_from(&h[..]).ok())
                     .collect();
-                ids.extend(delete_stored_under(&tx, &hashes)?);
-                unstored += floor::clear_unstored_under(&tx, &hashes)?;
+                each(&tx, &hashes, &mut ids, &mut unstored)?;
                 tx.commit()?;
                 match held.last() {
                     Some(h) if held.len() == SWEEP_BATCH => after.clone_from(h),
@@ -1297,8 +1353,7 @@ impl Store {
         let lists: Vec<[u8; 20]> = lists.iter().copied().collect();
         for chunk in lists.chunks(SWEEP_BATCH) {
             let tx = begin_write(&mut self.conn)?;
-            ids.extend(delete_stored_under(&tx, chunk)?);
-            unstored += floor::clear_unstored_under(&tx, chunk)?;
+            each(&tx, chunk, &mut ids, &mut unstored)?;
             tx.commit()?;
         }
         Ok((ids, unstored))
