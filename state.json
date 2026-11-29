@@ -1,6 +1,6 @@
 {
   "runner_session": "session_01EYhgh4JX3AmHzKXPjYCoUg",
-  "updated_at": "2026-11-29T22:12:43Z",
+  "updated_at": "2026-11-29T22:15:15Z",
   "launches": {
     "date": "2026-10-22",
     "count": 45
@@ -9710,6 +9710,11 @@
     {
       "at": "2026-11-29T22:12:43Z",
       "rule": "Owner queue item 50 answered: the owner reviews only changes to runner_guard.py, runner-guard.yml and bench-10m.yml. The runner keeps a fresh review plus /security-review on every ci.yml and .github/scripts/ change. r31 corrects docs/operations/bench-runner.md step 3; the runner-guard.yml header edit is itself owner-reviewed.",
+      "record": "r31 owner-decisions"
+    },
+    {
+      "at": "2026-11-29T22:15:15Z",
+      "rule": "The owner no longer reviews any code changes, including runner_guard.py, runner-guard.yml and bench-10m.yml (this replaces the item-50 list). The runner gives every change to those three files, ci.yml and .github/scripts/ a fresh review plus /security-review, and lands runner_guard.py, runner-guard.yml and bench-10m.yml changes in their own small PRs. Unchanged: owner rules and numbers, loosening security or content-safety decisions, permissions and the owner's machines stay the owner's; GitHub's release-environment approval and v* tag protection are settings only the owner can change.",
       "record": "r31 owner-decisions"
     }
   ],
