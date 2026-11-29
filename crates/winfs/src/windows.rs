@@ -21,6 +21,9 @@ use windows_sys::Win32::Foundation::{
     HANDLE, OBJ_CASE_INSENSITIVE, RtlNtStatusToDosError, STATUS_INVALID_DEVICE_REQUEST,
     STATUS_INVALID_INFO_CLASS, STATUS_INVALID_PARAMETER, STATUS_NOT_SUPPORTED, UNICODE_STRING,
 };
+use windows_sys::Win32::Security::{
+    SECURITY_QUALITY_OF_SERVICE, SECURITY_STATIC_TRACKING, SecurityIdentification,
+};
 use windows_sys::Win32::Storage::FileSystem::{
     DELETE, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_REPARSE_POINT, FILE_GENERIC_READ,
     FILE_GENERIC_WRITE, FILE_READ_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE, SYNCHRONIZE,
@@ -131,6 +134,17 @@ enum Links {
     AsThemselves,
 }
 
+/// The quality of service every open passes: identification only,
+/// static tracking, effective only.
+pub(crate) fn quality_of_service() -> SECURITY_QUALITY_OF_SERVICE {
+    SECURITY_QUALITY_OF_SERVICE {
+        Length: size_of::<SECURITY_QUALITY_OF_SERVICE>() as u32,
+        ImpersonationLevel: SecurityIdentification,
+        ContextTrackingMode: u8::from(SECURITY_STATIC_TRACKING),
+        EffectiveOnly: true,
+    }
+}
+
 /// Opens or creates `name` directly inside the folder `dir` holds, as
 /// [`Beneath`] says. The name is one component, looked up in `dir`'s own
 /// folder object, so there is no component on the way to resolve. The
@@ -156,13 +170,14 @@ fn nt_open(dir: &File, name: &str, how: &Beneath, delete: bool, links: Links) ->
         MaximumLength: bytes,
         Buffer: wide.as_mut_ptr(),
     };
+    let quality = quality_of_service();
     let attributes = OBJECT_ATTRIBUTES {
         Length: size_of::<OBJECT_ATTRIBUTES>() as u32,
         RootDirectory: dir.as_raw_handle() as HANDLE,
         ObjectName: &raw const object,
         Attributes: OBJ_CASE_INSENSITIVE,
         SecurityDescriptor: ptr::null(),
-        SecurityQualityOfService: ptr::null(),
+        SecurityQualityOfService: (&raw const quality).cast(),
     };
     let mut status_block = IO_STATUS_BLOCK::default();
     let mut handle: HANDLE = ptr::null_mut();
@@ -173,7 +188,9 @@ fn nt_open(dir: &File, name: &str, how: &Beneath, delete: bool, links: Links) ->
     // SAFETY: every pointer NtCreateFile reads points at a local of this
     // frame that outlives the call: `attributes`, which names `object`,
     // whose buffer is `wide` (`bytes` long, not NUL-terminated, as
-    // UNICODE_STRING allows); `status_block` and `handle` are written
+    // UNICODE_STRING allows), and `quality`, a SECURITY_QUALITY_OF_SERVICE
+    // on the stack for the whole call, its `Length` its own size;
+    // `status_block` and `handle` are written
     // only. `RootDirectory` is `dir`'s handle, open for the whole call
     // because `dir` is borrowed. No allocation size, security descriptor
     // or extended attributes are passed (null, 0). The handle is wrapped

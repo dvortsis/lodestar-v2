@@ -27,7 +27,7 @@ use crate::dto::facets::{
 use crate::error::{ApiError, ApiResult, internal};
 use crate::extract::{Json, Query, repeated_param, repeated_parameter, same_origin_json};
 use crate::search::{
-    Visibility, base_query, client_of, echo, fingerprint, open_cursor, request_ast, scope_of,
+    LeaseClient, Visibility, base_query, echo, fingerprint, open_cursor, request_ast, scope_of,
     search_error, shown, sort_param, tz_param, unix_now,
 };
 use crate::torrents::{Catalogue, Viewer, plugin_names};
@@ -77,11 +77,11 @@ pub fn routes() -> Router<ApiState> {
 pub(crate) async fn facets_get(
     State(s): State<ApiState>,
     access: Option<Extension<Access>>,
-    headers: HeaderMap,
+    client: LeaseClient,
     Query(p): Query<BTreeMap<String, String>>,
 ) -> ApiResult<axum::Json<FacetsResponse>> {
     let viewer = Viewer::of(access.as_ref().map(|a| &a.0));
-    run_facets(s, viewer, &headers, from_params(p)?).await
+    run_facets(s, viewer, client, from_params(p)?).await
 }
 
 /// Facets for query text or a query AST.
@@ -99,12 +99,13 @@ pub(crate) async fn facets_get(
 pub(crate) async fn facets_post(
     State(s): State<ApiState>,
     access: Option<Extension<Access>>,
+    client: LeaseClient,
     headers: HeaderMap,
     Json(p): Json<FacetsRequest>,
 ) -> ApiResult<axum::Json<FacetsResponse>> {
     same_origin_json(&headers)?;
     let viewer = Viewer::of(access.as_ref().map(|a| &a.0));
-    run_facets(s, viewer, &headers, p).await
+    run_facets(s, viewer, client, p).await
 }
 
 /// `field` is the parameter's name as sent, so it's shown capped and
@@ -212,7 +213,7 @@ fn limits(given: &BTreeMap<String, usize>) -> ApiResult<BTreeMap<Facet, usize>> 
 async fn run_facets(
     s: ApiState,
     viewer: Viewer,
-    headers: &HeaderMap,
+    LeaseClient(client): LeaseClient,
     p: FacetsRequest,
 ) -> ApiResult<axum::Json<FacetsResponse>> {
     let Some(search) = s.index.clone() else {
@@ -246,7 +247,6 @@ async fn run_facets(
             .field("lease"),
             _ => e,
         })?;
-    let client = client_of(headers);
     let reader = s.reader.clone();
     let names = plugin_names(&s).await;
     // Axum drops this future when the client disconnects; the guard then

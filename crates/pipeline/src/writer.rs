@@ -276,6 +276,10 @@ pub(crate) struct CoreSweep {
     pub stall_retry_at: Option<i64>,
     /// Tries in a row the breaker stopped again: each waits twice as long.
     pub stall_tries: u32,
+    /// The engine version it last looked at: a change to the core puts the
+    /// pass due in the store ([`lodestar_store::CORE_EPOCH_KEY`]), and the
+    /// engine moves with it, so a new version has it look again.
+    pub version: Option<u64>,
 }
 
 impl CoreSweep {
@@ -1632,6 +1636,13 @@ impl Writer {
     /// finished), starts it again from the first candidate.
     fn note_engine(&mut self) {
         let version = self.filter.current().version;
+        if self.core_rejudge.version != Some(version) {
+            // A change to the core may have put the pass due again: look.
+            self.core_rejudge.version = Some(version);
+            self.core_rejudge.done = false;
+            // A pass waiting for this engine goes on now.
+            self.core_rejudge.backoff.succeeded();
+        }
         if self.candidates.version != Some(version) {
             self.candidates = CandidateSweep {
                 version: Some(version),
@@ -2019,6 +2030,7 @@ impl Writer {
         .expect("core rejudge task");
         self.store = Some(store);
         let stalled = match &result {
+            Ok(Some(b)) if b.engine_behind => None,
             Ok(Some(b)) => Some(b.stalled),
             Ok(None) => Some(Default::default()),
             Err(_) => None,
@@ -2032,6 +2044,11 @@ impl Writer {
                 .store(st.rows, Ordering::Relaxed);
         }
         match result {
+            Ok(Some(b)) if b.engine_behind => {
+                // Waits for the engine's reload, which looks again at once
+                // (`note_engine`); until then it backs off like a failure.
+                self.core_rejudge.backoff.failed(unix_now());
+            }
             Ok(Some(b)) => {
                 let counts = |p: lodestar_store::CorePass| {
                     (p.found as u64, p.held as u64, p.unreadable as u64)

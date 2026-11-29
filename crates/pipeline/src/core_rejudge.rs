@@ -89,6 +89,9 @@ pub struct CoreRejudged {
     pub cleared: Option<Stall>,
     /// The stalled ranges still to judge after this batch.
     pub stalled: Stalled,
+    /// The core changed in the store since the engine was loaded: nothing
+    /// was judged, and the pass waits for the engine to catch up.
+    pub engine_behind: bool,
 }
 
 /// Marks an empty store as judged by today's core: what this build stores
@@ -184,12 +187,28 @@ pub(crate) fn rejudge_with(
     };
     // A pass about to start on an empty store has nothing to judge: mark
     // it instead (only then, not on every batch).
-    if before == CorePass::starting(before.start) {
+    if before
+        == (CorePass {
+            epoch: before.epoch,
+            ..CorePass::starting(before.start)
+        })
+    {
         seed_if_empty(store)?;
         match store.core_rejudge_due(CORE_VERSION)? {
             Some(pass) => before = pass,
             None => return Ok(None),
         }
+    }
+    // A change to the core put this pass due before the engine was
+    // reloaded with it: judging now would record the old core's verdicts
+    // under the new epoch. Wait for the reload.
+    if filter.current().core_epoch < before.epoch {
+        return Ok(Some(CoreRejudged {
+            before,
+            after: before,
+            engine_behind: true,
+            ..CoreRejudged::default()
+        }));
     }
     let mut stalls = load_stalls(store, before.start)?;
     if before.phase >= RETRY_PHASE {
@@ -206,7 +225,15 @@ pub(crate) fn rejudge_with(
             // The end of the second phase: done, unless ranges the breaker
             // stopped are still to judge.
             if stalls.is_empty() {
-                finish(store)?;
+                if !finish(store, before.epoch)? {
+                    // The core changed since this pass was read: it starts
+                    // again where that change put it.
+                    return Ok(Some(CoreRejudged {
+                        before,
+                        after: before,
+                        ..CoreRejudged::default()
+                    }));
+                }
                 return Ok(Some(CoreRejudged {
                     before,
                     after: before,
@@ -488,9 +515,11 @@ fn add_stall(stalls: &mut Vec<Stall>, new: Stall) -> bool {
 
 /// Records the store as judged by today's core, the stalled ranges' key
 /// first: a restart between the two finds no range left and finishes.
-fn finish(store: &mut Store) -> Result<(), Error> {
+/// `false`, with nothing recorded as judged, when the core changed since
+/// the pass was read ([`CorePass::epoch`]): it starts again.
+fn finish(store: &mut Store, epoch: i64) -> Result<bool, Error> {
     store.update_settings_text(&[], &[STALLS_KEY])?;
-    store.finish_core_rejudge(CORE_VERSION)
+    store.finish_core_rejudge_from(CORE_VERSION, epoch)
 }
 
 /// One batch from the first stalled range, in that range's phase. The
@@ -514,7 +543,13 @@ fn retry_stall(
     mut stalls: Vec<Stall>,
 ) -> Result<Option<CoreRejudged>, Error> {
     let Some(&stall) = stalls.first() else {
-        finish(store)?;
+        if !finish(store, before.epoch)? {
+            return Ok(Some(CoreRejudged {
+                before,
+                after: before,
+                ..CoreRejudged::default()
+            }));
+        }
         return Ok(Some(CoreRejudged {
             before,
             after: before,

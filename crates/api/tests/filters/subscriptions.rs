@@ -500,6 +500,50 @@ async fn accepting_a_version_that_drops_entries_needs_the_password() {
     assert!(blocked(&f, h[4]));
 }
 
+/// A floor-marked list's version that grew past the sanity gate locks
+/// every new entry in the floor when it's accepted: the effect warning and
+/// the password, for that very version. One that shrank only moves the
+/// entries it drops to the pending removals, still blocked: neither.
+#[tokio::test]
+async fn accepting_a_grown_floor_version_needs_the_password() {
+    let f = fixture();
+    let c = logged_in(&f).await;
+    let h: Vec<[u8; 20]> = (0..40u8).map(|i| [0x60 + i; 20]).collect();
+    let id = add_list(&f, "https://lists.example/floor-grows", false, true);
+    version(&f, id, &[h[0], h[1]].concat(), false);
+    // More than ten times bigger, dropping nothing.
+    version(&f, id, &h[..30].concat(), true);
+    let accept = json!({ "op": "resolve_held", "id": id, "accept": true });
+    let (_, a) = preview(&f, &c, accept.clone()).await;
+    assert_eq!(
+        (&a["confirm"], &a["weakening"]),
+        (&json!(true), &json!(false)),
+        "{a}"
+    );
+    assert!(
+        a["warning"].as_str().unwrap().contains("locked floor"),
+        "{a}"
+    );
+    let (status, body) = apply_from(&f, &c, 5, accept.clone(), None).await;
+    assert_eq!(status, StatusCode::PRECONDITION_REQUIRED, "{body}");
+    assert!(!blocked(&f, h[20]), "nothing applied without the password");
+    let (status, body) = apply_from(&f, &c, 5, accept.clone(), Some(PASSWORD)).await;
+    assert_eq!(code(&body), "held_needs_version", "{status} {body}");
+    let mut named = accept.clone();
+    named["held"] = a["held_version"].clone();
+    let (status, body) = apply_from(&f, &c, 5, named, Some(PASSWORD)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(blocked(&f, h[20]));
+
+    // A floor-marked version that shrank: neither.
+    version(&f, id, &h[..2].concat(), true);
+    let (_, a) = preview(&f, &c, accept.clone()).await;
+    assert_eq!(a["confirm"], false, "{a}");
+    let (status, body) = apply(&f, &c, accept, None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(blocked(&f, h[20]), "dropped entries wait, still blocked");
+}
+
 /// The password confirms the held version the warning described: one a
 /// refresh held after the preview is refused, and nothing is released.
 #[tokio::test]

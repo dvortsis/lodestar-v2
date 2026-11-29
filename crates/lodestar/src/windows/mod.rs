@@ -14,6 +14,7 @@
 #![cfg_attr(not(windows), allow(dead_code))]
 
 pub mod acl;
+pub mod launch;
 pub mod logfile;
 pub mod ports;
 pub mod priority;
@@ -176,30 +177,24 @@ const SUCCESSOR_FLAGS: u32 = NORMAL_PRIORITY;
 /// priority whatever the copy's own.
 const WATCH_FLAGS: u32 = NO_WINDOW | NORMAL_PRIORITY;
 
-/// A command for a tool in `%SystemRoot%\System32`, by absolute path (a
-/// tool found through the search path could be anyone's), that opens no
-/// console window.
+/// A command for a tool in `System32`, started as the service and the
+/// portable build start theirs ([`launch::service_side_command`]): by absolute
+/// path from the Windows folder the kernel names, no window, `System32`
+/// as its working folder, and this process's environment without the
+/// relaunch token or the module path. `None` if the Windows folder can't
+/// be found.
 #[cfg(windows)]
 fn system32_command(relative: &str) -> Option<std::process::Command> {
-    use std::os::windows::process::CommandExt;
-    let root = std::env::var_os("SystemRoot")?;
-    let mut cmd =
-        std::process::Command::new(std::path::Path::new(&root).join("System32").join(relative));
-    cmd.creation_flags(NO_WINDOW);
-    // A copy started by Restart now keeps the token in its own environment
-    // (safe code can't remove it); children never need it.
-    cmd.env_remove(relaunch::MARKER);
-    Some(cmd)
+    launch::service_side_command(relative).ok()
 }
 
-/// Windows PowerShell 5.1 from System32, with its own module path: one
-/// inherited from PowerShell 7 (a parent shell, a CI runner) points at
-/// modules 5.1 can't load, and `Get-Acl` then fails to autoload.
+/// Windows PowerShell 5.1 from System32 ([`system32_command`]). Its
+/// module path isn't passed on, so it uses its own: one inherited from
+/// PowerShell 7 (a parent shell, a CI runner) points at modules 5.1 can't
+/// load.
 #[cfg(windows)]
 fn powershell_command() -> Option<std::process::Command> {
-    let mut cmd = system32_command(r"WindowsPowerShell\v1.0\powershell.exe")?;
-    cmd.env_remove("PSModulePath");
-    Some(cmd)
+    system32_command(r"WindowsPowerShell\v1.0\powershell.exe")
 }
 
 /// Restart now for the portable build (architecture §10.10.6): a new copy

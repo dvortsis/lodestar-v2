@@ -10,7 +10,8 @@
 //!   The entry itself is opened as itself (`FILE_OPEN_REPARSE_POINT`) and
 //!   a link, junction or other reparse point is refused. `FILE_SHARE_DELETE`
 //!   is never granted, so while the handle lives the entry can't be
-//!   renamed, deleted or replaced.
+//!   renamed, deleted or replaced. Every open passes a quality of service
+//!   of identification only.
 //! - [`rename`] renames an open file to `name` directly inside a folder
 //!   handle (`RootDirectory`), replacing what was there.
 //! - [`delete`] deletes the entry an open handle names, whatever path now

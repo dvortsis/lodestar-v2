@@ -347,11 +347,18 @@ impl Auth {
     /// Whether the trusted-proxy user header signs this request in (see
     /// [`proxy`]): `peer` is the TCP peer, not [`crate::ClientIp`].
     pub fn proxy_signs_in(&self, peer: IpAddr, headers: &HeaderMap) -> bool {
+        self.proxy_user(peer, headers).is_some()
+    }
+
+    /// The user the trusted-proxy header signs in, when
+    /// [`Auth::proxy_signs_in`] holds; `None` otherwise.
+    pub fn proxy_user<'h>(&self, peer: IpAddr, headers: &'h HeaderMap) -> Option<&'h str> {
         if self.proxy_forced_off() {
-            return false;
+            return None;
         }
         let state = self.state.read().expect("auth lock");
-        state.password.is_some() && state.proxy.signs_in(peer, headers)
+        state.password.as_ref()?;
+        state.proxy.user(peer, headers)
     }
 
     /// The client's address for per-client limits: the TCP peer, or
@@ -579,27 +586,28 @@ impl Auth {
 
     /// Whether a `Cookie` header carries a valid, unexpired session.
     pub fn verify(&self, cookie_header: &str) -> bool {
-        let Some(value) = cookie_value(cookie_header, COOKIE) else {
-            return false;
-        };
+        self.session_id(cookie_header).is_some()
+    }
+
+    /// The session's nonce, which names one sign-in for its lifetime,
+    /// when the `Cookie` header carries a valid, unexpired session;
+    /// `None` otherwise.
+    pub fn session_id<'c>(&self, cookie_header: &'c str) -> Option<&'c str> {
+        let value = cookie_value(cookie_header, COOKIE)?;
         let state = self.state.read().expect("auth lock");
-        if state.password.is_none() {
-            return false;
-        }
+        state.password.as_ref()?;
         let mut it = value.split('.');
         let (Some(expiry), Some(nonce), Some(mac), None) =
             (it.next(), it.next(), it.next(), it.next())
         else {
-            return false;
+            return None;
         };
-        let Ok(expiry_secs) = expiry.parse::<u64>() else {
-            return false;
-        };
+        let expiry_secs = expiry.parse::<u64>().ok()?;
         if expiry_secs <= now() {
-            return false;
+            return None;
         }
         let expected = sign(&state.key, expiry, nonce);
-        constant_time_eq(expected.as_bytes(), mac.as_bytes())
+        constant_time_eq(expected.as_bytes(), mac.as_bytes()).then_some(nonce)
     }
 
     /// A `Set-Cookie` value that clears the session.
@@ -1180,10 +1188,22 @@ mod tests {
         assert!(!auth.verify(&past));
         assert!(!auth.verify("lodestar_session=garbage"));
         assert!(!auth.verify(""));
+        // The session id is the nonce, and only a verified cookie has one.
+        let nonce = rest.split('.').next().unwrap();
+        assert_eq!(auth.session_id(&cookie), Some(nonce));
+        for bad in [
+            later.as_str(),
+            past.as_str(),
+            "lodestar_session=garbage",
+            "",
+        ] {
+            assert_eq!(auth.session_id(bad), None, "{bad}");
+        }
         let new = auth
             .change_password(IP, "correct horse battery", "a different password")
             .unwrap();
         assert!(!auth.verify(&cookie), "rotated key ends old sessions");
+        assert_eq!(auth.session_id(&cookie), None);
         assert!(auth.verify(&header(&new)));
     }
 

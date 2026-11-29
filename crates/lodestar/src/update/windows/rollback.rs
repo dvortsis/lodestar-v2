@@ -259,7 +259,7 @@ pub fn write_result(ctx: &Context, r: &MsiResult) -> Result<(), Refusal> {
 /// the copy creates the file (`create`), once it has checked and pinned
 /// staging; a check that finds no file finds no copy.
 pub fn msi_lock(ctx: &Context, create: bool) -> std::io::Result<Option<std::fs::File>> {
-    let f = std::fs::OpenOptions::new()
+    let f = layout::options()
         .read(true)
         .write(true)
         .create(create)
@@ -404,7 +404,7 @@ pub fn installing(
     from: &Version,
     to: &Version,
 ) -> Result<Journal, Refusal> {
-    let before = snapshots::list(&ctx.data_dir.join(STORE))
+    let before = store_snapshots(ctx)
         .map_err(|e| Refusal::Io(format!("listing the store's snapshots: {e}")))?;
     Ok(Journal {
         format: FORMAT,
@@ -564,7 +564,7 @@ fn plan_with_record(
     let rec = installed(ctx, running)?;
     previous_msi(ctx, &rec.from).map_err(ManualRefusal::NoPreviousVersion)?;
     if let Some(name) = &rec.snapshot {
-        let all = snapshots::list(&ctx.data_dir.join(STORE))
+        let all = store_snapshots(ctx)
             .map_err(|e| ManualRefusal::Io(format!("the store's snapshots: {e}")))?;
         if !all.iter().any(|s| &s.name == name) {
             return Err(ManualRefusal::SnapshotMissing(format!(
@@ -592,8 +592,7 @@ fn manual_snapshot(ctx: &Context, j: &Journal) -> Result<Option<String>, String>
         return Err(format!("{INSTALLED} is for another update"));
     }
     if let Some(name) = &rec.snapshot {
-        let all = snapshots::list(&ctx.data_dir.join(STORE))
-            .map_err(|e| format!("the store's snapshots: {e}"))?;
+        let all = store_snapshots(ctx).map_err(|e| format!("the store's snapshots: {e}"))?;
         if !all.iter().any(|s| &s.name == name) {
             return Err(format!("the snapshot {name} that {} took is gone", rec.to));
         }
@@ -667,7 +666,7 @@ pub fn manual_journal(
         return Err(ManualRefusal::Io("the request's id is invalid".into()));
     }
     let (plan, rec) = plan_with_record(ctx, running)?;
-    let all = snapshots::list(&ctx.data_dir.join(STORE))
+    let all = store_snapshots(ctx)
         .map_err(|e| ManualRefusal::Io(format!("the store's snapshots: {e}")))?;
     let before = all
         .into_iter()
@@ -1135,7 +1134,7 @@ fn steps(ctx: &Context, sys: &dyn System, j: &mut Journal) -> Result<(), Stop> {
             // Undone only while nothing was changed: a run that wrote the
             // marker (and the skip) and crashed before saving step 1 halts.
             manual_snapshot(ctx, j).map_err(|why| {
-                if std::fs::symlink_metadata(ctx.data_dir.join("bin").join(MARKER)).is_ok() {
+                if marker_present(ctx) {
                     Stop::Halt(why)
                 } else {
                     Stop::Undo(why)
@@ -1372,19 +1371,41 @@ fn stopped(sys: &dyn System) -> Result<(), Stop> {
         .map_err(|e| Stop::Retry(format!("disabling the service: {e}")))?;
     sys.stop_service()
         .map_err(|e| Stop::Retry(format!("the service didn't stop: {e}")))?;
-    no_service_processes(sys).map_err(Stop::Retry)
+    no_service_processes(sys).map_err(|e| Stop::Retry(e.to_string()))
+}
+
+/// Why the service's account may still run something.
+#[derive(Debug)]
+pub enum NotClear {
+    /// That many processes still run as it.
+    Running(usize),
+    /// The listing couldn't confirm which account owns some processes.
+    OwnersUnread(helper::OwnersUnread),
+    /// The processes couldn't be listed.
+    Unlisted(String),
+}
+
+impl std::fmt::Display for NotClear {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            NotClear::Running(n) => write!(f, "{n} process(es) still run as the service's account"),
+            NotClear::OwnersUnread(u) => u.fmt(f),
+            NotClear::Unlisted(e) => write!(f, "the service's processes can't be listed: {e}"),
+        }
+    }
 }
 
 /// Hardening (#640's security review): nothing may still run as the
 /// service's account once it has stopped, before SYSTEM changes the data
 /// folder or runs an installer whose custom actions walk it.
-pub fn no_service_processes(sys: &dyn System) -> Result<(), String> {
+pub fn no_service_processes(sys: &dyn System) -> Result<(), NotClear> {
     match sys.service_processes() {
         Ok(0) => Ok(()),
-        Ok(n) => Err(format!(
-            "{n} process(es) still run as the service's account"
-        )),
-        Err(e) => Err(format!("the service's processes can't be listed: {e}")),
+        Ok(n) => Err(NotClear::Running(n)),
+        Err(e) => Err(match helper::owners_unread(&e) {
+            Some(u) => NotClear::OwnersUnread(u),
+            None => NotClear::Unlisted(e.to_string()),
+        }),
     }
 }
 
@@ -1394,16 +1415,30 @@ pub fn no_service_processes(sys: &dyn System) -> Result<(), String> {
 /// just stopped may not have let go of it yet. No marker, no lock: a
 /// version installed by hand may be serving, holding it for good.
 fn remove_marker(ctx: &Context, sys: &dyn System) -> bool {
-    let marker = ctx.data_dir.join("bin").join(MARKER);
-    if std::fs::symlink_metadata(&marker).is_err() {
+    let bin = match helper::data_bin(ctx) {
+        Ok(Some(bin)) => bin,
+        // No `bin`, no marker.
+        Ok(None) => return true,
+        Err(_) => return false,
+    };
+    if !bin.exists(MARKER) {
         return true;
     }
-    if let Ok(Some(bin)) = helper::data_bin(ctx)
-        && let Ok(_lock) = helper::take_lock(sys, &bin, ctx.lock_wait)
-    {
+    if let Ok(_lock) = helper::take_lock(sys, &bin, ctx.lock_wait) {
         let _ = bin.remove(MARKER);
     }
-    std::fs::symlink_metadata(marker).is_err()
+    !bin.exists(MARKER)
+}
+
+/// Whether the marker is in `<data>\bin`, looked up beneath the pinned
+/// data folder ([`helper::data_bin`], [`layout::Bin::exists`]). A `bin` that
+/// can't be opened counts as holding it.
+fn marker_present(ctx: &Context) -> bool {
+    match helper::data_bin(ctx) {
+        Ok(Some(bin)) => bin.exists(MARKER),
+        Ok(None) => false,
+        Err(_) => true,
+    }
 }
 
 /// The MSI for `from`, found by its pins in staging's `previous\` (as the
@@ -1434,6 +1469,39 @@ fn previous_msi(ctx: &Context, from: &str) -> Result<(PathBuf, Pins), String> {
     Err(why)
 }
 
+/// A snapshot beside the store, by name: what [`store_snapshots`] lists.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct StoreSnapshot {
+    name: String,
+    kind: SnapKind,
+}
+
+/// The store's snapshots in the data folder: the entries whose names
+/// `snapshots::parse_name` takes and whose listed type is a regular file,
+/// sorted by kind, then name (version order). Only names and the listing's
+/// own entry types are read: no entry is opened or followed.
+fn store_snapshots(ctx: &Context) -> std::io::Result<Vec<StoreSnapshot>> {
+    let entries = match std::fs::read_dir(&ctx.data_dir) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        r => r?,
+    };
+    let mut out = Vec::new();
+    for entry in entries {
+        let entry = entry?;
+        let Some(name) = entry.file_name().to_str().map(str::to_string) else {
+            continue;
+        };
+        let Some(kind) = snapshots::parse_name(STEM, &name) else {
+            continue;
+        };
+        if entry.file_type().is_ok_and(|t| t.is_file()) {
+            out.push(StoreSnapshot { name, kind });
+        }
+    }
+    out.sort_by(|a, b| (a.kind, &a.name).cmp(&(b.kind, &b.name)));
+    Ok(out)
+}
+
 /// The snapshot to restore: the earliest pre-migration snapshot that
 /// wasn't there before the install (the failed version's first
 /// migration), or none when it took none (the store is kept). Chosen by
@@ -1444,7 +1512,11 @@ fn choose(ctx: &Context, before: &[String]) -> Result<Option<SnapshotRef>, Strin
     let Some(s) = earliest_new(ctx, before)? else {
         return Ok(None);
     };
-    let (sha, _) = hash(&s.path).map_err(|e| format!("{}: {e}", s.name))?;
+    // Hashed through a handle opened beneath the pinned data folder.
+    let (sha, _) = layout::pin_dir(&ctx.data_dir)
+        .and_then(|data| data.open_file(&s.name))
+        .and_then(|f| hash_file(&f))
+        .map_err(|e| format!("{}: {e}", s.name))?;
     Ok(Some(SnapshotRef {
         name: s.name,
         sha256: sha.to_hex(),
@@ -1457,9 +1529,9 @@ fn choose_name(ctx: &Context, before: &[String]) -> Result<Option<String>, Strin
 }
 
 /// The earliest pre-migration snapshot not in `before`.
-fn earliest_new(ctx: &Context, before: &[String]) -> Result<Option<snapshots::Snapshot>, String> {
-    let all = snapshots::list(&ctx.data_dir.join(STORE))
-        .map_err(|e| format!("the store's snapshots can't be listed: {e}"))?;
+fn earliest_new(ctx: &Context, before: &[String]) -> Result<Option<StoreSnapshot>, String> {
+    let all =
+        store_snapshots(ctx).map_err(|e| format!("the store's snapshots can't be listed: {e}"))?;
     Ok(all
         .into_iter()
         .filter(|s| !before.contains(&s.name))
@@ -1476,17 +1548,18 @@ fn restore(ctx: &Context, sys: &dyn System, s: &SnapshotRef) -> Result<(), Strin
     // Every change below goes beneath this pin's handle (`layout::Pin`):
     // no path through the data folder is resolved again.
     let data = layout::pin_dir(&ctx.data_dir).map_err(|e| format!("the data folder: {e}"))?;
-    let dir = data.path();
     if s.name.contains(['/', '\\']) || snapshots::parse_name(STEM, &s.name).is_none() {
         return Err("the snapshot's name isn't one beside the store".into());
     }
-    let store = dir.join(STORE);
     // Held from its hash to its rename: on Windows nobody else can write,
     // rename or delete it meanwhile.
     let snap = match data.open_held(&s.name) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             // Gone: done only if the store is that snapshot.
-            let (sha, _) = hash(&store).map_err(|e| format!("the store: {e}"))?;
+            let (sha, _) = data
+                .open_file(STORE)
+                .and_then(|f| hash_file(&f))
+                .map_err(|e| format!("the store: {e}"))?;
             return if sha.to_hex() == s.sha256 {
                 Ok(())
             } else {
@@ -1502,7 +1575,7 @@ fn restore(ctx: &Context, sys: &dyn System, s: &SnapshotRef) -> Result<(), Strin
     // A snapshot with its own journal or WAL beside it was mid-write:
     // SYSTEM never opens SQLite to settle it, so it isn't restored.
     for side in ["-wal", "-journal"] {
-        if std::fs::symlink_metadata(dir.join(format!("{}{side}", s.name))).is_ok() {
+        if data.exists(&format!("{}{side}", s.name)) {
             return Err(format!(
                 "the snapshot {} has a {side} file beside it",
                 s.name
@@ -1525,8 +1598,9 @@ fn restore(ctx: &Context, sys: &dyn System, s: &SnapshotRef) -> Result<(), Strin
         }
     }
     sys.copied("sides_removed");
-    // Still a regular file of its own, right before the rename.
-    if !std::fs::symlink_metadata(dir.join(&s.name)).is_ok_and(|m| m.is_file()) {
+    // Still a regular file of its own, right before the rename (by the
+    // held handle, which names the snapshot whatever path leads to it).
+    if !snap.file().metadata().is_ok_and(|m| m.is_file()) {
         return Err(format!("the snapshot {} isn't a regular file", s.name));
     }
     data.rename_held(&snap, &s.name, STORE)
@@ -1739,6 +1813,37 @@ mod tests {
 
     fn record(env: &Env) -> Option<Installed> {
         layout::read_json(&env.ctx.staging.dir.join(INSTALLED)).unwrap()
+    }
+
+    /// The store's snapshots are listed by name and listed type only:
+    /// regular files with a snapshot's name, in version order. A folder or
+    /// a link under such a name isn't one.
+    #[test]
+    fn snapshots_are_regular_files_listed_by_name() {
+        let env = env();
+        let data = &env.ctx.data_dir;
+        std::fs::write(data.join("lodestar.pre-v9.db"), b"nine").unwrap();
+        std::fs::write(data.join("lodestar.pre-v9.1.db"), b"nine again").unwrap();
+        std::fs::write(data.join("other.pre-v9.db"), b"not the store's").unwrap();
+        std::fs::create_dir(data.join("lodestar.pre-v10.db")).unwrap();
+        let link = data.join("lodestar.pre-v11.db");
+        #[cfg(windows)]
+        std::os::windows::fs::symlink_file(data.join(STORE), &link).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(data.join(STORE), &link).unwrap();
+        let names: Vec<String> = store_snapshots(&env.ctx)
+            .unwrap()
+            .into_iter()
+            .map(|s| s.name)
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "lodestar.pre-v5.db",
+                "lodestar.pre-v9.db",
+                "lodestar.pre-v9.1.db"
+            ]
+        );
     }
 
     #[test]

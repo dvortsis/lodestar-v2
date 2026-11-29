@@ -182,7 +182,15 @@ pub(super) struct HeldEffect {
     /// For a content list: the hashes the applied version lists and the
     /// held one doesn't.
     pub dropped: HashSet<[u8; 20]>,
+    /// A floor-marked list's held version grew past §20.13's sanity gate:
+    /// accepting it locks every new entry in the floor, so it takes the
+    /// effect warning and the password.
+    pub floor_growth: bool,
 }
+
+/// How many times bigger than the applied version a held one is before
+/// §20.13's gate holds it (the refresh's own bound).
+pub(super) const MAX_GROWTH: usize = 10;
 
 /// `None` when no version is held. Read under the store lock in apply, so
 /// a refresh since the preview can't widen what the password confirmed
@@ -203,6 +211,7 @@ pub(super) fn held_effect(store: &Store, sub: &Subscription) -> ApiResult<Option
         loosens: false,
         unblocked: 0,
         dropped: HashSet::new(),
+        floor_growth: false,
     };
     let Some(applied) = applied else {
         return Ok(Some(effect));
@@ -216,10 +225,10 @@ pub(super) fn held_effect(store: &Store, sub: &Subscription) -> ApiResult<Option
         effect.loosens = effect.unblocked > 0;
     } else {
         let new = hashes(&held);
-        effect.dropped = hashes(&applied)
-            .into_iter()
-            .filter(|h| !new.contains(h))
-            .collect();
+        let old = hashes(&applied);
+        effect.floor_growth =
+            sub.floor && !old.is_empty() && new.len() > old.len().saturating_mul(MAX_GROWTH);
+        effect.dropped = old.into_iter().filter(|h| !new.contains(h)).collect();
         effect.unblocked = effect.dropped.len();
         effect.loosens = effect.unblocked > 0;
     }
@@ -269,6 +278,19 @@ pub(super) fn floor_leaving(
         .iter()
         .filter(|h| !cs.held_without_list(h, sub.id as u32))
         .count())
+}
+
+/// The effect warning for accepting a floor-marked list's version that
+/// grew past the sanity gate.
+pub(super) fn floor_growth_warning(sub: &Subscription) -> String {
+    format!(
+        "{} is part of the locked floor, and this version grew more than {MAX_GROWTH}-fold, so \
+         Lodestar held it back. Accepting it locks every new entry in the floor: those torrents \
+         are deleted from your index at once, and you can't release them while they're on the \
+         list. A sudden jump like this can mean the publisher made a mistake or was \
+         compromised. Safer: keep the previous version until you know why it grew.",
+        sub.name
+    )
 }
 
 /// The effect warning for a subscription change that weakens filtering.

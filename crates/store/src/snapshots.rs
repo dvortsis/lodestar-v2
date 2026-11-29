@@ -1539,6 +1539,27 @@ fn purge_one(
         if let Some(live) = holds {
             carry_holds(&tx, live)?;
             carry_lists(&tx, live)?;
+            // The copy now holds the live core's switches, signatures and
+            // floor lists, which its torrents weren't judged by: its core
+            // re-judge is due from the start, and its floor lists'
+            // generation moves past both stores', so no connection's copy
+            // of them is taken for current.
+            crate::filter::core_due_from_start(&tx)?;
+            let generation = |c: &Connection| -> rusqlite::Result<i64> {
+                Ok(c.query_row(
+                    "SELECT value FROM settings WHERE key = ?1",
+                    [crate::LISTS_GEN_KEY],
+                    |r| r.get(0),
+                )
+                .optional()?
+                .unwrap_or(0))
+            };
+            let next = generation(&tx)?.max(generation(live)?) + 1;
+            tx.execute(
+                "INSERT INTO settings (key, value) VALUES (?1, ?2)
+                 ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+                params![crate::LISTS_GEN_KEY, next],
+            )?;
         }
         let mut quarantine = 0;
         if plan.filter {
@@ -2652,8 +2673,10 @@ mod tests {
     }
 
     /// A rollback keeps the copy's own core marker, never the store's: the
-    /// restored torrents were judged by the core the copy records, so
-    /// they're judged again if that one is older.
+    /// restored torrents were judged by the core the copy records. They're
+    /// judged again from the start all the same, since the copy now holds
+    /// the store's core (switches, signatures, floor lists), and the floor
+    /// lists' generation moves past both stores'.
     #[test]
     fn a_rollback_keeps_the_copys_core_marker() {
         let dir = tempfile::tempdir().unwrap();
@@ -2664,16 +2687,30 @@ mod tests {
         };
         store.set_core_rejudge(9, &pass).unwrap();
         store.finish_core_rejudge(9).unwrap();
+        store.add_cs_sig(77, T).unwrap();
+        store
+            .connection()
+            .execute(
+                "INSERT INTO settings (key, value) VALUES (?1, 4)",
+                [crate::LISTS_GEN_KEY],
+            )
+            .unwrap();
         let copy = dir.path().join("marker.tmp");
         drop(fixture(&copy, Plan::KNOWN_THROUGH));
         purge_for_restore(store.connection(), &copy, T + 2 * DAY).unwrap();
-        assert_eq!(
+        let get = |key: &str| {
             rows(
                 &copy,
-                "SELECT key FROM settings WHERE key LIKE 'filter.core.%'"
-            ),
-            Vec::<String>::new()
-        );
+                &format!("SELECT value FROM settings WHERE key = '{key}'"),
+            )
+        };
+        assert_eq!(get(crate::CORE_JUDGED_KEY), Vec::<String>::new());
+        assert_eq!(get(crate::CORE_SEEN_KEY), Vec::<String>::new());
+        // Due from the start, at the copy's own version (none: 1).
+        assert_eq!(get(crate::CORE_PASS_KEY), ["1"]);
+        assert_eq!(get(crate::CORE_AFTER_KEY), ["0"]);
+        assert_eq!(rows(&copy, "SELECT sig FROM cs_sigs"), ["77"]);
+        assert_eq!(get(crate::LISTS_GEN_KEY), ["5"]);
     }
 
     /// Every table's rows, for comparing a copy's holds.
@@ -3016,7 +3053,11 @@ mod tests {
                     &copy,
                     "SELECT key, value FROM settings WHERE key LIKE 'floor.%' ORDER BY key"
                 ),
-                ["floor.pending:list:1 h23", "floor.pending:list:3 h21"],
+                [
+                    "floor.lists.gen 1",
+                    "floor.pending:list:1 h23",
+                    "floor.pending:list:3 h21"
+                ],
                 "v{version}"
             );
         }
@@ -3783,8 +3824,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (mut store, db) = live(dir.path());
         let marker = "reported-after-import-marker-a61c";
-        insert_torrent(store.connection(), 1, [7; 20], marker);
         store.add_cs_hashes(&[[7; 20]], 2, T - 30 * DAY).unwrap();
+        // Stored behind the floor's back.
+        insert_torrent(store.connection(), 1, [7; 20], marker);
         let snap = take(&store, &db, 10, T);
         // Purged once with nothing to do, so the next pass is incremental.
         assert_eq!(store.purge_snapshots(T + DAY, 0), PurgeReport::default());
