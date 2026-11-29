@@ -582,24 +582,31 @@ fn swapped(sys: &dyn Sys, bin: &Bin, db: &Path, mut j: Journal) -> Start {
 /// is it, the rest of step 4 at once). Only at a start, before anything
 /// opens the store.
 ///
-/// The store's step is chosen here first ([`choose`]: scrubbed against
-/// the store, then hashed) and recorded with the state, so the version
-/// that restores it renames the recorded snapshot once its hash matches
-/// ([`restore_store`]). One that can't be chosen refuses the start: the
-/// programs stay as they are and the next start tries again.
+/// The journal records `RollingBack` first, so nothing else opens the
+/// store while its step is chosen ([`choose`]: scrubbed against the
+/// store, then hashed), and every later start carries on in
+/// [`rolling_back`] (this is logged once). The step is then recorded, so
+/// the version that restores it renames the recorded snapshot once its
+/// hash matches ([`restore_store`]). One that can't be chosen refuses the
+/// start: the programs stay as they are and the next start tries again.
 fn roll_back(sys: &dyn Sys, bin: &Bin, db: &Path, mut j: Journal, why: &'static str) -> Start {
     // Spent attempts: [`failed`] logged the check that failed.
     if j.attempts != SPENT {
         log_event!(UPDATE_PROBATION_FAILED, check = why);
-    }
-    if !chosen(db, &mut j) {
-        return Start::Refuse;
     }
     j.state = State::RollingBack;
     if write(bin, &j).is_err() {
         // Still `Swapped` on disk: the files are left, and the next start
         // tries again.
         return Start::Normal;
+    }
+    if !chosen(db, &mut j) {
+        return Start::Refuse;
+    }
+    if write(bin, &j).is_err() {
+        // `RollingBack` without the step: the next start chooses again,
+        // and until then nothing opens the store.
+        return Start::Refuse;
     }
     match files_back(sys, bin, &j) {
         Ok(moved) => relaunch_if(moved, &sys.version(), &j.from),
@@ -1178,19 +1185,31 @@ impl Sys for System {
 /// or store yet. The caller then exits with `EXIT_RELAUNCHED`.
 #[cfg(windows)]
 pub fn relaunch_now(program: &Path) -> io::Result<()> {
-    use crate::windows::relaunch;
     use std::io::Write;
-    let token = relaunch::token();
-    let mut child = relaunch::command(program, std::env::args_os().skip(1), &token).spawn()?;
+    let (mut command, token) = relaunch_command(program);
+    let mut child = command.spawn()?;
     let mut stdin = child
         .stdin
         .take()
         .ok_or_else(|| io::Error::other("no pipe to the new copy"))?;
     stdin.write_all(format!("{token}\n").as_bytes())?;
     stdin.flush()?;
-    // End of file: the new copy needn't wait for this process to exit.
+    // End of file now: the new copy's hand-over doesn't wait on the pipe;
+    // its watch on this process (named in the token) does the waiting.
     drop(stdin);
     Ok(())
+}
+
+/// The new copy's command and its hand-over token. The token names this
+/// process, so the copy's start (`windows::relaunch::wait_if_successor`,
+/// first thing in `main`) waits for this process to exit before anything
+/// it does in the data folder.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn relaunch_command(program: &Path) -> (std::process::Command, String) {
+    use crate::windows::relaunch;
+    let token = relaunch::token();
+    let command = relaunch::command(program, std::env::args_os().skip(1), &token);
+    (command, token)
 }
 
 /// What the self-test probes (`Services::portable_probe`): as the Unix
@@ -1896,6 +1915,79 @@ mod tests {
         f
     }
 
+    /// The relaunched copy is handed a token naming this process, which
+    /// its start waits on before touching the data folder.
+    #[test]
+    fn the_relaunched_copy_waits_for_this_process() {
+        let (command, token) = relaunch_command(Path::new("lodestar.exe"));
+        assert_eq!(
+            crate::system::restart::predecessor_pid(&token),
+            Some(std::process::id())
+        );
+        let marker = std::ffi::OsStr::new(crate::windows::relaunch::MARKER);
+        assert!(
+            command
+                .get_envs()
+                .any(|(k, v)| k == marker && v == Some(std::ffi::OsStr::new(&token)))
+        );
+    }
+
+    /// A refused scrub leaves the journal at `RollingBack`, so the store
+    /// isn't opened by anything that checks for a rollback, and every
+    /// later start carries on rolling back (counting nothing again) until
+    /// the snapshot can be chosen.
+    #[test]
+    fn a_refused_scrub_keeps_rolling_back() {
+        let f = Fake::new();
+        f.install().unwrap();
+        f.run_as("0.5.5");
+        at_start(&f, &f.data(), &f.db());
+        f.migrate();
+        let snap = f.data().join("lodestar.pre-v5.db");
+        let good = std::fs::read(&snap).unwrap();
+        let conn = lodestar_store::rusqlite::Connection::open(&snap).unwrap();
+        conn.execute_batch("DROP TABLE quarantine;").unwrap();
+        drop(conn);
+        assert!(failed(&f, &f.data(), "/healthz"));
+        for _ in 0..3 {
+            assert_eq!(at_start(&f, &f.data(), &f.db()), Start::Refuse);
+            let j = f.journal().unwrap();
+            assert_eq!(
+                (j.state, j.restore, j.attempts),
+                (State::RollingBack, None, SPENT)
+            );
+            assert!(rollback_under_way(&f.data()).unwrap());
+            assert_eq!(f.program_bytes().as_deref(), Some(NEW));
+        }
+        // Once it can be chosen, the rollback finishes.
+        std::fs::write(&snap, good).unwrap();
+        assert_eq!(at_start(&f, &f.data(), &f.db()), Start::Relaunch);
+        f.run_as("0.5.4");
+        assert_eq!(at_start(&f, &f.data(), &f.db()), Start::Normal);
+        assert_eq!(label(&f.db()), "store at v4");
+        assert!(f.journal().is_none());
+    }
+
+    /// The old version finding `lodestar.exe` changed mid-rollback keeps
+    /// running as it is and leaves the journal for the next start; once
+    /// the old program is back in place, that start finishes the rollback.
+    #[test]
+    fn a_changed_program_during_the_rollback_heals_at_a_later_start() {
+        let f = migrated_twice();
+        std::fs::write(f.program(), b"another program").unwrap();
+        assert_eq!(at_start(&f, &f.data(), &f.db()), Start::Normal);
+        let j = f.journal().unwrap();
+        assert_eq!(
+            (j.state, j.restore, j.attempts),
+            (State::Swapped, None, SPENT)
+        );
+        std::fs::write(f.program(), OLD).unwrap();
+        assert_eq!(at_start(&f, &f.data(), &f.db()), Start::Normal);
+        assert_eq!(label(&f.db()), "store at v4");
+        assert!(f.journal().is_none());
+        assert_eq!(f.program_bytes().as_deref(), Some(OLD));
+    }
+
     #[test]
     fn a_crash_during_the_restore_never_restores_another_snapshot() {
         // After the rename, before the journal goes.
@@ -1993,7 +2085,7 @@ mod tests {
         assert!(snap.exists());
         assert_eq!(f.program_bytes().as_deref(), Some(NEW));
         let j = f.journal().unwrap();
-        assert_eq!((j.state, j.restore), (State::Swapped, None));
+        assert_eq!((j.state, j.restore), (State::RollingBack, None));
     }
 
     #[test]
