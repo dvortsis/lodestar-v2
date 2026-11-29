@@ -38,7 +38,9 @@
 //!      `skipped`;
 //!   2. the snapshot to restore chosen by name alone: the earliest
 //!      pre-migration snapshot the failed version took (one not there
-//!      before the install); its SHA-256 recorded. SYSTEM never opens the
+//!      before the install); the service, started for that alone under its
+//!      own account, scrubs it against the store, then is disabled and
+//!      stopped again; its SHA-256 recorded. SYSTEM never opens the
 //!      store;
 //!   3. **the store first:** the snapshot renamed over `lodestar.db` (its
 //!      `-wal`, `-shm` and `-journal` removed) beneath the pinned data
@@ -71,6 +73,7 @@
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use lodestar_store::snapshots::{self, Kind as SnapKind};
 use lodestar_update::Sha256;
@@ -90,8 +93,8 @@ pub const MARKER: &str = "rollback.json";
 const FORMAT: u32 = 1;
 /// The store, in the data folder (the default `Config::db_path`), and the
 /// stem its snapshots are named by.
-const STORE: &str = "lodestar.db";
-const STEM: &str = "lodestar";
+pub(crate) const STORE: &str = "lodestar.db";
+pub(crate) const STEM: &str = "lodestar";
 /// The reinstall's own log, so the failed install's stays.
 const ROLLBACK_LOG: &str = "msiexec-rollback.log";
 
@@ -872,6 +875,7 @@ pub fn resume(
 }
 
 /// Why the rollback stopped.
+#[derive(Debug)]
 enum Stop {
     /// For the next run to retry; the service stays disabled.
     Retry(String),
@@ -1165,7 +1169,7 @@ fn steps(ctx: &Context, sys: &dyn System, j: &mut Journal) -> Result<(), Stop> {
         save(j, &snapshot, done)?;
     }
     if done < 2 {
-        snapshot = halt_on(choose(ctx, &j.snapshots_before))?;
+        snapshot = choose(ctx, sys, &j.snapshots_before)?;
         if is_manual(j) {
             // Exactly the recorded one, or the store would be kept (or the
             // wrong one restored) under a version that can't read it.
@@ -1508,19 +1512,97 @@ fn store_snapshots(ctx: &Context) -> std::io::Result<Vec<StoreSnapshot>> {
 /// name alone: SYSTEM never opens the store, and a planted one gains
 /// nothing (the service account can write the store itself, and the old
 /// version checks it when it opens it).
-fn choose(ctx: &Context, before: &[String]) -> Result<Option<SnapshotRef>, String> {
-    let Some(s) = earliest_new(ctx, before)? else {
+///
+/// Before it's hashed, the service scrubs it against the store, under its
+/// own account ([`scrub_as_service`]): SYSTEM still never opens either.
+fn choose(ctx: &Context, sys: &dyn System, before: &[String]) -> Result<Option<SnapshotRef>, Stop> {
+    let Some(s) = halt_on(earliest_new(ctx, before))? else {
         return Ok(None);
     };
+    scrub_as_service(ctx, sys, &s.name)?;
     // Hashed through a handle opened beneath the pinned data folder.
     let (sha, _) = layout::pin_dir(&ctx.data_dir)
         .and_then(|data| data.open_file(&s.name))
         .and_then(|f| hash_file(&f))
-        .map_err(|e| format!("{}: {e}", s.name))?;
+        .map_err(|e| Stop::Halt(format!("{}: {e}", s.name)))?;
     Ok(Some(SnapshotRef {
         name: s.name,
         sha256: sha.to_hex(),
     }))
+}
+
+/// How long the service's scrub may take: purging a large store is slow,
+/// which a one-off rollback can afford.
+const SCRUB_WAIT: Duration = Duration::from_secs(60 * 60);
+
+/// `snapshot` scrubbed against the store by the service, started for that
+/// alone under its own account ([`System::scrub_snapshot`],
+/// `windows::service::scrub_start`). The start type is manual only for
+/// that start: after it the service is disabled and stopped again, with
+/// nothing left running as its account.
+///
+/// Done only when the service left `windows::service::SCRUB_RESULT` with
+/// this snapshot's name and this start's fresh nonce: the file is removed
+/// before the start and after it's read, so an earlier run's never counts.
+/// A scrub that didn't finish, or didn't within [`SCRUB_WAIT`], halts:
+/// the snapshot isn't restored and the store stays as it is. The halt
+/// disables and stops the service too, so it does even when this stop
+/// didn't work.
+fn scrub_as_service(ctx: &Context, sys: &dyn System, snapshot: &str) -> Result<(), Stop> {
+    use crate::windows::service::{SCRUB_RESULT, ScrubResult};
+    let bin = halt_on(
+        helper::data_bin(ctx)
+            .map_err(|e| format!("bin: {e}"))
+            .and_then(|b| b.ok_or_else(|| "bin is missing".to_string())),
+    )?;
+    let clear = || {
+        bin.remove(SCRUB_RESULT)
+            .map_err(|e| format!("removing {SCRUB_RESULT}: {e}"))
+    };
+    // A scrub an earlier run started (it crashed meanwhile) is stopped
+    // first, so this start isn't refused as already running.
+    stopped(sys)?;
+    halt_on(clear())?;
+    let nonce = halt_on(scrub_nonce())?;
+    let ran = sys
+        .set_start(Start::Manual)
+        .map_err(|e| format!("allowing the service's start: {e}"))
+        .and_then(|()| sys.scrub_snapshot(&ctx.data_dir, snapshot, &nonce, SCRUB_WAIT));
+    let stop = stopped(sys);
+    let finished = ran.and_then(|()| {
+        let found = bin
+            .read::<ScrubResult>(SCRUB_RESULT)
+            .map_err(|e| format!("reading {SCRUB_RESULT}: {e}"))?;
+        clear()?;
+        let want = ScrubResult {
+            snapshot: snapshot.to_string(),
+            nonce: nonce.clone(),
+        };
+        if found.as_ref() == Some(&want) {
+            Ok(())
+        } else {
+            Err("it stopped without finishing; the reason is in the service's start log".into())
+        }
+    });
+    if let Err(why) = finished {
+        return Err(Stop::Halt(format!(
+            "the service couldn't check the snapshot {snapshot} against the store: {why}"
+        )));
+    }
+    if stop.is_err() {
+        // Retried by the next run; disabled meanwhile, whichever part of
+        // the stop failed.
+        let _ = sys.set_start(Start::Disabled);
+    }
+    stop
+}
+
+/// A scrub start's nonce: 32 lowercase hex digits
+/// (`windows::service::is_nonce`).
+fn scrub_nonce() -> Result<String, String> {
+    let mut b = [0u8; 16];
+    getrandom::fill(&mut b).map_err(|_| "no randomness for the scrub's nonce".to_string())?;
+    Ok(b.iter().map(|x| format!("{x:02x}")).collect())
 }
 
 /// [`choose`]'s snapshot, by name only (nothing hashed).
@@ -1662,6 +1744,7 @@ mod tests {
     use crate::update::layout::Bin;
 
     use super::*;
+    use crate::update::restore_scrub::fixture::{Holds, change_live, seed};
     use crate::update::windows::msi::Staging;
 
     const OLD_MSI: &[u8] = b"the 0.6.0 msi";
@@ -1669,10 +1752,34 @@ mod tests {
     /// A request id, as the helper's requests have (`msi::valid_id`).
     const ID: &str = "0123456789abcdef";
 
+    /// What the service's scrub start does in a [`Fake`].
+    enum Scrub {
+        /// Finishes without touching the snapshot (the tests' stores
+        /// aren't databases), leaving the result as the service would.
+        Pass,
+        /// Scrubs for real, as the service would.
+        Real,
+        /// Stops without finishing.
+        Fail,
+        /// Leaves a result from another start (another nonce).
+        Stale,
+        /// Leaves a result with this start's nonce for another snapshot.
+        OtherSnapshot,
+        /// Doesn't stop within its wait.
+        Late,
+        /// Doesn't stop within its wait, and won't stop when asked.
+        Stuck,
+        /// Finishes, then won't stop when asked.
+        DoneStuck,
+    }
+
     /// A Windows that does what it's asked: every call is recorded.
     struct Fake {
         start: Start,
         unhealthy: bool,
+        scrub: Scrub,
+        /// The service is running (only a late scrub's start leaves it so).
+        running: Mutex<bool>,
         calls: Mutex<Vec<String>>,
     }
 
@@ -1681,6 +1788,8 @@ mod tests {
             Fake {
                 start,
                 unhealthy: false,
+                scrub: Scrub::Pass,
+                running: Mutex::new(false),
                 calls: Mutex::new(Vec::new()),
             }
         }
@@ -1704,10 +1813,55 @@ mod tests {
         }
         fn stop_service(&self) -> io::Result<()> {
             self.note("stop");
+            if matches!(self.scrub, Scrub::Stuck | Scrub::DoneStuck)
+                && *self.running.lock().unwrap()
+            {
+                return Err(io::Error::other("the service didn't stop"));
+            }
+            *self.running.lock().unwrap() = false;
             Ok(())
         }
         fn start_service(&self) {
             self.note("start");
+        }
+        fn scrub_snapshot(
+            &self,
+            data: &Path,
+            snapshot: &str,
+            nonce: &str,
+            _: Duration,
+        ) -> Result<(), String> {
+            use crate::windows::service::{SCRUB_RESULT, ScrubResult};
+            self.note(format!("scrub {snapshot}"));
+            let leave_for = |snapshot: &str, nonce: &str| {
+                let result = ScrubResult {
+                    snapshot: snapshot.into(),
+                    nonce: nonce.into(),
+                };
+                Bin::open(data)
+                    .unwrap()
+                    .write(SCRUB_RESULT, &result)
+                    .unwrap();
+            };
+            let leave = |nonce: &str| leave_for(snapshot, nonce);
+            match self.scrub {
+                Scrub::Pass => leave(nonce),
+                Scrub::DoneStuck => {
+                    leave(nonce);
+                    *self.running.lock().unwrap() = true;
+                }
+                Scrub::Real => {
+                    let _ = crate::windows::service::scrub_start(data, snapshot, nonce);
+                }
+                Scrub::Fail => {}
+                Scrub::Stale => leave("ffffffffffffffffffffffffffffffff"),
+                Scrub::OtherSnapshot => leave_for("lodestar.pre-v9.db", nonce),
+                Scrub::Late | Scrub::Stuck => {
+                    *self.running.lock().unwrap() = true;
+                    return Err("it didn't finish within 60 minutes".into());
+                }
+            }
+            Ok(())
         }
         fn msiexec(&self, _: &[OsString]) -> io::Result<i32> {
             unreachable!("msiexec runs through run_msiexec")
@@ -1874,7 +2028,10 @@ mod tests {
         let plan = manual_plan(&env.ctx, &v("0.7.0")).unwrap();
         assert_eq!(plan.snapshot, None);
         let j = manual_journal(&env.ctx, &v("0.7.0"), ID).unwrap();
-        assert_eq!(choose(&env.ctx, &j.snapshots_before).unwrap(), None);
+        assert_eq!(
+            choose(&env.ctx, &Fake::new(Start::Auto), &j.snapshots_before).unwrap(),
+            None
+        );
     }
 
     #[test]
@@ -1984,7 +2141,9 @@ mod tests {
         assert!(is_manual(&j));
         assert_eq!(j.id, "manual-0123456789abcdef");
         assert_eq!((j.from.as_str(), j.to.as_str()), ("0.6.0", "0.7.0"));
-        let chosen = choose(&env.ctx, &j.snapshots_before).unwrap().unwrap();
+        let chosen = choose(&env.ctx, &Fake::new(Start::Auto), &j.snapshots_before)
+            .unwrap()
+            .unwrap();
         assert_eq!(chosen.name, SNAP);
         let long = "a".repeat(65);
         for bad in [
@@ -2204,7 +2363,7 @@ mod tests {
             let env = env();
             installed_and_passed(&env);
             let mut j = manual_journal(&env.ctx, &v("0.7.0"), ID).unwrap();
-            let snap = choose(&env.ctx, &j.snapshots_before).unwrap();
+            let snap = choose(&env.ctx, &Fake::new(Start::Auto), &j.snapshots_before).unwrap();
             assert_eq!(snap.as_ref().map(|s| s.name.as_str()), Some(SNAP));
             j.touched = true;
             j.state = State::RollingBack {
@@ -2312,6 +2471,185 @@ mod tests {
         assert!(record(env).is_none());
         std::fs::remove_file(&data).unwrap();
         std::fs::rename(&aside, &data).unwrap();
+    }
+
+    /// 0.7.0 installed from 0.6.0 over real stores: `SNAP` taken before
+    /// its migration, then the store changed (a deletion and every kind of
+    /// hold). The journal, and what the store holds then.
+    fn installed_over_real_stores(env: &Env) -> (Journal, Holds) {
+        let j = installing(&env.ctx, "0123abcd", &v("0.6.0"), &v("0.7.0")).unwrap();
+        write(&env.ctx, &j).unwrap();
+        let data = &env.ctx.data_dir;
+        let store = data.join(STORE);
+        std::fs::remove_file(&store).unwrap();
+        drop(lodestar_store::Store::open(&store, lodestar_store::StoreConfig::default()).unwrap());
+        seed(&store);
+        let conn = lodestar_store::rusqlite::Connection::open(&store).unwrap();
+        conn.execute("VACUUM INTO ?1", [data.join(SNAP).to_str().unwrap()])
+            .unwrap();
+        drop(conn);
+        let now = crate::cli::util::unix_now();
+        change_live(&store, now);
+        let conn = lodestar_store::rusqlite::Connection::open(&store).unwrap();
+        conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")
+            .unwrap();
+        drop(conn);
+        (j, Holds::read(&store, now))
+    }
+
+    /// The store an MSI rollback restores keeps every deletion and hold
+    /// the store had, after a failed probation and after a manual Roll
+    /// back alike: the service scrubbed the snapshot first.
+    #[test]
+    fn the_restored_store_keeps_every_deletion_and_hold() {
+        for manual_rollback in [false, true] {
+            let env = env();
+            let (j, holds) = installed_over_real_stores(&env);
+            let fake = Fake {
+                unhealthy: !manual_rollback,
+                scrub: Scrub::Real,
+                ..Fake::new(Start::Auto)
+            };
+            let out = probation(&env.ctx, &fake, j, false);
+            let out = if manual_rollback {
+                assert!(matches!(out, Outcome::Installed { .. }), "{out:?}");
+                manual(&env.ctx, &fake, &v("0.7.0"), ID).unwrap()
+            } else {
+                out
+            };
+            assert!(matches!(out, Outcome::RolledBack { .. }), "{out:?}");
+            assert!(!env.ctx.data_dir.join(SNAP).exists());
+            holds.assert_in(&env.ctx.data_dir.join(STORE));
+            let calls = fake.calls();
+            assert!(calls.contains(&format!("scrub {SNAP}")), "{calls:?}");
+        }
+    }
+
+    /// The service starts only for the scrub, and is disabled and stopped
+    /// again on every path: finished, failed, finished by another start,
+    /// finished for another snapshot, past its wait, and past its wait
+    /// without stopping. A scrub that
+    /// didn't finish halts with the snapshot and the store as they were,
+    /// the service disabled, and the steps to recover.
+    #[test]
+    fn the_scrub_leaves_the_service_disabled_on_every_path() {
+        use crate::windows::service::SCRUB_RESULT;
+        for scrub in [
+            Scrub::Pass,
+            Scrub::Fail,
+            Scrub::Stale,
+            Scrub::OtherSnapshot,
+            Scrub::Late,
+            Scrub::Stuck,
+        ] {
+            let done = matches!(scrub, Scrub::Pass);
+            let env = env();
+            installed_and_passed(&env);
+            // A result an earlier run left never counts.
+            Bin::open(&env.ctx.data_dir)
+                .unwrap()
+                .write(
+                    SCRUB_RESULT,
+                    &crate::windows::service::ScrubResult {
+                        snapshot: SNAP.into(),
+                        nonce: "0".repeat(32),
+                    },
+                )
+                .unwrap();
+            let fake = Fake {
+                scrub,
+                ..Fake::new(Start::Auto)
+            };
+            let out = manual(&env.ctx, &fake, &v("0.7.0"), ID).unwrap();
+            let calls = fake.calls();
+            let at = calls.iter().position(|c| c == "set_start Manual").unwrap();
+            assert_eq!(
+                calls[at + 1..at + 4],
+                [
+                    format!("scrub {SNAP}"),
+                    "set_start Disabled".into(),
+                    "stop".into()
+                ],
+                "{calls:?}"
+            );
+            // Manual for that start alone (the start type found was Auto).
+            assert_eq!(
+                calls.iter().filter(|c| *c == "set_start Manual").count(),
+                1,
+                "{calls:?}"
+            );
+            assert!(
+                !env.ctx.data_dir.join("bin").join(SCRUB_RESULT).exists(),
+                "{calls:?}"
+            );
+            let store = std::fs::read(env.ctx.data_dir.join(STORE)).unwrap();
+            if done {
+                assert!(matches!(out, Outcome::RolledBack { .. }), "{out:?}");
+                assert_eq!(store, b"old store");
+                continue;
+            }
+            let Outcome::RollbackHalted { why, recovery } = out else {
+                panic!("{out:?}");
+            };
+            assert!(why.contains("couldn't check the snapshot"), "{why}");
+            assert!(
+                recovery.contains("To recover, an administrator"),
+                "{recovery}"
+            );
+            assert_eq!(store, b"new store");
+            assert!(env.ctx.data_dir.join(SNAP).exists());
+            assert!(env.ctx.data_dir.join("bin").join(MARKER).exists());
+            assert_eq!(
+                calls.iter().rfind(|c| c.starts_with("set_start")).unwrap(),
+                "set_start Disabled"
+            );
+            assert!(!calls[at + 1..].contains(&"start".to_string()), "{calls:?}");
+            let events: Vec<_> = calls.iter().filter(|c| c.starts_with("event")).collect();
+            assert!(
+                events.len() == 1 && events[0].contains("To recover, an administrator"),
+                "{events:?}"
+            );
+            assert!(matches!(
+                read(&env.ctx).unwrap().unwrap().state,
+                State::Halted { .. }
+            ));
+        }
+    }
+
+    /// A scrub that finished but whose service won't stop afterwards is
+    /// retried by the next run, with the service disabled meanwhile.
+    #[test]
+    fn a_finished_scrub_that_wont_stop_is_retried_disabled() {
+        let env = env();
+        installed_and_passed(&env);
+        let fake = Fake {
+            scrub: Scrub::DoneStuck,
+            ..Fake::new(Start::Auto)
+        };
+        let out = manual(&env.ctx, &fake, &v("0.7.0"), ID).unwrap();
+        assert!(matches!(out, Outcome::RollbackPending { .. }), "{out:?}");
+        let calls = fake.calls();
+        assert_eq!(
+            calls.iter().rfind(|c| c.starts_with("set_start")).unwrap(),
+            "set_start Disabled",
+            "{calls:?}"
+        );
+        assert_eq!(
+            std::fs::read(env.ctx.data_dir.join(STORE)).unwrap(),
+            b"new store"
+        );
+        assert!(env.ctx.data_dir.join(SNAP).exists());
+        // The next run stops the service before it starts it again.
+        let fake = Fake::new(Start::Auto);
+        let out = resume(&env.ctx, &fake, &v("0.7.0")).unwrap().unwrap();
+        assert!(matches!(out, Outcome::RolledBack { .. }), "{out:?}");
+        let calls = fake.calls();
+        let at = calls.iter().position(|c| c == "set_start Manual").unwrap();
+        assert_eq!(
+            calls[at - 2..at],
+            ["set_start Disabled", "stop"],
+            "{calls:?}"
+        );
     }
 
     #[test]

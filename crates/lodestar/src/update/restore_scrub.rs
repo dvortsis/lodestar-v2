@@ -1,0 +1,411 @@
+//! The one step every update rollback runs on the snapshot it restores,
+//! before the snapshot is hashed and renamed over the store: [`scrub`].
+//! Each path calls it from the code that hashes the snapshot, so no path
+//! can rename one that wasn't scrubbed:
+//!
+//! - Unix: the rollback journal's choice of snapshot (`journal`), which
+//!   the probation rollback and a manual Roll back both take;
+//! - Windows, portable build: the rollback's choice in `windows::portable`;
+//! - Windows, MSI: the update helper has the service run it under its
+//!   own account (`windows::rollback`, `windows::service::scrub_start`),
+//!   never as SYSTEM.
+//!
+//! The scrub is `lodestar rollback`'s: [`snapshots::purge_for_restore`]
+//! against the live store, read-only. The restored store keeps every
+//! deletion, hold and purge the store it replaces recorded. A scrub that
+//! fails refuses the snapshot: the caller keeps the live store.
+
+use std::fs;
+use std::path::Path;
+use std::time::SystemTime;
+
+use lodestar_store::rusqlite::{Connection, OpenFlags, OptionalExtension};
+use lodestar_store::snapshots;
+
+use crate::cli::util;
+
+/// Scrubs `snapshot` in place against the live store at `live_db`, so it
+/// can be restored over it. `now` is the clock the purge's expiries use.
+///
+/// In order: the live store must be a regular file (without it there is
+/// nothing to carry, so nothing is restored); the snapshot's hot-column
+/// stamp is cleared, since the purge changes its torrents; the purge runs
+/// and the snapshot is fsynced. Its modification time is put back either
+/// way, so a scrub that's previewed or refused doesn't move its expiry
+/// (a refused one may still have had its stamp cleared, which only means
+/// a rebuild if it's ever restored).
+///
+/// A copy without hold tables is refused when the live store has them:
+/// the holds couldn't be carried into it.
+pub fn scrub(live_db: &Path, snapshot: &Path, now: i64) -> Result<(), String> {
+    if !fs::symlink_metadata(live_db).is_ok_and(|m| m.is_file()) {
+        return Err(format!(
+            "the store {} isn't there to check the snapshot against",
+            live_db.display()
+        ));
+    }
+    if !fs::symlink_metadata(snapshot).is_ok_and(|m| m.is_file()) {
+        return Err(format!("{} isn't a regular file", snapshot.display()));
+    }
+    let modified = fs::metadata(snapshot).and_then(|m| m.modified()).ok();
+    let result = scrub_inner(live_db, snapshot, now);
+    let kept = modified.map_or(Ok(()), |at| set_modified(snapshot, at));
+    result?;
+    kept.map_err(|e| {
+        format!(
+            "putting back the modification time of {}: {e}",
+            snapshot.display()
+        )
+    })
+}
+
+fn scrub_inner(live_db: &Path, snapshot: &Path, now: i64) -> Result<(), String> {
+    let live = util::open_read_only(live_db).map_err(|e| e.to_string())?;
+    {
+        let copy = Connection::open_with_flags(
+            snapshot,
+            OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )
+        .map_err(|e| format!("opening {}: {e}", snapshot.display()))?;
+        let holds = |c: &Connection| has_table(c, "cs_hashes");
+        if holds(&live)? && !holds(&copy)? {
+            return Err(format!(
+                "{} is too old to keep the store's holds",
+                snapshot.display()
+            ));
+        }
+        lodestar_pipeline::invalidate_hot(&copy)
+            .map_err(|e| format!("marking the hot-column snapshot stale: {e}"))?;
+        copy.close()
+            .map_err(|(_, e)| format!("closing {}: {e}", snapshot.display()))?;
+    }
+    match snapshots::purge_for_restore(&live, snapshot, now) {
+        Ok(Some(_)) => {}
+        Ok(None) => {
+            return Err(format!(
+                "this version can't remove deleted torrents from {}",
+                snapshot.display()
+            ));
+        }
+        Err(e) => {
+            return Err(format!(
+                "removing deleted torrents from {}: {e}",
+                snapshot.display()
+            ));
+        }
+    }
+    super::layout::options()
+        .write(true)
+        .open(snapshot)
+        .and_then(|f| f.sync_all())
+        .map_err(|e| format!("syncing {}: {e}", snapshot.display()))
+}
+
+fn has_table(conn: &Connection, name: &str) -> Result<bool, String> {
+    conn.query_row(
+        "SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = ?1",
+        [name],
+        |_| Ok(()),
+    )
+    .optional()
+    .map(|r| r.is_some())
+    .map_err(|e| e.to_string())
+}
+
+fn set_modified(path: &Path, at: SystemTime) -> std::io::Result<()> {
+    super::layout::options()
+        .write(true)
+        .open(path)?
+        .set_modified(at)
+}
+
+/// What the tests of every rollback path check: the live store's
+/// deletions and holds, read before the rollback, are all in the store
+/// it restores.
+#[cfg(test)]
+pub(crate) mod fixture {
+    use std::collections::BTreeSet;
+    use std::path::Path;
+
+    use lodestar_store::Store;
+    use lodestar_store::rusqlite::{Connection, params};
+
+    /// Torrents both stores hold before the live store changes.
+    const SHARED: [[u8; 20]; 2] = [[0xa1; 20], [0xa2; 20]];
+
+    /// Adds [`SHARED`]'s torrents to a store file, as they were before
+    /// the snapshot was taken.
+    pub fn seed(db: &Path) {
+        let conn = Connection::open(db).unwrap();
+        for (i, h) in SHARED.iter().enumerate() {
+            conn.execute(
+                "INSERT INTO torrents (id, info_hash, name, size, piece_len, piece_count,
+                     file_count, info_size, flags, discovered_at, metadata_at, last_seen_at)
+                 VALUES (?1, ?2, ?3, 0, 0, 0, 0, 0, 0, 0, 0, 0)",
+                params![1000 + i as i64, &h[..], format!("shared {i}")],
+            )
+            .unwrap();
+        }
+        // A core rule switched off when the snapshot was taken.
+        conn.execute(
+            "INSERT INTO core_membership (rule, enabled) VALUES ('CS-5', 0)
+             ON CONFLICT (rule) DO UPDATE SET enabled = 0",
+            [],
+        )
+        .unwrap();
+    }
+
+    /// The live store's changes since the snapshot: a deletion and one of
+    /// each kind of hold, at `now`.
+    pub fn change_live(db: &Path, now: i64) {
+        let mut store = Store::open(db, lodestar_store::StoreConfig::default()).unwrap();
+        store.delete_torrents(&SHARED[..1]).unwrap();
+        store.add_cs_hashes(&[[0xb1; 20]], 0, now).unwrap();
+        store.add_cs_hashes(&[[0xb2; 20]], 1, now).unwrap();
+        store.add_cs_sig(0x5eed, now).unwrap();
+        store.set_core_switch("CS-5", true).unwrap();
+        let c = store.connection();
+        c.execute(
+            "INSERT INTO tombstones (hash, rule, at) VALUES (?1, 'CS-3', ?2)",
+            params![&[0xb3u8; 20][..], now],
+        )
+        .unwrap();
+        c.execute(
+            "INSERT INTO quarantine (hash, rule, sealed, at, expires_at)
+             VALUES (?1, 'CS-2a', NULL, ?2, ?3)",
+            params![&[0xb4u8; 20][..], now, now + 30 * 86_400],
+        )
+        .unwrap();
+        c.execute(
+            "INSERT INTO subscriptions (url, name, kind, action, floor, interval_secs)
+             VALUES ('https://list.example/floor', 'floor', 0, 4, 1, 3600)",
+            [],
+        )
+        .unwrap();
+    }
+
+    /// The live store's deletions and holds.
+    #[derive(Debug)]
+    pub struct Holds {
+        deleted: BTreeSet<Vec<u8>>,
+        cs_hashes: Vec<(Vec<u8>, i64)>,
+        cs_sigs: BTreeSet<i64>,
+        tombstones: BTreeSet<Vec<u8>>,
+        quarantine: BTreeSet<Vec<u8>>,
+        off: BTreeSet<String>,
+        floor_lists: BTreeSet<String>,
+    }
+
+    fn set<T: Ord + lodestar_store::rusqlite::types::FromSql>(
+        c: &Connection,
+        sql: &str,
+    ) -> BTreeSet<T> {
+        let mut stmt = c.prepare(sql).unwrap();
+        stmt.query_map([], |r| r.get(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect()
+    }
+
+    impl Holds {
+        /// Read before the rollback, at `now`; never empty, so the check
+        /// can't pass on nothing.
+        pub fn read(db: &Path, now: i64) -> Holds {
+            let c = Connection::open(db).unwrap();
+            let mut stmt = c.prepare("SELECT hash, origin FROM cs_hashes").unwrap();
+            let cs_hashes = stmt
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+                .unwrap()
+                .map(Result::unwrap)
+                .collect();
+            drop(stmt);
+            let holds = Holds {
+                deleted: set(&c, "SELECT hash FROM snapshot_deletions"),
+                cs_hashes,
+                cs_sigs: set(&c, "SELECT sig FROM cs_sigs"),
+                tombstones: set(&c, "SELECT hash FROM tombstones"),
+                quarantine: set(
+                    &c,
+                    &format!("SELECT hash FROM quarantine WHERE expires_at > {now}"),
+                ),
+                off: set(&c, "SELECT rule FROM core_membership WHERE enabled = 0"),
+                floor_lists: set(&c, "SELECT url FROM subscriptions WHERE floor = 1"),
+            };
+            assert!(
+                !holds.deleted.is_empty()
+                    && !holds.cs_hashes.is_empty()
+                    && !holds.cs_sigs.is_empty()
+                    && !holds.tombstones.is_empty()
+                    && !holds.quarantine.is_empty()
+                    && !holds.floor_lists.is_empty(),
+                "{holds:?}"
+            );
+            holds
+        }
+
+        /// Every deletion and hold is in the store at `db`: no deleted
+        /// hash is stored, every hold is there (a hash as strong or
+        /// stronger), and no core rule is off that the live store has on.
+        pub fn assert_in(&self, db: &Path) {
+            let c = Connection::open(db).unwrap();
+            let stored: BTreeSet<Vec<u8>> = set(&c, "SELECT info_hash FROM torrents");
+            assert!(
+                self.deleted.is_disjoint(&stored),
+                "a deleted torrent is stored"
+            );
+            for (hash, origin) in &self.cs_hashes {
+                let got: Option<i64> = c
+                    .query_row(
+                        "SELECT origin FROM cs_hashes WHERE hash = ?1",
+                        [hash],
+                        |r| r.get(0),
+                    )
+                    .ok();
+                assert!(
+                    got.is_some_and(|g| g <= *origin),
+                    "a floor entry is missing"
+                );
+            }
+            assert!(self.cs_sigs.is_subset(&set(&c, "SELECT sig FROM cs_sigs")));
+            let tombstones: BTreeSet<Vec<u8>> = set(&c, "SELECT hash FROM tombstones");
+            assert!(self.tombstones.is_subset(&tombstones));
+            let held: BTreeSet<Vec<u8>> = set(&c, "SELECT hash FROM quarantine");
+            assert!(
+                self.quarantine
+                    .iter()
+                    .all(|h| held.contains(h) || tombstones.contains(h))
+            );
+            let off: BTreeSet<String> =
+                set(&c, "SELECT rule FROM core_membership WHERE enabled = 0");
+            assert!(
+                off.is_subset(&self.off),
+                "a core rule the live store has on is off"
+            );
+            assert!(
+                self.floor_lists
+                    .is_subset(&set(&c, "SELECT url FROM subscriptions WHERE floor = 1"))
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::fixture::{Holds, change_live, seed};
+    use super::*;
+    use lodestar_store::{Store, StoreConfig};
+
+    const NOW: i64 = 1_900_000_000;
+
+    struct Setup {
+        _dir: tempfile::TempDir,
+        live: std::path::PathBuf,
+        snap: std::path::PathBuf,
+    }
+
+    /// A live store and a snapshot taken from it before it changed.
+    fn setup() -> Setup {
+        let dir = tempfile::tempdir().unwrap();
+        let live = dir.path().join("lodestar.db");
+        let latest = lodestar_store::latest_schema_version();
+        let snap = dir.path().join(format!("lodestar.pre-v{}.db", latest + 1));
+        drop(Store::open(&live, StoreConfig::default()).unwrap());
+        seed(&live);
+        let conn = Connection::open(&live).unwrap();
+        conn.execute("VACUUM INTO ?1", [snap.to_str().unwrap()])
+            .unwrap();
+        drop(conn);
+        change_live(&live, NOW);
+        Setup {
+            _dir: dir,
+            live,
+            snap,
+        }
+    }
+
+    fn back_dated(path: &Path) -> SystemTime {
+        let at = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_800_000_000);
+        set_modified(path, at).unwrap();
+        at
+    }
+
+    #[test]
+    fn the_scrubbed_snapshot_keeps_every_deletion_and_hold() {
+        let s = setup();
+        let holds = Holds::read(&s.live, NOW);
+        let live_before = fs::read(&s.live).unwrap();
+        let at = back_dated(&s.snap);
+        scrub(&s.live, &s.snap, NOW).unwrap();
+        holds.assert_in(&s.snap);
+        // Only the snapshot is written; its time stays.
+        assert_eq!(fs::read(&s.live).unwrap(), live_before);
+        assert_eq!(fs::metadata(&s.snap).unwrap().modified().unwrap(), at);
+        let c = Connection::open(&s.snap).unwrap();
+        util::quick_check(&c).unwrap();
+        // Scrubbing again changes nothing it holds.
+        drop(c);
+        scrub(&s.live, &s.snap, NOW).unwrap();
+        holds.assert_in(&s.snap);
+    }
+
+    #[test]
+    fn without_the_live_store_the_snapshot_is_refused() {
+        let s = setup();
+        fs::remove_file(&s.live).unwrap();
+        for side in util::side_files(&s.live) {
+            let _ = fs::remove_file(side);
+        }
+        let before = fs::read(&s.snap).unwrap();
+        assert!(scrub(&s.live, &s.snap, NOW).is_err());
+        assert_eq!(fs::read(&s.snap).unwrap(), before);
+    }
+
+    #[test]
+    fn a_failed_purge_refuses_it_and_leaves_the_live_store() {
+        let s = setup();
+        let live_before = fs::read(&s.live).unwrap();
+        // A copy at a schema this build can't purge.
+        let c = Connection::open(&s.snap).unwrap();
+        c.execute(
+            "INSERT INTO schema_migrations (version, applied_at) VALUES (9999, 0)",
+            [],
+        )
+        .unwrap();
+        drop(c);
+        let at = back_dated(&s.snap);
+        assert!(scrub(&s.live, &s.snap, NOW).is_err());
+        assert_eq!(fs::read(&s.live).unwrap(), live_before);
+        assert_eq!(fs::metadata(&s.snap).unwrap().modified().unwrap(), at);
+        // Not a database at all.
+        fs::write(&s.snap, b"not a database").unwrap();
+        assert!(scrub(&s.live, &s.snap, NOW).is_err());
+        assert_eq!(fs::read(&s.live).unwrap(), live_before);
+    }
+
+    #[test]
+    fn a_copy_without_hold_tables_is_refused() {
+        let s = setup();
+        fs::remove_file(&s.snap).unwrap();
+        let c = Connection::open(&s.snap).unwrap();
+        c.execute_batch(
+            "CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, applied_at INTEGER);
+             INSERT INTO schema_migrations VALUES (3, 0);
+             CREATE TABLE settings (key TEXT PRIMARY KEY, value);",
+        )
+        .unwrap();
+        drop(c);
+        assert!(
+            scrub(&s.live, &s.snap, NOW)
+                .unwrap_err()
+                .contains("too old")
+        );
+    }
+
+    #[test]
+    fn a_snapshot_that_isnt_a_regular_file_is_refused() {
+        let s = setup();
+        let dir = s.snap.with_extension("d");
+        fs::create_dir(&dir).unwrap();
+        assert!(scrub(&s.live, &dir, NOW).is_err());
+    }
+}
