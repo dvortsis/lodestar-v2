@@ -23,7 +23,7 @@ Held findings are named here by id, severity and surface only (`docs/security/v1
 | X-sec-S8-39 | S8-39 (important, content safety) | the owner's decision, and X-filter03-fix-b (Track Q owns) |
 | X-sec-S8-40 | S8-40 (important, packaging) | nothing |
 | X-sec-S8-41 | S8-41 (important, packaging) | the owner's decision, and X-sec-S8-40, which shares `docs/user/**` |
-| X-sec-S8-42 | S8-42 (important, CI) | X-ci-fuzz-pack, which shares `ci.yml` |
+| X-sec-S8-42 | S8-42 (important, CI) | X-ci-fuzz-pack, which shares `.github/workflows/**` |
 
 - **The owner's decision** is condition `owner-s8-decisions`: M8-SEC-8 marked S8-37, S8-39 and S8-41 "open: the owner decides", so they wait on the owner.
 - **The FILTER-03 fix in two parts:**
