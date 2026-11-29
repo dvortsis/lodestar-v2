@@ -37,6 +37,7 @@ Duet runs all six build slots, and the runner runs none.
 | 3 | 2026-11-28T22:27:00Z | X-flake-adult-visibility | `briefs/X-flake-adult-visibility.md` | freed by X-row-rail (#1187 merged). Opus core. Step 0 first. |
 | 1 | 2026-11-29T00:34:46Z | X-ci-fuzz-pack | `briefs/X-ci-fuzz-pack.md` | freed by X-flake-trio (#1195 merged). Sonnet, CI, without `runner_guard.py`. Shares `ci.yml` with M8-REL-2: whichever lands second merges `main`. Step 0 first. |
 | 4 | 2026-11-29T01:06:36Z | X-flake-pool-pause | `briefs/X-flake-pool-pause.md` | freed by X-help (#1192 merged). Opus core. Step 0 first: root cause and choice (a) or (a)+(b); any change to the actor needs the runner's ruling. Load loop outside 06:00Z–15:00Z only. The split is now complete: Duet 4 (slots 1, 3, 4, 5), runner 2 (slots 2, 6). |
+| 4 | 2026-11-29T22:05:00Z | (Duet refills) | | freed by X-flake-pool-pause (#1198 merged). Next from the queue: item 3a or 3b. |
 
 ## Runner's slots (history: from 2026-11-29T18:25Z the runner runs none)
 1. X-wk12-rail-full, starting right after WK-12 (#1190) merges. Then WK-13, which waits for it.
@@ -48,6 +49,9 @@ Duet runs all six build slots, and the runner runs none.
 2a. ~~X-ci-fuzz-pack~~ handed over in slot 1.
 2b. ~~X-flake-pool-pause~~ handed over in slot 4. The split is complete: from here Duet refills its own four slots from item 3 on.
 3. **X-hidden-count-drawer-wrap:** Sonnet, UI, fill work (Track U, D1). It's in `runner/slices.yaml`.
+3a. **X-flake-insights-vpn-pill:** brief `briefs/X-flake-insights-vpn-pill.md`. Sonnet, UI test. Before item 4.
+3b. **X-stop-clean-on-save-fail:** brief `briefs/X-stop-clean-on-save-fail.md`. Opus, core. From X-test-vm's drills. Before item 4.
+3c. **X-healthz-store-writes:** brief `briefs/X-healthz-store-writes.md`. Opus, core. Waits for #1224 to merge. Before item 4.
 4. **X-shell-home-help-link:** X-shell-home's empty state links to /help, lazily, with no cost on the Search route (from X-help's ruling B). Sonnet, UI.
 5. **X-field-note-describedby:** the existing settings `f.note` isn't in the input's `aria-describedby` (from X-vpn-bind-ui). Sonnet, UI.
 6. **The test-timing follow-ups from #1184:** preload `ActionsMenu.svelte` in both DetailActions specs, and replace `files/build.test.ts`'s under-a-second assert with a condition wait. Sonnet, test scaffolding.

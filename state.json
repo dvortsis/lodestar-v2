@@ -1,6 +1,6 @@
 {
   "runner_session": "session_01EYhgh4JX3AmHzKXPjYCoUg",
-  "updated_at": "2026-11-29T21:38:47Z",
+  "updated_at": "2026-11-29T22:02:36Z",
   "launches": {
     "date": "2026-10-22",
     "count": 45
@@ -11184,7 +11184,7 @@
     }
   ],
   "slots": {
-    "updated": "2026-11-29T21:38:47Z",
+    "updated": "2026-11-29T22:02:36Z",
     "items": [
       {
         "slot": 1,
@@ -11216,13 +11216,13 @@
       },
       {
         "slot": 4,
-        "slice": "X-flake-pool-pause",
+        "slice": null,
         "role": "build",
         "agent": "claude",
-        "doing": "#1198: review passed; main brought in, CI running; merge on green",
-        "since": "2026-11-29T01:06:36Z",
+        "doing": "free: X-flake-pool-pause merged (#1198); Duet refills",
         "owner": "duet",
-        "session": "session_01MMjhnCZHyn9FWxkdjHfXeT"
+        "session": null,
+        "status": "idle"
       },
       {
         "slot": 5,
