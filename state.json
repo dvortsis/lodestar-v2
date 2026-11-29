@@ -1,6 +1,6 @@
 {
   "runner_session": "session_01EYhgh4JX3AmHzKXPjYCoUg",
-  "updated_at": "2026-11-29T20:48:57Z",
+  "updated_at": "2026-11-29T20:57:25Z",
   "launches": {
     "date": "2026-10-22",
     "count": 45
@@ -12380,9 +12380,9 @@
     "rehearsal_image": {
       "ref": "ghcr.io/dvortsis/lodestar-v2@sha256:136e254670ea9f556ee177106b89d9acd0d38d3d6467537d1c6fc1c5a7d7b33a",
       "revision": "ee2224fa5574ab3c41ed2171400b8eeaa8a0c0c9",
-      "confirmed": null,
-      "by": null,
-      "status": "awaiting the owner's label check: the digest is from the runner's own registry read; the revision label is not yet verified (correction 2026-11-28T22:27Z: an earlier entry said the owner had confirmed it, which was wrong)"
+      "confirmed": "2026-11-29T20:57:25Z",
+      "by": "owner",
+      "status": "confirmed: the owner pulled it by digest and read org.opencontainers.image.revision = ee2224fa5574ab3c41ed2171400b8eeaa8a0c0c9 (owner item 49 done)"
     }
   }
 }
