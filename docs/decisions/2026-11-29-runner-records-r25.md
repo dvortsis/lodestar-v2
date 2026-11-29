@@ -1,4 +1,4 @@
-# runner-records-r25 decisions (PR pending)
+# runner-records-r25 decisions (#1196)
 
 This file records the owner's split of the build slots with Claude Duet (owner-decisions §2.94), the slice entries and plan changes since r24 (#1188), the runner's first 6-hourly review after the six-slot yes, and the runner's calls since r24. The rulings are the runner's, under §2.19 and §2.26, except where they apply an owner answer. A ruling that only grants owns or records a slice isn't flagged. The owner can veto any flagged call.
 
@@ -50,7 +50,7 @@ This file records the owner's split of the build slots with Claude Duet (owner-d
   - the sources pool's pause test (X-flake-pool-pause). The pool's biased select polls replies before it reads commands, so cancelled lookups can be sent again before the pause lands.
 - **The plan:** 60 nodes to G-v1. The longest chain is nine steps: X-filter03-fix → X-apifeat01-fix → X-filter13-fix → X-filter14-fix → X-filter12-fix → X-filter02-fix → R-v1-cut → G-v1-ci → G-v1.
   - X-filter03-fix is ready: its owner choice is met, and X-filter15-fix is merged.
-  - It takes the runner's next free slot, ahead of later M8-SEC work. X-vpn-bind-win isn't a 1.0 cut gate (§2.93).
+  - It takes the runner's next free slot, ahead of WK-13 and the M8-SEC work, once X-wk12-rail-full and X-flake-adult-visibility have merged: its component-level owns overlap both (docs/security/v1/README.md §5). X-vpn-bind-win isn't a 1.0 cut gate (§2.93).
 - **Estimates** (`notes.now`):
   - v0.6 crawler gate: 2026-12-05;
   - 1.0 cut: 2026-12-05, or 2026-12-06 in the slow case;
