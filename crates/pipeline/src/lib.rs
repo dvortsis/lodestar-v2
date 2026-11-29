@@ -321,6 +321,7 @@ pub fn load_filter(filter: &Handle, from: &StoreFilter) -> Vec<String> {
         }
     });
     filter.update_engine(|e| {
+        e.core_epoch = state.core_epoch;
         let mut notes = e.load_rules(&from.rules);
         notes.extend(e.load_class_rules(&from.class_rules));
         notes.extend(e.load_spam_sigs(&from.spam_sigs));

@@ -1888,6 +1888,8 @@ impl FiltersApi {
         let class_rules = store.class_rules().map_err(internal)?;
         let state = store.filter_state().map_err(internal)?;
         for _note in self.engine.update_engine(|e| {
+            // The core as of this epoch: the core re-judge waits for it.
+            e.core_epoch = state.core_epoch;
             for (rule, on) in &state.switches {
                 if let Some(r) = CoreRule::from_id(rule) {
                     let _ = e.core.switches.set(r, *on);

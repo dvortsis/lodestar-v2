@@ -6,8 +6,8 @@
 //! the floor growing (a config file, a floor-marked list, a report, a
 //! payload signature), intake (judged at one step, written at a later
 //! one), a snapshot, a restore of it without the deletions journal, a
-//! crash and restart, and an older build storing a torrent without the
-//! floor's checks before this build starts again. Each restart runs what a start runs: the config
+//! crash and restart, and a torrent stored behind the floor's back
+//! before this build starts again. Each restart runs what a start runs: the config
 //! files synced, the start-up sweep, and the core re-judge to its end.
 
 use std::path::{Path, PathBuf};
@@ -117,8 +117,8 @@ enum Step {
     Restore,
     /// The process stops at once, then a start.
     Crash,
-    /// An older build runs on the store meanwhile and stores torrent `k`
-    /// without the floor's checks, then this build starts.
+    /// Torrent `k` is stored behind the floor's back meanwhile, then this
+    /// build starts.
     Downgrade(u8),
 }
 
@@ -359,7 +359,7 @@ impl World {
                 self.judged.clear();
                 let raw = raw(k);
                 let info = Info::parse(&raw).unwrap();
-                // The write without a hold check, as an older build's.
+                // Behind the floor's back.
                 self.store()
                     .insert(&[lodestar_store::NewTorrent {
                         info: &info,

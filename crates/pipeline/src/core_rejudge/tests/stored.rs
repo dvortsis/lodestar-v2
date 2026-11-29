@@ -1238,7 +1238,7 @@ fn a_change_to_the_core_judges_a_judged_store_again() {
         store.add_cs_sig(s.sig, 1).unwrap();
         cs.add_sig(s.sig);
     }
-    let filter = Handle::new(Engine::new(Core::new(
+    let mut engine = Engine::new(Core::new(
         Lists {
             sexual: TermSet::of(&["lexa"]),
             child_roles: TermSet::of(&["rolea"]),
@@ -1246,10 +1246,20 @@ fn a_change_to_the_core_judges_a_judged_store_again() {
         },
         cs,
         Switches::default(),
-    )));
+    ));
     let due = pass(&mut store).expect("due again");
     assert_eq!((due.phase, due.after), (1, 0));
     assert!(stored(&store, specific), "shown until the pass reaches it");
+    // An engine loaded before the change judges nothing under it: the
+    // pass waits for the reload, its place unmoved.
+    let behind = Handle::new(engine.clone());
+    let (b, _) = batch(&mut store, &behind, &sealer, 10);
+    let b = b.unwrap();
+    assert!(b.engine_behind && b.judged == 0);
+    assert_eq!(pass(&mut store), Some(due));
+    assert!(stored(&store, specific));
+    engine.core_epoch = store.filter_state().unwrap().core_epoch;
+    let filter = Handle::new(engine);
     run(&mut store, &filter, &sealer, 2);
     assert!(!stored(&store, specific));
     assert!(stored(&store, vague) && stored(&store, plain));
@@ -1260,6 +1270,8 @@ fn a_change_to_the_core_judges_a_judged_store_again() {
     assert_eq!(pass(&mut store), None);
     store.set_core_switch("CS-8a", true).unwrap();
     assert!(pass(&mut store).is_some());
+    let epoch = store.filter_state().unwrap().core_epoch;
+    filter.update_engine(|e| e.core_epoch = epoch);
     run(&mut store, &filter, &sealer, 2);
     assert!(stored(&store, vague) && stored(&store, plain));
     assert_eq!(pass(&mut store), None);

@@ -89,6 +89,9 @@ pub struct CoreRejudged {
     pub cleared: Option<Stall>,
     /// The stalled ranges still to judge after this batch.
     pub stalled: Stalled,
+    /// The core changed in the store since the engine was loaded: nothing
+    /// was judged, and the pass waits for the engine to catch up.
+    pub engine_behind: bool,
 }
 
 /// Marks an empty store as judged by today's core: what this build stores
@@ -190,6 +193,17 @@ pub(crate) fn rejudge_with(
             Some(pass) => before = pass,
             None => return Ok(None),
         }
+    }
+    // A change to the core put this pass due before the engine was
+    // reloaded with it: judging now would record the old core's verdicts
+    // under the new epoch. Wait for the reload.
+    if filter.current().core_epoch < before.epoch {
+        return Ok(Some(CoreRejudged {
+            before,
+            after: before,
+            engine_behind: true,
+            ..CoreRejudged::default()
+        }));
     }
     let mut stalls = load_stalls(store, before.start)?;
     if before.phase >= RETRY_PHASE {

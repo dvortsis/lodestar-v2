@@ -260,7 +260,7 @@ pub(crate) fn sync_lists(c: &Connection) -> Result<()> {
 /// Deletes, in `c`'s transaction, every stored torrent under a hash list
 /// `id` adds to the floor, when it's floor-marked and on: `new` (its
 /// packed data) less `old` (what it held before, already deleted under).
-/// Moves [`LISTS_GEN_KEY`] when the list is floor-marked. Returns the
+/// Moves [`LISTS_GEN_KEY`] when a floor-marked list adds any. Returns the
 /// deleted ids.
 pub(crate) fn list_added(
     c: &Connection,
@@ -277,12 +277,17 @@ pub(crate) fn list_added(
     if !floor {
         return Ok(Vec::new());
     }
+    let old = old.map(unpack).unwrap_or_default();
+    let added: Vec<[u8; 20]> = unpack(new).difference(&old).copied().collect();
+    // What it drops waits in its pending removals, still in the floor: the
+    // floor only changes by what it adds.
+    if added.is_empty() {
+        return Ok(Vec::new());
+    }
     bump_lists(c)?;
     if !applies_to_floor(c, id)? {
         return Ok(Vec::new());
     }
-    let old = old.map(unpack).unwrap_or_default();
-    let added: Vec<[u8; 20]> = unpack(new).difference(&old).copied().collect();
     crate::delete_stored_under(c, &added)
 }
 

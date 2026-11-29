@@ -28,6 +28,9 @@ pub struct FilterState {
     pub switches: Vec<(String, bool)>,
     /// Tombstoned and quarantined hashes.
     pub held: Vec<([u8; 20], Held)>,
+    /// [`CORE_EPOCH_KEY`] as read with the rest: an engine loaded from
+    /// this state has caught up with every core change up to it.
+    pub core_epoch: i64,
 }
 
 /// A torrent a filter rule acted on, written with the batch it came in.
@@ -202,8 +205,8 @@ fn put_setting(tx: &Transaction<'_>, key: &str, value: i64) -> Result<()> {
 /// replaces it. [`CORE_EPOCH_KEY`] moves, so a batch judged before this
 /// never records its place over it. Torrents stay shown under their
 /// earlier judgment until the pass reaches them.
-pub(crate) fn core_due_from_start(c: &Connection) -> Result<()> {
-    let get = |key: &str| -> Result<Option<i64>> {
+pub(crate) fn core_due_from_start(c: &Connection) -> rusqlite::Result<()> {
+    let get = |key: &str| -> rusqlite::Result<Option<i64>> {
         Ok(
             c.query_row("SELECT value FROM settings WHERE key = ?1", [key], |r| {
                 r.get(0)
@@ -211,7 +214,7 @@ pub(crate) fn core_due_from_start(c: &Connection) -> Result<()> {
             .optional()?,
         )
     };
-    let put = |key: &str, value: i64| -> Result<()> {
+    let put = |key: &str, value: i64| -> rusqlite::Result<()> {
         c.execute(
             "INSERT INTO settings (key, value) VALUES (?1, ?2)
              ON CONFLICT (key) DO UPDATE SET value = excluded.value",
@@ -642,6 +645,16 @@ impl Store {
     pub fn filter_state(&self) -> Result<FilterState> {
         let c = &self.conn;
         let mut s = FilterState::default();
+        // Read first: the state read after it is at least as new, so an
+        // engine never claims a core change it hasn't loaded.
+        s.core_epoch = c
+            .query_row(
+                "SELECT value FROM settings WHERE key = ?1",
+                [CORE_EPOCH_KEY],
+                |r| r.get(0),
+            )
+            .optional()?
+            .unwrap_or(0);
         let mut stmt = c.prepare("SELECT hash, origin FROM cs_hashes")?;
         for row in stmt.query_map([], |r| Ok((r.get::<_, Vec<u8>>(0)?, r.get::<_, u8>(1)?)))? {
             let (h, o) = row?;

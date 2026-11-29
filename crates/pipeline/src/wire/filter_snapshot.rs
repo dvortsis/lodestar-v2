@@ -398,6 +398,9 @@ impl FilterSnapshot {
                     cs_sigs,
                     switches,
                     held: Vec::new(),
+                    // The coordinator's rules as they are now, not this
+                    // store's: nothing here waits on this store's epoch.
+                    core_epoch: i64::MAX,
                 },
                 rules: RuleSet {
                     rules,
