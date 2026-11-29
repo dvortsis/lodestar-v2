@@ -2850,7 +2850,9 @@ mod tests {
         // A content rule's hold on a hybrid torrent record over a partial
         // row: both rows under its hashes go (a v1-only row and a row under
         // its truncated v2 hash alone), as its hold covers both.
-        {
+        // Either row may be the partial one: which row a lookup finds first
+        // never decides it.
+        for partial_first in [true, false] {
             use lodestar_bencode::{OwnedValue, to_vec};
             let b = |s: &[u8]| OwnedValue::Bytes(s.to_vec());
             let leaf = OwnedValue::Dict(
@@ -2890,7 +2892,12 @@ mod tests {
             let job = reading(&mut store);
             let hs: Vec<[u8; 20]> = p.swarm_hashes().map(|h| h.0).collect();
             assert_eq!(hs.len(), 2);
-            stored_at(&store, hs[0], flags::FILES_PARTIAL);
+            let (first, second) = if partial_first {
+                (flags::FILES_PARTIAL, 0)
+            } else {
+                (0, flags::FILES_PARTIAL)
+            };
+            stored_at(&store, hs[0], first);
             let mut v2_only = [3u8; 32];
             v2_only[..20].copy_from_slice(&hs[1]);
             store
@@ -2899,8 +2906,8 @@ mod tests {
                     "INSERT INTO torrents (info_hash, info_hash_v2, name, size, piece_len,
                          piece_count, file_count, info_size, flags, discovered_at,
                          metadata_at, last_seen_at)
-                     VALUES (?1, ?2, 'x', 1, 1, 1, 1, 1, 0, 0, 0, 0)",
-                    params![&[0x77u8; 20][..], &v2_only[..]],
+                     VALUES (?1, ?2, 'x', 1, 1, 1, 1, 1, ?3, 0, 0, 0)",
+                    params![&[0x77u8; 20][..], &v2_only[..], second],
                 )
                 .unwrap();
             let hit = [Filtered {
@@ -2939,9 +2946,13 @@ mod tests {
                     records: &records,
                 })
                 .unwrap();
-            // Both go, the v2-only row too though it's verified and whole:
-            // nothing stays stored under a held hash.
-            assert_eq!(n(&store, "SELECT count(*) FROM torrents"), 0);
+            // Both go, the verified, whole one too: nothing stays stored
+            // under a held hash.
+            assert_eq!(
+                n(&store, "SELECT count(*) FROM torrents"),
+                0,
+                "{partial_first}"
+            );
             assert_eq!(n(&store, "SELECT count(*) FROM tombstones"), 2);
             assert_eq!(n(&store, "SELECT count(*) FROM reindex_log"), 2);
         }

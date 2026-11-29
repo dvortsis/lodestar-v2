@@ -292,6 +292,66 @@ pub(crate) fn list_added(
     crate::delete_stored_under(c, &added)
 }
 
+/// Extends a hold to every swarm hash of one torrent, in `c`'s
+/// transaction, once a verified info dict has proved `hashes` are one
+/// torrent's: a hash without a hold row of its own gets the first held
+/// hash's (a tombstone or quarantine row copied, or for a floor hash a
+/// floor tombstone). The rows' own triggers then clear the unverified
+/// items and import candidates under them. Nothing is changed when none is
+/// held. Returns how many rows were added.
+pub(crate) fn hold_pair(c: &Connection, hashes: &[[u8; 20]]) -> Result<usize> {
+    sync_lists(c)?;
+    let held = |h: &[u8; 20]| -> Result<Option<&'static str>> {
+        for (table, sql) in [
+            ("tombstones", "SELECT 1 FROM tombstones WHERE hash = ?1"),
+            ("quarantine", "SELECT 1 FROM quarantine WHERE hash = ?1"),
+            (
+                "floor",
+                "SELECT 1 FROM cs_hashes WHERE hash = ?1
+                 UNION ALL SELECT 1 FROM temp.floor_lists WHERE hash = ?1",
+            ),
+        ] {
+            if c.prepare_cached(sql)?.exists([&h[..]])? {
+                return Ok(Some(table));
+            }
+        }
+        Ok(None)
+    };
+    let mut from = None;
+    for h in hashes {
+        if let Some(t) = held(h)? {
+            from = Some((*h, t));
+            break;
+        }
+    }
+    let Some((src, table)) = from else {
+        return Ok(0);
+    };
+    let mut n = 0;
+    for h in hashes.iter().filter(|h| **h != src) {
+        if held(h)?.is_some() {
+            continue;
+        }
+        n += match table {
+            "tombstones" => c.execute(
+                "INSERT OR IGNORE INTO tombstones (hash, rule, at)
+                 SELECT ?1, rule, at FROM tombstones WHERE hash = ?2",
+                params![&h[..], &src[..]],
+            )?,
+            "quarantine" => c.execute(
+                "INSERT OR IGNORE INTO quarantine (hash, rule, sealed, at, expires_at)
+                 SELECT ?1, rule, sealed, at, expires_at FROM quarantine WHERE hash = ?2",
+                params![&h[..], &src[..]],
+            )?,
+            _ => c.execute(
+                "INSERT OR IGNORE INTO tombstones (hash, rule, at) VALUES (?1, 'CS-1b', unixepoch())",
+                [&h[..]],
+            )?,
+        };
+    }
+    Ok(n)
+}
+
 /// Deletes, in `c`'s transaction, the unverified items (BitTorrent's) and
 /// import candidates under any of `hashes`, journalled for the snapshot
 /// purge: what a `cs_hashes` row's own triggers do, for a floor entry

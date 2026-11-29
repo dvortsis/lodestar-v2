@@ -831,6 +831,10 @@ impl Store {
             // Under a held hash, nothing is stored: as for a prepared
             // torrent below.
             if is_held(&tx, pt.torrent.swarm_hashes())? {
+                if pt.verified {
+                    let hs: Vec<[u8; 20]> = pt.torrent.swarm_hashes().map(|h| h.0).collect();
+                    floor::hold_pair(&tx, &hs)?;
+                }
                 out.push(Inserted::Held);
                 continue;
             }
@@ -1772,6 +1776,12 @@ fn commit_live(
 ) -> Result<(Inserted, bool)> {
     // Held since it was judged: nothing is stored under a held hash.
     if is_held(tx, t.torrent.swarm_hashes())? {
+        // A verified dict proves its swarm hashes are one torrent's: the
+        // hold covers them all.
+        if t.verified {
+            let hs: Vec<[u8; 20]> = t.torrent.swarm_hashes().map(|h| h.0).collect();
+            floor::hold_pair(tx, &hs)?;
+        }
         return Ok((Inserted::Held, false));
     }
     if stopped & t.source.bit() as u64 == 0 {

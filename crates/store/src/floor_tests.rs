@@ -614,8 +614,8 @@ fn each_walk_crosses_its_batch_boundaries() {
     }
 }
 
-/// The walk of unverified items by row, and the walk of a floor-marked
-/// list's hashes, cross their batch boundaries too: matches
+/// The walk of unverified items and import candidates by row, and the
+/// walk of a floor-marked list's hashes, cross their batch boundaries too: matches
 /// at positions n-1, n and n+1 all go, and nothing beside them.
 #[test]
 fn the_row_and_list_walks_cross_their_batch_boundaries() {
@@ -643,11 +643,41 @@ fn the_row_and_list_walks_cross_their_batch_boundaries() {
             )
             .unwrap();
     }
+    // Candidates in id order too: the picks held, the middle one through
+    // its truncated v2 hash alone.
+    for i in 0..2 * n + 2 {
+        let (hash, v2) = if i == n {
+            let mut v = [8u8; 32];
+            v[..20].copy_from_slice(&h(i, 1));
+            (h(i, 4), Some(v))
+        } else {
+            (h(i, if picks.contains(&i) { 1 } else { 4 }), None)
+        };
+        s.conn
+            .execute(
+                "INSERT INTO import_candidates (id, hash, hash_v2, job, name, missing, privacy, at)
+                     VALUES (?1, ?2, ?3, 1, CAST('c' AS BLOB), 6, 0, 0)",
+                params![i as i64 + 1, &hash[..], v2.as_ref().map(|v| &v[..])],
+            )
+            .unwrap();
+    }
     s.conn.execute_batch("COMMIT").unwrap();
     let swept = s
         .sweep_held_stored_by(true, true, &Default::default())
         .unwrap();
-    assert_eq!(swept.unstored, 3);
+    assert_eq!(swept.unstored, 6);
+    for i in [n - 2, n + 2] {
+        assert_eq!(
+            count(
+                &s,
+                &format!(
+                    "SELECT count(*) FROM import_candidates WHERE id = {}",
+                    i + 1
+                )
+            ),
+            1
+        );
+    }
     for i in [n - 2, n + 2] {
         assert_eq!(
             count(
@@ -675,4 +705,163 @@ fn the_row_and_list_walks_cross_their_batch_boundaries() {
     let want: Vec<i64> = picks.iter().map(|&i| ids[i]).collect();
     assert_eq!(deleted, want);
     assert!(is_stored(&s, ids[n - 2]) && is_stored(&s, ids[n + 2]));
+}
+
+/// A hybrid info dict: its raw bytes, v1 hash and truncated v2 hash.
+fn hybrid(name: &str) -> (Vec<u8>, [u8; 20], [u8; 20]) {
+    use lodestar_bencode::{OwnedValue, to_vec};
+    let b = |s: &[u8]| OwnedValue::Bytes(s.to_vec());
+    let leaf = OwnedValue::Dict(
+        [(
+            b"".to_vec(),
+            OwnedValue::Dict(
+                [
+                    (b"length".to_vec(), OwnedValue::Int(5)),
+                    (b"pieces root".to_vec(), b(&[5; 32])),
+                ]
+                .into_iter()
+                .collect(),
+            ),
+        )]
+        .into_iter()
+        .collect(),
+    );
+    let raw = to_vec(&OwnedValue::Dict(
+        [
+            (
+                b"file tree".to_vec(),
+                OwnedValue::Dict([(name.as_bytes().to_vec(), leaf)].into_iter().collect()),
+            ),
+            (b"length".to_vec(), OwnedValue::Int(5)),
+            (b"meta version".to_vec(), OwnedValue::Int(2)),
+            (b"name".to_vec(), b(name.as_bytes())),
+            (b"piece length".to_vec(), OwnedValue::Int(16_384)),
+            (b"pieces".to_vec(), b(&[0; 20])),
+        ]
+        .into_iter()
+        .collect(),
+    ));
+    let info = lodestar_metainfo::Info::parse(&raw).unwrap();
+    let v1 = info.primary_hash().0;
+    let v2 = info.v2.unwrap().truncated().0;
+    assert_ne!(v1, v2);
+    (raw, v1, v2)
+}
+
+/// An unverified item and an import candidate keyed by `key` alone.
+fn keyed_by(s: &Store, key: [u8; 20]) -> i64 {
+    s.conn
+        .execute(
+            "INSERT INTO unverified_items (network, key, source_id, sources, flags, claims,
+                 first_at, last_at) VALUES (0, ?1, 0, 1, 0, NULL, 0, 0)",
+            [&key[..]],
+        )
+        .unwrap();
+    let id = s.conn.last_insert_rowid();
+    s.conn
+        .execute(
+            "INSERT INTO import_candidates (hash, job, name, missing, privacy, at)
+                 VALUES (?1, 1, CAST('y' AS BLOB), 6, 0, 0)",
+            [&key[..]],
+        )
+        .unwrap();
+    id
+}
+
+fn held_under(s: &Store, h: [u8; 20]) -> bool {
+    s.held_among(&[h]).unwrap()[0]
+}
+
+/// A hybrid whose v1 hash is held never comes in under its v2 hash: a
+/// fetch (prepared or not) or a promotion of an item keyed by the v2 hash
+/// is held before anything is stored, and its verified dict carries the
+/// hold to the v2 hash, so the unverified items and import candidates
+/// keyed by that hash go in the same transaction. That holds whatever
+/// held the v1 hash: a tombstone, a quarantine row, the floor, or a held
+/// candidate that claimed another v2 hash.
+#[test]
+fn a_held_hash_holds_its_hybrids_other_hash() {
+    for (k, how) in ["tombstone", "quarantine", "floor", "list", "candidate"]
+        .into_iter()
+        .enumerate()
+    {
+        for path in ["prepared", "torrents", "promote"] {
+            let mut s = store();
+            unstored_tables(&s);
+            let (raw, x, y) = hybrid(&format!("h{k}{path}"));
+            match how {
+                "tombstone" => hold_row(&s, "tombstones", x),
+                "quarantine" => hold_row(&s, "quarantine", x),
+                "floor" => s.add_cs_hashes(&[x], 1, T).unwrap(),
+                "list" => {
+                    let l = list(&mut s, true);
+                    updated(&mut s, l, &[x]);
+                }
+                _ => {
+                    // A held candidate keyed by X claimed some other v2:
+                    // only X is held.
+                    s.conn
+                        .execute(
+                            "INSERT INTO tombstones (hash, rule, at) VALUES (?1, 'P-1', 1)",
+                            [&x[..]],
+                        )
+                        .unwrap();
+                }
+            }
+            let item = keyed_by(&s, y);
+            let info = lodestar_metainfo::Info::parse(&raw).unwrap();
+            let p = s.preparer().prepare(&info, Some(&raw)).unwrap();
+            let pt = PreparedTorrent {
+                torrent: &p,
+                discovered_at: 1,
+                metadata_at: 1,
+                extra_flags: 0,
+                source: SourceId::new(0).unwrap(),
+                verified: true,
+            };
+            let what = format!("{how} {path}");
+            match path {
+                "prepared" => {
+                    let w = s
+                        .write(&WriteBatch {
+                            prepared: std::slice::from_ref(&pt),
+                            ..WriteBatch::default()
+                        })
+                        .unwrap();
+                    assert!(matches!(w.prepared[..], [Inserted::Held]), "{what}");
+                }
+                "torrents" => {
+                    let w = s
+                        .insert(&[crate::NewTorrent {
+                            info: &info,
+                            raw_info: Some(&raw),
+                            discovered_at: 1,
+                            metadata_at: 1,
+                            extra_flags: 0,
+                            source: SourceId::new(0).unwrap(),
+                        }])
+                        .unwrap();
+                    assert!(matches!(w[..], [Inserted::Held]), "{what}");
+                }
+                _ => {
+                    let got = s
+                        .promote(
+                            item,
+                            &pt,
+                            crate::SearchableCodes {
+                                stage: 5,
+                                newly: 10,
+                                delay: 11,
+                            },
+                            T,
+                        )
+                        .unwrap();
+                    assert_eq!(got, crate::unverified::Promoted::Held, "{what}");
+                }
+            }
+            assert_eq!(count(&s, "SELECT count(*) FROM torrents"), 0, "{what}");
+            assert!(held_under(&s, y), "{what}: the hold covers the v2 hash");
+            assert_eq!(unstored_left(&s), (0, 0), "{what}");
+        }
+    }
 }

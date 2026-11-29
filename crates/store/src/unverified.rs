@@ -1083,7 +1083,9 @@ impl Store {
         }
         if held(&tx, &hashes)? {
             delete_item(&tx, id, true)?;
-            // Held by hash: nothing stays stored under it either.
+            // The verified dict proves its swarm hashes are one torrent's:
+            // the hold covers them all, and nothing stays stored under any.
+            crate::floor::hold_pair(&tx, &hashes)?;
             crate::delete_stored_under(&tx, &hashes)?;
             tx.commit()?;
             self.scrub_wal();
