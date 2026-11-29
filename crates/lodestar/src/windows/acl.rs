@@ -615,8 +615,8 @@ pub struct Windows<'a> {
 #[cfg(windows)]
 impl Windows<'_> {
     fn powershell(&self, script: &str, dir: &Path) -> io::Result<String> {
-        let mut cmd =
-            super::powershell_command().ok_or_else(|| io::Error::other("SystemRoot isn't set"))?;
+        let mut cmd = super::powershell_command()
+            .ok_or_else(|| io::Error::other("the Windows folder can't be found"))?;
         let out = cmd
             .args([
                 "-NoLogo",
@@ -756,7 +756,7 @@ pub fn log_folder(dir: &Path) -> Result<(), String> {
 #[cfg(windows)]
 pub fn service_sid(name: &str) -> io::Result<String> {
     let out = super::system32_command("sc.exe")
-        .ok_or_else(|| io::Error::other("SystemRoot isn't set"))?
+        .ok_or_else(|| io::Error::other("the Windows folder can't be found"))?
         .args(["showsid", name])
         .output()?;
     parse_service_sid(&String::from_utf8_lossy(&out.stdout))

@@ -186,6 +186,7 @@ impl Context {
         )
     }
 
+    #[cfg(test)]
     fn updates(&self) -> PathBuf {
         self.data_dir.join(UPDATES)
     }
@@ -349,11 +350,10 @@ fn io_refusal(what: &str) -> impl Fn(io::Error) -> Refusal + '_ {
 /// first, before any request ([`rollback::resume`]).
 pub fn run(ctx: &Context, sys: &dyn System) -> Result<Outcome, Refusal> {
     let running = ctx.running.clone().ok_or(Refusal::BuildVersion)?;
-    let updates = ctx.updates();
     let journal_here = std::fs::symlink_metadata(ctx.staging.dir.join(rollback::JOURNAL)).is_ok();
     // Cheap first: no journal and no request, nothing to check (as at
     // most boots).
-    if !journal_here && std::fs::symlink_metadata(updates.join(REQUEST)).is_err() {
+    if !journal_here && !request_waiting(ctx) {
         // The last copy can't remove itself: it goes here, once it's done.
         if ctx.staging.dir.is_dir() && !rollback::copy_running(ctx, None) {
             clean_copies(&ctx.staging.dir);
@@ -384,14 +384,16 @@ pub fn run(ctx: &Context, sys: &dyn System) -> Result<Outcome, Refusal> {
             }
         }
     }
-    if std::fs::symlink_metadata(updates.join(REQUEST)).is_err() {
-        return Ok(Outcome::Nothing);
-    }
-    let updates_pin = data_pin
-        .beneath(UPDATES)
-        .map_err(|e| Refusal::UncheckedBin(e.to_string()))?;
-    let Some(bytes) =
-        read_capped(&updates.join(REQUEST), msi::MAX_REQUEST).map_err(io_refusal("request"))?
+    let updates_pin = match data_pin.beneath(UPDATES) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Outcome::Nothing),
+        r => r.map_err(|e| Refusal::UncheckedBin(e.to_string()))?,
+    };
+    let Some(bytes) = (match updates_pin.open_file(REQUEST) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+        r => Some(r.and_then(|f| take_capped(f, msi::MAX_REQUEST))),
+    })
+    .transpose()
+    .map_err(io_refusal("request"))?
     else {
         return Ok(Outcome::Nothing);
     };
@@ -417,7 +419,7 @@ pub fn run(ctx: &Context, sys: &dyn System) -> Result<Outcome, Refusal> {
     })
     .map_err(|e| Refusal::Io(e.to_string()))?;
     layout::write_atomic(&staging.dir, msi::HANDLED, &bytes).map_err(io_refusal("handled"))?;
-    let result = attempt(ctx, sys, &running, &request, &version);
+    let result = attempt(ctx, sys, &updates_pin, &running, &request, &version);
     answer(
         ctx,
         &updates_pin,
@@ -578,6 +580,7 @@ pub(super) fn blocked_by_1920(ctx: &Context, code: i32, log: &Path) -> bool {
 fn attempt(
     ctx: &Context,
     sys: &dyn System,
+    updates_pin: &layout::Pin,
     running: &Version,
     request: &msi::Request,
     version: &Version,
@@ -587,19 +590,16 @@ fn attempt(
         return Err(Refusal::NotNewer);
     }
     let target = ctx.target.ok_or(Refusal::NoArtifact)?;
-    let updates = ctx.updates();
     let staging = &ctx.staging;
     let incoming = staging.incoming();
     remove_dir(&incoming).map_err(io_refusal("incoming"))?;
     std::fs::create_dir(&incoming).map_err(io_refusal("incoming"))?;
 
     // The envelope: copied, then verified from the copy.
-    let envelope = copy_capped(
-        &updates.join(ENVELOPE),
-        &incoming.join(ENVELOPE),
-        MAX_ENVELOPE as u64,
-    )
-    .map_err(io_refusal("manifest"))?;
+    let envelope = updates_pin
+        .open_file(ENVELOPE)
+        .and_then(|from| copy_capped(from, &incoming.join(ENVELOPE), MAX_ENVELOPE as u64))
+        .map_err(io_refusal("manifest"))?;
     sys.copied(ENVELOPE);
     let envelope = read_capped(&envelope, MAX_ENVELOPE as u64)
         .map_err(io_refusal("manifest"))?
@@ -624,7 +624,10 @@ fn attempt(
 
     // The MSI: copied, then the copy checked.
     let name = msi::msi_name(&version);
-    let staged = match copy_capped(&updates.join(&name), &incoming.join(&name), pin.size) {
+    let staged = match updates_pin
+        .open_file(&name)
+        .and_then(|from| copy_capped(from, &incoming.join(&name), pin.size))
+    {
         Err(e) if e.kind() == io::ErrorKind::FileTooLarge => return Err(Refusal::Mismatch),
         other => other.map_err(io_refusal("msi"))?,
     };
@@ -663,9 +666,9 @@ fn attempt(
     }
     // Nothing may run as the service's account while SYSTEM installs: the
     // MSI's custom actions walk the data folder (#640's security review).
-    if rollback::no_service_processes(sys).is_err() {
+    if let Err(e) = rollback::no_service_processes(sys) {
         sys.start_service();
-        return Err(Refusal::Busy("service_processes"));
+        return Err(service_processes_refusal(sys, &e));
     }
     // Before msiexec: a crash from here on is finished by the next run.
     let args = msi::msiexec_args(&staged, &staging.log());
@@ -950,7 +953,7 @@ pub fn run_copy(
         }
         sys.stop_service()
             .map_err(|_| Refusal::Busy("service_running"))?;
-        rollback::no_service_processes(sys).map_err(|_| Refusal::Busy("service_processes"))?;
+        rollback::no_service_processes(sys).map_err(|e| service_processes_refusal(sys, &e))?;
         sys.msiexec(&msi::msiexec_args(&msi, &log)).map_err(|e| {
             if started_then_failed(&e) {
                 Refusal::Busy(MSIEXEC_UNFINISHED)
@@ -989,10 +992,7 @@ pub fn stage_copy(staging: &Path, own: &Path, name: &str) -> io::Result<(PathBuf
     let copy = staging.join(name);
     {
         let mut src = layout::open_nofollow(own)?;
-        let mut dst = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&copy)?;
+        let mut dst = layout::options().write(true).create_new(true).open(&copy)?;
         io::copy(&mut src, &mut dst)?;
         dst.sync_all()?;
     }
@@ -1013,14 +1013,14 @@ pub(crate) fn hold_read_only(path: &Path) -> io::Result<std::fs::File> {
     #[cfg(windows)]
     {
         use std::os::windows::fs::OpenOptionsExt;
-        std::fs::OpenOptions::new()
+        layout::options()
             .read(true)
             .share_mode(0x0000_0001)
             .open(path)
     }
     #[cfg(not(windows))]
     {
-        std::fs::File::open(path)
+        layout::options().read(true).open(path)
     }
 }
 
@@ -1037,7 +1037,7 @@ pub fn parent_lock(staging: &Path, copy: &str) -> PathBuf {
 /// process ends.
 #[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) fn hold_parent(staging: &Path, copy: &str) -> io::Result<std::fs::File> {
-    let f = std::fs::OpenOptions::new()
+    let f = layout::options()
         .read(true)
         .write(true)
         .create(true)
@@ -1072,11 +1072,7 @@ fn parent_gone_with(
     let path = parent_lock(staging, copy);
     let start = now();
     loop {
-        let free = match std::fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open(&path)
-        {
+        let free = match layout::options().read(true).write(true).open(&path) {
             Err(e) if e.kind() == io::ErrorKind::NotFound => return true,
             Err(_) => false,
             Ok(f) => match f.try_lock() {
@@ -1114,6 +1110,22 @@ pub fn clean_copies(staging: &Path) {
     }
 }
 
+/// The refusal for processes the service's account may still own: one
+/// still running is `service_processes`; owners the listing couldn't
+/// read are `owners_unconfirmed`, written to the Event Log with their
+/// count ([`OwnersUnread`]) so the reason is on record.
+fn service_processes_refusal(sys: &dyn System, e: &rollback::NotClear) -> Refusal {
+    match e {
+        rollback::NotClear::OwnersUnread(n) => {
+            sys.event_log(&format!(
+                "Lodestar's update helper didn't install the update: {n}."
+            ));
+            Refusal::Busy("owners_unconfirmed")
+        }
+        _ => Refusal::Busy("service_processes"),
+    }
+}
+
 /// The trust state a check runs over: the helper's own, raised (never
 /// lowered) by the data folder's `trust.json` when it verifies. On a first
 /// install the helper has seen no manifest yet; the service's marks keep
@@ -1124,8 +1136,14 @@ pub fn clean_copies(staging: &Path) {
 /// its revocation list, which the service could pad (an entry need only
 /// parse as a key). Marks more than a day ahead fail the check's own
 /// plausibility rule: the service can delay installs, never allow one.
+///
+/// It's read only beneath the pinned data folder ([`data_bin`]);
+/// anything it can't open that way leaves the helper's own state.
 fn trust_floor(ctx: &Context, own: &lodestar_update::TrustState) -> lodestar_update::TrustState {
-    let data = trust_file::load(&ctx.data_dir.join("bin"), &ctx.embedded, &[]);
+    let Ok(Some(bin)) = data_bin(ctx) else {
+        return own.clone();
+    };
+    let data = trust_file::load_in(&bin, &ctx.embedded, &[]);
     if data.damaged() {
         return own.clone();
     }
@@ -1195,29 +1213,42 @@ fn keep(staging: &Staging, staged: &Path, pins: &Pins) -> io::Result<()> {
     layout::write_atomic(&current, PINS, &bytes)
 }
 
+/// Whether a request is waiting in `<data>\updates`, looked up beneath
+/// the pinned data folder. One that can't be looked up
+/// (a folder that won't pin) counts as waiting, so the run goes on to
+/// refuse it.
+fn request_waiting(ctx: &Context) -> bool {
+    match layout::pin_dir(&ctx.data_dir).and_then(|data| data.beneath(UPDATES)) {
+        Err(e) => e.kind() != io::ErrorKind::NotFound,
+        Ok(updates) => updates.exists(REQUEST),
+    }
+}
+
 /// Reads at most `cap` bytes of a file opened as itself; `None` when it's
 /// missing, an error past `cap`.
 fn read_capped(path: &Path, cap: u64) -> io::Result<Option<Vec<u8>>> {
-    let file = match layout::open_nofollow(path) {
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
-        other => other?,
-    };
+    match layout::open_nofollow(path) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+        Ok(file) => take_capped(file, cap).map(Some),
+    }
+}
+
+/// At most `cap` bytes of `file`, an error past it.
+fn take_capped(file: std::fs::File, cap: u64) -> io::Result<Vec<u8>> {
     let mut bytes = Vec::new();
     file.take(cap + 1).read_to_end(&mut bytes)?;
     if bytes.len() as u64 > cap {
         return Err(io::Error::new(io::ErrorKind::InvalidData, "too large"));
     }
-    Ok(Some(bytes))
+    Ok(bytes)
 }
 
-/// Copies `from` (opened as itself) to a new file `to`, at most `cap`
-/// bytes (one more is an error); flushed. Returns `to`.
-fn copy_capped(from: &Path, to: &Path, cap: u64) -> io::Result<PathBuf> {
-    let src = layout::open_nofollow(from)?;
-    let mut dst = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(to)?;
+/// Copies `src` (opened as itself, beneath its folder's handle) to a new
+/// file `to`, at most `cap` bytes (one more is an error); flushed.
+/// Returns `to`.
+fn copy_capped(src: std::fs::File, to: &Path, cap: u64) -> io::Result<PathBuf> {
+    let mut dst = layout::options().write(true).create_new(true).open(to)?;
     let n = io::copy(&mut src.take(cap + 1), &mut dst)?;
     if n > cap {
         drop(dst);
@@ -1231,7 +1262,7 @@ fn copy_capped(from: &Path, to: &Path, cap: u64) -> io::Result<PathBuf> {
 
 /// The SHA-256 and size of a staged file.
 pub(super) fn hash(path: &Path) -> io::Result<(Sha256, u64)> {
-    let mut f = std::fs::File::open(path)?;
+    let mut f = layout::options().read(true).open(path)?;
     let mut h = sha2::Sha256::new();
     let mut buf = vec![0u8; 64 * 1024];
     let mut size = 0u64;
@@ -1254,32 +1285,24 @@ pub(super) fn remove_dir(path: &Path) -> io::Result<()> {
 }
 
 /// [`System`] on Windows. Every program is started by absolute path from
-/// `System32`, without a window and with no `LODESTAR_*` variable in its
-/// environment (the relaunch token among them).
+/// `System32` ([`crate::windows::launch::system_command`]), without a
+/// window, in `System32`, and with a minimal environment.
 #[cfg(windows)]
 pub struct Windows;
 
 #[cfg(windows)]
 impl Windows {
     fn command(relative: &str) -> io::Result<std::process::Command> {
-        use std::os::windows::process::CommandExt;
-        /// `CREATE_NO_WINDOW`.
-        const NO_WINDOW: u32 = 0x0800_0000;
-        let root = std::env::var_os("SystemRoot")
-            .ok_or_else(|| io::Error::other("SystemRoot isn't set"))?;
-        let mut cmd = std::process::Command::new(Path::new(&root).join("System32").join(relative));
-        cmd.creation_flags(NO_WINDOW);
-        clean_env(&mut cmd);
-        Ok(cmd)
+        crate::windows::launch::system_command(relative)
     }
 
     /// Windows PowerShell from `System32`, set to run the fixed `script`:
-    /// no profile, no module path from the environment, no window, no
-    /// `LODESTAR_*` variable ([`Self::command`]). Every script the helper
+    /// no profile, no logo, not interactive, no module path from the
+    /// environment, no window ([`Self::command`]). Every script the helper
     /// runs starts here.
     fn powershell_command(script: &str) -> io::Result<std::process::Command> {
         let mut cmd = Self::command(r"WindowsPowerShell\v1.0\powershell.exe")?;
-        cmd.env_remove("PSModulePath").args([
+        cmd.args([
             "-NoLogo",
             "-NoProfile",
             "-NonInteractive",
@@ -1305,16 +1328,23 @@ impl Windows {
         Ok(String::from_utf8_lossy(&out.stdout).into_owned())
     }
 
-    /// How many processes run as `account` (`tasklist` filtered by it).
-    pub fn processes_of(account: &str) -> io::Result<usize> {
-        let filter = format!("USERNAME eq {account}");
-        let out = Self::command("tasklist.exe")?
-            .args(["/fi", &filter, "/fo", "csv", "/nh"])
-            .output()?;
-        if !out.status.success() {
-            return Err(io::Error::other("tasklist failed"));
-        }
-        Ok(count_rows(&String::from_utf8_lossy(&out.stdout)))
+    /// How many processes the account `sid` owns, by each process's
+    /// owner SID ([`OWNERS_SCRIPT`], [`count_owned`]). Output that doesn't
+    /// parse is an error, and so is an owner that still can't be read at a
+    /// second look ([`Self::owners`] again): an error.
+    pub fn processes_owned_by(sid: &str) -> io::Result<usize> {
+        let first = Self::owners()?;
+        let second = if has_unread(&first) {
+            Some(Self::owners()?)
+        } else {
+            None
+        };
+        count_owned(&first, second.as_ref(), sid).map_err(io::Error::other)
+    }
+
+    /// Every process's owner SID ([`OWNERS_SCRIPT`], [`parse_owners`]).
+    fn owners() -> io::Result<Owners> {
+        parse_owners(&Self::powershell(OWNERS_SCRIPT)?).map_err(io::Error::other)
     }
 
     /// Polls `sc query` until `state` (`sc`'s state words aren't
@@ -1369,11 +1399,171 @@ pub fn start_type_of(text: &str) -> Option<Start> {
     })
 }
 
-/// The CSV rows in `tasklist /fo csv /nh` output.
-pub fn count_rows(text: &str) -> usize {
-    text.lines()
-        .filter(|l| l.trim_start().starts_with('"'))
-        .count()
+/// One process's owner as each way of reading it found it: `wmi` from
+/// `Win32_Process.GetOwnerSid`, `listed` from `Get-Process
+/// -IncludeUserName` (which needs only limited query rights) translated
+/// to a SID. `None` where that way couldn't read it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Owner {
+    pub wmi: Option<String>,
+    pub listed: Option<String>,
+}
+
+impl Owner {
+    /// Whether either way read the owner.
+    pub fn read(&self) -> bool {
+        self.wmi.is_some() || self.listed.is_some()
+    }
+
+    /// Whether either way found `sid` (so two answers that disagree count
+    /// as `sid`'s if either is).
+    pub fn is(&self, sid: &str) -> bool {
+        [&self.wmi, &self.listed]
+            .into_iter()
+            .flatten()
+            .any(|o| o.eq_ignore_ascii_case(sid))
+    }
+}
+
+/// Each process id [`OWNERS_SCRIPT`] listed, with its owner.
+pub type Owners = std::collections::BTreeMap<u32, Owner>;
+
+/// [`OWNERS_SCRIPT`]'s output: one `P <pid> <sid> <sid> <created>
+/// <started>` line per process, then `END <count>`. The SIDs are its
+/// owner by `GetOwnerSid`, then by `Get-Process`; the times (UTC ticks)
+/// are when CIM says it was created and when `Get-Process` says the
+/// process it listed under that id started. `-` stands where a value
+/// couldn't be read. The `Get-Process` owner counts only when both times
+/// are read and agree within [`SAME_START`]. Anything else (a line that
+/// doesn't match, a repeated id, a SID that isn't one, no `END`, a count
+/// that disagrees, or no process at all) is refused.
+pub fn parse_owners(text: &str) -> Result<Owners, String> {
+    let bad = |l: &str| format!("the process list didn't parse at {l:?}");
+    let sid = |w: &str, l: &str| match w {
+        "-" => Ok(None),
+        w if is_sid(w) => Ok(Some(w.to_string())),
+        _ => Err(bad(l)),
+    };
+    let ticks = |w: &str, l: &str| match w {
+        "-" => Ok(None),
+        w => w.parse::<i64>().map(Some).map_err(|_| bad(l)),
+    };
+    let mut owners = Owners::new();
+    let mut end = None;
+    for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
+        if end.is_some() {
+            return Err(bad(line));
+        }
+        let words: Vec<&str> = line.split(' ').collect();
+        match words[..] {
+            ["END", n] => end = Some(n.parse::<usize>().map_err(|_| bad(line))?),
+            ["P", pid, wmi, listed, created, started] => {
+                let pid = pid.parse::<u32>().map_err(|_| bad(line))?;
+                let same = match (ticks(created, line)?, ticks(started, line)?) {
+                    (Some(a), Some(b)) => a.abs_diff(b) <= SAME_START,
+                    _ => false,
+                };
+                let listed = sid(listed, line)?;
+                let owner = Owner {
+                    wmi: sid(wmi, line)?,
+                    listed: listed.filter(|_| same),
+                };
+                if owners.insert(pid, owner).is_some() {
+                    return Err(bad(line));
+                }
+            }
+            _ => return Err(bad(line)),
+        }
+    }
+    match end {
+        Some(n) if n == owners.len() && n > 0 => Ok(owners),
+        Some(_) => Err("the process list's count disagrees with its lines".into()),
+        None => Err("the process list ended early".into()),
+    }
+}
+
+/// How far apart, in 100 ns ticks, CIM's creation time and `Get-Process`'s
+/// start time may be for one process: one second.
+pub const SAME_START: u64 = 10_000_000;
+
+/// A SID's text form: `S-1-` and dash-separated decimal numbers.
+fn is_sid(s: &str) -> bool {
+    s.strip_prefix("S-1-").is_some_and(|rest| {
+        rest.split('-')
+            .all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
+    })
+}
+
+/// Process ids whose owner no listing reads: the Idle process and the
+/// System process, which have no token of their own to read.
+pub const OWNERLESS: [u32; 2] = [0, 4];
+
+/// Whether `owners` has an owner it couldn't read either way, apart from
+/// [`OWNERLESS`].
+pub fn has_unread(owners: &Owners) -> bool {
+    owners
+        .iter()
+        .any(|(pid, o)| !o.read() && !OWNERLESS.contains(pid))
+}
+
+/// Owners the listing couldn't read either way at a second look: the
+/// helper can't confirm which account `n` running processes run as, so
+/// it refuses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OwnersUnread(pub usize);
+
+impl std::fmt::Display for OwnersUnread {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "the account that owns {} running process(es) couldn't be confirmed",
+            self.0
+        )
+    }
+}
+
+impl std::error::Error for OwnersUnread {}
+
+/// The [`OwnersUnread`] an error from the owner listing carries, if any.
+pub fn owners_unread(e: &io::Error) -> Option<OwnersUnread> {
+    e.get_ref()?.downcast_ref::<OwnersUnread>().copied()
+}
+
+/// How many processes `sid` owns across a listing and, when it had
+/// owners it couldn't read, a second one. A process counts as `sid`'s if
+/// either listing, either way, says so; a process the second listing no
+/// longer has has ended. One whose owner neither listing reads, apart
+/// from [`OWNERLESS`], is refused.
+pub fn count_owned(
+    first: &Owners,
+    second: Option<&Owners>,
+    sid: &str,
+) -> Result<usize, OwnersUnread> {
+    let mut owned = 0;
+    let mut unread = 0;
+    let mut pids: std::collections::BTreeSet<u32> = first.keys().copied().collect();
+    if let Some(second) = second {
+        pids.extend(second.keys().copied());
+    }
+    for pid in pids {
+        let seen: Vec<&Owner> = [first.get(&pid), second.and_then(|s| s.get(&pid))]
+            .into_iter()
+            .flatten()
+            .collect();
+        if seen.iter().any(|o| o.is(sid)) {
+            owned += 1;
+        } else if seen.iter().any(|o| o.read()) || OWNERLESS.contains(&pid) {
+            // Read, and someone else's.
+        } else if second.is_some() && !second.is_some_and(|s| s.contains_key(&pid)) {
+            // Listed once, unreadable, and gone at the second look.
+        } else {
+            unread += 1;
+        }
+    }
+    if unread > 0 {
+        return Err(OwnersUnread(unread));
+    }
+    Ok(owned)
 }
 
 /// The state word in `sc query` output (`STATE : 4  RUNNING`).
@@ -1473,11 +1663,11 @@ impl System for Windows {
         });
     }
 
-    /// `tasklist`'s CSV rows for the service's account (the filter's
-    /// words and the account name aren't translated; a row starts with a
-    /// quote, the "no tasks" message doesn't).
+    /// The processes the service's account owns, matched by its SID
+    /// (`sc showsid`).
     fn service_processes(&self) -> io::Result<usize> {
-        Self::processes_of(&format!("NT SERVICE\\{}", crate::windows::service::NAME))
+        let sid = crate::windows::acl::service_sid(crate::windows::service::NAME)?;
+        Self::processes_owned_by(&sid)
     }
 
     /// Checks staging (private, not a link) and pins it, stages the copy
@@ -1493,6 +1683,7 @@ impl System for Windows {
         self.secure_staging(staging)?;
         let _pin = layout::pin_dir(staging).map_err(|e| format!("staging: {e}"))?;
         let own = std::env::current_exe().map_err(|e| e.to_string())?;
+        let root = crate::windows::launch::system_root().map_err(|e| e.to_string())?;
         let (path, held) =
             stage_copy(staging, &own, copy).map_err(|e| format!("copying the helper: {e}"))?;
         // Held until this process ends: the copy waits for it alone.
@@ -1500,7 +1691,7 @@ impl System for Windows {
             hold_parent(staging, copy).map_err(|e| format!("the copy's parent lock: {e}"))?;
         let start = |flags: u32| {
             let mut cmd = std::process::Command::new(&path);
-            clean_env(&mut cmd);
+            crate::windows::launch::started_plainly(&mut cmd, &root);
             cmd.creation_flags(flags)
                 .args([msi::COMMAND, COPY_FLAG])
                 .stdin(std::process::Stdio::null())
@@ -1597,6 +1788,50 @@ try {
   if ([System.Threading.Mutex]::TryOpenExisting('Global\\_MSIExecute', [ref]$m)) { $m.Dispose(); 'busy' } else { 'idle' }
 } catch { 'busy' }";
 
+/// Every process's id and owner SID, for [`parse_owners`]: `P <pid>
+/// <wmi> <listed> <created> <started>`, then `END <count>`. `<wmi>` is
+/// `Win32_Process`'s `GetOwnerSid`; `<listed>` is `Get-Process
+/// -IncludeUserName`'s account for that id, translated to a SID;
+/// `<created>` is CIM's `CreationDate` and `<started>` the listed
+/// process's `StartTime`, both as UTC ticks; `-` where a value couldn't
+/// be read.
+pub const OWNERS_SCRIPT: &str = "$ErrorActionPreference = 'Stop'
+$names = @{}
+$starts = @{}
+try {
+  foreach ($g in @(Get-Process -IncludeUserName)) {
+    if ($g.UserName) {
+      $names[[int]$g.Id] = $g.UserName
+      try { $starts[[int]$g.Id] = [string]$g.StartTime.ToUniversalTime().Ticks } catch { }
+    }
+  }
+} catch { }
+$sids = @{}
+$n = 0
+foreach ($p in @(Get-CimInstance -ClassName Win32_Process -OperationTimeoutSec 30)) {
+  $w = '-'
+  try {
+    $r = Invoke-CimMethod -InputObject $p -MethodName GetOwnerSid -OperationTimeoutSec 30
+    if ($r.ReturnValue -eq 0 -and $r.Sid) { $w = [string]$r.Sid }
+  } catch { }
+  $l = '-'
+  $u = $names[[int]$p.ProcessId]
+  if ($u) {
+    if (-not $sids.ContainsKey($u)) {
+      $sids[$u] = '-'
+      try { $sids[$u] = (New-Object System.Security.Principal.NTAccount($u)).Translate([System.Security.Principal.SecurityIdentifier]).Value } catch { }
+    }
+    $l = $sids[$u]
+  }
+  $c = '-'
+  try { if ($p.CreationDate) { $c = [string]$p.CreationDate.ToUniversalTime().Ticks } } catch { }
+  $s = $starts[[int]$p.ProcessId]
+  if (-not $s) { $s = '-' }
+  'P ' + $p.ProcessId + ' ' + $w + ' ' + $l + ' ' + $c + ' ' + $s
+  $n++
+}
+'END ' + $n";
+
 /// [`BOOT_SCRIPT`]'s answer.
 pub fn boot_time_of(text: &str) -> Option<u64> {
     text.trim().parse().ok().filter(|t| *t > 0)
@@ -1653,6 +1888,8 @@ mod tests {
         unhealthy: bool,
         /// Processes still running as the service's account.
         processes: usize,
+        /// The owner listing couldn't read this many owners.
+        unread_owners: Option<usize>,
         /// The data folder, for the first msiexec to "migrate" the store:
         /// a snapshot of it, then a changed store.
         migrate: Option<PathBuf>,
@@ -1849,7 +2086,10 @@ mod tests {
             self.note("event");
         }
         fn service_processes(&self) -> io::Result<usize> {
-            Ok(self.processes)
+            match self.unread_owners {
+                Some(n) => Err(io::Error::other(OwnersUnread(n))),
+                None => Ok(self.processes),
+            }
         }
         fn boot_time(&self) -> io::Result<u64> {
             if self.boot_fails {
@@ -5120,6 +5360,32 @@ mod tests {
         assert_eq!(fake.calls().last().unwrap(), "start");
     }
 
+    /// Owners the listing can't confirm block the install too, with their
+    /// own refusal and an Event Log entry that says so with the count
+    /// alone.
+    #[test]
+    fn owners_that_cant_be_confirmed_block_the_install_and_say_so() {
+        let env = Env::new("0.6.0");
+        env.offer("0.7.0");
+        let fake = Fake {
+            unread_owners: Some(3),
+            ..Fake::default()
+        };
+        assert_eq!(refused(env.run(&fake)), "owners_unconfirmed");
+        assert!(fake.ran.lock().unwrap().is_none());
+        assert_eq!(
+            fake.events.lock().unwrap().as_slice(),
+            [
+                "Lodestar's update helper didn't install the update: the account that owns 3 \
+              running process(es) couldn't be confirmed."
+            ]
+        );
+        assert!(
+            fake.calls().iter().any(|c| c == "start"),
+            "the service is started again"
+        );
+    }
+
     /// On a first install the helper has seen no manifest; the data
     /// folder's verified marks keep a replayed older one out.
     #[test]
@@ -5191,6 +5457,105 @@ mod tests {
         let fake = Fake::default();
         assert_eq!(refused(env.run(&fake)), "older_than_mark");
         assert!(fake.ran.lock().unwrap().is_none());
+    }
+
+    /// A link to the folder `target` at `link`: a junction on Windows, a
+    /// symlink elsewhere.
+    fn link_dir(link: &Path, target: &Path) {
+        #[cfg(windows)]
+        {
+            let out = std::process::Command::new("cmd")
+                .arg("/C")
+                .arg("mklink")
+                .arg("/J")
+                .arg(link)
+                .arg(target)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "mklink /J failed: {out:?}");
+        }
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(target, link).unwrap();
+    }
+
+    /// A link to the file `target` at `link` (GitHub's Windows runners
+    /// are administrators, who may make one).
+    fn link_file(link: &Path, target: &Path) {
+        #[cfg(windows)]
+        std::os::windows::fs::symlink_file(target, link).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(target, link).unwrap();
+    }
+
+    /// The floor is read only from the folder's own `bin` and file.
+    #[test]
+    fn the_floor_is_read_only_from_the_data_folders_own_files() {
+        let env = Env::new("0.6.0");
+        let bin = env.ctx.data_dir.join("bin");
+        let own = trust_file::load(&env.ctx.staging.dir, &env.ctx.embedded, &[])
+            .state()
+            .clone();
+        // The service saw a newer manifest: its marks are in `trust.json`.
+        let loaded = trust_file::load(&bin, &env.ctx.embedded, &[]);
+        let newer = env.envelope(Channel::Stable, NOW - 60, "0.7.1", MSI);
+        let c = lodestar_update::check(
+            &newer,
+            Channel::Stable,
+            NOW,
+            &env.ctx.embedded,
+            loaded.state(),
+        )
+        .unwrap();
+        trust_file::save(&bin, &loaded, c.next).unwrap();
+        assert_ne!(
+            trust_floor(&env.ctx, &own),
+            own,
+            "the folder's own file raises it"
+        );
+
+        // The same folder elsewhere, with a link at `bin`.
+        let elsewhere = env.ctx.data_dir.with_file_name("elsewhere");
+        std::fs::rename(&bin, &elsewhere).unwrap();
+        link_dir(&bin, &elsewhere);
+        assert_eq!(trust_floor(&env.ctx, &own), own);
+
+        // `bin` a folder again, `trust.json` in it a link to the file.
+        std::fs::remove_dir(&bin)
+            .or_else(|_| std::fs::remove_file(&bin))
+            .unwrap();
+        drop(Bin::open(&env.ctx.data_dir).unwrap());
+        link_file(
+            &bin.join(trust_file::FILE),
+            &elsewhere.join(trust_file::FILE),
+        );
+        assert_eq!(trust_floor(&env.ctx, &own), own);
+    }
+
+    /// Lookups in the data folder go beneath its pins: a request is
+    /// waiting only when one is there, a folder that won't pin counts as
+    /// one waiting (the run goes on to refuse it), and a link in an
+    /// entry's place counts as an entry.
+    #[test]
+    fn lookups_in_the_data_folder_go_beneath_its_pins() {
+        let env = Env::new("0.6.0");
+        assert!(!request_waiting(&env.ctx));
+        env.offer("0.7.0");
+        assert!(request_waiting(&env.ctx));
+
+        let bin = data_bin(&env.ctx).unwrap().unwrap();
+        assert!(!bin.exists("rollback.json"));
+        let elsewhere = env.ctx.data_dir.with_file_name("elsewhere");
+        let updates = env.ctx.updates();
+        std::fs::rename(&updates, &elsewhere).unwrap();
+        link_file(&bin.path("rollback.json"), &elsewhere.join(REQUEST));
+        assert!(bin.exists("rollback.json"));
+
+        link_dir(&updates, &elsewhere);
+        assert!(request_waiting(&env.ctx));
+
+        let none = Env::new("0.6.0");
+        std::fs::remove_dir_all(&none.ctx.data_dir).unwrap();
+        assert!(!request_waiting(&none.ctx));
     }
 
     /// The data folder's revocations never reach the helper's own state,
@@ -5275,12 +5640,6 @@ mod tests {
         assert_eq!(qc("3   DEMAND_START"), Some(Start::Manual));
         assert_eq!(qc("4   DISABLED"), Some(Start::Disabled));
         assert_eq!(start_type_of("nothing"), None);
-        let rows = "\"lodestar.exe\",\"4120\",\"Services\",\"0\",\"52,000 K\"\r\n";
-        assert_eq!(count_rows(rows), 1);
-        assert_eq!(
-            count_rows("INFO: No tasks are running which match the specified criteria.\r\n"),
-            0
-        );
         assert!(authenticode_verdict("NotSigned\r\n").is_ok());
         assert!(authenticode_verdict("Valid").is_ok());
         assert!(authenticode_verdict("HashMismatch").is_err());
@@ -5310,15 +5669,186 @@ mod tests {
         );
     }
 
-    /// The same `tasklist` filter for real: SYSTEM always runs processes,
-    /// so a filter that silently matched nothing would show here.
+    /// The Windows folder as the kernel names it is the one this host
+    /// runs from, and a program started plainly runs in `System32` with
+    /// only the passed-on variables.
     #[cfg(windows)]
     #[test]
-    fn tasklist_counts_an_accounts_processes_for_real() {
-        let system = Windows::processes_of("NT AUTHORITY\\SYSTEM").unwrap();
-        assert!(system >= 1, "{system}");
+    fn programs_start_from_the_windows_folder_for_real() {
+        let root = crate::windows::launch::system_root().unwrap();
+        let env = std::env::var_os("SystemRoot").unwrap();
+        assert!(
+            root.as_os_str().eq_ignore_ascii_case(&env),
+            "{} vs {}",
+            root.display(),
+            Path::new(&env).display()
+        );
+        // The runner's own PATH is long; the child's is the fixed one.
+        let out = Windows::powershell("(Get-Location).Path; $env:SystemRoot; $env:PATH").unwrap();
+        let lines: Vec<&str> = out.lines().collect();
+        assert!(
+            Path::new(lines[0])
+                .as_os_str()
+                .eq_ignore_ascii_case(root.join("System32").as_os_str()),
+            "{out}"
+        );
+        assert!(
+            Path::new(lines[1])
+                .as_os_str()
+                .eq_ignore_ascii_case(root.as_os_str()),
+            "{out}"
+        );
+        let system32 = root.join("System32");
+        let path = format!(
+            "{};{};{};{}",
+            system32.display(),
+            root.display(),
+            system32.join("Wbem").display(),
+            system32.join(r"WindowsPowerShell\v1.0").display()
+        );
+        assert!(lines[2].eq_ignore_ascii_case(&path), "{out}");
+    }
+
+    const SERVICE: &str = "S-1-5-80-1-2-3-4-5";
+    const SYSTEM: &str = "S-1-5-18";
+    const USER: &str = "S-1-5-21-9-9-9-1001";
+
+    fn owners(text: &str) -> Owners {
+        parse_owners(text).unwrap()
+    }
+
+    #[test]
+    fn owners_are_counted_by_sid_either_way() {
+        let list = owners(&format!(
+            "P 0 - - 1 1\r\nP 4 - - 1 1\r\nP 612 {SYSTEM} {SYSTEM} 1 1\r\nP 4120 {SERVICE} - 1 1\r\n\
+             P 4200 - {SERVICE} 1 1\r\nP 4300 {USER} {SERVICE} 1 1\r\nP 5000 {USER} - 1 1\r\nEND 7\r\n"
+        ));
+        assert_eq!(list.len(), 7);
         assert_eq!(
-            Windows::processes_of("NT SERVICE\\LodestarNoSuchService").unwrap(),
+            list[&4120],
+            Owner {
+                wmi: Some(SERVICE.into()),
+                listed: None
+            }
+        );
+        // Either way's answer counts; two that disagree count for both.
+        assert_eq!(count_owned(&list, None, SERVICE), Ok(3));
+        assert_eq!(count_owned(&list, None, SYSTEM), Ok(1));
+        assert_eq!(count_owned(&list, None, USER), Ok(2));
+        assert_eq!(count_owned(&list, None, "S-1-5-80-9"), Ok(0));
+        assert!(!has_unread(&list));
+    }
+
+    #[test]
+    fn a_process_list_that_doesnt_parse_is_refused() {
+        let refused = [
+            "",
+            "some other text\r\n",
+            "P 612 S-1-5-18 - 1 1\r\n",
+            "P 612 S-1-5-18 - 1 1\r\nEND 2\r\n",
+            "P 612 S-1-5-18 - 1 1\r\nEND 1\r\nP 700 S-1-5-18 - 1 1\r\n",
+            "END 0\r\n",
+            "P 612 S-1-5-18 - 1 1\r\nP 612 S-1-5-18 - 1 1\r\nEND 2\r\n",
+            "P 612 NT SERVICE\\Lodestar -\r\nEND 1\r\n",
+            "P 612 nobody - 1 1\r\nEND 1\r\n",
+            "P 612 - nobody 1 1\r\nEND 1\r\n",
+            "P 612 S-1-5-18 1 1\r\nEND 1\r\n",
+            "P 612 S-1-5-18 - -\r\nEND 1\r\n",
+            "P 612  S-1-5-18 -\r\nEND 1\r\n",
+            "P x S-1-5-18 - 1 1\r\nEND 1\r\n",
+            "P 612 S-1-5- - 1 1\r\nEND 1\r\n",
+            "P 612 S-1-5-18 - 1 1\r\nEND one\r\n",
+            "P 612 S-1-5-18 - 1 1 1\r\nEND 1\r\n",
+            "P 612 S-1-5-18 - x 1\r\nEND 1\r\n",
+            "P 612 S-1-5-18 - 1 1.5\r\nEND 1\r\n",
+        ];
+        for text in refused {
+            assert!(parse_owners(text).is_err(), "{text:?}");
+        }
+    }
+
+    /// The `Get-Process` owner is that process's only when it started when
+    /// CIM says the listed process was created: an id reused between the
+    /// two listings, or a time that can't be read, leaves it unread.
+    #[test]
+    fn the_listed_owner_counts_only_for_the_same_start() {
+        let at = 638_000_000_000_000_000_i64;
+        let list = owners(&format!(
+            "P 700 - {SERVICE} {at} {}\nP 701 - {SERVICE} {at} {}\n\
+             P 702 - {SERVICE} {at} -\nP 703 - {SERVICE} - {at}\nEND 4\n",
+            at + 9_999_999,
+            at + 10_000_001,
+        ));
+        assert_eq!(list[&700].listed.as_deref(), Some(SERVICE));
+        for pid in [701, 702, 703] {
+            assert_eq!(list[&pid], Owner::default(), "{pid}");
+        }
+        assert!(has_unread(&list));
+        assert!(count_owned(&list, None, SERVICE).is_err());
+    }
+
+    #[test]
+    fn an_owner_that_cant_be_read_twice_is_refused() {
+        let first = owners(
+            "P 0 - - 1 1\nP 4 - - 1 1\nP 700 - - 1 1\nP 701 - - 1 1\nP 702 - - 1 1\nEND 5\n",
+        );
+        assert!(has_unread(&first));
+        // Not looked at again: refused.
+        assert!(count_owned(&first, None, SERVICE).is_err());
+        // Read at the second look; ended by then; still unreadable.
+        let second = owners(&format!(
+            "P 0 - - 1 1\nP 4 - - 1 1\nP 700 - {SERVICE} 1 1\nP 702 - - 1 1\nEND 4\n"
+        ));
+        assert!(count_owned(&first, Some(&second), SERVICE).is_err());
+        let second = owners(&format!(
+            "P 0 - - 1 1\nP 4 - - 1 1\nP 700 {SERVICE} - 1 1\nEND 3\n"
+        ));
+        assert_eq!(count_owned(&first, Some(&second), SERVICE), Ok(1));
+        // A process new at the second look whose owner can't be read.
+        let first = owners(&format!("P 4 - - 1 1\nP 700 {SYSTEM} - 1 1\nEND 2\n"));
+        let second = owners(&format!(
+            "P 4 - - 1 1\nP 700 {SYSTEM} - 1 1\nP 800 - - 1 1\nEND 3\n"
+        ));
+        assert!(count_owned(&first, Some(&second), SERVICE).is_err());
+        // Only the Idle and System processes may have no owner read.
+        let only = owners("P 0 - - 1 1\nP 4 - - 1 1\nEND 2\n");
+        assert!(!has_unread(&only));
+        assert_eq!(count_owned(&only, None, SERVICE), Ok(0));
+    }
+
+    /// The owner listing for real, on a stock host: it parses, every
+    /// owner but [`OWNERLESS`]'s reads one way or the other (the message
+    /// gives how many each way missed), this process's own account owns
+    /// at least this process, and an account with no process owns none.
+    #[cfg(windows)]
+    #[test]
+    fn processes_are_listed_by_owner_for_real() {
+        let own = crate::windows::acl::process_sid().expect("this process's SID");
+        let list = Windows::owners().unwrap();
+        // As the check does: an owner unread at the first look is looked
+        // at once more, so a process that came and went meanwhile isn't
+        // counted.
+        let again = Windows::owners().unwrap();
+        let missed = |f: fn(&Owner) -> bool| {
+            list.iter()
+                .filter(|(pid, o)| {
+                    !OWNERLESS.contains(pid) && f(o) && again.get(pid).is_some_and(f)
+                })
+                .count()
+        };
+        let by_wmi = missed(|o| o.wmi.is_none());
+        let by_listing = missed(|o| o.listed.is_none());
+        let by_both = missed(|o| !o.read());
+        assert_eq!(
+            by_both,
+            0,
+            "{} processes; owners unread by GetOwnerSid: {by_wmi}, by Get-Process: \
+             {by_listing}, by both: {by_both}",
+            list.len()
+        );
+        assert!(Windows::processes_owned_by(own).unwrap() >= 1);
+        assert_eq!(
+            Windows::processes_owned_by("S-1-5-80-1-2-3-4-5").unwrap(),
             0
         );
     }

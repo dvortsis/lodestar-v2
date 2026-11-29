@@ -14,7 +14,6 @@
 //! asks for the graceful shutdown, which `main.rs` turns into
 //! `request.json` and `EXIT_SWITCH`.
 
-use std::fs::File;
 use std::io::{self, Write};
 use std::path::Path;
 
@@ -71,7 +70,7 @@ pub fn stage_with(
         std::fs::rename(part, &binary)?;
         set_mode(&binary, 0o700)?;
         fault(3)?;
-        File::open(&binary)?.sync_all()?;
+        layout::options().read(true).open(&binary)?.sync_all()?;
         layout::sync_dir(&tmp);
         fault(4)?;
         bin.remove_overlay(version)?;
@@ -89,7 +88,7 @@ pub fn stage_with(
 
 fn write_new(path: &Path, bytes: &[u8], mode: u32) -> io::Result<()> {
     use std::os::unix::fs::OpenOptionsExt;
-    let mut f = std::fs::OpenOptions::new()
+    let mut f = layout::options()
         .write(true)
         .create_new(true)
         .mode(mode)
