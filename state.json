@@ -11168,7 +11168,7 @@
     }
   ],
   "slots": {
-    "updated": "2026-11-29T03:38:52Z",
+    "updated": "2026-11-29T04:07:14Z",
     "items": [
       {
         "slot": 1,
@@ -11181,12 +11181,11 @@
       },
       {
         "slot": 2,
-        "slice": "X-vpn-bind-win",
-        "role": "build",
+        "slice": "M8-SEC-8",
+        "role": "review",
         "agent": "claude",
-        "doing": "#1199: Windows family fix (address family, mapped refused) pushed at 1d6bda7b; CI running, awaiting ready",
-        "since": "2026-11-29T00:03:30Z",
-        "session": "session_01MMjhn8U3MnwgsVqJr2SmY1"
+        "doing": "launching: read-only security review (store, host, packaging, unsafe); X-vpn-bind-win merged #1199",
+        "since": "2026-11-29T04:07:14Z"
       },
       {
         "slot": 3,
