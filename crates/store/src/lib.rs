@@ -774,16 +774,14 @@ impl Store {
         }
         // A remote worker's row always records its worker (WK-12), so
         // purge-by-worker reaches every one and the unattributed purge's
-        // single pass stays complete. Refused for every cluster-aware
-        // caller (one that names the batch's workers; the writer always
-        // does).
-        // TODO(X-wk12-rail-full): refuse it with an empty `prepared_by`
-        // too, and for `torrents` (imports), once the WK-9 privacy-gate
-        // tests that write remote rows without a worker are moved over.
-        if !batch.prepared_by.is_empty() {
-            for (pt, &by) in batch.prepared.iter().zip(batch.prepared_by) {
-                workers::check_attributed(pt, by)?;
-            }
+        // single pass stays complete. Checked on every path before
+        // anything is written: an import never carries the bit, and a
+        // prepared row carrying it needs its worker in `prepared_by`.
+        for (t, p) in batch.torrents.iter().zip(&own) {
+            workers::check_import(p, t.extra_flags)?;
+        }
+        for (i, pt) in batch.prepared.iter().enumerate() {
+            workers::check_attributed(pt, batch.prepared_by.get(i).copied().unwrap_or(0))?;
         }
         let tx = begin_write(conn)?;
         // Disabled and purged sources' bits are never written (SRC-14b):
