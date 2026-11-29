@@ -972,6 +972,7 @@ impl Store {
         };
         let mut outcomes = Vec::with_capacity(batch.records.len());
         let mut new_ids = Vec::new();
+        let mut deleted = Vec::new();
         for record in batch.records {
             let outcome = match record {
                 ImportRecord::Torrent(t) => {
@@ -983,7 +984,7 @@ impl Store {
                         return Err(Error::Corrupt("prepared blob names an unknown dictionary"));
                     }
                     c.files_dropped += u64::from(t.files_dropped);
-                    let o = commit_torrent(&tx, batch, t, adult_mark)?;
+                    let o = commit_torrent(&tx, batch, t, adult_mark, &mut deleted)?;
                     if let RecordOutcome::New(id) = o {
                         new_ids.push(id);
                         if t.completeness == Completeness::Partial {
@@ -992,7 +993,9 @@ impl Store {
                     }
                     o
                 }
-                ImportRecord::Candidate(cand) => commit_candidate(&tx, batch, cand, adult_mark)?,
+                ImportRecord::Candidate(cand) => {
+                    commit_candidate(&tx, batch, cand, adult_mark, &mut deleted)?
+                }
                 ImportRecord::Invalid => RecordOutcome::Invalid,
             };
             match outcome {
@@ -1052,6 +1055,9 @@ impl Store {
         let counters = load(&tx, batch.job)?.counters;
         fail_point(Step::Commit)?;
         tx.commit()?;
+        if !deleted.is_empty() {
+            self.scrub_wal();
+        }
         fail_point(Step::Acked)?;
         Ok(BatchCommitted::Committed {
             outcomes,
@@ -1536,21 +1542,35 @@ fn write_quality(
     Ok(())
 }
 
-/// Whether a swarm hash is already held: a tombstone or the floor's hash
-/// list (filtered), or quarantine.
-fn store_hold(tx: &Transaction<'_>, hashes: &[InfoHash]) -> Result<Option<Held>> {
+/// Whether a swarm hash is already held: a tombstone or the floor's
+/// hashes (`cs_hashes` and what floor-marked lists hold: filtered), or
+/// quarantine. A held hash keeps nothing stored under it: every stored
+/// torrent under the record's hashes is deleted, into `deleted`.
+fn store_hold(
+    tx: &Transaction<'_>,
+    hashes: &[InfoHash],
+    deleted: &mut Vec<i64>,
+) -> Result<Option<Held>> {
+    crate::floor::sync_lists(tx)?;
     let mut dropped = tx.prepare_cached(
-        "SELECT 1 FROM tombstones WHERE hash = ?1 UNION ALL SELECT 1 FROM cs_hashes WHERE hash = ?1",
+        "SELECT 1 FROM tombstones WHERE hash = ?1
+         UNION ALL SELECT 1 FROM cs_hashes WHERE hash = ?1
+         UNION ALL SELECT 1 FROM temp.floor_lists WHERE hash = ?1",
     )?;
     let mut quarantined = tx.prepare_cached("SELECT 1 FROM quarantine WHERE hash = ?1")?;
     let mut held = None;
     for h in hashes {
         if dropped.exists([&h.0[..]])? {
-            return Ok(Some(Held::Tombstone));
+            held = Some(Held::Tombstone);
+            break;
         }
         if quarantined.exists([&h.0[..]])? {
             held = Some(Held::Quarantine);
         }
+    }
+    if held.is_some() {
+        let raw: Vec<[u8; 20]> = hashes.iter().map(|h| h.0).collect();
+        deleted.extend(crate::delete_stored_under(tx, &raw)?);
     }
     Ok(held)
 }
@@ -1664,27 +1684,87 @@ fn adult_claimed(
     Ok(())
 }
 
+/// Whether a hold is by a hash rule: the floor's hash entries (CS-1a,
+/// CS-1b), a dropping list (`L-<id>`) or a worker's floor report. Such a
+/// hold is about the hash, whatever text came with it.
+fn by_hash_rule(rule: &str) -> bool {
+    matches!(rule, "CS-1a" | "CS-1b")
+        || rule
+            .strip_prefix("L-")
+            .is_some_and(|id| id.parse::<i64>().is_ok())
+        || rule.starts_with(crate::WORKER_FLOOR_PREFIX)
+}
+
+/// Whether stored torrent `id` has verified, complete metadata: a whole
+/// file list, fetched rather than imported (an import never claims
+/// verified metadata).
+fn verified_whole(tx: &Transaction<'_>, id: i64) -> Result<bool> {
+    let fl: i64 = tx
+        .prepare_cached("SELECT flags FROM torrents WHERE id = ?1")?
+        .query_row([id], |r| r.get(0))?;
+    if fl & flags::FILES_PARTIAL != 0 {
+        return Ok(false);
+    }
+    Ok(quality(tx, id)?.is_none_or(|q| q.verification == Verification::Verified))
+}
+
+/// A record held back by its decision over stored torrent `id`. A hold by
+/// a hash rule, or one over a stored row that's unverified or partial,
+/// wins: the hold is written and every stored torrent under the record's
+/// hashes is deleted. A content rule's hold judged from the record's own
+/// (unverified) text over a verified, complete row only records the hits:
+/// the row is judged by its own metadata (no tombstone, no quarantine).
+fn held_over_stored(
+    tx: &Transaction<'_>,
+    id: i64,
+    hashes: &[InfoHash],
+    decision: &Decision<'_>,
+    deleted: &mut Vec<i64>,
+) -> Result<()> {
+    let by_hash = decision
+        .hits
+        .iter()
+        .any(|f| f.held.is_some() && by_hash_rule(f.rule));
+    if by_hash || !verified_whole(tx, id)? {
+        filter::write(tx, decision.hits)?;
+        let raw: Vec<[u8; 20]> = hashes.iter().map(|h| h.0).collect();
+        deleted.extend(crate::delete_stored_under(tx, &raw)?);
+    } else {
+        let hits: Vec<Filtered<'_>> = decision
+            .hits
+            .iter()
+            .map(|f| Filtered {
+                held: None,
+                sealed: None,
+                ..*f
+            })
+            .collect();
+        filter::write(tx, &hits)?;
+    }
+    Ok(())
+}
+
 fn commit_torrent(
     tx: &Transaction<'_>,
     batch: &ImportBatch<'_>,
     t: &ImportTorrent<'_>,
     adult_mark: AdultMark,
+    deleted: &mut Vec<i64>,
 ) -> Result<RecordOutcome> {
     if t.verification == Verification::Verified {
         return Err(Error::Invalid("an import can't claim verified metadata"));
     }
     let p = t.torrent;
     let hashes: Vec<InfoHash> = p.swarm_hashes().collect();
-    if let Some(held) = store_hold(tx, &hashes)? {
+    if let Some(held) = store_hold(tx, &hashes, deleted)? {
         return Ok(held_outcome(held));
     }
     if let Some(id) = find_any(tx, hashes.iter().copied())? {
         // A claim under any of the record's hashes concerns the stored row,
         // whatever becomes of this record.
         adult_claimed(tx, id, &hashes, adult_mark)?;
-        // The stored row's own filter state stands (§20.9 refiles stored
-        // torrents); a held decision only keeps this record out.
         if let Some(held) = t.decision.held() {
+            held_over_stored(tx, id, &hashes, &t.decision, deleted)?;
             return Ok(held_outcome(held));
         }
         merge(tx, id, batch, t.privacy)?;
@@ -1749,6 +1829,7 @@ fn commit_candidate(
     batch: &ImportBatch<'_>,
     cand: &ImportCandidate<'_>,
     adult_mark: AdultMark,
+    deleted: &mut Vec<i64>,
 ) -> Result<RecordOutcome> {
     let mut hashes = vec![cand.hash];
     if let Some(v2) = cand
@@ -1758,7 +1839,7 @@ fn commit_candidate(
     {
         hashes.push(v2);
     }
-    if let Some(held) = store_hold(tx, &hashes)? {
+    if let Some(held) = store_hold(tx, &hashes, deleted)? {
         return Ok(held_outcome(held));
     }
     if let Some(id) = find_any(tx, hashes.iter().copied())? {
@@ -1766,6 +1847,7 @@ fn commit_candidate(
         // stored row, whatever becomes of this record.
         adult_claimed(tx, id, &hashes, adult_mark)?;
         if let Some(held) = cand.decision.held() {
+            held_over_stored(tx, id, &hashes, &cand.decision, deleted)?;
             return Ok(held_outcome(held));
         }
         merge(tx, id, batch, cand.privacy)?;
@@ -2564,6 +2646,119 @@ mod tests {
             assert_eq!(a.merge(b), want);
             assert_eq!(b.merge(a), want);
         }
+    }
+
+    /// A held import record over a stored torrent: a hold by a hash rule,
+    /// or one over a row that's partial, wins and deletes it with the
+    /// hold; a content rule's hold over a verified, whole row only records
+    /// the hit. A hash already held deletes what's stored under it.
+    #[test]
+    fn a_held_record_over_a_stored_torrent() {
+        let n = |s: &Store, sql: &str| -> i64 { s.conn.query_row(sql, [], |r| r.get(0)).unwrap() };
+        let stored_at = |s: &Store, h: [u8; 20], fl: i64| {
+            s.conn
+                .execute(
+                    "INSERT INTO torrents (info_hash, name, size, piece_len, piece_count,
+                         file_count, info_size, flags, discovered_at, metadata_at,
+                         last_seen_at)
+                     VALUES (?1, 'x', 1, 1, 1, 1, 1, ?2, 0, 0, 0)",
+                    params![&h[..], fl],
+                )
+                .unwrap();
+        };
+        // (rule, the stored row's flags, whether the row stays)
+        let cases = [
+            ("P-1", 0, true),
+            ("U-4", 0, true),
+            ("L-3", 0, false),
+            ("CS-1b", 0, false),
+            ("worker-floor:2", 0, false),
+            ("P-1", flags::FILES_PARTIAL, false),
+        ];
+        for (rule, fl, stays) in cases {
+            let mut store = Store::open_in_memory(StoreConfig::default()).unwrap();
+            let src = store.register_source("magnetico", "1", T).unwrap();
+            let job = reading(&mut store);
+            stored_at(&store, [1; 20], fl);
+            let hashes = [[1u8; 20]];
+            let hit = [Filtered {
+                hashes: &hashes,
+                rule,
+                action: 4,
+                held: Some(Held::Tombstone),
+                sealed: None,
+                evidence: &[],
+                at: T,
+                expires_at: T,
+                adult_hold: false,
+            }];
+            let records = [ImportRecord::Candidate(ImportCandidate {
+                hash: InfoHash([1; 20]),
+                hash_v2: None,
+                name: Some(b"c"),
+                size: None,
+                privacy: Privacy::Unknown,
+                source_at: None,
+                decision: Decision {
+                    hits: &hit,
+                    marks: 0,
+                },
+            })];
+            store
+                .commit_import_batch(&ImportBatch {
+                    job: job.id,
+                    seq: 1,
+                    position: b"",
+                    source: src,
+                    source_bytes: 0,
+                    at: T,
+                    class_gen: None,
+                    records: &records,
+                })
+                .unwrap();
+            let rows = n(&store, "SELECT count(*) FROM torrents");
+            let tombs = n(&store, "SELECT count(*) FROM tombstones");
+            let hits = n(&store, "SELECT count(*) FROM filter_hits");
+            assert_eq!(rows == 1, stays, "{rule} {fl}");
+            assert_eq!(tombs == 0, stays, "{rule} {fl}");
+            assert_eq!(hits, 1, "{rule} {fl}: the hit is recorded either way");
+            assert_eq!(n(&store, "SELECT count(*) FROM reindex_log") == 0, stays);
+        }
+        // A hash already held: the record is refused and the stored torrent
+        // under it deleted, as the hold's own write would have.
+        let mut store = Store::open_in_memory(StoreConfig::default()).unwrap();
+        let src = store.register_source("magnetico", "1", T).unwrap();
+        let job = reading(&mut store);
+        stored_at(&store, [2; 20], 0);
+        store
+            .conn
+            .execute(
+                "INSERT INTO cs_hashes (hash, origin, added_at) VALUES (?1, 2, 1)",
+                [&[2u8; 20][..]],
+            )
+            .unwrap();
+        let records = [ImportRecord::Candidate(ImportCandidate {
+            hash: InfoHash([2; 20]),
+            hash_v2: None,
+            name: Some(b"c"),
+            size: None,
+            privacy: Privacy::Unknown,
+            source_at: None,
+            decision: PASS,
+        })];
+        store
+            .commit_import_batch(&ImportBatch {
+                job: job.id,
+                seq: 1,
+                position: b"",
+                source: src,
+                source_bytes: 0,
+                at: T,
+                class_gen: None,
+                records: &records,
+            })
+            .unwrap();
+        assert_eq!(n(&store, "SELECT count(*) FROM torrents"), 0);
     }
 
     #[test]

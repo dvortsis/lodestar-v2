@@ -276,6 +276,10 @@ pub(crate) struct CoreSweep {
     pub stall_retry_at: Option<i64>,
     /// Tries in a row the breaker stopped again: each waits twice as long.
     pub stall_tries: u32,
+    /// The engine version it last looked at: a change to the core puts the
+    /// pass due in the store ([`lodestar_store::CORE_EPOCH_KEY`]), and the
+    /// engine moves with it, so a new version has it look again.
+    pub version: Option<u64>,
 }
 
 impl CoreSweep {
@@ -1632,6 +1636,11 @@ impl Writer {
     /// finished), starts it again from the first candidate.
     fn note_engine(&mut self) {
         let version = self.filter.current().version;
+        if self.core_rejudge.version != Some(version) {
+            // A change to the core may have put the pass due again: look.
+            self.core_rejudge.version = Some(version);
+            self.core_rejudge.done = false;
+        }
         if self.candidates.version != Some(version) {
             self.candidates = CandidateSweep {
                 version: Some(version),

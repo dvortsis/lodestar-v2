@@ -138,6 +138,9 @@ impl Store {
     /// Removes a subscription and its data. Returns whether it existed.
     pub fn remove_subscription(&mut self, id: i64) -> Result<bool> {
         let tx = self.conn.transaction()?;
+        if is_floor(&tx, id)? {
+            crate::floor::bump_lists(&tx)?;
+        }
         tx.execute("DELETE FROM subscription_data WHERE sub_id = ?1", [id])?;
         crate::floor::forget_list(&tx, id)?;
         let n = tx.execute("DELETE FROM subscriptions WHERE id = ?1", [id])?;
@@ -145,11 +148,39 @@ impl Store {
         Ok(n > 0)
     }
 
+    /// Switches a list on or off. Switching a floor-marked list on deletes
+    /// every stored torrent under what it holds (its applied version and
+    /// its pending removals) in the same transaction: they're in the
+    /// floor again.
     pub fn set_subscription_enabled(&mut self, id: i64, enabled: bool) -> Result<bool> {
-        Ok(self.conn.execute(
+        let tx = crate::begin_write(&mut self.conn)?;
+        let was: Option<bool> = tx
+            .query_row(
+                "SELECT enabled FROM subscriptions WHERE id = ?1",
+                [id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let n = tx.execute(
             "UPDATE subscriptions SET enabled = ?2 WHERE id = ?1",
             params![id, enabled],
-        )? > 0)
+        )?;
+        let mut deleted = Vec::new();
+        if is_floor(&tx, id)? && was != Some(enabled) {
+            crate::floor::bump_lists(&tx)?;
+            if enabled {
+                let mut held = applied(&tx, id)?.unwrap_or_default();
+                for h in pending_floor_tx(&tx, id)? {
+                    held.extend_from_slice(&h);
+                }
+                deleted = crate::floor::list_added(&tx, id, None, &held)?;
+            }
+        }
+        tx.commit()?;
+        if !deleted.is_empty() {
+            self.scrub_wal();
+        }
+        Ok(n > 0)
     }
 
     /// The applied (`pending = false`) or held-back version's data.
@@ -170,6 +201,7 @@ impl Store {
     pub fn record_refresh(&mut self, id: i64, now: i64, refresh: &Refresh<'_>) -> Result<usize> {
         let tx = crate::begin_write(&mut self.conn)?;
         let mut kept = 0;
+        let mut deleted = Vec::new();
         match *refresh {
             Refresh::Updated {
                 data,
@@ -179,6 +211,9 @@ impl Store {
             } => {
                 let old = applied(&tx, id)?;
                 kept = crate::floor::note_list_version(&tx, id, old.as_deref(), data)?;
+                // The gate let this version through: what it adds to the
+                // floor leaves the store with it.
+                deleted = crate::floor::list_added(&tx, id, old.as_deref(), data)?;
                 tx.execute("DELETE FROM subscription_data WHERE sub_id = ?1", [id])?;
                 tx.execute(
                     "INSERT INTO subscription_data (sub_id, pending, entries, data)
@@ -228,6 +263,9 @@ impl Store {
             }
         }
         tx.commit()?;
+        if !deleted.is_empty() {
+            self.scrub_wal();
+        }
         Ok(kept)
     }
 
@@ -245,6 +283,7 @@ impl Store {
         let Some(entries) = held else {
             return Ok(false);
         };
+        let mut deleted = Vec::new();
         if accept {
             let old = applied(&tx, id)?;
             let held: Vec<u8> = tx.query_row(
@@ -253,6 +292,8 @@ impl Store {
                 |r| r.get(0),
             )?;
             crate::floor::note_list_version(&tx, id, old.as_deref(), &held)?;
+            // Accepted: what it adds to the floor leaves the store with it.
+            deleted = crate::floor::list_added(&tx, id, old.as_deref(), &held)?;
             tx.execute(
                 "DELETE FROM subscription_data WHERE sub_id = ?1 AND pending = 0",
                 [id],
@@ -277,8 +318,26 @@ impl Store {
             )?;
         }
         tx.commit()?;
+        if !deleted.is_empty() {
+            self.scrub_wal();
+        }
         Ok(true)
     }
+}
+
+fn is_floor(c: &rusqlite::Connection, id: i64) -> Result<bool> {
+    Ok(
+        c.query_row("SELECT floor FROM subscriptions WHERE id = ?1", [id], |r| {
+            r.get(0)
+        })
+        .optional()?
+        .unwrap_or(false),
+    )
+}
+
+/// List `id`'s pending floor removals, which stay in the floor.
+fn pending_floor_tx(c: &rusqlite::Connection, id: i64) -> Result<Vec<[u8; 20]>> {
+    crate::floor::pending_of(c, &crate::FloorSource::List(id))
 }
 
 fn applied(c: &rusqlite::Connection, id: i64) -> Result<Option<Vec<u8>>> {

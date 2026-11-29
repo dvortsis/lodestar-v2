@@ -1568,9 +1568,12 @@ fn prepare(
         .map(|(_, id)| *id)
         .collect();
     queue.retain(|q| !saved_refetch(q, &finders));
-    // Once: what an earlier build left stored under a held hash is deleted
-    // (FILTER-15), before anything is queued from the store.
-    store.sweep_held_stored()?;
+    // Every start: whatever is stored under a held hash (the floor, a
+    // tombstone, quarantine) is deleted before anything is queued from the
+    // store, and before the API serves anything (it starts after the
+    // pipeline). A supervisor restore can bring back rows the deletions
+    // journal removed.
+    store.sweep_floor_stored()?;
     // Imports with incomplete file lists get their info dicts fetched, if
     // there's a peer finder to find them peers. Public ones only:
     // `partial_hashes` never returns a key with a `flags::PRIVACY` bit

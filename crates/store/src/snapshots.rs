@@ -3783,8 +3783,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (mut store, db) = live(dir.path());
         let marker = "reported-after-import-marker-a61c";
-        insert_torrent(store.connection(), 1, [7; 20], marker);
         store.add_cs_hashes(&[[7; 20]], 2, T - 30 * DAY).unwrap();
+        // Stored under it by a build whose floor adds didn't delete.
+        insert_torrent(store.connection(), 1, [7; 20], marker);
         let snap = take(&store, &db, 10, T);
         // Purged once with nothing to do, so the next pass is incremental.
         assert_eq!(store.purge_snapshots(T + DAY, 0), PurgeReport::default());

@@ -1697,6 +1697,12 @@ impl FiltersApi {
                 // whether it shrank or grew. A floor-marked list's removals
                 // wait for a decision of their own (§2.7), so accepting one
                 // releases nothing.
+                if *accept && effect.floor_growth {
+                    // Not weakening, but every new entry is locked in the
+                    // floor: the effect warning and the password (Q1).
+                    a.confirm = true;
+                    a.warning = Some(subscriptions::floor_growth_warning(&sub));
+                }
                 if *accept && effect.loosens && !sub.floor {
                     let (quarantine, tombstones, _) =
                         subscriptions::dropped_holds(&store, *id, &effect.dropped)?;
@@ -2434,17 +2440,18 @@ impl FiltersApi {
             Change::ReportAbuse { hashes } => {
                 let hs: Vec<[u8; 20]> =
                     hashes.iter().map(|h| hex20(h)).collect::<ApiResult<_>>()?;
-                store
-                    .add_cs_hashes(&hs, Origin::Reported.code(), now)
+                // In the floor and gone from the store in one transaction;
+                // the indexer drops the documents on its next catch-up.
+                let deleted = store
+                    .floor_hashes(&hs, Origin::Reported.code(), now)
                     .map_err(internal)?;
-                // Refused from now on, and gone from the store; the
-                // indexer drops the documents on its next catch-up.
+                // Refused from now on.
                 self.engine.update(|c| {
                     for h in &hs {
                         c.cs.add_hash(*h, Origin::Reported);
                     }
                 });
-                out.deleted = Some(store.delete_torrents(&hs).map_err(internal)?.len());
+                out.deleted = Some(deleted.len());
             }
             Change::RemoveCs1 { hashes } => {
                 let hs: Vec<[u8; 20]> =
@@ -2518,15 +2525,15 @@ impl FiltersApi {
                 if !held {
                     return Err(gone());
                 }
-                store
-                    .add_cs_hashes(&[h], Origin::Confirmed.code(), now)
+                // In the floor, its quarantine row and sealed name gone,
+                // and every stored torrent under it deleted (a quarantined
+                // torrent isn't stored, but another of its swarm hashes may
+                // have been), in one transaction.
+                let deleted = store
+                    .confirm_cs_hash(&h, Origin::Confirmed.code(), now)
                     .map_err(internal)?;
-                // Deletes the sealed name with the quarantine row.
-                store.release(&h).map_err(internal)?;
                 self.engine.update(|c| c.cs.add_hash(h, Origin::Confirmed));
-                // A quarantined torrent isn't stored, but another of its
-                // swarm hashes may have been.
-                out.deleted = Some(store.delete_torrents(&[h]).map_err(internal)?.len());
+                out.deleted = Some(deleted.len());
             }
             Change::RevealName { hash } => {
                 let h = hex20(hash)?;
@@ -2590,7 +2597,10 @@ impl FiltersApi {
                 let sub = subscriptions::subscription(store, *id)?;
                 let effect = subscriptions::held_effect(store, &sub)?.ok_or_else(nothing_held)?;
                 let loosens = *accept && effect.loosens && !sub.floor;
-                if loosens
+                // A floor-marked list's grown version locks its entries in
+                // the floor: the password confirmed that very version (Q1).
+                let locks = *accept && effect.floor_growth;
+                if (loosens || locks)
                     && (!out.assessment.confirm || held.as_deref() != Some(effect.version.as_str()))
                 {
                     return Err(changed_since_preview());

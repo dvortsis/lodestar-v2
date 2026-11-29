@@ -5,7 +5,7 @@
 //! small integers. Their meaning belongs to the filter engine.
 
 use lodestar_metainfo::InfoHash;
-use rusqlite::{OptionalExtension, Transaction, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
 use crate::{Error, Result, Store};
 
@@ -124,6 +124,10 @@ pub const CORE_START_KEY: &str = "filter.core.start";
 pub const CORE_FOUND_KEY: &str = "filter.core.found";
 pub const CORE_HELD_KEY: &str = "filter.core.held";
 pub const CORE_UNREADABLE_KEY: &str = "filter.core.unreadable";
+/// Moves each time a change to the core puts the pass due again
+/// ([`Store::core_rejudge_from_start`]): a batch judged before the move
+/// never records its place over the restart.
+pub const CORE_EPOCH_KEY: &str = "filter.core.epoch";
 
 /// How big a stored file list [`Store::files_bounded`] reads.
 #[derive(Debug, Clone, Copy)]
@@ -153,6 +157,9 @@ pub struct CorePass {
     pub held: i64,
     /// ...and of those, held because they couldn't be judged at all.
     pub unreadable: i64,
+    /// The [`CORE_EPOCH_KEY`] it was read under: its place is recorded,
+    /// and it finishes, only while that's unchanged.
+    pub epoch: i64,
 }
 
 impl CorePass {
@@ -186,12 +193,63 @@ fn put_setting(tx: &Transaction<'_>, key: &str, value: i64) -> Result<()> {
     Ok(())
 }
 
+/// Puts the core re-judge due again from the first stored torrent, in
+/// `c`'s transaction: the core changed in a way that can hold a stored
+/// torrent it let through before (a rule switched on, a payload signature
+/// added, an override or exception removed). A pass under way starts its
+/// first phase again and keeps its totals; otherwise a pass starts at the
+/// core version the store records as judged, so a newer build's pass
+/// replaces it. [`CORE_EPOCH_KEY`] moves, so a batch judged before this
+/// never records its place over it. Torrents stay shown under their
+/// earlier judgment until the pass reaches them (owner, Q2).
+pub(crate) fn core_due_from_start(c: &Connection) -> Result<()> {
+    let get = |key: &str| -> Result<Option<i64>> {
+        Ok(
+            c.query_row("SELECT value FROM settings WHERE key = ?1", [key], |r| {
+                r.get(0)
+            })
+            .optional()?,
+        )
+    };
+    let put = |key: &str, value: i64| -> Result<()> {
+        c.execute(
+            "INSERT INTO settings (key, value) VALUES (?1, ?2)
+             ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+            params![key, value],
+        )?;
+        Ok(())
+    };
+    put(CORE_EPOCH_KEY, get(CORE_EPOCH_KEY)?.unwrap_or(0) + 1)?;
+    if get(CORE_PASS_KEY)?.is_none() {
+        put(CORE_PASS_KEY, get(CORE_JUDGED_KEY)?.unwrap_or(1))?;
+        for key in [CORE_FOUND_KEY, CORE_HELD_KEY, CORE_UNREADABLE_KEY] {
+            put(key, 0)?;
+        }
+    }
+    put(CORE_PHASE_KEY, 1)?;
+    put(CORE_START_KEY, 0)?;
+    put(CORE_AFTER_KEY, 0)?;
+    Ok(())
+}
+
 fn max_id(tx: &Transaction<'_>) -> Result<i64> {
     Ok(
         tx.query_row("SELECT coalesce(max(id), 0) FROM torrents", [], |r| {
             r.get(0)
         })?,
     )
+}
+
+fn add_cs(c: &Connection, hashes: &[[u8; 20]], origin: u8, at: i64) -> Result<()> {
+    let mut stmt = c.prepare_cached(
+        "INSERT INTO cs_hashes (hash, origin, added_at) VALUES (?1, ?2, ?3)
+         ON CONFLICT (hash) DO UPDATE SET origin = excluded.origin
+         WHERE cs_hashes.origin = 2",
+    )?;
+    for h in hashes {
+        stmt.execute(params![&h[..], origin, at])?;
+    }
+    Ok(())
 }
 
 impl Store {
@@ -215,6 +273,7 @@ impl Store {
         if judged > version {
             put_setting(&tx, CORE_JUDGED_KEY, version)?;
         }
+        let epoch = get(CORE_EPOCH_KEY)?.unwrap_or(0);
         let due = if get(CORE_PASS_KEY)? == Some(version) {
             // A pass under way: on from its place.
             Some(CorePass {
@@ -224,6 +283,7 @@ impl Store {
                 found: get(CORE_FOUND_KEY)?.unwrap_or(0),
                 held: get(CORE_HELD_KEY)?.unwrap_or(0),
                 unreadable: get(CORE_UNREADABLE_KEY)?.unwrap_or(0),
+                epoch,
             })
         } else if judged < version {
             Some(CorePass::starting(0))
@@ -232,13 +292,31 @@ impl Store {
             (max_id(&tx)? > seen).then_some(CorePass::starting(seen))
         };
         tx.commit()?;
-        Ok(due)
+        Ok(due.map(|p| CorePass { epoch, ..p }))
+    }
+
+    /// Whether `pass` was read under the current [`CORE_EPOCH_KEY`].
+    fn core_epoch_is(tx: &Transaction<'_>, epoch: i64) -> Result<bool> {
+        let now: Option<i64> = tx
+            .query_row(
+                "SELECT value FROM settings WHERE key = ?1",
+                [CORE_EPOCH_KEY],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(now.unwrap_or(0) == epoch)
     }
 
     /// Records a core re-judge to `version` as `pass` says: every torrent
     /// up to id `pass.after` finished, with these totals.
+    /// Nothing is recorded when the core changed since `pass` was read
+    /// ([`CorePass::epoch`]): the pass starts again from where that change
+    /// put it.
     pub fn set_core_rejudge(&mut self, version: i64, pass: &CorePass) -> Result<()> {
         let tx = crate::begin_write(&mut self.conn)?;
+        if !Store::core_epoch_is(&tx, pass.epoch)? {
+            return Ok(());
+        }
         let values = [
             version,
             pass.phase,
@@ -258,7 +336,18 @@ impl Store {
     /// Records that every stored torrent was judged by `version`, up to
     /// the highest id stored now, and the pass's place and totals go.
     pub fn finish_core_rejudge(&mut self, version: i64) -> Result<()> {
+        let epoch = self.setting_i64(CORE_EPOCH_KEY)?.unwrap_or(0);
+        self.finish_core_rejudge_from(version, epoch).map(|_| ())
+    }
+
+    /// [`Store::finish_core_rejudge`] for a pass read under `epoch`
+    /// ([`CorePass::epoch`]): when the core changed since, nothing is
+    /// recorded and this returns `false`, since the pass starts again.
+    pub fn finish_core_rejudge_from(&mut self, version: i64, epoch: i64) -> Result<bool> {
         let tx = crate::begin_write(&mut self.conn)?;
+        if !Store::core_epoch_is(&tx, epoch)? {
+            return Ok(false);
+        }
         put_setting(&tx, CORE_JUDGED_KEY, version)?;
         let seen = max_id(&tx)?;
         put_setting(&tx, CORE_SEEN_KEY, seen)?;
@@ -266,7 +355,7 @@ impl Store {
             tx.execute("DELETE FROM settings WHERE key = ?1", [key])?;
         }
         tx.commit()?;
-        Ok(())
+        Ok(true)
     }
 
     /// Records that this build judged every torrent stored now by
@@ -580,20 +669,40 @@ impl Store {
 
     /// Adds CS-1 hashes. Your own confirmation outranks an import of the
     /// same hash (origin 2).
+    ///
+    /// Every stored torrent under one of them (as its v1 or its truncated
+    /// v2 hash) is deleted in the same transaction, and logged for the
+    /// search indexer: nothing stays stored under a floor hash
+    /// ([`Store::floor_hashes`] returns what it deleted).
     pub fn add_cs_hashes(&mut self, hashes: &[[u8; 20]], origin: u8, at: i64) -> Result<()> {
-        let tx = self.conn.transaction()?;
-        {
-            let mut stmt = tx.prepare_cached(
-                "INSERT INTO cs_hashes (hash, origin, added_at) VALUES (?1, ?2, ?3)
-                 ON CONFLICT (hash) DO UPDATE SET origin = excluded.origin
-                 WHERE cs_hashes.origin = 2",
-            )?;
-            for h in hashes {
-                stmt.execute(params![&h[..], origin, at])?;
-            }
-        }
+        self.floor_hashes(hashes, origin, at).map(|_| ())
+    }
+
+    /// [`Store::add_cs_hashes`], returning the stored torrents it deleted.
+    pub fn floor_hashes(&mut self, hashes: &[[u8; 20]], origin: u8, at: i64) -> Result<Vec<i64>> {
+        let tx = crate::begin_write(&mut self.conn)?;
+        add_cs(&tx, hashes, origin, at)?;
+        let deleted = crate::delete_stored_under(&tx, hashes)?;
         tx.commit()?;
-        Ok(())
+        if !deleted.is_empty() {
+            self.scrub_wal();
+        }
+        Ok(deleted)
+    }
+
+    /// Confirms a quarantined hash as abuse material (§20.5.2): it joins
+    /// the floor as your confirmation, its quarantine row (and the sealed
+    /// name) goes, and every stored torrent under it is deleted, all in
+    /// one transaction. Returns the deleted ids.
+    pub fn confirm_cs_hash(&mut self, hash: &[u8; 20], origin: u8, at: i64) -> Result<Vec<i64>> {
+        let tx = crate::begin_write(&mut self.conn)?;
+        add_cs(&tx, std::slice::from_ref(hash), origin, at)?;
+        tx.execute(&release_tombstone_sql(), [&hash[..]])?;
+        tx.execute("DELETE FROM quarantine WHERE hash = ?1", [&hash[..]])?;
+        let deleted = crate::delete_stored_under(&tx, std::slice::from_ref(hash))?;
+        tx.commit()?;
+        self.scrub_wal();
+        Ok(deleted)
     }
 
     pub fn remove_cs_hashes(&mut self, hashes: &[[u8; 20]]) -> Result<usize> {
@@ -609,11 +718,20 @@ impl Store {
         Ok(n)
     }
 
+    /// Adds a CS-8a payload signature. A new one puts the core re-judge
+    /// due from the start in the same transaction: only judging each
+    /// stored torrent's file list finds those it matches (a specific
+    /// payload only, as at ingest).
     pub fn add_cs_sig(&mut self, sig: u64, at: i64) -> Result<()> {
-        self.conn.execute(
+        let tx = crate::begin_write(&mut self.conn)?;
+        let added = tx.execute(
             "INSERT OR IGNORE INTO cs_sigs (sig, added_at) VALUES (?1, ?2)",
             params![sig as i64, at],
         )?;
+        if added > 0 {
+            core_due_from_start(&tx)?;
+        }
+        tx.commit()?;
         Ok(())
     }
 
@@ -638,11 +756,27 @@ impl Store {
             .unwrap_or(true))
     }
 
+    /// Switches core rule `rule` on or off. Switching on a rule that was
+    /// off puts the core re-judge due from the start in the same
+    /// transaction, so the stored torrents it holds are held.
     pub fn set_core_switch(&mut self, rule: &str, enabled: bool) -> Result<()> {
-        self.conn.execute(
+        let tx = crate::begin_write(&mut self.conn)?;
+        let was: bool = tx
+            .query_row(
+                "SELECT enabled FROM core_membership WHERE rule = ?1",
+                [rule],
+                |r| r.get(0),
+            )
+            .optional()?
+            .unwrap_or(true);
+        tx.execute(
             "INSERT OR REPLACE INTO core_membership (rule, enabled) VALUES (?1, ?2)",
             params![rule, enabled],
         )?;
+        if enabled && !was {
+            core_due_from_start(&tx)?;
+        }
+        tx.commit()?;
         Ok(())
     }
 

@@ -165,6 +165,127 @@ pub(crate) fn forget_list(c: &Connection, id: i64) -> Result<()> {
     write(c, &pending_key(&FloorSource::List(id)), &Set::new())
 }
 
+/// The `settings` key counting changes to what floor-marked lists hold:
+/// each change moves it, in its own transaction, so a write can tell
+/// whether its copy of the lists ([`sync_lists`]) is current.
+pub const LISTS_GEN_KEY: &str = "floor.lists.gen";
+
+/// Records, in `c`'s transaction, that what floor-marked lists hold
+/// changed.
+pub(crate) fn bump_lists(c: &Connection) -> Result<()> {
+    c.execute(
+        "INSERT INTO settings (key, value) VALUES (?1, 1)
+         ON CONFLICT (key) DO UPDATE SET value = value + 1",
+        [LISTS_GEN_KEY],
+    )?;
+    Ok(())
+}
+
+/// Whether list `id` is floor-marked and on: what it lists is in the
+/// floor.
+pub(crate) fn applies_to_floor(c: &Connection, id: i64) -> Result<bool> {
+    Ok(c.query_row(
+        "SELECT EXISTS (SELECT 1 FROM subscriptions WHERE id = ?1 AND floor AND enabled)",
+        [id],
+        |r| r.get(0),
+    )?)
+}
+
+/// A source's pending floor removals, read in `c`'s transaction.
+pub(crate) fn pending_of(c: &Connection, source: &FloorSource) -> Result<Vec<[u8; 20]>> {
+    Ok(read(c, &pending_key(source))?.into_iter().collect())
+}
+
+/// Every hash the floor-marked lists that are on hold: each one's applied
+/// version and its pending removals (which stay in the floor).
+pub(crate) fn list_hashes(c: &Connection) -> Result<Set> {
+    let mut out = Set::new();
+    let ids: Vec<i64> = c
+        .prepare_cached("SELECT id FROM subscriptions WHERE floor AND enabled ORDER BY id")?
+        .query_map([], |r| r.get(0))?
+        .collect::<std::result::Result<_, _>>()?;
+    for id in ids {
+        let data: Option<Vec<u8>> = c
+            .query_row(
+                "SELECT data FROM subscription_data WHERE sub_id = ?1 AND pending = 0",
+                [id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        out.extend(data.as_deref().map(unpack).unwrap_or_default());
+        out.extend(read(c, &pending_key(&FloorSource::List(id)))?);
+    }
+    Ok(out)
+}
+
+/// Brings this connection's copy of what the floor-marked lists hold
+/// (`temp.floor_lists`) up to date, in `c`'s transaction: a write reads it
+/// to refuse a torrent under a hash the floor gained since it was judged.
+/// Rebuilt only when [`LISTS_GEN_KEY`] moved. The copy and its generation
+/// live in the connection's temporary schema, so a transaction that rolls
+/// back rolls the copy back with it, and nothing is ever written to the
+/// database file.
+pub(crate) fn sync_lists(c: &Connection) -> Result<()> {
+    c.execute_batch(
+        "CREATE TEMP TABLE IF NOT EXISTS floor_lists (hash BLOB PRIMARY KEY) WITHOUT ROWID;
+         CREATE TEMP TABLE IF NOT EXISTS floor_lists_gen (gen INTEGER NOT NULL);",
+    )?;
+    let want: i64 = c
+        .query_row(
+            "SELECT value FROM main.settings WHERE key = ?1",
+            [LISTS_GEN_KEY],
+            |r| r.get(0),
+        )
+        .optional()?
+        .unwrap_or(0);
+    let have: Option<i64> = c
+        .query_row("SELECT gen FROM temp.floor_lists_gen", [], |r| r.get(0))
+        .optional()?;
+    if have == Some(want) {
+        return Ok(());
+    }
+    c.execute("DELETE FROM temp.floor_lists", [])?;
+    {
+        let mut add =
+            c.prepare_cached("INSERT OR IGNORE INTO temp.floor_lists (hash) VALUES (?1)")?;
+        for h in list_hashes(c)? {
+            add.execute([&h[..]])?;
+        }
+    }
+    c.execute("DELETE FROM temp.floor_lists_gen", [])?;
+    c.execute("INSERT INTO temp.floor_lists_gen (gen) VALUES (?1)", [want])?;
+    Ok(())
+}
+
+/// Deletes, in `c`'s transaction, every stored torrent under a hash list
+/// `id` adds to the floor, when it's floor-marked and on: `new` (its
+/// packed data) less `old` (what it held before, already deleted under).
+/// Moves [`LISTS_GEN_KEY`] when the list is floor-marked. Returns the
+/// deleted ids.
+pub(crate) fn list_added(
+    c: &Connection,
+    id: i64,
+    old: Option<&[u8]>,
+    new: &[u8],
+) -> Result<Vec<i64>> {
+    let floor: bool = c
+        .query_row("SELECT floor FROM subscriptions WHERE id = ?1", [id], |r| {
+            r.get(0)
+        })
+        .optional()?
+        .unwrap_or(false);
+    if !floor {
+        return Ok(Vec::new());
+    }
+    bump_lists(c)?;
+    if !applies_to_floor(c, id)? {
+        return Ok(Vec::new());
+    }
+    let old = old.map(unpack).unwrap_or_default();
+    let added: Vec<[u8; 20]> = unpack(new).difference(&old).copied().collect();
+    crate::delete_stored_under(c, &added)
+}
+
 impl Store {
     /// Adds a config file's entries to the floor as imported CS-1b
     /// entries. Entries it added before and no longer lists stay in the
@@ -174,6 +295,12 @@ impl Store {
     /// An entry another file still lists doesn't wait: that file keeps it
     /// in the floor, and it waits in that file's list if that file drops
     /// it too.
+    ///
+    /// Every stored torrent under an entry the file adds (one it didn't
+    /// list before) is deleted in the same transaction, and logged for the
+    /// search indexer. Entries it listed before were deleted under then,
+    /// and the start-up sweep ([`Store::sweep_held_stored`]) covers the
+    /// rest.
     pub fn sync_floor_file(&mut self, path: &str, hashes: &[[u8; 20]], at: i64) -> Result<usize> {
         let tx = crate::begin_write(&mut self.conn)?;
         let listed: Set = hashes.iter().copied().collect();
@@ -190,6 +317,8 @@ impl Store {
                 add.execute(params![&h[..], IMPORTED, at])?;
             }
         }
+        let added: Vec<[u8; 20]> = listed.difference(&before).copied().collect();
+        let deleted = crate::delete_stored_under(&tx, &added)?;
         pending.extend(before.difference(&listed));
         let others = listed_by_other_files(&tx, path)?;
         let mut kept = Set::new();
@@ -202,6 +331,9 @@ impl Store {
         write(&tx, &manifest_key, &manifest)?;
         write(&tx, &key, &kept)?;
         tx.commit()?;
+        if !deleted.is_empty() {
+            self.scrub_wal();
+        }
         Ok(kept.len())
     }
 
@@ -272,6 +404,10 @@ impl Store {
         };
         pending.retain(|h| !chosen.contains(h));
         write(&tx, &key, &pending)?;
+        let mut deleted = Vec::new();
+        if let FloorSource::List(_) = source {
+            bump_lists(&tx)?;
+        }
         match source {
             FloorSource::File(path) => {
                 let manifest_key = format!("{MANIFEST}{path}");
@@ -301,6 +437,11 @@ impl Store {
                 for h in &chosen {
                     add.execute(params![&h[..], IMPORTED, at])?;
                 }
+                drop(add);
+                // Already in the floor through the list; the delete makes
+                // sure, in the same transaction as the entries.
+                let chosen: Vec<[u8; 20]> = chosen.iter().copied().collect();
+                deleted = crate::delete_stored_under(&tx, &chosen)?;
             }
             // Removed: what the floor still holds by hash stays blocked.
             FloorSource::List(_) => {
@@ -317,6 +458,9 @@ impl Store {
             }
         }
         tx.commit()?;
+        if !deleted.is_empty() {
+            self.scrub_wal();
+        }
         Ok(Settled {
             settled: chosen.into_iter().collect(),
             unblocked,
@@ -516,5 +660,167 @@ mod tests {
         updated(&mut s, floor, &v(&[a]));
         assert!(s.remove_subscription(floor).unwrap());
         assert!(s.pending_floor().unwrap().is_empty());
+    }
+}
+
+/// The start-up sweep's and a floor-list apply's cost on a large store,
+/// on disk: `cargo test -p lodestar-store --release -- --ignored
+/// sweep_cost --nocapture`, with `SWEEP_COST_TORRENTS` stored torrents
+/// (default 1,000,000) and `SWEEP_COST_HELD` held hashes (default
+/// 1,000,000). Prints seconds; asserts only what it deleted.
+#[cfg(test)]
+mod cost {
+    use std::time::Instant;
+
+    use rusqlite::params;
+
+    use crate::{NewSubscription, Refresh, Store, StoreConfig};
+
+    fn env(key: &str, default: u64) -> u64 {
+        std::env::var(key)
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(default)
+    }
+
+    /// A made-up 20-byte hash for counter `i` in namespace `ns`.
+    fn h(ns: u8, i: u64) -> [u8; 20] {
+        let mut out = [0u8; 20];
+        let mut x = i.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ u64::from(ns) << 56;
+        for chunk in out.chunks_mut(8) {
+            x ^= x >> 33;
+            x = x.wrapping_mul(0xff51_afd7_ed55_8ccd);
+            x ^= x >> 29;
+            for (b, v) in chunk.iter_mut().zip(x.to_le_bytes()) {
+                *b = v;
+            }
+        }
+        out[0] = ns;
+        out
+    }
+
+    #[test]
+    #[ignore = "a measurement, run by hand in release"]
+    fn sweep_cost() {
+        let torrents = env("SWEEP_COST_TORRENTS", 1_000_000);
+        let held = env("SWEEP_COST_HELD", 1_000_000);
+        let matches = 1_000u64;
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::open(dir.path().join("cost.db"), StoreConfig::default()).unwrap();
+        let t = Instant::now();
+        {
+            let tx = store.conn.transaction().unwrap();
+            {
+                let mut ins = tx
+                    .prepare(
+                        "INSERT INTO torrents (info_hash, info_hash_v2, name, size, piece_len,
+                             piece_count, file_count, info_size, flags, discovered_at,
+                             metadata_at, last_seen_at)
+                         VALUES (?1, ?2, 'x', 1, 1, 1, 1, 1, 0, 1, 1, 1)",
+                    )
+                    .unwrap();
+                for i in 0..torrents {
+                    // One in ten a hybrid, announced under its v2 hash too.
+                    let v2 = (i % 10 == 0).then(|| {
+                        let mut v = [0u8; 32];
+                        v[..20].copy_from_slice(&h(2, i));
+                        v
+                    });
+                    ins.execute(params![&h(1, i)[..], v2.as_ref().map(|v| &v[..])])
+                        .unwrap();
+                }
+                let mut cs = tx
+                    .prepare("INSERT INTO cs_hashes (hash, origin, added_at) VALUES (?1, 2, 1)")
+                    .unwrap();
+                for i in 0..held {
+                    // `matches` of them stored, half under a hybrid's v2.
+                    let hash = if i < matches / 2 {
+                        h(1, i * 7)
+                    } else if i < matches {
+                        h(2, i * 10)
+                    } else {
+                        h(3, i)
+                    };
+                    cs.execute([&hash[..]]).unwrap();
+                }
+            }
+            tx.commit().unwrap();
+        }
+        println!(
+            "built {torrents} torrents, {held} held in {:.1} s",
+            t.elapsed().as_secs_f64()
+        );
+        let lists = super::list_hashes(&store.conn).unwrap();
+        let t = Instant::now();
+        let by_torrent = store.sweep_by_torrent(&lists).unwrap();
+        println!(
+            "by torrent: {:.2} s, deleted {}",
+            t.elapsed().as_secs_f64(),
+            by_torrent.len()
+        );
+        assert_eq!(by_torrent.len() as u64, matches);
+        let t = Instant::now();
+        let by_hash = store.sweep_by_hash(&lists).unwrap();
+        println!(
+            "by hash: {:.2} s, deleted {}",
+            t.elapsed().as_secs_f64(),
+            by_hash.len()
+        );
+        assert!(by_hash.is_empty());
+        let t = Instant::now();
+        let swept = store.sweep_floor_stored().unwrap();
+        println!(
+            "chosen ({}): {:.2} s",
+            if swept.by_torrent {
+                "by torrent"
+            } else {
+                "by hash"
+            },
+            t.elapsed().as_secs_f64()
+        );
+        // One floor-marked list version with 100,000 new hashes, 100 of
+        // them stored, applied in its single transaction.
+        let id = store
+            .add_subscription(&NewSubscription {
+                url: "https://lists.invalid/floor",
+                name: "floor",
+                kind: 0,
+                format: None,
+                action: 0,
+                floor: true,
+                interval_secs: 86_400,
+            })
+            .unwrap();
+        let data: Vec<u8> = (0..100_000u64)
+            .flat_map(|i| {
+                if i < 100 {
+                    h(1, 20_001 + i * 3)
+                } else {
+                    h(4, i)
+                }
+            })
+            .collect();
+        let t = Instant::now();
+        store
+            .record_refresh(
+                id,
+                2,
+                &Refresh::Updated {
+                    data: &data,
+                    entries: 100_000,
+                    etag: None,
+                    last_modified: None,
+                },
+            )
+            .unwrap();
+        println!(
+            "floor list apply, 100000 new: {:.2} s",
+            t.elapsed().as_secs_f64()
+        );
+        let left: i64 = store
+            .conn
+            .query_row("SELECT count(*) FROM torrents", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(left as u64, torrents - matches - 100);
     }
 }

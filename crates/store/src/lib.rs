@@ -20,6 +20,8 @@ mod compress;
 pub mod filetree;
 mod filter;
 mod floor;
+#[cfg(test)]
+mod floor_tests;
 pub mod history;
 pub mod hot;
 pub mod identify_sweep;
@@ -41,7 +43,7 @@ mod user_data;
 mod user_items;
 pub mod workers;
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -56,12 +58,12 @@ pub use collections::{Collection, CollectionItem};
 pub use compress::{BlobCodec, Codec, Compressed};
 pub use filetree::{CodecError, FileTree};
 pub use filter::{
-    CORE_AFTER_KEY, CORE_FOUND_KEY, CORE_HELD_KEY, CORE_JUDGED_KEY, CORE_PASS_KEY, CORE_PHASE_KEY,
-    CORE_SEEN_KEY, CORE_START_KEY, CORE_UNREADABLE_KEY, CorePass, FLOOR_RULES, FilesBound,
-    FilterHit, FilterState, Filtered, Held, HoldRow, KEPT_RULES, LATEST_HITS_CHUNK, Quarantined,
-    Refiled, SHADOW, Tombstone, WORKER_FLOOR_PREFIX, is_floor_hold, is_kept_hold,
+    CORE_AFTER_KEY, CORE_EPOCH_KEY, CORE_FOUND_KEY, CORE_HELD_KEY, CORE_JUDGED_KEY, CORE_PASS_KEY,
+    CORE_PHASE_KEY, CORE_SEEN_KEY, CORE_START_KEY, CORE_UNREADABLE_KEY, CorePass, FLOOR_RULES,
+    FilesBound, FilterHit, FilterState, Filtered, Held, HoldRow, KEPT_RULES, LATEST_HITS_CHUNK,
+    Quarantined, Refiled, SHADOW, Tombstone, WORKER_FLOOR_PREFIX, is_floor_hold, is_kept_hold,
 };
-pub use floor::{FloorSource, PendingFloor, Settled};
+pub use floor::{FloorSource, LISTS_GEN_KEY, PendingFloor, Settled};
 pub use history::{History, trend};
 pub use hot::{Col, HotColumns, NEVER, SwarmHot};
 pub use insights::{
@@ -457,6 +459,20 @@ pub const HELD_SWEEP_KEY: &str = "store.held_sweep";
 /// Held hashes [`Store::sweep_held_stored`] reads per transaction.
 pub const SWEEP_BATCH: usize = 2_000;
 
+/// The hold tables [`Store::sweep_floor_stored`] walks, besides the
+/// floor-marked lists.
+const SWEPT_TABLES: [&str; 3] = ["cs_hashes", "tombstones", "quarantine"];
+
+/// What [`Store::sweep_floor_stored`] did.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Swept {
+    /// The stored torrents it deleted.
+    pub deleted: Vec<i64>,
+    /// It walked the stored torrents (there were fewer of them than held
+    /// hashes), not the held hashes.
+    pub by_torrent: bool,
+}
+
 /// A prepared torrent to commit, with its provenance.
 #[derive(Debug, Clone, Copy)]
 pub struct PreparedTorrent<'a> {
@@ -789,6 +805,9 @@ impl Store {
             workers::check_attributed(pt, batch.prepared_by.get(i).copied().unwrap_or(0))?;
         }
         let tx = begin_write(conn)?;
+        // What the floor-marked lists hold now, for `is_held`: a list
+        // version applied after this batch was judged keeps it out.
+        floor::sync_lists(&tx)?;
         // Disabled and purged sources' bits are never written (SRC-14b):
         // read once, in the write's transaction, so a purge (which
         // disables first) and this batch can't interleave.
@@ -1251,6 +1270,121 @@ impl Store {
         Ok(Some(ids))
     }
 
+    /// Deletes every stored torrent under a hash that's held, as each
+    /// hold's own write does, and logs them for the search indexer: the
+    /// floor's hashes (`cs_hashes`, and what the floor-marked lists that
+    /// are on hold, pending removals included), tombstones and quarantine.
+    /// It runs on every start, before anything is served (a supervisor
+    /// restore can bring back rows the deletions journal removed), so it
+    /// deletes nothing twice and needs no marker.
+    ///
+    /// It walks whichever side is smaller: the held hashes in key order,
+    /// or the stored torrents in id order (by [`Store::torrent_bound`]),
+    /// in batches of [`SWEEP_BATCH`], one short transaction each. Returns
+    /// the deleted ids and which side it walked.
+    pub fn sweep_floor_stored(&mut self) -> Result<Swept> {
+        let lists = floor::list_hashes(&self.conn)?;
+        let mut held = lists.len() as u64;
+        for table in SWEPT_TABLES {
+            let n: i64 =
+                self.conn
+                    .query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0))?;
+            held = held.saturating_add(n as u64);
+        }
+        let by_torrent = self.torrent_bound()? < held;
+        let deleted = if by_torrent {
+            self.sweep_by_torrent(&lists)?
+        } else {
+            self.sweep_by_hash(&lists)?
+        };
+        if !deleted.is_empty() {
+            self.scrub_wal();
+        }
+        Ok(Swept {
+            deleted,
+            by_torrent,
+        })
+    }
+
+    fn sweep_by_hash(&mut self, lists: &BTreeSet<[u8; 20]>) -> Result<Vec<i64>> {
+        let mut ids = Vec::new();
+        for table in SWEPT_TABLES {
+            let mut after: Vec<u8> = Vec::new();
+            loop {
+                let tx = begin_write(&mut self.conn)?;
+                let held: Vec<Vec<u8>> = tx
+                    .prepare_cached(&format!(
+                        "SELECT hash FROM {table} WHERE hash > ?1 ORDER BY hash LIMIT ?2"
+                    ))?
+                    .query_map(params![after, SWEEP_BATCH as i64], |r| r.get(0))?
+                    .collect::<std::result::Result<_, _>>()?;
+                let hashes: Vec<[u8; 20]> = held
+                    .iter()
+                    .filter_map(|h| <[u8; 20]>::try_from(&h[..]).ok())
+                    .collect();
+                ids.extend(delete_stored_under(&tx, &hashes)?);
+                tx.commit()?;
+                match held.last() {
+                    Some(h) if held.len() == SWEEP_BATCH => after.clone_from(h),
+                    _ => break,
+                }
+            }
+        }
+        let lists: Vec<[u8; 20]> = lists.iter().copied().collect();
+        for chunk in lists.chunks(SWEEP_BATCH) {
+            let tx = begin_write(&mut self.conn)?;
+            ids.extend(delete_stored_under(&tx, chunk)?);
+            tx.commit()?;
+        }
+        Ok(ids)
+    }
+
+    fn sweep_by_torrent(&mut self, lists: &BTreeSet<[u8; 20]>) -> Result<Vec<i64>> {
+        let mut ids = Vec::new();
+        let mut after = i64::MIN;
+        loop {
+            let tx = begin_write(&mut self.conn)?;
+            let rows: Vec<(i64, Vec<u8>, Option<Vec<u8>>)> = tx
+                .prepare_cached(
+                    "SELECT id, info_hash, substr(info_hash_v2, 1, 20) FROM torrents
+                     WHERE id > ?1 ORDER BY id LIMIT ?2",
+                )?
+                .query_map(params![after, SWEEP_BATCH as i64], |r| {
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+                })?
+                .collect::<std::result::Result<_, _>>()?;
+            {
+                let mut held = tx.prepare_cached(
+                    "SELECT EXISTS (SELECT 1 FROM tombstones WHERE hash = ?1)
+                         OR EXISTS (SELECT 1 FROM quarantine WHERE hash = ?1)
+                         OR EXISTS (SELECT 1 FROM cs_hashes WHERE hash = ?1)",
+                )?;
+                // Cached: the delete carries Insights' trigger.
+                let mut delete = tx.prepare_cached("DELETE FROM torrents WHERE id = ?1")?;
+                let mut log =
+                    tx.prepare_cached("INSERT INTO reindex_log (torrent_id) VALUES (?1)")?;
+                for (id, v1, v2) in &rows {
+                    let mut hit = false;
+                    for h in std::iter::once(v1).chain(v2) {
+                        hit = hit
+                            || <[u8; 20]>::try_from(&h[..]).is_ok_and(|h| lists.contains(&h))
+                            || held.query_row([&h[..]], |r| r.get::<_, bool>(0))?;
+                    }
+                    if hit && delete.execute([id])? > 0 {
+                        log.execute([id])?;
+                        ids.push(*id);
+                    }
+                }
+            }
+            tx.commit()?;
+            match rows.last() {
+                Some((id, ..)) if rows.len() == SWEEP_BATCH => after = *id,
+                _ => break,
+            }
+        }
+        Ok(ids)
+    }
+
     /// Torrents changed since `after` (a `reindex_log` sequence number):
     /// `(seq, torrent id)`, ascending.
     pub fn reindex_after(&self, after: i64, limit: usize) -> Result<Vec<(i64, i64)>> {
@@ -1531,11 +1665,15 @@ fn finders_in(touches: &[Touch], stopped: u64) -> HashMap<InfoHash, u64> {
     finders
 }
 
-/// Whether any of `hashes` is held: a tombstone or a quarantine row.
+/// Whether any of `hashes` is held: a tombstone or a quarantine row, or
+/// the floor's own hashes (`cs_hashes`, and what floor-marked lists hold,
+/// as [`floor::sync_lists`] copied them in this transaction).
 fn is_held(tx: &Connection, hashes: impl Iterator<Item = InfoHash>) -> Result<bool> {
     let mut stmt = tx.prepare_cached(
         "SELECT EXISTS (SELECT 1 FROM tombstones WHERE hash = ?1)
-             OR EXISTS (SELECT 1 FROM quarantine WHERE hash = ?1)",
+             OR EXISTS (SELECT 1 FROM quarantine WHERE hash = ?1)
+             OR EXISTS (SELECT 1 FROM cs_hashes WHERE hash = ?1)
+             OR EXISTS (SELECT 1 FROM temp.floor_lists WHERE hash = ?1)",
     )?;
     for h in hashes {
         if stmt.query_row([&h.0[..]], |r| r.get::<_, bool>(0))? {
@@ -1552,19 +1690,7 @@ fn is_held(tx: &Connection, hashes: impl Iterator<Item = InfoHash>) -> Result<bo
 fn delete_held(tx: &Connection, filtered: &[Filtered<'_>]) -> Result<Vec<i64>> {
     let mut ids = Vec::new();
     for f in filtered.iter().filter(|f| f.held.is_some()) {
-        for h in f.hashes {
-            for id in all_by_hash(tx, h)? {
-                if ids.contains(&id) {
-                    continue;
-                }
-                // Cached: the delete carries Insights' trigger.
-                tx.prepare_cached("DELETE FROM torrents WHERE id = ?1")?
-                    .execute([id])?;
-                tx.prepare_cached("INSERT INTO reindex_log (torrent_id) VALUES (?1)")?
-                    .execute([id])?;
-                ids.push(id);
-            }
-        }
+        ids.extend(delete_stored_under(tx, f.hashes)?);
     }
     Ok(ids)
 }
@@ -1897,6 +2023,55 @@ const ALL_BY_HASH: &str = "SELECT id FROM torrents WHERE info_hash = ?1
      UNION
      SELECT id FROM torrents
      WHERE info_hash_v2 IS NOT NULL AND substr(info_hash_v2, 1, 20) = ?1";
+
+/// Deletes, in `tx`'s transaction, every stored torrent under any of
+/// `hashes` (as its own v1 hash or its truncated v2 hash), and logs each
+/// for the search indexer. Returns the deleted ids, each once.
+pub(crate) fn delete_stored_under(tx: &Connection, hashes: &[[u8; 20]]) -> Result<Vec<i64>> {
+    let mut ids = Vec::new();
+    if hashes.is_empty() {
+        return Ok(ids);
+    }
+    // As [`ALL_BY_HASH`], one index seek each: a `UNION` would build a
+    // temporary b-tree per hash, which costs more than the seeks.
+    let mut v1 = tx.prepare_cached("SELECT id FROM torrents WHERE info_hash = ?1")?;
+    let mut v2 = tx.prepare_cached(
+        "SELECT id FROM torrents
+         WHERE info_hash_v2 IS NOT NULL AND substr(info_hash_v2, 1, 20) = ?1",
+    )?;
+    // Cached: the delete carries Insights' trigger.
+    let mut delete = tx.prepare_cached("DELETE FROM torrents WHERE id = ?1")?;
+    let mut log = tx.prepare_cached("INSERT INTO reindex_log (torrent_id) VALUES (?1)")?;
+    let mut found = Vec::new();
+    for h in hashes {
+        found.clear();
+        for stmt in [&mut v1, &mut v2] {
+            let mut rows = stmt.query([&h[..]])?;
+            while let Some(r) = rows.next()? {
+                found.push(r.get::<_, i64>(0)?);
+            }
+        }
+        for &id in &found {
+            // Gone already when another hash found it.
+            if delete.execute([id])? > 0 {
+                log.execute([id])?;
+                ids.push(id);
+            }
+        }
+    }
+    #[cfg(test)]
+    if !ids.is_empty() && FAIL_AFTER_DELETE.with(std::cell::Cell::get) {
+        return Err(Error::Invalid("fail point"));
+    }
+    Ok(ids)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Fails [`delete_stored_under`] once it has deleted something, for
+    /// the tests that a failed transaction keeps neither change.
+    pub(crate) static FAIL_AFTER_DELETE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
 
 /// The ids [`ALL_BY_HASH`] finds under `hash`.
 pub(crate) fn all_by_hash(tx: &Connection, hash: &[u8]) -> Result<Vec<i64>> {

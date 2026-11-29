@@ -515,11 +515,16 @@ impl Store {
         Ok(self.conn.last_insert_rowid())
     }
 
+    /// Removing it can make the core hold a stored torrent it let
+    /// through: the core re-judge is put due in the same transaction.
     pub fn remove_override(&mut self, id: i64) -> Result<bool> {
-        Ok(self
-            .conn
-            .execute("DELETE FROM override_list WHERE id = ?1", [id])?
-            > 0)
+        let tx = crate::begin_write(&mut self.conn)?;
+        let n = tx.execute("DELETE FROM override_list WHERE id = ?1", [id])?;
+        if n > 0 {
+            crate::filter::core_due_from_start(&tx)?;
+        }
+        tx.commit()?;
+        Ok(n > 0)
     }
 
     pub fn add_exception(&mut self, rule: &str, kind: u8, value: &[u8]) -> Result<i64> {
@@ -530,11 +535,16 @@ impl Store {
         Ok(self.conn.last_insert_rowid())
     }
 
+    /// Removing it can make the core hold a stored torrent it let
+    /// through: the core re-judge is put due in the same transaction.
     pub fn remove_exception(&mut self, id: i64) -> Result<bool> {
-        Ok(self
-            .conn
-            .execute("DELETE FROM filter_exceptions WHERE id = ?1", [id])?
-            > 0)
+        let tx = crate::begin_write(&mut self.conn)?;
+        let n = tx.execute("DELETE FROM filter_exceptions WHERE id = ?1", [id])?;
+        if n > 0 {
+            crate::filter::core_due_from_start(&tx)?;
+        }
+        tx.commit()?;
+        Ok(n > 0)
     }
 
     pub fn add_allow(&mut self, query: &str) -> Result<i64> {
@@ -543,11 +553,16 @@ impl Store {
         Ok(self.conn.last_insert_rowid())
     }
 
+    /// Removing it can make the core hold a stored torrent it let
+    /// through: the core re-judge is put due in the same transaction.
     pub fn remove_allow(&mut self, id: i64) -> Result<bool> {
-        Ok(self
-            .conn
-            .execute("DELETE FROM filter_allow WHERE id = ?1", [id])?
-            > 0)
+        let tx = crate::begin_write(&mut self.conn)?;
+        let n = tx.execute("DELETE FROM filter_allow WHERE id = ?1", [id])?;
+        if n > 0 {
+            crate::filter::core_due_from_start(&tx)?;
+        }
+        tx.commit()?;
+        Ok(n > 0)
     }
 
     pub fn add_fixture(&mut self, rule: &str, must_match: bool, tokens: &[u8]) -> Result<i64> {
@@ -572,8 +587,11 @@ impl Store {
     /// pack-version rows are left as they are: Undo restores rule-set
     /// edits, never versions, so it can't undo an acceptance or accept a
     /// pending version.
+    /// The core re-judge is put due in the same transaction: the set
+    /// replaced (Undo) can make the core hold more.
     pub fn replace_rule_set(&mut self, set: &RuleSet) -> Result<()> {
-        let tx = self.conn.transaction()?;
+        let tx = crate::begin_write(&mut self.conn)?;
+        crate::filter::core_due_from_start(&tx)?;
         for table in [
             "filter_rules",
             "pack_switches",
