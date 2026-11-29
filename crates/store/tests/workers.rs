@@ -629,6 +629,7 @@ fn the_rail_covers_every_write_path() {
 const PASS: Decision<'static> = Decision {
     hits: &[],
     marks: 0,
+    matched: None,
 };
 
 /// An IMP-1 job in `reading`, for the import-batch path.

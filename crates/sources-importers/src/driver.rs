@@ -357,6 +357,8 @@ struct Judged {
     hashes: Vec<[u8; 20]>,
     hits: Vec<Hit>,
     marks: i64,
+    /// The hash a hash rule's decision matched.
+    matched: Option<[u8; 20]>,
 }
 
 /// Runs the job until its source is exhausted, it's stopped, or a refusal
@@ -539,6 +541,7 @@ pub async fn run(
                 let d = Decision {
                     hits,
                     marks: j.marks,
+                    matched: j.matched,
                 };
                 match p {
                     Some(p) => rec.torrent(p, d).map(ImportRecord::Torrent),
@@ -775,6 +778,7 @@ fn judge_torrent(
             Decision {
                 hits: &[],
                 marks: 0,
+                matched: None,
             },
         )
         .and_then(|t| t.source_at);
@@ -817,6 +821,7 @@ fn judge_candidate(filter: &Filter<'_>, rec: &Rec, now: i64) -> Judged {
     let Some(c) = rec.candidate(Decision {
         hits: &[],
         marks: 0,
+        matched: None,
     }) else {
         return Judged::default();
     };
@@ -881,10 +886,17 @@ fn judged(
             adult_hold: false,
         });
     }
+    // From the decision that stands: a hash rule's hit there names the
+    // hash; any other leaves it unnamed, judged as a content rule's.
+    let matched = verdict
+        .decision
+        .as_ref()
+        .and_then(|d| filter.engine.matched_hash(d, &hashes));
     Judged {
         hashes,
         hits,
         marks,
+        matched,
     }
 }
 

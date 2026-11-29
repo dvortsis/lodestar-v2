@@ -1662,7 +1662,15 @@ fn prepare(
     // RP-0: pack versions are seeded once, before the filter is first read.
     let packs = lodestar_filter::packs::manifest::Manifest::builtin();
     lodestar_filter::packs::upgrade::ensure_seeded(&mut store, &packs, now)?;
-    let filter = StoreFilter::read(&store)?;
+    let mut filter = StoreFilter::read(&store)?;
+    // A hash paired with a held one is refused as the held one is
+    // (`swarm_pairs`): intake never fetches it.
+    filter.state.held.extend(
+        store
+            .held_partners()?
+            .into_iter()
+            .map(|h| (h, lodestar_store::Held::Tombstone)),
+    );
     let mut sources = Vec::with_capacity(ids.len());
     for (m, id) in manifests.iter().zip(&ids) {
         sources.push((
