@@ -1,14 +1,12 @@
 //! The write path's holds (FILTER-15): a held decision over a torrent
 //! already stored deletes it in the hold's own transaction, a write that
 //! fails leaves neither, a held hash is never queued for a refetch, and
-//! the one-time sweep deletes what an earlier write left stored under a
-//! held hash.
+//! the start-up sweep deletes, on every start, what an earlier write left
+//! stored under a held hash.
 
 use lodestar_bencode::{OwnedValue, to_vec};
 use lodestar_metainfo::Info;
-use lodestar_store::{
-    Filtered, HELD_SWEEP_KEY, Held, NewTorrent, SourceId, Store, StoreConfig, WriteBatch, flags,
-};
+use lodestar_store::{Filtered, Held, NewTorrent, SourceId, Store, StoreConfig, WriteBatch, flags};
 
 fn info(name: &str, v2: bool) -> Vec<u8> {
     let b = |s: &[u8]| OwnedValue::Bytes(s.to_vec());
@@ -200,11 +198,11 @@ fn a_held_hash_is_never_refetched() {
     assert_eq!(queued, [free]);
 }
 
-/// The sweep deletes, once, what's stored under a held hash (either swarm
-/// hash, either kind of hold), leaves every other torrent, and is marked
-/// done in the same transaction.
+/// The sweep deletes what's stored under a held hash (either swarm hash,
+/// either kind of hold) and leaves every other torrent; it runs again on
+/// every call, deleting nothing twice.
 #[test]
-fn the_sweep_deletes_stored_torrents_under_held_hashes_once() {
+fn the_sweep_deletes_stored_torrents_under_held_hashes_each_start() {
     let mut store = Store::open_in_memory(StoreConfig::default()).unwrap();
     let (tombed, tombed_hash, _) = stored(&mut store, "a", false, 0);
     let (quarantined, _, v2_hash) = stored(&mut store, "b", true, 0);
@@ -221,14 +219,17 @@ fn the_sweep_deletes_stored_torrents_under_held_hashes_once() {
     )
     .unwrap();
     let before = reindexed(&store).len();
-    let mut deleted = store.sweep_held_stored().unwrap().unwrap();
+    let mut deleted = store.sweep_held_stored().unwrap().deleted;
     deleted.sort_unstable();
     assert_eq!(deleted, [tombed, quarantined]);
     assert!(!is_stored(&store, tombed) && !is_stored(&store, quarantined));
     assert!(is_stored(&store, kept));
     assert_eq!(reindexed(&store).len(), before + 2);
-    assert_eq!(store.setting_i64(HELD_SWEEP_KEY).unwrap(), Some(1));
-    // Once only: a row stored under a held hash later isn't its to delete.
+    // Every start: a second call runs again and deletes nothing twice...
+    assert!(store.sweep_held_stored().unwrap().deleted.is_empty());
+    assert_eq!(reindexed(&store).len(), before + 2);
+    // ...and reports a row stored under a held hash since, which it
+    // deletes.
     let (later, later_hash, _) = stored(&mut store, "d", false, 0);
     store
         .connection()
@@ -237,8 +238,8 @@ fn the_sweep_deletes_stored_torrents_under_held_hashes_once() {
             [&later_hash[..]],
         )
         .unwrap();
-    assert_eq!(store.sweep_held_stored().unwrap(), None);
-    assert!(is_stored(&store, later));
+    assert_eq!(store.sweep_held_stored().unwrap().deleted, [later]);
+    assert!(!is_stored(&store, later) && is_stored(&store, kept));
 }
 
 /// A fetched torrent whose hash was held after it was judged (a hold the
@@ -376,14 +377,15 @@ fn the_sweep_covers_thousands_of_holds() {
             c.execute(sql, [&h[..]]).unwrap();
         }
     }
-    let mut deleted = store.sweep_held_stored().unwrap().unwrap();
+    let mut deleted = store.sweep_held_stored().unwrap().deleted;
     deleted.sort_unstable();
     let want: Vec<i64> = rows.iter().step_by(2).map(|(id, _)| *id).collect();
     assert_eq!(deleted, want);
     for (k, (id, _)) in rows.iter().enumerate() {
         assert_eq!(is_stored(&store, *id), k % 2 == 1, "{k}");
     }
-    assert_eq!(store.sweep_held_stored().unwrap(), None);
+    // A second call runs again and deletes nothing twice.
+    assert!(store.sweep_held_stored().unwrap().deleted.is_empty());
 }
 
 /// A batch whose classification rules changed since it was enriched,

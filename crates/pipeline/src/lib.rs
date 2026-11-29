@@ -321,6 +321,7 @@ pub fn load_filter(filter: &Handle, from: &StoreFilter) -> Vec<String> {
         }
     });
     filter.update_engine(|e| {
+        e.core_epoch = state.core_epoch;
         let mut notes = e.load_rules(&from.rules);
         notes.extend(e.load_class_rules(&from.class_rules));
         notes.extend(e.load_spam_sigs(&from.spam_sigs));
@@ -1568,8 +1569,10 @@ fn prepare(
         .map(|(_, id)| *id)
         .collect();
     queue.retain(|q| !saved_refetch(q, &finders));
-    // Once: what an earlier build left stored under a held hash is deleted
-    // (FILTER-15), before anything is queued from the store.
+    // Every start: whatever is stored under a held hash (the floor, a
+    // tombstone, quarantine) is deleted before anything is queued from the
+    // store, and before the API serves anything (it starts after the
+    // pipeline).
     store.sweep_held_stored()?;
     // Imports with incomplete file lists get their info dicts fetched, if
     // there's a peer finder to find them peers. Public ones only:

@@ -1,5 +1,5 @@
-//! FILTER-15 at start-up: a partial row left stored under a
-//! held hash is deleted once, before anything is queued, and never
+//! FILTER-15 at start-up: a partial row left stored under a held hash is
+//! deleted on every start, before anything is queued, and never
 //! refetched; a partial row whose refetched metadata is held (here, too
 //! large to judge) is held and deleted when the refetch commits.
 
@@ -205,4 +205,59 @@ async fn held_partials_are_deleted_at_start_or_on_refetch() {
         store.quarantine_rule(&large_hash.0).unwrap().as_deref(),
         Some("CS-0a")
     );
+}
+
+/// The start-up sweep has finished when `Pipeline::start` returns, before
+/// anything else (the API's listener included) is started: a torrent left
+/// stored under a floor hash, whether in `cs_hashes` or only on a
+/// floor-marked list, is gone at once. Read right after `start` returns,
+/// with no wait.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn start_returns_after_the_floor_sweep() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("lodestar.db");
+    let mut store = Store::open(&db, StoreConfig::default()).unwrap();
+    let list = store
+        .add_subscription(&lodestar_store::NewSubscription {
+            url: "https://lists.invalid/floor",
+            name: "floor",
+            kind: 0,
+            format: Some("hashes"),
+            action: 0,
+            floor: true,
+            interval_secs: 86_400,
+        })
+        .unwrap();
+    let raws = [
+        info_dict("Floored.Import", 1, 1),
+        info_dict("Listed.Import", 1, 2),
+        info_dict("Free.Import", 1, 3),
+    ];
+    let ids: Vec<(i64, InfoHash)> = raws.iter().map(|r| import_partial(&mut store, r)).collect();
+    // In the floor before they were stored, behind its back.
+    for (sql, h) in [
+        (
+            "INSERT INTO cs_hashes (hash, origin, added_at) VALUES (?1, 2, 1)",
+            ids[0].1,
+        ),
+        (
+            "INSERT INTO subscription_data (sub_id, pending, entries, data) VALUES (?2, 0, 1, ?1)",
+            ids[1].1,
+        ),
+    ] {
+        let n = if sql.contains("?2") {
+            store
+                .connection()
+                .execute(sql, lodestar_store::rusqlite::params![&h.0[..], list])
+        } else {
+            store.connection().execute(sql, [&h.0[..]])
+        };
+        n.unwrap();
+    }
+    let pipeline = Pipeline::start(config(), store, vec![]).await.unwrap();
+    let reader = Store::open_reader(&db, StoreConfig::default()).unwrap();
+    assert!(reader.torrent(ids[0].0).unwrap().is_none(), "in cs_hashes");
+    assert!(reader.torrent(ids[1].0).unwrap().is_none(), "on the list");
+    assert!(reader.torrent(ids[2].0).unwrap().is_some(), "not held");
+    pipeline.shutdown().await.unwrap();
 }
