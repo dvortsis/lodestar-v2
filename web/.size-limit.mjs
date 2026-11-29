@@ -178,6 +178,8 @@ const ownChunk = (sourceKey, onDemand = [], collectOnDemand = false, beyond = []
 	return collectOnDemand ? [...later].filter((f) => !now.has(f)) : [...now];
 };
 const onDemandOf = (route, onDemand) => walk(route, onDemand, true);
+// X-help: a help topic loads its "What's this?" popover after it is shown.
+const termHelpLazy = [/ui\/help\/TermHelp\.svelte$/];
 
 // The filters change flows load only through their one door (S-filters-2c): `flows-door.ts`, then
 // `flows-root.ts`. Every view that can start a change (Settings → Filters & Safety, a result's More
@@ -1509,9 +1511,24 @@ export default [
 	// Svelte runtime only this route uses since #132 moved it out of /search's first load); 28.06 KB
 	// after #139 and #154 regrouped the shared chunks it pulls in (Button, Badge, transitions,
 	// messages). Limit: measured + 10%.
+	// X-help (runner §2.26, ruling up to +96 B on a first load, limits at measured, rounded up to the 0.01 KB step):
+	// each screen's Help link (an anchor, its own "Help" message and `resolve('/help')`) adds 61 to 94 B
+	// to the route entries below and 76 B to every Settings first view (the shell's link). Search has no
+	// link in its header (+45 B: the route table's two new routes). The routes /help and /help/[slug]
+	// have entries of their own.
 	// runner §2.26, X-detail-depth-compare: the "Differences only" switch, its count line and the
 	// equality check (measured 31,790 B; the four messages in both languages are most of it).
-	routeEntry('Compare route (own JS + CSS)', own('/compare'), '22.88 KB'),
+	routeEntry('Compare route (own JS + CSS)', own('/compare'), '22.92 KB'),
+	// X-help: the help landing (topics, term list, search box) and a topic (its text, the term popover
+	// and, on "Something's wrong", the logs and report sections): lazy routes, outside the Search budget.
+	// The popover ("What's this?", Bits UI) loads after the topic is shown: its own entry.
+	routeEntry('Help route (own JS + CSS)', own('/help'), '12.92 KB'),
+	routeEntry(
+		'Help topic route (own JS + CSS)',
+		own('/help/[slug]', { onDemand: termHelpLazy }),
+		'12.11 KB'
+	),
+	entry('Help term popover (on demand)', onDemandOf('/help/[slug]', termHelpLazy), '36.05 KB'),
 	// Measured 42.8 KB: over the 15 KB target because the screen is a virtualised list (12 KB with
 	// the Svelte runtime only lazy routes use), an 11 KB page with both languages' messages, the key
 	// registry, the API client and the formatters. Limit: the §10.1 cap for route JS.
@@ -1549,7 +1566,7 @@ export default [
 	// keeps a focused row active through a new resetKey (the list's side of #1115's table fix).
 	// X-import-verified-no (runner §2.26): 35.10 → 35.39 KB, measured 35,390 B (+290 B): the Imported badge and its help.
 	// X-row-rail (runner §2.26, 2026-11-28): 35.39 KB → 35,584 B, measured 35,547 B (+0.16 kB: the row chunk), rounded up to 64 B.
-	routeEntry('Alert route (own JS + CSS)', alertView, '35584 B'),
+	routeEntry('Alert route (own JS + CSS)', alertView, '35.63 KB'),
 	routeEntry(
 		'Settings overview (own JS + CSS)',
 		own('/settings', { onDemand: [...settingsFirstView, ...settingsAbout] }),
@@ -1562,7 +1579,9 @@ export default [
 	// X-session-draft-keep (runner §2.26): 45 → 45.5 KB, measured 45.45, for the same safety code.
 	// UP-2 (runner §2.26): 32.44 → 32.55 KB, measured 32,542 B, for the Add torrent files registry
 	// entry and the watch section's group heading.
-	routeEntry('Settings section (own JS + CSS)', settingsSectionView, '32.55 KB'),
+	// X-vpn-bind-ui (runner §2.26): 32.55 → 33.14 KB, measured 33,132 B: the VPN interface field's
+	// label, help, set note and keywords (en and zh) and the shared SettingField's set note.
+	routeEntry('Settings section (own JS + CSS)', settingsSectionView, '33.19 KB'),
 	// The engine's on-demand code on a Settings screen, still gated: 34.34 KB with S-settings-1's
 	// screen (limit = measured + 10%). The production screen now uses it: missing chunks fail.
 	entry('Settings controls (on demand)', settingsLazy, '38 KB'),
@@ -1576,7 +1595,8 @@ export default [
 	// hashes; the names are measurement-only, their offset is −18 to +32 B.
 	// UP-2 (runner §2.26): 4.26 → 4.8 KB, measured 4,798 B, for the watch section's labels and group
 	// heading in en and zh.
-	entry('Settings messages (on demand)', settingsMessagesLazy, '4.8 KB'),
+	// X-vpn-bind-ui (runner §2.26): 4.8 → 5.3 KB, measured 5,299 B: the VPN interface field's strings.
+	entry('Settings messages (on demand)', settingsMessagesLazy, '5.3 KB'),
 	entry('Settings connection messages (on demand)', settingsConnectionMaps, '4.3 KB'),
 	entry('Settings connection screens (on demand)', settingsConnectionsLazy, '14.2 KB'),
 	// Security's password dialog, lock-out banner and navigation icon: measured + 10%.
@@ -1632,7 +1652,9 @@ export default [
 	entry('Settings logging files and preview (on demand)', settingsLoggingFilesLazy, '10.8 KB'),
 	// UP-2 (runner §2.26): Add torrent files' watch part (its form and the engine), loaded after the
 	// upload part paints; measured 25,216 B, limit rounded up to the next 0.01 KB.
-	entry('Settings upload watch part (on demand)', settingsUploadWatchLazy, '25.22 KB'),
+	// X-vpn-bind-ui (runner §2.26): 25.22 → 25.33 KB, measured 25,327 B: the shared SettingField's
+	// set note (a field's `set_note` message while it holds a value).
+	entry('Settings upload watch part (on demand)', settingsUploadWatchLazy, '25.33 KB'),
 	// Each hand-built screen's first view (the route without the form, plus its body), against the
 	// 45 KB route cap (§10.1).
 	// A new registry entry adds ≈ 65–85 B to every one of these and to "Settings section" (its
@@ -1681,32 +1703,36 @@ export default [
 	// main came in (runner, 2026-11-27): Companions 33 → 33.08 (33,074 B).
 	// UP-2 (runner §2.26): 27.42 → 27.68 KB, measured 27,679 B (+259 B): the two final states
 	// (proxy_too_large, turned_away), their messages and the Retry hold.
+	// X-vpn-bind-ui (runner §2.26): the shared SettingField's set note, +106 to +112 B each, measured
+	// and rounded up to the next 0.01 KB: Notifications 45.87 → 45.99 (45,982 B), Insights 45.67 →
+	// 45.78 (45,775 B), Language 45.43 → 45.54 (45,539 B), Logging 45.06 → 45.17 (45,169 B),
+	// Integrations 45.04 → 45.15 (45,150 B).
 	...settingsHandBuilt.map(({ name, files }) =>
 		entry(
 			`Settings ${name} (first view)`,
 			files,
 			name === 'FiltersScreen'
-				? '31.72 KB'
+				? '31.79 KB'
 				: name === 'JobsScreen'
 					? '28.5 KB'
 					: name === 'BlocklistsScreen'
 						? '30.4 KB'
 						: name === 'CompanionsScreen'
-							? '33.08 KB'
+							? '33.16 KB'
 							: name === 'SourcesScreen'
-								? '34.23 KB'
+								? '34.3 KB'
 								: name === 'NotificationsScreen'
-									? '45.87 KB'
+									? '46.03 KB'
 									: name === 'InsightsScreen'
-										? '45.67 KB'
+										? '45.82 KB'
 										: name === 'LanguageScreen'
-											? '45.43 KB'
+											? '45.58 KB'
 											: name === 'LoggingScreen'
-												? '45.06 KB'
+												? '45.21 KB'
 												: name === 'IntegrationsScreen'
-													? '45.04 KB'
+													? '45.19 KB'
 													: name === 'UploadScreen'
-														? '27.68 KB'
+														? '27.76 KB'
 														: '45 KB'
 		)
 	),
@@ -1852,6 +1878,7 @@ export default [
 	// UX-start (runner §2.26): 44.09 -> 44.224 KB, measured 44,195 B (one trim round, compacting pillState's branches, saved nothing): shell/status.ts, which this chunk carries, gained the "warming up" branch and the found/stored fields.
 	// X-zero-rescue (runner §2.26): 44,224 → 44,416 B, measured 44,377 B (+153 B), rounded up to 64 B: the panel's lazy mount of the rescue chunk and the hint it hides. The rescue itself is its own entry below.
 	// X-row-rail (runner §2.26, 2026-11-28): 44,416 → 44,672 B, measured 44,634 B (+0.22 kB, ceiling 45.0 kB): the row's badges.ts, +N chip, badge buttons and seeders words.
+	// X-vpn-bind-ui: pillState's vpn_down branch in shell/status.ts (+14 B) fits under it: 44,648 B measured with X-row-rail merged.
 	entry('Search results (lazy)', resultsFirst, '44672 B'),
 	// X-shell-home (runner r14): measured 2.704 KB (the chunk, with the modules only it reaches), rounded up to 0.01 KB. The home loads on the results path too (the page's Promise.all), so every entry that loads after the results counts it as already loaded.
 	// runner §2.26 (X-hidden-count): 2.71 → 2.72 KB, measured 2,717 B: "Search {count} searchable
@@ -1975,7 +2002,7 @@ export default [
 	// shared message barrel and chunk names moved; Settings and Welcome moved by +9 and −2 B too).
 	// X-detail-attributes-ui (runner §2.26): 15.71 KB → 15,744 B, measured 15,718 B (+13 B, the message barrel); rounded up to 64 B.
 	// X-row-rail (runner §2.26, 2026-11-28): 15,744 → 15,808 B, measured 15,748 B (+4 B), rounded up to 64 B.
-	routeEntry('/t/[hash] route (own JS + CSS)', torrentView, '15808 B'),
+	routeEntry('/t/[hash] route (own JS + CSS)', torrentView, '15.84 KB'),
 	entry(
 		'Detail sections (on demand)',
 		[
@@ -2029,7 +2056,9 @@ export default [
 		// X-insights-story-stages (runner §2.26, flagged to the owner §2.19): 40.66 → 41.12 KB, the one-reading
 		// sentence (~145 B), the auto-fit KPI row (~140 B), the Harvested time-base line and, after the
 		// review, the row's shrink to 9.5 rem and the harvested chart's own time base (~61 B together).
-		'30.85 KB'
+		// X-vpn-bind-ui (runner §2.26): 30.85 → 30.86 KB, measured 30,856 B: shared-chunk drift from the
+		// overview's VPN-down line.
+		'30.95 KB'
 	),
 	// X-insights-story-stages (runner §2.26): the overview's first view, `/insights`: its own JS and CSS,
 	// the panels that mount after first paint included. uPlot, the print layout (loaded after mount) and
@@ -2039,7 +2068,10 @@ export default [
 	routeEntry(
 		'Insights overview (own JS + CSS)',
 		own('/insights', { onDemand: [/uplot/i, /insights\/print\/PrintReport/, /privacy\/door/] }),
-		'48.512 KB'
+		// X-vpn-bind-ui (runner §2.26): 48.512 → 49.11 KB, measured 49,103 B: the VPN-down line and its
+		// six plain reasons (en and zh) and `vpn.ts`. Then 49.11 → 49.25 KB (flagged), measured 49,244 B:
+		// the VPN-down health sentence and stale banner (en and zh) and the hold-aware refetch.
+		'49.33 KB'
 	),
 	entry(
 		'Insights stage charts (uPlot, on demand)',
@@ -2060,7 +2092,8 @@ export default [
 	// SettingsForm, so it carries that code too, until X-settings-leave-guard-split.
 	// UX-start: 54.4 -> 55.488 KB, measured 55,446 B: the live counts (LiveCounts and the events client they
 	// read) load with the steps after "How it works".
-	entry('Wizard steps (on demand)', wizardLazy, '55.488 KB'),
+	// X-vpn-bind-ui (runner §2.26): 55.488 → 55.55 KB, measured 55,542 B: the shared SettingField's set note.
+	entry('Wizard steps (on demand)', wizardLazy, '55.55 KB'),
 	// S-blocklists: the wizard's blocklist step, measured separately so the limit above stays.
 	entry('Blocklist wizard step (on demand)', blocklistStepLazy, '8.3 KB')
 	// Placeholders for later slices. Fill `path` from the manifest when the chunk exists:

@@ -155,8 +155,9 @@
 				(statusRef.current?.pill.kind === 'stalled' &&
 					statusRef.current.pill.reason === 'no_progress'))
 	);
+	const vpnDown = $derived(insights.crawler?.state === 'vpn_down');
 	const staleText: Record<string, () => string> = {
-		paused: () => m.insights_overview_stale_paused(),
+		paused: () => (vpnDown ? m.insights_overview_stale_vpn() : m.insights_overview_stale_paused()),
 		writer_stalled: () => m.insights_overview_stale_writer()
 	};
 	const staleReason = $derived(
@@ -175,7 +176,8 @@
 			allTime: query.range === 'all',
 			stalled,
 			rangeText,
-			locale
+			locale,
+			vpnDown
 		})
 	);
 </script>
@@ -190,6 +192,10 @@
 		>
 			<!-- The print report has its own title (PrintReport). -->
 			<h1 class="{PAGE_H1} print:hidden" tabindex="-1">{m.insights_overview_title()}</h1>
+			<a
+				class="link ls-focus target w-fit text-small print:hidden"
+				href="{resolve('/help')}/insights">{m.help_link_insights()}</a
+			>
 			{#if Print && overview}
 				<Print {rangeText} compare={query.compare} tz={displayTimeZone()} />
 			{/if}
@@ -268,11 +274,13 @@
 					</Banner>
 				{/if}
 
-				{#if paused || insights.startup === 'yes'}
+				<!-- Held by the VPN guard (X-vpn-bind-ui): the context bar says why, and there's nothing to
+				     Resume, so the paused scene (which says to) stays out. -->
+				{#if (paused && !vpnDown) || insights.startup === 'yes'}
 					<Lazy
 						load={() => import('./States.svelte')}
 						props={{
-							kind: paused ? ('paused' as const) : ('starting' as const),
+							kind: paused && !vpnDown ? ('paused' as const) : ('starting' as const),
 							live: insights.live
 						}}
 						height="ins-sk-panel"

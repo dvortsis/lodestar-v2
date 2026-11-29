@@ -298,6 +298,7 @@ placement:
   - X-vpn-bind-ui
   - X-vpn-bind-worker
   - X-vpn-bind-win
+  - X-vpn-companions
   - D-vpn-guide
 - ws: ws-filters
   match:
@@ -359,6 +360,7 @@ placement:
   - X-wk10d-unknown
   - X-wk-busy-retry
   - X-wk-busy-metrics
+  - X-wk12-rail-full
   - X-wk-pause-text
   - X-lease-report-atomic
   - X-lease-test-polish
@@ -404,6 +406,14 @@ placement:
   - X-size-own-modules
   - X-size-own-modules-2
   - X-help
+  - X-shell-home-help-link
+  - X-field-note-describedby
+  - X-help-terms
+  - X-help-estimate-note
+  - X-help-preauth
+  - X-glossary-drift
+  - D-search-rescue-guide
+  - D-alerts-guide
   - X-ui-checks
   - X-ui-checks-1
   - X-ui-checks-2
@@ -591,6 +601,12 @@ placement:
   - X-ci-test-shard
   - X-vpn-hold-macos
   - X-flake-trio
+  - X-flake-adult-visibility
+  - X-flake-pool-pause
+  - X-ci-fuzz-pack
+  - X-ci-shard-followups
+  - X-torrent-fixture-baseline
+  - X-flake-timing-1184
   - X-flake-dataset-macos
   - X-flake-detect-macos
   - X-flake-address-port
@@ -2114,6 +2130,36 @@ owner_queue:
   action: 'Install the 1.0 release candidate by hand: on your Unraid server from the app template, and on Windows from the MSI, then say whether its signing looks right (M6 Q14). By the runner''s D1 rewiring (§2.93, item 46) this happens on the 1.0 release candidate, not on an earlier release. The runner gives you the steps when the candidate is tagged'
   unblocks: The M6 exit gate (G-m6), and with it the 1.0 tag
   when: After you tag v1.0.0-rc.1
+- n: 48
+  type: question
+  action: 'May the Windows VPN binding''s tests hold a second, test-only `unsafe` block? X-vpn-bind-win sets IP_UNICAST_IF and IPV6_UNICAST_IF in the one `unsafe` block you allowed (§2.90). A test that reads the options back with getsockopt would prove they are set on a real socket, but that read is a second `unsafe` block, which §2.90 doesn''t cover. The runner recommends yes: `#[cfg(all(windows, test))]` only, never in the shipped program, with its own SAFETY comment. The slice builds without it, and adds it only on your yes'
+  unblocks: A Windows test that proves the crawl sockets carry the option; without it, the tests check the values passed, not the socket
+  when: Before X-vpn-bind-win merges; otherwise it merges without the read-back
+- n: 49
+  type: action
+  action: 'Check the rehearsal image''s revision label: pull :nightly by its digest (the runner gave you both, 2026-11-28T20:30Z) and confirm its org.opencontainers.image.revision is ee2224fa5574ab3c41ed2171400b8eeaa8a0c0c9. The runner couldn''t read the label from here, and recorded it as unconfirmed'
+  unblocks: The round-1 rehearsal, then CR-R1 day 1 (no earlier than 2026-11-29T06:00:52Z)
+  when: Before the rehearsal starts
+- n: 50
+  type: question
+  action: 'Now that ci.yml''s test matrix is literal (X-ci-test-shard, #1189), may the list of changes you review yourself shrink? docs/operations/bench-runner.md (step 3) and runner-guard.yml''s header still list every ci.yml change, every file in .github/scripts/ and the smoke folder, any new top-level Python file and CHAIN_BEFORE_SHA256 (M8-PERF-3, under §2.47). The runner recommends you review only changes to runner_guard.py, runner-guard.yml and bench-10m.yml; the runner keeps a /security-review on every PR that touches ci.yml or .github/scripts/'
+  unblocks: Fewer reviews for you; the runner then corrects both lists in a small PR
+  when: Any time
+- n: 51
+  type: action
+  action: 'Delete the branch wip/X-ci-test-shard (Code → Branches). The X-ci-test-shard session''s own delete was refused, and the runner doesn''t route a refused action through another session'
+  unblocks: A tidy branch list; nothing waits on it
+  when: Any time
+- n: 52
+  type: action
+  action: 'Set up the 10M benchmark runner early: docs/operations/bench-runner.md steps 1 to 4, then a smoke-only run from the Actions tab. While it is registered, approve no workflow runs from forks. On the ruleset screen, check that the release patterns read release/v*.* and release/v*.*.*. The runner also recommends adding runner-guard to the main ruleset''s required checks (step 3)'
+  unblocks: The 1.0 10M gate (G-v1-10m) without a wait for the runner after the cut
+  when: Before the 1.0 cut (the estimate is 2026-12-05)
+- n: 53
+  type: review
+  action: 'Runner calls since r24 you may want to veto (§2.19; "Flags for the owner" in docs/decisions/2026-11-29-runner-records-r25.md): purging a worker also deletes the owner imports it upgraded, and WK-13''s preview must say so; the size grants for X-help, X-row-rail and X-vpn-bind-ui; X-help''s Search route without a header Help link; companions following the crawl interface becoming a 1.0 cut item (X-vpn-companions); the fuzz jobs packed into six; the flake fixes'' rulings'
+  unblocks: Nothing; these go ahead unless you object
+  when: Any time
 
 gates:
 - id: G-v05
@@ -2334,7 +2380,7 @@ soak:
   start: '2026-11-06T13:12:25Z'
   end: '2026-11-06T13:12:25Z'
 notes:
-  updated: '2026-11-28'
+  updated: '2026-11-29'
   now:
   - label: No start wait (§2.77)
     text: 'CR-0w (#1134, merged 2026-11-27) removes the sampling wait after any start and the gate a restart carried, and turns safe restart on by default. X-split-resume-gate (#1118) had already shortened the sampler split''s hold after a restart. Round 1 observes a clean restart of each candidate after day 2 (plan §6.6). The Legal Notice''s safe-restart line is corrected, with a new notice version, by your 2026-11-27 answer (§2.87; X-legal-safe-restart).'
@@ -2355,9 +2401,9 @@ notes:
       controls and the Internet Archive reader are next. Your answers on terms of service, private sources, caches and
       the Sukebei feed are recorded, so the main plug-in can start once its foundations land.
   - label: Estimates
-    text: 'As of 2026-11-28T19:55Z, from the runner''s 6-hourly review (runner-state tools/estimate.py). They use how long planned slices actually took from launch to merge over the last 14 days (half took 5.3 h or less; the slow case is 10.4 h), six build slots, and the live crawls and soaks at their fixed lengths. The crawler at 100 a minute (the v0.6 gate): likely 2026-12-05. 1.0 feature-complete (release/v1.0 cut): likely 2026-12-05. 1.0 ready to tag: likely 2026-12-08. What sets these dates is the crawler chain: round 1 (the rehearsal, then two days), the change of defaults and its two-day acceptance, the v0.6 gate, then the 1.0 cut and the side-by-side bitmagnet run on the release candidate. They assume each of your steps is on time: tagging the release candidate, the manual installs on it, the benchmark runner and the soak hosts. The biggest risk: if no round-1 candidate qualifies, round 2 needs your yes and adds about 4 days or more. They were worked out before this page''s D1 changes, and the next review refreshes them.'
+    text: 'As of 2026-11-29T00:20Z, from the runner''s 6-hourly review (runner-state tools/estimate.py). They use how long planned slices actually took from launch to merge over the last 14 days, six build slots (two the runner''s, four Duet''s, §2.94), and the live crawls and soaks at their fixed lengths. The crawler at 100 a minute (the v0.6 gate): likely 2026-12-05. 1.0 feature-complete (release/v1.0 cut): likely 2026-12-05, 2026-12-06 in the slow case. 1.0 ready to tag: likely 2026-12-08, in both cases. The crawler chain sets the tag date: round 1 (the rehearsal, then two days), the change of defaults and its two-day acceptance, the v0.6 gate, then the 1.0 cut and the side-by-side bitmagnet run on the release candidate. The longest build chain is the held filter fixes (nine steps, from X-filter03-fix to the 1.0 cut), so the runner starts it in its next free slot. The CI queue (about 50 min at the 90th percentile, from the fuzz jobs) is being cut by X-ci-fuzz-pack. They assume each of your steps is on time: the rehearsal label check (item 49), tagging the release candidate, the manual installs on it, the benchmark runner (item 52) and the soak hosts. The biggest risk: if no round-1 candidate qualifies, round 2 needs your yes and adds about 4 days or more.'
   - label: Six build sessions and two test sessions
-    text: 'By your yes of 2026-11-28 (§2.91), six build sessions run at once, up from D6''s four (§2.85), with the two test sessions beside them, filled only when ready work fits the plan. The two extra slots take low-risk work first, and the runner steps back if CI queues grow. A review runs every 6 h to keep throughput up without lowering the bar, and updates this page''s plan and estimates (§2.92). The runner approves best-practice UX and performance decisions itself, flagged to you (§2.19, §2.26). The runner keeps the current list in its state file, shown on the slots view.'
+    text: 'By your yes of 2026-11-28 (§2.91), six build sessions run at once, up from D6''s four (§2.85), with the two test sessions beside them, filled only when ready work fits the plan. The two extra slots take low-risk work first, and the runner steps back if CI queues grow. A review runs every 6 h to keep throughput up without lowering the bar, and updates this page''s plan and estimates (§2.92). The runner approves best-practice UX and performance decisions itself, flagged to you (§2.19, §2.26). By your split of 2026-11-28T21:44Z (§2.94), Claude Duet runs four of the six and the runner two, as the runner''s slices finish; the runner still reviews and merges every PR. The runner keeps the current list in its state file, shown on the slots view.'
   you:
   - label: New decisions from the reviews
     text: Owner queue item 20 (the draft security advisories); the runner gives you its detail directly. FILTER-01 and FILTER-03 are chosen (§2.70); the others are the runner's now (§2.69).

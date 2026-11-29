@@ -28,7 +28,14 @@ export function registerShellCommands(go: (href: string) => void = defaultGo) {
 				keywords: [d.id],
 				run: () => go(d.href)
 			})
-		)
+		),
+		keys.register({
+			id: 'help.open',
+			title: () => m.help_cmd(),
+			section: () => m.shell_cmd_section_navigate(),
+			keywords: ['help', 'glossary', 'problem'],
+			run: () => go('/help')
+		})
 	];
 	return () => offs.forEach((off) => off());
 }

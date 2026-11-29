@@ -34,6 +34,7 @@ const SPECS: FieldSpec[] = [
 		unit: 'connections'
 	}),
 	spec('crawler.paused', { kind: 'boolean' }),
+	spec('crawler.interface', { restartRequired: true, config: 'dht.interface' }),
 	spec('network.dht_port', {
 		kind: 'integer',
 		minimum: 1,
@@ -65,7 +66,8 @@ const initial = () => [
 		intensity: sv('balanced'),
 		encryption: sv('prefer'),
 		max_sockets: sv(0),
-		paused: sv(false)
+		paused: sv(false),
+		interface: sv('')
 	}),
 	values('network', 2, {
 		dht_port: sv(6881, 'env', { env: 'LODESTAR_DHT_PORT', read_only: true }),
@@ -131,6 +133,24 @@ describe('SettingField', () => {
 		expect(within(root('crawler.timeout_secs')).getByText('seconds')).toBeTruthy();
 		const described = input.getAttribute('aria-describedby')!.split(' ');
 		expect(described.map((id) => document.getElementById(id)?.textContent)).toContain('seconds');
+	});
+
+	it('adds a set note to the help only while the field holds a value, read with the control', async () => {
+		show('crawler.interface');
+		const input = screen.getByLabelText('VPN interface');
+		const described = () =>
+			input
+				.getAttribute('aria-describedby')!
+				.split(' ')
+				.map((id) => document.getElementById(id)?.textContent ?? '')
+				.join(' ');
+		const note = "The torrent cache and other sources don't use this";
+		expect(described()).toContain('Limit crawling to one network interface');
+		expect(described()).not.toContain(note);
+		form.set('crawler.interface', 'wg0');
+		await waitFor(() => expect(described()).toContain(note));
+		form.set('crawler.interface', '');
+		await waitFor(() => expect(described()).not.toContain(note));
 	});
 
 	it('anchors the field for #section.field deep links', () => {

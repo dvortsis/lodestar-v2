@@ -28,6 +28,8 @@ export interface HealthInput {
 	stalled: boolean;
 	/** The range as a phrase ("the last 7 days"). */
 	rangeText: string;
+	/** The VPN guard holds the crawl (`GET /crawler` `vpn_down`): "paused" says why. */
+	vpnDown?: boolean;
 	locale: string;
 }
 
@@ -74,7 +76,10 @@ export function healthSentence(input: HealthInput): { kind: HealthKind; text: st
 		case 'stale':
 			return { kind, text: m.insights_health_stale() };
 		case 'paused':
-			return { kind, text: `${m.insights_health_paused()} ${attention(count, locale)}` };
+			return {
+				kind,
+				text: `${input.vpnDown ? m.insights_health_vpn_down() : m.insights_health_paused()} ${attention(count, locale)}`
+			};
 		case 'unknown':
 			return { kind, text: m.insights_health_unknown({ range: rangeText }) };
 		case 'starting':

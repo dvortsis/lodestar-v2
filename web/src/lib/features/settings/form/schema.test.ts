@@ -162,7 +162,8 @@ describe('the schema reader on the golden index', () => {
 			'encryption',
 			'max_sockets',
 			'timeout_secs',
-			'max_metadata_mib'
+			'max_metadata_mib',
+			'interface'
 		]);
 		// Sections in the order asked for.
 		expect(view.fieldsOf(['transport', 'crawler'])[0]!.section).toBe('transport');
@@ -171,7 +172,7 @@ describe('the schema reader on the golden index', () => {
 
 	it('groups fields into essentials and Advanced', () => {
 		const groups = groupFields(view.fieldsOf(['crawler', 'transport']));
-		expect(groups.map((g) => g.group)).toEqual(['intensity', 'fetching', 'transport']);
+		expect(groups.map((g) => g.group)).toEqual(['intensity', 'fetching', 'vpn', 'transport']);
 		const fetching = groups[1]!;
 		expect(fetching.labelKey).toBe('settings.group.fetching');
 		expect(fetching.essentials.map((s) => s.name)).toEqual(['encryption']);

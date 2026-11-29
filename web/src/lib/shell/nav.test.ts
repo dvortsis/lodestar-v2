@@ -15,7 +15,7 @@ describe('overflow menu (§10.3)', () => {
 		}
 	});
 
-	it('offers Import, Logs and About, in that order', () => {
-		expect(MORE.map((i) => i.id)).toEqual(['import', 'logs', 'about']);
+	it('offers Import, Logs, Help and About, in that order', () => {
+		expect(MORE.map((i) => i.id)).toEqual(['import', 'logs', 'help', 'about']);
 	});
 });
