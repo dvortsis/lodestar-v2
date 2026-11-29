@@ -18,9 +18,8 @@ use windows_sys::Wdk::Storage::FileSystem::{
     FileRenameInformationEx, NtCreateFile, NtSetInformationFile,
 };
 use windows_sys::Win32::Foundation::{
-    HANDLE, OBJ_CASE_INSENSITIVE, OBJ_DONT_REPARSE, RtlNtStatusToDosError,
-    STATUS_INVALID_DEVICE_REQUEST, STATUS_INVALID_INFO_CLASS, STATUS_INVALID_PARAMETER,
-    STATUS_NOT_SUPPORTED, STATUS_REPARSE_POINT_ENCOUNTERED, UNICODE_STRING,
+    HANDLE, OBJ_CASE_INSENSITIVE, RtlNtStatusToDosError, STATUS_INVALID_DEVICE_REQUEST,
+    STATUS_INVALID_INFO_CLASS, STATUS_INVALID_PARAMETER, STATUS_NOT_SUPPORTED, UNICODE_STRING,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     DELETE, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_REPARSE_POINT, FILE_GENERIC_READ,
@@ -133,13 +132,11 @@ enum Links {
 }
 
 /// Opens or creates `name` directly inside the folder `dir` holds, as
-/// [`Beneath`] says. The lookup starts at `dir`'s own folder object, and
-/// a reparse point met on the way refuses it (`OBJ_DONT_REPARSE`). The
-/// entry is opened as itself, and a reparse point under the name (a
-/// link or junction) is refused too. A created file inherits the
-/// folder's ACL. On a Windows build older than 10 1709 / Server 2019,
-/// which doesn't know `OBJ_DONT_REPARSE`, every open is refused
-/// (`STATUS_INVALID_PARAMETER`, error 87); nothing falls back to a path.
+/// [`Beneath`] says. The name is one component, looked up in `dir`'s own
+/// folder object, so there is no component on the way to resolve. The
+/// entry is opened as itself, and a reparse point under the name (a link
+/// or junction) is refused. A created file inherits the folder's ACL. Any
+/// refused open is an error; nothing falls back to a path.
 pub fn open(dir: &File, name: &str, how: &Beneath) -> io::Result<File> {
     nt_open(dir, name, how, false, Links::Refuse)
 }
@@ -163,7 +160,7 @@ fn nt_open(dir: &File, name: &str, how: &Beneath, delete: bool, links: Links) ->
         Length: size_of::<OBJECT_ATTRIBUTES>() as u32,
         RootDirectory: dir.as_raw_handle() as HANDLE,
         ObjectName: &raw const object,
-        Attributes: OBJ_CASE_INSENSITIVE | OBJ_DONT_REPARSE,
+        Attributes: OBJ_CASE_INSENSITIVE,
         SecurityDescriptor: ptr::null(),
         SecurityQualityOfService: ptr::null(),
     };
@@ -219,16 +216,10 @@ fn nt_open(dir: &File, name: &str, how: &Beneath, delete: bool, links: Links) ->
     Ok(file)
 }
 
-/// The error an `NtCreateFile` status means: a reparse point met on the
-/// way is a refusal, a success without a handle can't be used, and the
-/// rest are the Win32 error the status maps to (`dos`).
+/// The error an `NtCreateFile` status means: a success without a handle
+/// can't be used, and the rest are the Win32 error the status maps to
+/// (`dos`).
 pub(crate) fn status_error(status: i32, dos: u32, name: &str) -> io::Error {
-    if status == STATUS_REPARSE_POINT_ENCOUNTERED {
-        return io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            format!("{name:?}: a link or junction is on the way"),
-        );
-    }
     if status >= 0 {
         return io::Error::other(format!("{name:?}: opened without a handle"));
     }

@@ -6,7 +6,7 @@
 //! - [`open`] and [`open_deletable`] open or create `name` with
 //!   `NtCreateFile` and the folder's handle as `RootDirectory`, so the
 //!   lookup starts at that folder object and nothing above it is resolved
-//!   again (`OBJ_DONT_REPARSE` refuses any reparse point met on the way).
+//!   again (the name is one component, so there is none on the way).
 //!   The entry itself is opened as itself (`FILE_OPEN_REPARSE_POINT`) and
 //!   a link, junction or other reparse point is refused. `FILE_SHARE_DELETE`
 //!   is never granted, so while the handle lives the entry can't be

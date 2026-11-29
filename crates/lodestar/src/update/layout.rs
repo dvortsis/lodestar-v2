@@ -248,13 +248,12 @@ impl Bin {
 
     /// Takes `.lock` exclusively (`LockFileEx`), or `None` while another
     /// handle holds it. It's opened (or created) beneath the folder's
-    /// pinned handle, as itself: a link or junction in its place is
-    /// refused.
+    /// pinned handle, as itself, for reading only (all the lock needs): a
+    /// link or junction in its place is refused.
     #[cfg(windows)]
     pub fn lock(&self) -> io::Result<Option<Lock>> {
         use lodestar_winfs::{Beneath, Disposition, open};
         let existing = Beneath {
-            write: true,
             share_write: true,
             ..Beneath::file()
         };
