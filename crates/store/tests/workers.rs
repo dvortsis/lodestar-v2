@@ -11,7 +11,7 @@ use lodestar_store::claims::{Claims, Confidence, Provenance};
 use lodestar_store::unverified::{Network, NewUnverified, Promoted};
 use lodestar_store::workers::{MAX_WORKER_PURGE_STEP, WorkerTorrents};
 use lodestar_store::{
-    Error, Inserted, NewTorrent, Prepared, PreparedTorrent, SourceId, Store, StoreConfig,
+    Error, Inserted, NewTorrent, Prepared, PreparedTorrent, SourceId, Store, StoreConfig, Touch,
     WriteBatch, flags,
 };
 use proptest::prelude::*;
@@ -506,6 +506,30 @@ fn the_rail_covers_every_write_path() {
     }
     assert_eq!(store.torrent_worker(attributed).unwrap(), Some(7));
     assert_eq!(store.unattributed_remote_torrents().unwrap().torrents, 0);
+    // A refused batch's touches aren't applied either.
+    let feed = store.register_source("nyaa", "1", T).unwrap();
+    let before = store.torrent(local).unwrap().unwrap();
+    let stored = count(&store, "SELECT count(*) FROM torrents");
+    let touch = Touch {
+        hash: b.info_hash,
+        sources: 1 << feed.get(),
+        at: T + 7200,
+        public: true,
+    };
+    let err = store
+        .write(&WriteBatch {
+            prepared: &[remote(&prepared(&store, "d"))],
+            touches: &[touch],
+            ..WriteBatch::default()
+        })
+        .unwrap_err();
+    assert!(matches!(err, Error::Invalid(_)), "{err:?}");
+    let after = store.torrent(local).unwrap().unwrap();
+    assert_eq!(
+        (after.sources, after.last_seen_at),
+        (before.sources, before.last_seen_at)
+    );
+    assert_eq!(count(&store, "SELECT count(*) FROM torrents"), stored);
 }
 
 fn commit_remote(store: &mut Store, p: &Prepared, source: SourceId, worker: u32) -> i64 {
