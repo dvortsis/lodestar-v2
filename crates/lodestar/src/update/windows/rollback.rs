@@ -1371,19 +1371,41 @@ fn stopped(sys: &dyn System) -> Result<(), Stop> {
         .map_err(|e| Stop::Retry(format!("disabling the service: {e}")))?;
     sys.stop_service()
         .map_err(|e| Stop::Retry(format!("the service didn't stop: {e}")))?;
-    no_service_processes(sys).map_err(Stop::Retry)
+    no_service_processes(sys).map_err(|e| Stop::Retry(e.to_string()))
+}
+
+/// Why the service's account may still run something.
+#[derive(Debug)]
+pub enum NotClear {
+    /// That many processes still run as it.
+    Running(usize),
+    /// The listing couldn't confirm which account owns some processes.
+    OwnersUnread(helper::OwnersUnread),
+    /// The processes couldn't be listed.
+    Unlisted(String),
+}
+
+impl std::fmt::Display for NotClear {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            NotClear::Running(n) => write!(f, "{n} process(es) still run as the service's account"),
+            NotClear::OwnersUnread(u) => u.fmt(f),
+            NotClear::Unlisted(e) => write!(f, "the service's processes can't be listed: {e}"),
+        }
+    }
 }
 
 /// Hardening (#640's security review): nothing may still run as the
 /// service's account once it has stopped, before SYSTEM changes the data
 /// folder or runs an installer whose custom actions walk it.
-pub fn no_service_processes(sys: &dyn System) -> Result<(), String> {
+pub fn no_service_processes(sys: &dyn System) -> Result<(), NotClear> {
     match sys.service_processes() {
         Ok(0) => Ok(()),
-        Ok(n) => Err(format!(
-            "{n} process(es) still run as the service's account"
-        )),
-        Err(e) => Err(format!("the service's processes can't be listed: {e}")),
+        Ok(n) => Err(NotClear::Running(n)),
+        Err(e) => Err(match helper::owners_unread(&e) {
+            Some(u) => NotClear::OwnersUnread(u),
+            None => NotClear::Unlisted(e.to_string()),
+        }),
     }
 }
 

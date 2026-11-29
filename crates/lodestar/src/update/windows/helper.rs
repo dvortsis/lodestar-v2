@@ -666,9 +666,9 @@ fn attempt(
     }
     // Nothing may run as the service's account while SYSTEM installs: the
     // MSI's custom actions walk the data folder (#640's security review).
-    if rollback::no_service_processes(sys).is_err() {
+    if let Err(e) = rollback::no_service_processes(sys) {
         sys.start_service();
-        return Err(Refusal::Busy("service_processes"));
+        return Err(service_processes_refusal(sys, &e));
     }
     // Before msiexec: a crash from here on is finished by the next run.
     let args = msi::msiexec_args(&staged, &staging.log());
@@ -953,7 +953,7 @@ pub fn run_copy(
         }
         sys.stop_service()
             .map_err(|_| Refusal::Busy("service_running"))?;
-        rollback::no_service_processes(sys).map_err(|_| Refusal::Busy("service_processes"))?;
+        rollback::no_service_processes(sys).map_err(|e| service_processes_refusal(sys, &e))?;
         sys.msiexec(&msi::msiexec_args(&msi, &log)).map_err(|e| {
             if started_then_failed(&e) {
                 Refusal::Busy(MSIEXEC_UNFINISHED)
@@ -1107,6 +1107,22 @@ pub fn clean_copies(staging: &Path) {
         if copy && e.file_type().is_ok_and(|t| t.is_file()) {
             let _ = std::fs::remove_file(e.path());
         }
+    }
+}
+
+/// The refusal for processes the service's account may still own: one
+/// still running is `service_processes`; owners the listing couldn't
+/// read are `owners_unconfirmed`, written to the Event Log with their
+/// count ([`OwnersUnread`]) so the reason is on record.
+fn service_processes_refusal(sys: &dyn System, e: &rollback::NotClear) -> Refusal {
+    match e {
+        rollback::NotClear::OwnersUnread(n) => {
+            sys.event_log(&format!(
+                "Lodestar's update helper didn't install the update: {n}."
+            ));
+            Refusal::Busy("owners_unconfirmed")
+        }
+        _ => Refusal::Busy("service_processes"),
     }
 }
 
@@ -1490,12 +1506,39 @@ pub fn has_unread(owners: &Owners) -> bool {
         .any(|(pid, o)| !o.read() && !OWNERLESS.contains(pid))
 }
 
+/// Owners the listing couldn't read either way at a second look: the
+/// helper can't confirm which account `n` running processes run as, so
+/// it refuses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OwnersUnread(pub usize);
+
+impl std::fmt::Display for OwnersUnread {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "the account that owns {} running process(es) couldn't be confirmed",
+            self.0
+        )
+    }
+}
+
+impl std::error::Error for OwnersUnread {}
+
+/// The [`OwnersUnread`] an error from the owner listing carries, if any.
+pub fn owners_unread(e: &io::Error) -> Option<OwnersUnread> {
+    e.get_ref()?.downcast_ref::<OwnersUnread>().copied()
+}
+
 /// How many processes `sid` owns across a listing and, when it had
 /// owners it couldn't read, a second one. A process counts as `sid`'s if
 /// either listing, either way, says so; a process the second listing no
 /// longer has has ended. One whose owner neither listing reads, apart
 /// from [`OWNERLESS`], is refused.
-pub fn count_owned(first: &Owners, second: Option<&Owners>, sid: &str) -> Result<usize, String> {
+pub fn count_owned(
+    first: &Owners,
+    second: Option<&Owners>,
+    sid: &str,
+) -> Result<usize, OwnersUnread> {
     let mut owned = 0;
     let mut unread = 0;
     let mut pids: std::collections::BTreeSet<u32> = first.keys().copied().collect();
@@ -1518,9 +1561,7 @@ pub fn count_owned(first: &Owners, second: Option<&Owners>, sid: &str) -> Result
         }
     }
     if unread > 0 {
-        return Err(format!(
-            "{unread} process(es) have an owner that can't be read"
-        ));
+        return Err(OwnersUnread(unread));
     }
     Ok(owned)
 }
@@ -1847,6 +1888,8 @@ mod tests {
         unhealthy: bool,
         /// Processes still running as the service's account.
         processes: usize,
+        /// The owner listing couldn't read this many owners.
+        unread_owners: Option<usize>,
         /// The data folder, for the first msiexec to "migrate" the store:
         /// a snapshot of it, then a changed store.
         migrate: Option<PathBuf>,
@@ -2043,7 +2086,10 @@ mod tests {
             self.note("event");
         }
         fn service_processes(&self) -> io::Result<usize> {
-            Ok(self.processes)
+            match self.unread_owners {
+                Some(n) => Err(io::Error::other(OwnersUnread(n))),
+                None => Ok(self.processes),
+            }
         }
         fn boot_time(&self) -> io::Result<u64> {
             if self.boot_fails {
@@ -5312,6 +5358,32 @@ mod tests {
         assert_eq!(refused(env.run(&fake)), "service_processes");
         assert!(fake.ran.lock().unwrap().is_none());
         assert_eq!(fake.calls().last().unwrap(), "start");
+    }
+
+    /// Owners the listing can't confirm block the install too, with their
+    /// own refusal and an Event Log entry that says so with the count
+    /// alone.
+    #[test]
+    fn owners_that_cant_be_confirmed_block_the_install_and_say_so() {
+        let env = Env::new("0.6.0");
+        env.offer("0.7.0");
+        let fake = Fake {
+            unread_owners: Some(3),
+            ..Fake::default()
+        };
+        assert_eq!(refused(env.run(&fake)), "owners_unconfirmed");
+        assert!(fake.ran.lock().unwrap().is_none());
+        assert_eq!(
+            fake.events.lock().unwrap().as_slice(),
+            [
+                "Lodestar's update helper didn't install the update: the account that owns 3 \
+              running process(es) couldn't be confirmed."
+            ]
+        );
+        assert!(
+            fake.calls().iter().any(|c| c == "start"),
+            "the service is started again"
+        );
     }
 
     /// On a first install the helper has seen no manifest; the data
