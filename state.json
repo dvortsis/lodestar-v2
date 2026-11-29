@@ -11168,7 +11168,7 @@
     }
   ],
   "slots": {
-    "updated": "2026-11-29T09:38:39Z",
+    "updated": "2026-11-29T12:26Z",
     "items": [
       {
         "slot": 1,
@@ -11181,12 +11181,12 @@
       },
       {
         "slot": 2,
-        "slice": "X-sec-S5-11-12",
+        "slice": "X-sec-S8-18",
         "role": "build",
         "agent": "claude",
-        "session": "session_01MMjhnAbtCGSp3bWPqSq2cK",
-        "doing": "X-sec-S5-11-12: building to the approved plan, local commits; push once after a fresh review",
-        "since": "2026-11-29T09:05Z"
+        "session": "session_01MMjhnBHatfLyUsA5HduyXv",
+        "doing": "X-sec-S8-18: detail sent by message; waiting for its Step 0 plan",
+        "since": "2026-11-29T12:24Z"
       },
       {
         "slot": 3,
@@ -11220,7 +11220,7 @@
         "slice": "X-filter03-fix",
         "role": "build",
         "agent": "claude",
-        "doing": "X-filter03-fix #1204: fixing the runner's delta-review findings (one blocking) before one push",
+        "doing": "X-filter03-fix: rebuilding #1204 as one clean commit on slice/X-filter03-fix-r2 (runner ruling); fresh hygiene check before the first push",
         "since": "2026-11-29T03:10:34Z",
         "session": "session_01MMjhn9iBSpYZefFjiahJsc"
       }
