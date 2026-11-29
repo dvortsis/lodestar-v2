@@ -1,6 +1,6 @@
 {
   "runner_session": "session_01EYhgh4JX3AmHzKXPjYCoUg",
-  "updated_at": "2026-11-29T20:57:25Z",
+  "updated_at": "2026-11-29T20:59:30Z",
   "launches": {
     "date": "2026-10-22",
     "count": 45
@@ -9689,9 +9689,16 @@
       "minisig": "verified against lodestar-release.pub"
     }
   },
-  "owner_standing": {
-    "2.26": "2026-10-31 owner: 'follow your recommendations for the best performance and UX' for these and similar future decisions. Runner decides perf/UX incl. owner-set numbers; records in docs/decisions + flags (§2.19). Security/content-safety loosening still to owner."
-  },
+  "owner_standing": [
+    {
+      "2.26": "2026-10-31 owner: 'follow your recommendations for the best performance and UX' for these and similar future decisions. Runner decides perf/UX incl. owner-set numbers; records in docs/decisions + flags (§2.19). Security/content-safety loosening still to owner."
+    },
+    {
+      "at": "2026-11-29T20:59:30Z",
+      "rule": "Normal build steps need no owner input: checking builds, images and their labels, nightlies, CI re-runs, test and rehearsal prep. The runner does these itself. Still for the owner: changes to owner rules or owner-set numbers, loosening a security or content-safety decision, publishing a release, permissions, and anything on the owner's own machines.",
+      "record": "r31 owner-decisions"
+    }
+  ],
   "last_daily_summary": "2026-11-01T12:58Z",
   "open_prs": {
     "342": {
