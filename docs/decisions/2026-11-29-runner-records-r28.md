@@ -25,7 +25,7 @@ The rulings are the runner's under §2.19 and §2.26. Flagged calls are listed f
 - **X-sec-S5-01** follows X-filter03-fix in the API lane.
 - **The two CI slices** follow X-sec-S8-42, because they share `.github/workflows/**`. They wait for the owner's answer to queue item 61, and never run beside the slices that share their owns. The notes in `runner/slices.yaml` name those slices.
 - **R-v1-cut and G-v1-security** gain the six slices as dependencies.
-- **New condition `owner-s5-settings` (queue item 61).** The runner gives the owner the items for M8-SEC-5's CI fixes directly. Nothing about them goes in the repository.
+- **New condition `owner-s5-ci` (queue item 61).** The runner gives the owner the items for M8-SEC-5's CI fixes directly. Nothing about them goes in the repository.
 - **The 19 polish findings (S5-13 to S5-31)** go to the backlog (plan §4.4). The runner slices them later.
 
 ## Runner refinements since r27 (§2.19): flags for the owner

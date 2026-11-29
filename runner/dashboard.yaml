@@ -1438,7 +1438,7 @@ conditions:
     who: you
     label: You decide S8-37, S8-39 and S8-41 from the store and host review (the runner gives you the detail directly)
     note: 'M8-SEC-8 (#1201) marked them "open: the owner decides"; queue item 55'
-  owner-s5-settings:
+  owner-s5-ci:
     met: false
     who: you
     label: You answer the items the runner gives you directly for M8-SEC-5's CI fixes
