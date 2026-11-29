@@ -90,6 +90,19 @@ impl Env {
     /// small file for one that never runs), its manifest expiring at
     /// `expires`.
     fn stage(&self, version: &str, binary: Option<&[u8]>, expires: u64) {
+        self.stage_by(version, binary, expires, &self.trust.release, json!([]));
+    }
+
+    /// [`Env::stage`], its manifest signed by `key` and carrying
+    /// `statements`.
+    fn stage_by(
+        &self,
+        version: &str,
+        binary: Option<&[u8]>,
+        expires: u64,
+        key: &lodestar_update::testing::TestKey,
+        statements: Value,
+    ) {
         let dir = self.bin(version);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::set_permissions(self.data().join("bin"), PermissionsExt::from_mode(0o700))
@@ -118,7 +131,7 @@ impl Env {
             "channel": "stable",
             "timestamp": expires - 3600,
             "expires": expires,
-            "statements": [],
+            "statements": statements,
             "releases": [{
                 "version": version, "date": expires - 7200, "level": "fix",
                 "security": false, "manual_steps": false, "min_from": null,
@@ -133,11 +146,7 @@ impl Env {
         });
         let body = bytes(&manifest);
         std::fs::write(dir.join("manifest.json"), &body).unwrap();
-        std::fs::write(
-            dir.join("manifest.json.minisig"),
-            self.trust.release.sign(&body),
-        )
-        .unwrap();
+        std::fs::write(dir.join("manifest.json.minisig"), key.sign(&body)).unwrap();
     }
 
     /// `version` active, the image before it; in probation with `pending`.
@@ -1013,6 +1022,180 @@ fn a_switch_to_an_older_version_is_refused() {
     assert_eq!(env.json("active").unwrap()["version"], NEW);
     assert!(!env.bin("pending").exists());
     r.stop();
+}
+
+/// `trust.json` rotating the release key that signed NEW (the running
+/// overlay), for tests of a running overlay whose signer is revoked.
+fn revoke_new_signer(env: &Env) -> (lodestar_update::testing::TestKey, Value) {
+    use lodestar_update::testing::{TestKey, statement};
+    use lodestar_update::{Role, TrustState};
+    let t = &env.trust;
+    let k5 = TestKey::new(5);
+    let rotation = statement(&t.recovery, 1, Role::Release, &k5.public(), now() - 60);
+    let state = TrustState::rebuild(&t.embedded(vec![rotation.clone()]), &[]).unwrap();
+    std::fs::write(env.bin("trust.json"), state.to_bytes().unwrap()).unwrap();
+    (k5, serde_json::to_value(vec![rotation]).unwrap())
+}
+
+/// Running NEW, whose signer the stored trust state revokes: a switch to a
+/// verified version between the image and NEW, signed by the current key,
+/// is taken (the store is at a schema the image opens), recorded with the
+/// image as `previous`, and passes probation. One signed by the revoked
+/// key is refused, and so are the running version itself and a version at
+/// or below the image.
+#[test]
+fn a_revoked_running_overlay_switches_to_a_version_above_the_image() {
+    let env = Env::new();
+    env.stage(NEW, None, now() + 86_400);
+    env.stage("0.7.0", None, now() + 86_400);
+    env.activate(NEW, false);
+    revoke_new_signer(&env);
+    let switch = env.overrides(json!({"fault": format!("child:switch=0.7.0@{NEW}")}));
+    let mut r = env.start(&switch);
+    r.wait_for_log(
+        "no refusal",
+        "signed by a key the trust state revokes",
+        LONG,
+    );
+    assert_eq!(env.json("active").unwrap()["version"], NEW);
+    assert!(!env.bin("pending").exists());
+    r.stop();
+
+    // Neither the running version itself nor one at or below the image.
+    for to in [NEW, "0.4.0"] {
+        let o = env.overrides(json!({"fault": format!("child:switch={to}@{NEW}")}));
+        let mut r = env.start(&o);
+        r.wait_for_log(&format!("no refusal of {to}"), "versions only go up", LONG);
+        assert_eq!(env.json("active").unwrap()["version"], NEW);
+        assert!(!env.bin("pending").exists());
+        r.stop();
+    }
+
+    let env = Env::new();
+    env.stage(NEW, None, now() + 86_400);
+    env.activate(NEW, false);
+    let (k5, statements) = revoke_new_signer(&env);
+    env.stage_by("0.7.0", None, now() + 86_400, &k5, statements);
+    let mut r = env.start(&switch);
+    r.wait_until("no switch", LONG, || {
+        env.json("active").is_some_and(|a| a["version"] == "0.7.0")
+            && !env.bin("pending").exists()
+            && env.healthy()
+    });
+    assert_eq!(env.json("active").unwrap()["previous"], "image");
+    assert_eq!(r.stop(), 0);
+}
+
+/// The supervisor's start flags a running overlay whose signer is
+/// revoked, by the stored trust state or by its own manifest's statements:
+/// the child's `GET /updates` shows `revoked_key` before any check.
+#[test]
+fn a_revoked_running_overlay_is_flagged_at_start() {
+    use lodestar_update::Role;
+    use lodestar_update::testing::{TestKey, statement};
+    for own in [false, true] {
+        let env = Env::new();
+        if own {
+            let t = &env.trust;
+            let rotation = statement(
+                &t.recovery,
+                1,
+                Role::Release,
+                &TestKey::new(5).public(),
+                now() - 60,
+            );
+            let statements = serde_json::to_value(vec![rotation]).unwrap();
+            env.stage_by(NEW, None, now() + 86_400, &t.release, statements);
+        } else {
+            env.stage(NEW, None, now() + 86_400);
+            revoke_new_signer(&env);
+        }
+        env.activate(NEW, false);
+        let status = updates_status(&env);
+        assert_eq!(status["running"]["version"], NEW, "{own}: {status}");
+        assert_eq!(status["running"]["revoked_key"], true, "{own}: {status}");
+        assert!(
+            status["notices"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("revoked_key")),
+            "{own}: {status}"
+        );
+    }
+}
+
+/// Starts the supervisor in `env`, signs in to its child through the
+/// first-run setup, and returns the child's `GET /updates`.
+fn updates_status(env: &Env) -> Value {
+    let mut child = env
+        .command(&env.overrides(json!({})), &[])
+        .env("LODESTAR_LOG", "info")
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let stderr = child.stderr.take().unwrap();
+    let (tx, lines) = mpsc::channel();
+    std::thread::spawn(move || {
+        for line in std::io::BufReader::new(stderr)
+            .lines()
+            .map_while(Result::ok)
+        {
+            let _ = tx.send(line);
+        }
+    });
+    let mut r = Running {
+        child,
+        lines,
+        seen: String::new(),
+        unread: String::new(),
+    };
+    let start = Instant::now();
+    let token = loop {
+        let left = LONG.saturating_sub(start.elapsed());
+        let line = r.lines.recv_timeout(left).expect("no setup token logged");
+        if let Some(rest) = line.split("setup token ").nth(1) {
+            break rest.split_whitespace().next().unwrap().to_string();
+        }
+    };
+    r.wait_until("it didn't start", LONG, || env.healthy());
+    let send = |head: &str, body: &str| {
+        use std::io::Write;
+        let mut s = std::net::TcpStream::connect(("127.0.0.1", env.port)).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        write!(
+            s,
+            "{head}\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        )
+        .unwrap();
+        let mut out = String::new();
+        let _ = s.read_to_string(&mut out);
+        out
+    };
+    let setup = send(
+        "POST /api/v1/setup HTTP/1.0",
+        &format!(
+            r#"{{"token":"{}","password":"a long test password 7","notice_version":{}}}"#,
+            token,
+            lodestar_api::legal::NOTICE_VERSION
+        ),
+    );
+    assert!(setup.starts_with("HTTP/1.0 200"), "{setup}");
+    let cookie = setup
+        .lines()
+        .find_map(|l| l.strip_prefix("set-cookie: "))
+        .and_then(|c| c.split(';').next())
+        .unwrap()
+        .to_string();
+    let updates = send(
+        &format!("GET /api/v1/updates HTTP/1.0\r\nCookie: {cookie}"),
+        "",
+    );
+    assert!(updates.starts_with("HTTP/1.0 200"), "{updates}");
+    let (_, body) = updates.split_once("\r\n\r\n").unwrap();
+    let status: Value = serde_json::from_str(body).unwrap();
+    assert_eq!(r.stop(), 0);
+    status
 }
 
 /// `active` naming a version no newer than the one it replaced (a

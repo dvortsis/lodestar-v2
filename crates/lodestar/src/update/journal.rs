@@ -313,7 +313,7 @@ fn marked_plan(ctx: &Ctx, failed: &str, previous: &str) -> Result<Option<Snapsho
 }
 
 /// The store's schema version, read-only; `None` when there's no store.
-fn store_schema(db: &Path) -> Result<Option<i64>, String> {
+pub fn store_schema(db: &Path) -> Result<Option<i64>, String> {
     match fs::symlink_metadata(db) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(e.to_string()),

@@ -109,9 +109,10 @@ fn loaded_from(
 }
 
 /// `state` with the embedded and overlay statements it doesn't have yet,
-/// and each channel's high-water mark at least its newest overlay's (as
-/// a rebuild has), so a file restored from a backup can't re-accept an
-/// older manifest; `None` when the statements disagree with it.
+/// and each channel's high-water mark at least its newest overlay's whose
+/// signer the raised state doesn't revoke (as a rebuild has), so a file
+/// restored from a backup can't re-accept an older manifest; `None` when
+/// the statements disagree with it.
 fn raised(state: TrustState, embedded: &Embedded, overlays: &[OverlayMark]) -> Option<TrustState> {
     let mut chain = state.chain(embedded).ok()?;
     chain.extend(&embedded.statements, None).ok()?;
@@ -119,13 +120,7 @@ fn raised(state: TrustState, embedded: &Embedded, overlays: &[OverlayMark]) -> O
         chain.extend(&o.statements, None).ok()?;
     }
     let mut next = state.advance(&chain);
-    for o in overlays {
-        let m = next.channels.entry(o.channel).or_default();
-        if o.timestamp > m.hwm_ts {
-            m.hwm_ts = o.timestamp;
-            m.hwm_sha256 = Some(o.sha256);
-        }
-    }
+    next.take_marks(&chain, overlays);
     Some(next)
 }
 
@@ -245,6 +240,7 @@ mod tests {
             timestamp: 1_000,
             sha256: lodestar_update::Sha256::of(b"body"),
             statements: vec![rotation],
+            signer: TestKey::new(9).public(),
         };
         let found = load(dir.path(), &e, std::slice::from_ref(&overlay));
         assert!(matches!(found, Loaded::Found(_)));
@@ -282,6 +278,7 @@ mod tests {
             timestamp: 1_000,
             sha256: lodestar_update::Sha256::of(b"body"),
             statements: vec![rotation],
+            signer: TestKey::new(9).public(),
         };
         let rebuilt = load(dir.path(), &e, std::slice::from_ref(&overlay));
         assert_eq!(rebuilt.state().seq, 1);
@@ -308,6 +305,7 @@ mod tests {
             timestamp: T + 10,
             sha256: Sha256::of(b"body"),
             statements: vec![rotation],
+            signer: TestKey::new(9).public(),
         };
         std::fs::write(dir.path().join(FILE), b"{ not trust").unwrap();
         let damaged = load(dir.path(), &e, std::slice::from_ref(&overlay));
@@ -341,6 +339,7 @@ mod tests {
             timestamp: T + 500,
             sha256: Sha256::of(b"body"),
             statements: vec![],
+            signer: t.release.public(),
         };
         let found = load(dir.path(), &e, std::slice::from_ref(&overlay));
         assert!(matches!(found, Loaded::Found(_)));
@@ -353,5 +352,30 @@ mod tests {
         // Without the overlay, the stale mark alone lets it through.
         let alone = load(dir.path(), &e, &[]);
         assert!(check(&older, Channel::Stable, T + 600, &e, alone.state()).is_ok());
+    }
+
+    /// A found `trust.json` whose statements revoke an overlay's signer
+    /// takes no mark from that overlay; the current key's overlay gives one.
+    #[test]
+    fn a_found_file_takes_no_mark_from_a_revoked_signer() {
+        let dir = tempfile::tempdir().unwrap();
+        let (t, e) = trust();
+        let k9 = TestKey::new(9);
+        let rotation = statement(&t.recovery, 1, Role::Release, &k9.public(), T);
+        let rotated = TrustState::rebuild(&t.embedded(vec![rotation]), &[]).unwrap();
+        std::fs::write(dir.path().join(FILE), rotated.to_bytes().unwrap()).unwrap();
+        let by = |key: &TestKey, ts| OverlayMark {
+            channel: Channel::Stable,
+            timestamp: ts,
+            sha256: Sha256::of(b"body"),
+            statements: vec![],
+            signer: key.public(),
+        };
+        let found = load(dir.path(), &e, &[by(&t.release, T + 900)]);
+        assert!(matches!(found, Loaded::Found(_)));
+        assert!(found.state().revokes(&t.release.public()));
+        assert_eq!(found.state().channels[&Channel::Stable].hwm_ts, T);
+        let found = load(dir.path(), &e, &[by(&k9, T + 900)]);
+        assert_eq!(found.state().channels[&Channel::Stable].hwm_ts, T + 900);
     }
 }

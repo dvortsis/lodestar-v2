@@ -28,6 +28,11 @@ pub struct Embedded {
     /// The key statements known when this build was made: the floor's
     /// first layer.
     pub statements: Vec<SignedStatement>,
+    /// When this build was made (Unix seconds; 0 when unknown). Every
+    /// manifest that lists this build or a later one was signed after it,
+    /// so `check` holds each channel's high-water mark at least here, less
+    /// [`MAX_AHEAD`](crate::MAX_AHEAD).
+    pub built: u64,
 }
 
 impl Embedded {
@@ -40,7 +45,13 @@ impl Embedded {
             nightly: opt(NIGHTLY)?,
             freshness: opt(FRESHNESS)?,
             statements: doc::strict(STATEMENTS.as_bytes())?,
+            built: 0,
         })
+    }
+
+    /// The same root, made at `built` (Unix seconds; 0 when unknown).
+    pub fn built_at(self, built: u64) -> Self {
+        Self { built, ..self }
     }
 }
 

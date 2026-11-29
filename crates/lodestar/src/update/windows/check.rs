@@ -330,6 +330,9 @@ pub struct Context {
     /// The store (`Config::db_path`): the portable rollback's snapshots
     /// are beside it.
     pub db: PathBuf,
+    /// This build's channel (`LODESTAR_BUILD_CHANNEL`): its build time
+    /// counts only on the channels that list it (`floor_for_build`).
+    pub build_channel: String,
 }
 
 /// The id of the request waiting for the update helper, if one is there
@@ -488,7 +491,7 @@ impl Notifier {
             (tz, name),
             Seams {
                 clock: Box::new(crate::unix_now),
-                keys: Box::new(Embedded::builtin),
+                keys: Box::new(crate::update::built_root),
                 fault: Box::new(|_| Ok(())),
                 installer: installer(),
                 portable: portable(),
@@ -994,8 +997,10 @@ impl Notifier {
         let embedded = (self.inner.keys)().map_err(lodestar_update::Error::code)?;
         let now = (self.inner.clock)().max(0) as u64;
         let envelope = body.clone();
+        let build_channel = self.inner.ctx.build_channel.clone();
         let (checked, damaged) = blocking(move || {
             // No overlays on Windows: the floor is the embedded statements.
+            let embedded = crate::update::floor_for_build(&build_channel, embedded, channel);
             let loaded = trust_file::load(bin.dir(), &embedded, &[]);
             let checked = lodestar_update::check(&body, channel, now, &embedded, loaded.state());
             if let Ok(c) = &checked {
@@ -1927,6 +1932,9 @@ mod tests {
         /// Runs `withdraw` on this notifier when the download opens: a
         /// switch to Off in the middle of an install.
         mid_download: Option<Arc<std::sync::OnceLock<Notifier>>>,
+        /// The test keys' build time, and this build's channel.
+        built: u64,
+        build_channel: &'static str,
     }
 
     /// A download source that withdraws when it's opened (see
@@ -1967,6 +1975,8 @@ mod tests {
                 portable: None,
                 data: None,
                 mid_download: None,
+                built: 0,
+                build_channel: "dev",
                 n: None,
             };
             e.n = Some(e.open(kind));
@@ -1984,6 +1994,7 @@ mod tests {
         fn open(&self, kind: InstallKind) -> Notifier {
             let sink = self.events.clone();
             let keys = self.trust.clone();
+            let built = self.built;
             let fail = self.fail.clone();
             Notifier::with(
                 Context {
@@ -1997,6 +2008,7 @@ mod tests {
                     kind,
                     target: WIN,
                     checked_data: true,
+                    build_channel: self.build_channel.into(),
                     db: self
                         .data
                         .clone()
@@ -2009,7 +2021,7 @@ mod tests {
                 (jiff::tz::TimeZone::UTC, "UTC".into()),
                 Seams {
                     clock: Box::new(|| NOW),
-                    keys: Box::new(move || Ok(keys.embedded(vec![]))),
+                    keys: Box::new(move || Ok(keys.embedded(vec![]).built_at(built))),
                     fault: Box::new(move |step| match *lock(&fail) {
                         Some(f) if f == step => Err(std::io::Error::other("injected")),
                         _ => Ok(()),
@@ -3287,6 +3299,39 @@ mod tests {
             e.installer = true;
             e.n = Some(e.open(kind));
             assert_eq!(e.status()["capability"]["reason"], reason);
+        }
+    }
+
+    /// The notifier holds the high-water mark at least at this build's
+    /// time less a day, above a lower stored mark, on a channel that lists
+    /// the build: a manifest dated between the two is refused for a stable
+    /// build, and judged by the stored mark alone for a development build.
+    #[tokio::test]
+    async fn the_notifier_holds_the_mark_at_the_build_time() {
+        for (build, refuses) in [("stable", true), ("dev", false)] {
+            let mut e = Env::new(Mode::Notify, InstallKind::Msi);
+            e.built = (NOW - 60) as u64 + lodestar_update::DAY;
+            e.build_channel = build;
+            e.n = Some(e.open(InstallKind::Msi));
+            let mut stored = lodestar_update::TrustState::default();
+            let mark = stored.channels.entry(Channel::Stable).or_default();
+            mark.hwm_ts = (NOW - 7_200) as u64;
+            mark.hwm_sha256 = Some(lodestar_update::Sha256::of(b"an earlier manifest"));
+            let bin = Bin::open(e.dir.path()).unwrap();
+            std::fs::write(bin.dir().join(trust_file::FILE), stored.to_bytes().unwrap()).unwrap();
+            let mut m = manifest(Channel::Stable, (NOW - 3_600) as u64, "0.0.1", b"x");
+            m["releases"] = Value::Array(vec![]);
+            let signed = e.trust.release.signed(&bytes(&m));
+            e.fake.serve(STABLE, 200, None, &envelope(&signed, None));
+            let json = e.check().await;
+            if refuses {
+                assert_eq!(
+                    json["status"]["error"], "older_than_mark",
+                    "{build}: {json}"
+                );
+            } else {
+                assert!(json["status"]["error"].is_null(), "{build}: {json}");
+            }
         }
     }
 }

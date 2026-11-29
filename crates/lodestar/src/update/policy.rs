@@ -18,6 +18,10 @@
 //!   running version meets goes first.
 //! - **Capability:** when this installation can't update itself (the
 //!   reason), automatic installs behave as Check and notify.
+//! - **A running version signed by a revoked key:** candidates are those
+//!   newer than [`baseline`] ([`plan_from`]). Only one newer than the
+//!   running version installs automatically; the others (never the
+//!   running version itself) are for Install now.
 
 use lodestar_update::doc::{Level as ReleaseLevel, Release};
 use lodestar_update::semver::Version;
@@ -78,7 +82,9 @@ impl Reason {
 #[serde(tag = "code", rename_all = "snake_case")]
 pub enum Block {
     /// The mode installs nothing automatically (`off`, `image`, or
-    /// `notify` for anything but a security fix).
+    /// `notify` for anything but a security fix). No mode installs a
+    /// candidate at or below the running version automatically (one newer
+    /// than a lowered [`baseline`]): it's offered through Install now only.
     Mode,
     /// Its level is above `level`.
     Level,
@@ -131,6 +137,8 @@ pub struct Inputs<'a> {
     pub releases: &'a [Release],
     /// The manifest (or its freshness) hasn't expired.
     pub current: bool,
+    /// The running version: candidates reach from it (`min_from`), and
+    /// only a release newer than it installs automatically.
     pub running: &'a Version,
     /// Versions in `skipped`, whatever the reason.
     pub skipped: &'a [String],
@@ -148,10 +156,17 @@ pub struct Inputs<'a> {
 /// The candidates and the next automatic install: the one place
 /// eligibility is decided, for `/updates` and for installing alike.
 pub fn plan(i: &Inputs<'_>) -> Plan {
+    plan_from(i, i.running)
+}
+
+/// [`plan`] with candidates newer than `from` ([`baseline`]), the running
+/// version itself never among them. One not newer than the running
+/// version is listed for Install now only ([`Block::Mode`]).
+pub fn plan_from(i: &Inputs<'_>, from: &Version) -> Plan {
     let mut candidates: Vec<&Release> = i
         .releases
         .iter()
-        .filter(|r| !r.withdrawn && r.version > *i.running)
+        .filter(|r| !r.withdrawn && r.version > *from && r.version != *i.running)
         .filter(|r| !skipped(i, &r.version))
         .collect();
     candidates.sort_by(|a, b| b.version.cmp(&a.version));
@@ -160,10 +175,10 @@ pub fn plan(i: &Inputs<'_>) -> Plan {
         .iter()
         .map(|r| {
             // For the upgrade path: the newest reachable release below
-            // this one, which installs first.
+            // this one and above the running version, which installs first.
             let via = candidates
                 .iter()
-                .filter(|c| c.version < r.version && reachable(c))
+                .filter(|c| c.version < r.version && c.version > *i.running && reachable(c))
                 .map(|c| c.version.to_string())
                 .next();
             assess(i, r, reachable(r), via)
@@ -235,6 +250,9 @@ fn assess(i: &Inputs<'_>, r: &Release, reachable: bool, via: Option<String>) -> 
     if let Some(reason) = incapable(i) {
         blocks.push(Block::Capability { reason });
     }
+    if r.version <= *i.running && !blocks.contains(&Block::Mode) {
+        blocks.push(Block::Mode);
+    }
     // Waiting (out the wait or a pause) still installs, later; anything
     // else means it doesn't install automatically at all.
     let waits_only = blocks
@@ -250,6 +268,24 @@ fn assess(i: &Inputs<'_>, r: &Release, reachable: bool, via: Option<String>) -> 
         eligible: waits_only,
         blocked_by: blocks,
         installs_at,
+    }
+}
+
+/// The version a running version whose signer is revoked is compared
+/// from: the image, when the store as it stands is at a schema the image
+/// opens (`store_fits_image`), so every candidate (newer than the image)
+/// opens it too, and a rollback from one lands on the image. Otherwise,
+/// or not revoked, the running version.
+pub fn baseline(
+    running: &Version,
+    revoked: bool,
+    image: &Version,
+    store_fits_image: bool,
+) -> Version {
+    if revoked && store_fits_image {
+        image.min(running).clone()
+    } else {
+        running.clone()
     }
 }
 
@@ -269,13 +305,19 @@ fn level_allows(setting: Level, release: ReleaseLevel) -> bool {
 /// a pause don't apply. Confirming a release's manual steps is the
 /// route's check (`confirm_manual`), not this one's.
 pub fn install_now(i: &Inputs<'_>, version: &Version) -> Result<(), Refusal> {
+    install_now_from(i, i.running, version)
+}
+
+/// [`install_now`] with candidates newer than `from` ([`baseline`]), never
+/// the running version itself.
+pub fn install_now_from(i: &Inputs<'_>, from: &Version, version: &Version) -> Result<(), Refusal> {
     let Some(r) = i.releases.iter().find(|r| r.version == *version) else {
         return Err(Refusal::UnknownVersion);
     };
     if skipped(i, version) {
         return Err(Refusal::Skipped);
     }
-    if r.withdrawn || r.version <= *i.running {
+    if r.withdrawn || r.version <= *from || r.version == *i.running {
         return Err(Refusal::NotCandidate);
     }
     if let Some(reason) = incapable(i) {
@@ -385,6 +427,137 @@ mod tests {
                 incapable: self.incapable,
             }
         }
+    }
+
+    /// A running version whose signer is revoked is compared from the
+    /// image when the store fits the image, never above itself; otherwise,
+    /// or not revoked, from itself.
+    #[test]
+    fn a_revoked_running_version_is_compared_from_the_image() {
+        let v = |s: &str| Version::parse(s).unwrap();
+        let (running, image) = (v("0.9.0"), v("0.5.0"));
+        assert_eq!(baseline(&running, false, &image, true), running);
+        assert_eq!(baseline(&running, true, &image, true), image);
+        assert_eq!(baseline(&running, true, &image, false), running);
+        assert_eq!(baseline(&image, true, &running, true), image);
+
+        // From that baseline, a release between it and the running
+        // version is a candidate for Install now only; the running
+        // version itself never is.
+        let t = Case::new(
+            Mode::Auto,
+            vec![
+                release("0.6.0", NOW - 30 * DAY, ReleaseLevel::Fix),
+                release("0.9.0", NOW - 30 * DAY, ReleaseLevel::Fix),
+            ],
+        );
+        let i = Inputs {
+            running: &running,
+            ..t.inputs()
+        };
+        let p = plan_from(&i, &image);
+        assert_eq!(p.releases.len(), 1, "{:?}", p.releases);
+        assert_eq!(p.releases[0].version, v("0.6.0"));
+        assert!(codes(&p.releases[0]).contains(&"mode"));
+        assert!(!p.releases[0].eligible && p.releases[0].installs_at.is_none());
+        assert_eq!(p.next, None);
+        assert_eq!(install_now_from(&i, &image, &v("0.6.0")), Ok(()));
+        assert_eq!(
+            install_now_from(&i, &image, &v("0.9.0")),
+            Err(Refusal::NotCandidate)
+        );
+        assert!(plan(&i).releases.is_empty());
+        assert_eq!(install_now(&i, &v("0.6.0")), Err(Refusal::NotCandidate));
+    }
+
+    /// From a lowered baseline, the upgrade path is still judged from the
+    /// running version: a release whose `min_from` the running version
+    /// meets is reachable and installs first, not one below the running
+    /// version.
+    #[test]
+    fn a_lowered_baseline_reaches_from_the_running_version() {
+        let v = |s: &str| Version::parse(s).unwrap();
+        let (running, image) = (v("0.9.0"), v("0.5.0"));
+        let mut one = release("1.0.0", NOW - 30 * DAY, ReleaseLevel::Fix);
+        one.min_from = Some(v("0.8.0"));
+        let t = Case::new(
+            Mode::Auto,
+            vec![release("0.6.0", NOW - 30 * DAY, ReleaseLevel::Fix), one],
+        );
+        let i = Inputs {
+            running: &running,
+            ..t.inputs()
+        };
+        let p = plan_from(&i, &image);
+        let top = p.releases.iter().find(|a| a.version == v("1.0.0")).unwrap();
+        assert!(
+            !codes(top).contains(&"upgrade_path"),
+            "{:?}",
+            top.blocked_by
+        );
+        assert!(top.eligible);
+        assert_eq!(p.next.as_ref().map(|(v, _)| v.clone()), Some(v("1.0.0")));
+        assert_eq!(install_now_from(&i, &image, &v("1.0.0")), Ok(()));
+
+        // A release the running version can't reach yet names no step at
+        // or below the running version.
+        let mut far = release("1.0.0", NOW - 30 * DAY, ReleaseLevel::Fix);
+        far.min_from = Some(v("0.9.5"));
+        let t = Case::new(
+            Mode::Auto,
+            vec![release("0.6.0", NOW - 30 * DAY, ReleaseLevel::Fix), far],
+        );
+        let i = Inputs {
+            running: &running,
+            ..t.inputs()
+        };
+        let p = plan_from(&i, &image);
+        let top = p.releases.iter().find(|a| a.version == v("1.0.0")).unwrap();
+        assert!(
+            top.blocked_by.contains(&Block::UpgradePath { via: None }),
+            "{:?}",
+            top.blocked_by
+        );
+    }
+
+    /// From a lowered baseline nothing at or below the running version
+    /// installs automatically: in Auto mode an older release past its wait
+    /// never goes ahead of a newer one still waiting, and in Notify mode a
+    /// security fix below the running version waits for Install now.
+    #[test]
+    fn nothing_below_the_running_version_installs_automatically() {
+        let v = |s: &str| Version::parse(s).unwrap();
+        let (running, image) = (v("0.9.0"), v("0.5.0"));
+        let t = Case::new(
+            Mode::Auto,
+            vec![
+                release("0.6.0", NOW - 30 * DAY, ReleaseLevel::Fix),
+                release("1.0.0", NOW, ReleaseLevel::Fix),
+            ],
+        );
+        let i = Inputs {
+            running: &running,
+            ..t.inputs()
+        };
+        let p = plan_from(&i, &image);
+        let (next, at) = p.next.clone().unwrap();
+        assert_eq!(next, v("1.0.0"));
+        assert!(at > NOW, "it waits");
+        let old = p.releases.iter().find(|a| a.version == v("0.6.0")).unwrap();
+        assert!(!old.eligible && old.installs_at.is_none());
+
+        let mut fix = release("0.6.0", NOW - 30 * DAY, ReleaseLevel::Fix);
+        fix.security = true;
+        let mut t = Case::new(Mode::Notify, vec![fix]);
+        t.settings.security_fixes = Security::On;
+        let i = Inputs {
+            running: &running,
+            ..t.inputs()
+        };
+        let p = plan_from(&i, &image);
+        assert_eq!(p.releases.len(), 1);
+        assert!(!p.releases[0].eligible);
+        assert_eq!(p.next, None);
     }
 
     fn codes(a: &Assessed) -> Vec<&'static str> {

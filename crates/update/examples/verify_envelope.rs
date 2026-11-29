@@ -41,6 +41,7 @@ fn run(args: Vec<String>) -> Result<(), String> {
         nightly: (channel == Channel::Nightly).then_some(key),
         freshness: None,
         statements: Vec::new(),
+        built: 0,
     };
     let now: u64 = now.parse().map_err(|_| format!("bad time {now}"))?;
     let bytes = std::fs::read(envelope).map_err(|e| format!("{envelope}: {e}"))?;
