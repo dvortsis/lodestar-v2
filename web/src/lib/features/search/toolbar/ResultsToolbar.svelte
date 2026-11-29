@@ -228,8 +228,8 @@
 			</label>
 			<!-- From 640 px Select and Save show; below it they sit in a disclosure (a native popover:
 			     Tab moves through it, Escape closes it and returns focus). Group versions joins them there
-			     whenever the toolbar is too narrow for it, and a grouped count sends Select and Save there
-			     too below 43rem of toolbar. CSS picks (toolbar.css). -->
+			     whenever the toolbar is too narrow for it, and below 43rem of toolbar Select and Save join
+			     it there too. CSS picks, by the toolbar's width alone (toolbar.css). -->
 			<Button
 				dense
 				aria-pressed={selection.mode}

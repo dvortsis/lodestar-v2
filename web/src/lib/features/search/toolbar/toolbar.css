@@ -86,10 +86,10 @@
 		display: inline;
 	}
 }
-/* Below 46rem of toolbar (a narrow window, or the drawer narrowing it), Sort and View keep their
-   labels as accessible names only, as below 40rem of window: room for the hidden count where the
-   controls share its row. */
-@container tb (width < 46rem) {
+/* Below 49rem of toolbar (a narrow window, or the drawer narrowing it), Sort and View keep their
+   labels as accessible names only, as below 40rem of window: room for the longest count, a grouped
+   one (up to 269 px), and the controls on one row (765 px with the labels). */
+@container tb (width < 49rem) {
 	.tb-lbl > span {
 		position: absolute;
 		overflow: hidden;
@@ -119,16 +119,18 @@
 	}
 }
 /* Below 640 px Select and Save move into the More popover; labels stay for screen readers only.
-   "Group versions" (GS-5) has a row of its own width: it sits among the controls only when the toolbar
-   has room for it (52 rem leaves room for a grouped count too) and goes into More otherwise, so the
-   toolbar never wraps to a second row (which would move the rows when it arrives). */
+   "Group versions" (GS-5) has a row of its own width: it sits among the controls only from 54rem of
+   toolbar (the longest count's full line is 843 px) and goes into More otherwise, so the toolbar
+   never wraps to a second row (which would move the rows when it arrives). Every step here follows
+   the toolbar's width alone, never the count, so nothing moves or loses focus when the count changes
+   (X-hidden-count-drawer-wrap). */
 .tb-narrow {
 	display: block;
 }
 .tb-group {
 	display: none;
 }
-@container tb (width >= 52rem) {
+@container tb (width >= 54rem) {
 	.tb-narrow {
 		display: none;
 	}
@@ -141,34 +143,14 @@
 		display: none;
 	}
 }
-/* A grouped count ("≈ 123.5M groups · ≈ 123.5M torrents", up to 269 px) is too long for the rules
-   above where the drawer (or a narrow window) leaves 528-864 px of toolbar: the count alone wrapped
-   the controls to a second row. For a grouped count only (`tb-grp`; the count and .tb-controls are
-   siblings), so a plain count keeps every threshold: Group versions stays in More below 54rem (the
-   full line is 843 px), Sort and View keep their names without visible labels below 49rem (765 px
-   needed), and below 43rem (679 px needed) Select and Save join it in More. */
-@container tb (width < 54rem) {
-	.tb-grp ~ .tb-controls .tb-narrow {
-		display: block;
-	}
-	.tb-grp ~ .tb-controls .tb-group {
-		display: none;
-	}
-}
-@container tb (width < 49rem) {
-	.tb-grp ~ .tb-controls .tb-lbl > span {
-		position: absolute;
-		overflow: hidden;
-		width: 1px;
-		height: 1px;
-		clip-path: inset(50%);
-	}
-}
+/* Below 43rem of toolbar (the drawer or a narrow window: 679 px is the longest count's line with
+   the labels hidden) Select and Save join Group versions in More, through its phone buttons. After
+   the 40rem window rule above, which it overrides. */
 @container tb (width < 43rem) {
-	.tb-grp ~ .tb-controls .tb-wide {
+	.tb-wide {
 		display: none;
 	}
-	.tb-grp ~ .tb-controls .tb-phone {
+	.tb-phone {
 		display: inline-flex;
 	}
 }
