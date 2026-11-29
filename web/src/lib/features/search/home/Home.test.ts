@@ -30,6 +30,13 @@ describe('Search home', () => {
 		expect(screen.getByTestId('results-empty').querySelectorAll('.rp-examples a')).toHaveLength(3);
 	});
 
+	it('links to Help for a first visit, in every state', () => {
+		render(Home, props);
+		const link = screen.getByTestId('home-help').querySelector('a')!;
+		expect(link.getAttribute('href')).toBe('/help');
+		expect(link.textContent).toBe('New to Lodestar? Help explains each screen and the words it uses.');
+	});
+
 	it('does without the count', () => {
 		render(Home, { ...props, count: null });
 		expect(screen.getByTestId('results-empty-title').textContent).toBe('Search torrents');
