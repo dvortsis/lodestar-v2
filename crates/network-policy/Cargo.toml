@@ -8,8 +8,19 @@ rust-version.workspace = true
 publish.workspace = true
 repository.workspace = true
 
-[lints]
-workspace = true
+# The workspace's lints, except `unsafe_code`: "deny" here instead of
+# "forbid", so `src/iface.rs` can allow its one Windows `setsockopt`
+# (`IP_UNICAST_IF` / `IPV6_UNICAST_IF`) and nothing else (owner-decisions
+# §2.90, X-vpn-bind-win). Keep the rest in step with the root
+# Cargo.toml's [workspace.lints].
+[lints.rust]
+unsafe_code = "deny"
+missing_debug_implementations = "warn"
+
+[lints.clippy]
+dbg_macro = "warn"
+todo = "warn"
+chunks_exact_to_as_chunks = "allow"
 
 [dependencies]
 socket2 = { version = "0.6.5", features = ["all"] }
@@ -20,3 +31,6 @@ tokio = { version = "1.54.1", features = ["rt", "macros", "time", "sync"] }
 
 [target.'cfg(any(windows, target_os = "linux"))'.dependencies]
 if-addrs = "=0.15.0"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "=0.61.2", features = ["Win32_Networking_WinSock"] }

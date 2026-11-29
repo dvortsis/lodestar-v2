@@ -28,13 +28,9 @@ use utoipa::ToSchema;
 
 use super::{Auto, Field, Preview, Section};
 use crate::config::{
-    BIND_WITH_INTERFACE, Config, EncryptionName, IntensityName, InterfaceRefusal,
-    bind_allows_interface, crawl_interface_name,
+    BIND_WITH_INTERFACE, Config, EncryptionName, IntensityName, bind_allows_interface,
+    crawl_interface_name,
 };
-
-/// Why a VPN interface can't be saved on Windows (X-vpn-bind-win).
-pub const WINDOWS_INTERFACE: &str = "Not available on Windows yet: Lodestar can't yet stop \
-     crawl traffic from leaving by another network adapter there. Leave it empty.";
 
 /// How hard the DHT crawler works (architecture §5).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
@@ -141,10 +137,10 @@ impl Section for Crawler {
             .restart()
             .group("vpn")
             .keywords()
-            // `/` is never an interface name (Linux's rule), and Windows
-            // refuses any name: a saved value of the wrong type fails the
-            // start as an invalid name.
-            .fail_closed("/"),
+            // ` /` is never an interface name: Linux's rule refuses the
+            // space and `/`, Windows' the leading space. A saved value of
+            // the wrong type fails the start as an invalid name.
+            .fail_closed(" /"),
     ];
 
     fn from_config(config: &Config) -> Self {
@@ -183,7 +179,7 @@ impl Section for Crawler {
 
     fn check(&self, field: &str) -> Result<(), String> {
         match field {
-            "interface" => check_interface(&self.interface, cfg!(windows)),
+            "interface" => check_interface(&self.interface),
             _ => Ok(()),
         }
     }
@@ -225,18 +221,22 @@ impl Section for Crawler {
     }
 }
 
-/// `crawler.interface` as it's checked on Windows (`windows`) or
-/// elsewhere: `config.toml`'s own rule ([`crawl_interface_name`]), so the
-/// two never disagree, with messages for the form.
-pub fn check_interface(name: &str, windows: bool) -> Result<(), String> {
-    match crawl_interface_name(Some(name), windows) {
-        Ok(_) => Ok(()),
-        Err(InterfaceRefusal::Windows) => Err(WINDOWS_INTERFACE.into()),
-        // Only off Windows (Windows refuses first): Linux's rule.
-        Err(InterfaceRefusal::Invalid(_)) => {
-            Err("Not a valid interface name: 1 to 15 characters, with no spaces, / or :.".into())
-        }
-    }
+/// The form's message for a name this platform's rule refuses: Windows'
+/// friendly names, or Linux's (the rule everywhere else).
+pub const INVALID_INTERFACE: &str = if cfg!(windows) {
+    "Not a valid interface name: up to 256 characters, with no control characters \
+     and no space at the start or end."
+} else {
+    "Not a valid interface name: 1 to 15 characters, with no spaces, / or :."
+};
+
+/// `crawler.interface` as it's checked: `config.toml`'s own rule
+/// ([`crawl_interface_name`]), so the two never disagree, with the
+/// message for the form.
+pub fn check_interface(name: &str) -> Result<(), String> {
+    crawl_interface_name(Some(name))
+        .map(drop)
+        .map_err(|_| INVALID_INTERFACE.into())
 }
 
 impl Crawler {

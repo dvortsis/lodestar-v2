@@ -13,9 +13,12 @@
 //!   Unprivileged since Linux 5.7 on a socket that isn't bound yet, which
 //!   is how [`pin`] is always called; older kernels need `CAP_NET_RAW`,
 //!   and without it the pin fails, so the crawl stays down.
-//! - **Windows:** the socket binds to the interface's own address. The
-//!   strong host model (the default since Vista) sends a packet with that
-//!   source address only through the interface that owns it.
+//! - **Windows:** the socket binds to the interface's own address, and
+//!   `IP_UNICAST_IF` / `IPV6_UNICAST_IF` (the interface's index) pins its
+//!   sends to that interface, which closes the weak-host send path an
+//!   adapter with forwarding or Internet Connection Sharing would leave
+//!   open ([`set_unicast_if`], X-vpn-bind-win). A failure to set it is a
+//!   refused pin.
 //! - **Elsewhere:** unsupported; every pin fails, so the crawl stays down.
 //!
 //! **The socket is the safety, not the probe.** A probe that wrongly says
@@ -165,7 +168,7 @@ fn pin_os(
 
 #[cfg(windows)]
 fn pin_os(
-    _: &Socket,
+    socket: &Socket,
     iface: &Interface,
     addr: SocketAddr,
     link: PinLink<'_>,
@@ -180,13 +183,129 @@ fn pin_os(
         }
     };
     let ip = family(link, addr)?;
+    no_mapped(addr.ip())?;
+    no_mapped(ip)?;
     if !addr.ip().is_unspecified() && addr.ip() != ip {
         return Err(io::Error::new(
             io::ErrorKind::AddrNotAvailable,
             format!("{} isn't an address of {iface}", addr.ip()),
         ));
     }
+    // Last, once everything else allows the socket: its sends go out by
+    // this interface only, whatever the routing table says.
+    set_unicast_if(socket, addr.is_ipv6(), unicast_index(link)?)?;
     Ok(SocketAddr::new(ip, addr.port()))
+}
+
+/// Refuses an IPv4-mapped IPv6 address (`::ffff:a.b.c.d`) as a pinned
+/// socket's address: a dual-stack socket would send it as IPv4, which
+/// `IPV6_UNICAST_IF` may not cover. A refused pin ([`is_unicast_if`]),
+/// before any option is set.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn no_mapped(ip: IpAddr) -> io::Result<()> {
+    match ip {
+        IpAddr::V6(v6) if v6.to_ipv4_mapped().is_some() => Err(unicast_if_failed(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "an IPv4-mapped address can't be pinned by IPV6_UNICAST_IF",
+        ))),
+        _ => Ok(()),
+    }
+}
+
+/// The index a pin sets ([`set_unicast_if`]): the guard's last check's.
+/// None, or 0 (which Windows reads as "unset"), is a refused pin.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn unicast_index(link: &Link) -> io::Result<u32> {
+    match link.index {
+        Some(index) if index != 0 => Ok(index),
+        _ => Err(unicast_if_failed(io::Error::new(
+            io::ErrorKind::NotFound,
+            "the network interface has no index",
+        ))),
+    }
+}
+
+/// The level, option and value that pin a socket of this family (`v6`) to
+/// interface `index`: `IP_UNICAST_IF` takes the index in network byte
+/// order, `IPV6_UNICAST_IF` in host order. Portable, so the byte order is
+/// tested on every platform.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn unicast_if(v6: bool, index: u32) -> (i32, i32, u32) {
+    // Winsock's values (ws2ipdef.h): IPPROTO_IP 0, IPPROTO_IPV6 41, and
+    // both options 31. Checked against windows-sys on Windows (a test).
+    const IPPROTO_IP: i32 = 0;
+    const IPPROTO_IPV6: i32 = 41;
+    const IP_UNICAST_IF: i32 = 31;
+    const IPV6_UNICAST_IF: i32 = 31;
+    if v6 {
+        (IPPROTO_IPV6, IPV6_UNICAST_IF, index)
+    } else {
+        (IPPROTO_IP, IP_UNICAST_IF, index.to_be())
+    }
+}
+
+/// Sets `IP_UNICAST_IF` (`v6` false) or `IPV6_UNICAST_IF` on `socket`, so
+/// Windows sends its packets only through interface `index`. The one
+/// `unsafe` call owner-decisions §2.90 allows: no crate in the tree wraps
+/// these options.
+#[cfg(windows)]
+fn set_unicast_if(socket: &Socket, v6: bool, index: u32) -> io::Result<()> {
+    use std::os::windows::io::AsRawSocket;
+    use windows_sys::Win32::Networking::WinSock::{SOCKET, SOCKET_ERROR, setsockopt};
+    let (level, name, value) = unicast_if(v6, index);
+    // SAFETY: `socket` is borrowed for the whole call, so its handle is an
+    // open socket. `optval` points at `value`, a `u32` on this stack frame
+    // that outlives the call, and `optlen` is exactly its size (4): both
+    // options take a DWORD. setsockopt only reads `optlen` bytes from
+    // `optval` and keeps no pointer to it.
+    #[allow(unsafe_code)]
+    let rc = unsafe {
+        setsockopt(
+            socket.as_raw_socket() as SOCKET,
+            level,
+            name,
+            (&raw const value).cast(),
+            size_of::<u32>() as i32,
+        )
+    };
+    if rc == SOCKET_ERROR {
+        return Err(unicast_if_failed(io::Error::last_os_error()));
+    }
+    Ok(())
+}
+
+/// `IP_UNICAST_IF` / `IPV6_UNICAST_IF` couldn't be set ([`is_unicast_if`]).
+/// It's a refused pin like any other ([`is_refused`]); it never trips the
+/// guard on its own, unless Windows gave `WSAEADDRNOTAVAIL` ([`is_gone`]).
+#[derive(Debug)]
+struct UnicastIf(io::Error);
+
+impl fmt::Display for UnicastIf {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "couldn't limit the socket's sends to the interface: {}",
+            self.0
+        )
+    }
+}
+
+impl std::error::Error for UnicastIf {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.0)
+    }
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+fn unicast_if_failed(e: io::Error) -> io::Error {
+    let kind = e.kind();
+    io::Error::new(kind, UnicastIf(e))
+}
+
+/// Whether a pin failed because `IP_UNICAST_IF` / `IPV6_UNICAST_IF`
+/// couldn't be set (Windows).
+pub fn is_unicast_if(e: &io::Error) -> bool {
+    inner(e).get_ref().is_some_and(|i| i.is::<UnicastIf>())
 }
 
 #[cfg(not(any(target_os = "linux", windows)))]
@@ -470,9 +589,28 @@ fn windows_link(iface: &Interface) -> Result<Link, Down> {
         return Err(Down::NoAddress);
     }
     Ok(Link {
-        index: mine.iter().find_map(|i| i.index),
+        index: windows_index(
+            &mine.iter().map(|i| (i.ip(), i.index)).collect::<Vec<_>>(),
+            &addrs,
+        ),
         addrs,
     })
+}
+
+/// The one index the kept addresses' entries share: Windows gives IPv4
+/// entries the adapter's `IfIndex` and IPv6 ones its `Ipv6IfIndex`, the
+/// same number since Vista. If they ever differ (or one is missing), none:
+/// every pin is then refused ([`unicast_index`]), never pinned to the
+/// wrong index.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn windows_index(mine: &[(IpAddr, Option<u32>)], addrs: &[IpAddr]) -> Option<u32> {
+    let mut indices = addrs.iter().map(|a| {
+        mine.iter()
+            .find(|(ip, _)| ip == a)
+            .and_then(|(_, index)| *index)
+    });
+    let first = indices.next()??;
+    indices.all(|i| i == Some(first)).then_some(first)
 }
 
 #[cfg(not(any(target_os = "linux", windows)))]
@@ -1143,5 +1281,260 @@ mod tests {
             dial(Some(&other)).is_err(),
             "a socket pinned to {other} reached loopback through lo"
         );
+    }
+
+    /// `IP_UNICAST_IF` takes the index in network byte order,
+    /// `IPV6_UNICAST_IF` in host order (Winsock's documented contract), on
+    /// the two options' own levels.
+    #[test]
+    fn unicast_if_byte_order() {
+        let (level, name, value) = unicast_if(false, 0x0102_0304);
+        assert_eq!((level, name), (0, 31), "IPPROTO_IP, IP_UNICAST_IF");
+        assert_eq!(value.to_ne_bytes(), [1, 2, 3, 4], "network order");
+        let (level, name, value) = unicast_if(true, 0x0102_0304);
+        assert_eq!((level, name), (41, 31), "IPPROTO_IPV6, IPV6_UNICAST_IF");
+        assert_eq!(value, 0x0102_0304, "host order");
+    }
+
+    /// The local constants are Winsock's own.
+    #[cfg(windows)]
+    #[test]
+    fn unicast_if_constants_are_winsocks() {
+        use windows_sys::Win32::Networking::WinSock as ws;
+        let (level, name, _) = unicast_if(false, 1);
+        assert_eq!((level, name), (ws::IPPROTO_IP, ws::IP_UNICAST_IF));
+        let (level, name, _) = unicast_if(true, 1);
+        assert_eq!((level, name), (ws::IPPROTO_IPV6, ws::IPV6_UNICAST_IF));
+    }
+
+    /// An IPv4-mapped address is a refused pin; IPv4 and ordinary IPv6
+    /// addresses, the unspecified ones included, aren't.
+    #[test]
+    fn a_mapped_address_is_a_refused_pin() {
+        let e = Pinned::wrap(no_mapped("::ffff:10.64.0.2".parse().unwrap()).unwrap_err());
+        assert!(is_unicast_if(&e) && is_refused(&e) && !is_gone(&e), "{e}");
+        for ok in ["10.64.0.2", "0.0.0.0", "::", "2001:db8::2", "::1"] {
+            assert!(no_mapped(ok.parse().unwrap()).is_ok(), "{ok}");
+        }
+    }
+
+    /// A link with no index, or index 0 (Windows' "unset"), can't be
+    /// pinned: a refused pin, never a socket left on any route.
+    #[test]
+    fn a_missing_index_is_a_refused_pin() {
+        for index in [None, Some(0)] {
+            let e = unicast_index(&Link {
+                index,
+                addrs: vec!["127.0.0.1".parse().unwrap()],
+            })
+            .map_err(Pinned::wrap)
+            .unwrap_err();
+            assert!(is_unicast_if(&e) && is_refused(&e), "{e}");
+            assert!(!is_gone(&e) && !is_no_family(&e) && !is_while_down(&e));
+        }
+        assert_eq!(unicast_index(&link(7)).unwrap(), 7);
+        // Windows' own refusal of the address (WSAEADDRNOTAVAIL) still
+        // trips the guard there, as every such error does; others don't.
+        let gone = Pinned::wrap(unicast_if_failed(io::Error::from(
+            io::ErrorKind::AddrNotAvailable,
+        )));
+        assert!(is_unicast_if(&gone) && is_refused(&gone));
+        assert_eq!(is_gone(&gone), cfg!(windows));
+        let invalid = Pinned::wrap(unicast_if_failed(io::Error::from(
+            io::ErrorKind::InvalidInput,
+        )));
+        assert!(is_refused(&invalid) && !is_gone(&invalid));
+    }
+
+    /// The index pinned is the one every kept address's entry shares;
+    /// entries that disagree, or lack one, give none (every pin refused).
+    #[test]
+    fn the_windows_index_is_the_one_both_families_share() {
+        let v4: IpAddr = "10.64.0.2".parse().unwrap();
+        let v6: IpAddr = "2001:db8::2".parse().unwrap();
+        let other: IpAddr = "fe80::1".parse().unwrap();
+        let mine = [(other, Some(9)), (v4, Some(12)), (v6, Some(12))];
+        assert_eq!(windows_index(&mine, &[v4, v6]), Some(12));
+        assert_eq!(windows_index(&mine, &[v4]), Some(12));
+        assert_eq!(
+            windows_index(&[(v4, Some(12)), (v6, Some(13))], &[v4, v6]),
+            None
+        );
+        assert_eq!(
+            windows_index(&[(v4, None), (v6, Some(12))], &[v4, v6]),
+            None
+        );
+        assert_eq!(
+            windows_index(&[(v4, Some(12)), (v6, None)], &[v4, v6]),
+            None
+        );
+        assert_eq!(windows_index(&mine, &[]), None);
+    }
+
+    /// Windows: loopback's own address and index for one family, as the
+    /// system lists them.
+    #[cfg(windows)]
+    fn windows_loopback(v6: bool) -> Option<Link> {
+        let lo = if_addrs::get_if_addrs()
+            .unwrap()
+            .into_iter()
+            .find(|i| i.is_loopback() && i.ip().is_ipv6() == v6)?;
+        Some(Link {
+            index: Some(lo.index.expect("loopback has an index")),
+            addrs: vec![lo.ip()],
+        })
+    }
+
+    /// Windows: a pin to loopback's index sets the option (setsockopt
+    /// succeeds for each family), binds loopback's own address, and the
+    /// socket still reaches a loopback server.
+    #[cfg(windows)]
+    #[test]
+    fn windows_pins_each_family_to_the_interface_index() {
+        use std::net::UdpSocket;
+        for v6 in [false, true] {
+            let lo = windows_loopback(v6).expect("Windows lists loopback for both families");
+            let (ip, index) = (lo.addrs[0], lo.index.unwrap());
+            let guard = Guard::with_probe(Interface::parse("Loopback").unwrap(), move |_| {
+                Ok(lo.clone())
+            });
+            let server = UdpSocket::bind(SocketAddr::new(ip, 0)).unwrap();
+            server
+                .set_read_timeout(Some(Duration::from_secs(10)))
+                .unwrap();
+            let domain = if v6 {
+                socket2::Domain::IPV6
+            } else {
+                socket2::Domain::IPV4
+            };
+            let socket = Socket::new(domain, socket2::Type::DGRAM, None).unwrap();
+            let any: SocketAddr = if v6 { "[::]:0" } else { "0.0.0.0:0" }.parse().unwrap();
+            let bind = guard.pin(&socket, any).unwrap();
+            assert_eq!(bind.ip(), ip, "binds the interface's own address");
+            socket.bind(&bind.into()).unwrap();
+            let socket: UdpSocket = socket.into();
+            socket
+                .send_to(b"pinned", server.local_addr().unwrap())
+                .unwrap();
+            let mut buf = [0; 16];
+            let (n, from) = server.recv_from(&mut buf).expect("within 10 s");
+            assert_eq!(&buf[..n], b"pinned");
+            assert_eq!(from.ip(), ip);
+            println!("unicast_if set for v6={v6}: index {index}");
+        }
+    }
+
+    /// Windows: a TCP socket, as peer-wire dials, pinned to loopback's
+    /// index: the option is set on a stream socket too, and the pinned
+    /// socket connects to a loopback server within 10 s.
+    #[cfg(windows)]
+    #[test]
+    fn windows_pins_a_tcp_dial_to_the_interface_index() {
+        use std::net::TcpListener;
+        for v6 in [false, true] {
+            let lo = windows_loopback(v6).expect("Windows lists loopback for both families");
+            let (ip, index) = (lo.addrs[0], lo.index.unwrap());
+            let guard = Guard::with_probe(Interface::parse("Loopback").unwrap(), move |_| {
+                Ok(lo.clone())
+            });
+            let server = TcpListener::bind(SocketAddr::new(ip, 0)).unwrap();
+            let domain = if v6 {
+                socket2::Domain::IPV6
+            } else {
+                socket2::Domain::IPV4
+            };
+            let socket = Socket::new(domain, socket2::Type::STREAM, None).unwrap();
+            let any: SocketAddr = if v6 { "[::]:0" } else { "0.0.0.0:0" }.parse().unwrap();
+            let bind = guard.pin(&socket, any).unwrap();
+            assert_eq!(bind.ip(), ip, "binds the interface's own address");
+            socket.bind(&bind.into()).unwrap();
+            socket
+                .connect_timeout(
+                    &server.local_addr().unwrap().into(),
+                    Duration::from_secs(10),
+                )
+                .expect("a pinned dial reaches loopback within 10 s");
+            let (_, from) = server.accept().unwrap();
+            assert_eq!(from.ip(), ip);
+            println!("unicast_if set on a TCP dial for v6={v6}: index {index}");
+        }
+    }
+
+    /// Windows: the option's family is the address's, as every caller makes
+    /// its socket from that address. A caller that mixed them still gets no
+    /// usable socket: an IPv4 socket given an IPv6 address either has its
+    /// pin refused or can't bind what the pin returns, before any packet.
+    /// (Winsock answers `IPV6_V6ONLY` on an IPv4 socket too, so the socket
+    /// can't be asked its family without `unsafe`.)
+    #[cfg(windows)]
+    #[test]
+    fn windows_a_socket_of_the_other_family_gets_no_usable_pin() {
+        let lo = windows_loopback(true).expect("Windows lists loopback for both families");
+        let guard = Guard::with_probe(Interface::parse("Loopback").unwrap(), move |_| {
+            Ok(lo.clone())
+        });
+        let v4 = Socket::new(socket2::Domain::IPV4, socket2::Type::DGRAM, None).unwrap();
+        match guard.pin(&v4, "[::]:0".parse().unwrap()) {
+            Err(e) => {
+                println!("unicast_if refused a mixed pin: {e}");
+                assert!(is_refused(&e), "{e}");
+            }
+            Ok(bind) => {
+                let e = v4
+                    .bind(&bind.into())
+                    .expect_err("an IPv6 address on an IPv4 socket");
+                println!("unicast_if mixed pin: bind refused: {e}");
+            }
+        }
+        assert!(v4.local_addr().is_err(), "nothing bound");
+    }
+
+    /// Windows: an index no interface has is refused by the stack itself
+    /// (so the call reached it), and the pin fails closed. The socket is
+    /// left unbound; what guarantees nothing is sent is that every caller
+    /// drops a socket whose pin failed, before bind or connect.
+    #[cfg(windows)]
+    #[test]
+    fn windows_refuses_a_pin_to_an_index_no_interface_has() {
+        for v6 in [false, true] {
+            let mut lo = windows_loopback(v6).expect("Windows lists loopback for both families");
+            lo.index = Some(0x00FF_FFFF);
+            let guard = Guard::with_probe(Interface::parse("Loopback").unwrap(), move |_| {
+                Ok(lo.clone())
+            });
+            assert!(guard.state().is_up(), "the probe says up");
+            let domain = if v6 {
+                socket2::Domain::IPV6
+            } else {
+                socket2::Domain::IPV4
+            };
+            let socket = Socket::new(domain, socket2::Type::DGRAM, None).unwrap();
+            let any: SocketAddr = if v6 { "[::]:0" } else { "0.0.0.0:0" }.parse().unwrap();
+            let e = guard.pin(&socket, any).unwrap_err();
+            let os = pin_failure(&e).expect("a pin's failure");
+            println!("unicast_if refused for v6={v6}: {os}");
+            assert!(is_unicast_if(&e) && is_refused(&e), "{e}");
+            assert!(socket.local_addr().is_err(), "nothing bound");
+        }
+    }
+
+    /// Windows: a link without an index is refused before any option is
+    /// set, through the guard as the crawl's sockets are. As above, the
+    /// callers drop the socket, so nothing is sent from it.
+    #[cfg(windows)]
+    #[test]
+    fn windows_refuses_a_pin_without_an_index() {
+        let guard = Guard::with_probe(Interface::parse("Loopback").unwrap(), |_| {
+            Ok(Link {
+                index: None,
+                addrs: vec!["127.0.0.1".parse().unwrap()],
+            })
+        });
+        let socket = Socket::new(socket2::Domain::IPV4, socket2::Type::DGRAM, None).unwrap();
+        let e = guard
+            .pin(&socket, "0.0.0.0:0".parse().unwrap())
+            .unwrap_err();
+        assert!(is_unicast_if(&e) && is_refused(&e) && !is_gone(&e), "{e}");
+        assert!(socket.local_addr().is_err(), "nothing bound");
     }
 }

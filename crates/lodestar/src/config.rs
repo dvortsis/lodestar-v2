@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use lodestar_dht::node::{self as dht, HarvestConfig, Intensity};
-use lodestar_network_policy::iface::Interface;
+use lodestar_network_policy::iface::{Interface, InvalidName};
 use lodestar_peer_wire::{Encryption, FetchOptions};
 use lodestar_pipeline::PipelineConfig;
 use lodestar_pipeline::health::HealthConfig;
@@ -294,25 +294,16 @@ impl Default for Dht {
 
 impl Dht {
     /// `interface` checked ([`Interface::parse`]); `None` for any route.
-    pub fn crawl_interface(&self) -> Result<Option<Interface>, ConfigError> {
-        self.crawl_interface_on(cfg!(windows))
-    }
-
-    /// [`crawl_interface`](Self::crawl_interface) as it reads on Windows
-    /// (`windows`) or elsewhere, so both are tested everywhere.
     ///
     /// The value may have been saved in the app (`crawler.interface`,
     /// kept even when invalid so the start fails on it), so each refusal
     /// says how to reset that too.
-    fn crawl_interface_on(&self, windows: bool) -> Result<Option<Interface>, ConfigError> {
+    pub fn crawl_interface(&self) -> Result<Option<Interface>, ConfigError> {
         let refused = |why: String| ConfigError(format!("{why}{RESET_SAVED_INTERFACE}"));
-        let iface = match crawl_interface_name(self.interface.as_deref(), windows) {
+        let iface = match crawl_interface_name(self.interface.as_deref()) {
             Ok(None) => return Ok(None),
             Ok(Some(iface)) => iface,
-            Err(InterfaceRefusal::Windows) => return Err(refused(windows_refused())),
-            Err(InterfaceRefusal::Invalid(e)) => {
-                return Err(refused(format!("dht.interface: {e}")));
-            }
+            Err(e) => return Err(refused(format!("dht.interface: {e}"))),
         };
         if !bind_allows_interface(&self.bind) {
             return Err(refused(format!("dht.interface: {BIND_WITH_INTERFACE}")));
@@ -321,29 +312,15 @@ impl Dht {
     }
 }
 
-/// Why a crawl interface name is refused ([`crawl_interface_name`]).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum InterfaceRefusal {
-    /// Windows, until X-vpn-bind-win ([`windows_refused`]).
-    Windows,
-    /// Not a valid name on this platform ([`Interface::parse`]).
-    Invalid(lodestar_network_policy::iface::InvalidName),
-}
-
 /// X-vpn-bind: the one rule for a crawl interface name, as `config.toml`'s
 /// load and the Settings field (`crawler.interface`) both apply it. Unset
-/// or empty is any route; on Windows (`windows`) any other value is
-/// refused; elsewhere it must pass [`Interface::parse`].
-pub fn crawl_interface_name(
-    name: Option<&str>,
-    windows: bool,
-) -> Result<Option<Interface>, InterfaceRefusal> {
+/// or empty is any route; any other value must pass this platform's
+/// [`Interface::parse`] (Windows too, since X-vpn-bind-win pins its
+/// sockets with `IP_UNICAST_IF`).
+pub fn crawl_interface_name(name: Option<&str>) -> Result<Option<Interface>, InvalidName> {
     match name {
         None | Some("") => Ok(None),
-        Some(_) if windows => Err(InterfaceRefusal::Windows),
-        Some(name) => Interface::parse(name)
-            .map(Some)
-            .map_err(InterfaceRefusal::Invalid),
+        Some(name) => Interface::parse(name).map(Some),
     }
 }
 
@@ -358,17 +335,6 @@ pub const BIND_WITH_INTERFACE: &str = "dht.bind must use the unspecified address
 /// the unspecified ones may.
 pub fn bind_allows_interface(bind: &[SocketAddr]) -> bool {
     bind.iter().all(|a| a.ip().is_unspecified())
-}
-
-/// X-vpn-bind: a crawl interface is refused on Windows until
-/// X-vpn-bind-win. Binding the interface's address leaves the weak-host
-/// send path open, and closing it (`IP_UNICAST_IF`) needs `unsafe`, which
-/// the workspace forbids; the owner decides. Nothing may run with the
-/// setting there meanwhile (fail closed).
-fn windows_refused() -> String {
-    "dht.interface isn't supported on Windows yet (pending X-vpn-bind-win): \
-     remove it from config.toml, or run Lodestar where its whole network is the VPN"
-        .into()
 }
 
 /// Appended to every start refusal of the crawl interface: the value may
@@ -1351,37 +1317,31 @@ fn parse_hex20(s: &str) -> Option<[u8; 20]> {
 mod tests {
     use super::*;
 
-    /// X-vpn-bind: on Windows a set `dht.interface` is refused at start,
-    /// naming the setting; unset is any route, as before.
-    #[test]
-    fn windows_refuses_a_crawl_interface_until_its_pin_lands() {
-        let dht = |interface: Option<&str>| Dht {
-            interface: interface.map(str::to_owned),
-            ..Dht::default()
-        };
-        let e = dht(Some("WireGuard Tunnel"))
-            .crawl_interface_on(true)
-            .unwrap_err();
-        assert!(e.to_string().contains("dht.interface") && e.to_string().contains("Windows"));
-        assert!(dht(None).crawl_interface_on(true).unwrap().is_none());
-        assert!(dht(Some("")).crawl_interface_on(true).unwrap().is_none());
-    }
-
-    /// The same refusal through the real entry point, on Windows itself.
+    /// X-vpn-bind-win: Windows accepts a crawl interface at start, as every
+    /// platform does: its sockets are pinned with `IP_UNICAST_IF`.
     #[cfg(windows)]
     #[test]
-    fn this_windows_build_refuses_a_crawl_interface() {
+    fn this_windows_build_accepts_a_crawl_interface() {
         let dht = Dht {
-            interface: Some("wg0".into()),
+            interface: Some("WireGuard Tunnel".into()),
+            ..Dht::default()
+        };
+        assert_eq!(
+            dht.crawl_interface().unwrap().unwrap().name(),
+            "WireGuard Tunnel"
+        );
+        // And from config.toml: the load takes it.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(&path, "[dht]\ninterface = \"WireGuard Tunnel\"\n").unwrap();
+        let c = Config::load(Some(&path), no_env).unwrap();
+        assert_eq!(c.dht.interface.as_deref(), Some("WireGuard Tunnel"));
+        // Windows' own rule still refuses a stray space.
+        let dht = Dht {
+            interface: Some(" wg0".into()),
             ..Dht::default()
         };
         assert!(dht.crawl_interface().is_err());
-        // And from config.toml: the load itself refuses it.
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("config.toml");
-        std::fs::write(&path, "[dht]\ninterface = \"wg0\"\n").unwrap();
-        let e = Config::load(Some(&path), no_env).unwrap_err();
-        assert!(e.to_string().contains("X-vpn-bind-win"), "{e}");
     }
 
     /// X-vpn-bind: `dht.interface` is checked at load (Linux's rules).
@@ -1395,19 +1355,19 @@ mod tests {
         // Unset or empty: any route.
         assert!(
             dht(None, "0.0.0.0:6881")
-                .crawl_interface_on(false)
+                .crawl_interface()
                 .unwrap()
                 .is_none()
         );
         assert!(
             dht(Some(""), "0.0.0.0:6881")
-                .crawl_interface_on(false)
+                .crawl_interface()
                 .unwrap()
                 .is_none()
         );
         assert_eq!(
             dht(Some("wg0"), "0.0.0.0:6881")
-                .crawl_interface_on(false)
+                .crawl_interface()
                 .unwrap()
                 .unwrap()
                 .name(),
@@ -1418,20 +1378,16 @@ mod tests {
         // may hold a `/`).
         let bad = "wg\n0";
         let e = dht(Some(bad), "0.0.0.0:6881")
-            .crawl_interface_on(false)
+            .crawl_interface()
             .unwrap_err();
         assert!(e.to_string().starts_with("dht.interface:"), "{e}");
         // A specific bind address could belong to another interface.
         let e = dht(Some("wg0"), "192.168.1.5:6881")
-            .crawl_interface_on(false)
+            .crawl_interface()
             .unwrap_err();
         assert!(e.to_string().contains("unspecified"), "{e}");
         // Without an interface a specific bind is fine, as before.
-        assert!(
-            dht(None, "192.168.1.5:6881")
-                .crawl_interface_on(false)
-                .is_ok()
-        );
+        assert!(dht(None, "192.168.1.5:6881").crawl_interface().is_ok());
     }
 
     fn no_env(_: &str) -> Option<String> {
