@@ -453,17 +453,15 @@ pub(crate) fn within_path_limits(shape: &filetree::Shape) -> Result<()> {
     Ok(())
 }
 
-/// The `settings` key [`Store::sweep_held_stored`] sets once it has run.
-pub const HELD_SWEEP_KEY: &str = "store.held_sweep";
-
-/// Held hashes [`Store::sweep_held_stored`] reads per transaction.
+/// Held hashes or stored torrents [`Store::sweep_held_stored`] reads per
+/// transaction.
 pub const SWEEP_BATCH: usize = 2_000;
 
-/// The hold tables [`Store::sweep_floor_stored`] walks, besides the
+/// The hold tables [`Store::sweep_held_stored`] walks, besides the
 /// floor-marked lists.
 const SWEPT_TABLES: [&str; 3] = ["cs_hashes", "tombstones", "quarantine"];
 
-/// What [`Store::sweep_floor_stored`] did.
+/// What [`Store::sweep_held_stored`] did.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Swept {
     /// The stored torrents it deleted.
@@ -1207,82 +1205,21 @@ impl Store {
         .collect()
     }
 
-    /// Deletes, once, every stored torrent under a hash that's held (a
-    /// tombstone or a quarantine row), as a hold's own write now does, and
-    /// logs them so the search indexer drops their documents. It walks
-    /// the hold tables in batches of [`SWEEP_BATCH`] hashes, one short
-    /// transaction each, and sets the marker ([`HELD_SWEEP_KEY`]) with the
-    /// last, so it runs to the end once and never again. Returns the
-    /// deleted ids, `None` when it ran before.
-    pub fn sweep_held_stored(&mut self) -> Result<Option<Vec<i64>>> {
-        if self.setting_i64(HELD_SWEEP_KEY)?.is_some() {
-            return Ok(None);
-        }
-        let tables = ["tombstones", "quarantine"];
-        let mut ids = Vec::new();
-        for (t, table) in tables.iter().enumerate() {
-            let mut after: Vec<u8> = Vec::new();
-            loop {
-                // One short transaction per batch of held hashes, in key
-                // order, so the write lock is never held for long.
-                let tx = begin_write(&mut self.conn)?;
-                let held: Vec<Vec<u8>> = tx
-                    .prepare_cached(&format!(
-                        "SELECT hash FROM {table} WHERE hash > ?1 ORDER BY hash LIMIT ?2"
-                    ))?
-                    .query_map(params![after, SWEEP_BATCH as i64], |r| r.get(0))?
-                    .collect::<std::result::Result<_, _>>()?;
-                {
-                    // Cached: the delete carries Insights' trigger.
-                    let mut delete = tx.prepare_cached("DELETE FROM torrents WHERE id = ?1")?;
-                    let mut log =
-                        tx.prepare_cached("INSERT INTO reindex_log (torrent_id) VALUES (?1)")?;
-                    for h in &held {
-                        for id in all_by_hash(&tx, h)? {
-                            // Gone already when another hash found it.
-                            if delete.execute([id])? > 0 {
-                                log.execute([id])?;
-                                ids.push(id);
-                            }
-                        }
-                    }
-                }
-                let last = held.len() < SWEEP_BATCH;
-                if last && t == tables.len() - 1 {
-                    // The marker with the last batch: a stop before it
-                    // runs the sweep again, which deletes nothing twice.
-                    tx.execute(
-                        "INSERT INTO settings (key, value) VALUES (?1, 1)
-                         ON CONFLICT (key) DO UPDATE SET value = excluded.value",
-                        [HELD_SWEEP_KEY],
-                    )?;
-                }
-                tx.commit()?;
-                match held.last() {
-                    Some(h) if !last => after.clone_from(h),
-                    _ => break,
-                }
-            }
-        }
-        if !ids.is_empty() {
-            self.scrub_wal();
-        }
-        Ok(Some(ids))
-    }
-
     /// Deletes every stored torrent under a hash that's held, as each
     /// hold's own write does, and logs them for the search indexer: the
     /// floor's hashes (`cs_hashes`, and what the floor-marked lists that
     /// are on hold, pending removals included), tombstones and quarantine.
     /// It runs on every start, before anything is served (a supervisor
-    /// restore can bring back rows the deletions journal removed), so it
-    /// deletes nothing twice and needs no marker.
+    /// restore can bring back rows the deletions journal removed): each
+    /// call walks again and deletes whatever it finds stored under a held
+    /// hash, which is nothing the call before deleted, and keeps no
+    /// marker.
     ///
     /// It walks whichever side is smaller: the held hashes in key order,
     /// or the stored torrents in id order (by [`Store::torrent_bound`]),
     /// in batches of [`SWEEP_BATCH`], one short transaction each. Returns
     /// the deleted ids and which side it walked.
-    pub fn sweep_floor_stored(&mut self) -> Result<Swept> {
+    pub fn sweep_held_stored(&mut self) -> Result<Swept> {
         let lists = floor::list_hashes(&self.conn)?;
         let mut held = lists.len() as u64;
         for table in SWEPT_TABLES {

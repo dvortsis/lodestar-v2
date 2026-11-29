@@ -768,7 +768,7 @@ mod cost {
         );
         assert!(by_hash.is_empty());
         let t = Instant::now();
-        let swept = store.sweep_floor_stored().unwrap();
+        let swept = store.sweep_held_stored().unwrap();
         println!(
             "chosen ({}): {:.2} s",
             if swept.by_torrent {

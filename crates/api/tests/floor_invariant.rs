@@ -213,7 +213,7 @@ impl World {
         let file = self.file.clone();
         let store = self.store();
         store.sync_floor_file("blocklist.txt", &file, T).unwrap();
-        store.sweep_floor_stored().unwrap();
+        store.sweep_held_stored().unwrap();
         let filter = engine();
         load_filter(&filter, &StoreFilter::read(store).unwrap());
         lodestar_filter::lists::apply(store, &filter, &Default::default()).unwrap();

@@ -346,17 +346,17 @@ fn the_start_up_sweep_runs_every_start_from_either_side() {
         for i in 0..extra {
             stored(&s, [100 + i; 20], None);
         }
-        let swept = s.sweep_floor_stored().unwrap();
+        let swept = s.sweep_held_stored().unwrap();
         assert_eq!(swept.by_torrent, extra == 0, "{extra}");
         let mut deleted = swept.deleted;
         deleted.sort();
         assert_eq!(deleted, held);
         assert!(is_stored(&s, free));
         // The next start finds nothing more...
-        assert!(s.sweep_floor_stored().unwrap().deleted.is_empty());
+        assert!(s.sweep_held_stored().unwrap().deleted.is_empty());
         // ...until a copy brings one back.
         let back = stored(&s, [3; 20], None);
-        assert_eq!(s.sweep_floor_stored().unwrap().deleted, [back]);
+        assert_eq!(s.sweep_held_stored().unwrap().deleted, [back]);
     }
 }
 

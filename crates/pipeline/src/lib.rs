@@ -1573,7 +1573,7 @@ fn prepare(
     // store, and before the API serves anything (it starts after the
     // pipeline). A supervisor restore can bring back rows the deletions
     // journal removed.
-    store.sweep_floor_stored()?;
+    store.sweep_held_stored()?;
     // Imports with incomplete file lists get their info dicts fetched, if
     // there's a peer finder to find them peers. Public ones only:
     // `partial_hashes` never returns a key with a `flags::PRIVACY` bit
