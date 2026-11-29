@@ -1441,7 +1441,7 @@ conditions:
   owner-s5-settings:
     met: false
     who: you
-    label: You confirm the repository settings M8-SEC-5 could not check from the repository (the runner gives you the list directly)
+    label: You answer the items the runner gives you directly for M8-SEC-5's CI fixes
     note: 'M8-SEC-5 (#1208); queue item 61'
 roadmap:
   steps:
@@ -2239,7 +2239,7 @@ owner_queue:
   when: Any time
 - n: 61
   type: decision
-  action: Confirm the repository settings M8-SEC-5 could not check from the repository. The runner gives you the list directly; nothing about them goes in the repository
+  action: Answer the items the runner gives you directly for M8-SEC-5's CI fixes. Nothing about them goes in the repository
   unblocks: X-sec-S5-05-07 and X-sec-S5-08-09
   when: Before those two slices launch
 gates:
