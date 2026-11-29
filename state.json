@@ -11168,7 +11168,7 @@
     }
   ],
   "slots": {
-    "updated": "2026-11-29T17:59Z",
+    "updated": "2026-11-29T18:23Z",
     "items": [
       {
         "slot": 1,
@@ -11182,10 +11182,9 @@
       {
         "slot": 2,
         "slice": "X-sec-S5-03-10",
-        "role": "held fix",
-        "agent": "session_01MMjhnAVisc2A76Zx6nmJdc",
-        "session": "session_01MMjhn8qHJbZ2Vg2AfQhkFF",
-        "doing": "launching; step 0 plan",
+        "role": "build",
+        "agent": "claude",
+        "doing": "building; held fix",
         "since": "2026-11-29T17:47Z"
       },
       {
@@ -11218,11 +11217,10 @@
       {
         "slot": 6,
         "slice": "X-filter03-fix-c",
-        "role": "held fix",
-        "agent": "session_01MMjhnCsqCKhhRiL71CE9CE",
-        "doing": "launching; step 0 plan",
-        "since": "2026-11-29T17:59Z",
-        "session": "session_01MMjhn9iBSpYZefFjiahJsc"
+        "role": "build",
+        "agent": "claude",
+        "doing": "building; held fix",
+        "since": "2026-11-29T17:59Z"
       }
     ],
     "compacted": "2026-11-15T05:18Z: owner asked (via the dashboard session) to reorganize; 26 archived/retired/idle rows dropped, active rows renumbered 1-4 (old 7->1, 15->2, 30->3, 32->4). Cloud-testing and the Fable slot are tracked in `extra`, not here (slices.yaml limits.extra_shared).",
