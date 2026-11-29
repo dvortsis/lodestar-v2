@@ -993,7 +993,7 @@ placement:
   - X-filter01-fix
   - X-filter01-rejudge
   - X-filter03-fix
-  - X-filter03-lists
+  - X-filter03-fix-b
   - X-filter03-leftovers
   - X-sec-S8-28
   - X-sec-S8-29-31
@@ -1957,7 +1957,7 @@ roadmap:
     - X-fixed-sleep-asserts
     - X-filter01-fix
     - X-filter03-fix
-    - X-filter03-lists
+    - X-filter03-fix-b
     - X-filter03-leftovers
     - X-sec-S8-28
     - X-sec-S8-29-31
@@ -2196,7 +2196,7 @@ owner_queue:
   when: Any time; the advisories before the fixes ship
 - n: 55
   type: question
-  action: 'Decide S8-37, S8-39 and S8-41 (important; surfaces store, content safety and packaging). Each touches a number or default you set, so the runner and the sessions don''t decide them. The runner gives you each one''s detail and its recommendation directly'
+  action: 'Decide S8-37, S8-39 and S8-41 (important; surfaces store, content safety and packaging). M8-SEC-8 left each of them to you. The runner gives you each one''s detail and its recommendation directly'
   unblocks: X-sec-S8-37, X-sec-S8-39 and X-sec-S8-41, which the 1.0 cut needs
   when: Before the 1.0 cut
 - n: 56
@@ -2206,17 +2206,17 @@ owner_queue:
   when: Before X-filter03-leftovers starts
 - n: 57
   type: question
-  action: 'May the runner take a third build slot from Duet''s four (so 3 and 3) while the held security fixes last? Their detail goes to a session by message only, and only the runner''s sessions get it, so they run in the runner''s two slots. Those now hold the held filter fixes plus 11 new fix slices from the store and host review, many of them in a row. The runner recommends yes, until the held fixes are merged'
-  unblocks: 'Time on the 1.0 cut. By the runner''s estimate the held fixes are about 23 slices, most of them in a row: about 2.5 days in two slots (5 in the slow case, close to the 2026-12-05 cut estimate), or about 1.7 days in three (3.3 in the slow case)'
+  action: 'May the runner take a third build slot from Duet''s four (so 3 and 3) while the held security fixes last? Their detail goes to a session by message only, and only the runner''s sessions get it, so they run in the runner''s two slots. Those now hold the held Track Q fixes, plus 9 new fix slices from the store and host review and the FILTER-03 fix''s 2 new parts, many of them in a row. The runner recommends yes, until the held fixes are merged'
+  unblocks: 'Time on the 1.0 cut. By the runner''s estimate the held fixes are about 24 slices, most of them in a row: about 2.5 days in two slots (5 in the slow case, close to the 2026-12-05 cut estimate), or about 1.7 days in three (3.3 in the slow case)'
   when: Any time; the sooner, the more it saves
 - n: 58
   type: review
-  action: 'Runner calls since r25 you may want to veto (§2.19; "Flags for the owner" in docs/decisions/2026-11-29-runner-records-r26.md): X-filter03-fix started before X-flake-adult-visibility merged; its split into two parts; a change to when one of its checks runs (held); the order of the new security fixes; X-vpn-bind-win''s family check reverted to the address''s'
+  action: 'Runner calls since r25 you may want to veto (§2.19; "Flags for the owner" in docs/decisions/2026-11-29-runner-records-r26.md): X-filter03-fix started before X-flake-adult-visibility merged; its split into two parts; two held step-0 rulings; the order of the new security fixes; X-vpn-bind-win''s family check reverted to the address''s'
   unblocks: Nothing; these go ahead unless you object
   when: Any time
 - n: 59
   type: question
-  action: 'May X-sec-S8-32 add a small Windows-only unsafe exception (S8-32 is held; blocking, surface Windows host)? Like §2.35 and §2.90, it would be a few small blocks with SAFETY comments, a fresh review and a /security-review. The runner gives you the code, its review and the alternative directly. The alternative needs no unsafe, but leaves part of the finding open'
+  action: 'A decision on the fix for S8-32 (held; blocking, surface Windows host). The runner gives you the detail, its recommendation and the alternative directly'
   unblocks: X-sec-S8-32, which the 1.0 cut needs. The slice builds locally but isn't pushed until you answer
   when: As soon as you can; the runner brings you the code first
 
@@ -2460,7 +2460,7 @@ notes:
       controls and the Internet Archive reader are next. Your answers on terms of service, private sources, caches and
       the Sukebei feed are recorded, so the main plug-in can start once its foundations land.
   - label: Estimates
-    text: 'As of 2026-11-29T00:20Z, from the runner''s 6-hourly review (runner-state tools/estimate.py). They use how long planned slices actually took from launch to merge over the last 14 days, six build slots (two the runner''s, four Duet''s, §2.94), and the live crawls and soaks at their fixed lengths. The crawler at 100 a minute (the v0.6 gate): likely 2026-12-05. 1.0 feature-complete (release/v1.0 cut): likely 2026-12-05, 2026-12-06 in the slow case. 1.0 ready to tag: likely 2026-12-08, in both cases. The crawler chain sets the tag date: round 1 (the rehearsal, then two days), the change of defaults and its two-day acceptance, the v0.6 gate, then the 1.0 cut and the side-by-side bitmagnet run on the release candidate. The longest build chain is the held filter fixes (nine steps, from X-filter03-fix to the 1.0 cut), so the runner starts it in its next free slot. The CI queue (about 50 min at the 90th percentile, from the fuzz jobs) is being cut by X-ci-fuzz-pack. They assume each of your steps is on time: the rehearsal label check (item 49), tagging the release candidate, the manual installs on it, the benchmark runner (item 52) and the soak hosts. The biggest risk: if no round-1 candidate qualifies, round 2 needs your yes and adds about 4 days or more. Since then (2026-11-29T04:40Z): the store and host security review (M8-SEC-8) found 15 held findings, and FILTER-03''s fix split in two. That adds about 13 held fix slices, which run only in the runner''s two slots. The runner''s count is about 23 held slices, most of them in a row: about 2.5 days, or 5 in the slow case, which brings the slow-case 1.0 cut close to 2026-12-05 (queue item 57 asks for a third slot). The next 6-hourly review refreshes these figures.'
+    text: 'As of 2026-11-29T00:20Z, from the runner''s 6-hourly review (runner-state tools/estimate.py). They use how long planned slices actually took from launch to merge over the last 14 days, six build slots (two the runner''s, four Duet''s, §2.94), and the live crawls and soaks at their fixed lengths. The crawler at 100 a minute (the v0.6 gate): likely 2026-12-05. 1.0 feature-complete (release/v1.0 cut): likely 2026-12-05, 2026-12-06 in the slow case. 1.0 ready to tag: likely 2026-12-08, in both cases. The crawler chain sets the tag date: round 1 (the rehearsal, then two days), the change of defaults and its two-day acceptance, the v0.6 gate, then the 1.0 cut and the side-by-side bitmagnet run on the release candidate. The longest build chain is the held filter fixes (nine steps, from X-filter03-fix to the 1.0 cut), so the runner starts it in its next free slot. The CI queue (about 50 min at the 90th percentile, from the fuzz jobs) is being cut by X-ci-fuzz-pack. They assume each of your steps is on time: the rehearsal label check (item 49), tagging the release candidate, the manual installs on it, the benchmark runner (item 52) and the soak hosts. The biggest risk: if no round-1 candidate qualifies, round 2 needs your yes and adds about 4 days or more. Since then (2026-11-29T04:40Z): the store and host security review (M8-SEC-8) found 15 held findings, and FILTER-03''s fix split in two. That adds 11 held fix slices, which run only in the runner''s two slots. With Track Q''s 13 still open, the runner''s count is 24 held slices, most of them in a row: about 2.5 days, or 5 in the slow case, which brings the slow-case 1.0 cut close to 2026-12-05 (queue item 57 asks for a third slot). The next 6-hourly review refreshes these figures.'
   - label: Six build sessions and two test sessions
     text: 'By your yes of 2026-11-28 (§2.91), six build sessions run at once, up from D6''s four (§2.85), with the two test sessions beside them, filled only when ready work fits the plan. The two extra slots take low-risk work first, and the runner steps back if CI queues grow. A review runs every 6 h to keep throughput up without lowering the bar, and updates this page''s plan and estimates (§2.92). The runner approves best-practice UX and performance decisions itself, flagged to you (§2.19, §2.26). By your split of 2026-11-28T21:44Z (§2.94), Claude Duet runs four of the six and the runner two, as the runner''s slices finish; the runner still reviews and merges every PR. The runner keeps the current list in its state file, shown on the slots view.'
   you:
