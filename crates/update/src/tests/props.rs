@@ -149,3 +149,43 @@ fn states() -> impl Strategy<Value = TrustState> {
         s
     })
 }
+
+/// Distinct valid keys, as `trust.json` stores revocations.
+fn revoked_keys(from: u8, n: usize) -> Vec<String> {
+    (0..n)
+        .map(|i| {
+            TestKey::new(from.wrapping_add(i as u8))
+                .public()
+                .to_base64()
+        })
+        .collect()
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(64))]
+
+    /// However many revocations two states carry, a merge or an advance
+    /// never writes more than `MAX_REVOKED`, what it writes loads,
+    /// and the newer state's list is kept whole.
+    #[test]
+    fn merged_revocations_stay_loadable(
+        old_n in 0usize..=crate::trust::MAX_REVOKED,
+        new_n in 0usize..=crate::trust::MAX_REVOKED,
+        overlap in 0usize..40,
+    ) {
+        let emb = embedded();
+        let old = TrustState { revoked: revoked_keys(10, old_n), ..TrustState::default() };
+        let new_from = 10u8.wrapping_add(old_n.saturating_sub(overlap) as u8);
+        let new = TrustState { revoked: revoked_keys(new_from, new_n), ..TrustState::default() };
+        let merged = TrustState::merge(&old, new.clone());
+        prop_assert!(merged.revoked.len() <= crate::trust::MAX_REVOKED);
+        for k in &new.revoked {
+            prop_assert!(merged.revoked.contains(k));
+        }
+        let loaded = TrustState::load(&merged.to_bytes().unwrap(), &emb);
+        prop_assert!(loaded.is_ok());
+        let advanced = old.advance(&loaded.unwrap().chain(&emb).unwrap());
+        prop_assert!(advanced.revoked.len() <= crate::trust::MAX_REVOKED);
+        prop_assert!(TrustState::load(&advanced.to_bytes().unwrap(), &emb).is_ok());
+    }
+}

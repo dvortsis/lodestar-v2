@@ -79,12 +79,59 @@ pub fn build_version() -> Version {
         .unwrap_or_else(|| Version::new(0, 0, 0))
 }
 
+/// When this build was made (`LODESTAR_BUILD_DATE`: the commit's time or
+/// `SOURCE_DATE_EPOCH`, never the time of the build); 0 when unknown.
+pub fn build_date() -> u64 {
+    env!("LODESTAR_BUILD_DATE").parse().unwrap_or(0)
+}
+
+/// This build's embedded keys, made at [`build_date`].
+pub fn built_root() -> Result<lodestar_update::Embedded, lodestar_update::Error> {
+    Ok(lodestar_update::Embedded::builtin()?.built_at(build_date()))
+}
+
+/// Whether a build on channel `build` (`LODESTAR_BUILD_CHANNEL`) is
+/// listed by `channel`'s manifests: stable releases are published to
+/// Stable and Beta, beta and nightly builds to their own channel only.
+pub fn listed_by(build: &str, channel: lodestar_update::Channel) -> bool {
+    use lodestar_update::Channel;
+    matches!(
+        (build, channel),
+        ("stable", Channel::Stable | Channel::Beta)
+            | ("beta", Channel::Beta)
+            | ("nightly", Channel::Nightly)
+    )
+}
+
+/// `embedded` for a check of `channel`: its build time counts only where
+/// that channel's manifests list this build (a build on another channel
+/// may be newer than every one of them).
+pub fn floor_for(
+    embedded: lodestar_update::Embedded,
+    channel: lodestar_update::Channel,
+) -> lodestar_update::Embedded {
+    floor_for_build(env!("LODESTAR_BUILD_CHANNEL"), embedded, channel)
+}
+
+/// [`floor_for`] for a build on channel `build`.
+pub fn floor_for_build(
+    build: &str,
+    embedded: lodestar_update::Embedded,
+    channel: lodestar_update::Channel,
+) -> lodestar_update::Embedded {
+    if listed_by(build, channel) {
+        embedded
+    } else {
+        embedded.built_at(0)
+    }
+}
+
 /// The keys overlays are verified with: the embedded ones, or the
 /// debug-only test root.
 #[cfg(unix)]
 pub fn trust_root() -> Result<Embedded, lodestar_update::Error> {
     let Some(t) = testing::trust_root() else {
-        return Embedded::builtin();
+        return built_root();
     };
     let key = |k: &Option<String>| k.as_deref().map(PublicKey::from_base64).transpose();
     Ok(Embedded {
@@ -93,6 +140,7 @@ pub fn trust_root() -> Result<Embedded, lodestar_update::Error> {
         nightly: key(&t.nightly)?,
         freshness: key(&t.freshness)?,
         statements: t.statements.clone(),
+        built: t.built,
     })
 }
 
@@ -205,6 +253,15 @@ pub fn start(
                 .unwrap_or_else(build_version),
             supervised: child.is_some_and(|c| c.supervised),
             notices: hint.map(|h| h.notices.clone()).unwrap_or_default(),
+            // Only from the supervisor named in the hint.
+            image_schema: hint
+                .filter(|_| child.is_some_and(|c| c.supervised))
+                .and_then(|h| {
+                    control::image_schema(
+                        std::env::var(control::SCHEMA_ENV).ok().as_deref(),
+                        &h.run_id,
+                    )
+                }),
             repository: env!("CARGO_PKG_REPOSITORY").to_string(),
             db: config.db_path(),
             dev: crate::system::info::channel() == lodestar_api::system::Channel::Dev,
@@ -225,5 +282,38 @@ pub fn start(
             row: Some(row),
             task: Some((stop, task)),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use lodestar_update::Channel;
+
+    use super::*;
+
+    /// A stable build is listed by Stable and Beta, a beta or nightly
+    /// build by its own channel, a development build by none; only there
+    /// does its build time count.
+    #[test]
+    fn a_build_time_counts_only_where_its_channel_lists_it() {
+        let listed = |b| {
+            Channel::ALL
+                .into_iter()
+                .filter(|c| listed_by(b, *c))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(listed("stable"), [Channel::Stable, Channel::Beta]);
+        assert_eq!(listed("beta"), [Channel::Beta]);
+        assert_eq!(listed("nightly"), [Channel::Nightly]);
+        assert!(listed("dev").is_empty());
+        let e = lodestar_update::testing::TestTrust::default()
+            .embedded(vec![])
+            .built_at(100);
+        let kept = Channel::ALL
+            .into_iter()
+            .filter(|c| floor_for(e.clone(), *c).built == 100)
+            .collect::<Vec<_>>();
+        let build = env!("LODESTAR_BUILD_CHANNEL");
+        assert_eq!(kept, listed(build));
     }
 }

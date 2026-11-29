@@ -19,7 +19,7 @@
 
 use std::fs::File;
 use std::io::Read;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use lodestar_update::semver::Version;
 use lodestar_update::{Overlay, Sha256};
@@ -120,6 +120,69 @@ pub fn verify(bin: &Bin, version: &Version) -> Result<Verified, Refusal> {
     })
 }
 
+/// Whether `overlay`'s signer is revoked: by a statement after this
+/// build's embedded ones (its own), or by the trust state as
+/// [`trust_file::load`](super::trust_file::load) reads it (raised to
+/// the embedded and overlay statements). Reading it never writes it.
+pub fn signer_revoked(bin: &Bin, overlay: &Overlay) -> bool {
+    match super::trust_root() {
+        Ok(embedded) => signer_revoked_with(bin, overlay, &embedded),
+        Err(_) => overlay.revoked_later,
+    }
+}
+
+/// [`signer_revoked`] from `embedded`.
+pub fn signer_revoked_with(
+    bin: &Bin,
+    overlay: &Overlay,
+    embedded: &lodestar_update::Embedded,
+) -> bool {
+    if overlay.revoked_later {
+        return true;
+    }
+    let loaded = super::trust_file::load(bin.dir(), embedded, std::slice::from_ref(&overlay.mark));
+    let state = loaded.state();
+    match state.chain(embedded) {
+        Ok(chain) => state.revokes_in(&chain, &overlay.signer),
+        // A state whose chain can't be rebuilt (`load` returns one that
+        // can): its list alone, which can only refuse more.
+        Err(_) => state.revokes(&overlay.signer),
+    }
+}
+
+/// Whether the store at `db` is at a schema an image opening up to
+/// `image_schema` opens: no store, or one whose schema reads at or below
+/// it. Unknown (`None`) or unreadable is `false`.
+pub fn store_fits(db: &Path, image_schema: Option<i64>) -> bool {
+    let Some(image) = image_schema else {
+        return false;
+    };
+    match super::journal::store_schema(db) {
+        Ok(None) => true,
+        Ok(Some(schema)) => schema <= image,
+        Err(_) => false,
+    }
+}
+
+/// The version updates are compared from ([`super::policy::baseline`]):
+/// `running`, unless it's an overlay whose signer is revoked and the store
+/// fits the image (opening up to `image_schema`); then the image.
+pub fn compared_from(
+    db: &Path,
+    running: &Version,
+    image: &Version,
+    revoked: bool,
+    image_schema: Option<i64>,
+) -> Version {
+    let revoked = revoked && running != image;
+    super::policy::baseline(
+        running,
+        revoked,
+        image,
+        revoked && store_fits(db, image_schema),
+    )
+}
+
 /// The largest binary read: anything past a release artifact's limit is
 /// refused before it's hashed or copied (smaller under the debug-only
 /// `max_binary` override).
@@ -216,6 +279,103 @@ fn program(_file: &File, path: PathBuf) -> PathBuf {
 mod tests {
     use super::*;
     use std::io::{Error, ErrorKind};
+
+    use lodestar_update::testing::{TestKey, TestTrust, statement};
+    use lodestar_update::trust::OverlayMark;
+    use lodestar_update::{Channel, Role, TrustState};
+
+    fn overlay_by(key: &TestKey, version: &str) -> Overlay {
+        Overlay {
+            version: Version::parse(version).unwrap(),
+            channel: Channel::Stable,
+            signer: key.public(),
+            revoked_later: false,
+            withdrawn: false,
+            migrates: false,
+            mark: OverlayMark {
+                channel: Channel::Stable,
+                timestamp: 1,
+                sha256: Sha256::of(b"manifest"),
+                statements: vec![],
+                signer: key.public(),
+            },
+        }
+    }
+
+    /// A signer the trust state revokes counts as revoked; the current
+    /// key, or no `trust.json`, doesn't; reading never writes it.
+    #[test]
+    fn the_trust_state_revokes_a_running_overlays_signer() {
+        let dir = tempfile::tempdir().unwrap();
+        let bin = Bin::open(dir.path()).unwrap();
+        let t = TestTrust::default();
+        let emb = t.embedded(vec![]);
+        let old = overlay_by(&t.release, "0.9.0");
+        assert!(!signer_revoked_with(&bin, &old, &emb));
+        assert!(!bin.dir().join(super::super::trust_file::FILE).exists());
+
+        let k5 = TestKey::new(5);
+        let rot = statement(&t.recovery, 1, Role::Release, &k5.public(), 1);
+        let state = TrustState::rebuild(&t.embedded(vec![rot]), &[]).unwrap();
+        let file = bin.dir().join(super::super::trust_file::FILE);
+        std::fs::write(&file, state.to_bytes().unwrap()).unwrap();
+        let before = std::fs::read(&file).unwrap();
+        assert!(signer_revoked_with(&bin, &old, &emb));
+        assert!(!signer_revoked_with(&bin, &overlay_by(&k5, "0.9.1"), &emb));
+        assert_eq!(std::fs::read(&file).unwrap(), before);
+
+        let later = Overlay {
+            revoked_later: true,
+            ..overlay_by(&k5, "0.9.1")
+        };
+        assert!(signer_revoked_with(&bin, &later, &emb));
+
+        // A `trust.json` listing the current key revokes nothing.
+        let listed = TrustState {
+            revoked: vec![t.release.public().to_base64()],
+            ..TrustState::default()
+        };
+        std::fs::write(&file, listed.to_bytes().unwrap()).unwrap();
+        assert!(!signer_revoked_with(&bin, &old, &emb));
+    }
+
+    /// Updates are compared from the running version unless its signer is
+    /// revoked and the store is at a schema the image opens; a store
+    /// newer than that, one that can't be read, or an image that doesn't
+    /// say what it opens keeps the running version.
+    #[test]
+    fn a_revoked_overlay_is_compared_from_the_image_only_when_the_store_fits() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("lodestar.db");
+        let v = |s: &str| Version::parse(s).unwrap();
+        let (running, image) = (v("0.9.0"), v("0.5.0"));
+        // No store yet: it fits.
+        assert_eq!(compared_from(&db, &running, &image, true, Some(1)), image);
+        drop(lodestar_store::Store::open(&db, lodestar_store::StoreConfig::default()).unwrap());
+        let latest = lodestar_store::latest_schema_version();
+        assert_eq!(
+            compared_from(&db, &running, &image, false, Some(latest)),
+            running
+        );
+        assert_eq!(
+            compared_from(&db, &running, &image, true, Some(latest)),
+            image
+        );
+        assert_eq!(
+            compared_from(&db, &running, &image, true, Some(latest - 1)),
+            running
+        );
+        assert_eq!(compared_from(&db, &running, &image, true, None), running);
+        assert_eq!(
+            compared_from(&db, &image, &image, true, Some(latest)),
+            image
+        );
+        std::fs::write(&db, b"not a store").unwrap();
+        assert_eq!(
+            compared_from(&db, &running, &image, true, Some(latest)),
+            running
+        );
+    }
 
     /// What can't change by itself sets the overlay aside; what may pass
     /// keeps it.

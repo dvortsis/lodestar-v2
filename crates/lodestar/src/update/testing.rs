@@ -54,6 +54,9 @@ pub struct TrustRoot {
     /// Key statements this "build" embeds.
     #[serde(default)]
     pub statements: Vec<lodestar_update::SignedStatement>,
+    /// When this "build" was made (0, the default, is unknown).
+    #[serde(default)]
+    pub built: u64,
 }
 
 /// Read only by the debug build's `get`; release builds ignore it.

@@ -178,11 +178,60 @@ impl State {
 /// Fails a step of a durable write (tests); passes every step otherwise.
 type Fault = Box<dyn Fn(Step) -> io::Result<()> + Send + Sync>;
 
+/// Whether `running` (an overlay; `None` for the image) is among the
+/// `verified` overlays and its signer is revoked, by the supervisor's own
+/// test ([`super::overlay::signer_revoked_with`]) on the trust state in
+/// `bin` as it stands.
+fn running_revoked(
+    bin: &Bin,
+    verified: &[lodestar_update::Overlay],
+    running: Option<&Version>,
+    embedded: &lodestar_update::Embedded,
+) -> bool {
+    running.is_some_and(|r| {
+        verified
+            .iter()
+            .find(|o| o.version == *r)
+            .is_some_and(|o| super::overlay::signer_revoked_with(bin, o, embedded))
+    })
+}
+
 /// What tests replace: the clock, the keys and the durable writes' faults.
 struct Seams {
     clock: Box<dyn Fn() -> i64 + Send + Sync>,
     keys: Box<dyn Fn() -> Result<lodestar_update::Embedded, lodestar_update::Error> + Send + Sync>,
     fault: Fault,
+    overlays: Overlays,
+}
+
+/// The installed overlays that verify, as the supervisor verifies them.
+type Overlays = Arc<dyn Fn(&Bin) -> Vec<lodestar_update::Overlay> + Send + Sync>;
+
+/// [`Overlays`] for this build: each overlay in `bin` through
+/// [`super::overlay::verify`].
+fn installed_overlays(bin: &Bin) -> Vec<lodestar_update::Overlay> {
+    bin.overlays_skipping(|e| {
+        log_event!(
+            UPDATE_OVERLAY_UNREADABLE,
+            error = lodestar_log::Error::io(e)
+        );
+    })
+    .unwrap_or_default()
+    .iter()
+    .filter_map(|v| super::overlay::verify(bin, v).ok())
+    .map(|v| v.overlay)
+    .collect()
+}
+
+/// What [`Engine::verify`] found.
+struct Verified {
+    checked: Result<Checked, lodestar_update::Error>,
+    /// `trust.json` doesn't verify.
+    damaged: bool,
+    /// The trust state revokes the running overlay's signer.
+    revoked: bool,
+    /// The store is at a schema the image opens ([`super::overlay::store_fits`]).
+    store_fits: bool,
 }
 
 /// Why a durable write didn't happen.
@@ -207,6 +256,9 @@ pub struct Context {
     pub supervised: bool,
     /// The hint's notices (`bad_overlay`, `revoked_key`, …).
     pub notices: Vec<String>,
+    /// The newest store schema the image opens (the hint's); `None` when
+    /// it doesn't say.
+    pub image_schema: Option<i64>,
     /// `CARGO_PKG_REPOSITORY`.
     pub repository: String,
     /// The store, whose size a release that migrates needs free again
@@ -316,6 +368,7 @@ struct Inner {
     rollback_kept: super::rollback_cache::Cache,
     /// The keys checks verify with (the embedded ones, or tests').
     keys: Box<dyn Fn() -> Result<lodestar_update::Embedded, lodestar_update::Error> + Send + Sync>,
+    overlays: Overlays,
     /// The service's stop, once `spawn` has it: an install under way
     /// looks at it just before the switch (X-upd-stop-races).
     stop: Mutex<Option<watch::Receiver<bool>>>,
@@ -340,6 +393,12 @@ struct Found {
     envelope: Option<Arc<Vec<u8>>>,
     notices: Vec<String>,
     trust_damaged: bool,
+    /// The trust state at the last check revokes the running overlay's
+    /// signer.
+    running_revoked: bool,
+    /// The store, as the last check read it, is at a schema the image
+    /// opens ([`super::overlay::store_fits`]).
+    store_fits: bool,
 }
 
 impl Engine {
@@ -364,6 +423,7 @@ impl Engine {
                 clock: Box::new(unix_now),
                 keys: Box::new(super::trust_root),
                 fault: Box::new(|_| Ok(())),
+                overlays: Arc::new(installed_overlays),
             },
             installer,
         )
@@ -375,7 +435,12 @@ impl Engine {
         publish: Publish,
         fetch: Arc<dyn Fetch>,
         zone: (jiff::tz::TimeZone, String),
-        Seams { clock, keys, fault }: Seams,
+        Seams {
+            clock,
+            keys,
+            fault,
+            overlays,
+        }: Seams,
         installer: Installer,
     ) -> Engine {
         let bin = Bin::open(&ctx.data_dir).ok();
@@ -419,6 +484,7 @@ impl Engine {
                 wake: tokio::sync::Notify::new(),
                 rollback_kept: Default::default(),
                 keys,
+                overlays,
                 stop: Mutex::new(None),
             }),
         }
@@ -748,9 +814,16 @@ impl Engine {
             return Ok(());
         };
         let body = Arc::new(body);
-        let (checked, damaged) = self.verify(&bin, channel, body.clone(), true).await?;
+        let Verified {
+            checked,
+            damaged,
+            revoked,
+            store_fits,
+        } = self.verify(&bin, channel, body.clone(), true).await?;
         let mut f = lock(&self.inner.found);
         f.trust_damaged = damaged;
+        f.running_revoked = revoked;
+        f.store_fits = store_fits;
         match checked {
             Ok(c) => {
                 f.notices = c.notices.iter().map(|n| n.code().to_string()).collect();
@@ -771,17 +844,23 @@ impl Engine {
 
     /// Verifies `body` against `trust.json` as it is now, raised to the
     /// floor; `save` writes the next trust state (forward-only). Also the
-    /// damaged flag.
+    /// damaged flag, and whether that trust state revokes the running
+    /// overlay's signer.
     async fn verify(
         &self,
         bin: &Bin,
         channel: lodestar_update::Channel,
         body: Arc<Vec<u8>>,
         save: bool,
-    ) -> Result<(Result<Checked, lodestar_update::Error>, bool), &'static str> {
+    ) -> Result<Verified, &'static str> {
         let embedded = (self.inner.keys)().map_err(lodestar_update::Error::code)?;
+        let embedded = super::floor_for(embedded, channel);
         let now = (self.inner.clock)();
         let bin = bin.clone();
+        let ctx = &self.inner.ctx;
+        let running = (ctx.running != ctx.image).then(|| ctx.running.clone());
+        let (db, image_schema) = (ctx.db.clone(), ctx.image_schema);
+        let installed = self.inner.overlays.clone();
         tokio::task::spawn_blocking(move || {
             // The floor (§12.2): every installed overlay's statements and
             // marks count whether or not trust.json exists. A mark comes
@@ -790,19 +869,14 @@ impl Engine {
             // can't raise a mark and freeze updates.
             // An overlay whose signer was revoked since, or whose manifest
             // is dated more than a day ahead, gives no mark either.
+            // (`trust_file::load` also drops the mark of a signer the
+            // trust state revokes.)
             let ahead = (now.max(0) as u64).saturating_add(lodestar_update::MAX_AHEAD);
-            let marks: Vec<_> = bin
-                .overlays_skipping(|e| {
-                    log_event!(
-                        UPDATE_OVERLAY_UNREADABLE,
-                        error = lodestar_log::Error::io(e)
-                    );
-                })
-                .unwrap_or_default()
+            let verified = installed(&bin);
+            let marks: Vec<_> = verified
                 .iter()
-                .filter_map(|v| super::overlay::verify(&bin, v).ok())
-                .filter(|v| !v.overlay.revoked_later && v.overlay.mark.timestamp <= ahead)
-                .map(|v| v.overlay.mark)
+                .filter(|o| !o.revoked_later && o.mark.timestamp <= ahead)
+                .map(|o| o.mark.clone())
                 .collect();
             let loaded = trust_file::load(bin.dir(), &embedded, &marks);
             let damaged = loaded.damaged();
@@ -816,7 +890,23 @@ impl Engine {
             if save && let Ok(c) = &checked {
                 let _ = trust_file::save(bin.dir(), &loaded, c.next.clone());
             }
-            (checked, damaged)
+            // For the check (not an install's re-check): the supervisor's
+            // own test on the saved trust state, and the store's schema,
+            // read only for an overlay (the image opens its own store).
+            let (revoked, store_fits) = if save {
+                (
+                    running_revoked(&bin, &verified, running.as_ref(), &embedded),
+                    running.is_some() && super::overlay::store_fits(&db, image_schema),
+                )
+            } else {
+                (false, false)
+            };
+            Verified {
+                checked,
+                damaged,
+                revoked,
+                store_fits,
+            }
         })
         .await
         .map_err(|_| "internal")
@@ -908,7 +998,7 @@ impl Engine {
     /// The policy's plan, given the durable pause and the hold (one
     /// snapshot of them, so a response never mixes two).
     fn plan_with(&self, settings: &Updates, now: i64, pause: (Option<i64>, bool)) -> policy::Plan {
-        self.with_inputs(settings, now, pause, policy::plan)
+        self.with_inputs(settings, now, pause, policy::plan_from)
             .unwrap_or_default()
     }
 
@@ -919,7 +1009,7 @@ impl Engine {
         settings: &Updates,
         now: i64,
         (paused_until, held_in_process): (Option<i64>, bool),
-        f: impl FnOnce(&policy::Inputs<'_>) -> T,
+        f: impl FnOnce(&policy::Inputs<'_>, &Version) -> T,
     ) -> Option<T> {
         let found = lock(&self.inner.found);
         let c = found.checked.as_ref()?;
@@ -932,18 +1022,38 @@ impl Engine {
         let skipped = self.skipped();
         let incapable = self.incapable(settings, found.trust_damaged, skipped.is_some());
         let skipped = skipped.unwrap_or_default();
-        Some(f(&policy::Inputs {
-            settings,
-            releases: &c.manifest.releases,
-            current: current(c, now),
-            running: &self.inner.ctx.running,
-            skipped: &skipped,
-            paused_until,
-            held_in_process,
-            now,
-            window_from: &window_from,
-            incapable,
-        }))
+        let from = self.compared_from(&found);
+        Some(f(
+            &policy::Inputs {
+                settings,
+                releases: &c.manifest.releases,
+                current: current(c, now),
+                running: &self.inner.ctx.running,
+                skipped: &skipped,
+                paused_until,
+                held_in_process,
+                now,
+                window_from: &window_from,
+                incapable,
+            },
+            &from,
+        ))
+    }
+
+    /// The running overlay's signer is revoked: by the supervisor's start
+    /// (its hint) or by the trust state at the last check.
+    fn running_revoked(&self, found: &Found) -> bool {
+        found.running_revoked || self.inner.ctx.notices.iter().any(|n| n == "revoked_key")
+    }
+
+    /// The version candidates are newer than ([`policy::baseline`]): the
+    /// image when the running overlay's signer is revoked and the store
+    /// (as the last check read it) is at a schema the image opens; else
+    /// the running version.
+    fn compared_from(&self, found: &Found) -> Version {
+        let ctx = &self.inner.ctx;
+        let revoked = self.running_revoked(found) && ctx.running != ctx.image;
+        policy::baseline(&ctx.running, revoked, &ctx.image, found.store_fits)
     }
 
     /// Everything `GET /updates` reports.
@@ -968,6 +1078,10 @@ impl Engine {
         });
         let mut notices: Vec<String> = ctx.notices.clone();
         notices.extend(found.notices.iter().cloned());
+        let revoked = self.running_revoked(&found);
+        if revoked {
+            notices.push("revoked_key".into());
+        }
         if found.trust_damaged {
             notices.push(Notice::TrustDamaged.code().to_string());
         }
@@ -1011,7 +1125,7 @@ impl Engine {
                 channel: channel_name(&settings).into(),
                 image_version: (ctx.image != ctx.running).then(|| ctx.image.to_string()),
                 overlay: ctx.image != ctx.running,
-                revoked_key: ctx.notices.iter().any(|n| n == "revoked_key"),
+                revoked_key: revoked,
                 withdrawn: running_release.is_some_and(|r| r.withdrawn),
             },
             capability: Capability {
@@ -1251,8 +1365,8 @@ impl Engine {
                 &settings,
                 now,
                 (view.updater.paused_until, view.held),
-                |i| {
-                    policy::install_now(i, v)?;
+                |i, from| {
+                    policy::install_now_from(i, from, v)?;
                     Ok(i.releases.iter().any(|r| r.version == *v && r.manual_steps))
                 },
             )
@@ -1398,7 +1512,9 @@ impl Engine {
             .clone()
             .ok_or("not_checked")?;
         let channel = self.inner.settings.borrow().channel.update();
-        let (checked, damaged) = self.verify(bin, channel, envelope, false).await?;
+        let Verified {
+            checked, damaged, ..
+        } = self.verify(bin, channel, envelope, false).await?;
         if damaged {
             return Err(Notice::TrustDamaged.code());
         }
@@ -1821,6 +1937,32 @@ mod tests {
         )
     }
 
+    /// The overlays in `bin` that verify with the test keys, as
+    /// [`installed_overlays`] verifies them with the embedded ones.
+    fn test_overlays(bin: &Bin, trust: &TestTrust) -> Vec<lodestar_update::Overlay> {
+        bin.overlays()
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|v| {
+                let dir = bin.overlay(v);
+                let read = |name| std::fs::read(dir.join(name)).ok();
+                let m = read(super::super::overlay::MANIFEST)?;
+                let sig = read(super::super::overlay::SIGNATURE)?;
+                let binary = read(super::super::overlay::BINARY)?;
+                lodestar_update::overlay(
+                    &m,
+                    &String::from_utf8_lossy(&sig),
+                    lodestar_update::Sha256::of(&binary),
+                    binary.len() as u64,
+                    v,
+                    lodestar_update::Target::X86_64LinuxMusl,
+                    &trust.embedded(vec![]),
+                )
+                .ok()
+            })
+            .collect()
+    }
+
     fn env(mode: Mode) -> Env {
         env_in(mode, None)
     }
@@ -1833,6 +1975,16 @@ mod tests {
 
     /// [`env_in`], run under the supervisor or not.
     fn env_with(mode: Mode, data: Option<PathBuf>, supervised: bool) -> Env {
+        env_edit(mode, data, supervised, |_| {})
+    }
+
+    /// [`env_with`], its context edited by `edit`.
+    fn env_edit(
+        mode: Mode,
+        data: Option<PathBuf>,
+        supervised: bool,
+        edit: impl FnOnce(&mut Context),
+    ) -> Env {
         let dir = tempfile::tempdir().unwrap();
         let data = data.unwrap_or_else(|| dir.path().to_path_buf());
         let fake = Arc::new(Fake::default());
@@ -1844,6 +1996,7 @@ mod tests {
         let events = Arc::new(Mutex::new(Vec::new()));
         let sink = events.clone();
         let keys = trust.clone();
+        let overlay_keys = trust.clone();
         let clock = Arc::new(std::sync::atomic::AtomicI64::new(NOW));
         let time = clock.clone();
         let passes: Hook = Arc::new(|_| Ok(()));
@@ -1892,17 +2045,20 @@ mod tests {
             restarting: Box::new(move || restart.load(std::sync::atomic::Ordering::Relaxed)),
             rollback: Box::new(move |lost| lock(&rb).push(lost)),
         };
+        let mut ctx = Context {
+            data_dir: data.clone(),
+            running: Version::new(0, 5, 0),
+            image: Version::new(0, 5, 0),
+            supervised,
+            notices: vec![],
+            image_schema: None,
+            repository: "https://github.com/dvortsis/lodestar-v2".into(),
+            db: dir.path().join("lodestar.db"),
+            dev: false,
+        };
+        edit(&mut ctx);
         let engine = Engine::with(
-            Context {
-                data_dir: data.clone(),
-                running: Version::new(0, 5, 0),
-                image: Version::new(0, 5, 0),
-                supervised,
-                notices: vec![],
-                repository: "https://github.com/dvortsis/lodestar-v2".into(),
-                db: dir.path().join("lodestar.db"),
-                dev: false,
-            },
+            ctx,
             rx,
             Arc::new(move |e| lock(&sink).push(e)),
             fake.clone(),
@@ -1914,6 +2070,7 @@ mod tests {
                     let f = lock(&hook).clone();
                     f(step)
                 }),
+                overlays: Arc::new(move |bin: &Bin| test_overlays(bin, &overlay_keys)),
             },
             installer,
         );
@@ -3070,6 +3227,157 @@ mod tests {
                 assert!(!l.contains(secret), "{secret} in {l}");
             }
         }
+    }
+
+    /// A running overlay whose signer is revoked (here, by the
+    /// supervisor's hint) shows `revoked_key`, and when the store is at a
+    /// schema the image opens, a current release newer than the image is
+    /// offered and Install now takes it. A store newer than the image
+    /// opens, or an image that doesn't say, keeps the running version as
+    /// the baseline: a release that might not open the store is never
+    /// offered.
+    #[tokio::test]
+    async fn a_revoked_running_overlay_is_offered_a_current_release() {
+        let latest = lodestar_store::latest_schema_version();
+        let revoked = |schema: Option<i64>| {
+            move |c: &mut Context| {
+                c.running = Version::new(0, 9, 0);
+                c.notices = vec!["revoked_key".into()];
+                c.image_schema = schema;
+            }
+        };
+        let offered = |e: &Env| {
+            let s = e.engine.status();
+            assert!(s.running.revoked_key);
+            assert!(s.notices.contains(&"revoked_key".to_string()));
+            s.releases
+                .into_iter()
+                .map(|r| r.version)
+                .collect::<Vec<_>>()
+        };
+        let six = Version::new(0, 6, 0);
+
+        let e = env_edit(Mode::Notify, None, true, revoked(Some(latest)));
+        e.serve(NOW - 100, "0.6.0", None);
+        e.engine.run_check().await.unwrap();
+        assert_eq!(offered(&e), ["0.6.0"]);
+        assert!(e.engine.may_install(&six, false).is_ok());
+
+        // Not revoked, the same release isn't a candidate.
+        let e = env_edit(Mode::Notify, None, true, |c| {
+            c.running = Version::new(0, 9, 0);
+            c.image_schema = Some(latest);
+        });
+        e.serve(NOW - 100, "0.6.0", None);
+        e.engine.run_check().await.unwrap();
+        let s = e.engine.status();
+        assert!(!s.running.revoked_key);
+        assert!(s.releases.is_empty(), "{:?}", s.releases);
+        assert_eq!(
+            e.engine.may_install(&six, false),
+            Err(UpdatesError::InstallUnavailable("not_candidate"))
+        );
+
+        // A store at a schema newer than the image opens, or an image that
+        // doesn't say what it opens: nothing below the running version.
+        for schema in [Some(latest - 1), None] {
+            let e = env_edit(Mode::Notify, None, true, revoked(schema));
+            drop(
+                lodestar_store::Store::open(
+                    e.dir.path().join("lodestar.db"),
+                    lodestar_store::StoreConfig::default(),
+                )
+                .unwrap(),
+            );
+            e.serve(NOW - 100, "0.6.0", None);
+            e.engine.run_check().await.unwrap();
+            assert!(offered(&e).is_empty(), "{schema:?}");
+            assert_eq!(
+                e.engine.may_install(&six, false),
+                Err(UpdatesError::InstallUnavailable("not_candidate"))
+            );
+        }
+    }
+
+    /// A check against a `trust.json` that revokes the running overlay's
+    /// signer flags it: the status shows `revoked_key` and offers a current
+    /// release newer than the image for Install now. With the running
+    /// overlay signed by the current key, nothing is flagged.
+    #[tokio::test]
+    async fn a_check_flags_a_running_overlay_the_trust_state_revokes() {
+        use lodestar_update::testing::{TestKey, statement};
+        use lodestar_update::{Role, TrustState};
+        let latest = lodestar_store::latest_schema_version();
+        let k5 = TestKey::new(5);
+        for (signer_is_current, expect) in [(false, true), (true, false)] {
+            let e = env_edit(Mode::Notify, None, true, |c| {
+                c.running = Version::new(0, 9, 0);
+                c.image_schema = Some(latest);
+            });
+            let rotation = statement(&e.trust.recovery, 1, Role::Release, &k5.public(), 1);
+            let bin = Bin::open(&e.data).unwrap();
+            // The running overlay, verified as the supervisor verifies it.
+            let dir = bin.overlay(&Version::new(0, 9, 0));
+            std::fs::create_dir_all(&dir).unwrap();
+            let mut m = manifest(Channel::Stable, (NOW - 1_000) as u64, "0.9.0", BINARY);
+            if signer_is_current {
+                m["statements"] = serde_json::to_value(vec![rotation.clone()]).unwrap();
+            }
+            let body = bytes(&m);
+            let key = if signer_is_current {
+                &k5
+            } else {
+                &e.trust.release
+            };
+            let signed = key.signed(&body);
+            std::fs::write(dir.join(super::super::overlay::MANIFEST), &body).unwrap();
+            std::fs::write(dir.join(super::super::overlay::SIGNATURE), &signed.minisig).unwrap();
+            std::fs::write(dir.join(super::super::overlay::BINARY), BINARY).unwrap();
+            let state = TrustState::rebuild(&e.trust.embedded(vec![rotation]), &[]).unwrap();
+            std::fs::write(bin.dir().join(trust_file::FILE), state.to_bytes().unwrap()).unwrap();
+            e.serve(NOW - 100, "0.6.0", Some(&k5));
+            e.engine.run_check().await.unwrap();
+            let s = e.engine.status();
+            assert_eq!(s.running.revoked_key, expect, "{signer_is_current}");
+            assert_eq!(s.notices.contains(&"revoked_key".to_string()), expect);
+            let offered: Vec<_> = s.releases.iter().map(|r| r.version.clone()).collect();
+            if expect {
+                assert_eq!(offered, ["0.6.0"]);
+                assert!(e.engine.may_install(&Version::new(0, 6, 0), false).is_ok());
+            } else {
+                assert!(offered.is_empty(), "{offered:?}");
+            }
+        }
+    }
+
+    /// From the image as baseline, the upgrade path is judged from the
+    /// running version: a release whose `min_from` the running version
+    /// meets is offered without an upgrade path and Install now takes it.
+    #[tokio::test]
+    async fn a_revoked_running_overlay_reaches_from_its_own_version() {
+        let latest = lodestar_store::latest_schema_version();
+        let e = env_edit(Mode::Notify, None, true, |c| {
+            c.running = Version::new(0, 9, 0);
+            c.notices = vec!["revoked_key".into()];
+            c.image_schema = Some(latest);
+        });
+        e.serve_with(NOW - 100, "0.6.0", None, |m| {
+            let mut one = m["releases"][0].clone();
+            one["version"] = "1.0.0".into();
+            one["min_from"] = "0.8.0".into();
+            m["releases"].as_array_mut().unwrap().push(one);
+        });
+        e.engine.run_check().await.unwrap();
+        let s = e.engine.status();
+        let one = s.releases.iter().find(|r| r.version == "1.0.0").unwrap();
+        assert!(
+            one.blocked_by.iter().all(|b| b.code != "upgrade_path"),
+            "{:?}",
+            one.blocked_by
+        );
+        let old = s.releases.iter().find(|r| r.version == "0.6.0").unwrap();
+        assert!(old.blocked_by.iter().any(|b| b.code == "mode"));
+        assert!(e.engine.may_install(&Version::new(1, 0, 0), false).is_ok());
     }
 
     /// `active` naming the running version, the image before it.

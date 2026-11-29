@@ -488,7 +488,7 @@ impl Notifier {
             (tz, name),
             Seams {
                 clock: Box::new(crate::unix_now),
-                keys: Box::new(Embedded::builtin),
+                keys: Box::new(crate::update::built_root),
                 fault: Box::new(|_| Ok(())),
                 installer: installer(),
                 portable: portable(),
@@ -996,6 +996,7 @@ impl Notifier {
         let envelope = body.clone();
         let (checked, damaged) = blocking(move || {
             // No overlays on Windows: the floor is the embedded statements.
+            let embedded = crate::update::floor_for(embedded, channel);
             let loaded = trust_file::load(bin.dir(), &embedded, &[]);
             let checked = lodestar_update::check(&body, channel, now, &embedded, loaded.state());
             if let Ok(c) = &checked {
