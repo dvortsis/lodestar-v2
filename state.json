@@ -11168,7 +11168,7 @@
     }
   ],
   "slots": {
-    "updated": "2026-11-29T04:43Z",
+    "updated": "2026-11-29T04:56Z",
     "items": [
       {
         "slot": 1,
@@ -11184,7 +11184,7 @@
         "slice": "X-sec-S8-32",
         "role": "build",
         "agent": "claude",
-        "doing": "step 0 answered: design with a Windows-only unsafe exception; builds locally, no push until the owner answers (queue item 59)",
+        "doing": "step 0 answered; builds locally, no push until the owner answers queue item 59",
         "since": "2026-11-29T04:34:15Z",
         "session": "session_01MMjhn8iqqvkGvfFSu3qWLg"
       },
@@ -11220,7 +11220,7 @@
         "slice": "X-filter03-fix",
         "role": "build",
         "agent": "claude",
-        "doing": "step 0 go for Part A (Part B X-filter03-lists follows); building; no edits to #1194's api files until it merges",
+        "doing": "step 0 go for part A (part B is X-filter03-fix-b); building; merges main once #1194 lands",
         "since": "2026-11-29T03:10:34Z",
         "session": "session_01MMjhn9iBSpYZefFjiahJsc"
       }
