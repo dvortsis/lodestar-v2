@@ -1277,7 +1277,6 @@ mod tests {
         let (level, name, value) = unicast_if(true, 0x0102_0304);
         assert_eq!((level, name), (41, 31), "IPPROTO_IPV6, IPV6_UNICAST_IF");
         assert_eq!(value, 0x0102_0304, "host order");
-        assert_eq!(value.to_ne_bytes(), 0x0102_0304u32.to_ne_bytes());
     }
 
     /// The local constants are Winsock's own.
@@ -1366,11 +1365,7 @@ mod tests {
     fn windows_pins_each_family_to_the_interface_index() {
         use std::net::UdpSocket;
         for v6 in [false, true] {
-            let Some(lo) = windows_loopback(v6) else {
-                assert!(!v6, "Windows always lists IPv4 loopback");
-                println!("skipped IPv6: no IPv6 loopback here");
-                continue;
-            };
+            let lo = windows_loopback(v6).expect("Windows lists loopback for both families");
             let (ip, index) = (lo.addrs[0], lo.index.unwrap());
             let guard = Guard::with_probe(Interface::parse("Loopback").unwrap(), move |_| {
                 Ok(lo.clone())
@@ -1401,17 +1396,51 @@ mod tests {
         }
     }
 
+    /// Windows: a TCP socket, as peer-wire dials, pinned to loopback's
+    /// index: the option is set on a stream socket too, and the pinned
+    /// socket connects to a loopback server within 10 s.
+    #[cfg(windows)]
+    #[test]
+    fn windows_pins_a_tcp_dial_to_the_interface_index() {
+        use std::net::TcpListener;
+        for v6 in [false, true] {
+            let lo = windows_loopback(v6).expect("Windows lists loopback for both families");
+            let (ip, index) = (lo.addrs[0], lo.index.unwrap());
+            let guard = Guard::with_probe(Interface::parse("Loopback").unwrap(), move |_| {
+                Ok(lo.clone())
+            });
+            let server = TcpListener::bind(SocketAddr::new(ip, 0)).unwrap();
+            let domain = if v6 {
+                socket2::Domain::IPV6
+            } else {
+                socket2::Domain::IPV4
+            };
+            let socket = Socket::new(domain, socket2::Type::STREAM, None).unwrap();
+            let any: SocketAddr = if v6 { "[::]:0" } else { "0.0.0.0:0" }.parse().unwrap();
+            let bind = guard.pin(&socket, any).unwrap();
+            assert_eq!(bind.ip(), ip, "binds the interface's own address");
+            socket.bind(&bind.into()).unwrap();
+            socket
+                .connect_timeout(
+                    &server.local_addr().unwrap().into(),
+                    Duration::from_secs(10),
+                )
+                .expect("a pinned dial reaches loopback within 10 s");
+            let (_, from) = server.accept().unwrap();
+            assert_eq!(from.ip(), ip);
+            println!("unicast_if set on a TCP dial for v6={v6}: index {index}");
+        }
+    }
+
     /// Windows: an index no interface has is refused by the stack itself
-    /// (so the call reached it), the pin fails closed, and the socket is
-    /// left unbound, so nothing can be sent from it as pinned.
+    /// (so the call reached it), and the pin fails closed. The socket is
+    /// left unbound; what guarantees nothing is sent is that every caller
+    /// drops a socket whose pin failed, before bind or connect.
     #[cfg(windows)]
     #[test]
     fn windows_refuses_a_pin_to_an_index_no_interface_has() {
         for v6 in [false, true] {
-            let Some(mut lo) = windows_loopback(v6) else {
-                assert!(!v6, "Windows always lists IPv4 loopback");
-                continue;
-            };
+            let mut lo = windows_loopback(v6).expect("Windows lists loopback for both families");
             lo.index = Some(0x00FF_FFFF);
             let guard = Guard::with_probe(Interface::parse("Loopback").unwrap(), move |_| {
                 Ok(lo.clone())
@@ -1433,7 +1462,8 @@ mod tests {
     }
 
     /// Windows: a link without an index is refused before any option is
-    /// set, through the guard as the crawl's sockets are.
+    /// set, through the guard as the crawl's sockets are. As above, the
+    /// callers drop the socket, so nothing is sent from it.
     #[cfg(windows)]
     #[test]
     fn windows_refuses_a_pin_without_an_index() {

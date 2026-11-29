@@ -82,8 +82,10 @@ fn set_unicast_if(socket: &Socket, v6: bool, index: u32) -> io::Result<()> {
 - **Windows CI:**
   - the constants against `windows-sys`;
   - each family pinned to loopback's index: the set succeeds, the socket binds loopback's own address and reaches a loopback server (`windows_pins_each_family_to_the_interface_index`);
+  - the same for a TCP dial, as peer-wire makes: the option is set on a stream socket and the pinned socket connects to loopback within 10 s (`windows_pins_a_tcp_dial_to_the_interface_index`; self-review);
   - an index no interface has (`0x00FF_FFFF`): the stack itself refuses the set, the pin fails closed, and the socket is left unbound (`windows_refuses_a_pin_to_an_index_no_interface_has`);
   - a link without an index is refused through the guard;
   - save, import and start accept a set interface (`windows_accepts_a_saved_interface`, `this_windows_build_accepts_a_crawl_interface`).
-- **Not yet: the `getsockopt` read-back.** It needs a second, test-only `unsafe` block. §2.90 covers one `setsockopt`, so the runner has put it to the owner, recommending a block under `#[cfg(all(windows, test))]`, never in a shipped binary (runner, step 0 Q3). If the owner agrees, it lands as its own follow-up. Until then, the nonexistent-index refusal shows that the call reaches the stack.
+- **Not yet: the `getsockopt` read-back.** It needs a second, test-only `unsafe` block. §2.90 covers one `setsockopt`, so the runner has put it to the owner, recommending a block under `#[cfg(all(windows, test))]`, never in a shipped binary (runner, step 0 Q3). If the owner agrees, it lands as its own follow-up. Until then, the nonexistent-index refusal shows that the call reaches the stack. That rests on Windows checking the index when the option is set, which Microsoft doesn't document (self-review). If the Windows run shows it doesn't check, that test is replaced by a behavioural one (a real adapter's index with loopback's address can't reach loopback), never weakened.
+- **Errors:** a failed set reads `io::Error::last_os_error()` (GetLastError). Winsock's own `WSAGetLastError` returns the same value, but calling it would be a second `unsafe` call, so it isn't used.
 - **Still not proven in CI:** Windows against a real VPN adapter with forwarding or Internet Connection Sharing on. CI has neither.
