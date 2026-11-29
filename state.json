@@ -1,6 +1,6 @@
 {
   "runner_session": "session_01EYhgh4JX3AmHzKXPjYCoUg",
-  "updated_at": "2026-11-29T21:18:03Z",
+  "updated_at": "2026-11-29T21:38:47Z",
   "launches": {
     "date": "2026-10-22",
     "count": 45
@@ -4119,7 +4119,7 @@
   },
   "blocked_on_owner": [],
   "launches_today": 34,
-  "last_heartbeat": "2026-11-29T18:40:23Z",
+  "last_heartbeat": "2026-11-29T21:38:47Z",
   "owner_questions": [],
   "last_owner_push": "2026-10-22T14:19Z F1b sign-off reminder (blocks W6, X-email)",
   "runner_prs_open": [
@@ -11184,14 +11184,14 @@
     }
   ],
   "slots": {
-    "updated": "2026-11-29T19:49Z",
+    "updated": "2026-11-29T21:38:47Z",
     "items": [
       {
         "slot": 1,
         "slice": "X-ci-fuzz-pack",
         "role": "build",
         "agent": "claude",
-        "doing": "#1197 build pushed; runner answered its two questions (timeout 60, stand-in test as evidence); waits for ready",
+        "doing": "#1197: E2E flake re-run (insights test, not the PR's); then ready and merge",
         "since": "2026-11-29T00:34:46Z",
         "owner": "duet",
         "session": "session_01MMjhnCKme39HAdzHxWXCBN"
@@ -11201,7 +11201,7 @@
         "slice": "X-sec-S5-03-10",
         "role": "build",
         "agent": "claude",
-        "doing": "building; held fix; hands to Duet when it merges (owner 2026-11-29T18:25Z)",
+        "doing": "#1224: one fix round from the runner's review (tests, build-channel floor, polish); then ready",
         "since": "2026-11-29T17:47Z"
       },
       {
@@ -11211,7 +11211,7 @@
         "agent": "claude",
         "owner": "duet",
         "session": "session_01MMjhn8X1DEaR2Tmzu2bqJn",
-        "doing": "#1221 draft; step 0 answered: go (size raise within §2.26)",
+        "doing": "#1221: building the width-only toolbar ruling (A) with two granted baselines",
         "since": "2026-11-29T18:50Z"
       },
       {
@@ -11219,7 +11219,7 @@
         "slice": "X-flake-pool-pause",
         "role": "build",
         "agent": "claude",
-        "doing": "handed to Duet: brief at briefs/X-flake-pool-pause.md; Duet's bookkeeping thread launches it",
+        "doing": "#1198: review passed; main brought in, CI running; merge on green",
         "since": "2026-11-29T01:06:36Z",
         "owner": "duet",
         "session": "session_01MMjhnCZHyn9FWxkdjHfXeT"
@@ -11229,7 +11229,7 @@
         "slice": "M8-REL-2",
         "role": "build",
         "agent": "claude",
-        "doing": "handed to Duet: brief at briefs/M8-REL-2.md; Duet's bookkeeping thread launches it",
+        "doing": "#1193: bringing main in after #1219; then ready",
         "since": "2026-11-28T22:02:51Z",
         "owner": "duet",
         "session": "session_01MMjhnBun1EdZmddNnG9Tso"
@@ -11239,7 +11239,7 @@
         "slice": "X-filter03-fix-c",
         "role": "build",
         "agent": "claude",
-        "doing": "building; held fix; hands to Duet when it merges (owner 2026-11-29T18:25Z)",
+        "doing": "#1223: one fix round from the runner's review; brings main in; then ready",
         "since": "2026-11-29T17:59Z"
       }
     ],
@@ -11410,7 +11410,7 @@
       "effect": "AWS stop = 90% of the lower of $130.56 and $133.72 = $117.50 of new AWS spend from 2026-11-23T00:31Z (r15 rule; conservative: spend since 00:31Z already counts against it). Replaces the interim $100 stop."
     }
   ],
-  "heartbeat": "2026-11-29T18:40:23Z",
+  "heartbeat": "2026-11-29T21:38:47Z",
   "updated": "2026-11-28T11:10:27Z",
   "pause": {
     "state": "resumed",
