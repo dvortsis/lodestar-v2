@@ -1344,6 +1344,10 @@ fn cap_for(policy: Option<&Arc<dyn PeerIpCap>>, per_ip: usize, ip: IpAddr) -> us
     policy.map_or(per_ip, |p| p.connections_to(ip).min(per_ip))
 }
 
+/// The command channel's capacity, and the most commands the run loop
+/// applies before each dispatch.
+const CMD_DRAIN: usize = 64;
+
 enum Cmd {
     SetWeight(SourceId, u32),
     SetIpCap(Option<Arc<dyn PeerIpCap>>),
@@ -1460,7 +1464,7 @@ pub fn spawn(
     weights: HashMap<SourceId, u32>,
     restore: Vec<QueuedKey>,
 ) -> (PoolHandle, JoinHandle<Vec<QueuedKey>>) {
-    let (cmd_tx, cmd_rx) = mpsc::channel(64);
+    let (cmd_tx, cmd_rx) = mpsc::channel(CMD_DRAIN);
     let stats = Arc::new(PoolStats::default());
     let admission = config
         .coordinated_admission
@@ -2330,6 +2334,20 @@ impl Pool {
         let budget = self.budget.clone();
         loop {
             self.flush();
+            // Commands already queued apply before anything is dispatched.
+            // A reply arm ahead of `cmds` in the biased select can requeue
+            // work while a pause waits unread: the crawler pauses the pool
+            // before the DHT, and the DHT drops its queued requests on its
+            // own pause, so without this the requeued keys would go to a
+            // paused DHT and be refused. The bound is the channel's
+            // capacity; a closed channel ends the drain, as it only
+            // disables the `cmds` arm below.
+            for _ in 0..CMD_DRAIN {
+                match cmds.try_recv() {
+                    Ok(cmd) => self.on_cmd(cmd),
+                    Err(_) => break,
+                }
+            }
             self.dispatch();
             self.publish_stats();
             let wake = self.timers.peek().map(|Reverse((at, ..))| *at);
@@ -4577,6 +4595,9 @@ mod pause_cancel {
         .await;
         // The crawler's pause: the pool pauses, the actor drops its queue.
         handle.set_paused(true).await;
+        // The snapshot is answered after `SetPaused` on the same channel,
+        // so the pause has landed before the answers are dropped.
+        handle.snapshot().await;
         drop(held);
         until("both cancelled", async || {
             handle.stats().lookups.load(Ordering::Relaxed) == 0
@@ -4605,6 +4626,147 @@ mod pause_cancel {
         assert_eq!(handle.stats().retry_unaccepted.load(Ordering::Relaxed), 0);
         stop.send(true).unwrap();
         task.await.unwrap();
+    }
+
+    /// A pool with one finder and two keys out to it, both accepted; the
+    /// answers are `held`.
+    struct TwoAccepted {
+        disc: mpsc::Sender<Discovery>,
+        requests: mpsc::Receiver<PeerRequest>,
+        held: Vec<oneshot::Sender<Vec<SocketAddr>>>,
+        handle: PoolHandle,
+        stop: tokio::sync::watch::Sender<bool>,
+        task: JoinHandle<Vec<QueuedKey>>,
+    }
+
+    async fn two_accepted() -> TwoAccepted {
+        let (disc, discoveries) = mpsc::channel(4);
+        let (finder, mut requests) = mpsc::channel::<PeerRequest>(4);
+        let (out, _results) = mpsc::channel(4);
+        let (stop, shutdown) = Shutdown::new();
+        let config = PoolConfig {
+            lookup_wait: Duration::from_secs(600),
+            retry_backoff: Duration::from_secs(3600),
+            max_attempts: 3,
+            ..PoolConfig::default()
+        };
+        let (handle, task) = spawn(
+            config,
+            Arc::new(NoFetch),
+            PoolIo {
+                discoveries,
+                peer_finders: vec![finder],
+                out,
+                funnel: Arc::new(FunnelCounts::default()),
+                shutdown,
+            },
+            HashMap::new(),
+            vec![],
+        );
+        let source = SourceId::new(0).unwrap();
+        for n in [1u8, 2] {
+            disc.send(Discovery {
+                source,
+                found: Found::key(InfoHash([n; 20]), 0),
+                at: 1_700_000_000,
+                reply: false,
+            })
+            .await
+            .unwrap();
+        }
+        let mut held = Vec::new();
+        for _ in 0..2 {
+            let request = tokio::time::timeout(Duration::from_secs(10), requests.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            let (done, rx) = oneshot::channel::<Vec<SocketAddr>>();
+            request.admit.send(Some(rx)).unwrap();
+            held.push(done);
+        }
+        until("both accepted", async || {
+            handle.snapshot().await.len() == 2
+                && handle.stats().lookups.load(Ordering::Relaxed) == 2
+        })
+        .await;
+        TwoAccepted {
+            disc,
+            requests,
+            held,
+            handle,
+            stop,
+            task,
+        }
+    }
+
+    /// The production order (the crawler pauses the pool, then the DHT
+    /// drops its queued work) with the actor's reply tick due as it wakes:
+    /// the biased select reads the dropped answers before the queued
+    /// pause, and the drain before dispatch keeps the requeued keys home.
+    #[tokio::test(start_paused = true)]
+    async fn a_pause_queued_behind_a_due_reply_tick_still_stops_the_next_dispatch() {
+        // The actor's reply interval starts here: the clock doesn't move
+        // before the actor first runs.
+        let t0 = Instant::now();
+        let TwoAccepted {
+            disc: _disc,
+            mut requests,
+            held,
+            handle,
+            stop,
+            task,
+        } = two_accepted().await;
+        // Wake on a reply tick of the actor's, so the tick is due when the
+        // actor next runs, with the pause and the drop both behind it.
+        // This relies on tokio (1.54.1) waking this task before the actor
+        // when both timers expire at once: run first, the actor would see
+        // the answers still held and read the pause before the next tick,
+        // and the test would pass without the drain. It fails 200 of 200
+        // with the drain reverted; recheck that after a tokio upgrade.
+        let tick = Duration::from_millis(25);
+        let next = (Instant::now() - t0).as_millis() / tick.as_millis() + 2;
+        tokio::time::sleep_until(t0 + tick * u32::try_from(next).unwrap()).await;
+        handle.set_paused(true).await;
+        drop(held);
+        until("both cancelled", async || {
+            handle.stats().lookups.load(Ordering::Relaxed) == 0
+        })
+        .await;
+        assert!(requests.try_recv().is_err(), "a paused pool asks nothing");
+        assert!(handle.snapshot().await.iter().all(|q| q.attempts == 0));
+        assert_eq!(handle.stats().lookup_unaccepted.load(Ordering::Relaxed), 0);
+        stop.send(true).unwrap();
+        task.await.unwrap();
+    }
+
+    /// With every handle gone the command channel is closed: the drain
+    /// stops at it, and the pool still runs until it's told to stop.
+    #[tokio::test]
+    async fn a_closed_command_channel_neither_stops_the_pool_nor_holds_it() {
+        let TwoAccepted {
+            disc,
+            mut requests,
+            held,
+            handle,
+            stop,
+            task,
+        } = two_accepted().await;
+        drop(handle);
+        drop(held);
+        // The cancelled keys are asked for again: the loop still runs.
+        for _ in 0..2 {
+            tokio::time::timeout(Duration::from_secs(10), requests.recv())
+                .await
+                .expect("the pool kept running")
+                .unwrap();
+        }
+        assert!(!task.is_finished());
+        drop(disc);
+        stop.send(true).unwrap();
+        tokio::time::timeout(Duration::from_secs(10), task)
+            .await
+            .expect("the pool stops on shutdown")
+            .unwrap();
     }
 }
 
