@@ -449,7 +449,6 @@ class EndToEnd(unittest.TestCase):
         self.assertIn("advisories=true", out)
 
 
-
 class FuzzShards(unittest.TestCase):
     """The fuzz job's matrix (X-ci-fuzz-pack): at most FUZZ_SHARDS jobs, every target in exactly one."""
 
@@ -502,7 +501,8 @@ class FuzzJob(unittest.TestCase):
         self.text = (ci_changes.ROOT / ".github/workflows/ci.yml").read_text()
 
     def job(self, name):
-        m = re.search(rf"^  {re.escape(name)}:\n(.*?)(?=^  [a-z][a-z0-9_-]*:\n|\Z)", self.text, re.M | re.S)
+        # Up to the next job, or the comment block above it.
+        m = re.search(rf"^  {re.escape(name)}:\n(.*?)(?=^  ([a-z][a-z0-9_-]*:|#)|\Z)", self.text, re.M | re.S)
         self.assertIsNotNone(m, name)
         return m.group(1)
 
@@ -547,8 +547,11 @@ class FuzzJob(unittest.TestCase):
         self.assertNotEqual(run('["success", "failure"]'), 0)
         self.assertNotEqual(run('["success", "cancelled"]'), 0)
 
-    def shard(self, targets, failing, seeds=()):
-        """Run the job's run step with a stand-in cargo that fails for `failing`."""
+    def shard(self, targets, failing, seeds=(), no_folder=()):
+        """Run the job's run step with a stand-in cargo that fails for `failing`,
+        writing a crash file for each failing target not in `no_folder`, and a
+        slow-unit file for every target. Returns (exit code, cargo calls,
+        outputs, summary, files staged for upload)."""
         with tempfile.TemporaryDirectory() as tmp:
             tmp = Path(tmp)
             bin_dir = tmp / "bin"
@@ -557,47 +560,63 @@ class FuzzJob(unittest.TestCase):
             cargo = bin_dir / "cargo"
             cargo.write_text("#!/bin/bash\n"
                              f"echo \"$*\" >> {str(log)!r}\n"
-                             f"case \" {' '.join(failing)} \" in *\" $6 \"*) exit 1;; esac\n")
+                             "mkdir -p fuzz/artifacts/$6 && touch fuzz/artifacts/$6/slow-unit-x\n"
+                             f"case \" {' '.join(no_folder)} \" in *\" $6 \"*) rm -r fuzz/artifacts/$6;; esac\n"
+                             f"case \" {' '.join(failing)} \" in *\" $6 \"*)"
+                             " test -d fuzz/artifacts/$6 && touch fuzz/artifacts/$6/crash-x; exit 1;; esac\n")
             cargo.chmod(0o755)
             work = tmp / "work"
             for s in seeds:
                 (work / "fuzz/seeds" / s).mkdir(parents=True)
             work.mkdir(exist_ok=True)
-            out, summary = tmp / "out", tmp / "summary"
+            out, summary, runner_temp = tmp / "out", tmp / "summary", tmp / "runner-temp"
+            runner_temp.mkdir()
             env = {"PATH": f"{bin_dir}:/usr/bin:/bin", "TARGETS": json.dumps(targets), "SHARD": "3",
-                   "GITHUB_OUTPUT": str(out), "GITHUB_STEP_SUMMARY": str(summary)}
+                   "GITHUB_OUTPUT": str(out), "GITHUB_STEP_SUMMARY": str(summary), "RUNNER_TEMP": str(runner_temp)}
             r = subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", self.run_script()],
                                env=env, cwd=work, capture_output=True, text=True)
             calls = log.read_text().splitlines() if log.exists() else []
+            stage = runner_temp / "fuzz-artifacts"
+            staged = sorted(p.relative_to(stage).as_posix() for p in stage.rglob("*") if p.is_file())
             return (r.returncode, calls, out.read_text() if out.exists() else "",
-                    summary.read_text() if summary.exists() else "")
+                    summary.read_text() if summary.exists() else "", staged)
 
     def test_every_target_runs_with_todays_command_and_passing_shard_reports_no_failure(self):
-        code, calls, out, summary = self.shard(["alpha", "beta"], failing=[], seeds=["beta"])
+        code, calls, out, summary, staged = self.shard(["alpha", "beta"], failing=[], seeds=["beta"])
         self.assertEqual(code, 0)
         self.assertEqual(calls, [
             "+nightly fuzz run --target x86_64-unknown-linux-gnu alpha -- -max_total_time=60",
             "+nightly fuzz run --target x86_64-unknown-linux-gnu beta fuzz/corpus/beta fuzz/seeds/beta -- -max_total_time=60",
         ])
         self.assertEqual(out, "any_failed=false\n")
+        self.assertEqual(staged, [])
         self.assertIn("| `alpha` | passed |", summary)
         self.assertIn("| `beta` | passed |", summary)
 
-    def test_a_failure_doesnt_stop_the_others_and_names_only_the_failed_folders(self):
-        code, calls, out, summary = self.shard(["alpha", "beta", "gamma"], failing=["alpha", "gamma"])
+    def test_a_single_failure_keeps_its_folder_name_in_the_upload(self):
+        _, _, out, _, staged = self.shard(["alpha", "beta"], failing=["beta"])
+        self.assertIn("any_failed=true\n", out)
+        self.assertEqual(staged, ["beta/crash-x", "beta/slow-unit-x"])
+
+    def test_a_failure_doesnt_stop_the_others_and_stages_only_the_failed_folders(self):
+        code, calls, out, summary, staged = self.shard(["alpha", "beta", "gamma", "delta"],
+                                                       failing=["alpha", "gamma", "delta"], no_folder=["delta"])
         # The step itself succeeds so the upload runs; the job's last step fails it.
         self.assertEqual(code, 0)
-        self.assertEqual([c.split()[5] for c in calls], ["alpha", "beta", "gamma"])
+        self.assertEqual([c.split()[5] for c in calls], ["alpha", "beta", "gamma", "delta"])
         self.assertIn("any_failed=true\n", out)
-        self.assertIn("failed=alpha gamma\n", out)
-        self.assertIn("failed_paths<<FAILED_PATHS\nfuzz/artifacts/alpha\nfuzz/artifacts/gamma\nFAILED_PATHS\n", out)
+        self.assertIn("failed=alpha gamma delta\n", out)
+        # A passing target's files (beta's slow unit) are never staged; a failed target
+        # with no folder (delta) stages nothing.
+        self.assertEqual(staged, ["alpha/crash-x", "alpha/slow-unit-x", "gamma/crash-x", "gamma/slow-unit-x"])
         self.assertIn("| `beta` | passed |", summary)
         self.assertIn("| `gamma` | failed |", summary)
-        self.assertIn("Failed: alpha gamma. Their crash folders are in the fuzz-artifacts-shard-3 artifact.", summary)
+        self.assertIn("Failed: alpha gamma delta. Their crash folders, where libFuzzer wrote one, "
+                      "are in the fuzz-artifacts-shard-3 artifact.", summary)
 
     def test_an_empty_or_odd_target_list_fails_the_step(self):
         self.assertNotEqual(self.shard([], failing=[])[0], 0)
-        code, calls, _, _ = self.shard(["--help"], failing=[])
+        code, calls, _, _, _ = self.shard(["--help"], failing=[])
         self.assertNotEqual(code, 0)
         self.assertEqual(calls, [])
 
@@ -607,7 +626,7 @@ class FuzzJob(unittest.TestCase):
                   "        uses: actions/upload-artifact@v4\n"
                   "        with:\n"
                   "          name: fuzz-artifacts-shard-${{ matrix.shard }}\n"
-                  "          path: ${{ steps.run.outputs.failed_paths }}\n")
+                  "          path: ${{ runner.temp }}/fuzz-artifacts\n")
         self.assertIn(upload, body)
         self.assertEqual(body.count("actions/upload-artifact"), 1)
         last = body.rstrip("\n").split("\n      - ")[-1]
@@ -615,6 +634,12 @@ class FuzzJob(unittest.TestCase):
         self.assertIn("exit 1", last)
         # The script reads the targets from env, never from an expression.
         self.assertNotIn("${{", self.run_script())
+
+    def test_the_build_runs_once_before_the_targets(self):
+        body = self.job("fuzz")
+        build = "      - run: cargo +nightly fuzz build --target x86_64-unknown-linux-gnu\n"
+        self.assertEqual(body.count(build), 1)
+        self.assertLess(body.index(build), body.index("      - id: run\n"))
 
 
 if __name__ == "__main__":

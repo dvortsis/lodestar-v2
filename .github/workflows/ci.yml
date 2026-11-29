@@ -598,23 +598,27 @@ jobs:
             echo "any_failed=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
+          # Only the failed targets' folders, as before, each under its target's
+          # name: upload-artifact roots a single folder at itself, so they are
+          # copied into one staging folder rather than listed.
+          stage="$RUNNER_TEMP/fuzz-artifacts"
+          mkdir -p "$stage"
+          for t in "${failed[@]}"; do
+            if test -d "fuzz/artifacts/$t"; then cp -R "fuzz/artifacts/$t" "$stage/$t"; fi
+          done
           {
             echo
-            echo "Failed: ${failed[*]}. Their crash folders are in the fuzz-artifacts-shard-$SHARD artifact."
+            echo "Failed: ${failed[*]}. Their crash folders, where libFuzzer wrote one, are in the fuzz-artifacts-shard-$SHARD artifact."
           } >> "$GITHUB_STEP_SUMMARY"
           {
             echo "any_failed=true"
             echo "failed=${failed[*]}"
-            echo "failed_paths<<FAILED_PATHS"
-            printf 'fuzz/artifacts/%s\n' "${failed[@]}"
-            echo "FAILED_PATHS"
           } >> "$GITHUB_OUTPUT"
-      # Only the failed targets' folders, as before; each keeps its target's name.
       - if: always() && steps.run.outputs.any_failed == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: fuzz-artifacts-shard-${{ matrix.shard }}
-          path: ${{ steps.run.outputs.failed_paths }}
+          path: ${{ runner.temp }}/fuzz-artifacts
       - if: always() && steps.run.outputs.any_failed == 'true'
         env:
           FAILED: ${{ steps.run.outputs.failed }}
