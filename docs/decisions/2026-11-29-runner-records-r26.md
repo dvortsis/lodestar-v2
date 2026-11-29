@@ -50,18 +50,17 @@ Held findings are named here by id, severity and surface only (`docs/security/v1
 
 ## Runner refinements since r25 (§2.19): flags for the owner
 1. **X-filter03-fix started before X-flake-adult-visibility (#1194) merged.** Its brief said it starts after.
-   - The two share component-level owns. X-filter03-fix doesn't edit #1194's files until #1194 merges, then merges `main`.
+   - Its component-level owns overlap #1194's. It merges `main` once #1194 lands.
    - Starting early takes it off the 1.0 cut's longest chain sooner.
-2. **X-filter03-fix split at step 0.** Its design measured about 3,900 changed lines.
-   - Part A stays in X-filter03-fix (about 1,900 lines). Part B is X-filter03-fix-b.
-   - The runner asks for a size alert past about 2,500 lines.
+2. **X-filter03-fix split at step 0,** because its design was over the runner's split threshold of about 3k changed lines (`runner/README.md`).
+   - Part A stays in X-filter03-fix. Part B is X-filter03-fix-b.
 3. **Two of X-filter03-fix's step-0 rulings are held.** Their detail and the runner's measurements go to the owner directly.
 4. **The order of the new security fixes.**
    - Held fixes run only in the runner's two slots, because only the runner's sessions get their detail. X-sec-S8-32 took slot 2 ahead of M8-SEC-3, M8-SEC-5 and M8-SEC-7, as it's a blocking finding.
    - **In slot 6:** X-filter03-fix, then X-filter03-fix-b or X-sec-S8-29-31.
-   - **The runner's estimate:** with the existing Track Q chain, the held fixes are 24 slices: Track Q's 13 still open, the FILTER-03 fix's 2 new parts and the 9 above. Most of them run in a row. Queue item 57 asks the owner for a third slot from Duet while they last.
+   - **The runner's estimate:** with the existing Track Q chain, the held fixes are 23 slices. 12 earlier ones are still open: 10 in Track Q, plus X-sec-S8-16 and X-sec-S8-18. To those come the FILTER-03 fix's 2 new parts and the 9 above. Most of them run in a row. Queue item 57 asks the owner for a third slot from Duet while they last.
    - **X-sec-S8-32's step 0:**
-     - The code is in `crates/lodestar/src/update/**`, not `crates/update/**`, so its owns and X-sec-S8-28's are corrected. X-sec-S8-33-38 never runs beside either one.
+     - Its owns and X-sec-S8-28's are `crates/lodestar/src/update/**`. X-sec-S8-33-38 never runs beside either one.
      - Its fix waits on an owner decision (queue item 59). The runner gives the owner the detail directly.
      - Until the owner answers, the session builds locally and pushes nothing. Any owns the fix needs beyond these are granted after that answer.
 5. **X-vpn-bind-win (#1199): the socket's family comes from its address.**
