@@ -37,6 +37,8 @@ const RAW_SQL: &[&str] = &[
     "lodestar/src/cli/lock.rs",
     "lodestar/src/cli/util.rs",
     "pipeline/src/lib.rs",
+    // Test helpers that compare a restored copy with the live store; they serve nothing.
+    "lodestar/src/update/restore_scrub.rs",
     // Test setups that delete or count rows.
     "lodestar/src/cli/rollback.rs",
     "lodestar/src/insights.rs",
