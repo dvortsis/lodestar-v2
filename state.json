@@ -11184,8 +11184,9 @@
         "slice": "M8-SEC-5",
         "role": "review",
         "agent": "claude",
-        "doing": "launching: step 0 (threat model to the runner)",
-        "since": "2026-11-29T08:20:13Z"
+        "doing": "step 0: threat model and reading list to the runner",
+        "since": "2026-11-29T08:20:13Z",
+        "session": "session_01MMjhnAv27mQvJvKJAYzgV2"
       },
       {
         "slot": 3,
