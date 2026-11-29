@@ -191,8 +191,24 @@ fn pin_os(
     }
     // Last, once everything else allows the socket: its sends go out by
     // this interface only, whatever the routing table says.
-    set_unicast_if(socket, addr.is_ipv6(), unicast_index(link)?)?;
+    set_unicast_if(socket, socket_family(socket, addr)?, unicast_index(link)?)?;
     Ok(SocketAddr::new(ip, addr.port()))
+}
+
+/// Whether `socket` is IPv6, from the socket itself: `IPV6_V6ONLY` reads
+/// only on an IPv6 socket. It must agree with `addr`, the address it's
+/// about to bind; a caller that mixes them gets a refused pin, never the
+/// other family's option.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn socket_family(socket: &Socket, addr: SocketAddr) -> io::Result<bool> {
+    let v6 = socket.only_v6().is_ok();
+    if v6 != addr.is_ipv6() {
+        return Err(unicast_if_failed(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "the socket's family isn't its address's",
+        )));
+    }
+    Ok(v6)
 }
 
 /// The index a pin sets ([`set_unicast_if`]): the guard's last check's.
@@ -1288,6 +1304,29 @@ mod tests {
         assert_eq!((level, name), (ws::IPPROTO_IP, ws::IP_UNICAST_IF));
         let (level, name, _) = unicast_if(true, 1);
         assert_eq!((level, name), (ws::IPPROTO_IPV6, ws::IPV6_UNICAST_IF));
+    }
+
+    /// The option's family is the socket's own, and a socket whose family
+    /// isn't its address's is a refused pin.
+    #[test]
+    fn the_family_comes_from_the_socket() {
+        let v4 = Socket::new(socket2::Domain::IPV4, socket2::Type::DGRAM, None).unwrap();
+        let any4: SocketAddr = "0.0.0.0:0".parse().unwrap();
+        let any6: SocketAddr = "[::]:0".parse().unwrap();
+        assert!(!socket_family(&v4, any4).unwrap());
+        let e = Pinned::wrap(socket_family(&v4, any6).unwrap_err());
+        assert!(is_unicast_if(&e) && is_refused(&e) && !is_gone(&e), "{e}");
+        let v6 = match Socket::new(socket2::Domain::IPV6, socket2::Type::DGRAM, None) {
+            Ok(v6) => v6,
+            // Windows always has IPv6; some Linux containers don't.
+            Err(e) if !cfg!(windows) => {
+                println!("skipped the IPv6 half: no IPv6 sockets here ({e})");
+                return;
+            }
+            Err(e) => panic!("no IPv6 socket on Windows: {e}"),
+        };
+        assert!(socket_family(&v6, any6).unwrap());
+        assert!(socket_family(&v6, any4).is_err());
     }
 
     /// A link with no index, or index 0 (Windows' "unset"), can't be
