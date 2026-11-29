@@ -9,6 +9,13 @@
 //! torrent stored behind the floor's back before this build starts again.
 //! Each restart runs what a start runs: the config files synced, the
 //! start-up sweep, and the core re-judge to its end.
+//!
+//! X-filter03-fix-b's, over the same steps and another dropping list that
+//! isn't part of the floor, which grows with the engine reloaded at once
+//! or later: no reader serves a torrent waiting to be judged (the store's
+//! reads for every page, feed and export, and the search index), none
+//! under that list's hashes is ever served, and once the waiting ones are
+//! judged none is stored under them.
 
 use std::path::{Path, PathBuf};
 
@@ -107,6 +114,9 @@ enum Step {
     File(u8, bool),
     /// The floor-marked list's next version gains it.
     List(u8, bool),
+    /// The other dropping list's next version gains it; the engine is
+    /// loaded again at once, or only at the next change or start.
+    Plain(u8, bool, bool),
     /// It's reported.
     Report(u8, bool),
     /// Its payload signature joins the floor.
@@ -128,6 +138,7 @@ fn step() -> impl Strategy<Value = Step> {
         3 => Just(Step::Write),
         2 => (k.clone(), any::<bool>()).prop_map(|(k, f)| Step::File(k, f)),
         2 => (k.clone(), any::<bool>()).prop_map(|(k, f)| Step::List(k, f)),
+        2 => (k.clone(), any::<bool>(), any::<bool>()).prop_map(|(k, f, r)| Step::Plain(k, f, r)),
         1 => (k.clone(), any::<bool>()).prop_map(|(k, f)| Step::Report(k, f)),
         1 => k.prop_map(Step::Sig),
         1 => Just(Step::Snapshot),
@@ -157,8 +168,13 @@ struct World {
     /// The floor-marked list's entries upstream, also outside the store.
     upstream: Vec<[u8; 20]>,
     list: i64,
+    /// The other dropping list, and its entries upstream.
+    plain: i64,
+    plain_upstream: Vec<[u8; 20]>,
     /// Judged, not written yet: lost in a crash.
     judged: Vec<Prepared>,
+    /// The lists epoch of the oldest engine that judged them.
+    judged_epoch: Option<i64>,
     snapshot: Option<PathBuf>,
 }
 
@@ -184,6 +200,17 @@ impl World {
                 interval_secs: 86_400,
             })
             .unwrap();
+        let plain = store
+            .add_subscription(&NewSubscription {
+                url: "https://lists.invalid/plain",
+                name: "plain",
+                kind: 0,
+                format: Some("hashes"),
+                action: 4,
+                floor: false,
+                interval_secs: 86_400,
+            })
+            .unwrap();
         let index = SearchIndex::in_memory().unwrap();
         let writer = index.writer(15 << 20).unwrap();
         let mut w = World {
@@ -195,7 +222,10 @@ impl World {
             file: Vec::new(),
             upstream: Vec::new(),
             list,
+            plain,
+            plain_upstream: Vec::new(),
             judged: Vec::new(),
+            judged_epoch: None,
             snapshot: None,
         };
         w.start();
@@ -213,6 +243,7 @@ impl World {
         let store = self.store();
         store.sync_floor_file("blocklist.txt", &file, T).unwrap();
         store.sweep_held_stored().unwrap();
+        store.put_aside_unjudged().unwrap();
         let filter = engine();
         load_filter(&filter, &StoreFilter::read(store).unwrap());
         lodestar_filter::lists::apply(store, &filter, &Default::default()).unwrap();
@@ -232,6 +263,16 @@ impl World {
             quarantine_secs: 30 * 86_400,
             adult: Default::default(),
         };
+        let mut after = 0;
+        for _ in 0..10_000 {
+            match core_rejudge::judge_pending(store, &filter, after, 64, &ctx, &|_, _| {}).unwrap()
+            {
+                Some(b) if b.engine_behind => break,
+                Some(b) if b.wrapped => after = 0,
+                Some(b) => after = b.last,
+                None => break,
+            }
+        }
         for _ in 0..10_000 {
             match core_rejudge::rejudge_stored(store, &filter, 64, &ctx, &|_, _| {}).unwrap() {
                 Some(b) if !b.finished => {}
@@ -260,13 +301,17 @@ impl World {
                 let raw = raw(k);
                 let info = Info::parse(&raw).unwrap();
                 let keys: Vec<[u8; 20]> = info.swarm_hashes().map(|h| h.0).collect();
-                if self.filter.current().blocked_hash(&keys).is_none() {
+                let engine = self.filter.current();
+                if engine.blocked_hash(&keys).is_none() {
+                    let epoch = engine.lists_epoch;
+                    self.judged_epoch = Some(self.judged_epoch.map_or(epoch, |e| e.min(epoch)));
                     let p = self.store().preparer().prepare(&info, Some(&raw)).unwrap();
                     self.judged.push(p);
                 }
             }
             Step::Write => {
                 let judged = std::mem::take(&mut self.judged);
+                let lists_epoch = self.judged_epoch.take();
                 let pts: Vec<PreparedTorrent<'_>> = judged
                     .iter()
                     .map(|p| PreparedTorrent {
@@ -283,9 +328,30 @@ impl World {
                     .unwrap()
                     .write(&WriteBatch {
                         prepared: &pts,
+                        lists_epoch,
                         ..WriteBatch::default()
                     })
                     .unwrap();
+            }
+            Step::Plain(k, v2, reload) => {
+                self.plain_upstream.push(World::form(k, v2));
+                let data: Vec<u8> = self.plain_upstream.iter().flatten().copied().collect();
+                let (list, entries) = (self.plain, self.plain_upstream.len() as i64);
+                self.store()
+                    .record_refresh(
+                        list,
+                        T,
+                        &Refresh::Updated {
+                            data: &data,
+                            entries,
+                            etag: None,
+                            last_modified: None,
+                        },
+                    )
+                    .unwrap();
+                if reload {
+                    self.reload();
+                }
             }
             Step::File(k, v2) => {
                 self.file.push(World::form(k, v2));
@@ -338,6 +404,7 @@ impl World {
                 };
                 self.store = None;
                 self.judged.clear();
+                self.judged_epoch = None;
                 let db = db(self.dir.path());
                 for ext in ["-wal", "-shm"] {
                     let mut p = db.clone().into_os_string();
@@ -351,11 +418,13 @@ impl World {
             Step::Crash => {
                 self.store = None;
                 self.judged.clear();
+                self.judged_epoch = None;
                 self.reopen();
                 self.start();
             }
             Step::Downgrade(k) => {
                 self.judged.clear();
+                self.judged_epoch = None;
                 // Behind the floor's back: a row written straight to the
                 // table, as no write path of this build would.
                 let hs = hashes(k);
@@ -423,9 +492,56 @@ impl World {
 
     fn check(&mut self, settled: bool) -> Result<(), TestCaseError> {
         let floor = self.floor();
+        let plain = self.plain;
+        let listed: Vec<[u8; 20]> = self
+            .store()
+            .subscription_data(plain, false)
+            .unwrap()
+            .map(|d| {
+                d.chunks_exact(20)
+                    .map(|c| <[u8; 20]>::try_from(c).unwrap())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let latest: Vec<i64> = self
+            .store()
+            .latest(100)
+            .unwrap()
+            .iter()
+            .map(|r| r.id)
+            .collect();
+        // The waiting ones are judged once the engine caught up.
+        let current = self.filter.current().lists_epoch >= self.store().lists_epoch().unwrap();
         let sigs = self.store().filter_state().unwrap().cs_sigs;
         for k in 0..N {
             let hs = hashes(k);
+            let id = self
+                .store()
+                .find(&lodestar_metainfo::InfoHash(hs[0]))
+                .unwrap();
+            if let Some(id) = id {
+                let row = self.store().torrent_any(id).unwrap().unwrap();
+                let served = self.store().torrent(id).unwrap().is_some() || latest.contains(&id);
+                let indexed = self
+                    .index
+                    .find_hash(&lodestar_metainfo::InfoHash(hs[0]))
+                    .unwrap()
+                    .is_some();
+                let waiting = row.flags & lodestar_store::flags::LIST_PENDING != 0;
+                prop_assert!(
+                    !(waiting && (served || indexed)),
+                    "torrent {k} waits to be judged: served {served}, indexed {indexed}"
+                );
+                let on_list = hs.iter().any(|h| listed.contains(h));
+                prop_assert!(
+                    !(on_list && (served || indexed)),
+                    "torrent {k} under the dropping list: served {served}, indexed {indexed}"
+                );
+                prop_assert!(
+                    !(settled && current && on_list),
+                    "torrent {k} still stored under the dropping list once judged"
+                );
+            }
             let stored = self
                 .store()
                 .find(&lodestar_metainfo::InfoHash(hs[0]))

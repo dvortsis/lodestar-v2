@@ -197,9 +197,12 @@ fn put_setting(tx: &Transaction<'_>, key: &str, value: i64) -> Result<()> {
 }
 
 /// Puts the core re-judge due again from the first stored torrent, in
-/// `c`'s transaction: the core changed in a way that can hold a stored
-/// torrent it let through before (a rule switched on, a payload signature
-/// added, an override or exception removed). A pass under way starts its
+/// `c`'s transaction: the filter changed in a way that can change what it
+/// makes of a stored torrent (a core rule switched on, a payload
+/// signature added, an override, exception or Always allow added or
+/// removed, your rules or the packs changed), so each is judged again and
+/// gets what today's filter gives it (§20.3). A burst of changes only
+/// moves where the pass starts: one walk follows the last. A pass under way starts its
 /// first phase again and keeps its totals; otherwise a pass starts at the
 /// core version the store records as judged, so a newer build's pass
 /// replaces it. [`CORE_EPOCH_KEY`] moves, so a batch judged before this

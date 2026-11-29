@@ -2178,6 +2178,10 @@ async fn a_purge_of_an_always_adult_source_derives_its_torrents_again() {
                 [flagged, flags::FLAGGED],
             )
             .unwrap();
+        // The rule that gives the mark, so the stored torrents' re-judge
+        // (§20.3) gives it again.
+        s.add_rule("lake", lodestar_filter::Action::Flag.code(), None, None)
+            .unwrap();
         // An item only the source found, held by the Adult-only core
         // while the source made it adult.
         s.put_unverified(&[NewUnverified {
@@ -2279,7 +2283,7 @@ async fn a_purge_of_an_always_adult_source_derives_its_torrents_again() {
     assert_ne!(
         flags_of(flagged) & flags::FLAGGED,
         0,
-        "the core's mark stays"
+        "the rule's mark stays"
     );
     // The source's item is gone with it; its hold stays, as adult.
     assert!(reader.unverified(Net::Bt, &held_hash).unwrap().is_none());
