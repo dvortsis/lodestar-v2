@@ -207,12 +207,10 @@ fn put_setting(tx: &Transaction<'_>, key: &str, value: i64) -> Result<()> {
 /// earlier judgment until the pass reaches them.
 pub(crate) fn core_due_from_start(c: &Connection) -> rusqlite::Result<()> {
     let get = |key: &str| -> rusqlite::Result<Option<i64>> {
-        Ok(
-            c.query_row("SELECT value FROM settings WHERE key = ?1", [key], |r| {
-                r.get(0)
-            })
-            .optional()?,
-        )
+        c.query_row("SELECT value FROM settings WHERE key = ?1", [key], |r| {
+            r.get(0)
+        })
+        .optional()
     };
     let put = |key: &str, value: i64| -> rusqlite::Result<()> {
         c.execute(
@@ -644,17 +642,19 @@ pub(crate) fn write(tx: &Transaction<'_>, filtered: &[Filtered<'_>]) -> Result<(
 impl Store {
     pub fn filter_state(&self) -> Result<FilterState> {
         let c = &self.conn;
-        let mut s = FilterState::default();
         // Read first: the state read after it is at least as new, so an
         // engine never claims a core change it hasn't loaded.
-        s.core_epoch = c
-            .query_row(
-                "SELECT value FROM settings WHERE key = ?1",
-                [CORE_EPOCH_KEY],
-                |r| r.get(0),
-            )
-            .optional()?
-            .unwrap_or(0);
+        let mut s = FilterState {
+            core_epoch: c
+                .query_row(
+                    "SELECT value FROM settings WHERE key = ?1",
+                    [CORE_EPOCH_KEY],
+                    |r| r.get(0),
+                )
+                .optional()?
+                .unwrap_or(0),
+            ..FilterState::default()
+        };
         let mut stmt = c.prepare("SELECT hash, origin FROM cs_hashes")?;
         for row in stmt.query_map([], |r| Ok((r.get::<_, Vec<u8>>(0)?, r.get::<_, u8>(1)?)))? {
             let (h, o) = row?;

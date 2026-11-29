@@ -1382,7 +1382,12 @@ mod tests {
         FilterSnapshot {
             key: WireKey::new(DAY, [9; 32]),
             filter: StoreFilter {
-                state: FilterState::default(),
+                // A decoded snapshot is the coordinator's current rules: it
+                // never waits on the receiving store's core epoch.
+                state: FilterState {
+                    core_epoch: i64::MAX,
+                    ..FilterState::default()
+                },
                 rules: RuleSet {
                     rules,
                     ..RuleSet::default()
