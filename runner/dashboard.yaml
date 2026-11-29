@@ -2215,7 +2215,11 @@ owner_queue:
   action: 'Runner calls since r25 you may want to veto (§2.19; "Flags for the owner" in docs/decisions/2026-11-29-runner-records-r26.md): X-filter03-fix started before X-flake-adult-visibility merged; its split into two parts; two held step-0 rulings; the order of the new security fixes; X-vpn-bind-win''s family check reverted to the address''s'
   unblocks: Nothing; these go ahead unless you object
   when: Any time
-
+- n: 60
+  type: review
+  action: 'Runner calls since r26 you may want to veto (§2.19; "Flags for the owner" in docs/decisions/2026-11-29-runner-records-r27.md): X-sec-S8-32 needs no new minimum Windows version; cr-ab-comp-2 stays valid with the test VM''s overlap as a caveat; a held ruling on X-filter03-fix'
+  unblocks: Nothing; these go ahead unless you object
+  when: Any time
 gates:
 - id: G-v05
   name: v0.5 MVP exit
