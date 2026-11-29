@@ -14220,6 +14220,25 @@
             "format": "int64",
             "description": "Torrents in the store, as `/stats`'s `stored_torrents`: null while\nthe start-up count runs.",
             "minimum": 0
+          },
+          "vpn_down": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "type": "string",
+                "description": "Why the crawl's VPN interface can't be used, as `GET /crawler`'s\n`interface.reason` words it (`iface::Down::code`).",
+                "enum": [
+                  "missing",
+                  "down",
+                  "no_address",
+                  "bind_failed",
+                  "unsupported"
+                ]
+              }
+            ],
+            "description": "X-vpn-bind: why the crawl's VPN interface is down, while it holds\nthe crawl (`paused` is then true too, whatever the user chose);\nabsent or null while it's up or no interface is set. The status\npill's \"VPN down\". Never the interface's name."
           }
         },
         "example": {

@@ -74,6 +74,26 @@ describe('pillState', () => {
 		).toMatchObject({ kind: 'paused', searchable: 1_234_567 });
 	});
 
+	it('says "VPN down" over "paused" while the VPN guard holds the crawl, with the count', () => {
+		const held = crawler({ paused: true, vpn_down: 'missing' });
+		expect(pillState({ stream: 'live', crawler: held, rebuild: null })).toMatchObject({
+			kind: 'vpn_down',
+			searchable: 1_234_567
+		});
+		// A restart waiting still says so, as it does over a pause.
+		expect(
+			pillState({ stream: 'live', crawler: held, rebuild: null, restartNeeded: true }).kind
+		).not.toBe('vpn_down');
+		// Null, or absent from an older server, is not down.
+		expect(
+			pillState({
+				stream: 'live',
+				crawler: crawler({ paused: true, vpn_down: null }),
+				rebuild: null
+			}).kind
+		).toBe('paused');
+	});
+
 	it('shows the rebuild while it runs, the failure once, and ignores a finished one', () => {
 		for (const phase of ['building', 'finishing', 'swapping'] as const) {
 			expect(

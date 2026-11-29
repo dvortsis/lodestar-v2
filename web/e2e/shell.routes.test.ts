@@ -217,6 +217,25 @@ test.describe('status pill', () => {
 		await expect(page.getByTestId('status-pill-count')).toHaveText('· 1,500 of 20,000');
 	});
 
+	test('says VPN down while the VPN guard holds the crawl, and Working again after', async ({
+		page,
+		go
+	}) => {
+		const events = await liveEvents(page);
+		await go('/search');
+		const pill = page.getByTestId('status-pill');
+		await expect(pill).toHaveAttribute('data-state', 'crawling');
+		await events.send('crawler', crawlerEvent({ paused: true, vpn_down: 'missing' }));
+		await expect(pill).toHaveAttribute('data-state', 'vpn_down');
+		await expect(page.getByTestId('status-pill-text')).toHaveText('VPN down');
+		await expect(page.getByTestId('status-pill-announce')).toHaveText(
+			'Crawling stopped to keep your traffic on the VPN. It resumes on its own when the VPN is back.'
+		);
+		await expectNoA11yViolations(page);
+		await events.send('crawler', crawlerEvent());
+		await expect(pill).toHaveAttribute('data-state', 'crawling');
+	});
+
 	test('asks the stream for the topics it shows', async ({ page, go }) => {
 		const events = await liveEvents(page);
 		await go('/search');

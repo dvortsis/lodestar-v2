@@ -193,6 +193,54 @@ test.describe('states', () => {
 		await expect(page.getByTestId('insights-stale')).toContainText('Counting has stalled');
 	});
 
+	test('VPN down says the crawl stopped to protect you, with the reason, and offers no Resume', async ({
+		page,
+		mock,
+		go
+	}) => {
+		const paused = {
+			kpi: { ...overviewFixture().kpi, health: { state: 'paused' as const, reason: 'paused' } }
+		};
+		serve(mock, paused, {
+			paused: false,
+			state: 'vpn_down',
+			interface: { interface: 'wg0', state: 'down', reason: 'missing' }
+		});
+		const events = await liveEvents(page, crawlerEvent({ paused: true, vpn_down: 'missing' }));
+		await go('/insights');
+		await expect(page.getByTestId('insights-vpn-down')).toHaveText(
+			"VPN down: wg0 isn't there. Crawling stopped to keep your traffic on the VPN, and resumes on its own."
+		);
+		// The paused scene says to Resume: not while the VPN guard holds the crawl.
+		await expect(page.getByTestId('insights-kpis')).toBeVisible();
+		await expect(page.getByTestId('insights-paused')).toHaveCount(0);
+		// The person's own pause stays theirs: the bar offers Pause, not Resume.
+		await expect(page.getByTestId('insights-pause')).toBeVisible();
+		await expect(page.getByTestId('insights-resume')).toHaveCount(0);
+		await expect(page.getByTestId('insights-health-sentence')).toContainText('VPN down');
+		await expectNoA11yViolations(page);
+		// Held frames don't refetch; the VPN coming back does, and the line goes.
+		const fetched = mock.calls('getCrawler').length;
+		// Each frame is applied (the status pill shows its searchable count), so the count is
+		// checked after the held frame landed, not before.
+		await events.send(
+			'crawler',
+			crawlerEvent({ paused: true, vpn_down: 'missing', searchable: 7 })
+		);
+		await expect(page.getByTestId('status-pill-count')).toHaveText('· 7 searchable');
+		await events.send(
+			'crawler',
+			crawlerEvent({ paused: true, vpn_down: 'missing', searchable: 8 })
+		);
+		await expect(page.getByTestId('status-pill-count')).toHaveText('· 8 searchable');
+		await expect(page.getByTestId('insights-vpn-down')).toBeVisible();
+		expect(mock.calls('getCrawler').length).toBe(fetched);
+		serve(mock, {}, {});
+		await events.send('crawler', crawlerEvent({ paused: false }));
+		await expect(page.getByTestId('insights-vpn-down')).toHaveCount(0);
+		await expect.poll(() => mock.calls('getCrawler').length).toBeGreaterThan(fetched);
+	});
+
 	test("paused shows the scene copy; the context bar's Resume that refetches", async ({
 		page,
 		mock,

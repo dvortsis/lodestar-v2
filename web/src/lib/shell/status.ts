@@ -16,6 +16,7 @@ export type PillKind =
 	| 'crawling'
 	| 'idle'
 	| 'paused'
+	| 'vpn_down'
 	| 'rebuilding'
 	| 'failed'
 	| 'starting'
@@ -75,6 +76,9 @@ export function pillState(input: {
 		return { kind: 'rebuilding', searchable: null, done: rebuild.done, total: rebuild.total };
 	if (rebuild?.phase === 'failed') return { kind: 'failed', ...none };
 	if (!crawler) return { kind: 'unknown', ...none };
+	// The VPN guard's hold (X-vpn-bind-ui) reads paused too: say why, above the user's own pause.
+	if (crawler.vpn_down && !restartNeeded)
+		return { kind: 'vpn_down', searchable: crawler.searchable ?? null, done: null, total: null };
 	if (crawler.paused && !restartNeeded)
 		return { kind: 'paused', searchable: crawler.searchable ?? null, done: null, total: null };
 	// Starting: a start inside its grace with no routing nodes yet (null is "off" or "not reported"),

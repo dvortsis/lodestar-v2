@@ -139,6 +139,39 @@ pub struct CrawlerEvent {
     /// the start-up count runs.
     #[schema(required = true)]
     pub torrents: Option<u64>,
+    /// X-vpn-bind: why the crawl's VPN interface is down, while it holds
+    /// the crawl (`paused` is then true too, whatever the user chose);
+    /// absent or null while it's up or no interface is set. The status
+    /// pill's "VPN down". Never the interface's name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(inline)]
+    pub vpn_down: Option<VpnDown>,
+}
+
+/// Why the crawl's VPN interface can't be used, as `GET /crawler`'s
+/// `interface.reason` words it (`iface::Down::code`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum VpnDown {
+    Missing,
+    Down,
+    NoAddress,
+    BindFailed,
+    Unsupported,
+}
+
+impl VpnDown {
+    /// From a reason code; `None` for one this build doesn't know.
+    pub fn from_code(code: &str) -> Option<VpnDown> {
+        Some(match code {
+            "missing" => VpnDown::Missing,
+            "down" => VpnDown::Down,
+            "no_address" => VpnDown::NoAddress,
+            "bind_failed" => VpnDown::BindFailed,
+            "unsupported" => VpnDown::Unsupported,
+            _ => return None,
+        })
+    }
 }
 
 /// A rebuild's phase; `done` once the new index serves.
@@ -408,6 +441,38 @@ impl Event {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// X-vpn-bind-ui: the reason only, left out while up (so the frame is
+    /// unchanged for everyone without an interface), and every code
+    /// `iface::Down::code` gives round-trips.
+    #[test]
+    fn a_crawler_frame_carries_the_vpn_reason_only_while_down() {
+        let up = Event::Crawler(CrawlerEvent::default());
+        assert!(!up.data().contains("vpn_down"), "{}", up.data());
+        for code in [
+            "missing",
+            "down",
+            "no_address",
+            "bind_failed",
+            "unsupported",
+        ] {
+            let reason = VpnDown::from_code(code).unwrap();
+            assert_eq!(serde_json::to_value(reason).unwrap(), code);
+            let down = Event::Crawler(CrawlerEvent {
+                paused: true,
+                vpn_down: Some(reason),
+                ..CrawlerEvent::default()
+            });
+            assert!(down.data().contains(&format!(r#""vpn_down":"{code}""#)));
+        }
+        assert_eq!(VpnDown::from_code("something_new"), None);
+        // An older frame without the key still reads.
+        let old: CrawlerEvent = serde_json::from_str(
+            r#"{"at":1,"dht_nodes":null,"fetch_active":0,"fetch_pending":0,"fetched":0,"harvested":0,"paused":false,"stored":0,"torrents":null}"#,
+        )
+        .unwrap();
+        assert_eq!(old.vpn_down, None);
+    }
 
     #[test]
     fn topic_names_round_trip_and_match_serde() {
