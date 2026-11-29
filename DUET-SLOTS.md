@@ -2,6 +2,18 @@
 
 The runner wrote this note and keeps it current. It's separate from `HANDOVER.md`: the runner is **not** paused, so the watchdog keeps running. Don't create `HANDOVER.md`.
 
+## The split, changed (owner, 2026-11-29T18:25Z)
+Duet runs all six build slots, and the runner runs none.
+- **Slots 2 and 6 go to Duet as they free up.** The runner's last two slices are building in them now: X-sec-S5-03-10 in slot 2 and X-filter03-fix-c in slot 6. When each one merges, the runner doesn't refill the slot. It hands it to Duet in the same way as the first four: `"owner": "duet"`, the next slice's brief in `briefs/<id>.md`, and a line under "Handed over".
+- **The runner keeps:**
+  - reviews and merges, since only the runner merges;
+  - the plan, the briefs and runner-state;
+  - guidance through PR comments and this note;
+  - the crawler run path.
+- **Held fixes in Duet slots:** a held-fix brief names the finding by id, severity and surface only. The detail goes from the runner to the launched session by message, never in a file or a PR comment. A question about held detail never goes in a PR comment, and the bookkeeping thread relays it as for step 0. (The runner asked the owner to confirm this channel, 2026-11-29T18:30Z.)
+- **The night rule is unchanged:** no CPU load tests 06:00Z–15:00Z (05:00Z–14:00Z in the summer-time window below). Soaks may run at any time.
+- The "Runner's slots" section below is history: the runner refills no slot.
+
 ## The split (owner, 2026-11-28T21:44Z)
 "Claude Duet (his main chat) takes over four slices as yours wrap up, until you're running 2 and Duet runs 4."
 
@@ -22,7 +34,7 @@ The runner wrote this note and keeps it current. It's separate from `HANDOVER.md
 | 1 | 2026-11-29T00:34:46Z | X-ci-fuzz-pack | `briefs/X-ci-fuzz-pack.md` | freed by X-flake-trio (#1195 merged). Sonnet, CI, without `runner_guard.py`. Shares `ci.yml` with M8-REL-2: whichever lands second merges `main`. Step 0 first. |
 | 4 | 2026-11-29T01:06:36Z | X-flake-pool-pause | `briefs/X-flake-pool-pause.md` | freed by X-help (#1192 merged). Opus core. Step 0 first: root cause and choice (a) or (a)+(b); any change to the actor needs the runner's ruling. Load loop outside 06:00Z–15:00Z only. The split is now complete: Duet 4 (slots 1, 3, 4, 5), runner 2 (slots 2, 6). |
 
-## Runner's slots (2, once the split is reached)
+## Runner's slots (history: from 2026-11-29T18:25Z the runner runs none)
 1. X-wk12-rail-full, starting right after WK-12 (#1190) merges. Then WK-13, which waits for it.
 2. X-vpn-bind-win (Windows `unsafe`, §2.90), starting after X-vpn-bind-ui (#1191) merges. Then the core M8-SEC slices.
 
