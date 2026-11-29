@@ -1,8 +1,8 @@
-# X-sec-S8-28: S8-28 fix (blocking, store and update; detail held)
+# X-sec-S8-28: S8-28 fix (blocking, store; detail held)
 
-Runner brief, 2026-11-29. Opus, core (update engine, store restore), concurrency and on-disk state. One held finding from M8-SEC-8: blocking, surfaces store and update. The detail comes to the session from the runner by message only (`docs/security/v1/README.md` §5). Nothing in this brief, the PR, commits, commit messages, comments, test names or the decisions file describes the flaw or how it could be used; they say only what the code now does.
+Runner brief, 2026-11-29. Opus, core (update engine, store restore), concurrency and on-disk state. One held finding from M8-SEC-8: blocking, surface store. The detail comes to the session from the runner by message only (`docs/security/v1/README.md` §5). Nothing in this brief, the PR, commits, commit messages, comments, test names or the decisions file describes the flaw or how it could be used; they say only what the code now does.
 
-- **Branch:** `slice/X-sec-S8-28` from current main. **PR title:** `X-sec-S8-28: S8-28 fix (blocking, store and update; detail held)`.
+- **Branch:** `slice/X-sec-S8-28` from current main. **PR title:** `X-sec-S8-28: S8-28 fix (blocking, store; detail held)`.
 - **Owns:** `crates/lodestar/src/update/**` and `docs/decisions/*-X-sec-S8-28.md`. `crates/store/src/**` is in the slice's component owns, but X-filter03-fix-b is changing the store now: ask the runner before touching any store file, and name it.
 
 ## Step 0
