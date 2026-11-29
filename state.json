@@ -11168,7 +11168,7 @@
     }
   ],
   "slots": {
-    "updated": "2026-11-29T01:06:36Z",
+    "updated": "2026-11-29T03:10:34Z",
     "items": [
       {
         "slot": 1,
@@ -11217,12 +11217,12 @@
       },
       {
         "slot": 6,
-        "slice": "X-wk12-rail-full",
+        "slice": "X-filter03-fix",
         "role": "build",
         "agent": "claude",
-        "doing": "step 0 go (27 tests in 22 targets, test-only helpers); building",
-        "since": "2026-11-28T23:28:00Z",
-        "session": "session_01MMjhn9SMCFAw9Wgk4qT5vi"
+        "doing": "step 0 design (held detail sent by message); no edits to #1194's api files until it merges",
+        "since": "2026-11-29T03:10:34Z",
+        "session": "session_01MMjhn9iBSpYZefFjiahJsc"
       }
     ],
     "compacted": "2026-11-15T05:18Z: owner asked (via the dashboard session) to reorganize; 26 archived/retired/idle rows dropped, active rows renumbered 1-4 (old 7->1, 15->2, 30->3, 32->4). Cloud-testing and the Fable slot are tracked in `extra`, not here (slices.yaml limits.extra_shared).",
