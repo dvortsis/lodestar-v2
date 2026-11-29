@@ -54,7 +54,7 @@ fn set_unicast_if(socket: &Socket, v6: bool, index: u32) -> io::Result<()> {
   2. The interface's address of the socket's family (`NoFamily` if there is none), as before.
   3. A specific bind address that isn't the interface's is refused, as before.
   4. Last, the socket's own family's option, set to the index from the guard's last check. The index is never looked up again per socket.
-- **The family is the socket's own** (runner, review of #1199). socket2 has no safe way to read a socket's domain, so the pin reads `IPV6_V6ONLY`, which only an IPv6 socket answers (`socket_family`). It must agree with the address the socket is about to bind. A caller that mixes the two gets a refused pin, never the other family's option.
+- **The option's family is the address's** (runner, review of #1199). Every caller makes its socket with `Domain::for_address(addr)` from the same address it pins, so the two can't disagree. Reading the family from the socket was tried and dropped: socket2 has no safe domain accessor, and Winsock answers `IPV6_V6ONLY` on an IPv4 socket too, so that read refused every IPv4 pin (Windows CI at 31fc9d59). A caller that mixed them still gets no usable socket: the wrong option is refused (a refused pin), or the bind of the returned address fails before any packet (`windows_a_socket_of_the_other_family_gets_no_usable_pin`).
 - uTP and BEP 33 ride the DHT's sockets, so they're covered by the DHT pin, as on Linux.
 
 ## Fail closed (owner §2.90)
