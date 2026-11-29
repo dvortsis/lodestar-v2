@@ -18,6 +18,9 @@
 //!   running version meets goes first.
 //! - **Capability:** when this installation can't update itself (the
 //!   reason), automatic installs behave as Check and notify.
+//! - **A running version signed by a revoked key** is compared from
+//!   [`baseline`]: a current release from the current key that is newer
+//!   than the baseline is a candidate, and Install now takes it.
 
 use lodestar_update::doc::{Level as ReleaseLevel, Release};
 use lodestar_update::semver::Version;
@@ -131,6 +134,8 @@ pub struct Inputs<'a> {
     pub releases: &'a [Release],
     /// The manifest (or its freshness) hasn't expired.
     pub current: bool,
+    /// The version candidates must be newer than, and reach from: the
+    /// running one, or [`baseline`]'s when its signer is revoked.
     pub running: &'a Version,
     /// Versions in `skipped`, whatever the reason.
     pub skipped: &'a [String],
@@ -250,6 +255,24 @@ fn assess(i: &Inputs<'_>, r: &Release, reachable: bool, via: Option<String>) -> 
         eligible: waits_only,
         blocked_by: blocks,
         installs_at,
+    }
+}
+
+/// The version a running version whose signer is revoked is compared
+/// from: the image, when the store as it stands is at a schema the image
+/// opens (`store_fits_image`), so every candidate (newer than the image)
+/// opens it too, and a rollback from one lands on the image. Otherwise,
+/// or not revoked, the running version.
+pub fn baseline(
+    running: &Version,
+    revoked: bool,
+    image: &Version,
+    store_fits_image: bool,
+) -> Version {
+    if revoked && store_fits_image {
+        image.min(running).clone()
+    } else {
+        running.clone()
     }
 }
 
@@ -385,6 +408,39 @@ mod tests {
                 incapable: self.incapable,
             }
         }
+    }
+
+    /// A running version whose signer is revoked is compared from the
+    /// image when the store fits the image, never above itself; otherwise,
+    /// or not revoked, from itself.
+    #[test]
+    fn a_revoked_running_version_is_compared_from_the_image() {
+        let v = |s: &str| Version::parse(s).unwrap();
+        let (running, image) = (v("0.9.0"), v("0.5.0"));
+        assert_eq!(baseline(&running, false, &image, true), running);
+        assert_eq!(baseline(&running, true, &image, true), image);
+        assert_eq!(baseline(&running, true, &image, false), running);
+        assert_eq!(baseline(&image, true, &running, true), image);
+
+        // From that baseline, a release between it and the running
+        // version is a candidate and Install now takes it.
+        let t = Case::new(
+            Mode::Notify,
+            vec![release("0.6.0", NOW - 30 * DAY, ReleaseLevel::Fix)],
+        );
+        let from = baseline(&running, true, &image, true);
+        let i = Inputs {
+            running: &from,
+            ..t.inputs()
+        };
+        assert_eq!(plan(&i).releases.len(), 1);
+        assert_eq!(install_now(&i, &v("0.6.0")), Ok(()));
+        let i = Inputs {
+            running: &running,
+            ..t.inputs()
+        };
+        assert!(plan(&i).releases.is_empty());
+        assert_eq!(install_now(&i, &v("0.6.0")), Err(Refusal::NotCandidate));
     }
 
     fn codes(a: &Assessed) -> Vec<&'static str> {

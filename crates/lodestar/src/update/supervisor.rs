@@ -569,7 +569,7 @@ impl Supervisor {
         }
         match overlay::verify(&self.bin, &version) {
             Ok(v) => {
-                if v.overlay.revoked_later {
+                if overlay::signer_revoked(&self.bin, &v.overlay) {
                     notices.push("revoked_key".into());
                 }
                 if let Some(why) = &v.unsealed {
@@ -674,7 +674,11 @@ impl Supervisor {
         command
             .arg0("lodestar")
             .args(&self.args)
-            .env(control::ENV, hint.encode());
+            .env(control::ENV, hint.encode())
+            .env(
+                control::SCHEMA_ENV,
+                lodestar_store::latest_schema_version().to_string(),
+            );
         // mimalloc reads its options as it starts (X-thp-off).
         if let Some((key, value)) = crate::thp::child_env(crate::thp::from_env()) {
             command.env(key, value);
@@ -964,10 +968,23 @@ impl Supervisor {
 
     /// `EXIT_SWITCH`: only to a newer version that isn't skipped (an
     /// unreadable `skipped` refuses), verified; then `pending`, then
-    /// `active`. If `pending` can't be written, nothing switches.
+    /// `active`. If `pending` can't be written, nothing switches. "Newer"
+    /// is from [`overlay::compared_from`]: a running overlay whose signer
+    /// is revoked is compared from the image when the store is at a schema
+    /// this build opens, and the image is then what a rollback returns to.
     fn switch(&self, running: &Version, to: &Version, notices: &mut Vec<String>) {
-        if to <= running {
-            say!("{to} isn't newer than {running}; versions only go up");
+        let revoked = *running != self.image
+            && overlay::verify(&self.bin, running)
+                .is_ok_and(|v| overlay::signer_revoked(&self.bin, &v.overlay));
+        let from = overlay::compared_from(
+            &self.db,
+            running,
+            &self.image,
+            revoked,
+            Some(lodestar_store::latest_schema_version()),
+        );
+        if to <= &from {
+            say!("{to} isn't newer than {from}; versions only go up");
             return;
         }
         match pending::is_skipped(&self.bin, &to.to_string()) {
@@ -988,10 +1005,10 @@ impl Supervisor {
             notices.push("bad_overlay".into());
             return;
         }
-        let previous = if *running == self.image {
+        let previous = if from == self.image {
             pending::IMAGE.to_string()
         } else {
-            running.to_string()
+            from.to_string()
         };
         let p = Pending {
             format: pending::PENDING_FORMAT,

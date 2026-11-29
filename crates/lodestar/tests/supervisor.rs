@@ -1015,6 +1015,38 @@ fn a_switch_to_an_older_version_is_refused() {
     r.stop();
 }
 
+/// Running NEW, whose signer the stored trust state revokes: a switch to a
+/// verified version between the image and NEW is taken (the store is at a
+/// schema the image opens), recorded with the image as `previous`, and
+/// passes probation.
+#[test]
+fn a_revoked_running_overlay_switches_to_a_version_above_the_image() {
+    use lodestar_update::testing::{TestKey, statement};
+    use lodestar_update::{Role, TrustState};
+    let env = Env::new();
+    env.stage(NEW, None, now() + 86_400);
+    env.stage("0.7.0", None, now() + 86_400);
+    env.activate(NEW, false);
+    let t = &env.trust;
+    let rotation = statement(
+        &t.recovery,
+        1,
+        Role::Release,
+        &TestKey::new(5).public(),
+        now() - 60,
+    );
+    let state = TrustState::rebuild(&t.embedded(vec![rotation]), &[]).unwrap();
+    std::fs::write(env.bin("trust.json"), state.to_bytes().unwrap()).unwrap();
+    let mut r = env.start(&env.overrides(json!({"fault": format!("child:switch=0.7.0@{NEW}")})));
+    r.wait_until("no switch", LONG, || {
+        env.json("active").is_some_and(|a| a["version"] == "0.7.0")
+            && !env.bin("pending").exists()
+            && env.healthy()
+    });
+    assert_eq!(env.json("active").unwrap()["previous"], "image");
+    assert_eq!(r.stop(), 0);
+}
+
 /// `active` naming a version no newer than the one it replaced (a
 /// downgrade) isn't run: the image runs instead.
 #[test]

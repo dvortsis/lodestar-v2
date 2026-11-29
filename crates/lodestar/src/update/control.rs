@@ -23,6 +23,16 @@ pub const EXIT_ROLLBACK: i32 = 82;
 
 /// The environment variable the supervisor gives its child.
 pub const ENV: &str = "LODESTAR_SUPERVISOR";
+/// The newest store schema the supervisor (the image) opens, beside the
+/// hint rather than in it, so a child of any version reads the hint.
+pub const SCHEMA_ENV: &str = "LODESTAR_IMAGE_SCHEMA";
+
+/// [`SCHEMA_ENV`]'s value: a schema number, or `None` (absent, from a
+/// supervisor that doesn't say, or not a number): unknown.
+pub fn image_schema(text: Option<&str>) -> Option<i64> {
+    text.filter(|t| !t.is_empty() && t.len() <= 18 && t.bytes().all(|b| b.is_ascii_digit()))
+        .and_then(|t| t.parse().ok())
+}
 /// Its value is at most this long.
 pub const MAX_ENV: usize = 4096;
 
@@ -204,12 +214,38 @@ mod tests {
             notices: vec!["bad_overlay".into()],
         };
         assert_eq!(h.run_id.len(), 16);
-        assert_eq!(Hint::decode(&h.encode()), Some(h));
+        assert_eq!(Hint::decode(&h.encode()), Some(h.clone()));
+        // Its fields stay those every child version reads (its decoder
+        // refuses unknown ones): the image's schema travels beside it.
+        let v: serde_json::Value = serde_json::from_str(&h.encode()).unwrap();
+        let mut keys: Vec<&str> = v.as_object().unwrap().keys().map(String::as_str).collect();
+        keys.sort_unstable();
+        assert_eq!(
+            keys,
+            ["image_version", "notices", "pid", "run_id", "version"]
+        );
         assert!(Hint::decode(&"x".repeat(MAX_ENV + 1)).is_none());
         assert!(Hint::decode("{}").is_none());
         // The codes stay clear of 0–3, clap's 2, a panic's 101 and 128 + n.
         for c in [EXIT_RESTART, EXIT_SWITCH, EXIT_ROLLBACK] {
             assert!((4..101).contains(&c));
+        }
+    }
+
+    /// The image's schema travels beside the hint: a number, or unknown
+    /// when it's absent or anything else.
+    #[test]
+    fn the_image_schema_is_a_number_or_unknown() {
+        assert_eq!(image_schema(Some("12")), Some(12));
+        for t in [
+            None,
+            Some(""),
+            Some("-1"),
+            Some("12a"),
+            Some(" 12"),
+            Some("9999999999999999999"),
+        ] {
+            assert_eq!(image_schema(t), None, "{t:?}");
         }
     }
 }
