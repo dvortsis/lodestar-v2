@@ -753,6 +753,11 @@ impl Store {
     /// gain the new source's bit. New torrents take their ids from the
     /// shared sequence. Touches add source bits to stored torrents. Counters
     /// are added to what's stored.
+    ///
+    /// `Error::Invalid`, with nothing written, for a `REMOTE_UNVERIFIED`
+    /// row without its remote worker: an import row carrying the bit, or a
+    /// prepared row carrying it whose `prepared_by` entry is 0 or missing
+    /// (WK-12's rail).
     pub fn write(&mut self, batch: &WriteBatch<'_>) -> Result<Written> {
         let Store {
             conn,

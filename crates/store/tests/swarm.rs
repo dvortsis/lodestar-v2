@@ -8,6 +8,9 @@ use lodestar_store::{
     SwarmUpdate, Touch, TrackerCounts, WriteBatch, flags, swarm_flags, tracker_state,
 };
 
+#[path = "support/remote.rs"]
+mod remote;
+
 const DHT: SourceId = SourceId::new(0).unwrap();
 const T: i64 = 1_700_000_000;
 
@@ -37,11 +40,16 @@ fn add(store: &mut Store, name: &str, private: bool, extra_flags: i64) -> (i64, 
             raw_info: Some(&raw),
             discovered_at: T,
             metadata_at: T,
-            extra_flags,
+            extra_flags: extra_flags & !flags::REMOTE_UNVERIFIED,
             source: DHT,
         }])
         .unwrap()[0]
         .id();
+    // A remote row comes only from a worker's record (WK-12's rail):
+    // set its bit as one would leave it.
+    if extra_flags & flags::REMOTE_UNVERIFIED != 0 {
+        remote::mark_remote_unverified(store, id);
+    }
     (id, info.primary_hash())
 }
 

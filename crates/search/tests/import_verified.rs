@@ -66,9 +66,17 @@ fn write(store: &mut Store, p: &Prepared, extra_flags: i64) {
         source,
         verified: true,
     }];
+    // A remote worker's row names its worker (WK-12's rail), as the
+    // writer records it.
+    let by: &[u32] = if extra_flags & flags::REMOTE_UNVERIFIED != 0 {
+        &[1]
+    } else {
+        &[]
+    };
     store
         .write(&WriteBatch {
             prepared: &rows,
+            prepared_by: by,
             ..WriteBatch::default()
         })
         .unwrap();

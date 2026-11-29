@@ -1009,8 +1009,10 @@ impl Store {
     /// id is also queued for the percolator (SRC-2b,
     /// [`Store::promoted_due`]).
     ///
-    /// `Error::Invalid` when `t`'s hashes don't include the item's key, or
-    /// `t` isn't verified metadata (§18.5: only that promotes).
+    /// `Error::Invalid` when `t`'s hashes don't include the item's key,
+    /// `t` isn't verified metadata (§18.5: only that promotes), or `t` is
+    /// a remote worker's record (`REMOTE_UNVERIFIED`), which only
+    /// [`Store::promote_from`] with its worker promotes (WK-12's rail).
     /// `Error::NeverVerified` for a usenet item, which nothing promotes
     /// (UN-0); it's left as it was.
     ///

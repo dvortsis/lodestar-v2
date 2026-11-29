@@ -16,6 +16,9 @@ use lodestar_store::{
 };
 use proptest::prelude::*;
 
+#[path = "support/remote.rs"]
+mod remote;
+
 const T: i64 = 1_700_000_000;
 const CODES: lodestar_store::SearchableCodes = lodestar_store::SearchableCodes {
     stage: 5,
@@ -306,8 +309,7 @@ fn a_step_never_passes_the_cap() {
 /// The rail under both purges (runner, #1190 review): a cluster-aware
 /// write (one that names its workers) or a `promote_from` of a remote
 /// worker's record without its worker is refused before anything is
-/// written. Partial until X-wk12-rail-full, which also refuses a batch
-/// that names no workers, imports and `promote` (see the decisions file).
+/// written. The other paths are in `the_rail_covers_every_write_path`.
 #[test]
 fn a_remote_row_without_its_worker_is_refused() {
     let mut store = mem();
@@ -381,6 +383,131 @@ fn a_remote_row_without_its_worker_is_refused() {
     assert_eq!(store.unattributed_remote_torrents().unwrap().torrents, 0);
 }
 
+/// X-wk12-rail-full: every other path that could write a remote row
+/// without its worker is refused too, before anything is written (the
+/// whole batch, the import and local rows beside it included): a batch
+/// that names no workers, an import row (`WriteBatch::torrents`,
+/// `Store::insert`) and `Store::promote`. Ordinary imports, local rows
+/// and attributed remote rows still go through.
+#[test]
+fn the_rail_covers_every_write_path() {
+    let mut store = mem();
+    let src = dht(&mut store);
+    let (a, b) = (prepared(&store, "a"), prepared(&store, "b"));
+    let remote = |p| PreparedTorrent {
+        extra_flags: flags::REMOTE_UNVERIFIED,
+        ..pt(p, src)
+    };
+    let mut flagged = prepared(&store, "c");
+    flagged.flags |= flags::REMOTE_UNVERIFIED;
+    let raw = info_bytes("imported", 2);
+    let info = Info::parse(&raw).unwrap();
+    let import = |extra_flags| NewTorrent {
+        info: &info,
+        raw_info: None,
+        discovered_at: T,
+        metadata_at: T,
+        extra_flags,
+        source: src,
+    };
+    let refused = |store: &mut Store, batch: &WriteBatch<'_>| {
+        let err = store.write(batch).unwrap_err();
+        assert!(matches!(err, Error::Invalid(_)), "{err:?}");
+        assert_eq!(
+            count(store, "SELECT count(*) FROM torrents"),
+            0,
+            "nothing written"
+        );
+    };
+    // A batch that names no workers: the commit's bit or the dict's.
+    for p in [remote(&a), pt(&flagged, src)] {
+        refused(
+            &mut store,
+            &WriteBatch {
+                torrents: &[import(flags::IMPORTED)],
+                prepared: &[pt(&b, src), p],
+                ..WriteBatch::default()
+            },
+        );
+    }
+    // An import row carrying the bit, with or without workers named for
+    // the prepared rows beside it, and through `Store::insert`.
+    let remote_import = flags::IMPORTED | flags::REMOTE_UNVERIFIED;
+    refused(
+        &mut store,
+        &WriteBatch {
+            torrents: &[import(remote_import)],
+            ..WriteBatch::default()
+        },
+    );
+    refused(
+        &mut store,
+        &WriteBatch {
+            torrents: &[import(remote_import)],
+            prepared: &[remote(&b)],
+            prepared_by: &[7],
+            ..WriteBatch::default()
+        },
+    );
+    let err = store.insert(&[import(remote_import)]).unwrap_err();
+    assert!(matches!(err, Error::Invalid(_)), "{err:?}");
+    assert_eq!(count(&store, "SELECT count(*) FROM torrents"), 0);
+    // `Store::promote` of a remote record (either bit): refused, the item
+    // left as it was.
+    let claims = named("A");
+    store
+        .put_unverified(&[NewUnverified {
+            network: Network::Bt,
+            key: &a.info_hash.0,
+            source: src,
+            private_source: false,
+            claims: Some(&claims),
+            at: T,
+        }])
+        .unwrap();
+    let item = store
+        .unverified(Network::Bt, &a.info_hash.0)
+        .unwrap()
+        .unwrap()
+        .id;
+    let mut flagged_a = a.clone();
+    flagged_a.flags |= flags::REMOTE_UNVERIFIED;
+    for t in [remote(&a), pt(&flagged_a, src)] {
+        let err = store.promote(item, &t, CODES, T).unwrap_err();
+        assert!(matches!(err, Error::Invalid(_)), "{err:?}");
+        assert_eq!(
+            store
+                .unverified(Network::Bt, &a.info_hash.0)
+                .unwrap()
+                .map(|i| i.id),
+            Some(item)
+        );
+    }
+    assert_eq!(count(&store, "SELECT count(*) FROM torrents"), 0);
+    assert_eq!(count(&store, "SELECT count(*) FROM torrent_worker"), 0);
+    // What's legitimate still goes through: an ordinary import, a local
+    // row with no workers named, a local promotion, and an attributed
+    // remote row; only the remote one is attributed.
+    let out = store
+        .write(&WriteBatch {
+            torrents: &[import(flags::IMPORTED)],
+            prepared: &[pt(&b, src)],
+            ..WriteBatch::default()
+        })
+        .unwrap();
+    let (imported, local) = (out.torrents[0].id(), out.prepared[0].id());
+    assert_eq!(
+        store.promote(item, &pt(&a, src), CODES, T).unwrap(),
+        Promoted::Kept(item)
+    );
+    let attributed = commit_remote(&mut store, &flagged, src, 7);
+    for id in [imported, local, item] {
+        assert_eq!(store.torrent_worker(id).unwrap(), None, "{id}");
+    }
+    assert_eq!(store.torrent_worker(attributed).unwrap(), Some(7));
+    assert_eq!(store.unattributed_remote_torrents().unwrap().torrents, 0);
+}
+
 fn commit_remote(store: &mut Store, p: &Prepared, source: SourceId, worker: u32) -> i64 {
     store
         .write(&WriteBatch {
@@ -425,13 +552,7 @@ fn unattributed_remote_rows_are_purged_alone() {
         .iter()
         .map(|p| {
             let id = write(&mut store, p, false, &[]);
-            store
-                .connection()
-                .execute(
-                    "UPDATE torrents SET flags = flags | ?2 WHERE id = ?1",
-                    [id, flags::REMOTE_UNVERIFIED],
-                )
-                .unwrap();
+            remote::mark_remote_unverified(&store, id);
             id
         })
         .collect();

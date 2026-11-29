@@ -31,6 +31,9 @@ use lodestar_store::{NewTorrent, SourceId, Store, StoreConfig, flags};
 use serde_json::{Map, Value, json};
 use tower::ServiceExt;
 
+#[path = "support/remote.rs"]
+mod remote;
+
 const PASSWORD: &str = "correct horse battery";
 
 /// One fixture torrent: its name, whether it's corrected to Adult, its
@@ -140,7 +143,7 @@ fn insert(store: &mut Store, ts: &[T]) -> (Vec<i64>, Vec<String>) {
             raw_info: Some(raw),
             discovered_at: 1_700_000_000 + i as i64,
             metadata_at: 1_700_000_001 + i as i64,
-            extra_flags: t.flags,
+            extra_flags: t.flags & !flags::REMOTE_UNVERIFIED,
             source: SourceId::new(0).unwrap(),
         })
         .collect();
@@ -150,6 +153,13 @@ fn insert(store: &mut Store, ts: &[T]) -> (Vec<i64>, Vec<String>) {
         .into_iter()
         .map(|i| i.id())
         .collect();
+    // A remote row comes only from a worker's record (WK-12's rail): set
+    // its bit as one would leave it.
+    for (id, t) in ids.iter().zip(ts) {
+        if t.flags & flags::REMOTE_UNVERIFIED != 0 {
+            remote::mark_remote_unverified(store, *id);
+        }
+    }
     let mut enriched = Vec::new();
     for (id, t) in ids.iter().zip(ts) {
         let row = store.torrent(*id).unwrap().unwrap();
