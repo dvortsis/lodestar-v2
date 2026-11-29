@@ -416,3 +416,119 @@ fn a_release_keeps_a_hash_whose_partner_the_floor_holds() {
         .unwrap();
     assert!(free.is_empty());
 }
+
+/// A worker's floor report skips a hash with anything stored, unverified
+/// or a candidate under a hash paired with it, as under the hash.
+#[test]
+fn a_workers_report_skips_a_hash_whose_partner_has_rows() {
+    for what in ["stored", "unverified", "candidate"] {
+        let mut s = store();
+        unstored_tables(&s);
+        let (x, y) = ([0x66u8; 20], [0x67u8; 20]);
+        pairs::record(&s.conn, &[x, y]).unwrap();
+        match what {
+            "stored" => {
+                stored(&s, [0xee; 20], Some(y));
+            }
+            _ => {
+                keyed_by(&s, y);
+                if what == "unverified" {
+                    s.conn.execute("DELETE FROM import_candidates", []).unwrap();
+                } else {
+                    s.conn.execute("DELETE FROM unverified_items", []).unwrap();
+                }
+            }
+        }
+        let before = count(&s, "SELECT count(*) FROM torrents")
+            + count(&s, "SELECT count(*) FROM unverified_items")
+            + count(&s, "SELECT count(*) FROM import_candidates");
+        let (added, skipped) = s.tombstone_from_worker_unless_stored(&[x], 7, 10).unwrap();
+        assert_eq!((added, skipped), (0, vec![x]), "{what}");
+        let after = count(&s, "SELECT count(*) FROM torrents")
+            + count(&s, "SELECT count(*) FROM unverified_items")
+            + count(&s, "SELECT count(*) FROM import_candidates");
+        assert_eq!(after, before, "{what}: nothing taken");
+    }
+}
+
+/// The start-up sweep (each side it walks) and `held_partners` on stores
+/// of 1M and 10M torrents, half of them hybrids with their pairs, and
+/// 10,000 tombstones. Run with `cargo test --release -p lodestar-store
+/// --lib pair_costs -- --ignored --nocapture`.
+#[test]
+#[ignore = "measurement; writes stores of several GB"]
+fn pair_costs_on_1m_and_10m_stores() {
+    for n in [1_000_000i64, 10_000_000] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("lodestar.db");
+        let mut s = Store::open(&path, crate::StoreConfig::default()).unwrap();
+        s.conn
+            .execute_batch(&format!(
+                "BEGIN;
+                 WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < {n})
+                 INSERT INTO torrents (id, info_hash, info_hash_v2, name, size, piece_len,
+                     piece_count, file_count, info_size, flags, discovered_at, metadata_at,
+                     last_seen_at)
+                 SELECT i, randomblob(20), CASE WHEN i % 2 = 0 THEN randomblob(32) END,
+                     'x', 1, 1, 1, 1, 1, 0, 0, 0, 0 FROM n;
+                 INSERT INTO swarm_pairs (v1, v2)
+                     SELECT info_hash, substr(info_hash_v2, 1, 20) FROM torrents
+                     WHERE info_hash_v2 IS NOT NULL;
+                 INSERT INTO tombstones (hash, rule, at)
+                     SELECT randomblob(20), 'P-1', 1 FROM torrents LIMIT 10000;
+                 COMMIT;"
+            ))
+            .unwrap();
+        let lists = crate::floor::list_hashes(&s.conn).unwrap();
+        for (by_torrent, by_row) in [(false, false), (true, true)] {
+            let t = std::time::Instant::now();
+            s.sweep_held_stored_by(by_torrent, by_row, &lists).unwrap();
+            eprintln!(
+                "{n} torrents: sweep by {}: {:?}",
+                if by_torrent { "torrent" } else { "held hash" },
+                t.elapsed()
+            );
+        }
+        let t = std::time::Instant::now();
+        let partners = s.held_partners().unwrap();
+        eprintln!(
+            "{n} torrents: held_partners ({} found): {:?}",
+            partners.len(),
+            t.elapsed()
+        );
+    }
+}
+
+/// A floor-marked list's new version of 100k and 1M hashes, on a store
+/// with as many pairs: the transaction that applies it. Run with `cargo
+/// test --release -p lodestar-store --lib floor_version_costs --
+/// --ignored --nocapture`.
+#[test]
+#[ignore = "measurement"]
+fn floor_version_costs_at_100k_and_1m() {
+    for n in [100_000u32, 1_000_000] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = Store::open(
+            dir.path().join("lodestar.db"),
+            crate::StoreConfig::default(),
+        )
+        .unwrap();
+        let h = |i: u32, tag: u8| {
+            let mut h = [tag; 20];
+            h[..4].copy_from_slice(&i.to_be_bytes());
+            h
+        };
+        {
+            let tx = s.conn.unchecked_transaction().unwrap();
+            for i in 0..n {
+                pairs::record(&tx, &[h(i, 1), h(i, 2)]).unwrap();
+            }
+            tx.commit().unwrap();
+        }
+        let l = list(&mut s, true);
+        let hashes: Vec<[u8; 20]> = (0..n).map(|i| h(i, 1)).collect();
+        let t = std::time::Instant::now();
+        updated(&mut s, l, &hashes);
+        eprintln!("{n} hashes: floor version applied in {:?}", t.elapsed());
+    }
+}

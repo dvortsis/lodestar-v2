@@ -839,8 +839,9 @@ impl Store {
     }
 
     /// [`tombstone_from_worker`](Self::tombstone_from_worker), only for
-    /// hashes the store has nothing under: no stored torrent, no item
-    /// awaiting verification and no import candidate. A row under a hold
+    /// hashes the store has nothing under, nor under a hash paired with
+    /// them: no stored torrent, no item awaiting verification and no
+    /// import candidate. A row under a hold
     /// is something the main node judges itself; a worker's report never
     /// removes one. The checks and the writes are one write transaction,
     /// so no commit lands between them, and a failure part way writes
@@ -876,8 +877,17 @@ impl Store {
                  ON CONFLICT (hash) DO NOTHING",
             )?;
             for h in hashes {
-                let awaiting: bool = pending.query_row([&h[..]], |r| r.get(0))?;
-                if awaiting || crate::find_any(&tx, std::iter::once(InfoHash(*h)))?.is_some() {
+                // The hash and those paired with it: a hold on the hash
+                // covers what's under them too ([`crate::pairs`]).
+                let mut under = false;
+                for p in crate::pairs::with_partners(&tx, std::slice::from_ref(h))? {
+                    let awaiting: bool = pending.query_row([&p[..]], |r| r.get(0))?;
+                    if awaiting || crate::find_any(&tx, std::iter::once(InfoHash(p)))?.is_some() {
+                        under = true;
+                        break;
+                    }
+                }
+                if under {
                     stored.push(*h);
                     continue;
                 }
@@ -1396,25 +1406,22 @@ impl Store {
     pub fn held_partners(&self) -> Result<Vec<[u8; 20]>> {
         let tx = self.conn.unchecked_transaction()?;
         crate::floor::sync_lists(&tx)?;
-        let pairs: Vec<(Vec<u8>, Vec<u8>)> = tx
-            .prepare("SELECT v1, v2 FROM swarm_pairs")?
-            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
-            .collect::<rusqlite::Result<_>>()?;
-        let mut out = Vec::new();
-        for (a, b) in pairs {
-            let (Ok(a), Ok(b)) = (<[u8; 20]>::try_from(a), <[u8; 20]>::try_from(b)) else {
-                continue;
-            };
-            let (ha, hb) = (
-                crate::pairs::hold_of(&tx, &a)?.is_some(),
-                crate::pairs::hold_of(&tx, &b)?.is_some(),
-            );
-            if ha && !hb {
-                out.push(b);
-            } else if hb && !ha {
-                out.push(a);
-            }
-        }
+        // From the held hashes, through the pairs' indexes on either side.
+        let out = tx
+            .prepare(
+                "WITH held (h) AS MATERIALIZED (
+                     SELECT hash FROM tombstones UNION SELECT hash FROM quarantine
+                     UNION SELECT hash FROM cs_hashes UNION SELECT hash FROM temp.floor_lists
+                 )
+                 SELECT p.v2 FROM held CROSS JOIN swarm_pairs p ON p.v1 = held.h
+                 WHERE p.v2 NOT IN held
+                 UNION
+                 SELECT p.v1 FROM held CROSS JOIN swarm_pairs p ON p.v2 = held.h
+                 WHERE p.v1 NOT IN held",
+            )?
+            .query_map([], |r| r.get::<_, Vec<u8>>(0))?
+            .filter_map(|h| h.map(|h| <[u8; 20]>::try_from(h).ok()).transpose())
+            .collect::<rusqlite::Result<Vec<_>>>()?;
         tx.commit()?;
         Ok(out)
     }

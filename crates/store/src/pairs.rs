@@ -8,7 +8,7 @@
 //! of the hold its partner was given. Only proof is recorded: a dict
 //! hashed here, never an import's or a remote worker's word.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 
 use rusqlite::{Connection, OptionalExtension, params};
 
@@ -45,15 +45,16 @@ pub(crate) fn partners(c: &Connection, h: &[u8; 20]) -> Result<Vec<[u8; 20]>> {
 /// `hashes` and then every hash paired with one of them that isn't among
 /// them, each once, in that order.
 pub(crate) fn with_partners(c: &Connection, hashes: &[[u8; 20]]) -> Result<Vec<[u8; 20]>> {
-    let mut seen: BTreeSet<[u8; 20]> = hashes.iter().copied().collect();
+    let mut seen: HashSet<[u8; 20]> = HashSet::with_capacity(hashes.len());
     let mut out: Vec<[u8; 20]> = Vec::with_capacity(hashes.len());
     for h in hashes {
-        if !out.contains(h) {
+        if seen.insert(*h) {
             out.push(*h);
         }
     }
-    for h in hashes {
-        for p in partners(c, h)? {
+    let own = out.len();
+    for i in 0..own {
+        for p in partners(c, &out[i])? {
             if seen.insert(p) {
                 out.push(p);
             }
@@ -64,10 +65,12 @@ pub(crate) fn with_partners(c: &Connection, hashes: &[[u8; 20]]) -> Result<Vec<[
 
 /// The hashes paired with one of `hashes` that aren't among them.
 pub(crate) fn outside(c: &Connection, hashes: &[[u8; 20]]) -> Result<Vec<[u8; 20]>> {
+    let own: HashSet<[u8; 20]> = hashes.iter().copied().collect();
+    let mut seen = HashSet::new();
     let mut out = Vec::new();
     for h in hashes {
         for p in partners(c, h)? {
-            if !hashes.contains(&p) && !out.contains(&p) {
+            if !own.contains(&p) && seen.insert(p) {
                 out.push(p);
             }
         }
@@ -348,9 +351,25 @@ impl crate::Store {
     /// Whether any of `hashes`, or a hash paired with one of them, is held
     /// ([`held_hashes`]), read in one transaction of its own.
     pub fn held_with_partners(&self, hashes: &[[u8; 20]]) -> Result<bool> {
-        let tx = self.conn.unchecked_transaction()?;
-        let held = held_hashes(&tx, hashes)?.is_some();
-        tx.commit()?;
+        let tx = self
+            .conn
+            .is_autocommit()
+            .then(|| self.conn.unchecked_transaction())
+            .transpose()?;
+        let held = held_hashes(&self.conn, hashes)?.is_some();
+        if let Some(tx) = tx {
+            tx.commit()?;
+        }
         Ok(held)
+    }
+
+    /// Brings this connection's copy of what floor-marked lists hold up to
+    /// date, in a transaction of its own, so a hold check that follows
+    /// (`held_among` under intake's lock) finds it current.
+    pub fn sync_floor_lists(&self) -> Result<()> {
+        let tx = self.conn.unchecked_transaction()?;
+        crate::floor::sync_lists(&tx)?;
+        tx.commit()?;
+        Ok(())
     }
 }

@@ -3075,9 +3075,11 @@ mod tests {
             }
             purge_for_restore(store.connection(), &copy, T).unwrap();
             let one = |sql: &str| rows(&copy, sql);
-            if version >= 18 {
+            if version == Plan::KNOWN_THROUGH {
                 assert_eq!(one("SELECT id FROM list_pending"), ["1"], "v{version}");
             } else {
+                // A build that doesn't read the pairs: held as the list
+                // holds, whether or not it knows the put-aside.
                 assert_eq!(one("SELECT id FROM torrents"), ["2"], "v{version}");
                 // Under the stored row's hash, and through the pair under
                 // the listed one too.

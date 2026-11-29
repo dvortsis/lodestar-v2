@@ -351,8 +351,10 @@ pub(crate) fn list_added(
         return Ok(Vec::new());
     }
     bump_lists_adding(c, &added)?;
-    clear_unstored_under(c, &added)?;
-    crate::delete_stored_under(c, &added)
+    // The added hashes and those paired with them, read once.
+    let covered = crate::pairs::with_partners(c, &added)?;
+    clear_unstored_exact(c, &covered)?;
+    crate::delete_stored_exact(c, &covered)
 }
 
 /// Extends a hold to every swarm hash of one torrent, in `c`'s
@@ -414,7 +416,12 @@ pub(crate) fn hold_pair(c: &Connection, hashes: &[[u8; 20]]) -> Result<Vec<[u8; 
 /// triggers do, for a floor entry that isn't one (a floor-marked list's).
 /// Returns how many went.
 pub(crate) fn clear_unstored_under(c: &Connection, hashes: &[[u8; 20]]) -> Result<usize> {
-    let hashes = &crate::pairs::with_partners(c, hashes)?[..];
+    clear_unstored_exact(c, &crate::pairs::with_partners(c, hashes)?)
+}
+
+/// [`clear_unstored_under`] for `hashes` as given, their partners already
+/// among them.
+fn clear_unstored_exact(c: &Connection, hashes: &[[u8; 20]]) -> Result<usize> {
     let mut journal_item = c.prepare_cached(
         "INSERT INTO snapshot_deletions (hash, at)
          SELECT key, unixepoch() FROM unverified_items WHERE network = 0 AND key = ?1

@@ -242,6 +242,10 @@ pub(crate) fn hide_under_lists(
         )?
         .then_some(live)
     };
+    // A copy whose build doesn't read the pairs: a row reached only
+    // through a partner is held as the list holds.
+    let copy_pairs = pairs_in.is_some_and(|p| std::ptr::eq(p, c));
+    let mut direct: std::collections::HashSet<i64> = std::collections::HashSet::new();
     let mut partners = pairs_in
         .map(|p| {
             p.prepare(
@@ -252,17 +256,21 @@ pub(crate) fn hide_under_lists(
         .transpose()?;
     for (list, action, data) in &lists {
         for h in data.chunks_exact(20) {
-            let mut probe = vec![h.to_vec()];
+            let mut probe = vec![(h.to_vec(), true)];
             if let Some(stmt) = &mut partners {
                 for p in stmt.query_map([h], |r| r.get::<_, Vec<u8>>(0))? {
-                    probe.push(p?);
+                    probe.push((p?, copy_pairs));
                 }
             }
-            for h in &probe {
+            for (h, counts_direct) in &probe {
                 for stmt in [&mut v1, &mut v2] {
                     let mut rows = stmt.query([h])?;
                     while let Some(r) = rows.next()? {
-                        let e = found.entry(r.get::<_, i64>(0)?).or_insert((*list, *action));
+                        let id = r.get::<_, i64>(0)?;
+                        if *counts_direct {
+                            direct.insert(id);
+                        }
+                        let e = found.entry(id).or_insert((*list, *action));
                         if !drops(e.1) && drops(*action) {
                             *e = (*list, *action);
                         }
@@ -273,7 +281,7 @@ pub(crate) fn hide_under_lists(
     }
     let mut deleted = 0;
     for (&id, &(list, action)) in &found {
-        let changed = if table {
+        let changed = if table && direct.contains(&id) {
             let changed = c
                 .prepare_cached(
                     "UPDATE torrents SET flags = flags | ?2 WHERE id = ?1 AND flags & ?2 = 0",

@@ -185,6 +185,8 @@ pub(crate) type MarkedHook = fn(&Store, &HeldSet, &Handle, &[[u8; 20]]);
 /// `2026-10-31-B-held-precommit.md`). On a store error every hash goes in.
 fn hold_committed(store: &Store, pending: Option<Pending<'_>>, ingest: bool) {
     let Some(pending) = pending else { return };
+    // Before intake's lock: the hold checks under it find the copy current.
+    let _ = store.sync_floor_lists();
     if let Err(e) = pending.settle(|hs| store.held_among(hs)) {
         let error = crate::log_events::store_error(&e);
         if ingest {
@@ -767,6 +769,7 @@ impl Writer {
             let r = store.purge_filter(now, hits_before);
             // Only what nothing holds again since: a batch on another
             // connection may have held an expired hash anew.
+            let _ = store.sync_floor_lists();
             if let Ok((expired, _)) = &r
                 && let Err(e) = held.remove_released(expired, |hs| store.held_among(hs))
             {
@@ -1197,6 +1200,7 @@ impl Writer {
         // Held by the store in the write (a hold on its hashes or a hash
         // paired with them): intake refuses those hashes from then on.
         if let Some(store) = &self.store {
+            let _ = store.sync_floor_lists();
             let hashes: Vec<[u8; 20]> = outcome
                 .blocked
                 .iter()

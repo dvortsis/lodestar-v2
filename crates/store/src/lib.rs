@@ -482,10 +482,21 @@ pub const SWEEP_BATCH: usize = 2_000;
 /// floor-marked lists.
 const SWEPT_TABLES: [&str; 3] = ["cs_hashes", "tombstones", "quarantine"];
 
-/// Whether a hash is in one of [`SWEPT_TABLES`].
+/// Whether a hash is in one of [`SWEPT_TABLES`], or a hash paired with it
+/// ([`pairs`]) is, or is in the floor-marked lists' copy.
 const SWEPT_HELD: &str = "SELECT EXISTS (SELECT 1 FROM tombstones WHERE hash = ?1)
          OR EXISTS (SELECT 1 FROM quarantine WHERE hash = ?1)
-         OR EXISTS (SELECT 1 FROM cs_hashes WHERE hash = ?1)";
+         OR EXISTS (SELECT 1 FROM cs_hashes WHERE hash = ?1)
+         OR EXISTS (SELECT 1 FROM swarm_pairs p WHERE p.v1 = ?1 AND (
+                EXISTS (SELECT 1 FROM tombstones WHERE hash = p.v2)
+             OR EXISTS (SELECT 1 FROM quarantine WHERE hash = p.v2)
+             OR EXISTS (SELECT 1 FROM cs_hashes WHERE hash = p.v2)
+             OR EXISTS (SELECT 1 FROM temp.floor_lists WHERE hash = p.v2)))
+         OR EXISTS (SELECT 1 FROM swarm_pairs p WHERE p.v2 = ?1 AND (
+                EXISTS (SELECT 1 FROM tombstones WHERE hash = p.v1)
+             OR EXISTS (SELECT 1 FROM quarantine WHERE hash = p.v1)
+             OR EXISTS (SELECT 1 FROM cs_hashes WHERE hash = p.v1)
+             OR EXISTS (SELECT 1 FROM temp.floor_lists WHERE hash = p.v1)))";
 
 /// What [`Store::sweep_held_stored`] did.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -1533,17 +1544,17 @@ impl Store {
                     .collect::<std::result::Result<_, _>>()?;
                 let mut hit = Vec::new();
                 {
+                    // The held check reads the floor-marked lists' copy for
+                    // a hash's partners.
+                    floor::sync_lists(&tx)?;
                     let mut held = tx.prepare_cached(SWEPT_HELD)?;
                     for (_, a, b) in &rows {
                         for h in std::iter::once(a).chain(b) {
                             let Ok(h) = <[u8; 20]>::try_from(&h[..]) else {
                                 continue;
                             };
-                            for p in pairs::with_partners(&tx, &[h])? {
-                                if lists.contains(&p) || held.query_row([&p[..]], |r| r.get(0))? {
-                                    hit.push(h);
-                                    break;
-                                }
+                            if lists.contains(&h) || held.query_row([&h[..]], |r| r.get(0))? {
+                                hit.push(h);
                             }
                         }
                     }
@@ -1574,6 +1585,7 @@ impl Store {
                 })?
                 .collect::<std::result::Result<_, _>>()?;
             {
+                floor::sync_lists(&tx)?;
                 let mut held = tx.prepare_cached(SWEPT_HELD)?;
                 // Cached: the delete carries Insights' trigger.
                 let mut delete = tx.prepare_cached("DELETE FROM torrents WHERE id = ?1")?;
@@ -1582,15 +1594,9 @@ impl Store {
                 for (id, v1, v2) in &rows {
                     let mut hit = false;
                     for h in std::iter::once(v1).chain(v2) {
-                        let Ok(h) = <[u8; 20]>::try_from(&h[..]) else {
-                            continue;
-                        };
-                        // A hash paired with it counts as its own.
-                        for p in pairs::with_partners(&tx, &[h])? {
-                            hit = hit
-                                || lists.contains(&p)
-                                || held.query_row([&p[..]], |r| r.get::<_, bool>(0))?;
-                        }
+                        hit = hit
+                            || <[u8; 20]>::try_from(&h[..]).is_ok_and(|h| lists.contains(&h))
+                            || held.query_row([&h[..]], |r| r.get::<_, bool>(0))?;
                     }
                     if hit && delete.execute([id])? > 0 {
                         log.execute([id])?;
@@ -2263,11 +2269,19 @@ const ALL_BY_HASH: &str = "SELECT id FROM torrents WHERE info_hash = ?1
 /// hash or its truncated v2 hash, and logs each for the search indexer.
 /// Returns the deleted ids, each once.
 pub(crate) fn delete_stored_under(tx: &Connection, hashes: &[[u8; 20]]) -> Result<Vec<i64>> {
+    if hashes.is_empty() {
+        return Ok(Vec::new());
+    }
+    delete_stored_exact(tx, &pairs::with_partners(tx, hashes)?)
+}
+
+/// [`delete_stored_under`] for `hashes` as given, their partners already
+/// among them.
+pub(crate) fn delete_stored_exact(tx: &Connection, hashes: &[[u8; 20]]) -> Result<Vec<i64>> {
     let mut ids = Vec::new();
     if hashes.is_empty() {
         return Ok(ids);
     }
-    let hashes = &pairs::with_partners(tx, hashes)?[..];
     // As [`ALL_BY_HASH`], one index seek each: a `UNION` would build a
     // temporary b-tree per hash, which costs more than the seeks.
     let mut v1 = tx.prepare_cached("SELECT id FROM torrents WHERE info_hash = ?1")?;
