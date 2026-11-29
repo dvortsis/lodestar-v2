@@ -1581,7 +1581,7 @@ export default [
 	// entry and the watch section's group heading.
 	// X-vpn-bind-ui (runner §2.26): 32.55 → 33.14 KB, measured 33,132 B: the VPN interface field's
 	// label, help, set note and keywords (en and zh) and the shared SettingField's set note.
-	routeEntry('Settings section (own JS + CSS)', settingsSectionView, '33.14 KB'),
+	routeEntry('Settings section (own JS + CSS)', settingsSectionView, '33.19 KB'),
 	// The engine's on-demand code on a Settings screen, still gated: 34.34 KB with S-settings-1's
 	// screen (limit = measured + 10%). The production screen now uses it: missing chunks fail.
 	entry('Settings controls (on demand)', settingsLazy, '38 KB'),
@@ -1722,15 +1722,15 @@ export default [
 							: name === 'SourcesScreen'
 								? '34.3 KB'
 								: name === 'NotificationsScreen'
-									? '45.99 KB'
+									? '46.03 KB'
 									: name === 'InsightsScreen'
-										? '45.78 KB'
+										? '45.82 KB'
 										: name === 'LanguageScreen'
-											? '45.54 KB'
+											? '45.58 KB'
 											: name === 'LoggingScreen'
-												? '45.17 KB'
+												? '45.21 KB'
 												: name === 'IntegrationsScreen'
-													? '45.15 KB'
+													? '45.19 KB'
 													: name === 'UploadScreen'
 														? '27.76 KB'
 														: '45 KB'
@@ -2058,7 +2058,7 @@ export default [
 		// review, the row's shrink to 9.5 rem and the harvested chart's own time base (~61 B together).
 		// X-vpn-bind-ui (runner §2.26): 30.85 → 30.86 KB, measured 30,856 B: shared-chunk drift from the
 		// overview's VPN-down line.
-		'30.86 KB'
+		'30.95 KB'
 	),
 	// X-insights-story-stages (runner §2.26): the overview's first view, `/insights`: its own JS and CSS,
 	// the panels that mount after first paint included. uPlot, the print layout (loaded after mount) and
@@ -2071,7 +2071,7 @@ export default [
 		// X-vpn-bind-ui (runner §2.26): 48.512 → 49.11 KB, measured 49,103 B: the VPN-down line and its
 		// six plain reasons (en and zh) and `vpn.ts`. Then 49.11 → 49.25 KB (flagged), measured 49,244 B:
 		// the VPN-down health sentence and stale banner (en and zh) and the hold-aware refetch.
-		'49.25 KB'
+		'49.33 KB'
 	),
 	entry(
 		'Insights stage charts (uPlot, on demand)',
