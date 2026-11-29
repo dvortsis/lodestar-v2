@@ -80,7 +80,7 @@ use sha2::Digest;
 
 use super::helper::{self, Context, Outcome, Start, System};
 use super::msi::{self, PINS, Pins, Refusal};
-use crate::update::layout::{self, Bin};
+use crate::update::layout;
 
 /// In staging.
 pub const JOURNAL: &str = "journal.json";
@@ -1143,7 +1143,7 @@ fn steps(ctx: &Context, sys: &dyn System, j: &mut Journal) -> Result<(), Stop> {
             })?;
         }
         let bin = halt_on(
-            Bin::existing(&ctx.data_dir)
+            helper::data_bin(ctx)
                 .map_err(|e| format!("bin: {e}"))
                 .and_then(|b| b.ok_or_else(|| "bin is missing".to_string())),
         )?;
@@ -1398,7 +1398,7 @@ fn remove_marker(ctx: &Context, sys: &dyn System) -> bool {
     if std::fs::symlink_metadata(&marker).is_err() {
         return true;
     }
-    if let Ok(Some(bin)) = Bin::existing(&ctx.data_dir)
+    if let Ok(Some(bin)) = helper::data_bin(ctx)
         && let Ok(_lock) = helper::take_lock(sys, &bin, ctx.lock_wait)
     {
         let _ = bin.remove(MARKER);
@@ -1473,25 +1473,32 @@ fn earliest_new(ctx: &Context, before: &[String]) -> Result<Option<snapshots::Sn
 
 /// Step 3: the snapshot over the store, beneath the pinned data folder.
 fn restore(ctx: &Context, sys: &dyn System, s: &SnapshotRef) -> Result<(), String> {
-    let _pin = layout::pin_dir(&ctx.data_dir).map_err(|e| format!("the data folder: {e}"))?;
-    let dir = &ctx.data_dir;
+    // Every change below goes beneath this pin's handle (`layout::Pin`):
+    // no path through the data folder is resolved again.
+    let data = layout::pin_dir(&ctx.data_dir).map_err(|e| format!("the data folder: {e}"))?;
+    let dir = data.path();
     if s.name.contains(['/', '\\']) || snapshots::parse_name(STEM, &s.name).is_none() {
         return Err("the snapshot's name isn't one beside the store".into());
     }
-    let snap = dir.join(&s.name);
     let store = dir.join(STORE);
-    if std::fs::symlink_metadata(&snap).is_err() {
-        // Gone: done only if the store is that snapshot.
-        let (sha, _) = hash(&store).map_err(|e| format!("the store: {e}"))?;
-        return if sha.to_hex() == s.sha256 {
-            Ok(())
-        } else {
-            Err(format!(
-                "the snapshot {} is gone and the store isn't it",
-                s.name
-            ))
-        };
-    }
+    // Held from its hash to its rename: on Windows nobody else can write,
+    // rename or delete it meanwhile.
+    let snap = match data.open_held(&s.name) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            // Gone: done only if the store is that snapshot.
+            let (sha, _) = hash(&store).map_err(|e| format!("the store: {e}"))?;
+            return if sha.to_hex() == s.sha256 {
+                Ok(())
+            } else {
+                Err(format!(
+                    "the snapshot {} is gone and the store isn't it",
+                    s.name
+                ))
+            };
+        }
+        Err(e) => return Err(format!("{}: {e}", s.name)),
+        Ok(f) => f,
+    };
     // A snapshot with its own journal or WAL beside it was mid-write:
     // SYSTEM never opens SQLite to settle it, so it isn't restored.
     for side in ["-wal", "-journal"] {
@@ -1502,7 +1509,7 @@ fn restore(ctx: &Context, sys: &dyn System, s: &SnapshotRef) -> Result<(), Strin
             ));
         }
     }
-    let (sha, _) = hash(&snap).map_err(|e| format!("{}: {e}", s.name))?;
+    let (sha, _) = hash_file(snap.file()).map_err(|e| format!("{}: {e}", s.name))?;
     if sha.to_hex() != s.sha256 {
         return Err(format!(
             "the snapshot {} changed since it was chosen",
@@ -1510,7 +1517,7 @@ fn restore(ctx: &Context, sys: &dyn System, s: &SnapshotRef) -> Result<(), Strin
         ));
     }
     for side in ["-wal", "-shm", "-journal"] {
-        match std::fs::remove_file(dir.join(format!("{STORE}{side}"))) {
+        match data.remove(&format!("{STORE}{side}")) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
                 return Err(format!("removing the store's {side} file: {e}"));
             }
@@ -1519,10 +1526,11 @@ fn restore(ctx: &Context, sys: &dyn System, s: &SnapshotRef) -> Result<(), Strin
     }
     sys.copied("sides_removed");
     // Still a regular file of its own, right before the rename.
-    if !std::fs::symlink_metadata(&snap).is_ok_and(|m| m.is_file()) {
+    if !std::fs::symlink_metadata(dir.join(&s.name)).is_ok_and(|m| m.is_file()) {
         return Err(format!("the snapshot {} isn't a regular file", s.name));
     }
-    layout::rename_retrying(&snap, &store).map_err(|e| format!("restoring the store: {e}"))
+    data.rename_held(&snap, &s.name, STORE)
+        .map_err(|e| format!("restoring the store: {e}"))
 }
 
 /// After a rollback, the reinstalled MSI is the current one again.
@@ -1547,7 +1555,11 @@ fn rotate_back(ctx: &Context, from: &str) {
 /// The SHA-256 and size of a file opened as itself (never through a link
 /// the service account planted).
 pub(super) fn hash(path: &Path) -> std::io::Result<(Sha256, u64)> {
-    let mut f = layout::open_nofollow(path)?;
+    hash_file(&layout::open_nofollow(path)?)
+}
+
+/// [`hash`] of a file already open.
+fn hash_file(mut f: &std::fs::File) -> std::io::Result<(Sha256, u64)> {
     let mut h = sha2::Sha256::new();
     let mut buf = vec![0u8; 64 * 1024];
     let mut size = 0u64;
@@ -1572,6 +1584,8 @@ mod tests {
     use lodestar_update::Channel;
     use lodestar_update::doc::Target;
     use lodestar_update::testing::TestTrust;
+
+    use crate::update::layout::Bin;
 
     use super::*;
     use crate::update::windows::msi::Staging;

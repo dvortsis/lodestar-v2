@@ -17,6 +17,10 @@
 //!    `FILE_SHARE_DELETE` for the whole run, and `<data>\bin` the same way
 //!    once the service has stopped ([`layout::pin_dir`], [`Bin`]), so
 //!    nothing the helper reads or writes beneath them can be redirected.
+//!    The folders beneath `<data>` are opened beneath its pin, and every
+//!    create, rename and delete the helper makes in them goes beneath the
+//!    folder's own handle, never through a path ([`layout::Pin`],
+//!    X-sec-S8-32).
 //!    It deletes nothing in the data folder: the service cleans
 //!    `updates\`.
 //! 4. **The request** (`<data>\updates\request.json`) is parsed as
@@ -372,9 +376,8 @@ pub fn run(ctx: &Context, sys: &dyn System) -> Result<Outcome, Refusal> {
             Ok(None) => {}
             result => {
                 let result = result.map(|o| o.unwrap_or(Outcome::Nothing));
-                if let Ok(updates_pin) = layout::pin_dir(&updates) {
-                    answer(ctx, &updates, &journal.id, &journal.to, &result);
-                    drop(updates_pin);
+                if let Ok(updates_pin) = data_pin.beneath(UPDATES) {
+                    answer(ctx, &updates_pin, &journal.id, &journal.to, &result);
                 }
                 drop(data_pin);
                 return result;
@@ -384,8 +387,9 @@ pub fn run(ctx: &Context, sys: &dyn System) -> Result<Outcome, Refusal> {
     if std::fs::symlink_metadata(updates.join(REQUEST)).is_err() {
         return Ok(Outcome::Nothing);
     }
-    let updates_pin =
-        layout::pin_dir(&updates).map_err(|e| Refusal::UncheckedBin(e.to_string()))?;
+    let updates_pin = data_pin
+        .beneath(UPDATES)
+        .map_err(|e| Refusal::UncheckedBin(e.to_string()))?;
     let Some(bytes) =
         read_capped(&updates.join(REQUEST), msi::MAX_REQUEST).map_err(io_refusal("request"))?
     else {
@@ -414,17 +418,24 @@ pub fn run(ctx: &Context, sys: &dyn System) -> Result<Outcome, Refusal> {
     .map_err(|e| Refusal::Io(e.to_string()))?;
     layout::write_atomic(&staging.dir, msi::HANDLED, &bytes).map_err(io_refusal("handled"))?;
     let result = attempt(ctx, sys, &running, &request, &version);
-    answer(ctx, &updates, &request.id, &version.to_string(), &result);
+    answer(
+        ctx,
+        &updates_pin,
+        &request.id,
+        &version.to_string(),
+        &result,
+    );
     drop((updates_pin, data_pin));
     result
 }
 
 /// Writes the answer to request `id` in `result.json`, beneath the pinned
-/// `updates` folder. Display only: the service can write it too, so
-/// nothing (no rollback) ever reads it back.
+/// `updates` folder's handle ([`layout::Pin::write_atomic`]): no path
+/// beneath the pin is resolved. Display only: the service can write it
+/// too, so nothing (no rollback) ever reads it back.
 fn answer(
     ctx: &Context,
-    updates: &Path,
+    updates: &layout::Pin,
     id: &str,
     version: &str,
     result: &Result<Outcome, Refusal>,
@@ -455,7 +466,7 @@ fn answer(
         at: ctx.now,
     };
     if let Ok(bytes) = serde_json::to_vec_pretty(&answer) {
-        let _ = layout::write_atomic(updates, msi::RESULT, &bytes);
+        let _ = updates.write_atomic(msi::RESULT, &bytes);
     }
 }
 
@@ -505,7 +516,7 @@ fn blocked_retry(ctx: &Context, id: &str, version: &Version) -> bool {
 
 /// Whether `skipped` lists `version` (or can't be read).
 fn skipped_since(ctx: &Context, version: &Version) -> bool {
-    let Ok(Some(bin)) = Bin::existing(&ctx.data_dir) else {
+    let Ok(Some(bin)) = data_bin(ctx) else {
         return true;
     };
     match bin.read::<Vec<serde_json::Value>>(win::SKIPPED_FILE) {
@@ -642,7 +653,7 @@ fn attempt(
         sys.start_service();
         return Err(Refusal::Busy("service_running"));
     }
-    let locked = Bin::existing(&ctx.data_dir)
+    let locked = data_bin(ctx)
         .map_err(io_refusal("bin"))
         .and_then(|b| b.ok_or(Refusal::Busy("bin_missing")))
         .and_then(|bin| take_lock(sys, &bin, ctx.lock_wait).map(drop));
@@ -1126,6 +1137,14 @@ fn trust_floor(ctx: &Context, own: &lodestar_update::TrustState) -> lodestar_upd
     lodestar_update::TrustState::merge(own, theirs)
 }
 
+/// `<data>\bin`, opened beneath a fresh pin of the data folder
+/// ([`Bin::existing_in`]), so no path through the data folder is
+/// resolved again: every write the helper makes in it goes beneath the
+/// folder's own handle.
+pub(super) fn data_bin(ctx: &Context) -> io::Result<Option<Bin>> {
+    Bin::existing_in(&layout::pin_dir(&ctx.data_dir)?)
+}
+
 /// Takes `.lock`, waiting up to `wait` for the stopped service's handle
 /// to go: Windows releases a closed file's lock "depending upon available
 /// system resources" (`LockFileEx`). Blocking; only the helper's own
@@ -1150,7 +1169,7 @@ pub(super) fn take_lock(sys: &dyn System, bin: &Bin, wait: Duration) -> Result<L
 /// have let go of it yet). Best effort: when the lock or the file isn't
 /// available the next check offers it again, and it fails the same way.
 fn mark_failed(ctx: &Context, sys: &dyn System, version: &Version) {
-    let Ok(Some(bin)) = Bin::existing(&ctx.data_dir) else {
+    let Ok(Some(bin)) = data_bin(ctx) else {
         return;
     };
     let Ok(_lock) = take_lock(sys, &bin, ctx.lock_wait) else {
@@ -2365,6 +2384,161 @@ mod tests {
         };
         assert_eq!(run(&env.ctx, &sys).unwrap().code(), "installed");
         assert!(sys.renamed.lock().unwrap().iter().all(|r| !r), "pinned");
+    }
+
+    /// Everything in `dir`, sorted, with each file's bytes: what a test
+    /// compares to show nothing outside the data folder changed.
+    fn snapshot_of(dir: &Path) -> Vec<(String, Option<Vec<u8>>)> {
+        let mut v: Vec<_> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| {
+                let e = e.unwrap();
+                let bytes = std::fs::read(e.path()).ok();
+                (e.file_name().to_string_lossy().into_owned(), bytes)
+            })
+            .collect();
+        v.sort();
+        v
+    }
+
+    /// File links to `outside`'s sentinel, made under each of `names` in
+    /// `dir` (GitHub's Windows runners are administrators, who may make
+    /// one); an existing entry is replaced.
+    fn links_under(dir: &Path, names: &[&str], sentinel: &Path) {
+        for name in names {
+            let at = dir.join(name);
+            let _ = std::fs::remove_file(&at);
+            #[cfg(windows)]
+            let made = std::os::windows::fs::symlink_file(sentinel, &at);
+            #[cfg(unix)]
+            let made = std::os::unix::fs::symlink(sentinel, &at);
+            made.unwrap_or_else(|e| panic!("symlink {}: {e}", at.display()));
+        }
+    }
+
+    /// Between any two steps, whatever is put in place of the names the
+    /// helper writes in `updates\`, nothing outside the data folder
+    /// changes, and the answer is a file of its own.
+    #[test]
+    fn the_answer_is_written_in_updates_only() {
+        let outside = tempfile::tempdir().unwrap();
+        let sentinel = outside.path().join("sentinel");
+        std::fs::write(&sentinel, b"untouched").unwrap();
+        let before = snapshot_of(outside.path());
+        // Every name the helper writes in `updates\`, and its temporary.
+        let names = [msi::RESULT, ".result.json.tmp"];
+        for hook in [ENVELOPE, "lodestar-0.7.0.msi"] {
+            let env = Env::new("0.6.0");
+            env.offer("0.7.0");
+            let (updates, s) = (env.ctx.updates(), sentinel.clone());
+            let fake = Fake {
+                at_hook: Some((
+                    hook,
+                    Box::new(move || {
+                        for e in std::fs::read_dir(&updates).unwrap() {
+                            let _ = std::fs::remove_file(e.unwrap().path());
+                        }
+                        links_under(&updates, &names, &s);
+                    }),
+                )),
+                ..Fake::default()
+            };
+            let _ = env.run(&fake);
+            assert_eq!(snapshot_of(outside.path()), before, "{hook}");
+            let result = env.updates(msi::RESULT);
+            assert!(
+                std::fs::symlink_metadata(&result).unwrap().is_file(),
+                "{hook}"
+            );
+            assert!(std::fs::symlink_metadata(env.updates(".result.json.tmp")).is_err());
+            let _ = env.answer();
+        }
+    }
+
+    /// A folder under the answer's temporary name: the answer isn't
+    /// written, and nothing outside the data folder changes.
+    #[cfg(windows)]
+    #[test]
+    fn a_folder_under_a_written_name_stops_only_that_write() {
+        let outside = tempfile::tempdir().unwrap();
+        std::fs::write(outside.path().join("sentinel"), b"untouched").unwrap();
+        let before = snapshot_of(outside.path());
+        let env = Env::new("0.6.0");
+        env.offer("0.7.0");
+        let (updates, out) = (env.ctx.updates(), outside.path().to_path_buf());
+        let fake = Fake {
+            at_hook: Some((
+                ENVELOPE,
+                Box::new(move || {
+                    let made = std::process::Command::new("cmd")
+                        .arg("/C")
+                        .arg("mklink")
+                        .arg("/J")
+                        .arg(updates.join(".result.json.tmp"))
+                        .arg(&out)
+                        .output()
+                        .unwrap();
+                    assert!(
+                        made.status.success(),
+                        "mklink /J failed: {}",
+                        String::from_utf8_lossy(&made.stderr)
+                    );
+                }),
+            )),
+            ..Fake::default()
+        };
+        let _ = env.run(&fake);
+        assert_eq!(snapshot_of(outside.path()), before);
+        assert!(!env.updates(msi::RESULT).exists());
+    }
+
+    /// The same for the rollback's writes in `<data>` and `<data>\bin`
+    /// after it has chosen the snapshot (the store's side files and the
+    /// marker): whatever is put in place of those names, nothing outside
+    /// the data folder changes, and the restored store is a file of its
+    /// own. Step 1's writes use the same primitives, which `layout`'s tests
+    /// cover.
+    #[test]
+    fn rollback_writes_stay_in_the_data_folder() {
+        let outside = tempfile::tempdir().unwrap();
+        let sentinel = outside.path().join("sentinel");
+        std::fs::write(&sentinel, b"untouched").unwrap();
+        let before = snapshot_of(outside.path());
+
+        let env = Env::new("0.6.0");
+        with_previous(&env, OLD_MSI);
+        env.offer("0.7.0");
+        let (data, s) = (env.ctx.data_dir.clone(), sentinel.clone());
+        let fake = Fake {
+            at_hook: Some((
+                "chosen",
+                Box::new(move || {
+                    links_under(
+                        &data,
+                        &["lodestar.db-wal", "lodestar.db-shm", "lodestar.db-journal"],
+                        &s,
+                    );
+                    links_under(&data.join("bin"), &[rollback::MARKER], &s);
+                }),
+            )),
+            ..failing(&env)
+        };
+        assert_eq!(env.run(&fake).unwrap().code(), "rolled_back");
+        assert_eq!(snapshot_of(outside.path()), before);
+        // The held snapshot was renamed over the store, and the marker's
+        // name is gone.
+        assert_eq!(
+            std::fs::read(env.ctx.data_dir.join("lodestar.db")).unwrap(),
+            b"old store"
+        );
+        let marker = env.ctx.data_dir.join("bin").join(rollback::MARKER);
+        assert!(std::fs::symlink_metadata(marker).is_err());
+        for side in ["lodestar.db-wal", "lodestar.db-shm", "lodestar.db-journal"] {
+            assert!(
+                std::fs::symlink_metadata(env.ctx.data_dir.join(side)).is_err(),
+                "{side}"
+            );
+        }
     }
 
     #[test]

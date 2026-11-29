@@ -7,7 +7,8 @@
 //! folder names are validated versions, never paths.
 //!
 //! **Windows** (`<data>\bin`, PK-win-upd-1), the same guarantees with
-//! std's safe Windows calls (the workspace forbids `unsafe`):
+//! std's safe Windows calls and `lodestar-winfs` (which holds the only
+//! `unsafe`, X-sec-S8-32):
 //! - **No reparse points:** the folder and every file in it are opened
 //!   with `FILE_FLAG_OPEN_REPARSE_POINT`, so a symlink or junction is
 //!   opened as itself, and refused by its attributes on the handle (no
@@ -18,10 +19,16 @@
 //! - **Pinned:** [`Bin`] holds the folder open without
 //!   `FILE_SHARE_DELETE` while it lives, so it can't be renamed, deleted
 //!   or swapped for a junction after it was checked.
-//! - **Atomic replace:** temporary file (`CREATE_NEW`, never through a
-//!   link), `FlushFileBuffers`, then `MoveFileEx`-style replace
-//!   (`std::fs::rename`). There's no folder flush (std can't open a
-//!   folder for one), and NTFS writes its log lazily, so a power cut
+//! - **Beneath the pin, never by path:** every create, rename and delete
+//!   in a pinned folder names one entry relative to the folder's own
+//!   handle ([`Pin`], `lodestar-winfs`), so no path beneath it is resolved
+//!   again, and folders beneath a pin are opened beneath it
+//!   ([`Pin::beneath`], [`Bin::existing_in`]).
+//! - **Atomic replace:** temporary file (created new beneath the folder's
+//!   handle, never through a link), `FlushFileBuffers`, then a replacing
+//!   rename by the file's own handle into that folder. There's no folder
+//!   flush (std can't open a folder for one), and NTFS writes its log
+//!   lazily, so a power cut
 //!   right after can bring back the previous file: atomic, but an
 //!   acknowledged rename isn't guaranteed to survive power loss.
 //! - **One writer:** `.lock`, an exclusive `LockFileEx` lock
@@ -72,7 +79,7 @@ pub struct Bin {
     /// The folder, held open without `FILE_SHARE_DELETE` so it can't be
     /// renamed or replaced while this lives.
     #[cfg(windows)]
-    _pin: Arc<File>,
+    pin: Arc<File>,
 }
 
 /// The exclusive lock on `<data>/bin/.lock`, held while the value lives.
@@ -115,6 +122,28 @@ impl Bin {
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
             Err(e) => Err(e),
             Ok(_) => Bin::check(dir).map(Some),
+        }
+    }
+
+    /// An existing `<data>/bin` inside the pinned data folder, without
+    /// creating it. On Windows it's opened beneath the pin's handle, so no
+    /// path to it is resolved again ([`Pin::beneath`]); on Unix it's
+    /// [`Bin::existing`].
+    pub fn existing_in(data: &Pin) -> io::Result<Option<Bin>> {
+        #[cfg(windows)]
+        {
+            match data.beneath("bin") {
+                Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+                Err(e) => Err(e),
+                Ok(pin) => Ok(Some(Bin {
+                    dir: pin.path,
+                    pin: Arc::new(pin.file),
+                })),
+            }
+        }
+        #[cfg(unix)]
+        {
+            Bin::existing(&data.path)
         }
     }
 
@@ -168,26 +197,21 @@ impl Bin {
     /// can't be renamed or replaced afterwards.
     #[cfg(windows)]
     fn check(dir: PathBuf) -> io::Result<Bin> {
-        use std::os::windows::fs::OpenOptionsExt;
-        let pin = OpenOptions::new()
-            .read(true)
-            .share_mode(win::SHARE_READ | win::SHARE_WRITE)
-            .custom_flags(win::BACKUP_SEMANTICS | win::OPEN_REPARSE_POINT)
-            .open(&dir)?;
-        let attrs = win::attributes(&pin)?;
-        if attrs & win::ATTRIBUTE_REPARSE_POINT != 0 || attrs & win::ATTRIBUTE_DIRECTORY == 0 {
-            return Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                format!(
-                    "{}: not a folder (a link or junction isn't accepted)",
-                    dir.display()
-                ),
-            ));
-        }
+        let pin = pin_dir(&dir)?;
         Ok(Bin {
             dir,
-            _pin: Arc::new(pin),
+            pin: Arc::new(pin.file),
         })
+    }
+
+    /// The folder as writes take it: its path, and on Windows its pinned
+    /// handle, which every create, rename and delete goes beneath.
+    fn at(&self) -> Dir<'_> {
+        Dir {
+            path: &self.dir,
+            #[cfg(windows)]
+            handle: &self.pin,
+        }
     }
 
     #[cfg_attr(not(test), allow(dead_code))]
@@ -223,19 +247,30 @@ impl Bin {
     }
 
     /// Takes `.lock` exclusively (`LockFileEx`), or `None` while another
-    /// handle holds it. A link or junction in its place is refused.
+    /// handle holds it. It's opened (or created) beneath the folder's
+    /// pinned handle, as itself, for reading only (all the lock needs): a
+    /// link or junction in its place is refused.
     #[cfg(windows)]
     pub fn lock(&self) -> io::Result<Option<Lock>> {
-        use std::os::windows::fs::OpenOptionsExt;
-        let file = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .share_mode(win::SHARE_READ | win::SHARE_WRITE)
-            .custom_flags(win::OPEN_REPARSE_POINT)
-            .open(self.path(".lock"))?;
-        win::refuse_reparse(&file, &self.path(".lock"))?;
+        use lodestar_winfs::{Beneath, Disposition, open};
+        let existing = Beneath {
+            share_write: true,
+            ..Beneath::file()
+        };
+        let new = Beneath {
+            disposition: Disposition::Create,
+            ..existing
+        };
+        let file = match open(&self.pin, ".lock", &existing) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => match open(&self.pin, ".lock", &new) {
+                // Another opener made it meanwhile.
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                    open(&self.pin, ".lock", &existing)
+                }
+                r => r,
+            },
+            r => r,
+        }?;
         match file.try_lock() {
             Ok(()) => Ok(Some(Lock { _file: file })),
             Err(fs::TryLockError::WouldBlock) => Ok(None),
@@ -251,7 +286,9 @@ impl Bin {
     /// Writes a state file durably (see [`write_atomic`]).
     /// Refused past [`MAX_STATE`], which a read would take for damage.
     pub fn write<T: Serialize>(&self, name: &str, value: &T) -> io::Result<()> {
-        write_atomic(&self.dir, name, &state_bytes(name, value)?)
+        write_steps(self.at(), name, &state_bytes(name, value)?, &|_| Ok(()))?;
+        sync_dir(&self.dir);
+        Ok(())
     }
 
     /// [`Bin::write`] for a write that's acknowledged to the user: a
@@ -263,7 +300,7 @@ impl Bin {
         value: &T,
         fault: &dyn Fn(Step) -> io::Result<()>,
     ) -> io::Result<()> {
-        write_steps(&self.dir, name, &state_bytes(name, value)?, fault)?;
+        write_steps(self.at(), name, &state_bytes(name, value)?, fault)?;
         self.sync_acknowledged(fault)
     }
 
@@ -275,7 +312,7 @@ impl Bin {
         fault: &dyn Fn(Step) -> io::Result<()>,
     ) -> io::Result<()> {
         fault(Step::Rename)?;
-        match fs::remove_file(self.path(name)) {
+        match remove_in(self.at(), name) {
             Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
             _ => {}
         }
@@ -316,7 +353,7 @@ impl Bin {
 
     /// Removes a state file (and makes that durable); fine if it's gone.
     pub fn remove(&self, name: &str) -> io::Result<()> {
-        match fs::remove_file(self.path(name)) {
+        match remove_in(self.at(), name) {
             Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
             _ => {
                 sync_dir(&self.dir);
@@ -465,11 +502,43 @@ pub fn read_json<T: DeserializeOwned>(path: &Path) -> io::Result<Option<T>> {
 
 /// Writes `dir/name` durably: a new temporary file (`O_NOFOLLOW`, 0600),
 /// fsync, rename over the name, fsync the folder. A crash leaves the old
-/// file or the new one, never a mix.
+/// file or the new one, never a mix. On Windows the folder is pinned
+/// first ([`pin_dir`]) and every step goes beneath its handle
+/// ([`Pin::write_atomic`]).
 pub fn write_atomic(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
-    write_steps(dir, name, bytes, &|_| Ok(()))?;
-    sync_dir(dir);
-    Ok(())
+    #[cfg(windows)]
+    {
+        pin_dir(dir)?.write_atomic(name, bytes)
+    }
+    #[cfg(unix)]
+    {
+        write_steps(Dir { path: dir }, name, bytes, &|_| Ok(()))?;
+        sync_dir(dir);
+        Ok(())
+    }
+}
+
+/// A folder as a write takes it: its path (for Unix's calls and for
+/// messages), and on Windows the pinned handle every create, rename and
+/// delete goes beneath, so no path beneath it is resolved again.
+#[derive(Clone, Copy)]
+struct Dir<'a> {
+    path: &'a Path,
+    #[cfg(windows)]
+    handle: &'a File,
+}
+
+/// Removes the file `name` from `dir`. On Windows by its handle, opened
+/// as itself beneath the folder's: a link is removed itself.
+fn remove_in(dir: Dir<'_>, name: &str) -> io::Result<()> {
+    #[cfg(windows)]
+    {
+        lodestar_winfs::remove(dir.handle, name)
+    }
+    #[cfg(unix)]
+    {
+        fs::remove_file(dir.path.join(name))
+    }
 }
 
 /// One step of [`Bin::write_acknowledged`], for a test to fail.
@@ -506,13 +575,14 @@ fn state_bytes<T: Serialize>(name: &str, value: &T) -> io::Result<Vec<u8>> {
 /// Writes `dir/name` up to the rename: a new temporary file (`O_NOFOLLOW`,
 /// 0600), fsync, rename over the name, with `fault` asked before each
 /// step. A failure leaves the old file. The caller fsyncs the folder.
+#[cfg(unix)]
 fn write_steps(
-    dir: &Path,
+    dir: Dir<'_>,
     name: &str,
     bytes: &[u8],
     fault: &dyn Fn(Step) -> io::Result<()>,
 ) -> io::Result<()> {
-    let tmp = dir.join(format!(".{name}.tmp"));
+    let tmp = dir.path.join(format!(".{name}.tmp"));
     let _ = fs::remove_file(&tmp);
     let written = (|| {
         let mut f = create_private(&tmp)?;
@@ -523,7 +593,7 @@ fn write_steps(
         fault(Step::Flush)?;
         f.sync_all()?;
         fault(Step::Rename)?;
-        rename_retrying(&tmp, &dir.join(name))
+        rename_retrying(&tmp, &dir.path.join(name))
     })();
     if written.is_err() {
         let _ = fs::remove_file(&tmp);
@@ -531,13 +601,194 @@ fn write_steps(
     written
 }
 
+/// [`write_steps`] on Windows, every step beneath the folder's pinned
+/// handle (`lodestar-winfs`): the temporary file is created there as
+/// itself (never an existing one, never through a link), flushed, and
+/// renamed by its own handle over `name` in that same folder. A failure
+/// deletes the temporary file by its handle and leaves the old file.
+#[cfg(windows)]
+fn write_steps(
+    dir: Dir<'_>,
+    name: &str,
+    bytes: &[u8],
+    fault: &dyn Fn(Step) -> io::Result<()>,
+) -> io::Result<()> {
+    use lodestar_winfs::{Beneath, Disposition};
+    lodestar_winfs::check_name(name)?;
+    let tmp = format!(".{name}.tmp");
+    let _ = lodestar_winfs::remove(dir.handle, &tmp);
+    let f = lodestar_winfs::open_deletable(
+        dir.handle,
+        &tmp,
+        &Beneath {
+            disposition: Disposition::Create,
+            read: false,
+            write: true,
+            share_write: true,
+            ..Beneath::file()
+        },
+    )?;
+    let written = (|| {
+        let mut w = f.file();
+        let (head, tail) = bytes.split_at(bytes.len() / 2);
+        w.write_all(head)?;
+        fault(Step::Write)?;
+        w.write_all(tail)?;
+        fault(Step::Flush)?;
+        w.sync_all()?;
+        fault(Step::Rename)?;
+        retry(win::sharing_conflict, || {
+            lodestar_winfs::rename(&f, dir.handle, name)
+        })
+    })();
+    if written.is_err() {
+        let _ = lodestar_winfs::delete(&f);
+    }
+    written
+}
+
+/// A folder opened as itself and held ([`pin_dir`], [`Pin::beneath`]).
+/// On Windows it's held without `FILE_SHARE_DELETE`, so while it lives
+/// the folder can't be renamed, deleted or replaced, and every write
+/// through it goes beneath its handle.
+#[derive(Debug)]
+pub struct Pin {
+    path: PathBuf,
+    /// Held for the pin; on Unix only that.
+    #[cfg_attr(unix, allow(dead_code))]
+    file: File,
+}
+
+impl Pin {
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// The folder `name` directly inside this one, pinned the same way.
+    /// On Windows it's opened beneath this pin's handle, as itself: no
+    /// path to it is resolved, and a link or junction in its
+    /// place is refused. On Unix it's [`pin_dir`] of the joined path.
+    pub fn beneath(&self, name: &str) -> io::Result<Pin> {
+        let path = self.path.join(name);
+        #[cfg(windows)]
+        {
+            let file = lodestar_winfs::open(
+                &self.file,
+                name,
+                &lodestar_winfs::Beneath {
+                    share_write: true,
+                    ..lodestar_winfs::Beneath::dir()
+                },
+            )
+            .map_err(|e| match e.kind() {
+                io::ErrorKind::NotFound => e,
+                kind => io::Error::new(
+                    kind,
+                    format!(
+                        "{}: can't be opened as a folder of its own (a link or junction \
+                         isn't accepted): {e}",
+                        path.display()
+                    ),
+                ),
+            })?;
+            Ok(Pin { path, file })
+        }
+        #[cfg(unix)]
+        {
+            pin_dir(&path)
+        }
+    }
+
+    /// [`write_atomic`] of `name` in this folder, beneath its handle.
+    pub fn write_atomic(&self, name: &str, bytes: &[u8]) -> io::Result<()> {
+        write_steps(self.at(), name, bytes, &|_| Ok(()))?;
+        sync_dir(&self.path);
+        Ok(())
+    }
+
+    fn at(&self) -> Dir<'_> {
+        Dir {
+            path: &self.path,
+            #[cfg(windows)]
+            handle: &self.file,
+        }
+    }
+
+    /// Opens the regular file `name` in this folder, as itself, to read
+    /// and later [`Pin::rename_held`]. On Windows it's opened beneath the
+    /// pin's handle with `DELETE` access and shared for reading only, so
+    /// while it's held nobody else can write, rename or delete it. On Unix
+    /// it's [`open_nofollow`].
+    pub fn open_held(&self, name: &str) -> io::Result<Held> {
+        #[cfg(windows)]
+        let held = Held(lodestar_winfs::open_deletable(
+            &self.file,
+            name,
+            &lodestar_winfs::Beneath::file(),
+        )?);
+        #[cfg(unix)]
+        let held = Held(open_nofollow(&self.path.join(name))?);
+        if !held.file().metadata()?.is_file() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("{} isn't a regular file", self.path.join(name).display()),
+            ));
+        }
+        Ok(held)
+    }
+
+    /// Renames `held`, opened by [`Pin::open_held`] as `from`, over `to`
+    /// in this folder. On Windows by its handle, beneath the pin's
+    /// (retried as [`rename_retrying`] is); on Unix by name.
+    pub fn rename_held(&self, held: &Held, from: &str, to: &str) -> io::Result<()> {
+        #[cfg(windows)]
+        {
+            let _ = from;
+            lodestar_winfs::check_name(to)?;
+            retry(win::sharing_conflict, || {
+                lodestar_winfs::rename(&held.0, &self.file, to)
+            })
+        }
+        #[cfg(unix)]
+        {
+            let _ = held;
+            rename_retrying(&self.path.join(from), &self.path.join(to))
+        }
+    }
+
+    /// Removes the file `name` from this folder; `NotFound` when it's
+    /// already gone. On Windows by its handle, beneath the pin's: a link
+    /// is removed itself.
+    pub fn remove(&self, name: &str) -> io::Result<()> {
+        remove_in(self.at(), name)
+    }
+}
+
+/// A file [`Pin::open_held`] opened, to read and then rename. On Windows
+/// it carries `DELETE` access (`lodestar_winfs::Deletable`).
+#[derive(Debug)]
+pub struct Held(#[cfg(windows)] lodestar_winfs::Deletable, #[cfg(unix)] File);
+
+impl Held {
+    pub fn file(&self) -> &File {
+        #[cfg(windows)]
+        {
+            self.0.file()
+        }
+        #[cfg(unix)]
+        {
+            &self.0
+        }
+    }
+}
+
 /// Opens the folder `path` as itself and holds it: never through a link
 /// or junction (the handle's own attributes are checked), and on Windows
-/// without `FILE_SHARE_DELETE`, so while the handle lives the folder
-/// can't be renamed, deleted or replaced by a junction. The update helper
-/// pins `<data>` and `<data>\updates` this way before it reads or writes
-/// beneath them as SYSTEM. On Unix it only refuses a link.
-pub fn pin_dir(path: &Path) -> io::Result<File> {
+/// without `FILE_SHARE_DELETE`, so while the pin lives the folder can't
+/// be renamed, deleted or replaced. The update helper pins `<data>` this
+/// way, and the folders beneath it with [`Pin::beneath`], before it reads
+/// or writes beneath them as SYSTEM. On Unix it only refuses a link.
+pub fn pin_dir(path: &Path) -> io::Result<Pin> {
     let refused = || {
         io::Error::new(
             io::ErrorKind::PermissionDenied,
@@ -559,7 +810,10 @@ pub fn pin_dir(path: &Path) -> io::Result<File> {
         if attrs & win::ATTRIBUTE_REPARSE_POINT != 0 || attrs & win::ATTRIBUTE_DIRECTORY == 0 {
             return Err(refused());
         }
-        Ok(pin)
+        Ok(Pin {
+            path: path.to_path_buf(),
+            file: pin,
+        })
     }
     #[cfg(unix)]
     {
@@ -572,7 +826,10 @@ pub fn pin_dir(path: &Path) -> io::Result<File> {
             rustix::io::Errno::LOOP | rustix::io::Errno::NOTDIR => refused(),
             e => io::Error::from(e),
         })?;
-        Ok(File::from(fd))
+        Ok(Pin {
+            path: path.to_path_buf(),
+            file: File::from(fd),
+        })
     }
 }
 
@@ -630,16 +887,6 @@ fn create_private(path: &Path) -> io::Result<File> {
         .create_new(true)
         .mode(0o600)
         .custom_flags(nofollow())
-        .open(path)
-}
-
-#[cfg(windows)]
-fn create_private(path: &Path) -> io::Result<File> {
-    use std::os::windows::fs::OpenOptionsExt;
-    OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .custom_flags(win::OPEN_REPARSE_POINT)
         .open(path)
 }
 
@@ -981,6 +1228,70 @@ mod windows_tests {
         let dir = bin.dir().to_path_buf();
         drop(bin);
         fs::rename(&dir, data.path().join("moved")).unwrap();
+    }
+
+    /// Folders beneath a pin are opened beneath its handle, as
+    /// themselves: a junction under the name is refused, never followed.
+    #[test]
+    fn a_folder_beneath_a_pin_is_never_a_link() {
+        let data = tempfile::tempdir().unwrap();
+        let elsewhere = tempfile::tempdir().unwrap();
+        junction(&data.path().join("bin"), elsewhere.path());
+        junction(&data.path().join("updates"), elsewhere.path());
+        let pin = pin_dir(data.path()).unwrap();
+        assert!(pin.beneath("updates").is_err());
+        assert!(Bin::existing_in(&pin).is_err());
+        assert!(matches!(pin.beneath("absent"), Err(e) if e.kind() == io::ErrorKind::NotFound));
+        assert!(fs::read_dir(elsewhere.path()).unwrap().next().is_none());
+
+        let data = tempfile::tempdir().unwrap();
+        fs::create_dir(data.path().join("bin")).unwrap();
+        let pin = pin_dir(data.path()).unwrap();
+        let bin = Bin::existing_in(&pin).unwrap().unwrap();
+        bin.write("skipped", &serde_json::json!([])).unwrap();
+        assert!(data.path().join("bin").join("skipped").is_file());
+        // Held: the folder can't be moved while the Bin lives.
+        assert!(fs::rename(data.path().join("bin"), data.path().join("moved")).is_err());
+    }
+
+    /// Every write, removal and rename through a pin stays in its folder:
+    /// links under the names it uses are replaced or removed themselves,
+    /// and what they point at is never changed.
+    #[test]
+    fn writes_through_a_pin_never_leave_its_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let sentinel = outside.path().join("sentinel");
+        fs::write(&sentinel, b"untouched").unwrap();
+        let pin = pin_dir(dir.path()).unwrap();
+        for name in [".state.tmp", "state", "side"] {
+            symlink_file(&dir.path().join(name), &sentinel);
+        }
+        pin.write_atomic("state", b"new").unwrap();
+        assert_eq!(fs::read(dir.path().join("state")).unwrap(), b"new");
+        assert!(
+            fs::symlink_metadata(dir.path().join("state"))
+                .unwrap()
+                .is_file()
+        );
+        assert!(!dir.path().join(".state.tmp").exists());
+        pin.remove("side").unwrap();
+        assert!(fs::symlink_metadata(dir.path().join("side")).is_err());
+        // A held file renamed over a link replaces the link.
+        fs::write(dir.path().join("snap"), b"snap").unwrap();
+        symlink_file(&dir.path().join("store"), &sentinel);
+        let held = pin.open_held("snap").unwrap();
+        // Held: nobody else can rename or delete it meanwhile.
+        assert!(fs::remove_file(dir.path().join("snap")).is_err());
+        pin.rename_held(&held, "snap", "store").unwrap();
+        drop(held);
+        assert_eq!(fs::read(dir.path().join("store")).unwrap(), b"snap");
+        // A link is never opened to be held.
+        symlink_file(&dir.path().join("link"), &sentinel);
+        assert!(pin.open_held("link").is_err());
+        assert_eq!(fs::read(&sentinel).unwrap(), b"untouched");
+        let names: Vec<_> = fs::read_dir(outside.path()).unwrap().collect();
+        assert_eq!(names.len(), 1);
     }
 
     #[test]
