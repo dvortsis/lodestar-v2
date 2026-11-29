@@ -1,6 +1,6 @@
 {
   "runner_session": "session_01EYhgh4JX3AmHzKXPjYCoUg",
-  "updated_at": "2026-11-29T18:23:48Z",
+  "updated_at": "2026-11-29T18:40:23Z",
   "launches": {
     "date": "2026-10-22",
     "count": 45
@@ -4119,7 +4119,7 @@
   },
   "blocked_on_owner": [],
   "launches_today": 34,
-  "last_heartbeat": "2026-11-29T15:39:28Z",
+  "last_heartbeat": "2026-11-29T18:40:23Z",
   "owner_questions": [],
   "last_owner_push": "2026-10-22T14:19Z F1b sign-off reminder (blocks W6, X-email)",
   "runner_prs_open": [
@@ -11168,14 +11168,14 @@
     }
   ],
   "slots": {
-    "updated": "2026-11-29T18:23Z",
+    "updated": "2026-11-29T18:40Z",
     "items": [
       {
         "slot": 1,
         "slice": "X-ci-fuzz-pack",
         "role": "build",
         "agent": "claude",
-        "doing": "handed to Duet: brief at briefs/X-ci-fuzz-pack.md; Duet's bookkeeping thread launches it",
+        "doing": "#1197 build pushed; runner answered its two questions (timeout 60, stand-in test as evidence); waits for ready",
         "since": "2026-11-29T00:34:46Z",
         "owner": "duet"
       },
@@ -11184,7 +11184,7 @@
         "slice": "X-sec-S5-03-10",
         "role": "build",
         "agent": "claude",
-        "doing": "building; held fix",
+        "doing": "building; held fix; hands to Duet when it merges (owner 2026-11-29T18:25Z)",
         "since": "2026-11-29T17:47Z"
       },
       {
@@ -11192,7 +11192,7 @@
         "slice": "X-flake-adult-visibility",
         "role": "build",
         "agent": "claude",
-        "doing": "#1194 green on 76b1eddc; runner-reviewed, no findings; merges on ready",
+        "doing": "#1194 ready on 76b1eddc; runner merging after the merged-tree test",
         "since": "2026-11-28T22:27:00Z",
         "owner": "duet"
       },
@@ -11219,7 +11219,7 @@
         "slice": "X-filter03-fix-c",
         "role": "build",
         "agent": "claude",
-        "doing": "building; held fix",
+        "doing": "building; held fix; hands to Duet when it merges (owner 2026-11-29T18:25Z)",
         "since": "2026-11-29T17:59Z"
       }
     ],
@@ -11390,7 +11390,7 @@
       "effect": "AWS stop = 90% of the lower of $130.56 and $133.72 = $117.50 of new AWS spend from 2026-11-23T00:31Z (r15 rule; conservative: spend since 00:31Z already counts against it). Replaces the interim $100 stop."
     }
   ],
-  "heartbeat": "2026-11-29T15:39:28Z",
+  "heartbeat": "2026-11-29T18:40:23Z",
   "updated": "2026-11-28T11:10:27Z",
   "pause": {
     "state": "resumed",
