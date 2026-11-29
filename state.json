@@ -11168,16 +11168,16 @@
     }
   ],
   "slots": {
-    "updated": "2026-11-29T00:20:09Z",
+    "updated": "2026-11-29T00:34:46Z",
     "items": [
       {
         "slot": 1,
-        "slice": "X-flake-trio",
+        "slice": "X-ci-fuzz-pack",
         "role": "build",
         "agent": "claude",
-        "doing": "#1195 review fix first: scrub test TIMES=64; load check running",
-        "since": "2026-11-28T19:36:45Z",
-        "session": "session_01MMjhnCaYdt2afPjajfhKF6"
+        "doing": "handed to Duet: brief at briefs/X-ci-fuzz-pack.md; Duet's bookkeeping thread launches it",
+        "since": "2026-11-29T00:34:46Z",
+        "owner": "duet"
       },
       {
         "slot": 2,
@@ -11202,7 +11202,7 @@
         "slice": "X-help",
         "role": "build",
         "agent": "claude",
-        "doing": "#1192 review fixes pushed; e2e baselines regenerating",
+        "doing": "#1192 ready refused: conflict with main in web/.size-limit.mjs; merging main and re-measuring",
         "since": "2026-11-28T19:38:41Z",
         "session": "session_01MMjhnAWKbEq68zeMH94EZr"
       },
@@ -11220,7 +11220,7 @@
         "slice": "X-wk12-rail-full",
         "role": "build",
         "agent": "claude",
-        "doing": "launched; step 0 (true failing-test list, helpers, size)",
+        "doing": "step 0 go (27 tests in 22 targets, test-only helpers); building",
         "since": "2026-11-28T23:28:00Z",
         "session": "session_01MMjhn9SMCFAw9Wgk4qT5vi"
       }
@@ -11243,7 +11243,8 @@
           "at": "2026-11-28T22:27:00Z",
           "slice": "X-flake-adult-visibility",
           "freed_by": "X-row-rail (#1187 merged)"
-        }
+        },
+        1
       ],
       "since": "2026-11-28T21:45:57Z"
     }
