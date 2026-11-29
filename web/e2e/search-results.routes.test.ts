@@ -167,7 +167,10 @@ test.describe('states', () => {
 		await expect(page.getByTestId('results-empty-title')).toHaveText(
 			'Search 2,400,000 searchable torrents'
 		);
-		await expect(page.getByTestId('results-empty').getByRole('link')).toHaveCount(3);
+		// The examples only: the home has other links (Help, recent searches) that come and go.
+		await expect(
+			page.getByTestId('results-empty').locator('.rp-examples').first().getByRole('link')
+		).toHaveCount(3);
 		await page.getByRole('button', { name: 'Start typing' }).click();
 		await expect(page.getByRole('combobox', { name: 'Search torrents' })).toBeFocused();
 	});

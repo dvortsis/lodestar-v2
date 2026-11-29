@@ -68,6 +68,20 @@ test('recent searches can be cleared, and stay cleared', async ({ page, go, mock
 	expect(await page.evaluate((k) => localStorage.getItem(k), RECENT_KEY)).toBeNull();
 });
 
+// X-shell-home-help-link: the home is where a first-time user starts, so it links to Help.
+test('the home links to Help, and the link opens /help', async ({ page, go, mock }) => {
+	bare(mock);
+	await go('/search');
+	await interact(page);
+	const help = page
+		.getByTestId('results-empty')
+		.getByRole('link', { name: 'New here? Help explains each screen.' });
+	await expect(help).toHaveAttribute('href', '/help');
+	await help.click();
+	await expect(page).toHaveURL(/\/help$/);
+	await expect(page.getByRole('heading', { level: 1, name: 'Help' })).toBeVisible();
+});
+
 // A dropdown menu is not modal: it must not lock the page's scroll, or a classic scrollbar vanishes
 // and the page moves by its width (UI review P5). Esc and an outside click still close it.
 test('the overflow menu leaves the page scrollable, and closes with Esc or a click outside', async ({
