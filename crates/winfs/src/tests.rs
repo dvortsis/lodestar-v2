@@ -112,6 +112,16 @@ mod windows {
     }
 
     #[test]
+    fn every_open_allows_identification_only() {
+        use windows_sys::Win32::Security::{SECURITY_QUALITY_OF_SERVICE, SecurityIdentification};
+        let q = crate::windows::quality_of_service();
+        assert_eq!(q.Length as usize, size_of::<SECURITY_QUALITY_OF_SERVICE>());
+        assert_eq!(q.ImpersonationLevel, SecurityIdentification);
+        assert_eq!(q.ContextTrackingMode, 0, "static tracking");
+        assert!(q.EffectiveOnly);
+    }
+
+    #[test]
     fn create_write_rename_and_delete_round_trip() {
         use std::io::{Read, Write};
         let tmp = tempfile::tempdir().unwrap();

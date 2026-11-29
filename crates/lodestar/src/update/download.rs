@@ -266,7 +266,7 @@ async fn fetch_to(
 #[cfg(unix)]
 fn create_part(path: &Path) -> io::Result<File> {
     use std::os::unix::fs::OpenOptionsExt;
-    std::fs::OpenOptions::new()
+    super::layout::options()
         .write(true)
         .create_new(true)
         .mode(0o600)
@@ -283,7 +283,7 @@ fn create_part(path: &Path) -> io::Result<File> {
     use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
     const OPEN_REPARSE_POINT: u32 = 0x0020_0000;
     const ATTRIBUTE_REPARSE_POINT: u32 = 0x0000_0400;
-    let file = std::fs::OpenOptions::new()
+    let file = super::layout::options()
         .write(true)
         .create_new(true)
         .custom_flags(OPEN_REPARSE_POINT)

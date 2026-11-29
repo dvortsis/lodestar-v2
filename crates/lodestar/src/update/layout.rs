@@ -232,7 +232,7 @@ impl Bin {
     /// Takes `.lock` exclusively, or `None` while another process holds it.
     #[cfg(unix)]
     pub fn lock(&self) -> io::Result<Option<Lock>> {
-        let file = OpenOptions::new()
+        let file = options()
             .read(true)
             .write(true)
             .create(true)
@@ -278,9 +278,46 @@ impl Bin {
         }
     }
 
-    /// Reads and parses a state file, `None` if it doesn't exist.
+    /// Reads and parses a state file, `None` if it doesn't exist. On
+    /// Windows it's opened beneath the folder's pinned handle
+    /// ([`Bin::open_file`]).
     pub fn read<T: DeserializeOwned>(&self, name: &str) -> io::Result<Option<T>> {
-        read_json(&self.path(name))
+        let path = self.path(name);
+        match self.open_file(name) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e),
+            Ok(file) => parse_capped(file, &path).map(Some),
+        }
+    }
+
+    /// Opens the regular file `name` in this folder for reading, as
+    /// itself: a link, junction or other reparse point is refused, as is
+    /// anything but a regular file. On Windows it's opened beneath the
+    /// folder's pinned handle (`lodestar-winfs`), so no path to it is
+    /// resolved; on Unix it's [`open_nofollow`].
+    pub fn open_file(&self, name: &str) -> io::Result<File> {
+        #[cfg(windows)]
+        {
+            let file = lodestar_winfs::open(
+                &self.pin,
+                name,
+                &lodestar_winfs::Beneath {
+                    share_write: true,
+                    ..lodestar_winfs::Beneath::file()
+                },
+            )?;
+            if !file.metadata()?.is_file() {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("{} isn't a regular file", self.path(name).display()),
+                ));
+            }
+            Ok(file)
+        }
+        #[cfg(unix)]
+        {
+            open_nofollow(&self.path(name))
+        }
     }
 
     /// Writes a state file durably (see [`write_atomic`]).
@@ -326,7 +363,7 @@ impl Bin {
     /// other error (`EIO`, …) fails the change.
     #[cfg(unix)]
     fn sync_acknowledged(&self, fault: &dyn Fn(Step) -> io::Result<()>) -> io::Result<()> {
-        let dir = File::open(&self.dir)?;
+        let dir = options().read(true).open(&self.dir)?;
         match fault(Step::SyncDir).and_then(|()| dir.sync_all()) {
             Err(e) if sync_unsupported(&e) => {
                 if !self.dir_sync_unsupported.swap(true, Ordering::Relaxed) {
@@ -445,7 +482,7 @@ pub fn nofollow() -> i32 {
 /// anything but a regular file is refused.
 #[cfg(unix)]
 pub fn open_nofollow(path: &Path) -> io::Result<File> {
-    let file = OpenOptions::new()
+    let file = options()
         .read(true)
         .custom_flags(nofollow() | OFlags::NONBLOCK.bits() as i32)
         .open(path)?;
@@ -464,7 +501,7 @@ pub fn open_nofollow(path: &Path) -> io::Result<File> {
 #[cfg(windows)]
 pub fn open_nofollow(path: &Path) -> io::Result<File> {
     use std::os::windows::fs::OpenOptionsExt;
-    let file = OpenOptions::new()
+    let file = win::options()
         .read(true)
         .custom_flags(win::OPEN_REPARSE_POINT)
         .open(path)?;
@@ -478,12 +515,33 @@ pub fn open_nofollow(path: &Path) -> io::Result<File> {
     Ok(file)
 }
 
+/// The `OpenOptions` every open in the updater starts from: on Windows
+/// [`win::options`] (identification-only quality of service), elsewhere
+/// std's own. The source scan in this module's tests holds every open in
+/// `update/` to it.
+pub fn options() -> OpenOptions {
+    #[cfg(windows)]
+    {
+        win::options()
+    }
+    #[cfg(unix)]
+    {
+        OpenOptions::new()
+    }
+}
+
 /// Reads at most [`MAX_STATE`] bytes of JSON; `None` if the file is gone.
 pub fn read_json<T: DeserializeOwned>(path: &Path) -> io::Result<Option<T>> {
-    let file = match open_nofollow(path) {
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
-        other => other?,
-    };
+    match open_nofollow(path) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+        Ok(file) => parse_capped(file, path).map(Some),
+    }
+}
+
+/// Reads at most [`MAX_STATE`] bytes of JSON from `file` (`path` names it
+/// in errors).
+fn parse_capped<T: DeserializeOwned>(file: File, path: &Path) -> io::Result<T> {
     let mut bytes = Vec::new();
     file.take(MAX_STATE + 1).read_to_end(&mut bytes)?;
     if bytes.len() as u64 > MAX_STATE {
@@ -492,7 +550,7 @@ pub fn read_json<T: DeserializeOwned>(path: &Path) -> io::Result<Option<T>> {
             format!("{} is too large", path.display()),
         ));
     }
-    serde_json::from_slice(&bytes).map(Some).map_err(|e| {
+    serde_json::from_slice(&bytes).map_err(|e| {
         io::Error::new(
             io::ErrorKind::InvalidData,
             format!("{}: {e}", path.display()),
@@ -801,7 +859,7 @@ pub fn pin_dir(path: &Path) -> io::Result<Pin> {
     #[cfg(windows)]
     {
         use std::os::windows::fs::OpenOptionsExt;
-        let pin = OpenOptions::new()
+        let pin = win::options()
             .read(true)
             .share_mode(win::SHARE_READ | win::SHARE_WRITE)
             .custom_flags(win::BACKUP_SEMANTICS | win::OPEN_REPARSE_POINT)
@@ -882,7 +940,7 @@ fn retry(
 /// Unix; on Windows it inherits the folder's ACL.
 #[cfg(unix)]
 fn create_private(path: &Path) -> io::Result<File> {
-    OpenOptions::new()
+    options()
         .write(true)
         .create_new(true)
         .mode(0o600)
@@ -892,7 +950,7 @@ fn create_private(path: &Path) -> io::Result<File> {
 
 #[cfg(unix)]
 pub fn sync_dir(dir: &Path) {
-    if let Ok(f) = File::open(dir) {
+    if let Ok(f) = options().read(true).open(dir) {
         let _ = f.sync_all();
     }
 }
@@ -902,14 +960,31 @@ pub fn sync_dir(dir: &Path) {
 #[cfg(windows)]
 pub fn sync_dir(_dir: &Path) {}
 
-/// The Win32 constants std's `OpenOptionsExt` takes, and the attribute
-/// check every open makes.
+/// The Win32 constants std's `OpenOptionsExt` takes, the options every
+/// open starts from, and the attribute check every open makes.
 #[cfg(windows)]
-mod win {
-    use std::fs::File;
+pub(crate) mod win {
+    use std::fs::{File, OpenOptions};
     use std::io;
-    use std::os::windows::fs::MetadataExt;
+    use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
     use std::path::Path;
+
+    /// `SECURITY_SQOS_PRESENT`.
+    pub const SQOS_PRESENT: u32 = 0x0010_0000;
+    /// `SECURITY_IDENTIFICATION`.
+    pub const IDENTIFICATION: u32 = 0x0001_0000;
+    /// The quality of service every open passes: identification only
+    /// (`SECURITY_IDENTIFICATION`).
+    pub const QOS: u32 = SQOS_PRESENT | IDENTIFICATION;
+
+    /// The `OpenOptions` every Windows open in the updater starts from:
+    /// std's defaults with [`QOS`]. The source scan in this module's tests
+    /// holds every open in `update/` to it.
+    pub fn options() -> OpenOptions {
+        let mut o = OpenOptions::new();
+        o.security_qos_flags(QOS);
+        o
+    }
 
     pub const SHARE_READ: u32 = 0x0000_0001;
     pub const SHARE_WRITE: u32 = 0x0000_0002;
@@ -1329,5 +1404,119 @@ mod retry_tests {
             },
         );
         assert_eq!(n, 1, "anything else comes back at once");
+    }
+}
+
+/// Every open in `update/` starts from [`options`] (on Windows
+/// [`win::options`], with its quality of service): a scan of the module's
+/// own sources, test modules and comments left out.
+#[cfg(test)]
+mod source_scan {
+    use std::path::{Path, PathBuf};
+
+    /// Calls that open a file by path without [`super::options`].
+    const BYPASSES: &[&str] = &[
+        "OpenOptions::new()",
+        "File::open(",
+        "File::create(",
+        "File::create_new(",
+        "fs::read(",
+        "fs::read_to_string(",
+        "fs::write(",
+        "fs::copy(",
+    ];
+
+    /// The only places a bypass may stand, as (file, the line's text),
+    /// and why.
+    const ALLOWED: &[(&str, &str, &str)] = &[
+        (
+            "layout.rs",
+            "OpenOptions::new()",
+            "`options` itself, on Unix: std's defaults",
+        ),
+        (
+            "layout.rs",
+            "let mut o = OpenOptions::new();",
+            "`win::options` itself, which adds the quality of service",
+        ),
+    ];
+
+    fn sources(dir: &Path, out: &mut Vec<PathBuf>) {
+        for e in std::fs::read_dir(dir).unwrap() {
+            let path = e.unwrap().path();
+            if path.is_dir() {
+                sources(&path, out);
+            } else if path.extension().is_some_and(|x| x == "rs") {
+                out.push(path);
+            }
+        }
+    }
+
+    /// The lines outside test modules (a `#[cfg(...test...)]` line right
+    /// before a `mod … {` line, to its closing brace at the same
+    /// indentation) and outside comments.
+    fn code_lines(text: &str) -> Vec<(usize, &str)> {
+        let lines: Vec<&str> = text.lines().collect();
+        let mut out = Vec::new();
+        let mut i = 0;
+        while i < lines.len() {
+            let line = lines[i];
+            let next = lines.get(i + 1).map(|l| l.trim_start()).unwrap_or("");
+            if line.trim_start().starts_with("#[cfg(")
+                && line.contains("test")
+                && (next.starts_with("mod ") || next.starts_with("pub mod "))
+                && next.ends_with('{')
+            {
+                let indent = &lines[i + 1][..lines[i + 1].len() - next.len()];
+                let close = format!("{indent}}}");
+                i += 2;
+                while i < lines.len() && lines[i] != close {
+                    i += 1;
+                }
+                i += 1;
+                continue;
+            }
+            if !line.trim_start().starts_with("//") {
+                out.push((i + 1, line));
+            }
+            i += 1;
+        }
+        out
+    }
+
+    #[test]
+    fn every_open_in_the_updater_starts_from_its_options() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/update");
+        let mut files = Vec::new();
+        sources(&root, &mut files);
+        files.sort();
+        assert!(files.len() > 10, "the scan found the sources");
+        let mut found = Vec::new();
+        for path in &files {
+            let text = std::fs::read_to_string(path).unwrap();
+            let name = path.strip_prefix(&root).unwrap().to_string_lossy();
+            let name = name.replace('\\', "/");
+            for (n, line) in code_lines(&text) {
+                let allowed = ALLOWED
+                    .iter()
+                    .any(|(f, l, _)| *f == name && line.trim() == *l);
+                if !allowed && BYPASSES.iter().any(|b| line.contains(b)) {
+                    found.push(format!("{name}:{n}: {}", line.trim()));
+                }
+            }
+        }
+        assert!(
+            found.is_empty(),
+            "opens that don't start from layout::options():\n{}",
+            found.join("\n")
+        );
+    }
+
+    #[test]
+    fn the_scan_skips_test_modules_and_comments_only() {
+        let text =
+            "fn a() {}\n// File::open(x)\n#[cfg(test)]\nmod tests {\n    fn b() {}\n}\nfn c() {}\n";
+        let kept: Vec<&str> = code_lines(text).into_iter().map(|(_, l)| l).collect();
+        assert_eq!(kept, ["fn a() {}", "fn c() {}"]);
     }
 }

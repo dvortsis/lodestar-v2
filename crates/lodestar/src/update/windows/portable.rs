@@ -995,7 +995,7 @@ fn open_held(path: &Path) -> io::Result<File> {
         const SHARE_DELETE: u32 = 0x4;
         const OPEN_REPARSE_POINT: u32 = 0x0020_0000;
         const ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
-        let f = std::fs::OpenOptions::new()
+        let f = layout::options()
             .read(true)
             .share_mode(SHARE_READ | SHARE_DELETE)
             .custom_flags(OPEN_REPARSE_POINT)

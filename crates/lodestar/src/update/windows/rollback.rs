@@ -259,7 +259,7 @@ pub fn write_result(ctx: &Context, r: &MsiResult) -> Result<(), Refusal> {
 /// the copy creates the file (`create`), once it has checked and pinned
 /// staging; a check that finds no file finds no copy.
 pub fn msi_lock(ctx: &Context, create: bool) -> std::io::Result<Option<std::fs::File>> {
-    let f = std::fs::OpenOptions::new()
+    let f = layout::options()
         .read(true)
         .write(true)
         .create(create)
