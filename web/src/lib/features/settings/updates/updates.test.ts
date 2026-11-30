@@ -26,6 +26,56 @@ vi.mock('../form/dialogs', () => ({
 		});
 	}
 }));
+/** The password dialog (security/confirm.ts): a stand-in, or the real one when `real` is set. */
+const pw = vi.hoisted(() => ({
+	/** The password typed and confirmed; null is Cancel; 'hold' keeps the question open. */
+	answer: null as string | null,
+	real: false,
+	/** Real dialogs opened. */
+	realCount: 0,
+	count: 0,
+	release: undefined as ((password: string) => void) | undefined,
+	last: undefined as { title: string; body: string[]; action: string } | undefined,
+	/** What `send` threw back to the dialog. */
+	refused: [] as unknown[]
+}));
+vi.mock('../security/confirm', async (original) => {
+	const real = await original<typeof import('../security/confirm')>();
+	let dismiss: (() => void) | undefined;
+	return {
+		...real,
+		dismissPasswordDialogs: () => {
+			dismiss?.();
+			real.dismissPasswordDialogs();
+		},
+		confirmWithPassword: async <T>(q: {
+			title: string;
+			body: string[];
+			action: string;
+			send: (password: string) => Promise<T>;
+		}): Promise<T | null> => {
+			if (pw.real) {
+				pw.realCount++;
+				return real.confirmWithPassword(q);
+			}
+			pw.count++;
+			pw.last = q;
+			const send = (password: string) =>
+				q.send(password).catch((e: unknown) => {
+					pw.refused.push(e);
+					return null;
+				});
+			if (pw.answer === null) return null;
+			if (pw.answer !== 'hold') return send(pw.answer);
+			// An open question: it ends when it's confirmed or the screen dismisses it.
+			return new Promise<T | null>((resolve) => {
+				dismiss = () => resolve(null);
+				pw.release = (password) => void send(password).then(resolve);
+			});
+		}
+	};
+});
+const PW = 'correct horse battery';
 const events = vi.hoisted(() => ({
 	on: vi.fn<(t: string, h: (e: unknown) => void) => () => void>(() => () => {})
 }));
@@ -85,6 +135,8 @@ let sent: string[];
 let failNext: string | null;
 let failStatus = false;
 let rollbackAnswer: Response | null = null;
+/** Holds the rollback's answer until it resolves. */
+let rollbackGate: Promise<void> | null = null;
 
 const reply = (code: number, b: unknown) =>
 	new Response(JSON.stringify(b), {
@@ -104,8 +156,16 @@ beforeEach(() => {
 	failNext = null;
 	failStatus = false;
 	rollbackAnswer = null;
+	rollbackGate = null;
 	asked.answer = 'cancel';
 	asked.count = 0;
+	pw.answer = null;
+	pw.real = false;
+	pw.realCount = 0;
+	pw.count = 0;
+	pw.last = undefined;
+	pw.release = undefined;
+	pw.refused = [];
 	vi.stubGlobal(
 		'fetch',
 		vi.fn(async (url: string, init: RequestInit = {}) => {
@@ -118,6 +178,7 @@ beforeEach(() => {
 			}
 			if (path === '/updates' && method === 'GET' && failStatus)
 				return reply(500, { error: { code: 'internal', message: 'down' } });
+			if (path === '/updates/rollback' && rollbackGate) await rollbackGate;
 			if (path === '/updates/rollback' && rollbackAnswer) return rollbackAnswer.clone();
 			if (path === '/system') return reply(200, { deployment: { kind: 'docker' } });
 			if (path === '/settings/updates' && method === 'GET')
@@ -726,16 +787,189 @@ describe('the Updates screen', () => {
 			const b = await screen.findByTestId('updates-rollback');
 			expect(b.textContent).toContain('0.5.0');
 			await fireEvent.click(b);
-			await until(() => expect(asked.count).toBe(1));
+			await until(() => expect(pw.count).toBe(1));
 			expect(mutations()).toEqual([]);
 		});
 
-		it('Confirm sends confirm: true', async () => {
+		it('Confirm sends confirm: true and the password', async () => {
 			offer();
-			asked.answer = 'rollback';
+			pw.answer = PW;
 			render(UpdatesScreen);
 			await fireEvent.click(await screen.findByTestId('updates-rollback'));
-			await until(() => expect(mutations()).toEqual(['POST /updates/rollback {"confirm":true}']));
+			await until(() =>
+				expect(mutations()).toEqual([`POST /updates/rollback {"confirm":true,"password":"${PW}"}`])
+			);
+		});
+
+		it('the password dialog says what happens and the call carries the password', async () => {
+			offer();
+			pw.real = true;
+			render(UpdatesScreen);
+			await fireEvent.click(await screen.findByTestId('updates-rollback'));
+			const input = (await screen.findByTestId('password-dialog-input', undefined, {
+				timeout: 10_000
+			})) as HTMLInputElement;
+			expect(screen.getByTestId('password-dialog-body-0').textContent).toContain(
+				'restart on the previous version (0.5.0)'
+			);
+			expect(screen.getByTestId('password-dialog-confirm').textContent).toContain(
+				'Roll back to 0.5.0'
+			);
+			expect(mutations()).toEqual([]);
+			await fireEvent.input(input, { target: { value: PW } });
+			await fireEvent.click(screen.getByTestId('password-dialog-confirm'));
+			await until(() =>
+				expect(mutations()).toEqual([`POST /updates/rollback {"confirm":true,"password":"${PW}"}`])
+			);
+		});
+
+		it('the password dialog: Cancel sends nothing', async () => {
+			offer();
+			pw.real = true;
+			render(UpdatesScreen);
+			await fireEvent.click(await screen.findByTestId('updates-rollback'));
+			await fireEvent.click(
+				await screen.findByTestId('password-dialog-cancel', undefined, { timeout: 10_000 })
+			);
+			await until(() => expect(screen.queryByTestId('password-dialog-input')).toBeNull());
+			expect(mutations()).toEqual([]);
+		});
+
+		it('a second press while the dialog is open asks nothing more', async () => {
+			offer();
+			pw.answer = 'hold';
+			render(UpdatesScreen);
+			await fireEvent.click(await screen.findByTestId('updates-rollback'));
+			await until(() => expect(pw.count).toBe(1));
+			await fireEvent.click(screen.getByTestId('updates-rollback'));
+			// A second question would show up within microtasks; no timer needed.
+			for (let i = 0; i < 50; i++) await Promise.resolve();
+			expect(pw.count).toBe(1);
+			pw.release?.(PW);
+			await until(() =>
+				expect(mutations()).toEqual([`POST /updates/rollback {"confirm":true,"password":"${PW}"}`])
+			);
+			expect(pw.count).toBe(1);
+		});
+
+		it('an accepted rollback that changes the status asks nothing more', async () => {
+			status.rollback = {
+				available: true,
+				lost_torrents: 3,
+				reason: null,
+				restores_store: true,
+				to_version: '0.5.0'
+			};
+			// The 202's status has no `restores_store`: the question's words would change.
+			rollbackAnswer = reply(202, {
+				...status,
+				rollback: { available: true, lost_torrents: null, reason: null, to_version: '0.5.0' }
+			});
+			pw.real = true;
+			render(UpdatesScreen);
+			await fireEvent.click(await screen.findByTestId('updates-rollback'));
+			const input = await screen.findByTestId('password-dialog-input', undefined, {
+				timeout: 10_000
+			});
+			await fireEvent.input(input, { target: { value: PW } });
+			await fireEvent.click(screen.getByTestId('password-dialog-confirm'));
+			await until(() => expect(screen.queryByTestId('password-dialog-input')).toBeNull());
+			// A second dialog would open within microtasks; no timer needed.
+			for (let i = 0; i < 50; i++) await Promise.resolve();
+			expect(pw.realCount).toBe(1);
+			expect(screen.queryByTestId('password-dialog-input')).toBeNull();
+			expect(mutations()).toEqual([`POST /updates/rollback {"confirm":true,"password":"${PW}"}`]);
+		});
+
+		it('a status change while the password is on its way keeps the dialog open', async () => {
+			status.rollback = {
+				available: true,
+				lost_torrents: 3,
+				reason: null,
+				restores_store: true,
+				to_version: '0.5.0'
+			};
+			let open!: () => void;
+			rollbackGate = new Promise((resolve) => (open = resolve));
+			rollbackAnswer = reply(401, {
+				error: { code: 'bad_password', field: 'password', message: 'Wrong password.' }
+			});
+			pw.real = true;
+			render(UpdatesScreen);
+			await fireEvent.click(await screen.findByTestId('updates-rollback'));
+			const input = await screen.findByTestId('password-dialog-input', undefined, {
+				timeout: 10_000
+			});
+			await fireEvent.input(input, { target: { value: 'not it' } });
+			await fireEvent.click(screen.getByTestId('password-dialog-confirm'));
+			await until(() => expect(mutations()).toHaveLength(1));
+			const reads = () =>
+				vi
+					.mocked(fetch)
+					.mock.calls.filter(
+						([u, i]) =>
+							(i?.method ?? 'GET') === 'GET' &&
+							new URL(String(u), 'http://x').pathname.endsWith('/updates')
+					).length;
+			const before = reads();
+			status.rollback = { ...status.rollback, restores_store: false };
+			const handler = events.on.mock.calls.findLast((c) => c[0] === 'updates')![1];
+			handler({ state: 'idle', version: null, bytes_done: null, bytes_total: null, error: null });
+			await until(() => expect(reads()).toBeGreaterThan(before));
+			// The answer isn't back: the same dialog is still open.
+			for (let i = 0; i < 50; i++) await Promise.resolve();
+			expect(pw.realCount).toBe(1);
+			expect(screen.getByTestId('password-dialog-input')).toBeTruthy();
+			// The password is refused: it asks again, with the new words.
+			open();
+			await until(() => expect(pw.realCount).toBe(2));
+			await until(() =>
+				expect(screen.getByTestId('password-dialog-body-0').textContent).toContain(
+					'stay as they are'
+				)
+			);
+			expect(screen.queryByTestId('updates-error')).toBeNull();
+			// Cancel ends it: nothing more is asked or sent.
+			await fireEvent.click(screen.getByTestId('password-dialog-cancel'));
+			await until(() => expect(screen.queryByTestId('password-dialog-input')).toBeNull());
+			for (let i = 0; i < 50; i++) await Promise.resolve();
+			expect(pw.realCount).toBe(2);
+			expect(mutations()).toHaveLength(1);
+		});
+
+		it('Cancel after a refused password asks nothing more', async () => {
+			offer();
+			rollbackAnswer = reply(401, {
+				error: { code: 'bad_password', field: 'password', message: 'Wrong password.' }
+			});
+			pw.real = true;
+			render(UpdatesScreen);
+			await fireEvent.click(await screen.findByTestId('updates-rollback'));
+			const input = await screen.findByTestId('password-dialog-input', undefined, {
+				timeout: 10_000
+			});
+			await fireEvent.input(input, { target: { value: 'not it' } });
+			await fireEvent.click(screen.getByTestId('password-dialog-confirm'));
+			await until(() => expect(document.body.textContent).toContain('Wrong password.'));
+			await fireEvent.click(screen.getByTestId('password-dialog-cancel'));
+			await until(() => expect(screen.queryByTestId('password-dialog-input')).toBeNull());
+			for (let i = 0; i < 50; i++) await Promise.resolve();
+			expect(pw.realCount).toBe(1);
+			expect(mutations()).toHaveLength(1);
+		});
+
+		it.each([
+			[401, 'bad_password'],
+			[428, 'confirm_required'],
+			[429, 'rate_limited']
+		])('a %i %s goes back to the password dialog, not the screen', async (code, name) => {
+			offer();
+			pw.answer = 'not it';
+			rollbackAnswer = reply(code, { error: { code: name, field: 'password', message: 'x' } });
+			render(UpdatesScreen);
+			await fireEvent.click(await screen.findByTestId('updates-rollback'));
+			await until(() => expect(pw.refused).toHaveLength(1));
+			expect(screen.queryByTestId('updates-error')).toBeNull();
 		});
 
 		it('the dialog says what is lost: a count, none, or unknown; "image" in words', async () => {
@@ -750,10 +984,10 @@ describe('the Updates screen', () => {
 				};
 				render(UpdatesScreen);
 				await fireEvent.click(await screen.findByTestId('updates-rollback'));
-				await until(() => expect(asked.last).toBeTruthy());
-				const body = asked.last!.body.join(' ');
-				const title = asked.last!.title;
-				asked.last = undefined;
+				await until(() => expect(pw.last).toBeTruthy());
+				const body = pw.last!.body.join(' ');
+				const title = pw.last!.title;
+				pw.last = undefined;
 				return { body, title };
 			};
 			expect((await open(1_204_331)).body).toContain('1,204,331 torrents');
@@ -768,7 +1002,7 @@ describe('the Updates screen', () => {
 		describe('restores_store', () => {
 			const ask1 = async (restores?: boolean | null) => {
 				document.body.innerHTML = '';
-				asked.last = undefined;
+				pw.last = undefined;
 				status.rollback = {
 					available: true,
 					lost_torrents: 3,
@@ -778,8 +1012,8 @@ describe('the Updates screen', () => {
 				};
 				render(UpdatesScreen);
 				await fireEvent.click(await screen.findByTestId('updates-rollback'));
-				await until(() => expect(asked.last).toBeTruthy());
-				return asked.last!.body.join(' ');
+				await until(() => expect(pw.last).toBeTruthy());
+				return pw.last!.body.join(' ');
 			};
 
 			it('true: data returns to before the update, changes are lost', async () => {
@@ -805,38 +1039,42 @@ describe('the Updates screen', () => {
 			});
 
 			it('follows the field while the dialog is open; Cancel then sends nothing', async () => {
-				asked.answer = 'hold';
+				pw.answer = 'hold';
 				expect(await ask1(true)).toContain('goes back to its state');
-				const before = asked.count;
+				const before = pw.count;
 				status.rollback = { ...status.rollback, restores_store: false };
 				const handler = events.on.mock.calls.findLast((c) => c[0] === 'updates')![1];
 				handler({ state: 'idle', version: null, bytes_done: null, bytes_total: null, error: null });
-				await until(() => expect(asked.last!.body.join(' ')).toContain('stay as they are'));
-				expect(asked.count).toBe(before + 1);
+				await until(() => expect(pw.last!.body.join(' ')).toContain('stay as they are'));
+				expect(pw.count).toBe(before + 1);
 				expect(mutations()).toEqual([]);
-				asked.answer = 'cancel';
+				pw.answer = null;
 				document.body.innerHTML = '';
 			});
 
-			it('after a re-ask, Roll back sends confirm once', async () => {
-				asked.answer = 'hold';
+			it('after a re-ask, Roll back sends confirm and the password once', async () => {
+				pw.answer = 'hold';
 				await ask1(true);
 				status.rollback = { ...status.rollback, restores_store: false };
 				const handler = events.on.mock.calls.findLast((c) => c[0] === 'updates')![1];
 				handler({ state: 'idle', version: null, bytes_done: null, bytes_total: null, error: null });
-				await until(() => expect(asked.last!.body.join(' ')).toContain('stay as they are'));
-				asked.release?.('rollback');
-				await until(() => expect(mutations()).toEqual(['POST /updates/rollback {"confirm":true}']));
+				await until(() => expect(pw.last!.body.join(' ')).toContain('stay as they are'));
+				pw.release?.(PW);
+				await until(() =>
+					expect(mutations()).toEqual([
+						`POST /updates/rollback {"confirm":true,"password":"${PW}"}`
+					])
+				);
 			});
 
 			it('leaving the screen mid-question ends it without asking again', async () => {
-				asked.answer = 'hold';
+				pw.answer = 'hold';
 				await ask1(true);
-				const before = asked.count;
+				const before = pw.count;
 				cleanup();
 				// A looping re-ask would show up within microtasks; no timer needed.
 				for (let i = 0; i < 50; i++) await Promise.resolve();
-				expect(asked.count).toBe(before);
+				expect(pw.count).toBe(before);
 				expect(mutations()).toEqual([]);
 			});
 		});
@@ -863,7 +1101,7 @@ describe('the Updates screen', () => {
 
 		it('any other refusal says it did not start', async () => {
 			offer();
-			asked.answer = 'rollback';
+			pw.answer = PW;
 			rollbackAnswer = reply(428, { error: { code: 'confirmation_required', message: 'x' } });
 			render(UpdatesScreen);
 			await fireEvent.click(await screen.findByTestId('updates-rollback'));
@@ -872,7 +1110,7 @@ describe('the Updates screen', () => {
 
 		it('a 202 takes the returned status', async () => {
 			offer();
-			asked.answer = 'rollback';
+			pw.answer = PW;
 			rollbackAnswer = reply(202, {
 				...status,
 				rollback: { available: false, lost_torrents: null, reason: 'busy', to_version: null }
@@ -892,7 +1130,7 @@ describe('the Updates screen', () => {
 			['something_new', "reason this version of Lodestar doesn't describe"]
 		])('shows the refusal %s in words', async (reason, words) => {
 			offer();
-			asked.answer = 'rollback';
+			pw.answer = PW;
 			refuse('rollback_unavailable', reason);
 			render(UpdatesScreen);
 			await fireEvent.click(await screen.findByTestId('updates-rollback'));
@@ -903,7 +1141,7 @@ describe('the Updates screen', () => {
 
 		it('shows updates_unavailable in words', async () => {
 			offer();
-			asked.answer = 'rollback';
+			pw.answer = PW;
 			refuse('updates_unavailable');
 			render(UpdatesScreen);
 			await fireEvent.click(await screen.findByTestId('updates-rollback'));
