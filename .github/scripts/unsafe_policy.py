@@ -21,8 +21,8 @@ The workspace forbids `unsafe` (`[workspace.lints.rust] unsafe_code =
   (`.rlib`, `.rmeta`);
 - a Cargo config (any letter case; read as TOML, every key and string)
   sets anything but [build] (jobs, target, target-dir, incremental,
-  rustflags, rustdocflags), [target], [term], [net], [http], [cargo-new]
-  and [future-incompat-report]; or names `unsafe_code` or
+  rustflags, rustdocflags), [target.*] rustflags, [term], [net], [http],
+  [cargo-new] and [future-incompat-report]; or names `unsafe_code` or
   `RUSTC_BOOTSTRAP`, or passes a flag that lowers or caps lints (`-A`,
   `-W`, `--allow`, `--warn`, `--force-warn`, `--cap-lints`, `-Z
   crate-attr`, split, joined with `=` or run together) or a rustc
@@ -48,7 +48,7 @@ The workspace forbids `unsafe` (`[workspace.lints.rust] unsafe_code =
   (`mod name {` or `mod $name {`);
 - a `.rs` file (every file git tracks or would track) is in no
   workspace member and not in `fuzz/`, and NOT_BUILT doesn't list it;
-- a symlink sits in a workspace member or `fuzz/`;
+- the repo holds a symlink (checked before Cargo runs);
 - in an exception crate: `include` is named at all; a `#[path]` (any
   attribute's `path =`) isn't a plain string naming a checked `.rs` file
   in its own folder; a `mod` outside macros isn't `mod name;` or `mod
@@ -687,7 +687,7 @@ def check_manifests(root: Path, crates: set[str], lints: dict, listed: dict) -> 
         if _config_lowers(config) or "unsafe_code" in text.replace("-", "_"):
             findings.append(
                 f"{rel}: a Cargo config sets only [build] (jobs, target, target-dir, "
-                "incremental, rustflags, rustdocflags), [target], [term], [net], [http], "
+                "incremental, rustflags, rustdocflags), [target.*] rustflags, [term], [net], [http], "
                 "[cargo-new] and [future-incompat-report], and can't name unsafe_code, lower "
                 "or cap lints, pass a rustc argument file or name RUSTC_BOOTSTRAP. "
                 + POLICY
@@ -752,7 +752,8 @@ def _strings(value) -> list[str]:
     return []
 
 
-# What a Cargo config may set: these tables, and these keys under [build].
+# What a Cargo config may set: these tables, these keys under [build], and
+# only rustflags under each [target.<triple or cfg>].
 CONFIG_TABLES = {"build", "target", "term", "net", "http", "cargo-new", "future-incompat-report"}
 BUILD_KEYS = {"jobs", "target", "target-dir", "incremental", "rustflags", "rustdocflags"}
 
@@ -760,6 +761,11 @@ BUILD_KEYS = {"jobs", "target", "target-dir", "incremental", "rustflags", "rustd
 def _config_lowers(config: dict) -> bool:
     build = config.get("build", {})
     if not isinstance(build, dict) or set(build) - BUILD_KEYS or set(config) - CONFIG_TABLES:
+        return True
+    target = config.get("target", {})
+    if not isinstance(target, dict) or any(
+        not isinstance(t, dict) or set(t) - {"rustflags"} for t in target.values()
+    ):
         return True
     for text in _strings(config):
         norm = text.lower().replace("_", "-")
@@ -969,6 +975,12 @@ def check(root: Path) -> list[str]:
     globbed, lints, findings = members(root)
     # Cargo runs only once the manifests, configs and toolchain files pass.
     findings += check_manifests(root, globbed, lints, listed) + check_toolchains(root, listed)
+    for rel in listed["all"]:
+        if (root / rel).is_symlink():
+            findings.append(
+                f"{rel}: the repo holds no symlinks; Cargo and rustc read what one points at. "
+                + POLICY
+            )
     crates = set(globbed)
     if findings:
         findings.append("cargo metadata wasn't run; fix the findings above first.")
@@ -985,9 +997,6 @@ def check(root: Path) -> list[str]:
         if not (root / rel).is_file():
             findings.append(f"{rel}: has reviewed unsafe sites but is missing. " + POLICY)
     built = crates | {FUZZ}
-    for rel in listed["all"]:
-        if (root / rel).is_symlink() and any(rel.startswith(b + "/") for b in built):
-            findings.append(f"{rel}: a symlink in a crate; cargo would build what it points at. " + POLICY)
     for rel in listed["ignored_rust"]:
         if any(rel.startswith(e + "/") for e in EXCEPTIONS):
             findings.append(f"{rel}: a .rs file git ignores, in an exception crate. " + POLICY)

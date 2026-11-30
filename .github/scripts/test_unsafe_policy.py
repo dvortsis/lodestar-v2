@@ -313,9 +313,15 @@ class Tree(unittest.TestCase):
                 self.assertFails(f"{rel}: 1 `unsafe` keywords")
                 (self.root / rel).unlink()
 
-    def test_a_symlink_in_a_crate_fails(self):
-        os.symlink("../../../docs", self.root / "crates/a/src/docs")
-        self.assertFails("crates/a/src/docs: a symlink in a crate")
+    def test_a_symlink_anywhere_fails_before_cargo_runs(self):
+        for link, target in [("crates/a/src/docs", "../../../docs"), (".cargo", "tools/cfg")]:
+            with self.subTest(link):
+                clean_tree(self.root)
+                write(self.root, "tools/cfg/config.toml", "[term]\nverbose = true\n")
+                os.symlink(target, self.root / link)
+                self.assertFails(f"{link}: the repo holds no symlinks")
+                self.assertFails("cargo metadata wasn't run")
+                (self.root / link).unlink()
 
     def test_an_extra_site_fails(self):
         write(self.root, "crates/a/src/lib.rs", sites(1))
@@ -448,6 +454,9 @@ class Tree(unittest.TestCase):
             '[alias]\nb = "build"\n',
             '[build]\ndep-info-basedir = "x"\n',
             '[registries.x]\nindex = "sparse+https://x"\n',
+            '[target.x86_64-unknown-linux-gnu]\nlinker = "tools/ld"\n',
+            '[target.x86_64-unknown-linux-gnu]\nrunner = "tools/run"\n',
+            '[target.x86_64-unknown-linux-gnu.z]\nrustc-cfg = ["x"]\n',
         ]:
             for rel in [".cargo/config.toml", "fuzz/.cargo/config", ".Cargo/CONFIG.TOML"]:
                 with self.subTest(rel=rel, text=text):
