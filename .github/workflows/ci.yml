@@ -111,9 +111,10 @@ jobs:
       # The workspace's unsafe-code policy: every crate's lints, fuzz/'s, and
       # each reviewed site with its SAFETY comment
       # (docs/decisions/2026-11-30-X-sec-S8-42.md). It runs before anything
-      # is built.
+      # is built; the marker dates the build for the after-build check.
       - name: unsafe-code check
         run: |
+          touch "$RUNNER_TEMP/unsafe-policy-start"
           python3 -I .github/scripts/test_unsafe_policy.py
           python3 -I .github/scripts/unsafe_policy.py
       - uses: dtolnay/rust-toolchain@stable
@@ -125,6 +126,10 @@ jobs:
       # Workspace builds unify the dev-only `testing` feature (CR-SIM's
       # simulator seams) into dht and sources; lint their production build.
       - run: cargo clippy -p lodestar-dht -p lodestar-sources --lib -- -D warnings
+      # Every file rustc read for the crates with reviewed sites is one the
+      # check above scanned.
+      - name: unsafe-code check (built sources)
+        run: python3 -I .github/scripts/unsafe_policy.py --built "$RUNNER_TEMP/unsafe-policy-start"
       - name: testing seams stay out of the binary
         run: |
           if cargo tree -e features -p lodestar \

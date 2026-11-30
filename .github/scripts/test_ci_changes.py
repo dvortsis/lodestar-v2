@@ -156,11 +156,14 @@ class RustDocsInputs(unittest.TestCase):
 class UnsafeCheckInputs(unittest.TestCase):
     def test_the_check_and_any_rust_file_turn_the_rust_jobs_on(self):
         for f in [".github/scripts/unsafe_policy.py", ".github/scripts/test_unsafe_policy.py",
-                  "docs/reviews/x/evidence.rs", "tools/new/src/main.rs"]:
+                  "docs/reviews/x/evidence.rs", "tools/new/src/main.rs",
+                  ".Cargo/config.toml", "fuzz/.cargo/Config.toml", "Rust-Toolchain.toml",
+                  "fuzz/rust-toolchain"]:
             self.assertTrue(ci_changes.RUST_ALSO.match(f), f)
 
     def test_near_misses_dont(self):
-        for f in [".github/scripts/unsafe_policy.md", "docs/notes.rs.md", "docs/rs", "web/src/x.rsx"]:
+        for f in [".github/scripts/unsafe_policy.md", "docs/notes.rs.md", "docs/rs", "web/src/x.rsx",
+                  "docs/cargo/notes.md", "docs/rust-toolchain.md"]:
             self.assertFalse(ci_changes.RUST_ALSO.match(f), f)
 
 

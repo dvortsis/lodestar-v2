@@ -5,31 +5,38 @@ The workspace forbids `unsafe` (`[workspace.lints.rust] unsafe_code =
 "forbid"` in the root Cargo.toml). This check fails when:
 
 - the root's workspace lints don't forbid `unsafe_code`;
-- a workspace member (from the root's `members` and `exclude` globs)
-  doesn't take the workspace lints (`[lints] workspace = true`), except
-  the crates in EXCEPTIONS, whose lint tables must equal the workspace's
-  with `unsafe_code` at `deny`;
+- a workspace member (from the root's `members` and `exclude` globs, and
+  every member `cargo metadata` reports, path dependencies under the
+  root included) doesn't take the workspace lints (`[lints] workspace =
+  true`), except the crates in EXCEPTIONS, whose lint tables must equal
+  the workspace's with `unsafe_code` at `deny`;
 - `fuzz/` (its own workspace) doesn't forbid `unsafe_code`;
-- a Cargo config (read as TOML, every key and string) sets or names
-  `unsafe_code`, passes a flag that lowers or caps lints (`-A`, `-W`,
-  `--allow`, `--warn`, `--force-warn`, `--cap-lints`, `-Z crate-attr`,
-  split, joined with `=` or run together), sets the compiler or a
-  compiler wrapper, or includes another config or overrides paths; or a
-  manifest sets a profile's `rustflags`;
-- a workspace member or `fuzz/` is a proc-macro crate;
-- a scanned file names the `include` macro other than as a direct call
-  (`include!`), or names it inside a `macro_rules!` body;
+- a member or `fuzz/` has a proc-macro target (however it's declared),
+  or a target whose source isn't a checked `.rs` file;
+- a Cargo config (any letter case; read as TOML, every key and string)
+  names `unsafe_code`, passes a flag that lowers or caps lints (`-A`,
+  `-W`, `--allow`, `--warn`, `--force-warn`, `--cap-lints`, `-Z
+  crate-attr`, split, joined with `=` or run together) or a rustc
+  argument file (`@...`), sets the compiler or a compiler wrapper, or
+  includes another config or overrides paths; or a manifest sets a
+  profile's `rustflags`;
+- a toolchain file sets anything but a channel, components, targets and
+  a profile;
+- a scanned file names `include` (the macro, or an identifier with that
+  name) other than as a direct call (`include!`), or in a macro body or
+  a macro call's arguments; or has a `#[path]` (or `cfg_attr` path)
+  attribute in a macro body or a macro call's arguments;
 - a `.rs` file (every file git tracks or would track) is in no
   workspace member and not in `fuzz/`, and NOT_BUILT doesn't list it;
 - a symlink sits in a workspace member or `fuzz/`;
-- an exception crate could build a file the check can't see: it names
-  `include` (the macro, however imported), has a `#[path]` that isn't a
+- in an exception crate: `include` is named at all; a `#[path]` isn't a
   plain string naming a checked `.rs` file in its own folder (inside
-  `cfg_attr` too), declares a `mod` that doesn't resolve to a checked
-  `.rs` file (or one cargo would build in any form but `mod name;` or
-  `mod name {`), holds a `.rs` file that git ignores, sets a manifest
-  target `path`, or has a build script (a `build` key other than
-  `false`, or a `build.rs` without `build = false`);
+  `cfg_attr` too); `path =` appears in a macro body or a macro call's
+  arguments; a `mod` sits in a macro body, or isn't `mod name;` or `mod
+  name {`, or its file isn't a checked `.rs` file; git ignores a `.rs`
+  file there; the manifest sets a target `path`; or it has a build
+  script (a `build` key other than `false`, or a `build.rs` without
+  `build = false`);
 - a scanned file has `unsafe` (in any position: blocks, functions,
   impls, traits, extern blocks, `unsafe(...)` attributes) or a lint
   attribute that lowers `unsafe_code` (`allow`, `expect`, `warn`, inside
@@ -44,10 +51,18 @@ The workspace forbids `unsafe` (`[workspace.lints.rust] unsafe_code =
 never count.
 
 Usage: python3 -I .github/scripts/unsafe_policy.py [repo root]
+       python3 -I .github/scripts/unsafe_policy.py --built MARKER [repo root]
+
+With --built, run after a build: every file rustc read for an exception
+crate (dep-info files newer than MARKER) must be in that crate's folder
+and be a checked `.rs` file, or another file git tracks or would track
+that holds no site when read as Rust.
 """
 
 import copy
 import fnmatch
+import json
+import os
 import re
 import subprocess
 import sys
@@ -94,7 +109,6 @@ NOT_BUILT = {
     "docs/code-review/evidence/bugbot-v0.5-2026-10-24/storage-regressions.rs":
         "Review evidence, kept as text and never built.",
 }
-
 
 
 # ---------------------------------------------------------------- lexer
@@ -268,6 +282,22 @@ MOD_ITEM = re.compile(
     r"(?:\s+([A-Za-z_][A-Za-z0-9_]*)\s*([;{]))?"
 )
 CLOSE = {"(": ")", "{": "}", "[": "]"}
+CALL = re.compile(r"(?<![A-Za-z0-9_])([A-Za-z_][A-Za-z0-9_]*)\s*!\s*([({\[])")
+PATH_ASSIGN = re.compile(r"(?<![A-Za-z0-9_])path\s*=(?![=>])")
+
+
+def _group_end(code: str, open_at: int) -> int:
+    """The offset of the bracket closing the one at `open_at`."""
+    open_, depth, k = code[open_at], 0, open_at
+    while k < len(code):
+        if code[k] == open_:
+            depth += 1
+        elif code[k] == CLOSE[open_]:
+            depth -= 1
+            if depth == 0:
+                return k
+        k += 1
+    return k
 
 
 def _attributes(code: str) -> list[tuple[int, int, bool]]:
@@ -286,6 +316,12 @@ def _attributes(code: str) -> list[tuple[int, int, bool]]:
             k += 1
         spans.append((m.start(), k + 1, m.group(1) == "!"))
     return spans
+
+
+def _attr_name(code: str, start: int) -> str | None:
+    """The first identifier inside the attribute starting at `start`."""
+    m = IDENT.search(code, code.index("[", start) + 1)
+    return m.group(0) if m else None
 
 
 def _lowers(attr: str) -> bool:
@@ -375,24 +411,39 @@ def scan(src: str) -> dict:
         if not safety:
             unexplained.append(no)
     includes = [line_of(m.start()) for m in INCLUDE.finditer(code)]
-    bodies = []
-    for m in MACRO_RULES.finditer(code):
-        open_, depth, k = m.group(1), 0, m.end() - 1
-        while k < len(code):
-            if code[k] == open_:
-                depth += 1
-            elif code[k] == CLOSE[open_]:
-                depth -= 1
-                if depth == 0:
-                    break
-            k += 1
-        bodies.append((m.end(), k))
+    # Macro bodies, and the arguments of every macro call: tokens there
+    # reach the code only through an expansion.
+    bodies = [(m.end(), _group_end(code, m.end() - 1)) for m in MACRO_RULES.finditer(code)]
+    calls = [
+        (m.end(), _group_end(code, m.end() - 1))
+        for m in CALL.finditer(code)
+        if m.group(1) != "macro_rules"
+    ]
+    expanded = bodies + calls
+
+    def inside(pos: int, spans) -> bool:
+        return any(a <= pos < b for a, b in spans)
+
     forwarded = [
         line_of(m.start())
         for m in INCLUDE.finditer(code)
-        if not DIRECT_CALL.match(code, m.end()) or any(a <= m.start() < b for a, b in bodies)
+        if not DIRECT_CALL.match(code, m.end()) or inside(m.start(), expanded)
     ]
-    attr_ends = {end: start for start, end, _ in _attributes(code)}
+    attr_spans = _attributes(code)
+    attr_ends = {end: start for start, end, _ in attr_spans}
+    macro_paths = sorted(
+        line_of(key.start())
+        for start, end, _ in attr_spans
+        if _attr_name(code, start) in {"path", "cfg_attr"}
+        for key in PATH_KEY.finditer(code, start, end)
+        if inside(key.start(), expanded)
+    )
+    path_args = [
+        line_of(m.start())
+        for m in PATH_ASSIGN.finditer(code)
+        if inside(m.start(), expanded) and not in_attr[m.start()]
+    ]
+    macro_mods = [line_of(m.start()) for m in MOD_ITEM.finditer(code) if inside(m.start(), bodies)]
 
     def has_path(pos: int) -> bool:
         """Whether the attributes directly before `pos` set a path."""
@@ -453,6 +504,9 @@ def scan(src: str) -> dict:
         "paths": paths,
         "forwarded": forwarded,
         "mods": mods,
+        "macro_paths": macro_paths,
+        "path_args": path_args,
+        "macro_mods": macro_mods,
     }
 
 
@@ -589,6 +643,8 @@ def _config_lowers(config: dict) -> bool:
         if "unsafe-code" in norm or "cap-lints" in norm or "crate-attr" in norm:
             return True
         for token in re.split(r"[\s\"'\[\]]+", norm):
+            if token.startswith("@"):
+                return True  # a rustc argument file
             if any(token == f or (token.startswith(f) and not f.startswith("--")) for f in LINT_FLAGS):
                 return True
             if any(token.startswith(f + "=") for f in LINT_FLAGS):
@@ -608,7 +664,9 @@ def _has_rustflags(table: dict) -> bool:
 def listing(root: Path) -> dict[str, list[str]]:
     """The files git tracks or would track under `root` (.gitignore
     applies, so build output is left out): all of them, the `.rs` files,
-    the Cargo configs and the manifests, as sorted relative paths."""
+    the Cargo configs, the toolchain files and the manifests, as sorted
+    relative paths, and the `.rs` files git ignores in the exception
+    crates."""
     out = subprocess.run(
         ["git", "-C", str(root), "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
         check=True,
@@ -629,7 +687,8 @@ def listing(root: Path) -> dict[str, list[str]]:
         "ignored_rust": sorted(f for f in ignored.split("\0") if f.endswith(".rs")),
         "all": files,
         "rust": [f for f in files if f.endswith(".rs")],
-        "configs": [f for f in files if re.search(r"(^|/)\.cargo/config(\.toml)?$", f)],
+        "configs": [f for f in files if re.search(r"(^|/)\.cargo/config(\.toml)?$", f, re.I)],
+        "toolchains": [f for f in files if re.search(r"(^|/)rust-toolchain(\.toml)?$", f, re.I)],
         "manifests": [f for f in files if f == "Cargo.toml" or f.endswith("/Cargo.toml")],
     }
 
@@ -662,6 +721,15 @@ def _mod_resolves(root, crate, rel, chain, name, end, checked) -> bool:
     return any(c in checked for c in candidates)
 
 
+def _checked(root: Path, listed: dict) -> set[Path]:
+    """The `.rs` files the check scans, resolved."""
+    return {
+        (root / r).resolve()
+        for r in listed["rust"]
+        if r not in NOT_BUILT and not (root / r).is_symlink()
+    }
+
+
 def _crate_of(root: Path, rel: str, cache: dict[Path, bool]) -> str | None:
     """The nearest folder above `rel` with a Cargo.toml that has a package."""
     d = (root / rel).parent
@@ -679,10 +747,96 @@ def _crate_of(root: Path, rel: str, cache: dict[Path, bool]) -> str | None:
         d = d.parent
 
 
+def metadata(root: Path, manifest: str) -> tuple[dict | None, str | None]:
+    """`cargo metadata --no-deps` for one manifest (no build, no network),
+    or the reason it failed."""
+    try:
+        out = subprocess.run(
+            ["cargo", "metadata", "--no-deps", "--format-version", "1", "--offline",
+             "--manifest-path", str(root / manifest)],
+            capture_output=True,
+            text=True,
+            cwd=root,
+        )
+    except OSError as e:
+        return None, str(e)
+    if out.returncode != 0:
+        lines = out.stderr.strip().splitlines()
+        return None, lines[-1].strip() if lines else f"exit {out.returncode}"
+    return json.loads(out.stdout), None
+
+
+def check_packages(root: Path, listed: dict, checked: set[Path]) -> tuple[set[str], list[str]]:
+    """What cargo itself builds, for the root workspace and fuzz/: its
+    members (path dependencies under the root included), no proc-macro
+    target, and every target's source a checked `.rs` file."""
+    crates, findings = set(), []
+    for manifest, label in (("Cargo.toml", "the workspace"), (f"{FUZZ}/Cargo.toml", FUZZ)):
+        if not (root / manifest).is_file():
+            continue
+        meta, why = metadata(root, manifest)
+        if meta is None:
+            findings.append(f"{manifest}: cargo metadata failed for {label} ({why}). " + POLICY)
+            continue
+        ids = set(meta["workspace_members"])
+        for pkg in meta["packages"]:
+            if pkg["id"] not in ids:
+                continue
+            folder = Path(pkg["manifest_path"]).resolve().parent
+            try:
+                rel = folder.relative_to(root.resolve()).as_posix()
+            except ValueError:
+                findings.append(f"{pkg['manifest_path']}: a package outside the repo. " + POLICY)
+                continue
+            if manifest == "Cargo.toml":
+                crates.add(rel)
+            for target in pkg["targets"]:
+                kinds = set(target.get("kind", [])) | set(target.get("crate_types", []))
+                if "proc-macro" in kinds:
+                    findings.append(f"{rel}/Cargo.toml: the workspace has no proc-macro crates. " + POLICY)
+                if Path(target["src_path"]).resolve() not in checked:
+                    findings.append(
+                        f"{rel}/Cargo.toml: target {target['name']} builds "
+                        f"{target['src_path']}, which isn't a checked .rs file. " + POLICY
+                    )
+    return crates, findings
+
+
+TOOLCHAIN_KEYS = {"channel", "components", "targets", "profile"}
+
+
+def check_toolchains(root: Path, listed: dict) -> list[str]:
+    """A toolchain file names a channel, components, targets and a
+    profile, and nothing else (no compiler path)."""
+    findings = []
+    for rel in listed["toolchains"]:
+        text = (root / rel).read_text()
+        if rel.lower().endswith(".toml") or text.lstrip().startswith("["):
+            try:
+                table = tomllib.loads(text)
+            except tomllib.TOMLDecodeError:
+                findings.append(f"{rel}: not readable as TOML. " + POLICY)
+                continue
+            toolchain = table.get("toolchain", {})
+            if set(table) - {"toolchain"} or not isinstance(toolchain, dict) or set(toolchain) - TOOLCHAIN_KEYS:
+                findings.append(
+                    f"{rel}: a toolchain file sets only channel, components, targets and "
+                    "profile. " + POLICY
+                )
+        elif not re.fullmatch(r"\s*[A-Za-z0-9._-]+\s*", text):
+            findings.append(f"{rel}: a toolchain file names only a channel. " + POLICY)
+    return findings
+
+
 def check(root: Path) -> list[str]:
     listed = listing(root)
-    crates, lints, findings = members(root)
+    checked = _checked(root, listed)
+    globbed, lints, findings = members(root)
+    cargo_crates, more = check_packages(root, listed, checked)
+    findings += more
+    crates = globbed | cargo_crates
     findings += check_manifests(root, crates, lints, listed)
+    findings += check_toolchains(root, listed)
     for rel, why in sorted(NOT_BUILT.items()):
         if not why.strip():
             findings.append(f"{rel}: NOT_BUILT needs a reason.")
@@ -725,8 +879,14 @@ def check(root: Path) -> list[str]:
             findings.append(f"{rel}:{no}: `unsafe` with no // SAFETY: comment directly above. " + POLICY)
         for no in sites["forwarded"]:
             findings.append(
-                f"{rel}:{no}: the include macro is named only as a direct call (include!), "
-                "never inside a macro_rules! body. " + POLICY
+                f"{rel}:{no}: `include` (the macro, or an identifier with that name) is named "
+                "only as a direct call (include!), never in a macro body or a macro call's "
+                "arguments. " + POLICY
+            )
+        for no in sites["macro_paths"]:
+            findings.append(
+                f"{rel}:{no}: a #[path] attribute can't sit in a macro body or a macro call's "
+                "arguments. " + POLICY
             )
         if crate in EXCEPTIONS:
             for no in sites["includes"]:
@@ -735,7 +895,13 @@ def check(root: Path) -> list[str]:
                     "identifier with that name; rename it). " + POLICY
                 )
             folder = (root / crate).resolve()
-            checked = {(root / r).resolve() for r in listed["rust"] if r not in NOT_BUILT}
+            for no in sites["path_args"]:
+                findings.append(
+                    f"{rel}:{no}: an exception crate can't write `path =` in a macro body or a "
+                    "macro call's arguments. " + POLICY
+                )
+            for no in sites["macro_mods"]:
+                findings.append(f"{rel}:{no}: an exception crate can't declare a mod in a macro body. " + POLICY)
             for no, chain, name, end, mapped in sites["mods"]:
                 if mapped:
                     continue  # its #[path] is checked below
@@ -754,9 +920,91 @@ def check(root: Path) -> list[str]:
     return findings
 
 
+def _dep_files(text: str) -> tuple[list[str], list[str]]:
+    """The outputs and the sources a rustc dep-info file lists."""
+    outputs, sources = [], []
+    for line in text.splitlines():
+        if not line.strip() or line.startswith("#"):
+            continue
+        left, sep, right = line.partition(": ")
+        if not sep and line.endswith(":"):
+            left, right = line[:-1], ""
+        paths = [p.replace("\\ ", " ") for p in re.split(r"(?<!\\) ", right) if p]
+        if right:
+            outputs.append(left)
+            sources += paths
+        else:
+            sources.append(left.replace("\\ ", " "))
+    return outputs, sources
+
+
+def _no_sites(path: Path) -> bool:
+    """Whether a data file a build read holds no `unsafe` and nothing
+    naming `unsafe_code`, read as Rust (a file that isn't UTF-8 can't be
+    Rust source)."""
+    try:
+        text = path.read_text()
+    except (OSError, UnicodeDecodeError):
+        return True
+    sites = scan(text)
+    return not sites["unsafe"] and not sites["lowering"]
+
+
+def check_built(root: Path, since: float) -> list[str]:
+    """After a build: every file rustc read for an exception crate (its
+    dep-info files newer than `since`) is in that crate's folder and is a
+    checked `.rs` file, or another file git tracks or would track that
+    holds no site when read as Rust; the manifests clippy tracks are
+    fine."""
+    findings = []
+    listed = listing(root)
+    checked = _checked(root, listed)
+    meta, why = metadata(root, "Cargo.toml")
+    if meta is None:
+        return [f"Cargo.toml: cargo metadata failed ({why}). " + POLICY]
+    target = Path(meta["target_directory"])
+    # Other files git tracks or would track, which a crate may read as data.
+    data = {(root / r).resolve() for r in listed["all"] if not r.endswith(".rs")}
+    folders = {e: (root / e).resolve() for e in EXCEPTIONS}
+    seen = 0
+    for dep in sorted(target.rglob("*.d")) if target.is_dir() else []:
+        try:
+            if dep.stat().st_mtime < since:
+                continue
+            _, sources = _dep_files(dep.read_text())
+        except (OSError, UnicodeDecodeError):
+            continue
+        sources = list(dict.fromkeys(sources))
+        resolved = [(root / s).resolve() for s in sources]
+        owners = {e for e, f in folders.items() for r in resolved if f in r.parents}
+        for crate in sorted(owners):
+            seen += 1
+            folder = folders[crate]
+            for src, r in zip(sources, resolved):
+                if r in (folder / "Cargo.toml", root.resolve() / "Cargo.toml"):
+                    continue  # the manifests clippy tracks
+                if folder in r.parents and (r in checked or (r in data and _no_sites(r))):
+                    continue
+                findings.append(
+                    f"{crate}: its build read {src}, which isn't a checked file in its "
+                    f"folder ({dep.name}). " + POLICY
+                )
+    if not seen:
+        findings.append(
+            "no dep-info for the exception crates was found after the build; run this "
+            "after building them. " + POLICY
+        )
+    return findings
+
+
 def main(argv: list[str]) -> int:
-    root = Path(argv[1]) if len(argv) > 1 else Path(__file__).resolve().parents[2]
-    findings = check(root)
+    args = argv[1:]
+    since = None
+    if args[:1] == ["--built"]:
+        since = os.stat(args[1]).st_mtime
+        args = args[2:]
+    root = Path(args[0]) if args else Path(__file__).resolve().parents[2]
+    findings = check(root) if since is None else check_built(root, since)
     for f in findings:
         print(f"::error::{f}")
     if findings:
