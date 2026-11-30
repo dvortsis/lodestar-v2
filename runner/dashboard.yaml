@@ -474,6 +474,7 @@ placement:
   - X-stop-source-timeout
   - X-diskfull-start-message
   - X-bench-scratch-race
+  - X-diskfull-folder-create
   - X-fuzz-cache-1105
   - X-fuzz-peer-fetch
   - X-fuzz-tpdb-harness
@@ -1707,6 +1708,7 @@ roadmap:
     - WK-11
     - WK-12
     - WK-13
+    - WK-13b
     - WK-14
     - WK-15
     - WK-16

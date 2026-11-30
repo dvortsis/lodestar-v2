@@ -69,6 +69,7 @@ use lodestar_sources::{Discovery, Found, Loss};
 use lodestar_store::{Preparer, QueuedKey, SourceId, flags};
 use tokio::sync::mpsc;
 
+use crate::reverify::{Offers, Refetch, Reverifier, ReverifyStats, Sampler, Verdicts};
 use crate::rollups::{Admit, Rollups, metric};
 use crate::wire::filter_snapshot::WireKeys;
 use crate::wire::{CountersBatch, ResultRecord, ResultsBatch};
@@ -375,6 +376,13 @@ pub struct RemoteIntake {
     /// is granted until it's filled (X-healthz-cold-start).
     have: OnceLock<Weak<crate::Have>>,
     pub stats: Arc<RemoteStats>,
+    /// The coordinator's own fetcher for re-verification (WK-13b), once
+    /// the pipeline sets it.
+    refetch: OnceLock<Arc<dyn Refetch>>,
+    /// Where picked results go for their check, while a cluster server
+    /// runs re-verification ([`RemoteIntake::start_reverify`]).
+    reverify: RwLock<Option<Arc<Offers>>>,
+    pub reverify_stats: Arc<ReverifyStats>,
 }
 
 impl std::fmt::Debug for RemoteIntake {
@@ -453,6 +461,86 @@ impl RemoteIntake {
             server: RwLock::new(None),
             have: OnceLock::new(),
             stats: Arc::new(RemoteStats::default()),
+            refetch: OnceLock::new(),
+            reverify: RwLock::new(None),
+            reverify_stats: Arc::new(ReverifyStats::default()),
+        }
+    }
+
+    /// The coordinator's own fetcher for re-verification. Set once, by the
+    /// pipeline; unset, [`start_reverify`](Self::start_reverify) starts
+    /// nothing.
+    pub fn set_refetch(&self, refetch: Arc<dyn Refetch>) {
+        let _ = self.refetch.set(refetch);
+    }
+
+    /// Whether results are being offered for re-verification.
+    pub fn reverifying(&self) -> bool {
+        self.reverify
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_some()
+    }
+
+    /// Starts re-verifying about one result in the sampler's rate (WK-13b,
+    /// [`crate::reverify`]): from now on each picked result goes to a task
+    /// that checks it on `store` (its own connection) and sends a failed
+    /// check's verdict to `verdicts`. Stops and replaces the last one.
+    /// `false`, with nothing started, when the pipeline set no fetcher or
+    /// no refusals (the floor) to ask.
+    pub fn start_reverify(
+        &self,
+        store: lodestar_store::Store,
+        sampler: Sampler,
+        verdicts: Arc<dyn Verdicts>,
+        settle: std::time::Duration,
+    ) -> bool {
+        let Some(refetch) = self.refetch.get().cloned() else {
+            return false;
+        };
+        // No floor to ask, no checks: a key is never fetched unchecked.
+        let Some(refusals) = &self.refusals else {
+            return false;
+        };
+        let (held, filter) = (refusals.held.clone(), refusals.filter.clone());
+        let floor: crate::reverify::Floor = Arc::new(move |hashes: &[[u8; 20]]| {
+            hashes.iter().any(|h| held.contains(h))
+                || filter.current().blocked_hash(hashes).is_some()
+        });
+        let sampler = Arc::new(sampler);
+        let (offers, rx) = Offers::channel(sampler.clone(), self.reverify_stats.clone());
+        let task = Reverifier {
+            sampler,
+            refetch,
+            verdicts,
+            floor,
+            store,
+            stats: self.reverify_stats.clone(),
+            settle,
+        };
+        tokio::spawn(task.run(rx));
+        let last = self
+            .reverify
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .replace(Arc::new(offers));
+        if let Some(last) = last {
+            last.stop();
+        }
+        true
+    }
+
+    /// Stops re-verification (the cluster server closed): a check under
+    /// way ends, queued ones are dropped, and nothing more is offered
+    /// until [`start_reverify`](Self::start_reverify) runs again.
+    pub fn stop_reverify(&self) {
+        let last = self
+            .reverify
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        if let Some(last) = last {
+            last.stop();
         }
     }
 
@@ -641,11 +729,13 @@ impl RemoteIntake {
     }
 
     /// The pipeline is stopping: lets go of the writer's and the pool's
-    /// inputs, so they close when the built-in worker's do. Anything still
-    /// arriving is refused (and stays in the worker's spool).
+    /// inputs, so they close when the built-in worker's do, and stops
+    /// re-verification. Anything still arriving is refused (and stays in
+    /// the worker's spool).
     pub fn close(&self) {
         *self.writer.write().unwrap_or_else(PoisonError::into_inner) = None;
         *self.pool.write().unwrap_or_else(PoisonError::into_inner) = None;
+        self.stop_reverify();
     }
 
     /// Keys of the start's fetch queue still kept for late results (0 with
@@ -765,11 +855,42 @@ impl RemoteIntake {
                 }
             }
         }
+        self.offer(worker, &out.results, now);
         // Counted once each has its outcome, so a reader of the counters
         // sees every record's outcome with its count.
         // Release: a reader that sees the count sees every outcome above.
         self.stats.records.fetch_add(n, Ordering::Release);
         Some(out)
+    }
+
+    /// Counts `worker`'s results that it marked private (BEP 27) in
+    /// Insights, so an admin can see a worker that marks everything
+    /// private (WK-13b: such rows are never re-verified), and offers each
+    /// result for re-verification.
+    fn offer(&self, worker: WorkerId, results: &[Results], now: i64) {
+        let private = results
+            .iter()
+            .filter(|r| r.torrent.flags & flags::PRIVATE != 0)
+            .count();
+        if private > 0 {
+            self.rollups.add_dim(
+                now,
+                metric::WORKER_LEASES,
+                worker.0,
+                crate::marginal::key::CLAIMED_PRIVATE,
+                private as i64,
+            );
+        }
+        let offers = self
+            .reverify
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        if let Some(offers) = offers {
+            for r in results {
+                offers.offer(r.key, worker, &r.torrent, &r.files, r.private_source);
+            }
+        }
     }
 
     /// A late result (Q7): committed under the coordinator's own record of

@@ -13,7 +13,7 @@ use lodestar_store::import::{
     NewImportJob, Phase, Privacy, Verification,
 };
 use lodestar_store::unverified::{Network, NewUnverified, Promoted};
-use lodestar_store::workers::{MAX_WORKER_PURGE_STEP, WorkerTorrents};
+use lodestar_store::workers::{MAX_WORKER_PURGE_STEP, RemoteRow, WorkerTorrents};
 use lodestar_store::{
     Error, Filtered, Inserted, NewTorrent, Prepared, PreparedTorrent, Refiled, SourceId, Store,
     StoreConfig, Touch, WriteBatch, flags,
@@ -730,6 +730,92 @@ fn commit_remote(store: &mut Store, p: &Prepared, source: SourceId, worker: u32)
         .unwrap()
         .prepared[0]
         .id()
+}
+
+/// WK-13b's S1: the bit is cleared on the one row the named worker's
+/// record wrote, only while it's still set, with its reindex row in the
+/// same transaction; every other case writes nothing.
+#[test]
+fn a_reverified_row_alone_loses_the_remote_bit() {
+    let mut store = mem();
+    let src = dht(&mut store);
+    let a = prepared(&store, "worker-a");
+    let b = prepared(&store, "worker-b");
+    let local = prepared(&store, "local");
+    let mut private = prepared(&store, "private");
+    private.flags |= flags::PRIVATE;
+    let id_a = commit_remote(&mut store, &a, src, 7);
+    let id_p = commit_remote(&mut store, &private, src, 7);
+    let id_b = commit_remote(&mut store, &b, src, 7);
+    commit(&mut store, &[&local], src, &[]);
+    let (ka, kb, kl) = (a.info_hash.0, b.info_hash.0, local.info_hash.0);
+    let kp = private.info_hash.0;
+    let reindexed = |s: &Store, id: i64| {
+        count(
+            s,
+            &format!("SELECT count(*) FROM reindex_log WHERE torrent_id = {id}"),
+        )
+    };
+    let flags_of =
+        |s: &Store, id: i64| count(s, &format!("SELECT flags FROM torrents WHERE id = {id}"));
+    let before = reindexed(&store, id_a);
+
+    assert_eq!(
+        store.remote_unverified(&ka, 7).unwrap(),
+        RemoteRow::Pending(id_a)
+    );
+    assert_eq!(
+        store.remote_unverified(&ka, 8).unwrap(),
+        RemoteRow::OtherWorker
+    );
+    assert_eq!(
+        store.remote_unverified(&ka, 0).unwrap(),
+        RemoteRow::OtherWorker
+    );
+    assert_eq!(
+        store.remote_unverified(&kl, 7).unwrap(),
+        RemoteRow::Verified
+    );
+    assert_eq!(
+        store.remote_unverified(&[9; 20], 7).unwrap(),
+        RemoteRow::NotStored
+    );
+    assert_eq!(store.remote_unverified(&kp, 7).unwrap(), RemoteRow::Private);
+
+    // Another worker, the built-in one, a local row, an unknown key or a
+    // private row:
+    // nothing written.
+    for (key, w) in [(ka, 8), (ka, 0), (kl, 7), ([9; 20], 7), (kp, 7)] {
+        assert_ne!(
+            store.clear_remote_unverified(&key, w).unwrap(),
+            RemoteRow::Pending(id_a)
+        );
+    }
+    assert_ne!(flags_of(&store, id_a) & flags::REMOTE_UNVERIFIED, 0);
+    assert_ne!(flags_of(&store, id_p) & flags::REMOTE_UNVERIFIED, 0);
+    assert_eq!(reindexed(&store, id_a), before);
+
+    assert_eq!(
+        store.clear_remote_unverified(&ka, 7).unwrap(),
+        RemoteRow::Pending(id_a)
+    );
+    assert_eq!(flags_of(&store, id_a) & flags::REMOTE_UNVERIFIED, 0);
+    assert_eq!(reindexed(&store, id_a), before + 1);
+    // Its other flags and its worker stay; the worker's other row keeps
+    // the bit.
+    assert_eq!(flags_of(&store, id_a), a.flags);
+    assert_eq!(store.torrent_worker(id_a).unwrap(), Some(7));
+    assert_ne!(flags_of(&store, id_b) & flags::REMOTE_UNVERIFIED, 0);
+    assert_eq!(
+        store.remote_unverified(&kb, 7).unwrap(),
+        RemoteRow::Pending(id_b)
+    );
+    // Once only.
+    assert_eq!(
+        store.clear_remote_unverified(&ka, 7).unwrap(),
+        RemoteRow::Verified
+    );
+    assert_eq!(reindexed(&store, id_a), before + 1);
 }
 
 /// Ruling 4 (c): the rows a pre-V17 build's workers wrote, with

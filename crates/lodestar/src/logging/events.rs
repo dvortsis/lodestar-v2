@@ -1383,6 +1383,17 @@ lodestar_log::catalogue! {
         message: "A worker's saved standing couldn't be read; it counts as quarantined",
         fields: { worker: Label },
     }
+    /// A re-verification found a worker's result different from the info
+    /// dict this server fetched itself (WK-13b): the worker is quarantined.
+    /// `mismatch` names the first fact that differed (`private`, `name`,
+    /// `size`, `files`, `pieces`, `flags` or `invalid`).
+    WORKERS_REVERIFY_FAILED {
+        id: "workers.reverify_failed",
+        component: Workers,
+        level: Warn,
+        message: "A worker's result didn't match the torrent this server fetched itself",
+        fields: { worker: Label, mismatch: Label },
+    }
     /// A worker was quarantined: it gets no new work, its leases went back
     /// to other workers, and what it sends is refused until it's released.
     WORKERS_QUARANTINED {
@@ -1401,8 +1412,8 @@ lodestar_log::catalogue! {
         fields: { worker: Label },
     }
     /// A purge-by-worker started: the worker is refused for good and
-    /// revoked, its leases went back (`leases`), and its `torrents` are
-    /// being deleted. A purge that stops partway leaves this line alone.
+    /// revoked, its leases went back (`leases`), and the torrents it
+    /// stored are being deleted. A purge that stops partway leaves this line alone.
     WORKERS_PURGE_STARTED {
         id: "workers.purge_started",
         component: Workers,
