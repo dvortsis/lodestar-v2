@@ -973,14 +973,15 @@ fn nrt(
         let started = Instant::now();
         while index.num_docs() < want {
             if started.elapsed() > NRT_GIVE_UP {
-                live.stop()?;
+                live.stop_and_finish()?;
                 return Err("the live indexer never indexed a new torrent".into());
             }
             std::thread::sleep(Duration::from_millis(5));
         }
         times.push(started.elapsed());
     }
-    live.stop()?;
+    // Its merges end too: the scratch copy is removed after (X-bench-scratch-race).
+    live.stop_and_finish()?;
     times.sort();
     let worst = *times.last().expect("rounds");
     let pass = worst <= NRT_MAX;
@@ -2212,7 +2213,8 @@ fn under_ingest<T>(
         (out, bg)
     });
     let elapsed = started.elapsed();
-    let stopped = live.stop();
+    // Its merges end too: the scratch copy is removed after (X-bench-scratch-race).
+    let stopped = live.stop_and_finish();
     let (out, bg) = out;
     let out = out?;
     bg?;

@@ -179,6 +179,9 @@ pub(crate) fn unix_now() -> u64 {
 #[derive(Debug)]
 pub struct LiveIndexer {
     stop: Arc<AtomicBool>,
+    /// Set by [`LiveIndexer::stop_and_finish`]: the thread waits for its
+    /// writer's merges before it ends.
+    finish: Arc<AtomicBool>,
     stats: Arc<IndexStats>,
     thread: Option<JoinHandle<Result<()>>>,
 }
@@ -218,8 +221,9 @@ impl LiveIndexer {
             titles.follow(path.into());
         }
         let stop = Arc::new(AtomicBool::new(false));
+        let finish = Arc::new(AtomicBool::new(false));
         stats.watermark.store(watermark, Ordering::Relaxed);
-        let (s, st) = (stop.clone(), stats.clone());
+        let (s, st, fin) = (stop.clone(), stats.clone(), finish.clone());
         let thread = std::thread::Builder::new()
             .name("indexer".into())
             .spawn(move || {
@@ -252,7 +256,17 @@ impl LiveIndexer {
                             (&st, &hook, &titles),
                             &s,
                             (&mut backoff, &mut reported),
-                        )
+                        )?;
+                        // Dropped, the writer leaves a merge under way
+                        // running, still writing in the index folder
+                        // (X-bench-scratch-race).
+                        // `follow` ended on reading the stop, which `end`
+                        // stored with Release after the finish flag.
+                        std::sync::atomic::fence(Ordering::Acquire);
+                        if fin.load(Ordering::Relaxed) {
+                            indexer.finish()?;
+                        }
+                        Ok(())
                     });
                     let Err(e) = result else { return Ok(()) };
                     // Counted and logged every time; the indexer never
@@ -276,6 +290,7 @@ impl LiveIndexer {
             .map_err(crate::index::Error::Io)?;
         Ok(LiveIndexer {
             stop,
+            finish,
             stats,
             thread: Some(thread),
         })
@@ -285,9 +300,25 @@ impl LiveIndexer {
         self.stats.clone()
     }
 
-    /// Commits what's pending and stops.
-    pub fn stop(mut self) -> Result<()> {
-        self.stop.store(true, Ordering::Relaxed);
+    /// Commits what's pending and stops. A merge under way keeps running
+    /// and ends on its own: a stop doesn't wait for it, so a large one
+    /// can't hold a server's stop past its grace, and the next open
+    /// collects what it leaves.
+    pub fn stop(self) -> Result<()> {
+        self.end(false)
+    }
+
+    /// [`LiveIndexer::stop`], then waits for the writer's merges, so
+    /// nothing writes in the index folder after it returns (a tool about
+    /// to remove the folder; X-bench-scratch-race). The server uses
+    /// [`LiveIndexer::stop`].
+    pub fn stop_and_finish(self) -> Result<()> {
+        self.end(true)
+    }
+
+    fn end(mut self, finish: bool) -> Result<()> {
+        self.finish.store(finish, Ordering::Relaxed);
+        self.stop.store(true, Ordering::Release);
         match self.thread.take().map(JoinHandle::join) {
             Some(Ok(result)) => result,
             Some(Err(_)) => Err(crate::index::Error::Corrupt("indexer thread panicked")),
@@ -807,6 +838,62 @@ mod tests {
             "{main} + {files} after {commits} commits"
         );
         live.stop().unwrap();
+    }
+
+    /// X-bench-scratch-race: after `stop_and_finish`, every segment file in
+    /// both indexes belongs to a segment the index lists: nothing
+    /// half-merged, nothing merged away left behind. One-document commits
+    /// start merges, but tantivy has no hook to hold one mid-flight, so
+    /// this checks the state `stop_and_finish` promises rather than
+    /// forcing the race a plain `stop` can lose.
+    #[test]
+    fn stop_and_finish_leaves_no_merge_running() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (db, dir) = (tmp.path().join("s.db"), tmp.path().join("index"));
+        let mut writer = Store::open(&db, StoreConfig::default()).unwrap();
+        let index = SearchIndex::open(&dir).unwrap();
+        let reader = Store::open_reader(&db, StoreConfig::default()).unwrap();
+        let config = LiveConfig {
+            batch: 1,
+            commit_docs: 1,
+            ..quick()
+        };
+        let live = LiveIndexer::spawn(index.clone(), reader, config).unwrap();
+        let (stats, thread) = (live.stats(), live.thread.as_ref());
+        for i in 0..24 {
+            add(&mut writer, &format!("Merge.{i}"));
+            let want = i + 1;
+            eventually(&stats, thread, 0, "each torrent committed", || {
+                stats.indexed.load(Ordering::Relaxed) >= want
+            });
+        }
+        live.stop_and_finish().unwrap();
+        drop(index);
+        for dir in [dir.clone(), dir.join("files")] {
+            let listed: std::collections::HashSet<String> = tantivy::Index::open_in_dir(&dir)
+                .unwrap()
+                .searchable_segment_ids()
+                .unwrap()
+                .into_iter()
+                .map(|id| id.uuid_string())
+                .collect();
+            for e in std::fs::read_dir(&dir).unwrap().flatten() {
+                let name = e.file_name().to_string_lossy().into_owned();
+                if !e.file_type().unwrap().is_file()
+                    || name.starts_with('.')
+                    || name.ends_with(".json")
+                    || name.ends_with(".lock")
+                {
+                    continue;
+                }
+                let stem = name.split('.').next().unwrap_or_default();
+                assert!(
+                    listed.contains(stem),
+                    "{name} in {} belongs to no listed segment",
+                    dir.display()
+                );
+            }
+        }
     }
 
     /// Opening an existing index maps its live segments and prunes: the
