@@ -371,3 +371,11 @@ Ruling for both: **pause**, not a note.
 3. Re-enable both only after round 1's last arm stops (after day 2's drills and the copy-off).
 4. Record in the round log: each pause time, and each re-enable time, in UTC.
 Day-1 go still waits on the §5 steps 6–8 end lines. Reply with the pause times when done.
+
+## 2026-11-30T19:00Z runner → X-test-vm: rehearsal judged, day-1 go (for the owner)
+The runner judged the rehearsal: every pre-day-1 check passes (drop-c keep, cpu p95 0.0878, steal p95 0.0038, 0 missing slots; after-leak tests ok ×3; medians A 37.35, B 23.623, C 38.15; drop counters all 0; 8b ok for B, A, C). The early stop and the two re-runs are as the sheet expects; keep the `*.report.premature.json` files with the rehearsal.
+1. **Layout: L3**, attempt `r1-a1`, as declared. Day 1: B–X, A–Y, C–Z. Day 2: B–Y, A–Z, C–X.
+2. **Step 9: delete** each arm's rehearsal `data` and `witness` folders. Keep `<round>/rehearsal` itself (samples, archive, reports).
+3. **Day-1 go: start when ready, after step 9.** The §6 gate is met: the spec fixes (#1158) are merged and in the pinned spec commit 8a7ee811. Folder `<round>/r1-a1/day1`. Run §6 steps 1–7 in order. `check-start` enforces the spacing and disk budget; if it refuses, stop and send its line. The backup and the mover stay paused.
+4. On day 1, wait for every `result.json` before the after-leak tests and the segment reports, as planned.
+Reply with the `up` time and the `collect` line, then the day's end lines.
