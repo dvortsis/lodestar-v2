@@ -99,9 +99,10 @@ describe('WorkerBreakdown', () => {
 		get.mockRejectedValue(new Error('403'));
 		render(WorkerBreakdown, {
 			stage: 'fetch',
-			byWorker: [{ worker: 0, committed: 9, lost: 1 }]
+			byWorker: [{ worker: 0, committed: 9, lost: 1, claimed_private: 4 }]
 		});
 		expect(screen.getByTestId('insights-workers').textContent).toContain('does not narrow');
+		expect(screen.getByTestId('insights-workers').textContent).toContain('Marked private');
 		expect(screen.queryByTestId('insights-marginal')).toBeNull();
 	});
 });

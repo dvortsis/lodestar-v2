@@ -16973,11 +16973,18 @@
         "type": "object",
         "description": "One worker on Fetch (WK-15): its leases that ended in the range.",
         "required": [
+          "claimed_private",
           "committed",
           "lost",
           "worker"
         ],
         "properties": {
+          "claimed_private": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Results it delivered marked private (BEP 27): this server never\nlooks those up to re-verify them, so a worker that marks most of\nits results private stands out here. Event time.",
+            "minimum": 0
+          },
           "committed": {
             "type": "integer",
             "format": "int64",
@@ -22101,7 +22108,8 @@
         "description": "Why a worker is quarantined.",
         "enum": [
           "admin",
-          "unreadable"
+          "unreadable",
+          "reverify_failed"
         ]
       },
       "QueryRow": {

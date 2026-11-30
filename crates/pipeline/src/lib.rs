@@ -35,6 +35,7 @@ pub mod marginal;
 mod presend;
 pub mod remote;
 pub mod requires;
+pub mod reverify;
 mod rollups;
 mod setup_hold;
 pub mod source_adult;
@@ -1066,6 +1067,16 @@ impl Pipeline {
         // The pool, the prepare stage and the worker's funnel, built as a
         // remote worker builds them (WK-7), on today's queues.
         let writer_stats = Arc::new(WriterStats::default());
+        // Re-verification's own fetches (WK-13b): this pool's fetcher and
+        // peer finders, outside the pool.
+        let refetch = config.remote_workers.then(|| {
+            Arc::new(reverify::PoolRefetch {
+                fetcher: fetcher.clone(),
+                finders: finders.clone(),
+                lookup_wait: reverify::LOOKUP_WAIT,
+                peers: reverify::PEERS,
+            }) as Arc<dyn reverify::Refetch>
+        });
         let stages = WorkerStages {
             worker: WorkerId::LOCAL,
             pool: pool_config,
@@ -1104,6 +1115,9 @@ impl Pipeline {
             ),
         }));
         remote.wait_for_fill(&have);
+        if let Some(r) = refetch {
+            remote.set_refetch(r);
+        }
         let (pool, pool_task, prepare) = (stages.pool, stages.pool_task, stages.prepare);
 
         let intake_stats = Arc::new(IntakeStats::default());

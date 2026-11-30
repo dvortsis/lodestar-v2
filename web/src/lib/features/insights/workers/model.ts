@@ -31,7 +31,8 @@ export const discoverCols = (): Col[] => [
 export const fetchCols = (): Col[] => [
 	{ key: 'worker', label: m.insights_workers_col_worker() },
 	{ key: 'committed', label: m.insights_workers_col_committed(), numeric: true },
-	{ key: 'lost', label: m.insights_workers_col_lost(), numeric: true }
+	{ key: 'lost', label: m.insights_workers_col_lost(), numeric: true },
+	{ key: 'claimed_private', label: m.insights_workers_col_claimed_private(), numeric: true }
 ];
 export const marginalCols = (): Col[] => [
 	{ key: 'worker', label: m.insights_workers_col_worker() },
@@ -54,7 +55,8 @@ export function fetchRows(list: FetchWorker[], names: Names, locale: string): Ro
 	return list.map((w) => ({
 		worker: workerName(w.worker, names),
 		committed: formatCount(w.committed, locale),
-		lost: formatCount(w.lost, locale)
+		lost: formatCount(w.lost, locale),
+		claimed_private: formatCount(w.claimed_private, locale)
 	}));
 }
 /** Marginal as a count and as a share of the worker's own `granted` ("—" when it was granted none). */

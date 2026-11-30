@@ -16,6 +16,7 @@
 	"insights_workers_col_dropped": "已丢弃",
 	"insights_workers_col_committed": "已提交",
 	"insights_workers_col_lost": "已丢失",
+	"insights_workers_col_claimed_private": "标记为私有",
 	"insights_workers_col_share": "占已分配比例 ≈",
 	"insights_workers_marginal_title": "边际增益 ≈",
 	"insights_workers_marginal_definition": "某个工作节点发现、且在处理期间没有其他工作节点认领的键。数值通常偏低，最近几小时会随租约结束而补全。",

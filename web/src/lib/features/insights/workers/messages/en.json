@@ -16,6 +16,7 @@
 	"insights_workers_col_dropped": "Dropped",
 	"insights_workers_col_committed": "Committed",
 	"insights_workers_col_lost": "Lost",
+	"insights_workers_col_claimed_private": "Marked private",
 	"insights_workers_col_share": "Share of granted ≈",
 	"insights_workers_marginal_title": "Marginal gain ≈",
 	"insights_workers_marginal_definition": "Keys a worker found that no other worker claimed while they were in flight. It mostly under-counts, and the latest hours fill in as leases end.",

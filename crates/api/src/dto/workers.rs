@@ -44,6 +44,10 @@ pub enum QuarantineReason {
     /// Its saved standing couldn't be read, so it's treated as quarantined
     /// until released.
     Unreadable,
+    /// This server fetched the info dict of one of its results itself, and
+    /// what the worker said of it didn't match (re-verification, about one
+    /// result in 200).
+    ReverifyFailed,
 }
 
 /// A worker's quarantine.

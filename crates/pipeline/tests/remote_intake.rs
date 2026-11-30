@@ -2507,3 +2507,51 @@ async fn every_remote_record_is_stored_unverified_whatever_archive_raw_says() {
         assert!(row.info_size > 0, "an info dict's size, never hashed here");
     }
 }
+
+/// WK-13b (runner Q2): results a worker delivers marked private are never
+/// re-verified, so each is counted as the worker's `CLAIMED_PRIVATE`, at
+/// the hour it was taken; its other results add nothing there.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn results_marked_private_are_counted_for_their_worker() {
+    use lodestar_pipeline::marginal::key;
+    let rig = Rig::new(&[], 0).await;
+    let private = format!(
+        "d6:lengthi{GIB}e4:name{}12:piece lengthi1048576e6:pieces20:{}7:privatei1ee",
+        bytes("Private.Find.2010.1080p"),
+        "\0".repeat(20)
+    )
+    .into_bytes();
+    let hidden = prepared(&rig.worker_store, &private);
+    assert_ne!(hidden.flags & lodestar_store::flags::PRIVATE, 0);
+    let public = prepared(&rig.worker_store, &info("Public.Find.2010.1080p", GIB));
+    let keys = [hidden.info_hash, public.info_hash];
+    let tokens = [rig.lease(W, keys[0], 4), rig.lease(W, keys[1], 4)];
+    let hour = now().div_euclid(3600);
+    assert!(rig.sink.results(
+        W,
+        payload(
+            40,
+            vec![record(hidden, tokens[0]), record(public, tokens[1])]
+        )
+    ));
+    for k in &keys {
+        rig.wait_stored(k).await;
+    }
+    let db = rig.db.clone();
+    let claimed = move || {
+        reader(&db)
+            .rollup(metric::WORKER_LEASES, 0, i64::MAX)
+            .unwrap()
+            .into_iter()
+            .filter(|c| c.key == key::CLAIMED_PRIVATE)
+            .map(|c| (c.hour, c.dim, c.value))
+            .collect::<Vec<_>>()
+    };
+    until("the count is flushed", || !claimed().is_empty()).await;
+    let rows = claimed();
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    let (h, dim, value) = rows[0];
+    assert!((hour..=now().div_euclid(3600)).contains(&h));
+    assert_eq!((dim, value), (W.0, 1));
+    rig.pipeline.shutdown().await.unwrap();
+}

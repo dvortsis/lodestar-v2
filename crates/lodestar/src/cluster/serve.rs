@@ -56,6 +56,7 @@ use lodestar_filter::Handle;
 use lodestar_integrations::SecretStore;
 use lodestar_metainfo::InfoHash;
 use lodestar_pipeline::remote::{RemoteIntake, RemoteSink};
+use lodestar_pipeline::reverify::{self, Sampler, Verdicts};
 use lodestar_pipeline::wire::filter_snapshot::{DictSnapshot, WireKey, WireKeys};
 use lodestar_pipeline::{Have, HaveObserver, Monitor};
 use lodestar_store::{Store, StoreConfig};
@@ -2056,6 +2057,9 @@ struct Inner {
     /// Quarantined and purged workers (WK-13), seeded before the first
     /// server serves.
     standing: Arc<super::quarantine::Standing>,
+    /// `Workers`' verdicts for failed re-verifications (WK-13b): each new
+    /// server's intake re-verifies only once they're set.
+    reverify: Mutex<Option<Arc<dyn Verdicts>>>,
 }
 
 /// The workers saved as paused (WK-14's rows), for a new server. A row
@@ -2099,6 +2103,29 @@ struct Running {
 }
 
 impl Inner {
+    /// Starts re-verifying this server's workers' results (WK-13b), on a
+    /// store connection of its own, under a sampler key from the system's
+    /// random source that's kept nowhere else. Without `Workers`' verdicts,
+    /// a store or a random source, nothing starts: the rows stay
+    /// unverified, which every privacy gate already treats as private.
+    async fn start_reverify(&self, remote: &Arc<RemoteIntake>) {
+        let Some(verdicts) = lock(&self.reverify).clone() else {
+            return;
+        };
+        let mut key = [0u8; 16];
+        if getrandom::fill(&mut key).is_err() {
+            return;
+        }
+        let (db, config) = (self.wiring.db.clone(), self.wiring.store.clone());
+        let Ok(Ok(store)) = tokio::task::spawn_blocking(move || Store::open(&db, config)).await
+        else {
+            self.store_errors.fetch_add(1, Ordering::Relaxed);
+            return;
+        };
+        let sampler = Sampler::new(key, reverify::ONE_IN);
+        remote.start_reverify(store, sampler, verdicts, reverify::SETTLE);
+    }
+
     fn state(&self) -> std::sync::MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -2167,6 +2194,9 @@ impl Inner {
         let _ = sink.server.set(Arc::downgrade(&server));
         if let (Some(a), Some(r)) = (&attached, &self.wiring.remote) {
             a.serving(r, &server);
+        }
+        if let Some(r) = &self.wiring.remote {
+            self.start_reverify(r).await;
         }
         // Sealed records open from the first result on, a spool replayed
         // after a restart included (WK-9c's note for WK-10).
@@ -2325,6 +2355,20 @@ impl ClusterHandle {
     /// connection).
     pub(crate) fn store_at(&self) -> (PathBuf, StoreConfig) {
         (self.0.wiring.db.clone(), self.0.wiring.store.clone())
+    }
+
+    /// Where failed re-verifications go (WK-13b): set once by `Workers`,
+    /// which opens after the cluster starts. A server opened from now on
+    /// re-verifies its workers' results, and so does one serving already.
+    pub(crate) fn on_reverify_failed(&self, verdicts: Arc<dyn Verdicts>) {
+        *lock(&self.0.reverify) = Some(verdicts);
+        let Some(remote) = self.0.wiring.remote.clone() else {
+            return;
+        };
+        if self.server().is_some() && !remote.reverifying() {
+            let inner = self.0.clone();
+            tokio::spawn(async move { inner.start_reverify(&remote).await });
+        }
     }
 
     /// Registers what to do when a worker first goes over its floor
@@ -2776,6 +2820,7 @@ impl Cluster {
             over_budget: HookSlot::default(),
             pause_source: Mutex::new(None),
             standing: Arc::default(),
+            reverify: Mutex::new(None),
         });
         let running = if enabled {
             match inner.open().await {
