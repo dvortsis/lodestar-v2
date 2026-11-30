@@ -11199,7 +11199,7 @@
     }
   ],
   "slots": {
-    "updated": "2026-11-30T12:34Z",
+    "updated": "2026-11-30T12:39Z",
     "items": [
       {
         "slot": 1,
@@ -11214,12 +11214,12 @@
       {
         "slot": 2,
         "owner": "duet",
-        "slice": "X-sec-S8-42b",
+        "slice": "X-sec-link-inputs",
         "role": "build",
         "agent": "claude",
-        "doing": "X-sec-S8-42b #1247 fix round reviewed, CI running",
+        "doing": "held follow-up; waiting for its detail",
         "session": "session_01MMjhn8WMXD1fYjTTcwWFcc",
-        "since": "2026-11-30T10:20Z"
+        "since": "2026-11-30T12:39Z"
       },
       {
         "slot": 3,
