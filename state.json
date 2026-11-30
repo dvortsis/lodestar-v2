@@ -11199,29 +11199,27 @@
     }
   ],
   "slots": {
-    "updated": "2026-11-30T04:00:44Z",
+    "updated": "2026-11-30T04:55:00Z",
     "items": [
       {
         "slot": 1,
         "owner": "duet",
-        "slice": null,
+        "slice": "WK-13",
         "role": "build",
         "agent": "claude",
-        "doing": "freed by X-sec-S5-01 (#1230 merged); Duet refills: 3h WK-13 next",
+        "doing": "Duet: WK-13 re-verification and quarantine (#1233); WK-13b split out",
         "session": "session_01MMjhnCyayjRcx3G84s6XPM",
-        "since": "2026-11-30T02:54:56Z",
-        "status": "idle"
+        "since": "2026-11-30T03:10:00Z"
       },
       {
         "slot": 2,
         "owner": "duet",
-        "slice": null,
+        "slice": "X-sec-S8-42",
         "role": "build",
         "agent": "claude",
-        "doing": "freed by X-sec-S5-02-04 (#1229 merged); Duet refills",
+        "doing": "Duet: 3j held CI fix; runner brief sent 04:55Z, step 0 pending",
         "session": "session_01MMjhn8WMXD1fYjTTcwWFcc",
-        "since": "2026-11-30T04:00:44Z",
-        "status": "idle"
+        "since": "2026-11-30T04:55:00Z"
       },
       {
         "slot": 3,
