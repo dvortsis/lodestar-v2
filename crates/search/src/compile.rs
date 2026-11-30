@@ -68,6 +68,9 @@ pub(crate) struct Cx<'a> {
     /// one, its matches and its stop, instead of verifying again (facet
     /// variants and recovery counts on a lease, RX-1).
     pub regex_shared: Option<&'a crate::regex_verify::Shared>,
+    /// The verify permits a `/…/` clause's verifies take
+    /// ([`crate::regex_permit`]).
+    pub regex_permits: &'a Arc<crate::regex_permit::Permits>,
 }
 
 impl std::ops::Deref for Cx<'_> {
@@ -1096,7 +1099,11 @@ fn compile_opt(node: &Node, f: &Cx<'_>, now: i64) -> Option<Q> {
             {
                 Some(kept) => Box::new(kept),
                 None => Box::new(crate::regex_verify::RegexQuery::new(
-                    pattern, f.name, trigram, deadline,
+                    pattern,
+                    f.name,
+                    trigram,
+                    deadline,
+                    f.regex_permits.clone(),
                 )),
             }
         }

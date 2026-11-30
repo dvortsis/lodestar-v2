@@ -164,6 +164,9 @@ pub struct SearchIndex {
     /// tracked fields, brought up to `generations`; the writer updates it
     /// at each commit ([`SearchIndex::availability`]).
     population: Arc<RwLock<PopView>>,
+    /// The `/…/` verify permits (X-regex-permit): the process's pool,
+    /// unless [`SearchIndex::with_regex_permits`] gave this index its own.
+    regex_permits: Arc<crate::regex_permit::Permits>,
 }
 
 /// Tantivy's `MmapDirectory` (0.27) caches a weak entry for every file it
@@ -899,6 +902,7 @@ impl SearchIndex {
             mmaps,
             generations,
             population,
+            regex_permits: crate::regex_permit::shared(),
         })
     }
 
@@ -928,6 +932,16 @@ impl SearchIndex {
     #[doc(hidden)]
     pub fn set_mmap_cache_pruning(&self, on: bool) {
         self.mmaps.on.store(on, Ordering::Relaxed);
+    }
+
+    /// Gives this index a pool of its own of `permits` `/…/` verifies at
+    /// once ([`crate::regex_permit`]), instead of the process's (half the
+    /// cores, 1 to 4). With 0, every regex verify stops at once, as one
+    /// out of time does. Set it before cloning the index for other
+    /// threads.
+    pub fn with_regex_permits(mut self, permits: usize) -> SearchIndex {
+        self.regex_permits = crate::regex_permit::Permits::new(permits);
+        self
     }
 
     /// Searches with these hot columns (§7). Set it before cloning the
@@ -1580,6 +1594,7 @@ impl SearchIndex {
                 && self.availability_at("name_trigram", snapshot) == Availability::Ready,
             regex_deadline,
             regex_shared,
+            regex_permits: &self.regex_permits,
         };
         // The parser refuses more than `MAX_REGEX_CLAUSES`; a stored node
         // over it isn't trusted, and matches nothing, verifying nothing

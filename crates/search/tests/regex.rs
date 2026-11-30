@@ -197,6 +197,39 @@ fn a_stopped_verify_is_reported_and_answers_consistently() {
     }
 }
 
+/// X-regex-permit: an index whose regex verifies can get no permit
+/// stops each one at once and says so: a search, a lease and every page
+/// of it, never a silent short answer. Plain words are unaffected.
+#[test]
+fn a_verify_with_no_permit_stops_at_once_and_is_reported() {
+    let (ix, names) = corpus();
+    let ix = Arc::new(ix.with_regex_permits(0));
+    let start = Instant::now();
+    let q = ix.query(&parse("/show/").unwrap(), NOW);
+    let r = ix.search(&q, 50).unwrap();
+    assert_eq!((r.hits.len(), r.total), (0, 0));
+    assert!(regex_verify::stopped(&q));
+    let lease = Lease::new(
+        ix.clone(),
+        &parse("/show/").unwrap(),
+        NOW,
+        Sort::Relevance,
+        &CancelToken::new(),
+    )
+    .unwrap();
+    assert!(lease.regex_stopped());
+    assert!(
+        lease
+            .page(Start::Offset(0), 50, &CancelToken::new())
+            .unwrap()
+            .hits
+            .is_empty()
+    );
+    // Without waiting out the 2 s budget.
+    assert!(start.elapsed() < regex_verify::VERIFY_BUDGET);
+    assert_eq!(find(&ix, "show").len(), 3, "{names:?}");
+}
+
 /// S8-10 item 6: a pass verifies under its own token, never under the
 /// token of the request that compiled the query, which may be gone.
 #[test]
