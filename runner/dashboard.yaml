@@ -463,6 +463,7 @@ placement:
   - X-flake-rejudge-panic-time
   - X-flake-rebuild-dirbytes-win
   - X-e2e-events-nudge
+  - X-index-enospc-recover
   - X-fuzz-cache-1105
   - X-fuzz-peer-fetch
   - X-fuzz-tpdb-harness

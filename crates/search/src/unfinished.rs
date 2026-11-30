@@ -3,7 +3,7 @@
 //!
 //! tantivy writes a segment's delete file, `<segment>.<opstamp>.del`, with
 //! create-new, and collects the files no commit refers to only after a
-//! commit succeeds. When the disk fills partway through a commit, the
+//! commit succeeds or a merge ends. When the disk fills partway through a commit, the
 //! delete file it was writing stays behind. A fresh writer resumes from the
 //! last commit and replays the same work, so its commit reaches the same
 //! opstamp, names the same file and fails on it, every time and after a
@@ -15,7 +15,9 @@
 //! freeing their space) and then removes any delete file past the latest
 //! commit's opstamp: that covers one the full disk kept out of
 //! `.managed.json`. No commit has ever referred to such a file, so no
-//! reader can be using it.
+//! reader can be using it. (A merge a dropped writer left running may
+//! still write one for a segment it then throws away, so removing it
+//! loses nothing.)
 
 use std::path::Path;
 
@@ -26,9 +28,11 @@ use crate::index::{Error, Result};
 
 /// Clears what a cut-short commit left in `index`, whose files are in
 /// `root` (none for a RAM index, which a restart starts afresh). `writer`
-/// must hold the index's lock, so no commit runs meanwhile. A failure to
-/// remove a stale delete file is returned: the next commit would fail on
-/// it anyway, and the caller retries the open after a backoff.
+/// must hold the index's lock, so no commit runs meanwhile. Only regular
+/// files the listing of `root` itself names are removed: a symlink or a
+/// directory is never followed or touched. A failure to remove a stale
+/// delete file is returned: the next commit would fail on it anyway, and
+/// the caller retries the open after a backoff.
 pub(crate) fn clear(index: &Index, writer: &IndexWriter, root: Option<&Path>) -> Result<()> {
     // A collection that fails (a file still mapped on Windows) leaves
     // only space behind, never a name a commit reuses.
@@ -36,16 +40,21 @@ pub(crate) fn clear(index: &Index, writer: &IndexWriter, root: Option<&Path>) ->
     let Some(root) = root else { return Ok(()) };
     let committed = index.load_metas()?.opstamp;
     for entry in std::fs::read_dir(root).map_err(Error::Io)? {
-        let name = entry.map_err(Error::Io)?.file_name();
+        let entry = entry.map_err(Error::Io)?;
+        let name = entry.file_name();
         let Some(name) = name.to_str().filter(|n| is_unfinished_delete(n, committed)) else {
             continue;
         };
+        // The entry's own type: a symlink reads as one, not as its target.
+        if !entry.file_type().map_err(Error::Io)?.is_file() {
+            continue;
+        }
         match index.directory().delete(Path::new(name)) {
             Ok(()) | Err(DeleteError::FileDoesNotExist(_)) => {}
-            Err(DeleteError::IoError { io_error, .. }) => {
+            Err(DeleteError::IoError { io_error, filepath }) => {
                 return Err(Error::Io(std::io::Error::new(
                     io_error.kind(),
-                    io_error.to_string(),
+                    format!("removing {}: {io_error}", filepath.display()),
                 )));
             }
         }
@@ -174,6 +183,39 @@ mod tests {
         assert_eq!(reader.searcher().search(&AllQuery, &Count).unwrap(), 3);
     }
 
+    /// A symlink or a directory under a stale delete file's name is left
+    /// alone, and so is what the symlink points to.
+    #[test]
+    #[cfg(unix)]
+    fn a_link_or_a_directory_under_the_name_is_never_touched() {
+        use tantivy::directory::MmapDirectory;
+        use tantivy::schema::{INDEXED, Schema};
+
+        let tmp = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let mut schema = Schema::builder();
+        schema.add_u64_field("id", INDEXED);
+        let index = Index::create(
+            MmapDirectory::open(tmp.path()).unwrap(),
+            schema.build(),
+            Default::default(),
+        )
+        .unwrap();
+        let committed = index.load_metas().unwrap().opstamp;
+        let target = outside.path().join("kept");
+        std::fs::write(&target, b"kept").unwrap();
+        let link = tmp.path().join(format!("{SEGMENT}.{}.del", committed + 1));
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        let dir = tmp.path().join(format!("{SEGMENT}.{}.del", committed + 2));
+        std::fs::create_dir(&dir).unwrap();
+
+        let writer: IndexWriter = index.writer_with_num_threads(1, 15 << 20).unwrap();
+        clear(&index, &writer, Some(tmp.path())).unwrap();
+        assert!(link.symlink_metadata().is_ok(), "the link was removed");
+        assert_eq!(std::fs::read(&target).unwrap(), b"kept");
+        assert!(dir.is_dir(), "the directory was removed");
+    }
+
     proptest! {
         #[test]
         fn a_segment_delete_file_matches_only_past_the_commit(
@@ -183,6 +225,29 @@ mod tests {
         ) {
             let name = format!("{segment}.{opstamp}.del");
             prop_assert_eq!(is_unfinished_delete(&name, committed), opstamp > committed);
+        }
+
+        /// Names one slip away from a delete file's: a segment a character
+        /// short or long or not hex, an opstamp signed, empty or not a
+        /// number, another suffix.
+        #[test]
+        fn a_near_miss_never_matches(
+            segment in prop_oneof![
+                "[0-9a-fA-F]{31}",
+                "[0-9a-fA-F]{33}",
+                "[0-9a-fA-F]{0,31}[g-zG-Z_-][0-9a-fA-F]{0,31}",
+            ],
+            opstamp in prop_oneof!["[+-][0-9]{1,5}", "", "[0-9]{0,3}[a-z .][0-9]{0,3}"],
+            suffix in prop_oneof![Just(".del"), Just(".del.tmp"), Just(".idx"), Just("del")],
+            committed in 0u64..10,
+        ) {
+            for name in [
+                format!("{segment}.{opstamp}{suffix}"),
+                format!("{SEGMENT}.{opstamp}.del"),
+                format!("{segment}.99.del"),
+            ] {
+                prop_assert!(!is_unfinished_delete(&name, committed), "{}", name);
+            }
         }
 
         #[test]

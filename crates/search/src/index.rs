@@ -699,11 +699,11 @@ impl SearchIndex {
     #[cfg(test)]
     pub(crate) fn open_with_delete_fault(
         dir: &Path,
-        fault: crate::retry_dir::DeleteFault,
+        fault: crate::retry_dir::PathFault,
     ) -> Result<SearchIndex> {
         SearchIndex::open_wrapped(dir, |d, root| {
             let (f, root) = (fault.clone(), root.to_path_buf());
-            Retrying::new(d).with_delete_fault(crate::retry_dir::DeleteFault(Arc::new(move |p| {
+            Retrying::new(d).with_delete_fault(crate::retry_dir::PathFault(Arc::new(move |p| {
                 (f.0)(&root.join(p))
             })))
         })
@@ -714,11 +714,11 @@ impl SearchIndex {
     #[cfg(test)]
     pub(crate) fn open_with_write_fault(
         dir: &Path,
-        fault: crate::retry_dir::DeleteFault,
+        fault: crate::retry_dir::PathFault,
     ) -> Result<SearchIndex> {
         SearchIndex::open_wrapped(dir, |d, root| {
             let (f, root) = (fault.clone(), root.to_path_buf());
-            Retrying::new(d).with_write_fault(crate::retry_dir::DeleteFault(Arc::new(move |p| {
+            Retrying::new(d).with_write_fault(crate::retry_dir::PathFault(Arc::new(move |p| {
                 (f.0)(&root.join(p))
             })))
         })

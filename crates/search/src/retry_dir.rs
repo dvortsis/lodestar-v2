@@ -46,10 +46,10 @@ pub(crate) struct Retrying<D> {
     transient: fn(&io::Error) -> bool,
     /// Test-only: deletes this says fail (PK-win-soak-ci).
     #[cfg(test)]
-    fault: Option<DeleteFault>,
+    fault: Option<PathFault>,
     /// Test-only: writes this says fail, as on a full disk.
     #[cfg(test)]
-    write_fault: Option<DeleteFault>,
+    write_fault: Option<PathFault>,
 }
 
 impl<D> Retrying<D> {
@@ -67,7 +67,7 @@ impl<D> Retrying<D> {
     /// Test-only: each new file `fault` returns true for is created and
     /// then fails with `StorageFull`, as a write does once the disk fills.
     #[cfg(test)]
-    pub(crate) fn with_write_fault(mut self, fault: DeleteFault) -> Retrying<D> {
+    pub(crate) fn with_write_fault(mut self, fault: PathFault) -> Retrying<D> {
         self.write_fault = Some(fault);
         self
     }
@@ -75,22 +75,23 @@ impl<D> Retrying<D> {
     /// Test-only: fails each delete `fault` returns true for, as Windows
     /// fails the delete of a file something still maps.
     #[cfg(test)]
-    pub(crate) fn with_delete_fault(mut self, fault: DeleteFault) -> Retrying<D> {
+    pub(crate) fn with_delete_fault(mut self, fault: PathFault) -> Retrying<D> {
         self.fault = Some(fault);
         self
     }
 }
 
-/// Test-only: says whether a delete of this path (relative to the
-/// directory) fails, with `PermissionDenied`.
+/// Test-only: says whether an operation on this path (relative to the
+/// directory) fails: a delete with `PermissionDenied`, a new file with
+/// `StorageFull`.
 #[cfg(test)]
 #[derive(Clone)]
-pub(crate) struct DeleteFault(pub(crate) Arc<dyn Fn(&Path) -> bool + Send + Sync>);
+pub(crate) struct PathFault(pub(crate) Arc<dyn Fn(&Path) -> bool + Send + Sync>);
 
 #[cfg(test)]
-impl std::fmt::Debug for DeleteFault {
+impl std::fmt::Debug for PathFault {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("DeleteFault")
+        f.write_str("PathFault")
     }
 }
 
@@ -288,7 +289,7 @@ mod delete_faults {
     use lodestar_metainfo::Info;
     use lodestar_store::{NewTorrent, SourceId, Store, StoreConfig};
 
-    use super::DeleteFault;
+    use super::PathFault;
     use crate::{CancelToken, Indexer, Lease, SearchIndex, Sort, Start, parse};
 
     const NOW: i64 = 1_700_000_100;
@@ -418,7 +419,7 @@ mod delete_faults {
         let failed: Arc<Mutex<BTreeSet<PathBuf>>> = Arc::default();
         let fault = {
             let (failing, failed) = (failing.clone(), failed.clone());
-            DeleteFault(Arc::new(move |p: &Path| {
+            PathFault(Arc::new(move |p: &Path| {
                 let fail = failing.load(Ordering::SeqCst);
                 if fail {
                     failed.lock().unwrap().insert(p.to_path_buf());
