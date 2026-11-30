@@ -17,18 +17,22 @@ The workspace forbids `unsafe` (`[workspace.lints.rust] unsafe_code =
   a target whose source isn't a checked `.rs` file, or a package or
   target on an edition before 2021;
 - a manifest patches or replaces dependencies, a lock file names a
-  source other than crates.io, or the repo holds a compiled crate
-  (`.rlib`, `.rmeta`);
+  source other than crates.io, or the repo holds compiled code
+  (COMPILED: crates, objects, libraries, executables; any letter case);
+- a file is named `Cargo.toml` or `Cargo.lock` in another letter case;
 - a Cargo config (any letter case; read as TOML, every key and string)
   sets anything but [build] (jobs, target, target-dir, incremental,
-  rustflags, rustdocflags), [target.*] rustflags, [term], [net], [http],
-  [cargo-new] and [future-incompat-report]; or names `unsafe_code` or
+  rustflags, rustdocflags), [target.*] rustflags, [term], [cargo-new]
+  and [future-incompat-report]; or names `unsafe_code` or
   `RUSTC_BOOTSTRAP`, or passes a flag that lowers or caps lints (`-A`,
   `-W`, `--allow`, `--warn`, `--force-warn`, `--cap-lints`, `-Z
-  crate-attr`, split, joined with `=` or run together) or a rustc
-  argument file (`@...`); or a manifest sets a profile's `rustflags`;
-- a toolchain file sets anything but a channel (`stable` or a release
-  number), components, targets and a profile;
+  crate-attr`, split, joined with `=` or run together), names a crate,
+  a search path or the sysroot (`--extern`, `-L`, `-l`, `--sysroot`)
+  or passes a rustc argument file (`@...`); or a manifest sets a
+  profile's `rustflags`;
+- a toolchain file sets anything but a channel (`stable`, or a release
+  from 1.74, the first that reads `[lints]`), components, targets and a
+  profile;
 - cargo runs (for `cargo metadata`) only once the checks above on the
   manifests, configs and toolchain files pass;
 - a scanned file isn't UTF-8, starts with `#!` (after a byte order
@@ -48,7 +52,10 @@ The workspace forbids `unsafe` (`[workspace.lints.rust] unsafe_code =
   (`mod name {` or `mod $name {`);
 - a `.rs` file (every file git tracks or would track) is in no
   workspace member and not in `fuzz/`, and NOT_BUILT doesn't list it;
-- the repo holds a symlink (checked before Cargo runs);
+- the repo holds a symlink (the check reports it and stops there,
+  before it reads any file);
+- `extern` comes before anything but a block, a function or `crate`
+  naming a sysroot crate (SYSROOT_CRATES);
 - in an exception crate: `include` is named at all; a `#[path]` (any
   attribute's `path =`) isn't a plain string naming a checked `.rs` file
   in its own folder; a `mod` outside macros isn't `mod name;` or `mod
@@ -70,21 +77,28 @@ The workspace forbids `unsafe` (`[workspace.lints.rust] unsafe_code =
 never count.
 
 Usage: python3 -I .github/scripts/unsafe_policy.py [repo root]
+       python3 -I .github/scripts/unsafe_policy.py --static-only [repo root]
        python3 -I .github/scripts/unsafe_policy.py --record MARKER [repo root]
        python3 -I .github/scripts/unsafe_policy.py --built MARKER [repo root]
 
-With --record, the check also writes the target directory to MARKER.
-With --built, run after a build, it reads the dep-info files newer than
-MARKER: every file rustc read for an exception crate must be in that
-crate's folder and be a checked `.rs` file, or another file git tracks
-or would track that holds no site when read as Rust, and each exception
-crate must have been built; every other workspace crate may read only
-checked `.rs` files in the repo, and files under the target directory
-(what build scripts wrote) that hold no site.
+With --static-only, cargo never runs: members come from the root
+manifest alone (unsafe-policy-guard.yml runs main's copy this way on a
+pull request's files). With --record, the check also writes to MARKER
+the target directory and the sha256 of every file it scanned. With
+--built, run after a build, it reads the dep-info files newer than
+MARKER: every file rustc read in the repo must be one the check scanned
+and unchanged since, or not a `.rs` file; every file read for an
+exception crate must be in that crate's folder and be a scanned `.rs`
+file, or another scanned file that holds no site when read as Rust, and
+each exception crate must have been built; every file another workspace
+crate read under the target directory (what build scripts wrote) must
+hold no site; and a dep-info file, or a file it names, that can't be
+read fails.
 """
 
 import copy
 import fnmatch
+import hashlib
 import json
 import os
 import re
@@ -327,6 +341,10 @@ CALL = re.compile(r"(?<![A-Za-z0-9_])([A-Za-z_][A-Za-z0-9_]*)\s*!\s*([({\[])")
 FEATURE = re.compile(r"(?<![A-Za-z0-9_])feature\s*\(")
 MOD_KEYWORD = re.compile(r"(?<![A-Za-z0-9_$])mod(?![A-Za-z0-9_])")
 INLINE_MOD = re.compile(r"\s+\$?[A-Za-z_][A-Za-z0-9_]*\s*\{")
+EXTERN = re.compile(r"(?<![A-Za-z0-9_])extern(?![A-Za-z0-9_])")
+EXTERN_OK = re.compile(r"\s*(?:\{|fn(?![A-Za-z0-9_])|crate\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?:;|as(?![A-Za-z0-9_])))")
+# The crates rustc's sysroot provides; `extern crate` names only these.
+SYSROOT_CRATES = {"core", "alloc", "std", "proc_macro", "test"}
 INCLUDE_LITERAL = re.compile(r'\s*"([^"\\]*)"\s*,?\s*')
 INCLUDE_OUT_DIR = re.compile(
     r'\s*concat\s*!\s*\(\s*env\s*!\s*\(\s*"OUT_DIR"\s*\)\s*,\s*"/([A-Za-z0-9_.-]+\.rs)"\s*\)\s*,?\s*'
@@ -512,15 +530,22 @@ def scan(src: str) -> dict:
         k = bang.end()
         while k < len(code) and code[k].isspace():
             k += 1
-        kind, value = None, None
+        form, value = None, None
         if k < len(code) and code[k] in CLOSE:
             arg = src[k + 1 : _group_end(code, k)]
             lit, gen = INCLUDE_LITERAL.fullmatch(arg), INCLUDE_OUT_DIR.fullmatch(arg)
             if lit:
-                kind, value = "literal", lit.group(1)
+                form, value = "literal", lit.group(1)
             elif gen:
-                kind, value = "out_dir", gen.group(1)
-        include_args.append((line_of(m.start()), kind, value))
+                form, value = "out_dir", gen.group(1)
+        include_args.append((line_of(m.start()), form, value))
+    # `extern` other than before a block, a function or `crate` naming a
+    # sysroot crate (an ABI string is blank in `code`).
+    externs = []
+    for m in EXTERN.finditer(code):
+        rest = EXTERN_OK.match(code, m.end())
+        if not rest or (rest.group(1) is not None and rest.group(1) not in SYSROOT_CRATES):
+            externs.append(line_of(m.start()))
 
     def has_path(pos: int) -> bool:
         """Whether the attributes directly before `pos` set a path."""
@@ -593,6 +618,7 @@ def scan(src: str) -> dict:
         "mods": mods,
         "macro_paths": macro_paths,
         "macro_mods": macro_mods,
+        "externs": externs,
     }
 
 
@@ -651,8 +677,8 @@ def check_manifests(root: Path, crates: set[str], lints: dict, listed: dict) -> 
                     f'unsafe_code = "deny". ' + POLICY
                 )
             targets = [manifest.get("lib", {})]
-            for kind in ("bin", "test", "bench", "example"):
-                targets += manifest.get(kind, [])
+            for section in ("bin", "test", "bench", "example"):
+                targets += manifest.get(section, [])
             build = manifest.get("package", {}).get("build", None)
             has_script = build not in (None, False) or (
                 build is None and (root / name / "build.rs").exists()
@@ -687,9 +713,10 @@ def check_manifests(root: Path, crates: set[str], lints: dict, listed: dict) -> 
         if _config_lowers(config) or "unsafe_code" in text.replace("-", "_"):
             findings.append(
                 f"{rel}: a Cargo config sets only [build] (jobs, target, target-dir, "
-                "incremental, rustflags, rustdocflags), [target.*] rustflags, [term], [net], [http], "
+                "incremental, rustflags, rustdocflags), [target.*] rustflags, [term], "
                 "[cargo-new] and [future-incompat-report], and can't name unsafe_code, lower "
-                "or cap lints, pass a rustc argument file or name RUSTC_BOOTSTRAP. "
+                "or cap lints, name a crate or search path, pass a rustc argument file or name "
+                "RUSTC_BOOTSTRAP. "
                 + POLICY
             )
     for rel in listed["manifests"]:
@@ -725,9 +752,17 @@ def check_manifests(root: Path, crates: set[str], lints: dict, listed: dict) -> 
                     "crates.io or the workspace. " + POLICY
                 )
     for rel in listed["all"]:
-        if re.search(r"\.(rlib|rmeta)$", rel, re.I):
-            findings.append(f"{rel}: the repo holds no compiled Rust crates. " + POLICY)
+        if COMPILED.search(rel):
+            findings.append(f"{rel}: the repo holds no compiled code (crates, objects, libraries). " + POLICY)
+        name = rel.rpartition("/")[2]
+        if name.lower() in {"cargo.toml", "cargo.lock"} and name not in {"Cargo.toml", "Cargo.lock"}:
+            findings.append(f"{rel}: Cargo's files are named Cargo.toml and Cargo.lock. " + POLICY)
     return findings
+
+
+# Compiled code, in any letter case: Rust crates, objects, static and
+# shared libraries, executables, debug databases, LLVM bitcode and IR.
+COMPILED = re.compile(r"\.(rlib|rmeta|a|o|obj|lib|so|dll|dylib|exe|pdb|bc|ll)$|\.so(\.\d+)+$", re.I)
 
 
 LOCK_SOURCES = {
@@ -739,6 +774,10 @@ LOCK_SOURCES = {
 # rustc flags that lower or cap lints, split from their value or run
 # together with it; underscores read as hyphens.
 LINT_FLAGS = ("-a", "-w", "--allow", "--warn", "--force-warn", "--cap-lints")
+# rustc flags that name a crate or the sysroot; `-L` and `-l` (a search
+# path, a library: lower-cased, the two read the same) are caught as a
+# prefix.
+CRATE_FLAGS = ("--extern", "--sysroot")
 
 
 def _strings(value) -> list[str]:
@@ -754,7 +793,7 @@ def _strings(value) -> list[str]:
 
 # What a Cargo config may set: these tables, these keys under [build], and
 # only rustflags under each [target.<triple or cfg>].
-CONFIG_TABLES = {"build", "target", "term", "net", "http", "cargo-new", "future-incompat-report"}
+CONFIG_TABLES = {"build", "target", "term", "cargo-new", "future-incompat-report"}
 BUILD_KEYS = {"jobs", "target", "target-dir", "incremental", "rustflags", "rustdocflags"}
 
 
@@ -777,6 +816,8 @@ def _config_lowers(config: dict) -> bool:
             if any(token == f or (token.startswith(f) and not f.startswith("--")) for f in LINT_FLAGS):
                 return True
             if any(token.startswith(f + "=") for f in LINT_FLAGS):
+                return True
+            if token.startswith("-l") or any(token == f or token.startswith(f + "=") for f in CRATE_FLAGS):
                 return True
     return False
 
@@ -938,7 +979,15 @@ def check_packages(root: Path, listed: dict, checked: set[Path]) -> tuple[set[st
 
 
 TOOLCHAIN_KEYS = {"channel", "components", "targets", "profile"}
-CHANNEL = re.compile(r"stable|\d+\.\d+(\.\d+)?")
+RELEASE = re.compile(r"(\d+)\.(\d+)(\.\d+)?")
+# The first release that reads a manifest's [lints] table.
+FIRST_LINTS = (1, 74)
+
+
+def _channel_ok(channel: str) -> bool:
+    """`stable`, or a release number from FIRST_LINTS on."""
+    m = RELEASE.fullmatch(channel)
+    return channel == "stable" or (m is not None and (int(m[1]), int(m[2])) >= FIRST_LINTS)
 
 
 def check_toolchains(root: Path, listed: dict) -> list[str]:
@@ -958,33 +1007,41 @@ def check_toolchains(root: Path, listed: dict) -> list[str]:
                 set(table) - {"toolchain"}
                 or not isinstance(toolchain, dict)
                 or set(toolchain) - TOOLCHAIN_KEYS
-                or not CHANNEL.fullmatch(str(toolchain.get("channel", "stable")))
+                or not _channel_ok(str(toolchain.get("channel", "stable")))
             ):
                 findings.append(
-                    f"{rel}: a toolchain file sets only channel (stable or a release number), "
-                    "components, targets and profile. " + POLICY
+                    f"{rel}: a toolchain file sets only channel (stable, or release "
+                    f"{FIRST_LINTS[0]}.{FIRST_LINTS[1]} or later), components, targets and "
+                    "profile. " + POLICY
                 )
-        elif not CHANNEL.fullmatch(text.strip()):
-            findings.append(f"{rel}: a toolchain file names only a channel (stable or a release number). " + POLICY)
+        elif not _channel_ok(text.strip()):
+            findings.append(
+                f"{rel}: a toolchain file names only a channel (stable, or release "
+                f"{FIRST_LINTS[0]}.{FIRST_LINTS[1]} or later). " + POLICY
+            )
     return findings
 
 
-def check(root: Path) -> list[str]:
+def check(root: Path, static_only: bool = False) -> list[str]:
+    """The checks above. With `static_only`, cargo never runs: members come
+    from the root manifest alone."""
     listed = listing(root)
+    # Nothing is read through a symlink: with one, the check stops here.
+    links = [rel for rel in listed["all"] if (root / rel).is_symlink()]
+    if links:
+        return [
+            f"{rel}: the repo holds no symlinks; Cargo and rustc read what one points at. "
+            + POLICY
+            for rel in links
+        ]
     checked = _checked(root, listed)
     globbed, lints, findings = members(root)
     # Cargo runs only once the manifests, configs and toolchain files pass.
     findings += check_manifests(root, globbed, lints, listed) + check_toolchains(root, listed)
-    for rel in listed["all"]:
-        if (root / rel).is_symlink():
-            findings.append(
-                f"{rel}: the repo holds no symlinks; Cargo and rustc read what one points at. "
-                + POLICY
-            )
     crates = set(globbed)
-    if findings:
+    if findings and not static_only:
         findings.append("cargo metadata wasn't run; fix the findings above first.")
-    else:
+    elif not static_only:
         cargo_crates, more = check_packages(root, listed, checked)
         crates |= cargo_crates
         findings += more + check_manifests(root, crates, lints, listed)
@@ -1024,6 +1081,11 @@ def check(root: Path) -> list[str]:
             )
         for no in sites["features"]:
             findings.append(f"{rel}:{no}: the workspace builds on stable Rust, with no #![feature]. " + POLICY)
+        for no in sites["externs"]:
+            findings.append(
+                f"{rel}:{no}: `extern` comes before a block, a function or `crate` naming "
+                f"a sysroot crate ({', '.join(sorted(SYSROOT_CRATES))}). " + POLICY
+            )
         for no in sites["crate_level"]:
             findings.append(f"{rel}:{no}: a crate-level attribute lowers unsafe_code. " + POLICY)
         want = REVIEWED.get(rel, 0)
@@ -1053,10 +1115,10 @@ def check(root: Path) -> list[str]:
                 "inline (`mod name {` or `mod $name {`). " + POLICY
             )
         here = (root / rel).parent
-        for no, kind, value in sites["include_args"]:
-            if kind == "literal" and (here / value).resolve() in checked:
+        for no, form, value in sites["include_args"]:
+            if form == "literal" and (here / value).resolve() in checked:
                 continue
-            if kind == "out_dir" and rel in GENERATED_INCLUDES:
+            if form == "out_dir" and rel in GENERATED_INCLUDES:
                 continue
             findings.append(
                 f"{rel}:{no}: include! takes a plain string naming a checked .rs file (or, in "
@@ -1123,48 +1185,78 @@ def _no_sites(path: Path) -> bool:
     Rust source)."""
     try:
         text = _source(path)
-    except (OSError, UnicodeDecodeError):
+    except UnicodeDecodeError:
         return True
+    except OSError:
+        return False  # unreadable: fails closed
     sites = scan(text)
     return not sites["unsafe"] and not sites["lowering"]
 
 
+def _digest(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
 def check_built(root: Path, marker: Path) -> list[str]:
     """After a build, from the dep-info files newer than `marker` (which
-    the check before the build wrote, with the target directory):
+    the check before the build wrote, with the target directory and the
+    sha256 of every file it scanned):
 
+    - every file rustc read in the repo, outside the target directory,
+      is one the check scanned and is unchanged since, or isn't a `.rs`
+      file;
     - every file rustc read for an exception crate is in that crate's
-      folder and is a checked `.rs` file, or another file git tracks or
-      would track that holds no site when read as Rust (the manifests
-      clippy tracks are fine), and each exception crate was built;
-    - for every other workspace crate, each `.rs` file it read in the
-      repo is a checked one, and each file it read from the target
-      directory (what a build script wrote) holds no site."""
+      folder and is a scanned `.rs` file, or another scanned file that
+      holds no site when read as Rust (the manifests clippy tracks are
+      fine), and each exception crate was built;
+    - each file another workspace crate read from the target directory
+      (what a build script wrote) holds no site;
+    - a dep-info file or a file it names that can't be read fails."""
     findings = []
     try:
-        target = Path(json.loads(marker.read_text(encoding="utf-8"))["target_directory"]).resolve()
+        saved = json.loads(marker.read_text(encoding="utf-8"))
+        target = Path(saved["target_directory"]).resolve()
+        scanned = {str(k): str(v) for k, v in saved["files"].items()}
         since = marker.stat().st_mtime
-    except (OSError, ValueError, KeyError, TypeError):
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return [f"{marker}: not a marker the check before the build wrote. " + POLICY]
-    listed = listing(root)
-    checked = _checked(root, listed)
     top = root.resolve()
-    # Other files git tracks or would track, which a crate may read as data.
-    data = {(root / r).resolve() for r in listed["all"] if not r.endswith(".rs")}
-    folders = {e: (root / e).resolve() for e in EXCEPTIONS}
-    seen = set()
+    checked = {
+        (top / r).resolve() for r in scanned if r.endswith(".rs") and r not in NOT_BUILT
+    }
+    # Other scanned files, which a crate may read as data.
+    data = {(top / r).resolve() for r in scanned if not r.endswith(".rs")}
+    folders = {e: (top / e).resolve() for e in EXCEPTIONS}
+    seen, compared = set(), set()
     for dep in sorted(target.rglob("*.d")) if target.is_dir() else []:
         try:
             if dep.stat().st_mtime < since:
                 continue
             _, sources = _dep_files(dep.read_text(encoding="utf-8"))
         except (OSError, UnicodeDecodeError):
+            findings.append(f"{dep}: a dep-info file that can't be read. " + POLICY)
             continue
         sources = list(dict.fromkeys(sources))
         resolved = [(root / s).resolve() for s in sources]
         in_repo = [top in r.parents and target not in r.parents and r != target for r in resolved]
         if not any(in_repo):
             continue  # a dependency from outside the workspace
+        for src, r, inside_repo in zip(sources, resolved, in_repo):
+            if not inside_repo or r in compared:
+                continue
+            compared.add(r)
+            rel = r.relative_to(top).as_posix()
+            if rel not in scanned:
+                continue  # a .rs file is caught below; other files are data
+            try:
+                same = _digest(r) == scanned[rel]
+            except OSError:
+                same = False
+            if not same:
+                findings.append(
+                    f"{src}: a crate read this file, and it changed (or can't be read) since "
+                    f"the check before the build ({dep.name}). " + POLICY
+                )
         # rustc lists the crate's root file first.
         first = next((r for r in resolved if r.suffix.lower() == ".rs"), None)
         owners = {e for e, f in folders.items() if first is not None and f in first.parents}
@@ -1186,7 +1278,7 @@ def check_built(root: Path, marker: Path) -> list[str]:
             if target in r.parents and not _no_sites(r):
                 findings.append(
                     f"{src}: a build wrote this file and a crate read it, and it holds "
-                    f"`unsafe` or names unsafe_code ({dep.name}). " + POLICY
+                    f"`unsafe`, names unsafe_code or can't be read ({dep.name}). " + POLICY
                 )
             elif inside_repo and r.suffix.lower() == ".rs" and r not in checked:
                 findings.append(
@@ -1202,11 +1294,15 @@ def check_built(root: Path, marker: Path) -> list[str]:
 
 
 def record(root: Path, marker: Path) -> list[str]:
-    """Write the target directory to `marker`, for the after-build check."""
+    """Write the target directory and the sha256 of every file the check
+    scanned to `marker`, for the after-build check."""
     meta, why = metadata(root, "Cargo.toml")
     if meta is None:
         return [f"Cargo.toml: cargo metadata failed ({why}). " + POLICY]
-    marker.write_text(json.dumps({"target_directory": meta["target_directory"]}), encoding="utf-8")
+    files = {rel: _digest(root / rel) for rel in listing(root)["all"]}
+    marker.write_text(
+        json.dumps({"target_directory": meta["target_directory"], "files": files}), encoding="utf-8"
+    )
     return []
 
 
@@ -1216,11 +1312,13 @@ def main(argv: list[str]) -> int:
     if args[:1] in (["--built"], ["--record"]):
         mode, marker = args[0], Path(args[1])
         args = args[2:]
+    elif args[:1] == ["--static-only"]:
+        mode = args.pop(0)
     root = Path(args[0]) if args else Path(__file__).resolve().parents[2]
     if mode == "--built":
         findings = check_built(root, marker)
     else:
-        findings = check(root)
+        findings = check(root, static_only=mode == "--static-only")
         if mode == "--record" and not findings:
             findings = record(root, marker)
     for f in findings:

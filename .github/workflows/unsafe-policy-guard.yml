@@ -1,0 +1,53 @@
+# The unsafe-code check as main has it, run on a pull request's files
+# (docs/decisions/2026-11-30-X-sec-S8-42b.md). ci.yml's lint job runs the
+# pull request's own copy of the check; this runs main's copy, with main's
+# lists, against the pull request's files, so the result doesn't depend on
+# anything the pull request changes.
+#
+# pull_request_target runs this file as the base branch has it. The pull
+# request's files are checked out as data only: nothing from pr/ is run or
+# sourced, the check never runs cargo or a build (--static-only), and
+# stops on any symlink before it reads a file. No run: line takes a
+# pull-request string; the only values from the event are commit SHAs, in
+# `with:`. Read-only token, no secrets, no environment, no cache, no
+# artifacts.
+name: unsafe-policy-guard
+
+on:
+  pull_request_target:
+    types: [opened, synchronize, reopened]
+
+permissions: {}
+
+concurrency:
+  group: unsafe-policy-guard-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  guard:
+    name: unsafe-policy-guard
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    timeout-minutes: 10
+    steps:
+      # The check itself, from the base commit.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: base
+          sparse-checkout: .github/scripts
+          persist-credentials: false
+          submodules: false
+          lfs: false
+      # The pull request's files, as data.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          path: pr
+          persist-credentials: false
+          submodules: false
+          lfs: false
+      # The image's own Python; nothing is installed.
+      - name: unsafe-code check (main's lists, the pull request's files)
+        run: python3 -I base/.github/scripts/unsafe_policy.py --static-only pr
