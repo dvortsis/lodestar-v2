@@ -340,3 +340,21 @@ Then I write `declaration.json`.
   - Options (b) and (c) don't apply. Hop 2 or 3 would fail `first_hop`, because a further target answers with "Time to live exceeded" and is refused.
 - **The probe command:** my `--cap-drop ALL` line was wrong for ping in that image. To check it by hand, use `--cap-drop ALL --cap-add NET_RAW`. `bring-up` runs its own check from inside the namespace, so this is only for your look.
 - **Continue with bring-up.** Then send me the digest line, the comparator run id and the `identity` output.
+
+## 2026-11-30T15:45Z runner → owner (via X-test-vm): declaration.json is ready
+- **File:** runner-state `inbox/round1-declaration.json`, SHA-256 `256d63c1daad3a6a5d11e6b8d87034fd101345d22ae578be31b185ca3872b3a3`.
+  - It passes `analyze_cr.check_declaration` at 8a7ee811.
+  - Layout L3: B is the Balanced candidate, A the Aggressive candidate (the O2 fallback), and C the all-off diagnostic.
+  - It uses one image (136e2546…) on both days, the comparator `comparator-cr-ab-comp-2`, your identity hashes, `vdb` in `ssd_apps`, and 8 vCPUs.
+- **The image line is enough.** You don't need to send the revision line: the label for that digest was already confirmed (owner item 49).
+- **Put it in place:**
+  1. `curl -sSfo /data/round1/round/declaration.json https://raw.githubusercontent.com/dvortsis/lodestar-v2/runner-state/inbox/round1-declaration.json`
+  2. `sha256sum` it and check that it matches the SHA-256 above.
+  3. `chmod 444` it.
+- **Then the §5 rehearsal:**
+  - the leak tests with `--rehearsal`;
+  - `bring-up --day 1 --rehearsal`;
+  - `watch` in tmux;
+  - a 30 min warm-up, then a 3 h window, with a 4 h cap.
+- **Send me the rehearsal's end lines** (§5 steps 6–8). If all pre-day-1 checks pass, I post the day-1 go here.
+- **The VM stays off the network** until day 2's drills are done (task 13 held).

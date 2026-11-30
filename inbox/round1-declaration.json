@@ -1,0 +1,184 @@
+{
+  "schema": 1,
+  "kind": "cr_round1_declaration",
+  "round": 1,
+  "spec_commit": "8a7ee811cc43f806422bfe324e876be1057bac13",
+  "image_digest": "ghcr.io/dvortsis/lodestar-v2@sha256:136e254670ea9f556ee177106b89d9acd0d38d3d6467537d1c6fc1c5a7d7b33a",
+  "host_identity": "65e6fcbdcbcf5698d03844f7daa49c33129f0e724e717164813b3c34f9cd9498",
+  "network_identity": {
+    "uplink_hash": "f20b7e96d29217103d27c7858da0f8dc70afd68f14c083f0691bc72640c40db9",
+    "provider": "pia",
+    "protocol": "wireguard"
+  },
+  "backing_device": "vdb",
+  "pools": {
+    "ssd_apps": [
+      "vda",
+      "vdb"
+    ]
+  },
+  "vcpus": 8,
+  "comparator": {
+    "run_id": "comparator-cr-ab-comp-2"
+  },
+  "selection_order": [
+    "B",
+    "A"
+  ],
+  "attempts": [
+    {
+      "id": "r1-a1",
+      "layout": "L3",
+      "candidate_digests": {
+        "B": "ghcr.io/dvortsis/lodestar-v2@sha256:136e254670ea9f556ee177106b89d9acd0d38d3d6467537d1c6fc1c5a7d7b33a",
+        "A": "ghcr.io/dvortsis/lodestar-v2@sha256:136e254670ea9f556ee177106b89d9acd0d38d3d6467537d1c6fc1c5a7d7b33a"
+      }
+    }
+  ],
+  "arms": [
+    {
+      "round": 1,
+      "attempt": "r1-a1",
+      "day": 1,
+      "arm": "B",
+      "role": "candidate",
+      "preset": "balanced",
+      "switches": {
+        "coordinated_admission": true,
+        "responder_hints": true,
+        "streaming_peers": true,
+        "target_prefixes": true,
+        "utp": true,
+        "route_backoff": false,
+        "lookup_end": true,
+        "preset_slots": true,
+        "hint_first": true,
+        "sampler_cooldown_split": true,
+        "sample_backoff_escalate": true,
+        "soft_timeout": true
+      },
+      "exit": "X",
+      "image_digest": "ghcr.io/dvortsis/lodestar-v2@sha256:136e254670ea9f556ee177106b89d9acd0d38d3d6467537d1c6fc1c5a7d7b33a"
+    },
+    {
+      "round": 1,
+      "attempt": "r1-a1",
+      "day": 1,
+      "arm": "A",
+      "role": "candidate",
+      "preset": "aggressive",
+      "switches": {
+        "coordinated_admission": true,
+        "responder_hints": true,
+        "streaming_peers": true,
+        "target_prefixes": true,
+        "utp": true,
+        "route_backoff": false,
+        "lookup_end": true,
+        "preset_slots": true,
+        "hint_first": true,
+        "sampler_cooldown_split": true,
+        "sample_backoff_escalate": true,
+        "soft_timeout": true
+      },
+      "exit": "Y",
+      "image_digest": "ghcr.io/dvortsis/lodestar-v2@sha256:136e254670ea9f556ee177106b89d9acd0d38d3d6467537d1c6fc1c5a7d7b33a"
+    },
+    {
+      "round": 1,
+      "attempt": "r1-a1",
+      "day": 1,
+      "arm": "C",
+      "role": "diagnostic",
+      "preset": "balanced",
+      "switches": {
+        "coordinated_admission": false,
+        "responder_hints": false,
+        "streaming_peers": false,
+        "target_prefixes": false,
+        "utp": false,
+        "route_backoff": false,
+        "lookup_end": false,
+        "preset_slots": false,
+        "hint_first": false,
+        "sampler_cooldown_split": false,
+        "sample_backoff_escalate": false,
+        "soft_timeout": false
+      },
+      "exit": "Z",
+      "image_digest": "ghcr.io/dvortsis/lodestar-v2@sha256:136e254670ea9f556ee177106b89d9acd0d38d3d6467537d1c6fc1c5a7d7b33a"
+    },
+    {
+      "round": 1,
+      "attempt": "r1-a1",
+      "day": 2,
+      "arm": "B",
+      "role": "candidate",
+      "preset": "balanced",
+      "switches": {
+        "coordinated_admission": true,
+        "responder_hints": true,
+        "streaming_peers": true,
+        "target_prefixes": true,
+        "utp": true,
+        "route_backoff": false,
+        "lookup_end": true,
+        "preset_slots": true,
+        "hint_first": true,
+        "sampler_cooldown_split": true,
+        "sample_backoff_escalate": true,
+        "soft_timeout": true
+      },
+      "exit": "Y",
+      "image_digest": "ghcr.io/dvortsis/lodestar-v2@sha256:136e254670ea9f556ee177106b89d9acd0d38d3d6467537d1c6fc1c5a7d7b33a"
+    },
+    {
+      "round": 1,
+      "attempt": "r1-a1",
+      "day": 2,
+      "arm": "A",
+      "role": "candidate",
+      "preset": "aggressive",
+      "switches": {
+        "coordinated_admission": true,
+        "responder_hints": true,
+        "streaming_peers": true,
+        "target_prefixes": true,
+        "utp": true,
+        "route_backoff": false,
+        "lookup_end": true,
+        "preset_slots": true,
+        "hint_first": true,
+        "sampler_cooldown_split": true,
+        "sample_backoff_escalate": true,
+        "soft_timeout": true
+      },
+      "exit": "Z",
+      "image_digest": "ghcr.io/dvortsis/lodestar-v2@sha256:136e254670ea9f556ee177106b89d9acd0d38d3d6467537d1c6fc1c5a7d7b33a"
+    },
+    {
+      "round": 1,
+      "attempt": "r1-a1",
+      "day": 2,
+      "arm": "C",
+      "role": "diagnostic",
+      "preset": "balanced",
+      "switches": {
+        "coordinated_admission": false,
+        "responder_hints": false,
+        "streaming_peers": false,
+        "target_prefixes": false,
+        "utp": false,
+        "route_backoff": false,
+        "lookup_end": false,
+        "preset_slots": false,
+        "hint_first": false,
+        "sampler_cooldown_split": false,
+        "sample_backoff_escalate": false,
+        "soft_timeout": false
+      },
+      "exit": "X",
+      "image_digest": "ghcr.io/dvortsis/lodestar-v2@sha256:136e254670ea9f556ee177106b89d9acd0d38d3d6467537d1c6fc1c5a7d7b33a"
+    }
+  ]
+}
