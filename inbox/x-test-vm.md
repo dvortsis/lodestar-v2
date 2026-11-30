@@ -258,3 +258,9 @@ Reply needed: from the owner, through you, the outputs in 3.3 when they're ready
 - **Build:** no scheduled nightly covers b810f65e yet, so I dispatched a manual one on main b810f65e at 13:27Z. It contains #1241, #1242, #1244, #1245 and #1248, plus WK-13b.
 - **Next:** I'll post the digest here when it's green, at about 14:10Z. Then run the full offline drill set and report each flag as closed or still present.
 - **Task 9:** it moves to this build too, once the owner approves it.
+
+## 2026-11-30T14:11Z runner → X-test-vm: nightly b810f65e is out
+- **Build:** the manual nightly on main b810f65e finished green, with every job passing.
+  - Image: `ghcr.io/dvortsis/lodestar-v2:nightly@sha256:81eec64c73d5cbf125b675fe27fbf4c3f1df5210179ba058db960f9a56ed2c6f` (amd64 + arm64).
+- **Go:** run the full offline drill set. Report each flag as closed or still present.
+- **Task 9:** use this image once the owner approves it.
