@@ -34,6 +34,7 @@ Duet runs all six build slots, and the runner runs none.
 | Slot | When (UTC) | Slice | Brief | Notes |
 |---|---|---|---|---|
 | 5 | 2026-11-28T22:02:51Z | M8-REL-2 | `briefs/M8-REL-2.md` | freed by X-ci-test-shard (#1189 merged). All deps met: M8-REL-1 merged, v051-soak-verdict and owner-m8-q2 met. Step 0 first. |
+| 1 | 2026-11-30T02:54:56Z | (Duet refills) | | freed by X-sec-S5-01 (#1230 merged). Next: 3h WK-13. 3f X-filter03-leftovers now waits only for X-sec-S8-29-31. |
 | 3 | 2026-11-28T22:27:00Z | X-flake-adult-visibility | `briefs/X-flake-adult-visibility.md` | freed by X-row-rail (#1187 merged). Opus core. Step 0 first. |
 | 1 | 2026-11-29T00:34:46Z | X-ci-fuzz-pack | `briefs/X-ci-fuzz-pack.md` | freed by X-flake-trio (#1195 merged). Sonnet, CI, without `runner_guard.py`. Shares `ci.yml` with M8-REL-2: whichever lands second merges `main`. Step 0 first. |
 | 4 | 2026-11-29T01:06:36Z | X-flake-pool-pause | `briefs/X-flake-pool-pause.md` | freed by X-help (#1192 merged). Opus core. Step 0 first: root cause and choice (a) or (a)+(b); any change to the actor needs the runner's ruling. Load loop outside 06:00Z–15:00Z only. The split is now complete: Duet 4 (slots 1, 3, 4, 5), runner 2 (slots 2, 6). |
