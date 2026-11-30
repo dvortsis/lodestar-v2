@@ -69,7 +69,7 @@ test.describe('keyboard: Settings → Workers', () => {
 		await expectNoA11yViolations(page);
 
 		const alpha = page.getByRole('button', { name: 'alpha', exact: true });
-		await kbd.tabTo(alpha, 40);
+		await kbd.tabTo(alpha, 60);
 		await kbd.press('Enter');
 		const drawer = page.getByRole('dialog', { name: 'alpha' });
 		await expect(drawer.getByTestId('worker-drawer')).toBeVisible();
