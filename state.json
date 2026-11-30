@@ -1,6 +1,6 @@
 {
   "runner_session": "session_01EYhgh4JX3AmHzKXPjYCoUg",
-  "updated_at": "2026-11-30T04:00:44Z",
+  "updated_at": "2026-11-30T05:40:00Z",
   "launches": {
     "date": "2026-10-22",
     "count": 45
@@ -11199,7 +11199,7 @@
     }
   ],
   "slots": {
-    "updated": "2026-11-30T05:30:00Z",
+    "updated": "2026-11-30T05:40:00Z",
     "items": [
       {
         "slot": 1,
@@ -11430,7 +11430,7 @@
     }
   ],
   "heartbeat": "2026-11-30T03:40:42Z",
-  "updated": "2026-11-28T11:10:27Z",
+  "updated": "2026-11-30T05:40:00Z",
   "pause": {
     "state": "resumed",
     "resumed_at": "2026-11-27T01:31Z",
@@ -12433,5 +12433,16 @@
   },
   "duet": {
     "coordinator_session": "session_01MMjhnA9BMSAietXp9hTR6j"
+  },
+  "orchestration": {
+    "by": "duet",
+    "since": "2026-11-30T05:14:00Z",
+    "decided_by": "owner",
+    "handover": "HANDOVER-DUET.md",
+    "runner_keeps": [
+      "round 1 on lodestar-host (owner: you do it)",
+      "inbox/x-test-vm.md"
+    ],
+    "runner_session": "session_01EYhgh4JX3AmHzKXPjYCoUg"
   }
 }
