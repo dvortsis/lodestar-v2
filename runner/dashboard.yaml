@@ -464,6 +464,7 @@ placement:
   - X-flake-rebuild-dirbytes-win
   - X-healthz-store-writes
   - X-e2e-events-nudge
+  - X-stop-source-timeout
   - X-fuzz-cache-1105
   - X-fuzz-peer-fetch
   - X-fuzz-tpdb-harness
