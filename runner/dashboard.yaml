@@ -463,6 +463,7 @@ placement:
   - X-flake-rejudge-panic-time
   - X-flake-rebuild-dirbytes-win
   - X-healthz-store-writes
+  - X-plugin-panic-status
   - X-e2e-events-nudge
   - X-index-enospc-recover
   - X-stop-source-timeout

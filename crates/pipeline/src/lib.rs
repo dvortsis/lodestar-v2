@@ -96,7 +96,12 @@ pub mod event {
 }
 
 const FIRST_RUN_SETTING: &str = "first_run_at";
-const PLUGIN_STOP_TIMEOUT: Duration = Duration::from_secs(15);
+/// How long a plugin gets to stop before it's aborted, unless the config
+/// says otherwise ([`PipelineConfig::plugin_stop_timeout`]).
+pub const PLUGIN_STOP_TIMEOUT: Duration = Duration::from_secs(15);
+/// A source's `last_error` once its task panicked: the panic's own message
+/// is never shown, since it may hold anything.
+pub const STOPPED_UNEXPECTEDLY: &str = "stopped unexpectedly";
 /// A worker silent this long loses its leases (§19.3).
 const LEASE_TTL_SECS: i64 = 600;
 const HEARTBEAT_EVERY: Duration = Duration::from_secs(5);
@@ -193,6 +198,10 @@ pub struct PipelineConfig {
     /// the companion manager exists. CMP-5 must wire `Some`; with `Some`
     /// the gate fails closed.
     pub companions: Option<requires::Companions>,
+    /// How long a plugin, or its egress monitor, gets to end after its
+    /// stop before it's aborted ([`PLUGIN_STOP_TIMEOUT`]); at the
+    /// pipeline's stop and a purge alike. Shorter in tests.
+    pub plugin_stop_timeout: Duration,
     /// Tests only: run on the have-filter's fill thread after its scan and
     /// before it's marked filled, so a test can hold the fill
     /// (X-healthz-cold-start).
@@ -250,6 +259,7 @@ impl Default for PipelineConfig {
             setup_done: None,
             vpn: None,
             companions: None,
+            plugin_stop_timeout: PLUGIN_STOP_TIMEOUT,
             fill_gate: None,
             count_gate: None,
         }
@@ -459,6 +469,8 @@ pub struct Monitor {
     /// [`PipelineConfig::reenrich`], for [`Control`]: a purge that removed
     /// claims starts another backfill pass (ENR-G).
     reenrich: Arc<AtomicBool>,
+    /// [`PipelineConfig::plugin_stop_timeout`].
+    stop_timeout: Duration,
 }
 
 impl std::fmt::Debug for Monitor {
@@ -486,7 +498,7 @@ impl Monitor {
                 let _ = stop.send(true);
             }
             let running = Arc::clone(&s.running);
-            let ended = tokio::time::timeout(PLUGIN_STOP_TIMEOUT, async {
+            let ended = tokio::time::timeout(self.stop_timeout, async {
                 while running.load(Ordering::Relaxed) {
                     tokio::time::sleep(Duration::from_millis(10)).await;
                 }
@@ -1009,8 +1021,12 @@ impl Pipeline {
             let task = tokio::spawn(async move {
                 // A run that panics, or a task aborted, reads as not
                 // running too: the stop counts only a running plugin
-                // toward an unclean stop.
-                let _not_running = NotRunning(Arc::clone(&flag));
+                // toward an unclean stop. A panic also says why.
+                let _not_running = NotRunning {
+                    running: Arc::clone(&flag),
+                    error: Arc::clone(&last_error),
+                    plugin: p.manifest().id,
+                };
                 // Held until setup (LEGAL-2): a stop while waiting ends
                 // the plugin without ever running it.
                 if let Some(hold) = hold {
@@ -1026,6 +1042,11 @@ impl Pipeline {
                 }
                 let result =
                     requires::run(p.manifest().id, companions, ctx, &flag, |c| p.run(c)).await;
+                // The reason first: a status never reads as stopped with
+                // no reason while it has one.
+                if let Err(e) = &result {
+                    *last_error.lock().expect("source error lock") = Some(e.to_string());
+                }
                 flag.store(false, Ordering::Relaxed);
                 if let Err(e) = &result {
                     lodestar_log::log_event!(
@@ -1033,7 +1054,6 @@ impl Pipeline {
                         plugin = p.manifest().id,
                         error = lodestar_log::Error::new(e)
                     );
-                    *last_error.lock().expect("source error lock") = Some(e.to_string());
                 }
                 result
             });
@@ -1316,6 +1336,7 @@ impl Pipeline {
                 vpn: config.vpn.clone(),
                 companions: config.companions.clone(),
                 reenrich: config.reenrich.clone(),
+                stop_timeout: config.plugin_stop_timeout,
             },
             tasks,
             egress_tasks,
@@ -1441,13 +1462,14 @@ impl Pipeline {
         // then in the pool's queue or in the remote rows below, once.
         self.heartbeat.abort();
         let _ = (&mut self.heartbeat).await;
+        let stop_timeout = self.monitor.stop_timeout;
         let sources = self.monitor.sources.iter().zip(self.tasks).zip(running);
         for ((s, mut task), was_running) in sources {
             let id = s.plugin.manifest().id;
             // A plugin that ignores shutdown mustn't hold up the rest.
             // A plugin that didn't stop cleanly may not have saved its
             // state (the DHT's, for one).
-            match tokio::time::timeout(PLUGIN_STOP_TIMEOUT, &mut task).await {
+            match tokio::time::timeout(stop_timeout, &mut task).await {
                 Ok(Ok(Err(e))) => {
                     if was_running {
                         failed.push(id);
@@ -1459,22 +1481,29 @@ impl Pipeline {
                     );
                 }
                 Ok(Ok(Ok(()))) => {}
-                Ok(Err(e)) => {
+                // A panic, logged once, when it happened (`NotRunning`); a
+                // purge's abort isn't a failure worth a line.
+                Ok(Err(_)) => {
                     if was_running {
                         failed.push(id);
                     }
-                    // A purge's abort isn't a failure worth a line.
-                    if e.is_panic() {
-                        lodestar_log::log_event!(
-                            log_events::SOURCE_STOP_FAILED,
-                            plugin = id,
-                            error = lodestar_log::Error::new(&e)
-                        );
-                    }
                 }
+                // Aborted. A plugin whose saves at the stop have all
+                // landed loses nothing to the abort, so the stop stays
+                // clean; one still saving (the DHT's state, say) may lose
+                // it, so it doesn't. Read while the task may still run:
+                // the DHT's only turns `true` once a stop is under way, so
+                // reading early can only count a saved stop as unclean.
                 Err(_) => {
-                    failed.push(id);
-                    lodestar_log::log_event!(log_events::SOURCE_STOP_TIMEOUT, plugin = id);
+                    let saved = s.plugin.saved_at_stop();
+                    if !saved {
+                        failed.push(id);
+                    }
+                    lodestar_log::log_event!(
+                        log_events::SOURCE_STOP_TIMEOUT,
+                        plugin = id,
+                        saved = saved
+                    );
                     task.abort();
                 }
             }
@@ -1488,10 +1517,7 @@ impl Pipeline {
         self.uploads.1.abort();
         // The egress monitors end at the same signal.
         for mut task in self.egress_tasks {
-            if tokio::time::timeout(PLUGIN_STOP_TIMEOUT, &mut task)
-                .await
-                .is_err()
-            {
+            if tokio::time::timeout(stop_timeout, &mut task).await.is_err() {
                 task.abort();
             }
         }
@@ -1516,12 +1542,37 @@ impl Pipeline {
 }
 
 /// Clears a plugin's running flag when its task ends, however it ends
-/// (a panic or an abort included).
-struct NotRunning(Arc<AtomicBool>);
+/// (a panic or an abort included). A panic also sets the source's error
+/// to [`STOPPED_UNEXPECTEDLY`], so its status says why it isn't running,
+/// and is logged here, once (`pipeline.source_failed`, kind `panic`).
+/// An abort (a purge, or a stop that timed out) isn't an error.
+struct NotRunning {
+    running: Arc<AtomicBool>,
+    error: Arc<Mutex<Option<String>>>,
+    plugin: &'static str,
+}
 
 impl Drop for NotRunning {
     fn drop(&mut self) {
-        self.0.store(false, Ordering::Relaxed);
+        if !std::thread::panicking() {
+            self.running.store(false, Ordering::Relaxed);
+            return;
+        }
+        // Nothing here may panic again: that would abort the process. A
+        // lock the panic poisoned still holds a usable slot. The reason
+        // first, as for an error.
+        let mut error = self
+            .error
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *error = Some(STOPPED_UNEXPECTEDLY.to_owned());
+        drop(error);
+        self.running.store(false, Ordering::Relaxed);
+        lodestar_log::log_event!(
+            log_events::SOURCE_FAILED,
+            plugin = self.plugin,
+            error = lodestar_log::Error::kind("panic")
+        );
     }
 }
 
