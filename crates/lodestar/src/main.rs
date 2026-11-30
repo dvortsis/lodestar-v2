@@ -448,6 +448,14 @@ fn healthcheck_for_update(bind: SocketAddr) -> Result<(), String> {
     }
 }
 
+/// A Lodestar server answers on `bind`: `/healthz` with any HTTP status.
+/// For `stats` and `reindex`, which ask whether one is running: a 503 (a
+/// stopped source, a full disk) is a running server all the same
+/// (`docs/decisions/2026-11-30-X-healthz-store-writes.md`).
+fn server_answers(bind: SocketAddr) -> bool {
+    get_healthz(bind).is_ok_and(|(code, _)| code != 0)
+}
+
 /// `/healthz`'s 503 line names no reason but the store's writes.
 fn only_store_writes_failing(line: &str) -> bool {
     line.trim()
@@ -639,5 +647,41 @@ mod tests {
         }
         drop(listener);
         assert!(healthcheck_for_update(addr).is_err());
+    }
+
+    /// `stats` and `reindex` count any HTTP answer from `/healthz` as a
+    /// running server, a 503 included, and nothing else.
+    #[test]
+    fn a_server_answers_with_any_http_status() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let serve = |reply: &'static str| {
+            let l = listener.try_clone().unwrap();
+            std::thread::spawn(move || {
+                let (mut s, _) = l.accept().unwrap();
+                let mut buf = [0u8; 256];
+                let _ = s.read(&mut buf);
+                s.write_all(reply.as_bytes()).unwrap();
+            })
+        };
+        for (reply, up) in [
+            ("HTTP/1.1 200 OK\r\n\r\nok\n", true),
+            (
+                "HTTP/1.1 503 Service Unavailable\r\n\r\nstore_writes_failing\n",
+                true,
+            ),
+            (
+                "HTTP/1.1 503 Service Unavailable\r\n\r\nstopped: dht\n",
+                true,
+            ),
+            ("SSH-2.0-OpenSSH\r\n", false),
+            ("", false),
+        ] {
+            let t = serve(reply);
+            assert_eq!(server_answers(addr), up, "{reply:?}");
+            t.join().unwrap();
+        }
+        drop(listener);
+        assert!(!server_answers(addr), "nothing listening");
     }
 }
