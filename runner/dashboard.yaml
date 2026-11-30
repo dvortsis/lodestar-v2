@@ -469,6 +469,7 @@ placement:
   - X-hot-columns-count
   - X-stop-source-timeout
   - X-diskfull-start-message
+  - X-bench-scratch-race
   - X-fuzz-cache-1105
   - X-fuzz-peer-fetch
   - X-fuzz-tpdb-harness
