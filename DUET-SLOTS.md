@@ -129,3 +129,4 @@ Duet's build threads can't message the runner. runner-state stays single-writer 
 - **Coordination.** Messages between sessions say who decided, give numbered steps, and ask for a reply when one is needed. A refused action is never routed through another session. Leave these alone: #632, #920, #821 and the agent-mailbox branch.
 3v. **(slot 2, 2026-11-30T12:39Z)** **X-sec-link-inputs:** held follow-up from the #1247 review (CI guard; detail held, by message only). Step 0 by message.
 3w. **(slot 3, 2026-11-30T12:51Z)** **WK-16:** Settings: Workers screen (1.0 longest chain). Spec in runner/slices.yaml. Step 0 by message.
+3x. **(queued, next free slot)** **X-worker-facts:** Opus, core (API). From WK-16 step 0: an optional app version in the worker Hello, connected_since, and display_name kept under workers prefs and editable through PATCH; regenerate openapi.json and schema.d.ts. Also the token-cancel follow-up if small. /security-review.
