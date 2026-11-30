@@ -1331,6 +1331,8 @@ mod tests {
     use crate::config;
 
     const DEADLINE: Duration = Duration::from_secs(20);
+    /// The app version the test workers report.
+    const TEST_VERSION: &str = "1.2.3-test.4";
 
     /// Polls `what` until it holds; fails with what it last saw.
     async fn until<T: std::fmt::Debug, F: std::future::Future<Output = (bool, T)>>(
@@ -1437,6 +1439,7 @@ mod tests {
             };
             let config = WorkerConfig {
                 auto_heartbeat: false,
+                version: Some(TEST_VERSION.to_string()),
                 ..WorkerConfig::default()
             };
             let hello = Hello::new(creds.worker().0, caps);
@@ -1979,7 +1982,21 @@ mod tests {
             rows(LABEL_PREFIX),
             vec![(label_key(w), "Garage NAS".to_string())]
         );
+        // The version the worker reports stays while it's offline, and
+        // `connected_since` goes.
+        let version = Some(TEST_VERSION.to_string());
+        until("the worker's version", || {
+            let (c, version) = (&c, &version);
+            async move {
+                let s = c.status(w).await;
+                (s.as_ref().is_some_and(|s| &s.version == version), s)
+            }
+        })
+        .await;
         drop(s);
+        let offline = c.wait_status(w, StatusDto::Offline).await;
+        assert_eq!(offline.connected_since, None);
+        assert_eq!(offline.version, version);
         c.stop().await;
 
         let c = coordinator(dir.path(), true).await;
@@ -2681,7 +2698,25 @@ mod tests {
             );
         }
         drop(store);
+        // Closing the port stops the checks, and a server opened with the
+        // verdicts already set starts them again (#1243's follow-ups).
+        let h = c.cluster.handle();
+        h.set_allowed(false);
+        let r = remote.clone();
+        until("stopped with the port", || {
+            let r = r.clone();
+            async move { (!r.reverifying(), ()) }
+        })
+        .await;
+        h.set_allowed(true);
+        let r = remote.clone();
+        until("re-verifying on the new server", || {
+            let r = r.clone();
+            async move { (r.reverifying(), ()) }
+        })
+        .await;
         c.stop().await;
+        assert!(!remote.reverifying(), "no checks outlive the cluster");
         pipeline.shutdown().await.unwrap();
     }
 

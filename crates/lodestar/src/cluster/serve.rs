@@ -2241,8 +2241,8 @@ impl Inner {
         })));
         self.state().current = Some((server.clone(), addr));
         // After `current` is set, so `Workers` registering its verdicts at
-        // any moment starts the checks once: here, or in
-        // `on_reverify_failed`, whichever sees both.
+        // any moment starts the checks: here, in `on_reverify_failed`, or
+        // in both (the second start replaces the first).
         if let Some(r) = &self.wiring.remote {
             self.start_reverify(r, &server).await;
         }

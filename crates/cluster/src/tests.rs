@@ -1881,7 +1881,11 @@ mod queues {
             Ok(Some(ToWorker::Welcome(w))) => assert_eq!(w.minor, PROTOCOL_MINOR),
             other => panic!("{other:?}"),
         }
-        assert!(matches!(link.recv().await, Ok(Some(ToWorker::Assign(_)))));
+        let assign = tokio::time::timeout(WAIT, link.recv()).await.unwrap();
+        assert!(
+            matches!(assign, Ok(Some(ToWorker::Assign(_)))),
+            "{assign:?}"
+        );
         link
     }
 

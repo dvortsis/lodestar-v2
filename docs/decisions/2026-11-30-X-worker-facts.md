@@ -1,4 +1,4 @@
-# X-worker-facts decisions
+# X-worker-facts decisions (#1252)
 
 X-worker-facts adds three facts to each worker in `GET /workers`: the app version the worker reports, when its current session started, and a display name the admin sets. It also folds in the three follow-ups from WK-13b's review (#1243). It refines §19.2 and §19.7 of `docs/architecture.md`.
 
@@ -8,7 +8,7 @@ X-worker-facts adds three facts to each worker in `GET /workers`: the app versio
 - **The coordinator takes it only from a session whose `Hello` said minor 2 or later, at most once per session (runner).** An `About` from an older minor, a second one, or one that fails validation stops the session as a protocol error, as other invalid frames do; nothing is truncated. A replaced session's `About` is ignored.
 - **The version is 1 to 64 bytes of `[0-9A-Za-z.+-]`.** That is semver's alphabet, and 64 is the most `LODESTAR_BUILD_VERSION` holds (`build.rs` caps it there), so a nightly's version fits. The step 0 plan said 32; 64 is the build's own limit, and the alphabet still rules out markup, controls and a second line. It is the worker's own word, shown to the admin and never used for a decision.
 - **A worker of minor 1 and one of minor 2 both join a minor-2 coordinator (runner's test).** The older one shows no version. A session that reports none clears the version the last session reported, so a downgraded worker doesn't show a stale one. The version is kept while the worker is offline.
-- **Workers report `LODESTAR_BUILD_VERSION`** through the worker runtime's default session settings; `WorkerConfig.version` is `None` by default, so in-process test sessions send nothing.
+- **Workers report `LODESTAR_BUILD_VERSION`** through the worker runtime's default session settings (`Settings::default()`). A session built on a bare `WorkerConfig::default()` has no version and sends no `About`.
 
 ## Connected since
 - **`connected_since` is the coordinator's clock when the current session started (runner),** in Unix seconds, and null while the worker isn't connected. Never the worker's clock.
@@ -21,5 +21,5 @@ X-worker-facts adds three facts to each worker in `GET /workers`: the app versio
 
 ## WK-13b follow-ups (#1243's review)
 - **A re-verification start can't outlive `close`.** The start checks, under the state lock, that the server it was started for is still the current one, and `close` stops the checks again after clearing the current server. A failed check's restart goes through the same path.
-- **Re-verification starts only once the server is current,** so a server registered by `open` is never left without checks (it failed closed before: no checks, so no quarantine).
+- **Re-verification starts only once the server is current,** so a server registered by `open` is never left without checks (it failed closed before: no checks, so no quarantine). If `open` and the verdicts' registration both see the server, both start the checks and the second replaces the first. A test closes the port and opens it again: the checks stop with it and start again on the new server.
 - **A test that a stop during a re-fetch ends it.**
