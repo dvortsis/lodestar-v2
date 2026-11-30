@@ -1401,8 +1401,8 @@ lodestar_log::catalogue! {
         fields: { worker: Label },
     }
     /// A purge-by-worker started: the worker is refused for good and
-    /// revoked, its leases went back (`leases`), and its `torrents` are
-    /// being deleted. A purge that stops partway leaves this line alone.
+    /// revoked, its leases went back (`leases`), and the torrents it
+    /// stored are being deleted. A purge that stops partway leaves this line alone.
     WORKERS_PURGE_STARTED {
         id: "workers.purge_started",
         component: Workers,

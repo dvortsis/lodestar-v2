@@ -2190,12 +2190,6 @@ mod tests {
         c.stop().await;
     }
 
-    /// The purge gate's binary half: a purge refuses the worker for good
-    /// (saved before anything else), revokes it, and a restarted
-    /// coordinator still refuses its late results, so a spooled batch
-    /// replayed after the restart commits nothing. The pipeline's half,
-    /// that the sink commits nothing for a worker its standing refuses,
-    /// is `a_refused_workers_replay_is_refused_whatever_the_epoch`.
     /// Commits what a worker's late batch leaves: one torrent it's recorded
     /// for, and one of its Insights rows.
     fn late_commit(store: &mut Store, w: WorkerId) {
@@ -2236,6 +2230,12 @@ mod tests {
         assert_eq!(store.worker_torrents(w.0).unwrap().torrents, 1);
     }
 
+    /// The purge gate's binary half: a purge refuses the worker for good
+    /// (saved before anything else), revokes it, and a restarted
+    /// coordinator still refuses its late results, so a spooled batch
+    /// replayed after the restart commits nothing. The pipeline's half,
+    /// that the sink commits nothing for a worker its standing refuses,
+    /// is `a_refused_workers_replay_is_refused_whatever_the_epoch`.
     #[tokio::test]
     async fn a_purge_revokes_and_its_refusal_outlives_a_restart() {
         use lodestar_pipeline::remote::Standing as _;
