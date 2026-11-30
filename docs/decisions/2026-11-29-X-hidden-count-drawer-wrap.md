@@ -24,6 +24,7 @@ So 52-52.5rem, and every box below 46rem that is narrower than 679 px, wrapped.
 
   Width alone fixes both, needs no state and costs fewer bytes. A plain count now uses the same steps, so it loses its Sort and View labels from 49rem instead of 46rem, keeps Group versions in More up to 54rem, and moves Select and Save into More below 43rem.
 - **Two baselines regenerated (runner's grant):** `web/e2e/search-results-adaptive.routes.test.ts-snapshots/search-rows-768-linux.png` and `search-drawer-1440-linux.png`. Both boxes are below 43rem, so Select and Save are in More there. Only the toolbar differs; no other baseline changed.
+- **The Group versions switch follows the URL after a press (runner granted `collapse/GroupToggle.svelte` and `collapse/components.test.ts`; a bug already on `main`).** The switch cancelled its click and waited for the new value from the URL. In a browser the click handler's microtasks run before the click finishes, and here the navigation and Svelte's update both complete inside them, so the new value reached the box first; the browser then undid the cancelled click and showed the old value again, which Svelte never corrected. The switch now puts its box back by hand instead of cancelling the click, so nothing is undone afterwards. The keyboard-focus case below found it.
 - **Rejected: truncating the count with an ellipsis** (it hides the torrents figure), **a short "N groups" form** (it needs a new string or a `collapse/count.ts` change, outside this slice), and **steps keyed to the count's kind** (above).
 - **Nothing moves** when the note arrives, at any width, with the drawer open or closed, as #1183 decided.
 
@@ -34,7 +35,8 @@ This session's container has no browser, so the widths above are #1183's and the
 `web/e2e/search-toolbar.routes.test.ts`:
 - #1183's grouped worst cases (en and zh, approximate and exact, 9,999,999 hidden) gain drawer-open cases at windows of 1,368, 1,440, 1,536, 1,600, 1,680 and 1,760 px (boxes of about 528 to 840 px), and drawer-closed cases at 1,064 and 1,144 px (just above the 49rem and 54rem steps; 900 px is the 43rem step). Every case asserts one row (the toolbar as tall as Sort) before the note arrives, as well as no change when it does.
 - A plain count at 1,024 px, and with the drawer open at 1,368 and 1,760 px, has the same controls as a grouped one: Select among them from 43rem, Group versions from 54rem.
-- At 52-54rem of toolbar (a box of about 848 px, drawer closed), Group versions switched off and on again by keyboard from More keeps focus, and More stays.
+- At 52-54rem of toolbar (a box of about 848 px, drawer closed), Group versions switched off and on again by keyboard from More keeps focus and shows the URL's state, and More stays.
+- Group versions pressed with the mouse among the controls (1,366 px) shows the state the URL has, off and on again. A jsdom case in `collapse/components.test.ts` sets the new value inside the press; it fails without the fix.
 - A grouped first answer on a cold load moves neither the controls nor Sort, at boxes of 700, 760, 800 and 848 px.
 - Below 43rem (1,368 px, drawer open): Select is out of the row, Sort and View keep their names, More holds Select and Save, Select works from there and closes it, and axe passes.
 - Below 49rem (1,024 px), Sort and View keep their names without visible labels.
@@ -42,4 +44,4 @@ This session's container has no browser, so the widths above are #1183's and the
 Condition waits only, with deadlines of at least 10 s.
 
 ## Size
-Measured with `npm run size:ci`: Results toolbar (lazy) 5,647 → 5,660 B (the 43rem step), so its limit moves 5.65 → 5.66 KB (runner §2.26 on #1221, at most +64 B). The Search page's first load is unchanged: `toolbar.css` loads with the toolbar.
+Measured with `npm run size:ci`: Results toolbar (lazy) 5,647 → 5,658 B (the 43rem step; the switch fix takes 2 B off), so its limit moves 5.65 → 5.66 KB (runner §2.26 on #1221, at most +64 B). The Search page's first load is unchanged (87,284 B with and without the switch fix): `toolbar.css` and the switch load with the toolbar.

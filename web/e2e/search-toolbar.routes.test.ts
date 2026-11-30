@@ -891,6 +891,30 @@ test('at 52 to 54rem of toolbar, Group versions switched by keyboard keeps focus
 	}
 });
 
+// A mouse press on the switch among the controls (from 54rem of toolbar) follows the URL too: a
+// cancelled click used to put the old state back after the new one had landed.
+test('Group versions pressed with the mouse shows the state the URL has', async ({
+	page,
+	go,
+	mock
+}) => {
+	server(mock, (sent) =>
+		body(hits(3), (sent as { collapse?: unknown }).collapse ? GROUPS : ({ total: 3 } as never))
+	);
+	await page.setViewportSize({ width: 1366, height: 900 });
+	await go('/search?q=lantern&group=1');
+	await expect(row(page, 1)).toBeVisible();
+	const toggle = page
+		.getByTestId('results-toolbar')
+		.locator('.tb-controls > .tb-group')
+		.getByRole('switch', { name: 'Group versions' });
+	for (const on of [false, true]) {
+		await toggle.click();
+		await expect(page).toHaveURL(new RegExp(`[?&]group=${on ? 1 : 0}(&|$)`));
+		await expect(toggle).toBeChecked({ checked: on });
+	}
+});
+
 // A first answer that is grouped moves no control: the count is empty while it is out, and the
 // steps don't depend on it.
 for (const box of [700, 760, 800, 848]) {

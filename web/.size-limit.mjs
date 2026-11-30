@@ -1920,7 +1920,7 @@ export default [
 	// anything (toolbar.css).
 	// runner §2.26 (X-hidden-count-grouped): 5.60 → 5.65 KB, measured 5,647 B: the grouped count's own
 	// note rule (a class from the count's kind, and its container queries in toolbar.css).
-	// runner §2.26 (X-hidden-count-drawer-wrap): 5.65 → 5.66 KB, measured 5,660 B: the toolbar's
+	// runner §2.26 (X-hidden-count-drawer-wrap): 5.65 → 5.66 KB, measured 5,658 B: the toolbar's
 	// 43rem step (Select and Save into More, a container query in toolbar.css) that keeps the longest
 	// count from wrapping the toolbar where the drawer narrows it.
 	entry('Results toolbar (lazy)', toolbarLazy, '5.66 KB'),
