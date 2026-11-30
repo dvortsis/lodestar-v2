@@ -16,16 +16,20 @@ The workspace forbids `unsafe` (`[workspace.lints.rust] unsafe_code =
 - a manifest with a package is neither a member nor `fuzz/`;
 - `fuzz/` (its own workspace) doesn't forbid `unsafe_code`, or its
   `[workspace]` table isn't empty;
-- a member or `fuzz/` has a proc-macro target (however it's declared),
+- a member or `fuzz/` has a proc-macro target (however it's declared,
+  `crate-type` included),
   a target whose source isn't a checked `.rs` file, or a package or
   target on an edition before 2021;
-- a manifest patches or replaces dependencies, a lock file names a
-  source other than crates.io, or the repo holds compiled code
+- a manifest has a `[project]` table, or patches or replaces
+  dependencies; a lock file names a source other than crates.io, or
+  gives a package BUILD_DEPENDENCIES names any source but crates.io; the
+  repo holds anything under a folder named `target` (any letter case),
+  or compiled code
   (COMPILED: crates, objects, libraries, executables; any letter case);
 - a file is named `Cargo.toml` or `Cargo.lock` in another letter case;
 - a Cargo config (any letter case; read as TOML, every key and string)
-  sets anything but [build] (jobs, target, target-dir, incremental,
-  rustflags), [target.*] rustflags, [term], [cargo-new]
+  sets anything but [build] (jobs, target, rustflags), [target.*]
+  rustflags, [term], [cargo-new]
   and [future-incompat-report]; or names `unsafe_code` or
   `RUSTC_BOOTSTRAP`, or passes a flag that lowers or caps lints (`-A`,
   `-W`, `--allow`, `--warn`, `--force-warn`, `--cap-lints`, `-Z
@@ -36,22 +40,21 @@ The workspace forbids `unsafe` (`[workspace.lints.rust] unsafe_code =
   `--cfg`, `--check-cfg`, `-D`/`--deny` and `-F`/`--forbid` with a
   value, `-g` and `-O` (a string is printable ASCII split on spaces; a
   list's items are single arguments of printable ASCII but space); or a
-  manifest sets a profile's `rustflags`;
+  manifest sets a profile's `rustflags` or `incremental`;
 - a member or `fuzz/` has a build script and BUILD_SCRIPTS doesn't list
   it, a build-dependency (in any [target.*] too) isn't one
-  BUILD_DEPENDENCIES lists by its own name (also in the
-  [workspace.dependencies] entry `workspace = true` takes), or a package
-  sets `links`;
+  BUILD_DEPENDENCIES lists by its own name and from crates.io (its entry
+  sets only BUILD_DEPENDENCY_KEYS, also in the [workspace.dependencies]
+  entry `workspace = true` takes), or a package sets `links`;
 - a crate BUILD_SCRIPTS lists sets a `build` key other than `true` or
   `"build.rs"`, or a file BUILD_SCRIPT_FILES lists is missing or holds
   other bytes (CRLF read as LF);
 - a `.rs` file, or any file in a crate BUILD_SCRIPTS lists, names a
   build-script line outside BUILD_DIRECTIVES that adds to what rustc
   links (LINK_DIRECTIVE);
-- a text file outside docs/ (and ENV_EXEMPT) sets an environment
-  variable ENV_NAMES lists: rustc's or rustdoc's flags, compiler,
-  wrapper or linker, or a C toolchain (in a `.rs` file, through a call
-  ENV_CALL matches);
+- a file (but ENV_EXEMPT and the docs/ files DOCS_DATA covers) sets an
+  environment variable ENV_NAMES lists, or passes cargo a config or
+  rustc flags a config's rustflags couldn't (`_env_line`);
 - a scanned file has a `link` attribute (`link` named in any attribute,
   `cfg_attr` included, or `link(` with one of that attribute's keys
   anywhere);
@@ -109,7 +112,8 @@ Usage: python3 -I .github/scripts/unsafe_policy.py [repo root]
 With --static-only, cargo never runs: members come from the root
 manifest alone (unsafe-policy-guard.yml runs main's copy this way on a
 pull request's files). With --record, the check also writes to MARKER
-the target directory, the workspace's package names and a sha256 for
+the target directory, the workspace's package names (and those with a
+build script) and a sha256 for
 every file it listed (of the bytes it read, for each file it read). With
 --built, run after a build, it reads the dep-info files newer than
 MARKER: every file rustc read in the repo must be one the check scanned
@@ -120,7 +124,8 @@ each exception crate must have been built; every file another workspace
 crate read under the target directory (what build scripts wrote) must
 hold no site; each workspace build script's saved output holds only
 BUILD_DIRECTIVES among its `cargo:` lines, and its `rustc-env` lines set
-only names BUILD_ENV matches; and a dep-info file, a file
+only names BUILD_ENV matches; each workspace package with a build script
+left an output; and a dep-info file, a file
 it names or a build script's output that can't be read fails.
 """
 
@@ -175,6 +180,11 @@ BUILD_SCRIPT_FILES = {
     "crates/lodestar/src/web_build.rs": "9090b00b7f332a634442af6a079d35b7cd6552ed2a49fafad2222d8da78ce514",
 }
 BUILD_DEPENDENCIES = {"base64", "brotli", "flate2", "sha2"}
+# The keys a build-dependency's entry may set: crates.io only (no path,
+# git, registry or registry-index).
+BUILD_DEPENDENCY_KEYS = {
+    "version", "features", "default-features", "default_features", "optional", "workspace", "package",
+}
 # The `cargo:` and `cargo::` lines a workspace build script may print.
 BUILD_DIRECTIVES = {
     "rerun-if-changed", "rerun-if-env-changed", "rustc-env", "rustc-cfg",
@@ -184,28 +194,55 @@ BUILD_DIRECTIVES = {
 BUILD_ENV = re.compile(r"LODESTAR_BUILD_[A-Z0-9_]+")
 # Environment variables that set rustc's or rustdoc's flags, the compiler,
 # a wrapper or a linker, or a C toolchain a build may use. No file but
-# docs/ and ENV_EXEMPT sets one: `NAME=`, `NAME:` (YAML, JSON),
-# `export|ENV|ARG|set|setenv NAME`, `["NAME"] =`, or `env|set_var|insert(
-# "NAME",` (quotes optional where they may be). A `.rs` file is held to
-# the last form only (ENV_CALL), since `NAME:` and `NAME =` are Rust too.
+# ENV_EXEMPT and the docs/ files DOCS_DATA covers sets one (`_env_line`).
 ENV_NAMES = (
     r"RUSTFLAGS|RUSTDOCFLAGS|CARGO_ENCODED_RUSTFLAGS|CARGO_ENCODED_RUSTDOCFLAGS"
     r"|CARGO_BUILD_RUSTFLAGS|CARGO_BUILD_RUSTDOCFLAGS"
     r"|CARGO_(?:TARGET_[A-Z0-9_]+|HOST)_(?:RUSTFLAGS|LINKER)"
     r"|RUSTC|RUSTDOC|RUSTC_LINKER|RUSTC_WRAPPER|RUSTC_WORKSPACE_WRAPPER"
     r"|CARGO_BUILD_RUSTC|CARGO_BUILD_RUSTDOC|CARGO_BUILD_RUSTC_WRAPPER"
-    r"|CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER"
+    r"|CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER|CARGO_HOME|RUSTUP_HOME|RUSTC_BOOTSTRAP"
     r"|(?:TARGET_|HOST_)?(?:CC|CXX|AR|CFLAGS|CXXFLAGS|ARFLAGS|LDFLAGS|CPPFLAGS)(?:_[a-z0-9_.-]+)?"
 )
+_NAME = rb"[\"']?(?:" + ENV_NAMES.encode() + rb")[\"']?(?![A-Za-z0-9_])"
+# Forms that name the variable through a call, a subscript, a Windows
+# shell or a process.env field; matched in any letter case, as Windows
+# reads names. Every file but ENV_EXEMPT is held to these.
 ENV_CALL = re.compile(
-    rb"(?<![A-Za-z0-9_])(?:env|set_var|insert)\s*\(\s*[\"'](?:" + ENV_NAMES.encode() + rb")[\"']\s*,"
+    rb"(?<![A-Za-z0-9_])(?:env|set_var|insert|putenv|setdefault|SetEnvironmentVariable)\s*\(\s*"
+    rb"[\"'](?:" + ENV_NAMES.encode() + rb")[\"']\s*,"
+    rb"|\[\s*[\"'](?:" + ENV_NAMES.encode() + rb")[\"']\s*\]\s*=(?![=>])"
+    rb"|(?<![A-Za-z0-9_])env[:.]" + _NAME + rb"\s*=(?![=>])"
+    rb"|(?<![A-Za-z0-9_])(?:Set-Item|New-Item|Set-Content|Add-Content|si|ni)\s[^\n]*env:" + _NAME +
+    rb"|(?<![A-Za-z0-9_])setx\s+" + _NAME +
+    rb"|(?<![A-Za-z0-9_])set\s+(?:/[aApP]\s+)?" + _NAME + rb"\s*=",
+    re.I,
 )
+# Bare forms, in the names' own case: `NAME=` (not `==` or `=>`),
+# `NAME:`, `["NAME"] =`, `export|ENV|ARG|setenv|set NAME`. Every text
+# file but a `.rs` file (where both are Rust) is held to these.
 ENV_SET = re.compile(
-    rb"(?<![A-Za-z0-9_])[\"']?(?:" + ENV_NAMES.encode() + rb")[\"']?(?![A-Za-z0-9_])"
-    rb"\s*(?::|=(?![=>])|\]\s*=)"
-    rb"|(?<![A-Za-z0-9_])(?:export|ENV|ARG|setenv|set)\s+(?:" + ENV_NAMES.encode() + rb")(?![A-Za-z0-9_])"
-    rb"|" + ENV_CALL.pattern
+    rb"(?<![A-Za-z0-9_])" + _NAME + rb"\s*(?::|=(?![=>])|\]\s*=)"
+    rb"|(?<![A-Za-z0-9_])(?:export|ENV|ARG|setenv|set)\s+" + _NAME
 )
+# A workflow's env keys, in any letter case (a Windows runner reads them so).
+ENV_KEY = re.compile(rb"(?:^[ \t-]*|[{,][ \t]*)" + _NAME + rb"\s*:", re.I | re.M)
+# A cargo command line that passes `--config` (or `-Z config`), and the
+# flags after `--` on `cargo ... rustc|rustdoc`, which pass only what a
+# config's rustflags may (`_flags_ok`).
+CARGO_LINE = re.compile(rb"(?<![A-Za-z0-9_])cargo(?![A-Za-z0-9_])(?:-[A-Za-z0-9_-]+)?(?:\.exe)?\s[^\n]*", re.I)
+CARGO_CONFIG = re.compile(rb"\s(?:--config(?![A-Za-z0-9_-])|-Z\s*config)", re.I)
+CARGO_PASS = re.compile(rb"(?<![A-Za-z0-9_-])(?:rustc|rustdoc)(?![A-Za-z0-9_-])[^\n]*?\s--(?:\s+([^\n]*)|$)", re.I)
+# A line that writes to GITHUB_ENV or GITHUB_PATH and names a variable
+# ENV_NAMES lists, in any letter case.
+GITHUB_FILE = re.compile(rb"GITHUB_(?:ENV|PATH)", re.I)
+ENV_WORD = re.compile(rb"(?<![A-Za-z0-9_])(?:" + ENV_NAMES.encode() + rb")(?![A-Za-z0-9_])", re.I)
+# The docs/ files exempt from the environment check: text and data CI
+# doesn't run. Scripts there (Python, PowerShell, shell, JS) are checked.
+DOCS_DATA = {
+    ".md", ".txt", ".csv", ".log", ".prom", ".json", ".jsonl", ".sql", ".png", ".svg",
+    ".jpg", ".jpeg", ".gif", ".webp", ".zip",
+}
 ENV_EXEMPT = {".github/scripts/test_unsafe_policy.py"}
 # Text no `.rs` file, and no file in a crate BUILD_SCRIPTS lists, holds:
 # the build-script lines that add to what rustc links.
@@ -812,7 +849,9 @@ def _build_dependencies_ok(manifest: dict, inherited: object) -> bool:
                 for one in specs:
                     if not isinstance(one, (str, dict)):
                         return False
-                    if isinstance(one, dict) and one.get("package", dep) != dep:
+                    if isinstance(one, dict) and (
+                        one.get("package", dep) != dep or set(one) - BUILD_DEPENDENCY_KEYS
+                    ):
                         return False
                 if dep not in BUILD_DEPENDENCIES:
                     return False
@@ -881,7 +920,13 @@ def check_manifests(root: Path, crates: set[str], lints: dict, listed: dict) -> 
             workspace = owner.get("workspace", {})
             inherited = workspace.get("dependencies", {}) if isinstance(workspace, dict) else None
             lib = manifest.get("lib", {})
-            if lib.get("proc-macro") or lib.get("proc_macro"):
+            kinds = [lib.get(k, []) for k in ("crate-type", "crate_type")] if isinstance(lib, dict) else [None]
+            if (
+                not all(isinstance(k, list) for k in kinds)
+                or any("proc-macro" in k for k in kinds)
+                or lib.get("proc-macro")
+                or lib.get("proc_macro")
+            ):
                 findings.append(f"{name}/Cargo.toml: the workspace has no proc-macro crates. " + POLICY)
             if _has_build_script(root, name, manifest) and name not in BUILD_SCRIPTS:
                 findings.append(
@@ -891,7 +936,7 @@ def check_manifests(root: Path, crates: set[str], lints: dict, listed: dict) -> 
             if not _build_dependencies_ok(manifest, inherited):
                 findings.append(
                     f"{name}/Cargo.toml: a build script depends only on "
-                    f"{', '.join(sorted(BUILD_DEPENDENCIES))}, by those names. " + POLICY
+                    f"{', '.join(sorted(BUILD_DEPENDENCIES))}, by those names, from crates.io. " + POLICY
                 )
             package = manifest.get("package", {})
             if not isinstance(package, dict) or "links" in package:
@@ -911,8 +956,8 @@ def check_manifests(root: Path, crates: set[str], lints: dict, listed: dict) -> 
             continue
         if _config_lowers(config) or "unsafe_code" in text.replace("-", "_"):
             findings.append(
-                f"{rel}: a Cargo config sets only [build] (jobs, target, target-dir, "
-                "incremental, rustflags), [target.*] rustflags, [term], "
+                f"{rel}: a Cargo config sets only [build] (jobs, target, rustflags), "
+                "[target.*] rustflags, [term], "
                 "[cargo-new] and [future-incompat-report], and can't name unsafe_code, lower "
                 "or cap lints, name a crate or search path, pass a rustc argument file or name "
                 "RUSTC_BOOTSTRAP; its flags are -C options CODEGEN_OPTIONS lists, --cfg, "
@@ -927,13 +972,15 @@ def check_manifests(root: Path, crates: set[str], lints: dict, listed: dict) -> 
             continue
         for name, profile in manifest.get("profile", {}).items():
             if isinstance(profile, dict) and _has_rustflags(profile):
-                findings.append(f"{rel}: profile {name} can't set rustflags. " + POLICY)
+                findings.append(f"{rel}: profile {name} can't set rustflags or incremental. " + POLICY)
         folder = rel.rpartition("/")[0]
         if "package" in manifest and folder not in crates | {FUZZ}:
             findings.append(
                 f"{rel}: every package is a workspace member (or {FUZZ}/), so it takes the "
                 "workspace's lints. " + POLICY
             )
+        if "project" in manifest:
+            findings.append(f"{rel}: a manifest names its package in [package], not [project]. " + POLICY)
         if {"patch", "replace"} & set(manifest):
             findings.append(f"{rel}: a manifest can't patch or replace dependencies. " + POLICY)
         if folder == FUZZ and manifest.get("workspace", {}) != {}:
@@ -946,12 +993,19 @@ def check_manifests(root: Path, crates: set[str], lints: dict, listed: dict) -> 
             continue
         for pkg in lock.get("package", []):
             source = pkg.get("source")
-            if source is not None and source not in LOCK_SOURCES:
+            if pkg.get("name") in BUILD_DEPENDENCIES and source not in LOCK_SOURCES:
+                findings.append(
+                    f"{rel}: {pkg.get('name')} comes from {source or 'the workspace'}; a build "
+                    "script's dependencies come from crates.io. " + POLICY
+                )
+            elif source is not None and source not in LOCK_SOURCES:
                 findings.append(
                     f"{rel}: {pkg.get('name')} comes from {source}; dependencies come from "
                     "crates.io or the workspace. " + POLICY
                 )
     for rel in listed["all"]:
+        if "target" in rel.lower().split("/")[:-1]:
+            findings.append(f"{rel}: the repo holds nothing under a folder named target. " + POLICY)
         if COMPILED.search(rel):
             findings.append(f"{rel}: the repo holds no compiled code (crates, objects, libraries). " + POLICY)
         name = rel.rpartition("/")[2]
@@ -994,7 +1048,7 @@ def _strings(value) -> list[str]:
 # What a Cargo config may set: these tables, these keys under [build], and
 # only rustflags under each [target.<triple or cfg>].
 CONFIG_TABLES = {"build", "target", "term", "cargo-new", "future-incompat-report"}
-BUILD_KEYS = {"jobs", "target", "target-dir", "incremental", "rustflags"}
+BUILD_KEYS = {"jobs", "target", "rustflags"}
 
 
 # The -C options a config's flags may set, and the other flags they may
@@ -1003,7 +1057,7 @@ CODEGEN_OPTIONS = {
     "opt-level", "debuginfo", "target-cpu", "target-feature", "codegen-units",
     "overflow-checks", "debug-assertions", "force-frame-pointers",
     "force-unwind-tables", "strip", "split-debuginfo", "symbol-mangling-version",
-    "panic", "relocation-model", "code-model", "embed-bitcode", "lto", "incremental",
+    "panic", "relocation-model", "code-model", "embed-bitcode", "lto",
 }
 VALUE_FLAGS = {"--cfg", "--check-cfg", "-D", "--deny", "-F", "--forbid"}
 BARE_FLAGS = {"-g", "-O"}
@@ -1082,7 +1136,9 @@ def _config_lowers(config: dict) -> bool:
 
 
 def _has_rustflags(table: dict) -> bool:
-    return "rustflags" in table or any(
+    """Whether a profile table, at any depth, sets rustflags or
+    incremental."""
+    return bool({"rustflags", "incremental"} & set(table)) or any(
         isinstance(v, dict) and _has_rustflags(v) for v in table.values()
     )
 
@@ -1285,6 +1341,32 @@ def check_toolchains(root: Path, listed: dict) -> list[str]:
     return findings
 
 
+def _env_line(rel: str, data: bytes) -> int | None:
+    """The first line of `data` that sets a variable ENV_NAMES lists or
+    passes cargo a config or rustc flags (the forms above), or None."""
+    hits = [m.start() for m in ENV_CALL.finditer(data)]
+    if not rel.endswith(".rs"):
+        if b"\0" not in data:
+            hits += [m.start() for m in ENV_SET.finditer(data)]
+        if rel.lower().endswith((".yml", ".yaml")):
+            hits += [m.start() for m in ENV_KEY.finditer(data)]
+        # Lines joined where a shell continues them (`\` or PowerShell's `).
+        joined = re.sub(rb"[\\`][ \t]*\r?\n", lambda m: b" " * len(m.group(0)), data)
+        offset = 0
+        for line in joined.split(b"\n"):
+            if GITHUB_FILE.search(line) and ENV_WORD.search(line):
+                hits.append(offset)
+            for cargo in CARGO_LINE.finditer(line):
+                args = cargo.group(0)
+                passed = CARGO_PASS.search(args)
+                if CARGO_CONFIG.search(re.split(rb"\s--(?:\s|$)", args)[0]) or (
+                    passed and passed.group(1) is not None and not _flags_ok(passed.group(1).decode("latin-1").strip())
+                ):
+                    hits.append(offset + cargo.start())
+            offset += len(line) + 1
+    return data.count(b"\n", 0, min(hits)) + 1 if hits else None
+
+
 def check(root: Path, static_only: bool = False) -> list[str]:
     """The checks above. With `static_only`, cargo never runs: members come
     from the root manifest alone."""
@@ -1338,14 +1420,13 @@ def check(root: Path, static_only: bool = False) -> list[str]:
                 f"{', '.join(sorted(BUILD_DIRECTIVES))}, and this file names another kind of "
                 "`cargo:` line. " + POLICY
             )
-        if rel.startswith("docs/") or rel in ENV_EXEMPT or b"\0" in data:
-            continue
-        hit = (ENV_CALL if rel.endswith(".rs") else ENV_SET).search(data)
-        if hit:
+        docs_data = rel.startswith("docs/") and rel.lower().endswith(tuple(DOCS_DATA))
+        no = None if docs_data or rel in ENV_EXEMPT else _env_line(rel, data)
+        if no is not None:
             findings.append(
-                f"{rel}:{data.count(b'\n', 0, hit.start()) + 1}: no file sets rustc's or rustdoc's "
-                "flags, compiler, wrapper or linker, or a C toolchain, through the environment "
-                "(ENV_NAMES). " + POLICY
+                f"{rel}:{no}: no file sets rustc's or rustdoc's flags, compiler, wrapper or linker, "
+                "or a C toolchain, through the environment (ENV_NAMES), or passes cargo a config or "
+                "rustc flags beyond what a config's rustflags may. " + POLICY
             )
     for rel in listed["rust"]:
         if (root / rel).is_symlink():
@@ -1529,6 +1610,7 @@ def check_built(root: Path, marker: Path) -> list[str]:
         target = Path(saved["target_directory"]).resolve()
         scanned = {str(k): str(v) for k, v in saved["files"].items()}
         packages = {str(p) for p in saved["packages"]}
+        scripts = {str(p) for p in saved["build_scripts"]}
         since = marker.stat().st_mtime
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return [f"{marker}: not a marker the check before the build wrote. " + POLICY]
@@ -1597,7 +1679,7 @@ def check_built(root: Path, marker: Path) -> list[str]:
                     f"{src}: a crate read this .rs file, which the check didn't scan "
                     f"({dep.name}). " + POLICY
                 )
-    findings += _build_outputs(target, packages)
+    findings += _build_outputs(target, packages, scripts)
     for crate in sorted(EXCEPTIONS - seen):
         findings.append(
             f"{crate}: no dep-info for it was found after the build; run this after "
@@ -1606,17 +1688,20 @@ def check_built(root: Path, marker: Path) -> list[str]:
     return findings
 
 
-def _build_outputs(target: Path, packages: set[str]) -> list[str]:
+def _build_outputs(target: Path, packages: set[str], scripts: set[str]) -> list[str]:
     """Each workspace build script's saved output (`build/<package>-<hash>/
     output`, under any profile or target) holds only BUILD_DIRECTIVES among
     its `cargo:` lines, with `rustc-env` setting only names BUILD_ENV
-    matches, and can be read."""
+    matches, and can be read; each package in `scripts` (those with a
+    build script) has at least one."""
     findings = []
+    seen = set()
     outputs = [*target.glob("*/build/*/output"), *target.glob("*/*/build/*/output")]
     for out in sorted(set(outputs)):
         m = re.fullmatch(r"(.+)-[0-9a-f]{16}", out.parent.name)
         if not m or m[1] not in packages:
             continue  # a dependency's build script
+        seen.add(m[1])
         try:
             lines = out.read_bytes().decode("utf-8").splitlines()
         except (OSError, UnicodeDecodeError):
@@ -1638,6 +1723,8 @@ def _build_outputs(target: Path, packages: set[str]) -> list[str]:
                     "LODESTAR_BUILD_* variables. " + POLICY
                 )
                 break
+    for name in sorted(scripts - seen):
+        findings.append(f"{name}: has a build script but left no output under {target}. " + POLICY)
     return findings
 
 
@@ -1659,6 +1746,10 @@ def record(root: Path, marker: Path) -> list[str]:
         json.dumps({
             "target_directory": meta["target_directory"],
             "packages": sorted({p["name"] for p in meta["packages"]}),
+            "build_scripts": sorted({
+                p["name"] for p in meta["packages"]
+                if any("custom-build" in t.get("kind", []) for t in p.get("targets", []))
+            }),
             "files": files,
         }),
         encoding="utf-8",

@@ -484,6 +484,9 @@ class Tree(unittest.TestCase):
             '[build]\nrustflags = "--sysroot /opt/x"\n',
             '[build]\nrustdocflags = ["--cfg", "x"]\n',
             '[host]\nrustflags = ["--cfg", "x"]\n',
+            '[build]\nincremental = true\n',
+            '[build]\ntarget-dir = "out"\n',
+            '[build]\nrustflags = ["-C", "incremental=out"]\n',
             '[host]\nlinker = "tools/ld"\n',
             '[profile.dev]\nrustflags = ["--cfg", "x"]\n',
             '[target.x86_64-unknown-linux-gnu]\nrustflags = []\nlinker = "ld"\n',
@@ -509,7 +512,7 @@ class Tree(unittest.TestCase):
             self.root,
             ".cargo/config.toml",
             '[build]\nrustflags = ["-C", "target-cpu=native", "-Copt_level=3", "-D", "warnings", "-g"]\n'
-            'jobs = 4\nincremental = false\n'
+            'jobs = 4\n'
             '[target.x86_64-pc-windows-msvc]\nrustflags = ["-C", "target-feature=+crt-static", "--cfg=x"]\n'
             '[target.aarch64-unknown-linux-gnu]\nrustflags = "--cfg docsrs --codegen=lto -Dwarnings --deny=x '
             '--check-cfg cfg(x) -O --codegen opt-level=2 -C panic=abort --forbid=y -Fz"\n'
@@ -778,6 +781,80 @@ class Tree(unittest.TestCase):
             got, ["vendor/x: the repo holds no submodules; the check can't read what one holds. " + unsafe_policy.POLICY]
         )
 
+    def test_a_manifest_has_no_project_table(self):
+        for extra in [
+            '[project]\nname = "x"\nbuild = "../b/x.rs"\nlinks = "z"\n',
+            '[project]\nname = "x"\n',
+        ]:
+            for name in ["crates/a", "fuzz", "."]:
+                for static_only in (False, True):
+                    with self.subTest(extra=extra, name=name, static_only=static_only):
+                        clean_tree(self.root)
+                        path = self.root / name / "Cargo.toml"
+                        path.write_text(path.read_text() + "\n" + extra)
+                        rel = "Cargo.toml" if name == "." else f"{name}/Cargo.toml"
+                        got = unsafe_policy.check(self.root, static_only)
+                        self.assertIn(
+                            f"{rel}: a manifest names its package in [package], not [project]. "
+                            + unsafe_policy.POLICY,
+                            got,
+                        )
+
+    def test_build_dependencies_come_from_crates_io(self):
+        for spec in [
+            '{ path = "../sha2" }',
+            '{ version = "1", path = "../sha2" }',
+            '{ git = "https://example.invalid/sha2" }',
+            '{ version = "1", registry = "x" }',
+            '{ version = "1", registry-index = "https://example.invalid" }',
+            '{ version = "1", branch = "x" }',
+        ]:
+            with self.subTest(spec=spec):
+                clean_tree(self.root)
+                path = self.root / "crates/a/Cargo.toml"
+                path.write_text(path.read_text() + f"\n[build-dependencies]\nsha2 = {spec}\n")
+                got = unsafe_policy.check(self.root, True)
+                self.assertTrue(any(f.startswith("crates/a/Cargo.toml: a build script depends only on") for f in got), got)
+                clean_tree(self.root)
+                root = self.root / "Cargo.toml"
+                root.write_text(root.read_text() + f"\n[workspace.dependencies]\nsha2 = {spec}\n")
+                path.write_text(path.read_text() + "\n[build-dependencies]\nsha2 = { workspace = true }\n")
+                got = unsafe_policy.check(self.root, True)
+                self.assertTrue(any(f.startswith("crates/a/Cargo.toml: a build script depends only on") for f in got), got)
+        for source in ["", 'source = "git+https://example.invalid/sha2#0"\n', 'source = "registry+https://example.invalid"\n']:
+            with self.subTest(source=source):
+                clean_tree(self.root)
+                write(self.root, "Cargo.lock", f'version = 4\n[[package]]\nname = "sha2"\nversion = "1.0.0"\n{source}')
+                got = unsafe_policy.check(self.root, True)
+                self.assertTrue(any(f.startswith("Cargo.lock: sha2 comes from") and "come from crates.io" in f for f in got), got)
+        clean_tree(self.root)
+        write(
+            self.root,
+            "Cargo.lock",
+            'version = 4\n[[package]]\nname = "sha2"\nversion = "1.0.0"\n'
+            'source = "registry+https://github.com/rust-lang/crates.io-index"\n'
+            '[[package]]\nname = "a"\nversion = "0.0.0"\n',
+        )
+        path = self.root / "crates/a/Cargo.toml"
+        path.write_text(
+            path.read_text()
+            + '\n[build-dependencies]\nsha2 = { version = "1", default-features = false, features = ["x"], optional = true }\n'
+        )
+        self.assertEqual(unsafe_policy.check(self.root, True), [])
+
+    def test_the_repo_holds_nothing_under_a_target_folder(self):
+        for rel in ["crates/a/target/debug/x.d", "Target/x.txt", "fuzz/TARGET/y"]:
+            with self.subTest(rel):
+                clean_tree(self.root)
+                write(self.root, rel, "x\n")
+                got = unsafe_policy.check(self.root, True)
+                self.assertIn(f"{rel}: the repo holds nothing under a folder named target. " + unsafe_policy.POLICY, got)
+                (self.root / rel).unlink()
+        clean_tree(self.root)
+        write(self.root, "crates/a/src/target.rs", "")
+        write(self.root, "docs/targets/x.md", "")
+        self.assertEqual(unsafe_policy.check(self.root, True), [])
+
     def test_a_package_sets_no_links_key(self):
         for name in ["crates/a", "crates/store", "fuzz"]:
             with self.subTest(name):
@@ -848,6 +925,53 @@ class Tree(unittest.TestCase):
         (self.root / "x.png").write_bytes(b"\x89PNG\0 RUSTFLAGS=x")
         self.assertEqual(unsafe_policy.check(self.root, True), [])
 
+    def test_no_file_sets_build_variables_in_any_case_or_passes_cargo_a_config(self):
+        for rel, text in [
+            ("tools/b.ps1", "$env:rustflags = '-Clinker=x'\n"),
+            ("tools/b.ps1", "Set-Item -Path env:RUSTFLAGS -Value x\n"),
+            ("tools/b.cmd", "set rustflags=-Clinker=x\n"),
+            ("tools/b.cmd", "setx CC x\n"),
+            ("tools/b.py", "os.environ['rustc'] = 'x'\n"),
+            ("tools/b.py", "os.environ.setdefault('Cc', 'x')\n"),
+            ("tools/b.mjs", "process.env.cc = 'x';\n"),
+            (".github/workflows/x.yml", "    rustflags: -Clinker=x\n"),
+            (".github/workflows/x.yml", "  env: { a: 1, rustflags: -Clinker=x }\n"),
+            (".github/workflows/x.yml", "  - run: echo \"rustc=x\" >> $GITHUB_ENV\n"),
+            (".github/workflows/x.yml", "  - run: printf '%s=%s' Rustc_Wrapper w >> \"$GITHUB_ENV\"\n"),
+            (".github/workflows/x.yml", "  - run: echo cc >> $GITHUB_PATH\n"),
+            (".github/workflows/x.yml", "  - run: cargo build --config 'target.x.linker=\"y\"'\n"),
+            (".github/workflows/x.yml", "  - run: cargo +stable -Z config-include build\n"),
+            ("tools/b.sh", "cargo rustc --release -- -Clinker=x\n"),
+            ("tools/b.sh", "cargo rustc --release \\\n  -- -C link-arg=x\n"),
+            ("tools/b.ps1", "cargo rustdoc `\n  -- -L x\n"),
+            ("tools/b.sh", "cargo-zigbuild rustc -p x -- -C incremental=x\n"),
+            ("docs/soak/tools/x.py", "subprocess.run(c, env={\"RUSTFLAGS\": \"x\"})\n"),
+            ("docs/soak/tools/x.ps1", "$env:CARGO_HOME = 'x'\n"),
+            ("tools/b.sh", "export RUSTUP_HOME=x\n"),
+            ("tools/b.sh", "RUSTC_BOOTSTRAP=1 cargo build\n"),
+        ]:
+            with self.subTest(rel=rel, text=text):
+                clean_tree(self.root)
+                write(self.root, rel, text)
+                got = unsafe_policy.check(self.root, True)
+                self.assertTrue(any(f.startswith(f"{rel}:1: no file sets rustc's") for f in got), got)
+                (self.root / rel).unlink()
+        for data in [b"\x89PNG\0\n$env:RUSTFLAGS = 'x'\n", b"\0\nset CC=x\n"]:
+            with self.subTest(data=data):
+                clean_tree(self.root)
+                (self.root / "x.png").write_bytes(data)
+                got = unsafe_policy.check(self.root, True)
+                self.assertTrue(any(f.startswith("x.png:2: no file sets rustc's") for f in got), got)
+                (self.root / "x.png").unlink()
+        clean_tree(self.root)
+        write(self.root, "tools/b.ps1", "$h = $env:CARGO_HOME\nif ($env:CC -eq 'x') {}\n$t = @{ rustc = '1' }\n")
+        write(self.root, "tools/b.sh", "cargo-zigbuild rustc -p x -- -C strip=none\ncargo rustc -p x\ncargo build -- --config\n")
+        write(self.root, "web/x.json", '{"rustc": "1.80", "cc": "x"}\n')
+        write(self.root, "web/x.ts", "const RustDoc = 1;\nconst g = (env) => env.cc=> 1;\n")
+        write(self.root, ".github/workflows/x.yml", "  - run: echo \"$dir/bin\" >> \"$GITHUB_PATH\"\n")
+        write(self.root, "docs/notes.md", "$env:RUSTFLAGS = 'x'\ncargo build --config x\n")
+        self.assertEqual(unsafe_policy.check(self.root, True), [])
+
     def test_no_link_attribute_adds_a_native_library(self):
         rel = "crates/a/src/lib.rs"
         for text in [
@@ -886,13 +1010,26 @@ class Tree(unittest.TestCase):
 
     def test_a_proc_macro_crate_fails(self):
         for rel in ["crates/a", "fuzz"]:
-            for lib in ["proc-macro = true", "proc_macro = true", 'crate-type = ["proc-macro"]']:
-                with self.subTest(rel=rel, lib=lib):
-                    clean_tree(self.root)
-                    write(self.root, f"{rel}/src/lib.rs", "")
-                    path = self.root / rel / "Cargo.toml"
-                    path.write_text(path.read_text() + f"\n[lib]\n{lib}\n")
-                    self.assertFails(f"{rel}/Cargo.toml: the workspace has no proc-macro crates")
+            for lib in [
+                "proc-macro = true",
+                "proc_macro = true",
+                'crate-type = ["proc-macro"]',
+                'crate_type = ["rlib", "proc-macro"]',
+                'crate-type = "proc-macro"',
+                "crate-type = 1",
+            ]:
+                for static_only in (False, True):
+                    with self.subTest(rel=rel, lib=lib, static_only=static_only):
+                        clean_tree(self.root)
+                        write(self.root, f"{rel}/src/lib.rs", "")
+                        path = self.root / rel / "Cargo.toml"
+                        path.write_text(path.read_text() + f"\n[lib]\n{lib}\n")
+                        got = unsafe_policy.check(self.root, static_only)
+                        self.assertTrue(any(f.startswith(f"{rel}/Cargo.toml: the workspace has no proc-macro crates") for f in got), got)
+        clean_tree(self.root)
+        path = self.root / "crates/a/Cargo.toml"
+        path.write_text(path.read_text() + '\n[lib]\ncrate-type = ["rlib"]\n')
+        self.assertEqual(unsafe_policy.check(self.root, True), [])
 
     def test_every_package_is_a_member(self):
         write(self.root, "tools/evil/Cargo.toml", package("evil", "") + '\n[lib]\npath = "lib.txt"\n')
@@ -1140,7 +1277,14 @@ class Tree(unittest.TestCase):
                 clean_tree(self.root)
                 path = self.root / rel
                 path.write_text(path.read_text() + '\n[profile.dev]\nrustflags = ["-Aunsafe-code"]\n')
-                self.assertFails(f"{rel}: profile dev can't set rustflags")
+                self.assertFails(f"{rel}: profile dev can't set rustflags or incremental")
+        for extra in ['[profile.dev]\nincremental = true\n', '[profile.dev.package.x]\nincremental = true\n']:
+            with self.subTest(extra):
+                clean_tree(self.root)
+                path = self.root / "Cargo.toml"
+                path.write_text(path.read_text() + "\n" + extra)
+                got = unsafe_policy.check(self.root, True)
+                self.assertTrue(any(f.startswith("Cargo.toml: profile dev can't set rustflags or incremental") for f in got), got)
 
     def test_an_exception_crate_builds_only_files_the_check_sees(self):
         write(self.root, "crates/winfs/src/notes.md", "")
@@ -1268,10 +1412,15 @@ class Built(unittest.TestCase):
     def scanned(self) -> dict[str, str]:
         return {r: unsafe_policy._digest(self.root / r) for r in unsafe_policy.listing(self.root)["all"]}
 
-    def built(self, since: float = 0, files: dict | None = None) -> list[str]:
+    def built(self, since: float = 0, files: dict | None = None, scripts: list | None = None) -> list[str]:
         marker = self.root / "target/marker"
         files = self.scanned() if files is None else files
-        marker_data = {"target_directory": str(self.root / "target"), "packages": ["a", "bench"], "files": files}
+        marker_data = {
+            "target_directory": str(self.root / "target"),
+            "packages": ["a", "bench"],
+            "build_scripts": scripts or [],
+            "files": files,
+        }
         write(self.root, "target/marker", json.dumps(marker_data))
         os.utime(marker, (since, since))
         for crate in sorted(unsafe_policy.EXCEPTIONS):
@@ -1391,12 +1540,19 @@ class Built(unittest.TestCase):
         )
         write(self.root, "target/debug/build/dep-0123456789abcdef/output", "cargo:rustc-link-lib=z\n")
         write(self.root, "target/debug/build/a-old/output", "cargo:rustc-link-lib=z\n")
-        self.assertEqual(self.built(), [])
-        marker = json.loads((self.root / "target/marker").read_text())
-        del marker["packages"]
-        write(self.root, "target/marker", json.dumps(marker))
-        got = unsafe_policy.check_built(self.root, self.root / "target/marker")
-        self.assertTrue(any("not a marker the check before the build wrote" in f for f in got), got)
+        self.assertEqual(self.built(scripts=["a"]), [])
+        got = self.built(scripts=["a", "bench"])
+        self.assertEqual(
+            got, [f"bench: has a build script but left no output under {self.root / 'target'}. " + unsafe_policy.POLICY]
+        )
+        saved = (self.root / "target/marker").read_text()
+        for key in ["packages", "build_scripts"]:
+            with self.subTest(key):
+                marker = json.loads(saved)
+                del marker[key]
+                write(self.root, "target/marker", json.dumps(marker))
+                got = unsafe_policy.check_built(self.root, self.root / "target/marker")
+                self.assertTrue(any("not a marker the check before the build wrote" in f for f in got), got)
 
     def test_older_dep_info_is_ignored_and_each_exception_crate_must_be_built(self):
         self.dep("winfs-1", ["crates/winfs/src/lib.rs", "docs/x.md"], mtime=1000)
@@ -1429,7 +1585,10 @@ class Built(unittest.TestCase):
         with mock.patch.object(unsafe_policy, "_bytes", read_then_change):
             self.assertEqual(unsafe_policy.check(self.root), [])
         self.assertEqual(unsafe_policy.record(self.root, marker), [])
-        files = json.loads(marker.read_text())["files"]
+        saved = json.loads(marker.read_text())
+        files = saved["files"]
+        self.assertEqual(saved["build_scripts"], ["a"])
+        self.assertIn("a", saved["packages"])
         self.assertEqual(set(files), set(unsafe_policy.listing(self.root)["all"]) - {"target/rec"})
         self.assertNotEqual(files[rel], unsafe_policy._digest(self.root / rel))
         self.dep("a-1", ["crates/a/src/lib.rs"])
