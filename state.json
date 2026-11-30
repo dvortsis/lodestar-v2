@@ -11199,17 +11199,17 @@
     }
   ],
   "slots": {
-    "updated": "2026-11-30T12:51Z",
+    "updated": "2026-11-30T13:16Z",
     "items": [
       {
         "slot": 1,
         "owner": "duet",
-        "slice": "WK-13b",
+        "slice": "X-worker-facts",
         "role": "build",
         "agent": "claude",
-        "doing": "WK-13b #1243 building",
+        "doing": "X-worker-facts step 0",
         "session": "session_01MMjhnCyayjRcx3G84s6XPM",
-        "since": "2026-11-30T08:47Z"
+        "since": "2026-11-30T13:16Z"
       },
       {
         "slot": 2,
