@@ -1,4 +1,4 @@
-# X-stop-clean-polish decisions (#1232)
+# X-stop-clean-polish decisions (#1234)
 
 Follow-ups from the runner's review of #1228 (`2026-11-29-X-stop-clean-on-save-fail.md`), queued as item 3p.
 
