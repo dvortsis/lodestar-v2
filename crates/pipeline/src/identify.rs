@@ -403,7 +403,7 @@ fn read_now(
     id: i64,
     now: i64,
 ) -> Result<Option<ReadNow>, lodestar_store::Error> {
-    let Some(tree) = store.files(id)? else {
+    let Some(tree) = crate::enrich::stored_files(store, id)? else {
         return Ok(None);
     };
     let files = crate::enrich::file_infos(&tree.files, tree.encoding);

@@ -32,6 +32,7 @@ mod list_pending;
 #[cfg(test)]
 mod list_pending_tests;
 pub mod memstats;
+pub mod open;
 #[cfg(test)]
 mod pair_tests;
 mod pairs;
@@ -39,6 +40,7 @@ mod reporting;
 mod rules;
 mod saved;
 mod schema;
+mod schema_check;
 mod settings;
 pub mod snapshots;
 mod sources;
@@ -184,6 +186,16 @@ pub enum Error {
     /// shared memory (X-store-wal-nits). The store refuses to open rather
     /// than run without it.
     WalUnavailable,
+    /// A stored file list this build won't decode: over metainfo's limits
+    /// (files, depth, a path's bytes, or its totals over every file path
+    /// and symlink target), over the decompression cap, or unreadable.
+    /// Only that row's file list is refused: a reader walking many rows
+    /// skips it, and a request that needs it answers with an error.
+    FileListRefused,
+    /// The database holds a table, index, trigger or view that this
+    /// build's migrations don't define for its schema version, or lacks
+    /// one they do; says which kind. The store refuses to open it.
+    SchemaMismatch(&'static str),
 }
 
 impl fmt::Display for Error {
@@ -211,6 +223,14 @@ impl fmt::Display for Error {
             Error::WalUnavailable => write!(
                 f,
                 "the data folder can't use SQLite's WAL journal: keep it on a local disk, not a network share"
+            ),
+            Error::FileListRefused => {
+                write!(f, "a stored file list is over its limits or unreadable")
+            }
+            Error::SchemaMismatch(kind) => write!(
+                f,
+                "the database's schema isn't this build's (an unexpected or missing {kind}); \
+                 it was not opened"
             ),
         }
     }
@@ -474,6 +494,38 @@ pub(crate) fn within_path_limits(shape: &filetree::Shape) -> Result<()> {
     Ok(())
 }
 
+/// Decodes a stored file-tree blob read from this store: decompressed
+/// within [`compress::MAX_DECOMPRESSED`], its [`filetree::Shape`] read
+/// before any path is built and held to the limits metainfo puts on every
+/// list it parses (file count, path depth and length, and its totals over
+/// every file path and symlink target). Any refusal is
+/// [`Error::FileListRefused`], for that row alone.
+pub(crate) fn local_files(
+    codec: &mut BlobCodec,
+    codec_id: i64,
+    dict_id: Option<i64>,
+    data: &[u8],
+) -> Result<FileTree> {
+    let codec_id = Codec::from_id(codec_id).ok_or(Error::FileListRefused)?;
+    let raw = codec
+        .decompress(codec_id, dict_id, data)
+        .map_err(|_| Error::FileListRefused)?;
+    let limits = lodestar_metainfo::Limits::DEFAULT;
+    // Every directory lies on some file's path, so there are no more of
+    // them than the paths' components.
+    let shape = filetree::shape(&raw, limits.max_total_path_segments, limits.max_files)
+        .map_err(|_| Error::FileListRefused)?;
+    if within_path_limits(&shape).is_err()
+        || shape.link_depth > limits.max_path_depth
+        || shape.link_longest > limits.max_path_bytes as u64
+        || shape.listed_components > limits.max_total_path_segments as u64
+        || shape.listed_bytes > limits.max_total_path_bytes as u64
+    {
+        return Err(Error::FileListRefused);
+    }
+    filetree::decode(&raw).map_err(|_| Error::FileListRefused)
+}
+
 /// Held hashes or stored torrents [`Store::sweep_held_stored`] reads per
 /// transaction.
 pub const SWEEP_BATCH: usize = 2_000;
@@ -716,19 +768,21 @@ impl Store {
     /// handlers (WAL lets readers run alongside it). It can't migrate, so
     /// the schema must already be this build's.
     pub fn open_reader(path: impl AsRef<Path>, config: StoreConfig) -> Result<Store> {
-        let conn = Connection::open_with_flags(
-            path,
-            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
-        )?;
+        let conn = open::open_file(path.as_ref(), open::Access::ReadOnly, schema::BUSY_TIMEOUT)?;
         conn.pragma_update(None, "mmap_size", config.mmap_size as i64)?;
-        conn.busy_timeout(schema::BUSY_TIMEOUT)?;
         schema::check_current(&conn)?;
         Store::load(conn, config)
     }
 
-    fn init(mut conn: Connection, path: Option<&Path>, config: StoreConfig) -> Result<Store> {
+    /// The store's settings and a check of its schema
+    /// ([`open::checked`]) come before anything else reads or writes the
+    /// file; the schema is checked again once migrated.
+    fn init(conn: Connection, path: Option<&Path>, config: StoreConfig) -> Result<Store> {
+        conn.busy_timeout(schema::BUSY_TIMEOUT)?;
+        let mut conn = open::checked(conn, open::Access::ReadWrite)?;
         schema::configure(&conn, config.mmap_size)?;
         schema::migrate(&mut conn, path)?;
+        schema_check::check(&conn)?;
         let mut store = Store::load(conn, config)?;
         store.path = path.map(Path::to_path_buf);
         Ok(store)
@@ -1305,9 +1359,7 @@ impl Store {
         let Some((codec, dict_id, data)) = row else {
             return Ok(None);
         };
-        let codec = Codec::from_id(codec).ok_or(Error::Corrupt("unknown blob codec"))?;
-        let raw = self.codec.decompress(codec, dict_id, &data)?;
-        Ok(Some(filetree::decode(&raw)?))
+        Ok(Some(local_files(&mut self.codec, codec, dict_id, &data)?))
     }
 
     /// Unknown info keys, as a canonical bencode dictionary.
@@ -1718,9 +1770,15 @@ impl Store {
             })?
             .collect::<Result<_, _>>()?;
         let mut samples = Vec::with_capacity(rows.len());
+        // A blob this build won't read (unknown codec, over the cap) is no
+        // sample.
         for (codec, dict_id, data) in rows {
-            let codec = Codec::from_id(codec).ok_or(Error::Corrupt("unknown blob codec"))?;
-            samples.push(self.codec.decompress(codec, dict_id, &data)?);
+            let Some(codec) = Codec::from_id(codec) else {
+                continue;
+            };
+            if let Ok(raw) = self.codec.decompress(codec, dict_id, &data) {
+                samples.push(raw);
+            }
         }
         if samples.len() < MIN_SAMPLES {
             return Ok(None);
@@ -1768,8 +1826,14 @@ impl Store {
             last_id = last;
             let tx = self.conn.transaction()?;
             for (id, codec, dict_id, data) in rows {
-                let codec = Codec::from_id(codec).ok_or(Error::Corrupt("unknown blob codec"))?;
-                let raw = self.codec.decompress(codec, dict_id, &data)?;
+                // A blob this build won't read is left as it is: its reads
+                // refuse it ([`Error::FileListRefused`]).
+                let Some(codec) = Codec::from_id(codec) else {
+                    continue;
+                };
+                let Ok(raw) = self.codec.decompress(codec, dict_id, &data) else {
+                    continue;
+                };
                 let z = self.codec.compress(&raw)?;
                 if z.codec != codec || z.dict_id != dict_id {
                     tx.prepare_cached(
@@ -2803,6 +2867,126 @@ mod tests {
             assert_eq!(ours.has_dict(7), with_dict);
             assert!(!ours.has_dict(8));
         }
+    }
+
+    fn listed(path: Vec<Vec<u8>>, size: u64) -> lodestar_metainfo::File {
+        lodestar_metainfo::File {
+            path,
+            size,
+            attrs: lodestar_metainfo::FileAttrs::empty(),
+            symlink_target: None,
+            pieces_root: None,
+            hashes: lodestar_metainfo::FileHashes::default(),
+        }
+    }
+
+    /// A file list stored as a writer stores it, read back through the
+    /// store's own read.
+    fn read_back(files: &[lodestar_metainfo::File]) -> Result<FileTree> {
+        let raw = filetree::encode(files, lodestar_metainfo::TextEncoding::UTF8).unwrap();
+        let mut codec = BlobCodec::new(3);
+        let blob = codec.compress(&raw).unwrap();
+        local_files(&mut codec, blob.codec as i64, blob.dict_id, &blob.data)
+    }
+
+    proptest::proptest! {
+        /// Any file list within metainfo's limits reads back exactly as
+        /// it was written.
+        #[test]
+        fn a_file_list_within_its_limits_reads_back(
+            entries in proptest::collection::vec(
+                (
+                    proptest::collection::vec(
+                        proptest::collection::vec(proptest::prelude::any::<u8>(), 1..12),
+                        1..8,
+                    ),
+                    proptest::prelude::any::<u64>(),
+                ),
+                1..48,
+            )
+        ) {
+            let files: Vec<_> = entries.into_iter().map(|(p, n)| listed(p, n)).collect();
+            let tree = read_back(&files).unwrap();
+            proptest::prop_assert_eq!(tree.files, files);
+        }
+    }
+
+    /// A file list past metainfo's limits (more files, or a deeper path,
+    /// than it accepts) is refused for that row, as is a blob in a codec
+    /// this build doesn't know or one that doesn't decompress.
+    #[test]
+    fn a_file_list_past_its_limits_is_refused() {
+        let limits = lodestar_metainfo::Limits::DEFAULT;
+        let name = |i: usize| i.to_string().into_bytes();
+        let at_most: Vec<_> = (0..limits.max_files)
+            .map(|i| listed(vec![name(i)], 1))
+            .collect();
+        assert_eq!(read_back(&at_most).unwrap().files.len(), limits.max_files);
+        let mut over = at_most;
+        over.push(listed(vec![b"one more".to_vec()], 1));
+        assert!(matches!(read_back(&over), Err(Error::FileListRefused)));
+
+        let deep = |depth: usize| vec![listed((0..depth).map(name).collect(), 1)];
+        assert!(read_back(&deep(limits.max_path_depth)).is_ok());
+        assert!(matches!(
+            read_back(&deep(limits.max_path_depth + 1)),
+            Err(Error::FileListRefused)
+        ));
+
+        // At metainfo's path totals, every file under directories of its
+        // own: read back, and one component more is refused.
+        let per_file = limits.max_total_path_segments / limits.max_files;
+        let chains = |last_depth: usize| -> Vec<_> {
+            (0..limits.max_files)
+                .map(|i| {
+                    let depth = if i + 1 == limits.max_files {
+                        last_depth
+                    } else {
+                        per_file
+                    };
+                    let mut path = vec![name(i)];
+                    path.resize(depth, b"d".to_vec());
+                    listed(path, 1)
+                })
+                .collect()
+        };
+        assert!(read_back(&chains(per_file)).is_ok());
+        assert!(matches!(
+            read_back(&chains(per_file + 1)),
+            Err(Error::FileListRefused)
+        ));
+
+        // A symlink target is held to a path's own depth and length.
+        let link = |target: Vec<Vec<u8>>| {
+            let mut file = listed(vec![b"link".to_vec()], 0);
+            file.attrs = lodestar_metainfo::FileAttrs::SYMLINK;
+            file.symlink_target = Some(target);
+            vec![file]
+        };
+        let segments = |n: usize| (0..n).map(name).collect::<Vec<_>>();
+        assert!(read_back(&link(segments(limits.max_path_depth))).is_ok());
+        assert!(matches!(
+            read_back(&link(segments(limits.max_path_depth + 1))),
+            Err(Error::FileListRefused)
+        ));
+        let long = |n: usize| vec![vec![b'x'; n]];
+        assert!(read_back(&link(long(limits.max_path_bytes))).is_ok());
+        assert!(matches!(
+            read_back(&link(long(limits.max_path_bytes + 1))),
+            Err(Error::FileListRefused)
+        ));
+
+        let raw = filetree::encode(&deep(2), lodestar_metainfo::TextEncoding::UTF8).unwrap();
+        let mut codec = BlobCodec::new(3);
+        assert!(matches!(
+            local_files(&mut codec, 9, None, &raw),
+            Err(Error::FileListRefused)
+        ));
+        assert!(matches!(
+            local_files(&mut codec, Codec::Zstd as i64, None, &raw),
+            Err(Error::FileListRefused)
+        ));
+        assert!(local_files(&mut codec, Codec::Raw as i64, None, &raw).is_ok());
     }
 
     /// Writes the `remote_blob` fuzz seed for a huge directory claim (run by

@@ -15,7 +15,8 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use lodestar_store::rusqlite::{Connection, ErrorCode, OpenFlags};
+use lodestar_store::open::{Access, open_file, open_to_replace};
+use lodestar_store::rusqlite::{Connection, ErrorCode};
 
 use super::util::{Failure, Outcome, failed};
 
@@ -36,28 +37,47 @@ impl StoreLock {
     /// Locks the store at `db`, or refuses while any other process has it
     /// open.
     pub fn acquire(db: &Path) -> Outcome<StoreLock> {
+        Self::acquire_with(db, false)
+    }
+
+    /// Locks the store at `db` to replace it, as [`acquire`](Self::acquire)
+    /// does, but also when its schema isn't one this build defines: then
+    /// it's opened so that nothing it defines runs
+    /// ([`lodestar_store::open::open_to_replace`]), so a rollback can still
+    /// restore a snapshot over it.
+    pub fn acquire_to_replace(db: &Path) -> Outcome<StoreLock> {
+        Self::acquire_with(db, true)
+    }
+
+    fn acquire_with(db: &Path, replacing: bool) -> Outcome<StoreLock> {
         if !db.is_file() {
             return Err(Failure::Failed(super::util::no_store(db)));
         }
-        let conn = Connection::open_with_flags(
-            db,
-            OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-        )
-        .map_err(failed(format!("opening {}", db.display())))?;
-        conn.busy_timeout(Duration::ZERO)
-            .map_err(failed("setting the busy timeout"))?;
-        let in_use = |e: &lodestar_store::rusqlite::Error| {
-            matches!(
-                e.sqlite_error_code(),
-                Some(ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked)
-            )
-        };
         let refuse = || {
             Failure::Refused(format!(
                 "the store {} is open in another process. Stop Lodestar (and any other \
                  lodestar command) first.",
                 db.display()
             ))
+        };
+        // The store's own settings and schema check, with no wait: a store
+        // another process is writing is refused below all the same.
+        let opened = match open_file(db, Access::ReadWrite, Duration::ZERO) {
+            Err(lodestar_store::Error::SchemaMismatch(_)) if replacing => {
+                open_to_replace(db, Duration::ZERO)
+            }
+            opened => opened,
+        };
+        let conn = match opened {
+            Ok(conn) => conn,
+            Err(e) if e.is_busy() => return Err(refuse()),
+            Err(e) => return Err(Failure::Failed(format!("opening {}: {e}", db.display()))),
+        };
+        let in_use = |e: &lodestar_store::rusqlite::Error| {
+            matches!(
+                e.sqlite_error_code(),
+                Some(ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked)
+            )
         };
         let take = || -> lodestar_store::rusqlite::Result<String> {
             conn.pragma_update(None, "locking_mode", "EXCLUSIVE")?;
@@ -169,6 +189,36 @@ impl Drop for StoreLock {
 mod tests {
     use super::*;
     use lodestar_store::{Store, StoreConfig};
+
+    /// The lock's connection has the store's settings; a store whose
+    /// schema this build doesn't define is locked only to be replaced, and
+    /// then runs nothing it defines.
+    #[test]
+    fn the_lock_has_the_store_settings() {
+        use lodestar_store::open::is_hardened;
+        use lodestar_store::rusqlite::config::DbConfig;
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("lodestar.db");
+        drop(Store::open(&db, StoreConfig::default()).unwrap());
+        let lock = StoreLock::acquire(&db).unwrap();
+        assert!(is_hardened(lock.conn()).unwrap());
+        lock.release().unwrap();
+
+        Connection::open(&db)
+            .unwrap()
+            .execute_batch("CREATE VIEW extra_view AS SELECT 1")
+            .unwrap();
+        assert!(matches!(StoreLock::acquire(&db), Err(Failure::Failed(_))));
+        let lock = StoreLock::acquire_to_replace(&db).unwrap();
+        assert!(is_hardened(lock.conn()).unwrap());
+        assert!(
+            !lock
+                .conn()
+                .db_config(DbConfig::SQLITE_DBCONFIG_ENABLE_VIEW)
+                .unwrap()
+        );
+        lock.release().unwrap();
+    }
 
     #[test]
     fn excludes_open_stores_and_blocks_new_ones() {

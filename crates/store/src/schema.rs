@@ -1215,8 +1215,10 @@ pub(crate) fn migrate(conn: &mut Connection, path: Option<&Path>) -> Result<()> 
 }
 
 /// Applies [`V12_REPAIR`] to a store with V12's pre-release journal (no
-/// `at` column); does nothing otherwise.
-fn repair_v12(conn: &mut Connection) -> Result<()> {
+/// `at` column); does nothing otherwise. [`crate::schema_check::verify`]
+/// runs it, once the rest of the schema has matched, before a store is
+/// migrated.
+pub(crate) fn repair_v12(conn: &mut Connection) -> Result<()> {
     let tx = crate::begin_write(conn)?;
     let has = |column: &str| -> rusqlite::Result<bool> {
         tx.query_row(
@@ -1276,6 +1278,13 @@ pub const PACKS_DEFAULTS_KEY: &str = "packs.defaults";
 /// it, and an existing store never gains it.
 const CREATED: &str = "INSERT OR IGNORE INTO settings (key, value) VALUES ('packs.fresh', '1');";
 
+/// Applies `migrations` (a prefix of [`MIGRATIONS`]) to `conn`, through
+/// the same code that migrates a store, with no snapshot: how
+/// [`crate::schema_check`] builds the schema each version defines.
+pub(crate) fn migrate_to(conn: &mut Connection, migrations: &[(i64, &str)]) -> Result<()> {
+    migrate_creating(conn, None, migrations, None)
+}
+
 #[cfg(test)]
 fn migrate_with(
     conn: &mut Connection,
@@ -1330,8 +1339,7 @@ fn migrate_creating(
     if current > 0
         && let Some(path) = path
     {
-        let reader = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-        reader.busy_timeout(BUSY_TIMEOUT)?;
+        let reader = crate::open::open_beside(path, BUSY_TIMEOUT)?;
         take_snapshot(&reader, path, current + 1)?;
     }
     let mut first = current == 0;

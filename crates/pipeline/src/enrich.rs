@@ -20,6 +20,23 @@ pub use lodestar_filter::reclassify::enrich_corrected;
 
 pub use lodestar_classify::file_infos;
 
+/// A torrent's stored file list for a reader that walks many torrents:
+/// one the store refuses ([`lodestar_store::Error::FileListRefused`]) reads
+/// as none, with one warning naming the torrent, so the walk carries on.
+/// Any other error is returned.
+pub fn stored_files(
+    store: &mut Store,
+    id: i64,
+) -> Result<Option<lodestar_store::FileTree>, lodestar_store::Error> {
+    match store.files(id) {
+        Err(lodestar_store::Error::FileListRefused) => {
+            lodestar_log::log_event!(crate::log_events::FILE_LIST_REFUSED, torrent_id = id as u64);
+            Ok(None)
+        }
+        read => read,
+    }
+}
+
 /// The enrichment of a torrent with this name and file list.
 pub fn enrich(name: &str, files: &[File], encoding: TextEncoding) -> Enriched {
     enrich_infos(name, &file_infos(files, encoding)).0
@@ -138,7 +155,7 @@ fn enrich_ids(
     let mut batch = Vec::with_capacity(ids.len());
     let mut refilings = Vec::new();
     for &id in ids {
-        if let (Some(row), Some(tree)) = (store.torrent_any(id)?, store.files(id)?) {
+        if let (Some(row), Some(tree)) = (store.torrent_any(id)?, stored_files(store, id)?) {
             let own = store.correction(id)?.map(correction).unwrap_or_default();
             // An always-adult source among its finders: Is adult, unless
             // your own correction says otherwise.
@@ -380,7 +397,7 @@ pub fn apply_matches(
         if batch.iter().any(|(b, _)| *b == id) || deferred.contains(&id) {
             continue;
         }
-        let (Some(row), Some(tree)) = (store.torrent_any(id)?, store.files(id)?) else {
+        let (Some(row), Some(tree)) = (store.torrent_any(id)?, stored_files(store, id)?) else {
             continue;
         };
         if store.content_type(id)? != Some(ContentType::Adult.code()) {
@@ -640,6 +657,54 @@ mod tests {
     /// the row stays marked. With the reads swapped it would be classified
     /// under the old rules and written under the new generation, clearing
     /// the mark.
+    /// A file list the store refuses reads as none for a walking reader,
+    /// so the walk carries on; a readable one reads as it is.
+    #[test]
+    fn a_refused_file_list_is_skipped() {
+        use lodestar_bencode::{OwnedValue, to_vec};
+        use lodestar_store::{NewTorrent, StoreConfig};
+        let mut store = Store::open_in_memory(StoreConfig::default()).unwrap();
+        let dht = store.register_source("dht", "1", 0).unwrap();
+        let mut ids = Vec::new();
+        for name in ["first.mkv", "second.mkv"] {
+            let raw = to_vec(&OwnedValue::Dict(
+                [
+                    (b"length".to_vec(), OwnedValue::Int(1 << 20)),
+                    (b"name".to_vec(), OwnedValue::from(name)),
+                    (b"piece length".to_vec(), OwnedValue::Int(1 << 20)),
+                    (b"pieces".to_vec(), OwnedValue::Bytes(vec![0; 20])),
+                ]
+                .into_iter()
+                .collect(),
+            ));
+            let info = lodestar_metainfo::Info::parse(&raw).unwrap();
+            let new = NewTorrent {
+                info: &info,
+                raw_info: None,
+                discovered_at: 0,
+                metadata_at: 0,
+                extra_flags: 0,
+                source: dht,
+            };
+            ids.push(store.insert(&[new]).unwrap()[0].id());
+        }
+        // A codec this build doesn't know: the store refuses the row.
+        store
+            .connection()
+            .execute(
+                "UPDATE torrent_files SET codec = 250 WHERE torrent_id = ?1",
+                [ids[0]],
+            )
+            .unwrap();
+        assert!(matches!(
+            store.files(ids[0]),
+            Err(lodestar_store::Error::FileListRefused)
+        ));
+        assert!(stored_files(&mut store, ids[0]).unwrap().is_none());
+        let tree = stored_files(&mut store, ids[1]).unwrap().unwrap();
+        assert_eq!(tree.files[0].path, vec![b"second.mkv".to_vec()]);
+    }
+
     #[test]
     fn a_rules_change_between_the_reads_is_not_written_over() {
         use lodestar_bencode::{OwnedValue, to_vec};

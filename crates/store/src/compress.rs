@@ -11,7 +11,7 @@ use std::collections::HashMap;
 use std::io::{self, Read};
 
 use zstd::bulk::{Compressor, Decompressor};
-use zstd::zstd_safe::CParameter;
+use zstd::zstd_safe::{CParameter, DParameter};
 
 /// How a blob is stored (the `codec` column).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -40,8 +40,17 @@ pub struct Compressed {
     pub data: Vec<u8>,
 }
 
-/// Decompressed blobs larger than this are treated as corrupt.
-pub const MAX_DECOMPRESSED: usize = 1 << 30;
+/// Decompressed blobs larger than this are refused, on every read from
+/// the store. It holds the largest file list metainfo's limits allow: its
+/// names are within the 32 MiB of paths metainfo allows, and each of at
+/// most 200,000 files adds its size, attributes and hashes. zstd sizes its
+/// buffer from the frame's recorded size, so a blob that records more than
+/// this is refused before anything is allocated.
+pub const MAX_DECOMPRESSED: usize = 64 << 20;
+
+/// The largest window a stored frame may ask for (log2): what
+/// [`MAX_DECOMPRESSED`] bytes need.
+const MAX_WINDOW_LOG: u32 = usize::BITS - (MAX_DECOMPRESSED - 1).leading_zeros();
 
 /// Compression contexts plus every known dictionary. One per connection;
 /// contexts are reused across calls because building one (especially at
@@ -138,6 +147,8 @@ impl BlobCodec {
         })
     }
 
+    /// A stored blob's bytes, refusing one over [`MAX_DECOMPRESSED`] or
+    /// whose frame asks for a wider window than that needs.
     pub fn decompress(
         &mut self,
         codec: Codec,
@@ -145,10 +156,14 @@ impl BlobCodec {
         data: &[u8],
     ) -> io::Result<Vec<u8>> {
         match codec {
+            Codec::Raw if data.len() > MAX_DECOMPRESSED => Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "blob over its cap",
+            )),
             Codec::Raw => Ok(data.to_vec()),
             Codec::Zstd => {
                 if !self.decompressors.contains_key(&dict_id) {
-                    let d = match dict_id {
+                    let mut d = match dict_id {
                         Some(id) => {
                             let dict = self.dicts.get(&id).ok_or_else(|| {
                                 io::Error::new(
@@ -160,6 +175,7 @@ impl BlobCodec {
                         }
                         None => Decompressor::new()?,
                     };
+                    d.set_parameter(DParameter::WindowLogMax(MAX_WINDOW_LOG))?;
                     self.decompressors.insert(dict_id, d);
                 }
                 self.decompressors
@@ -295,6 +311,23 @@ mod tests {
             c.decompress(Codec::Zstd, None, b"definitely not zstd")
                 .is_err()
         );
+    }
+
+    /// A blob is read only within [`MAX_DECOMPRESSED`]: one exactly at the
+    /// cap reads back, one a byte over it doesn't, whatever its codec.
+    #[test]
+    fn a_decompress_stays_within_its_cap() {
+        let mut codec = BlobCodec::new(1);
+        let at = vec![7u8; MAX_DECOMPRESSED];
+        let over = vec![7u8; MAX_DECOMPRESSED + 1];
+        let z = |raw: &[u8]| zstd::bulk::compress(raw, 1).unwrap();
+        assert_eq!(
+            codec.decompress(Codec::Zstd, None, &z(&at)).unwrap().len(),
+            MAX_DECOMPRESSED
+        );
+        assert!(codec.decompress(Codec::Zstd, None, &z(&over)).is_err());
+        assert!(codec.decompress(Codec::Raw, None, &at).is_ok());
+        assert!(codec.decompress(Codec::Raw, None, &over).is_err());
     }
 
     /// A zstd bomb (a few KiB that would expand to 1 GiB) is refused at the
