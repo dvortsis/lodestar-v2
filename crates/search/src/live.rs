@@ -894,6 +894,123 @@ mod tests {
         assert!(format!("{hook:?}").contains("extra: 1"));
     }
 
+    /// Waits until `done`, failing past a deadline far beyond what it
+    /// takes on the slowest runner.
+    fn until(what: &str, mut done: impl FnMut() -> bool) {
+        let start = Instant::now();
+        while !done() {
+            assert!(start.elapsed() < STALL, "{what}: never got there");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// Whether both indexes' latest commits have replayed the store's
+    /// `reindex_log` up to `head`.
+    fn replayed_to(index: &SearchIndex, head: i64) -> bool {
+        let tag = format!(";reindex:{head};");
+        [index.raw().0, index.raw_files().0].iter().all(|i| {
+            i.load_metas()
+                .unwrap()
+                .payload
+                .is_some_and(|p| p.contains(&tag))
+        })
+    }
+
+    #[test]
+    fn the_indexer_recovers_by_itself_once_a_full_disk_has_space() {
+        recovers_from_a_full_disk(false);
+    }
+
+    #[test]
+    fn a_restart_after_a_full_disk_recovers_with_no_reindex() {
+        recovers_from_a_full_disk(true);
+    }
+
+    /// X-index-enospc-recover: the disk fills while re-indexes are
+    /// pending, so every commit fails writing its delete files. Once there
+    /// is space again the indexer recovers by itself, in place or after a
+    /// restart: each replacement lands once, nothing is counted twice,
+    /// nothing a cut-short commit left stays behind, and it stops cleanly.
+    fn recovers_from_a_full_disk(restart: bool) {
+        const N: usize = 20;
+        let tmp = tempfile::tempdir().unwrap();
+        let db = tmp.path().join("s.db");
+        let dir = tmp.path().join("index");
+        let mut writer = Store::open(&db, StoreConfig::default()).unwrap();
+        add_all(
+            &mut writer,
+            &(0..N).map(|i| format!("Full.{i}")).collect::<Vec<_>>(),
+        );
+        let full = Arc::new(AtomicBool::new(false));
+        let fault = {
+            let full = full.clone();
+            crate::retry_dir::DeleteFault(Arc::new(move |p: &std::path::Path| {
+                full.load(Ordering::SeqCst) && p.extension().is_some_and(|e| e == "del")
+            }))
+        };
+        let index = SearchIndex::open_with_write_fault(&dir, fault).unwrap();
+        let (hook, seen) = collecting();
+        let reader = Store::open_reader(&db, StoreConfig::default()).unwrap();
+        let live = LiveIndexer::spawn_with_stats(
+            index.clone(),
+            reader,
+            quick(),
+            Arc::default(),
+            hook.clone(),
+        )
+        .unwrap();
+        let stats = live.stats();
+        wait_for(&stats, live.thread.as_ref(), 0, &seen, N as u64);
+
+        // The disk fills, then new enrichment re-indexes every torrent.
+        full.store(true, Ordering::SeqCst);
+        enrich_all(&mut writer);
+        let head = writer.reindex_head().unwrap();
+        until("commits failing on the full disk", || {
+            stats.errors.load(Ordering::Relaxed) >= 3
+        });
+
+        let (index, live, errors, indexed_before) = if restart {
+            assert!(live.stop().is_err(), "the last commit failed");
+            full.store(false, Ordering::SeqCst);
+            drop(index);
+            let index = SearchIndex::open(&dir).unwrap();
+            let reader = Store::open_reader(&db, StoreConfig::default()).unwrap();
+            let live =
+                LiveIndexer::spawn_with_stats(index.clone(), reader, quick(), Arc::default(), hook)
+                    .unwrap();
+            (index, live, 0, stats.indexed.load(Ordering::Relaxed))
+        } else {
+            full.store(false, Ordering::SeqCst);
+            // A commit already under way may fail once more.
+            (index, live, stats.errors.load(Ordering::Relaxed) + 1, 0)
+        };
+        let stats = live.stats();
+        let indexed = || indexed_before + stats.indexed.load(Ordering::Relaxed);
+        eventually(
+            &stats,
+            live.thread.as_ref(),
+            errors,
+            "the re-indexes committed",
+            || replayed_to(&index, head) && indexed() >= 2 * N as u64,
+        );
+        live.stop().unwrap();
+
+        assert_eq!(index.num_docs(), N as u64, "each torrent once");
+        assert_eq!(index.raw_files().1.searcher().num_docs(), N as u64);
+        let reported: u64 = seen.lock().unwrap().iter().map(|c| c.docs_added).sum();
+        assert_eq!(reported, N as u64, "reported once");
+        // Each torrent added once and replaced once, whatever the retries.
+        assert_eq!(indexed(), 2 * N as u64, "counted once");
+        for (i, root) in [
+            (index.raw().0, dir.clone()),
+            (index.raw_files().0, dir.join("files")),
+        ] {
+            let left = crate::unfinished::unfinished_deletes(i, &root);
+            assert!(left.is_empty(), "{left:?}");
+        }
+    }
+
     #[test]
     fn a_commit_that_fails_is_retried_and_nothing_is_skipped_or_counted_twice() {
         recovers_from_a_failed_commit(false);

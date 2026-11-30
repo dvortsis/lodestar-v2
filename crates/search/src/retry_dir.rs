@@ -47,6 +47,9 @@ pub(crate) struct Retrying<D> {
     /// Test-only: deletes this says fail (PK-win-soak-ci).
     #[cfg(test)]
     fault: Option<DeleteFault>,
+    /// Test-only: writes this says fail, as on a full disk.
+    #[cfg(test)]
+    write_fault: Option<DeleteFault>,
 }
 
 impl<D> Retrying<D> {
@@ -56,7 +59,17 @@ impl<D> Retrying<D> {
             transient: sharing_conflict,
             #[cfg(test)]
             fault: None,
+            #[cfg(test)]
+            write_fault: None,
         }
+    }
+
+    /// Test-only: each new file `fault` returns true for is created and
+    /// then fails with `StorageFull`, as a write does once the disk fills.
+    #[cfg(test)]
+    pub(crate) fn with_write_fault(mut self, fault: DeleteFault) -> Retrying<D> {
+        self.write_fault = Some(fault);
+        self
     }
 
     /// Test-only: fails each delete `fault` returns true for, as Windows
@@ -131,6 +144,14 @@ impl<D: Directory + Clone> Directory for Retrying<D> {
     }
 
     fn open_write(&self, path: &Path) -> Result<WritePtr, OpenWriteError> {
+        #[cfg(test)]
+        if self.write_fault.as_ref().is_some_and(|f| (f.0)(path)) {
+            drop(self.inner.open_write(path)?);
+            return Err(OpenWriteError::wrap_io_error(
+                io::Error::from(io::ErrorKind::StorageFull),
+                path.to_path_buf(),
+            ));
+        }
         self.inner.open_write(path)
     }
 
