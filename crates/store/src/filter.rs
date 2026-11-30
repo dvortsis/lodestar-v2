@@ -407,16 +407,19 @@ impl Store {
         id: i64,
         bound: &FilesBound,
     ) -> Result<Option<crate::FileTree>> {
-        // Its size first, so a blob past the bound is never read.
-        let size: Option<i64> = self
+        // Its type and size first, so a blob past the bound is never read.
+        let size: Option<(bool, i64)> = self
             .conn
-            .prepare_cached("SELECT length(data) FROM torrent_files WHERE torrent_id = ?1")?
-            .query_row([id], |r| r.get(0))
+            .prepare_cached(
+                "SELECT typeof(data) = 'blob', length(data) FROM torrent_files
+                 WHERE torrent_id = ?1",
+            )?
+            .query_row([id], |r| Ok((r.get(0)?, r.get(1)?)))
             .optional()?;
-        let Some(size) = size else {
+        let Some((blob, size)) = size else {
             return Ok(None);
         };
-        if usize::try_from(size).map_or(true, |n| n > bound.raw_bytes) {
+        if !blob || usize::try_from(size).map_or(true, |n| n > bound.raw_bytes) {
             return Err(Error::Corrupt("file list over the bound"));
         }
         let (codec, dict_id, data): (i64, Option<i64>, Vec<u8>) = self
@@ -2103,6 +2106,16 @@ mod tests {
             )
             .is_err()
         );
+        // The store's own read refuses a list stored past what the largest
+        // allowed list needs.
+        s.conn
+            .execute(
+                "UPDATE torrent_files SET codec = 1, dict_id = NULL, data = zeroblob(?2)
+                 WHERE torrent_id = ?1",
+                params![id, crate::compress::MAX_STORED as i64 + 1],
+            )
+            .unwrap();
+        assert!(matches!(s.files(id), Err(Error::FileListRefused)));
     }
 
     #[test]

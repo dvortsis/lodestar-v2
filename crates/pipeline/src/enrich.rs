@@ -651,12 +651,6 @@ mod tests {
             const { std::cell::RefCell::new(None) };
     }
 
-    /// A rules change that lands between `apply_matches`'s two reads, in
-    /// the API's order (the live rules, then the generation and the mark),
-    /// isn't written over: the match is classified under the new rules, so
-    /// the row stays marked. With the reads swapped it would be classified
-    /// under the old rules and written under the new generation, clearing
-    /// the mark.
     /// A file list the store refuses reads as none for a walking reader,
     /// so the walk carries on; a readable one reads as it is.
     #[test]
@@ -705,6 +699,12 @@ mod tests {
         assert_eq!(tree.files[0].path, vec![b"second.mkv".to_vec()]);
     }
 
+    /// A rules change that lands between `apply_matches`'s two reads, in
+    /// the API's order (the live rules, then the generation and the mark),
+    /// isn't written over: the match is classified under the new rules, so
+    /// the row stays marked. With the reads swapped it would be classified
+    /// under the old rules and written under the new generation, clearing
+    /// the mark.
     #[test]
     fn a_rules_change_between_the_reads_is_not_written_over() {
         use lodestar_bencode::{OwnedValue, to_vec};

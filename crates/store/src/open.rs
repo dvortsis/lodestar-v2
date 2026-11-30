@@ -8,6 +8,9 @@
 //! - **Untrusted schema** (`trusted_schema = OFF`, and the matching
 //!   `SQLITE_DBCONFIG_TRUSTED_SCHEMA`): triggers, views and schema
 //!   expressions may only call functions SQLite marks harmless.
+//! - **No double-quoted strings** (`SQLITE_DBCONFIG_DQS_DDL` and
+//!   `SQLITE_DBCONFIG_DQS_DML` off): outside SQLite's own schema load, a
+//!   double-quoted word is a name, as standard SQL has it.
 //! - **Secure delete** (`secure_delete = ON`): a deleted row is zeroed,
 //!   not left in free pages or a rollback journal, so a copy of the data
 //!   folder (which also holds the seal key) doesn't yield it (owner,
@@ -114,6 +117,8 @@ pub fn harden(conn: &Connection) -> Result<()> {
     conn.set_db_config(DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true)?;
     conn.set_db_config(DbConfig::SQLITE_DBCONFIG_TRUSTED_SCHEMA, false)?;
     conn.pragma_update(None, "trusted_schema", false)?;
+    conn.set_db_config(DbConfig::SQLITE_DBCONFIG_DQS_DDL, false)?;
+    conn.set_db_config(DbConfig::SQLITE_DBCONFIG_DQS_DML, false)?;
     conn.pragma_update(None, "secure_delete", true)?;
     Ok(())
 }
@@ -124,9 +129,11 @@ pub fn is_hardened(conn: &Connection) -> Result<bool> {
     let defensive = conn.db_config(DbConfig::SQLITE_DBCONFIG_DEFENSIVE)?;
     let trusted = conn.db_config(DbConfig::SQLITE_DBCONFIG_TRUSTED_SCHEMA)?;
     let pragma_trusted: bool = conn.pragma_query_value(None, "trusted_schema", |r| r.get(0))?;
+    let dqs = conn.db_config(DbConfig::SQLITE_DBCONFIG_DQS_DDL)?
+        || conn.db_config(DbConfig::SQLITE_DBCONFIG_DQS_DML)?;
     // 1 is on; 2 is "fast", which zeroes too but may leave a journal copy.
     let secure: i64 = conn.pragma_query_value(None, "secure_delete", |r| r.get(0))?;
-    Ok(defensive && !trusted && !pragma_trusted && secure == 1)
+    Ok(defensive && !trusted && !pragma_trusted && !dqs && secure == 1)
 }
 
 #[cfg(test)]

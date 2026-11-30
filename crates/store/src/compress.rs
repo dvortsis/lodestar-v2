@@ -48,6 +48,11 @@ pub struct Compressed {
 /// this is refused before anything is allocated.
 pub const MAX_DECOMPRESSED: usize = 64 << 20;
 
+/// Stored blobs larger than this are refused before they're decompressed:
+/// no codec stores [`MAX_DECOMPRESSED`] bytes in more (zstd's worst case adds
+/// well under 1/128 of the input, plus a fixed header).
+pub const MAX_STORED: usize = MAX_DECOMPRESSED + (MAX_DECOMPRESSED >> 7) + (64 << 10);
+
 /// The largest window a stored frame may ask for (log2): what
 /// [`MAX_DECOMPRESSED`] bytes need.
 const MAX_WINDOW_LOG: u32 = usize::BITS - (MAX_DECOMPRESSED - 1).leading_zeros();
@@ -147,8 +152,9 @@ impl BlobCodec {
         })
     }
 
-    /// A stored blob's bytes, refusing one over [`MAX_DECOMPRESSED`] or
-    /// whose frame asks for a wider window than that needs.
+    /// A stored blob's bytes, refusing one stored in more than
+    /// [`MAX_STORED`], one over [`MAX_DECOMPRESSED`], or one whose frame
+    /// asks for a wider window than that needs.
     pub fn decompress(
         &mut self,
         codec: Codec,
@@ -161,6 +167,10 @@ impl BlobCodec {
                 "blob over its cap",
             )),
             Codec::Raw => Ok(data.to_vec()),
+            Codec::Zstd if data.len() > MAX_STORED => Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "blob over its cap",
+            )),
             Codec::Zstd => {
                 if !self.decompressors.contains_key(&dict_id) {
                     let mut d = match dict_id {
@@ -314,7 +324,8 @@ mod tests {
     }
 
     /// A blob is read only within [`MAX_DECOMPRESSED`]: one exactly at the
-    /// cap reads back, one a byte over it doesn't, whatever its codec.
+    /// cap reads back, one a byte over it doesn't, whatever its codec; and
+    /// a zstd blob stored in more than [`MAX_STORED`] isn't decoded.
     #[test]
     fn a_decompress_stays_within_its_cap() {
         let mut codec = BlobCodec::new(1);
@@ -328,6 +339,10 @@ mod tests {
         assert!(codec.decompress(Codec::Zstd, None, &z(&over)).is_err());
         assert!(codec.decompress(Codec::Raw, None, &at).is_ok());
         assert!(codec.decompress(Codec::Raw, None, &over).is_err());
+        // A zstd blob stored in more than the cap needs isn't decoded.
+        let stored = vec![0u8; MAX_STORED + 1];
+        let refused = codec.decompress(Codec::Zstd, None, &stored).unwrap_err();
+        assert_eq!(refused.to_string(), "blob over its cap");
     }
 
     /// A zstd bomb (a few KiB that would expand to 1 GiB) is refused at the

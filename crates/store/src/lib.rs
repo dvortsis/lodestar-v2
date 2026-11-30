@@ -1344,7 +1344,24 @@ impl Store {
         Ok(Some(row))
     }
 
+    /// Stored torrent `id`'s file list, read as [`local_files`] reads every
+    /// stored list; a list it refuses is [`Error::FileListRefused`].
     pub fn files(&mut self, id: i64) -> Result<Option<FileTree>> {
+        // Its type and size first, so a blob past the cap is never read.
+        let size: Option<(bool, i64)> = self
+            .conn
+            .prepare_cached(
+                "SELECT typeof(data) = 'blob', length(data) FROM torrent_files
+                 WHERE torrent_id = ?1",
+            )?
+            .query_row([id], |r| Ok((r.get(0)?, r.get(1)?)))
+            .optional()?;
+        let Some((blob, size)) = size else {
+            return Ok(None);
+        };
+        if !blob || usize::try_from(size).map_or(true, |n| n > compress::MAX_STORED) {
+            return Err(Error::FileListRefused);
+        }
         let row = self
             .conn
             .prepare_cached("SELECT codec, dict_id, data FROM torrent_files WHERE torrent_id = ?1")?
