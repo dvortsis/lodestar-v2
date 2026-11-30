@@ -618,10 +618,14 @@ struct Actor {
     /// ([`super::PEER_REQUEST_CAPACITY`]), or the start preset's count with `dht.preset_slots` on (CR-1c).
     /// Fixed for the run.
     peer_slots: usize,
-    /// The nodes the state file held at the start, saved again if this
-    /// run heard from no node (X-stop-source-timeout): an offline run
-    /// mustn't replace them with an empty table.
+    /// The nodes the state file held at the start, saved again for an
+    /// address family this run heard no answer on (X-stop-source-timeout):
+    /// an offline run mustn't replace them with an empty table.
     saved_nodes: Vec<NodeInfo>,
+    /// Per family (as `families`): whether any query of this run was
+    /// answered on it. Set once, never cleared, so a table rebuilt or
+    /// emptied later (a BEP 42 re-id) is still this run's to save.
+    heard: Vec<bool>,
 }
 
 pub(crate) async fn run(
@@ -635,13 +639,21 @@ pub(crate) async fn run(
 ) -> Result<(), StateError> {
     let lookup: Arc<LookupFn> = Arc::new(system_lookup);
     run_with(
-        cfg, sockets, rng, stats, commands, shutdown, harvest, lookup,
+        cfg,
+        sockets,
+        rng,
+        stats,
+        commands,
+        shutdown,
+        harvest,
+        lookup,
+        LOOKUP_TIMEOUT,
     )
     .await
 }
 
-/// [`run`] with the name lookup given, so a test can stand in for a
-/// resolver that never answers.
+/// [`run`] with the name lookup and its timeout given, so a test can
+/// stand in for a resolver that never answers.
 #[allow(clippy::too_many_arguments)]
 async fn run_with(
     cfg: Config,
@@ -652,6 +664,7 @@ async fn run_with(
     mut shutdown: watch::Receiver<bool>,
     harvest: Option<mpsc::Sender<Harvest>>,
     lookup: Arc<LookupFn>,
+    lookup_timeout: Duration,
 ) -> Result<(), StateError> {
     let now = Instant::now();
     let saved = match &cfg.state_path {
@@ -669,7 +682,7 @@ async fn run_with(
         None => tokio::select! {
             biased;
             () = stopped(&mut shutdown) => None,
-            found = resolve(&cfg.bootstrap, &lookup, LOOKUP_TIMEOUT) => Some(found),
+            found = resolve(&cfg.bootstrap, &lookup, lookup_timeout) => Some(found),
         },
         Some(_) => Some(literal_bootstrap(&cfg.bootstrap)),
     };
@@ -936,8 +949,9 @@ async fn stopped(shutdown: &mut watch::Receiver<bool>) {
 /// name. A plain thread, not tokio's blocking pool: the system resolver
 /// can't be cancelled, and the runtime's shutdown waits for a blocking
 /// task still in it. A lookup past the timeout ends on its own, its
-/// answer unread, or with the process. One thread per name, at most
-/// four with the default list.
+/// answer unread, or with the process. One thread per configured
+/// bootstrap name, per start: four with the default list, but the count
+/// is the list's, not a cap.
 async fn resolve(hosts: &[String], lookup: &Arc<LookupFn>, timeout: Duration) -> Vec<SocketAddr> {
     // An address given as an IP and port needs no lookup: it's taken in
     // place, on no thread and with no wait, so a run under paused time
@@ -1091,6 +1105,7 @@ impl Actor {
             shard,
             peer_slots: cfg.peer_slots(),
             saved_nodes: saved.map(|s| s.nodes.clone()).unwrap_or_default(),
+            heard: vec![false; family_count],
             proof: Proof::new(
                 cfg.state_path.as_deref(),
                 cfg.restart.as_ref(),
@@ -1969,6 +1984,10 @@ impl Actor {
         // Matched to a query still awaiting it, from the address asked: the
         // query resolves here, once; `maintain` counts the rest as timeouts.
         Stats::inc(&self.stats.answered);
+        // This family is online: its table, not the saved nodes, is saved.
+        if let Some(heard) = self.heard.get_mut(family) {
+            *heard = true;
+        }
         self.stats
             .outstanding
             .store(self.pending.len() as u64, Ordering::Relaxed);
@@ -3513,18 +3532,30 @@ impl Actor {
 
     fn state(&self) -> State {
         let now = self.now_secs();
-        let entries = || self.families.iter().flat_map(|f| f.table.entries());
-        // A run that heard from no node (offline, or stopped before its
-        // bootstrap) keeps the nodes it started with (X-stop-source-timeout).
-        let heard = entries().any(|e| e.last_response.is_some());
-        let nodes = if heard {
-            entries()
-                .filter(|e| e.status(now) != Status::Bad && e.last_response.is_some())
-                .map(|e| e.info)
-                .collect()
-        } else {
-            self.saved_nodes.clone()
-        };
+        // A family that heard no answer this run (offline, or stopped before
+        // its bootstrap) keeps the saved nodes of its family
+        // (X-stop-source-timeout). One that did saves its own table, even if
+        // that table has since emptied.
+        let nodes = self
+            .families
+            .iter()
+            .zip(&self.heard)
+            .flat_map(|(f, &heard)| -> Vec<NodeInfo> {
+                if heard {
+                    f.table
+                        .entries()
+                        .filter(|e| e.status(now) != Status::Bad && e.last_response.is_some())
+                        .map(|e| e.info)
+                        .collect()
+                } else {
+                    self.saved_nodes
+                        .iter()
+                        .filter(|n| lodestar_network_policy::normalize(n.addr).is_ipv6() == f.ipv6)
+                        .copied()
+                        .collect()
+                }
+            })
+            .collect();
         State {
             ids: self.ids.clone(),
             external_ip: self.external.current,
@@ -5682,6 +5713,9 @@ mod stop_tests {
     use super::tests::{UNBOUND, unbound};
     use super::*;
 
+    /// A started run's task.
+    type Run = tokio::task::JoinHandle<Result<(), StateError>>;
+
     /// A fresh directory for one test's state file.
     fn dir(name: &str) -> std::path::PathBuf {
         let dir = std::env::temp_dir().join(format!("lodestar-{name}-{}", std::process::id()));
@@ -5703,26 +5737,24 @@ mod stop_tests {
     }
 
     /// Starts the actor on a loopback socket with `lookup` for its names
-    /// and the state at `path`; returns its task, its stop and its stats.
-    fn start(
-        path: &std::path::Path,
+    /// (answered within `lookup_timeout`), `bootstrap` for its routers and
+    /// the state at `path`; returns its task, its stop and its stats.
+    fn start_with(
+        path: Option<&std::path::Path>,
+        bootstrap: Vec<String>,
         lookup: Arc<LookupFn>,
-    ) -> (
-        tokio::task::JoinHandle<Result<(), StateError>>,
-        watch::Sender<bool>,
-        Arc<Stats>,
-    ) {
+        lookup_timeout: Duration,
+    ) -> (Run, watch::Sender<bool>, Arc<Stats>, SocketAddr) {
         let cfg = Config {
             bind: vec![SocketAddr::from(([127, 0, 0, 1], 0))],
-            bootstrap: ["a.invalid:1", "b.invalid:2", "c.invalid:3", "d.invalid:4"]
-                .map(String::from)
-                .to_vec(),
-            state_path: Some(path.to_path_buf()),
+            bootstrap,
+            state_path: path.map(std::path::Path::to_path_buf),
             // The routers and the saved node are on loopback.
             allow_private: true,
             ..Config::default()
         };
         let (recv, send) = super::super::bind(cfg.bind[0], None).unwrap();
+        let addr = recv.local_addr().unwrap();
         let sockets = vec![(RecvSocket::Udp(recv), SendSocket::Udp(send))];
         let stats = Arc::new(Stats::default());
         let (_commands, command_rx) = mpsc::channel(8);
@@ -5737,7 +5769,24 @@ mod stop_tests {
             stop_rx,
             None,
             lookup,
+            lookup_timeout,
         ));
+        (task, stop, stats, addr)
+    }
+
+    /// [`start_with`] with four names to look up and the state at `path`.
+    fn start(
+        path: &std::path::Path,
+        lookup: Arc<LookupFn>,
+        lookup_timeout: Duration,
+    ) -> (Run, watch::Sender<bool>, Arc<Stats>) {
+        let names = ["a.invalid:1", "b.invalid:2", "c.invalid:3", "d.invalid:4"];
+        let (task, stop, stats, _) = start_with(
+            Some(path),
+            names.map(String::from).to_vec(),
+            lookup,
+            lookup_timeout,
+        );
         (task, stop, stats)
     }
 
@@ -5768,20 +5817,18 @@ mod stop_tests {
                 Err(std::io::Error::other("no network"))
             }
         });
-        let (task, stop, _) = start(&path, lookup);
+        // A lookup timeout far past the 10 s the stop gets: a stop that
+        // waited for the lookups wouldn't end in time.
+        let (task, stop, _) = start(&path, lookup, Duration::from_secs(60));
         until("the names are looked up", || {
             asked.load(Ordering::SeqCst) > 0
         })
         .await;
-        let asked_at = std::time::Instant::now();
         stop.send(true).unwrap();
         let ended = tokio::time::timeout(Duration::from_secs(10), task)
             .await
-            .expect("the run ends at the stop");
+            .expect("the run ends at the stop, not after its lookups");
         ended.unwrap().unwrap();
-        // Well before a lookup could time out: the stop didn't wait for one.
-        let took = asked_at.elapsed();
-        assert!(took < LOOKUP_TIMEOUT / 2, "the stop took {took:?}");
         let kept = State::load(&path).unwrap().expect("the state is saved");
         assert_eq!(kept.nodes, saved().nodes, "the saved nodes are kept");
         assert_eq!(kept.ids[0], saved().ids[0], "the saved id is kept");
@@ -5796,7 +5843,7 @@ mod stop_tests {
         saved().save(&path).unwrap();
         // Every name resolves to a port nothing listens on.
         let lookup: Arc<LookupFn> = Arc::new(|_: &str| Ok(vec![unbound(false, UNBOUND)]));
-        let (task, stop, stats) = start(&path, lookup);
+        let (task, stop, stats) = start(&path, lookup, LOOKUP_TIMEOUT);
         // In its loop, asking the routers and the saved node.
         until("a query goes out", || {
             stats.queries_out.load(Ordering::Relaxed) > 0
@@ -5813,6 +5860,47 @@ mod stop_tests {
             kept.nodes,
             saved().nodes,
             "not replaced with an empty table"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_run_that_heard_a_node_saves_its_own_table() {
+        let root = dir("stop-heard");
+        let path = root.join("dht-state.bin");
+        saved().save(&path).unwrap();
+        let no_lookup: Arc<LookupFn> = Arc::new(|host: &str| panic!("looked up {host}"));
+        // A second node on loopback, the first one's only router.
+        let (router_task, router_stop, _, router) =
+            start_with(None, Vec::new(), Arc::clone(&no_lookup), LOOKUP_TIMEOUT);
+        let (task, stop, stats, _) = start_with(
+            Some(&path),
+            vec![router.to_string()],
+            no_lookup,
+            LOOKUP_TIMEOUT,
+        );
+        until("the router answers", || {
+            stats.answered.load(Ordering::Relaxed) > 0
+        })
+        .await;
+        stop.send(true).unwrap();
+        tokio::time::timeout(Duration::from_secs(10), task)
+            .await
+            .expect("the run ends at the stop")
+            .unwrap()
+            .unwrap();
+        router_stop.send(true).unwrap();
+        let _ = tokio::time::timeout(Duration::from_secs(10), router_task).await;
+        let kept = State::load(&path).unwrap().expect("the state is saved");
+        assert!(
+            kept.nodes.iter().any(|n| n.addr == router),
+            "the node it heard is saved: {:?}",
+            kept.nodes
+        );
+        assert!(
+            !kept.nodes.contains(&saved().nodes[0]),
+            "the saved node that never answered isn't: {:?}",
+            kept.nodes
         );
         let _ = std::fs::remove_dir_all(&root);
     }
