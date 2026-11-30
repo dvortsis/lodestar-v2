@@ -6,8 +6,12 @@
 //! renders them as plain text or sanitised Markdown, never as HTML.
 //! Nothing here is a URL with a query, key material or a signature.
 
+use std::fmt;
+
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
+
+use super::REDACTED;
 
 /// Why this process has no update engine.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
@@ -321,13 +325,29 @@ pub struct PauseRequest {
     pub days: u32,
 }
 
-/// `POST /updates/rollback`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+/// `POST /updates/rollback`: the confirmation, and the admin password
+/// entered again.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
-#[schema(example = json!({ "confirm": true }))]
+#[schema(example = json!({ "confirm": true, "password": "correct horse battery" }))]
 pub struct RollbackRequest {
     /// Must be true: the dialog that showed what a rollback loses was
     /// confirmed (§10.10.7, a destructive action).
     #[serde(default)]
     pub confirm: bool,
+    /// The admin password, checked fresh every time: a rollback can
+    /// restore the store from its snapshot. Without it the answer is 428
+    /// `confirm_required`.
+    #[serde(default)]
+    #[schema(nullable = false)]
+    pub password: Option<String>,
+}
+
+impl fmt::Debug for RollbackRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RollbackRequest")
+            .field("confirm", &self.confirm)
+            .field("password", &self.password.as_ref().map(|_| REDACTED))
+            .finish()
+    }
 }

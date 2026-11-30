@@ -522,7 +522,7 @@ fn the_updates_on_variant_serves_updates_and_installs_nothing() {
         ),
         (
             "/api/v1/updates/rollback",
-            r#"{"confirm":true}"#.to_string(),
+            format!(r#"{{"confirm":true,"password":"{PASSWORD}"}}"#),
         ),
         ("/api/v1/updates/history/clear", String::new()),
     ] {

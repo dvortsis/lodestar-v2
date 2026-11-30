@@ -987,6 +987,18 @@ lodestar_log::catalogue! {
         message: "Importing from bitmagnet",
         fields: { read: Size, new: Size, per_second: Size },
     }
+    /// A save at shutdown failed (`failed`: commit, queue, holds, judged,
+    /// checkpoint, hot, stop_event or a source plugin's id), one line per
+    /// save: the stop carried on, but is recorded as unclean, so the next
+    /// start runs the repair. Logged in place of `app.stopped_cleanly`
+    /// (X-stop-clean-on-save-fail).
+    APP_STOP_SAVES_FAILED {
+        id: "app.stop_saves_failed",
+        component: System,
+        level: Warn,
+        message: "a save failed while stopping: the next start repairs what an unclean stop can lose",
+        fields: { failed: Label },
+    }
     /// Every service stopped in order: the queue, the DHT state and the
     /// index are saved.
     APP_STOPPED_CLEANLY {

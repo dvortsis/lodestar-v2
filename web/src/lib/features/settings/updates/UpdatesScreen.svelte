@@ -16,6 +16,7 @@
 	import IconWarn from '~icons/ph/warning-bold';
 	import { formatCount } from '$lib/format';
 	import { ask } from '../form/dialogs';
+	import { ApiError } from '$lib/api/client';
 	import {
 		LEVELS,
 		PAUSE_DAYS,
@@ -280,17 +281,46 @@
 		rollbackAsk?.abort();
 	});
 
-	/** Roll back: the confirmation follows `restores_store`; only Roll back sends `confirm: true`. */
+	/**
+	 * Roll back: the password dialog (§10.10.7) says what the rollback keeps or loses, following
+	 * `restores_store`, and only its confirming button sends the request, with the password.
+	 */
+	let asking = false;
 	async function rollBack(to: string) {
-		const name = to === 'image' ? m.settings_updates_rollback_dialog_image() : to;
-		let answer: string | null;
-		for (;;) {
-			const lost = status?.rollback.lost_torrents;
-			const ctl = (rollbackAsk = new AbortController());
-			const close = () => ctl.abort();
-			store.signal.addEventListener('abort', close, { once: true });
-			answer = await ask(
-				{
+		// One question at a time: a second press while the dialog loads or is open does nothing.
+		if (asking) return;
+		asking = true;
+		try {
+			const name = to === 'image' ? m.settings_updates_rollback_dialog_image() : to;
+			// The dialog's own chunk loads here too, so leaving the screen meanwhile is seen before
+			// it opens.
+			const [{ confirmWithPassword, dismissPasswordDialogs }] = await Promise.all([
+				import('../security/confirm'),
+				import('../security/PasswordDialog.svelte')
+			]);
+			if (store.signal.aborted) return;
+			for (;;) {
+				const lost = status?.rollback.lost_torrents;
+				// While the password is on its way, and once an answer closes the dialog, the status
+				// can change but the dialog stays as it is. A password refused meanwhile asks again
+				// with the new words.
+				let inFlight = false;
+				let answered = false;
+				let changed = false;
+				let reasked = false;
+				const ctl = (rollbackAsk = new AbortController());
+				const reask = () => {
+					if (answered || reasked) return;
+					if (inFlight) {
+						changed = true;
+						return;
+					}
+					reasked = true;
+					dismissPasswordDialogs();
+				};
+				ctl.signal.addEventListener('abort', reask, { once: true });
+				store.signal.addEventListener('abort', dismissPasswordDialogs, { once: true });
+				const done = await confirmWithPassword({
 					title: m.settings_updates_rollback_title({ version: name }),
 					body: [
 						restores === true
@@ -312,23 +342,33 @@
 													})
 								])
 					],
-					actions: [
-						{ id: 'cancel', label: m.settings_updates_cancel() },
-						{
-							id: 'rollback',
-							label: m.settings_updates_rollback_button({ version: name }),
-							variant: 'danger'
+					action: m.settings_updates_rollback_button({ version: name }),
+					send: async (password) => {
+						inFlight = true;
+						try {
+							const ok = await store.rollback(password);
+							answered = true;
+							return ok;
+						} catch (e) {
+							// Signed out: the dialog closes itself and the sign-in page follows.
+							if (e instanceof ApiError && e.code === 'login_required') answered = true;
+							throw e;
+						} finally {
+							inFlight = false;
+							if (changed) queueMicrotask(reask);
 						}
-					],
-					initial: 'cancel'
-				},
-				ctl.signal
-			);
-			store.signal.removeEventListener('abort', close);
-			if (answer !== null || !ctl.signal.aborted || store.signal.aborted) break;
+					}
+				});
+				store.signal.removeEventListener('abort', dismissPasswordDialogs);
+				ctl.signal.removeEventListener('abort', reask);
+				// Asked again with the new words only when the status changed the question before an
+				// answer came; an answered rollback, Cancel or leaving the screen ends it.
+				if (!reasked || done !== null || answered || store.signal.aborted) break;
+			}
+		} finally {
+			rollbackAsk = undefined;
+			asking = false;
 		}
-		rollbackAsk = undefined;
-		if (answer === 'rollback') await store.rollback();
 	}
 
 	// Advanced loads when it is first opened.

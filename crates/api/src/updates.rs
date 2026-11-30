@@ -7,9 +7,11 @@
 //!   beside `SystemApi`; without it every route is
 //!   `503 updates_unavailable`.
 //! - **Security:** every route needs a session (API keys never reach
-//!   them), and the writes are same-origin JSON. No route needs the fresh
-//!   password: nothing installs that isn't signed, and Roll back is a
-//!   Danger-zone action (§10.10.7), not a Security one.
+//!   them), and the writes are same-origin JSON. Roll back also needs the
+//!   admin password, checked fresh every time
+//!   ([`auth::confirm_fresh_password`]), as the other actions that restore
+//!   or remove stored data do. It's checked before the engine is asked
+//!   anything, so a call without it changes nothing.
 //! - **The check** runs at most once a minute (`429 rate_limited` with
 //!   `Retry-After`) and one at a time, at any mode, `off` included.
 //! - **A write is acknowledged only once it's durable** (DUR-26): a pause,
@@ -21,7 +23,7 @@
 use std::fmt;
 use std::sync::Arc;
 
-use axum::extract::Extension;
+use axum::extract::{Extension, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -37,7 +39,7 @@ pub use crate::dto::updates::{
     Running, SkipRequest, UpdatesStatus, UpdatesUnavailable,
 };
 use crate::error::{ApiError, ApiResult, internal};
-use crate::extract::{Json as JsonBody, same_origin_json};
+use crate::extract::{ClientIp, Json as JsonBody, same_origin_json};
 use crate::ops::BoxFuture;
 
 /// This module's half of `/openapi.json`.
@@ -348,6 +350,11 @@ pub(crate) async fn pause(
 /// supervisor rolls back (restoring the store when the update migrated
 /// it) and starts the previous version, which never installs the
 /// rolled-back one automatically again. Revocations are kept.
+///
+/// It needs `confirm: true` (`428 confirmation_required` without it) and
+/// the admin `password`, every time (`428 confirm_required` without the
+/// password, `401 bad_password` for a wrong one). Nothing is asked of the
+/// update engine until both are given.
 #[utoipa::path(
     operation_id = "rollbackUpdate",
     post,
@@ -356,27 +363,34 @@ pub(crate) async fn pause(
     request_body = RollbackRequest,
     responses(
         (status = 202, description = "Started: the restart follows; `rolled_back` is announced on the `updates` topic once the previous version runs.", body = UpdatesStatus),
+        (status = 401, description = "`bad_password`: the password is wrong. Nothing was started.", body = ErrorEnvelope),
         (status = 409, description = "`rollback_unavailable`, with `error.reason` (`not_supervised`, `image_mode`, `busy`, `no_previous_version`, `snapshot_missing`, `not_built_yet` on Windows); or `updates_unavailable` (a fixture, or an update client that couldn't be built).", body = ErrorEnvelope),
-        (status = 428, description = "`confirmation_required`: `confirm` wasn't true.", body = ErrorEnvelope),
+        (status = 428, description = "`confirmation_required`: `confirm` wasn't true; or `confirm_required` (with `error.field` `password`): no password. Nothing was started.", body = ErrorEnvelope),
+        (status = 429, description = "`rate_limited`: too many password attempts. Nothing was started.", body = ErrorEnvelope),
         (status = 503, description = "`updates_unavailable`: this process serves no update engine.", body = ErrorEnvelope),
     )
 )]
 pub(crate) async fn rollback(
+    State(s): State<ApiState>,
+    ClientIp(ip): ClientIp,
     handle: Handle,
     headers: HeaderMap,
     JsonBody(req): JsonBody<RollbackRequest>,
 ) -> ApiResult<Response> {
     same_origin_json(&headers)?;
     let api = api(handle)?;
-    if !req.confirm {
+    let RollbackRequest { confirm, password } = req;
+    if !confirm {
         return Err(ApiError::new(
             StatusCode::PRECONDITION_REQUIRED,
             "confirmation_required",
             "Confirm the rollback: torrents stored since the update may be lost.",
         ));
     }
+    // The password before the engine: a refused call asks it nothing.
+    auth::confirm_fresh_password(&s.auth, ip, password).await?;
     Ok(match api.rollback().await {
-        Ok(s) => (StatusCode::ACCEPTED, Json(s)).into_response(),
+        Ok(status) => (StatusCode::ACCEPTED, Json(status)).into_response(),
         Err(e) => refusal(e),
     })
 }
@@ -448,5 +462,18 @@ mod tests {
         let body = e.body().to_string();
         assert!(body.contains("may not survive a restart"), "{body}");
         assert!(!body.contains('/'), "{body}");
+    }
+
+    /// The password never reaches a log line through `Debug`.
+    #[test]
+    fn rollback_request_debug_hides_the_password() {
+        let req = RollbackRequest {
+            confirm: true,
+            password: Some("correct horse battery".into()),
+        };
+        let shown = format!("{req:?}");
+        assert!(!shown.contains("correct horse battery"), "{shown}");
+        assert!(shown.contains("confirm: true"), "{shown}");
+        assert!(shown.contains("<redacted>"), "{shown}");
     }
 }
