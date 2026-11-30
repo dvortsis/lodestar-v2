@@ -13,11 +13,10 @@
 //! So each writer, once it holds the index's lock, first runs tantivy's
 //! collection (the files `.managed.json` lists that no commit refers to,
 //! freeing their space) and then removes any delete file past the latest
-//! commit's opstamp: that covers one the full disk kept out of
-//! `.managed.json`. No commit has ever referred to such a file, so no
-//! reader can be using it. (A merge a dropped writer left running may
-//! still write one for a segment it then throws away, so removing it
-//! loses nothing.)
+//! commit's opstamp. tantivy lists a new file in `.managed.json` before
+//! creating it, so the collection is what clears a cut-short commit; the
+//! scan is a backstop for a file that list doesn't name. No commit has
+//! ever referred to such a file, so no reader can be using it.
 
 use std::path::Path;
 

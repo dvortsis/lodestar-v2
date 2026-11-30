@@ -1289,7 +1289,9 @@ impl SearchIndex {
             population::Side::Torrents,
         )?;
         let files = Side::new(&self.files.index, file_heap, gens, population::Side::Files)?;
-        // X-index-enospc-recover: before this writer's first commit.
+        // X-index-enospc-recover: before this writer's first commit. These
+        // are writer()'s only `Error::Io`, which the live indexer retries
+        // at startup; keep it that way or narrow its match.
         let root = |i: usize| self.mmaps.roots.get(i).map(PathBuf::as_path);
         crate::unfinished::clear(&self.index, &torrents.writer, root(0))?;
         crate::unfinished::clear(&self.files.index, &files.writer, root(1))?;
