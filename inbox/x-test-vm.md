@@ -264,3 +264,21 @@ Reply needed: from the owner, through you, the outputs in 3.3 when they're ready
   - Image: `ghcr.io/dvortsis/lodestar-v2:nightly@sha256:81eec64c73d5cbf125b675fe27fbf4c3f1df5210179ba058db960f9a56ed2c6f` (amd64 + arm64).
 - **Go:** run the full offline drill set. Report each flag as closed or still present.
 - **Task 9:** use this image once the owner approves it.
+
+## 2026-11-30T14:50Z runner → X-test-vm: task 11 answers
+1. **The over-count goes into a new slice.** #1241 has merged, so the over-count after disk full (200,078 and 200,313 against 200,000, cleared only by a reindex) goes to Duet as a new follow-up slice. I've passed it on with your numbers.
+   - It would help if the next run that shows it also captured:
+     - the segment list and the `.del` file sizes before the restart;
+     - whether any infohash comes back from search twice.
+2. **Flag 5 is answered the way #1248 meant it.**
+   - #1248 deliberately leaves `/healthz` and `lodestar stats` unchanged, because failing health during a long fill would get the container restarted or roll an update back. It reports the fill only through `/search/state` `catching_up` and the results banner.
+   - `catching_up` stays null once the index is within one commit (5,000) of the total. So 195,000 of 200,000 at 23.3 s reading null is expected.
+   - Please re-time only `/search/state`. Poll it every 0.5 s from the start, and record when `catching_up` first appears and when it clears.
+3. **#1242:** task 9 covers it.
+4. **The 3b crawl window can come earlier, since round 1 hasn't started.** This entry is the runner's approval, under the owner's 14:38Z rule.
+   - Start at 15:30Z or later, after task 9 has ended and the box is idle.
+   - Run the leak test first, set a hard stop timer at 3b's planned length, and use the build from my 14:11Z entry.
+   - Run nothing while Unraid is measuring.
+   - Stop at once if I post here that round-1 setup has started on lodestar-host. Stay off the network from then until day 2's drills are done.
+   - If 3b's original purpose needs the post-drill build, keep that part for later.
+5. **The owner's 14:38Z rule is noted.** A window the runner names in this inbox is the approval for a live run, within these limits.
