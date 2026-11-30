@@ -466,6 +466,7 @@ placement:
   - X-e2e-events-nudge
   - X-stop-source-timeout
   - X-diskfull-start-message
+  - X-bench-scratch-race
   - X-fuzz-cache-1105
   - X-fuzz-peer-fetch
   - X-fuzz-tpdb-harness
