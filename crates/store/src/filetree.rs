@@ -167,9 +167,9 @@ pub const MORE_DIRS: &str = "more directories than allowed";
 pub const MORE_FILES: &str = "more files than allowed";
 
 /// What a file-tree blob would decode to, read without building any path
-/// ([`decode`] copies each directory's path into every child's, so a blob's
-/// decoded size can be far larger than the blob). For blobs from another
-/// machine (WK-9): check the shape, then decode.
+/// ([`decode`] builds every file's whole path, so a blob's decoded size can
+/// be far larger than the blob). Every read checks the shape, then decodes:
+/// a blob from another machine (WK-9) and one from the store alike.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Shape {
     pub dirs: usize,
@@ -182,9 +182,18 @@ pub struct Shape {
     /// its components' names), in bytes.
     pub longest_name: usize,
     pub longest_path: u64,
-    /// Bytes of every directory and file path, summed: what [`decode`]
-    /// copies, before allocator overhead.
+    /// Bytes of every directory and file path, summed.
     pub path_bytes: u64,
+    /// Path components across every file path and symlink target: what
+    /// metainfo's total path budget counts, and what [`decode`] builds.
+    pub listed_components: u64,
+    /// Bytes across every file path and symlink target, summed: what
+    /// metainfo's total path budget counts, and what [`decode`] copies,
+    /// before allocator overhead.
+    pub listed_bytes: u64,
+    /// The deepest symlink target, in components, and the longest, in bytes.
+    pub link_depth: usize,
+    pub link_longest: u64,
 }
 
 /// Reads a blob's [`Shape`]. Never builds a path. An error here means
@@ -192,9 +201,10 @@ pub struct Shape {
 /// directories or `max_files` files, which is refused before anything is
 /// reserved for them.
 ///
-/// Cost: one pass over the blob, linear in its bytes, with no recursion (a
-/// directory's depth and path length are its parent's plus its own, and
-/// parents come first), so a hostile depth can't grow the stack. It keeps
+/// Cost: one pass over the blob up to its hash columns, linear in its
+/// bytes, with no recursion (a directory's depth and path length are its
+/// parent's plus its own, and parents come first), so a hostile depth
+/// can't grow the stack. It keeps
 /// 9 bytes per directory and 4 per file, for at most `max_dirs` and
 /// `max_files` of them.
 pub fn shape(blob: &[u8], max_dirs: usize, max_files: usize) -> Result<Shape, CodecError> {
@@ -239,6 +249,10 @@ pub fn shape(blob: &[u8], max_dirs: usize, max_files: usize) -> Result<Shape, Co
         longest_name: 0,
         longest_path: 0,
         path_bytes: 0,
+        listed_components: 0,
+        listed_bytes: 0,
+        link_depth: 0,
+        link_longest: 0,
     };
     let mut name_bytes = 0usize;
     for parent in parents {
@@ -260,12 +274,53 @@ pub fn shape(blob: &[u8], max_dirs: usize, max_files: usize) -> Result<Shape, Co
         }
         file_parents.push(parent as u32);
     }
+    let mut file_name_bytes = 0usize;
     for parent in file_parents {
         let len = r.count()?;
+        file_name_bytes = file_name_bytes.saturating_add(len);
         let p = parent as usize;
         let d = depths[p].saturating_add(1);
         let b = u64::from(lens[p]).saturating_add(len as u64);
         out.note((d, b), len);
+        out.listed_components = out.listed_components.saturating_add(u64::from(d));
+        out.listed_bytes = out.listed_bytes.saturating_add(b);
+    }
+    r.bytes(file_name_bytes)?;
+    for _ in 0..file_count {
+        r.varint()?;
+    }
+    let mut links = 0usize;
+    if flags & HAS_ATTRS != 0 {
+        for _ in 0..file_count {
+            let bits = r.u8()?;
+            let attrs = FileAttrs::from_bits_truncate(bits);
+            if attrs.bits() != bits {
+                return Err(CodecError::Corrupt("unknown attribute bits"));
+            }
+            links += usize::from(attrs.contains(FileAttrs::SYMLINK));
+        }
+    }
+    if flags & HAS_SYMLINKS != 0 {
+        for _ in 0..links {
+            let n = r.varint()?;
+            if n == 0 {
+                continue;
+            }
+            let segs = usize::try_from(n - 1)
+                .ok()
+                .filter(|&n| n <= r.remaining())
+                .ok_or(CodecError::Corrupt("symlink segment count"))?;
+            let mut bytes = 0u64;
+            for _ in 0..segs {
+                let len = r.count()?;
+                r.bytes(len)?;
+                bytes += len as u64;
+            }
+            out.link_depth = out.link_depth.max(segs);
+            out.link_longest = out.link_longest.max(bytes);
+            out.listed_components = out.listed_components.saturating_add(segs as u64);
+            out.listed_bytes = out.listed_bytes.saturating_add(bytes);
+        }
     }
     Ok(out)
 }
@@ -280,7 +335,10 @@ impl Shape {
     }
 }
 
-/// Deserializes a file list. Never panics, whatever the input.
+/// Deserializes a file list. Never panics, whatever the input. The paths
+/// it builds are the files' paths and symlink targets alone, so their size
+/// is the blob's [`Shape::listed_components`] and [`Shape::listed_bytes`]:
+/// a caller that bounds those (as [`shape`] reads them) bounds the decode.
 pub fn decode(blob: &[u8]) -> Result<FileTree, CodecError> {
     let mut r = Reader { buf: blob, pos: 0 };
     let version = r.u8()?;
@@ -306,13 +364,12 @@ pub fn decode(blob: &[u8]) -> Result<FileTree, CodecError> {
         dir_parents.push(parent as usize);
     }
     let dir_names = r.names(dir_count)?;
-    // dir_paths[0] is the root.
-    let mut dir_paths: Vec<Vec<Vec<u8>>> = Vec::with_capacity(dir_count + 1);
-    dir_paths.push(Vec::new());
-    for (parent, name) in dir_parents.into_iter().zip(dir_names) {
-        let mut path = dir_paths[parent].clone();
-        path.push(name.to_vec());
-        dir_paths.push(path);
+    // Directories stay as parent indices; only file paths are built. Each
+    // directory's depth (index 0 is the root) sizes its files' paths.
+    let mut dir_depths: Vec<usize> = Vec::with_capacity(dir_count + 1);
+    dir_depths.push(0);
+    for &parent in &dir_parents {
+        dir_depths.push(dir_depths[parent] + 1);
     }
 
     let mut file_parents = Vec::with_capacity(file_count);
@@ -326,8 +383,16 @@ pub fn decode(blob: &[u8]) -> Result<FileTree, CodecError> {
     let file_names = r.names(file_count)?;
     let mut files = Vec::with_capacity(file_count);
     for (parent, name) in file_parents.into_iter().zip(file_names) {
-        let mut path = dir_paths[parent].clone();
+        // Walk up to the root, then reverse: a parent's index is always
+        // below its child's, so the walk ends.
+        let mut path = Vec::with_capacity(dir_depths[parent] + 1);
         path.push(name.to_vec());
+        let mut dir = parent;
+        while dir != 0 {
+            path.push(dir_names[dir - 1].to_vec());
+            dir = dir_parents[dir - 1];
+        }
+        path.reverse();
         files.push(File {
             path,
             size: r.varint()?,
@@ -640,6 +705,53 @@ mod tests {
         assert_eq!(s.components, 1 + 2 + 3 + 2);
         // Their bytes: 1 + 2 + 7 + 6.
         assert_eq!((s.path_bytes, s.longest_path, s.longest_name), (16, 7, 5));
+        // What decode builds: the two file paths alone.
+        assert_eq!((s.listed_components, s.listed_bytes), (3 + 2, 7 + 6));
+        for cut in 0..blob.len() {
+            let _ = shape(&blob[..cut], usize::MAX, usize::MAX);
+        }
+    }
+
+    /// What a shape lists is what decode builds: every file path and
+    /// symlink target, in components and bytes.
+    #[test]
+    fn shape_lists_what_decode_builds() {
+        let file = |path: &[&str], target: Option<&[&str]>| File {
+            path: path.iter().map(|s| s.as_bytes().to_vec()).collect(),
+            size: 3,
+            attrs: if target.is_some() {
+                FileAttrs::SYMLINK
+            } else {
+                FileAttrs::empty()
+            },
+            symlink_target: target.map(|t| t.iter().map(|s| s.as_bytes().to_vec()).collect()),
+            pieces_root: None,
+            hashes: FileHashes::default(),
+        };
+        let files = vec![
+            file(&["a", "b", "c.mkv"], None),
+            file(&["a", "link"], Some(&["b", "c.mkv"])),
+            file(&["top"], Some(&["x", "y", "zz"])),
+            file(&["a", "b", "d.nfo"], None),
+        ];
+        let blob = encode(&files, TextEncoding::UTF8).unwrap();
+        let s = shape(&blob, usize::MAX, usize::MAX).unwrap();
+        let tree = decode(&blob).unwrap();
+        let built = |f: &File| {
+            let mut parts = f.path.clone();
+            parts.extend(f.symlink_target.clone().unwrap_or_default());
+            (
+                parts.len() as u64,
+                parts.iter().map(|p| p.len() as u64).sum::<u64>(),
+            )
+        };
+        let (components, bytes) = tree
+            .files
+            .iter()
+            .map(built)
+            .fold((0, 0), |(c, b), (fc, fb)| (c + fc, b + fb));
+        assert_eq!((s.listed_components, s.listed_bytes), (components, bytes));
+        assert_eq!((s.link_depth, s.link_longest), (3, 6));
         for cut in 0..blob.len() {
             let _ = shape(&blob[..cut], usize::MAX, usize::MAX);
         }

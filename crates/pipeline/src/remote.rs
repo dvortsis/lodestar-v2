@@ -92,7 +92,8 @@ pub const BATCH_BLOBS: usize = 64 << 20;
 /// record's: metainfo's bencode item cap (`max_items`), which a single
 /// largest torrent fits. Each costs a few dozen bytes once decoded, so a
 /// batch's file lists stay within about 150 MB however its blobs are shaped
-/// (`filetree::decode` copies a directory's path into each child's).
+/// (`filetree::Shape::components` counts every directory's and file's
+/// path, at least what decoding builds).
 pub const BATCH_COMPONENTS: u64 = 2_000_000;
 
 /// Bytes of paths one batch's file trees may hold in all (what decoding
@@ -909,9 +910,9 @@ impl RemoteIntake {
                     return Err(Refusal::Blob);
                 }
             };
-            // Charged in full once the shape passes: decoding builds every
-            // directory path before it can fail on what `shape` doesn't
-            // read (names, sizes, trailing bytes).
+            // Charged in full once the shape passes, whether or not the
+            // decode then succeeds: the shape's counts are at least what
+            // decoding builds.
             budget.bytes = budget.bytes.saturating_sub(raw.len());
             budget.components = budget.components.saturating_sub(shape.components);
             budget.path_bytes = budget.path_bytes.saturating_sub(shape.path_bytes);

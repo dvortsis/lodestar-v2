@@ -505,7 +505,22 @@ CREATE TRIGGER snapshot_torrent_deleted AFTER DELETE ON torrents BEGIN
 END;
 ";
 
-/// V12's pre-release shape repair. Builds from `a7c6d5c8` up to the fix
+/// The journal table and trigger as V12's pre-release builds (from
+/// `a7c6d5c8` up to the build that added `at`) created them: the one shape
+/// [`V12_REPAIR`] repairs, and the only one the schema check accepts in
+/// place of V12's.
+pub(crate) const V12_PRE_RELEASE: &str = "
+CREATE TABLE snapshot_deletions (
+    hash BLOB PRIMARY KEY CHECK (length(hash) = 20)
+) STRICT, WITHOUT ROWID;
+CREATE TRIGGER snapshot_torrent_deleted AFTER DELETE ON torrents BEGIN
+    INSERT OR IGNORE INTO snapshot_deletions (hash) VALUES (old.info_hash);
+    INSERT OR IGNORE INTO snapshot_deletions (hash)
+        SELECT substr(old.info_hash_v2, 1, 20) WHERE old.info_hash_v2 IS NOT NULL;
+END;
+";
+
+/// V12's pre-release shape repair. Builds from `a7c6d5c8` up to the build
 /// that added `at` created `snapshot_deletions (hash)` with no time and a
 /// trigger that wrote none, and recorded V12 as applied, so V12 doesn't
 /// run again there. This brings such a store to V12's final shape, once:
@@ -513,7 +528,7 @@ END;
 /// for the journal's full 91 days rather than being dropped as old), a
 /// hash that's live again is dropped as V12's backfill skips it, and the
 /// trigger is replaced.
-const V12_REPAIR: &str = "
+pub(crate) const V12_REPAIR: &str = "
 ALTER TABLE snapshot_deletions ADD COLUMN at INTEGER NOT NULL DEFAULT 0;
 UPDATE snapshot_deletions SET at = unixepoch() WHERE at = 0;
 DELETE FROM snapshot_deletions
@@ -1215,8 +1230,10 @@ pub(crate) fn migrate(conn: &mut Connection, path: Option<&Path>) -> Result<()> 
 }
 
 /// Applies [`V12_REPAIR`] to a store with V12's pre-release journal (no
-/// `at` column); does nothing otherwise.
-fn repair_v12(conn: &mut Connection) -> Result<()> {
+/// `at` column); does nothing otherwise. [`crate::schema_check::verify`]
+/// runs it, once the rest of the schema has matched, before a store is
+/// migrated.
+pub(crate) fn repair_v12(conn: &mut Connection) -> Result<()> {
     let tx = crate::begin_write(conn)?;
     let has = |column: &str| -> rusqlite::Result<bool> {
         tx.query_row(
@@ -1276,6 +1293,13 @@ pub const PACKS_DEFAULTS_KEY: &str = "packs.defaults";
 /// it, and an existing store never gains it.
 const CREATED: &str = "INSERT OR IGNORE INTO settings (key, value) VALUES ('packs.fresh', '1');";
 
+/// Applies `migrations` (a prefix of [`MIGRATIONS`]) to `conn`, through
+/// the same code that migrates a store, with no snapshot: how
+/// [`crate::schema_check`] builds the schema each version defines.
+pub(crate) fn migrate_to(conn: &mut Connection, migrations: &[(i64, &str)]) -> Result<()> {
+    migrate_creating(conn, None, migrations, None)
+}
+
 #[cfg(test)]
 fn migrate_with(
     conn: &mut Connection,
@@ -1330,8 +1354,7 @@ fn migrate_creating(
     if current > 0
         && let Some(path) = path
     {
-        let reader = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-        reader.busy_timeout(BUSY_TIMEOUT)?;
+        let reader = crate::open::open_beside(path, BUSY_TIMEOUT)?;
         take_snapshot(&reader, path, current + 1)?;
     }
     let mut first = current == 0;

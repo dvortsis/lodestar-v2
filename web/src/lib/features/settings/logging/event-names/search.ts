@@ -127,6 +127,10 @@ export const NAMES: Record<string, [name: () => string, help: () => string]> = {
 		m.settings_logging_ev_search_enrichment_unreadable_n,
 		m.settings_logging_ev_search_enrichment_unreadable_h
 	],
+	'search.file_list_refused': [
+		m.settings_logging_ev_search_file_list_refused_n,
+		m.settings_logging_ev_search_file_list_refused_h
+	],
 	'search.saved_verified_rewritten': [
 		m.settings_logging_ev_search_saved_verified_rewritten_n,
 		m.settings_logging_ev_search_saved_verified_rewritten_h

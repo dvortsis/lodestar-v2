@@ -73,6 +73,16 @@ lodestar_log::catalogue! {
         message: "Ignoring a saved source priority that isn't one",
         fields: { plugin: Label },
     }
+    /// A torrent's stored file list was refused by the store's read, so a
+    /// pipeline reader that walks many torrents (enrich, identify, adult
+    /// enrich) skips that torrent and carries on. Named by its id only.
+    FILE_LIST_REFUSED {
+        id: "pipeline.file_list_refused",
+        component: Pipeline,
+        level: Warn,
+        message: "A torrent's file list was refused, so it was skipped",
+        fields: { torrent_id: Size },
+    }
     /// The crawler was paused or resumed (`state`).
     CRAWLER_TOGGLED {
         id: "pipeline.crawler_toggled",

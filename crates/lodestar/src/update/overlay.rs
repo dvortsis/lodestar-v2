@@ -15,7 +15,9 @@
 //!
 //! A definitive failure (missing, tampered, not a regular file) is a
 //! [`Refusal::Bad`]; an I/O error that may pass is [`Refusal::Unavailable`]
-//! and leaves the overlay in place.
+//! and leaves the overlay in place. A manifest whose signature verifies
+//! but whose format is newer than this build reads is [`Refusal::Newer`]:
+//! the overlay is fine, this build is too old to run it, and it stays.
 
 use std::fs::File;
 use std::io::Read;
@@ -53,6 +55,9 @@ pub enum Refusal {
     Bad(String),
     /// An I/O error that may pass: the overlay stays for the next start.
     Unavailable(String),
+    /// A manifest whose signature verifies, in a format newer than this
+    /// build reads: it needs a newer build, and it stays.
+    Newer,
 }
 
 /// A definitive refusal for what can't change by itself, else a
@@ -109,6 +114,9 @@ pub fn verify(bin: &Bin, version: &Version) -> Result<Verified, Refusal> {
         lodestar_update::overlay(&manifest, &minisig, sha256, len, version, target, &embedded)
             .map_err(|e| match e {
                 lodestar_update::Error::RevokedKey => Refusal::Revoked,
+                // Raised only once the manifest's signature has verified,
+                // so an unsigned file can't claim it.
+                lodestar_update::Error::NewerFormat => Refusal::Newer,
                 e => bad("verification", &e),
             })?;
     let program = program(&file, path);

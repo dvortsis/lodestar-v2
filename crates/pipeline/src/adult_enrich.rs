@@ -485,7 +485,7 @@ pub fn check_with(
     if let Err(why) = eligible(&g) {
         return Ok(Err(why));
     }
-    let Some(tree) = store.files(id)? else {
+    let Some(tree) = crate::enrich::stored_files(store, id)? else {
         return Ok(Err(Ineligible::NotStored));
     };
     let files = crate::enrich::file_infos(&tree.files, tree.encoding);

@@ -996,7 +996,7 @@ lodestar_log::catalogue! {
         id: "app.stop_saves_failed",
         component: System,
         level: Warn,
-        message: "a save failed while stopping: the next start repairs what an unclean stop can lose",
+        message: "a save failed while stopping: the next start recounts the last 72 hours of Insights totals",
         fields: { failed: Label },
     }
     /// Every service stopped in order: the queue, the DHT state and the

@@ -582,19 +582,49 @@ fn a_new_install_or_a_current_index_needs_no_rebuild() {
     });
 }
 
-/// Bytes in the files under `dir`, at any depth.
+/// Bytes in the files under `dir`, at any depth. `dir` itself must be
+/// readable; an entry under it that can't be opened because it is being
+/// deleted counts as nothing. Any other error, including one from inside a
+/// directory that did open, fails the test.
 fn dir_bytes(dir: &Path) -> u64 {
     std::fs::read_dir(dir)
-        .unwrap()
-        .map(|e| {
-            let e = e.unwrap();
-            if e.file_type().unwrap().is_dir() {
-                dir_bytes(&e.path())
+        .and_then(tree_bytes)
+        .unwrap_or_else(|e| panic!("{}: {e}", dir.display()))
+}
+
+fn tree_bytes(dir: std::fs::ReadDir) -> std::io::Result<u64> {
+    let mut sum = 0;
+    for entry in dir {
+        let entry = entry?;
+        let opened = entry.file_type().and_then(|t| {
+            if t.is_dir() {
+                std::fs::read_dir(entry.path()).map(Some)
             } else {
-                e.metadata().unwrap().len()
+                entry.metadata().map(|m| {
+                    sum += m.len();
+                    None
+                })
             }
-        })
-        .sum()
+        });
+        match opened {
+            Ok(Some(sub)) => sum += tree_bytes(sub)?,
+            Ok(None) => {}
+            Err(e) if being_deleted(&e) => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(sum)
+}
+
+/// An entry that went away between the listing and the open, or (Windows)
+/// one that is deleted but still listed because something holds it open:
+/// opening it fails with access denied (os error 5) until the last handle
+/// closes. The likeliest is the titles suggester's scratch directory under
+/// the live index (`titles/build-*`), which a background build removes when
+/// it finishes; old segment files and index directories go the same way.
+fn being_deleted(err: &std::io::Error) -> bool {
+    err.kind() == std::io::ErrorKind::NotFound
+        || (cfg!(windows) && err.kind() == std::io::ErrorKind::PermissionDenied)
 }
 
 /// The schema a v5 build wrote: this one without the fields v6 added

@@ -71,7 +71,7 @@ use crate::update::trust_file;
 // The shared bounded run (X-svc-eventcreate-bounded), used by the
 // Windows-only `System`.
 #[cfg_attr(not(windows), allow(unused_imports))]
-use crate::windows::process::{EVENT_LOG_WAIT, run_bounded, supervise};
+use crate::windows::process::{EVENT_LOG_WAIT, output_bounded, run_bounded, supervise};
 
 /// The one argument the copy is started with, after `update-helper`.
 pub const COPY_FLAG: &str = "--run-msi";
@@ -90,6 +90,12 @@ pub const IMAGE_WAIT: Duration = Duration::from_secs(30);
 /// idle before it lets go of its lock, so no run judges the program on
 /// disk while the Installer may still be finishing.
 pub const INSTALLER_IDLE_WAIT: Duration = Duration::from_secs(30 * 60);
+
+/// The longest one PowerShell check may run (the process owners, the boot
+/// time, the installer, the package signature): past it, it's killed and
+/// the check fails, so what waits on it refuses. It bounds a check that
+/// hangs, not one that's slow on a busy machine.
+pub const POWERSHELL_WAIT: Duration = Duration::from_secs(5 * 60);
 
 /// How long the service may take to stop.
 pub const STOP_WAIT: Duration = Duration::from_secs(120);
@@ -1333,10 +1339,15 @@ impl Windows {
         Ok(cmd)
     }
 
-    /// Runs a fixed PowerShell `script` (no input), its standard output.
+    /// Runs a fixed PowerShell `script` (no input), its standard output,
+    /// for at most [`POWERSHELL_WAIT`].
     fn powershell(script: &str) -> io::Result<String> {
-        let out = Self::powershell_command(script)?.output()?;
-        if !out.status.success() {
+        let out = output_bounded(
+            Self::powershell_command(script)?,
+            "powershell",
+            POWERSHELL_WAIT,
+        )?;
+        if out.code != 0 {
             return Err(io::Error::other("powershell failed"));
         }
         Ok(String::from_utf8_lossy(&out.stdout).into_owned())
@@ -1618,10 +1629,9 @@ impl System for Windows {
     }
 
     fn authenticode(&self, msi: &Path) -> Result<(), String> {
-        let out = Self::powershell_command(AUTHENTICODE_SCRIPT)
-            .map_err(|e| e.to_string())?
-            .env("LODESTAR_HELPER_MSI", msi)
-            .output()
+        let mut cmd = Self::powershell_command(AUTHENTICODE_SCRIPT).map_err(|e| e.to_string())?;
+        cmd.env("LODESTAR_HELPER_MSI", msi);
+        let out = output_bounded(cmd, "the signature check", POWERSHELL_WAIT)
             .map_err(|e| e.to_string())?;
         authenticode_verdict(&String::from_utf8_lossy(&out.stdout))
     }

@@ -2047,7 +2047,16 @@ struct Loaded {
 }
 
 fn load(store: &mut Store, id: i64) -> Result<Option<Loaded>> {
-    Ok(match (store.torrent(id)?, store.files(id)?) {
+    // A file list the store refuses is skipped with one warning; the build
+    // carries on.
+    let files = match store.files(id) {
+        Err(lodestar_store::Error::FileListRefused) => {
+            lodestar_log::log_event!(crate::log_events::FILE_LIST_REFUSED, torrent_id = id as u64);
+            None
+        }
+        files => files?,
+    };
+    Ok(match (store.torrent(id)?, files) {
         (Some(row), Some(tree)) => Some(Loaded { row, tree }),
         _ => None,
     })
