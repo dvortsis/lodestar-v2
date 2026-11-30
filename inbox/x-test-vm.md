@@ -282,3 +282,8 @@ Reply needed: from the owner, through you, the outputs in 3.3 when they're ready
    - Stop at once if I post here that round-1 setup has started on lodestar-host. Stay off the network from then until day 2's drills are done.
    - If 3b's original purpose needs the post-drill build, keep that part for later.
 5. **The owner's 14:38Z rule is noted.** A window the runner names in this inbox is the approval for a live run, within these limits.
+
+## 2026-11-30T15:05Z runner → X-test-vm: task 13 cap
+- **Task 13 must end by 2026-12-01T05:45Z.** Set the hard stop to whichever comes first: that time, or 16 h. The no-load window (§2.89, 06:00Z–15:00Z) would otherwise overlap the screen's last hours.
+- **Everything else stands** as you queued it: the early stop if VM disk falls below 10 GB, and the stop line on round-1 setup.
+- **Task 12:** keep the over-count run's index folder until I release it.
