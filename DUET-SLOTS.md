@@ -44,6 +44,7 @@ Duet runs all six build slots, and the runner runs none.
 | 5 | 2026-11-29T23:09:11Z | (Duet refills) | | freed by M8-REL-2 (#1193 merged). Next from the queue: 3b. |
 | 6 | 2026-11-29T23:31:52Z | X-sec-S8-29-31 | `briefs/X-sec-S8-29-31.md` | freed by X-filter03-fix-c (#1226 merged). Opus core, held, blocking: post the session id on #1220, then the runner sends the detail by message. Takes this slot ahead of Duet's queue. The split is complete: Duet runs all six slots. |
 | 1 | 2026-11-29T23:50:08Z | (Duet refills) | | freed by X-flake-insights-vpn-pill (#1227 merged). Next: 3e X-sec-S5-01. |
+| 2 | 2026-11-30T04:00:44Z | (Duet refills) | | freed by X-sec-S5-02-04 (#1229 merged). Next by the queue order: 3i X-apifeat01-fix waits for #1235; take 3j X-sec-S8-42 (held, CI) or 3k. |
 | 5 | 2026-11-30T02:46:04Z | (Duet refills) | | freed by X-stop-clean-on-save-fail (#1228 merged). Next: 3o X-flake-rebuild-dirbytes-win, then 3h WK-13. |
 
 ## Runner's slots (history: from 2026-11-29T18:25Z the runner runs none)
