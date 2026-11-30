@@ -1,6 +1,6 @@
 {
   "runner_session": "session_01EYhgh4JX3AmHzKXPjYCoUg",
-  "updated_at": "2026-11-29T23:50:08Z",
+  "updated_at": "2026-11-30T00:08:24Z",
   "launches": {
     "date": "2026-10-22",
     "count": 45
@@ -11199,16 +11199,17 @@
     }
   ],
   "slots": {
-    "updated": "2026-11-29T23:50:08Z",
+    "updated": "2026-11-30T00:08:24Z",
     "items": [
       {
         "slot": 1,
         "owner": "duet",
-        "slice": null,
-        "status": "idle",
+        "slice": "X-sec-S5-01",
         "role": "build",
         "agent": "claude",
-        "doing": "free: X-flake-insights-vpn-pill merged (#1227); Duet refills (next: 3e X-sec-S5-01)"
+        "doing": "Duet: S5-01 held fix; detail sent by runner message; step 0 via Duet coordinator",
+        "session": "session_01MMjhnCyayjRcx3G84s6XPM",
+        "since": "2026-11-30T00:04:38Z"
       },
       {
         "slot": 2,
@@ -11256,7 +11257,7 @@
         "slice": "X-sec-S8-29-31",
         "role": "build",
         "agent": "claude",
-        "doing": "Duet: S8-29/30/31 held fix; detail sent by runner message; step 0 pending",
+        "doing": "Duet: S8-29/30/31 held fix; step 0 go sent (search index.rs + 3 pipeline files granted; one update/** store open)",
         "session": "session_01MMjhn8wSPHhH5gBp7hEwPD",
         "since": "2026-11-29T23:33:36Z"
       }
@@ -12428,5 +12429,8 @@
       "image": "rehearsal pin, revision ee2224fa (confirmed)",
       "import_pilot": "provisional 2026-12-02T16:00Z-19:30Z on lodestar-host, after day 2 and its drills (day hours; CPU load). Confirm when day 2 ends."
     }
+  },
+  "duet": {
+    "coordinator_session": "session_01MMjhnA9BMSAietXp9hTR6j"
   }
 }
