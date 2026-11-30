@@ -56,8 +56,12 @@ Duet runs all six build slots, and the runner runs none.
 3. **X-hidden-count-drawer-wrap:** Sonnet, UI, fill work (Track U, D1). It's in `runner/slices.yaml`.
 3a. **X-flake-insights-vpn-pill:** brief `briefs/X-flake-insights-vpn-pill.md`. Sonnet, UI test. Before item 4.
 3b. **X-stop-clean-on-save-fail:** brief `briefs/X-stop-clean-on-save-fail.md`. Opus, core. From X-test-vm's drills. Before item 4.
+**Order from 2026-11-30T00:06Z (runner, throughput review: critical path first).** Next free slots take, in order: 3h WK-13, 3e X-sec-S5-01, 3i X-apifeat01-fix (after X-sec-S8-29-31 merges), 3j X-sec-S8-42, then the rest below.
+3h. **WK-13:** brief `briefs/WK-13.md`. Opus core, /security-review. On the 1.0 longest chain (WK-13 → WK-16 → WK-G). Runs beside X-sec-S5-01 (S5-01 keeps the rest of `crates/api/src/**`).
+3i. **X-apifeat01-fix:** held, blocking (rules). Brief to follow on runner-state before it starts; detail by runner message. Only after X-sec-S8-29-31 merges (shares `crates/store/src/**`), and before 3f.
+3j. **X-sec-S8-42:** held, important (CI). Brief to follow on runner-state before it starts; detail by runner message.
 3d. **X-rel-real-docs:** Haiku/Sonnet docs. `bench/relevance/real/SOURCES.md` names Wiktionary (English) and the Project Gutenberg DVD (April 2010) in their publishers' rows; `bench/README.md` "Relevance" describes the real-name set and rewriting its baseline (`--dir bench/relevance/real`). No brief needed beyond this line; owns those two files. Any time.
-3e. **X-sec-S5-01:** brief `briefs/X-sec-S5-01.md`. Opus core, held (detail by runner message after the session id is posted on #1220). Next free slot, ahead of 3b.
+3e. **X-sec-S5-01:** brief `briefs/X-sec-S5-01.md`. Opus core, held (detail by runner message after the session id is posted on #1220). After 3h starts. Owns `crates/api/src/**` except WK-13's `workers.rs`, `dto/workers.rs` and `tests/workers_quarantine.rs`.
 3f. **X-filter03-leftovers:** brief `briefs/X-filter03-leftovers.md`. Opus core, held. Only after X-sec-S8-29-31 and X-sec-S5-01 merge.
 3g. **X-e2e-events-nudge:** Sonnet, e2e harness. `web/e2e/support/events-server.ts`: `liveEvents` keeps nudging until the shell's own stream (one asking for `rebuild`) is requested, not any stream, so specs whose page opens a stream get the chrome without `engage`. Owns that file and its decisions file; prove with a repeat run. From #1227's step 0. Any time.
 3c. **X-healthz-store-writes:** brief `briefs/X-healthz-store-writes.md`. Opus, core. #1224 merged, so it can start. Before item 4.
