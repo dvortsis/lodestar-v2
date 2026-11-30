@@ -445,6 +445,8 @@
 	"settings_logging_ev_workers_revoked_h": "A worker was revoked; its work went to other workers.",
 	"settings_logging_ev_workers_standing_skipped_n": "Worker standing unreadable",
 	"settings_logging_ev_workers_standing_skipped_h": "A worker's saved quarantine or purge couldn't be read; it counts as quarantined until you release it.",
+	"settings_logging_ev_workers_reverify_failed_n": "Worker result didn't match",
+	"settings_logging_ev_workers_reverify_failed_h": "This server fetched one of a worker's torrents itself and it didn't match what the worker sent. The worker is quarantined; release or purge it.",
 	"settings_logging_ev_workers_quarantined_n": "Worker quarantined",
 	"settings_logging_ev_workers_quarantined_h": "A worker was quarantined: it gets no work and what it sends is refused until it's released.",
 	"settings_logging_ev_workers_released_n": "Worker released",

@@ -300,6 +300,89 @@ impl Store {
     }
 }
 
+/// Where a remote worker's stored row stands for re-verification (WK-13b,
+/// [`Store::remote_unverified`], [`Store::clear_remote_unverified`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RemoteRow {
+    /// Stored under that hash, still `REMOTE_UNVERIFIED`, and that worker's
+    /// record wrote it: the row's id.
+    Pending(i64),
+    /// No torrent is stored under that hash (never, or deleted since).
+    NotStored,
+    /// Stored, but not `REMOTE_UNVERIFIED` (verified already, or this
+    /// node's own fetch wrote it).
+    Verified,
+    /// Stored and `REMOTE_UNVERIFIED`, but another worker's record (or none
+    /// that's recorded) wrote it last.
+    OtherWorker,
+    /// That worker's unverified row, but `PRIVATE` or `PRIVATE_SOURCE`
+    /// too: never looked up on a public network (§18.7), so never
+    /// re-verified, and the bit stays.
+    Private,
+}
+
+/// [`RemoteRow`] for `key` and `worker`, read in `conn`.
+fn remote_row(conn: &Connection, key: &[u8; 20], worker: u32) -> Result<RemoteRow> {
+    let row: Option<(i64, i64, Option<i64>)> = conn
+        .prepare_cached(
+            "SELECT t.id, t.flags, w.worker FROM torrents t
+             LEFT JOIN torrent_worker w ON w.torrent_id = t.id
+             WHERE t.info_hash = ?1",
+        )?
+        .query_row([&key[..]], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        .optional()?;
+    Ok(match row {
+        None => RemoteRow::NotStored,
+        Some((_, fl, _)) if fl & REMOTE == 0 => RemoteRow::Verified,
+        Some((id, fl, Some(w))) if worker != 0 && w == i64::from(worker) => {
+            if fl & (crate::flags::PRIVATE | crate::flags::PRIVATE_SOURCE) != 0 {
+                RemoteRow::Private
+            } else {
+                RemoteRow::Pending(id)
+            }
+        }
+        Some(_) => RemoteRow::OtherWorker,
+    })
+}
+
+impl Store {
+    /// Where the torrent stored under `key` stands for re-verifying
+    /// `worker`'s record of it ([`RemoteRow`]). A read: nothing changes.
+    pub fn remote_unverified(&self, key: &[u8; 20], worker: u32) -> Result<RemoteRow> {
+        remote_row(&self.conn, key, worker)
+    }
+
+    /// Clears `REMOTE_UNVERIFIED` on the torrent stored under `key`, when
+    /// it is still [`RemoteRow::Pending`] for `worker`, and logs it for
+    /// reindexing, in one write transaction. The only path that clears the
+    /// bit (WK-13b): the coordinator fetched the info dict itself, and
+    /// everything `worker`'s record said of it matched. Returns what it
+    /// found; `Pending(id)` means row `id` was cleared, and anything else
+    /// that nothing was written. One row only: other torrents of the
+    /// worker's keep the bit until each is checked.
+    ///
+    /// A hybrid's pair isn't recorded (`swarm_pairs` takes this node's own
+    /// fetches only), so it stays as a remote row's does.
+    pub fn clear_remote_unverified(&mut self, key: &[u8; 20], worker: u32) -> Result<RemoteRow> {
+        let tx = begin_write(&mut self.conn)?;
+        let found = remote_row(&tx, key, worker)?;
+        if let RemoteRow::Pending(id) = found {
+            let n = tx
+                .prepare_cached(
+                    "UPDATE torrents SET flags = flags & ~?2 WHERE id = ?1 AND flags & ?2 != 0",
+                )?
+                .execute(params![id, REMOTE])?;
+            if n != 1 {
+                return Err(Error::Corrupt("remote row changed in its transaction"));
+            }
+            tx.prepare_cached("INSERT INTO reindex_log (torrent_id) VALUES (?1)")?
+                .execute([id])?;
+            tx.commit()?;
+        }
+        Ok(found)
+    }
+}
+
 /// What one [`Store::purge_unattributed_remote_step`] did.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RemotePurgeStep {

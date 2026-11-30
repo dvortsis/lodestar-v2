@@ -5808,6 +5808,13 @@ export interface components {
         FetchWorker: {
             /**
              * Format: int64
+             * @description Results it delivered marked private (BEP 27): this server never
+             *     looks those up to re-verify them, so a worker that marks most of
+             *     its results private stands out here. Event time.
+             */
+            claimed_private: number;
+            /**
+             * Format: int64
              * @description Results it fetched that were committed. Event time.
              */
             committed: number;
@@ -8395,7 +8402,7 @@ export interface components {
          * @description Why a worker is quarantined.
          * @enum {string}
          */
-        QuarantineReason: "admin" | "unreadable";
+        QuarantineReason: "admin" | "unreadable" | "reverify_failed";
         /** @description A logged query and how often it ran (Serve, when query logging is on). */
         QueryRow: {
             /** Format: int64 */

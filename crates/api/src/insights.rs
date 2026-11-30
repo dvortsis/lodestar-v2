@@ -117,6 +117,7 @@ pub mod codes {
     pub const WORKER_LOST: i64 = 3;
     pub const WORKER_REDISCOVERED: i64 = 4;
     pub const WORKER_DROPPED: i64 = 5;
+    pub const WORKER_CLAIMED_PRIVATE: i64 = 6;
 
     /// `cohort_hour.stage` (`lodestar_sources::Stage`).
     pub const HARVESTED: u8 = 1;

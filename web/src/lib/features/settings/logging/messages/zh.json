@@ -445,6 +445,8 @@
 	"settings_logging_ev_workers_revoked_h": "工作节点已撤销，其工作已转给其他节点。",
 	"settings_logging_ev_workers_standing_skipped_n": "工作节点状态无法读取",
 	"settings_logging_ev_workers_standing_skipped_h": "无法读取工作节点保存的隔离或清除状态；在你解除之前，它按已隔离处理。",
+	"settings_logging_ev_workers_reverify_failed_n": "工作节点的结果不一致",
+	"settings_logging_ev_workers_reverify_failed_h": "本服务器自行获取了工作节点的一个种子，与其发送的信息不符。该节点已被隔离；请解除隔离或清除它。",
 	"settings_logging_ev_workers_quarantined_n": "工作节点已隔离",
 	"settings_logging_ev_workers_quarantined_h": "工作节点已被隔离：在解除隔离之前，它不会获得工作，发送的内容也会被拒绝。",
 	"settings_logging_ev_workers_released_n": "工作节点已解除隔离",
