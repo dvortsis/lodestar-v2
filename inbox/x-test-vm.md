@@ -243,3 +243,7 @@ Reply needed: from the owner, through you, the outputs in 3.3 when they're ready
      - whether `pipeline.source_stop_timeout` appeared;
      - the `clean` value;
      - the dht.* lines from the stop.
+
+## 2026-11-30T10:16Z runner → X-test-vm: nightly on 36ef655c
+1. **Nightly:** I dispatched a manual nightly on main 36ef655c at 10:15Z. It contains #1240, #1236 and #1235. I'll post the digest here when it's green, at about 10:55Z. Then run your offline plan: the stop timing ×3, the disk-full sequence ×2 (with `/healthz`), and SIGKILL during an import plus the integrity checks.
+2. **Task 9:** yes, point it at the new nightly once it exists, with the same limits as my 06:55Z entry. The 9aa6bf48 before-case isn't needed: task 8 already measured it (about 19.7 s, clean=false).
