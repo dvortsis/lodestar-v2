@@ -1756,7 +1756,7 @@ export default [
 	// (46,106 B), Insights 45.82 → 45.9 (45,897 B), Language 45.58 → 45.67 (45,661 B), Logging
 	// 45.21 → 45.29 (45,290 B), Integrations 45.19 → 45.28 (45,272 B), Upload 27.76 → 27.84
 	// (27,838 B). Also Settings section 33.19 → 33.23 (33,229 B, +73 B). Workers' own first view:
-	// 32,347 B, under the 45 KB default.
+	// 32,366 B, under the 45 KB default.
 	...settingsHandBuilt.map(({ name, files }) =>
 		entry(
 			`Settings ${name} (first view)`,
@@ -1809,8 +1809,8 @@ export default [
 	entry('Sources dialogs (on demand)', sourcesDialogsLazy, '41.8 KB'),
 	entry('Sources config dialog (on demand)', sourcesConfigLazy, '6 KB'),
 	// WK-16: a worker's drawer with its budget form, and the add, release, revoke and purge dialogs,
-	// measured 44,730 B; limit = measured + ~1%.
-	entry('Workers drawer and dialogs (on demand)', workersLaterLazy, '45.2 KB'),
+	// measured 45,010 B; limit = measured + ~1%.
+	entry('Workers drawer and dialogs (on demand)', workersLaterLazy, '45.46 KB'),
 	// X-cmp-egress-ui (runner, §2.26): 27 → 27.5 KB for the install dialog's "where it runs".
 	entry('Sources companion chip and setup (on demand)', sourcesCompanionLazy, '27.5 KB'),
 	// S-filters-2c: the flows' one door, `flows-door.ts`: the root's preload list (~0.5 KB), fetched

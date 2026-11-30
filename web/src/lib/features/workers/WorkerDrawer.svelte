@@ -103,6 +103,24 @@
 		}
 	}
 
+	// An action swaps its button for another (Pause for Resume): focus moves to the one that took its
+	// place, or to the first action left, or to the heading when none is.
+	async function focusAction(...ids: string[]) {
+		await tick();
+		for (const id of ids) {
+			const el = document.getElementById(`${uid}-${id}`);
+			if (el) return el.focus();
+		}
+		const row = document.getElementById(`${uid}-actions-row`);
+		(
+			row?.querySelector<HTMLElement>('button') ?? document.getElementById(`${uid}-actions`)
+		)?.focus();
+	}
+	async function act(key: 'pause' | 'drain' | 'resume', step: () => Promise<unknown>) {
+		await run(key, step);
+		await focusAction(key, key === 'resume' ? 'pause' : 'resume');
+	}
+
 	// Quarantine asks once, in a line under the buttons; focus starts on Cancel.
 	let asking = $state(false);
 	async function askQuarantine() {
@@ -113,8 +131,7 @@
 	async function quarantineNow() {
 		await run('quarantine', () => store.quarantine(w.id));
 		asking = false;
-		await tick();
-		document.getElementById(`${uid}-release`)?.focus();
+		await focusAction('release', 'quarantine');
 	}
 	function cancelQuarantine() {
 		asking = false;
@@ -129,7 +146,11 @@
 		dialogOpen = true;
 	}
 	$effect(() => {
-		if (!dialogOpen) dialog = null;
+		if (dialogOpen) return;
+		// Release replaces its own button, so focus has nowhere to go back to.
+		if (dialog === 'release' && !document.getElementById(`${uid}-release`))
+			void focusAction('quarantine');
+		dialog = null;
 	});
 	// A worker that changed state while asking (another tab, the worker itself) drops the question.
 	$effect(() => {
@@ -172,28 +193,33 @@
 
 		{#if allowed && !gone}
 			<section aria-labelledby="{uid}-actions" class="flex flex-col gap-2">
-				<h2 id="{uid}-actions" class="text-small font-semibold">{m.workers_actions()}</h2>
+				<h2 id="{uid}-actions" tabindex="-1" class="text-small font-semibold">
+					{m.workers_actions()}
+				</h2>
 				<p class="text-small text-muted-text">{m.workers_actions_help()}</p>
-				<div class="flex flex-wrap gap-2">
+				<div id="{uid}-actions-row" class="flex flex-wrap gap-2">
 					{#if can.pause}
 						<Button
+							id="{uid}-pause"
 							dense
 							loading={busy === 'pause'}
-							onclick={() => run('pause', () => store.pause(w.id))}>{m.workers_pause()}</Button
+							onclick={() => act('pause', () => store.pause(w.id))}>{m.workers_pause()}</Button
 						>
 					{/if}
 					{#if can.drain}
 						<Button
+							id="{uid}-drain"
 							dense
 							loading={busy === 'drain'}
-							onclick={() => run('drain', () => store.drain(w.id))}>{m.workers_drain()}</Button
+							onclick={() => act('drain', () => store.drain(w.id))}>{m.workers_drain()}</Button
 						>
 					{/if}
 					{#if can.resume}
 						<Button
+							id="{uid}-resume"
 							dense
 							loading={busy === 'resume'}
-							onclick={() => run('resume', () => store.resume(w.id))}>{m.workers_resume()}</Button
+							onclick={() => act('resume', () => store.resume(w.id))}>{m.workers_resume()}</Button
 						>
 					{/if}
 					{#if can.quarantine}

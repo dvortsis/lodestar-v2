@@ -88,6 +88,33 @@ describe('WorkersStore', () => {
 		store.stop();
 	});
 
+	it('drops a read that was on its way when a change came back, and keeps polling', async () => {
+		vi.useFakeTimers({ shouldAdvanceTime: true });
+		const net = mockFetch();
+		let answer: (r: { body: unknown }) => void = () => {};
+		net.on(
+			'GET /workers',
+			{ body: list([worker(1)]) },
+			() => new Promise((resolve) => (answer = resolve)),
+			{ body: list([worker(1, { status: 'paused', paused: true })]) }
+		);
+		net.on('POST /workers/{id}/pause', { body: worker(1, { status: 'paused', paused: true }) });
+		const store = new WorkersStore();
+		store.start();
+		await vi.waitFor(() => expect(store.list).not.toBeNull());
+		await vi.advanceTimersByTimeAsync(POLL_MS);
+		await vi.waitFor(() => expect(gets(net)).toBe(2));
+		await store.pause(1);
+		// The read from before the pause comes back with the old state: it's dropped.
+		answer({ body: list([worker(1)]) });
+		await vi.advanceTimersByTimeAsync(0);
+		expect(store.list?.workers[0]).toMatchObject({ status: 'paused' });
+		await vi.advanceTimersByTimeAsync(POLL_MS);
+		await vi.waitFor(() => expect(gets(net)).toBe(3));
+		expect(store.list?.workers[0]).toMatchObject({ status: 'paused' });
+		store.stop();
+	});
+
 	it('changes nothing when a change is refused', async () => {
 		const net = mockFetch();
 		net.on('GET /workers', { body: list([worker(1, { status: 'offline' })]) });

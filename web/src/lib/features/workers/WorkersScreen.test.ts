@@ -119,8 +119,9 @@ describe('Workers screen: the drawer', () => {
 		expect(text(drawer.querySelector('[data-fact="cpu"]')!)).toBe('25%');
 		expect(text(drawer.querySelector('[data-fact="clock"]')!)).toBe('In step');
 		await fireEvent.click(within(drawer).getByRole('button', { name: 'Pause' }));
+		// Resume took Pause's place, and focus with it.
 		await waitFor(() =>
-			expect(within(drawer).getByRole('button', { name: 'Resume' })).toBeTruthy()
+			expect(document.activeElement).toBe(within(drawer).getByRole('button', { name: 'Resume' }))
 		);
 		expect(writes().map((w) => `${w.method} ${w.path}`)).toEqual(['POST /workers/1/pause']);
 	});
@@ -208,7 +209,25 @@ describe('Workers screen: the Danger zone', () => {
 		expect(
 			await within(dlg).findByText(/alpha is revoked\. Its connection closes within 10 seconds\./)
 		).toBeTruthy();
+		await waitFor(() =>
+			expect(document.activeElement).toBe(within(dlg).getByTestId('revoke-close'))
+		);
 		expect(writes().map((w) => w.path)).toEqual(['/workers/1/revoke']);
+	});
+
+	it('keeps a revoked worker on screen, marked gone, with no actions', async () => {
+		setup();
+		net.on('GET /workers', { body: list([worker(1, { name: 'alpha' })]) }, { body: list([]) });
+		net.on('POST /workers/{id}/revoke', {
+			body: { id: 1, name: 'alpha', certificates: 1, gone_within_secs: 10, leases_returned: 0 }
+		});
+		const drawer = await openDrawer('alpha');
+		await fireEvent.click(within(drawer).getByRole('button', { name: 'Revoke…' }));
+		const dlg = await screen.findByRole('dialog', { name: 'Revoke alpha?' });
+		await fireEvent.click(within(dlg).getByTestId('revoke-confirm'));
+		expect(await within(drawer).findByText('This worker is no longer on the list.')).toBeTruthy();
+		expect(within(drawer).queryByRole('button', { name: 'Pause' })).toBeNull();
+		expect(within(drawer).queryByTestId('worker-danger')).toBeNull();
 	});
 
 	it('purges with the counts first, the password asked, and the job followed to the end', async () => {

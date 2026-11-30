@@ -4,7 +4,7 @@
 	// then shows the job's stages and its result. Focus starts on Cancel. Ticking "also delete
 	// torrents no worker is recorded for" counts again, since that count reads the whole library.
 	// The dialog never decides a purge went through: the job's own state does.
-	import { onDestroy, untrack } from 'svelte';
+	import { onDestroy, tick, untrack } from 'svelte';
 	import { api, ApiError, isAbort } from '$lib/api/client';
 	import { m } from '$lib/paraglide/messages.js';
 	import Dialog from '$lib/ui/overlays/Dialog.svelte';
@@ -124,6 +124,9 @@
 			job = started;
 			if (started.state === 'running' || started.state === 'paused') void poll(started.id);
 			else void store.load();
+			// The form is gone; Close takes its place.
+			await tick();
+			if (!destroyed) document.getElementById(cancelId)?.focus();
 		} catch (err) {
 			const words = passwordWords(err);
 			if (words) passwordError = words;

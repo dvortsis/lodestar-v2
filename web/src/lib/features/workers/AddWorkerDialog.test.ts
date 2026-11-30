@@ -1,4 +1,5 @@
 // The join token is a secret: shown once, dropped on close, expiry and join, never kept elsewhere.
+import { tick } from 'svelte';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { configure, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import { mockFetch } from '../filters/flows/testing/fetch';
@@ -112,6 +113,30 @@ describe('Add worker', () => {
 		clock += 3_000;
 		await vi.advanceTimersByTimeAsync(1_000);
 		expect(await within(dlg).findByText(/This join token has expired/)).toBeTruthy();
+		expect(tokenOnPage()).toBe(false);
+		// The footer's Close (the header's close button has no text).
+		await waitFor(() => expect(document.activeElement?.textContent?.trim()).toBe('Close'));
+		expect(dlg.contains(document.activeElement)).toBe(true);
+	});
+
+	it('never shows a token that arrives after the dialog closed and opened again', async () => {
+		const { rerender, store } = setup();
+		const make = store.createToken;
+		let request: Promise<unknown> | undefined;
+		store.createToken = (name, password) => (request = make(name, password));
+		let answer: (r: { status: number; body: unknown }) => void = () => {};
+		net.on('POST /workers/tokens', () => new Promise((resolve) => (answer = resolve)));
+		const dlg = await screen.findByRole('dialog', { name: 'Add a worker' });
+		await create(dlg);
+		await waitFor(() => expect(net.sent.some((s) => s.method === 'POST')).toBe(true));
+		await rerender({ open: false });
+		await rerender({ open: true });
+		const again = await screen.findByRole('dialog', { name: 'Add a worker' });
+		answer({ status: 201, body: created(1_000 + 900) });
+		await request;
+		await tick();
+		expect(within(again).getByTestId('add-name')).toBeTruthy();
+		expect(within(again).queryByTestId('add-token-step')).toBeNull();
 		expect(tokenOnPage()).toBe(false);
 	});
 

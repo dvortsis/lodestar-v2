@@ -108,7 +108,7 @@ test.describe('keyboard: Settings → Workers', () => {
 		const dialog = page.getByRole('dialog', { name: 'Add a worker' });
 		await expect(dialog.getByLabel('Worker name')).toBeFocused();
 		await page.keyboard.type('box-2');
-		await dialog.getByLabel('Your admin password').focus();
+		await kbd.tabTo(dialog.getByLabel('Your admin password'));
 		await page.keyboard.type('e2e-password');
 		await page.keyboard.press('Enter');
 		await expect(dialog.getByTestId('add-token')).toHaveValue(TOKEN);

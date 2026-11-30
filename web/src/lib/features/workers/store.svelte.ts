@@ -91,10 +91,17 @@ export class WorkersStore {
 		this.rates = next;
 	}
 
-	/** Puts the worker a change returned into the list; the rates wait for the next poll. */
+	/**
+	 * Puts the worker a change returned into the list; the rates wait for the next poll. A read
+	 * already on its way started before the change, so it's dropped and the polls start again.
+	 */
 	private put(w: Worker) {
 		if (!this.live || !this.list) return;
+		clearTimeout(this.timer);
+		this.ctl?.abort();
 		this.list = { ...this.list, workers: this.list.workers.map((x) => (x.id === w.id ? w : x)) };
+		if (document.visibilityState === 'visible')
+			this.timer = setTimeout(() => void this.load(), POLL_MS);
 	}
 
 	pause = async (id: number) => this.put(await api.post('/workers/{id}/pause', { path: { id } }));

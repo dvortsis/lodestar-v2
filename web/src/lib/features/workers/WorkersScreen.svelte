@@ -215,6 +215,7 @@
 			worker={selected}
 			rates={store.rates.get(selected.id)}
 			{allowed}
+			{gone}
 		/>
 	{/await}
 {/if}

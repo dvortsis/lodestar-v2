@@ -2,7 +2,7 @@
 	// Revoke a worker for good (§19.7, §10.10.7): says what happens to the leases it holds, focus
 	// starts on Cancel, and the result is the server's (how many leases went back, how soon the
 	// connection closes). The server asks no password for this one.
-	import { untrack } from 'svelte';
+	import { tick, untrack } from 'svelte';
 	import { m } from '$lib/paraglide/messages.js';
 	import Dialog from '$lib/ui/overlays/Dialog.svelte';
 	import Button from '$lib/ui/controls/Button.svelte';
@@ -39,6 +39,8 @@
 		problem = '';
 		try {
 			done = await store.revoke(w.id);
+			await tick();
+			document.getElementById(cancelId)?.focus();
 		} catch (err) {
 			problem = failureWords(err, name);
 		} finally {

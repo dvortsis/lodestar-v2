@@ -40,6 +40,15 @@
 
 	const uid = $props.id();
 	const formId = `${uid}-form`;
+	const closeId = `${uid}-close`;
+	let destroyed = false;
+	/** Counts closes, so a request from before one is told apart from a request after it. */
+	let opening = 0;
+	/** The token step ended (spent or expired): focus moves to the button that closes. */
+	function ended() {
+		drop();
+		void tick().then(() => document.getElementById(closeId)?.focus());
+	}
 	let step2: HTMLElement | undefined = $state();
 
 	// Step 1.
@@ -70,7 +79,7 @@
 		left = secondsLeft(created.expires_at, now());
 		if (left === 0) {
 			expired = true;
-			drop();
+			ended();
 		}
 	}
 
@@ -85,9 +94,11 @@
 		busy = true;
 		const typed = password;
 		password = '';
+		const mine = opening;
 		try {
 			const r = await store.createToken(wanted, typed);
-			if (!open) return;
+			// Closed (or closed and opened again) while waiting: this token is never shown.
+			if (!open || destroyed || mine !== opening) return;
 			created = r;
 			forName = r.name;
 			expired = false;
@@ -119,13 +130,14 @@
 		const n = created.name;
 		if (list.workers.some((w) => w.name === n)) {
 			joined = true;
-			drop();
+			ended();
 		}
 	});
 
 	// Closing drops everything; reopening starts at the first step.
 	$effect(() => {
 		if (!open) {
+			opening++;
 			drop();
 			password = '';
 			name = '';
@@ -139,6 +151,7 @@
 		}
 	});
 	onDestroy(() => {
+		destroyed = true;
 		drop();
 		password = '';
 	});
@@ -167,6 +180,10 @@
 
 	// Which copy button last worked, or `manual:<field>` when the browser wouldn't copy.
 	let copied = $state('');
+	$effect(() => {
+		void kind;
+		copied = '';
+	});
 	async function copy(field: 'command' | 'token' | 'address', text: string) {
 		const r = await copyText(text);
 		copied = r === 'copied' ? field : `manual:${field}`;
@@ -314,7 +331,7 @@
 	{/if}
 	{#snippet footer()}
 		{#if created || joined || expired}
-			<Button variant={joined ? 'primary' : 'secondary'} onclick={() => (open = false)}
+			<Button id={closeId} variant={joined ? 'primary' : 'secondary'} onclick={() => (open = false)}
 				>{joined ? m.workers_done() : m.workers_close()}</Button
 			>
 		{:else}
