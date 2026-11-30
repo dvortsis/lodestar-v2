@@ -216,12 +216,15 @@ impl Fetch for Guarded {
         url: &'a Url,
     ) -> Pin<Box<dyn Future<Output = Result<Hop, CheckError>> + Send + 'a>> {
         Box::pin(async move {
-            let client = self.route.client(OVERALL).inspect_err(|e| {
-                if *e == CheckError::RouteDown {
-                    log_event!(UPDATE_CHECK_FAILED, error = "route_down");
-                }
-            })?;
-            let resp = client.send(request(url)).await?;
+            let resp = self
+                .route
+                .send(OVERALL, request(url))
+                .await
+                .inspect_err(|e| {
+                    if *e == CheckError::RouteDown {
+                        log_event!(UPDATE_CHECK_FAILED, error = "route_down");
+                    }
+                })?;
             let status = resp.status().as_u16();
             let location = resp
                 .headers()

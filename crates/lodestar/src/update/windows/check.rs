@@ -478,7 +478,7 @@ impl Notifier {
         settings: watch::Receiver<Updates>,
         hub: Arc<EventHub>,
         fetch: Arc<dyn Fetch>,
-        route: crate::update::route::UpdateRoute,
+        download: crate::update::download::Guarded,
     ) -> Notifier {
         let (tz, name, _) = crate::update::window::local_zone();
         let publish: Publish = Arc::new(move |e| {
@@ -494,7 +494,7 @@ impl Notifier {
                 clock: Box::new(crate::unix_now),
                 keys: Box::new(crate::update::built_root),
                 fault: Box::new(|_| Ok(())),
-                installer: installer(route),
+                installer: installer(download),
                 portable: portable(),
             },
         )
@@ -1549,14 +1549,14 @@ impl Notifier {
     }
 }
 
-/// The MSI's download and helper start, on Windows.
+/// The MSI's download (through `download`) and helper start, on Windows.
 #[cfg(windows)]
-fn installer(route: crate::update::route::UpdateRoute) -> Option<super::msi::Installer> {
-    Some(super::msi::Installer::system(route))
+fn installer(download: crate::update::download::Guarded) -> Option<super::msi::Installer> {
+    Some(super::msi::Installer::system(download))
 }
 
 #[cfg(not(windows))]
-fn installer(_route: crate::update::route::UpdateRoute) -> Option<super::msi::Installer> {
+fn installer(_download: crate::update::download::Guarded) -> Option<super::msi::Installer> {
     None
 }
 
@@ -1737,7 +1737,8 @@ mod tests {
                 addrs: vec![std::net::IpAddr::V4(std::net::Ipv4Addr::new(10, 2, 0, 2))],
             })
         });
-        let installer = installer(route).expect("an installer on Windows");
+        let download = crate::update::download::Guarded::new(route);
+        let installer = installer(download).expect("an installer on Windows");
         let url = reqwest::Url::parse(STABLE).unwrap();
         assert_eq!(
             installer.source.open(&url).await.err(),

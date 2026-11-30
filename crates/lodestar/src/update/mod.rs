@@ -192,7 +192,7 @@ pub fn start(
     {
         use self::windows::check as win;
         let _ = busy;
-        let Reach { route, fetch } = reach(config);
+        let Reach { fetch, download } = reach(config);
         let ctx = win::Context {
             data_dir: config.data_dir.clone(),
             running: lodestar_update::semver::Version::parse(&version)
@@ -213,7 +213,7 @@ pub fn start(
             settings.subscribe(),
             events.clone(),
             std::sync::Arc::new(fetch),
-            route,
+            download,
         );
         let (stop, stopped) = tokio::sync::watch::channel(false);
         let task = notifier.spawn(stopped);
@@ -232,8 +232,10 @@ pub fn start(
     }
     #[cfg(unix)]
     {
-        let Reach { route, fetch } = reach(config);
-        let source = download::Guarded::new(route);
+        let Reach {
+            fetch,
+            download: source,
+        } = reach(config);
         let child = probation::current();
         let hint = child.and_then(|c| c.hint.as_ref());
         let running = child
@@ -280,20 +282,19 @@ pub fn start(
     }
 }
 
-/// How the updater reaches the release server: the update route the
-/// configuration sets (§12.2), and the signed check through it. The
-/// download (the Linux engine's, the Windows installer's) takes the same
-/// route.
+/// How the updater reaches the release server, through the update route
+/// the configuration sets (§12.2): the signed check, and the download (the
+/// Linux engine's, the Windows installer's).
 struct Reach {
-    route: route::UpdateRoute,
     fetch: check::Guarded,
+    download: download::Guarded,
 }
 
 fn reach(config: &crate::config::Config) -> Reach {
     let route = route::UpdateRoute::from_config(config.dht.crawl_interface());
     Reach {
         fetch: check::Guarded::new(route.clone()),
-        route,
+        download: download::Guarded::new(route),
     }
 }
 
@@ -304,20 +305,18 @@ mod tests {
     use super::*;
 
     /// A configured crawl interface is the route of the check and of the
-    /// route the download is built from; with none, both take the
-    /// system's.
+    /// download; with none, both take the system's.
     #[test]
     fn the_configured_interface_is_the_updaters_route() {
         let mut config = crate::config::Config::default();
         config.dht.interface = Some("wg0".into());
         let set = reach(&config);
-        assert_eq!(format!("{:?}", set.route), r#"Interface("wg0")"#);
-        assert!(!set.fetch.route().is_direct());
-        assert!(!download::Guarded::new(set.route).route().is_direct());
+        assert_eq!(format!("{:?}", set.fetch.route()), r#"Interface("wg0")"#);
+        assert_eq!(format!("{:?}", set.download.route()), r#"Interface("wg0")"#);
         config.dht.interface = None;
         let none = reach(&config);
-        assert!(none.route.is_direct());
         assert!(none.fetch.route().is_direct());
+        assert!(none.download.route().is_direct());
     }
 
     /// A stable build is listed by Stable and Beta, a beta or nightly

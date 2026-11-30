@@ -336,12 +336,15 @@ impl Chunks for Body {
 impl Source for Guarded {
     fn open<'a>(&'a self, url: &'a Url) -> BoxFuture<'a, Result<Opened, CheckError>> {
         Box::pin(async move {
-            let client = self.route.client(OVERALL).inspect_err(|e| {
-                if *e == CheckError::RouteDown {
-                    log_event!(UPDATE_INSTALL_FAILED, error = "route_down");
-                }
-            })?;
-            let resp = client.send(check::request(url)).await?;
+            let resp = self
+                .route
+                .send(OVERALL, check::request(url))
+                .await
+                .inspect_err(|e| {
+                    if *e == CheckError::RouteDown {
+                        log_event!(UPDATE_INSTALL_FAILED, error = "route_down");
+                    }
+                })?;
             let status = resp.status().as_u16();
             let location = resp
                 .headers()

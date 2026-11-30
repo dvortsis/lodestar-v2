@@ -94,8 +94,7 @@ pub const INSTALLER_IDLE_WAIT: Duration = Duration::from_secs(30 * 60);
 /// The longest one PowerShell check may run (the process owners, the boot
 /// time, the installer, the package signature): past it, it's killed and
 /// the check fails, so what waits on it refuses. It bounds a check that
-/// hangs, not a slow one: on a busy machine one query can take well over
-/// a minute.
+/// hangs, not one that's slow on a busy machine.
 pub const POWERSHELL_WAIT: Duration = Duration::from_secs(5 * 60);
 
 /// How long the service may take to stop.
