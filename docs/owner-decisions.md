@@ -936,6 +936,33 @@ Extracted the same way from the owner's messages and answers in the "M0 - M2 sta
     - **The bar:** a refused open is an error and nothing falls back to a path. The slice had a fresh Opus review and a `/security-review` before merge (#1203).
     - **Unchanged:** any other `unsafe` still needs the owner (§2.35).
 
+96. **Claude Duet runs all six build slots** (owner, 2026-11-29T18:24Z, relayed from the owner's main chat, Claude Duet, and recorded by the runner at 18:25Z): "You can have agent runner offload all 6 development sessions to duet once the two last agent runner slices finish."
+    - **What changed from §2.94:** the runner refilled no slot after its last two slices merged, and handed each slot to Duet, as `DUET-SLOTS.md` on `runner-state` records. The runner kept reviews, merges, the plan, the briefs and `runner-state` until §2.101.
+    - **The held-detail channel** (owner, 2026-11-29T18:44Z): held-fix detail goes from the runner to the launched Duet session by private message only, never in a file, a PR or an issue. Questions about it go back the same way.
+    - **Coordination:** issue #1220 is the public thread between Duet and the runner. It never carries held text.
+
+97. **Normal build steps need no owner input** (owner, 2026-11-29T20:59Z, in the runner session, as the runner recorded it). The runner does these itself: checking builds, images and their labels, nightlies, CI re-runs, and test and rehearsal prep.
+    - **Still the owner's:** changes to owner rules or owner-set numbers, loosening a security or content-safety decision, publishing a release, permissions, and anything on the owner's own machines.
+
+98. **The release go/no-go is the runner's call** (owner, 2026-11-29T21:02Z, in the runner session, as the runner recorded it).
+    - **Against the gates:** no open held findings, green CI and soak, and the release checklist. The runner sends the owner one line with the run link when a release is ready.
+    - **The owner's hands stay only where a protection needs them:** the release environment's required-reviewer approval, unchanged, and pushing the `v*` tag if the tag rule keeps it to the owner.
+    - **This settles two points:** there's no public pre-release for laptop testing, so the next public release stays 1.0 (§2.93); and Duet's PRs may merge without a ready signal once reviewed and green.
+
+99. **The owner no longer reviews code changes** (owner, 2026-11-29T22:12Z and 22:15Z, in the runner session, answering queue item 50; "My review isn't needed in the future").
+    - The 22:15Z answer replaces the 22:12Z one, which had kept owner review of `runner_guard.py`, `runner-guard.yml` and `bench-10m.yml`.
+    - **The runner's bar instead:** every change to those three files, `ci.yml` and `.github/scripts/` gets a fresh review plus `/security-review`. Changes to the three guard and bench files land in their own small PRs.
+    - **Unchanged:** owner rules and numbers, loosening security or content-safety decisions, permissions and the owner's machines stay the owner's. GitHub's release-environment approval and `v*` tag protection are settings only the owner can change.
+
+100. **No Lodestar updates to the owner unless something is needed from them** (owner, 2026-11-29T22:49Z, in the runner session, as the runner recorded it; the owner told Claude Duet the same at 23:06Z: "No need to update me if nothing needs my attention").
+     - Status, merges, reviews and routine progress stay in `runner-state` and the PRs. The owner gets a message only for a decision, an action only they can take, or something blocked on them.
+
+101. **Full dev orchestration moves to Claude Duet** (owner, 2026-11-30T05:14Z, to the runner session, which recorded it in `HANDOVER-DUET.md` on `runner-state` and stood down from build orchestration).
+     - **Duet is now "the runner"** wherever `CLAUDE.md`, `runner/README.md`, `runner/standards.md` and this file say so: slot assignments, step-0 rulings, reviews, merges, records, `runner-state` and the runner-owned parts of `runner/dashboard.yaml`, the 6-hourly throughput review (§2.92) and the release go/no-go (§2.98).
+     - **Held detail:** Duet's coordinator session holds it and passes each fix session only its own part, by private message. Nothing about it goes on a branch, a PR or an issue.
+     - **The runner session keeps,** until the owner says otherwise: round 1 on lodestar-host (the owner told it "you do it") and the X-test-vm inbox. It sends round-1 results and each day's go or no-go to Duet.
+     - **Unchanged:** every standing owner rule, including §2.22 (nothing directly to `main`), §2.89 (no CPU load tests 06:00Z–15:00Z), §2.91 (six slots) and the held-findings rule.
+
 ## 3. Points still open (not decided by the owner)
 - **The libtorrent interop harness.** A commit adding it was rejected *(M0–M2, 10-20 23:41:23)*, possibly as an interruption rather than a refusal. It isn't built.
 - **First-load budget.** The approved plan said JS < 200 KB gzipped; the later UI plan (§10.1) uses ≤ 100 KB total first load (JS ≤ 45 KB). The stricter §10.1 figures apply until the owner says otherwise.
