@@ -972,6 +972,73 @@ class Tree(unittest.TestCase):
         write(self.root, "docs/notes.md", "$env:RUSTFLAGS = 'x'\ncargo build --config x\n")
         self.assertEqual(unsafe_policy.check(self.root, True), [])
 
+    def test_target_folders_incremental_builds_and_more_toolchain_variables(self):
+        for rel, text in [
+            ("tools/b.sh", "export CARGO_TARGET_DIR=x\n"),
+            ("tools/b.sh", "CARGO_BUILD_BUILD_DIR=x cargo build\n"),
+            ("tools/b.sh", "CARGO_INCREMENTAL=1 cargo build\n"),
+            ("tools/b.sh", "CARGO_INCREMENTAL=0 CARGO_INCREMENTAL=1 cargo build\n"),
+            (".github/workflows/x.yml", "    CARGO_PROFILE_DEV_INCREMENTAL: true\n"),
+            ("tools/b.py", "env = {\"cargo_incremental\": \"1\"}\n"),
+            ("tools/Dockerfile", "RUN CARGO_TARGET_DIR=/tmp/../src/t cargo build\n"),
+            ("tools/Dockerfile", "RUN CARGO_TARGET_DIR=assets/t cargo build\n"),
+            ("tools/b.sh", "cargo build --target-dir assets\n"),
+            ("tools/b.sh", "cargo build \"--target-dir\" assets\n"),
+            ("tools/b.sh", "cargo build '--con'fig x\n"),
+            ("tools/b.sh", "\"cargo\" build --config x\n"),
+            ("tools/b.sh", "cargo rustc \"--\" -C link-arg=x\n"),
+            ("tools/b.sh", "export rustflags=x\n"),
+            ("tools/b.sh", "declare -x Rustflags=x\n"),
+            ("tools/b.sh", "typeset -gx A=1 rustflags\n"),
+            ("tools/b.py", "d = {\"Rustflags\": \"x\"}\n"),
+            ("tools/b.sh", "export LD_PRELOAD=x\n"),
+            ("tools/b.sh", "LIBRARY_PATH=x cargo build\n"),
+            ("tools/b.sh", "COMPILER_PATH=x cargo build\n"),
+            ("tools/b.sh", "export LINK=x\n"),
+            ("tools/b.ps1", "$env:CL = 'x'\n"),
+            ("tools/b.cmd", "setx _LINK_ x\n"),
+            ("tools/Dockerfile", "ENV _CL_=x\n"),
+            (".github/workflows/x.yml", "    LINK: x\n"),
+            (".github/workflows/x.yml", "  - run: echo \"CL=x\" >> $GITHUB_ENV\n"),
+        ]:
+            with self.subTest(rel=rel, text=text):
+                clean_tree(self.root)
+                write(self.root, rel, text)
+                got = unsafe_policy.check(self.root, True)
+                self.assertTrue(any(f.startswith(f"{rel}:1: no file sets rustc's") for f in got), got)
+                (self.root / rel).unlink()
+        rel = ".github/workflows/x.yml"
+        clean_tree(self.root)
+        write(self.root, rel, "steps:\n  - run: >\n      cargo build\n      --config x\n")
+        got = unsafe_policy.check(self.root, True)
+        self.assertTrue(any(f.startswith(f"{rel}:3: no file sets rustc's") for f in got), got)
+        (self.root / rel).unlink()
+        for rel in ["tools/b.sh", "tools/b", ".github/x.bin", "tools/Dockerfile"]:
+            with self.subTest(rel=rel):
+                clean_tree(self.root)
+                (self.root / rel).parent.mkdir(parents=True, exist_ok=True)
+                (self.root / rel).write_bytes((b"#!/bin/sh\n" if rel == "tools/b" else b"\n") + b"\0RUSTFLAGS=x\n")
+                got = unsafe_policy.check(self.root, True)
+                self.assertTrue(any(f.startswith(f"{rel}:2: no file sets rustc's") for f in got), got)
+                (self.root / rel).unlink()
+        clean_tree(self.root)
+        write(self.root, "tools/b.sh", "CARGO_INCREMENTAL=0 cargo build\nLD_LIBRARY_PATH=x\nexport link=x\n")
+        write(self.root, "tools/c.sh", "steps\ncargo build \\\n  -- --config x\n")
+        write(self.root, ".github/workflows/x.yml", (
+            "env:\n  CARGO_INCREMENTAL: 0\n  CARGO_PROFILE_DEV_INCREMENTAL: 'false'\n"
+            "links:\n  link: x\nsteps:\n  - run: |\n      cargo build\n      echo --config x\n"
+        ))
+        write(self.root, "tools/b.py", (
+            'env = {"CARGO_INCREMENTAL": "0", "CARGO_TARGET_DIR": str(repo / "target" / "cargo")}\n'
+            'd = {"rustc": "x", "rustdoc": "y"}\n'
+        ))
+        write(self.root, "tools/Dockerfile", "RUN CARGO_TARGET_DIR=/tmp/zz cargo install x\n")
+        write(self.root, "web/x.ts", "export interface RustDoc {}\nexport const Cc = 1;\n")
+        write(self.root, "docs/notes.md", "LINK and CL\n")
+        (self.root / "x.png").write_bytes(b"\x89PNG\0\nRUSTFLAGS=x\nexport LINK=x\n")
+        self.assertEqual(unsafe_policy.check(self.root, True), [])
+        (self.root / "x.png").unlink()
+
     def test_no_link_attribute_adds_a_native_library(self):
         rel = "crates/a/src/lib.rs"
         for text in [

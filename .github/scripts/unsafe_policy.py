@@ -53,8 +53,10 @@ The workspace forbids `unsafe` (`[workspace.lints.rust] unsafe_code =
   build-script line outside BUILD_DIRECTIVES that adds to what rustc
   links (LINK_DIRECTIVE);
 - a file (but ENV_EXEMPT and the docs/ files DOCS_DATA covers) sets an
-  environment variable ENV_NAMES lists, or passes cargo a config or
-  rustc flags a config's rustflags couldn't (`_env_line`);
+  environment variable ENV_NAMES lists (or MSVC's LINK or CL, where it
+  sets one), but for the settings ALLOWED_SETTING matches, or passes
+  cargo a config, a target folder or rustc flags a config's rustflags
+  couldn't (`_env_line`);
 - a scanned file has a `link` attribute (`link` named in any attribute,
   `cfg_attr` included, or `link(` with one of that attribute's keys
   anywhere);
@@ -194,8 +196,10 @@ BUILD_DIRECTIVES = {
 # The variables a `rustc-env` line may set.
 BUILD_ENV = re.compile(r"LODESTAR_BUILD_[A-Z0-9_]+")
 # Environment variables that set rustc's or rustdoc's flags, the compiler,
-# a wrapper or a linker, or a C toolchain a build may use. No file but
-# ENV_EXEMPT and the docs/ files DOCS_DATA covers sets one (`_env_line`).
+# a wrapper or a linker, a C toolchain a build may use, where cargo builds
+# or whether it builds incrementally. No file but ENV_EXEMPT and the docs/
+# files DOCS_DATA covers sets one (`_env_line`), but for the settings
+# ALLOWED_SETTING matches.
 ENV_NAMES = (
     r"RUSTFLAGS|RUSTDOCFLAGS|CARGO_ENCODED_RUSTFLAGS|CARGO_ENCODED_RUSTDOCFLAGS"
     r"|CARGO_BUILD_RUSTFLAGS|CARGO_BUILD_RUSTDOCFLAGS"
@@ -203,6 +207,9 @@ ENV_NAMES = (
     r"|RUSTC|RUSTDOC|RUSTC_LINKER|RUSTC_WRAPPER|RUSTC_WORKSPACE_WRAPPER"
     r"|CARGO_BUILD_RUSTC|CARGO_BUILD_RUSTDOC|CARGO_BUILD_RUSTC_WRAPPER"
     r"|CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER|CARGO_HOME|RUSTUP_HOME|RUSTC_BOOTSTRAP"
+    r"|CARGO_TARGET_DIR|CARGO_BUILD_TARGET_DIR|CARGO_BUILD_BUILD_DIR"
+    r"|CARGO_INCREMENTAL|CARGO_BUILD_INCREMENTAL|CARGO_PROFILE_[A-Z0-9_]+_INCREMENTAL"
+    r"|COMPILER_PATH|LIBRARY_PATH|LD_PRELOAD"
     r"|(?:TARGET_|HOST_)?(?:CC|CXX|AR|CFLAGS|CXXFLAGS|ARFLAGS|LDFLAGS|CPPFLAGS)(?:_[a-z0-9_.-]+)?"
 )
 _NAME = rb"[\"']?(?:" + ENV_NAMES.encode() + rb")[\"']?(?![A-Za-z0-9_])"
@@ -219,6 +226,48 @@ ENV_CALL = re.compile(
     rb"|(?<![A-Za-z0-9_])set\s+(?:/[aApP]\s+)?" + _NAME + rb"\s*=",
     re.I,
 )
+# `export`, `declare` or `typeset` naming one, in any letter case (not in
+# JavaScript or TypeScript, where `export` is a keyword), and in a Python
+# file a dict key naming one, in any letter case (but the data keys
+# `rustc` and `rustdoc`, in lower case).
+_SETTER = rb"(?<![A-Za-z0-9_])(?:export|declare|typeset)(?:[ \t]+-[A-Za-z]+)*(?:[ \t]+[A-Za-z_][A-Za-z0-9_]*(?:=[^\s;]*)?)*?[ \t]+"
+ENV_EXPORT = re.compile(_SETTER + _NAME, re.I)
+ENV_PY_KEY = re.compile(rb"[\"'](?:" + ENV_NAMES.encode() + rb")[\"']\s*:", re.I)
+# MSVC's LINK and CL (and _LINK_, _CL_), in their own case and only in
+# forms that set them: export and the like, a Dockerfile's ENV or ARG,
+# setx, set, PowerShell's env:, a subscript, a workflow's env key or a
+# GITHUB_ENV line.
+_MSVC = rb"[\"']?(?:LINK|CL|_LINK_|_CL_)[\"']?(?![A-Za-z0-9_])"
+ENV_MSVC = re.compile(
+    _SETTER + _MSVC
+    + rb"|(?<![A-Za-z0-9_])(?:ENV|ARG|setenv|setx)[ \t]+" + _MSVC
+    + rb"|(?<![A-Za-z0-9_])set[ \t]+(?:/[aApP][ \t]+)?" + _MSVC + rb"\s*="
+    + rb"|(?<![A-Za-z0-9_])env:" + _MSVC + rb"\s*=(?![=>])"
+    + rb"|(?<![A-Za-z0-9_])(?:Set-Item|New-Item|Set-Content|Add-Content|si|ni)\s[^\n]*env:" + _MSVC
+    + rb"|\[\s*" + _MSVC + rb"\s*\]\s*=(?![=>])"
+)
+ENV_MSVC_KEY = re.compile(rb"(?:^[ \t-]*|[{,][ \t]*)" + _MSVC + rb"\s*:", re.M)
+ENV_MSVC_WORD = re.compile(rb"(?<![A-Za-z0-9_])(?:LINK|CL|_LINK_|_CL_)\s*=")
+# Settings that pass: incremental builds turned off, and a target folder
+# under /tmp or under the repo's own target folder (which holds nothing,
+# check_manifests). `_env_line` blanks them before it looks.
+_INCREMENTAL = rb"CARGO_INCREMENTAL|CARGO_BUILD_INCREMENTAL|CARGO_PROFILE_[A-Za-z0-9_]+_INCREMENTAL"
+_TMP = rb"/tmp(?:/(?!\.\.?(?:/|[\"'\s]|$))[A-Za-z0-9._-]+)+"
+ALLOWED_SETTING = re.compile(
+    rb"(?<![A-Za-z0-9_])[\"']?(?:"
+    rb"(?:" + _INCREMENTAL + rb")[\"']?[ \t]*(?:\][ \t]*)?[:=,][ \t]*[\"']?(?:0|false)[\"']?"
+    rb"|CARGO_TARGET_DIR[\"']?[ \t]*(?:\][ \t]*)?[:=,][ \t]*"
+    rb"(?:[\"']?" + _TMP + rb"[\"']?|str\(repo[ \t]*/[ \t]*\"target\"[ \t]*/[ \t]*\"[a-z0-9-]+\"\))"
+    rb")(?=[\s,;)}\]#]|$)",
+    re.M,
+)
+# Files a shell, PowerShell, Python or Node may run: held to every form,
+# even when they hold a NUL byte.
+SCRIPT_EXT = (
+    ".sh", ".bash", ".zsh", ".ps1", ".psm1", ".psd1", ".py", ".pyw", ".cmd", ".bat",
+    ".js", ".mjs", ".cjs", ".ts", ".mts", ".cts", ".yml", ".yaml", ".dockerfile",
+)
+JS_EXT = (".js", ".mjs", ".cjs", ".ts", ".mts", ".cts", ".svelte", ".jsx", ".tsx")
 # Bare forms, in the names' own case: `NAME=` (not `==` or `=>`),
 # `NAME:`, `["NAME"] =`, `export|ENV|ARG|setenv|set NAME`. Every text
 # file but a `.rs` file (where both are Rust) is held to these.
@@ -228,11 +277,14 @@ ENV_SET = re.compile(
 )
 # A workflow's env keys, in any letter case (a Windows runner reads them so).
 ENV_KEY = re.compile(rb"(?:^[ \t-]*|[{,][ \t]*)" + _NAME + rb"\s*:", re.I | re.M)
-# A cargo command line that passes `--config` (or `-Z config`), and the
-# flags after `--` on `cargo ... rustc|rustdoc`, which pass only what a
-# config's rustflags may (`_flags_ok`).
-CARGO_LINE = re.compile(rb"(?<![A-Za-z0-9_])cargo(?![A-Za-z0-9_])(?:-[A-Za-z0-9_-]+)?(?:\.exe)?\s[^\n]*", re.I)
-CARGO_CONFIG = re.compile(rb"\s(?:--config(?![A-Za-z0-9_-])|-Z\s*config)", re.I)
+# A cargo command line that passes `--config` (or `-Z config`) or
+# `--target-dir`, and the flags after `--` on `cargo ... rustc|rustdoc`,
+# which pass only what a config's rustflags may (`_flags_ok`). Quotes are
+# taken out of each word first, as a shell would.
+CARGO_LINE = re.compile(rb"(?<![A-Za-z0-9_])cargo(?![A-Za-z0-9_])(?:-[A-Za-z0-9_-]+)?(?:\.exe)?[\"']?\s[^\n]*", re.I)
+CARGO_CONFIG = re.compile(rb"\s(?:--config(?![A-Za-z0-9_-])|--target-dir(?![A-Za-z0-9_-])|-Z\s*config)", re.I)
+# A YAML block scalar folded with `>`: its lines run as one.
+YAML_FOLDED = re.compile(rb"^([ \t]*)[^#\n]*:[ \t]*>[-+0-9]*[ \t]*(?:#[^\n]*)?\r?$")
 CARGO_PASS = re.compile(rb"(?<![A-Za-z0-9_-])(?:rustc|rustdoc)(?![A-Za-z0-9_-])[^\n]*?\s--(?:\s+([^\n]*)|$)", re.I)
 # A line that writes to GITHUB_ENV or GITHUB_PATH and names a variable
 # ENV_NAMES lists, in any letter case.
@@ -1344,21 +1396,62 @@ def check_toolchains(root: Path, listed: dict) -> list[str]:
 
 def _env_line(rel: str, data: bytes) -> int | None:
     """The first line of `data` that sets a variable ENV_NAMES lists or
-    passes cargo a config or rustc flags (the forms above), or None."""
+    passes cargo a config, a target folder or rustc flags (the forms
+    above), or None."""
+    data = ALLOWED_SETTING.sub(lambda m: b" " * len(m.group(0)), data)
+    low = rel.lower()
+    yaml = low.endswith((".yml", ".yaml"))
     hits = [m.start() for m in ENV_CALL.finditer(data)]
     if not rel.endswith(".rs"):
-        if b"\0" not in data:
+        runs = (
+            low.endswith(SCRIPT_EXT) or rel.startswith(".github/") or data.startswith(b"#!")
+            or low.rsplit("/", 1)[-1].startswith("dockerfile")
+        )
+        if b"\0" not in data or runs:
             hits += [m.start() for m in ENV_SET.finditer(data)]
-        if rel.lower().endswith((".yml", ".yaml")):
+            hits += [m.start() for m in ENV_MSVC.finditer(data)]
+            if not low.endswith(JS_EXT):
+                hits += [m.start() for m in ENV_EXPORT.finditer(data)]
+        if low.endswith((".py", ".pyw")):
+            hits += [
+                m.start() for m in ENV_PY_KEY.finditer(data)
+                if m.group(0)[1:].split(m.group(0)[:1])[0] not in (b"rustc", b"rustdoc")
+            ]
+        if yaml:
             hits += [m.start() for m in ENV_KEY.finditer(data)]
+            hits += [m.start() for m in ENV_MSVC_KEY.finditer(data)]
+        joined = bytearray(data)
+        if yaml:
+            # A folded block's lines read as one.
+            lines = data.split(b"\n")
+            offset, i = 0, 0
+            starts = []
+            for line in lines:
+                starts.append(offset)
+                offset += len(line) + 1
+            while i < len(lines):
+                head = YAML_FOLDED.match(lines[i])
+                i += 1
+                if not head:
+                    continue
+                indent = len(head.group(1))
+                last = None
+                while i < len(lines) and (
+                    not lines[i].strip() or len(lines[i]) - len(lines[i].lstrip(b" \t")) > indent
+                ):
+                    if last is not None:
+                        joined[starts[last] + len(lines[last])] = 0x20
+                    last = i
+                    i += 1
         # Lines joined where a shell continues them (`\` or PowerShell's `).
-        joined = re.sub(rb"[\\`][ \t]*\r?\n", lambda m: b" " * len(m.group(0)), data)
+        joined = re.sub(rb"[\\`][ \t]*\r?\n", lambda m: b" " * len(m.group(0)), bytes(joined))
         offset = 0
         for line in joined.split(b"\n"):
-            if GITHUB_FILE.search(line) and ENV_WORD.search(line):
+            if GITHUB_FILE.search(line) and (ENV_WORD.search(line) or ENV_MSVC_WORD.search(line)):
                 hits.append(offset)
             for cargo in CARGO_LINE.finditer(line):
-                args = cargo.group(0)
+                # Quotes out of each word, as a shell reads it.
+                args = re.sub(rb"[\"']", b"", cargo.group(0))
                 passed = CARGO_PASS.search(args)
                 if CARGO_CONFIG.search(re.split(rb"\s--(?:\s|$)", args)[0]) or (
                     passed and passed.group(1) is not None and not _flags_ok(passed.group(1).decode("latin-1").strip())
@@ -1426,8 +1519,9 @@ def check(root: Path, static_only: bool = False) -> list[str]:
         if no is not None:
             findings.append(
                 f"{rel}:{no}: no file sets rustc's or rustdoc's flags, compiler, wrapper or linker, "
-                "or a C toolchain, through the environment (ENV_NAMES), or passes cargo a config or "
-                "rustc flags beyond what a config's rustflags may. " + POLICY
+                "a C toolchain, or where cargo builds or whether incrementally, through the "
+                "environment (ENV_NAMES), or passes cargo a config, a target folder or rustc flags "
+                "beyond what a config's rustflags may. " + POLICY
             )
     for rel in listed["rust"]:
         if (root / rel).is_symlink():
