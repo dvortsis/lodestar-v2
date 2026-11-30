@@ -449,6 +449,8 @@
 	"settings_logging_ev_workers_quarantined_h": "工作节点已被隔离：在解除隔离之前，它不会获得工作，发送的内容也会被拒绝。",
 	"settings_logging_ev_workers_released_n": "工作节点已解除隔离",
 	"settings_logging_ev_workers_released_h": "工作节点已解除隔离，除非已暂停，否则会重新接收工作。",
+	"settings_logging_ev_workers_purge_started_n": "工作节点清除已开始",
+	"settings_logging_ev_workers_purge_started_h": "工作节点的清除已开始：它无法重新连接，其租约已交给其他工作节点，它存储的种子正在删除。",
 	"settings_logging_ev_workers_purged_n": "工作节点已清除",
 	"settings_logging_ev_workers_purged_h": "工作节点已被清除：它存储的种子及其洞察数据已删除，且无法重新连接。",
 	"settings_logging_ev_api_internal_error_n": "内部错误",

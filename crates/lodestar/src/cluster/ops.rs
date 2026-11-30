@@ -46,7 +46,7 @@ use lodestar_api::dto::workers::{
 };
 use lodestar_api::ops::BoxFuture;
 use lodestar_api::workers::{
-    NewToken, PurgeBegun, PurgeStep, UnattributedStep, WorkersApi, WorkersError,
+    NewToken, PurgeBegun, PurgeFinished, PurgeStep, UnattributedStep, WorkersApi, WorkersError,
 };
 use lodestar_cluster::assign::{Budget, Intensity};
 use lodestar_cluster::placement::{DhtPin, WorkerSettings};
@@ -67,6 +67,12 @@ const FOLLOW_EVERY: Duration = Duration::from_millis(100);
 /// How often the follower tries again to save a floor pause whose save
 /// failed.
 const RETRY_EVERY: Duration = Duration::from_secs(5);
+
+/// How long after a purge begins its finish waits for what the worker
+/// sent before it to settle: the writer commits a batch within its
+/// `batch_wait` (250 ms) and flushes held counts every `flush_every`
+/// (5 s), so three flushes' worth with room for a busy writer.
+pub const PURGE_SETTLE: Duration = Duration::from_secs(15);
 
 /// Each worker's saved settings: `workers.prefs.<id>`.
 pub const PREFS_PREFIX: &str = "workers.prefs.";
@@ -212,6 +218,8 @@ pub struct Workers {
     /// recorded for, whose reads scan `torrents` (WK-12's note): opened
     /// when first needed, so the settings rows never wait on one.
     unattributed: Arc<Mutex<Option<Store>>>,
+    /// [`PURGE_SETTLE`], in seconds; tests shorten it.
+    settle: std::sync::atomic::AtomicU64,
     saved: Mutex<BTreeMap<WorkerId, Saved>>,
     /// Floor-budget pauses whose save failed: applied like saved ones, and
     /// saved again by the follower (at most every [`RETRY_EVERY`]) until
@@ -305,6 +313,7 @@ impl Workers {
             store: Arc::new(Mutex::new(store)),
             standing,
             unattributed: Arc::new(Mutex::new(None)),
+            settle: std::sync::atomic::AtomicU64::new(PURGE_SETTLE.as_secs()),
             saved: Mutex::new(saved),
             unsaved: Mutex::new(BTreeSet::new()),
             held: Mutex::new(held),
@@ -931,7 +940,7 @@ impl Workers {
             .await?;
         let server = self.server()?;
         server.pause(w);
-        server.revoke_worker(w).await.map_err(failed)?;
+        let (_, leases) = server.revoke_worker(w).await.map_err(failed)?;
         let cluster = self.cluster.clone();
         let _ = tokio::task::spawn_blocking(move || cluster.revoke_floor_reports(w)).await;
         self.placement.forget(w);
@@ -944,6 +953,12 @@ impl Workers {
             .blocking(move |store, _| store.worker_torrents(w.0))
             .await?
             .torrents;
+        lodestar_log::log_event!(
+            events::WORKERS_PURGE_STARTED,
+            worker = lodestar_log::Count(u64::from(w.0)),
+            leases = lodestar_log::Count(leases as u64),
+            torrents = lodestar_log::Count(torrents)
+        );
         Ok(PurgeBegun { name, torrents })
     }
 
@@ -979,20 +994,46 @@ impl Workers {
         })
     }
 
-    /// Ends a purge: its Insights rows go, and it's logged.
-    async fn finish_purge_now(&self, w: WorkerId, deleted: u64) -> Result<u64, WorkersError> {
-        if self.standing.get(w).purged_at.is_none() {
+    /// Ends a purge. What the intake took from the worker before its
+    /// purge was saved can still reach the store: results already past
+    /// the writer's lease check, and counts held in memory until the
+    /// writer's next flush. So it waits until [`PURGE_SETTLE`] after the
+    /// purge began, then deletes any of its torrents committed since the
+    /// steps, then its Insights rows, and logs it.
+    async fn finish_purge_now(
+        &self,
+        w: WorkerId,
+        deleted: u64,
+    ) -> Result<PurgeFinished, WorkersError> {
+        let Some(began) = self.standing.get(w).purged_at else {
             return Err(WorkersError::UnknownWorker);
+        };
+        let settle = self.settle.load(std::sync::atomic::Ordering::Relaxed);
+        let settled = began.saturating_add(i64::try_from(settle).unwrap_or(i64::MAX));
+        let wait = settled.saturating_sub(unix_now());
+        if wait > 0 {
+            tokio::time::sleep(Duration::from_secs(wait as u64)).await;
         }
-        let rows = self
+        let mut torrents = 0;
+        loop {
+            let step = self.purge_step_now(w).await?;
+            torrents += step.deleted;
+            if step.done {
+                break;
+            }
+        }
+        let insights_rows = self
             .blocking(move |store, _| store.purge_worker_rollups(w.0))
             .await?;
         lodestar_log::log_event!(
             events::WORKERS_PURGED,
             worker = lodestar_log::Count(u64::from(w.0)),
-            torrents = lodestar_log::Count(deleted)
+            torrents = lodestar_log::Count(deleted + torrents)
         );
-        Ok(rows)
+        Ok(PurgeFinished {
+            torrents,
+            insights_rows,
+        })
     }
 
     /// Whether `w` is known to be gone: not connected, and a certificate
@@ -1116,7 +1157,11 @@ impl WorkersApi for Workers {
         Box::pin(self.purge_unattributed_now(after))
     }
 
-    fn finish_purge(&self, w: u32, deleted: u64) -> BoxFuture<'_, Result<u64, WorkersError>> {
+    fn finish_purge(
+        &self,
+        w: u32,
+        deleted: u64,
+    ) -> BoxFuture<'_, Result<PurgeFinished, WorkersError>> {
         Box::pin(self.finish_purge_now(id(w), deleted))
     }
 }
@@ -1162,14 +1207,26 @@ mod tests {
     }
 
     async fn coordinator(dir: &Path, enabled: bool) -> Coord {
+        let authority = Arc::new(LeaseAuthority::new(1, 600, Arc::new(NoEvents)));
+        coordinator_wired(dir, enabled, authority, None).await
+    }
+
+    /// A coordinator on `authority`, with `remote`'s intake when given (a
+    /// pipeline's, as `serve` wires it).
+    async fn coordinator_wired(
+        dir: &Path,
+        enabled: bool,
+        authority: Arc<LeaseAuthority>,
+        remote: Option<Arc<lodestar_pipeline::remote::RemoteIntake>>,
+    ) -> Coord {
         crate::test_log::install();
         let placement = Arc::new(Placement::new(true));
         let cluster = Cluster::start(Wiring {
             db: dir.join("lodestar.db"),
             store: StoreConfig::default(),
             data_dir: dir.to_path_buf(),
-            authority: Arc::new(LeaseAuthority::new(1, 600, Arc::new(NoEvents))),
-            remote: None,
+            authority,
+            remote,
             settings: config::Cluster {
                 enabled,
                 listen: SocketAddr::from(([127, 0, 0, 1], 0)),
@@ -1199,6 +1256,10 @@ mod tests {
             StoreConfig::default(),
         )
         .unwrap();
+        // A purge's finish needn't wait for a writer here.
+        workers
+            .settle
+            .store(0, std::sync::atomic::Ordering::Relaxed);
         Coord { cluster, workers }
     }
 
@@ -2173,7 +2234,16 @@ mod tests {
         assert!(standing.refuses_late(w) && standing.last_purge(w).is_some());
         let step = c.workers.purge_step(w.0).await.unwrap();
         assert_eq!((step.deleted, step.done), (0, true));
-        assert_eq!(c.workers.finish_purge(w.0, 0).await.unwrap(), 0);
+        // The finish waits for what the worker sent before to settle.
+        c.workers
+            .settle
+            .store(2, std::sync::atomic::Ordering::Relaxed);
+        let start = Instant::now();
+        assert_eq!(
+            c.workers.finish_purge(w.0, 0).await.unwrap(),
+            PurgeFinished::default()
+        );
+        assert!(start.elapsed() >= Duration::from_secs(1), "it settled");
         // Its settings row went as a revoke's does; its standing row stays.
         let store = Store::open(dir.path().join("lodestar.db"), StoreConfig::default()).unwrap();
         assert!(
@@ -2209,6 +2279,112 @@ mod tests {
         assert!(standing.last_purge(w).is_some());
         assert!(!standing.refuses_late(other.worker()));
         assert_eq!(c.workers.purge_step(w.0).await.unwrap().deleted, 0);
+        c.stop().await;
+    }
+
+    /// The intake `serve` attaches asks the cluster's own standing: a
+    /// quarantined worker's counts are refused (they'd read in Insights
+    /// again), and taken once it's released.
+    #[tokio::test]
+    async fn the_intake_refuses_a_quarantined_workers_counters() {
+        use lodestar_cluster::proto::{Payload, ToCoordinator};
+        use lodestar_pipeline::wire::CountersBatch;
+        use lodestar_pipeline::{Pipeline, PipelineConfig, metric};
+        use lodestar_store::Counter;
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path().join("lodestar.db"), StoreConfig::default()).unwrap();
+        let config = PipelineConfig {
+            remote_workers: true,
+            flush_every: Duration::from_millis(100),
+            batch_wait: Duration::from_millis(20),
+            ..PipelineConfig::default()
+        };
+        let pipeline = Pipeline::start(config, store, vec![]).await.unwrap();
+        let monitor = pipeline.monitor();
+        let remote = monitor.remote().clone();
+        let c = coordinator_wired(
+            dir.path(),
+            true,
+            monitor.lease_authority().clone(),
+            Some(remote.clone()),
+        )
+        .await;
+        let (creds, _) = c.join("w1").await;
+        let w = creds.worker();
+        let s = c.connect(&creds).await;
+        c.wait_status(w, StatusDto::Online).await;
+        let counts = |batch: u64| {
+            let counters = vec![Counter {
+                hour: unix_now().div_euclid(3600),
+                metric: metric::REDISCOVERED,
+                dim: 3,
+                key: 2,
+                value: 40,
+            }];
+            let bytes = CountersBatch { batch, counters }.encode().unwrap();
+            ToCoordinator::Counters(Payload { batch, bytes })
+        };
+        let stats = remote.stats.clone();
+        let seen = || {
+            (
+                stats.counters.load(std::sync::atomic::Ordering::Acquire),
+                stats
+                    .counters_refused
+                    .load(std::sync::atomic::Ordering::Acquire),
+            )
+        };
+
+        c.workers.quarantine(w.0).await.unwrap();
+        s.send(counts(1)).await.unwrap();
+        until("refused", || async { (seen().1 >= 1, seen()) }).await;
+        assert_eq!(seen(), (0, 1), "nothing taken");
+
+        c.workers.release(w.0).await.unwrap();
+        s.send(counts(2)).await.unwrap();
+        until("taken", || async { (seen().0 >= 1, seen()) }).await;
+        assert_eq!(seen(), (1, 1));
+        drop(s);
+        c.stop().await;
+        drop(pipeline.shutdown().await.unwrap());
+    }
+
+    /// A release keeps a drain, and a row that doesn't read back shows as
+    /// quarantined, `unreadable`, with no time.
+    #[tokio::test]
+    async fn a_release_keeps_a_drain_and_an_unreadable_row_is_quarantined() {
+        let dir = tempfile::tempdir().unwrap();
+        let c = coordinator(dir.path(), true).await;
+        let (creds, _) = c.join("w1").await;
+        let w = creds.worker();
+        let s = c.connect(&creds).await;
+        c.wait_status(w, StatusDto::Online).await;
+        c.workers.drain(w.0).await.unwrap();
+        c.workers.quarantine(w.0).await.unwrap();
+        let r = c.workers.release(w.0).await.unwrap();
+        assert_eq!(r.status, StatusDto::Draining);
+        drop(s);
+        c.stop().await;
+
+        let mut store =
+            Store::open(dir.path().join("lodestar.db"), StoreConfig::default()).unwrap();
+        let key = format!("{}{}", super::super::quarantine::STANDING_PREFIX, w.0);
+        store
+            .set_settings_text(&[(key.as_str(), r#"{"v":9}"#)])
+            .unwrap();
+        drop(store);
+        let c = coordinator(dir.path(), true).await;
+        let q = c.status(w).await.unwrap();
+        assert_eq!(q.status, StatusDto::Quarantined);
+        assert_eq!(
+            q.quarantine,
+            Some(WorkerQuarantine {
+                since: None,
+                reason: QuarantineReason::Unreadable
+            })
+        );
+        let r = c.workers.release(w.0).await.unwrap();
+        assert_eq!(r.quarantine, None);
         c.stop().await;
     }
 }

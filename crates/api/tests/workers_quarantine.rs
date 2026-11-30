@@ -19,7 +19,7 @@ use lodestar_api::dto::workers::{
 };
 use lodestar_api::ops::BoxFuture;
 use lodestar_api::workers::{
-    NewToken, PurgeBegun, PurgeStep, UnattributedStep, WorkersApi, WorkersError,
+    NewToken, PurgeBegun, PurgeFinished, PurgeStep, UnattributedStep, WorkersApi, WorkersError,
 };
 use lodestar_api::{ApiState, Auth, router};
 use lodestar_log::{Mask, Record, Sink};
@@ -81,12 +81,16 @@ fn worker(id: u32) -> Worker {
 }
 
 /// Worker 3, with 5 stored torrents (2 per step) and 3 unattributed
-/// ones; every purge step waits for a permit on `gate`.
+/// ones; every purge step waits for a permit on `gate`, and a begin on
+/// `begin` while `hold_begin` is set. One torrent it stored commits after
+/// the steps, for the finish to delete.
 struct Fake {
     worker: Mutex<Option<Worker>>,
     left: Mutex<u64>,
     calls: Mutex<Vec<String>>,
     gate: Semaphore,
+    hold_begin: std::sync::atomic::AtomicBool,
+    begin: Semaphore,
 }
 
 impl Fake {
@@ -96,6 +100,8 @@ impl Fake {
             left: Mutex::new(5),
             calls: Mutex::new(Vec::new()),
             gate: Semaphore::new(if open { Semaphore::MAX_PERMITS } else { 0 }),
+            hold_begin: std::sync::atomic::AtomicBool::new(false),
+            begin: Semaphore::new(0),
         }
     }
 
@@ -208,6 +214,9 @@ impl WorkersApi for Fake {
     fn begin_purge(&self, id: u32) -> BoxFuture<'_, Result<PurgeBegun, WorkersError>> {
         Box::pin(async move {
             self.call(format!("begin {id}"));
+            if self.hold_begin.load(std::sync::atomic::Ordering::SeqCst) {
+                self.begin.acquire().await.unwrap().forget();
+            }
             let w = self.known(id)?;
             Ok(PurgeBegun {
                 name: w.name,
@@ -249,10 +258,17 @@ impl WorkersApi for Fake {
         })
     }
 
-    fn finish_purge(&self, id: u32, deleted: u64) -> BoxFuture<'_, Result<u64, WorkersError>> {
+    fn finish_purge(
+        &self,
+        id: u32,
+        deleted: u64,
+    ) -> BoxFuture<'_, Result<PurgeFinished, WorkersError>> {
         Box::pin(async move {
             self.call(format!("finish {id} {deleted}"));
-            Ok(4)
+            Ok(PurgeFinished {
+                torrents: 1,
+                insights_rows: 4,
+            })
         })
     }
 }
@@ -577,10 +593,10 @@ async fn a_purge_takes_the_password_then_runs_as_a_job() {
         done["worker_purge"],
         json!({
             "insights_rows_deleted": 4, "name": "nas", "stage": "purged",
-            "torrents_deleted": 5, "unattributed_deleted": 3, "worker": 3
+            "torrents_deleted": 6, "unattributed_deleted": 3, "worker": 3
         })
     );
-    assert_eq!(done["done"], 8);
+    assert_eq!(done["done"], 9, "the finish's late torrent counted too");
     assert_eq!(
         fake.calls(),
         vec![
@@ -685,6 +701,46 @@ async fn a_purge_that_cannot_begin_leaves_no_job() {
     let r = send(&f, req("GET", "/api/v1/jobs", Some(&cookie), None)).await;
     assert_eq!(r.body["jobs"], json!([]), "{}", r.text);
     assert_eq!(fake.calls(), vec!["begin 9"]);
+}
+
+/// A request dropped while its purge begins (the client went away)
+/// leaves no job behind to block the next purge.
+#[tokio::test]
+async fn a_purge_request_dropped_while_it_begins_leaves_no_job() {
+    let fake = Arc::new(Fake::new(true));
+    fake.hold_begin
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let f = fixture(fake.clone());
+    let cookie = session(&f);
+    let body = json!({ "password": PASSWORD });
+    let app = f.app.clone();
+    let request = req(
+        "POST",
+        "/api/v1/workers/3/purge",
+        Some(&cookie),
+        Some(body.clone()),
+    );
+    let pending = tokio::spawn(async move { app.oneshot(request).await });
+    let start = Instant::now();
+    while !fake.calls().contains(&"begin 3".to_string()) {
+        assert!(start.elapsed() < DEADLINE, "the purge never began");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let r = send(&f, req("GET", "/api/v1/jobs", Some(&cookie), None)).await;
+    assert_eq!(r.body["jobs"].as_array().unwrap().len(), 1, "{}", r.text);
+    pending.abort();
+    let _ = pending.await;
+    let r = send(&f, req("GET", "/api/v1/jobs", Some(&cookie), None)).await;
+    assert_eq!(r.body["jobs"], json!([]), "{}", r.text);
+    // The next purge starts.
+    fake.hold_begin
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+    let r = send(
+        &f,
+        req("POST", "/api/v1/workers/3/purge", Some(&cookie), Some(body)),
+    )
+    .await;
+    assert_eq!(r.status, 202, "{}", r.text);
 }
 
 #[tokio::test]

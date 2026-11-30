@@ -154,6 +154,10 @@ export const NAMES: Record<string, [name: () => string, help: () => string]> = {
 		m.settings_logging_ev_workers_released_n,
 		m.settings_logging_ev_workers_released_h
 	],
+	'workers.purge_started': [
+		m.settings_logging_ev_workers_purge_started_n,
+		m.settings_logging_ev_workers_purge_started_h
+	],
 	'workers.purged': [
 		m.settings_logging_ev_workers_purged_n,
 		m.settings_logging_ev_workers_purged_h

@@ -1400,6 +1400,16 @@ lodestar_log::catalogue! {
         message: "A worker was released from quarantine",
         fields: { worker: Label },
     }
+    /// A purge-by-worker started: the worker is refused for good and
+    /// revoked, its leases went back (`leases`), and its `torrents` are
+    /// being deleted. A purge that stops partway leaves this line alone.
+    WORKERS_PURGE_STARTED {
+        id: "workers.purge_started",
+        component: Workers,
+        level: Warn,
+        message: "A worker's purge started; it is refused and revoked",
+        fields: { worker: Label, leases: Label, torrents: Label },
+    }
     /// A purge-by-worker finished: the torrents its records wrote are
     /// deleted (`torrents`: by this run; a purge started over counts only
     /// its own), and it's revoked and refused for good.

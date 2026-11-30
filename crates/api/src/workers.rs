@@ -253,9 +253,15 @@ pub trait WorkersApi: Send + Sync + 'static {
     ) -> BoxFuture<'_, Result<UnattributedStep, WorkersError>> {
         off()
     }
-    /// Ends the purge: deletes its Insights rows and records it, with the
-    /// torrents this run `deleted`. Returns the rows deleted.
-    fn finish_purge(&self, _id: u32, _deleted: u64) -> BoxFuture<'_, Result<u64, WorkersError>> {
+    /// Ends the purge, with the torrents this run `deleted` so far: once
+    /// what the worker sent before the purge has settled, deletes any of
+    /// its torrents committed meanwhile, then its Insights rows, and
+    /// records it.
+    fn finish_purge(
+        &self,
+        _id: u32,
+        _deleted: u64,
+    ) -> BoxFuture<'_, Result<PurgeFinished, WorkersError>> {
         off()
     }
 }
@@ -272,6 +278,14 @@ pub struct PurgeBegun {
     pub name: Option<String>,
     /// The torrents its records stored, to delete.
     pub torrents: u64,
+}
+
+/// What [`WorkersApi::finish_purge`] deleted.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PurgeFinished {
+    /// The worker's torrents committed after the steps ran.
+    pub torrents: u64,
+    pub insights_rows: u64,
 }
 
 /// What one [`WorkersApi::purge_step`] did.
@@ -728,7 +742,9 @@ pub(crate) async fn purge_worker(
     let id = worker_id(id)?;
     auth::confirm_fresh_password(&s.auth, ip, body.password).await?;
     // The job first, so a refusal (another purge, too many jobs) comes
-    // before anything is changed; a purge that can't begin is discarded.
+    // before anything is changed. Until its worker owns it, a purge that
+    // can't begin, or a request dropped meanwhile (the client went
+    // away), discards it.
     let job = jobs.start_worker_purge(WorkerPurgeJob {
         insights_rows_deleted: 0,
         name: None,
@@ -737,13 +753,11 @@ pub(crate) async fn purge_worker(
         unattributed_deleted: 0,
         worker: id,
     })?;
-    let begun = match api.begin_purge(id).await {
-        Ok(b) => b,
-        Err(e) => {
-            jobs.discard(job.id());
-            return Err(e.into());
-        }
+    let setup = Setup {
+        jobs: jobs.clone(),
+        id: Some(job.id()),
     };
+    let begun = api.begin_purge(id).await?;
     job.update_worker_purge(|p| p.iter_mut().for_each(|p| p.name = begun.name.clone()));
     job.set_total(begun.torrents, body.unattributed);
     let status = job.status();
@@ -754,7 +768,29 @@ pub(crate) async fn purge_worker(
         id,
         body.unattributed,
     ));
+    setup.disarm();
     Ok((StatusCode::ACCEPTED, Json(status)))
+}
+
+/// Discards a worker purge job whose start didn't reach its worker.
+struct Setup {
+    jobs: Arc<Jobs>,
+    id: Option<u64>,
+}
+
+impl Setup {
+    /// The worker owns the job now (its `Finisher` ends it).
+    fn disarm(mut self) {
+        self.id = None;
+    }
+}
+
+impl Drop for Setup {
+    fn drop(&mut self) {
+        if let Some(id) = self.id {
+            self.jobs.discard(id);
+        }
+    }
 }
 
 /// `?unattributed=true` on the purge preview.
@@ -851,14 +887,16 @@ async fn run_worker_purge(
             .status()
             .worker_purge
             .map_or(0, |p| p.torrents_deleted + p.unattributed_deleted);
-        let rows = api.finish_purge(id, deleted).await?;
+        let finished = api.finish_purge(id, deleted).await?;
         // Insights caches sealed days' sums, the worker's among them.
         if let Some(i) = &insights {
             i.cache().forget_days_from(0);
         }
+        job.add(finished.torrents, 0);
         job.update_worker_purge(|p| {
             if let Some(p) = p {
-                p.insights_rows_deleted = rows;
+                p.torrents_deleted += finished.torrents;
+                p.insights_rows_deleted = finished.insights_rows;
                 p.stage = WorkerPurgeStage::Purged;
             }
         });
