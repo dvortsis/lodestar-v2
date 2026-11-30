@@ -992,27 +992,22 @@ mod tests {
             writer
                 .connection()
                 .execute(
-                    "INSERT INTO reindex_log (torrent_id) SELECT id FROM torrents",
-                    [],
+                    "INSERT INTO reindex_log (torrent_id) \
+                     SELECT id FROM torrents WHERE flags & ?1 = 0",
+                    [lodestar_store::flags::UNSERVED],
                 )
                 .unwrap();
             let head = writer.reindex_head().unwrap();
             // With every write failing, tantivy's indexing worker dies on
-            // its first segment: wait for that "writer was killed" state.
-            let killed = || {
-                let e = stats.last_error.lock().unwrap();
-                e.as_deref()
-                    .is_some_and(|e| e.contains("writer was killed"))
-            };
+            // its first segment in each attempt. Whether a later add
+            // ("writer was killed") or the commit (the write's own error)
+            // reports it depends on timing, so wait for failures only.
             eventually(
                 &stats,
                 live.thread.as_ref(),
                 u64::MAX,
                 "commits failing on the full disk",
-                || {
-                    stats.errors.load(Ordering::Relaxed) >= errors + 3
-                        && (what != EVERY_FILE || killed())
-                },
+                || stats.errors.load(Ordering::Relaxed) >= errors + 3,
             );
             let allowed = if restart {
                 // Stopped with the disk still full: the last commit fails,
