@@ -19,7 +19,7 @@ use crate::config::Config;
 
 pub fn run(config: &Config) -> Outcome {
     let moved = reindex(config, || {
-        crate::healthcheck(crate::settings::network::effective_bind(config)).is_ok()
+        crate::server_answers(crate::settings::network::effective_bind(config))
     })?;
     if moved.is_empty() {
         println!("There's no search index yet. Lodestar builds one from the store when it starts.");

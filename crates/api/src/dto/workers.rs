@@ -8,7 +8,7 @@
 //! peer's.
 //!
 //! Fields a later slice fills (version, uptime, egress, assigned shards,
-//! per-minute throughput, quarantine) are left out rather than faked.
+//! per-minute throughput) are left out rather than faked.
 
 use std::fmt;
 
@@ -18,7 +18,6 @@ use utoipa::ToSchema;
 use super::REDACTED;
 
 /// A worker's state as Settings → Workers shows it (icon + text).
-/// `quarantined` arrives with WK-13.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum WorkerStatus {
@@ -30,6 +29,30 @@ pub enum WorkerStatus {
     Paused,
     /// Joined, not connected now.
     Offline,
+    /// Quarantined (§19.4): it gets no work and what it sends is refused,
+    /// connected or not, until it's released. Purge it to delete what it
+    /// stored. See `quarantine`.
+    Quarantined,
+}
+
+/// Why a worker is quarantined.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum QuarantineReason {
+    /// The admin quarantined it.
+    Admin,
+    /// Its saved standing couldn't be read, so it's treated as quarantined
+    /// until released.
+    Unreadable,
+}
+
+/// A worker's quarantine.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct WorkerQuarantine {
+    /// Unix seconds; null when its saved standing couldn't be read.
+    #[schema(required = true)]
+    pub since: Option<i64>,
+    pub reason: QuarantineReason,
 }
 
 /// Whether a worker may run the DHT (§19.5 placement pins). `off` keeps
@@ -110,6 +133,10 @@ pub struct Worker {
     /// Resident memory in MB, as last reported.
     #[schema(required = true)]
     pub rss_mb: Option<u32>,
+    /// Quarantined (§19.4): since when and why; null when it isn't. While
+    /// it's set, `status` is `quarantined`.
+    #[schema(required = true)]
+    pub quarantine: Option<WorkerQuarantine>,
     /// Bytes waiting in its on-disk spool (§19.6).
     #[schema(required = true)]
     pub spool_bytes: Option<u64>,
@@ -251,8 +278,9 @@ pub struct JoinCommands {
     /// in the line, so it lands in the shell's history; it's single use
     /// and expires in 15 minutes. `cli_read` keeps it out.
     pub cli: String,
-    /// The same, reading the token from a hidden prompt (`read -rs`):
-    /// paste the token when asked. Nothing secret is in the line.
+    /// The same as a bash line, reading the token from a hidden prompt
+    /// (`read -rs`) in a subshell: paste the token when asked. Nothing
+    /// secret is in the line, and the token leaves with the subshell.
     pub cli_read: String,
     /// A compose service.
     pub compose: String,
@@ -330,4 +358,88 @@ pub struct WorkerPatch {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub pool_cap: Option<u32>,
+}
+
+/// `POST /workers/{id}/release`. `Debug` redacts the password.
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct WorkerRelease {
+    /// The admin password: a release undoes a protective action, so it's
+    /// confirmed fresh (428 `confirm_required` without it, 401
+    /// `bad_password` when wrong).
+    #[serde(default)]
+    #[schema(nullable = false)]
+    pub password: Option<String>,
+}
+
+impl fmt::Debug for WorkerRelease {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("WorkerRelease")
+            .field("password", &REDACTED)
+            .finish()
+    }
+}
+
+/// `POST /workers/{id}/purge`. `Debug` redacts the password.
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct WorkerPurgeRequest {
+    /// The admin password, checked fresh: a purge can't be undone.
+    #[serde(default)]
+    #[schema(nullable = false)]
+    pub password: Option<String>,
+    /// Also delete the remote torrents no worker is recorded for (written
+    /// by v0.5.2 with workers on, before Lodestar recorded which worker
+    /// stored what). See `unattributed` in the preview.
+    #[serde(default)]
+    pub unattributed: bool,
+}
+
+impl fmt::Debug for WorkerPurgeRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("WorkerPurgeRequest")
+            .field("password", &REDACTED)
+            .field("unattributed", &self.unattributed)
+            .finish()
+    }
+}
+
+/// Stored torrents counted for a purge.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct PurgeTorrents {
+    /// Torrents deleted.
+    pub torrents: u64,
+    /// Of those, ones that also hold a source's claims, deleted with them
+    /// (the source stores the key again as an unverified item if it
+    /// reports it again).
+    pub with_claims: u64,
+}
+
+/// `GET /workers/{id}/purge/preview`: what purging the worker would do if
+/// it ran now (§10.10.7: shown before you commit). Nothing is changed.
+///
+/// A purge revokes the worker (it can't reconnect), refuses anything it
+/// sends from then on, and deletes every torrent its records stored, its
+/// floor reports and its Insights rows. It can't be undone. Torrents it
+/// stored stay in the have-filter: they come back only if rediscovered,
+/// fetched and judged again by another worker.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct WorkerPurgePreview {
+    pub id: u32,
+    /// Its certificate's name; null when none is on record.
+    #[schema(required = true)]
+    pub name: Option<String>,
+    /// Still holding a certificate that stands: the purge revokes it.
+    pub revokes: bool,
+    /// What its records stored, deleted.
+    pub stored: PurgeTorrents,
+    /// Of `stored`, your own imports the worker completed (it fetched the
+    /// metadata a partial import lacked): purging the worker deletes those
+    /// imports too.
+    pub upgraded: u64,
+    /// Remote torrents no worker is recorded for, deleted too when the
+    /// purge asks for `unattributed`. Null unless the preview asked
+    /// (`?unattributed=true`): counting them reads the whole store.
+    #[schema(required = true)]
+    pub unattributed: Option<PurgeTorrents>,
 }

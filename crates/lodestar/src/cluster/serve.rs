@@ -2053,6 +2053,9 @@ struct Inner {
     /// `Workers`' pause source, installed on each new server before it
     /// serves anyone.
     pause_source: Mutex<Option<PauseSource>>,
+    /// Quarantined and purged workers (WK-13), seeded before the first
+    /// server serves.
+    standing: Arc<super::quarantine::Standing>,
 }
 
 /// The workers saved as paused (WK-14's rows), for a new server. A row
@@ -2115,10 +2118,16 @@ impl Inner {
             .await
             .map_err(|_| StartError::task())??;
         let (db, store) = (self.wiring.db.clone(), self.wiring.store.clone());
-        let paused = tokio::task::spawn_blocking(move || saved_pauses(&db, store))
-            .await
-            .map_err(|_| StartError::task())?
-            .map_err(|e| StartError::pki(StartStep::Pauses, &ClusterError::Store(e)))?;
+        let standing = self.standing.clone();
+        let paused = tokio::task::spawn_blocking(move || {
+            // Quarantined and purged workers too (WK-13), read before any
+            // result can arrive: a store that can't be read doesn't serve.
+            standing.seed(&db, store.clone())?;
+            saved_pauses(&db, store)
+        })
+        .await
+        .map_err(|_| StartError::task())?
+        .map_err(|e| StartError::pki(StartStep::Pauses, &ClusterError::Store(e)))?;
         let preparer = check
             .reader
             .lock()
@@ -2127,10 +2136,15 @@ impl Inner {
         let check: Arc<dyn StoredKeys> = Arc::new(check);
         let config = server_config(&self.wiring.settings);
         // The intake (WK-9); the writer's backpressure is WK-9b's.
-        let attached =
-            self.wiring.remote.as_ref().map(|r| {
-                super::intake::attach(r, preparer, check.clone(), config.hints_allow_private)
-            });
+        let attached = self.wiring.remote.as_ref().map(|r| {
+            super::intake::attach(
+                r,
+                preparer,
+                check.clone(),
+                self.standing.clone(),
+                config.hints_allow_private,
+            )
+        });
         let (acks, ack_rx) = mpsc::channel(ACK_QUEUE);
         let sink = Arc::new(Sink {
             remote: attached.as_ref().map(|a| a.sink.clone()),
@@ -2167,7 +2181,7 @@ impl Inner {
         // The saved pauses are in before the first connection is served:
         // a paused worker that reconnects at once is never granted a key
         // (WK-14's window; `Workers` re-applies them too, later).
-        for w in paused {
+        for w in paused.into_iter().chain(self.standing.refused_workers()) {
             server.pause(w);
         }
         // And every session asks `Workers` (unsaved pauses included).
@@ -2299,6 +2313,18 @@ impl ClusterHandle {
     /// The pause source `Workers` set, if any.
     pub(crate) fn pause_source(&self) -> Option<PauseSource> {
         lock(&self.0.pause_source).clone()
+    }
+
+    /// Quarantined and purged workers (WK-13): the intake refuses what
+    /// they send, and `Workers` changes it.
+    pub(crate) fn standing(&self) -> &Arc<super::quarantine::Standing> {
+        &self.0.standing
+    }
+
+    /// Where `lodestar.db` is, and how to open it (for a purge's own
+    /// connection).
+    pub(crate) fn store_at(&self) -> (PathBuf, StoreConfig) {
+        (self.0.wiring.db.clone(), self.0.wiring.store.clone())
     }
 
     /// Registers what to do when a worker first goes over its floor
@@ -2749,6 +2775,7 @@ impl Cluster {
             floor: Arc::new(FloorReports::new(wiring_held)),
             over_budget: HookSlot::default(),
             pause_source: Mutex::new(None),
+            standing: Arc::default(),
         });
         let running = if enabled {
             match inner.open().await {

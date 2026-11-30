@@ -7,13 +7,12 @@
 //! port opens: the store check, each worker's clock offset (from the
 //! server it's about to be given to), the wire keys sealed records open
 //! with (WK-8; `serve`'s tick sets them from the seal key), and the workers'
-//! standing (quarantine and purge, which WK-13 adds; until then none is
-//! refused).
+//! standing (quarantine and purge, `super::quarantine`, WK-13).
 
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use lodestar_cluster::{ClusterServer, StoredKeys, WorkerId};
-use lodestar_pipeline::remote::{Clocks, NoStanding, RemoteIntake, RemoteSink, SinkParts};
+use lodestar_pipeline::remote::{Clocks, RemoteIntake, RemoteSink, SinkParts, Standing};
 use lodestar_pipeline::wire::filter_snapshot::WireKeys;
 use lodestar_store::Preparer;
 
@@ -59,18 +58,20 @@ impl std::fmt::Debug for Attached {
 /// `hints_allow_private` is the server's own (`ServerConfig`), so hints
 /// pass the same network policy whichever way they're relayed.
 /// `preparer` comes from the port's own store connection, so the
-/// dictionaries are copied only once workers are allowed.
+/// dictionaries are copied only once workers are allowed. `standing` is
+/// the cluster's one record of quarantined and purged workers.
 pub(crate) fn attach(
     remote: &Arc<RemoteIntake>,
     preparer: Preparer,
     stored: Arc<dyn StoredKeys>,
+    standing: Arc<dyn Standing>,
     hints_allow_private: bool,
 ) -> Attached {
     let clocks = Arc::new(ServerClocks::default());
     let keys = Arc::new(WireKeys::default());
     let sink = remote.sink(SinkParts {
         preparer: Mutex::new(preparer),
-        standing: Arc::new(NoStanding),
+        standing,
         keys: keys.clone(),
         stored,
         clocks: clocks.clone(),

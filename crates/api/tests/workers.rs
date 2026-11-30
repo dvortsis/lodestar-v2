@@ -76,6 +76,7 @@ fn worker(id: u32) -> Worker {
         pool_cap: 50_000,
         processed: Some(8),
         rss_mb: Some(120),
+        quarantine: None,
         spool_bytes: Some(0),
         status: WorkerStatus::Online,
     }
@@ -348,17 +349,25 @@ async fn the_token_is_shown_once_with_its_commands() {
     let c = &r.body["commands"];
     let read = c["cli_read"].as_str().unwrap();
     assert!(read.contains("read -rs") && !read.contains(TOKEN), "{read}");
+    assert!(
+        read.starts_with("( ") && read.ends_with(" )"),
+        "a subshell: {read}"
+    );
+    assert!(read.contains("--join 'https://nas.local:8091' "), "{read}");
     assert_eq!(
         c["cli"],
         format!(
-            "printf '%s\\n' '{TOKEN}' | lodestar worker --join https://nas.local:8091 --token-file -"
+            "printf '%s\\n' '{TOKEN}' | lodestar worker --join 'https://nas.local:8091' --token-file -"
         )
     );
+    let run = c["docker_run"].as_str().unwrap();
     assert!(
-        c["docker_run"]
-            .as_str()
-            .unwrap()
-            .contains(&format!("-e LODESTAR_TOKEN={TOKEN}"))
+        run.contains(&format!("-e LODESTAR_TOKEN='{TOKEN}'")),
+        "{run}"
+    );
+    assert!(
+        run.contains("-e LODESTAR_JOIN='https://nas.local:8091'"),
+        "{run}"
     );
     assert!(
         c["compose"]

@@ -9,7 +9,7 @@
 //! that waits on it.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::time::Duration;
 
 use lodestar_cluster::{Lease, WorkerId};
@@ -124,6 +124,67 @@ pub struct WriterStats {
     /// ([`crate::core_rejudge::Stall`]): gauges, as of its last batch.
     pub core_stalled_ranges: AtomicU64,
     pub core_stalled_rows: AtomicU64,
+    /// The writer's store writes failing in a row, for `/healthz`
+    /// (`2026-11-30-X-healthz-store-writes.md`).
+    pub write_failures: WriteFailures,
+}
+
+/// Store writes that keep failing, a full disk say: the writer's own
+/// writes that log `pipeline.store_write_failed` mark a failure, and a
+/// batch of torrents it commits ends the run. `/healthz` reports it once it has lasted
+/// [`WriteFailures::FAILING_AFTER`], while failures are still coming
+/// ([`WriteFailures::RECENT`]), so it recovers by itself either way
+/// (`docs/decisions/2026-11-30-X-healthz-store-writes.md`).
+#[derive(Debug, Default)]
+pub struct WriteFailures {
+    /// Unix seconds of the first failure since the last commit; 0 when
+    /// not failing.
+    since: AtomicI64,
+    /// Unix seconds of the latest failure.
+    last: AtomicI64,
+}
+
+impl WriteFailures {
+    /// How long writes must keep failing before `/healthz` says so
+    /// (seconds): a passing error, `SQLITE_BUSY` past the busy timeout
+    /// say, never trips it.
+    pub const FAILING_AFTER: i64 = 60;
+    /// How recent the latest failure must be (seconds): with nothing
+    /// written since, an old failure says nothing about the store now.
+    /// The commit runs every flush (5 s) while there is work, so a
+    /// full disk fails far more often than this.
+    pub const RECENT: i64 = 120;
+
+    /// A store write failed at `now` (Unix seconds). It starts a run
+    /// unless one is going, and one whose latest failure is older than
+    /// [`Self::RECENT`] is over. Only the writer's task calls it.
+    pub fn failed(&self, now: i64) {
+        let now = now.max(1);
+        let since = self.since.load(Ordering::Relaxed);
+        let last = self.last.load(Ordering::Relaxed);
+        if since == 0 || now.saturating_sub(last) > Self::RECENT {
+            self.since.store(now, Ordering::Relaxed);
+        }
+        self.last.fetch_max(now, Ordering::Relaxed);
+    }
+
+    /// A batch of torrents committed: the run of failures, if any, is
+    /// over.
+    pub fn succeeded(&self) {
+        self.since.store(0, Ordering::Relaxed);
+    }
+
+    /// When the current run of failures began, if writes have been
+    /// failing for at least [`Self::FAILING_AFTER`] and the latest
+    /// failure is within [`Self::RECENT`] of `now`.
+    pub fn failing_since(&self, now: i64) -> Option<i64> {
+        let since = self.since.load(Ordering::Relaxed);
+        let last = self.last.load(Ordering::Relaxed);
+        (since != 0
+            && now.saturating_sub(since) >= Self::FAILING_AFTER
+            && now.saturating_sub(last) <= Self::RECENT)
+            .then_some(since)
+    }
 }
 
 pub(crate) struct WriterIo {
@@ -1084,6 +1145,7 @@ impl Writer {
                     // not a promotion's, written in its own transaction.
                     self.hold_retry.queue(commit_holds(&committing, &o.blocked));
                     self.stats.errors.fetch_add(1, Ordering::Relaxed);
+                    self.stats.write_failures.failed(unix_now());
                     let lost = |leased: bool| {
                         (0..committing.len())
                             .filter(|i| committing[*i].leased == leased)
@@ -1100,6 +1162,12 @@ impl Writer {
                         crate::log_events::STORE_WRITE_FAILED,
                         error = crate::log_events::store_error(&e)
                     );
+                } else if !committing.is_empty() {
+                    // A batch of torrents went through. A transaction of
+                    // touches, swarm updates or counters alone doesn't end
+                    // the run: on a nearly full disk it can fit where a
+                    // batch won't.
+                    self.stats.write_failures.succeeded();
                 }
                 o
             }
@@ -1109,6 +1177,7 @@ impl Writer {
                 // this run. Its holds are written again until they are.
                 self.hold_retry.queue(commit_holds(&committing, &[]));
                 self.stats.errors.fetch_add(1, Ordering::Relaxed);
+                self.stats.write_failures.failed(unix_now());
                 let cache = committing.iter().filter(|c| !c.leased).count() as u64;
                 self.gate
                     .exclude(Excluded::StoreFailed, committing.len() as u64 - cache);
@@ -1596,6 +1665,7 @@ impl Writer {
                 self.hold_retry
                     .queue(holds.into_iter().skip(written as usize));
                 self.stats.errors.fetch_add(1, Ordering::Relaxed);
+                self.stats.write_failures.failed(unix_now());
                 cs.errors.fetch_add(n - written, Ordering::Relaxed);
                 lodestar_log::log_event!(
                     crate::log_events::STORE_WRITE_FAILED,
@@ -1647,6 +1717,7 @@ impl Writer {
             Some(e) => {
                 self.hold_retry.backoff.failed(unix_now());
                 self.stats.errors.fetch_add(1, Ordering::Relaxed);
+                self.stats.write_failures.failed(unix_now());
                 lodestar_log::log_event!(
                     crate::log_events::STORE_WRITE_FAILED,
                     error = crate::log_events::store_error(&e)
@@ -1866,6 +1937,7 @@ impl Writer {
                 // The batch is lost; its sources send their items again.
                 // The error carries no claim text.
                 self.stats.errors.fetch_add(1, Ordering::Relaxed);
+                self.stats.write_failures.failed(unix_now());
                 lodestar_log::log_event!(
                     crate::log_events::STORE_WRITE_FAILED,
                     error = crate::log_events::store_error(&e)
@@ -2008,6 +2080,7 @@ impl Writer {
             }
             Err(e) => {
                 self.stats.errors.fetch_add(1, Ordering::Relaxed);
+                self.stats.write_failures.failed(unix_now());
                 lodestar_log::log_event!(
                     crate::log_events::STORE_WRITE_FAILED,
                     error = crate::log_events::store_error(&e)
@@ -2322,6 +2395,7 @@ impl Writer {
             // The next tick tries again; a torrent above the old mark is
             // only judged once more.
             self.stats.errors.fetch_add(1, Ordering::Relaxed);
+            self.stats.write_failures.failed(unix_now());
             lodestar_log::log_event!(
                 crate::log_events::STORE_WRITE_FAILED,
                 error = crate::log_events::store_error(&e)
@@ -3588,6 +3662,142 @@ mod tests {
         assert_eq!(count(&gate), (1, 1, 1, 1));
         assert_eq!(w.stats.errors.load(Ordering::Relaxed), 1);
         assert_eq!(w.stats.stored.load(Ordering::Relaxed), 1);
+    }
+
+    /// A failed commit starts a run of write failures, which `/healthz`
+    /// reports once it has lasted long enough; a commit that goes through
+    /// ends it (X-healthz-store-writes).
+    #[tokio::test]
+    async fn a_failed_commit_marks_store_writes_failing_until_one_commits() {
+        let funnel = Arc::new(FunnelCounts::default());
+        let coordinator = Arc::new(Coordinator::new(1, 600, funnel));
+        let gate = Arc::new(GateStats::new(0));
+        let store = Store::open_in_memory(StoreConfig::default()).unwrap();
+        let mut w = writer(store, coordinator.clone(), gate);
+        let (retry, _retry_rx) = mpsc::channel(4);
+        // Well past the wait, but within the latest failure's reach.
+        let later = || unix_now() + WriteFailures::FAILING_AFTER + 1;
+        let query_only = |w: &Writer, on: bool| {
+            w.store
+                .as_ref()
+                .unwrap()
+                .connection()
+                .execute_batch(if on {
+                    "PRAGMA query_only = ON"
+                } else {
+                    "PRAGMA query_only = OFF"
+                })
+                .unwrap();
+        };
+
+        w.commit(
+            vec![leased(&coordinator, results())],
+            vec![],
+            vec![],
+            vec![],
+            &retry,
+        )
+        .await;
+        assert_eq!(w.stats.write_failures.failing_since(later()), None);
+
+        query_only(&w, true);
+        let mut r = results();
+        r.key = lodestar_metainfo::InfoHash([9; 20]);
+        w.commit(
+            vec![leased(&coordinator, r)],
+            vec![],
+            vec![],
+            vec![],
+            &retry,
+        )
+        .await;
+        assert_eq!(w.stats.errors.load(Ordering::Relaxed), 1);
+        let since = w
+            .stats
+            .write_failures
+            .failing_since(later())
+            .expect("a failed commit is a write failure");
+        assert!(since <= unix_now());
+        assert_eq!(
+            w.stats.write_failures.failing_since(since),
+            None,
+            "too soon"
+        );
+
+        query_only(&w, false);
+        // A transaction of touches alone isn't a batch that went through.
+        let transactions = w.stats.transactions.load(Ordering::Relaxed);
+        w.commit(
+            vec![],
+            vec![sighting(SourceId::new(1).unwrap(), results().key)],
+            vec![],
+            vec![],
+            &retry,
+        )
+        .await;
+        assert_eq!(
+            w.stats.transactions.load(Ordering::Relaxed),
+            transactions + 1,
+            "it committed"
+        );
+        assert_eq!(
+            w.stats.write_failures.failing_since(later()),
+            Some(since),
+            "still failing"
+        );
+        w.commit(
+            vec![leased(&coordinator, results_named("another"))],
+            vec![],
+            vec![],
+            vec![],
+            &retry,
+        )
+        .await;
+        assert_eq!(w.stats.stored.load(Ordering::Relaxed), 2);
+        assert_eq!(w.stats.write_failures.failing_since(later()), None);
+    }
+
+    /// Writes failing for [`WriteFailures::FAILING_AFTER`] are reported
+    /// while failures keep coming, and stop being reported once a write
+    /// goes through or none has failed for [`WriteFailures::RECENT`].
+    #[test]
+    fn write_failures_are_reported_only_while_they_last() {
+        let f = WriteFailures::default();
+        let t = 1_000;
+        assert_eq!(f.failing_since(t), None, "never failed");
+        f.failed(t);
+        assert_eq!(f.failing_since(t + WriteFailures::FAILING_AFTER - 1), None);
+        // A failure that hasn't come again isn't a run that lasted.
+        assert_eq!(f.failing_since(t + WriteFailures::RECENT + 1), None);
+        for at in (t..=t + WriteFailures::FAILING_AFTER).step_by(10) {
+            f.failed(at);
+        }
+        let reported = t + WriteFailures::FAILING_AFTER;
+        assert_eq!(f.failing_since(reported), Some(t), "the run's start");
+        assert_eq!(
+            f.failing_since(reported + WriteFailures::RECENT),
+            Some(t),
+            "the latest failure is still recent"
+        );
+        assert_eq!(
+            f.failing_since(reported + WriteFailures::RECENT + 1),
+            None,
+            "no failure since: it recovers by itself"
+        );
+        // A failure after that quiet spell starts a new run.
+        let again = reported + WriteFailures::RECENT + 10;
+        f.failed(again);
+        assert_eq!(f.failing_since(again), None, "a new run");
+        f.failed(again + WriteFailures::FAILING_AFTER);
+        assert_eq!(
+            f.failing_since(again + WriteFailures::FAILING_AFTER),
+            Some(again)
+        );
+        // A write that goes through ends the run.
+        f.succeeded();
+        assert_eq!(f.failing_since(again + WriteFailures::FAILING_AFTER), None);
+        f.failed(again + 100);
+        assert_eq!(f.failing_since(again + 100), None, "a new run");
     }
 
     /// A commit that finds its row already stored (a partial import's

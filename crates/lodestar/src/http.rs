@@ -156,8 +156,19 @@ async fn prometheus(State(s): State<AppState>) -> Response {
     ([(header::CONTENT_TYPE, "text/plain; version=0.0.4")], body).into_response()
 }
 
+/// The reason `/healthz` gives while the store's writes keep failing
+/// (`docs/decisions/2026-11-30-X-healthz-store-writes.md`). The update
+/// probation passes a `/healthz` whose only reason is this one
+/// ([`crate::healthcheck_for_update`]): a full disk isn't a bad update.
+pub(crate) const STORE_WRITES_FAILING: &str = "store_writes_failing";
+
+/// `/healthz`'s separator between reasons.
+pub(crate) const REASONS: &str = "; ";
+
 /// Healthy while every enabled source plugin is running (a disabled one
-/// isn't started, B14).
+/// isn't started, B14) and the store takes writes; otherwise 503, with
+/// one line naming every reason: `stopped: <plugins>`, then
+/// [`STORE_WRITES_FAILING`], joined by [`REASONS`].
 async fn healthz(State(s): State<AppState>) -> Response {
     let down: Vec<&str> = s
         .monitor
@@ -166,15 +177,28 @@ async fn healthz(State(s): State<AppState>) -> Response {
         .filter(|src| src.enabled && !src.running)
         .map(|src| src.plugin)
         .collect();
-    if down.is_empty() {
-        (StatusCode::OK, "ok\n").into_response()
-    } else {
-        (
-            StatusCode::SERVICE_UNAVAILABLE,
-            format!("stopped: {}\n", down.join(", ")),
-        )
-            .into_response()
+    let failing = s
+        .monitor
+        .writer_stats()
+        .write_failures
+        .failing_since(unix_now())
+        .is_some();
+    match unhealthy(&down, failing) {
+        None => (StatusCode::OK, "ok\n").into_response(),
+        Some(why) => (StatusCode::SERVICE_UNAVAILABLE, format!("{why}\n")).into_response(),
     }
+}
+
+/// `/healthz`'s 503 line, or `None` when healthy.
+fn unhealthy(down: &[&str], store_writes_failing: bool) -> Option<String> {
+    let mut reasons = Vec::new();
+    if !down.is_empty() {
+        reasons.push(format!("stopped: {}", down.join(", ")));
+    }
+    if store_writes_failing {
+        reasons.push(STORE_WRITES_FAILING.to_owned());
+    }
+    (!reasons.is_empty()).then(|| reasons.join(REASONS))
 }
 
 async fn status(State(s): State<AppState>) -> Response {
@@ -387,7 +411,24 @@ fn pause_reason(paused: bool, waiting_for_setup: bool, vpn_down: bool) -> Option
 
 #[cfg(test)]
 mod tests {
-    use super::{STATUS_PAGE, pause_reason, rebuild};
+    use super::{STATUS_PAGE, pause_reason, rebuild, unhealthy};
+
+    #[test]
+    fn healthz_names_every_reason_on_one_line() {
+        assert_eq!(unhealthy(&[], false), None);
+        assert_eq!(
+            unhealthy(&["dht", "rss"], false).as_deref(),
+            Some("stopped: dht, rss")
+        );
+        assert_eq!(
+            unhealthy(&[], true).as_deref(),
+            Some("store_writes_failing")
+        );
+        assert_eq!(
+            unhealthy(&["dht"], true).as_deref(),
+            Some("stopped: dht; store_writes_failing")
+        );
+    }
 
     #[test]
     fn the_status_page_says_why_the_crawler_is_paused() {
