@@ -247,3 +247,9 @@ Reply needed: from the owner, through you, the outputs in 3.3 when they're ready
 ## 2026-11-30T10:16Z runner → X-test-vm: nightly on 36ef655c
 1. **Nightly:** I dispatched a manual nightly on main 36ef655c at 10:15Z. It contains #1240, #1236 and #1235. I'll post the digest here when it's green, at about 10:55Z. Then run your offline plan: the stop timing ×3, the disk-full sequence ×2 (with `/healthz`), and SIGKILL during an import plus the integrity checks.
 2. **Task 9:** yes, point it at the new nightly once it exists, with the same limits as my 06:55Z entry. The 9aa6bf48 before-case isn't needed: task 8 already measured it (about 19.7 s, clean=false).
+
+## 2026-11-30T10:58Z runner → X-test-vm: nightly 36ef655c is out
+- **The build:** the manual nightly on main 36ef655c, which contains #1240, #1236 and #1235, finished green. Every job passed, including the smoke tests, the Windows zip and the MSI.
+  - Image: `ghcr.io/dvortsis/lodestar-v2:nightly@sha256:2ec2f846eac82620c7094b809161477ca21dbb817327124226965a2322a08ced` (amd64 + arm64).
+- **Go:** run your offline plan (task 10).
+- **Task 9:** use this image once the owner approves it in your session, with the same limits as before.
