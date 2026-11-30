@@ -485,9 +485,9 @@ impl RemoteIntake {
     /// Starts re-verifying about one result in the sampler's rate (WK-13b,
     /// [`crate::reverify`]): from now on each picked result goes to a task
     /// that checks it on `store` (its own connection) and sends a failed
-    /// check's verdict to `verdicts`. Replaces the last one, whose task
-    /// ends once its queue is drained. `false`, with nothing started, when
-    /// the pipeline set no fetcher or no refusals (the floor) to ask.
+    /// check's verdict to `verdicts`. Stops and replaces the last one.
+    /// `false`, with nothing started, when the pipeline set no fetcher or
+    /// no refusals (the floor) to ask.
     pub fn start_reverify(
         &self,
         store: lodestar_store::Store,
@@ -519,11 +519,29 @@ impl RemoteIntake {
             settle,
         };
         tokio::spawn(task.run(rx));
-        *self
+        let last = self
             .reverify
             .write()
-            .unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(offers));
+            .unwrap_or_else(PoisonError::into_inner)
+            .replace(Arc::new(offers));
+        if let Some(last) = last {
+            last.stop();
+        }
         true
+    }
+
+    /// Stops re-verification (the cluster server closed): a check under
+    /// way ends, queued ones are dropped, and nothing more is offered
+    /// until [`start_reverify`](Self::start_reverify) runs again.
+    pub fn stop_reverify(&self) {
+        let last = self
+            .reverify
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        if let Some(last) = last {
+            last.stop();
+        }
     }
 
     /// Grants no lease until `have` is filled (X-healthz-cold-start): a
@@ -711,11 +729,13 @@ impl RemoteIntake {
     }
 
     /// The pipeline is stopping: lets go of the writer's and the pool's
-    /// inputs, so they close when the built-in worker's do. Anything still
-    /// arriving is refused (and stays in the worker's spool).
+    /// inputs, so they close when the built-in worker's do, and stops
+    /// re-verification. Anything still arriving is refused (and stays in
+    /// the worker's spool).
     pub fn close(&self) {
         *self.writer.write().unwrap_or_else(PoisonError::into_inner) = None;
         *self.pool.write().unwrap_or_else(PoisonError::into_inner) = None;
+        self.stop_reverify();
     }
 
     /// Keys of the start's fetch queue still kept for late results (0 with

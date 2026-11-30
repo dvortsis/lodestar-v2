@@ -2246,6 +2246,8 @@ impl Inner {
     async fn close(&self, running: Running, reason: &'static str) {
         if let Some(r) = &self.wiring.remote {
             r.serving(None, false);
+            // No checks outlive the server that started them (WK-13b).
+            r.stop_reverify();
         }
         running.ticker.abort();
         let _ = running.ticker.await;

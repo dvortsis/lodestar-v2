@@ -333,6 +333,18 @@ async fn no_dict_another_keys_dict_or_another_workers_row_gives_no_verdict() {
     .await;
     assert_eq!(n(&stats2.unverifiable), 1);
 
+    // Bytes that hash to nothing it was asked for, metainfo or not: the
+    // check doesn't rely on the fetcher having verified them.
+    let garbage = Arc::new(FakeRefetch {
+        raw: Some(b"not an info dict".to_vec()),
+        ..FakeRefetch::default()
+    });
+    let (stats4, verdicts4) = check(&rig, garbage, |o| {
+        o.offer(p.info_hash, WorkerId(7), &p, &files, false);
+    })
+    .await;
+    assert_eq!((n(&stats4.unverifiable), n(&stats4.failed)), (1, 0));
+
     // Worker 7 offered a row worker 8 wrote, and a key nobody stored:
     // nothing is fetched.
     let unused = Arc::new(FakeRefetch::default());
@@ -346,7 +358,7 @@ async fn no_dict_another_keys_dict_or_another_workers_row_gives_no_verdict() {
     assert_eq!(n(&stats3.gone), 2);
     assert_eq!(unused.calls.load(Ordering::Relaxed), 0);
 
-    for v in [verdicts, verdicts2, verdicts3] {
+    for v in [verdicts, verdicts2, verdicts3, verdicts4] {
         assert!(v.0.lock().unwrap().is_empty());
     }
     assert_ne!(rig.flags(id) & flags::REMOTE_UNVERIFIED, 0);
@@ -504,4 +516,45 @@ async fn a_key_the_floor_refuses_is_never_fetched() {
     .await;
     assert_eq!(n(&stats.gone), 1);
     assert_eq!(refetch.calls.load(Ordering::Relaxed), 0);
+}
+
+/// A stop (the server or the pipeline closed) ends the checks at once: the
+/// one waiting for its commit never fetches, and the queue is dropped.
+#[tokio::test]
+async fn a_stop_ends_the_checks_before_any_fetch() {
+    let mut rig = Rig::new();
+    let raw = info_bytes("stopped", false);
+    let (p, files) = prepared(&rig.store, &raw);
+    let id = rig.commit_remote(&p, 7);
+    let sampler = Arc::new(Sampler::new(KEY, 1));
+    let stats = Arc::new(ReverifyStats::default());
+    let refetch = Arc::new(FakeRefetch {
+        raw: Some(raw),
+        ..FakeRefetch::default()
+    });
+    let (offers, queue) = Offers::channel(sampler.clone(), stats.clone());
+    offers.offer(p.info_hash, WorkerId(7), &p, &files, false);
+    offers.offer(p.info_hash, WorkerId(7), &p, &files, false);
+    let task = Reverifier {
+        sampler,
+        refetch: refetch.clone(),
+        verdicts: Arc::new(Recorded::default()),
+        floor: Arc::new(|_: &[[u8; 20]]| false),
+        store: rig.reader(),
+        stats: stats.clone(),
+        // Far longer than the deadline below: only the stop ends it.
+        settle: Duration::from_secs(3600),
+    };
+    let run = tokio::spawn(task.run(queue));
+    offers.stop();
+    tokio::time::timeout(Duration::from_secs(10), run)
+        .await
+        .expect("a stop ends the checks")
+        .unwrap();
+    assert_eq!(refetch.calls.load(Ordering::Relaxed), 0);
+    assert_eq!(
+        n(&stats.passed) + n(&stats.unverifiable) + n(&stats.gone),
+        0
+    );
+    assert_ne!(rig.flags(id) & flags::REMOTE_UNVERIFIED, 0);
 }

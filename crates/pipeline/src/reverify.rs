@@ -28,8 +28,12 @@
 //!   ([`Store::clear_remote_unverified`]), the only path that clears it.
 //!   A fact differs: that worker is quarantined ([`Verdicts`]); nothing
 //!   else changes. No dict (no peers, a refused or oversize fetch, a dict
-//!   that doesn't hash to the key): unverifiable, counted, the row
-//!   unchanged, never a verdict.
+//!   that doesn't hash to the key, the coordinator's own failure to
+//!   prepare it): unverifiable, counted, the row unchanged, never a
+//!   verdict.
+//! - **Stop.** When the cluster server or the pipeline closes, the intake
+//!   stops the checks ([`Offers::stop`]): a wait or fetch under way ends,
+//!   and the rest of the queue is dropped.
 //!
 //! The coordinator's lookup of a sampled key is the one public lookup of a
 //! `REMOTE_UNVERIFIED` key: a key a public source reported, which the
@@ -48,7 +52,7 @@ use lodestar_store::workers::RemoteRow;
 use lodestar_store::{Prepared, Preparer, Store, flags};
 use siphasher::sip::SipHasher13;
 use siphasher::sip128::{Hasher128, SipHasher13 as SipHasher13x128};
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::{Instant, timeout_at};
 
 /// One result in this many is checked: 0.5% (§19.4).
@@ -197,7 +201,7 @@ pub enum Mismatch {
     /// Another dict-derived flag.
     Flags,
     /// The dict hashes to the key but isn't metainfo the coordinator can
-    /// prepare, though the worker's record said it was.
+    /// parse, though the worker's record said it was.
     Invalid,
 }
 
@@ -260,24 +264,45 @@ fn bump(c: &AtomicU64) {
 pub struct Offers {
     sampler: Arc<Sampler>,
     queue: mpsc::Sender<Claim>,
+    stop: watch::Sender<bool>,
     stats: Arc<ReverifyStats>,
 }
 
+/// The checking side of [`Offers::channel`], for [`Reverifier::run`].
+#[derive(Debug)]
+pub struct Queue {
+    rx: mpsc::Receiver<Claim>,
+    stop: watch::Receiver<bool>,
+}
+
+impl Queue {
+    /// The next queued claim, without waiting.
+    pub fn try_recv(&mut self) -> Result<Claim, mpsc::error::TryRecvError> {
+        self.rx.try_recv()
+    }
+}
+
 impl Offers {
-    /// Offers and the queue's receiving end, for [`Reverifier::run`].
-    pub fn channel(
-        sampler: Arc<Sampler>,
-        stats: Arc<ReverifyStats>,
-    ) -> (Offers, mpsc::Receiver<Claim>) {
+    /// Offers and the queue's checking end, for [`Reverifier::run`].
+    pub fn channel(sampler: Arc<Sampler>, stats: Arc<ReverifyStats>) -> (Offers, Queue) {
         let (queue, rx) = mpsc::channel(QUEUE);
+        let (stop, stopped) = watch::channel(false);
         (
             Offers {
                 sampler,
                 queue,
+                stop,
                 stats,
             },
-            rx,
+            Queue { rx, stop: stopped },
         )
+    }
+
+    /// Stops the checks now: the one waiting or fetching ends, and the
+    /// rest of the queue is dropped (the server or the pipeline closed).
+    /// Dropping every `Offers` without this lets the queue drain.
+    pub fn stop(&self) {
+        self.stop.send_replace(true);
     }
 
     /// Offers one result handed to the writer: `worker`'s record of `key`,
@@ -389,7 +414,7 @@ pub trait Verdicts: Send + Sync + 'static {
 }
 
 /// Checks the offered results, one at a time, until every [`Offers`] is
-/// dropped.
+/// dropped (the queue drains) or one is stopped ([`Offers::stop`]).
 pub struct Reverifier {
     pub sampler: Arc<Sampler>,
     pub refetch: Arc<dyn Refetch>,
@@ -417,7 +442,8 @@ enum Found {
 }
 
 impl Reverifier {
-    pub async fn run(self, mut rx: mpsc::Receiver<Claim>) {
+    pub async fn run(self, queue: Queue) {
+        let Queue { mut rx, stop } = queue;
         let mut checks = Checks {
             store: Some(self.store),
             sampler: self.sampler,
@@ -425,11 +451,34 @@ impl Reverifier {
             verdicts: self.verdicts,
             floor: self.floor,
             stats: self.stats,
+            stop,
         };
-        while let Some(claim) = rx.recv().await {
-            tokio::time::sleep_until(claim.at + self.settle).await;
+        loop {
+            let mut stop = checks.stop.clone();
+            let claim = tokio::select! {
+                biased;
+                () = stopped(&mut stop) => return,
+                claim = rx.recv() => match claim {
+                    Some(claim) => claim,
+                    None => return,
+                },
+            };
+            tokio::select! {
+                biased;
+                () = stopped(&mut stop) => return,
+                () = tokio::time::sleep_until(claim.at + self.settle) => {}
+            }
             checks.check(claim).await;
         }
+    }
+}
+
+/// Resolves once [`Offers::stop`] is called; never when the offers are
+/// only dropped (the queue drains).
+async fn stopped(stop: &mut watch::Receiver<bool>) {
+    let gone = stop.wait_for(|stopped| *stopped).await.is_err();
+    if gone {
+        std::future::pending::<()>().await;
     }
 }
 
@@ -442,6 +491,7 @@ struct Checks {
     verdicts: Arc<dyn Verdicts>,
     floor: Floor,
     stats: Arc<ReverifyStats>,
+    stop: watch::Receiver<bool>,
 }
 
 impl Checks {
@@ -491,7 +541,15 @@ impl Checks {
             Ok(_) => return bump(&self.stats.gone),
             Err(_) => return bump(&self.stats.store_errors),
         }
-        let Some(raw) = self.refetch.refetch(claim.key).await else {
+        // The network part ends at a stop; the store's and a verdict's
+        // never start half-way.
+        let mut stop = self.stop.clone();
+        let raw = tokio::select! {
+            biased;
+            () = stopped(&mut stop) => return,
+            raw = self.refetch.refetch(claim.key) => raw,
+        };
+        let Some(raw) = raw else {
             return bump(&self.stats.unverifiable);
         };
         let sampler = self.sampler.clone();
@@ -531,20 +589,38 @@ fn judge(
     raw: &[u8],
     theirs: &Facts,
 ) -> Found {
+    // Only bytes that hash to the key say anything about the worker's
+    // record. The fetcher checks it too; this doesn't rely on any
+    // [`Refetch`] having done so.
+    if !hashes_to(raw, key) {
+        return Found::Skip;
+    }
     let Ok(info) = Info::parse(raw) else {
-        // The fetcher checked the hash; what does hash to the key but
-        // isn't metainfo can't be what the worker's record described.
+        // What does hash to the key but isn't metainfo can't be what the
+        // worker's record described.
         return Found::Differs(Mismatch::Invalid);
     };
     if info.primary_hash() != *key {
+        // A hybrid found by its v2 key: stored under its v1 hash, which
+        // the row lookup already counted as gone.
         return Found::Skip;
     }
+    // A failure here is the coordinator's own (compressing the file list,
+    // its limits), not the worker's: unverifiable, never a fail.
     let Ok(own) = preparer.prepare(&info, Some(raw)) else {
-        return Found::Differs(Mismatch::Invalid);
+        return Found::Skip;
     };
     let files = crate::enrich::file_infos(&info.files, info.path_encoding);
     match theirs.mismatch(&Facts::of(&own, &files, sampler)) {
         Some(m) => Found::Differs(m),
         None => Found::Matched,
     }
+}
+
+/// Whether `raw` hashes to `key`: its SHA-1 (a v1 or hybrid key) or its
+/// truncated SHA-256 (a pure v2 key).
+fn hashes_to(raw: &[u8], key: &InfoHash) -> bool {
+    use sha1::Digest as _;
+    let v1: [u8; 20] = sha1::Sha1::digest(raw).into();
+    v1 == key.0 || sha2::Sha256::digest(raw)[..20] == key.0
 }
