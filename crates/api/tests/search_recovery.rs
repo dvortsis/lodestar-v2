@@ -330,6 +330,8 @@ async fn index_state_reads_size_growth_and_cold_start() {
     assert_eq!(body["cold_start"], true);
     assert_eq!(body["growing"], true);
     assert_eq!(body["rebuild"], Value::Null);
+    // A fixed index (no live indexer) is never catching up.
+    assert_eq!(body["catching_up"], Value::Null);
     assert_eq!(body["unavailable"], json!([]));
     // Nothing measured: null, not 0.
     assert_eq!(body["growth_per_hour"], Value::Null);

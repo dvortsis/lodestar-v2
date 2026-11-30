@@ -18102,6 +18102,33 @@
           }
         }
       },
+      "IndexCatchUp": {
+        "type": "object",
+        "description": "How far the index has caught up with the store\n(`/search/state`'s `catching_up`): after a reindex or on a new install\nit starts empty and fills, and a backlog stored while the server was\nstopped (an import) is indexed after the start.",
+        "required": [
+          "searchable",
+          "total",
+          "total_approx"
+        ],
+        "properties": {
+          "searchable": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Torrents searchable so far, as `searchable_torrents`.",
+            "minimum": 0
+          },
+          "total": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Torrents in the store: the count the process keeps, or, before\nthat count lands after a start, an upper bound read from the ids.",
+            "minimum": 0
+          },
+          "total_approx": {
+            "type": "boolean",
+            "description": "`total` is that upper bound: shown with \"≈\"."
+          }
+        }
+      },
       "IndexKpi": {
         "type": "object",
         "required": [
@@ -23354,13 +23381,24 @@
           "updated_at"
         ],
         "properties": {
+          "catching_up": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/IndexCatchUp",
+                "description": "The index trails the store by more than one live commit: the\n\"Search is still loading\" banner (X-index-ready-partial). Search\nanswers meanwhile, from what's searchable so far. Null once the\nindex is within a commit of the store.\nAlways sent; optional in the schema so older clients and fixtures\nstay valid."
+              }
+            ]
+          },
           "cold_start": {
             "type": "boolean",
-            "description": "Fewer than 1,000 searchable torrents: the full-page \"The index is\nstill growing\" state (§10.19)."
+            "description": "Fewer than 1,000 searchable torrents, and not `catching_up`: the\nfull-page \"The index is still growing\" state (§10.19)."
           },
           "growing": {
             "type": "boolean",
-            "description": "Fewer than 1,000,000 searchable torrents: the \"still growing\"\nbanner (decision S-search-2a)."
+            "description": "Fewer than 1,000,000 searchable torrents, and not `catching_up`:\nthe \"still growing\" banner (decision S-search-2a)."
           },
           "growth_hours": {
             "type": "number",
@@ -23413,6 +23451,7 @@
           }
         },
         "example": {
+          "catching_up": null,
           "cold_start": false,
           "growing": true,
           "growth_hours": 24.0,

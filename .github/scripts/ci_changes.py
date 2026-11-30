@@ -81,8 +81,10 @@ RUST_ALSO = re.compile(
     # The unsafe-code check, also in the lint job: it reads every .rs file, so a
     # .rs file outside the crates (a new crate, loose evidence) runs it too.
     r"|^\.github/scripts/(test_)?unsafe_policy\.py$|^.*\.rs$"
-    # It also reads Cargo configs and toolchain files in any letter case.
-    r"|(?i:^(.*/)?\.cargo/|^(.*/)?rust-toolchain(\.toml)?$)"
+    # It also reads Cargo configs, toolchain files and Cargo's own files in
+    # any letter case, and its test reads the guard workflow that runs it.
+    r"|(?i:^(.*/)?\.cargo/|^(.*/)?rust-toolchain(\.toml)?$|^(.*/)?cargo\.(toml|lock)$)"
+    r"|^\.github/workflows/unsafe-policy-guard\.yml$"
     # The test job's shard split (X-ci-test-shard): its tests run on the lib shard.
     r"|^\.github/scripts/(test_)?test_shards\.py$"
     # rust.json embeds these notices; licenses.py --check runs with the Rust job.

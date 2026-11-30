@@ -467,11 +467,13 @@ placement:
   - X-flake-insights-vpn-pill
   - X-stop-clean-on-save-fail
   - X-stop-clean-polish
+  - X-index-ready-partial
   - X-e2e-events-nudge
   - X-index-enospc-recover
   - X-hot-columns-count
   - X-stop-source-timeout
   - X-diskfull-start-message
+  - X-bench-scratch-race
   - X-fuzz-cache-1105
   - X-fuzz-peer-fetch
   - X-fuzz-tpdb-harness

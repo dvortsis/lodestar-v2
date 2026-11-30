@@ -1,11 +1,13 @@
 <script lang="ts">
 	// The index-state banners and the cold-start page (§10.4 States, §10.19), loaded when the index
 	// state or a rebuild needs them. `full` is the full-page "still growing" state (< 1,000 torrents).
+	import { untrack } from 'svelte';
 	import { formatCount, formatRate } from '$lib/format';
 	import { currentLocale } from '$lib/i18n/locale.svelte';
 	import { m } from '$lib/paraglide/messages.js';
 	import StateScene from '$lib/shell/StateScene.svelte';
 	import Button from '$lib/ui/controls/Button.svelte';
+	import { events } from '$lib/state/events.svelte';
 	import Banner from '$lib/ui/feedback/Banner.svelte';
 	import EmptyState from '$lib/ui/feedback/EmptyState.svelte';
 	import { results } from './results.svelte';
@@ -20,9 +22,11 @@
 		/** Rows are on screen: the growing line may not get longer (it could wrap and move them). */
 		hold?: boolean;
 		focusBar: () => void;
+		/** Reads `/search/state` again: while the index is still loading, as its count moves. */
+		refresh?: () => unknown;
 	}
 	// `state` is read as `figures`: a local named `state` would make `$state` a store read.
-	let { banner, state: figures, full, hold, focusBar }: Props = $props();
+	let { banner, state: figures, full, hold, focusBar, refresh }: Props = $props();
 	const locale = $derived(currentLocale());
 	// A rate under 1/h would show as "+0/h": leave it out, and a missing one too.
 	const per = $derived(figures?.growth_per_hour ?? 0);
@@ -47,6 +51,20 @@
 		if (!hold || !last) last = text;
 		return last;
 	});
+	// X-index-ready-partial: while the index is still loading, read its state again with each crawler
+	// snapshot whose searchable count moved (every 5 s at most, on the stream the shell already holds
+	// open, so the topics don't change). The figures climb, and the banner goes once the server clears
+	// the flag. Reads 5 s apart don't overlap in practice; the next snapshot corrects a late answer.
+	const loading = $derived(banner?.kind === 'loading');
+	$effect(() => {
+		if (!loading) return;
+		let seen = untrack(() => (banner?.kind === 'loading' ? banner.catchUp.searchable : null));
+		return events.on('crawler', (d) => {
+			if (d.searchable == null || d.searchable === seen) return;
+			seen = d.searchable;
+			refresh?.();
+		});
+	});
 </script>
 
 {#if banner?.kind === 'rebuild'}
@@ -62,6 +80,19 @@
 				{m.search_state_unavailable({ fields: unavailable })}</span
 			>
 		{/if}
+	</Banner>
+{/if}
+{#if banner?.kind === 'loading'}
+	<Banner kind="info" class="rp-banner">
+		<span data-testid="results-loading"
+			>{m.search_state_loading({
+				count: formatCount(banner.catchUp.searchable, locale),
+				total: formatCount(
+					{ value: banner.catchUp.total, approx: banner.catchUp.total_approx },
+					locale
+				)
+			})}</span
+		>
 	</Banner>
 {/if}
 {#if full && figures}
