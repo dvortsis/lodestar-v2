@@ -464,6 +464,7 @@ placement:
   - X-flake-rebuild-dirbytes-win
   - X-healthz-store-writes
   - X-plugin-panic-status
+  - X-index-ready-partial
   - X-e2e-events-nudge
   - X-index-enospc-recover
   - X-hot-columns-count

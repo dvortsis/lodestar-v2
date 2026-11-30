@@ -6368,6 +6368,27 @@ export interface components {
              */
             reason: string;
         };
+        /**
+         * @description How far the index has caught up with the store
+         *     (`/search/state`'s `catching_up`): after a reindex or on a new install
+         *     it starts empty and fills, and a backlog stored while the server was
+         *     stopped (an import) is indexed after the start.
+         */
+        IndexCatchUp: {
+            /**
+             * Format: int64
+             * @description Torrents searchable so far, as `searchable_torrents`.
+             */
+            searchable: number;
+            /**
+             * Format: int64
+             * @description Torrents in the store: the count the process keeps, or, before
+             *     that count lands after a start, an upper bound read from the ids.
+             */
+            total: number;
+            /** @description `total` is that upper bound: shown with "≈". */
+            total_approx: boolean;
+        };
         IndexKpi: {
             /**
              * Format: int64
@@ -9044,6 +9065,7 @@ export interface components {
          * @description `GET /search/state`: the index's size, growth and rebuild, for the
          *     search page's "Cold start" and "Index rebuilding" states (§10.4).
          * @example {
+         *       "catching_up": null,
          *       "cold_start": false,
          *       "growing": true,
          *       "growth_hours": 24,
@@ -9063,14 +9085,15 @@ export interface components {
          *     }
          */
         SearchIndexState: {
+            catching_up?: null | components["schemas"]["IndexCatchUp"];
             /**
-             * @description Fewer than 1,000 searchable torrents: the full-page "The index is
-             *     still growing" state (§10.19).
+             * @description Fewer than 1,000 searchable torrents, and not `catching_up`: the
+             *     full-page "The index is still growing" state (§10.19).
              */
             cold_start: boolean;
             /**
-             * @description Fewer than 1,000,000 searchable torrents: the "still growing"
-             *     banner (decision S-search-2a).
+             * @description Fewer than 1,000,000 searchable torrents, and not `catching_up`:
+             *     the "still growing" banner (decision S-search-2a).
              */
             growing: boolean;
             /**

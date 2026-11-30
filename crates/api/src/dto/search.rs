@@ -342,6 +342,7 @@ pub struct ClauseRemoval {
 /// search page's "Cold start" and "Index rebuilding" states (§10.4).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
 #[schema(example = json!({
+    "catching_up": null,
     "cold_start": false,
     "growing": true,
     "growth_hours": 24.0,
@@ -355,11 +356,19 @@ pub struct ClauseRemoval {
     "updated_at": 1792681200
 }))]
 pub struct SearchIndexState {
-    /// Fewer than 1,000 searchable torrents: the full-page "The index is
-    /// still growing" state (§10.19).
+    /// The index trails the store by more than one live commit: the
+    /// "Search is still loading" banner (X-index-ready-partial). Search
+    /// answers meanwhile, from what's searchable so far. Null once the
+    /// index is within a commit of the store.
+    /// Always sent; optional in the schema so older clients and fixtures
+    /// stay valid.
+    #[serde(default)]
+    pub catching_up: Option<IndexCatchUp>,
+    /// Fewer than 1,000 searchable torrents, and not `catching_up`: the
+    /// full-page "The index is still growing" state (§10.19).
     pub cold_start: bool,
-    /// Fewer than 1,000,000 searchable torrents: the "still growing"
-    /// banner (decision S-search-2a).
+    /// Fewer than 1,000,000 searchable torrents, and not `catching_up`:
+    /// the "still growing" banner (decision S-search-2a).
     pub growing: bool,
     /// Hours of the last 24 whole UTC hours the index was measured in
     /// (`COVERAGE` seconds on its index dim, `docs/metrics.md` §7.7),
@@ -410,6 +419,21 @@ pub struct IndexRebuild {
     pub total: u64,
     /// Fields that match nothing until the swap.
     pub unavailable: Vec<String>,
+}
+
+/// How far the index has caught up with the store
+/// (`/search/state`'s `catching_up`): after a reindex or on a new install
+/// it starts empty and fills, and a backlog stored while the server was
+/// stopped (an import) is indexed after the start.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct IndexCatchUp {
+    /// Torrents searchable so far, as `searchable_torrents`.
+    pub searchable: u64,
+    /// Torrents in the store: the count the process keeps, or, before
+    /// that count lands after a start, an upper bound read from the ids.
+    pub total: u64,
+    /// `total` is that upper bound: shown with "≈".
+    pub total_approx: bool,
 }
 
 /// A note on what a search left out.

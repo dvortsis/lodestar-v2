@@ -632,6 +632,10 @@ impl OpsApi for Ops {
         })
     }
 
+    fn stored_torrents(&self) -> Option<u64> {
+        self.monitor.torrents()
+    }
+
     fn sync_crawler(&self) -> BoxFuture<'_, ()> {
         Box::pin(async move {
             self.control
