@@ -902,7 +902,7 @@ fn run(
     })();
     // A title build the live indexers started may still be writing in
     // the copy: it ends before the copy is removed (X-bench-scratch-race).
-    let removed = if titles.is_none_or(|t| t.close(BACKGROUND_WAIT)) {
+    let removed = if titles.as_ref().is_none_or(|t| t.close(BACKGROUND_WAIT)) {
         dataset::drop_scratch(ds)
     } else {
         Err(std::io::Error::other(
@@ -935,14 +935,14 @@ fn run(
     Ok(ok)
 }
 
-/// New torrent → searchable (§3) over the whole corpus, through a live
-/// indexer at its production settings ([`LiveConfig::default`]): each
-/// round stores one torrent and times it until the index counts it.
-/// Gated on the slowest round.
 /// How long the bench waits for background work in its scratch copy to
 /// end before removing it.
 const BACKGROUND_WAIT: Duration = Duration::from_secs(120);
 
+/// New torrent → searchable (§3) over the whole corpus, through a live
+/// indexer at its production settings ([`LiveConfig::default`]): each
+/// round stores one torrent and times it until the index counts it.
+/// Gated on the slowest round.
 fn nrt(
     a: &Args,
     index: &SearchIndex,

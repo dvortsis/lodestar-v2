@@ -869,6 +869,12 @@ mod tests {
         }
         live.stop_and_finish().unwrap();
         drop(index);
+        // The merges' clean-up can't delete what this index's searchers
+        // still mapped, and Windows can't delete a mapped file: the
+        // merged-away files stay there until the next open collects them.
+        if cfg!(windows) {
+            return;
+        }
         for dir in [dir.clone(), dir.join("files")] {
             let listed: std::collections::HashSet<String> = tantivy::Index::open_in_dir(&dir)
                 .unwrap()

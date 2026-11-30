@@ -1120,8 +1120,12 @@ impl Titles {
     /// waits up to `timeout` for one under way, which may still be
     /// writing in [`TITLES_DIR`]. Returns whether none is under way. A
     /// builder waiting out its interval writes nothing more and exits
-    /// when it wakes. The server doesn't call this: its builds end with
-    /// the process, and the next start sweeps what they left.
+    /// when it wakes. Once none is under way, the current set is let go
+    /// here, so its file goes now (unless a lookup still holds the set)
+    /// rather than whenever the last holder of these titles drops them,
+    /// which may be the builder's thread. The server doesn't call this:
+    /// its builds end with the process, and the next start sweeps what
+    /// they left.
     pub fn close(&self, timeout: Duration) -> bool {
         let mut s = self.lock();
         s.closed = true;
@@ -1130,7 +1134,17 @@ impl Titles {
             .idle
             .wait_timeout_while(s, timeout, |s| s.building)
             .unwrap_or_else(PoisonError::into_inner);
-        !s.building
+        let ended = !s.building;
+        drop(s);
+        if ended {
+            let set = self
+                .current
+                .write()
+                .unwrap_or_else(PoisonError::into_inner)
+                .take();
+            drop(set);
+        }
+        ended
     }
 
     /// A commit happened: rebuild when the interval allows.
@@ -2211,10 +2225,13 @@ mod tests {
         t.committed();
         t.follow(dir.path().join("s.db"));
         assert!(!t.is_running(), "no builder starts once closed");
+        assert!(t.current().is_none(), "close let the set go");
         assert!(
-            t.current()
-                .is_some_and(|s| s.lookup("bravo", PLAIN, 1).is_empty()),
-            "the last set stays and nothing rebuilt it"
+            std::fs::read_dir(dir.path().join(TITLES_DIR))
+                .unwrap()
+                .next()
+                .is_none(),
+            "its file went with it, and nothing rebuilt it"
         );
         // Nothing is building, so `close` returns at once.
         assert!(t.close(Duration::ZERO));
