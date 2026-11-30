@@ -463,6 +463,8 @@ mod tests {
             skewed: false,
             leases: 0,
             last_seen_ms: 0,
+            connected_since_ms: None,
+            version: None,
             stats: Stats::default(),
             external_ips: vec![],
         }

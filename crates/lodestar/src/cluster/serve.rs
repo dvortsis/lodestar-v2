@@ -2108,7 +2108,9 @@ impl Inner {
     /// random source that's kept nowhere else. Without `Workers`' verdicts,
     /// a store or a random source, nothing starts: the rows stay
     /// unverified, which every privacy gate already treats as private.
-    async fn start_reverify(&self, remote: &Arc<RemoteIntake>) {
+    /// Only for `server` while it's the one serving: a close that came
+    /// while the store opened wins.
+    async fn start_reverify(&self, remote: &Arc<RemoteIntake>, server: &Arc<ClusterServer>) {
         let Some(verdicts) = lock(&self.reverify).clone() else {
             return;
         };
@@ -2123,7 +2125,17 @@ impl Inner {
             return;
         };
         let sampler = Sampler::new(key, reverify::ONE_IN);
-        remote.start_reverify(store, sampler, verdicts, reverify::SETTLE);
+        // Under the state lock: `close` clears `current` under it and
+        // stops the checks after, so a start either sees the server gone
+        // or is stopped.
+        let state = self.state();
+        if state
+            .current
+            .as_ref()
+            .is_some_and(|(s, _)| Arc::ptr_eq(s, server))
+        {
+            remote.start_reverify(store, sampler, verdicts, reverify::SETTLE);
+        }
     }
 
     fn state(&self) -> std::sync::MutexGuard<'_, State> {
@@ -2195,9 +2207,6 @@ impl Inner {
         if let (Some(a), Some(r)) = (&attached, &self.wiring.remote) {
             a.serving(r, &server);
         }
-        if let Some(r) = &self.wiring.remote {
-            self.start_reverify(r).await;
-        }
         // Sealed records open from the first result on, a spool replayed
         // after a restart included (WK-9c's note for WK-10).
         let keys = attached.as_ref().map(|a| a.keys.clone());
@@ -2231,6 +2240,12 @@ impl Inner {
             tick.await;
         })));
         self.state().current = Some((server.clone(), addr));
+        // After `current` is set, so `Workers` registering its verdicts at
+        // any moment starts the checks once: here, or in
+        // `on_reverify_failed`, whichever sees both.
+        if let Some(r) = &self.wiring.remote {
+            self.start_reverify(r, &server).await;
+        }
         lodestar_log::log_event!(
             events::CLUSTER_LISTENING,
             address = lodestar_log::Listen(addr)
@@ -2265,6 +2280,11 @@ impl Inner {
             let mut state = self.state();
             state.base = state.base.plus(Totals::of(&running.server.snapshot()));
             state.current = None;
+        }
+        // Again once `current` is cleared: a start that was opening its
+        // store finds the server gone, or started before this and stops.
+        if let Some(r) = &self.wiring.remote {
+            r.stop_reverify();
         }
         lodestar_log::log_event!(events::CLUSTER_CLOSED, reason = reason);
     }
@@ -2367,9 +2387,11 @@ impl ClusterHandle {
         let Some(remote) = self.0.wiring.remote.clone() else {
             return;
         };
-        if self.server().is_some() && !remote.reverifying() {
+        if let Some(server) = self.server()
+            && !remote.reverifying()
+        {
             let inner = self.0.clone();
-            tokio::spawn(async move { inner.start_reverify(&remote).await });
+            tokio::spawn(async move { inner.start_reverify(&remote, &server).await });
         }
     }
 
@@ -5499,6 +5521,8 @@ mod tests {
             skewed: false,
             leases: 0,
             last_seen_ms: 0,
+            connected_since_ms: None,
+            version: None,
             stats: Default::default(),
             external_ips: Vec::new(),
         }];

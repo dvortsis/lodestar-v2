@@ -103,10 +103,18 @@ pub struct Worker {
     pub clock_offset_ms: Option<i64>,
     /// More than 60 s off (§19.3): fix NTP on the worker.
     pub clock_skewed: bool,
+    /// Unix seconds when its current session started; null while it
+    /// isn't connected.
+    #[schema(required = true)]
+    pub connected_since: Option<i64>,
     /// CPU use in ‰, as last reported.
     #[schema(required = true)]
     pub cpu_permille: Option<u16>,
     pub dht: DhtPin,
+    /// The name the admin gave it here (`PATCH`), shown in place of
+    /// `name`; null when none is set. `name` and `id` don't change.
+    #[schema(required = true)]
+    pub display_name: Option<String>,
     /// The public addresses the worker reported for itself (its egress),
     /// at most 8. Never a peer's.
     pub external_ips: Vec<String>,
@@ -145,6 +153,11 @@ pub struct Worker {
     #[schema(required = true)]
     pub spool_bytes: Option<u64>,
     pub status: WorkerStatus,
+    /// The app version the worker reported when it connected, kept while
+    /// it's offline; its own word. Null for a worker that hasn't reported
+    /// one (a build older than 0.5.0's protocol minor 2).
+    #[schema(required = true)]
+    pub version: Option<String>,
 }
 
 /// `GET /workers`.
@@ -355,6 +368,16 @@ pub struct WorkerPatch {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub dht: Option<DhtPin>,
+    /// The name shown for it here, trimmed: 1–64 characters on one line,
+    /// with no control or invisible formatting characters. `null` or `""`
+    /// removes it.
+    #[serde(
+        default,
+        deserialize_with = "super::user_items::nullable",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schema(value_type = Option<String>, nullable = true)]
+    pub display_name: Option<Option<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub intensity: Option<WorkerIntensity>,

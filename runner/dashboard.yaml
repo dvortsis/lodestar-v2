@@ -373,6 +373,7 @@ placement:
   - X-wk18w-rollback
   - X-lease-reconcile-every-session
   - X-worker-service-log
+  - X-worker-facts
 - ws: ws-web
   match:
   - X-ui-guards
