@@ -199,13 +199,13 @@ impl LiveIndexer {
         stats: Arc<IndexStats>,
         hook: Arc<CommitHook>,
     ) -> Result<LiveIndexer> {
-        // X-index-enospc-recover: an index directory error at the first
-        // open is a cut-short commit's file that can't be removed yet
-        // (the disk still full, say). It is retried below like any later
-        // one, so the start doesn't fail on it; any other error does.
+        // X-index-enospc-recover: a cut-short commit's file that can't be
+        // cleared yet at the first open (the disk still full, say) is
+        // retried below like any later error, so the start doesn't fail
+        // on it; any other error does.
         let (indexer, initial) = match index.writer(config.heap_bytes) {
             Ok(w) => (Some(w), None),
-            Err(e @ crate::index::Error::Io(_)) => (None, Some(e)),
+            Err(e @ crate::index::Error::Unfinished(_)) => (None, Some(e)),
             Err(e) => return Err(e),
         };
         let watermark = match &indexer {

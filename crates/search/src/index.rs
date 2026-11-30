@@ -43,6 +43,9 @@ pub enum Error {
     Tantivy(tantivy::TantivyError),
     Store(lodestar_store::Error),
     Io(std::io::Error),
+    /// A file a cut-short commit left couldn't be cleared when a writer
+    /// opened (X-index-enospc-recover). The live indexer retries the open.
+    Unfinished(std::io::Error),
     /// The index's commit payload isn't ours.
     Corrupt(&'static str),
     /// Another process (or handle) is serving the index root.
@@ -69,6 +72,7 @@ impl std::fmt::Display for Error {
             Error::Tantivy(e) => write!(f, "index: {e}"),
             Error::Store(e) => e.fmt(f),
             Error::Io(e) => write!(f, "index directory: {e}"),
+            Error::Unfinished(e) => write!(f, "index directory: clearing a cut-short commit: {e}"),
             Error::Corrupt(what) => write!(f, "corrupt index: {what}"),
             Error::Locked(root) => write!(f, "{} is in use by another instance", root.display()),
             Error::LockFailed { root, error } => write!(
@@ -1289,9 +1293,9 @@ impl SearchIndex {
             population::Side::Torrents,
         )?;
         let files = Side::new(&self.files.index, file_heap, gens, population::Side::Files)?;
-        // X-index-enospc-recover: before this writer's first commit. These
-        // are writer()'s only `Error::Io`, which the live indexer retries
-        // at startup; keep it that way or narrow its match.
+        // X-index-enospc-recover: before this writer's first commit. Its
+        // errors are `Error::Unfinished`, which the live indexer retries
+        // at startup.
         let root = |i: usize| self.mmaps.roots.get(i).map(PathBuf::as_path);
         crate::unfinished::clear(&self.index, &torrents.writer, root(0))?;
         crate::unfinished::clear(&self.files.index, &files.writer, root(1))?;

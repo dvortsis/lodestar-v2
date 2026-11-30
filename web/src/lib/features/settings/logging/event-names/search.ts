@@ -115,6 +115,10 @@ export const NAMES: Record<string, [name: () => string, help: () => string]> = {
 		m.settings_logging_ev_search_indexer_retry_n,
 		m.settings_logging_ev_search_indexer_retry_h
 	],
+	'search.index_collect_failed': [
+		m.settings_logging_ev_search_index_collect_failed_n,
+		m.settings_logging_ev_search_index_collect_failed_h
+	],
 	'search.indexer_count_failed': [
 		m.settings_logging_ev_search_indexer_count_failed_n,
 		m.settings_logging_ev_search_indexer_count_failed_h

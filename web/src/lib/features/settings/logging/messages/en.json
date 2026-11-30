@@ -673,6 +673,8 @@
 	"settings_logging_ev_search_cleanup_left_h": "An old index couldn't be removed.",
 	"settings_logging_ev_search_indexer_retry_n": "Indexer retry",
 	"settings_logging_ev_search_indexer_retry_h": "The search indexer is retrying after a problem.",
+	"settings_logging_ev_search_index_collect_failed_n": "Index file clean-up failed",
+	"settings_logging_ev_search_index_collect_failed_h": "Clearing unused index files failed when the indexer started writing. It's tried again after the next save.",
 	"settings_logging_ev_search_indexer_count_failed_n": "Index count failed",
 	"settings_logging_ev_search_indexer_count_failed_h": "The number of indexed torrents couldn't be counted.",
 	"settings_logging_ev_search_file_search_failed_n": "File search failed",

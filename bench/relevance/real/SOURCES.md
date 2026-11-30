@@ -47,7 +47,9 @@ The rules:
 | | Spring (2019), Sprite Fright (2021) | Blender Studio | CC BY 4.0 |
 | Public-domain films | A Trip to the Moon (1902), The Great Train Robbery (1903), The Cabinet of Dr. Caligari (1920), Nosferatu (1922), Nanook of the North (1922), The General (1926), Metropolis (1927) | Internet Archive and Wikimedia Commons copies | Public domain in the United States (published before 1931) |
 | Public-domain books | Pride and Prejudice, Frankenstein, Moby-Dick, Alice's Adventures in Wonderland, Through the Looking-Glass, The Adventures of Sherlock Holmes, The Hound of the Baskervilles, Dracula, The Time Machine, The War of the Worlds, Twenty Thousand Leagues under the Sea | Project Gutenberg | Public domain (every author died more than 70 years ago) |
+| | The Project Gutenberg DVD (April 2010), a disc image of its books | Project Gutenberg | Public domain in the United States (the books on it); Project Gutenberg publishes the image itself |
 | Public-domain audiobooks | Pride and Prejudice, Frankenstein, Dracula, The Adventures of Sherlock Holmes | LibriVox | Public domain (LibriVox dedicates its recordings to the public domain) |
 | CC0 music | Open Goldberg Variations (2012), The Open Well-Tempered Clavier (2015), played by Kimiko Ishizaka | Open Goldberg project | CC0 1.0 |
 | Open data | Wikipedia database dumps (English, German) | Wikimedia Foundation | CC BY-SA 4.0 and GFDL |
+| | Wiktionary database dump (English) | Wikimedia Foundation | CC BY-SA 4.0 and GFDL |
 | | OpenStreetMap planet file and a regional extract | OpenStreetMap Foundation; Geofabrik | ODbL 1.0 |
