@@ -1610,6 +1610,37 @@ mod tests {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
 
+    /// X-diskfull-folder-create: a data folder that can't be created fails
+    /// the start with `CreateDataDir`, the OS error kept as its source, so
+    /// `disk_full` can see a full disk; the text is as before. Here the
+    /// folder's parent is a file, so the create fails before anything
+    /// else starts.
+    #[tokio::test]
+    async fn a_data_folder_that_cant_be_created_keeps_its_os_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("a-file");
+        std::fs::write(&file, b"").unwrap();
+        let data_dir = file.join("data");
+        let config = Config {
+            data_dir: data_dir.clone(),
+            ..Config::default()
+        };
+        let Err(e) = Services::start(&config).await else {
+            panic!("a data folder under a file can't be created");
+        };
+        let create = e
+            .downcast_ref::<CreateDataDir>()
+            .expect("the error is CreateDataDir");
+        assert_eq!(create.path, data_dir);
+        let source = std::error::Error::source(create).expect("the OS error is kept");
+        assert!(source.downcast_ref::<std::io::Error>().is_some());
+        let text = e.to_string();
+        assert!(
+            text.starts_with(&format!("creating {}: ", data_dir.display())),
+            "{text}"
+        );
+    }
+
     /// Every reason the VPN guard gives reaches the status pill as itself,
     /// never the "down" fallback. The match is exhaustive, so a new
     /// `iface::Down` variant fails to compile here until it's mapped.

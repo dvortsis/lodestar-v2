@@ -730,7 +730,7 @@ mod tests {
             DATA_FOLDER_DISK_FULL
         );
         let denied = create(std::io::Error::from(std::io::ErrorKind::PermissionDenied));
-        assert!(!disk_full(&*denied, Some(1)), "even with no room");
+        assert!(!disk_full(&*denied, Some(1)), "not a disk-full error");
         assert_ne!(
             failure_kind(&*denied, "serve", Some(dir.path())),
             DATA_FOLDER_DISK_FULL
