@@ -82,7 +82,7 @@ pub use dht::{DhtSource, strategy};
 pub use have::Have;
 pub use have::{Bloom, FillGate, HaveObserver, new_key};
 pub use rollups::{Rollups, metric};
-pub use writer::{LIVE_FEEDS, WriterStats};
+pub use writer::{LIVE_FEEDS, Stopped, WriterStats, stop_save};
 
 /// `events.kind` codes. Persisted: append only.
 pub mod event {
@@ -667,7 +667,7 @@ pub struct Pipeline {
     heartbeat: JoinHandle<()>,
     saver: JoinHandle<()>,
     finish: oneshot::Sender<Vec<QueuedKey>>,
-    writer: JoinHandle<Store>,
+    writer: JoinHandle<Stopped>,
     /// The scrape scheduler, stopped first.
     health: Option<(watch::Sender<bool>, JoinHandle<Store>)>,
     /// The torrent-cache feed and its judge task (SRC-13b).
@@ -1381,14 +1381,53 @@ impl Pipeline {
     }
 
     /// Stops the stages in order (plugins, intake, pool, prepare, writer), saving
-    /// the DHT state and the fetch queue, and returns the store.
-    pub async fn shutdown(mut self) -> Result<Store, Error> {
+    /// the DHT state and the fetch queue, and returns the store. The stop
+    /// event is written last, and only when every save worked; when one
+    /// failed it returns the store all the same, the failures logged, and
+    /// the next start runs the repair.
+    pub async fn shutdown(self) -> Result<Store, Error> {
+        let Stopped {
+            mut store,
+            failed,
+            queued,
+        } = self.stop().await?;
+        if !failed.is_empty() {
+            return Ok(store);
+        }
+        tokio::task::spawn_blocking(move || {
+            if let Err(e) = record_stop(&mut store, queued) {
+                lodestar_log::log_event!(
+                    log_events::STORE_WRITE_FAILED,
+                    error = log_events::store_error(&e)
+                );
+            }
+            store
+        })
+        .await
+        .map_err(Error::Join)
+    }
+
+    /// Stops like [`Pipeline::shutdown`], but leaves the stop event to the
+    /// caller, which writes it ([`record_stop`]) last, once its own saves
+    /// have worked too, and only if nothing in [`Stopped::failed`] failed:
+    /// a stop with a failed save is then unclean, and the next start runs
+    /// the repair (X-stop-clean-on-save-fail).
+    pub async fn stop(mut self) -> Result<Stopped, Error> {
+        let mut failed = Vec::new();
         // The scheduler first: its last rounds reach the writer, which
         // commits them on its way out.
         if let Some((stop, task)) = self.health {
             let _ = stop.send(true);
             task.await.map_err(Error::Join)?;
         }
+        // A plugin that wasn't running when the stop was sent (one whose
+        // run ended with an error hours ago, one a purge stopped, one
+        // waiting for a companion it requires) has nothing left to save
+        // at the stop: only one that was running counts toward an
+        // unclean stop.
+        let running: Vec<bool> = (self.monitor.sources.iter())
+            .map(|s| s.running.load(Ordering::Relaxed))
+            .collect();
         let _ = self.stop_plugins.send(true);
         // The cluster port stopped first; the writer's input closes once
         // the prepare stage's does.
@@ -1398,17 +1437,39 @@ impl Pipeline {
         // then in the pool's queue or in the remote rows below, once.
         self.heartbeat.abort();
         let _ = (&mut self.heartbeat).await;
-        for (s, mut task) in self.monitor.sources.iter().zip(self.tasks) {
+        let sources = self.monitor.sources.iter().zip(self.tasks).zip(running);
+        for ((s, mut task), was_running) in sources {
             let id = s.plugin.manifest().id;
             // A plugin that ignores shutdown mustn't hold up the rest.
+            // A plugin that didn't stop cleanly may not have saved its
+            // state (the DHT's, for one).
             match tokio::time::timeout(PLUGIN_STOP_TIMEOUT, &mut task).await {
-                Ok(Ok(Err(e))) => lodestar_log::log_event!(
-                    log_events::SOURCE_STOP_FAILED,
-                    plugin = id,
-                    error = lodestar_log::Error::new(&e)
-                ),
-                Ok(_) => {}
+                Ok(Ok(Err(e))) => {
+                    if was_running {
+                        failed.push(id);
+                    }
+                    lodestar_log::log_event!(
+                        log_events::SOURCE_STOP_FAILED,
+                        plugin = id,
+                        error = lodestar_log::Error::new(&e)
+                    );
+                }
+                Ok(Ok(Ok(()))) => {}
+                Ok(Err(e)) => {
+                    if was_running {
+                        failed.push(id);
+                    }
+                    // A purge's abort isn't a failure worth a line.
+                    if e.is_panic() {
+                        lodestar_log::log_event!(
+                            log_events::SOURCE_STOP_FAILED,
+                            plugin = id,
+                            error = lodestar_log::Error::new(&e)
+                        );
+                    }
+                }
                 Err(_) => {
+                    failed.push(id);
                     lodestar_log::log_event!(log_events::SOURCE_STOP_TIMEOUT, plugin = id);
                     task.abort();
                 }
@@ -1443,8 +1504,29 @@ impl Pipeline {
         self.prepare.await.map_err(Error::Join)?;
         self.saver.abort();
         let _ = self.finish.send(queue);
-        self.writer.await.map_err(Error::Join)
+        let mut stopped = self.writer.await.map_err(Error::Join)?;
+        failed.append(&mut stopped.failed);
+        stopped.failed = failed;
+        Ok(stopped)
     }
+}
+
+/// Records a clean stop (blocking): the stop event, which the next start
+/// reads ([`Store::stopped_uncleanly`]). The last write of a stop, made
+/// only once every save before it has worked; a store whose newest
+/// start/stop event is a start ran no repair-free stop. A stop event an
+/// older build's writer wrote reads the same.
+pub fn record_stop(store: &mut Store, queued: usize) -> Result<(), lodestar_store::Error> {
+    store
+        .write(&WriteBatch {
+            events: &[Event {
+                at: unix_now(),
+                kind: event::STOP,
+                detail: format!("{queued} keys queued"),
+            }],
+            ..WriteBatch::default()
+        })
+        .map(drop)
 }
 
 /// A refetch saved in the fetch queue: strategy code 200 under

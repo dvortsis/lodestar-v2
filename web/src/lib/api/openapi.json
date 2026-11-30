@@ -9032,6 +9032,7 @@
           "settings"
         ],
         "summary": "Rolls back to the previous version while it and the snapshot it needs\nare kept (`rollback.available` in `GET /updates`). It runs the same\njournal as `lodestar rollback`: Lodestar shuts down gracefully, the\nsupervisor rolls back (restoring the store when the update migrated\nit) and starts the previous version, which never installs the\nrolled-back one automatically again. Revocations are kept.",
+        "description": "It needs `confirm: true` (`428 confirmation_required` without it) and\nthe admin `password`, every time (`428 confirm_required` without the\npassword, `401 bad_password` for a wrong one). Nothing is asked of the\nupdate engine until both are given.",
         "operationId": "rollbackUpdate",
         "requestBody": {
           "content": {
@@ -9054,6 +9055,16 @@
               }
             }
           },
+          "401": {
+            "description": "`bad_password`: the password is wrong. Nothing was started.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
           "409": {
             "description": "`rollback_unavailable`, with `error.reason` (`not_supervised`, `image_mode`, `busy`, `no_previous_version`, `snapshot_missing`, `not_built_yet` on Windows); or `updates_unavailable` (a fixture, or an update client that couldn't be built).",
             "content": {
@@ -9065,7 +9076,17 @@
             }
           },
           "428": {
-            "description": "`confirmation_required`: `confirm` wasn't true.",
+            "description": "`confirmation_required`: `confirm` wasn't true; or `confirm_required` (with `error.field` `password`): no password. Nothing was started.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`rate_limited`: too many password attempts. Nothing was started.",
             "content": {
               "application/json": {
                 "schema": {
@@ -22074,16 +22095,21 @@
       },
       "RollbackRequest": {
         "type": "object",
-        "description": "`POST /updates/rollback`.",
+        "description": "`POST /updates/rollback`: the confirmation, and the admin password\nentered again.",
         "properties": {
           "confirm": {
             "type": "boolean",
             "description": "Must be true: the dialog that showed what a rollback loses was\nconfirmed (§10.10.7, a destructive action)."
+          },
+          "password": {
+            "type": "string",
+            "description": "The admin password, checked fresh every time: a rollback can\nrestore the store from its snapshot. Without it the answer is 428\n`confirm_required`."
           }
         },
         "additionalProperties": false,
         "example": {
-          "confirm": true
+          "confirm": true,
+          "password": "correct horse battery"
         }
       },
       "RuleEntry": {

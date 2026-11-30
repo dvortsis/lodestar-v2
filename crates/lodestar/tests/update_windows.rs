@@ -176,7 +176,7 @@ fn updates_check_and_notify_without_installing() {
         "POST",
         "/api/v1/updates/rollback",
         &cookie,
-        r#"{"confirm":true}"#,
+        r#"{"confirm":true,"password":"correct horse battery"}"#,
     );
     assert!(rollback.starts_with("HTTP/1.0 409"), "{rollback}");
     assert_eq!(

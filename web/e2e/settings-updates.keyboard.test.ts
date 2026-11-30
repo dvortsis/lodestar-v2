@@ -169,7 +169,7 @@ test.describe('keyboard: Settings → Updates', () => {
 		expect(sent[0]?.body).toEqual({ version: '0.5.3', when: 'now', confirm_manual: false });
 	});
 
-	test('Roll back by keyboard: Cancel sends nothing, Roll back sends confirm', async ({
+	test('Roll back by keyboard: Cancel sends nothing, Roll back sends confirm and the password', async ({
 		page,
 		go,
 		kbd,
@@ -195,10 +195,12 @@ test.describe('keyboard: Settings → Updates', () => {
 
 		await kbd.tabTo(button, 200);
 		await kbd.press('Enter');
+		await expect(dialog.getByTestId('password-dialog-input')).toBeFocused();
+		await page.keyboard.type('correct horse battery');
 		await kbd.tabTo(dialog.getByRole('button', { name: 'Roll back to 0.5.1', exact: true }), 10);
 		await kbd.press('Enter');
 		await expect.poll(() => sent.map((s) => s.op)).toEqual(['rollbackUpdate']);
-		expect(sent[0]?.body).toEqual({ confirm: true });
+		expect(sent[0]?.body).toEqual({ confirm: true, password: 'correct horse battery' });
 	});
 
 	test('Advanced: the channel dialog by keyboard, Cancel sends nothing', async ({

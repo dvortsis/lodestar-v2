@@ -2630,6 +2630,10 @@ export interface paths {
          *     supervisor rolls back (restoring the store when the update migrated
          *     it) and starts the previous version, which never installs the
          *     rolled-back one automatically again. Revocations are kept.
+         * @description It needs `confirm: true` (`428 confirmation_required` without it) and
+         *     the admin `password`, every time (`428 confirm_required` without the
+         *     password, `401 bad_password` for a wrong one). Nothing is asked of the
+         *     update engine until both are given.
          */
         post: operations["rollbackUpdate"];
         delete?: never;
@@ -8448,9 +8452,11 @@ export interface components {
             to_version: string | null;
         };
         /**
-         * @description `POST /updates/rollback`.
+         * @description `POST /updates/rollback`: the confirmation, and the admin password
+         *     entered again.
          * @example {
-         *       "confirm": true
+         *       "confirm": true,
+         *       "password": "correct horse battery"
          *     }
          */
         RollbackRequest: {
@@ -8459,6 +8465,12 @@ export interface components {
              *     confirmed (§10.10.7, a destructive action).
              */
             confirm?: boolean;
+            /**
+             * @description The admin password, checked fresh every time: a rollback can
+             *     restore the store from its snapshot. Without it the answer is 428
+             *     `confirm_required`.
+             */
+            password?: string;
         };
         /** @description One of your rules. */
         RuleEntry: {
@@ -17646,6 +17658,15 @@ export interface operations {
                     "application/json": components["schemas"]["UpdatesStatus"];
                 };
             };
+            /** @description `bad_password`: the password is wrong. Nothing was started. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
             /** @description `rollback_unavailable`, with `error.reason` (`not_supervised`, `image_mode`, `busy`, `no_previous_version`, `snapshot_missing`, `not_built_yet` on Windows); or `updates_unavailable` (a fixture, or an update client that couldn't be built). */
             409: {
                 headers: {
@@ -17655,8 +17676,17 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description `confirmation_required`: `confirm` wasn't true. */
+            /** @description `confirmation_required`: `confirm` wasn't true; or `confirm_required` (with `error.field` `password`): no password. Nothing was started. */
             428: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `rate_limited`: too many password attempts. Nothing was started. */
+            429: {
                 headers: {
                     [name: string]: unknown;
                 };
