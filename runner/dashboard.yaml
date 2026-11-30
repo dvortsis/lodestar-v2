@@ -464,6 +464,7 @@ placement:
   - X-flake-rebuild-dirbytes-win
   - X-healthz-store-writes
   - X-e2e-events-nudge
+  - X-index-enospc-recover
   - X-stop-source-timeout
   - X-diskfull-start-message
   - X-fuzz-cache-1105
