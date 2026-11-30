@@ -149,12 +149,17 @@ describe('needsAttention', () => {
 			workers: []
 		});
 
-		it('shows a warning with no link while the port is being tried again', () => {
+		it('shows a warning linking to Workers while the port is being tried again', () => {
 			const rows = needsAttention(system(), undefined, undefined, workers(failure));
 			expect(rows).toEqual([
-				{ kind: 'workers_start_failing', severity: 'warning', startFailure: failure }
+				{
+					kind: 'workers_start_failing',
+					severity: 'warning',
+					screen: 'workers',
+					startFailure: failure
+				}
 			]);
-			expect(rows[0]!.screen).toBeUndefined();
+			expect(rows[0]!.href).toBeUndefined();
 		});
 
 		it('links to the logs when the fix is not in config.toml', () => {
@@ -169,6 +174,39 @@ describe('needsAttention', () => {
 					needsAttention(system(), undefined, undefined, workers(own))[0]!.href
 				).toBeUndefined();
 			}
+		});
+
+		const worker = (
+			id: number,
+			status: Workers['workers'][number]['status'],
+			clock_skewed = false
+		): Workers['workers'][number] => ({ id, status, clock_skewed }) as Workers['workers'][number];
+
+		it('counts offline workers and connected ones with a clock off, linking to Workers', () => {
+			const list: Workers = {
+				allowed: true,
+				start_failure: null,
+				workers: [
+					worker(1, 'offline'),
+					worker(2, 'offline', true),
+					worker(3, 'online', true),
+					worker(4, 'paused'),
+					worker(5, 'online')
+				]
+			};
+			expect(needsAttention(system(), undefined, undefined, list)).toEqual([
+				{ kind: 'workers_offline', severity: 'warning', screen: 'workers', count: 2 },
+				{ kind: 'workers_skewed', severity: 'warning', screen: 'workers', count: 1 }
+			]);
+		});
+
+		it('says nothing about offline workers while workers are off', () => {
+			const list: Workers = {
+				allowed: false,
+				start_failure: null,
+				workers: [worker(1, 'offline')]
+			};
+			expect(needsAttention(system(), undefined, undefined, list)).toEqual([]);
 		});
 
 		it('goes away once the port opens', () => {

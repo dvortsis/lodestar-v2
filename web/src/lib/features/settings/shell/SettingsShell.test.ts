@@ -50,6 +50,7 @@ const EN = [
 	'Crawler',
 	'Network & VPN',
 	'Sources',
+	'Workers',
 	'Jobs',
 	'Companions',
 	'Add torrent files',
@@ -85,10 +86,10 @@ it('renders the titles in Chinese, in the same order', () => {
 		'爬虫',
 		'网络与 VPN',
 		'来源',
+		'工作节点',
 		'任务',
 		'配套组件',
-		'添加种子文件',
-		'存储与保留'
+		'添加种子文件'
 	]);
 	expect(zh).toContain('语言和地区');
 });

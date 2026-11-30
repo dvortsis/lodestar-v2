@@ -20,6 +20,7 @@ describe('the screen registry', () => {
 			'crawler',
 			'network',
 			'sources',
+			'workers',
 			'jobs',
 			'companions',
 			'import',

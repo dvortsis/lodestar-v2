@@ -63,6 +63,8 @@ export type AttentionKind =
 	| 'restart'
 	| 'errors'
 	| 'workers_start_failing'
+	| 'workers_offline'
+	| 'workers_skewed'
 	| 'rebuilding';
 
 export interface Attention {
@@ -104,15 +106,26 @@ export function needsAttention(
 	if (network?.reachable === false)
 		out.push({ kind: 'unreachable', severity: 'warning', screen: 'network' });
 	// Set only while workers are allowed and their port is being tried again; cleared on recovery or
-	// when workers are turned off (X-cluster-start-retry). No Workers screen yet (WK-16): no link.
+	// when workers are turned off (X-cluster-start-retry).
 	if (workers?.start_failure)
 		out.push({
 			kind: 'workers_start_failing',
 			severity: 'warning',
+			screen: 'workers',
 			startFailure: workers.start_failure,
 			// Where the fix is in config.toml, the row says so; otherwise the logs say why.
 			...(USER_FIXES.has(startReason(workers.start_failure)) ? {} : { href: '/logs' })
 		});
+	// Workers that need a look (WK-16): away, or with a clock off. Only while workers are on: off,
+	// none of them can connect and nothing on the Workers screen changes that.
+	if (workers?.allowed) {
+		const offline = workers.workers.filter((w) => w.status === 'offline').length;
+		if (offline > 0)
+			out.push({ kind: 'workers_offline', severity: 'warning', screen: 'workers', count: offline });
+		const skewed = workers.workers.filter((w) => w.clock_skewed && w.status !== 'offline').length;
+		if (skewed > 0)
+			out.push({ kind: 'workers_skewed', severity: 'warning', screen: 'workers', count: skewed });
+	}
 	if (system.restart_required.length > 0)
 		out.push({
 			kind: 'restart',
