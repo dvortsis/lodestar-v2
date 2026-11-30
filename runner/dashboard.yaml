@@ -465,6 +465,7 @@ placement:
   - X-healthz-store-writes
   - X-e2e-events-nudge
   - X-stop-source-timeout
+  - X-diskfull-start-message
   - X-fuzz-cache-1105
   - X-fuzz-peer-fetch
   - X-fuzz-tpdb-harness
