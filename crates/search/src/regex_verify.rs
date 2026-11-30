@@ -430,6 +430,11 @@ impl RegexQuery {
         // (X-regex-permit). Waiting spends this clause's budget; a verify
         // that gets no permit in time stops as one out of time does. The
         // permit goes back when this returns, or unwinds.
+        #[cfg(test)]
+        tests::VERIFIED_ON
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push((self.source.clone(), std::thread::current().id()));
         let Some(_permit) = self.state.permits.acquire(self.state.deadline, cancel) else {
             self.stop();
             return Ok(Matches::Sparse(Vec::new()));
@@ -891,6 +896,51 @@ mod tests {
     }
 
     const NONE: [DocId; 0] = [];
+
+    /// Each verify's pattern and thread, for the test that searches seal
+    /// on the caller's thread.
+    pub(super) static VERIFIED_ON: Mutex<Vec<(String, std::thread::ThreadId)>> =
+        Mutex::new(Vec::new());
+
+    /// X-regex-permit: a search verifies its `/…/` clauses on the
+    /// caller's thread before it searches, never inside the scorers on
+    /// the index's shared search threads, where a verify waiting for a
+    /// permit would hold up plain searches.
+    #[test]
+    fn a_search_verifies_on_the_callers_thread() {
+        let (index, _) = crate::testing::index_with(300, 4);
+        assert!(index.segments() > 1);
+        let pattern = r"\brare\b.{0}";
+        let me = std::thread::current().id();
+        let threads = || -> Vec<std::thread::ThreadId> {
+            lock(&VERIFIED_ON)
+                .iter()
+                .filter(|(p, _)| p == pattern)
+                .map(|(_, t)| *t)
+                .collect()
+        };
+        let node = crate::parse(&format!("/{pattern}/")).unwrap();
+        for sort in [
+            crate::Sort::Relevance,
+            crate::Sort::Discovered { desc: true },
+        ] {
+            lock(&VERIFIED_ON).clear();
+            let q = index.query(&node, 0);
+            let r = index.search_page(&q, sort, 10, 0).unwrap();
+            assert!(r.total > 0 && !stopped(&q), "{sort:?}");
+            let on = threads();
+            assert_eq!(
+                on.len(),
+                index.segments(),
+                "{sort:?}: one verify per segment"
+            );
+            assert!(on.iter().all(|t| *t == me), "{sort:?}: {on:?}");
+        }
+        lock(&VERIFIED_ON).clear();
+        let q = index.query(&node, 0);
+        assert!(!index.matching_ids(&q, 1000).unwrap().0.is_empty());
+        assert!(threads().iter().all(|t| *t == me));
+    }
 
     #[test]
     fn the_prefilter_keeps_long_names_and_drops_names_without_the_grams() {

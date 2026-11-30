@@ -1694,6 +1694,24 @@ impl SearchIndex {
         Ok(self.search(&q, 1)?.hits.first().map(|h| h.id))
     }
 
+    /// Verifies `compiled`'s `/…/` clauses on every segment of
+    /// `searcher` here, on the caller's thread, before a pass searches
+    /// it (X-regex-permit): a pass otherwise verifies inside its
+    /// scorers, on the index's few search threads that every search
+    /// shares, where a verify waiting for a permit or holding one would
+    /// hold up plain searches. Under the clauses' deadline only, as a
+    /// pass that doesn't seal verifies.
+    fn seal_regex(&self, compiled: &Compiled, searcher: &tantivy::Searcher) -> Result<()> {
+        if compiled.regex {
+            crate::regex_verify::seal(
+                compiled.query.as_ref(),
+                searcher,
+                &crate::CancelToken::new(),
+            )?;
+        }
+        Ok(())
+    }
+
     pub fn search(&self, query: &Compiled, limit: usize) -> Result<Results> {
         self.search_page(query, Sort::Relevance, limit, 0)
     }
@@ -1730,6 +1748,7 @@ impl SearchIndex {
         explain: bool,
     ) -> Result<Results> {
         let searcher = self.reader.searcher();
+        self.seal_regex(compiled, &searcher)?;
         let query = compiled.query.as_ref();
         let ranges = &compiled.filters;
         let hot = self.hot.as_ref();
@@ -1838,6 +1857,7 @@ impl SearchIndex {
     /// `true` with them when more matched than `limit`.
     pub fn matching_ids(&self, compiled: &Compiled, limit: usize) -> Result<(Vec<u64>, bool)> {
         let searcher = self.reader.searcher();
+        self.seal_regex(compiled, &searcher)?;
         let left = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(limit));
         let over = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let collector = PostFilter {

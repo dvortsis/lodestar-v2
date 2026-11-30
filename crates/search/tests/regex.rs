@@ -204,6 +204,9 @@ fn a_stopped_verify_is_reported_and_answers_consistently() {
 fn a_verify_with_no_permit_stops_at_once_and_is_reported() {
     let (ix, names) = corpus();
     let ix = Arc::new(ix.with_regex_permits(0));
+    // A long budget, so "at once" is told from "out of time" on a slow
+    // runner.
+    regex_verify::set_budget_on_this_thread(Some(Duration::from_secs(60)));
     let start = Instant::now();
     let q = ix.query(&parse("/show/").unwrap(), NOW);
     let r = ix.search(&q, 50).unwrap();
@@ -225,8 +228,9 @@ fn a_verify_with_no_permit_stops_at_once_and_is_reported() {
             .hits
             .is_empty()
     );
-    // Without waiting out the 2 s budget.
-    assert!(start.elapsed() < regex_verify::VERIFY_BUDGET);
+    // Without waiting out its 60 s budget.
+    assert!(start.elapsed() < Duration::from_secs(30));
+    regex_verify::set_budget_on_this_thread(None);
     assert_eq!(find(&ix, "show").len(), 3, "{names:?}");
 }
 

@@ -103,7 +103,9 @@ impl Permits {
         cancel: Option<&CancelToken>,
     ) -> Option<Permit> {
         let mut s = self.lock();
-        if s.held < self.permits {
+        // Only with no one waiting: a freed permit goes to a waiter, not
+        // to a newcomer that would win every race.
+        if s.held < self.permits && s.waiting == 0 {
             s.held += 1;
             return Some(Permit { pool: self.clone() });
         }
