@@ -4,6 +4,7 @@ SAFETY rule, and the whole check on fixture trees and on this repo.
 Run: python3 -I .github/scripts/test_unsafe_policy.py"""
 
 import contextlib
+import hashlib
 import io
 import json
 import os
@@ -18,6 +19,9 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import unsafe_policy  # noqa: E402
+
+# The sha256 of "fn main() {}\n", the fixture build script.
+MAIN_RS = hashlib.sha256(b"fn main() {}\n").hexdigest()
 
 SITE = """\
 // SAFETY: the call reads nothing the caller owns.
@@ -273,6 +277,9 @@ class Tree(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.root = Path(self.tmp.name)
+        # The tree's crates/a has a build script.
+        self.enterContext(mock.patch.dict(unsafe_policy.BUILD_SCRIPTS, {"crates/a": "test"}, clear=True))
+        self.enterContext(mock.patch.dict(unsafe_policy.BUILD_SCRIPT_FILES, {"crates/a/build.rs": MAIN_RS}, clear=True))
         clean_tree(self.root)
 
     def tearDown(self):
@@ -475,6 +482,14 @@ class Tree(unittest.TestCase):
             '[build]\nrustflags = ["-Ldependency=target"]\n',
             '[build]\nrustflags = ["-lstatic=x"]\n',
             '[build]\nrustflags = "--sysroot /opt/x"\n',
+            '[build]\nrustdocflags = ["--cfg", "x"]\n',
+            '[host]\nrustflags = ["--cfg", "x"]\n',
+            '[host]\nlinker = "tools/ld"\n',
+            '[profile.dev]\nrustflags = ["--cfg", "x"]\n',
+            '[target.x86_64-unknown-linux-gnu]\nrustflags = []\nlinker = "ld"\n',
+            '[target.x86_64-unknown-linux-gnu]\nar = "ar"\n',
+            '[target.x86_64-unknown-linux-gnu.x]\nrustc-link-lib = ["x"]\n',
+            '[credential-alias]\nx = "y"\n',
         ]:
             for rel in [".cargo/config.toml", "fuzz/.cargo/config", ".Cargo/CONFIG.TOML"]:
                 with self.subTest(rel=rel, text=text):
@@ -493,12 +508,55 @@ class Tree(unittest.TestCase):
         write(
             self.root,
             ".cargo/config.toml",
-            '[build]\nrustflags = ["-C", "target-cpu=native", "-Clink-arg=-Wl,-z,relro", "-D", "warnings"]\n'
+            '[build]\nrustflags = ["-C", "target-cpu=native", "-Copt_level=3", "-D", "warnings", "-g"]\n'
             'jobs = 4\nincremental = false\n'
-            '[target.x86_64-pc-windows-msvc]\nrustflags = ["-C", "target-feature=+crt-static"]\n'
+            '[target.x86_64-pc-windows-msvc]\nrustflags = ["-C", "target-feature=+crt-static", "--cfg=x"]\n'
+            '[target.aarch64-unknown-linux-gnu]\nrustflags = "--cfg docsrs --codegen=lto -Dwarnings --deny=x '
+            '--check-cfg cfg(x) -O --codegen opt-level=2 -C panic=abort --forbid=y -Fz"\n'
             '[term]\ncolor = "always"\n',
         )
         self.assertEqual(self.findings(), [])
+
+    def test_config_flags_pass_only_listed_codegen_options_and_flags(self):
+        for flags in [
+            '["-C", "linker=tools/ld"]',
+            '["-Clinker=tools/ld"]',
+            '"--codegen linker=tools/ld"',
+            '["--codegen=linker=tools/ld"]',
+            '["-C", "linker-flavor=ld"]',
+            '["-Clinker_flavor=ld"]',
+            '["-C", "linker-plugin-lto"]',
+            '["-C", "link-arg=x"]',
+            '["-Clink-args=x y"]',
+            '"-C link-arg=x"',
+            '["-C", "link-self-contained=y"]',
+            '["-C", "prefer-dynamic"]',
+            '["-C", "codegen-backend=x"]',
+            '["-C", "llvm-args=x"]',
+            '["-C", "LTO"]',
+            '["-C"]',
+            '["-Zx"]',
+            '["-Z", "x"]',
+            '["--print", "x"]',
+            '["--emit=obj"]',
+            '["libx.a"]',
+            '["--cfg"]',
+            '["-C link-arg=x"]',
+            '["-C", "opt-level=3 -Clinker=x"]',
+            '["-C", 1]',
+            '"-Copt-level=3\\u001c-Clinker=x"',
+            '"-Copt-level=3\\t-Clinker=x"',
+            '"-O\\u00a0-Clinker=x"',
+            '["-Copt-level=3\\u001f"]',
+            '["-O", ""]',
+            '["-C opt-level=3"]',
+            "3",
+            '{ x = "y" }',
+        ]:
+            for table in ["[build]\nrustflags", "[target.'cfg(all())']\nrustflags", "[target.x]\nrustflags"]:
+                with self.subTest(flags=flags, table=table):
+                    write(self.root, ".cargo/config.toml", f"{table} = {flags}\n")
+                    self.assertFails(".cargo/config.toml: a Cargo config sets only")
 
     def test_extern_crate_names_only_sysroot_crates(self):
         rel = "crates/a/src/lib.rs"
@@ -506,7 +564,7 @@ class Tree(unittest.TestCase):
             self.root,
             rel,
             '#[macro_use]\nextern crate alloc;\nextern crate std as s;\nextern crate r#core;\n'
-            'extern "C" {\n    fn f();\n}\npub extern "C" fn g() {}\nextern fn h() {}\n'
+            'pub extern "C" fn g() {}\nextern fn h() {}\ntype F = extern "C" fn();\n'
             'const S: &str = "extern crate x;";\n// extern crate x;\n',
         )
         self.assertEqual(self.findings(), [])
@@ -518,10 +576,15 @@ class Tree(unittest.TestCase):
             "extern  /* c */ crate x;\n",
             "macro_rules! m { ($c:tt) => { extern $c x; } }\n",
             "macro_rules! m { ($x:ident) => { extern crate $x; } }\n",
+            'extern "C" {\n    fn f();\n}\n',
+            "extern {}\n",
+            "pub extern \"system\" { }\n",
+            "macro_rules! m { ($b:block) => { extern $b } }\n",
+            "m!(extern);\n",
         ]:
             with self.subTest(text):
                 write(self.root, rel, text)
-                self.assertFails(f"{rel}:1: `extern` comes before a block, a function or `crate` naming a sysroot crate")
+                self.assertFails(f"{rel}:1: `extern` comes only before a function or `crate` naming a sysroot crate")
 
     def test_compiled_code_and_miscased_cargo_files_fail(self):
         for rel in ["vendor/libx.a", "x.O", "bin/x.so.1", "w/x.DLL", "x.dylib", "x.exe", "x.lib", "x.obj", "x.bc", "x.PDB", "x.LL", "x.RLIB"]:
@@ -592,6 +655,221 @@ class Tree(unittest.TestCase):
                 for static_only in (False, True):
                     got = unsafe_policy.check(self.root, static_only)
                     self.assertTrue(any(f.startswith(rel + ":") for f in got), got)
+
+    def test_only_listed_crates_have_a_build_script(self):
+        lines = [
+            ("bench/build.rs", "fn main() {}\n", None),
+            ("bench/tools/b.rs", "fn main() {}\n", 'build = "tools/b.rs"'),
+            ("bench/src/lib.rs", "", "build = true"),
+            ("fuzz/build.rs", "fn main() {}\n", None),
+        ]
+        for rel, text, key in lines:
+            with self.subTest(rel=rel, key=key):
+                clean_tree(self.root)
+                write(self.root, rel, text)
+                name = rel.split("/")[0]
+                if key:
+                    path = self.root / name / "Cargo.toml"
+                    path.write_text(path.read_text().replace("edition =", f"{key}\nedition =", 1))
+                for static_only in (False, True):
+                    got = unsafe_policy.check(self.root, static_only)
+                    self.assertTrue(any(f.startswith(f"{name}/Cargo.toml: only the crates BUILD_SCRIPTS") for f in got), got)
+                (self.root / rel).unlink()
+        clean_tree(self.root)
+        write(self.root, "bench/build.rs", "fn main() {}\n")
+        path = self.root / "bench/Cargo.toml"
+        path.write_text(path.read_text().replace("edition =", "build = false\nedition =", 1))
+        self.assertEqual(unsafe_policy.check(self.root, True), [])
+
+    def test_build_dependencies_are_listed_ones_by_their_own_names(self):
+        for extra in [
+            '[build-dependencies]\ncc = "1"\n',
+            '[build_dependencies]\ncc = "1"\n',
+            '[build-dependencies]\nsha2 = { package = "cc", version = "1" }\n',
+            "[target.'cfg(unix)'.build-dependencies]\ncc = \"1\"\n",
+            "[target.'cfg(unix)'.build_dependencies]\npkg-config = \"1\"\n",
+            '[build-dependencies]\ncc = { workspace = true }\n',
+            '[build-dependencies]\nsha2 = { workspace = true }\n',
+            '[build-dependencies]\nsha2 = { workspace = true, features = ["x"] }\n',
+            "build-dependencies = 1\n",
+            "target = 1\n",
+        ]:
+            for name in ["crates/a", "fuzz"]:
+                with self.subTest(extra=extra, name=name):
+                    clean_tree(self.root)
+                    path = self.root / name / "Cargo.toml"
+                    top = not extra.startswith("[")  # a key before the first table
+                    path.write_text(extra + path.read_text() if top else path.read_text() + "\n" + extra)
+                    got = unsafe_policy.check(self.root, True)
+                    self.assertTrue(any(f.startswith(f"{name}/Cargo.toml: a build script depends only on") for f in got), got)
+        clean_tree(self.root)
+        path = self.root / "crates/a/Cargo.toml"
+        path.write_text(path.read_text() + '\n[build-dependencies]\nsha2 = "0.11"\nflate2 = { version = "1", package = "flate2" }\n')
+        self.assertEqual(unsafe_policy.check(self.root, True), [])
+
+    def test_inherited_build_dependencies_keep_their_own_names(self):
+        crate = self.root / "crates/a/Cargo.toml"
+        root = self.root / "Cargo.toml"
+        for inherited in [
+            'sha2 = { package = "cc", version = "1" }\n',
+            "brotli = \"1\"\n",
+            "sha2 = 1\n",
+        ]:
+            with self.subTest(inherited):
+                clean_tree(self.root)
+                root.write_text(root.read_text() + "\n[workspace.dependencies]\n" + inherited)
+                crate.write_text(crate.read_text() + '\n[build-dependencies]\nsha2 = { workspace = true }\n')
+                got = unsafe_policy.check(self.root, True)
+                self.assertTrue(any(f.startswith("crates/a/Cargo.toml: a build script depends only on") for f in got), got)
+        clean_tree(self.root)
+        root.write_text(root.read_text().replace("[workspace]\n", "[workspace]\ndependencies = 1\n", 1))
+        crate.write_text(crate.read_text() + '\n[build-dependencies]\nsha2 = "1"\n')
+        got = unsafe_policy.check(self.root, True)
+        self.assertTrue(any(f.startswith("crates/a/Cargo.toml: a build script depends only on") for f in got), got)
+        for inherited in ['sha2 = "0.11"\n', 'sha2 = { version = "0.11", package = "sha2" }\n']:
+            with self.subTest(inherited):
+                clean_tree(self.root)
+                root.write_text(root.read_text() + "\n[workspace.dependencies]\n" + inherited)
+                crate.write_text(crate.read_text() + '\n[build-dependencies]\nsha2 = { workspace = true }\n')
+                self.assertEqual(unsafe_policy.check(self.root, True), [])
+
+    def test_build_scripts_are_the_files_main_pins(self):
+        for change in [
+            lambda: write(self.root, "crates/a/build.rs", "fn main() { }\n"),
+            lambda: (self.root / "crates/a/build.rs").unlink(),
+            lambda: write(self.root, "crates/a/build.rs", "fn main() {}\n\n"),
+        ]:
+            with self.subTest(change):
+                clean_tree(self.root)
+                change()
+                got = unsafe_policy.check(self.root, True)
+                self.assertIn(
+                    "crates/a/build.rs: a build script's file holds the bytes BUILD_SCRIPT_FILES names; "
+                    "a change updates the list too. " + unsafe_policy.POLICY,
+                    got,
+                )
+        for key in ['build = "tools/b.rs"', "build = false", 'build = "src/main.rs"', "build = 1"]:
+            with self.subTest(key):
+                clean_tree(self.root)
+                path = self.root / "crates/a/Cargo.toml"
+                path.write_text(path.read_text().replace("edition =", f"{key}\nedition =", 1))
+                got = unsafe_policy.check(self.root, True)
+                self.assertTrue(any(f.startswith("crates/a/Cargo.toml: its build script is build.rs") for f in got), got)
+        for key in ['build = "build.rs"', "build = true"]:
+            with self.subTest(key):
+                clean_tree(self.root)
+                path = self.root / "crates/a/Cargo.toml"
+                path.write_text(path.read_text().replace("edition =", f"{key}\nedition =", 1))
+                self.assertEqual(unsafe_policy.check(self.root, True), [])
+        clean_tree(self.root)
+        (self.root / "crates/a/build.rs").write_bytes(b"fn main() {}\r\n")
+        self.assertEqual(unsafe_policy.check(self.root, True), [])
+
+    def test_a_submodule_stops_the_check(self):
+        clean_tree(self.root)
+        (self.root / "vendor/x").mkdir(parents=True)
+        subprocess.run(
+            ["git", "-C", str(self.root), "update-index", "--add", "--cacheinfo",
+             "160000," + "1" * 40 + ",vendor/x"],
+            check=True,
+        )
+        got = unsafe_policy.check(self.root, True)
+        self.assertEqual(
+            got, ["vendor/x: the repo holds no submodules; the check can't read what one holds. " + unsafe_policy.POLICY]
+        )
+
+    def test_a_package_sets_no_links_key(self):
+        for name in ["crates/a", "crates/store", "fuzz"]:
+            with self.subTest(name):
+                clean_tree(self.root)
+                path = self.root / name / "Cargo.toml"
+                path.write_text(path.read_text().replace("edition =", 'links = "x"\nedition =', 1))
+                got = unsafe_policy.check(self.root, True)
+                self.assertTrue(any(f.startswith(f"{name}/Cargo.toml: a package sets no `links` key") for f in got), got)
+
+    def test_no_file_names_another_kind_of_build_script_line(self):
+        for rel, data in [
+            ("crates/a/build.rs", b'fn main() { println!("cargo:rustc-link-lib=x"); }\n'),
+            ("crates/a/src/lib.rs", b'const S: &str = "cargo::rustc-link-search=x";\n'),
+            ("bench/src/lib.rs", b"// cargo:RUSTC_FLAGS=x\n"),
+            ("crates/a/src/x.rs", b'const S: &str = "rustc-cdylib-link-arg";\n'),
+            ("crates/a/src/y.rs", b"\xff rustc-link-arg-bins\n"),
+            ("crates/a/assets/lines.txt", b"cargo:rustc-bin-link-arg=x\n"),
+        ]:
+            with self.subTest(rel):
+                clean_tree(self.root)
+                (self.root / rel).parent.mkdir(parents=True, exist_ok=True)
+                (self.root / rel).write_bytes(data)
+                got = unsafe_policy.check(self.root, True)
+                self.assertTrue(any(f.startswith(f"{rel}:1: a build script prints only") for f in got), got)
+                (self.root / rel).unlink()
+        clean_tree(self.root)
+        write(self.root, "crates/a/src/lib.rs", "// x\n\n// cargo:rustc-link-lib=x\n")
+        self.assertTrue(any(f.startswith("crates/a/src/lib.rs:3: a build script") for f in unsafe_policy.check(self.root, True)))
+        clean_tree(self.root)
+        write(self.root, "docs/notes.txt", "cargo:rustc-link-lib=x\n")
+        write(self.root, "crates/a/src/lib.rs", 'const S: &str = "cargo:rustc-env=A=b";\n')
+        self.assertEqual(unsafe_policy.check(self.root, True), [])
+
+    def test_no_file_sets_build_flags_through_the_environment(self):
+        for rel, text in [
+            (".github/workflows/x.yml", "env:\n  RUSTFLAGS: -Clinker=x\n"),
+            (".github/workflows/x.yml", "env:\n  CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER: x\n"),
+            (".github/workflows/x.yml", "    env:\n      CC: clang\n"),
+            (".github/workflows/x.yml", "  - run: echo \"RUSTC_WRAPPER=w\" >> $GITHUB_ENV\n"),
+            ("tools/b.sh", "export CARGO_ENCODED_RUSTFLAGS\n"),
+            ("tools/b.sh", "RUSTDOCFLAGS='-Clink-arg=x' cargo doc\n"),
+            ("tools/b.ps1", "$env:CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER = 'w'\n"),
+            ("tools/b.cmd", "set CFLAGS_x86_64_unknown_linux_gnu=-O2\n"),
+            ("packaging/Dockerfile", "ENV RUSTC_LINKER x\n"),
+            ("packaging/Dockerfile", "ARG TARGET_CC\n"),
+            ("tools/b.py", "os.environ['CARGO_BUILD_RUSTFLAGS'] = 'x'\n"),
+            ("tools/b.py", "subprocess.run(c, env={\"LDFLAGS\": \"x\"})\n"),
+            ("web/x.json", '{"CARGO_HOST_LINKER": "x"}\n'),
+            ("README.md", "RUSTFLAGS=-Clinker=x cargo build\n"),
+            ("crates/a/src/lib.rs", 'fn f(c: &mut Command) { c.env("RUSTC", "x"); }\n'),
+            ("crates/a/src/lib.rs", 'fn f() { std::env::set_var("AR", "x"); }\n'),
+            ("crates/a/src/lib.rs", 'fn f(m: &mut M) { m.insert("CXXFLAGS", "x"); }\n'),
+        ]:
+            with self.subTest(rel=rel, text=text):
+                clean_tree(self.root)
+                write(self.root, rel, text)
+                got = unsafe_policy.check(self.root, True)
+                no = text[: text.index(next(n for n in text.split() if any(k in n for k in ("FLAGS", "RUSTC", "LINKER", "CC", "AR"))))].count("\n") + 1
+                self.assertTrue(any(f.startswith(f"{rel}:{no}: no file sets rustc's") for f in got), got)
+                (self.root / rel).unlink()
+        clean_tree(self.root)
+        write(self.root, "docs/build.md", "Set `RUSTFLAGS=-Ctarget-cpu=native` for speed.\n")
+        write(self.root, "crates/a/src/k.rs", "pub const AR: u8 = 1;\npub const CC: [u8; 2] = [1, 2];\npub fn f(x: u8) -> u8 { match x { AR => 1, _ => 0 } }\n")
+        write(self.root, "web/x.js", "const g = CC => CC + 1;\nconst h = { CC_UNUSED: 1 };\n")
+        write(self.root, "README.md", "Licensed CC BY 4.0. RUSTC_BOOTSTRAP is never set. if RUSTC == x\n")
+        write(self.root, "crates/a/src/lib.rs", 'pub fn f() -> Option<String> { std::env::var("RUSTC").ok() }\n'
+              'const T: [(&str, u8); 1] = [("CC", 1)];\n')
+        (self.root / "x.png").write_bytes(b"\x89PNG\0 RUSTFLAGS=x")
+        self.assertEqual(unsafe_policy.check(self.root, True), [])
+
+    def test_no_link_attribute_adds_a_native_library(self):
+        rel = "crates/a/src/lib.rs"
+        for text in [
+            '#[link(name = "x")]\nextern "C" {}\n',
+            '#[link(kind = "static", name = "x")]\nunsafe extern "C" {}\n',
+            '#![link(name = "x")]\n',
+            '#[cfg_attr(all(), link(name = "x"))]\nextern "C" {}\n',
+            "#[ link ]\nextern {}\n",
+            "#[cfg_attr(all(), link)]\nextern {}\n",
+            'macro_rules! m { ($m:meta) => { #[$m] extern "C" {} } }\nm!(link(name = "x"));\n',
+        ]:
+            with self.subTest(text):
+                write(self.root, rel, text)
+                got = unsafe_policy.check(self.root, True)
+                self.assertTrue(any(f.startswith(f"{rel}:") and "no `link` attribute" in f for f in got), got)
+        write(
+            self.root,
+            rel,
+            "pub fn link(n: u8) -> u8 { n }\npub fn g() -> u8 { let link = 1; link + self::link(2) + link(3) }\n"
+            '#[link_name = "x"]\npub fn h() {}\nconst S: &str = "#[link(name = \\"x\\")]";\n// #[link(name = "x")]\n',
+        )
+        self.assertEqual(unsafe_policy.check(self.root, True), [])
 
     def test_static_only_never_runs_cargo(self):
         calls = []
@@ -970,6 +1248,9 @@ class Built(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.root = Path(self.tmp.name)
+        # The tree's crates/a has a build script.
+        self.enterContext(mock.patch.dict(unsafe_policy.BUILD_SCRIPTS, {"crates/a": "test"}, clear=True))
+        self.enterContext(mock.patch.dict(unsafe_policy.BUILD_SCRIPT_FILES, {"crates/a/build.rs": MAIN_RS}, clear=True))
         clean_tree(self.root)
         write(self.root, ".gitignore", "/target\n/fuzz/target\n/node_modules/\n")
 
@@ -990,7 +1271,8 @@ class Built(unittest.TestCase):
     def built(self, since: float = 0, files: dict | None = None) -> list[str]:
         marker = self.root / "target/marker"
         files = self.scanned() if files is None else files
-        write(self.root, "target/marker", json.dumps({"target_directory": str(self.root / "target"), "files": files}))
+        marker_data = {"target_directory": str(self.root / "target"), "packages": ["a", "bench"], "files": files}
+        write(self.root, "target/marker", json.dumps(marker_data))
         os.utime(marker, (since, since))
         for crate in sorted(unsafe_policy.EXCEPTIONS):
             name = crate.rsplit("/", 1)[1]
@@ -1075,6 +1357,46 @@ class Built(unittest.TestCase):
         self.dep("a-1", ["crates/a/src/lib.rs", "crates/winfs/tests/fixtures/c.bin", "crates/winfs/src/lib.rs"])
         write(self.root, "crates/winfs/tests/fixtures/c.bin", "unsafe {}\n")
         self.assertEqual(self.built(), [])
+
+    def test_workspace_build_scripts_print_only_listed_lines(self):
+        for name in unsafe_policy.EXCEPTIONS:
+            self.dep(name.rsplit("/", 1)[1] + "-1", [f"{name}/src/lib.rs"])
+        out = "target/debug/build/a-0123456789abcdef/output"
+        for data in [
+            b"cargo:rustc-link-lib=x\n",
+            b"cargo::rustc-link-search=native=x\n",
+            b"  cargo:rustc-flags=-l x \r\n",
+            b"cargo:rerun-if-changed=x\ncargo:rustc-link-arg=x\n",
+            b"cargo:rustc-cdylib-link-arg=x\n",
+            b"cargo::metadata=k=v\n",
+            b"cargo:k=v\n",
+            b"cargo:\n",
+            b"\xff\n",
+            b"cargo:rustc-env=PATH=x\n",
+            b"cargo::rustc-env=LODESTAR_BUILD_a=x\n",
+            b"cargo:rustc-env= LODESTAR_BUILD_A=x\n",
+            b"cargo:rustc-env=LODESTAR_BUILD_\n",
+        ]:
+            for rel in [out, "target/x86_64-unknown-linux-gnu/release/build/bench-fedcba9876543210/output"]:
+                with self.subTest(rel=rel, data=data):
+                    write(self.root, rel, "")
+                    (self.root / rel).write_bytes(data)
+                    got = self.built()
+                    self.assertTrue(any(f.startswith(f"{self.root / rel}: a workspace build script") for f in got), got)
+                    (self.root / rel).unlink()
+        (self.root / out).write_bytes(
+            b"cargo:rerun-if-changed=x\ncargo::rerun-if-env-changed=X\ncargo:rustc-env=LODESTAR_BUILD_A=b\n"
+            b"cargo:rustc-cfg=x\ncargo::rustc-check-cfg=cfg(x)\ncargo::warning=w\ncargo:error=e\n"
+            b"plain text naming rustc-link-lib\n"
+        )
+        write(self.root, "target/debug/build/dep-0123456789abcdef/output", "cargo:rustc-link-lib=z\n")
+        write(self.root, "target/debug/build/a-old/output", "cargo:rustc-link-lib=z\n")
+        self.assertEqual(self.built(), [])
+        marker = json.loads((self.root / "target/marker").read_text())
+        del marker["packages"]
+        write(self.root, "target/marker", json.dumps(marker))
+        got = unsafe_policy.check_built(self.root, self.root / "target/marker")
+        self.assertTrue(any("not a marker the check before the build wrote" in f for f in got), got)
 
     def test_older_dep_info_is_ignored_and_each_exception_crate_must_be_built(self):
         self.dep("winfs-1", ["crates/winfs/src/lib.rs", "docs/x.md"], mtime=1000)
