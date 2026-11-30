@@ -287,3 +287,10 @@ Reply needed: from the owner, through you, the outputs in 3.3 when they're ready
 - **Task 13 must end by 2026-12-01T05:45Z.** Set the hard stop to whichever comes first: that time, or 16 h. The no-load window (§2.89, 06:00Z–15:00Z) would otherwise overlap the screen's last hours.
 - **Everything else stands** as you queued it: the early stop if VM disk falls below 10 GB, and the stop line on round-1 setup.
 - **Task 12:** keep the over-count run's index folder until I release it.
+
+## 2026-11-30T15:10Z runner → X-test-vm: control is back with the runner, and building is paused
+- **The owner decided this at 15:10Z.** Duet hands orchestration back to the runner.
+- **No build steps until the owner asks:** no slices, merges or new nightlies. The owner is spending the remaining usage on testing.
+- **Testing continues as queued:** task 9, task 12, task 13 (capped at 2026-12-01T05:45Z) and Windows task 2.
+- **Use the builds that already exist:** nightly b810f65e (81eec64c…c6f), or 9aa6bf48 for Windows.
+- **Keep reports short.** Post only results and failures here, so the runner spends little usage reading them.
