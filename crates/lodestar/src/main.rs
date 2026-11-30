@@ -426,8 +426,46 @@ async fn shutdown_signal() {
 }
 
 /// GET /healthz on the local instance with plain std networking (the
-/// distroless image has no curl).
+/// distroless image has no curl): `Ok` on a 200, otherwise the
+/// response's last line.
 fn healthcheck(bind: SocketAddr) -> Result<(), String> {
+    match get_healthz(bind)? {
+        (200, _) => Ok(()),
+        (_, last) => Err(last),
+    }
+}
+
+/// [`healthcheck`] for the update probation: it also passes a 503 whose
+/// only reason is [`http::STORE_WRITES_FAILING`], since a store that
+/// can't write (a full disk) says nothing about the new version, and
+/// rolling back wouldn't make room
+/// (`docs/decisions/2026-11-30-X-healthz-store-writes.md`).
+fn healthcheck_for_update(bind: SocketAddr) -> Result<(), String> {
+    match get_healthz(bind)? {
+        (200, _) => Ok(()),
+        (503, last) if only_store_writes_failing(&last) => Ok(()),
+        (_, last) => Err(last),
+    }
+}
+
+/// A Lodestar server answers on `bind`: `/healthz` with any HTTP status.
+/// For `stats` and `reindex`, which ask whether one is running: a 503 (a
+/// stopped source, a full disk) is a running server all the same
+/// (`docs/decisions/2026-11-30-X-healthz-store-writes.md`).
+fn server_answers(bind: SocketAddr) -> bool {
+    get_healthz(bind).is_ok_and(|(code, _)| code != 0)
+}
+
+/// `/healthz`'s 503 line names no reason but the store's writes.
+fn only_store_writes_failing(line: &str) -> bool {
+    line.trim()
+        .split(http::REASONS)
+        .all(|reason| reason == http::STORE_WRITES_FAILING)
+}
+
+/// GET /healthz: its status code, and its last line (the status line if
+/// it has no body).
+fn get_healthz(bind: SocketAddr) -> Result<(u16, String), String> {
     let mut addr = bind;
     if addr.ip().is_unspecified() {
         addr.set_ip(match addr.ip() {
@@ -452,11 +490,12 @@ fn healthcheck(bind: SocketAddr) -> Result<(), String> {
         .map_err(|e| e.to_string())?;
     let text = String::from_utf8_lossy(&response);
     let status = text.lines().next().unwrap_or("");
-    if status.split_whitespace().nth(1) == Some("200") {
-        Ok(())
-    } else {
-        Err(text.lines().last().unwrap_or(status).to_string())
-    }
+    let code = status
+        .split_whitespace()
+        .nth(1)
+        .and_then(|c| c.parse().ok())
+        .unwrap_or(0);
+    Ok((code, text.lines().last().unwrap_or(status).to_string()))
 }
 
 /// A command's error: logged by its kind, and its text, scrubbed of URL
@@ -554,5 +593,95 @@ mod tests {
         t.join().unwrap();
         drop(listener);
         assert!(healthcheck(addr).is_err());
+    }
+
+    /// The update probation passes a 503 for the store's writes alone,
+    /// and nothing else that isn't a 200 (X-healthz-store-writes).
+    #[test]
+    fn the_update_check_passes_a_store_that_cant_write() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let serve = |reply: &'static str| {
+            let l = listener.try_clone().unwrap();
+            std::thread::spawn(move || {
+                let (mut s, _) = l.accept().unwrap();
+                let mut buf = [0u8; 256];
+                let _ = s.read(&mut buf);
+                s.write_all(reply.as_bytes()).unwrap();
+            })
+        };
+        for (reply, update, plain) in [
+            ("HTTP/1.1 200 OK\r\n\r\nok\n", Ok(()), Ok(())),
+            (
+                "HTTP/1.1 503 Service Unavailable\r\n\r\nstore_writes_failing\n",
+                Ok(()),
+                Err("store_writes_failing"),
+            ),
+            (
+                "HTTP/1.1 503 Service Unavailable\r\n\r\nstopped: dht; store_writes_failing\n",
+                Err("stopped: dht; store_writes_failing"),
+                Err("stopped: dht; store_writes_failing"),
+            ),
+            (
+                "HTTP/1.1 503 Service Unavailable\r\n\r\nstopped: dht\n",
+                Err("stopped: dht"),
+                Err("stopped: dht"),
+            ),
+            ("HTTP/1.1 503 Service Unavailable\r\n\r\n", Err(""), Err("")),
+            (
+                "HTTP/1.1 500 Internal Server Error\r\n\r\nstore_writes_failing\n",
+                Err("store_writes_failing"),
+                Err("store_writes_failing"),
+            ),
+        ] {
+            let t = serve(reply);
+            assert_eq!(
+                healthcheck_for_update(addr),
+                update.map_err(String::from),
+                "{reply:?}"
+            );
+            t.join().unwrap();
+            let t = serve(reply);
+            assert_eq!(healthcheck(addr), plain.map_err(String::from), "{reply:?}");
+            t.join().unwrap();
+        }
+        drop(listener);
+        assert!(healthcheck_for_update(addr).is_err());
+    }
+
+    /// `stats` and `reindex` count any HTTP answer from `/healthz` as a
+    /// running server, a 503 included, and nothing else.
+    #[test]
+    fn a_server_answers_with_any_http_status() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let serve = |reply: &'static str| {
+            let l = listener.try_clone().unwrap();
+            std::thread::spawn(move || {
+                let (mut s, _) = l.accept().unwrap();
+                let mut buf = [0u8; 256];
+                let _ = s.read(&mut buf);
+                s.write_all(reply.as_bytes()).unwrap();
+            })
+        };
+        for (reply, up) in [
+            ("HTTP/1.1 200 OK\r\n\r\nok\n", true),
+            (
+                "HTTP/1.1 503 Service Unavailable\r\n\r\nstore_writes_failing\n",
+                true,
+            ),
+            (
+                "HTTP/1.1 503 Service Unavailable\r\n\r\nstopped: dht\n",
+                true,
+            ),
+            ("SSH-2.0-OpenSSH\r\n", false),
+            ("", false),
+        ] {
+            let t = serve(reply);
+            assert_eq!(server_answers(addr), up, "{reply:?}");
+            t.join().unwrap();
+        }
+        drop(listener);
+        assert!(!server_answers(addr), "nothing listening");
     }
 }

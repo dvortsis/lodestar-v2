@@ -72,7 +72,8 @@ pub struct SnapshotStats {
 }
 
 pub fn run(config: &Config, json: bool) -> Outcome {
-    let running = crate::healthcheck(crate::settings::network::effective_bind(config)).is_ok();
+    // Any answer: a 503 (a stopped source, a full disk) is still running.
+    let running = crate::server_answers(crate::settings::network::effective_bind(config));
     let stats = collect(config, running)?;
     if json {
         let text = serde_json::to_string_pretty(&stats).map_err(failed("encoding"))?;

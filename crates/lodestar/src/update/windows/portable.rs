@@ -1219,7 +1219,8 @@ fn relaunch_command(program: &Path) -> (std::process::Command, String) {
 /// What the self-test probes (`Services::portable_probe`): as the Unix
 /// child's (§12.2), the store open with its migrations done (it is, once
 /// the services have started), the search index answering, the HTTP port
-/// bound (and the DHT's unless it's off), and `/healthz` green.
+/// bound (and the DHT's unless it's off), and `/healthz` green, or
+/// naming only the store's writes failing (X-healthz-store-writes).
 #[derive(Clone)]
 pub struct Probe {
     pub http: std::net::SocketAddr,
@@ -1248,7 +1249,7 @@ pub async fn check_once(probe: &Probe) -> Result<(), &'static str> {
         return Err("the DHT port");
     }
     let addr = probe.http;
-    tokio::task::spawn_blocking(move || crate::healthcheck(addr))
+    tokio::task::spawn_blocking(move || crate::healthcheck_for_update(addr))
         .await
         .map_err(|_| "/healthz")?
         .map_err(|_| "/healthz")
