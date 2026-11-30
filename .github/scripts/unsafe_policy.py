@@ -24,14 +24,16 @@ The workspace forbids `unsafe` (`[workspace.lints.rust] unsafe_code =
   `-W`, `--allow`, `--warn`, `--force-warn`, `--cap-lints`, `-Z
   crate-attr`, split, joined with `=` or run together) or a rustc
   argument file (`@...`), sets the compiler or a compiler wrapper,
-  includes another config, overrides paths, or patches or replaces
-  sources; or a manifest sets a profile's `rustflags`;
+  includes another config, overrides paths, patches or replaces
+  sources, sets environment variables (`[env]`, or `RUSTC_BOOTSTRAP`
+  named anywhere) or unstable options; or a manifest sets a profile's `rustflags`;
 - a toolchain file sets anything but a channel (`stable` or a release
   number), components, targets and a profile;
 - cargo runs (for `cargo metadata`) only once the checks above on the
   manifests, configs and toolchain files pass;
-- a scanned file isn't UTF-8, or starts with `#!` (after a byte order
-  mark) not followed by `[` (files are read as rustc reads them: line
+- a scanned file isn't UTF-8, starts with `#!` (after a byte order
+  mark) not followed by `[` or with `---`, or has a `#![feature]`
+  attribute (files are read as rustc reads them: line
   endings untouched, and the characters outside ASCII that rustc counts
   as whitespace read as spaces);
 - a scanned file names `include` (the macro, or an identifier with that
@@ -271,8 +273,12 @@ def strip(src: str) -> tuple[str, set[int], set[int]]:
                 blank(i, end, literal_lines)
                 i = end
                 continue
-            # A lifetime or a label: keep it as code.
+            # A lifetime or a label: keep it, name and all, as code (a raw
+            # one, `'r#name`, is read as a raw identifier next).
             i += 1
+            if not src.startswith("r#", i):
+                while i < n and _ident_char(src[i]):
+                    i += 1
             continue
         i += 1
     return "".join(out), comment_lines, literal_lines
@@ -394,6 +400,8 @@ def scan(src: str) -> dict:
     src = src.translate(RUST_SPACE)
     # rustc drops a first line starting `#!` unless an attribute follows.
     shebang = src.lstrip(" ").startswith("#!") and not re.match(r" ?#![ \t\n\r\x0b\x0c]*\[", src)
+    # A `---` block at the top (frontmatter) isn't read as Rust either.
+    shebang = shebang or src.lstrip().startswith("---")
     code, comment_lines, literal_lines = strip(src)
     starts = [0]
     for k, ch in enumerate(code):
@@ -413,10 +421,12 @@ def scan(src: str) -> dict:
     raw = src.split("\n")
     lines = code.split("\n")
     in_attr = [False] * len(code)
-    lowering, crate_level = [], []
+    lowering, crate_level, features = [], [], []
     for start, end, inner in _attributes(code):
         for k in range(start, end):
             in_attr[k] = True
+        if inner and _attr_name(code, start) == "feature":
+            features.append(line_of(start))
         if _lowers(code[start:end]):
             lowering.append(line_of(start))
             if inner:
@@ -576,6 +586,7 @@ def scan(src: str) -> dict:
         "path_attrs": path_attrs,
         "include_args": include_args,
         "shebang": shebang,
+        "features": features,
         "forwarded": forwarded,
         "mods": mods,
         "macro_paths": macro_paths,
@@ -744,11 +755,11 @@ def _config_lowers(config: dict) -> bool:
         return True
     if {"rustc", "rustc-wrapper", "rustc-workspace-wrapper"} & set(build):
         return True
-    if {"include", "paths", "patch", "source"} & set(config):
+    if {"include", "paths", "patch", "source", "env", "unstable"} & set(config):
         return True
     for text in _strings(config):
         norm = text.lower().replace("_", "-")
-        if "unsafe-code" in norm or "cap-lints" in norm or "crate-attr" in norm:
+        if any(word in norm for word in ("unsafe-code", "cap-lints", "crate-attr", "rustc-bootstrap")):
             return True
         for token in re.split(r"[\s\"'\[\]]+", norm):
             if token.startswith("@"):
@@ -994,7 +1005,12 @@ def check(root: Path) -> list[str]:
             findings.append(f"{rel}: not UTF-8, so rustc can't read it. " + POLICY)
             continue
         if sites["shebang"]:
-            findings.append(f"{rel}:1: a Rust file can't start with `#!` unless an attribute (`#![`) follows. " + POLICY)
+            findings.append(
+                f"{rel}:1: a Rust file can't start with `#!` unless an attribute (`#![`) "
+                "follows, or with `---`. " + POLICY
+            )
+        for no in sites["features"]:
+            findings.append(f"{rel}:{no}: the workspace builds on stable Rust, with no #![feature]. " + POLICY)
         for no in sites["crate_level"]:
             findings.append(f"{rel}:{no}: a crate-level attribute lowers unsafe_code. " + POLICY)
         want = REVIEWED.get(rel, 0)

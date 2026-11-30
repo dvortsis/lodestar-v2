@@ -77,6 +77,10 @@ class Lexer(unittest.TestCase):
                     "1a\u0301r#unsafe {}", 'ign!("x"r#"a"); unsafe {} ign!("b"#);']:
             with self.subTest(src):
                 self.assertEqual(scan(src)["unsafe"], [1])
+        for src in ["'r: { break 'r\"\\\"\"; }\nunsafe {}\n// \"", "'br: loop { break 'br\"x\"; } unsafe {}",
+                    "'cr: loop {} unsafe {}", "fn f<'r#a>(x: &'r#a u8) {} unsafe {}"]:
+            with self.subTest(src):
+                self.assertEqual(len(scan(src)["unsafe"]), 1)
         for src in ['x("a", r#unsafe)', 'let s = r"unsafe";', 'f(b"unsafe", c"unsafe")']:
             with self.subTest(src):
                 self.assertEqual(scan(src)["unsafe"], [])
@@ -428,6 +432,9 @@ class Tree(unittest.TestCase):
             "[target.'cfg(all())']\nrustflags = [\"-Awarnings\"]\n",
             "[alias]\nclippy = \"check --config build.rustflags=['--cap-lints=allow']\"\n",
             '[env]\nRUSTFLAGS = "--cap-lints allow"\n',
+            '[env]\nRUSTC_BOOTSTRAP = "1"\n',
+            '[env.RUSTC_BOOTSTRAP]\nvalue = "1"\n',
+            '[unstable]\nbuild-std = ["std"]\n',
             '[build]\nrustflags = ["-Zcrate-attr=allow(x)"]\n',
             'include = "other.toml"\n',
             'paths = ["../x"]\n',
@@ -587,6 +594,7 @@ class Tree(unittest.TestCase):
 
     def test_a_shebang_line_fails_and_a_byte_order_mark_is_skipped(self):
         for text in ['#!"\nfn f() {}\n', "#!/usr/bin/env run\nfn main() {}\n", '\ufeff#! x\nfn f() {}\n',
+                     '---\n"\n---\nfn f() {}\n', '\n  ---cargo\n---\nfn f() {}\n',
                      "#!\u00a0[] x\nfn f() {}\n", "#!\u3000[]\nfn f() {}\n"]:
             with self.subTest(text):
                 write(self.root, "crates/a/src/lib.rs", text)
@@ -597,6 +605,12 @@ class Tree(unittest.TestCase):
         self.assertFails("crates/a/src/lib.rs: 1 `unsafe` keywords")
         write(self.root, "crates/a/src/lib.rs", "#!\u200e[allow(dead_code)]\nfn f() {}\n")
         self.assertEqual(self.findings(), [])
+
+    def test_feature_gates_fail(self):
+        write(self.root, "crates/a/src/lib.rs", "#![feature(x)]\n#! [ feature(y)]\n")
+        got = self.findings()
+        for no in (1, 2):
+            self.assertTrue(any(f"crates/a/src/lib.rs:{no}: the workspace builds on stable Rust" in f for f in got), got)
 
     def test_rust_reads_line_endings_and_whitespace_as_rustc_does(self):
         rel = "crates/a/src/lib.rs"
