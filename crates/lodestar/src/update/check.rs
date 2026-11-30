@@ -192,6 +192,12 @@ impl Guarded {
     pub fn new(route: UpdateRoute) -> Guarded {
         Guarded { route }
     }
+
+    /// The route its requests take (tests of the wiring).
+    #[cfg(test)]
+    pub fn route(&self) -> &UpdateRoute {
+        &self.route
+    }
 }
 
 /// The request a check sends: a bare `GET` with the updater's agent.

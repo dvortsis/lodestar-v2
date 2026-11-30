@@ -984,6 +984,36 @@ fn a_store_this_build_cant_read_starts_nothing() {
     assert_eq!(env.json("active").unwrap()["version"], NEW);
 }
 
+/// An overlay that fails verification, with a store past what this build
+/// reads, starts nothing too: it isn't set aside, no attempt is charged
+/// and nothing is rolled back or restored.
+#[test]
+fn a_bad_overlay_over_a_store_this_build_cant_read_starts_nothing() {
+    let env = Env::new();
+    env.stage(NEW, Some(b"#!/bin/sh\nexit 0\n"), now() + 86_400);
+    std::fs::write(env.bin(NEW).join("lodestar"), b"#!/bin/sh\nexit 9\n").unwrap();
+    env.activate(NEW, true);
+    env.migrated_by(NEW);
+    store_past_this_build(&env);
+    let before = std::fs::read(env.db()).unwrap();
+    let (code, log) = env.run_to_exit(&env.overrides(json!({})), LONG);
+    assert_ne!(code, 0, "{log}");
+    assert!(log.contains("failed verification"), "{log}");
+    assert!(log.contains("starting nothing"), "{log}");
+    assert!(!env.healthy());
+    assert_eq!(
+        std::fs::read(env.db()).unwrap(),
+        before,
+        "the store is untouched"
+    );
+    assert_eq!(marker(&env.db()), "second");
+    assert!(!env.bin("rollback.json").exists(), "no rollback began");
+    assert_eq!(attempts(&env), 0, "no attempt charged");
+    assert!(env.bin(NEW).join("lodestar").exists(), "kept");
+    assert!(!env.bin(&format!("{NEW}.bad")).exists());
+    assert_eq!(env.json("active").unwrap()["version"], NEW);
+}
+
 /// A newer format counts only from a manifest whose signature verifies:
 /// one that doesn't is set aside as any other.
 #[test]

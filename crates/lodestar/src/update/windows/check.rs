@@ -1723,6 +1723,28 @@ mod tests {
     use super::*;
     use crate::update::check::tests::Fake;
 
+    /// The MSI's download takes the route the installer is given: an
+    /// interface route, even with the interface up, refuses the download
+    /// on Windows before anything goes out.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn the_installer_downloads_through_its_route() {
+        use lodestar_network_policy::iface::{Interface, Link};
+        let iface = Interface::parse("wg0").unwrap();
+        let route = crate::update::route::UpdateRoute::interface(iface, |_| {
+            Ok(Link {
+                index: Some(7),
+                addrs: vec![std::net::IpAddr::V4(std::net::Ipv4Addr::new(10, 2, 0, 2))],
+            })
+        });
+        let installer = installer(route).expect("an installer on Windows");
+        let url = reqwest::Url::parse(STABLE).unwrap();
+        assert_eq!(
+            installer.source.open(&url).await.err(),
+            Some(crate::update::check::CheckError::RouteDown)
+        );
+    }
+
     const NOW: i64 = 1_800_000_000;
     const STABLE: &str =
         "https://github.com/dvortsis/lodestar-v2/releases/download/update-manifest/stable.json";

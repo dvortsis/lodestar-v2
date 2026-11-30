@@ -28,6 +28,9 @@ const POLL: Duration = Duration::from_millis(50);
 
 /// The most of a child's standard output [`output_bounded`] keeps.
 const MAX_OUTPUT: u64 = 16 * 1024 * 1024;
+/// The least [`output_bounded`] waits for a child's output once the child
+/// has ended, so one that ends right at the limit still has its output read.
+const OUTPUT_FLOOR: Duration = Duration::from_secs(1);
 
 /// A started child, as [`supervise`] sees it.
 pub trait Started {
@@ -123,8 +126,9 @@ pub struct Bounded {
 /// the child is killed and reaped, and the call answers `TimedOut`. The
 /// output is read on a thread while the child runs, so a child that
 /// writes more than a pipe holds can't stall, and the read is bounded by
-/// the same `limit` (a grandchild holding the pipe open can't hold the
-/// call). Through [`supervise`], so the kill is the one msiexec gets.
+/// the same `limit`, and at least [`OUTPUT_FLOOR`] once the child has
+/// ended (a grandchild holding the pipe open can't hold the call).
+/// Through [`supervise`], so the kill is the one msiexec gets.
 pub fn output_bounded(mut cmd: Command, what: &str, limit: Duration) -> io::Result<Bounded> {
     let start = Instant::now();
     let mut child = cmd
@@ -148,7 +152,7 @@ pub fn output_bounded(mut cmd: Command, what: &str, limit: Duration) -> io::Resu
         &Instant::now,
         &mut std::thread::sleep,
     )?;
-    match rx.recv_timeout(limit.saturating_sub(start.elapsed())) {
+    match rx.recv_timeout(output_wait(limit, start.elapsed())) {
         Ok(Ok(stdout)) => Ok(Bounded { code, stdout }),
         Ok(Err(e)) => Err(io::Error::new(
             e.kind(),
@@ -162,6 +166,13 @@ pub fn output_bounded(mut cmd: Command, what: &str, limit: Duration) -> io::Resu
             "{what}'s output couldn't be read"
         ))),
     }
+}
+
+/// How long [`output_bounded`] waits for the output of a child that has
+/// ended, `elapsed` into its `limit`: what's left of it, and at least
+/// [`OUTPUT_FLOOR`].
+fn output_wait(limit: Duration, elapsed: Duration) -> Duration {
+    limit.saturating_sub(elapsed).max(OUTPUT_FLOOR)
 }
 
 /// A child that never exits, on either platform: for the tests of every
@@ -226,6 +237,21 @@ mod tests {
             c.args(["-c", script]);
             c
         }
+    }
+
+    /// A child that has ended has its output waited for for what's left of
+    /// its limit, and at least the floor, so one that ends right at the
+    /// limit isn't read as timed out.
+    #[test]
+    fn a_child_that_ends_at_its_limit_still_has_its_output_read() {
+        let limit = Duration::from_secs(30);
+        assert_eq!(
+            output_wait(limit, Duration::from_secs(10)),
+            Duration::from_secs(20)
+        );
+        assert_eq!(output_wait(limit, limit), OUTPUT_FLOOR);
+        assert_eq!(output_wait(limit, Duration::from_secs(40)), OUTPUT_FLOOR);
+        assert!(OUTPUT_FLOOR > Duration::ZERO);
     }
 
     /// Collected output is bounded the same way: a child that never exits

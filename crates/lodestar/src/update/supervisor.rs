@@ -15,7 +15,10 @@
 //! manifest format newer than this build reads is kept in place:
 //! this build's own code runs only while the store is at a schema it
 //! reads, and otherwise nothing starts until the install is updated (no
-//! attempt is charged, nothing is rolled back or restored). Outside
+//! attempt is charged, nothing is rolled back or restored). An overlay that
+//! fails verification is set aside and this build's own code runs, on the
+//! same condition: with the store at a schema it doesn't read, nothing
+//! starts and the overlay stays. Outside
 //! probation, when the child exits, it exits with the child's status
 //! (128 + n for a signal), so Docker's or systemd's restart policy decides.
 
@@ -621,11 +624,16 @@ impl Supervisor {
                 }
             }
             Err(Refusal::Bad(why)) => {
-                say!(
-                    "{version} failed verification ({why}); running {} instead. If the store was \
-                     upgraded past what this version reads, pull the current image.",
-                    self.image
-                );
+                let image = &self.image;
+                if let Err(store) = store_readable(&self.db) {
+                    say!(
+                        "{version} failed verification ({why}), and {image} can't open the \
+                         store ({store}); starting nothing. To start again, {}.",
+                        get_current(crate::system::info::deployment_here().kind)
+                    );
+                    return Err(ExitCode::FAILURE);
+                }
+                say!("{version} failed verification ({why}); running {image} instead");
                 let dir = self.bin.overlay(&version);
                 let _ = std::fs::rename(&dir, self.bin.path(&format!("{version}.bad")));
                 notices.push("bad_overlay".into());
