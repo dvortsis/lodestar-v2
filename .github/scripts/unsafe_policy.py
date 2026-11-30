@@ -112,8 +112,8 @@ Usage: python3 -I .github/scripts/unsafe_policy.py [repo root]
 With --static-only, cargo never runs: members come from the root
 manifest alone (unsafe-policy-guard.yml runs main's copy this way on a
 pull request's files). With --record, the check also writes to MARKER
-the target directory, the workspace's package names (and those with a
-build script) and a sha256 for
+the target and build directories, the workspace's package names (and
+those with a build script) and a sha256 for
 every file it listed (of the bytes it read, for each file it read). With
 --built, run after a build, it reads the dep-info files newer than
 MARKER: every file rustc read in the repo must be one the check scanned
@@ -121,8 +121,9 @@ and unchanged since, or not a `.rs` file; every file read for an
 exception crate must be in that crate's folder and be a scanned `.rs`
 file, or another scanned file that holds no site when read as Rust, and
 each exception crate must have been built; every file another workspace
-crate read under the target directory (what build scripts wrote) must
-hold no site; each workspace build script's saved output holds only
+crate read under the target or build directory (what build scripts
+wrote) must hold no site; each workspace build script's saved output,
+whatever its age and in either of cargo's layouts, holds only
 BUILD_DIRECTIVES among its `cargo:` lines, and its `rustc-env` lines set
 only names BUILD_ENV matches; each workspace package with a build script
 left an output; and a dep-info file, a file
@@ -1591,23 +1592,25 @@ def _digest(path: Path) -> str:
 
 def check_built(root: Path, marker: Path) -> list[str]:
     """After a build, from the dep-info files newer than `marker` (which
-    the check before the build wrote, with the target directory and the
-    sha256 of every file it listed):
+    the check before the build wrote, with the target and build
+    directories and the sha256 of every file it listed):
 
-    - every file rustc read in the repo, outside the target directory,
+    - every file rustc read in the repo, outside those directories,
       is one the check scanned and is unchanged since, or isn't a `.rs`
       file;
     - every file rustc read for an exception crate is in that crate's
       folder and is a scanned `.rs` file, or another scanned file that
       holds no site when read as Rust (the manifests clippy tracks are
       fine), and each exception crate was built;
-    - each file another workspace crate read from the target directory
+    - each file another workspace crate read from those directories
       (what a build script wrote) holds no site;
+    - the workspace build scripts' saved outputs pass _build_outputs;
     - a dep-info file or a file it names that can't be read fails."""
     findings = []
     try:
         saved = json.loads(marker.read_text(encoding="utf-8"))
         target = Path(saved["target_directory"]).resolve()
+        build = Path(saved["build_directory"]).resolve()
         scanned = {str(k): str(v) for k, v in saved["files"].items()}
         packages = {str(p) for p in saved["packages"]}
         scripts = {str(p) for p in saved["build_scripts"]}
@@ -1622,7 +1625,9 @@ def check_built(root: Path, marker: Path) -> list[str]:
     data = {(top / r).resolve() for r in scanned if not r.endswith(".rs")}
     folders = {e: (top / e).resolve() for e in EXCEPTIONS}
     seen, compared = set(), set()
-    for dep in sorted(target.rglob("*.d")) if target.is_dir() else []:
+    outs = (target, build)
+    deps = {d for o in outs if o.is_dir() for d in o.rglob("*.d")}
+    for dep in sorted(deps):
         try:
             if dep.stat().st_mtime < since:
                 continue
@@ -1632,7 +1637,9 @@ def check_built(root: Path, marker: Path) -> list[str]:
             continue
         sources = list(dict.fromkeys(sources))
         resolved = [(root / s).resolve() for s in sources]
-        in_repo = [top in r.parents and target not in r.parents and r != target for r in resolved]
+        in_repo = [
+            top in r.parents and all(o not in r.parents and r != o for o in outs) for r in resolved
+        ]
         if not any(in_repo):
             continue  # a dependency from outside the workspace
         for src, r, inside_repo in zip(sources, resolved, in_repo):
@@ -1669,7 +1676,7 @@ def check_built(root: Path, marker: Path) -> list[str]:
         if owners:
             continue
         for src, r, inside_repo in zip(sources, resolved, in_repo):
-            if target in r.parents and not _no_sites(r):
+            if any(o in r.parents for o in outs) and not _no_sites(r):
                 findings.append(
                     f"{src}: a build wrote this file and a crate read it, and it holds "
                     f"`unsafe`, names unsafe_code or can't be read ({dep.name}). " + POLICY
@@ -1679,7 +1686,7 @@ def check_built(root: Path, marker: Path) -> list[str]:
                     f"{src}: a crate read this .rs file, which the check didn't scan "
                     f"({dep.name}). " + POLICY
                 )
-    findings += _build_outputs(target, packages, scripts)
+    findings += _build_outputs(build, packages, scripts)
     for crate in sorted(EXCEPTIONS - seen):
         findings.append(
             f"{crate}: no dep-info for it was found after the build; run this after "
@@ -1688,20 +1695,28 @@ def check_built(root: Path, marker: Path) -> list[str]:
     return findings
 
 
-def _build_outputs(target: Path, packages: set[str], scripts: set[str]) -> list[str]:
-    """Each workspace build script's saved output (`build/<package>-<hash>/
-    output`, under any profile or target) holds only BUILD_DIRECTIVES among
-    its `cargo:` lines, with `rustc-env` setting only names BUILD_ENV
-    matches, and can be read; each package in `scripts` (those with a
-    build script) has at least one."""
+def _build_outputs(build: Path, packages: set[str], scripts: set[str]) -> list[str]:
+    """Each workspace build script's saved output, whatever its age, holds
+    only BUILD_DIRECTIVES among its `cargo:` lines, with `rustc-env`
+    setting only names BUILD_ENV matches, and can be read; each package in
+    `scripts` (those with a build script) has at least one. Cargo keeps it
+    at `build/<package>-<hash>/output` or, in its newer layout, at
+    `build/<package>/<hash>/run/stdout`, under any profile or target in
+    the build directory."""
     findings = []
     seen = set()
-    outputs = [*target.glob("*/build/*/output"), *target.glob("*/*/build/*/output")]
-    for out in sorted(set(outputs)):
-        m = re.fullmatch(r"(.+)-[0-9a-f]{16}", out.parent.name)
-        if not m or m[1] not in packages:
+    outputs = []
+    for top in ("*", "*/*"):
+        for out in build.glob(f"{top}/build/*/output"):
+            m = re.fullmatch(r"(.+)-[0-9a-f]{16}", out.parent.name)
+            outputs.append((out, m[1] if m else None))
+        for out in build.glob(f"{top}/build/*/*/run/stdout"):
+            m = re.fullmatch(r"[0-9a-f]{16}", out.parent.parent.name)
+            outputs.append((out, out.parent.parent.parent.name if m else None))
+    for out, name in sorted(set(outputs)):
+        if name not in packages:
             continue  # a dependency's build script
-        seen.add(m[1])
+        seen.add(name)
         try:
             lines = out.read_bytes().decode("utf-8").splitlines()
         except (OSError, UnicodeDecodeError):
@@ -1724,13 +1739,15 @@ def _build_outputs(target: Path, packages: set[str], scripts: set[str]) -> list[
                 )
                 break
     for name in sorted(scripts - seen):
-        findings.append(f"{name}: has a build script but left no output under {target}. " + POLICY)
+        findings.append(f"{name}: has a build script but left no output under {build}. " + POLICY)
     return findings
 
 
 def record(root: Path, marker: Path) -> list[str]:
-    """After check(), write the target directory and the sha256 of every
-    file check() listed to `marker`, for the after-build check: for a file
+    """After check(), write the target and build directories (the build
+    directory is the target directory unless cargo says otherwise), the
+    workspace's package names and those with a build script, and the
+    sha256 of every file check() listed to `marker`, for the after-build check: for a file
     check() read, the sha256 of the bytes it read; for any other, of its
     bytes now."""
     if _LAST.get("root") != root:
@@ -1745,6 +1762,7 @@ def record(root: Path, marker: Path) -> list[str]:
     marker.write_text(
         json.dumps({
             "target_directory": meta["target_directory"],
+            "build_directory": meta.get("build_directory") or meta["target_directory"],
             "packages": sorted({p["name"] for p in meta["packages"]}),
             "build_scripts": sorted({
                 p["name"] for p in meta["packages"]

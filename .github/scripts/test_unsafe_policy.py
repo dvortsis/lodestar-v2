@@ -1412,11 +1412,14 @@ class Built(unittest.TestCase):
     def scanned(self) -> dict[str, str]:
         return {r: unsafe_policy._digest(self.root / r) for r in unsafe_policy.listing(self.root)["all"]}
 
-    def built(self, since: float = 0, files: dict | None = None, scripts: list | None = None) -> list[str]:
+    def built(
+        self, since: float = 0, files: dict | None = None, scripts: list | None = None, build: str = "target"
+    ) -> list[str]:
         marker = self.root / "target/marker"
         files = self.scanned() if files is None else files
         marker_data = {
             "target_directory": str(self.root / "target"),
+            "build_directory": str(self.root / build),
             "packages": ["a", "bench"],
             "build_scripts": scripts or [],
             "files": files,
@@ -1546,13 +1549,61 @@ class Built(unittest.TestCase):
             got, [f"bench: has a build script but left no output under {self.root / 'target'}. " + unsafe_policy.POLICY]
         )
         saved = (self.root / "target/marker").read_text()
-        for key in ["packages", "build_scripts"]:
+        for key in ["packages", "build_scripts", "build_directory"]:
             with self.subTest(key):
                 marker = json.loads(saved)
                 del marker[key]
                 write(self.root, "target/marker", json.dumps(marker))
                 got = unsafe_policy.check_built(self.root, self.root / "target/marker")
                 self.assertTrue(any("not a marker the check before the build wrote" in f for f in got), got)
+
+    def test_build_script_outputs_are_read_in_either_layout_whatever_their_age(self):
+        for name in unsafe_policy.EXCEPTIONS:
+            self.dep(name.rsplit("/", 1)[1] + "-1", [f"{name}/src/lib.rs"])
+        for rel in [
+            "target/debug/build/a-0123456789abcdef/output",
+            "target/debug/build/a/0123456789abcdef/run/stdout",
+            "target/x86_64-unknown-linux-gnu/debug/build/a/0123456789abcdef/run/stdout",
+        ]:
+            with self.subTest(rel):
+                write(self.root, rel, "cargo:rerun-if-changed=build.rs\n")
+                os.utime(self.root / rel, (1000, 1000))
+                self.assertEqual(self.built(since=2000, scripts=["a"]), [])
+                (self.root / rel).write_text("cargo:rustc-link-lib=x\n")
+                os.utime(self.root / rel, (1000, 1000))
+                got = self.built(since=2000, scripts=["a"])
+                self.assertTrue(any(f.startswith(f"{self.root / rel}: a workspace build script") for f in got), got)
+                (self.root / rel).unlink()
+        for rel in [
+            "target/debug/build/a/0123456789abcde/run/stdout",
+            "target/debug/build/a/0123456789abcdef/stdout",
+            "target/debug/build/a/0123456789abcdef/out/stdout",
+            "target/debug/build/dep/0123456789abcdef/run/stdout",
+        ]:
+            with self.subTest(rel):
+                write(self.root, rel, "cargo:rustc-link-lib=x\n")
+                got = self.built(scripts=["a"])
+                self.assertEqual(
+                    got, [f"a: has a build script but left no output under {self.root / 'target'}. " + unsafe_policy.POLICY]
+                )
+                (self.root / rel).unlink()
+
+    def test_a_separate_build_directory_is_read(self):
+        write(self.root, ".gitignore", "/target\n/bd\n/fuzz/target\n/node_modules/\n")
+        for name in unsafe_policy.EXCEPTIONS:
+            self.dep(name.rsplit("/", 1)[1] + "-1", [f"{name}/src/lib.rs"])
+        out = "bd/debug/build/a/0123456789abcdef/run/stdout"
+        write(self.root, out, "cargo:rustc-link-lib=x\n")
+        got = self.built(scripts=["a"], build="bd")
+        self.assertTrue(any(f.startswith(f"{self.root / out}: a workspace build script") for f in got), got)
+        write(self.root, out, "cargo:warning=w\n")
+        self.assertEqual(self.built(scripts=["a"], build="bd"), [])
+        dep = self.root / "bd/debug/build/b/0123456789abcdef/out/b.d"
+        write(self.root, "bd/debug/build/b/0123456789abcdef/out/b.d", "")
+        dep.write_text(f"{dep}: crates/a/src/lib.rs bd/gen.rs\n")
+        write(self.root, "bd/gen.rs", "unsafe {}\n")
+        got = self.built(scripts=["a"], build="bd")
+        self.assertTrue(any(f.startswith("bd/gen.rs: a build wrote this file") for f in got), got)
 
     def test_older_dep_info_is_ignored_and_each_exception_crate_must_be_built(self):
         self.dep("winfs-1", ["crates/winfs/src/lib.rs", "docs/x.md"], mtime=1000)
@@ -1565,7 +1616,8 @@ class Built(unittest.TestCase):
         marker = self.root / "target/rec"
         self.assertEqual(unsafe_policy.check(self.root), [])
         self.assertEqual(unsafe_policy.record(self.root, marker), [])
-        self.assertIn("target_directory", json.loads(marker.read_text()))
+        saved = json.loads(marker.read_text())
+        self.assertEqual(saved["build_directory"], saved["target_directory"])
 
     def test_the_marker_holds_what_the_check_read(self):
         marker = self.root / "target/rec"

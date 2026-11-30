@@ -16,7 +16,8 @@ Guard coverage follow-up (held). The detail stays held until a release ships the
 - **A build script prints only the `cargo:` lines `BUILD_DIRECTIVES` lists:** rerun-if-changed, rerun-if-env-changed, rustc-env, rustc-cfg, rustc-check-cfg, warning and error.
   - Statically, a `.rs` file, or any file in a crate `BUILD_SCRIPTS` lists, that names another kind of line `LINK_DIRECTIVE` matches fails.
   - After the build, `--built` reads each workspace build script's saved output and fails on any other `cargo:` or `cargo::` line, on a `rustc-env` line whose name `BUILD_ENV` doesn't match (`LODESTAR_BUILD_*`), or on output it can't read. The marker now also holds the workspace's package names.
-- **Each workspace package with a build script leaves an output.** The marker also holds the names of the packages `cargo metadata` lists with a build script, and `--built` fails when one of them has no saved output.
+- **Each workspace package with a build script leaves an output.** The marker also holds the names of the packages `cargo metadata` lists with a build script, and `--built` fails when one of them has no saved output. Every saved output counts, whatever its age, so a build that reuses a cached run is still checked. Cargo keeps it at `build/<package>-<hash>/output`, or at `build/<package>/<hash>/run/stdout` in its newer layout; `--built` reads both.
+- **The marker names the build directory too.** It is the target directory unless `cargo metadata` gives another `build_directory`; `--built` reads dep-info and build-script output from both.
 - **`--built` runs in ci.yml from the pull request's own copy of the check,** so it's defence in depth. The static checks, which `unsafe-policy-guard.yml` runs from main's copy, are the gate.
 
 ## Environment and source
