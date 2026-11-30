@@ -312,6 +312,10 @@ export const NAMES: Record<string, [name: () => string, help: () => string]> = {
 		m.settings_logging_ev_app_command_failed_n,
 		m.settings_logging_ev_app_command_failed_h
 	],
+	'app.stop_saves_failed': [
+		m.settings_logging_ev_app_stop_saves_failed_n,
+		m.settings_logging_ev_app_stop_saves_failed_h
+	],
 	'app.stopped_cleanly': [
 		m.settings_logging_ev_app_stopped_cleanly_n,
 		m.settings_logging_ev_app_stopped_cleanly_h
