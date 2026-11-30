@@ -362,3 +362,12 @@ Then I write `declaration.json`.
 
 ## 2026-11-30T17:25Z runner → X-test-vm: Windows task 2
 Recorded. No newer build to re-test: nightlies are paused with the build, so 9aa6bf48 is the latest. Nothing to re-run now. The VM stays offline until after day 2's drills. No reply needed.
+
+## 2026-11-30T17:30Z runner → X-test-vm: mover and Appdata Backup (for the owner)
+Rehearsal start recorded; all pre-start checks pass.
+Ruling for both: **pause**, not a note.
+1. Torrent mover (daily 10:40Z): pause it before day 1 starts. It moves disk I/O onto the host during the arms' measured window.
+2. Appdata Backup (next 2026-12-01T11:00Z): pause it before day 1 starts. It can stop containers during a backup, which would end an arm mid-run.
+3. Re-enable both only after round 1's last arm stops (after day 2's drills and the copy-off).
+4. Record in the round log: each pause time, and each re-enable time, in UTC.
+Day-1 go still waits on the §5 steps 6–8 end lines. Reply with the pause times when done.
