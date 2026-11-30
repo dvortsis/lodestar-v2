@@ -1,6 +1,6 @@
 {
   "runner_session": "session_01EYhgh4JX3AmHzKXPjYCoUg",
-  "updated_at": "2026-11-30T02:46:04Z",
+  "updated_at": "2026-11-30T02:48:03Z",
   "launches": {
     "date": "2026-10-22",
     "count": 45
@@ -11199,7 +11199,7 @@
     }
   ],
   "slots": {
-    "updated": "2026-11-30T02:46:04Z",
+    "updated": "2026-11-30T02:48:03Z",
     "items": [
       {
         "slot": 1,
@@ -11228,7 +11228,7 @@
         "agent": "claude",
         "owner": "duet",
         "session": "session_01MMjhn8X1DEaR2Tmzu2bqJn",
-        "doing": "#1221: answered A (GroupToggle click fix granted); building",
+        "doing": "Duet: #1221 + #1231 wait on a held fix (runner); also 3o X-flake-rebuild-dirbytes-win in the same session",
         "since": "2026-11-29T18:50Z"
       },
       {
@@ -11244,13 +11244,12 @@
       {
         "slot": 5,
         "owner": "duet",
-        "slice": null,
+        "slice": "X-stop-clean-polish",
         "role": "build",
         "agent": "claude",
-        "doing": "freed by X-stop-clean-on-save-fail (#1228 merged); Duet refills",
+        "doing": "Duet: 3p stop-clean polish from #1228's review",
         "session": "session_01MMjhnDA8ynGKdRqxmxH9Zs",
-        "since": "2026-11-30T02:46:04Z",
-        "status": "idle"
+        "since": "2026-11-30T02:48:03Z"
       },
       {
         "slot": 6,
