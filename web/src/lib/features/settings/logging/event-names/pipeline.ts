@@ -28,6 +28,10 @@ export const NAMES: Record<string, [name: () => string, help: () => string]> = {
 		m.settings_logging_ev_pipeline_priority_unreadable_n,
 		m.settings_logging_ev_pipeline_priority_unreadable_h
 	],
+	'pipeline.file_list_refused': [
+		m.settings_logging_ev_pipeline_file_list_refused_n,
+		m.settings_logging_ev_pipeline_file_list_refused_h
+	],
 	'pipeline.crawler_toggled': [
 		m.settings_logging_ev_pipeline_crawler_toggled_n,
 		m.settings_logging_ev_pipeline_crawler_toggled_h

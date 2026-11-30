@@ -7,7 +7,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use lodestar_store::rusqlite::{self, Connection, OpenFlags, OptionalExtension};
+use lodestar_store::rusqlite::{self, Connection, OptionalExtension};
 
 /// Why a command didn't do its job.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -118,19 +118,15 @@ pub fn no_store(db: &Path) -> String {
     )
 }
 
-/// A read-only connection that never creates the file.
+/// A read-only connection that never creates the file, with the store's
+/// settings and schema check ([`lodestar_store::open::open_file`]).
 pub fn open_read_only(db: &Path) -> Outcome<Connection> {
+    use lodestar_store::open::{Access, open_file};
     if !db.is_file() {
         return Err(Failure::Failed(no_store(db)));
     }
-    let conn = Connection::open_with_flags(
-        db,
-        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    )
-    .map_err(failed(format!("opening {}", db.display())))?;
-    conn.busy_timeout(std::time::Duration::from_secs(30))
-        .map_err(failed("setting the busy timeout"))?;
-    Ok(conn)
+    open_file(db, Access::ReadOnly, std::time::Duration::from_secs(30))
+        .map_err(|e| Failure::Failed(format!("opening {}: {e}", db.display())))
 }
 
 /// The highest applied migration (0 for an empty or foreign database).

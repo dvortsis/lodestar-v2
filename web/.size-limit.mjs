@@ -551,7 +551,8 @@ const eventNamesLimits = {
 	// runner §2.26, X-vpn-bind: measured 1174 B with the bootstrap-name event, rounded up to 64 B.
 	dht: '1216 B',
 	filters: '1740 B',
-	search: '2250 B',
+	// runner §2.26, X-sec-S8-29-31: measured 2303 B with the file-list event, + 10%, rounded up to 64 B.
+	search: '2560 B',
 	// runner §2.26, UP-1: measured 704 B, the watch labels.
 	sources: '768 B',
 	// runner §2.26, X-worker-service-log: measured 5785 B with the 18 worker progress events, + 10%.
@@ -562,7 +563,8 @@ const eventNamesLimits = {
 	integrations: '1520 B',
 	// runner §2.26, X-healthz-count-async: measured 3432 B with the torrents-counted event and the
 	// have_fill_failed stage wording, rounded up to 64 B.
-	pipeline: '3456 B',
+	// runner §2.26, X-sec-S8-29-31: measured 3500 B with the file-list event, + 10%, rounded up to 64 B.
+	pipeline: '3904 B',
 	fetch: '610 B'
 };
 for (const c of Object.keys(eventNamesLimits)) {

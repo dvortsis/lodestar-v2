@@ -17,9 +17,10 @@
 
 use std::fs;
 use std::path::Path;
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
-use lodestar_store::rusqlite::{Connection, OpenFlags, OptionalExtension};
+use lodestar_store::open::{Access, open_file};
+use lodestar_store::rusqlite::{Connection, OptionalExtension};
 use lodestar_store::snapshots;
 
 use crate::cli::util;
@@ -62,11 +63,8 @@ pub fn scrub(live_db: &Path, snapshot: &Path, now: i64) -> Result<(), String> {
 fn scrub_inner(live_db: &Path, snapshot: &Path, now: i64) -> Result<(), String> {
     let live = util::open_read_only(live_db).map_err(|e| e.to_string())?;
     {
-        let copy = Connection::open_with_flags(
-            snapshot,
-            OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-        )
-        .map_err(|e| format!("opening {}: {e}", snapshot.display()))?;
+        let copy = open_file(snapshot, Access::ReadWrite, Duration::ZERO)
+            .map_err(|e| format!("opening {}: {e}", snapshot.display()))?;
         let holds = |c: &Connection| has_table(c, "cs_hashes");
         if holds(&live)? && !holds(&copy)? {
             return Err(format!(
@@ -394,11 +392,9 @@ mod tests {
         )
         .unwrap();
         drop(c);
-        assert!(
-            scrub(&s.live, &s.snap, NOW)
-                .unwrap_err()
-                .contains("too old")
-        );
+        // Not V3's own schema either, so it's refused as it opens.
+        let err = scrub(&s.live, &s.snap, NOW).unwrap_err();
+        assert!(err.contains("too old") || err.contains("schema"), "{err}");
     }
 
     #[test]
