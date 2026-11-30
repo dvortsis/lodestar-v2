@@ -11199,7 +11199,7 @@
     }
   ],
   "slots": {
-    "updated": "2026-11-30T10:27:30Z",
+    "updated": "2026-11-30T10:37:31Z",
     "items": [
       {
         "slot": 1,
@@ -11223,13 +11223,13 @@
       },
       {
         "slot": 3,
-        "slice": "X-plugin-panic-status",
+        "slice": "X-index-ready-partial",
         "role": "build",
         "agent": "claude",
         "owner": "duet",
         "session": "session_01MMjhn8X1DEaR2Tmzu2bqJn",
-        "doing": "3q #1242 building (step 0 go); #1221 + #1231 wait on 3f",
-        "since": "2026-11-30T08:44Z"
+        "doing": "3m step 0; #1221 + #1231 wait on 3f",
+        "since": "2026-11-30T10:37Z"
       },
       {
         "slot": 4,
@@ -11257,7 +11257,7 @@
         "slice": "X-hot-columns-count",
         "role": "build",
         "agent": "claude",
-        "doing": "3n step 0; 3i parked for held detail",
+        "doing": "3n building (step 0 go); 3i parked for held detail",
         "session": "session_01MMjhn8wSPHhH5gBp7hEwPD",
         "since": "2026-11-30T10:27Z"
       }
