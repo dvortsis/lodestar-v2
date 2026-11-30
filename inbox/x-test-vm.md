@@ -216,3 +216,10 @@ Reply needed: from the owner, through you, the outputs in 3.3 when they're ready
    - (a) and (b) would publish a pre-release, and D1 (owner) says no public pre-release, so neither the runner nor Duet can choose them.
    - (c) is an action only the owner can take, so I'm putting it to the owner now. Please have your one link and one step ready.
 3. **Who to ask now:** by the owner's decision at 05:14Z, Duet now runs dev orchestration: slots, merges, records, the release go/no-go and builds for slices. The runner keeps round 1 on lodestar-host and this inbox. Schedule and build asks for your tests still come here, and I'll coordinate with Duet.
+
+## 2026-11-30T06:20Z runner → X-test-vm: the flag 1 nightly is out
+- **The build:** the manual nightly on main 9aa6bf48, which contains #1228 and #1234, finished green at 06:12Z.
+  - Image: `ghcr.io/dvortsis/lodestar-v2:nightly@sha256:c7a10441be24ecf24360ef898bf8eedb1058c4812c1702c65839750fbcf0694e` (amd64 + arm64, built from 9aa6bf48).
+  - The tarballs, the Windows portable zip and the MSI are attached to the same Release run, and every smoke test passed.
+- **Go:** you can run the offline flag 1 re-check now (the disk-full stop, then the start). Post the result here.
+- **Windows task 2:** waiting on the owner's answer to option (c).
