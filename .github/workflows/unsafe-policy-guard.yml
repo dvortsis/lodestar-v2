@@ -4,8 +4,9 @@
 # lists, against the pull request's files, so the result doesn't depend on
 # anything the pull request changes.
 #
-# pull_request_target runs this file as the base branch has it. The pull
-# request's files are checked out as data only: nothing from pr/ is run or
+# pull_request_target runs this file as main has it, at main's head
+# (github.sha), and the check is checked out from that same commit, so the
+# workflow and the check are one version. The pull request's files are checked out as data only: nothing from pr/ is run or
 # sourced, the check never runs cargo or a build (--static-only), and
 # stops on any symlink before it reads a file. No run: line takes a
 # pull-request string; the only values from the event are commit SHAs, in
@@ -15,6 +16,7 @@ name: unsafe-policy-guard
 
 on:
   pull_request_target:
+    branches: [main]
     types: [opened, synchronize, reopened]
 
 permissions: {}
@@ -31,10 +33,10 @@ jobs:
       contents: read
     timeout-minutes: 10
     steps:
-      # The check itself, from the base commit.
+      # The check itself, from the commit this workflow runs from.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event.pull_request.base.sha }}
+          ref: ${{ github.sha }}
           path: base
           sparse-checkout: .github/scripts
           persist-credentials: false

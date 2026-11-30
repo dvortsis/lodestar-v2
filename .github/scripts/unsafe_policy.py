@@ -6,6 +6,9 @@ The workspace forbids `unsafe` (`[workspace.lints.rust] unsafe_code =
 
 - the root's workspace lints don't forbid `unsafe_code`, or its
   `exclude` is anything but `fuzz`;
+- the root's `members` or `exclude` isn't a list of relative paths or
+  globs inside the repo, or a member resolves outside it;
+- a manifest, config, lock or toolchain file isn't UTF-8 TOML;
 - a workspace member (from the root's `members` globs, and every member
   `cargo metadata` reports) doesn't take the workspace lints (`[lints]
   workspace = true`), except the crates in EXCEPTIONS, whose lint tables
@@ -84,7 +87,8 @@ Usage: python3 -I .github/scripts/unsafe_policy.py [repo root]
 With --static-only, cargo never runs: members come from the root
 manifest alone (unsafe-policy-guard.yml runs main's copy this way on a
 pull request's files). With --record, the check also writes to MARKER
-the target directory and the sha256 of every file it scanned. With
+the target directory and a sha256 for every file it listed (of the
+bytes it read, for each file it read). With
 --built, run after a build, it reads the dep-info files newer than
 MARKER: every file rustc read in the repo must be one the check scanned
 and unchanged since, or not a `.rs` file; every file read for an
@@ -104,7 +108,7 @@ import os
 import re
 import subprocess
 import sys
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 if sys.version_info < (3, 11):
     sys.exit("unsafe_policy.py needs Python 3.11 or later (tomllib).")
@@ -631,23 +635,48 @@ def _level(value) -> str | None:
     return value if isinstance(value, str) else None
 
 
-def _expand(root: Path, patterns: list[str]) -> set[str]:
-    found = set()
+def _inside(pattern: object) -> bool:
+    """Whether a member or exclude pattern names paths in the repo only: a
+    non-empty relative path or glob, with no `..` segment and no `\\`."""
+    if not isinstance(pattern, str) or not pattern or "\\" in pattern or "\0" in pattern:
+        return False
+    path = PurePosixPath(pattern)
+    return not path.is_absolute() and ".." not in path.parts
+
+
+def _expand(root: Path, patterns: list[str]) -> tuple[set[str], list[str]]:
+    found, findings = set(), []
+    top = root.resolve()
     for pattern in patterns:
         for d in root.glob(pattern):
+            if not d.resolve().is_relative_to(top):
+                findings.append("Cargo.toml: a workspace member resolves outside the repo. " + POLICY)
+                return found, findings
             if (d / "Cargo.toml").is_file():
                 found.add(d.relative_to(root).as_posix())
-    return found
+    return found, findings
 
 
 def members(root: Path) -> tuple[set[str], dict, list[str]]:
     """The workspace's members (relative paths), its lints table, and any
-    findings about the root manifest."""
-    findings = []
-    manifest = tomllib.loads((root / "Cargo.toml").read_text(encoding="utf-8"))
+    findings about the root manifest. Member and exclude patterns are
+    relative paths or globs inside the repo; nothing outside it is read."""
+    try:
+        manifest = tomllib.loads(_text(root / "Cargo.toml"))
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError):
+        return set(), {}, ["Cargo.toml: not readable as UTF-8 TOML. " + POLICY]
     workspace = manifest.get("workspace", {})
-    found = _expand(root, workspace.get("members", []))
-    excluded = set(workspace.get("exclude", []))
+    patterns = workspace.get("members", []) if isinstance(workspace, dict) else None
+    exclude = workspace.get("exclude", []) if isinstance(workspace, dict) else None
+    if not all(
+        isinstance(v, list) and all(_inside(p) for p in v) for v in (patterns, exclude)
+    ):
+        return set(), {}, [
+            "Cargo.toml: [workspace] members and exclude are lists of relative paths or "
+            "globs inside the repo (no absolute path, no `..`, no `\\`). " + POLICY
+        ]
+    found, findings = _expand(root, patterns)
+    excluded = set(exclude)
     found = {
         m for m in found if not any(m == e or fnmatch.fnmatch(m, e) for e in excluded)
     }
@@ -661,6 +690,14 @@ def members(root: Path) -> tuple[set[str], dict, list[str]]:
     return found, lints, findings
 
 
+def _toml(path: Path) -> dict | None:
+    """A manifest's table, or None when it isn't UTF-8 TOML."""
+    try:
+        return tomllib.loads(_text(path))
+    except ValueError:
+        return None
+
+
 def check_manifests(root: Path, crates: set[str], lints: dict, listed: dict) -> list[str]:
     findings = []
     for name in sorted(EXCEPTIONS - crates):
@@ -668,7 +705,9 @@ def check_manifests(root: Path, crates: set[str], lints: dict, listed: dict) -> 
     expected = copy.deepcopy(lints)
     expected.setdefault("rust", {})["unsafe_code"] = "deny"
     for name in sorted(crates):
-        manifest = tomllib.loads((root / name / "Cargo.toml").read_text(encoding="utf-8"))
+        manifest = _toml(root / name / "Cargo.toml")
+        if manifest is None:
+            continue  # the loop over every manifest below reports it
         got = manifest.get("lints")
         if name in EXCEPTIONS:
             if got != expected:
@@ -694,20 +733,20 @@ def check_manifests(root: Path, crates: set[str], lints: dict, listed: dict) -> 
     for name in sorted(crates | {FUZZ}):
         path = root / name / "Cargo.toml"
         if path.is_file():
-            lib = tomllib.loads(path.read_text(encoding="utf-8")).get("lib", {})
+            lib = (_toml(path) or {}).get("lib", {})
             if lib.get("proc-macro") or lib.get("proc_macro"):
                 findings.append(f"{name}/Cargo.toml: the workspace has no proc-macro crates. " + POLICY)
     fuzz = root / FUZZ / "Cargo.toml"
     if fuzz.is_file():
-        manifest = tomllib.loads(fuzz.read_text(encoding="utf-8"))
+        manifest = _toml(fuzz) or {}
         level = _level(manifest.get("lints", {}).get("rust", {}).get("unsafe_code"))
         if level != "forbid":
             findings.append(f'{FUZZ}/Cargo.toml: [lints.rust] must set unsafe_code = "forbid". ' + POLICY)
     for rel in listed["configs"]:
-        text = (root / rel).read_text(encoding="utf-8")
         try:
+            text = _text(root / rel)
             config = tomllib.loads(text)
-        except tomllib.TOMLDecodeError:
+        except ValueError:
             findings.append(f"{rel}: not readable as TOML. " + POLICY)
             continue
         if _config_lowers(config) or "unsafe_code" in text.replace("-", "_"):
@@ -721,8 +760,8 @@ def check_manifests(root: Path, crates: set[str], lints: dict, listed: dict) -> 
             )
     for rel in listed["manifests"]:
         try:
-            manifest = tomllib.loads((root / rel).read_text(encoding="utf-8"))
-        except tomllib.TOMLDecodeError:
+            manifest = tomllib.loads(_text(root / rel))
+        except ValueError:  # not UTF-8, or not TOML
             findings.append(f"{rel}: not readable as TOML. " + POLICY)
             continue
         for name, profile in manifest.get("profile", {}).items():
@@ -740,8 +779,8 @@ def check_manifests(root: Path, crates: set[str], lints: dict, listed: dict) -> 
             findings.append(f"{rel}: {FUZZ}/'s [workspace] table stays empty. " + POLICY)
     for rel in listed["locks"]:
         try:
-            lock = tomllib.loads((root / rel).read_text(encoding="utf-8"))
-        except tomllib.TOMLDecodeError:
+            lock = tomllib.loads(_text(root / rel))
+        except ValueError:
             findings.append(f"{rel}: not readable as TOML. " + POLICY)
             continue
         for pkg in lock.get("package", []):
@@ -908,8 +947,8 @@ def _crate_of(root: Path, rel: str, cache: dict[Path, bool]) -> str | None:
         if d not in cache:
             manifest = d / "Cargo.toml"
             try:
-                cache[d] = manifest.is_file() and "package" in tomllib.loads(manifest.read_text(encoding="utf-8"))
-            except tomllib.TOMLDecodeError:
+                cache[d] = manifest.is_file() and "package" in tomllib.loads(_text(manifest))
+            except ValueError:
                 cache[d] = False
         if cache[d]:
             return d.relative_to(root).as_posix() if d != root else "."
@@ -995,7 +1034,11 @@ def check_toolchains(root: Path, listed: dict) -> list[str]:
     profile, and nothing else (no compiler path)."""
     findings = []
     for rel in listed["toolchains"]:
-        text = (root / rel).read_text(encoding="utf-8")
+        try:
+            text = _text(root / rel)
+        except UnicodeDecodeError:
+            findings.append(f"{rel}: not UTF-8. " + POLICY)
+            continue
         if rel.lower().endswith(".toml") or text.lstrip().startswith("["):
             try:
                 table = tomllib.loads(text)
@@ -1025,7 +1068,10 @@ def check_toolchains(root: Path, listed: dict) -> list[str]:
 def check(root: Path, static_only: bool = False) -> list[str]:
     """The checks above. With `static_only`, cargo never runs: members come
     from the root manifest alone."""
+    _READ.clear()
+    _LAST.clear()
     listed = listing(root)
+    _LAST.update(root=root, listed=list(listed["all"]))
     # Nothing is read through a symlink: with one, the check stops here.
     links = [rel for rel in listed["all"] if (root / rel).is_symlink()]
     if links:
@@ -1174,9 +1220,29 @@ def _dep_files(text: str) -> tuple[list[str], list[str]]:
     return outputs, sources
 
 
+# The root and the files the last check() listed, and the sha256 of each
+# file it read, by path ("" when two reads of one file differed). record()
+# writes these to the marker.
+_LAST: dict = {}
+_READ: dict[Path, str] = {}
+
+
+def _bytes(path: Path) -> bytes:
+    data = path.read_bytes()
+    digest = hashlib.sha256(data).hexdigest()
+    if _READ.setdefault(path, digest) != digest:
+        _READ[path] = ""
+    return data
+
+
 def _source(path: Path) -> str:
     """A file's text as rustc reads it: UTF-8, line endings untouched."""
-    return path.read_bytes().decode("utf-8")
+    return _bytes(path).decode("utf-8")
+
+
+def _text(path: Path) -> str:
+    """A file's text as read_text gives it (UTF-8, universal newlines)."""
+    return _bytes(path).decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
 
 
 def _no_sites(path: Path) -> bool:
@@ -1200,7 +1266,7 @@ def _digest(path: Path) -> str:
 def check_built(root: Path, marker: Path) -> list[str]:
     """After a build, from the dep-info files newer than `marker` (which
     the check before the build wrote, with the target directory and the
-    sha256 of every file it scanned):
+    sha256 of every file it listed):
 
     - every file rustc read in the repo, outside the target directory,
       is one the check scanned and is unchanged since, or isn't a `.rs`
@@ -1294,12 +1360,19 @@ def check_built(root: Path, marker: Path) -> list[str]:
 
 
 def record(root: Path, marker: Path) -> list[str]:
-    """Write the target directory and the sha256 of every file the check
-    scanned to `marker`, for the after-build check."""
+    """After check(), write the target directory and the sha256 of every
+    file check() listed to `marker`, for the after-build check: for a file
+    check() read, the sha256 of the bytes it read; for any other, of its
+    bytes now."""
+    if _LAST.get("root") != root:
+        return ["record() runs right after check() of the same tree. " + POLICY]
     meta, why = metadata(root, "Cargo.toml")
     if meta is None:
         return [f"Cargo.toml: cargo metadata failed ({why}). " + POLICY]
-    files = {rel: _digest(root / rel) for rel in listing(root)["all"]}
+    files = {}
+    for rel in _LAST["listed"]:
+        read = _READ.get(root / rel)
+        files[rel] = read if read is not None else _digest(root / rel)
     marker.write_text(
         json.dumps({"target_directory": meta["target_directory"], "files": files}), encoding="utf-8"
     )

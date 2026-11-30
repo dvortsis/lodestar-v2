@@ -524,7 +524,7 @@ class Tree(unittest.TestCase):
                 self.assertFails(f"{rel}:1: `extern` comes before a block, a function or `crate` naming a sysroot crate")
 
     def test_compiled_code_and_miscased_cargo_files_fail(self):
-        for rel in ["vendor/libx.a", "x.O", "bin/x.so.1", "w/x.DLL", "x.dylib", "x.exe", "x.lib", "x.obj", "x.bc"]:
+        for rel in ["vendor/libx.a", "x.O", "bin/x.so.1", "w/x.DLL", "x.dylib", "x.exe", "x.lib", "x.obj", "x.bc", "x.PDB", "x.LL", "x.RLIB"]:
             with self.subTest(rel):
                 clean_tree(self.root)
                 write(self.root, rel, "")
@@ -540,6 +540,58 @@ class Tree(unittest.TestCase):
         clean_tree(self.root)
         write(self.root, "docs/x.lib.md", "")
         self.assertEqual(self.findings(), [])
+
+    def test_workspace_members_stay_inside_the_repo(self):
+        expanded = []
+        real = unsafe_policy._expand
+        self.enterContext(
+            mock.patch.object(unsafe_policy, "_expand", lambda *a: expanded.append(a) or real(*a))
+        )
+        bad = [
+            'members = ["../x"]',
+            'members = ["/etc"]',
+            'members = ["crates/../../x"]',
+            'members = ["**/.."]',
+            'members = [""]',
+            'members = ["crates\\\\x"]',
+            "members = [1]",
+            'members = "crates/*"',
+            'members = ["crates/*"]\nexclude = ["../fuzz"]',
+        ]
+        for line in bad:
+            with self.subTest(line):
+                clean_tree(self.root)
+                write(self.root, "Cargo.toml", f"[workspace]\n{line}\n\n" + WORKSPACE_LINTS)
+                for static_only in (False, True):
+                    got = unsafe_policy.check(self.root, static_only)
+                    self.assertTrue(
+                        any("Cargo.toml: [workspace] members and exclude are lists" in f for f in got), got
+                    )
+                self.assertEqual(expanded, [])
+        clean_tree(self.root)
+        outside = tempfile.TemporaryDirectory()
+        self.addCleanup(outside.cleanup)
+        write(Path(outside.name), "Cargo.toml", package("o"))
+        os.symlink(outside.name, self.root / "crates/o")
+        _, findings = real(self.root, ["crates/*"])
+        self.assertEqual(findings, ["Cargo.toml: a workspace member resolves outside the repo. " + unsafe_policy.POLICY])
+
+    def test_a_cargo_file_that_isnt_utf8_toml_is_a_finding(self):
+        for rel, data in [
+            ("Cargo.toml", b"\xff[workspace]\n"),
+            ("Cargo.toml", b"[workspace\n"),
+            ("crates/a/Cargo.toml", b"\xff"),
+            ("fuzz/Cargo.toml", b"[package"),
+            ("rust-toolchain", b"\xff"),
+            (".cargo/config.toml", b"\xff"),
+        ]:
+            with self.subTest(rel=rel, data=data):
+                clean_tree(self.root)
+                (self.root / rel).parent.mkdir(parents=True, exist_ok=True)
+                (self.root / rel).write_bytes(data)
+                for static_only in (False, True):
+                    got = unsafe_policy.check(self.root, static_only)
+                    self.assertTrue(any(f.startswith(rel + ":") for f in got), got)
 
     def test_static_only_never_runs_cargo(self):
         calls = []
@@ -868,7 +920,10 @@ class Guard(unittest.TestCase):
 
     def test_triggers_and_concurrency(self):
         on = self.wf.get("on", self.wf.get(True))
-        self.assertEqual(on, {"pull_request_target": {"types": ["opened", "synchronize", "reopened"]}})
+        self.assertEqual(
+            on,
+            {"pull_request_target": {"branches": ["main"], "types": ["opened", "synchronize", "reopened"]}},
+        )
         self.assertEqual(
             self.wf["concurrency"],
             {"group": "unsafe-policy-guard-${{ github.event.pull_request.number }}", "cancel-in-progress": True},
@@ -889,15 +944,20 @@ class Guard(unittest.TestCase):
         self.assertEqual(len(steps), 3)
         base, pr, run = steps
         for step, ref, path in [
-            (base, "${{ github.event.pull_request.base.sha }}", "base"),
+            (base, "${{ github.sha }}", "base"),
             (pr, "${{ github.event.pull_request.head.sha }}", "pr"),
         ]:
+            # No if:, continue-on-error or anything else beside uses and with.
+            self.assertEqual(set(step), {"uses", "with"})
             self.assertEqual(step["uses"], self.CHECKOUT)
             self.assertEqual(step["with"]["ref"], ref)
             self.assertEqual(step["with"]["path"], path)
             for key in ("persist-credentials", "submodules", "lfs"):
                 self.assertIs(step["with"][key], False, key)
         self.assertEqual(base["with"]["sparse-checkout"], ".github/scripts")
+        self.assertEqual(
+            set(base["with"]), {"ref", "path", "sparse-checkout", "persist-credentials", "submodules", "lfs"}
+        )
         self.assertEqual(set(pr["with"]), {"ref", "path", "persist-credentials", "submodules", "lfs"})
         self.assertEqual(set(run), {"name", "run"})
         self.assertEqual(run["run"], self.RUN)
@@ -1025,8 +1085,33 @@ class Built(unittest.TestCase):
         got = unsafe_policy.check_built(self.root, self.root / "target/marker")
         self.assertTrue(any("not a marker the check before the build wrote" in f for f in got), got)
         marker = self.root / "target/rec"
+        self.assertEqual(unsafe_policy.check(self.root), [])
         self.assertEqual(unsafe_policy.record(self.root, marker), [])
         self.assertIn("target_directory", json.loads(marker.read_text()))
+
+    def test_the_marker_holds_what_the_check_read(self):
+        marker = self.root / "target/rec"
+        marker.parent.mkdir()
+        unsafe_policy._LAST.clear()
+        self.assertTrue(unsafe_policy.record(self.root, marker))
+        self.assertFalse(marker.exists())
+        rel = "crates/a/src/lib.rs"
+        real = unsafe_policy._bytes
+
+        def read_then_change(path: Path) -> bytes:
+            data = real(path)
+            if path == self.root / rel:
+                path.write_bytes(data + b"\n")  # changes after the check read it
+            return data
+
+        with mock.patch.object(unsafe_policy, "_bytes", read_then_change):
+            self.assertEqual(unsafe_policy.check(self.root), [])
+        self.assertEqual(unsafe_policy.record(self.root, marker), [])
+        files = json.loads(marker.read_text())["files"]
+        self.assertEqual(set(files), set(unsafe_policy.listing(self.root)["all"]) - {"target/rec"})
+        self.assertNotEqual(files[rel], unsafe_policy._digest(self.root / rel))
+        self.dep("a-1", ["crates/a/src/lib.rs"])
+        self.assertBuiltFails(f"{rel}: a crate read this file, and it changed", files=files)
 
 
 class Repo(unittest.TestCase):
