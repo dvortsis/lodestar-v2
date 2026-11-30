@@ -10190,7 +10190,7 @@
             }
           },
           "409": {
-            "description": "`workers_off`.",
+            "description": "`workers_off` or `too_many_workers`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -10220,13 +10220,217 @@
         ]
       }
     },
-    "/workers/{id}/resume": {
+    "/workers/{id}/purge": {
       "post": {
         "tags": [
           "workers"
         ],
-        "summary": "Ends a drain or a pause: the worker takes work again.",
-        "operationId": "resumeWorker",
+        "summary": "**Danger zone** (§10.10.7): purges a worker. Before anything is\ndeleted, everything it sends is refused for good (results it held or\nspooled included), its certificate is revoked, its leases go back and\nits floor reports and settings are deleted. Then every torrent its\nrecords stored is deleted (your imports it completed too), and its\nInsights rows. With `\"unattributed\": true`, the remote torrents no\nworker is recorded for go too. It runs as a job (`/jobs`), with\nprogress, pause and cancel, and needs the admin `\"password\"` every\ntime (`428 confirm_required`, `401`): it can't be undone.",
+        "description": "A purge that stops partway (cancelled, failed, or cut short by a\nrestart) keeps what it did, and the worker stays refused and revoked;\npurging it again finishes it. One worker purge runs at a time\n(`409 purge_running`). Purged torrents stay in the have-filter, so\nthey return only if rediscovered and fetched by another worker.",
+        "operationId": "purgeWorker",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The worker's id.",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WorkerPurgeRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BackgroundJob"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`bad_password`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`cross_origin`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`unknown_worker`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`workers_off` or `purge_running`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "`unsupported_media_type`: not JSON.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "428": {
+            "description": "`confirm_required`: no password.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`rate_limited` (password attempts) or `too_many_jobs`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/workers/{id}/purge/preview": {
+      "get": {
+        "tags": [
+          "workers"
+        ],
+        "summary": "What purging a worker would delete if it ran now, for the dialog to\nshow before you commit (§10.10.7). It changes nothing and needs no\npassword: the password is asked once, by `POST /workers/{id}/purge`.",
+        "operationId": "previewWorkerPurge",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The worker's id.",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "unattributed",
+            "in": "query",
+            "description": "Also count the remote torrents no worker is recorded for: a read of\nthe whole store, so asked for only when wanted.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkerPurgePreview"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`repeated_parameter` (a parameter sent more than once) or `bad_parameter` (`unattributed` isn't a boolean). Each names the parameter at fault in `field`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`unknown_worker`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`workers_off`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/workers/{id}/quarantine": {
+      "post": {
+        "tags": [
+          "workers"
+        ],
+        "summary": "Quarantines a worker (§19.4), connected or not. It gets no work, its\nleases go back to other workers, and everything it sends from now on\nis refused, including results it held and spooled. It stays connected,\nso it can be released, and stays quarantined across reconnects and\nrestarts until it is. Purge it to delete what it stored.",
+        "operationId": "quarantineWorker",
         "parameters": [
           {
             "name": "id",
@@ -10273,6 +10477,210 @@
           },
           "409": {
             "description": "`workers_off`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "`unsupported_media_type`: not JSON.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/workers/{id}/release": {
+      "post": {
+        "tags": [
+          "workers"
+        ],
+        "summary": "Releases a quarantined worker: it takes work again, unless you paused\nor drained it. What it sends is accepted again, but nothing it sent\nwhile quarantined is. It needs the admin `\"password\"` every time\n(`428 confirm_required`, `401 bad_password`): it undoes a protective\naction.",
+        "operationId": "releaseWorker",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The worker's id.",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WorkerRelease"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Worker"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`bad_password`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`cross_origin`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`unknown_worker`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`workers_off`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "`unsupported_media_type`: not JSON.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "428": {
+            "description": "`confirm_required`: no password.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`rate_limited`: too many password attempts.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/workers/{id}/resume": {
+      "post": {
+        "tags": [
+          "workers"
+        ],
+        "summary": "Ends a drain or a pause: the worker takes work again. A quarantined\nworker is refused (`409 worker_quarantined`): release it first.",
+        "operationId": "resumeWorker",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The worker's id.",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Worker"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`cross_origin`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`unknown_worker`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`workers_off`, `too_many_workers` or `worker_quarantined`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -11639,16 +12047,21 @@
           "total_approx": {
             "type": "boolean",
             "description": "`total` is an estimate (a query with more than 100,000 matches)."
+          },
+          "worker_purge": {
+            "$ref": "#/components/schemas/WorkerPurgeJob",
+            "description": "A worker purge's own details."
           }
         }
       },
       "BackgroundJobKind": {
         "type": "string",
-        "description": "What a job does. `import` is reserved for the importer framework\n(§18.8): nothing starts one yet, but the Jobs view can render it.\n`purge` removes a source's data (`POST /sources/{id}/purge`).",
+        "description": "What a job does. `import` is reserved for the importer framework\n(§18.8): nothing starts one yet, but the Jobs view can render it.\n`purge` removes a source's data (`POST /sources/{id}/purge`);\n`worker_purge` a remote worker's (`POST /workers/{id}/purge`).",
         "enum": [
           "export",
           "import",
-          "purge"
+          "purge",
+          "worker_purge"
         ]
       },
       "BackgroundJobState": {
@@ -16834,6 +17247,7 @@
           "offline",
           "online",
           "paused",
+          "quarantined",
           "stored_per_hour",
           "workers"
         ],
@@ -16860,6 +17274,12 @@
             "type": "integer",
             "format": "int32",
             "description": "Connected, taking no new work until resumed.",
+            "minimum": 0
+          },
+          "quarantined": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Quarantined (§19.4), connected or not: no work, and what they send\nis refused until released.",
             "minimum": 0
           },
           "stored_per_hour": {
@@ -18537,7 +18957,7 @@
           },
           "cli_read": {
             "type": "string",
-            "description": "The same, reading the token from a hidden prompt (`read -rs`):\npaste the token when asked. Nothing secret is in the line."
+            "description": "The same as a bash line, reading the token from a hidden prompt\n(`read -rs`) in a subshell: paste the token when asked. Nothing\nsecret is in the line, and the token leaves with the subshell."
           },
           "compose": {
             "type": "string",
@@ -21613,6 +22033,28 @@
           "purged"
         ]
       },
+      "PurgeTorrents": {
+        "type": "object",
+        "description": "Stored torrents counted for a purge.",
+        "required": [
+          "torrents",
+          "with_claims"
+        ],
+        "properties": {
+          "torrents": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Torrents deleted.",
+            "minimum": 0
+          },
+          "with_claims": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Of those, ones that also hold a source's claims, deleted with them\n(the source stores the key again as an unverified item if it\nreports it again).",
+            "minimum": 0
+          }
+        }
+      },
       "QuarantineEntry": {
         "type": "object",
         "required": [
@@ -21653,6 +22095,14 @@
             "description": "A sealed name is kept (see `reveal_name`)."
           }
         }
+      },
+      "QuarantineReason": {
+        "type": "string",
+        "description": "Why a worker is quarantined.",
+        "enum": [
+          "admin",
+          "unreadable"
+        ]
       },
       "QueryRow": {
         "type": "object",
@@ -27722,6 +28172,7 @@
           "pool_cap",
           "processed",
           "rss_mb",
+          "quarantine",
           "spool_bytes",
           "status"
         ],
@@ -27826,6 +28277,17 @@
             "format": "int64",
             "description": "Torrents processed, as the worker last reported.",
             "minimum": 0
+          },
+          "quarantine": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/WorkerQuarantine",
+                "description": "Quarantined (§19.4): since when and why; null when it isn't. While\nit's set, `status` is `quarantined`."
+              }
+            ]
           },
           "rss_mb": {
             "type": [
@@ -27950,6 +28412,161 @@
         },
         "additionalProperties": false
       },
+      "WorkerPurgeJob": {
+        "type": "object",
+        "description": "What a worker purge job reports besides its progress. Every count is\nof changes already saved. The worker is revoked and refused before the\nfirst step, so a purge that stopped (cancelled, failed, or cut short by\na restart) refuses it still; purging it again finishes the job.",
+        "required": [
+          "insights_rows_deleted",
+          "name",
+          "stage",
+          "torrents_deleted",
+          "unattributed_deleted",
+          "worker"
+        ],
+        "properties": {
+          "insights_rows_deleted": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Insights rows of the worker, deleted.",
+            "minimum": 0
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Its certificate's name; null when none is on record."
+          },
+          "stage": {
+            "$ref": "#/components/schemas/WorkerPurgeStage"
+          },
+          "torrents_deleted": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Torrents its records stored, deleted.",
+            "minimum": 0
+          },
+          "unattributed_deleted": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Remote torrents no worker is recorded for, deleted.",
+            "minimum": 0
+          },
+          "worker": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          }
+        }
+      },
+      "WorkerPurgePreview": {
+        "type": "object",
+        "description": "`GET /workers/{id}/purge/preview`: what purging the worker would do if\nit ran now (§10.10.7: shown before you commit). Nothing is changed.\n\nA purge revokes the worker (it can't reconnect), refuses anything it\nsends from then on, and deletes every torrent its records stored, its\nfloor reports and its Insights rows. It can't be undone. Torrents it\nstored stay in the have-filter: they come back only if rediscovered,\nfetched and judged again by another worker.",
+        "required": [
+          "id",
+          "name",
+          "revokes",
+          "stored",
+          "upgraded",
+          "unattributed"
+        ],
+        "properties": {
+          "id": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Its certificate's name; null when none is on record."
+          },
+          "revokes": {
+            "type": "boolean",
+            "description": "Still holding a certificate that stands: the purge revokes it."
+          },
+          "stored": {
+            "$ref": "#/components/schemas/PurgeTorrents",
+            "description": "What its records stored, deleted."
+          },
+          "unattributed": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/PurgeTorrents",
+                "description": "Remote torrents no worker is recorded for, deleted too when the\npurge asks for `unattributed`. Null unless the preview asked\n(`?unattributed=true`): counting them reads the whole store."
+              }
+            ]
+          },
+          "upgraded": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Of `stored`, your own imports the worker completed (it fetched the\nmetadata a partial import lacked): purging the worker deletes those\nimports too.",
+            "minimum": 0
+          }
+        }
+      },
+      "WorkerPurgeRequest": {
+        "type": "object",
+        "description": "`POST /workers/{id}/purge`. `Debug` redacts the password.",
+        "properties": {
+          "password": {
+            "type": "string",
+            "description": "The admin password, checked fresh: a purge can't be undone."
+          },
+          "unattributed": {
+            "type": "boolean",
+            "description": "Also delete the remote torrents no worker is recorded for (written\nby v0.5.2 with workers on, before Lodestar recorded which worker\nstored what). See `unattributed` in the preview."
+          }
+        },
+        "additionalProperties": false
+      },
+      "WorkerPurgeStage": {
+        "type": "string",
+        "description": "Where a worker purge is.",
+        "enum": [
+          "removing",
+          "unattributed",
+          "finishing",
+          "purged"
+        ]
+      },
+      "WorkerQuarantine": {
+        "type": "object",
+        "description": "A worker's quarantine.",
+        "required": [
+          "since",
+          "reason"
+        ],
+        "properties": {
+          "reason": {
+            "$ref": "#/components/schemas/QuarantineReason"
+          },
+          "since": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Unix seconds; null when its saved standing couldn't be read."
+          }
+        }
+      },
+      "WorkerRelease": {
+        "type": "object",
+        "description": "`POST /workers/{id}/release`. `Debug` redacts the password.",
+        "properties": {
+          "password": {
+            "type": "string",
+            "description": "The admin password: a release undoes a protective action, so it's\nconfirmed fresh (428 `confirm_required` without it, 401\n`bad_password` when wrong)."
+          }
+        },
+        "additionalProperties": false
+      },
       "WorkerRevoked": {
         "type": "object",
         "description": "`POST /workers/{id}/revoke`: what revoking did.",
@@ -27994,12 +28611,13 @@
       },
       "WorkerStatus": {
         "type": "string",
-        "description": "A worker's state as Settings → Workers shows it (icon + text).\n`quarantined` arrives with WK-13.",
+        "description": "A worker's state as Settings → Workers shows it (icon + text).",
         "enum": [
           "online",
           "draining",
           "paused",
-          "offline"
+          "offline",
+          "quarantined"
         ]
       },
       "WorkerTokenCreated": {
@@ -28123,7 +28741,7 @@
     },
     {
       "name": "workers",
-      "description": "Remote workers: join, drain, pause, revoke and their budgets (§19.6, §19.7)."
+      "description": "Remote workers: join, drain, pause, quarantine, purge, revoke and their budgets (§19.4, §19.6, §19.7)."
     },
     {
       "name": "companions",

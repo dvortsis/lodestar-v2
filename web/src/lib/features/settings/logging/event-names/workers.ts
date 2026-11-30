@@ -142,6 +142,26 @@ export const NAMES: Record<string, [name: () => string, help: () => string]> = {
 		m.settings_logging_ev_workers_revoked_n,
 		m.settings_logging_ev_workers_revoked_h
 	],
+	'workers.standing_skipped': [
+		m.settings_logging_ev_workers_standing_skipped_n,
+		m.settings_logging_ev_workers_standing_skipped_h
+	],
+	'workers.quarantined': [
+		m.settings_logging_ev_workers_quarantined_n,
+		m.settings_logging_ev_workers_quarantined_h
+	],
+	'workers.released': [
+		m.settings_logging_ev_workers_released_n,
+		m.settings_logging_ev_workers_released_h
+	],
+	'workers.purge_started': [
+		m.settings_logging_ev_workers_purge_started_n,
+		m.settings_logging_ev_workers_purge_started_h
+	],
+	'workers.purged': [
+		m.settings_logging_ev_workers_purged_n,
+		m.settings_logging_ev_workers_purged_h
+	],
 	'pipeline.spool_damaged': [
 		m.settings_logging_ev_pipeline_spool_damaged_n,
 		m.settings_logging_ev_pipeline_spool_damaged_h

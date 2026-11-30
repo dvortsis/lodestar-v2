@@ -163,7 +163,8 @@ fn remote_commits_record_their_worker_and_local_ones_nothing() {
         store.worker_torrents(7).unwrap(),
         WorkerTorrents {
             torrents: 1,
-            with_claims: 0
+            with_claims: 0,
+            upgraded: 0
         }
     );
     assert_eq!(store.worker_torrents(0).unwrap(), WorkerTorrents::default());
@@ -230,6 +231,15 @@ fn a_remote_upgrade_of_a_partial_import_takes_its_worker() {
         0
     );
     assert_eq!(store.torrent_worker(id).unwrap(), Some(5));
+    // The preview names it as an import the purge deletes (WK-13).
+    assert_eq!(
+        store.worker_torrents(5).unwrap(),
+        WorkerTorrents {
+            torrents: 1,
+            with_claims: 0,
+            upgraded: 1
+        }
+    );
 }
 
 /// A remote worker's promotion records it, in the promotion's own
@@ -279,7 +289,8 @@ fn a_remote_promotion_records_its_worker() {
         store.worker_torrents(7).unwrap(),
         WorkerTorrents {
             torrents: 2,
-            with_claims: 1
+            with_claims: 1,
+            upgraded: 0
         }
     );
     // The purge takes the promoted torrent's claims with it.
@@ -766,7 +777,8 @@ fn unattributed_remote_rows_are_purged_alone() {
         store.unattributed_remote_torrents().unwrap(),
         WorkerTorrents {
             torrents: 5,
-            with_claims: 0
+            with_claims: 0,
+            upgraded: 0
         }
     );
     let sweep = |store: &mut Store| {
