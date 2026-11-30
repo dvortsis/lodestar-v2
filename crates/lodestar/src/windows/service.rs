@@ -1678,7 +1678,9 @@ mod scm {
                             super::RESTART
                         }
                         // Its message can name a path: the kind only, or the
-                        // store's WAL refusal by name (X-store-wal-nits).
+                        // store's WAL refusal (X-store-wal-nits) or a full
+                        // disk under the data folder (X-diskfull-start-message)
+                        // by name.
                         Err(e) => {
                             let kind = match role {
                                 super::Role::Serve => "serve",
@@ -1686,7 +1688,11 @@ mod scm {
                             };
                             lodestar_log::log_event!(
                                 crate::logging::events::SERVICE_FAILED,
-                                error = lodestar_log::Error::kind(crate::failure_kind(&*e, kind))
+                                error = lodestar_log::Error::kind(crate::failure_kind(
+                                    &*e,
+                                    kind,
+                                    Some(&data_dir)
+                                ))
                             );
                             1
                         }
