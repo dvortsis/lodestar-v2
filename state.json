@@ -11199,7 +11199,7 @@
     }
   ],
   "slots": {
-    "updated": "2026-11-30T11:22:45Z",
+    "updated": "2026-11-30T12:08Z",
     "items": [
       {
         "slot": 1,
@@ -11254,12 +11254,12 @@
       {
         "slot": 6,
         "owner": "duet",
-        "slice": "X-hot-columns-count",
+        "slice": "X-records-2",
         "role": "build",
         "agent": "claude",
-        "doing": "3n #1245 building; 3i parked for held detail",
+        "doing": "records PR 2 (runner follow-ups)",
         "session": "session_01MMjhn8wSPHhH5gBp7hEwPD",
-        "since": "2026-11-30T10:27Z"
+        "since": "2026-11-30T12:08Z"
       }
     ],
     "compacted": "2026-11-15T05:18Z: owner asked (via the dashboard session) to reorganize; 26 archived/retired/idle rows dropped, active rows renumbered 1-4 (old 7->1, 15->2, 30->3, 32->4). Cloud-testing and the Fable slot are tracked in `extra`, not here (slices.yaml limits.extra_shared).",
