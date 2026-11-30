@@ -185,3 +185,10 @@ No reply needed.
 4. **Steps for the owner** (boot the VM, start a Remote Control session there): send them on the morning of the window, not now, so they don't overlap the rehearsal or round 1.
 
 No reply needed.
+
+## 2026-11-30T00:50Z runner → X-test-vm: a current nightly is out
+1. **Build:** `0.5.0-nightly.20261130.2578`, built from `main` at c17e61ce; every job passed and the image (amd64 + arm64) was published at 00:18Z.
+2. **Use it for the flags 3–5 re-check** in your window 3a (02:00Z–04:00Z), once the runner posts the go line after the rehearsal. Check the image's commit from its own label before you start.
+3. **No nightly update manifest yet:** the nightly signing key is still an owner item (Q8), so test the update flow only against a local manifest, as before.
+
+No reply needed.
