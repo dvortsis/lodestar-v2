@@ -1372,4 +1372,42 @@ lodestar_log::catalogue! {
         message: "A worker was revoked",
         fields: { worker: Label, leases: Label },
     }
+
+    // ── Trust but verify (WK-13, §19.4, §19.7) ──
+    /// A worker's saved standing didn't read back (another version, or
+    /// damaged): it counts as quarantined until the admin releases it.
+    WORKERS_STANDING_SKIPPED {
+        id: "workers.standing_skipped",
+        component: Workers,
+        level: Warn,
+        message: "A worker's saved standing couldn't be read; it counts as quarantined",
+        fields: { worker: Label },
+    }
+    /// A worker was quarantined: it gets no new work, its leases went back
+    /// to other workers, and what it sends is refused until it's released.
+    WORKERS_QUARANTINED {
+        id: "workers.quarantined",
+        component: Workers,
+        level: Warn,
+        message: "A worker was quarantined",
+        fields: { worker: Label, reason: Label, leases: Label },
+    }
+    /// The admin released a worker from quarantine.
+    WORKERS_RELEASED {
+        id: "workers.released",
+        component: Workers,
+        level: Info,
+        message: "A worker was released from quarantine",
+        fields: { worker: Label },
+    }
+    /// A purge-by-worker finished: the torrents its records wrote are
+    /// deleted (`torrents`: by this run; a purge started over counts only
+    /// its own), and it's revoked and refused for good.
+    WORKERS_PURGED {
+        id: "workers.purged",
+        component: Workers,
+        level: Info,
+        message: "A worker's data was purged",
+        fields: { worker: Label, torrents: Label },
+    }
 }

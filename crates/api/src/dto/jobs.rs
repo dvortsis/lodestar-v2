@@ -10,13 +10,15 @@ use super::export::ExportFormat;
 
 /// What a job does. `import` is reserved for the importer framework
 /// (§18.8): nothing starts one yet, but the Jobs view can render it.
-/// `purge` removes a source's data (`POST /sources/{id}/purge`).
+/// `purge` removes a source's data (`POST /sources/{id}/purge`);
+/// `worker_purge` a remote worker's (`POST /workers/{id}/purge`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum BackgroundJobKind {
     Export,
     Import,
     Purge,
+    WorkerPurge,
 }
 
 /// Where a job is. `running` and `paused` hold one of the running
@@ -57,6 +59,10 @@ pub struct BackgroundJob {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub purge: Option<PurgeJob>,
+    /// A worker purge's own details.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub worker_purge: Option<WorkerPurgeJob>,
     /// Unix seconds; null while it runs.
     #[schema(required = true)]
     pub finished_at: Option<i64>,
@@ -132,6 +138,40 @@ pub struct PurgeJob {
     pub torrents_deleted: u64,
     /// Items without metadata only this source found, deleted.
     pub unverified_deleted: u64,
+}
+
+/// Where a worker purge is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkerPurgeStage {
+    /// Deleting the torrents its records stored, in steps.
+    Removing,
+    /// Deleting the remote torrents no worker is recorded for (asked
+    /// for with `unattributed`).
+    Unattributed,
+    /// Deleting its Insights rows.
+    Finishing,
+    /// Finished: the worker is purged.
+    Purged,
+}
+
+/// What a worker purge job reports besides its progress. Every count is
+/// of changes already saved. The worker is revoked and refused before the
+/// first step, so a purge that stopped (cancelled, failed, or cut short by
+/// a restart) refuses it still; purging it again finishes the job.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct WorkerPurgeJob {
+    /// Insights rows of the worker, deleted.
+    pub insights_rows_deleted: u64,
+    /// Its certificate's name; null when none is on record.
+    #[schema(required = true)]
+    pub name: Option<String>,
+    pub stage: WorkerPurgeStage,
+    /// Torrents its records stored, deleted.
+    pub torrents_deleted: u64,
+    /// Remote torrents no worker is recorded for, deleted.
+    pub unattributed_deleted: u64,
+    pub worker: u32,
 }
 
 /// `POST /sources/{id}/purge`.

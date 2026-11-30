@@ -193,7 +193,7 @@ pub struct RemoteStats {
     pub hints: AtomicU64,
     pub hints_dropped: AtomicU64,
     /// Counters accepted and refused (out of domain, out of the window,
-    /// over a row or day cap).
+    /// over a row or day cap, or from a quarantined or purged worker).
     pub counters: AtomicU64,
     pub counters_refused: AtomicU64,
     /// New leases not granted while the writer was past its high-water
@@ -1186,6 +1186,12 @@ impl InboundSink for RemoteSink {
     }
 
     fn counters(&self, worker: WorkerId, batch: Payload) -> bool {
+        // A quarantined or purged worker's counts are refused as its
+        // results are (WK-13): its harvest would read in Insights again.
+        if self.parts.standing.refuses_late(worker) {
+            bump(&self.intake.stats.counters_refused);
+            return true;
+        }
         let offset = self.parts.clocks.offset_ms(worker);
         self.intake
             .counters(worker, &batch.bytes, offset, crate::unix_now());

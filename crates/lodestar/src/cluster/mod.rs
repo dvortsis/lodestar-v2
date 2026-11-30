@@ -15,6 +15,7 @@ pub mod have;
 mod intake;
 pub mod ops;
 pub mod placement;
+pub mod quarantine;
 pub mod serve;
 #[cfg(test)]
 mod testing;

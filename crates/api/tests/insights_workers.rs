@@ -214,6 +214,7 @@ fn worker(id: u32, status: WorkerStatus) -> Worker {
         pool_cap: 50_000,
         processed: None,
         rss_mb: None,
+        quarantine: None,
         spool_bytes: None,
         status,
     }
@@ -484,7 +485,7 @@ async fn the_fleet_summary_counts_states_and_the_last_hour() {
     let f = fixture(Some(fleet));
     let cookie = f.session().await;
     let summary = |n: Value| {
-        json!({ "fleet": { "draining": 1, "offline": 1, "online": 2, "paused": 1,
+        json!({ "fleet": { "draining": 1, "offline": 1, "online": 2, "paused": 1, "quarantined": 0,
                            "stored_per_hour": n, "workers": 3 } })
     };
     assert_eq!(

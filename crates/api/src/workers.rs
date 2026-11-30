@@ -11,9 +11,14 @@
 //!   connection is closed within one heartbeat.
 //! - `PATCH /workers/{id}`: budget, intensity, pool cap and DHT pin,
 //!   each range-checked here.
-//!
-//! WK-13 adds `quarantine`, `release` and `purge` beside `revoke`: one
-//! route each in [`routes`], one method each on [`WorkersApi`].
+//! - `POST /workers/{id}/quarantine` and `/release` (WK-13, §19.4): a
+//!   quarantined worker gets no work and what it sends is refused,
+//!   connected or not, until it's released. Release takes the password:
+//!   it undoes a protective action.
+//! - `POST /workers/{id}/purge` (a job, beside `/jobs`, whose registry it
+//!   shares) and `GET /workers/{id}/purge/preview`: a Danger zone action
+//!   that revokes the worker, refuses what it sends for good and deletes
+//!   what it stored. It takes the password every time.
 //!
 //! **The binary answers** through [`WorkersApi`], an `Extension` the
 //! server layers over the router (as `/system` does). Without one, this
@@ -35,12 +40,15 @@ use axum::{Json, Router};
 use utoipa::OpenApi;
 
 use crate::dto::error::ErrorEnvelope;
+use crate::dto::jobs::{BackgroundJob, WorkerPurgeJob, WorkerPurgeStage};
 use crate::dto::workers::{
-    CreateWorkerToken, JoinCommands, Worker, WorkerBudget, WorkerList, WorkerPatch, WorkerRevoked,
-    WorkerTokenCreated,
+    CreateWorkerToken, JoinCommands, Worker, WorkerBudget, WorkerList, WorkerPatch,
+    WorkerPurgePreview, WorkerPurgeRequest, WorkerRelease, WorkerRevoked, WorkerTokenCreated,
 };
 use crate::error::{ApiError, ApiResult, internal};
-use crate::extract::{self, ClientIp, Path, same_origin_json};
+use crate::extract::{self, ClientIp, Path, Query, same_origin_json};
+use crate::insights::InsightsSource;
+use crate::jobs::{Finisher, Job, Jobs, Stop};
 use crate::ops::BoxFuture;
 use crate::{ApiState, auth};
 
@@ -54,9 +62,13 @@ use crate::{ApiState, auth};
         resume_worker,
         pause_worker,
         revoke_worker,
-        update_worker
+        update_worker,
+        quarantine_worker,
+        release_worker,
+        purge_worker,
+        preview_worker_purge
     ),
-    tags((name = "workers", description = "Remote workers: join, drain, pause, revoke and their budgets (§19.6, §19.7)."))
+    tags((name = "workers", description = "Remote workers: join, drain, pause, quarantine, purge, revoke and their budgets (§19.4, §19.6, §19.7)."))
 )]
 pub(crate) struct ApiDoc;
 
@@ -133,6 +145,8 @@ pub enum WorkersError {
     TooManyTokens,
     /// The coordinator keeps settings for at most 4,096 workers.
     PrefsFull,
+    /// A quarantined worker can't be resumed: release it first.
+    Quarantined,
     /// Something failed on the server; the text is for the log only and
     /// never holds a secret.
     Failed(String),
@@ -173,6 +187,10 @@ impl From<WorkersError> for ApiError {
                 "too_many_workers",
                 "Lodestar keeps settings for at most 4,096 workers. Revoke workers you no longer use.",
             ),
+            WorkersError::Quarantined => conflict(
+                "worker_quarantined",
+                "The worker is quarantined. Release it first, or purge it.",
+            ),
             WorkersError::Failed(why) => internal(why),
         }
     }
@@ -191,7 +209,85 @@ pub trait WorkersApi: Send + Sync + 'static {
     fn pause(&self, id: u32) -> BoxFuture<'_, Result<Worker, WorkersError>>;
     fn revoke(&self, id: u32) -> BoxFuture<'_, Result<WorkerRevoked, WorkersError>>;
     fn update(&self, id: u32, patch: WorkerPatch) -> BoxFuture<'_, Result<Worker, WorkersError>>;
-    // WK-13: quarantine, release and purge go here.
+    /// Quarantines a worker (§19.4), connected or not: it gets no work,
+    /// its leases go back, and everything it sends is refused until it's
+    /// released. Saved. Quarantining one already quarantined changes
+    /// nothing.
+    fn quarantine(&self, _id: u32) -> BoxFuture<'_, Result<Worker, WorkersError>> {
+        off()
+    }
+    /// Ends a quarantine (the password was checked); a pause or drain the
+    /// admin set stands. Releasing one that isn't quarantined changes
+    /// nothing.
+    fn release(&self, _id: u32) -> BoxFuture<'_, Result<Worker, WorkersError>> {
+        off()
+    }
+    /// What purging the worker would delete now, changing nothing. Any
+    /// worker with a certificate on record, revoked or not, can be
+    /// purged. With `unattributed`, also the remote torrents no worker is
+    /// recorded for (a full read of the store).
+    fn purge_preview(
+        &self,
+        _id: u32,
+        _unattributed: bool,
+    ) -> BoxFuture<'_, Result<WorkerPurgePreview, WorkersError>> {
+        off()
+    }
+    /// Starts purging a worker, or starts an unfinished purge over (the
+    /// password was checked): from here on everything it sends is
+    /// refused for good, its certificate is revoked, its leases go back
+    /// and its floor reports and settings are deleted.
+    fn begin_purge(&self, _id: u32) -> BoxFuture<'_, Result<PurgeBegun, WorkersError>> {
+        off()
+    }
+    /// Deletes the next step of the torrents its records stored, in one
+    /// write transaction.
+    fn purge_step(&self, _id: u32) -> BoxFuture<'_, Result<PurgeStep, WorkersError>> {
+        off()
+    }
+    /// Deletes the next step of the remote torrents no worker is recorded
+    /// for, from `after` (start at 0), on a connection of its own.
+    fn purge_unattributed_step(
+        &self,
+        _after: i64,
+    ) -> BoxFuture<'_, Result<UnattributedStep, WorkersError>> {
+        off()
+    }
+    /// Ends the purge: deletes its Insights rows and records it, with the
+    /// torrents this run `deleted`. Returns the rows deleted.
+    fn finish_purge(&self, _id: u32, _deleted: u64) -> BoxFuture<'_, Result<u64, WorkersError>> {
+        off()
+    }
+}
+
+/// What a binary without WK-13's side answers.
+fn off<T: Send + 'static>() -> BoxFuture<'static, Result<T, WorkersError>> {
+    Box::pin(async { Err(WorkersError::Off) })
+}
+
+/// What [`WorkersApi::begin_purge`] found.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PurgeBegun {
+    /// Its certificate's name, if one is on record.
+    pub name: Option<String>,
+    /// The torrents its records stored, to delete.
+    pub torrents: u64,
+}
+
+/// What one [`WorkersApi::purge_step`] did.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PurgeStep {
+    pub deleted: u64,
+    /// Nothing of the worker's is left.
+    pub done: bool,
+}
+
+/// What one [`WorkersApi::purge_unattributed_step`] did.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct UnattributedStep {
+    pub deleted: u64,
+    /// Where the next step starts; `None` when the pass is complete.
+    pub next: Option<i64>,
 }
 
 pub fn routes() -> Router<ApiState> {
@@ -203,8 +299,18 @@ pub fn routes() -> Router<ApiState> {
             .route("/workers/{id}/drain", post(drain_worker))
             .route("/workers/{id}/resume", post(resume_worker))
             .route("/workers/{id}/pause", post(pause_worker))
-            .route("/workers/{id}/revoke", post(revoke_worker)),
+            .route("/workers/{id}/revoke", post(revoke_worker))
+            .route("/workers/{id}/quarantine", post(quarantine_worker))
+            .route("/workers/{id}/release", post(release_worker)),
     )
+}
+
+/// `POST /workers/{id}/purge` and its preview, beside `/jobs`, whose
+/// registry (and session guard) they share.
+pub(crate) fn purge_routes() -> Router<ApiState> {
+    Router::new()
+        .route("/workers/{id}/purge", post(purge_worker))
+        .route("/workers/{id}/purge/preview", get(preview_worker_purge))
 }
 
 type Handle = Option<Extension<Arc<dyn WorkersApi>>>;
@@ -337,18 +443,21 @@ fn request_host(headers: &HeaderMap) -> String {
 /// visible to every local user).
 fn join_commands(address: &str, token: &str, name: &str) -> JoinCommands {
     JoinCommands {
-        cli: format!("printf '%s\\n' '{token}' | lodestar worker --join {address} --token-file -"),
+        cli: format!(
+            "printf '%s\\n' '{token}' | lodestar worker --join '{address}' --token-file -"
+        ),
+        // A bash line (`read -s` and `-p` are bash's). The subshell keeps
+        // the token out of the caller's shell, even if the worker fails.
         cli_read: format!(
-            "read -rs -p 'Join token: ' LODESTAR_JOIN_TOKEN && echo && \
-             printf '%s\\n' \"$LODESTAR_JOIN_TOKEN\" | lodestar worker --join {address} --token-file - ; \
-             unset LODESTAR_JOIN_TOKEN"
+            "( read -rs -p 'Join token: ' LODESTAR_JOIN_TOKEN && echo && \
+             printf '%s\\n' \"$LODESTAR_JOIN_TOKEN\" | lodestar worker --join '{address}' --token-file - )"
         ),
         // The DHT port as the Unraid worker template maps it: 6882 on the
         // host, beside a main Lodestar on 6881.
         docker_run: format!(
             "docker run -d --name lodestar-{name} --restart unless-stopped \
              -p 6882:6881/udp \
-             -e LODESTAR_JOIN={address} -e LODESTAR_TOKEN={token} \
+             -e LODESTAR_JOIN='{address}' -e LODESTAR_TOKEN='{token}' \
              -v lodestar-{name}:/data {IMAGE} worker"
         ),
         compose: format!(
@@ -395,7 +504,8 @@ pub(crate) async fn drain_worker(
     Ok(Json(api(handle)?.drain(worker_id(id)?).await?))
 }
 
-/// Ends a drain or a pause: the worker takes work again.
+/// Ends a drain or a pause: the worker takes work again. A quarantined
+/// worker is refused (`409 worker_quarantined`): release it first.
 #[utoipa::path(
     operation_id = "resumeWorker",
     post,
@@ -406,7 +516,7 @@ pub(crate) async fn drain_worker(
         (status = 200, body = Worker),
         (status = 404, description = "`unknown_worker`.", body = ErrorEnvelope),
         (status = 403, description = "`cross_origin`.", body = ErrorEnvelope),
-        (status = 409, description = "`workers_off`.", body = ErrorEnvelope),
+        (status = 409, description = "`workers_off`, `too_many_workers` or `worker_quarantined`.", body = ErrorEnvelope),
         (status = 415, description = "`unsupported_media_type`: not JSON.", body = ErrorEnvelope),
     )
 )]
@@ -431,7 +541,7 @@ pub(crate) async fn resume_worker(
         (status = 200, body = Worker),
         (status = 404, description = "`unknown_worker`.", body = ErrorEnvelope),
         (status = 403, description = "`cross_origin`.", body = ErrorEnvelope),
-        (status = 409, description = "`workers_off`.", body = ErrorEnvelope),
+        (status = 409, description = "`workers_off` or `too_many_workers`.", body = ErrorEnvelope),
         (status = 415, description = "`unsupported_media_type`: not JSON.", body = ErrorEnvelope),
     )
 )]
@@ -500,6 +610,266 @@ pub(crate) async fn update_worker(
     same_origin_json(&headers)?;
     check_patch(&patch)?;
     Ok(Json(api(handle)?.update(worker_id(id)?, patch).await?))
+}
+
+/// Quarantines a worker (§19.4), connected or not. It gets no work, its
+/// leases go back to other workers, and everything it sends from now on
+/// is refused, including results it held and spooled. It stays connected,
+/// so it can be released, and stays quarantined across reconnects and
+/// restarts until it is. Purge it to delete what it stored.
+#[utoipa::path(
+    operation_id = "quarantineWorker",
+    post,
+    path = "/workers/{id}/quarantine",
+    tag = "workers",
+    params(("id" = u32, Path, description = "The worker's id.")),
+    responses(
+        (status = 200, body = Worker),
+        (status = 404, description = "`unknown_worker`.", body = ErrorEnvelope),
+        (status = 403, description = "`cross_origin`.", body = ErrorEnvelope),
+        (status = 409, description = "`workers_off`.", body = ErrorEnvelope),
+        (status = 415, description = "`unsupported_media_type`: not JSON.", body = ErrorEnvelope),
+    )
+)]
+pub(crate) async fn quarantine_worker(
+    handle: Handle,
+    headers: HeaderMap,
+    Path(id): Path<u32>,
+) -> ApiResult<Json<Worker>> {
+    same_origin_json(&headers)?;
+    Ok(Json(api(handle)?.quarantine(worker_id(id)?).await?))
+}
+
+/// Releases a quarantined worker: it takes work again, unless you paused
+/// or drained it. What it sends is accepted again, but nothing it sent
+/// while quarantined is. It needs the admin `"password"` every time
+/// (`428 confirm_required`, `401 bad_password`): it undoes a protective
+/// action.
+#[utoipa::path(
+    operation_id = "releaseWorker",
+    post,
+    path = "/workers/{id}/release",
+    tag = "workers",
+    params(("id" = u32, Path, description = "The worker's id.")),
+    request_body = WorkerRelease,
+    responses(
+        (status = 200, body = Worker),
+        (status = 401, description = "`bad_password`.", body = ErrorEnvelope),
+        (status = 404, description = "`unknown_worker`.", body = ErrorEnvelope),
+        (status = 403, description = "`cross_origin`.", body = ErrorEnvelope),
+        (status = 409, description = "`workers_off`.", body = ErrorEnvelope),
+        (status = 415, description = "`unsupported_media_type`: not JSON.", body = ErrorEnvelope),
+        (status = 428, description = "`confirm_required`: no password.", body = ErrorEnvelope),
+        (status = 429, description = "`rate_limited`: too many password attempts.", body = ErrorEnvelope),
+    )
+)]
+pub(crate) async fn release_worker(
+    State(s): State<ApiState>,
+    ClientIp(ip): ClientIp,
+    handle: Handle,
+    headers: HeaderMap,
+    Path(id): Path<u32>,
+    extract::Json(body): extract::Json<WorkerRelease>,
+) -> ApiResult<Json<Worker>> {
+    same_origin_json(&headers)?;
+    let api = api(handle)?;
+    let id = worker_id(id)?;
+    auth::confirm_fresh_password(&s.auth, ip, body.password).await?;
+    Ok(Json(api.release(id).await?))
+}
+
+/// How long a paused worker purge waits to be resumed before it fails.
+const PURGE_PAUSE_LIMIT: std::time::Duration = std::time::Duration::from_secs(600);
+
+/// **Danger zone** (§10.10.7): purges a worker. Before anything is
+/// deleted, everything it sends is refused for good (results it held or
+/// spooled included), its certificate is revoked, its leases go back and
+/// its floor reports and settings are deleted. Then every torrent its
+/// records stored is deleted (your imports it completed too), and its
+/// Insights rows. With `"unattributed": true`, the remote torrents no
+/// worker is recorded for go too. It runs as a job (`/jobs`), with
+/// progress, pause and cancel, and needs the admin `"password"` every
+/// time (`428 confirm_required`, `401`): it can't be undone.
+///
+/// A purge that stops partway (cancelled, failed, or cut short by a
+/// restart) keeps what it did, and the worker stays refused and revoked;
+/// purging it again finishes it. One worker purge runs at a time
+/// (`409 purge_running`). Purged torrents stay in the have-filter, so
+/// they return only if rediscovered and fetched by another worker.
+#[utoipa::path(
+    operation_id = "purgeWorker",
+    post,
+    path = "/workers/{id}/purge",
+    tag = "workers",
+    params(("id" = u32, Path, description = "The worker's id.")),
+    request_body = WorkerPurgeRequest,
+    responses(
+        (status = 202, body = BackgroundJob),
+        (status = 401, description = "`bad_password`.", body = ErrorEnvelope),
+        (status = 404, description = "`unknown_worker`.", body = ErrorEnvelope),
+        (status = 403, description = "`cross_origin`.", body = ErrorEnvelope),
+        (status = 409, description = "`workers_off` or `purge_running`.", body = ErrorEnvelope),
+        (status = 415, description = "`unsupported_media_type`: not JSON.", body = ErrorEnvelope),
+        (status = 428, description = "`confirm_required`: no password.", body = ErrorEnvelope),
+        (status = 429, description = "`rate_limited` (password attempts) or `too_many_jobs`.", body = ErrorEnvelope),
+    )
+)]
+pub(crate) async fn purge_worker(
+    State(s): State<ApiState>,
+    Extension(jobs): Extension<Arc<Jobs>>,
+    ClientIp(ip): ClientIp,
+    handle: Handle,
+    headers: HeaderMap,
+    Path(id): Path<u32>,
+    extract::Json(body): extract::Json<WorkerPurgeRequest>,
+) -> ApiResult<(StatusCode, Json<BackgroundJob>)> {
+    same_origin_json(&headers)?;
+    let api = api(handle)?;
+    let id = worker_id(id)?;
+    auth::confirm_fresh_password(&s.auth, ip, body.password).await?;
+    // The job first, so a refusal (another purge, too many jobs) comes
+    // before anything is changed; a purge that can't begin is discarded.
+    let job = jobs.start_worker_purge(WorkerPurgeJob {
+        insights_rows_deleted: 0,
+        name: None,
+        stage: WorkerPurgeStage::Removing,
+        torrents_deleted: 0,
+        unattributed_deleted: 0,
+        worker: id,
+    })?;
+    let begun = match api.begin_purge(id).await {
+        Ok(b) => b,
+        Err(e) => {
+            jobs.discard(job.id());
+            return Err(e.into());
+        }
+    };
+    job.update_worker_purge(|p| p.iter_mut().for_each(|p| p.name = begun.name.clone()));
+    job.set_total(begun.torrents, body.unattributed);
+    let status = job.status();
+    tokio::spawn(run_worker_purge(
+        api,
+        s.insights.clone(),
+        job,
+        id,
+        body.unattributed,
+    ));
+    Ok((StatusCode::ACCEPTED, Json(status)))
+}
+
+/// `?unattributed=true` on the purge preview.
+#[derive(Debug, Default, serde::Deserialize, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
+pub(crate) struct PreviewQuery {
+    /// Also count the remote torrents no worker is recorded for: a read of
+    /// the whole store, so asked for only when wanted.
+    #[serde(default)]
+    pub unattributed: bool,
+}
+
+/// What purging a worker would delete if it ran now, for the dialog to
+/// show before you commit (§10.10.7). It changes nothing and needs no
+/// password: the password is asked once, by `POST /workers/{id}/purge`.
+#[utoipa::path(
+    operation_id = "previewWorkerPurge",
+    get,
+    path = "/workers/{id}/purge/preview",
+    tag = "workers",
+    params(("id" = u32, Path, description = "The worker's id."), PreviewQuery),
+    responses(
+        (status = 200, body = WorkerPurgePreview),
+        (status = 400, body = ErrorEnvelope, description = "`repeated_parameter` (a parameter sent more than once) or `bad_parameter` (`unattributed` isn't a boolean). Each names the parameter at fault in `field`."),
+        (status = 404, description = "`unknown_worker`.", body = ErrorEnvelope),
+        (status = 409, description = "`workers_off`.", body = ErrorEnvelope),
+    )
+)]
+pub(crate) async fn preview_worker_purge(
+    handle: Handle,
+    Path(id): Path<u32>,
+    Query(q): Query<PreviewQuery>,
+) -> ApiResult<Json<WorkerPurgePreview>> {
+    let api = api(handle)?;
+    Ok(Json(
+        api.purge_preview(worker_id(id)?, q.unattributed).await?,
+    ))
+}
+
+/// The worker purge job's worker. Every count it reports was committed.
+async fn run_worker_purge(
+    api: Arc<dyn WorkersApi>,
+    insights: Option<Arc<dyn InsightsSource>>,
+    job: Arc<Job>,
+    id: u32,
+    unattributed: bool,
+) {
+    let _finisher = Finisher(job.clone());
+    let stage = |job: &Job, stage| {
+        job.update_worker_purge(|p| p.iter_mut().for_each(|p| p.stage = stage));
+    };
+    let checkpoint = |job: Arc<Job>| async move {
+        match job.checkpoint(PURGE_PAUSE_LIMIT).await {
+            Ok(()) => Ok(true),
+            Err(Stop::Cancelled) => Ok(false),
+            Err(Stop::PauseExpired) => Err(WorkersError::Failed(
+                "the worker purge was paused too long".into(),
+            )),
+        }
+    };
+    let result = async {
+        loop {
+            if !checkpoint(job.clone()).await? {
+                return Ok(false);
+            }
+            let step = api.purge_step(id).await?;
+            job.add(step.deleted, 0);
+            job.update_worker_purge(|p| {
+                p.iter_mut()
+                    .for_each(|p| p.torrents_deleted += step.deleted);
+            });
+            if step.done {
+                break;
+            }
+        }
+        if unattributed {
+            stage(&job, WorkerPurgeStage::Unattributed);
+            let mut after = Some(0);
+            while let Some(from) = after {
+                if !checkpoint(job.clone()).await? {
+                    return Ok(false);
+                }
+                let step = api.purge_unattributed_step(from).await?;
+                after = step.next;
+                job.add(step.deleted, 0);
+                job.update_worker_purge(|p| {
+                    p.iter_mut()
+                        .for_each(|p| p.unattributed_deleted += step.deleted);
+                });
+            }
+        }
+        stage(&job, WorkerPurgeStage::Finishing);
+        let deleted = job
+            .status()
+            .worker_purge
+            .map_or(0, |p| p.torrents_deleted + p.unattributed_deleted);
+        let rows = api.finish_purge(id, deleted).await?;
+        // Insights caches sealed days' sums, the worker's among them.
+        if let Some(i) = &insights {
+            i.cache().forget_days_from(0);
+        }
+        job.update_worker_purge(|p| {
+            if let Some(p) = p {
+                p.insights_rows_deleted = rows;
+                p.stage = WorkerPurgeStage::Purged;
+            }
+        });
+        Ok::<_, WorkersError>(true)
+    }
+    .await;
+    match result {
+        Ok(true) => job.finish_done(),
+        Ok(false) => job.finish_cancelled(),
+        Err(e) => job.finish_failed(e.into()),
+    }
 }
 
 /// 422, as a body that doesn't fit the endpoint is (`bad_body`).
@@ -584,8 +954,14 @@ mod tests {
         let c = join_commands("https://nas:8091", "lsj1abc", "w1");
         assert!(c.cli.contains("--token-file -") && c.cli.contains("lsj1abc"));
         assert!(!c.cli.contains("--token "));
-        assert!(c.docker_run.contains("LODESTAR_TOKEN=lsj1abc"));
-        assert!(c.docker_run.contains("LODESTAR_JOIN=https://nas:8091"));
+        assert!(c.docker_run.contains("LODESTAR_TOKEN='lsj1abc'"));
+        assert!(c.docker_run.contains("LODESTAR_JOIN='https://nas:8091'"));
+        // An IPv6 address's brackets would be a shell glob unquoted.
+        let c = join_commands("https://[fd00::5]:8091", "lsj1abc", "w1");
+        for line in [&c.cli, &c.cli_read] {
+            assert!(line.contains("--join 'https://[fd00::5]:8091' "), "{line}");
+        }
+        assert!(c.cli_read.starts_with("( ") && c.cli_read.ends_with(" )"));
         assert!(c.compose.contains("LODESTAR_TOKEN: \"lsj1abc\""));
         assert!(!c.unraid.contains("lsj1") && !c.windows.contains("lsj1"));
     }
