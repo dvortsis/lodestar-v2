@@ -11199,7 +11199,7 @@
     }
   ],
   "slots": {
-    "updated": "2026-11-30T08:23Z",
+    "updated": "2026-11-30T08:44Z",
     "items": [
       {
         "slot": 1,
@@ -11223,13 +11223,13 @@
       },
       {
         "slot": 3,
-        "slice": "X-hidden-count-drawer-wrap",
+        "slice": "X-plugin-panic-status",
         "role": "build",
         "agent": "claude",
         "owner": "duet",
         "session": "session_01MMjhn8X1DEaR2Tmzu2bqJn",
-        "doing": "3c #1236 ready 1b3f14c5, in review; #1221 + #1231 wait on 3f",
-        "since": "2026-11-29T18:50Z"
+        "doing": "3q (widened with 3k b) step 0; #1236 merged; #1221 + #1231 wait on 3f",
+        "since": "2026-11-30T08:44Z"
       },
       {
         "slot": 4,
@@ -11429,8 +11429,8 @@
       "effect": "AWS stop = 90% of the lower of $130.56 and $133.72 = $117.50 of new AWS spend from 2026-11-23T00:31Z (r15 rule; conservative: spend since 00:31Z already counts against it). Replaces the interim $100 stop."
     }
   ],
-  "heartbeat": "2026-11-30T08:23Z",
-  "updated": "2026-11-30T08:23Z",
+  "heartbeat": "2026-11-30T08:44Z",
+  "updated": "2026-11-30T08:44Z",
   "pause": {
     "state": "resumed",
     "resumed_at": "2026-11-27T01:31Z",
