@@ -1082,15 +1082,11 @@ async fn forced_after(mut stopping: watch::Receiver<bool>, grace: Duration) {
 pub enum Stop {
     /// Every save worked, and the stop event was written last.
     Clean,
-    /// These saves failed (`app.stop_saves_failed`): no stop event was
+    /// These saves failed (`app.stop_saves_failed`, by their
+    /// [`lodestar_pipeline::stop_save`] names): no stop event was
     /// written, so the next start runs the unclean-stop repair.
     SavesFailed(Vec<&'static str>),
 }
-
-/// The hot-column snapshot, as `app.stop_saves_failed` names it.
-const HOT_SAVE: &str = "hot";
-/// The stop event itself, written last.
-const STOP_EVENT: &str = "stop_event";
 
 impl Handles {
     /// Stops every service in order: the blocklist refresher, the
@@ -1124,33 +1120,58 @@ impl Handles {
         if let Some(c) = self.companions {
             c.shutdown().await;
         }
-        let lodestar_pipeline::Stopped {
-            store,
-            mut failed,
-            queued,
-        } = pipeline?;
-        // A failed snapshot only costs a rebuild from SQLite at the next
-        // start; the indexer still gets to stop cleanly.
-        let store = save_hot_at_stop(store, self.hot, self.hot_dir, &mut failed).await;
-        if let Some(search) = self.search {
-            // After the writer, so the last batch gets indexed too. Other
-            // handles (requests still finishing) may hold it: stopping
-            // works through a shared one.
-            tokio::task::spawn_blocking(move || search.stop()).await??;
-        }
-        // After the indexer's last commit, which it then records.
-        let (stop, recorder) = self.insights;
-        let _ = stop.send(true);
-        let _ = recorder.await;
-        if let Some((stop, task)) = self.percolator {
-            // After the indexer, whose last commit it may still record.
-            let _ = stop.send(true);
-            let _ = task.await;
-        }
-        // Last: `stop_tests` hold the stop event to this place, after
-        // every save above.
-        Ok(finish_stop(store, failed, queued).await)
+        let tail = StopTail {
+            hot: self.hot,
+            hot_dir: self.hot_dir,
+            search: self.search,
+            insights: self.insights,
+            percolator: self.percolator,
+        };
+        stop_after_pipeline(pipeline?, tail).await
     }
+}
+
+/// What stops after the pipeline, in [`stop_after_pipeline`]'s order.
+struct StopTail {
+    hot: Arc<HotColumns>,
+    hot_dir: std::path::PathBuf,
+    search: Option<Arc<Serving>>,
+    insights: (watch::Sender<bool>, JoinHandle<()>),
+    percolator: Option<(watch::Sender<bool>, JoinHandle<()>)>,
+}
+
+/// The end of [`Handles::shutdown`], once the pipeline has stopped: the
+/// hot-column snapshot, the indexer, the insights recorder and the
+/// percolator, then the stop event, last ([`finish_stop`]). The stop
+/// tests run this same tail.
+async fn stop_after_pipeline(
+    stopped: lodestar_pipeline::Stopped,
+    tail: StopTail,
+) -> Result<Stop, BoxError> {
+    let lodestar_pipeline::Stopped {
+        store,
+        mut failed,
+        queued,
+    } = stopped;
+    // A failed snapshot only costs a rebuild from SQLite at the next
+    // start; the indexer still gets to stop cleanly.
+    let store = save_hot_at_stop(store, tail.hot, tail.hot_dir, &mut failed).await;
+    if let Some(search) = tail.search {
+        // After the writer, so the last batch gets indexed too. Other
+        // handles (requests still finishing) may hold it: stopping
+        // works through a shared one.
+        tokio::task::spawn_blocking(move || search.stop()).await??;
+    }
+    // After the indexer's last commit, which it then records.
+    let (stop, recorder) = tail.insights;
+    let _ = stop.send(true);
+    let _ = recorder.await;
+    if let Some((stop, task)) = tail.percolator {
+        // After the indexer, whose last commit it may still record.
+        let _ = stop.send(true);
+        let _ = task.await;
+    }
+    Ok(finish_stop(store, failed, queued).await)
 }
 
 /// Snapshots the hot columns through the writer's store, after the
@@ -1173,7 +1194,7 @@ async fn save_hot_at_stop(
         Ok((store, Err(e))) => (Some(store), lodestar_log::Error::new(&e)),
         Err(e) => (None, lodestar_log::Error::new(&e)),
     };
-    failed.push(HOT_SAVE);
+    failed.push(lodestar_pipeline::stop_save::HOT);
     lodestar_log::log_event!(crate::logging::events::APP_HOT_SAVE_FAILED, error = error);
     store
 }
@@ -1186,7 +1207,7 @@ async fn finish_stop(store: Option<Store>, mut failed: Vec<&'static str>, queued
     if let (true, Some(store)) = (failed.is_empty(), store)
         && !record_stop(store, queued).await
     {
-        failed.push(STOP_EVENT);
+        failed.push(lodestar_pipeline::stop_save::STOP_EVENT);
     }
     stop_outcome(failed)
 }
@@ -1756,7 +1777,7 @@ mod tests {
 mod stop_tests {
     use lodestar_metainfo::InfoHash;
     use lodestar_peer_wire::{FailureKind, Fetched};
-    use lodestar_pipeline::{PipelineConfig, Stopped, event};
+    use lodestar_pipeline::{PipelineConfig, event};
     use lodestar_sources::{BoxFuture, Fetcher};
     use lodestar_store::{Event, StoreConfig, WriteBatch};
 
@@ -1776,22 +1797,48 @@ mod stop_tests {
     }
 
     /// Starts a pipeline over the store at `db` (which records a start) and
-    /// stops it as `Handles::shutdown` does, with the hot columns saved
-    /// in `hot_dir`.
+    /// stops it as `Handles::shutdown` does: the pipeline, then the same
+    /// tail ([`stop_after_pipeline`]), with the hot columns saved in
+    /// `hot_dir`. The insights recorder and the percolator are stand-ins
+    /// that check, as they stop, that the stop event isn't written yet;
+    /// there is no indexer.
     async fn run_and_stop(db: &Path, hot_dir: std::path::PathBuf) -> Stop {
         let store = Store::open(db, StoreConfig::default()).unwrap();
         let pipeline =
             Pipeline::start_with(PipelineConfig::default(), store, vec![], Arc::new(NoFetch))
                 .await
                 .unwrap();
-        let Stopped {
-            store,
-            mut failed,
-            queued,
-        } = pipeline.stop().await.unwrap();
-        let store =
-            save_hot_at_stop(store, Arc::new(HotColumns::new()), hot_dir, &mut failed).await;
-        finish_stop(store, failed, queued).await
+        let stopped = pipeline.stop().await.unwrap();
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let tail = StopTail {
+            hot: Arc::new(HotColumns::new()),
+            hot_dir,
+            search: None,
+            insights: notes_the_newest_event(db, &seen),
+            percolator: Some(notes_the_newest_event(db, &seen)),
+        };
+        let stop = stop_after_pipeline(stopped, tail).await.unwrap();
+        // Both stopped before the stop event was written.
+        let start = Some(event::START);
+        assert_eq!(*seen.lock().unwrap(), [start, start]);
+        stop
+    }
+
+    /// A service that, once told to stop, notes the kind of the store's
+    /// newest start/stop event in `seen`.
+    fn notes_the_newest_event(
+        db: &Path,
+        seen: &Arc<std::sync::Mutex<Vec<Option<u32>>>>,
+    ) -> (watch::Sender<bool>, JoinHandle<()>) {
+        let (stop, mut stopping) = watch::channel(false);
+        let (db, seen) = (db.to_path_buf(), Arc::clone(seen));
+        let task = tokio::spawn(async move {
+            let _ = stopping.changed().await;
+            let store = Store::open_reader(&db, StoreConfig::default()).unwrap();
+            let newest = store.last_event(&[event::START, event::STOP]).unwrap();
+            seen.lock().unwrap().push(newest.map(|e| e.kind));
+        });
+        (stop, task)
     }
 
     fn events(db: &Path) -> Vec<u32> {
@@ -1832,7 +1879,10 @@ mod stop_tests {
         let blocker = dir.path().join("blocker");
         std::fs::write(&blocker, b"").unwrap();
         let stop = run_and_stop(&db, blocker.join("hot")).await;
-        assert_eq!(stop, Stop::SavesFailed(vec![HOT_SAVE]));
+        assert_eq!(
+            stop,
+            Stop::SavesFailed(vec![lodestar_pipeline::stop_save::HOT])
+        );
         // No stop event: the Insights timeline shows no "stopped" for it.
         let kinds = events(&db);
         assert_eq!(kinds.last(), Some(&event::START), "{kinds:?}");
@@ -1853,7 +1903,7 @@ mod stop_tests {
             Pipeline::start_with(PipelineConfig::default(), store, vec![], Arc::new(NoFetch))
                 .await
                 .unwrap();
-        let Stopped {
+        let lodestar_pipeline::Stopped {
             store,
             failed,
             queued,
@@ -1866,7 +1916,10 @@ mod stop_tests {
             .execute_batch("CREATE TEMP TABLE events (x INTEGER);")
             .unwrap();
         let stop = finish_stop(Some(store), failed, queued).await;
-        assert_eq!(stop, Stop::SavesFailed(vec![STOP_EVENT]));
+        assert_eq!(
+            stop,
+            Stop::SavesFailed(vec![lodestar_pipeline::stop_save::STOP_EVENT])
+        );
         assert_eq!(events(&db).last(), Some(&event::START));
         assert!(repairs(&db));
     }

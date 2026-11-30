@@ -1,6 +1,7 @@
 //! A source that fails at the stop makes the stop unclean, by its id: its
 //! state may not be saved (X-stop-clean-on-save-fail). One whose run had
-//! already ended before the stop has nothing left to save, and doesn't.
+//! already ended before the stop, with an error or a panic, has nothing
+//! left to save, and doesn't.
 
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -14,10 +15,12 @@ use lodestar_sources::{
 };
 use lodestar_store::{Store, StoreConfig};
 
-/// When it fails: as soon as it runs, or once asked to stop.
+/// When it fails: as soon as it runs (with an error or a panic), or once
+/// asked to stop.
 #[derive(Clone, Copy)]
 enum Fails {
     AtOnce,
+    Panics,
     AtStop,
     Never,
 }
@@ -55,8 +58,10 @@ impl SourcePlugin for Failing {
     fn run(&self, mut ctx: SourceCtx) -> BoxFuture<'_, Result<(), PluginError>> {
         let fails = self.fails;
         Box::pin(async move {
-            if let Fails::AtOnce = fails {
-                return Err(PluginError("bind failed".into()));
+            match fails {
+                Fails::AtOnce => return Err(PluginError("bind failed".into())),
+                Fails::Panics => panic!("a plugin bug"),
+                _ => {}
             }
             ctx.shutdown.requested().await;
             match fails {
@@ -94,6 +99,7 @@ async fn only_a_source_that_fails_at_the_stop_makes_it_unclean() {
     let store = Store::open(dir.path().join("t.db"), StoreConfig::default()).unwrap();
     let plugins = vec![
         failing("early", Fails::AtOnce),
+        failing("panicked", Fails::Panics),
         failing("late", Fails::AtStop),
         failing("fine", Fails::Never),
     ];
@@ -113,6 +119,8 @@ async fn only_a_source_that_fails_at_the_stop_makes_it_unclean() {
         matches!(state("early"), (false, Some(_)))
     })
     .await;
+    // A panic ends its run too, and reads as not running.
+    until("the panicked source ends", || !state("panicked").0).await;
     until("the others run", || state("late").0 && state("fine").0).await;
     let stopped = pipeline.stop().await.unwrap();
     assert_eq!(stopped.failed, ["late"]);
