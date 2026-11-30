@@ -465,6 +465,7 @@ placement:
   - X-healthz-store-writes
   - X-e2e-events-nudge
   - X-index-enospc-recover
+  - X-hot-columns-count
   - X-stop-source-timeout
   - X-diskfull-start-message
   - X-fuzz-cache-1105
