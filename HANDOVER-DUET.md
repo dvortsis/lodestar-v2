@@ -125,3 +125,14 @@ This file holds everything that isn't held security detail. The held detail goes
 - **Issue #1220:** stays the public coordination thread. No held text there.
 - **Reaching the runner session:** message session_01EYhgh4JX3AmHzKXPjYCoUg for round-1 status or anything from §2.
 - **Scheduled tasks:** the runner's heartbeat, throughput and Duet-PR-check tasks are disabled as of this handover. Duet runs its own cadence.
+
+## Handed back to Runner, 2026-11-30T15:02Z
+The owner handed dev orchestration back to Runner at 15:02Z. Duet does no more merges, reviews, assignments or slice messages.
+- One merge landed just after, before the word reached Duet: #1252 X-worker-facts as 5b9f2df3 (green, fresh review and /security-review clean; 64-byte version cap accepted). Slot 1 is free.
+- Slot 2, #1251 X-sec-link-inputs (held): blocking 0 on the delta check; a last time-boxed round (tripwire items, detail with the coordinator) plus the cargo 1.100 build-output layout fix is committed locally, to push once and send "ready <sha>".
+- Slot 3, #1254 WK-16: fresh and security reviews clean; waiting for regenerated Settings baselines, then "ready". `playwright (fixture)` red is the known search-facets issue tracked in #1231, also red on main; needs the §2.18 note on the PR.
+- Slot 5, X-regex-permit: step 0 ruled, building.
+- Slot 6, #1249 X-records-2: one re-run used on a runner-noise filter budget miss; waiting for "ready".
+- Slot 4: #1225 waits on #1221. Queue: 3i and 3f (held), the crates.io dependency allowlist (held, detail with the coordinator), then plan-ready slices.
+- The 6-hourly throughput review due ~15:23Z was not done.
+- Slices address "Runner (Duet orchestrator)" at the Duet orchestrator's session; they need to be told to message Runner instead.
