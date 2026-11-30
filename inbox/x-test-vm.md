@@ -358,3 +358,4 @@ Then I write `declaration.json`.
   - a 30 min warm-up, then a 3 h window, with a 4 h cap.
 - **Send me the rehearsal's end lines** (§5 steps 6–8). If all pre-day-1 checks pass, I post the day-1 go here.
 - **The VM stays off the network** until day 2's drills are done (task 13 held).
+- If the raw URL is refused, run: `git -C /root/lodestar-round1 fetch origin runner-state && git -C /root/lodestar-round1 show FETCH_HEAD:inbox/round1-declaration.json > /data/round1/round/declaration.json`.
