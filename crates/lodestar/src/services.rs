@@ -96,14 +96,37 @@ pub struct Handles {
     companion_wiring: Option<crate::companion_wiring::Wired>,
 }
 
+/// The data folder couldn't be created. The OS error stays its source,
+/// so a full disk is told apart from other failures
+/// (X-diskfull-folder-create); the text is unchanged.
+#[derive(Debug)]
+pub(crate) struct CreateDataDir {
+    pub(crate) path: std::path::PathBuf,
+    pub(crate) source: std::io::Error,
+}
+
+impl std::fmt::Display for CreateDataDir {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "creating {}: {}", self.path.display(), self.source)
+    }
+}
+
+impl std::error::Error for CreateDataDir {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.source)
+    }
+}
+
 impl Services {
     /// Opens the data directory and starts every service. The HTTP
     /// listener is bound but serves nothing until [`Services::run`].
     pub async fn start(config: &Config) -> Result<Services, BoxError> {
         // Owner-only: created so, or tightened when Lodestar's user owns
         // it; one it doesn't own is warned about, never changed (S8-01).
-        crate::data_dir::ensure(&config.data_dir)
-            .map_err(|e| format!("creating {}: {e}", config.data_dir.display()))?;
+        crate::data_dir::ensure(&config.data_dir).map_err(|source| CreateDataDir {
+            path: config.data_dir.clone(),
+            source,
+        })?;
         crate::data_dir::secure(&config.data_dir);
         // `/system`'s start time, whichever entry point runs this (B2c).
         system::Restart::global().started();
@@ -1586,6 +1609,37 @@ mod tests {
     use super::*;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
+
+    /// X-diskfull-folder-create: a data folder that can't be created fails
+    /// the start with `CreateDataDir`, the OS error kept as its source, so
+    /// `disk_full` can see a full disk; the text is as before. Here the
+    /// folder's parent is a file, so the create fails before anything
+    /// else starts.
+    #[tokio::test]
+    async fn a_data_folder_that_cant_be_created_keeps_its_os_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("a-file");
+        std::fs::write(&file, b"").unwrap();
+        let data_dir = file.join("data");
+        let config = Config {
+            data_dir: data_dir.clone(),
+            ..Config::default()
+        };
+        let Err(e) = Services::start(&config).await else {
+            panic!("a data folder under a file can't be created");
+        };
+        let create = e
+            .downcast_ref::<CreateDataDir>()
+            .expect("the error is CreateDataDir");
+        assert_eq!(create.path, data_dir);
+        let source = std::error::Error::source(create).expect("the OS error is kept");
+        assert!(source.downcast_ref::<std::io::Error>().is_some());
+        let text = e.to_string();
+        assert!(
+            text.starts_with(&format!("creating {}: ", data_dir.display())),
+            "{text}"
+        );
+    }
 
     /// Every reason the VPN guard gives reaches the status pill as itself,
     /// never the "down" fallback. The match is exhaustive, so a new
