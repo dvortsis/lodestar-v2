@@ -14,7 +14,8 @@ The workspace forbids `unsafe` (`[workspace.lints.rust] unsafe_code =
 - `fuzz/` (its own workspace) doesn't forbid `unsafe_code`, or its
   `[workspace]` table isn't empty;
 - a member or `fuzz/` has a proc-macro target (however it's declared),
-  or a target whose source isn't a checked `.rs` file;
+  a target whose source isn't a checked `.rs` file, or a package or
+  target on an edition before 2021;
 - a manifest patches or replaces dependencies, a lock file names a
   source other than crates.io, or the repo holds a compiled crate
   (`.rlib`, `.rmeta`);
@@ -29,8 +30,10 @@ The workspace forbids `unsafe` (`[workspace.lints.rust] unsafe_code =
   number), components, targets and a profile;
 - cargo runs (for `cargo metadata`) only once the checks above on the
   manifests, configs and toolchain files pass;
-- a scanned file starts with `#!` (after a byte order mark) not followed
-  by `[`;
+- a scanned file isn't UTF-8, or starts with `#!` (after a byte order
+  mark) not followed by `[` (files are read as rustc reads them: line
+  endings untouched, and the characters outside ASCII that rustc counts
+  as whitespace read as spaces);
 - a scanned file names `include` (the macro, or an identifier with that
   name) other than as a direct call (`include!`), or in a macro body or
   a macro call's arguments; or calls `include!` with anything but a
@@ -139,6 +142,7 @@ NOT_BUILT = {
 
 
 # Where a comment, literal or newline can start; everything else is skipped.
+RUST_SPACE = {c: " " for c in (0x85, 0x200E, 0x200F, 0x2028, 0x2029)}
 START = set("\n/\"'bcr")
 NEXT = re.compile(r"[\n/\"'bcr]")
 RAW_STRING = re.compile(r'(?:b|c)?r(#*)"')
@@ -343,7 +347,7 @@ def _attributes(code: str) -> list[tuple[int, int, bool]]:
                 if depth == 0:
                     break
             k += 1
-        spans.append((m.start(), k + 1, m.group(1) == "!"))
+        spans.append((m.start(), min(k + 1, len(code)), m.group(1) == "!"))
     return spans
 
 
@@ -379,8 +383,10 @@ def scan(src: str) -> dict:
     and of `unsafe` keywords with no `// SAFETY:` comment above."""
     if src.startswith("\ufeff"):
         src = " " + src[1:]  # rustc skips a byte order mark
+    # The characters outside ASCII that rustc reads as whitespace, as spaces.
+    src = src.translate(RUST_SPACE)
     # rustc drops a first line starting `#!` unless an attribute follows.
-    shebang = src.lstrip(" ").startswith("#!") and not re.match(r"\s*#!\s*\[", src)
+    shebang = src.lstrip(" ").startswith("#!") and not re.match(r" ?#![ \t\n\r\x0b\x0c]*\[", src)
     code, comment_lines, literal_lines = strip(src)
     starts = [0]
     for k, ch in enumerate(code):
@@ -886,6 +892,11 @@ def check_packages(root: Path, listed: dict, checked: set[Path]) -> tuple[set[st
                 continue
             if manifest == "Cargo.toml":
                 crates.add(rel)
+            editions = [pkg.get("edition")] + [t.get("edition") for t in pkg["targets"]]
+            if any(not str(e).isdigit() or int(e) < 2021 for e in editions):
+                findings.append(
+                    f"{rel}/Cargo.toml: every package and target uses edition 2021 or later. " + POLICY
+                )
             for target in pkg["targets"]:
                 kinds = set(target.get("kind", [])) | set(target.get("crate_types", []))
                 if "proc-macro" in kinds:
@@ -970,7 +981,11 @@ def check(root: Path) -> list[str]:
                     "checked; make its crate a member or list it in NOT_BUILT with why."
                 )
             continue
-        sites = scan((root / rel).read_text(encoding="utf-8"))
+        try:
+            sites = scan(_source(root / rel))
+        except UnicodeDecodeError:
+            findings.append(f"{rel}: not UTF-8, so rustc can't read it. " + POLICY)
+            continue
         if sites["shebang"]:
             findings.append(f"{rel}:1: a Rust file can't start with `#!` unless an attribute (`#![`) follows. " + POLICY)
         for no in sites["crate_level"]:
@@ -1061,12 +1076,17 @@ def _dep_files(text: str) -> tuple[list[str], list[str]]:
     return outputs, sources
 
 
+def _source(path: Path) -> str:
+    """A file's text as rustc reads it: UTF-8, line endings untouched."""
+    return path.read_bytes().decode("utf-8")
+
+
 def _no_sites(path: Path) -> bool:
     """Whether a data file a build read holds no `unsafe` and nothing
     naming `unsafe_code`, read as Rust (a file that isn't UTF-8 can't be
     Rust source)."""
     try:
-        text = path.read_text(encoding="utf-8")
+        text = _source(path)
     except (OSError, UnicodeDecodeError):
         return True
     sites = scan(text)

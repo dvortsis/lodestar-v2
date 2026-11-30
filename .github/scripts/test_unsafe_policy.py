@@ -211,7 +211,7 @@ dbg_macro = "warn"
 
 
 def package(name: str, lints: str = "[lints]\nworkspace = true\n") -> str:
-    return f'[package]\nname = "{name}"\nversion = "0.0.0"\n\n{lints}'
+    return f'[package]\nname = "{name}"\nversion = "0.0.0"\nedition = "2024"\n\n{lints}'
 
 
 def sites(count: int) -> str:
@@ -576,7 +576,8 @@ class Tree(unittest.TestCase):
                 self.assertFails("crates/a/src/lib.rs:1: a #[path] must be a plain string naming a checked .rs file")
 
     def test_a_shebang_line_fails_and_a_byte_order_mark_is_skipped(self):
-        for text in ['#!"\nfn f() {}\n', "#!/usr/bin/env run\nfn main() {}\n", '\ufeff#! x\nfn f() {}\n']:
+        for text in ['#!"\nfn f() {}\n', "#!/usr/bin/env run\nfn main() {}\n", '\ufeff#! x\nfn f() {}\n',
+                     "#!\u00a0[] x\nfn f() {}\n", "#!\u3000[]\nfn f() {}\n"]:
             with self.subTest(text):
                 write(self.root, "crates/a/src/lib.rs", text)
                 self.assertFails("crates/a/src/lib.rs:1: a Rust file can't start with `#!`")
@@ -584,6 +585,31 @@ class Tree(unittest.TestCase):
         self.assertEqual(self.findings(), [])
         write(self.root, "crates/a/src/lib.rs", "\ufeffunsafe fn f() {}\n")
         self.assertFails("crates/a/src/lib.rs: 1 `unsafe` keywords")
+        write(self.root, "crates/a/src/lib.rs", "#!\u200e[allow(dead_code)]\nfn f() {}\n")
+        self.assertEqual(self.findings(), [])
+
+    def test_rust_reads_line_endings_and_whitespace_as_rustc_does(self):
+        rel = "crates/a/src/lib.rs"
+        (self.root / rel).write_bytes(b"// note\r/*\nunsafe fn f() {}\n// */\n")
+        self.assertFails(f"{rel}: 1 `unsafe` keywords")
+        (self.root / rel).write_bytes(b"// note\r\nfn f() {}\r\n")
+        self.assertEqual(self.findings(), [])
+        write(self.root, "crates/a/src/x.txt", "")
+        write(self.root, rel, '#\u200e[path = "x.txt"]\nmod x;\n')
+        self.assertFails(f"{rel}:1: a #[path] must be a plain string naming a checked .rs file")
+        (self.root / rel).write_bytes(b"fn f() {}\xff\n")
+        self.assertFails(f"{rel}: not UTF-8")
+        write(self.root, rel, "#[allow(dead_code)\nfn f() {}\n")
+        self.findings()  # an unclosed attribute is read to the end of the file
+
+    def test_every_package_and_target_uses_edition_2021_or_later(self):
+        path = self.root / "crates/a/Cargo.toml"
+        for old, new in [('edition = "2024"', 'edition = "2018"'), ('edition = "2024"\n', ""),
+                         ('[lints]', '[lib]\nedition = "2015"\n\n[lints]')]:
+            with self.subTest(new):
+                clean_tree(self.root)
+                path.write_text(path.read_text().replace(old, new, 1))
+                self.assertFails("crates/a/Cargo.toml: every package and target uses edition 2021 or later")
 
     def test_the_include_macro_is_only_called_directly(self):
         forwarded = "`include` (the macro, or an identifier with that name) is named only as a direct call"
