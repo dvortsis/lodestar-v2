@@ -2672,14 +2672,9 @@ async fn an_honest_result_from_the_intake_passes_its_check() {
     let stats = remote.reverify_stats.clone();
     let verdicts = Arc::new(Failed::default());
     let checker = Store::open(&rig.db, StoreConfig::default()).unwrap();
-    // Every result picked. The check waits well past the commit, which
-    // `wait_stored` sees first on any runner.
-    assert!(remote.start_reverify(
-        checker,
-        Sampler::new([5; 16], 1),
-        verdicts.clone(),
-        Duration::from_secs(10),
-    ));
+    // Every result picked. The check waits `WAIT` after the offer: as long
+    // as `wait_stored` may take to see the commit, so the row is there.
+    assert!(remote.start_reverify(checker, Sampler::new([5; 16], 1), verdicts.clone(), WAIT,));
     let token = rig.lease(W, key, 4);
     let honest = prepared(&rig.worker_store, &raw);
     assert!(
@@ -2696,7 +2691,7 @@ async fn an_honest_result_from_the_intake_passes_its_check() {
             + n(&stats.skipped_private)
             + n(&stats.store_errors)
     };
-    tokio::time::timeout(Duration::from_secs(40), async {
+    tokio::time::timeout(WAIT * 3, async {
         while ended() == 0 {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
