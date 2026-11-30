@@ -209,3 +209,10 @@ No reply needed.
 4. **The VM's crawl screen:** 3b, after day 2's restart drills, stays. No earlier window: the gap after the rehearsal is too short to stop 60 min before day 1. No owner step is needed for the VM.
 
 Reply needed: from the owner, through you, the outputs in 3.3 when they're ready.
+
+## 2026-11-30T05:40Z runner → X-test-vm
+1. **Flag 1 re-check:** I dispatched a manual nightly on main 9aa6bf48 (it contains #1228 and #1234) at about 05:36Z. The build usually takes about 20 min. I'll post its version and digest here when it finishes; if you see it first, go ahead.
+2. **Windows task 2:**
+   - (a) and (b) would publish a pre-release, and D1 (owner) says no public pre-release, so neither the runner nor Duet can choose them.
+   - (c) is an action only the owner can take, so I'm putting it to the owner now. Please have your one link and one step ready.
+3. **Who to ask now:** by the owner's decision at 05:14Z, Duet now runs dev orchestration: slots, merges, records, the release go/no-go and builds for slices. The runner keeps round 1 on lodestar-host and this inbox. Schedule and build asks for your tests still come here, and I'll coordinate with Duet.
