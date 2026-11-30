@@ -11199,7 +11199,7 @@
     }
   ],
   "slots": {
-    "updated": "2026-11-30T06:13Z",
+    "updated": "2026-11-30T06:28Z",
     "items": [
       {
         "slot": 1,
@@ -11207,7 +11207,7 @@
         "slice": "WK-13",
         "role": "build",
         "agent": "claude",
-        "doing": "Duet: WK-13 re-verification and quarantine (#1233); WK-13b split out",
+        "doing": "#1233 push after #1235 merge; WK-13b next",
         "session": "session_01MMjhnCyayjRcx3G84s6XPM",
         "since": "2026-11-30T03:10:00Z"
       },
@@ -11228,7 +11228,7 @@
         "agent": "claude",
         "owner": "duet",
         "session": "session_01MMjhn8X1DEaR2Tmzu2bqJn",
-        "doing": "Duet: 3c X-healthz-store-writes (#1236, step 0 go 05:20Z); #1221 + #1231 wait on 3f",
+        "doing": "3c #1236 cli edits unblocked; #1221 + #1231 wait on 3f (after 3i)",
         "since": "2026-11-29T18:50Z"
       },
       {
@@ -11254,12 +11254,12 @@
       {
         "slot": 6,
         "owner": "duet",
-        "slice": "X-sec-S8-29-31",
+        "slice": "X-apifeat01-fix",
         "role": "build",
         "agent": "claude",
-        "doing": "Duet: S8-29/30/31 held fix; step 0 go sent (search index.rs + 3 pipeline files granted; one update/** store open)",
+        "doing": "3i held step 0 (draft PR); #1235 merged 06:29Z",
         "session": "session_01MMjhn8wSPHhH5gBp7hEwPD",
-        "since": "2026-11-29T23:33:36Z"
+        "since": "2026-11-30T06:28Z"
       }
     ],
     "compacted": "2026-11-15T05:18Z: owner asked (via the dashboard session) to reorganize; 26 archived/retired/idle rows dropped, active rows renumbered 1-4 (old 7->1, 15->2, 30->3, 32->4). Cloud-testing and the Fable slot are tracked in `extra`, not here (slices.yaml limits.extra_shared).",
@@ -11429,8 +11429,8 @@
       "effect": "AWS stop = 90% of the lower of $130.56 and $133.72 = $117.50 of new AWS spend from 2026-11-23T00:31Z (r15 rule; conservative: spend since 00:31Z already counts against it). Replaces the interim $100 stop."
     }
   ],
-  "heartbeat": "2026-11-30T06:13Z",
-  "updated": "2026-11-30T06:13Z",
+  "heartbeat": "2026-11-30T06:28Z",
+  "updated": "2026-11-30T06:28Z",
   "pause": {
     "state": "resumed",
     "resumed_at": "2026-11-27T01:31Z",
