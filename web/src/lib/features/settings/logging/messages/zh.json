@@ -368,7 +368,7 @@
 	"settings_logging_ev_app_import_progress_n": "导入进度",
 	"settings_logging_ev_app_import_progress_h": "导入的进度。",
 	"settings_logging_ev_app_stop_saves_failed_n": "关闭时保存失败",
-	"settings_logging_ev_app_stop_saves_failed_h": "Lodestar 停止时有数据未能保存。下次启动时会修复非正常停止可能丢失的内容。",
+	"settings_logging_ev_app_stop_saves_failed_h": "Lodestar 停止时有数据未能保存。下次启动时会重新统计最近 72 小时活动的洞察总数。",
 	"settings_logging_ev_app_stopped_cleanly_n": "正常停止",
 	"settings_logging_ev_app_stopped_cleanly_h": "Lodestar 已顺利完成关闭。",
 	"settings_logging_ev_cluster_listening_n": "集群端口已打开",
