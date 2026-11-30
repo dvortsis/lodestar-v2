@@ -11199,7 +11199,7 @@
     }
   ],
   "slots": {
-    "updated": "2026-11-30T13:16Z",
+    "updated": "2026-11-30T13:23Z",
     "items": [
       {
         "slot": 1,
@@ -11247,7 +11247,7 @@
         "slice": "X-diskfull-folder-create",
         "role": "build",
         "agent": "claude",
-        "doing": "3u step 0",
+        "doing": "3u #1250, CI running",
         "session": "session_01MMjhnDA8ynGKdRqxmxH9Zs",
         "since": "2026-11-30T12:34Z"
       },
@@ -11257,7 +11257,7 @@
         "slice": "X-records-2",
         "role": "build",
         "agent": "claude",
-        "doing": "records PR 2 (runner follow-ups)",
+        "doing": "records PR 2 #1249, CI running",
         "session": "session_01MMjhn8wSPHhH5gBp7hEwPD",
         "since": "2026-11-30T12:08Z"
       }
