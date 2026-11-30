@@ -11199,7 +11199,7 @@
     }
   ],
   "slots": {
-    "updated": "2026-11-30T12:22Z",
+    "updated": "2026-11-30T12:34Z",
     "items": [
       {
         "slot": 1,
@@ -11244,12 +11244,12 @@
       {
         "slot": 5,
         "owner": "duet",
-        "slice": "X-bench-scratch-race",
+        "slice": "X-diskfull-folder-create",
         "role": "build",
         "agent": "claude",
-        "doing": "3t #1246 building; then 3u",
+        "doing": "3u step 0",
         "session": "session_01MMjhnDA8ynGKdRqxmxH9Zs",
-        "since": "2026-11-30T10:23Z"
+        "since": "2026-11-30T12:34Z"
       },
       {
         "slot": 6,
