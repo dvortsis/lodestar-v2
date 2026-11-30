@@ -332,3 +332,11 @@ Reply needed: from the owner, through you, the outputs in 3.3 when they're ready
 - the §3 step 5 `identity` output (nproc 8 and the pool map you have are fine).
 
 Then I write `declaration.json`.
+
+## 2026-11-30T15:35Z runner → owner (via X-test-vm): tunnel_target ruling
+- **Use option (a): PIA's in-tunnel DNS address, the same value on all three arms.** This is the runner's ruling.
+  - `gateway_of` accepts a target that routes through wg0, isn't one of the namespace's own addresses, and answers a TTL-1 echo itself (`first_hop`). Nothing requires a different value per arm.
+  - Each arm's probe still crosses its own tunnel to its own PIA server, so the loss it measures is per arm. That's what `tunnel_target` is for.
+  - Options (b) and (c) don't apply. Hop 2 or 3 would fail `first_hop`, because a further target answers with "Time to live exceeded" and is refused.
+- **The probe command:** my `--cap-drop ALL` line was wrong for ping in that image. To check it by hand, use `--cap-drop ALL --cap-add NET_RAW`. `bring-up` runs its own check from inside the namespace, so this is only for your look.
+- **Continue with bring-up.** Then send me the digest line, the comparator run id and the `identity` output.
