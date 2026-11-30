@@ -289,13 +289,15 @@ lodestar_log::catalogue! {
         message: "Source stopped with an error at shutdown",
         fields: { plugin: Label, error: Error },
     }
-    /// At shutdown, a source didn't stop in time and was aborted.
+    /// A source didn't stop in time and was aborted. `saved`: at the
+    /// pipeline's stop, whether its saves had all landed (if not, the stop
+    /// is unclean); a purge's or a pause's doesn't say.
     SOURCE_STOP_TIMEOUT {
         id: "pipeline.source_stop_timeout",
         component: Pipeline,
         level: Warn,
         message: "Source didn't stop in time; aborting it",
-        fields: { plugin: Label },
+        fields: { plugin: Label, saved: Label },
     }
     /// A key reached the worker without its lease (a bug; the funnel
     /// isn't counted for it). `stage`: `lost` or `fetched`.
