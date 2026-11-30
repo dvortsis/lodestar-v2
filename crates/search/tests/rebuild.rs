@@ -1071,13 +1071,3 @@ fn a_build_resumed_with_other_generations_still_completes_its_walk() {
     assert_eq!(serving.index().num_files(), n as u64);
     serving.shutdown().unwrap();
 }
-
-// TEMPORARY (X-flake-rebuild-dirbytes-win): repeats the flaky test so the
-// Windows CI job proves the fix; removed before the PR is ready.
-#[cfg(windows)]
-#[test]
-fn temporary_repeat_the_v5_rebuild_test() {
-    for _ in 0..40 {
-        a_v5_index_serves_while_current_is_built_resumed_and_swapped_in();
-    }
-}
