@@ -11199,7 +11199,7 @@
     }
   ],
   "slots": {
-    "updated": "2026-11-30T10:20:40Z",
+    "updated": "2026-11-30T10:23:18Z",
     "items": [
       {
         "slot": 1,
@@ -11244,12 +11244,12 @@
       {
         "slot": 5,
         "owner": "duet",
-        "slice": "X-diskfull-start-message",
+        "slice": "X-bench-scratch-race",
         "role": "build",
         "agent": "claude",
-        "doing": "3l #1244 rerun of bench flake job; then 3t X-bench-scratch-race, 3u X-diskfull-folder-create",
+        "doing": "3t bench flake fix, step 0; then 3u",
         "session": "session_01MMjhnDA8ynGKdRqxmxH9Zs",
-        "since": "2026-11-30T08:49Z"
+        "since": "2026-11-30T10:23Z"
       },
       {
         "slot": 6,
@@ -11257,7 +11257,7 @@
         "slice": "X-index-enospc-recover",
         "role": "build",
         "agent": "claude",
-        "doing": "3r #1241 green-pending CI on 925ec451, runner review running; 3i parked for held detail",
+        "doing": "3r #1241 reviewed clean, waits on ci-ok (queued); 3i parked for held detail",
         "session": "session_01MMjhn8wSPHhH5gBp7hEwPD",
         "since": "2026-11-30T06:52Z"
       }
