@@ -915,6 +915,123 @@ fn revoked_and_not_newer_overlays_dont_run() {
     assert_eq!(r.stop(), 0);
 }
 
+/// Rewrites `version`'s staged manifest in format `format`, signed by
+/// `key`.
+fn restage_format(env: &Env, version: &str, format: u64, key: &lodestar_update::testing::TestKey) {
+    let dir = env.bin(version);
+    let text = std::fs::read(dir.join("manifest.json")).unwrap();
+    let mut manifest: Value = serde_json::from_slice(&text).unwrap();
+    manifest["format"] = json!(format);
+    let body = bytes(&manifest);
+    std::fs::write(dir.join("manifest.json"), &body).unwrap();
+    std::fs::write(dir.join("manifest.json.minisig"), key.sign(&body)).unwrap();
+}
+
+/// The store one schema past what this build reads.
+fn store_past_this_build(env: &Env) {
+    let conn = lodestar_store::rusqlite::Connection::open(env.db()).unwrap();
+    conn.execute(
+        "INSERT INTO schema_migrations (version, applied_at) VALUES (?1, 0)",
+        [lodestar_store::latest_schema_version() + 1],
+    )
+    .unwrap();
+}
+
+/// An overlay in a manifest format newer than this build reads is
+/// kept in place, and the image runs while the store is one it reads.
+#[test]
+fn an_overlay_in_a_newer_format_is_kept_and_the_image_runs() {
+    let env = Env::new();
+    env.stage(NEW, None, now() + 86_400);
+    restage_format(&env, NEW, 2, &env.trust.release);
+    env.activate(NEW, false);
+    let mut r = env.start(&env.overrides(json!({})));
+    r.wait_until("the image didn't start", LONG, || env.healthy());
+    let log = r.log();
+    assert!(log.contains("needs a newer build"), "{log}");
+    assert_eq!(r.stop(), 0);
+    assert!(env.bin(NEW).join("lodestar").exists(), "kept");
+    assert!(!env.bin(&format!("{NEW}.bad")).exists());
+    assert_eq!(env.json("active").unwrap()["version"], NEW);
+}
+
+/// With such an overlay and a store past what this build reads, nothing
+/// starts: no attempt is charged, nothing is rolled back or restored, the
+/// overlay stays and the store is untouched.
+#[test]
+fn a_store_this_build_cant_read_starts_nothing() {
+    let env = Env::new();
+    env.stage(NEW, None, now() + 86_400);
+    restage_format(&env, NEW, 2, &env.trust.release);
+    env.activate(NEW, true);
+    env.migrated_by(NEW);
+    store_past_this_build(&env);
+    let before = std::fs::read(env.db()).unwrap();
+    let (code, log) = env.run_to_exit(&env.overrides(json!({})), LONG);
+    assert_ne!(code, 0, "{log}");
+    assert!(log.contains("starting nothing"), "{log}");
+    assert!(!env.healthy());
+    assert_eq!(
+        std::fs::read(env.db()).unwrap(),
+        before,
+        "the store is untouched"
+    );
+    assert_eq!(marker(&env.db()), "second");
+    assert!(!env.bin("rollback.json").exists(), "no rollback began");
+    assert_eq!(attempts(&env), 0, "no attempt charged");
+    assert!(env.bin(NEW).join("lodestar").exists(), "kept");
+    assert!(!env.bin(&format!("{NEW}.bad")).exists());
+    assert_eq!(env.json("active").unwrap()["version"], NEW);
+}
+
+/// An overlay that fails verification, with a store past what this build
+/// reads, starts nothing too: it isn't set aside, no attempt is charged
+/// and nothing is rolled back or restored.
+#[test]
+fn a_bad_overlay_over_a_store_this_build_cant_read_starts_nothing() {
+    let env = Env::new();
+    env.stage(NEW, Some(b"#!/bin/sh\nexit 0\n"), now() + 86_400);
+    std::fs::write(env.bin(NEW).join("lodestar"), b"#!/bin/sh\nexit 9\n").unwrap();
+    env.activate(NEW, true);
+    env.migrated_by(NEW);
+    store_past_this_build(&env);
+    let before = std::fs::read(env.db()).unwrap();
+    let (code, log) = env.run_to_exit(&env.overrides(json!({})), LONG);
+    assert_ne!(code, 0, "{log}");
+    assert!(log.contains("failed verification"), "{log}");
+    assert!(log.contains("starting nothing"), "{log}");
+    assert!(!env.healthy());
+    assert_eq!(
+        std::fs::read(env.db()).unwrap(),
+        before,
+        "the store is untouched"
+    );
+    assert_eq!(marker(&env.db()), "second");
+    assert!(!env.bin("rollback.json").exists(), "no rollback began");
+    assert_eq!(attempts(&env), 0, "no attempt charged");
+    assert!(env.bin(NEW).join("lodestar").exists(), "kept");
+    assert!(!env.bin(&format!("{NEW}.bad")).exists());
+    assert_eq!(env.json("active").unwrap()["version"], NEW);
+}
+
+/// A newer format counts only from a manifest whose signature verifies:
+/// one that doesn't is set aside as any other.
+#[test]
+fn a_newer_format_needs_a_valid_signature() {
+    let env = Env::new();
+    env.stage(NEW, None, now() + 86_400);
+    let sig = std::fs::read(env.bin(NEW).join("manifest.json.minisig")).unwrap();
+    restage_format(&env, NEW, 2, &env.trust.release);
+    std::fs::write(env.bin(NEW).join("manifest.json.minisig"), sig).unwrap();
+    env.activate(NEW, false);
+    let mut r = env.start(&env.overrides(json!({})));
+    r.wait_until("the image didn't start", LONG, || env.healthy());
+    let log = r.log();
+    assert!(log.contains("failed verification"), "{log}");
+    assert_eq!(r.stop(), 0);
+    assert!(env.bin(&format!("{NEW}.bad")).exists(), "set aside");
+}
+
 /// A grandchild left behind is reparented to the supervisor and reaped.
 /// Linux only: the supervisor is a subreaper there, and nowhere else.
 #[cfg(target_os = "linux")]
@@ -1084,6 +1201,45 @@ fn a_revoked_running_overlay_switches_to_a_version_above_the_image() {
     });
     assert_eq!(env.json("active").unwrap()["previous"], "image");
     assert_eq!(r.stop(), 0);
+}
+
+/// A switch to a target whose signer the stored trust state revokes is
+/// refused whatever runs: the image, or an overlay signed by the current
+/// key. Nothing is recorded.
+#[test]
+fn a_switch_to_a_target_signed_by_a_revoked_key_is_refused() {
+    // On the image.
+    let env = Env::new();
+    env.stage(NEW, None, now() + 86_400);
+    revoke_new_signer(&env);
+    let o = env.overrides(json!({"fault": format!("child:switch={NEW}@{IMAGE}")}));
+    let mut r = env.start(&o);
+    r.wait_for_log(
+        "no refusal",
+        "signed by a key the trust state revokes",
+        LONG,
+    );
+    assert!(!env.bin("active").exists());
+    assert!(!env.bin("pending").exists());
+    r.stop();
+
+    // On an overlay signed by the current key.
+    let env = Env::new();
+    std::fs::create_dir_all(env.data().join("bin")).unwrap();
+    let (k5, statements) = revoke_new_signer(&env);
+    env.stage_by(NEW, None, now() + 86_400, &k5, statements);
+    env.stage("1.0.0", None, now() + 86_400);
+    env.activate(NEW, false);
+    let o = env.overrides(json!({"fault": format!("child:switch=1.0.0@{NEW}")}));
+    let mut r = env.start(&o);
+    r.wait_for_log(
+        "no refusal",
+        "signed by a key the trust state revokes",
+        LONG,
+    );
+    assert_eq!(env.json("active").unwrap()["version"], NEW);
+    assert!(!env.bin("pending").exists());
+    r.stop();
 }
 
 /// The supervisor's start flags a running overlay whose signer is

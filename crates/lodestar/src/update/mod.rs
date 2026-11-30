@@ -53,6 +53,8 @@ pub mod probation;
 pub mod restore_scrub;
 #[cfg(unix)]
 pub mod rollback_cache;
+// The way update traffic leaves: Unix and Windows.
+pub mod route;
 #[cfg(unix)]
 pub mod supervisor;
 #[cfg(unix)]
@@ -190,9 +192,7 @@ pub fn start(
     {
         use self::windows::check as win;
         let _ = busy;
-        let Ok(fetch) = check::Guarded::new() else {
-            return unavailable(lodestar_api::updates::UpdatesUnavailable::Network);
-        };
+        let Reach { fetch, download } = reach(config);
         let ctx = win::Context {
             data_dir: config.data_dir.clone(),
             running: lodestar_update::semver::Version::parse(&version)
@@ -213,6 +213,7 @@ pub fn start(
             settings.subscribe(),
             events.clone(),
             std::sync::Arc::new(fetch),
+            download,
         );
         let (stop, stopped) = tokio::sync::watch::channel(false);
         let task = notifier.spawn(stopped);
@@ -231,9 +232,10 @@ pub fn start(
     }
     #[cfg(unix)]
     {
-        let (Ok(fetch), Ok(source)) = (check::Guarded::new(), download::Guarded::new()) else {
-            return unavailable(lodestar_api::updates::UpdatesUnavailable::Network);
-        };
+        let Reach {
+            fetch,
+            download: source,
+        } = reach(config);
         let child = probation::current();
         let hint = child.and_then(|c| c.hint.as_ref());
         let running = child
@@ -280,11 +282,42 @@ pub fn start(
     }
 }
 
+/// How the updater reaches the release server, through the update route
+/// the configuration sets (§12.2): the signed check, and the download (the
+/// Linux engine's, the Windows installer's).
+struct Reach {
+    fetch: check::Guarded,
+    download: download::Guarded,
+}
+
+fn reach(config: &crate::config::Config) -> Reach {
+    let route = route::UpdateRoute::from_config(config.dht.crawl_interface());
+    Reach {
+        fetch: check::Guarded::new(route.clone()),
+        download: download::Guarded::new(route),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use lodestar_update::Channel;
 
     use super::*;
+
+    /// A configured crawl interface is the route of the check and of the
+    /// download; with none, both take the system's.
+    #[test]
+    fn the_configured_interface_is_the_updaters_route() {
+        let mut config = crate::config::Config::default();
+        config.dht.interface = Some("wg0".into());
+        let set = reach(&config);
+        assert_eq!(format!("{:?}", set.fetch.route()), r#"Interface("wg0")"#);
+        assert_eq!(format!("{:?}", set.download.route()), r#"Interface("wg0")"#);
+        config.dht.interface = None;
+        let none = reach(&config);
+        assert!(none.fetch.route().is_direct());
+        assert!(none.download.route().is_direct());
+    }
 
     /// A stable build is listed by Stable and Beta, a beta or nightly
     /// build by its own channel, a development build by none; only there

@@ -478,6 +478,7 @@ impl Notifier {
         settings: watch::Receiver<Updates>,
         hub: Arc<EventHub>,
         fetch: Arc<dyn Fetch>,
+        download: crate::update::download::Guarded,
     ) -> Notifier {
         let (tz, name, _) = crate::update::window::local_zone();
         let publish: Publish = Arc::new(move |e| {
@@ -493,7 +494,7 @@ impl Notifier {
                 clock: Box::new(crate::unix_now),
                 keys: Box::new(crate::update::built_root),
                 fault: Box::new(|_| Ok(())),
-                installer: installer(),
+                installer: installer(download),
                 portable: portable(),
             },
         )
@@ -1548,14 +1549,14 @@ impl Notifier {
     }
 }
 
-/// The MSI's download and helper start, on Windows.
+/// The MSI's download (through `download`) and helper start, on Windows.
 #[cfg(windows)]
-fn installer() -> Option<super::msi::Installer> {
-    super::msi::Installer::system()
+fn installer(download: crate::update::download::Guarded) -> Option<super::msi::Installer> {
+    Some(super::msi::Installer::system(download))
 }
 
 #[cfg(not(windows))]
-fn installer() -> Option<super::msi::Installer> {
+fn installer(_download: crate::update::download::Guarded) -> Option<super::msi::Installer> {
     None
 }
 
@@ -1721,6 +1722,29 @@ mod tests {
 
     use super::*;
     use crate::update::check::tests::Fake;
+
+    /// The MSI's download takes the route the installer is given: an
+    /// interface route, even with the interface up, refuses the download
+    /// on Windows before anything goes out.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn the_installer_downloads_through_its_route() {
+        use lodestar_network_policy::iface::{Interface, Link};
+        let iface = Interface::parse("wg0").unwrap();
+        let route = crate::update::route::UpdateRoute::interface(iface, |_| {
+            Ok(Link {
+                index: Some(7),
+                addrs: vec![std::net::IpAddr::V4(std::net::Ipv4Addr::new(10, 2, 0, 2))],
+            })
+        });
+        let download = crate::update::download::Guarded::new(route);
+        let installer = installer(download).expect("an installer on Windows");
+        let url = reqwest::Url::parse(STABLE).unwrap();
+        assert_eq!(
+            installer.source.open(&url).await.err(),
+            Some(crate::update::check::CheckError::RouteDown)
+        );
+    }
 
     const NOW: i64 = 1_800_000_000;
     const STABLE: &str =

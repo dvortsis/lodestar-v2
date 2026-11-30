@@ -418,14 +418,14 @@ pub struct Installer {
 }
 
 impl Installer {
-    /// The real one: the guarded download client, and `schtasks /Run`.
+    /// The real one: the guarded download client (through the update
+    /// route), and `schtasks /Run`.
     #[cfg(windows)]
-    pub fn system() -> Option<Installer> {
-        let source = crate::update::download::Guarded::new().ok()?;
-        Some(Installer {
-            source: std::sync::Arc::new(source),
+    pub fn system(download: crate::update::download::Guarded) -> Installer {
+        Installer {
+            source: std::sync::Arc::new(download),
             start: Box::new(start_task),
-        })
+        }
     }
 }
 
