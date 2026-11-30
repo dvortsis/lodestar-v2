@@ -1,0 +1,15 @@
+# X-stop-source-timeout decisions
+
+Step 0 draft, waiting for the runner's go. Queue item 3k, from X-test-vm's drills (nightly c17e61ce, 2026-11-30): with no network, a normal stop takes 19.6–19.7 s and logs `pipeline.source_stop_timeout`, 3 times out of 3.
+
+- **Cause (read from the code; the drill logs weren't to hand).** The DHT is the only source enabled by default (`crates/pipeline/src/dht.rs`). Its node's actor (`crates/dht/src/node/actor.rs` `run`) looks up the four default bootstrap names (`DEFAULT_BOOTSTRAP`) one after another, each with a 5 s timeout, before its event loop starts watching for the stop. Online, each lookup takes milliseconds. With no network but a resolver address still configured, each one waits its full 5 s, so for up to 20 s after a start the node can't see a stop. `Node::shutdown` waits for the actor, the DHT plugin overruns `PLUGIN_STOP_TIMEOUT` (15 s), and the pipeline aborts it, logs `pipeline.source_stop_timeout` and counts the stop unclean. The DHT state isn't saved, and the next start runs the repair.
+- **Why 19.6 s.** 15 s is the plugin budget. The rest is `RUNTIME_GRACE` (5 s, `main.rs`): `tokio::net::lookup_host` runs `getaddrinfo` on tokio's blocking pool, which can't be cancelled, and the runtime's shutdown waits up to the grace for that thread. That a lookup is in flight at the stop matches the three drills, which stop soon after a start; the fast stops (after indexing, on a full disk) had network.
+- **Plan.**
+  1. The actor's start races the lookups against the stop. A stop during them skips the event loop and ends the way it does today (the permits, the ledger, `finish`'s save), so the stop is prompt and counts as clean.
+  2. Each lookup runs on a plain thread of its own, with its answer sent back on a oneshot, in place of tokio's blocking pool, so a lookup the system resolver is still waiting on can't hold the exit for the grace. The process exit ends that thread.
+  3. Optional: the four lookups run at once, not one after another, so an offline start waits at most 5 s for its bootstrap, not 20 s. The addresses keep their order.
+- **Files to own.** `crates/dht/src/node/actor.rs` (`run`, `resolve` and a test module) and this file.
+- **Test plan.** `run` takes its lookup as a parameter (the real one by default). A test in `actor.rs` gives it a lookup that never answers, starts the actor on loopback sockets with a state file in a temp dir, sends the stop and waits for `run` to end, with a 10 s deadline and no fixed sleeps. It also checks that the state file was saved. A second test checks that with lookups that answer, the bootstrap addresses come out in the same order as today. Neither is a load test.
+- **For the runner.**
+  1. Do you want step 3 (lookups at once)?
+  2. An offline run that heard nobody saves a routing table with no nodes, which replaces the saved nodes. From `state()`, only nodes that answered are saved, so this happens today too, after the lookups. Should this slice keep the saved nodes in that case, or leave it to another slice?
