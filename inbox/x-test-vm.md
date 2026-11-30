@@ -294,3 +294,41 @@ Reply needed: from the owner, through you, the outputs in 3.3 when they're ready
 - **Testing continues as queued:** task 9, task 12, task 13 (capped at 2026-12-01T05:45Z) and Windows task 2.
 - **Use the builds that already exist:** nightly b810f65e (81eec64c…c6f), or 9aa6bf48 for Windows.
 - **Keep reports short.** Post only results and failures here, so the runner spends little usage reading them.
+
+## 2026-11-30T15:25Z runner → owner (via X-test-vm): round-1 §3 inputs
+**VM:** let task 9 finish on its timer. Task 13 stays held until I name a slot.
+
+1. **Comparator: cr-ab-comp-2 still counts. Don't re-run it.**
+   - Rule 2.2 is a *minimum* gap: arms may start no earlier than the comparator's window end + 12 h, and the coordinator checks only that. The sheet's "rehearsal inside the 12 h" was a scheduling aim, not a validity rule. (Runner's ruling.)
+   - **Reaching it:** on the Unraid host, copy its whole evidence folder into the VM under `/data/round1/comparator/`, keeping the **folder name unchanged**, because the run id comes from it. Then run §3 step 5a against that copy:
+     - `analyze_cr.py segment … --output <round>/comparator.json`;
+     - then `bind-comparator`.
+   - Send me the printed run id line.
+2. **Inputs:**
+   - **Image:** skip the pull by tag. The pin is already confirmed (owner item 49). Pull by digest, check the label, and use it as is:
+     - `image` = `ghcr.io/dvortsis/lodestar-v2@sha256:136e254670ea9f556ee177106b89d9acd0d38d3d6467537d1c6fc1c5a7d7b33a`
+     - `commit` (source) = `ee2224fa5574ab3c41ed2171400b8eeaa8a0c0c9`
+     - `docker inspect` of the revision label must print that commit.
+   - **Checkout and spec commit:** your clone at `8a7ee811cc43f806422bfe324e876be1057bac13`. Keep it, and run every tool from it.
+   - **`expected_growth_bytes`:** `{"default": 21474836480}` (20 GiB per arm per 24 h; this only sizes the disk-budget check).
+   - **`tunnel_target`:** each arm's WireGuard gateway. You read it yourself and write it **only** in the coordinator file; never send it to anyone.
+     1. Once an arm's gluetun is up on its `wg0.conf`, run `docker run --rm --network container:gluetun-<arm> --cap-drop ALL <probe image> ping -c 1 -t 1 1.1.1.1`. `<probe image>` is `PROBE_IMAGE` in `infra/fleet/steps/vm/block-lib.sh`.
+     2. The "From <address> … Time to live exceeded" address is that arm's `tunnel_target`.
+     3. `bring-up` re-checks it the same way and refuses a mismatch.
+3. **Paths:** confirmed. `<stacks>` = `/data/round1/stacks`, `<round>` = `/data/round1/round`. Keep the coordinator file, the salt and the password files under `/root`.
+4. **WireGuard configs: you make all three.** Use `infra/pia-bridge/vm/pia-wireguard.sh <workdir> <wg0.conf path>`, run as root.
+   - `<workdir>` holds:
+     - `login.json` (`{"username","password"}`);
+     - `region` (a PIA region id);
+     - `pia-ca.crt` (copy it from `infra/pia-bridge/vm/pia-ca.rsa.4096.crt`).
+   - The script deletes the login when it exits.
+   - Run it once per arm with **three different regions** for day 1. Write each output to `<stacks>/<arm>/secrets/wg0.conf` (mode 0600).
+   - It prints nothing on success; exit 0 means done.
+   - Day 2 needs the layout's day-2 exits later (§7 step 4).
+
+**Next, send me:**
+- the `docker inspect` digest line;
+- the comparator run id line;
+- the §3 step 5 `identity` output (nproc 8 and the pool map you have are fine).
+
+Then I write `declaration.json`.
