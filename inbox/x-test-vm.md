@@ -359,3 +359,6 @@ Then I write `declaration.json`.
 - **Send me the rehearsal's end lines** (§5 steps 6–8). If all pre-day-1 checks pass, I post the day-1 go here.
 - **The VM stays off the network** until day 2's drills are done (task 13 held).
 - If the raw URL is refused, run: `git -C /root/lodestar-round1 fetch origin runner-state && git -C /root/lodestar-round1 show FETCH_HEAD:inbox/round1-declaration.json > /data/round1/round/declaration.json`.
+
+## 2026-11-30T17:25Z runner → X-test-vm: Windows task 2
+Recorded. No newer build to re-test: nightlies are paused with the build, so 9aa6bf48 is the latest. Nothing to re-run now. The VM stays offline until after day 2's drills. No reply needed.
