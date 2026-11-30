@@ -68,10 +68,12 @@ const FOLLOW_EVERY: Duration = Duration::from_millis(100);
 /// failed.
 const RETRY_EVERY: Duration = Duration::from_secs(5);
 
-/// How long after a purge begins its finish waits for what the worker
-/// sent before it to settle: the writer commits a batch within its
+/// How long after a purge revokes the worker its finish waits for what the
+/// worker sent before to settle: the writer commits a batch within its
 /// `batch_wait` (250 ms) and flushes held counts every `flush_every`
-/// (5 s), so three flushes' worth with room for a busy writer.
+/// (5 s), so three flushes' worth with room for a busy writer. Measured
+/// on the monotonic clock from the revoke, so a wall-clock step can't
+/// stretch or skip it.
 pub const PURGE_SETTLE: Duration = Duration::from_secs(15);
 
 /// Each worker's saved settings: `workers.prefs.<id>`.
@@ -218,8 +220,13 @@ pub struct Workers {
     /// recorded for, whose reads scan `torrents` (WK-12's note): opened
     /// when first needed, so the settings rows never wait on one.
     unattributed: Arc<Mutex<Option<Store>>>,
-    /// [`PURGE_SETTLE`], in seconds; tests shorten it.
+    /// [`PURGE_SETTLE`], in milliseconds; tests shorten it.
     settle: std::sync::atomic::AtomicU64,
+    /// When each purge begun in this process revoked its worker, on the
+    /// monotonic clock: its finish settles from there. Every finish
+    /// follows a begin in the same process (a purge cut short is begun
+    /// again), so a missing entry only settles from now.
+    revoked: Mutex<BTreeMap<WorkerId, std::time::Instant>>,
     saved: Mutex<BTreeMap<WorkerId, Saved>>,
     /// Floor-budget pauses whose save failed: applied like saved ones, and
     /// saved again by the follower (at most every [`RETRY_EVERY`]) until
@@ -313,7 +320,8 @@ impl Workers {
             store: Arc::new(Mutex::new(store)),
             standing,
             unattributed: Arc::new(Mutex::new(None)),
-            settle: std::sync::atomic::AtomicU64::new(PURGE_SETTLE.as_secs()),
+            settle: std::sync::atomic::AtomicU64::new(PURGE_SETTLE.as_millis() as u64),
+            revoked: Mutex::new(BTreeMap::new()),
             saved: Mutex::new(saved),
             unsaved: Mutex::new(BTreeSet::new()),
             held: Mutex::new(held),
@@ -941,6 +949,14 @@ impl Workers {
         let server = self.server()?;
         server.pause(w);
         let (_, leases) = server.revoke_worker(w).await.map_err(failed)?;
+        lock(&self.revoked).insert(w, std::time::Instant::now());
+        // Logged before anything else can fail: it's refused and revoked,
+        // so an admin can see a purge that never finished.
+        lodestar_log::log_event!(
+            events::WORKERS_PURGE_STARTED,
+            worker = lodestar_log::Count(u64::from(w.0)),
+            leases = lodestar_log::Count(leases as u64)
+        );
         let cluster = self.cluster.clone();
         let _ = tokio::task::spawn_blocking(move || cluster.revoke_floor_reports(w)).await;
         self.placement.forget(w);
@@ -953,12 +969,6 @@ impl Workers {
             .blocking(move |store, _| store.worker_torrents(w.0))
             .await?
             .torrents;
-        lodestar_log::log_event!(
-            events::WORKERS_PURGE_STARTED,
-            worker = lodestar_log::Count(u64::from(w.0)),
-            leases = lodestar_log::Count(leases as u64),
-            torrents = lodestar_log::Count(torrents)
-        );
         Ok(PurgeBegun { name, torrents })
     }
 
@@ -998,22 +1008,21 @@ impl Workers {
     /// purge was saved can still reach the store: results already past
     /// the writer's lease check, and counts held in memory until the
     /// writer's next flush. So it waits until [`PURGE_SETTLE`] after the
-    /// purge began, then deletes any of its torrents committed since the
-    /// steps, then its Insights rows, and logs it.
+    /// purge revoked the worker (never longer than that from now), then
+    /// deletes any of its torrents committed since the steps, then its
+    /// Insights rows, and logs it.
     async fn finish_purge_now(
         &self,
         w: WorkerId,
         deleted: u64,
     ) -> Result<PurgeFinished, WorkersError> {
-        let Some(began) = self.standing.get(w).purged_at else {
+        if self.standing.get(w).purged_at.is_none() {
             return Err(WorkersError::UnknownWorker);
-        };
-        let settle = self.settle.load(std::sync::atomic::Ordering::Relaxed);
-        let settled = began.saturating_add(i64::try_from(settle).unwrap_or(i64::MAX));
-        let wait = settled.saturating_sub(unix_now());
-        if wait > 0 {
-            tokio::time::sleep(Duration::from_secs(wait as u64)).await;
         }
+        let settle = Duration::from_millis(self.settle.load(std::sync::atomic::Ordering::Relaxed));
+        let revoked = lock(&self.revoked).get(&w).copied();
+        let settled = revoked.unwrap_or_else(std::time::Instant::now) + settle;
+        tokio::time::sleep_until(settled.into()).await;
         let mut torrents = 0;
         loop {
             let step = self.purge_step_now(w).await?;
@@ -1025,6 +1034,7 @@ impl Workers {
         let insights_rows = self
             .blocking(move |store, _| store.purge_worker_rollups(w.0))
             .await?;
+        lock(&self.revoked).remove(&w);
         lodestar_log::log_event!(
             events::WORKERS_PURGED,
             worker = lodestar_log::Count(u64::from(w.0)),
@@ -2186,6 +2196,46 @@ mod tests {
     /// replayed after the restart commits nothing. The pipeline's half,
     /// that the sink commits nothing for a worker its standing refuses,
     /// is `a_refused_workers_replay_is_refused_whatever_the_epoch`.
+    /// Commits what a worker's late batch leaves: one torrent it's recorded
+    /// for, and one of its Insights rows.
+    fn late_commit(store: &mut Store, w: WorkerId) {
+        use lodestar_store::{Counter, PreparedTorrent, WriteBatch};
+        let name = "Late.Result";
+        let mut raw = b"d6:lengthi5e4:name".to_vec();
+        raw.extend(format!("{}:{name}", name.len()).bytes());
+        raw.extend(b"12:piece lengthi16384e6:pieces20:");
+        raw.extend([0u8; 20]);
+        raw.push(b'e');
+        let info = lodestar_metainfo::Info::parse(&raw).unwrap();
+        let prepared = store.preparer().prepare(&info, None).unwrap();
+        let now = unix_now();
+        let source = store.register_source("dht", "1", now).unwrap();
+        let torrent = PreparedTorrent {
+            torrent: &prepared,
+            discovered_at: now,
+            metadata_at: now,
+            extra_flags: lodestar_store::flags::REMOTE_UNVERIFIED,
+            source,
+            verified: true,
+        };
+        let counter = Counter {
+            hour: now.div_euclid(3600),
+            metric: lodestar_pipeline::metric::BY_WORKER,
+            dim: w.0,
+            key: 0,
+            value: 1,
+        };
+        store
+            .write(&WriteBatch {
+                prepared: &[torrent],
+                prepared_by: &[w.0],
+                counters: &[counter],
+                ..WriteBatch::default()
+            })
+            .unwrap();
+        assert_eq!(store.worker_torrents(w.0).unwrap().torrents, 1);
+    }
+
     #[tokio::test]
     async fn a_purge_revokes_and_its_refusal_outlives_a_restart() {
         use lodestar_pipeline::remote::Standing as _;
@@ -2234,18 +2284,40 @@ mod tests {
         assert!(standing.refuses_late(w) && standing.last_purge(w).is_some());
         let step = c.workers.purge_step(w.0).await.unwrap();
         assert_eq!((step.deleted, step.done), (0, true));
-        // The finish waits for what the worker sent before to settle.
-        c.workers
-            .settle
-            .store(2, std::sync::atomic::Ordering::Relaxed);
-        let start = Instant::now();
+        // What it sent before can still land after the steps: a result
+        // already past the writer's lease check, and its held counts.
+        let mut store =
+            Store::open(dir.path().join("lodestar.db"), StoreConfig::default()).unwrap();
+        late_commit(&mut store, w);
+        drop(store);
+        // The finish settles from the revoke, then sweeps and deletes them.
+        let settle = Duration::from_millis(1500);
+        c.workers.settle.store(
+            settle.as_millis() as u64,
+            std::sync::atomic::Ordering::Relaxed,
+        );
+        let revoked = lock(&c.workers.revoked)[&w];
         assert_eq!(
             c.workers.finish_purge(w.0, 0).await.unwrap(),
-            PurgeFinished::default()
+            PurgeFinished {
+                torrents: 1,
+                insights_rows: 1
+            }
         );
-        assert!(start.elapsed() >= Duration::from_secs(1), "it settled");
+        assert!(revoked.elapsed() >= settle, "it settled");
+        assert!(lock(&c.workers.revoked).get(&w).is_none());
         // Its settings row went as a revoke's does; its standing row stays.
         let store = Store::open(dir.path().join("lodestar.db"), StoreConfig::default()).unwrap();
+        assert_eq!(store.worker_torrents(w.0).unwrap().torrents, 0);
+        let rollups: i64 = store
+            .connection()
+            .query_row(
+                "SELECT count(*) FROM rollup_hour WHERE dim = ?1",
+                [i64::from(w.0)],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(rollups, 0, "its Insights rows went");
         assert!(
             store
                 .settings_with_prefix(PREFS_PREFIX)

@@ -1408,7 +1408,7 @@ lodestar_log::catalogue! {
         component: Workers,
         level: Warn,
         message: "A worker's purge started; it is refused and revoked",
-        fields: { worker: Label, leases: Label, torrents: Label },
+        fields: { worker: Label, leases: Label },
     }
     /// A purge-by-worker finished: the torrents its records wrote are
     /// deleted (`torrents`: by this run; a purge started over counts only
