@@ -47,6 +47,7 @@ use lodestar_api::dto::workers::{
 use lodestar_api::ops::BoxFuture;
 use lodestar_api::workers::{
     NewToken, PurgeBegun, PurgeFinished, PurgeStep, UnattributedStep, WorkersApi, WorkersError,
+    display_name_valid,
 };
 use lodestar_cluster::assign::{Budget, Intensity};
 use lodestar_cluster::placement::{DhtPin, WorkerSettings};
@@ -81,6 +82,15 @@ pub const PREFS_PREFIX: &str = "workers.prefs.";
 
 fn prefs_key(worker: WorkerId) -> String {
     format!("{PREFS_PREFIX}{}", worker.0)
+}
+
+/// Each worker's display name, as plain text: `workers.label.<id>`. A row
+/// of its own, so the prefs row's format (v1, which refuses unknown
+/// fields) stays readable by older builds.
+pub const LABEL_PREFIX: &str = "workers.label.";
+
+fn label_key(worker: WorkerId) -> String {
+    format!("{LABEL_PREFIX}{}", worker.0)
 }
 
 /// One worker's saved settings, as its row holds them (JSON, version 1).
@@ -228,6 +238,8 @@ pub struct Workers {
     /// again), so a missing entry only settles from now.
     revoked: Mutex<BTreeMap<WorkerId, std::time::Instant>>,
     saved: Mutex<BTreeMap<WorkerId, Saved>>,
+    /// Display names, as their rows hold them.
+    labels: Mutex<BTreeMap<WorkerId, String>>,
     /// Floor-budget pauses whose save failed: applied like saved ones, and
     /// saved again by the follower (at most every [`RETRY_EVERY`]) until
     /// they land. An admin's resume or revoke ends them.
@@ -316,6 +328,16 @@ impl Workers {
                 held.insert(w);
             }
         }
+        // A row that isn't a valid name (edited by hand, say) is left
+        // alone and not shown.
+        let labels = store
+            .settings_with_prefix(LABEL_PREFIX)?
+            .into_iter()
+            .filter_map(|(key, text)| {
+                let id = key.strip_prefix(LABEL_PREFIX)?.parse::<u32>().ok()?;
+                (id != 0 && display_name_valid(&text)).then_some((WorkerId(id), text))
+            })
+            .collect();
         let standing = cluster.standing().clone();
         let workers = Arc::new_cyclic(|me| Workers {
             me: me.clone(),
@@ -327,6 +349,7 @@ impl Workers {
             settle: std::sync::atomic::AtomicU64::new(PURGE_SETTLE.as_millis() as u64),
             revoked: Mutex::new(BTreeMap::new()),
             saved: Mutex::new(saved),
+            labels: Mutex::new(labels),
             unsaved: Mutex::new(BTreeSet::new()),
             held: Mutex::new(held),
             retried: Mutex::new(None),
@@ -486,14 +509,35 @@ impl Workers {
 
     /// Writes (or with `None`, deletes) a worker's row.
     async fn persist(&self, w: WorkerId, s: Option<Saved>) -> Result<(), WorkersError> {
+        self.persist_with(w, s, None).await
+    }
+
+    /// Writes a worker's row and, with `label`, its display name's row
+    /// (`Some(None)` deletes it), in one transaction. Deleting the row
+    /// (`None`, a revoke or purge) deletes the display name's too.
+    async fn persist_with(
+        &self,
+        w: WorkerId,
+        s: Option<Saved>,
+        label: Option<Option<String>>,
+    ) -> Result<(), WorkersError> {
         let store = self.store.clone();
-        let key = prefs_key(w);
+        let (key, label_key) = (prefs_key(w), label_key(w));
         tokio::task::spawn_blocking(move || {
             let mut store = lock(&store);
-            match s {
-                Some(s) => store.update_settings_text(&[(&key, &s.text())], &[]),
-                None => store.update_settings_text(&[], &[&key]),
+            let text = s.map(|s| s.text());
+            let mut set: Vec<(&str, &str)> = Vec::new();
+            let mut remove: Vec<&str> = Vec::new();
+            match &text {
+                Some(text) => set.push((&key, text)),
+                None => remove.extend([key.as_str(), label_key.as_str()]),
             }
+            match (&text, &label) {
+                (Some(_), Some(Some(name))) => set.push((&label_key, name)),
+                (Some(_), Some(None)) => remove.push(&label_key),
+                _ => {}
+            }
+            store.update_settings_text(&set, &remove)
         })
         .await
         .map_err(failed)?
@@ -559,12 +603,16 @@ impl Workers {
             },
             claimed: live.map(|s| s.stats.claimed),
             clock_offset_ms: live.map(|s| s.offset_ms),
+            connected_since: st
+                .and_then(|s| s.connected_since_ms)
+                .map(|ms| ms.div_euclid(1000)),
             clock_skewed: st.is_some_and(|s| s.skewed),
             cpu_permille: live.map(|s| s.stats.cpu_permille),
             dht: match s.pin() {
                 DhtPin::Auto => PinDto::Auto,
                 DhtPin::Off => PinDto::Off,
             },
+            display_name: lock(&self.labels).get(&w).cloned(),
             external_ips: st
                 .map(|s| s.external_ips.iter().map(ToString::to_string).collect())
                 .unwrap_or_default(),
@@ -595,6 +643,7 @@ impl Workers {
                 Some(s) if s.connected => StatusDto::Online,
                 _ => StatusDto::Offline,
             },
+            version: st.and_then(|s| s.version.clone()),
         }
     }
 
@@ -764,6 +813,7 @@ impl Workers {
         let _ = tokio::task::spawn_blocking(move || cluster.revoke_floor_reports(w)).await;
         self.placement.forget(w);
         lock(&self.saved).remove(&w);
+        lock(&self.labels).remove(&w);
         lock(&self.unsaved).remove(&w);
         lock(&self.held).remove(&w);
         // The revocation stands either way. A row left behind only gives
@@ -800,8 +850,18 @@ impl Workers {
         // The row first, as `set_paused` does. The planner was changed
         // above (it says whether there's room); a failed write is a 500
         // and the plan is corrected by the next PATCH or restart.
-        self.persist(w, Some(s)).await?;
+        self.persist_with(w, Some(s), patch.display_name.clone())
+            .await?;
         lock(&self.saved).insert(w, s);
+        match patch.display_name {
+            Some(Some(name)) => {
+                lock(&self.labels).insert(w, name);
+            }
+            Some(None) => {
+                lock(&self.labels).remove(&w);
+            }
+            None => {}
+        }
         lock(&self.held).remove(&w);
         lock(&self.unsaved).remove(&w);
         self.one(&server, w).await
@@ -1003,9 +1063,11 @@ impl Workers {
         let _ = tokio::task::spawn_blocking(move || cluster.revoke_floor_reports(w)).await;
         self.placement.forget(w);
         lock(&self.saved).remove(&w);
+        lock(&self.labels).remove(&w);
         lock(&self.unsaved).remove(&w);
         lock(&self.held).remove(&w);
-        // Its settings go as a revoke's do; its standing stays, refusing it.
+        // Its settings and display name go as a revoke's do; its standing
+        // stays, refusing it.
         let _ = self.persist(w, None).await;
         let torrents = self
             .blocking(move |store, _| store.worker_torrents(w.0))
@@ -1269,6 +1331,8 @@ mod tests {
     use crate::config;
 
     const DEADLINE: Duration = Duration::from_secs(20);
+    /// The app version the test workers report.
+    const TEST_VERSION: &str = "1.2.3-test.4";
 
     /// Polls `what` until it holds; fails with what it last saw.
     async fn until<T: std::fmt::Debug, F: std::future::Future<Output = (bool, T)>>(
@@ -1375,6 +1439,7 @@ mod tests {
             };
             let config = WorkerConfig {
                 auto_heartbeat: false,
+                version: Some(TEST_VERSION.to_string()),
                 ..WorkerConfig::default()
             };
             let hello = Hello::new(creds.worker().0, caps);
@@ -1840,6 +1905,7 @@ mod tests {
             dht: Some(PinDto::Off),
             intensity: Some(WorkerIntensity::Low),
             pool_cap: Some(1234),
+            display_name: None,
         };
         let after = c.workers.update(w.0, patch.clone()).await.unwrap();
         assert_eq!((after.pool_cap, after.dht), (1234, PinDto::Off));
@@ -1875,6 +1941,84 @@ mod tests {
         let a = c.workers.placement().assignment(w).expect("planned");
         assert_eq!((a.pool_cap, a.dht), (1234, None));
         assert_eq!(a.budget.up_kbps, 1000);
+        c.stop().await;
+    }
+
+    /// A display name has its own row: saved, shown beside the joined
+    /// name, kept by a `PATCH` that leaves it out, removed by `null`, read
+    /// back after a restart (a row that isn't a valid name is not shown),
+    /// and deleted with the prefs row by a revoke.
+    #[tokio::test]
+    async fn a_display_name_is_saved_shown_cleared_and_revoked() {
+        let dir = tempfile::tempdir().unwrap();
+        let rows = |prefix: &str| {
+            Store::open(dir.path().join("lodestar.db"), StoreConfig::default())
+                .unwrap()
+                .settings_with_prefix(prefix)
+                .unwrap()
+        };
+        let c = coordinator(dir.path(), true).await;
+        let (creds, _) = c.join("w1").await;
+        let w = creds.worker();
+        let s = c.connect(&creds).await;
+        let online = c.wait_status(w, StatusDto::Online).await;
+        assert!(online.connected_since.is_some());
+        assert_eq!(online.display_name, None);
+        let named = |name: Option<&str>| WorkerPatch {
+            display_name: Some(name.map(str::to_string)),
+            ..WorkerPatch::default()
+        };
+        let after = c
+            .workers
+            .update(w.0, named(Some("Garage NAS")))
+            .await
+            .unwrap();
+        assert_eq!(after.display_name.as_deref(), Some("Garage NAS"));
+        assert_eq!(after.name.as_deref(), Some("w1"), "the joined name stays");
+        assert_eq!(after.id, w.0);
+        let after = c.workers.update(w.0, WorkerPatch::default()).await.unwrap();
+        assert_eq!(after.display_name.as_deref(), Some("Garage NAS"), "kept");
+        assert_eq!(
+            rows(LABEL_PREFIX),
+            vec![(label_key(w), "Garage NAS".to_string())]
+        );
+        // The version the worker reports stays while it's offline, and
+        // `connected_since` goes.
+        let version = Some(TEST_VERSION.to_string());
+        until("the worker's version", || {
+            let (c, version) = (&c, &version);
+            async move {
+                let s = c.status(w).await;
+                (s.as_ref().is_some_and(|s| &s.version == version), s)
+            }
+        })
+        .await;
+        drop(s);
+        let offline = c.wait_status(w, StatusDto::Offline).await;
+        assert_eq!(offline.connected_since, None);
+        assert_eq!(offline.version, version);
+        c.stop().await;
+
+        let c = coordinator(dir.path(), true).await;
+        let back = c.status(w).await.expect("known by its certificate");
+        assert_eq!(back.display_name.as_deref(), Some("Garage NAS"));
+        let after = c.workers.update(w.0, named(None)).await.unwrap();
+        assert_eq!(after.display_name, None);
+        assert!(rows(LABEL_PREFIX).is_empty());
+        c.stop().await;
+
+        // A row edited by hand into something that isn't a name.
+        Store::open(dir.path().join("lodestar.db"), StoreConfig::default())
+            .unwrap()
+            .update_settings_text(&[(&label_key(w), "two\nlines")], &[])
+            .unwrap();
+        let c = coordinator(dir.path(), true).await;
+        assert_eq!(c.status(w).await.unwrap().display_name, None);
+        c.workers.update(w.0, named(Some("Attic"))).await.unwrap();
+        assert_eq!(rows(PREFS_PREFIX).len(), 1);
+        c.workers.revoke(w.0).await.unwrap();
+        assert!(rows(PREFS_PREFIX).is_empty());
+        assert!(rows(LABEL_PREFIX).is_empty());
         c.stop().await;
     }
 
@@ -2021,6 +2165,7 @@ mod tests {
             dht: None,
             intensity: Some(WorkerIntensity::Low),
             pool_cap: None,
+            display_name: None,
         };
         c.workers.update(w.0, patch).await.unwrap();
         assert!(c.workers.saved(w).paused);
@@ -2553,7 +2698,25 @@ mod tests {
             );
         }
         drop(store);
+        // Closing the port stops the checks, and a server opened with the
+        // verdicts already set starts them again (#1243's follow-ups).
+        let h = c.cluster.handle();
+        h.set_allowed(false);
+        let r = remote.clone();
+        until("stopped with the port", || {
+            let r = r.clone();
+            async move { (!r.reverifying(), ()) }
+        })
+        .await;
+        h.set_allowed(true);
+        let r = remote.clone();
+        until("re-verifying on the new server", || {
+            let r = r.clone();
+            async move { (r.reverifying(), ()) }
+        })
+        .await;
         c.stop().await;
+        assert!(!remote.reverifying(), "no checks outlive the cluster");
         pipeline.shutdown().await.unwrap();
     }
 

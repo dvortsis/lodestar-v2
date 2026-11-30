@@ -28206,8 +28206,10 @@
           "claimed",
           "clock_offset_ms",
           "clock_skewed",
+          "connected_since",
           "cpu_permille",
           "dht",
+          "display_name",
           "external_ips",
           "fetched",
           "id",
@@ -28221,7 +28223,8 @@
           "rss_mb",
           "quarantine",
           "spool_bytes",
-          "status"
+          "status",
+          "version"
         ],
         "properties": {
           "budget": {
@@ -28248,6 +28251,14 @@
             "type": "boolean",
             "description": "More than 60 s off (§19.3): fix NTP on the worker."
           },
+          "connected_since": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Unix seconds when its current session started; null while it\nisn't connected."
+          },
           "cpu_permille": {
             "type": [
               "integer",
@@ -28259,6 +28270,13 @@
           },
           "dht": {
             "$ref": "#/components/schemas/DhtPin"
+          },
+          "display_name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The name the admin gave it here (`PATCH`), shown in place of\n`name`; null when none is set. `name` and `id` don't change."
           },
           "external_ips": {
             "type": "array",
@@ -28356,6 +28374,13 @@
           },
           "status": {
             "$ref": "#/components/schemas/WorkerStatus"
+          },
+          "version": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The app version the worker reported when it connected, kept while\nit's offline; its own word. Null for a worker that hasn't reported\none (a build older than 0.5.0's protocol minor 2)."
           }
         }
       },
@@ -28446,6 +28471,13 @@
           },
           "dht": {
             "$ref": "#/components/schemas/DhtPin"
+          },
+          "display_name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The name shown for it here, trimmed: 1–64 characters on one line,\nwith no control or invisible formatting characters. `null` or `\"\"`\nremoves it."
           },
           "intensity": {
             "$ref": "#/components/schemas/WorkerIntensity"

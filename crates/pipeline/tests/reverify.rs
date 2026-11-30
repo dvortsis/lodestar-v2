@@ -558,3 +558,57 @@ async fn a_stop_ends_the_checks_before_any_fetch() {
     );
     assert_ne!(rig.flags(id) & flags::REMOTE_UNVERIFIED, 0);
 }
+
+/// A fetch that never ends, counting its calls.
+#[derive(Default)]
+struct Hangs(AtomicU64);
+
+impl Refetch for Hangs {
+    fn refetch(&self, _: InfoHash) -> BoxFuture<'static, Option<Vec<u8>>> {
+        self.0.fetch_add(1, Ordering::Relaxed);
+        Box::pin(std::future::pending())
+    }
+}
+
+/// A stop during a fetch ends it: the check gives no verdict, counts
+/// nothing and leaves the row as it was.
+#[tokio::test]
+async fn a_stop_during_a_fetch_ends_it() {
+    let mut rig = Rig::new();
+    let (p, files) = prepared(&rig.store, &info_bytes("hangs", false));
+    let id = rig.commit_remote(&p, 7);
+    let sampler = Arc::new(Sampler::new(KEY, 1));
+    let stats = Arc::new(ReverifyStats::default());
+    let refetch = Arc::new(Hangs::default());
+    let verdicts = Arc::new(Recorded::default());
+    let (offers, queue) = Offers::channel(sampler.clone(), stats.clone());
+    offers.offer(p.info_hash, WorkerId(7), &p, &files, false);
+    let task = Reverifier {
+        sampler,
+        refetch: refetch.clone(),
+        verdicts: verdicts.clone(),
+        floor: Arc::new(|_: &[[u8; 20]]| false),
+        store: rig.reader(),
+        stats: stats.clone(),
+        settle: Duration::ZERO,
+    };
+    let run = tokio::spawn(task.run(queue));
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while refetch.0.load(Ordering::Relaxed) == 0 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the fetch starts");
+    offers.stop();
+    tokio::time::timeout(Duration::from_secs(10), run)
+        .await
+        .expect("a stop ends the fetch")
+        .unwrap();
+    assert!(verdicts.0.lock().unwrap().is_empty());
+    assert_eq!(
+        n(&stats.passed) + n(&stats.unverifiable) + n(&stats.failed),
+        0
+    );
+    assert_ne!(rig.flags(id) & flags::REMOTE_UNVERIFIED, 0);
+}
