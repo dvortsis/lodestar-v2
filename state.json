@@ -11199,7 +11199,7 @@
     }
   ],
   "slots": {
-    "updated": "2026-11-30T05:20:00Z",
+    "updated": "2026-11-30T05:30:00Z",
     "items": [
       {
         "slot": 1,
@@ -11244,12 +11244,12 @@
       {
         "slot": 5,
         "owner": "duet",
-        "slice": "X-stop-clean-polish",
+        "slice": null,
         "role": "build",
         "agent": "claude",
-        "doing": "Duet: 3p stop-clean polish from #1228's review",
+        "doing": "freed by X-stop-clean-polish (#1234 merged); Duet refills",
         "session": "session_01MMjhnDA8ynGKdRqxmxH9Zs",
-        "since": "2026-11-30T02:48:03Z"
+        "status": "idle"
       },
       {
         "slot": 6,

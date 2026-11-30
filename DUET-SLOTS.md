@@ -47,6 +47,7 @@ Duet runs all six build slots, and the runner runs none.
 | 2 | 2026-11-30T04:00:44Z | (Duet refills) | | freed by X-sec-S5-02-04 (#1229 merged). Next by the queue order: 3i X-apifeat01-fix waits for #1235; take 3j X-sec-S8-42 (held, CI) or 3k. |
 | 5 | 2026-11-30T02:46:04Z | (Duet refills) | | freed by X-stop-clean-on-save-fail (#1228 merged). Next: 3o X-flake-rebuild-dirbytes-win, then 3h WK-13. |
 | 3 | 2026-11-30T05:20:00Z | (slot keeps its work) | | 3o X-flake-rebuild-dirbytes-win merged (#1232). Slot 3 still holds #1221 and #1231, which wait on the held 3f fix. |
+| 5 | 2026-11-30T05:30:00Z | (Duet refills) | | freed by X-stop-clean-polish (#1234 merged). Next: 3f X-filter03-leftovers waits for #1235; take 3k (drill flags) or the next queue item. Add a queue item 3q X-plugin-panic-status: a panicked plugin's status shows no last_error (from #1234's review, polish). |
 
 ## Runner's slots (history: from 2026-11-29T18:25Z the runner runs none)
 1. X-wk12-rail-full, starting right after WK-12 (#1190) merges. Then WK-13, which waits for it.
