@@ -23,13 +23,15 @@ use std::pin::Pin as BoxPin;
 use std::sync::Arc;
 use std::time::Duration;
 
-use lodestar_integrations::net::{GuardedClient, NetPolicy};
+use lodestar_log::log_event;
 use lodestar_update::{Pin, Sha256};
 use reqwest::Url;
 use sha2::Digest;
 
 use super::check::{self, CheckError, MAX_HOPS, hop_allowed};
 use super::layout::Bin;
+use super::log_events::UPDATE_INSTALL_FAILED;
+use super::route::UpdateRoute;
 
 type BoxFuture<'a, T> = BoxPin<Box<dyn Future<Output = T> + Send + 'a>>;
 
@@ -298,16 +300,16 @@ fn create_part(path: &Path) -> io::Result<File> {
 }
 
 /// The real source: the check's client (public addresses only), with no
-/// whole-response timeout of its own; [`OVERALL`] bounds the download.
+/// whole-response timeout of its own; [`OVERALL`] bounds the download. A
+/// client per request through the update route ([`UpdateRoute`]), read
+/// then.
 pub struct Guarded {
-    client: GuardedClient,
+    route: UpdateRoute,
 }
 
 impl Guarded {
-    pub fn new() -> Result<Guarded, CheckError> {
-        let client = GuardedClient::new(NetPolicy::notification(false), OVERALL)
-            .map_err(CheckError::from)?;
-        Ok(Guarded { client })
+    pub fn new(route: UpdateRoute) -> Guarded {
+        Guarded { route }
     }
 }
 
@@ -328,7 +330,12 @@ impl Chunks for Body {
 impl Source for Guarded {
     fn open<'a>(&'a self, url: &'a Url) -> BoxFuture<'a, Result<Opened, CheckError>> {
         Box::pin(async move {
-            let resp = self.client.send(check::request(url)).await?;
+            let client = self.route.client(OVERALL).inspect_err(|e| {
+                if *e == CheckError::RouteDown {
+                    log_event!(UPDATE_INSTALL_FAILED, error = "route_down");
+                }
+            })?;
+            let resp = client.send(check::request(url)).await?;
             let status = resp.status().as_u16();
             let location = resp
                 .headers()
@@ -349,6 +356,7 @@ pub mod tests {
     use std::collections::HashMap;
     use std::sync::Mutex;
 
+    use lodestar_integrations::net::{GuardedClient, NetPolicy};
     use lodestar_update::semver::Version;
 
     use super::*;
@@ -400,7 +408,7 @@ pub mod tests {
                     let client =
                         GuardedClient::new(NetPolicy::download_client(), Duration::from_secs(30))
                             .map_err(CheckError::from)?;
-                    Guarded { client }.open(&to).await
+                    Guarded::new(UpdateRoute::fixed(client)).open(&to).await
                 });
             }
             let route = self.routes.lock().unwrap().get(url.as_str()).cloned();
@@ -503,6 +511,25 @@ pub mod tests {
 
     fn binary() -> Vec<u8> {
         (0..4500u32).map(|i| (i % 251) as u8).collect()
+    }
+
+    /// With the update route down, a download's request doesn't go out:
+    /// it's refused before any client exists, and nothing is written.
+    #[tokio::test]
+    async fn a_down_route_refuses_the_download() {
+        let data = tempfile::tempdir().unwrap();
+        let bin = Bin::open(data.path()).unwrap();
+        let iface = lodestar_network_policy::iface::Interface::parse("wg0").unwrap();
+        let route = UpdateRoute::interface(iface, |_| {
+            Err(lodestar_network_policy::iface::Down::Missing)
+        });
+        let got = download(&Guarded::new(route), &bin, &pin(&binary()), &mut |_| {}).await;
+        assert_eq!(got, Err(DownloadError::Fetch(CheckError::RouteDown)));
+        assert_eq!(
+            DownloadError::Fetch(CheckError::RouteDown).code(),
+            "network"
+        );
+        assert!(!part_path(&bin, &pin(&binary())).exists());
     }
 
     #[tokio::test]

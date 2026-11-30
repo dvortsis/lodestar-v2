@@ -478,6 +478,7 @@ impl Notifier {
         settings: watch::Receiver<Updates>,
         hub: Arc<EventHub>,
         fetch: Arc<dyn Fetch>,
+        route: crate::update::route::UpdateRoute,
     ) -> Notifier {
         let (tz, name, _) = crate::update::window::local_zone();
         let publish: Publish = Arc::new(move |e| {
@@ -493,7 +494,7 @@ impl Notifier {
                 clock: Box::new(crate::unix_now),
                 keys: Box::new(crate::update::built_root),
                 fault: Box::new(|_| Ok(())),
-                installer: installer(),
+                installer: installer(route),
                 portable: portable(),
             },
         )
@@ -1550,12 +1551,12 @@ impl Notifier {
 
 /// The MSI's download and helper start, on Windows.
 #[cfg(windows)]
-fn installer() -> Option<super::msi::Installer> {
-    super::msi::Installer::system()
+fn installer(route: crate::update::route::UpdateRoute) -> Option<super::msi::Installer> {
+    Some(super::msi::Installer::system(route))
 }
 
 #[cfg(not(windows))]
-fn installer() -> Option<super::msi::Installer> {
+fn installer(_route: crate::update::route::UpdateRoute) -> Option<super::msi::Installer> {
     None
 }
 

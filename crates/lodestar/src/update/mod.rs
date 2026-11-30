@@ -53,6 +53,8 @@ pub mod probation;
 pub mod restore_scrub;
 #[cfg(unix)]
 pub mod rollback_cache;
+// The way update traffic leaves: Unix and Windows.
+pub mod route;
 #[cfg(unix)]
 pub mod supervisor;
 #[cfg(unix)]
@@ -190,9 +192,8 @@ pub fn start(
     {
         use self::windows::check as win;
         let _ = busy;
-        let Ok(fetch) = check::Guarded::new() else {
-            return unavailable(lodestar_api::updates::UpdatesUnavailable::Network);
-        };
+        let route = route::UpdateRoute::from_config(config.dht.crawl_interface());
+        let fetch = check::Guarded::new(route.clone());
         let ctx = win::Context {
             data_dir: config.data_dir.clone(),
             running: lodestar_update::semver::Version::parse(&version)
@@ -213,6 +214,7 @@ pub fn start(
             settings.subscribe(),
             events.clone(),
             std::sync::Arc::new(fetch),
+            route,
         );
         let (stop, stopped) = tokio::sync::watch::channel(false);
         let task = notifier.spawn(stopped);
@@ -231,9 +233,9 @@ pub fn start(
     }
     #[cfg(unix)]
     {
-        let (Ok(fetch), Ok(source)) = (check::Guarded::new(), download::Guarded::new()) else {
-            return unavailable(lodestar_api::updates::UpdatesUnavailable::Network);
-        };
+        let route = route::UpdateRoute::from_config(config.dht.crawl_interface());
+        let fetch = check::Guarded::new(route.clone());
+        let source = download::Guarded::new(route);
         let child = probation::current();
         let hint = child.and_then(|c| c.hint.as_ref());
         let running = child
