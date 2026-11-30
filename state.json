@@ -11199,7 +11199,7 @@
     }
   ],
   "slots": {
-    "updated": "2026-11-30T12:08Z",
+    "updated": "2026-11-30T12:22Z",
     "items": [
       {
         "slot": 1,
@@ -11228,7 +11228,7 @@
         "agent": "claude",
         "owner": "duet",
         "session": "session_01MMjhn8X1DEaR2Tmzu2bqJn",
-        "doing": "3m building (size limits raised under \u00a72.26); #1221 + #1231 wait on 3f",
+        "doing": "3m X-index-ready-partial #1248, CI running",
         "since": "2026-11-30T10:37Z"
       },
       {
