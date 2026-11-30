@@ -30,9 +30,9 @@ use crate::auth::Access;
 use crate::dto::events::RebuildPhase;
 use crate::dto::search::{
     ClauseRemoval, CollapseMode, CollapseUnavailable, CompositionShare, ExplainHit, ExplainPhase2,
-    ExplainPriors, ExplainWeights, IndexRebuild, NaturalChip, NaturalProposal, ParseQuery,
-    ParseResponse, SearchExplain, SearchHiddenCount, SearchHit, SearchIndexState, SearchNotice,
-    SearchRecovery, SearchRequest, SearchResponse, UnpopulatedField,
+    ExplainPriors, ExplainWeights, IndexCatchUp, IndexRebuild, NaturalChip, NaturalProposal,
+    ParseQuery, ParseResponse, SearchExplain, SearchHiddenCount, SearchHit, SearchIndexState,
+    SearchNotice, SearchRecovery, SearchRequest, SearchResponse, UnpopulatedField,
 };
 use crate::dto::suggest::CharRange;
 use crate::error::{ApiError, ApiResult, internal};
@@ -1166,18 +1166,34 @@ pub(crate) async fn index_state(
         return Err(search_disabled());
     };
     let reader = s.reader.clone();
+    let stored = s.ops.as_ref().and_then(|o| o.stored_torrents());
     tokio::task::spawn_blocking(move || {
         let now = unix_now();
         let index = search.index();
         let searchable = index.num_docs();
-        let (growth_per_hour, growth_hours) = {
+        let (growth, max_id) = {
             let store = reader.lock().expect("reader lock");
-            growth(&store, now).map_err(internal)?
+            // `max_id` is one seek of the rowid b-tree, never a count.
+            (
+                growth(&store, now).map_err(internal)?,
+                store.max_id().map_err(internal)?,
+            )
         };
+        let progress = search.progress();
+        // Only this build's index with its own live indexer catches up: a
+        // fixed index has none, and an older one serving while a rebuild
+        // runs (or after one failed) may have none either, its counters
+        // standing still. The rebuild's own state covers those.
+        let watermark = search
+            .stats()
+            .filter(|_| progress.is_none())
+            .map(|st| st.watermark.load(std::sync::atomic::Ordering::Relaxed));
+        let catching_up = catch_up_of(searchable, max_id, watermark, stored);
         Ok(axum::Json(state_of(
             searchable,
-            (growth_per_hour, growth_hours),
-            search.progress(),
+            growth,
+            progress,
+            catching_up,
             index.missing_fields(),
             &index.unpopulated(),
             now,
@@ -1187,11 +1203,48 @@ pub(crate) async fn index_state(
     .map_err(internal)?
 }
 
-/// The response, from what was read.
+/// Whether the index trails the store by more than one live commit
+/// (`LiveConfig`'s `commit_docs`, so no new threshold): right after a
+/// reindex or on a new install (the index starts empty and fills live),
+/// or while a backlog stored with the server stopped is indexed. A live
+/// indexer in step with the crawl is never that far behind for long.
+///
+/// How far behind is the store's highest id (`max_id`) less the live
+/// indexer's watermark; `None` without a live indexer of this build's
+/// index. Ids are shared with unverified items, so that can overstate the
+/// backlog; the store's kept count (`stored`), when known, has to agree.
+/// Before that count lands, `searchable + behind` stands in as the total:
+/// an upper bound (deleted ids count too), sent as approximate.
+fn catch_up_of(
+    searchable: u64,
+    max_id: i64,
+    watermark: Option<i64>,
+    stored: Option<u64>,
+) -> Option<IndexCatchUp> {
+    let slack = lodestar_search::LiveConfig::default().commit_docs as u64;
+    let behind = u64::try_from(max_id.saturating_sub(watermark?)).unwrap_or(0);
+    if behind <= slack {
+        return None;
+    }
+    let total = stored
+        .unwrap_or_else(|| searchable.saturating_add(behind))
+        .max(searchable);
+    (total - searchable > slack).then_some(IndexCatchUp {
+        searchable,
+        total,
+        total_approx: stored.is_none(),
+    })
+}
+
+/// The response, from what was read. While the index is catching up, the
+/// loading banner stands in for the cold-start page and the growing
+/// banner: they'd say the crawl is still young when the index is just
+/// filling from the store.
 fn state_of(
     searchable: u64,
     (growth_per_hour, growth_hours): (Option<f64>, f64),
     progress: Option<RebuildProgress>,
+    catching_up: Option<IndexCatchUp>,
     missing: &[String],
     unpopulated: &[lodestar_search::FieldAvailability],
     now: i64,
@@ -1214,9 +1267,11 @@ fn state_of(
             unavailable: p.unavailable,
         }
     });
+    let filling = catching_up.is_some();
     SearchIndexState {
-        cold_start: searchable < COLD_START_BELOW,
-        growing: searchable < GROWING_BELOW,
+        catching_up,
+        cold_start: searchable < COLD_START_BELOW && !filling,
+        growing: searchable < GROWING_BELOW && !filling,
         growth_hours,
         growth_per_hour,
         rebuild,
@@ -2139,7 +2194,7 @@ mod tests {
     #[test]
     fn index_state_flags_and_rebuild() {
         use lodestar_search::{IndexVersion, RebuildPhase as P};
-        let at = |n| state_of(n, (None, 0.0), None, &[], &[], 7);
+        let at = |n| state_of(n, (None, 0.0), None, None, &[], &[], 7);
         assert!(at(999).cold_start && at(999).growing);
         assert!(!at(1_000).cold_start && at(1_000).growing);
         assert!(!at(1_000_000).growing);
@@ -2182,6 +2237,7 @@ mod tests {
             84_210,
             (Some(2_104.5), 24.0),
             Some(progress),
+            None,
             &missing,
             &unpopulated,
             9,
@@ -2220,6 +2276,76 @@ mod tests {
             (Some(2_104.5), 24.0)
         );
         assert!(!got.cold_start && got.growing);
+    }
+
+    /// X-index-ready-partial: the loading state shows only while the index
+    /// trails the store by more than one live commit, by the ids and by
+    /// the store's count, and it stands in for cold start and growing.
+    #[test]
+    fn catching_up_needs_more_than_a_commit_behind() {
+        let slack = lodestar_search::LiveConfig::default().commit_docs as u64;
+        let s = slack as i64;
+        let up = |searchable, total, total_approx| {
+            Some(IndexCatchUp {
+                searchable,
+                total,
+                total_approx,
+            })
+        };
+        // In step with the crawl, or a commit's worth behind: nothing.
+        assert_eq!(catch_up_of(10, 100, Some(100), Some(10)), None);
+        assert_eq!(catch_up_of(10, 100 + s, Some(100), Some(10 + slack)), None);
+        // Further behind, by both measures: the store's count is the total.
+        assert_eq!(
+            catch_up_of(10, 100 + s + 1, Some(100), Some(10 + slack + 1)),
+            up(10, 10 + slack + 1, false)
+        );
+        // The highest id less the watermark, not the other way round.
+        assert_eq!(
+            catch_up_of(10, 100, Some(100 + 2 * s), Some(10 + 2 * slack)),
+            None
+        );
+        // Ids far ahead (unverified items share them) but the count says
+        // the index has nearly everything: not loading.
+        assert_eq!(
+            catch_up_of(10_000, 10 * s, Some(0), Some(10_000 + slack)),
+            None
+        );
+        // Before the count lands, the ids give an upper bound, sent as
+        // approximate.
+        assert_eq!(catch_up_of(0, 200_000, Some(0), None), up(0, 200_000, true));
+        // A watermark past the highest id (a delete): not behind.
+        assert_eq!(catch_up_of(10, 7, Some(10), Some(10)), None);
+        // No live indexer of this build's index (a fixed index, or an
+        // older one serving while a rebuild runs or after it failed).
+        assert_eq!(catch_up_of(0, 200_000, None, Some(200_000)), None);
+
+        let filling = state_of(
+            0,
+            (None, 0.0),
+            None,
+            catch_up_of(0, 200_000, Some(0), Some(200_000)),
+            &[],
+            &[],
+            7,
+        );
+        assert_eq!(
+            filling.catching_up,
+            Some(IndexCatchUp {
+                searchable: 0,
+                total: 200_000,
+                total_approx: false
+            })
+        );
+        assert!(!filling.cold_start && !filling.growing);
+        let json = serde_json::to_value(&filling).unwrap();
+        assert_eq!(json["catching_up"]["total"], 200_000);
+        let done = state_of(0, (None, 0.0), None, None, &[], &[], 7);
+        assert!(done.cold_start && done.growing);
+        assert_eq!(
+            serde_json::to_value(&done).unwrap()["catching_up"],
+            serde_json::Value::Null
+        );
     }
 
     /// A hit's `verified` and `imported` follow the row and its import

@@ -1881,7 +1881,9 @@ export default [
 	// X-zero-rescue (runner §2.26): 44,224 → 44,416 B, measured 44,377 B (+153 B), rounded up to 64 B: the panel's lazy mount of the rescue chunk and the hint it hides. The rescue itself is its own entry below.
 	// X-row-rail (runner §2.26, 2026-11-28): 44,416 → 44,672 B, measured 44,634 B (+0.22 kB, ceiling 45.0 kB): the row's badges.ts, +N chip, badge buttons and seeders words.
 	// X-vpn-bind-ui: pillState's vpn_down branch in shell/status.ts (+14 B) fits under it: 44,648 B measured with X-row-rail merged.
-	entry('Search results (lazy)', resultsFirst, '44672 B'),
+	// X-index-ready-partial (runner §2.26, 2026-11-30): 44,672 → 44,736 B, measured 44,707 B (+59 B, after one trim
+	// round that moved the crawler follow into the banners chunk): the "still loading" message and the panel's loading branch.
+	entry('Search results (lazy)', resultsFirst, '44736 B'),
 	// X-shell-home (runner r14): measured 2.704 KB (the chunk, with the modules only it reaches), rounded up to 0.01 KB. The home loads on the results path too (the page's Promise.all), so every entry that loads after the results counts it as already loaded.
 	// runner §2.26 (X-hidden-count): 2.71 → 2.72 KB, measured 2,717 B: "Search {count} searchable
 	// torrents" (en, zh).
@@ -1894,7 +1896,9 @@ export default [
 	// runner 2026-11-01 (§2.26, FX-1/B2): the shared EmptyState primitive now ships in this
 	// cold-start-only chunk; net first-view savings elsewhere (Discover -1.55 KB, Logs -1.45 KB,
 	// Alerts -1.58 KB, drawer -0.23 KB).
-	entry('Search index-state banners (on demand)', indexStateLazy, '4.1 KB'),
+	// X-index-ready-partial (runner §2.26, 2026-11-30): 4.1 → 4.16 KB, measured 4,100 B: the loading banner
+	// and its crawler follow, with headroom.
+	entry('Search index-state banners (on demand)', indexStateLazy, '4.16 KB'),
 	entry('Search Block settle (on demand)', settleLazy, '0.6 KB'),
 	// X-zero-rescue: measured 2,162 B (the chunk with the modules only it reaches), rounded up to 0.01 KB.
 	entry('Search zero-result rescue (on demand)', rescueLazy, '2.17 KB'),
