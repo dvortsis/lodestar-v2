@@ -226,7 +226,7 @@ impl Services {
                 let (hot, from_snapshot) = lodestar_pipeline::open_hot(&mut store, &hot_dir2)?;
                 lodestar_log::log_event!(
                     crate::logging::events::APP_HOT_COLUMNS,
-                    torrents = hot.len(),
+                    torrents = hot.torrents(),
                     ms = started.elapsed().as_millis() as u64,
                     from = if from_snapshot { "snapshot" } else { "store" }
                 );
