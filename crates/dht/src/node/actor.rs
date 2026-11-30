@@ -939,10 +939,16 @@ async fn stopped(shutdown: &mut watch::Receiver<bool>) {
 /// answer unread, or with the process. One thread per name, at most
 /// four with the default list.
 async fn resolve(hosts: &[String], lookup: &Arc<LookupFn>, timeout: Duration) -> Vec<SocketAddr> {
+    // An address given as an IP and port needs no lookup: it's taken in
+    // place, on no thread and with no wait, so a run under paused time
+    // (the crawler simulator's) sees the same bootstrap every time.
     let answers: Vec<_> = hosts
         .iter()
         .map(|host| {
             LOOKUPS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            if let Ok(addr) = host.parse::<SocketAddr>() {
+                return Some(Answer::Literal(addr));
+            }
             let (tx, rx) = oneshot::channel();
             let (host, lookup) = (host.clone(), Arc::clone(lookup));
             std::thread::Builder::new()
@@ -951,17 +957,29 @@ async fn resolve(hosts: &[String], lookup: &Arc<LookupFn>, timeout: Duration) ->
                     let _ = tx.send(lookup(&host));
                 })
                 .ok()
-                .map(|_| rx)
+                .map(|_| Answer::Lookup(rx))
         })
         .collect();
     let deadline = Instant::now() + timeout;
     let mut out = Vec::new();
-    for rx in answers.into_iter().flatten() {
-        if let Ok(Ok(Ok(addrs))) = tokio::time::timeout_at(deadline, rx).await {
-            out.extend(addrs);
+    for answer in answers.into_iter().flatten() {
+        match answer {
+            Answer::Literal(addr) => out.push(addr),
+            Answer::Lookup(rx) => {
+                if let Ok(Ok(Ok(addrs))) = tokio::time::timeout_at(deadline, rx).await {
+                    out.extend(addrs);
+                }
+            }
         }
     }
     out
+}
+
+/// One bootstrap entry in [`resolve`]: an address as given, or a name
+/// being looked up.
+enum Answer {
+    Literal(SocketAddr),
+    Lookup(oneshot::Receiver<std::io::Result<Vec<SocketAddr>>>),
 }
 
 fn endpoint_allowed(cfg: &Config, addr: SocketAddr) -> bool {
@@ -5824,5 +5842,17 @@ mod stop_tests {
             .collect();
         assert_eq!(found, want, "in the names' order; the failed one adds none");
         assert!(lookups() - before >= 4, "each name counted");
+    }
+
+    /// Under paused time (the crawler simulator's), an address given as an
+    /// IP and port is taken in place: the lookup isn't asked, and nothing
+    /// waits on a thread while the clock jumps ahead.
+    #[tokio::test(start_paused = true)]
+    async fn addresses_given_as_ip_and_port_need_no_lookup() {
+        let hosts = ["192.0.2.1:1", "[2001:db8::1]:2", "192.0.2.3:3"].map(String::from);
+        let lookup: Arc<LookupFn> = Arc::new(|host: &str| panic!("looked up {host}"));
+        let found = resolve(&hosts, &lookup, LOOKUP_TIMEOUT).await;
+        let want: Vec<SocketAddr> = hosts.iter().map(|a| a.parse().unwrap()).collect();
+        assert_eq!(found, want);
     }
 }
