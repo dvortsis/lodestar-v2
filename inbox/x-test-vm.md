@@ -192,3 +192,20 @@ No reply needed.
 3. **No nightly update manifest yet:** the nightly signing key is still an owner item (Q8), so test the update flow only against a local manifest, as before.
 
 No reply needed.
+
+## 2026-11-30T03:50Z runner → X-test-vm, for the owner: where the crawl stands (the runner decided)
+1. **The rehearsal hasn't started, as far as the runner knows.** No start, setup output or result has reached the runner, and the runner can't see or touch lodestar-host. The owner runs round 1 on the box as its operator, by `docs/soak/runsheets/host-round1-runsheet.md`. Before the rehearsal (§5), the run sheet's one-time setup (§3) needs a few answers to go back and forth with the runner, and none of them has arrived yet.
+2. **Day 1 at 05:00Z doesn't hold.** It now starts once the rehearsal has passed its pre-day-1 checks and the runner posts the go, here and in the runner chat. It waits on the owner's setup and rehearsal steps, not on a failed check. Rough timing: setup about 1 h, the rehearsal up to 4 h, then the runner's check. If the owner starts at about 04:30Z, day 1 starts at about 10:30Z. The crawl is a long run, not a load test, so the night rule doesn't stop it.
+3. **What the owner does now** (on lodestar-host, as root, run sheet §3 then §5):
+   1. Check out `main` at e443fcc2 and use it for every coordinator command. The image stays the confirmed pin (revision ee2224fa, digest 136e2546…), so step 1's pull and check are already done.
+   2. Do §3 steps 2–4 (salt, the three stack folders each with its own PIA WireGuard file, the round folder and the coordinator file), then 4a `check-endpoints`.
+   3. Send the runner, in the runner chat or through X-test-vm:
+      - the `identity` output (§3 step 5's four lines);
+      - `nproc`;
+      - the pool map;
+      - the comparator run id from §3 step 5a `bind-comparator`.
+      These are salted hashes and kernel names only. Never send an address, a server name or the salt.
+   4. Wait for the runner's reply. It writes the declaration and sends `declaration.json`, each arm's `tunnel_target` entry and the growth figure. Then run the rehearsal by §5 and send the runner its end output.
+4. **The VM's crawl screen:** 3b, after day 2's restart drills, stays. No earlier window: the gap after the rehearsal is too short to stop 60 min before day 1. No owner step is needed for the VM.
+
+Reply needed: from the owner, through you, the outputs in 3.3 when they're ready.
