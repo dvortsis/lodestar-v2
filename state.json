@@ -11199,7 +11199,7 @@
     }
   ],
   "slots": {
-    "updated": "2026-11-30T13:53Z",
+    "updated": "2026-11-30T14:24Z",
     "items": [
       {
         "slot": 1,
@@ -11207,7 +11207,7 @@
         "slice": "X-worker-facts",
         "role": "build",
         "agent": "claude",
-        "doing": "X-worker-facts step 0",
+        "doing": "X-worker-facts #1252, CI running",
         "session": "session_01MMjhnCyayjRcx3G84s6XPM",
         "since": "2026-11-30T13:16Z"
       },
@@ -11217,7 +11217,7 @@
         "slice": "X-sec-link-inputs",
         "role": "build",
         "agent": "claude",
-        "doing": "held follow-up; waiting for its detail",
+        "doing": "X-sec-link-inputs #1251, held fix round",
         "session": "session_01MMjhn8WMXD1fYjTTcwWFcc",
         "since": "2026-11-30T12:39Z"
       },
