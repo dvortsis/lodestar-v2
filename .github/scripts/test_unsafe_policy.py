@@ -444,6 +444,10 @@ class Tree(unittest.TestCase):
             '[build]\nrustflags = ["-W", "x"]\n',
             '[build]\nrustflags = ["@lints.args"]\n',
             '[build]\nrustc-workspace-wrapper = "w"\n',
+            '[alias]\nclippy = ["test", "--no-run", "--config", "build.rustc-wrapper=\'w\'"]\n',
+            '[alias]\nb = "build"\n',
+            '[build]\ndep-info-basedir = "x"\n',
+            '[registries.x]\nindex = "sparse+https://x"\n',
         ]:
             for rel in [".cargo/config.toml", "fuzz/.cargo/config", ".Cargo/CONFIG.TOML"]:
                 with self.subTest(rel=rel, text=text):
@@ -453,7 +457,7 @@ class Tree(unittest.TestCase):
                     write(self.root, rel, text)
                     got = self.findings()
                     self.assertTrue(
-                        any(f.startswith(f"{rel}: a Cargo config can't") or
+                        any(f.startswith(f"{rel}: a Cargo config sets only") or
                             f.startswith(f"{rel}: not readable as TOML") for f in got),
                         got,
                     )
@@ -463,7 +467,9 @@ class Tree(unittest.TestCase):
             self.root,
             ".cargo/config.toml",
             '[build]\nrustflags = ["-C", "target-cpu=native", "-Clink-arg=-Wl,-z,relro", "-D", "warnings"]\n'
-            '[target.x86_64-pc-windows-msvc]\nrustflags = ["-C", "target-feature=+crt-static"]\n',
+            'jobs = 4\nincremental = false\n'
+            '[target.x86_64-pc-windows-msvc]\nrustflags = ["-C", "target-feature=+crt-static"]\n'
+            '[term]\ncolor = "always"\n[net]\nretry = 3\n[http]\ntimeout = 30\n',
         )
         self.assertEqual(self.findings(), [])
 
@@ -494,8 +500,8 @@ class Tree(unittest.TestCase):
              "a manifest can't patch or replace"),
             ("Cargo.toml", None, "a manifest can't patch or replace"),
             ("fuzz/Cargo.toml", None, "fuzz/'s [workspace] table stays empty"),
-            (".cargo/config.toml", '[patch.crates-io]\nx = { path = "x" }\n', "a Cargo config can't"),
-            (".cargo/config.toml", '[source.vendored]\ndirectory = "v"\n', "a Cargo config can't"),
+            (".cargo/config.toml", '[patch.crates-io]\nx = { path = "x" }\n', "a Cargo config sets only"),
+            (".cargo/config.toml", '[source.vendored]\ndirectory = "v"\n', "a Cargo config sets only"),
             ("Cargo.lock", 'version = 4\n[[package]]\nname = "x"\nversion = "1.0.0"\nsource = "git+file:///x"\n',
              "x comes from git+file:///x"),
             ("vendor/x.rlib", "", "the repo holds no compiled Rust crates"),
@@ -607,9 +613,14 @@ class Tree(unittest.TestCase):
         self.assertEqual(self.findings(), [])
 
     def test_feature_gates_fail(self):
-        write(self.root, "crates/a/src/lib.rs", "#![feature(x)]\n#! [ feature(y)]\n")
+        write(
+            self.root,
+            "crates/a/src/lib.rs",
+            "#![feature(x)]\n#! [ feature(y)]\n#![cfg_attr(all(), feature(z))]\n#![cfg_attr(test, allow(dead_code))]\n",
+        )
         got = self.findings()
-        for no in (1, 2):
+        self.assertFalse(any("crates/a/src/lib.rs:4:" in f for f in got), got)
+        for no in (1, 2, 3):
             self.assertTrue(any(f"crates/a/src/lib.rs:{no}: the workspace builds on stable Rust" in f for f in got), got)
 
     def test_rust_reads_line_endings_and_whitespace_as_rustc_does(self):

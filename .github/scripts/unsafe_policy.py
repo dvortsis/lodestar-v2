@@ -20,22 +20,22 @@ The workspace forbids `unsafe` (`[workspace.lints.rust] unsafe_code =
   source other than crates.io, or the repo holds a compiled crate
   (`.rlib`, `.rmeta`);
 - a Cargo config (any letter case; read as TOML, every key and string)
-  names `unsafe_code`, passes a flag that lowers or caps lints (`-A`,
+  sets anything but [build] (jobs, target, target-dir, incremental,
+  rustflags, rustdocflags), [target], [term], [net], [http], [cargo-new]
+  and [future-incompat-report]; or names `unsafe_code` or
+  `RUSTC_BOOTSTRAP`, or passes a flag that lowers or caps lints (`-A`,
   `-W`, `--allow`, `--warn`, `--force-warn`, `--cap-lints`, `-Z
   crate-attr`, split, joined with `=` or run together) or a rustc
-  argument file (`@...`), sets the compiler or a compiler wrapper,
-  includes another config, overrides paths, patches or replaces
-  sources, sets environment variables (`[env]`, or `RUSTC_BOOTSTRAP`
-  named anywhere) or unstable options; or a manifest sets a profile's `rustflags`;
+  argument file (`@...`); or a manifest sets a profile's `rustflags`;
 - a toolchain file sets anything but a channel (`stable` or a release
   number), components, targets and a profile;
 - cargo runs (for `cargo metadata`) only once the checks above on the
   manifests, configs and toolchain files pass;
 - a scanned file isn't UTF-8, starts with `#!` (after a byte order
   mark) not followed by `[` or with `---`, or has a `#![feature]`
-  attribute (files are read as rustc reads them: line
-  endings untouched, and the characters outside ASCII that rustc counts
-  as whitespace read as spaces);
+  attribute, inside `cfg_attr` too (files are read as rustc reads them:
+  line endings untouched, and the characters outside ASCII that rustc
+  counts as whitespace read as spaces);
 - a scanned file names `include` (the macro, or an identifier with that
   name) other than as a direct call (`include!`), or in a macro body or
   a macro call's arguments; or calls `include!` with anything but a
@@ -324,6 +324,7 @@ MOD_ITEM = re.compile(
 )
 CLOSE = {"(": ")", "{": "}", "[": "]"}
 CALL = re.compile(r"(?<![A-Za-z0-9_])([A-Za-z_][A-Za-z0-9_]*)\s*!\s*([({\[])")
+FEATURE = re.compile(r"(?<![A-Za-z0-9_])feature\s*\(")
 MOD_KEYWORD = re.compile(r"(?<![A-Za-z0-9_$])mod(?![A-Za-z0-9_])")
 INLINE_MOD = re.compile(r"\s+\$?[A-Za-z_][A-Za-z0-9_]*\s*\{")
 INCLUDE_LITERAL = re.compile(r'\s*"([^"\\]*)"\s*,?\s*')
@@ -425,7 +426,8 @@ def scan(src: str) -> dict:
     for start, end, inner in _attributes(code):
         for k in range(start, end):
             in_attr[k] = True
-        if inner and _attr_name(code, start) == "feature":
+        name = _attr_name(code, start)
+        if inner and (name == "feature" or (name == "cfg_attr" and FEATURE.search(code, start, end))):
             features.append(line_of(start))
         if _lowers(code[start:end]):
             lowering.append(line_of(start))
@@ -684,9 +686,10 @@ def check_manifests(root: Path, crates: set[str], lints: dict, listed: dict) -> 
             continue
         if _config_lowers(config) or "unsafe_code" in text.replace("-", "_"):
             findings.append(
-                f"{rel}: a Cargo config can't set unsafe_code, lower or cap lints, set the "
-                "compiler or a compiler wrapper, include another config, override paths, or "
-                "patch or replace dependency sources. "
+                f"{rel}: a Cargo config sets only [build] (jobs, target, target-dir, "
+                "incremental, rustflags, rustdocflags), [target], [term], [net], [http], "
+                "[cargo-new] and [future-incompat-report], and can't name unsafe_code, lower "
+                "or cap lints, pass a rustc argument file or name RUSTC_BOOTSTRAP. "
                 + POLICY
             )
     for rel in listed["manifests"]:
@@ -749,13 +752,14 @@ def _strings(value) -> list[str]:
     return []
 
 
+# What a Cargo config may set: these tables, and these keys under [build].
+CONFIG_TABLES = {"build", "target", "term", "net", "http", "cargo-new", "future-incompat-report"}
+BUILD_KEYS = {"jobs", "target", "target-dir", "incremental", "rustflags", "rustdocflags"}
+
+
 def _config_lowers(config: dict) -> bool:
     build = config.get("build", {})
-    if not isinstance(build, dict):
-        return True
-    if {"rustc", "rustc-wrapper", "rustc-workspace-wrapper"} & set(build):
-        return True
-    if {"include", "paths", "patch", "source", "env", "unstable"} & set(config):
+    if not isinstance(build, dict) or set(build) - BUILD_KEYS or set(config) - CONFIG_TABLES:
         return True
     for text in _strings(config):
         norm = text.lower().replace("_", "-")
