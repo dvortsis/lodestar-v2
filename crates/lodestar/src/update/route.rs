@@ -124,7 +124,7 @@ impl UpdateRoute {
 
     /// A client for one request, public addresses only, through the route
     /// read now, each request bounded by `timeout`.
-    pub fn client(&self, timeout: Duration) -> Result<RouteClient, CheckError> {
+    fn client(&self, timeout: Duration) -> Result<RouteClient, CheckError> {
         #[cfg(test)]
         if let Kind::Fixed(client) = &self.0 {
             return Ok(RouteClient {
@@ -165,8 +165,9 @@ fn build(
     Ok(RouteClient { client, off_link })
 }
 
-/// A client for one request through the update route.
-pub struct RouteClient {
+/// A client for one request through the update route: its flag isn't
+/// cleared, so it's built anew for each request ([`UpdateRoute::send`]).
+struct RouteClient {
     client: GuardedClient,
     /// Set when the link's families left a name no address
     /// ([`OnLink`]).
@@ -177,7 +178,7 @@ impl RouteClient {
     /// Sends `req`. A name the route's link can't reach in any of its
     /// families is the route being down ([`CheckError::RouteDown`]), not a
     /// lookup failure.
-    pub async fn send(&self, req: reqwest::Request) -> Result<reqwest::Response, CheckError> {
+    async fn send(&self, req: reqwest::Request) -> Result<reqwest::Response, CheckError> {
         self.client.send(req).await.map_err(|e| match e {
             NetError::Resolve
                 if self
