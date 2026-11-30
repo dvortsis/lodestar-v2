@@ -38,6 +38,7 @@ pub mod suggest;
 #[cfg(test)]
 mod testing;
 pub mod tokenizer;
+mod unfinished;
 
 pub use cache::{
     CacheConfig, CacheStats, CachedFacets, CachedSearch, FacetSpec, Generation, KindStats, Outcome,

@@ -177,6 +177,8 @@ pub struct SearchIndex {
 struct MmapCaches {
     /// The torrent and file indexes' directories; none for a RAM index.
     dirs: Arc<[MmapDirectory]>,
+    /// Their roots, in the same order.
+    roots: Arc<[PathBuf]>,
     /// Live mappings each cache kept at its latest prune.
     entries: Arc<[AtomicU64; 2]>,
     /// Off only for the regression test's and M1-exp's control.
@@ -184,9 +186,10 @@ struct MmapCaches {
 }
 
 impl MmapCaches {
-    fn new(dirs: Vec<MmapDirectory>) -> MmapCaches {
+    fn new(dirs: Vec<MmapDirectory>, roots: Vec<PathBuf>) -> MmapCaches {
         MmapCaches {
             dirs: dirs.into(),
+            roots: roots.into(),
             entries: Arc::default(),
             on: Arc::new(AtomicBool::new(true)),
         }
@@ -696,11 +699,26 @@ impl SearchIndex {
     #[cfg(test)]
     pub(crate) fn open_with_delete_fault(
         dir: &Path,
-        fault: crate::retry_dir::DeleteFault,
+        fault: crate::retry_dir::PathFault,
     ) -> Result<SearchIndex> {
         SearchIndex::open_wrapped(dir, |d, root| {
             let (f, root) = (fault.clone(), root.to_path_buf());
-            Retrying::new(d).with_delete_fault(crate::retry_dir::DeleteFault(Arc::new(move |p| {
+            Retrying::new(d).with_delete_fault(crate::retry_dir::PathFault(Arc::new(move |p| {
+                (f.0)(&root.join(p))
+            })))
+        })
+    }
+
+    /// [`SearchIndex::open`], each new file `fault` returns true for (given
+    /// its whole path) created and then failing as on a full disk.
+    #[cfg(test)]
+    pub(crate) fn open_with_write_fault(
+        dir: &Path,
+        fault: crate::retry_dir::PathFault,
+    ) -> Result<SearchIndex> {
+        SearchIndex::open_wrapped(dir, |d, root| {
+            let (f, root) = (fault.clone(), root.to_path_buf());
+            Retrying::new(d).with_write_fault(crate::retry_dir::PathFault(Arc::new(move |p| {
                 (f.0)(&root.join(p))
             })))
         })
@@ -723,7 +741,15 @@ impl SearchIndex {
             .schema(file_schema)
             .settings(files::settings())
             .open_or_create(wrap(file.clone(), &files_dir))?;
-        let mut s = SearchIndex::wrap(index, fields, file_index, file_fields, vec![main, file])?;
+        let roots = vec![dir.to_path_buf(), files_dir];
+        let mut s = SearchIndex::wrap(
+            index,
+            fields,
+            file_index,
+            file_fields,
+            vec![main, file],
+            roots,
+        )?;
         s.titles = Arc::new(crate::suggest::Titles::at(
             dir.join(crate::suggest::titles::TITLES_DIR),
         ));
@@ -770,7 +796,15 @@ impl SearchIndex {
         {
             return Ok(None);
         }
-        let mut s = SearchIndex::wrap(index, fields, file_index, file_fields, vec![main, file])?;
+        let roots = vec![dir.to_path_buf(), dir.join("files")];
+        let mut s = SearchIndex::wrap(
+            index,
+            fields,
+            file_index,
+            file_fields,
+            vec![main, file],
+            roots,
+        )?;
         s.titles = Arc::new(crate::suggest::Titles::at(
             dir.join(crate::suggest::titles::TITLES_DIR),
         ));
@@ -821,6 +855,7 @@ impl SearchIndex {
                 .create_in_ram()?,
             file_fields,
             Vec::new(),
+            Vec::new(),
         )
     }
 
@@ -830,10 +865,11 @@ impl SearchIndex {
         mut file_index: Index,
         file_fields: FileFields,
         mmaps: Vec<MmapDirectory>,
+        roots: Vec<PathBuf>,
     ) -> Result<SearchIndex> {
         let reader = prepare(&mut index)?;
         let file_reader = prepare(&mut file_index)?;
-        let mmaps = MmapCaches::new(mmaps);
+        let mmaps = MmapCaches::new(mmaps, roots);
         // Opening read every live segment's files: start from them.
         mmaps.prune();
         let generations = Arc::new(Generations::current());
@@ -1253,6 +1289,12 @@ impl SearchIndex {
             population::Side::Torrents,
         )?;
         let files = Side::new(&self.files.index, file_heap, gens, population::Side::Files)?;
+        // X-index-enospc-recover: before this writer's first commit. These
+        // are writer()'s only `Error::Io`, which the live indexer retries
+        // at startup; keep it that way or narrow its match.
+        let root = |i: usize| self.mmaps.roots.get(i).map(PathBuf::as_path);
+        crate::unfinished::clear(&self.index, &torrents.writer, root(0))?;
+        crate::unfinished::clear(&self.files.index, &files.writer, root(1))?;
         Ok(Indexer {
             index: self.clone(),
             torrents,
