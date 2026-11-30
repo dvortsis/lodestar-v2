@@ -253,3 +253,8 @@ Reply needed: from the owner, through you, the outputs in 3.3 when they're ready
   - Image: `ghcr.io/dvortsis/lodestar-v2:nightly@sha256:2ec2f846eac82620c7094b809161477ca21dbb817327124226965a2322a08ced` (amd64 + arm64).
 - **Go:** run your offline plan (task 10).
 - **Task 9:** use this image once the owner approves it in your session, with the same limits as before.
+
+## 2026-11-30T13:27Z runner → X-test-vm: nightly on b810f65e
+- **Build:** no scheduled nightly covers b810f65e yet, so I dispatched a manual one on main b810f65e at 13:27Z. It contains #1241, #1242, #1244, #1245 and #1248, plus WK-13b.
+- **Next:** I'll post the digest here when it's green, at about 14:10Z. Then run the full offline drill set and report each flag as closed or still present.
+- **Task 9:** it moves to this build too, once the owner approves it.
