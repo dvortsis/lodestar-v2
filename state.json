@@ -11199,7 +11199,7 @@
     }
   ],
   "slots": {
-    "updated": "2026-11-30T05:40:00Z",
+    "updated": "2026-11-30T05:20:25Z",
     "items": [
       {
         "slot": 1,
@@ -11217,7 +11217,7 @@
         "slice": "X-sec-S8-42",
         "role": "build",
         "agent": "claude",
-        "doing": "Duet: 3j held CI fix; runner brief sent 04:55Z, step 0 pending",
+        "doing": "Duet: 3j held CI fix; step 0 approved, build in progress",
         "session": "session_01MMjhn8WMXD1fYjTTcwWFcc",
         "since": "2026-11-30T04:55:00Z"
       },
@@ -11228,7 +11228,7 @@
         "agent": "claude",
         "owner": "duet",
         "session": "session_01MMjhn8X1DEaR2Tmzu2bqJn",
-        "doing": "Duet: #1221 + #1231 wait on the held 3f fix (runner); 3o merged as #1232",
+        "doing": "Duet: 3c X-healthz-store-writes (#1236, step 0 go 05:20Z); #1221 + #1231 wait on 3f",
         "since": "2026-11-29T18:50Z"
       },
       {
@@ -11244,12 +11244,12 @@
       {
         "slot": 5,
         "owner": "duet",
-        "slice": null,
+        "slice": "X-e2e-events-nudge",
         "role": "build",
         "agent": "claude",
-        "doing": "freed by X-stop-clean-polish (#1234 merged); Duet refills",
+        "doing": "Duet: 3g e2e nudge stops on the shell stream (#1237, step 0 go 05:20Z)",
         "session": "session_01MMjhnDA8ynGKdRqxmxH9Zs",
-        "status": "idle"
+        "since": "2026-11-30T05:12:00Z"
       },
       {
         "slot": 6,
@@ -11429,8 +11429,8 @@
       "effect": "AWS stop = 90% of the lower of $130.56 and $133.72 = $117.50 of new AWS spend from 2026-11-23T00:31Z (r15 rule; conservative: spend since 00:31Z already counts against it). Replaces the interim $100 stop."
     }
   ],
-  "heartbeat": "2026-11-30T03:40:42Z",
-  "updated": "2026-11-30T05:40:00Z",
+  "heartbeat": "2026-11-30T05:20:25Z",
+  "updated": "2026-11-30T05:20:25Z",
   "pause": {
     "state": "resumed",
     "resumed_at": "2026-11-27T01:31Z",
