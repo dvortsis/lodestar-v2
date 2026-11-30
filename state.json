@@ -11199,7 +11199,7 @@
     }
   ],
   "slots": {
-    "updated": "2026-11-30T13:23Z",
+    "updated": "2026-11-30T13:53Z",
     "items": [
       {
         "slot": 1,
@@ -11244,12 +11244,12 @@
       {
         "slot": 5,
         "owner": "duet",
-        "slice": "X-diskfull-folder-create",
+        "slice": "X-regex-permit",
         "role": "build",
         "agent": "claude",
-        "doing": "3u #1250, CI running",
+        "doing": "X-regex-permit step 0",
         "session": "session_01MMjhnDA8ynGKdRqxmxH9Zs",
-        "since": "2026-11-30T12:34Z"
+        "since": "2026-11-30T13:53Z"
       },
       {
         "slot": 6,
