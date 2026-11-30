@@ -178,6 +178,16 @@ lodestar_log::catalogue! {
         message: "A torrent's enrichment is unreadable; indexed without it",
         fields: { torrent_id: Size },
     }
+    /// A torrent's stored file list was refused by the store's read, so
+    /// the index's load skips that torrent and the build carries on.
+    /// Named by its id only.
+    FILE_LIST_REFUSED {
+        id: "search.file_list_refused",
+        component: Search,
+        level: Warn,
+        message: "A torrent's file list was refused, so it was skipped",
+        fields: { torrent_id: Size },
+    }
     /// Saved searches and alerts stored with `verified:yes,no` (made with
     /// "Show unverified" before imports had their own value) now take
     /// `verified:yes,imported,no`, so they keep finding imports

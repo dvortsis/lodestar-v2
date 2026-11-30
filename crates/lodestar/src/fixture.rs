@@ -223,6 +223,10 @@ mod imp {
         else {
             return false;
         };
+        // The store's connection settings, before anything is read.
+        if lodestar_store::open::harden(&conn).is_err() {
+            return false;
+        }
         conn.query_row(
             "SELECT value FROM settings WHERE key = ?1",
             [data::FORMAT_SETTING],

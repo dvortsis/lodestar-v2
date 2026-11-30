@@ -270,7 +270,7 @@ pub fn restore(
     confirm: impl FnOnce(&str) -> Outcome<bool>,
 ) -> Outcome<Option<Restored>> {
     let db = config.db_path();
-    let lock = StoreLock::acquire(&db)?;
+    let lock = StoreLock::acquire_to_replace(&db)?;
     if let Some((path, e)) = snapshots::remove_stale_stages(&db).into_iter().next() {
         lock.release()?;
         return Err(Failure::Failed(format!(
@@ -399,13 +399,10 @@ pub fn restore(
 /// start rebuilds them (X-import-hot-stamp). Before the purge, which folds
 /// in and checks for any WAL this write leaves.
 fn mark_hot_stale(staged: &Path) -> Outcome {
-    use lodestar_store::rusqlite::{Connection, OpenFlags};
+    use lodestar_store::open::{Access, open_file};
     // Never creates: the copy was just made, and a missing one is an error.
-    let conn = Connection::open_with_flags(
-        staged,
-        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    )
-    .map_err(failed(format!("opening {}", staged.display())))?;
+    let conn = open_file(staged, Access::ReadWrite, std::time::Duration::ZERO)
+        .map_err(|e| Failure::Failed(format!("opening {}: {e}", staged.display())))?;
     lodestar_pipeline::invalidate_hot(&conn)
         .map_err(failed("marking the hot-column snapshot stale"))?;
     conn.close()
@@ -569,6 +566,91 @@ mod tests {
         assert_eq!(hashes(&db, "snapshot_deletions"), [vec![1; 20]]);
         // The undo copy is the store as it was.
         assert_eq!(hashes(&r.kept, "torrents"), [vec![2; 20]]);
+    }
+
+    /// A live store whose schema this build doesn't define: every other
+    /// offline command refuses it, and a rollback still restores over it.
+    #[test]
+    fn only_a_rollback_replaces_a_store_it_cannot_check() {
+        let dir = tempfile::tempdir().unwrap();
+        let (config, snap) = deleted_after_snapshot(dir.path());
+        let db = config.db_path();
+        lodestar_store::rusqlite::Connection::open(&db)
+            .unwrap()
+            .execute_batch("CREATE VIEW extra_view AS SELECT 1")
+            .unwrap();
+        assert!(matches!(
+            super::super::vacuum::vacuum(&config),
+            Err(Failure::Failed(_))
+        ));
+        assert!(super::super::reindex::reindex(&config, || false).is_err());
+        assert!(matches!(
+            super::super::rollup::repair(&config, None),
+            Err(Failure::Failed(_))
+        ));
+        assert!(matches!(StoreLock::acquire(&db), Err(Failure::Failed(_))));
+
+        restore(&config, &snap, unix_now(), |_| Ok(true))
+            .unwrap()
+            .unwrap();
+        drop(lodestar_store::Store::open(&db, lodestar_store::StoreConfig::default()).unwrap());
+        assert_eq!(hashes(&db, "torrents"), [vec![2; 20]]);
+    }
+
+    /// Only a rollback's restore opens a store to replace it: no other
+    /// non-test code in the workspace calls either replace-only open.
+    #[test]
+    fn only_restore_opens_a_store_to_replace_it() {
+        let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let mut found = Vec::new();
+        let mut stack = vec![crates.clone()];
+        while let Some(dir) = stack.pop() {
+            for entry in std::fs::read_dir(&dir).unwrap() {
+                let path = entry.unwrap().path();
+                let name = path.file_name().unwrap().to_string_lossy().into_owned();
+                if path.is_dir() {
+                    if !matches!(name.as_str(), "tests" | "benches" | "target" | "fuzz") {
+                        stack.push(path);
+                    }
+                    continue;
+                }
+                let rel = path
+                    .strip_prefix(&crates)
+                    .unwrap()
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                if !rel.contains("/src/") || !name.ends_with(".rs") {
+                    continue;
+                }
+                let text = std::fs::read_to_string(&path).unwrap();
+                let mut function = String::new();
+                for line in text.lines() {
+                    let item = line.trim_start();
+                    if item == "mod tests {" {
+                        break;
+                    }
+                    if let Some(at) = item.find("fn ")
+                        && matches!(item[..at].trim(), "" | "pub")
+                    {
+                        function = item[at + 3..].split('(').next().unwrap_or("").to_owned();
+                    }
+                    let calls = ["acquire_to_replace(", "open_to_replace("]
+                        .iter()
+                        .any(|call| item.contains(call));
+                    if calls && !item.starts_with("//") && !item.contains("fn ") {
+                        found.push(format!("{rel} {function}"));
+                    }
+                }
+            }
+        }
+        found.sort();
+        assert_eq!(
+            found,
+            [
+                "lodestar/src/cli/lock.rs acquire_with",
+                "lodestar/src/cli/rollback.rs restore",
+            ]
+        );
     }
 
     /// X-import-hot-stamp: the snapshot brings back the hot-column stamp

@@ -52,7 +52,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
-use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::{InfoHash, Store};
 
@@ -1214,15 +1214,11 @@ fn remove_snapshot(path: &Path) -> (bool, Vec<(PathBuf, std::io::Error)>) {
     (gone, failed)
 }
 
-/// Opens a snapshot for writing; never creates one, so a snapshot that
-/// vanished meanwhile is an error, not a new empty file.
-fn open_rw(path: &Path) -> rusqlite::Result<Connection> {
-    let conn = Connection::open_with_flags(
-        path,
-        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    )?;
-    conn.busy_timeout(SNAPSHOT_BUSY)?;
-    Ok(conn)
+/// Opens a snapshot for writing, with the store's settings and its schema
+/// checked ([`crate::open::open_file`]); never creates one, so a
+/// snapshot that vanished meanwhile is an error, not a new empty file.
+fn open_rw(path: &Path) -> crate::Result<Connection> {
+    crate::open::open_file(path, crate::open::Access::ReadWrite, SNAPSHOT_BUSY)
 }
 
 /// Puts a snapshot's modification time back to `at` when dropped. The
@@ -1304,14 +1300,14 @@ fn note_restore(path: &Path, failed: &RestoreFailed, report: &mut PurgeReport) {
 /// journal, keeping the file's modification time. `lodestar rollback`
 /// calls it before checking and copying a snapshot, so the copy holds the
 /// purge. Whether there was a WAL to fold.
-pub fn settle(path: &Path) -> rusqlite::Result<bool> {
+pub fn settle(path: &Path) -> crate::Result<bool> {
     let _time = KeepTime {
         path,
         at: modified(path),
         failed: None,
     };
     let conn = open_rw(path)?;
-    settle_conn(&conn)
+    Ok(settle_conn(&conn)?)
 }
 
 fn settle_conn(conn: &Connection) -> rusqlite::Result<bool> {
@@ -1353,7 +1349,14 @@ fn purge_one(
         at: snap.taken_at,
         failed: hourly.map(|h| h.failed),
     };
-    let mut conn = open_rw(&snap.path)?;
+    let mut conn = match open_rw(&snap.path) {
+        // A schema this build doesn't define can't be checked: it fails
+        // closed, as a damaged one does.
+        Err(e @ crate::Error::SchemaMismatch(_)) => {
+            return Ok(Outcome::ClaimsUnchecked(e.to_string()));
+        }
+        conn => conn?,
+    };
     // A WAL left by an interrupted purge goes first, so it's either
     // folded in or nothing is written.
     settle_conn(&conn)?;
@@ -2337,6 +2340,7 @@ mod tests {
     use super::*;
     use crate::schema::MIGRATIONS;
     use crate::{Store, StoreConfig};
+    use rusqlite::OpenFlags;
 
     const DAY: i64 = 86_400;
     /// The tests' clock: snapshots are taken at `T`.
