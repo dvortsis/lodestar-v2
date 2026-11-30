@@ -368,7 +368,7 @@
 	"settings_logging_ev_app_import_progress_n": "Import progress",
 	"settings_logging_ev_app_import_progress_h": "Progress of an import.",
 	"settings_logging_ev_app_stop_saves_failed_n": "Save failed at shutdown",
-	"settings_logging_ev_app_stop_saves_failed_h": "Something couldn't be saved while Lodestar stopped. The next start repairs what an unclean stop can lose.",
+	"settings_logging_ev_app_stop_saves_failed_h": "Something couldn't be saved while Lodestar stopped. The next start recounts the Insights totals for the last 72 hours of activity.",
 	"settings_logging_ev_app_stopped_cleanly_n": "Stopped cleanly",
 	"settings_logging_ev_app_stopped_cleanly_h": "Lodestar finished shutting down without problems.",
 	"settings_logging_ev_cluster_listening_n": "Cluster port open",

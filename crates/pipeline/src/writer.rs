@@ -57,7 +57,9 @@ pub(crate) struct WriterConfig {
 const PURGE_EVERY: i64 = 3600;
 
 /// The names of the saves a stop can fail, as `app.stop_saves_failed`
-/// lists them (X-stop-clean-on-save-fail).
+/// lists them (X-stop-clean-on-save-fail): every one, in one place. The
+/// writer fails the first five; the app's stop (`Handles::shutdown`) the
+/// last two. A source plugin whose stop failed is named by its id.
 pub mod stop_save {
     /// A batch the stop committed (the last claims and swarm rounds).
     pub const COMMIT: &str = "commit";
@@ -69,6 +71,10 @@ pub mod stop_save {
     pub const JUDGED: &str = "judged";
     /// The WAL checkpoint.
     pub const CHECKPOINT: &str = "checkpoint";
+    /// The hot-column snapshot, after the pipeline stops.
+    pub const HOT: &str = "hot";
+    /// The stop event itself, written last.
+    pub const STOP_EVENT: &str = "stop_event";
 }
 
 /// What the writer's stop handed back: the store, and what it couldn't
@@ -78,7 +84,8 @@ pub mod stop_save {
 pub struct Stopped {
     pub store: Store,
     /// The saves that failed, by name, in the order they ran: the writer's
-    /// [`stop_save`] names, after any plugin's id whose stop failed.
+    /// [`stop_save`] names, after any plugin's id whose stop failed. The
+    /// caller adds its own ([`stop_save::HOT`], [`stop_save::STOP_EVENT`]).
     pub failed: Vec<&'static str>,
     /// Keys in the saved fetch queue, for the stop event's detail.
     pub queued: usize,

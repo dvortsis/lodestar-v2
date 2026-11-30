@@ -1007,6 +1007,10 @@ impl Pipeline {
             let hold = config.setup_done.clone();
             let companions = config.companions.clone();
             let task = tokio::spawn(async move {
+                // A run that panics, or a task aborted, reads as not
+                // running too: the stop counts only a running plugin
+                // toward an unclean stop.
+                let _not_running = NotRunning(Arc::clone(&flag));
                 // Held until setup (LEGAL-2): a stop while waiting ends
                 // the plugin without ever running it.
                 if let Some(hold) = hold {
@@ -1508,6 +1512,16 @@ impl Pipeline {
         failed.append(&mut stopped.failed);
         stopped.failed = failed;
         Ok(stopped)
+    }
+}
+
+/// Clears a plugin's running flag when its task ends, however it ends
+/// (a panic or an abort included).
+struct NotRunning(Arc<AtomicBool>);
+
+impl Drop for NotRunning {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Relaxed);
     }
 }
 
