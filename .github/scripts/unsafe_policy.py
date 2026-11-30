@@ -10,15 +10,26 @@ The workspace forbids `unsafe` (`[workspace.lints.rust] unsafe_code =
   the crates in EXCEPTIONS, whose lint tables must equal the workspace's
   with `unsafe_code` at `deny`;
 - `fuzz/` (its own workspace) doesn't forbid `unsafe_code`;
-- a Cargo config sets `unsafe_code`, caps lints or sets the compiler or
-  a compiler wrapper, or a manifest sets a profile's `rustflags`;
+- a Cargo config (read as TOML, every key and string) sets or names
+  `unsafe_code`, passes a flag that lowers or caps lints (`-A`, `-W`,
+  `--allow`, `--warn`, `--force-warn`, `--cap-lints`, `-Z crate-attr`,
+  split, joined with `=` or run together), sets the compiler or a
+  compiler wrapper, or includes another config or overrides paths; or a
+  manifest sets a profile's `rustflags`;
+- a workspace member or `fuzz/` is a proc-macro crate;
+- a scanned file names the `include` macro other than as a direct call
+  (`include!`), or names it inside a `macro_rules!` body;
 - a `.rs` file (every file git tracks or would track) is in no
   workspace member and not in `fuzz/`, and NOT_BUILT doesn't list it;
 - a symlink sits in a workspace member or `fuzz/`;
 - an exception crate could build a file the check can't see: it names
   `include` (the macro, however imported), has a `#[path]` that isn't a
   plain string naming a checked `.rs` file in its own folder (inside
-  `cfg_attr` too), or sets a manifest target `path` or `build` script;
+  `cfg_attr` too), declares a `mod` that doesn't resolve to a checked
+  `.rs` file (or one cargo would build in any form but `mod name;` or
+  `mod name {`), holds a `.rs` file that git ignores, sets a manifest
+  target `path`, or has a build script (a `build` key other than
+  `false`, or a `build.rs` without `build = false`);
 - a scanned file has `unsafe` (in any position: blocks, functions,
   impls, traits, extern blocks, `unsafe(...)` attributes) or a lint
   attribute that lowers `unsafe_code` (`allow`, `expect`, `warn`, inside
@@ -250,6 +261,13 @@ PATH_KEY = re.compile(r"(?<![A-Za-z0-9_])path\s*=")
 PATH_VALUE = re.compile(r'path\s*=\s*"([^"\\]*)"')
 ATTR = re.compile(r"#\s*(!?)\s*\[")
 IDENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+DIRECT_CALL = re.compile(r"\s*!")
+MACRO_RULES = re.compile(r"(?<![A-Za-z0-9_])macro_rules\s*!\s*[A-Za-z_][A-Za-z0-9_]*\s*([({\[])")
+MOD_ITEM = re.compile(
+    r"(?<![A-Za-z0-9_$])(?:pub\s*(?:\([^()]*\))?\s*)?mod(?![A-Za-z0-9_])"
+    r"(?:\s+([A-Za-z_][A-Za-z0-9_]*)\s*([;{]))?"
+)
+CLOSE = {"(": ")", "{": "}", "[": "]"}
 
 
 def _attributes(code: str) -> list[tuple[int, int, bool]]:
@@ -357,6 +375,69 @@ def scan(src: str) -> dict:
         if not safety:
             unexplained.append(no)
     includes = [line_of(m.start()) for m in INCLUDE.finditer(code)]
+    bodies = []
+    for m in MACRO_RULES.finditer(code):
+        open_, depth, k = m.group(1), 0, m.end() - 1
+        while k < len(code):
+            if code[k] == open_:
+                depth += 1
+            elif code[k] == CLOSE[open_]:
+                depth -= 1
+                if depth == 0:
+                    break
+            k += 1
+        bodies.append((m.end(), k))
+    forwarded = [
+        line_of(m.start())
+        for m in INCLUDE.finditer(code)
+        if not DIRECT_CALL.match(code, m.end()) or any(a <= m.start() < b for a, b in bodies)
+    ]
+    attr_ends = {end: start for start, end, _ in _attributes(code)}
+
+    def has_path(pos: int) -> bool:
+        """Whether the attributes directly before `pos` set a path."""
+        while True:
+            k = pos
+            while k > 0 and code[k - 1].isspace():
+                k -= 1
+            if k not in attr_ends:
+                return False
+            if PATH_KEY.search(code, attr_ends[k], k):
+                return True
+            pos = attr_ends[k]
+
+    # `mod` items: (line, enclosing inline modules, name or None for any
+    # other form, `;` or `{`, whether a path attribute maps it). A path-mapped inline
+    # module's children are marked with None in the chain.
+    mods = []
+    stack: list[tuple[int, str | None]] = []
+    depth = 0
+    events = sorted(
+        [(k, ch) for k, ch in enumerate(code) if ch in "{}"]
+        + [(m.start(), m) for m in MOD_ITEM.finditer(code)],
+        key=lambda e: e[0],
+    )
+    skip_brace = set()
+    for pos, ev in events:
+        if isinstance(ev, str):
+            if pos in skip_brace:
+                continue
+            if ev == "{":
+                depth += 1
+            else:
+                depth -= 1
+                if stack and stack[-1][0] == depth:
+                    stack.pop()
+            continue
+        name, end = ev.group(1), ev.group(2)
+        mapped = has_path(pos)
+        chain = [n for _, n in stack]
+        mods.append((line_of(pos), chain, name, end, mapped))
+        if end == "{":
+            brace = ev.end() - 1
+            skip_brace.add(brace)
+            stack.append((depth, None if mapped else name))
+            depth += 1
     paths = []
     for start, end, _ in _attributes(code):
         for key in PATH_KEY.finditer(code, start, end):
@@ -370,6 +451,8 @@ def scan(src: str) -> dict:
         "unexplained": unexplained,
         "includes": includes,
         "paths": paths,
+        "forwarded": forwarded,
+        "mods": mods,
     }
 
 
@@ -428,13 +511,24 @@ def check_manifests(root: Path, crates: set[str], lints: dict, listed: dict) -> 
             targets = [manifest.get("lib", {})]
             for kind in ("bin", "test", "bench", "example"):
                 targets += manifest.get(kind, [])
-            if "build" in manifest.get("package", {}) or any("path" in t for t in targets):
+            build = manifest.get("package", {}).get("build", None)
+            has_script = build not in (None, False) or (
+                build is None and (root / name / "build.rs").exists()
+            )
+            if has_script or any("path" in t for t in targets):
                 findings.append(
                     f"{name}/Cargo.toml: an exception crate builds only the files cargo finds "
-                    "itself (no target `path`, no `build` script). " + POLICY
+                    "itself (no target `path`, no build script: a build.rs needs "
+                    "`build = false`). " + POLICY
                 )
         elif got != {"workspace": True}:
             findings.append(f"{name}/Cargo.toml: needs [lints] workspace = true and nothing else. " + POLICY)
+    for name in sorted(crates | {FUZZ}):
+        path = root / name / "Cargo.toml"
+        if path.is_file():
+            lib = tomllib.loads(path.read_text()).get("lib", {})
+            if lib.get("proc-macro") or lib.get("proc_macro"):
+                findings.append(f"{name}/Cargo.toml: the workspace has no proc-macro crates. " + POLICY)
     fuzz = root / FUZZ / "Cargo.toml"
     if fuzz.is_file():
         manifest = tomllib.loads(fuzz.read_text())
@@ -443,16 +537,16 @@ def check_manifests(root: Path, crates: set[str], lints: dict, listed: dict) -> 
             findings.append(f'{FUZZ}/Cargo.toml: [lints.rust] must set unsafe_code = "forbid". ' + POLICY)
     for rel in listed["configs"]:
         text = (root / rel).read_text()
-        flat = text.replace("-", "_")
         try:
-            build = tomllib.loads(text).get("build", {})
+            config = tomllib.loads(text)
         except tomllib.TOMLDecodeError:
-            build = {"rustc": "unreadable"}
-        wrappers = {"rustc", "rustc-wrapper", "rustc-workspace-wrapper"} & set(build)
-        if "unsafe_code" in flat or "cap_lints" in flat or wrappers:
+            findings.append(f"{rel}: not readable as TOML. " + POLICY)
+            continue
+        if _config_lowers(config) or "unsafe_code" in text.replace("-", "_"):
             findings.append(
-                f"{rel}: a Cargo config can't set unsafe_code, cap lints or set the compiler "
-                "or a compiler wrapper. " + POLICY
+                f"{rel}: a Cargo config can't set unsafe_code, lower or cap lints, set the "
+                "compiler or a compiler wrapper, include another config or override paths. "
+                + POLICY
             )
     for rel in listed["manifests"]:
         try:
@@ -464,6 +558,42 @@ def check_manifests(root: Path, crates: set[str], lints: dict, listed: dict) -> 
             if isinstance(profile, dict) and _has_rustflags(profile):
                 findings.append(f"{rel}: profile {name} can't set rustflags. " + POLICY)
     return findings
+
+
+# rustc flags that lower or cap lints, split from their value or run
+# together with it; underscores read as hyphens.
+LINT_FLAGS = ("-a", "-w", "--allow", "--warn", "--force-warn", "--cap-lints")
+
+
+def _strings(value) -> list[str]:
+    """Every key and string in a parsed TOML value."""
+    if isinstance(value, str):
+        return [value]
+    if isinstance(value, dict):
+        return [s for k, v in value.items() for s in [k, *_strings(v)]]
+    if isinstance(value, list):
+        return [s for v in value for s in _strings(v)]
+    return []
+
+
+def _config_lowers(config: dict) -> bool:
+    build = config.get("build", {})
+    if not isinstance(build, dict):
+        return True
+    if {"rustc", "rustc-wrapper", "rustc-workspace-wrapper"} & set(build):
+        return True
+    if {"include", "paths"} & set(config):
+        return True
+    for text in _strings(config):
+        norm = text.lower().replace("_", "-")
+        if "unsafe-code" in norm or "cap-lints" in norm or "crate-attr" in norm:
+            return True
+        for token in re.split(r"[\s\"'\[\]]+", norm):
+            if any(token == f or (token.startswith(f) and not f.startswith("--")) for f in LINT_FLAGS):
+                return True
+            if any(token.startswith(f + "=") for f in LINT_FLAGS):
+                return True
+    return False
 
 
 def _has_rustflags(table: dict) -> bool:
@@ -488,12 +618,48 @@ def listing(root: Path) -> dict[str, list[str]]:
     files = sorted(
         f for f in set(out.split("\0")) if f and ((root / f).exists() or (root / f).is_symlink())
     )
+    ignored = subprocess.run(
+        ["git", "-C", str(root), "ls-files", "-z", "--others", "--ignored", "--exclude-standard",
+         "--", *sorted(EXCEPTIONS)],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout
     return {
+        "ignored_rust": sorted(f for f in ignored.split("\0") if f.endswith(".rs")),
         "all": files,
         "rust": [f for f in files if f.endswith(".rs")],
         "configs": [f for f in files if re.search(r"(^|/)\.cargo/config(\.toml)?$", f)],
         "manifests": [f for f in files if f == "Cargo.toml" or f.endswith("/Cargo.toml")],
     }
+
+
+MOD_RS_DIRS = {"src/bin", "tests", "benches", "examples"}
+
+
+def _mod_resolves(root, crate, rel, chain, name, end, checked) -> bool:
+    """Whether a `mod` item in `rel` is `mod name {` (no file), or `mod
+    name;` loading a checked file, with no file it could load instead that
+    the check didn't see. Any other form, or a child of a path-mapped
+    inline module, doesn't resolve."""
+    if name is None or None in chain:
+        return False
+    if end == "{":
+        return True
+    path = root / rel
+    inner = Path(rel).relative_to(crate).as_posix()
+    if path.name in {"lib.rs", "main.rs", "mod.rs"} or inner == "build.rs" or (
+        Path(inner).parent.as_posix() in MOD_RS_DIRS
+    ):
+        base = path.parent
+    else:
+        base = path.parent / path.stem
+    for part in chain:
+        base = base / part
+    candidates = [(base / f"{name}.rs").resolve(), (base / name / "mod.rs").resolve()]
+    if any(c.exists() and c not in checked for c in candidates):
+        return False
+    return any(c in checked for c in candidates)
 
 
 def _crate_of(root: Path, rel: str, cache: dict[Path, bool]) -> str | None:
@@ -529,6 +695,9 @@ def check(root: Path) -> list[str]:
     for rel in listed["all"]:
         if (root / rel).is_symlink() and any(rel.startswith(b + "/") for b in built):
             findings.append(f"{rel}: a symlink in a crate; cargo would build what it points at. " + POLICY)
+    for rel in listed["ignored_rust"]:
+        if any(rel.startswith(e + "/") for e in EXCEPTIONS):
+            findings.append(f"{rel}: a .rs file git ignores, in an exception crate. " + POLICY)
     cache: dict[Path, bool] = {}
     for rel in listed["rust"]:
         if (root / rel).is_symlink():
@@ -554,6 +723,11 @@ def check(root: Path) -> list[str]:
                 )
         for no in sites["unexplained"]:
             findings.append(f"{rel}:{no}: `unsafe` with no // SAFETY: comment directly above. " + POLICY)
+        for no in sites["forwarded"]:
+            findings.append(
+                f"{rel}:{no}: the include macro is named only as a direct call (include!), "
+                "never inside a macro_rules! body. " + POLICY
+            )
         if crate in EXCEPTIONS:
             for no in sites["includes"]:
                 findings.append(
@@ -562,6 +736,14 @@ def check(root: Path) -> list[str]:
                 )
             folder = (root / crate).resolve()
             checked = {(root / r).resolve() for r in listed["rust"] if r not in NOT_BUILT}
+            for no, chain, name, end, mapped in sites["mods"]:
+                if mapped:
+                    continue  # its #[path] is checked below
+                if not _mod_resolves(root, crate, rel, chain, name, end, checked):
+                    findings.append(
+                        f"{rel}:{no}: an exception crate's `mod` must be `mod name;` or "
+                        "`mod name {` and resolve to a checked .rs file. " + POLICY
+                    )
             for no, target in sites["paths"]:
                 resolved = ((root / rel).parent / target).resolve() if target is not None else None
                 if resolved is None or folder not in resolved.parents or resolved not in checked:

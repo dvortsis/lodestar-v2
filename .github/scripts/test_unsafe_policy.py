@@ -404,6 +404,18 @@ class Tree(unittest.TestCase):
             '[build]\nrustflags = ["--cap-lints", "warn"]\n',
             '[build]\nrustc-wrapper = "w"\n',
             '[build]\nrustc = "r"\n',
+            '[build]\nrustflags = ["-A", "unsafe_code", "--cap-lints=allow"]\n',
+            '[build]\nrustflags = ["--allow=warnings"]\n',
+            '[build]\nrustflags = "-W unsafe-code"\n',
+            '[build]\nrustflags = ["--force-warn", "x"]\n',
+            '[target.x86_64-unknown-linux-gnu]\nrustflags = ["--cap-lints", "warn"]\n',
+            "[target.'cfg(all())']\nrustflags = [\"-Awarnings\"]\n",
+            "[alias]\nclippy = \"check --config build.rustflags=['--cap-lints=allow']\"\n",
+            '[env]\nRUSTFLAGS = "--cap-lints allow"\n',
+            '[build]\nrustflags = ["-Zcrate-attr=allow(x)"]\n',
+            'include = "other.toml"\n',
+            'paths = ["../x"]\n',
+            '[build\n',
         ]:
             for rel in [".cargo/config.toml", "fuzz/.cargo/config"]:
                 with self.subTest(rel=rel, text=text):
@@ -411,7 +423,87 @@ class Tree(unittest.TestCase):
                     for old in [".cargo/config.toml", "fuzz/.cargo/config"]:
                         (self.root / old).unlink(missing_ok=True)
                     write(self.root, rel, text)
-                    self.assertFails(f"{rel}: a Cargo config can't set unsafe_code")
+                    got = self.findings()
+                    self.assertTrue(
+                        any(f.startswith(f"{rel}: a Cargo config can't") or
+                            f.startswith(f"{rel}: not readable as TOML") for f in got),
+                        got,
+                    )
+
+    def test_a_cargo_config_with_ordinary_flags_passes(self):
+        write(
+            self.root,
+            ".cargo/config.toml",
+            '[build]\nrustflags = ["-C", "target-cpu=native", "-Clink-arg=-Wl,-z,relro", "-D", "warnings"]\n'
+            '[target.x86_64-pc-windows-msvc]\nrustflags = ["-C", "target-feature=+crt-static"]\n',
+        )
+        self.assertEqual(self.findings(), [])
+
+    def test_a_proc_macro_crate_fails(self):
+        for rel in ["crates/a", "fuzz"]:
+            with self.subTest(rel):
+                clean_tree(self.root)
+                path = self.root / rel / "Cargo.toml"
+                path.write_text(path.read_text() + "\n[lib]\nproc-macro = true\n")
+                self.assertFails(f"{rel}/Cargo.toml: the workspace has no proc-macro crates")
+
+    def test_the_include_macro_is_only_called_directly(self):
+        forwarded = "the include macro is named only as a direct call"
+        for text in [
+            "macro_rules! inc { ($p:literal) => { include!($p) }; }\n",
+            "macro_rules! inc ( ($p:literal) => { ::core::include!($p) } );\n",
+            "pub use core::include;\n",
+            "pub use core::include as inc;\n",
+            "call!(include, \"x.md\");\n",
+        ]:
+            with self.subTest(text):
+                write(self.root, "crates/a/src/lib.rs", text)
+                self.assertFails(f"crates/a/src/lib.rs:1: {forwarded}")
+        write(self.root, "crates/a/src/lib.rs", 'include!(concat!(env!("OUT_DIR"), "/x.rs"));\n')
+        self.assertEqual(self.findings(), [])
+
+    def test_an_exception_crate_has_no_build_script(self):
+        write(self.root, "crates/winfs/build.rs", "fn main() {}\n")
+        self.assertFails("crates/winfs/Cargo.toml: an exception crate builds only the files cargo finds")
+        text = package("winfs", EXCEPTION_LINTS).replace('version = "0.0.0"\n', 'version = "0.0.0"\nbuild = false\n')
+        write(self.root, "crates/winfs/Cargo.toml", text)
+        self.assertEqual(self.findings(), [])
+
+    def test_an_ignored_rust_file_in_an_exception_crate_fails(self):
+        write(self.root, ".gitignore", "/target\n/fuzz/target\n/node_modules/\ngen.rs\n")
+        write(self.root, "crates/winfs/src/gen.rs", "")
+        self.assertFails("crates/winfs/src/gen.rs: a .rs file git ignores, in an exception crate")
+
+    def test_an_exception_crates_mods_resolve_to_checked_files(self):
+        bad = "an exception crate's `mod` must be"
+        write(self.root, "crates/winfs/src/here.rs", "")
+        write(self.root, "crates/winfs/src/a/b.rs", "")
+        write(self.root, "crates/winfs/src/foo.rs", "mod bar;\n")
+        write(self.root, "crates/winfs/src/foo/bar.rs", "")
+        write(self.root, "crates/winfs/tests/t.rs", "mod support;\n")
+        write(self.root, "crates/winfs/tests/support/mod.rs", "")
+        write(self.root, "crates/winfs/src/lib.rs", "mod here;\npub(crate) mod foo;\nmod a {\n    mod b;\n}\nmod tests {}\n")
+        self.assertEqual(self.findings(), [])
+        write(self.root, ".gitignore", "/target\n/fuzz/target\n/node_modules/\nhidden.rs\n")
+        write(self.root, "crates/winfs/src/hidden.rs", "")
+        for text, line in [
+            ("mod missing;\n", 1),
+            ("mod hidden;\n", 1),
+            ("mod a {\n    mod c;\n}\n", 2),
+            ("macro_rules! m { ($n:ident) => { mod $n; } }\n", 1),
+            ('#[path = "a"]\nmod a {\n    mod b;\n}\n', 3),
+        ]:
+            with self.subTest(text):
+                write(self.root, "crates/winfs/src/lib.rs", text)
+                self.assertFails(f"crates/winfs/src/lib.rs:{line}: {bad}")
+        write(self.root, ".gitignore", "/target\n/fuzz/target\n/node_modules/\nhidden.rs\nmod.rs\n")
+        write(self.root, "crates/winfs/src/here/mod.rs", "")  # ignored, beside the checked here.rs
+        write(self.root, "crates/winfs/src/lib.rs", "mod here;\n")
+        self.assertFails(f"crates/winfs/src/lib.rs:1: {bad}")
+        (self.root / "crates/winfs/src/here/mod.rs").unlink()
+        write(self.root, "crates/winfs/src/lib.rs", "")
+        write(self.root, "crates/winfs/src/foo.rs", "mod here;\n")  # src/foo/here.rs, not src/here.rs
+        self.assertFails(f"crates/winfs/src/foo.rs:1: {bad}")
 
 
     def test_profile_rustflags_fail(self):
