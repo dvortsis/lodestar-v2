@@ -213,6 +213,8 @@ pub(crate) type MarkedHook = fn(&Store, &HeldSet, &Handle, &[[u8; 20]]);
 /// `2026-10-31-B-held-precommit.md`). On a store error every hash goes in.
 fn hold_committed(store: &Store, pending: Option<Pending<'_>>, ingest: bool) {
     let Some(pending) = pending else { return };
+    // Before intake's lock: the hold checks under it find the copy current.
+    let _ = store.sync_floor_lists();
     if let Err(e) = pending.settle(|hs| store.held_among(hs)) {
         let error = crate::log_events::store_error(&e);
         if ingest {
@@ -818,6 +820,7 @@ impl Writer {
             let r = store.purge_filter(now, hits_before);
             // Only what nothing holds again since: a batch on another
             // connection may have held an expired hash anew.
+            let _ = store.sync_floor_lists();
             if let Ok((expired, _)) = &r
                 && let Err(e) = held.remove_released(expired, |hs| store.held_among(hs))
             {
@@ -1244,6 +1247,20 @@ impl Writer {
             }
             self.gate.exclude(Excluded::SourceStopped, 1);
             self.end_lease(c, Some(Loss::Evicted));
+        }
+        // Held by the store in the write (a hold on its hashes or a hash
+        // paired with them): intake refuses those hashes from then on.
+        if let Some(store) = self.store.as_ref().filter(|_| !outcome.blocked.is_empty()) {
+            let _ = store.sync_floor_lists();
+            let hashes: Vec<[u8; 20]> = outcome
+                .blocked
+                .iter()
+                .flat_map(|&i| committing[i].results.torrent.swarm_hashes().map(|h| h.0))
+                .collect();
+            if let Err(e) = self.held.insert_held(&hashes, |hs| store.held_among(hs)) {
+                let error = crate::log_events::store_error(&e);
+                lodestar_log::log_event!(crate::log_events::STORE_WRITE_FAILED, error = error);
+            }
         }
         for i in outcome.blocked {
             let c = &committing[i];
@@ -4003,6 +4020,7 @@ mod tests {
                 decision: Pass {
                     hits: &[],
                     marks: 0,
+                    matched: None,
                 },
             })
         };
@@ -4170,6 +4188,7 @@ mod tests {
                     decision: Pass {
                         hits: &[],
                         marks: 0,
+                        matched: None,
                     },
                 })],
             })
@@ -7154,6 +7173,32 @@ mod tests {
             assert_eq!(find(&w, key), None);
             assert_eq!(w.stats.stored.load(Ordering::Relaxed), 0);
             assert_eq!(w.stats.blocked.load(Ordering::Relaxed), 1);
+        }
+
+        /// A result whose hash is paired with a held one is blocked at
+        /// commit, and intake's set refuses its hash from then on.
+        #[tokio::test]
+        async fn a_result_paired_with_a_held_hash_is_refused_after() {
+            let (mut w, c, retry) = parts();
+            let r = results_named("Big Buck Bunny");
+            let key = r.key;
+            let partner = [0x7e; 20];
+            let conn = w.store.as_ref().unwrap().connection();
+            conn.execute(
+                "INSERT INTO swarm_pairs (v1, v2) VALUES (?1, ?2)",
+                [&key.0[..], &partner[..]],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO tombstones (hash, rule, at) VALUES (?1, 'U-1', 1)",
+                [&partner[..]],
+            )
+            .unwrap();
+            assert!(!w.held.contains(&key.0));
+            commit(&mut w, &c, r, &retry).await;
+            assert_eq!(find(&w, key), None);
+            assert_eq!(w.stats.blocked.load(Ordering::Relaxed), 1);
+            assert!(w.held.contains(&key.0), "intake's set holds its hash");
         }
 
         /// One batch with two results for the same key, one held at commit:
