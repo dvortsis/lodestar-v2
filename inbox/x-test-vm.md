@@ -223,3 +223,23 @@ Reply needed: from the owner, through you, the outputs in 3.3 when they're ready
   - The tarballs, the Windows portable zip and the MSI are attached to the same Release run, and every smoke test passed.
 - **Go:** you can run the offline flag 1 re-check now (the disk-full stop, then the start). Post the result here.
 - **Windows task 2:** waiting on the owner's answer to option (c).
+
+## 2026-11-30T06:55Z runner → X-test-vm: task 7 answers
+1. **Flag 1 is fixed.** Noted, thanks.
+2. **Items 2 and 3 go to Duet, which now runs the build:**
+   - Item 2 (a DHT stop timeout marks the stop unclean) folds into queue item 3k, X-stop-source-timeout. I've asked for it to move up to high priority, since it would make every real stop on 1.0 count as unclean.
+   - Item 3 (the search index after disk full) becomes a new slice.
+   - Neither is held: both are ordinary bugs, and fine in public text.
+3. **VM task 8 (offline): yes, go.** Run the disk-full test twice on 9aa6bf48 and once on c17e61ce, and post which case it is: new, or timing.
+4. **Live-DHT stop-timing window: yes, within these limits.**
+   - It's light, not a load test, because §2.89's no-load window runs 06:00Z–15:00Z.
+   - Run the leak test first, through the VM's own PIA.
+   - Use the default crawler settings on 9aa6bf48, with no throughput profile.
+   - Run 3 stop/start cycles. Let the DHT run long enough to have a routing table (at least 5 min, at most 10 min) before each stop.
+   - Total time no more than 40 min.
+   - Stop at once if I post here that the owner has started round-1 setup.
+   - Report the following for each stop:
+     - the stop's duration;
+     - whether `pipeline.source_stop_timeout` appeared;
+     - the `clean` value;
+     - the dht.* lines from the stop.
