@@ -711,6 +711,38 @@ mod tests {
         );
     }
 
+    /// X-diskfull-folder-create: a data folder that can't be created on a
+    /// full disk is told as one, with the same text as before around it;
+    /// any other create error keeps today's kind and text.
+    #[test]
+    fn a_data_folder_that_cant_be_created_on_a_full_disk_is_told() {
+        let dir = tempfile::tempdir().unwrap();
+        let create = |source: std::io::Error| -> BoxError {
+            Box::new(crate::services::CreateDataDir {
+                path: dir.path().join("data"),
+                source,
+            })
+        };
+        let full = create(std::io::Error::from(std::io::ErrorKind::StorageFull));
+        assert!(disk_full(&*full, Some(10 << 30)));
+        assert_eq!(
+            failure_kind(&*full, "serve", Some(dir.path())),
+            DATA_FOLDER_DISK_FULL
+        );
+        let denied = create(std::io::Error::from(std::io::ErrorKind::PermissionDenied));
+        assert!(!disk_full(&*denied, Some(1)), "even with no room");
+        assert_ne!(
+            failure_kind(&*denied, "serve", Some(dir.path())),
+            DATA_FOLDER_DISK_FULL
+        );
+        assert_eq!(failure_kind(&*denied, "serve", Some(dir.path())), "serve");
+        let text = denied.to_string();
+        assert!(
+            text.starts_with(&format!("creating {}: ", dir.path().join("data").display())),
+            "{text}"
+        );
+    }
+
     /// The console names the data folder, its free space and the fix, and
     /// keeps the error last.
     #[test]
@@ -735,6 +767,11 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         // A store error that's full whatever the free space.
         let e = sqlite(lodestar_store::rusqlite::ffi::SQLITE_FULL);
+        // The Windows service's kind, which Linux doesn't compile.
+        assert_eq!(
+            failure_kind(&*e, "serve", Some(dir.path())),
+            DATA_FOLDER_DISK_FULL
+        );
         assert_eq!(
             command_failed("serve", &*e, Some(dir.path())),
             ExitCode::FAILURE

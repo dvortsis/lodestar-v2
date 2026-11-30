@@ -96,14 +96,37 @@ pub struct Handles {
     companion_wiring: Option<crate::companion_wiring::Wired>,
 }
 
+/// The data folder couldn't be created. The OS error stays its source,
+/// so a full disk is told apart from other failures
+/// (X-diskfull-folder-create); the text is unchanged.
+#[derive(Debug)]
+pub(crate) struct CreateDataDir {
+    pub(crate) path: std::path::PathBuf,
+    pub(crate) source: std::io::Error,
+}
+
+impl std::fmt::Display for CreateDataDir {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "creating {}: {}", self.path.display(), self.source)
+    }
+}
+
+impl std::error::Error for CreateDataDir {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.source)
+    }
+}
+
 impl Services {
     /// Opens the data directory and starts every service. The HTTP
     /// listener is bound but serves nothing until [`Services::run`].
     pub async fn start(config: &Config) -> Result<Services, BoxError> {
         // Owner-only: created so, or tightened when Lodestar's user owns
         // it; one it doesn't own is warned about, never changed (S8-01).
-        crate::data_dir::ensure(&config.data_dir)
-            .map_err(|e| format!("creating {}: {e}", config.data_dir.display()))?;
+        crate::data_dir::ensure(&config.data_dir).map_err(|source| CreateDataDir {
+            path: config.data_dir.clone(),
+            source,
+        })?;
         crate::data_dir::secure(&config.data_dir);
         // `/system`'s start time, whichever entry point runs this (B2c).
         system::Restart::global().started();
