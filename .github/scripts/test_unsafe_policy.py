@@ -72,6 +72,16 @@ class Lexer(unittest.TestCase):
                 self.assertEqual(got["lowering"], [])
 
 
+    def test_names_straight_after_a_literal_are_its_suffix(self):
+        for src in ['"x"r#unsafe {}', "'a'r#unsafe {}", 'r#"x"#r#unsafe {}', 'b"x"r#unsafe {}',
+                    "1a\u0301r#unsafe {}", 'ign!("x"r#"a"); unsafe {} ign!("b"#);']:
+            with self.subTest(src):
+                self.assertEqual(scan(src)["unsafe"], [1])
+        for src in ['x("a", r#unsafe)', 'let s = r"unsafe";', 'f(b"unsafe", c"unsafe")']:
+            with self.subTest(src):
+                self.assertEqual(scan(src)["unsafe"], [])
+
+
 class Sites(unittest.TestCase):
     def test_unsafe_counts_in_every_position(self):
         for src in [

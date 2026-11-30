@@ -150,7 +150,8 @@ RAW_IDENT = re.compile(r"r#[A-Za-z_][A-Za-z0-9_]*")
 
 
 def _ident_char(c: str) -> bool:
-    return c.isalnum() or c == "_"
+    # Outside ASCII, a character in code rustc accepts is part of a name.
+    return c.isalnum() or c == "_" or ord(c) > 127
 
 
 def strip(src: str) -> tuple[str, set[int], set[int]]:
@@ -165,8 +166,14 @@ def strip(src: str) -> tuple[str, set[int], set[int]]:
     i = 0
     line = 1
 
+    # Where the last literal ended: the name characters straight after it
+    # are its suffix, so no prefix or `r#` starts there.
+    suffix_at = -1
+
     def blank(start: int, end: int, lines: set[int]) -> None:
-        nonlocal line
+        nonlocal line, suffix_at
+        if lines is literal_lines:
+            suffix_at = end
         lines.add(line)
         for k in range(start, end):
             if src[k] == "\n":
@@ -220,7 +227,7 @@ def strip(src: str) -> tuple[str, set[int], set[int]]:
             blank(i, k, comment_lines)
             i = k
             continue
-        if c in "bcr" and not (i > 0 and _ident_char(src[i - 1])):
+        if c in "bcr" and i != suffix_at and not (i > 0 and _ident_char(src[i - 1])):
             # Raw strings and raw identifiers: r"", r#""#, br"", cr"", r#ident.
             m = RAW_STRING.match(src, i)
             if m:
