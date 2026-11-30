@@ -190,6 +190,8 @@ pub enum Point {
     Between,
     /// Before the journal records `Swapped`.
     Recorded,
+    /// Before a start records the store's chosen step on a rollback.
+    Chosen,
     /// Before the files are swapped back on a rollback.
     Back,
     /// Before the old program is renamed back into place.
@@ -710,7 +712,7 @@ fn rolling_back(sys: &dyn Sys, bin: &Bin, db: &Path, mut j: Journal) -> Start {
         if !chosen(db, &mut j) {
             return Start::Refuse;
         }
-        if write(bin, &j).is_err() {
+        if sys.fault(Point::Chosen).is_err() || write(bin, &j).is_err() {
             // `RollingBack` without the step: the next start chooses it, and
             // until then nothing opens the store.
             return Start::Refuse;
@@ -1915,6 +1917,41 @@ mod tests {
         assert_eq!(at_start(&f, &f.data(), &f.db()), Start::Relaunch);
         f.run_as("0.5.4");
         f
+    }
+
+    /// A start in the new version that can't record the store's chosen
+    /// step refuses, moving nothing and touching no store; the next start
+    /// chooses the step again, puts the old program back, and the old
+    /// version restores the store.
+    #[test]
+    fn a_rollback_step_that_isnt_recorded_is_chosen_again() {
+        let f = Fake::new();
+        f.install().unwrap();
+        f.run_as("0.5.5");
+        at_start(&f, &f.data(), &f.db());
+        f.migrate();
+        assert!(failed(&f, &f.data(), "/healthz"));
+        // As a start that recorded `RollingBack` and stopped before the
+        // step leaves it.
+        let mut j = f.journal().unwrap();
+        (j.state, j.restore) = (State::RollingBack, None);
+        f.bin().write(JOURNAL, &j).unwrap();
+        let before = std::fs::read(f.db()).unwrap();
+        f.fault.set(Some(Point::Chosen));
+        assert_eq!(at_start(&f, &f.data(), &f.db()), Start::Refuse);
+        let j = f.journal().unwrap();
+        assert_eq!((j.state, j.restore), (State::RollingBack, None));
+        assert_eq!(f.program_bytes().as_deref(), Some(NEW));
+        assert_eq!(std::fs::read(f.db()).unwrap(), before);
+
+        f.fault.set(None);
+        assert_eq!(at_start(&f, &f.data(), &f.db()), Start::Relaunch);
+        assert!(f.journal().unwrap().restore.is_some());
+        assert_eq!(f.program_bytes().as_deref(), Some(OLD));
+        f.run_as("0.5.4");
+        assert_eq!(at_start(&f, &f.data(), &f.db()), Start::Normal);
+        assert_eq!(label(&f.db()), "store at v4");
+        assert!(f.journal().is_none());
     }
 
     /// The relaunched copy is handed a token naming this process, which
