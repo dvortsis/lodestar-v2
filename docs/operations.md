@@ -470,8 +470,20 @@ If you can't run magneticod again, write the changes in on a copy with the `sqli
 ## 8. Troubleshooting
 
 **Check health.** `lodestar healthcheck` exits 0 when the local instance
-answers `/healthz`, and 1 with a reason otherwise (for example
-`stopped: dht`).
+answers `/healthz`, and 1 with the reason otherwise:
+- `stopped: dht`: a source that should be running isn't.
+- `store_writes_failing` **(newer than v0.5.1)**: saving to the database has
+  kept failing for a minute, most often because the disk is full. See below.
+
+Several reasons share one line, separated by `; `. While any holds, Docker
+marks the container unhealthy.
+
+**The disk is full** (`store_writes_failing`). Lodestar keeps running, but it
+can't save what it finds, and its log repeats `pipeline.store_write_failed`.
+Free some space on the disk that holds the data folder (§6), or move the
+folder to a bigger disk. Health turns green by itself once a save works
+again, or two minutes after the last failed save. A self-installed update doesn't roll back for this, because a full
+disk isn't a fault in the new version.
 
 **Nothing is discovered.**
 1. Check the log for DHT bootstrap errors. DNS or outbound UDP blocked?
@@ -696,7 +708,7 @@ Some trackers inflate their counts. Lodestar checks swarms against each other:
 | Command | What it does | Safe use |
 |---|---|---|
 | `serve` | Runs the crawler, search, web UI, status page and metrics. It's the default when you give no command. `--fixture [<dir>]` serves built-in test data offline instead. | Use `--fixture` to try the UI without crawling. |
-| `healthcheck` | Exits 0 if the local instance answers `/healthz`, 1 with a reason otherwise. | Safe any time. |
+| `healthcheck` | Exits 0 if the local instance answers `/healthz`, 1 with a reason otherwise (§8). | Safe any time. |
 | `stats` | Counts, sizes and the search index's state. `--json` prints JSON. | Safe while the server runs. |
 | `backup` | Copies the store, `config.toml`, `seal.key` and `auth.json` into a new `lodestar-backup-<time>` folder in `<data>/backups`, or in `--to <folder>`. | Safe while the server runs. Copy the folder off the machine and keep it private: it holds `seal.key` and `auth.json`. |
 | `rollback` | With no argument, lists the snapshots taken before each store upgrade. `rollback <name or vN>` restores one. `--update` rolls a self-installed update back to the version before it (Linux only today; on Windows a failed update rolls back by itself, or you reinstall the previous MSI). `--yes` skips the question. | Server stopped. List first, then restore; the replaced store is kept (§7). |
