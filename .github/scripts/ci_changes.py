@@ -78,6 +78,9 @@ RUST_ALSO = re.compile(
     r"^web/src/lib/api/openapi\.json$|^web/licenses/"
     r"|^\.github/scripts/(test_)?licenses\.py$|^\.github/scripts/fixtures/licenses/"
     r"|^\.github/scripts/(test_)?log_lint\.py$"
+    # The unsafe-code check, also in the lint job: it reads every .rs file, so a
+    # .rs file outside the crates (a new crate, loose evidence) runs it too.
+    r"|^\.github/scripts/(test_)?unsafe_policy\.py$|^.*\.rs$"
     # The test job's shard split (X-ci-test-shard): its tests run on the lib shard.
     r"|^\.github/scripts/(test_)?test_shards\.py$"
     # rust.json embeds these notices; licenses.py --check runs with the Rust job.

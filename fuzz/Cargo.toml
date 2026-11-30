@@ -8,6 +8,11 @@ publish = false
 [package.metadata]
 cargo-fuzz = true
 
+# fuzz/ is its own workspace, so it sets the root's policy itself
+# (.github/scripts/unsafe_policy.py checks it).
+[lints.rust]
+unsafe_code = "forbid"
+
 [dependencies]
 libfuzzer-sys = "0.4"
 lodestar-bencode = { path = "../crates/bencode" }

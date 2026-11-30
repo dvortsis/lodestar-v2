@@ -1,0 +1,587 @@
+#!/usr/bin/env python3
+"""The workspace's unsafe-code check (docs/decisions/2026-11-30-X-sec-S8-42.md).
+
+The workspace forbids `unsafe` (`[workspace.lints.rust] unsafe_code =
+"forbid"` in the root Cargo.toml). This check fails when:
+
+- the root's workspace lints don't forbid `unsafe_code`;
+- a workspace member (from the root's `members` and `exclude` globs)
+  doesn't take the workspace lints (`[lints] workspace = true`), except
+  the crates in EXCEPTIONS, whose lint tables must equal the workspace's
+  with `unsafe_code` at `deny`;
+- `fuzz/` (its own workspace) doesn't forbid `unsafe_code`;
+- a Cargo config sets `unsafe_code`, caps lints or sets the compiler or
+  a compiler wrapper, or a manifest sets a profile's `rustflags`;
+- a `.rs` file (every file git tracks or would track) is in no
+  workspace member and not in `fuzz/`, and NOT_BUILT doesn't list it;
+- a symlink sits in a workspace member or `fuzz/`;
+- an exception crate could build a file the check can't see: it names
+  `include` (the macro, however imported), has a `#[path]` that isn't a
+  plain string naming a checked `.rs` file in its own folder (inside
+  `cfg_attr` too), or sets a manifest target `path` or `build` script;
+- a scanned file has `unsafe` (in any position: blocks, functions,
+  impls, traits, extern blocks, `unsafe(...)` attributes) or a lint
+  attribute that lowers `unsafe_code` (`allow`, `expect`, `warn`, inside
+  `cfg_attr` too, or `unsafe_code` named anywhere outside a `forbid` or
+  `deny` attribute) other than the reviewed counts in REVIEWED;
+- any file lowers `unsafe_code` for a whole crate (`#![allow(...)]`);
+- an `unsafe` keyword has no `// SAFETY:` comment directly above its
+  line (attributes may sit between).
+
+`forbid` and `deny` attributes are always fine. Comments, strings
+(raw, byte and C strings included), char literals and raw identifiers
+never count.
+
+Usage: python3 -I .github/scripts/unsafe_policy.py [repo root]
+"""
+
+import copy
+import fnmatch
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+if sys.version_info < (3, 11):
+    sys.exit("unsafe_policy.py needs Python 3.11 or later (tomllib).")
+
+import tomllib  # noqa: E402
+
+POLICY = (
+    "The workspace forbids unsafe code (root Cargo.toml [workspace.lints]); "
+    "a reviewed site is added as docs/decisions/2026-11-30-X-sec-S8-42.md says."
+)
+
+# Reviewed sites: file -> how many `unsafe` keywords it has, each with one
+# lint attribute that allows it and a `// SAFETY:` comment.
+REVIEWED = {
+    "crates/store/src/memstats.rs": 2,
+    "crates/network-policy/src/iface.rs": 1,
+    "crates/winfs/src/windows.rs": 2,
+}
+
+# Members whose lint tables equal the workspace's, but with `unsafe_code`
+# at `deny`, so a reviewed site can allow it.
+EXCEPTIONS = {
+    "crates/store",
+    "crates/network-policy",
+    "crates/winfs",
+}
+
+FUZZ = "fuzz"
+
+# `.rs` files in no crate that's built, each with why.
+NOT_BUILT = {
+    "docs/soak/evidence/2026-10-24-metadata-throughput/lookup-progress-probe.rs":
+        "Soak evidence, kept as text and never built.",
+    "docs/reviews/dht-survey-evidence/followup-regressions.rs":
+        "Review evidence, kept as text and never built.",
+    "docs/reviews/dht-survey-evidence/review-regressions.rs":
+        "Review evidence, kept as text and never built.",
+    "docs/code-review/evidence/bugbot-v0.5-2026-10-24/search-cache-cancellation.rs":
+        "Review evidence, kept as text and never built.",
+    "docs/code-review/evidence/bugbot-v0.5-2026-10-24/storage-regressions.rs":
+        "Review evidence, kept as text and never built.",
+}
+
+
+
+# ---------------------------------------------------------------- lexer
+
+
+# Where a comment, literal or newline can start; everything else is skipped.
+START = set("\n/\"'bcr")
+NEXT = re.compile(r"[\n/\"'bcr]")
+RAW_STRING = re.compile(r'(?:b|c)?r(#*)"')
+RAW_IDENT = re.compile(r"r#[A-Za-z_][A-Za-z0-9_]*")
+
+
+def _ident_char(c: str) -> bool:
+    return c.isalnum() or c == "_"
+
+
+def strip(src: str) -> tuple[str, set[int], set[int]]:
+    """`src` with comments, string and char literals and raw identifiers
+    replaced by spaces (newlines kept, so offsets and lines stay put).
+    Also the 1-based lines a comment touches and the lines a literal
+    touches."""
+    out = list(src)
+    comment_lines: set[int] = set()
+    literal_lines: set[int] = set()
+    n = len(src)
+    i = 0
+    line = 1
+
+    def blank(start: int, end: int, lines: set[int]) -> None:
+        nonlocal line
+        lines.add(line)
+        for k in range(start, end):
+            if src[k] == "\n":
+                line += 1
+                lines.add(line)
+            else:
+                out[k] = " "
+
+    def string_end(start: int) -> int:
+        """`start` is just past an opening `"`; the index past the closing one."""
+        k = start
+        while k < n:
+            if src[k] == "\\":
+                k += 2
+                continue
+            if src[k] == '"':
+                return k + 1
+            k += 1
+        return n
+
+    while i < n:
+        c = src[i]
+        if c not in START:
+            m = NEXT.search(src, i)
+            i = m.start() if m else n
+            continue
+        if c == "\n":
+            line += 1
+            i += 1
+            continue
+        if src.startswith("//", i):
+            end = src.find("\n", i)
+            end = n if end < 0 else end
+            blank(i, end, comment_lines)
+            i = end
+            continue
+        if src.startswith("/*", i):
+            depth = 0
+            k = i
+            while k < n:
+                if src.startswith("/*", k):
+                    depth += 1
+                    k += 2
+                elif src.startswith("*/", k):
+                    depth -= 1
+                    k += 2
+                    if depth == 0:
+                        break
+                else:
+                    k += 1
+            blank(i, k, comment_lines)
+            i = k
+            continue
+        if c in "bcr" and not (i > 0 and _ident_char(src[i - 1])):
+            # Raw strings and raw identifiers: r"", r#""#, br"", cr"", r#ident.
+            m = RAW_STRING.match(src, i)
+            if m:
+                hashes = m.group(1)
+                close = '"' + hashes
+                end = src.find(close, m.end())
+                end = n if end < 0 else end + len(close)
+                blank(i, end, literal_lines)
+                i = end
+                continue
+            m = RAW_IDENT.match(src, i)
+            if m:
+                # A raw identifier is the name after `r#`, never the keyword:
+                # `r#unsafe_code` is the lint, `r#unsafe` is not `unsafe`.
+                out[i] = out[i + 1] = " "
+                if src[i + 2 : m.end()] == "unsafe":
+                    for k in range(i + 2, m.end()):
+                        out[k] = "_"
+                i = m.end()
+                continue
+            # Byte and C strings, byte chars.
+            if src.startswith(('b"', 'c"'), i):
+                end = string_end(i + 2)
+                blank(i, end, literal_lines)
+                i = end
+                continue
+            if src.startswith("b'", i):
+                end = _char_end(src, i + 1)
+                if end:
+                    blank(i, end, literal_lines)
+                    i = end
+                    continue
+        if c == '"':
+            end = string_end(i + 1)
+            blank(i, end, literal_lines)
+            i = end
+            continue
+        if c == "'":
+            end = _char_end(src, i)
+            if end:
+                blank(i, end, literal_lines)
+                i = end
+                continue
+            # A lifetime or a label: keep it as code.
+            i += 1
+            continue
+        i += 1
+    return "".join(out), comment_lines, literal_lines
+
+
+def _char_end(src: str, i: int) -> int:
+    """`src[i]` is `'`: the index past a char literal starting there, or 0
+    when it's a lifetime or label (`'a`, `'static`, `'outer:`)."""
+    n = len(src)
+    if i + 1 >= n:
+        return 0
+    if src[i + 1] == "\\":
+        k = i + 2
+        if k < n and src[k] == "u" and k + 1 < n and src[k + 1] == "{":
+            close = src.find("}", k)
+            if close < 0:
+                return 0
+            k = close + 1
+        else:
+            k += 1
+            if src[i + 2 : i + 3] == "x":
+                k += 2
+        return k + 1 if k < n and src[k] == "'" else 0
+    if src[i + 1] != "\n" and i + 2 < n and src[i + 2] == "'":
+        return i + 3
+    return 0
+
+
+# ---------------------------------------------------------------- sites
+
+UNSAFE = re.compile(r"(?<![A-Za-z0-9_])unsafe(?![A-Za-z0-9_])")
+LINT = re.compile(r"(?<![A-Za-z0-9_])unsafe_code(?![A-Za-z0-9_])")
+INCLUDE = re.compile(r"(?<![A-Za-z0-9_])include(?![A-Za-z0-9_])")
+PATH_KEY = re.compile(r"(?<![A-Za-z0-9_])path\s*=")
+PATH_VALUE = re.compile(r'path\s*=\s*"([^"\\]*)"')
+ATTR = re.compile(r"#\s*(!?)\s*\[")
+IDENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+
+
+def _attributes(code: str) -> list[tuple[int, int, bool]]:
+    """Attribute spans in stripped code: (start, end, inner)."""
+    spans = []
+    for m in ATTR.finditer(code):
+        depth = 0
+        k = m.end() - 1
+        while k < len(code):
+            if code[k] == "[":
+                depth += 1
+            elif code[k] == "]":
+                depth -= 1
+                if depth == 0:
+                    break
+            k += 1
+        spans.append((m.start(), k + 1, m.group(1) == "!"))
+    return spans
+
+
+def _lowers(attr: str) -> bool:
+    """Whether an attribute's text sets `unsafe_code` to a level below
+    `deny`: its nearest enclosing call is anything but forbid or deny."""
+    for m in LINT.finditer(attr):
+        depth = 0
+        k = m.start() - 1
+        while k >= 0:
+            if attr[k] == ")":
+                depth += 1
+            elif attr[k] == "(":
+                if depth == 0:
+                    break
+                depth -= 1
+            k -= 1
+        names = IDENT.findall(attr[:k]) if k >= 0 else []
+        if not names or names[-1] not in {"forbid", "deny"}:
+            return True
+    return False
+
+
+def scan(src: str) -> dict:
+    """The unsafe-code sites in one Rust source: lines of `unsafe`
+    keywords, of attributes lowering `unsafe_code`, of crate-level ones,
+    and of `unsafe` keywords with no `// SAFETY:` comment above."""
+    code, comment_lines, literal_lines = strip(src)
+    starts = [0]
+    for k, ch in enumerate(code):
+        if ch == "\n":
+            starts.append(k + 1)
+
+    def line_of(offset: int) -> int:
+        lo, hi = 0, len(starts) - 1
+        while lo < hi:
+            mid = (lo + hi + 1) // 2
+            if starts[mid] <= offset:
+                lo = mid
+            else:
+                hi = mid - 1
+        return lo + 1
+
+    raw = src.split("\n")
+    lines = code.split("\n")
+    in_attr = [False] * len(code)
+    lowering, crate_level = [], []
+    for start, end, inner in _attributes(code):
+        for k in range(start, end):
+            in_attr[k] = True
+        if _lowers(code[start:end]):
+            lowering.append(line_of(start))
+            if inner:
+                crate_level.append(line_of(start))
+
+    def kind(no: int) -> str:
+        """`blank`, `comment`, `attr` or `code` for a 1-based line."""
+        text = lines[no - 1]
+        offset = starts[no - 1]
+        chars = [k for k, ch in enumerate(text) if not ch.isspace()]
+        if no in literal_lines or (chars and not all(in_attr[offset + k] for k in chars)):
+            return "code"
+        if chars:
+            return "attr"
+        if no in comment_lines:
+            return "comment"
+        return "blank"
+
+    for m in LINT.finditer(code):
+        if not in_attr[m.start()]:
+            # Named outside an attribute (a macro's argument, say): it can
+            # reach an `allow`, so it counts as lowering.
+            lowering.append(line_of(m.start()))
+    lowering.sort()
+
+    keywords, unexplained = [], []
+    for m in UNSAFE.finditer(code):
+        no = line_of(m.start())
+        keywords.append(no)
+        above = no - 1
+        while above >= 1 and kind(above) == "attr":
+            above -= 1
+        safety = False
+        while above >= 1 and kind(above) == "comment":
+            if re.match(r"\s*//\s*SAFETY:", raw[above - 1]):
+                safety = True
+            above -= 1
+        if not safety:
+            unexplained.append(no)
+    includes = [line_of(m.start()) for m in INCLUDE.finditer(code)]
+    paths = []
+    for start, end, _ in _attributes(code):
+        for key in PATH_KEY.finditer(code, start, end):
+            # The plain string after it, or None when it's any other form.
+            value = PATH_VALUE.match(src, key.start())
+            paths.append((line_of(key.start()), value.group(1) if value else None))
+    return {
+        "unsafe": keywords,
+        "lowering": lowering,
+        "crate_level": crate_level,
+        "unexplained": unexplained,
+        "includes": includes,
+        "paths": paths,
+    }
+
+
+# ---------------------------------------------------------------- manifests
+
+
+def _level(value) -> str | None:
+    if isinstance(value, dict):
+        value = value.get("level")
+    return value if isinstance(value, str) else None
+
+
+def _expand(root: Path, patterns: list[str]) -> set[str]:
+    found = set()
+    for pattern in patterns:
+        for d in root.glob(pattern):
+            if (d / "Cargo.toml").is_file():
+                found.add(d.relative_to(root).as_posix())
+    return found
+
+
+def members(root: Path) -> tuple[set[str], dict, list[str]]:
+    """The workspace's members (relative paths), its lints table, and any
+    findings about the root manifest."""
+    findings = []
+    manifest = tomllib.loads((root / "Cargo.toml").read_text())
+    workspace = manifest.get("workspace", {})
+    found = _expand(root, workspace.get("members", []))
+    excluded = set(workspace.get("exclude", []))
+    found = {
+        m for m in found if not any(m == e or fnmatch.fnmatch(m, e) for e in excluded)
+    }
+    lints = workspace.get("lints", {})
+    if _level(lints.get("rust", {}).get("unsafe_code")) != "forbid":
+        findings.append(
+            'Cargo.toml: [workspace.lints.rust] must set unsafe_code = "forbid". ' + POLICY
+        )
+    return found, lints, findings
+
+
+def check_manifests(root: Path, crates: set[str], lints: dict, listed: dict) -> list[str]:
+    findings = []
+    for name in sorted(EXCEPTIONS - crates):
+        findings.append(f"{name}: listed as an exception but not a workspace member.")
+    expected = copy.deepcopy(lints)
+    expected.setdefault("rust", {})["unsafe_code"] = "deny"
+    for name in sorted(crates):
+        manifest = tomllib.loads((root / name / "Cargo.toml").read_text())
+        got = manifest.get("lints")
+        if name in EXCEPTIONS:
+            if got != expected:
+                findings.append(
+                    f"{name}/Cargo.toml: its [lints] must equal the workspace's, with "
+                    f'unsafe_code = "deny". ' + POLICY
+                )
+            targets = [manifest.get("lib", {})]
+            for kind in ("bin", "test", "bench", "example"):
+                targets += manifest.get(kind, [])
+            if "build" in manifest.get("package", {}) or any("path" in t for t in targets):
+                findings.append(
+                    f"{name}/Cargo.toml: an exception crate builds only the files cargo finds "
+                    "itself (no target `path`, no `build` script). " + POLICY
+                )
+        elif got != {"workspace": True}:
+            findings.append(f"{name}/Cargo.toml: needs [lints] workspace = true and nothing else. " + POLICY)
+    fuzz = root / FUZZ / "Cargo.toml"
+    if fuzz.is_file():
+        manifest = tomllib.loads(fuzz.read_text())
+        level = _level(manifest.get("lints", {}).get("rust", {}).get("unsafe_code"))
+        if level != "forbid":
+            findings.append(f'{FUZZ}/Cargo.toml: [lints.rust] must set unsafe_code = "forbid". ' + POLICY)
+    for rel in listed["configs"]:
+        text = (root / rel).read_text()
+        flat = text.replace("-", "_")
+        try:
+            build = tomllib.loads(text).get("build", {})
+        except tomllib.TOMLDecodeError:
+            build = {"rustc": "unreadable"}
+        wrappers = {"rustc", "rustc-wrapper", "rustc-workspace-wrapper"} & set(build)
+        if "unsafe_code" in flat or "cap_lints" in flat or wrappers:
+            findings.append(
+                f"{rel}: a Cargo config can't set unsafe_code, cap lints or set the compiler "
+                "or a compiler wrapper. " + POLICY
+            )
+    for rel in listed["manifests"]:
+        try:
+            manifest = tomllib.loads((root / rel).read_text())
+        except tomllib.TOMLDecodeError:
+            findings.append(f"{rel}: not readable as TOML. " + POLICY)
+            continue
+        for name, profile in manifest.get("profile", {}).items():
+            if isinstance(profile, dict) and _has_rustflags(profile):
+                findings.append(f"{rel}: profile {name} can't set rustflags. " + POLICY)
+    return findings
+
+
+def _has_rustflags(table: dict) -> bool:
+    return "rustflags" in table or any(
+        isinstance(v, dict) and _has_rustflags(v) for v in table.values()
+    )
+
+
+# ---------------------------------------------------------------- files
+
+
+def listing(root: Path) -> dict[str, list[str]]:
+    """The files git tracks or would track under `root` (.gitignore
+    applies, so build output is left out): all of them, the `.rs` files,
+    the Cargo configs and the manifests, as sorted relative paths."""
+    out = subprocess.run(
+        ["git", "-C", str(root), "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout
+    files = sorted(
+        f for f in set(out.split("\0")) if f and ((root / f).exists() or (root / f).is_symlink())
+    )
+    return {
+        "all": files,
+        "rust": [f for f in files if f.endswith(".rs")],
+        "configs": [f for f in files if re.search(r"(^|/)\.cargo/config(\.toml)?$", f)],
+        "manifests": [f for f in files if f == "Cargo.toml" or f.endswith("/Cargo.toml")],
+    }
+
+
+def _crate_of(root: Path, rel: str, cache: dict[Path, bool]) -> str | None:
+    """The nearest folder above `rel` with a Cargo.toml that has a package."""
+    d = (root / rel).parent
+    while True:
+        if d not in cache:
+            manifest = d / "Cargo.toml"
+            try:
+                cache[d] = manifest.is_file() and "package" in tomllib.loads(manifest.read_text())
+            except tomllib.TOMLDecodeError:
+                cache[d] = False
+        if cache[d]:
+            return d.relative_to(root).as_posix() if d != root else "."
+        if d == root:
+            return None
+        d = d.parent
+
+
+def check(root: Path) -> list[str]:
+    listed = listing(root)
+    crates, lints, findings = members(root)
+    findings += check_manifests(root, crates, lints, listed)
+    for rel, why in sorted(NOT_BUILT.items()):
+        if not why.strip():
+            findings.append(f"{rel}: NOT_BUILT needs a reason.")
+        if not (root / rel).is_file():
+            findings.append(f"{rel}: listed in NOT_BUILT but missing.")
+    for rel in sorted(REVIEWED):
+        if not (root / rel).is_file():
+            findings.append(f"{rel}: has reviewed unsafe sites but is missing. " + POLICY)
+    built = crates | {FUZZ}
+    for rel in listed["all"]:
+        if (root / rel).is_symlink() and any(rel.startswith(b + "/") for b in built):
+            findings.append(f"{rel}: a symlink in a crate; cargo would build what it points at. " + POLICY)
+    cache: dict[Path, bool] = {}
+    for rel in listed["rust"]:
+        if (root / rel).is_symlink():
+            continue
+        crate = _crate_of(root, rel, cache)
+        if crate not in built:
+            if rel not in NOT_BUILT:
+                findings.append(
+                    f"{rel}: in no workspace member and not in {FUZZ}/, so its lints aren't "
+                    "checked; make its crate a member or list it in NOT_BUILT with why."
+                )
+            continue
+        sites = scan((root / rel).read_text())
+        for no in sites["crate_level"]:
+            findings.append(f"{rel}:{no}: a crate-level attribute lowers unsafe_code. " + POLICY)
+        want = REVIEWED.get(rel, 0)
+        for key, what in (("unsafe", "`unsafe` keywords"), ("lowering", "attributes lowering unsafe_code")):
+            got = len(sites[key])
+            if got != want:
+                where = ", ".join(str(no) for no in sites[key]) or "none"
+                findings.append(
+                    f"{rel}: {got} {what} (lines {where}), {want} reviewed. " + POLICY
+                )
+        for no in sites["unexplained"]:
+            findings.append(f"{rel}:{no}: `unsafe` with no // SAFETY: comment directly above. " + POLICY)
+        if crate in EXCEPTIONS:
+            for no in sites["includes"]:
+                findings.append(
+                    f"{rel}:{no}: an exception crate can't name include (the macro, or an "
+                    "identifier with that name; rename it). " + POLICY
+                )
+            folder = (root / crate).resolve()
+            checked = {(root / r).resolve() for r in listed["rust"] if r not in NOT_BUILT}
+            for no, target in sites["paths"]:
+                resolved = ((root / rel).parent / target).resolve() if target is not None else None
+                if resolved is None or folder not in resolved.parents or resolved not in checked:
+                    findings.append(
+                        f"{rel}:{no}: an exception crate's #[path] must be a plain string naming "
+                        "a checked .rs file in its own folder. " + POLICY
+                    )
+    return findings
+
+
+def main(argv: list[str]) -> int:
+    root = Path(argv[1]) if len(argv) > 1 else Path(__file__).resolve().parents[2]
+    findings = check(root)
+    for f in findings:
+        print(f"::error::{f}")
+    if findings:
+        return 1
+    print("unsafe-code policy: ok")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

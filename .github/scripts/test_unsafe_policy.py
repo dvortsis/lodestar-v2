@@ -1,0 +1,472 @@
+#!/usr/bin/env python3
+"""Tests for unsafe_policy.py: the lexer, what counts as a site, the
+SAFETY rule, and the whole check on fixture trees and on this repo.
+Run: python3 -I .github/scripts/test_unsafe_policy.py"""
+
+import os
+import subprocess
+import sys
+import tempfile
+import textwrap
+import unittest
+from unittest import mock
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import unsafe_policy  # noqa: E402
+
+SITE = """\
+// SAFETY: the call reads nothing the caller owns.
+#[allow(unsafe_code)]
+let v = unsafe { f() };
+"""
+
+
+def scan(src: str) -> dict:
+    return unsafe_policy.scan(textwrap.dedent(src))
+
+
+class Lexer(unittest.TestCase):
+    """The keyword inside each construct doesn't count; a real site on
+    the lines after it still does."""
+
+    CONSTRUCTS = {
+        "nested block comment": "/* outer /* unsafe { } */ still unsafe */",
+        "line comment": "// unsafe { }",
+        "doc comment": "/// unsafe fn f() {}",
+        "string": 'let s = "unsafe";',
+        "escaped quotes": 'let s = "a \\"unsafe\\" b \\\\";',
+        "raw string": 'let s = r"unsafe";',
+        "raw string with hashes": 'let s = r##"unsafe "# unsafe"##;',
+        "byte string": 'let s = b"unsafe";',
+        "raw byte string": 'let s = br#"unsafe"#;',
+        "C string": 'let s = c"unsafe";',
+        "raw C string": 'let s = cr#"unsafe"#;',
+        "multi-line string": 'let s = "first\nunsafe { }\nlast";',
+        "char holding a quote": "let q = '\"'; let s = \"unsafe\";",
+        "escaped chars": "let a = '\\''; let b = b'\\''; let c = '\\u{1F600}'; let d = '\\x41';",
+        "lifetimes and labels": (
+            "fn f<'a>(x: &'a str) -> &'static str { 'outer: loop { break 'outer; } x }"
+        ),
+        "raw identifier": "let r#unsafe = 1;",
+        "raw identifier in a path": "r#unsafe::f();",
+    }
+
+    def test_constructs_hide_the_keyword_and_keep_the_real_site(self):
+        for name, construct in self.CONSTRUCTS.items():
+            with self.subTest(name):
+                src = construct + "\n" + SITE
+                real = src.count("\n")
+                got = unsafe_policy.scan(src)
+                self.assertEqual(got["unsafe"], [real])
+                self.assertEqual(got["lowering"], [real - 1])
+                self.assertEqual(got["unexplained"], [])
+
+    def test_constructs_alone_have_no_site(self):
+        for name, construct in self.CONSTRUCTS.items():
+            with self.subTest(name):
+                got = unsafe_policy.scan(construct + "\n")
+                self.assertEqual(got["unsafe"], [])
+                self.assertEqual(got["lowering"], [])
+
+
+class Sites(unittest.TestCase):
+    def test_unsafe_counts_in_every_position(self):
+        for src in [
+            "unsafe fn f() {}",
+            "unsafe impl Send for X {}",
+            "unsafe trait T {}",
+            'unsafe extern "C" {}',
+            "#[unsafe(no_mangle)]\nfn f() {}",
+            "fn f() { let x = unsafe { g() }; }",
+            "pub(crate) unsafe fn f() {}",
+        ]:
+            with self.subTest(src):
+                self.assertEqual(len(scan(src)["unsafe"]), 1)
+
+    def test_forbid_and_deny_never_count(self):
+        for src in [
+            "#![forbid(unsafe_code)]",
+            "#[deny(unsafe_code)]",
+            "#[cfg_attr(test, deny(unsafe_code))]",
+            "#[deny(unused, unsafe_code)]",
+        ]:
+            with self.subTest(src):
+                got = scan(src)
+                self.assertEqual(got["lowering"], [])
+                self.assertEqual(got["crate_level"], [])
+
+    def test_lowering_attributes_count(self):
+        for src in [
+            "#[allow(unsafe_code)]",
+            "#[expect(unsafe_code)]",
+            "#[warn(unsafe_code)]",
+            "#[allow(unused, unsafe_code)]",
+            "#[cfg_attr(windows, allow(unsafe_code))]",
+            "#[ allow ( unsafe_code ) ]",
+            "#[allow(\n    unsafe_code,\n)]",
+            "#[allow(r#unsafe_code)]",
+        ]:
+            with self.subTest(src):
+                got = scan(src)
+                self.assertEqual(got["lowering"], [1])
+                self.assertEqual(got["crate_level"], [])
+
+    def test_the_lint_named_outside_an_attribute_counts(self):
+        got = scan(
+            """\
+            macro_rules! lint { ($l:ident) => { #[allow($l)] fn f() {} }; }
+            lint!(unsafe_code);
+            """
+        )
+        self.assertEqual(got["lowering"], [2])
+
+    def test_crate_level_lowering_is_flagged(self):
+        for src in [
+            "#![allow(unsafe_code)]",
+            "#![cfg_attr(unix, expect(unsafe_code))]",
+            "#![allow(r#unsafe_code)]",
+        ]:
+            with self.subTest(src):
+                self.assertEqual(scan(src)["crate_level"], [1])
+
+
+class Safety(unittest.TestCase):
+    def unexplained(self, src: str) -> list[int]:
+        return scan(src)["unexplained"]
+
+    def test_comment_directly_above_with_attributes_between(self):
+        self.assertEqual(self.unexplained(SITE), [])
+        self.assertEqual(
+            self.unexplained(
+                """\
+                // SAFETY: as above.
+                // More on why.
+                #[allow(unsafe_code)]
+                #[inline]
+                unsafe fn f() {}
+                """
+            ),
+            [],
+        )
+
+    def test_safety_line_may_follow_other_comment_lines(self):
+        self.assertEqual(
+            self.unexplained(
+                """\
+                // Reads the counter.
+                // SAFETY: no pointer is passed.
+                #[allow(unsafe_code)]
+                let v = unsafe { f() };
+                """
+            ),
+            [],
+        )
+
+    def test_an_unrelated_earlier_comment_does_not_count(self):
+        for src in [
+            "// SAFETY: for something else.\n\n#[allow(unsafe_code)]\nlet v = unsafe { f() };\n",
+            "// SAFETY: for something else.\nlet a = 1;\n#[allow(unsafe_code)]\nlet v = unsafe { f() };\n",
+            "// Unrelated.\n#[allow(unsafe_code)]\nlet v = unsafe { f() };\n",
+            "#[allow(unsafe_code)]\nlet v = unsafe { f() };\n",
+            "let v = unsafe { f() }; // SAFETY: trailing.\n",
+        ]:
+            with self.subTest(src):
+                self.assertEqual(self.unexplained(src), [src.rstrip("\n").count("\n") + 1])
+
+    def test_only_a_line_comment_counts(self):
+        for src in [
+            "/* SAFETY: block. */\nlet v = unsafe { f() };\n",
+            'let s = "\n// SAFETY: in a string.\n";\nlet v = unsafe { f() };\n',
+        ]:
+            with self.subTest(src):
+                self.assertEqual(len(self.unexplained(src)), 1)
+
+
+def write(root: Path, rel: str, text: str) -> None:
+    path = root / rel
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(textwrap.dedent(text))
+
+
+WORKSPACE_LINTS = """\
+[workspace.lints.rust]
+unsafe_code = "forbid"
+missing_debug_implementations = "warn"
+
+[workspace.lints.clippy]
+dbg_macro = "warn"
+"""
+
+EXCEPTION_LINTS = """\
+[lints.rust]
+unsafe_code = "deny"
+missing_debug_implementations = "warn"
+
+[lints.clippy]
+dbg_macro = "warn"
+"""
+
+
+def package(name: str, lints: str = "[lints]\nworkspace = true\n") -> str:
+    return f'[package]\nname = "{name}"\nversion = "0.0.0"\n\n{lints}'
+
+
+def sites(count: int) -> str:
+    body = "".join(
+        f"pub fn f{i}() -> i32 {{\n" + textwrap.indent(SITE, "    ") + "    v\n}\n\n"
+        for i in range(count)
+    )
+    return body
+
+
+def clean_tree(root: Path) -> None:
+    """A tree that passes: members, the exceptions with their reviewed
+    sites, fuzz/, and the files NOT_BUILT lists, in a git work tree."""
+    subprocess.run(["git", "init", "-q", str(root)], check=True)
+    write(root, ".gitignore", "/target\n/fuzz/target\n/node_modules/\n")
+    write(
+        root,
+        "Cargo.toml",
+        '[workspace]\nmembers = ["crates/*", "bench"]\nexclude = ["fuzz"]\n\n' + WORKSPACE_LINTS,
+    )
+    write(root, "crates/a/Cargo.toml", package("a"))
+    write(root, "crates/a/src/lib.rs", "pub fn a() -> &'static str { \"unsafe\" }\n")
+    write(root, "crates/a/build.rs", "fn main() {}\n")
+    write(root, "bench/Cargo.toml", package("bench"))
+    write(root, "bench/src/lib.rs", "")
+    for crate in unsafe_policy.EXCEPTIONS:
+        write(root, f"{crate}/Cargo.toml", package(crate.rsplit("/", 1)[1], EXCEPTION_LINTS))
+        write(root, f"{crate}/src/lib.rs", "")
+    for rel, count in unsafe_policy.REVIEWED.items():
+        write(root, rel, sites(count))
+    write(root, "fuzz/Cargo.toml", package("fuzz", '[lints.rust]\nunsafe_code = "forbid"\n'))
+    write(root, "fuzz/fuzz_targets/t.rs", "fn main() {}\n")
+    for rel in unsafe_policy.NOT_BUILT:
+        write(root, rel, "unsafe fn evidence() {}\n")
+
+
+class Tree(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        clean_tree(self.root)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def findings(self) -> list[str]:
+        return unsafe_policy.check(self.root)
+
+    def assertFails(self, needle: str):
+        got = self.findings()
+        self.assertTrue(any(needle in f for f in got), got)
+
+    def test_reviewed_sites_and_exceptions_are_exactly_these(self):
+        self.assertEqual(
+            unsafe_policy.REVIEWED,
+            {
+                "crates/store/src/memstats.rs": 2,
+                "crates/network-policy/src/iface.rs": 1,
+                "crates/winfs/src/windows.rs": 2,
+            },
+        )
+        self.assertEqual(
+            unsafe_policy.EXCEPTIONS, {"crates/store", "crates/network-policy", "crates/winfs"}
+        )
+
+    def test_clean_tree_passes(self):
+        self.assertEqual(self.findings(), [])
+
+    def test_ignored_build_output_is_not_scanned(self):
+        write(self.root, "target/debug/build/x.rs", "unsafe fn f() {}\n")
+        write(self.root, "fuzz/target/x.rs", "unsafe fn f() {}\n")
+        write(self.root, "node_modules/p/x.rs", "unsafe fn f() {}\n")
+        self.assertEqual(self.findings(), [])
+
+    def test_a_folder_named_like_build_output_inside_a_crate_is_scanned(self):
+        for rel in ["crates/store/src/target/mod.rs", "crates/a/src/node_modules/x.rs"]:
+            with self.subTest(rel):
+                clean_tree(self.root)
+                write(self.root, rel, sites(1))
+                self.assertFails(f"{rel}: 1 `unsafe` keywords")
+                (self.root / rel).unlink()
+
+    def test_a_symlink_in_a_crate_fails(self):
+        os.symlink("../../../docs", self.root / "crates/a/src/docs")
+        self.assertFails("crates/a/src/docs: a symlink in a crate")
+
+    def test_an_extra_site_fails(self):
+        write(self.root, "crates/a/src/lib.rs", sites(1))
+        self.assertFails("crates/a/src/lib.rs: 1 `unsafe` keywords")
+
+    def test_an_extra_site_in_a_reviewed_file_fails(self):
+        write(self.root, "crates/store/src/memstats.rs", sites(3))
+        self.assertFails("crates/store/src/memstats.rs: 3 `unsafe` keywords")
+
+    def test_unsafe_in_build_scripts_and_fuzz_targets_fails(self):
+        for rel in ["crates/a/build.rs", "fuzz/fuzz_targets/t.rs", "bench/src/lib.rs"]:
+            with self.subTest(rel):
+                clean_tree(self.root)
+                write(self.root, rel, sites(1))
+                self.assertFails(f"{rel}: 1 `unsafe` keywords")
+
+    def test_a_missing_site_fails(self):
+        write(self.root, "crates/winfs/src/windows.rs", sites(1))
+        self.assertFails("crates/winfs/src/windows.rs: 1 `unsafe` keywords")
+
+    def test_a_missing_reviewed_file_fails(self):
+        (self.root / "crates/network-policy/src/iface.rs").unlink()
+        self.assertFails("crates/network-policy/src/iface.rs: has reviewed unsafe sites but is missing")
+
+    def test_a_missing_safety_comment_fails(self):
+        write(self.root, "crates/store/src/memstats.rs", sites(2).replace("// SAFETY:", "// Why:", 1))
+        self.assertFails("`unsafe` with no // SAFETY: comment")
+
+    def test_an_unsafe_without_its_attribute_fails(self):
+        write(self.root, "crates/store/src/memstats.rs", sites(2).replace("#[allow(unsafe_code)]", "", 1))
+        self.assertFails("crates/store/src/memstats.rs: 1 attributes lowering unsafe_code")
+
+    def test_crate_level_lowering_fails_even_in_a_reviewed_file(self):
+        text = "#![allow(unsafe_code)]\n" + sites(1).replace("#[allow(unsafe_code)]\n", "")
+        write(self.root, "crates/network-policy/src/iface.rs", text)
+        self.assertFails("crates/network-policy/src/iface.rs:1: a crate-level attribute lowers unsafe_code")
+
+    def test_a_crate_without_lints_fails(self):
+        write(self.root, "crates/b/Cargo.toml", '[package]\nname = "b"\nversion = "0.0.0"\n')
+        write(self.root, "crates/b/src/lib.rs", "")
+        self.assertFails("crates/b/Cargo.toml: needs [lints] workspace = true")
+
+    def test_a_crate_with_its_own_lints_fails(self):
+        write(self.root, "crates/a/Cargo.toml", package("a", '[lints.rust]\nunsafe_code = "forbid"\n'))
+        self.assertFails("crates/a/Cargo.toml: needs [lints] workspace = true")
+
+    def test_a_loosened_exception_fails(self):
+        for lints in [
+            EXCEPTION_LINTS.replace('unsafe_code = "deny"', 'unsafe_code = "allow"'),
+            EXCEPTION_LINTS.replace('unsafe_code = "deny"', 'unsafe_code = "warn"'),
+            EXCEPTION_LINTS.replace('dbg_macro = "warn"', 'dbg_macro = "allow"'),
+            EXCEPTION_LINTS.replace('missing_debug_implementations = "warn"\n', ""),
+            "[lints]\nworkspace = true\n",
+        ]:
+            with self.subTest(lints):
+                write(self.root, "crates/store/Cargo.toml", package("store", lints))
+                self.assertFails("crates/store/Cargo.toml: its [lints] must equal the workspace's")
+
+    def test_an_exception_that_is_not_a_member_fails(self):
+        manifest = self.root / "Cargo.toml"
+        manifest.write_text(
+            manifest.read_text().replace('exclude = ["fuzz"]', 'exclude = ["fuzz", "crates/winfs"]')
+        )
+        self.assertFails("crates/winfs: listed as an exception but not a workspace member")
+
+    def test_fuzz_without_lints_fails(self):
+        write(self.root, "fuzz/Cargo.toml", package("fuzz", ""))
+        self.assertFails('fuzz/Cargo.toml: [lints.rust] must set unsafe_code = "forbid"')
+
+    def test_fuzz_at_deny_fails(self):
+        write(self.root, "fuzz/Cargo.toml", package("fuzz", '[lints.rust]\nunsafe_code = "deny"\n'))
+        self.assertFails('fuzz/Cargo.toml: [lints.rust] must set unsafe_code = "forbid"')
+
+    def test_root_that_does_not_forbid_fails(self):
+        manifest = self.root / "Cargo.toml"
+        manifest.write_text(manifest.read_text().replace('unsafe_code = "forbid"', 'unsafe_code = "deny"'))
+        self.assertFails('Cargo.toml: [workspace.lints.rust] must set unsafe_code = "forbid"')
+
+    def test_a_crate_outside_the_workspace_fails(self):
+        write(self.root, "tools/x/Cargo.toml", '[package]\nname = "x"\nversion = "0.0.0"\n')
+        write(self.root, "tools/x/src/main.rs", "fn main() {}\n")
+        self.assertFails("tools/x/src/main.rs: in no workspace member")
+
+    def test_an_excluded_member_is_outside_the_workspace(self):
+        write(self.root, "crates/old/Cargo.toml", package("old"))
+        write(self.root, "crates/old/src/lib.rs", "")
+        manifest = self.root / "Cargo.toml"
+        manifest.write_text(
+            manifest.read_text().replace('exclude = ["fuzz"]', 'exclude = ["fuzz", "crates/old"]')
+        )
+        self.assertFails("crates/old/src/lib.rs: in no workspace member")
+
+    def test_a_loose_rust_file_fails_unless_listed(self):
+        write(self.root, "docs/new-evidence.rs", "fn main() {}\n")
+        self.assertFails("docs/new-evidence.rs: in no workspace member")
+
+    def test_a_listed_file_that_is_gone_fails(self):
+        rel = next(iter(unsafe_policy.NOT_BUILT))
+        (self.root / rel).unlink()
+        self.assertFails(f"{rel}: listed in NOT_BUILT but missing")
+
+    def test_a_cargo_config_that_lowers_lints_fails(self):
+        for text in [
+            '[build]\nrustflags = ["-A", "unsafe_code"]\n',
+            '[build]\nrustflags = ["-Aunsafe-code"]\n',
+            '[build]\nrustflags = ["--cap-lints", "warn"]\n',
+            '[build]\nrustc-wrapper = "w"\n',
+            '[build]\nrustc = "r"\n',
+        ]:
+            for rel in [".cargo/config.toml", "fuzz/.cargo/config"]:
+                with self.subTest(rel=rel, text=text):
+                    clean_tree(self.root)
+                    for old in [".cargo/config.toml", "fuzz/.cargo/config"]:
+                        (self.root / old).unlink(missing_ok=True)
+                    write(self.root, rel, text)
+                    self.assertFails(f"{rel}: a Cargo config can't set unsafe_code")
+
+
+    def test_profile_rustflags_fail(self):
+        for rel in ["Cargo.toml", "fuzz/Cargo.toml"]:
+            with self.subTest(rel):
+                clean_tree(self.root)
+                path = self.root / rel
+                path.write_text(path.read_text() + '\n[profile.dev]\nrustflags = ["-Aunsafe-code"]\n')
+                self.assertFails(f"{rel}: profile dev can't set rustflags")
+
+    def test_an_exception_crate_builds_only_files_the_check_sees(self):
+        write(self.root, "crates/winfs/src/notes.md", "")
+        write(self.root, "crates/winfs/src/unbuilt.rs", "")
+        not_built = dict(unsafe_policy.NOT_BUILT, **{"crates/winfs/src/unbuilt.rs": "Kept as text."})
+        self.enterContext(mock.patch.object(unsafe_policy, "NOT_BUILT", not_built))
+        bad_path = "an exception crate's #[path] must be a plain string"
+        for text, needle in [
+            ('include!("../../../docs/x.rs");\n', "an exception crate can't name include"),
+            ('use core::include as grab;\ngrab!("../../../docs/x.rs");\n', "an exception crate can't name include"),
+            ('#[path = "../../../docs/x.rs"]\nmod x;\n', bad_path),
+            ('#[path = r"../../../docs/x.rs"]\nmod x;\n', bad_path),
+            ('#[cfg_attr(all(), path = "../../../docs/x.rs")]\nmod x;\n', bad_path),
+            ('#[path = "notes.md"]\nmod notes;\n', bad_path),
+            ('#[path = "inner/missing.rs"]\nmod x;\n', bad_path),
+            ('#[path = "unbuilt.rs"]\nmod x;\n', bad_path),
+            ('fn f(include: bool) {}\n', "an exception crate can't name include"),
+        ]:
+            with self.subTest(text):
+                write(self.root, "crates/winfs/src/lib.rs", text)
+                self.assertFails(f"crates/winfs/src/lib.rs:1: {needle}")
+        write(self.root, "crates/winfs/src/inner/x.rs", "")
+        write(self.root, "crates/winfs/src/lib.rs", '#[path = "inner/x.rs"]\nmod x;\n')
+        self.assertEqual(self.findings(), [])
+        write(self.root, "crates/winfs/src/lib.rs", "")
+        for extra in ['build = "b.rs"\n', '\n[lib]\npath = "../../docs/x.rs"\n', '\n[[test]]\nname = "t"\npath = "t.rs"\n']:
+            with self.subTest(extra):
+                if extra.startswith("build"):
+                    lints = EXCEPTION_LINTS
+                    text = package("winfs", lints).replace('version = "0.0.0"\n', 'version = "0.0.0"\n' + extra)
+                else:
+                    text = package("winfs", EXCEPTION_LINTS) + extra
+                write(self.root, "crates/winfs/Cargo.toml", text)
+                self.assertFails("crates/winfs/Cargo.toml: an exception crate builds only the files cargo finds")
+
+
+    def test_an_unreadable_manifest_is_a_finding(self):
+        write(self.root, "crates/a/tests/fixture/Cargo.toml", "[package\n")
+        self.assertFails("crates/a/tests/fixture/Cargo.toml: not readable as TOML")
+
+
+class Repo(unittest.TestCase):
+    def test_this_repo_passes(self):
+        root = Path(__file__).resolve().parents[2]
+        self.assertEqual(unsafe_policy.check(root), [])
+
+
+if __name__ == "__main__":
+    unittest.main()
