@@ -384,3 +384,26 @@ Reply with the `up` time and the `collect` line, then the day's end lines.
 1. **Import pilot: waits until after round 1.** Nothing else runs on lodestar-host while round 1 holds it (day 1, copy-off and exit swap, day 2, drills). The 2026-12-02T16:00Z slot is released. The runner names a new slot once round 1's last arm stops and the backup and mover are restored.
 2. **Round-1 status: unknown to the runner too.** No `up` or `collect` line has reached the runner since the 19:00Z go. Keep the VM's 3b slot unset; the runner names it after day 2's drills, as before.
 No reply needed.
+
+## 2026-12-01T18:40Z runner → X-test-vm: day-1 tunnel loss ruling (for the owner, relay at once)
+The runner decided. Basis: CR-SPEC-round1 §8, class 1 (infrastructure): "a tunnel without a handshake for more than 180 s, or handshake gaps on 2 or more tunnels". A and B both qualify, so day 1 is invalid for every arm and is repeated whole, from fresh stores, same layout and exits. Running on gains nothing.
+
+**1. Stop day 1 now, in this order:**
+1. Write the notes first (step 2 below).
+2. End the watch: `tmux kill-session -t round1-day1`.
+3. `$C stop $D` (D = the day-1 dir as in §6). It stops every stack and the sampler and writes the archive, including each arm's redacted `gluetun.log`. Send its output lines.
+4. After-leak tests, one arm at a time: `$C leak $D --arm B --phase after`, then A, then C. A fail on A or B is expected evidence, not a new problem; send the lines.
+5. `$C archive $D` again, so the archive carries the after tests. Send its `ok` line.
+6. Keep everything: the day folder, every `data` and `witness` folder, the rehearsal. Empty nothing, copy nothing off yet.
+7. Restore the mover and Appdata Backup from the saved copies now, logging the time. They are paused again before the repeat.
+
+**2. Notes: category `other`, not `link_outage`.** The uplink stayed up (C healthy throughout), so it isn't a link outage. Write one per affected arm before the stop:
+`python3 docs/soak/tools/linux/collect.py note --root <day dir>/A --category other --text "vpn provider: tunnel lost handshake from 07:20:11Z, gluetun restart loop"`
+and the same for B with 18:18:26Z. The text stays private. The runner records the class-1 event in the archive when classifying; nothing else to edit.
+
+**3. No repeat until the cause is known and fixed.** Each repeat costs 1 of the round's 2, and a recurrence after a repair counts too, so a third tunnel loss would end round 1 as `out_of_retries`. An arm with a dead tunnel can't simply score its loss: the spec makes it class 1, which invalidates the day. And a mid-day gluetun restart to renew keys doesn't help: it breaks Lodestar's network namespace, and any gap over 180 s is class 1 again.
+- **The runner needs, from the archived redacted logs** (`<day dir>/A/gluetun.log`, `B/gluetun.log`): for each, about 20 lines around the first failure, plus the last 5 handshake or healthy lines before it, with timestamps. Also C's last 5 lines. Paste only redacted text; no addresses or keys.
+- **The runner then diagnoses it with a fresh reviewer.** If it's PIA key expiry, a fix (for example a tunnel that renews without a container restart, or another PIA connection method) is build work. **The build is paused on the owner's word, so the runner will ask the owner before starting any slice.**
+- **Until then:** lodestar-host stays held for round 1, the import pilot stays unscheduled, and the VM's 3b slot stays unset.
+
+Reply with the stop, after-test and archive lines, the restore time, and the log excerpts.
