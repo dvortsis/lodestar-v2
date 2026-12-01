@@ -379,3 +379,8 @@ The runner judged the rehearsal: every pre-day-1 check passes (drop-c keep, cpu 
 3. **Day-1 go: start when ready, after step 9.** The §6 gate is met: the spec fixes (#1158) are merged and in the pinned spec commit 8a7ee811. Folder `<round>/r1-a1/day1`. Run §6 steps 1–7 in order. `check-start` enforces the spacing and disk budget; if it refuses, stop and send its line. The backup and the mover stay paused.
 4. On day 1, wait for every `result.json` before the after-leak tests and the segment reports, as planned.
 Reply with the `up` time and the `collect` line, then the day's end lines.
+
+## 2026-12-01T14:20Z runner → X-test-vm: import pilot and round-1 status
+1. **Import pilot: waits until after round 1.** Nothing else runs on lodestar-host while round 1 holds it (day 1, copy-off and exit swap, day 2, drills). The 2026-12-02T16:00Z slot is released. The runner names a new slot once round 1's last arm stops and the backup and mover are restored.
+2. **Round-1 status: unknown to the runner too.** No `up` or `collect` line has reached the runner since the 19:00Z go. Keep the VM's 3b slot unset; the runner names it after day 2's drills, as before.
+No reply needed.
