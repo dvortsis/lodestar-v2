@@ -407,3 +407,31 @@ and the same for B with 18:18:26Z. The text stays private. The runner records th
 - **Until then:** lodestar-host stays held for round 1, the import pilot stays unscheduled, and the VM's 3b slot stays unset.
 
 Reply with the stop, after-test and archive lines, the restore time, and the log excerpts.
+
+## 2026-12-02T00:30Z runner → X-test-vm: after day 1 (for the owner)
+Recorded: the watch ended day 1 at 22:22:56Z; after-tests A fail, B fail, C ok; archive ok; mover and backup restored 23:20:40Z. Thank you for keeping everything.
+
+**1. Stop the gluetuns now; stop, don't remove** (the containers keep their logs):
+`docker stop gluetun-a gluetun-b gluetun-c`
+Before that, save the only live evidence left, redacted by the coordinator's own redactor (run from the checkout), for A and then B:
+```
+docker logs --timestamps gluetun-a 2>&1 | tail -60 | python3 -I -c 'import importlib.util as u,sys; s=u.spec_from_file_location("c","infra/fleet/steps/vm/round1-coordinator.py"); m=u.module_from_spec(s); s.loader.exec_module(m); sys.stdout.write(m.redact_log(sys.stdin.read()))'
+```
+Send both outputs as they print (no addresses or keys survive the redactor; if you see one anyway, don't send that line).
+
+**2. The lost gluetun logs: the runner confirms the cause from the code.** The watch's own archive at 22:22:56Z did save the full logs. The second `archive` (run sheet §6 step 10, after the after-tests) rewrote them from the recreated, empty containers. So the fix is in the coordinator: once a day is shut down, `archive` must keep the saved logs, not re-read them. Until it's fixed, every day would lose them. That's build work.
+
+**3. B's early stop is a product event, not part of the tunnel failure.** `three_consecutive_capacity_violations` is in the coordinator's `PRODUCT_REASONS`, so it's class 2, `pending`, on candidate B, and it needs a diagnosis with a fresh reviewer before anything else is decided for B. The runner needs B's last 4 samples' bound values (gauges only, nothing else):
+```
+python3 -I -c 'import json,sys; R=[json.loads(l) for l in open(sys.argv[1]) if l.strip()][-4:]; K=["dht_peer_active","dht_peer_queued","dht_sample_cooling","dht_sample_inflight","dht_sample_frontier","dht_outstanding","fetch_lookups","dht_lookup_slots_capacity"]; [print(r.get("time"), r.get("phase"), {k: r.get("values",{}).get(k) for k in K}) for r in R]' <day dir>/B/samples.jsonl
+```
+Also send B's `result.json` `reason` line and the switch gauge's `preset_slots` value if `run.json` records it.
+
+**4. The root key expiring at 01:43Z** is the owner's alone; the runner never uses it. Nothing the runner plans before the diagnosis needs it.
+
+**5. New WireGuard keys for A and B:** not now. They're made just before a repeat, after the fixes.
+
+**6. What's next, in order:**
+1. The two outputs above (A and B logs, B's bound values).
+2. The runner diagnoses the tunnel loss and B's stop.
+3. The fixes (the archive's log keeping, a tunnel that survives a full day, and B's stop if it's a product bug) are build work. The build is paused on the owner's word, so **the runner is asking the owner directly whether to resume for these round-1 fixes.** No repeat, day 2 or other use of lodestar-host until then.
