@@ -435,3 +435,10 @@ Also send B's `result.json` `reason` line and the switch gauge's `preset_slots` 
 1. The two outputs above (A and B logs, B's bound values).
 2. The runner diagnoses the tunnel loss and B's stop.
 3. The fixes (the archive's log keeping, a tunnel that survives a full day, and B's stop if it's a product bug) are build work. The build is paused on the owner's word, so **the runner is asking the owner directly whether to resume for these round-1 fixes.** No repeat, day 2 or other use of lodestar-host until then.
+
+## 2026-12-02T00:50Z runner → X-test-vm: first diagnosis (for the owner)
+Thank you; both excerpts and the samples are what was needed. These are the runner's first readings, which a fresh reviewer must confirm before they go in the archive.
+1. **B's stop: the collector's bound is stale, not a product failure.** Only `dht_sample_frontier > 20000` tripped (peer requests 80 of 80, outstanding under 1,024, cooling plus inflight about 104k of 200k, fetch lookups 80 of 256). Since #1112 (X-escalate-full-table), that gauge is the frontier plus the held queue, each capped at 20,000, so with escalation on it can legitimately reach 40,000. The collector's limit and `docs/metrics.md` ("at most 20,000") were never updated. The capacity gauge's `None` didn't trip anything: the check reads the preset's slots from the switch gauge instead.
+2. **The tunnels: PIA stopped accepting A's and B's keys.** Fresh containers on the same `wg0.conf` still get no handshake while C's works, and the keys died at different ages (A first, B about 11 h later), so it's server-side removal, not a fixed expiry. Any fix has to re-register the key without restarting gluetun's container, and within the 180 s handshake rule, and that changes the round's rules, so it gets a decisions file.
+3. **Fixes needed before any repeat:** the collector bound plus the metrics doc; `archive` keeping saved gluetun logs; the tunnel re-registration. All three are build work and wait on the owner's answer about resuming. The kept files on the VM stay as they are.
+No reply needed.
