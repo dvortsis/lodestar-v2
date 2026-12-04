@@ -9321,7 +9321,8 @@
       "note": "ResultsTable.svelte comment \"Unlike the list (so far)\" is stale now the list keeps its active row; fold into X-gs-followups-2 (owns ResultsTable.svelte). Also rv-1123 nit: English copy for settings_companions_route_unknown could read \"a route this version of Lodestar can't describe\".",
       "added": "2026-11-25"
     },
-    "2026-12-04T04:24Z Move the payload-signature 'specific' rule into lodestar-classify and have lodestar-filter call it; drop the store copy and its pin test (X-filter02-fix duplicate; after X-sec-S4-15-17-18 merges)"
+    "2026-12-04T04:24Z Move the payload-signature 'specific' rule into lodestar-classify and have lodestar-filter call it; drop the store copy and its pin test (X-filter02-fix duplicate; after X-sec-S4-15-17-18 merges)",
+    "2026-12-04T05:21Z Windows installer: secure-datadir.ps1 Get-InsideProblem lists then reads ACLs; a vanishing SQLite -shm while the service runs would stop an install or repair (fail-closed, robustness). Check whether the MSI stops the service before the scan; if not, skip items gone by read time (as #1262 does in smoke.ps1)"
   ],
   "main_health": {
     "previous": [
@@ -11253,7 +11254,7 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-04T04:24Z",
+    "updated": "2026-12-04T05:21Z",
     "items": [
       {
         "slot": 1,
@@ -11269,7 +11270,7 @@
         "slice": "X-sec-link-inputs",
         "role": "build",
         "agent": "claude",
-        "doing": "#1251 ready fddb7d9a; runner delta review running",
+        "doing": "#1251 clean, auto-merge on; then slot -> X-crfix-search02",
         "session": "session_01MMjhn8WMXD1fYjTTcwWFcc",
         "since": "2026-11-30T12:39Z"
       },
@@ -11296,7 +11297,7 @@
         "slice": "X-filter03-leftovers",
         "role": "build",
         "agent": "claude",
-        "doing": "part 1 building (fixture builder; bench Cargo.toml filter dep granted); then part 2",
+        "doing": "#1261 part 1 open (d4cd743b), runner review running; Windows smoke race fixed separately in #1262",
         "since": "2026-12-04T03:24Z",
         "session": "session_01MMjhnCn2xHZeCPV6ZmU3tD"
       },
@@ -11305,7 +11306,7 @@
         "slice": "X-sec-S4-15-17-18",
         "role": "build",
         "agent": "claude",
-        "doing": "#1260 open (8038b37a); runner held review running; merge after X-filter03-leftovers part 1",
+        "doing": "#1260 round 1 fixed (a2749263); runner delta review running; merge after #1261",
         "since": "2026-12-04T02:47Z",
         "session": "session_01MMjhnA2w4ZrSCeCropX8fJ"
       }
