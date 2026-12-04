@@ -12,10 +12,11 @@ import { results } from './results.svelte';
 export async function settle(hash: string) {
 	const at = results.hits.findIndex((h) => h.hash === hash);
 	const had = results.hits.length;
-	const before = { total: results.total, approx: results.totalApprox };
+	const total = results.total;
+	const approx = results.totalApprox;
 	await results.reload(had);
 	const rows = results.hits;
-	const gone = before.approx || results.totalApprox ? null : before.total - results.total;
+	const gone = approx || results.totalApprox ? null : total - results.total;
 	results.note =
 		gone === null
 			? m.search_results_blocked_some()
