@@ -9396,6 +9396,11 @@
       "id": "LOGSCRUB-04",
       "note": "important, log redaction; detail held. Slice X-logscrub-fix-2 after #1268.",
       "at": "2026-12-04T09:22Z"
+    },
+    {
+      "id": "LOGSCRUB-05",
+      "note": "important, log redaction; detail held. Slice X-logscrub-fix-2 after #1268.",
+      "at": "2026-12-04T09:52Z"
     }
   ],
   "main_health": {
@@ -11344,7 +11349,7 @@
         "slice": "X-logscrub-fix",
         "role": "build",
         "agent": "claude",
-        "doing": "#1268 in review (fresh + security); next X-logscrub-fix-2",
+        "doing": "#1268 review fixes (public text, tests), one push; next X-logscrub-fix-2",
         "session": "session_01MMjhnBJYSUyjcyWSQrPYwS",
         "since": "2026-12-04T08:54Z"
       },
