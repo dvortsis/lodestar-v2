@@ -121,8 +121,9 @@ fn refused(e: ManagerError) -> Failure {
         ManagerError::Step {
             step: "release", ..
         } => {
-            "qBittorrent (Lodestar) couldn't be taken out of Integrations, so nothing was \
-             removed"
+            "qBittorrent (Lodestar) couldn't be taken out of Integrations, so the companion \
+             wasn't removed. Companions an earlier run left running may already have been \
+             stopped"
         }
         _ => "",
     };

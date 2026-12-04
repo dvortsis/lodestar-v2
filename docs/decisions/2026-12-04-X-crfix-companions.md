@@ -15,6 +15,12 @@ Part 1 of X-crfix-companions: findings CMP-03 and CMP-04 from the 2026-11-13 cod
   - A built template's settings and downloads folders are kept in `companions.<id>.folders`, one per line. Each build adds to them: a container from an earlier template may still mount its folders, so they stay taken until the companion is removed or forgotten.
   - The companion-files folder a gluetun template mounts is kept in `companions.gluetun-files.folders` (second read, I1). gluetun runs its post-rules as root, so no companion's folder may overlap it. Every gluetun template shares it, so it's a separate list (`ServiceInput.files`) that gluetun's own check ignores, and it isn't cleared with any one companion.
   - Templates are built one at a time from the check to the save, so two built at once can't take the same folder.
+  - gluetun's companion-files folder is checked against every companion's kept folders, the routed companion's own older ones included (review I1): a rebuilt qBittorrent's earlier folder, which its old container may still write, can't hold what gluetun runs as root.
+  - The rows are read raw: the same `companions.` prefix holds the sealed credential rows, which are blobs (review B1). Before, any saved credential made every template fail with `Internal("store")`.
+- **Known limits (runner):**
+  - The guide's `/var/lib/docker/volumes` advice for a named volume relies on `HostPath` refusing `/var/lib/docker` already. Where Docker keeps its data elsewhere (rootless Docker, some NAS systems), it gives no protection; enter the real folder there.
+  - The folder rows of a companion that only ever had a template (nothing installed or added), and the `gluetun-files` row, are never cleared. They only refuse more; a way to clear them is a follow-up.
+  - Remembering the data folder in the form, so it isn't typed each time, is a follow-up.
   - A template for another companion may not overlap them (`inside_other_companion`). The same companion can be built again with its own.
   - The row is cleared when the companion is removed (natively, with its credential rows) or forgotten (the guided path's `row_keys`).
   - The command line sees no rows, so its `taken` stays empty, and the packaging README says Lodestar knows only the folders of templates it built.
@@ -27,6 +33,8 @@ Part 1 of X-crfix-companions: findings CMP-03 and CMP-04 from the 2026-11-13 cod
   - `a_container_template_without_the_host_data_folder_is_refused` (and a refused template keeps nothing);
   - `kept_folders_are_taken_by_other_companions_only` (with folders kept across rebuilds);
   - `the_gluetun_companion_files_folder_is_kept_for_every_template`;
+  - `kept_folders_are_read_beside_sealed_credentials` (review B1);
+  - `the_companion_files_folder_is_none_of_the_routed_companions_old_folders` (review I1);
   - in `lodestar-companions`: `a_companion_files_folder_in_use_is_no_companions_folder`, next to the generator's existing tests of the data-folder and taken rules;
   - `removal_clears_the_template_folders`;
   - the CLI's `compose_keeps_out_of_lodestars_data_folder`;
@@ -55,7 +63,7 @@ Part 1 of X-crfix-companions: findings CMP-03 and CMP-04 from the 2026-11-13 cod
 - The editor now reads the row's `interface`:
   - with `follows`, the route line says it follows the interface, and choosing Direct says so instead of the outside-any-VPN warning;
   - with `cant_follow`, it says it isn't started.
-- **Left open:** a companion whose saved route is SOCKS5 has no `interface` value (part 2 of X-vpn-companions), so choosing Direct in its editor still shows the outside-any-VPN warning. Fixing that needs the API to say what Direct would do; it's for the runner to decide.
+- **Known, ruled safe (runner):** a companion whose saved route is SOCKS5 has no `interface` value (part 2 of X-vpn-companions), so choosing Direct in its editor still shows the outside-any-VPN warning. It over-warns and never leaks. A follow-up, where the API reports what Direct would do (follows or cant_follow), fixes it.
 
 ## Size budgets (runner §2.26)
 | Budget | Before | Measured | Limit |

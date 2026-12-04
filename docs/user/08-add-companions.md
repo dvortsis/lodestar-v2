@@ -82,6 +82,7 @@ Lodestar can't see its own data folder on the host from inside its container, so
 To print qBittorrent's service:
 
 1. Find **Lodestar's data folder on the host**, mapped to `/data`. In Compose it's the left side of the `:/data` line, such as `/srv/lodestar`. For a named volume such as the default `lodestar-data`, use `/var/lib/docker/volumes`.
+   For a relative path such as `./data:/data`, give the full path: the folder that holds your Compose file, plus `/data`, such as `/home/you/lodestar/data`. A relative path is refused.
 2. Run the command in the Lodestar container. Replace the two folders with folders on your server, one for qBittorrent's settings and one for its downloads. Both are required for qBittorrent. Prowlarr takes `--config-dir` only, and gluetun takes neither:
 
    ```bash

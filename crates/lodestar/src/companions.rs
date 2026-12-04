@@ -1597,8 +1597,15 @@ impl Service {
             (host, local)
         };
         let paths = GluetunPaths { companions: host };
+        // Every companion's kept folders, this one's older ones included:
+        // gluetun runs the post-rules as root, so the folder can't be one a
+        // companion's container (from any template) may still write
+        // (CMP-03).
+        let mut probe = input.clone();
+        probe.taken =
+            self.folders(|k| k.ends_with(".folders") && k != guided::FILES_FOLDERS_KEY)?;
         paths
-            .check(self.catalogue, input)
+            .check(self.catalogue, &probe)
             .map_err(|e| CompanionsError::BadInput {
                 field: Some(FIELD),
                 code: e.code(),
@@ -1695,19 +1702,22 @@ impl Service {
         self.folders(|k| k == guided::FILES_FOLDERS_KEY)
     }
 
-    /// The folders in the `companions.` rows `keep` picks. Blocking.
+    /// The folders in the `companions.` rows `keep` picks. Read raw: the
+    /// same prefix holds the sealed credential rows, which are blobs, and
+    /// only text rows hold folders. Blocking.
     fn folders(&self, keep: impl Fn(&str) -> bool) -> Result<Vec<HostPath>, CompanionsError> {
         let rows = self
             .rows
             .0
             .lock()
             .map_err(|_| CompanionsError::Internal("store"))?
-            .settings_with_prefix(credentials::ROW_PREFIX)
+            .settings_with_prefix_raw(credentials::ROW_PREFIX)
             .map_err(|_| CompanionsError::Internal("store"))?;
         Ok(rows
             .iter()
             .filter(|(k, _)| keep(k))
-            .flat_map(|(_, v)| v.lines())
+            .filter_map(|(_, v)| v.as_ref().ok())
+            .flat_map(|v| v.lines())
             .filter_map(|l| HostPath::parse(l).ok())
             .collect())
     }
@@ -4805,6 +4815,59 @@ mod tests {
         };
         assert_eq!(taken(&qbt), ["/srv/apps/prowlarr", "/srv/apps/prowlarr2"]);
         assert!(taken(&prowlarr).is_empty());
+    }
+
+    /// CMP-03, review B1: the kept folders share the `companions.` prefix
+    /// with the sealed credential rows, which are blobs; a template is
+    /// still built (its folders read) once a credential is saved.
+    #[test]
+    fn kept_folders_are_read_beside_sealed_credentials() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = service(dir.path(), pinned(), CONTAINER, Arc::new(Unwired));
+        stored(&s, "qbittorrent", Field::WebUiPassword);
+        set_row(
+            &s.rows.0,
+            &guided::folders_key(&CompanionId::parse("qbittorrent").unwrap()),
+            "/srv/apps/qbit",
+        );
+        let req = compose_req(
+            serde_json::json!({"data_dir": "/srv/lodestar", "config_dir": "/srv/apps/prowlarr"}),
+        );
+        let input = s
+            .input(&CompanionId::parse("prowlarr").unwrap(), &req)
+            .unwrap();
+        assert_eq!(
+            input.taken.iter().map(HostPath::as_str).collect::<Vec<_>>(),
+            ["/srv/apps/qbit"]
+        );
+    }
+
+    /// CMP-03, review I1: gluetun's companion-files folder is checked
+    /// against every companion's kept folders, the routed companion's own
+    /// older ones included: a rebuilt qBittorrent's earlier `/srv/q`, which
+    /// its old container may still write, can't hold what gluetun runs as
+    /// root.
+    #[test]
+    fn the_companion_files_folder_is_none_of_the_routed_companions_old_folders() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = service(dir.path(), pinned(), CONTAINER, Arc::new(Unwired));
+        let qbt = CompanionId::parse("qbittorrent").unwrap();
+        set_row(&s.rows.0, &guided::folders_key(&qbt), "/srv/q");
+        let r = unraid_gluetun(serde_json::json!({"companions_dir": "/srv/q/files"}));
+        let input = s.input(&qbt, &r).unwrap();
+        // The companion-files mount is there: the folder is checked.
+        let mounted = Container {
+            root: dir.path().to_path_buf(),
+            mountinfo: String::new(),
+            owner: 0,
+        };
+        assert_eq!(
+            s.companion_files_at(&r, &input, &mounted).err(),
+            Some(CompanionsError::BadInput {
+                field: Some("companions_dir"),
+                code: "inside_other_companion"
+            })
+        );
     }
 
     /// CMP-03: the companion-files folder a gluetun template mounts, whose
