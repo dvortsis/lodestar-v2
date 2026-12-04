@@ -3794,6 +3794,13 @@
     "X-filter05-fix": {
       "state": "step 0",
       "held": true
+    },
+    "X-crfix-settings-logging": {
+      "state": "merged",
+      "pr": 1263
+    },
+    "X-vpn-companions": {
+      "state": "step 0"
     }
   },
   "heartbeat_trigger": "trig_01U8KNWyDovQ9omwvZi8cuLW",
@@ -11346,7 +11353,7 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-04T10:24:00Z",
+    "updated": "2026-12-04T10:52:00Z",
     "items": [
       {
         "slot": 1,
@@ -11377,11 +11384,11 @@
       },
       {
         "slot": 4,
-        "slice": "X-crfix-settings-logging",
+        "slice": "X-vpn-companions",
         "role": "build",
         "agent": "claude",
-        "doing": "#1263 test fixes at 43e28b38; runner verifying mutation tests",
-        "since": "2026-12-04T03:36Z",
+        "doing": "step-0 design (companions follow the crawl interface)",
+        "since": "2026-12-04T10:52Z",
         "session": "session_01MMjhnCoxXpUzgMYt83PFGb"
       },
       {
