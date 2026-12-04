@@ -338,14 +338,19 @@ if ($Msi) {
   & $icacls $dataDir /remove:g "*$other" /C /Q | Out-Null
   # Only the administrator's own entry: Repair removes it everywhere and the service starts.
   Invoke-Msiexec @('/fa', "`"$Msi`"", '/qn', '/norestart', '/l*v', "`"$logs\msi-repair.log`"") 'Repair of the administrator entry'
-  # SQLite's -shm and -journal files can go away between the listing and
-  # Get-Acl. Skip an item only when it's gone; any other error still fails.
+  # SQLite's -shm, -wal and -journal files can go away between the listing
+  # and the ACL read. Skip an item only when the error says it's missing and
+  # it is still gone; any other error (access denied included) still fails.
   $left = @(Get-ChildItem -LiteralPath $dataDir -Force -Recurse | Where-Object {
     $item = $_.FullName
     try {
       (Get-Acl -LiteralPath $item -ErrorAction Stop).GetAccessRules($true, $false, [Security.Principal.SecurityIdentifier]).IdentityReference.Value -contains $me
-    } catch [System.Management.Automation.ItemNotFoundException] {
-      if (Test-Path -LiteralPath $item) { throw }
+    } catch {
+      $gone = $false
+      for ($e = $_.Exception; $e; $e = $e.InnerException) {
+        if ($e -is [System.Management.Automation.ItemNotFoundException] -or $e -is [System.IO.FileNotFoundException] -or $e -is [System.IO.DirectoryNotFoundException]) { $gone = $true }
+      }
+      if (-not $gone -or (Test-Path -LiteralPath $item)) { throw }
       $false
     }
   })
