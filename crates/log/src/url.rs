@@ -1709,9 +1709,9 @@ mod wide {
         };
         // The magnets that extend a URL's span (below).
         let mut in_span = magnets();
-        // The magnets that end a hidden run at the next `://` (below): raw or
-        // percent-encoded in both passes. Its own finder, so each one's
-        // searches only move forward and every byte is scanned once.
+        // The first pass's percent-encoded magnets in a run hidden up to the
+        // next `://` (below). Its own finder, so each one's searches only
+        // move forward and every byte is scanned once.
         let mut in_hidden = magnets();
         // A credential's name that ended the last span (see below).
         let mut carry: Option<String> = None;
@@ -1863,34 +1863,28 @@ mod wide {
                         // after it can't print (`u:magnet:?dn=X <secret>@h://`).
                         // The last magnet before it, not the first (runner's
                         // review: `#magnet:?dn=A B magnet:?xt=a&dn=x@redis://`).
-                        // A percent-encoded one counts in the first pass too:
-                        // that pass doesn't scrub it, and the second only sees
-                        // what the first left, so a run hidden up to the next
-                        // `://` would take the encoded magnet's tracker scheme
-                        // with it and leave `://<tracker host>` behind
-                        // (`://magnet%3A…&tr=udp://h/`, X-log-url-scrub-prop).
-                        // The first pass hides an encoded one with the run,
-                        // to the magnet's end: stopped at it, a credential's
-                        // name before it (`://token=magnet%3A…`) would cut
-                        // its value at the tracker's scheme, and the second
-                        // pass would never see a magnet. A raw one gets its
-                        // own span here as before.
-                        let mut last = None;
-                        let mut m = in_hidden.from(text, pos + i + 3).map(|m| m - pos);
-                        while let Some(at) = m.filter(|&at| at < nested) {
-                            last = Some(at);
-                            m = in_hidden.from(text, pos + at + 1).map(|m| m - pos);
-                        }
-                        let raw = |m: usize| {
-                            rest.as_bytes()
-                                .get(m..m + 7)
-                                .is_some_and(|b| b.eq_ignore_ascii_case(b"magnet:"))
-                        };
-                        let stop = match last.filter(|&m| !rest[m..nested].contains(hard_stop)) {
-                            Some(m) if !encoded && !raw(m) => {
-                                magnet_span(text, pos, m, &mut scheme, &ats).max(nested)
+                        let last = |finder: &mut AnyOf| {
+                            let mut last = None;
+                            let mut m = finder.from(text, pos + i + 3).map(|m| m - pos);
+                            while let Some(at) = m.filter(|&at| at < nested) {
+                                last = Some(at);
+                                m = finder.from(text, pos + at + 1).map(|m| m - pos);
                             }
+                            last.filter(|&m| !rest[m..nested].contains(hard_stop))
+                        };
+                        // The first pass scrubs no percent-encoded magnet and
+                        // the second sees only what the first left, so with no
+                        // raw one to stop at, an encoded one in the run goes
+                        // with it, to the magnet's end: its tracker URL with
+                        // it (`://magnet%3A…&tr=udp://h/` kept `://h/`,
+                        // X-log-url-scrub-prop). A raw one keeps priority, as
+                        // its own span reads its display name.
+                        let stop = match last(&mut magnet) {
                             Some(m) => m,
+                            None if !encoded => match last(&mut in_hidden) {
+                                Some(m) => magnet_span(text, pos, m, &mut scheme, &ats).max(nested),
+                                None => nested,
+                            },
                             None => nested,
                         };
                         // After a look-ahead that ran over a `://`, the next URL
@@ -4470,12 +4464,12 @@ pass:"S3CRET"#,
         }
     }
 
-    /// A run hidden up to the next `://` stops at a percent-encoded magnet
-    /// inside it, so the magnet's tracker URL goes with the magnet: its
-    /// scheme isn't hidden alone, leaving `://<tracker host>` behind
-    /// (`magnets_keep_no_secret`'s minimal case, X-log-url-scrub-prop).
+    /// A run hidden up to the next `://` takes a percent-encoded magnet in
+    /// it whole, its tracker URL with it, instead of leaving
+    /// `://<tracker host>` behind (`magnets_keep_no_secret`'s minimal
+    /// case, X-log-url-scrub-prop).
     #[test]
-    fn a_hidden_run_stops_at_an_encoded_magnet() {
+    fn a_hidden_run_takes_an_encoded_magnet_whole() {
         for encoded in ["magnet%3A%3F", "MAGNET%3a%3f", "magnet%253A%253F"] {
             for tail in [
                 "&tr=udp://trk.invalid/a ok",
@@ -4503,6 +4497,43 @@ pass:"S3CRET"#,
             scrub_text("a://b&tr=udp://trk.invalid/a ok"),
             "a://[redacted]://trk.invalid/a ok"
         );
+    }
+
+    /// A raw magnet whose display name runs on, then a percent-encoded one,
+    /// in a run hidden up to the next `://`: the raw one keeps priority, so
+    /// its display name carries the span past a raw space and a secret
+    /// after it never shows, whatever stands before the run
+    /// (X-log-url-scrub-prop).
+    #[test]
+    fn a_raw_magnet_keeps_priority_in_a_hidden_run() {
+        let secret = "ZqMixedSecret9";
+        let raws = ["magnet:&dn=", "magnet:?dn=A", "MAGNET:?xt=a&dn="];
+        let encoded = [
+            "magnet%3A",
+            "magnet%253A%253F",
+            "magnet%3A%3Fdn%3D",
+            "magnet%3A%3Fxt%3Durn%3Abtih%3Aabc%26dn%3D",
+            "magnet%3A?dn=",
+        ];
+        let befores = [
+            "://",
+            "x://",
+            "://token=",
+            "://key%3D",
+            "http://h/",
+            "a ",
+            "://u:",
+            "://#",
+        ];
+        for before in befores {
+            for raw in raws {
+                for enc in encoded {
+                    let text = format!("{before}{raw}{enc}:// {secret} more");
+                    let s = scrub_text(&text);
+                    assert!(!s.contains(secret), "{text:?} -> {s:?}");
+                }
+            }
+        }
     }
 
     /// Junk before a URL, weighted towards the characters URL syntax
