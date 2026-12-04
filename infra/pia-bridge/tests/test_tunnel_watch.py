@@ -41,6 +41,24 @@ _spec = importlib.util.spec_from_file_location("tunnel_watch", SCRIPT)
 tw = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(tw)
 
+# cmd_watch installs handlers for SIGTERM, SIGINT and SIGHUP (ignored). An ignored signal stays
+# ignored in every child process, and bash can't trap a signal ignored at entry, so a leaked
+# SIG_IGN broke test_vm_step's hangup test. Every class that calls cmd_watch restores them.
+SIGNALS = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
+SIGNALS_AT_IMPORT = {sig: signal.getsignal(sig) for sig in SIGNALS}
+
+
+def tearDownModule():
+    for sig, handler in SIGNALS_AT_IMPORT.items():
+        signal.signal(sig, handler)
+
+
+class RestoresSignals(unittest.TestCase):
+    def setUp(self):
+        saved = {sig: signal.getsignal(sig) for sig in SIGNALS}
+        self.addCleanup(lambda: [signal.signal(k, v) for k, v in saved.items()])
+
+
 ENDPOINT = "192.0.2.10"  # documentation addresses only
 PEER_IP, PEER_IP2 = "10.1.2.3", "10.9.8.7"
 USER, PASSWORD, TOKEN, TOKEN2 = "p1234567", "pw-SECRET-value", "TOKEN-SECRET-value-1", "TOKEN-SECRET-value-2"
@@ -683,7 +701,7 @@ class RunnerReviewTest(unittest.TestCase):
         self.assertIn('"kind":"restored"', s.out.getvalue())
 
 
-class RunnerReReviewTest(unittest.TestCase):
+class RunnerReReviewTest(RestoresSignals):
     """The runner's re-review of 7deebfaf."""
 
     def test_n1_a_gap_closed_out_of_sight_is_still_recorded(self):
@@ -745,7 +763,7 @@ class RunnerReReviewTest(unittest.TestCase):
         self.assertEqual((s.w.live["priv"], s.w.live_unsure, s.w.sent), (a["priv"], False, []))
 
 
-class RunnerLastRoundTest(unittest.TestCase):
+class RunnerLastRoundTest(RestoresSignals):
     """The runner's review of 234ffcfd."""
 
     def test_docker_not_answering_ends_the_watch_non_zero(self):
@@ -796,7 +814,7 @@ class RunnerLastRoundTest(unittest.TestCase):
         self.assertEqual(s.pia.token_calls, before)
 
 
-class CommandTest(unittest.TestCase):
+class CommandTest(RestoresSignals):
     def test_drill_exit_codes_and_rollback(self):
         s = Sim(self)
         out, err = io.StringIO(), io.StringIO()
