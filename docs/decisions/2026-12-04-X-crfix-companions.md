@@ -24,14 +24,19 @@ Part 1 of X-crfix-companions: findings CMP-03 and CMP-04 from the 2026-11-13 cod
   - the refusal is a sentence that says where to find it;
   - section 8.3 of the guide shows where it is in Compose, section 8.4 where it is on Unraid.
 - **Tests (each checked to fail without its change):**
-  - `a_container_template_keeps_out_of_the_host_data_folder`;
-  - `another_companions_template_folders_are_refused` (with folders kept across rebuilds);
-  - `the_gluetun_companion_files_folder_is_no_companions_folder`;
+  - `a_container_template_without_the_host_data_folder_is_refused` (and a refused template keeps nothing);
+  - `kept_folders_are_taken_by_other_companions_only` (with folders kept across rebuilds);
+  - `the_gluetun_companion_files_folder_is_kept_for_every_template`;
+  - in `lodestar-companions`: `a_companion_files_folder_in_use_is_no_companions_folder`, next to the generator's existing tests of the data-folder and taken rules;
   - `removal_clears_the_template_folders`;
   - the CLI's `compose_keeps_out_of_lodestars_data_folder`;
 - **Not tested:** the CLI's refusal when the release itself fails to save. `Releasing` is the same `forget_client` call serve's removal makes, and the manager refuses any release error before deleting (its own tests).
   - the web template test.
-- **A test-only dev-dependency:** the lodestar crate's dev-dependencies turn on `lodestar-companions`'s `testing` feature, for a catalogue with pinned images. The shipped catalogue awaits its pins, so no template reaches the folder rules without it.
+- **Where the rules are tested:** the shipped catalogue awaits its image pins, so in the binary every template is refused `awaiting_pin` before the folder rules run.
+  - The binary's tests check what `Service::input` hands the generator (the data folder, `taken`, `files`) and what's kept.
+  - The generator's refusals are tested in `lodestar-companions`, whose tests have a catalogue with pinned images.
+  - The binary can't turn that crate's `testing` feature on, even for tests: CI's guard refuses any test-only feature in `cargo tree -p lodestar`, dev-dependencies included.
+  - So `template` calling `remember` after a successful build has no binary-level test until images are pinned. That a refused template keeps nothing is tested.
 
 ## CMP-04: the CLI's removal and Integrations
 - **The gap:** the CLI's manager used `Unwired`, whose `release` is the trait's default `Ok`. So `lodestar companion remove qbittorrent --yes` left `lodestar-qbittorrent` and its sealed password in Integrations, and a new install was then refused `managed_client_in_use`. This broke `2026-11-11-X-cmp-native-handover.md:38`.

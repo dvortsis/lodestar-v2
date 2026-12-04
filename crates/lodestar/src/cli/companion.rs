@@ -475,44 +475,39 @@ mod tests {
         }
     }
 
-    /// The built-in catalogue with its container images pinned, so a
-    /// service is built and the folder rules reached.
-    fn imaged() -> &'static Catalogue {
-        static C: std::sync::OnceLock<Catalogue> = std::sync::OnceLock::new();
-        C.get_or_init(|| {
-            let mut v: serde_json::Value =
-                serde_json::from_str(include_str!("../../../companions/data/catalogue.json"))
-                    .unwrap();
-            for e in v["entries"].as_array_mut().unwrap() {
-                if e["container"].is_object() && e["container"]["digest"].is_null() {
-                    e["container"]["digest"] = format!("sha256:{}", "ab".repeat(32)).into();
-                }
-            }
-            Catalogue::from_json(&v.to_string()).unwrap()
-        })
-    }
-
     /// CMP-03: `compose` keeps every folder out of Lodestar's data folder:
     /// its own when it runs natively (before, the command line checked
-    /// none), and `--data-dir`, which a container requires.
+    /// none), and `--data-dir`, which a container requires. (The overlap
+    /// rule is the generator's own: `lodestar-companions`' tests.)
     #[cfg(unix)]
     #[test]
     fn compose_keeps_out_of_lodestars_data_folder() {
-        let refused = |r: Outcome<String>| matches!(r, Err(Failure::Refused(_)));
         let data = tempfile::Builder::new().prefix("t").tempdir().unwrap();
         let real = std::fs::canonicalize(data.path()).unwrap();
-        let mut inside = args("qbittorrent");
-        inside.downloads = Some(format!("{}/downloads", real.display()));
-        assert!(refused(compose_text(imaged(), &inside, Some(&real), false)));
-        let ok = args("qbittorrent");
-        compose_text(imaged(), &ok, Some(&real), false).unwrap();
-        // In a container: required, and checked.
-        assert!(refused(compose_text(imaged(), &ok, Some(&real), true)));
-        let mut given = args("qbittorrent");
-        given.data_dir = Some("/srv".into());
-        assert!(refused(compose_text(imaged(), &given, None, true)));
-        given.data_dir = Some("/srv/lodestar".into());
-        compose_text(imaged(), &given, None, true).unwrap();
+        let folders = |a: &ComposeArgs, running, in_container| {
+            format!("{:?}", data_folders(a, running, in_container).unwrap())
+        };
+        let own = DataFolders::none().with(DataFolder::from_running(&real).unwrap());
+        let mut a = args("qbittorrent");
+        assert_eq!(folders(&a, Some(&real), false), format!("{own:?}"));
+        a.data_dir = Some("/srv/lodestar".into());
+        let given = DataFolder::parse("/srv/lodestar").unwrap();
+        assert_eq!(
+            folders(&a, Some(&real), false),
+            format!("{:?}", own.with(given.clone()))
+        );
+        // In a container its own path is the container's: only yours.
+        assert_eq!(
+            folders(&a, Some(&real), true),
+            format!("{:?}", DataFolders::none().with(given))
+        );
+        // Required there, before anything is built.
+        let none = args("qbittorrent");
+        let r = compose_text(catalogue().unwrap(), &none, Some(&real), true);
+        assert!(
+            matches!(&r, Err(Failure::Refused(m)) if m.contains("--data-dir")),
+            "{r:?}"
+        );
     }
 
     #[test]

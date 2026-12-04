@@ -3036,23 +3036,6 @@ mod tests {
         lodestar_companions::builtin().unwrap()
     }
 
-    /// The built-in catalogue with every container image pinned to a
-    /// digest, so a template is built and its folder rules reached (the
-    /// shipped one awaits its pins).
-    fn imaged() -> &'static Catalogue {
-        static C: OnceLock<Catalogue> = OnceLock::new();
-        C.get_or_init(|| {
-            let mut v: serde_json::Value =
-                serde_json::from_str(include_str!("../../companions/data/catalogue.json")).unwrap();
-            for e in v["entries"].as_array_mut().unwrap() {
-                if e["container"].is_object() && e["container"]["digest"].is_null() {
-                    e["container"]["digest"] = format!("sha256:{}", "ab".repeat(32)).into();
-                }
-            }
-            Catalogue::from_json(&v.to_string()).unwrap()
-        })
-    }
-
     /// The supervisor CMP-5g hands in, as far as these tests need: its
     /// ring holds a line with the companion's own password in it.
     struct Ring(String);
@@ -4744,37 +4727,15 @@ mod tests {
         }
     }
 
-    /// CMP-03: in a container the template checks each host folder against
-    /// Lodestar's own data folder, which you give it: a folder inside it,
-    /// or one that holds it, is refused and names the field. Before, a
-    /// container passed no data folder, so `/srv` or
-    /// `/srv/lodestar/qbit` was mounted read-write over `secrets.key`.
+    /// CMP-03: in a container, which can't see the host folder behind
+    /// `/data`, a template without it is refused before anything is built,
+    /// never built unchecked. (Its overlap rule is the generator's own,
+    /// tested in `lodestar-companions`; the folder reaching the input is
+    /// `the_data_folder_reaches_the_template_input`.)
     #[tokio::test]
-    async fn a_container_template_keeps_out_of_the_host_data_folder() {
+    async fn a_container_template_without_the_host_data_folder_is_refused() {
         let dir = tempfile::tempdir().unwrap();
-        let s = service(dir.path(), imaged(), CONTAINER, Arc::new(Unwired));
-        let data = serde_json::json!("/srv/lodestar");
-        assert_eq!(
-            refusal(
-                &s,
-                "qbittorrent",
-                compose_req(serde_json::json!({
-                "data_dir": data, "config_dir": "/srv/lodestar/qbit"}))
-            )
-            .await,
-            (Some("config_dir"), "inside_data_folder")
-        );
-        assert_eq!(
-            refusal(
-                &s,
-                "qbittorrent",
-                compose_req(serde_json::json!({
-                "data_dir": data, "config_dir": "/srv/apps/qbit", "downloads": "/srv"}))
-            )
-            .await,
-            (Some("downloads"), "inside_data_folder")
-        );
-        // Without it, nothing is built unchecked.
+        let s = service(dir.path(), pinned(), CONTAINER, Arc::new(Unwired));
         assert_eq!(
             refusal(
                 &s,
@@ -4785,119 +4746,99 @@ mod tests {
             .await,
             (Some("data_dir"), DATA_DIR_REQUIRED)
         );
-        let ok = s
-            .template(
-                "qbittorrent".into(),
-                compose_req(serde_json::json!({"data_dir": data,
-                    "config_dir": "/srv/apps/qbit", "downloads": "/srv/downloads"})),
-            )
-            .await
-            .unwrap();
-        assert!(ok.compose.unwrap().contains("/srv/apps/qbit"));
-    }
-
-    /// CMP-03: a built template's folders are kept, so another companion's
-    /// template can't be given them, while the same companion can be built
-    /// again with its own. Before, `taken` was always empty: Prowlarr's
-    /// settings folder could become qBittorrent's downloads folder.
-    #[tokio::test]
-    async fn another_companions_template_folders_are_refused() {
-        let dir = tempfile::tempdir().unwrap();
-        let s = service(dir.path(), imaged(), CONTAINER, Arc::new(Unwired));
-        let req = |v: serde_json::Value| {
-            let mut r = compose_req(v);
-            r.data_dir = Some("/srv/lodestar".into());
-            r
-        };
-        s.template(
-            "prowlarr".into(),
-            req(serde_json::json!({"config_dir": "/srv/apps/prowlarr"})),
-        )
-        .await
-        .unwrap();
+        // An empty one counts as none.
         assert_eq!(
             refusal(
                 &s,
                 "qbittorrent",
-                req(serde_json::json!({
-                "config_dir": "/srv/apps/qbit", "downloads": "/srv/apps/prowlarr/x"}))
+                compose_req(serde_json::json!({
+                "data_dir": "", "config_dir": "/srv/apps/qbit"}))
             )
             .await,
-            (Some("downloads"), "inside_other_companion")
+            (Some("data_dir"), DATA_DIR_REQUIRED)
         );
-        // Prowlarr again, with the same folder: its own isn't taken.
-        s.template(
-            "prowlarr".into(),
-            req(serde_json::json!({"config_dir": "/srv/apps/prowlarr"})),
-        )
-        .await
-        .unwrap();
-        // Built again somewhere else: a container from the earlier template
-        // may still mount the first folder, so it stays taken.
-        s.template(
-            "prowlarr".into(),
-            req(serde_json::json!({"config_dir": "/srv/apps/prowlarr2"})),
-        )
-        .await
-        .unwrap();
-        for downloads in ["/srv/apps/prowlarr/x", "/srv/apps/prowlarr2"] {
-            assert_eq!(
-                refusal(
-                    &s,
-                    "qbittorrent",
-                    req(serde_json::json!({
-                    "config_dir": "/srv/apps/qbit", "downloads": downloads}))
-                )
-                .await,
-                (Some("downloads"), "inside_other_companion"),
-                "{downloads}"
-            );
-        }
+        // A template that isn't built keeps nothing.
+        let row = guided::folders_key(&CompanionId::parse("qbittorrent").unwrap());
+        assert!(
+            s.template(
+                "qbittorrent".into(),
+                compose_req(serde_json::json!({"data_dir": "/srv/lodestar",
+                    "config_dir": "/srv/apps/qbit", "downloads": "/srv/downloads"})),
+            )
+            .await
+            .is_err()
+        );
+        assert_eq!(egress_row(&s.rows.0, &row), None);
+    }
+
+    /// CMP-03: the folders a built template mounts are kept, and become
+    /// every other companion's `taken`, never its own, so it can be built
+    /// again with them; a rebuild adds to them, since a container from the
+    /// earlier template may still mount the first. Before, `taken` was
+    /// always empty: Prowlarr's settings folder could become qBittorrent's
+    /// downloads folder. (The generator refuses an overlap with `taken`:
+    /// `lodestar-companions`' tests.)
+    #[test]
+    fn kept_folders_are_taken_by_other_companions_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = service(dir.path(), pinned(), CONTAINER, Arc::new(Unwired));
+        let (qbt, prowlarr) = (
+            CompanionId::parse("qbittorrent").unwrap(),
+            CompanionId::parse("prowlarr").unwrap(),
+        );
+        let req = |config: &str| {
+            compose_req(serde_json::json!({"data_dir": "/srv/lodestar", "config_dir": config}))
+        };
+        let built = |config: &str| s.input(&prowlarr, &req(config)).unwrap();
+        s.remember(&prowlarr, &built("/srv/apps/prowlarr")).unwrap();
+        s.remember(&prowlarr, &built("/srv/apps/prowlarr2"))
+            .unwrap();
+        // Twice the same: kept once.
+        s.remember(&prowlarr, &built("/srv/apps/prowlarr")).unwrap();
+        let taken = |id: &CompanionId| -> Vec<String> {
+            s.input(id, &req("/srv/apps/x"))
+                .unwrap()
+                .taken
+                .iter()
+                .map(|t| t.as_str().to_owned())
+                .collect()
+        };
+        assert_eq!(taken(&qbt), ["/srv/apps/prowlarr", "/srv/apps/prowlarr2"]);
+        assert!(taken(&prowlarr).is_empty());
     }
 
     /// CMP-03: the companion-files folder a gluetun template mounts, whose
-    /// post-rules gluetun runs as root, is never another companion's
-    /// folder; another gluetun template shares it.
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn the_gluetun_companion_files_folder_is_no_companions_folder() {
-        let (_t, dir) = plain_tmp();
-        let data = dir.join("data");
-        md(&data).unwrap();
-        let s = Service {
-            data,
-            ..service(&dir, imaged(), NATIVE, Arc::new(Unwired)).clone_parts()
-        };
-        let root = dir.join("cfiles");
-        let files = root.to_str().unwrap();
-        s.template(
-            "qbittorrent".into(),
-            unraid_gluetun(
-                serde_json::json!({"companions_dir": files, "route": "gluetun",
-                "config_dir": "/srv/apps/qbit", "downloads": "/srv/downloads"}),
-            ),
-        )
-        .await
-        .unwrap();
-        assert_eq!(
-            refusal(
-                &s,
-                "prowlarr",
-                compose_req(serde_json::json!({
-                "config_dir": format!("{files}/prowlarr")}))
-            )
-            .await,
-            (Some("config_dir"), "inside_other_companion")
-        );
-        s.template(
-            "prowlarr".into(),
-            unraid_gluetun(
-                serde_json::json!({"companions_dir": files, "route": "gluetun",
-                "config_dir": "/srv/apps/prowlarr"}),
-            ),
-        )
-        .await
-        .unwrap();
+    /// post-rules gluetun runs as root, is kept apart from any one
+    /// companion's folders: it's every template's `files` (no companion's
+    /// folder may overlap it), its own included, since every gluetun
+    /// template shares it. (The generator's use of `files`:
+    /// `lodestar-companions`' tests.)
+    #[test]
+    fn the_gluetun_companion_files_folder_is_kept_for_every_template() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = service(dir.path(), pinned(), CONTAINER, Arc::new(Unwired));
+        let qbt = CompanionId::parse("qbittorrent").unwrap();
+        let req = compose_req(serde_json::json!({"data_dir": "/srv/lodestar",
+            "config_dir": "/srv/apps/qbit", "downloads": "/srv/downloads"}));
+        let mut input = s.input(&qbt, &req).unwrap();
+        input.gluetun_paths = Some(lodestar_companions::compose::GluetunPaths {
+            companions: HostPath::parse("/srv/lodestar-companions").unwrap(),
+        });
+        s.remember(&qbt, &input).unwrap();
+        for id in ["qbittorrent", "prowlarr"] {
+            let i = s.input(&CompanionId::parse(id).unwrap(), &req).unwrap();
+            assert_eq!(
+                i.files.iter().map(HostPath::as_str).collect::<Vec<_>>(),
+                ["/srv/lodestar-companions"],
+                "{id}"
+            );
+            // Never one companion's taken folder.
+            assert!(
+                !i.taken
+                    .iter()
+                    .any(|t| t.as_str() == "/srv/lodestar-companions")
+            );
+        }
     }
 
     /// CMP-03: removing a companion clears the folders its template

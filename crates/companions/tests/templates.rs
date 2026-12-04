@@ -1034,6 +1034,29 @@ fn unraid_gluetun_mounts_the_post_rules_lodestar_saved() {
     }
 }
 
+/// X-crfix-companions CMP-03: a companion-files folder a gluetun template
+/// already mounts (`files`), whose post-rules gluetun runs as root, is no
+/// companion's folder: a mount inside it, or holding it, is refused. A
+/// gluetun template may mount it again: every gluetun template shares it.
+#[test]
+fn a_companion_files_folder_in_use_is_no_companions_folder() {
+    let cat = golden_catalogue();
+    let mut inp = input("qbittorrent", Route::Direct);
+    inp.files = vec![path("/srv/lodestar-companions")];
+    for folder in ["/srv/lodestar-companions/qbit", "/srv"] {
+        inp.paths.config = Some(path(folder));
+        assert_eq!(
+            compose(&cat, &id("qbittorrent"), &inp).err(),
+            Some(TemplateError::OtherCompanion),
+            "{folder}"
+        );
+    }
+    let mut gluetun = input("gluetun", Route::Direct);
+    gluetun.files = vec![path("/srv/lodestar-companions")];
+    gluetun.gluetun_paths = Some(saved("/srv/lodestar-companions"));
+    assert!(unraid(&cat, &id("gluetun"), &gluetun).is_ok());
+}
+
 /// gluetun mounts a file from the companion-files folder, so the folder
 /// can't hold anything of Lodestar's or another companion's.
 #[test]
