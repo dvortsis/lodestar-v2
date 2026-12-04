@@ -8,13 +8,23 @@ import { failureWords } from './logic';
 export type EgressSetting = components['schemas']['EgressSetting'];
 export type EgressChanged = components['schemas']['CompanionEgressChanged'];
 
-/** A route in words. Null means the saved row can't be read: the route stays down, never direct. */
-export function routeText(s: EgressSetting | null): string {
+/**
+ * A route in words. Null means the saved row can't be read: the route stays down, never direct.
+ * `follows` is the row's `interface`: with a VPN interface set, a direct route follows it, or the
+ * companion isn't started (X-vpn-companions), so it never says "outside any VPN" then.
+ */
+export function routeText(s: EgressSetting | null, follows?: string | null): string {
 	if (s === null) return m.settings_companions_route_unreadable();
 	const r = (route: string) => m.settings_companions_route({ route });
 	switch (s.route) {
 		case 'direct':
-			return r(m.settings_companions_route_direct());
+			return r(
+				follows === 'follows'
+					? m.settings_companions_route_follows()
+					: follows === 'cant_follow'
+						? m.settings_companions_route_cant_follow()
+						: m.settings_companions_route_direct()
+			);
 		case 'socks5':
 			return r(m.settings_companions_route_socks5({ proxy: s.proxy ?? '' }).trimEnd());
 		case 'interface':

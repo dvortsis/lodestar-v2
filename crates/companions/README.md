@@ -178,7 +178,7 @@ So CMP-7's compose and Unraid generators must:
 2. **Pass values to any program as separate arguments,** never in a shell line. Nothing generated is a shell script.
 3. **Refuse a `HostPath` inside Lodestar's own data folder on the host.**
    - **Natively:** check against the running instance's real data folder after `canonicalize`, since `LODESTAR_DATA_DIR` can be anywhere.
-   - **Under Docker:** Lodestar sees `/data`, not the host folder. Take the host path from the Unraid template's values or ask the user, and cover Unraid's optional hot and cold data paths too.
-   - **Other companions:** refuse a companion's path inside another catalogue companion's `appdata/<name>` folder or host data path. `HostPath` accepts `/mnt/user/appdata/prowlarr`, which is right for Prowlarr, but a qBittorrent container given it could read Prowlarr's `ApiKey`.
+   - **Under Docker:** Lodestar sees `/data`, not the host folder, so the user gives it (`TemplateRequest.data_dir`, `compose --data-dir`). Without it a template is refused (`data_dir_required`, X-crfix-companions CMP-03). Unraid's hot and cold paths are gone from its template.
+   - **Other companions:** refuse a companion's path inside another catalogue companion's `appdata/<name>` folder, or overlapping a folder another companion's template mounts (`taken`, from the `companions.<id>.folders` rows the server keeps; cleared on removal). `HostPath` accepts `/mnt/user/appdata/prowlarr`, which is right for Prowlarr, but a qBittorrent container given it could read Prowlarr's `ApiKey`.
 4. **Give `TZ` and `UMASK` closed types, or hard-code them.** No free-form value reaches the output.
 5. **Golden-test** names and paths that look like YAML 1.1 keywords and numbers, and paths with spaces.

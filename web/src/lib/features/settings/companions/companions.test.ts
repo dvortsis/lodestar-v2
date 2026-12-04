@@ -448,6 +448,33 @@ describe('detect, add and templates', () => {
 			route: 'gluetun'
 		});
 	});
+	it("sends Lodestar's host data folder, and says in words when it's missing", async () => {
+		companions[0] = row({ installed: '5.0.0', templates: ['compose'] });
+		let n = 0;
+		answers['POST /companions/qbittorrent/template'] = () =>
+			n++ === 0
+				? reply(400, {
+						error: { code: 'data_dir_required', message: 'raw', field: 'data_dir' }
+					})
+				: reply(200, { id: 'qbittorrent', kind: 'compose', compose: 'x: y', unraid: [] });
+		await open();
+		await fireEvent.click(screen.getAllByRole('button', { name: 'Run as its own container' })[0]!);
+		await fireEvent.click(await screen.findByRole('button', { name: 'Compose service' }));
+		await until(() =>
+			expect(document.body.textContent).toContain("Enter Lodestar's data folder on the host")
+		);
+		expect(document.body.textContent).not.toContain('data_dir_required');
+		await fireEvent.input(screen.getByLabelText("Lodestar's data folder on the host"), {
+			target: { value: '/mnt/cache/appdata/lodestar' }
+		});
+		await fireEvent.click(screen.getByRole('button', { name: 'Compose service' }));
+		await until(() => expect(document.querySelector('pre')?.textContent).toBe('x: y'));
+		expect(bodies['POST /companions/qbittorrent/template']).toEqual({
+			kind: 'compose',
+			route: 'direct',
+			data_dir: '/mnt/cache/appdata/lodestar'
+		});
+	});
 });
 
 describe('states', () => {

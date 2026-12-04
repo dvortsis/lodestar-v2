@@ -1,6 +1,7 @@
 <script lang="ts">
 	// A compose service or an Unraid template for running a companion as its own container. The
 	// server builds and checks it; the text is shown as text and copied on request.
+	import { ApiError } from '$lib/api/client';
 	import { m } from '$lib/paraglide/messages.js';
 	import Button from '$lib/ui/controls/Button.svelte';
 	import Banner from '$lib/ui/feedback/Banner.svelte';
@@ -25,6 +26,8 @@
 	let gluetun = $state('');
 	let configDir = $state('');
 	let downloads = $state('');
+	/** Lodestar's own data folder on the host: required when Lodestar runs in a container (CMP-03). */
+	let dataDir = $state('');
 
 	async function build(kind: 'compose' | 'unraid') {
 		busy = kind;
@@ -36,11 +39,15 @@
 				route,
 				...(route === 'existing_gluetun' && gluetun ? { gluetun_container: gluetun } : {}),
 				...(configDir ? { config_dir: configDir } : {}),
-				...(downloads ? { downloads } : {})
+				...(downloads ? { downloads } : {}),
+				...(dataDir ? { data_dir: dataDir } : {})
 			});
 		} catch (e) {
 			result = null;
-			error = failureWords(e);
+			error =
+				e instanceof ApiError && e.code === 'data_dir_required'
+					? m.settings_companions_template_data_dir_required()
+					: failureWords(e);
 		} finally {
 			busy = null;
 		}
@@ -85,6 +92,14 @@
 				{/snippet}
 			</Field>
 		{/if}
+		<Field
+			label={m.settings_companions_template_data_dir()}
+			help={m.settings_companions_template_data_dir_help()}
+		>
+			{#snippet children(props)}
+				<Input {...props} bind:value={dataDir} mono spellcheck="false" />
+			{/snippet}
+		</Field>
 		<Field
 			label={m.settings_companions_template_config_dir()}
 			help={m.settings_companions_template_folder_help()}

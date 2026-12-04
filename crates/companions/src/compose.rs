@@ -299,33 +299,27 @@ impl DataFolder {
     }
 }
 
-/// Lodestar's data folders on the host: the main one, and Unraid's
-/// optional hot and cold paths. Under Docker, Lodestar sees `/data`, so
-/// these come from the Unraid template or from you.
+/// Lodestar's data folders on the host. Under Docker, Lodestar sees
+/// `/data`, so the host folder comes from you (`data_dir`, CMP-03);
+/// natively it's the running instance's own ([`DataFolder::from_running`]).
 #[derive(Debug, Clone)]
 pub struct DataFolders(Vec<DataFolder>);
 
 impl DataFolders {
-    /// None known: only for data in a Docker named volume, which lives
-    /// under `/var/lib/docker`, a place [`HostPath`] already refuses.
+    /// None known yet: add them with [`DataFolders::with`]. Alone, only
+    /// for data in a Docker named volume, which lives under
+    /// `/var/lib/docker`, a place [`HostPath`] already refuses.
     pub fn none() -> DataFolders {
         DataFolders(Vec::new())
     }
 
-    /// The main folder plus the hot and cold paths where set. Each is
-    /// parsed with [`DataFolder::parse`].
-    pub fn new<'a>(
-        main: &'a str,
-        hot: Option<&'a str>,
-        cold: Option<&'a str>,
-    ) -> Result<Self, TemplateError> {
-        let mut v = Vec::new();
-        // Unraid writes an unset hot or cold path as an empty value.
-        let set = |o: Option<&'a str>| o.filter(|s| !s.is_empty());
-        for s in std::iter::once(main).chain(set(hot)).chain(set(cold)) {
-            v.push(DataFolder::parse(s).map_err(TemplateError::BadDataFolder)?);
-        }
-        Ok(DataFolders(v))
+    /// The one folder `main`, parsed with [`DataFolder::parse`]. Unraid's
+    /// hot and cold paths are gone from its template
+    /// (`docs/decisions/2026-11-11-PK-unraid.md`).
+    pub fn new(main: &str) -> Result<Self, TemplateError> {
+        Ok(DataFolders(vec![
+            DataFolder::parse(main).map_err(TemplateError::BadDataFolder)?,
+        ]))
     }
 
     pub fn with(mut self, folder: DataFolder) -> Self {
@@ -364,6 +358,12 @@ pub struct ServiceInput {
     /// Other companions' host folders, where known (CMP-5 and CMP-6 know
     /// what they generated). A folder that overlaps one is refused.
     pub taken: Vec<HostPath>,
+    /// Lodestar's companion-files folders that gluetun templates already
+    /// mount (CMP-03): gluetun runs the post-rules in them as root, so no
+    /// companion's folder may overlap one. A gluetun template's own
+    /// companion-files folder may be one: they're Lodestar's, shared by
+    /// every gluetun template.
+    pub files: Vec<HostPath>,
     /// Where Lodestar saved gluetun's post-rules on the host, when it
     /// could. Unraid's gluetun template then mounts that file; without it,
     /// you save the file yourself. Compose carries the rules inline either
@@ -772,7 +772,12 @@ fn check_path(
     if input.data.0.iter().any(|d| overlaps(&c, &d.0)) {
         return Err(TemplateError::DataFolder);
     }
-    if input.taken.iter().any(|t| overlaps(&c, &components(t))) {
+    if input
+        .taken
+        .iter()
+        .chain(&input.files)
+        .any(|t| overlaps(&c, &components(t)))
+    {
         return Err(TemplateError::OtherCompanion);
     }
     let others: Vec<&str> = catalogue
