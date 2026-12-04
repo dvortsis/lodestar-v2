@@ -9331,6 +9331,16 @@
       "id": "worker-unreadable-since",
       "added": "2026-12-04T05:53Z",
       "what": "worker engine stamps its own unreadable-list since at snapshot decode; decide whether it should carry the coordinator value (test race fixed test-side in #1260)"
+    },
+    {
+      "id": "X-filter-budget-undecided",
+      "added": "2026-12-04T06:10Z",
+      "what": "filter budget (§20.8) gate failed undecided on main twice since 11-29 (793935b2: engine packs-on 10k rules mixed at commit, always-adult source, prepare trail; third-fastest pass 19-24% over fastest in all 3 attempts). Consistent spread suggests case variance, not host noise. Small Opus slice: make that case's measurement stable; 50 us unchanged."
+    },
+    {
+      "id": "records-pr-next-1204",
+      "added": "2026-12-04T06:10Z",
+      "what": "after #1262 merges: dashboard.yaml notes.now Estimates (text in scratch dash-estimates), notes.updated 2026-12-04, slots wording (Duet split ended); r32 notifications nit; e2e.yml commit-baselines guard slice; slices X-filter-budget-undecided"
     }
   ],
   "main_health": {
