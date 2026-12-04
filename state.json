@@ -3745,10 +3745,8 @@
       "notes": "2026-12-04T02:53:27Z: fixed by #895 (slice/X-filter-budget-fix-2); confirmed in the 2026-12-04 recovery."
     },
     "X-filter03-leftovers": {
-      "state": "running",
-      "brief": "briefs/X-filter03-leftovers.md",
-      "since": "2026-12-04T03:24Z",
-      "session": "session_01MMjhnCn2xHZeCPV6ZmU3tD"
+      "state": "part 1 merged; part 2 planning",
+      "pr": 1261
     },
     "X-cr-round1-tunnel": {
       "state": "merged",
@@ -11311,14 +11309,14 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-04T08:19:00Z",
+    "updated": "2026-12-04T08:37:00Z",
     "items": [
       {
         "slot": 1,
         "slice": "X-filter02-fix",
         "role": "build",
         "agent": "claude",
-        "doing": "#1264 fixing two review rounds locally (held); one push after #1261 merges",
+        "doing": "#1264 main merge + held fixes, one push; then delta review",
         "since": "2026-12-04T04:17Z",
         "session": "session_01MMjhnCvVgprJF1scFW2JGT"
       },
@@ -11336,7 +11334,7 @@
         "slice": "WK-16",
         "role": "build",
         "agent": "claude",
-        "doing": "WK-16 #1221/#1254 holding until #1261 merges, then main merge",
+        "doing": "WK-16 #1221/#1254 main merge after #1261",
         "session": "session_01MMjhn8X1DEaR2Tmzu2bqJn",
         "since": "2026-11-30T12:51Z"
       },
@@ -11354,8 +11352,8 @@
         "slice": "X-filter03-leftovers",
         "role": "build",
         "agent": "claude",
-        "doing": "#1261 CI on b9ef40f8 (lockfile bump + review fixes); merges first",
-        "since": "2026-12-04T03:24Z",
+        "doing": "#1261 part 1 merged; part 2 plan (crates/filter excluded; watch-folder waits on owner)",
+        "since": "2026-12-04T08:37Z",
         "session": "session_01MMjhnCn2xHZeCPV6ZmU3tD"
       },
       {
@@ -11363,7 +11361,7 @@
         "slice": "X-sec-S4-15-17-18",
         "role": "build",
         "agent": "claude",
-        "doing": "#1260 review clean; after #1261: main merge + since-race test fix, one push",
+        "doing": "#1260 main merge + since-race test fix, one push, then ready",
         "since": "2026-12-04T02:47Z",
         "session": "session_01MMjhnA2w4ZrSCeCropX8fJ"
       }
