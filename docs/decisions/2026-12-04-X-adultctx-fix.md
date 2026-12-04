@@ -1,4 +1,4 @@
-# X-adultctx-fix decisions (PR pending)
+# X-adultctx-fix decisions (#1281)
 
 The fix for held finding ADULTCTX-01 (blocking; child-safety core). Its detail is held until a release ships the fix (`docs/security/v1/README.md` §5), so this file says only what the code now does. Owns: `crates/filter/**`, `lodestar_classify::counters_lowered` in `crates/classify/src/adult.rs` and its re-export in `crates/classify/src/lib.rs` (runner, 2026-12-04), and this file.
 
