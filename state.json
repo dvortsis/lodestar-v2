@@ -11357,7 +11357,7 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-04T16:31:59Z",
+    "updated": "2026-12-04T17:12Z",
     "items": [
       {
         "slot": 1,
@@ -11388,11 +11388,11 @@
       },
       {
         "slot": 4,
-        "slice": "X-vpn-companions",
+        "slice": "X-crfix-companions",
         "role": "build",
         "agent": "claude",
-        "doing": "part 2 open (#1276): fresh review running",
-        "since": "2026-12-04T10:52Z",
+        "doing": "step 0: re-check CMP-02 to CMP-05 against main, design, size",
+        "since": "2026-12-04T17:12Z",
         "session": "session_01MMjhnCoxXpUzgMYt83PFGb"
       },
       {
