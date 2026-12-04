@@ -589,8 +589,9 @@ mod tests {
             "http://[fe80::1]/x",
             "http://[::ffff:127.0.0.1]/x",
             "http://0.0.0.0/x",
-            // Blocklisted.
+            // Blocklisted, as itself or IPv4-mapped.
             "http://9.9.9.9/x",
+            "http://[::ffff:9.9.9.9]/x",
         ] {
             assert!(refused(public, to), "{to}");
         }

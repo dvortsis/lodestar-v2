@@ -1,11 +1,13 @@
 //! A budgeted decode's memory, measured: the process's peak resident set
-//! grows by no more than the slot budget (plus allocator slack), for
-//! generated inputs of the smallest values, which take the most slots per
-//! input byte. Linux only (`/proc/self/status`); the workspace forbids
-//! `unsafe`, and so a counting allocator. This file holds one test, so no
-//! other test's allocations land in the process count.
+//! grows by no more than the budget (plus allocator slack), for generated
+//! inputs of mixed shapes. Linux only (`/proc/self/status`); the workspace
+//! forbids `unsafe`, and so a counting allocator. This file holds one test,
+//! so no other test's allocations land in the process count.
 
 use lodestar_bencode::{DecodeOptions, ErrorKind, Limits, decode_sized};
+
+mod common;
+use common::{Seeded, input};
 
 const MIB: usize = 1 << 20;
 /// Growth allowed past the budget: the frame stack and allocator slack.
@@ -28,48 +30,27 @@ fn a_budgeted_decode_holds_at_most_its_budget() {
         max_depth: 64,
         max_items: 50_000_000,
     };
-    // Wide lists of two-byte values, the most slots per input byte.
-    let shapes: [(&str, Vec<u8>); 3] = [
-        ("empty lists", {
-            let mut v = vec![b'l'];
-            v.extend(std::iter::repeat_n(*b"le", 2 * MIB).flatten());
-            v.push(b'e');
-            v
-        }),
-        ("empty strings", {
-            let mut v = vec![b'l'];
-            v.extend(std::iter::repeat_n(*b"0:", 2 * MIB).flatten());
-            v.push(b'e');
-            v
-        }),
-        ("dict of empty keys", {
-            let mut v = vec![b'l'];
-            for i in 0..(MIB / 2) {
-                v.extend_from_slice(format!("d{}:{i}0:e", i.to_string().len()).as_bytes());
-            }
-            v.push(b'e');
-            v
-        }),
-    ];
-    for (what, raw) in shapes {
-        for per_byte in [4, 10] {
+    let mut rng = Seeded(0x5eed);
+    for _ in 0..6 {
+        let count = 200_000 + rng.next(1_800_000) as usize;
+        let depth = 1 + rng.next(48) as usize;
+        let raw = input(count, depth, rng.next(2) == 0);
+        for per_byte in [4, 10, 32] {
             let max = raw.len() * per_byte;
             let opts = DecodeOptions::lenient()
                 .with_limits(limits)
                 .with_max_bytes(max);
             let before = status("VmRSS:");
             let reset = reset_peak();
-            let result = decode_sized(&raw, &opts).map(|(_, n)| n);
-            if let Ok(n) = &result {
-                assert!(*n <= max, "{what}: counted {n} over {max}");
-            } else {
-                assert_eq!(result.unwrap_err().kind, ErrorKind::MemoryLimit, "{what}");
+            match decode_sized(&raw, &opts) {
+                Ok((_, n)) => assert!(n <= max, "counted {n} over {max}"),
+                Err(e) => assert_eq!(e.kind, ErrorKind::MemoryLimit),
             }
             if let (true, Some(before), Some(peak)) = (reset, before, status("VmHWM:")) {
                 let grew = peak.saturating_sub(before);
                 assert!(
                     grew <= max + SLACK,
-                    "{what} at {per_byte}x: grew {} MiB, budget {} MiB",
+                    "{count} values, depth {depth}, {per_byte}x: grew {} MiB, budget {} MiB",
                     grew / MIB,
                     max / MIB
                 );

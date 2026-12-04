@@ -1,7 +1,7 @@
 //! Lenient and strict decoding never panic; strict success means the input
 //! was canonical; lenient success re-encodes to a stable canonical form.
-//! A decode given a slot budget takes at most that budget, and decodes
-//! exactly what an unbudgeted one does whenever that fits it.
+//! A decode given a memory budget holds at most that budget, and decodes
+//! exactly what an unbudgeted one does whenever its high-water mark fits.
 #![no_main]
 
 use lodestar_bencode::{
@@ -28,12 +28,7 @@ fuzz_target!(|data: &[u8]| {
             assert!(m <= max && m == n, "took {m} of {max}");
             assert_eq!(to_vec(&v), to_vec(&b));
         }
-        // Past the budget in slots, or with an unsorted dict's duplicate-key
-        // scratch (a key slot per input pair, at most 8 bytes an input
-        // byte) on top.
-        (Ok((_, n)), Err(e)) => {
-            assert!(e.kind == ErrorKind::MemoryLimit && n + data.len() * 8 > max)
-        }
+        (Ok((_, n)), Err(e)) => assert!(e.kind == ErrorKind::MemoryLimit && n > max),
         (Err(_), _) => {}
     }
 });

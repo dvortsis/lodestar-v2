@@ -80,6 +80,22 @@ impl Limits {
             .max(MIN_DECODE_CEILING)
     }
 
+    /// The most memory one whole parse may hold at once, for a caller to
+    /// reserve before parsing: the decoded tree, then the file list built
+    /// from it after the tree is dropped. [`Limits::decode_ceiling`] times
+    /// 1.6, rounded up to a whole MiB. Measured 2026-12-04 (peak resident
+    /// set over a parse, one process per shape, release build): the largest
+    /// legal file lists, up to `max_files`, peaked at 1.54 times the
+    /// ceiling at most (179 MiB for 180,000 files of 8 path segments).
+    pub fn parse_reserve(&self) -> usize {
+        const MIB: usize = 1 << 20;
+        self.decode_ceiling()
+            .saturating_mul(8)
+            .div_ceil(5)
+            .div_ceil(MIB)
+            .saturating_mul(MIB)
+    }
+
     /// The decoder's options for `len` bytes of input: these limits, and
     /// slot memory of at most [`DECODED_PER_BYTE`] times the input (plus
     /// [`DECODED_SLACK`]), never more than [`Limits::decode_ceiling`].
@@ -379,8 +395,7 @@ impl Info {
             .ok()
             .flatten()
             .filter(|n| std::str::from_utf8(n).is_ok());
-        // Both forms: the legacy one is still read (as a single file's
-        // legacy path, and as encoding evidence) when the labelled one wins.
+        // A name is held to the name limit in both its forms.
         if name_raw.len().max(name_utf8.map_or(0, <[u8]>::len)) > limits.max_name_bytes {
             return Err(Error::LimitExceeded {
                 what: "name length",
@@ -443,6 +458,13 @@ impl Info {
             }
         };
 
+        let extra = encode_extras(dict, limits, &mut warnings);
+        let private = get_int(dict, "private").ok().flatten() == Some(1);
+        let source = get_bytes(dict, "source").ok().flatten().map(<[u8]>::to_vec);
+        // The decoded tree is done with: what's left borrows the input or is
+        // owned, so the paths are built without the tree held beside them.
+        drop(value);
+
         // One encoding decision per torrent (see `TextEncoding::detect`).
         // Each file prefers its own valid `path.utf-8`; the name (unless
         // `name.utf-8` labels it), the legacy paths left and the symlink
@@ -489,8 +511,6 @@ impl Info {
             })
             .collect();
 
-        let extra = encode_extras(dict, limits, &mut warnings);
-
         Ok(Info {
             v1: (version != MetaVersion::V2).then(|| InfoHash(Sha1::digest(raw).into())),
             v2: (version != MetaVersion::V1).then(|| InfoHashV2(Sha256::digest(raw).into())),
@@ -499,8 +519,8 @@ impl Info {
             piece_length,
             piece_count,
             total_size,
-            private: get_int(dict, "private").ok().flatten() == Some(1),
-            source: get_bytes(dict, "source").ok().flatten().map(<[u8]>::to_vec),
+            private,
+            source,
             single_file,
             files,
             path_encoding,

@@ -151,8 +151,10 @@ pub fn decode_with<'a>(input: &'a [u8], opts: &DecodeOptions) -> Result<Value<'a
     Ok(value)
 }
 
-/// [`decode_with`], with the slot memory the value took, as
-/// [`DecodeOptions::max_bytes`] counts it.
+/// [`decode_with`], with the most memory the decode held at once, as
+/// [`DecodeOptions::max_bytes`] counts it: the value's slots, or more
+/// while a duplicate-key check's scratch is held. A budget of at least
+/// this decodes the input; any less refuses it.
 pub fn decode_sized<'a>(
     input: &'a [u8],
     opts: &DecodeOptions,
@@ -163,6 +165,7 @@ pub fn decode_sized<'a>(
         opts: *opts,
         items: 0,
         bytes: 0,
+        peak: 0,
     };
     let value = parser.parse()?;
     if parser.pos != input.len() {
@@ -171,7 +174,7 @@ pub fn decode_sized<'a>(
             offset: parser.pos,
         });
     }
-    Ok((value, parser.bytes))
+    Ok((value, parser.peak.max(parser.bytes)))
 }
 
 /// Decodes one value from the start of `input` and returns it with the
@@ -187,6 +190,7 @@ pub fn decode_prefix<'a>(
         opts: *opts,
         items: 0,
         bytes: 0,
+        peak: 0,
     };
     let value = parser.parse()?;
     Ok((value, parser.pos))
@@ -200,6 +204,9 @@ struct Parser<'a> {
     /// Slot memory allocated so far ([`DecodeOptions::max_bytes`]). Nothing
     /// is freed before the parse ends, so this is what's held.
     bytes: usize,
+    /// The most memory held at once: `bytes`, plus a duplicate-key check's
+    /// scratch while it's held.
+    peak: usize,
 }
 
 /// Makes room for one more element in `v`, growing it by doubling (from
@@ -345,7 +352,7 @@ impl<'a> Parser<'a> {
     }
 
     /// Turns a popped frame into a value; `self.pos` is just past its `e`.
-    fn finish(&self, frame: Option<Frame<'a>>) -> Result<Value<'a>, DecodeError> {
+    fn finish(&mut self, frame: Option<Frame<'a>>) -> Result<Value<'a>, DecodeError> {
         match frame.expect("finish called with an empty stack") {
             Frame::List { start, items } => Ok(Value::List(List {
                 items,
@@ -362,7 +369,9 @@ impl<'a> Parser<'a> {
                     // lost. The sorted copy of the keys is held only here,
                     // but it counts toward the budget while it is.
                     let scratch = entries.len().saturating_mul(std::mem::size_of::<&[u8]>());
-                    if self.bytes.saturating_add(scratch) > self.opts.max_bytes {
+                    let held = self.bytes.saturating_add(scratch);
+                    self.peak = self.peak.max(held);
+                    if held > self.opts.max_bytes {
                         return Err(self.err(ErrorKind::MemoryLimit, start));
                     }
                     let mut keys: Vec<&[u8]> = entries.iter().map(|(k, _)| *k).collect();

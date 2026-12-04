@@ -58,3 +58,22 @@ proptest! {
         prop_assert!(Info::parse(&at).is_ok());
     }
 }
+
+/// Anything but a dictionary is refused as the wrong type before it's
+/// decoded, however it would have decoded.
+#[test]
+fn a_top_level_value_that_isnt_a_dictionary_is_the_wrong_type() {
+    for raw in [&b"le"[..], b"i1e", b"4:spam", b"l\xff\xff", b"x", b""] {
+        assert!(
+            matches!(Info::parse(raw), Err(Error::WrongType { .. })),
+            "{raw:?}"
+        );
+        assert!(
+            matches!(
+                lodestar_metainfo::TorrentFile::parse(raw),
+                Err(Error::WrongType { .. })
+            ),
+            "{raw:?}"
+        );
+    }
+}

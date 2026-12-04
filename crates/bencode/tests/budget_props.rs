@@ -6,31 +6,8 @@
 use lodestar_bencode::{DecodeOptions, ErrorKind, Limits, decode_sized, decode_with};
 use proptest::prelude::*;
 
-/// Generated bencode: a list of `count` of the smallest values (`0:`,
-/// `le`, `i0e`), opening nested lists and dicts as it goes, up to `depth`.
-pub fn input(count: usize, depth: usize, wide: bool) -> Vec<u8> {
-    let mut out = vec![b'l'];
-    let mut open = vec![b'l'];
-    for i in 0..count {
-        if open.last() == Some(&b'd') {
-            // Inside a dict every value has a key first (unique: `i`).
-            out.extend_from_slice(format!("{}:{i}", i.to_string().len()).as_bytes());
-        }
-        if !wide && open.len() < depth && i % 3 == 0 {
-            let c = if i % 2 == 0 { b'l' } else { b'd' };
-            out.push(c);
-            open.push(c);
-            continue;
-        }
-        out.extend_from_slice(match i % 3 {
-            0 => &b"0:"[..],
-            1 => b"le",
-            _ => b"i0e",
-        });
-    }
-    out.extend(std::iter::repeat_n(b'e', open.len()));
-    out
-}
+mod common;
+use common::input;
 
 const LIMITS: Limits = Limits {
     max_depth: 64,
@@ -58,9 +35,7 @@ proptest! {
             }
             Err(e) => {
                 prop_assert_eq!(e.kind, ErrorKind::MemoryLimit);
-                // Past the budget in slots, or with an unsorted dict's
-                // duplicate-check scratch (a key slot per input pair) on top.
-                prop_assert!(needs + raw.len() * 8 > max);
+                prop_assert!(needs > max);
             }
         }
     }
@@ -82,4 +57,23 @@ fn the_budget_is_exact_and_changes_nothing_under_it() {
             .kind,
         ErrorKind::MemoryLimit
     );
+}
+
+/// An unsorted dict's duplicate-key check holds its keys' scratch for a
+/// moment, and that counts: it needs more than the same dict sorted.
+#[test]
+fn a_duplicate_key_check_counts_toward_the_budget() {
+    let opts = DecodeOptions::lenient().with_limits(LIMITS);
+    let sorted = b"d1:a1:x1:b1:y1:c1:ze";
+    let unsorted = b"d1:c1:z1:b1:y1:a1:xe";
+    let (_, plain) = decode_sized(sorted, &opts).unwrap();
+    let (_, checked) = decode_sized(unsorted, &opts).unwrap();
+    assert!(checked > plain, "{checked} vs {plain}");
+    assert_eq!(
+        decode_with(unsorted, &opts.with_max_bytes(checked - 1))
+            .unwrap_err()
+            .kind,
+        ErrorKind::MemoryLimit
+    );
+    assert!(decode_with(sorted, &opts.with_max_bytes(plain)).is_ok());
 }

@@ -3,7 +3,8 @@
 //! holds at both edges. Every shape is generated.
 
 use lodestar_bencode::{DecodeOptions, ErrorKind, OwnedValue, to_vec};
-use lodestar_metainfo::{DECODED_PER_BYTE, Error, Info, Limits};
+use lodestar_metainfo::{DECODED_PER_BYTE, DECODED_SLACK, Error, Info, Limits};
+use proptest::prelude::*;
 
 fn d(entries: Vec<(Vec<u8>, OwnedValue)>) -> OwnedValue {
     OwnedValue::Dict(entries.into_iter().collect())
@@ -107,6 +108,17 @@ fn the_default_ceiling_holds_the_most_files() {
         Limits::DEFAULT.decode_ceiling(),
         200_000usize.saturating_mul(608).div_ceil(1 << 20) << 20
     );
+    // A whole parse reserves 1.6 times the ceiling, rounded up to a MiB.
+    assert_eq!(
+        Limits::DEFAULT.parse_reserve(),
+        Limits::DEFAULT
+            .decode_ceiling()
+            .saturating_mul(8)
+            .div_ceil(5)
+            .div_ceil(1 << 20)
+            << 20
+    );
+    assert_eq!(Limits::DEFAULT.parse_reserve() >> 20, 186);
     // And a torrent with that many files parses, at the deepest paths the
     // item limit allows them (six segments: nine values a file).
     let raw = v1(Limits::DEFAULT.max_files, 6, 1);
@@ -137,4 +149,78 @@ fn the_ceiling_holds_at_both_edges() {
         Err(Error::Bencode(e)) => assert_eq!(e.kind, ErrorKind::MemoryLimit),
         other => panic!("just over the ceiling: {other:?}"),
     }
+}
+
+/// A v1 info dict written straight to bytes: `segs[i]` is file `i`'s path
+/// segment lengths (after a unique first segment). Lengths may be zero.
+fn stream(segs: &[Vec<usize>]) -> Vec<u8> {
+    let mut out = b"d5:filesl".to_vec();
+    for (i, file) in segs.iter().enumerate() {
+        out.extend_from_slice(b"d6:lengthi1e4:pathl");
+        let id = i.to_string();
+        out.extend_from_slice(format!("{}:{id}", id.len()).as_bytes());
+        for &len in file {
+            out.extend_from_slice(format!("{len}:").as_bytes());
+            out.extend(std::iter::repeat_n(b'a', len));
+        }
+        out.extend_from_slice(b"ee");
+    }
+    out.extend_from_slice(b"e4:name1:n12:piece lengthi16384e6:pieces20:");
+    out.extend_from_slice(&[0; 20]);
+    out.push(b'e');
+    out
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(48))]
+
+    /// Ordinary file lists (every segment at least a byte) always fit the
+    /// per-byte budget, and parse.
+    #[test]
+    fn ordinary_file_lists_fit_and_parse(
+        files in prop::collection::vec(
+            prop::collection::vec(1usize..24, 0..63),
+            1..1500,
+        )
+    ) {
+        let raw = stream(&files);
+        prop_assert!(needed(&raw) <= raw.len() * DECODED_PER_BYTE);
+        prop_assert!(Info::parse(&raw).is_ok());
+    }
+
+    /// A parse is refused for its decoded size exactly when the decode
+    /// needs more than the per-byte budget: any shape, empty segments
+    /// included.
+    #[test]
+    fn the_per_byte_budget_decides_exactly(
+        files in prop::collection::vec(
+            prop::collection::vec(0usize..2, 0..64),
+            1..3000,
+        )
+    ) {
+        let raw = stream(&files);
+        let budget = raw.len() * DECODED_PER_BYTE + DECODED_SLACK;
+        let over = needed(&raw) > budget;
+        let refused = matches!(
+            Info::parse(&raw),
+            Err(Error::Bencode(e)) if e.kind == ErrorKind::MemoryLimit
+        );
+        prop_assert_eq!(refused, over);
+    }
+}
+
+/// The per-byte term refuses on its own, far under the ceiling: paths of
+/// empty segments take more than it allows; the same paths of one-byte
+/// segments fit.
+#[test]
+fn the_per_byte_term_refuses_under_the_ceiling() {
+    let empty = stream(&vec![vec![0; 33]; 3000]);
+    let needs = needed(&empty);
+    assert!(needs < Limits::DEFAULT.decode_ceiling());
+    assert!(needs > empty.len() * DECODED_PER_BYTE + DECODED_SLACK);
+    match Info::parse(&empty) {
+        Err(Error::Bencode(e)) => assert_eq!(e.kind, ErrorKind::MemoryLimit),
+        other => panic!("{other:?}"),
+    }
+    assert!(Info::parse(&stream(&vec![vec![1; 33]; 3000])).is_ok());
 }
