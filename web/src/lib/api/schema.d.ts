@@ -4228,6 +4228,12 @@ export interface components {
             id: string;
             /** @description The version Lodestar installed; null when it didn't. */
             installed: string | null;
+            /**
+             * @description Whether its traffic follows the crawl interface (owner §1.7.2,
+             *     X-vpn-companions). Null when no crawl interface is set, or when it
+             *     isn't there or takes no route.
+             */
+            interface: null | ("follows" | "cant_follow" | "not_run_by_lodestar");
             /** @description The SPDX licence id, e.g. `GPL-2.0-or-later`. */
             licence: string;
             /** @description Its display name, e.g. `qBittorrent`. */

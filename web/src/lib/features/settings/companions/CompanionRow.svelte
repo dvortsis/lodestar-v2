@@ -7,7 +7,7 @@
 	import Button from '$lib/ui/controls/Button.svelte';
 	import Banner from '$lib/ui/feedback/Banner.svelte';
 	import Badge from '$lib/ui/labels/Badge.svelte';
-	import { failureWords, isHealth, prowlarrOnSocks, wordsFor } from './logic';
+	import { failureWords, interfaceWords, isHealth, prowlarrOnSocks, wordsFor } from './logic';
 	import type { Companion, InstallOffer, RemovalPlan } from './logic';
 	import type { CompanionsStore } from './store.svelte';
 
@@ -27,6 +27,7 @@
 	let heading = $state<HTMLElement>();
 
 	const health = $derived(isHealth(c.health) ? c.health : null);
+	const follows = $derived(interfaceWords(c.interface));
 	const installed = $derived(c.installed !== null);
 	const pasteOffered = $derived(!installed && c.refusal === 'guided_only');
 	const hasCredentials = $derived(c.credentials.length > 0 || pasteOffered);
@@ -169,6 +170,9 @@
 	{/if}
 	{#if c.refusal}
 		<p class="text-small text-muted-text" data-refusal>{wordsFor(c.refusal)}</p>
+	{/if}
+	{#if follows}
+		<p class="text-small text-muted-text" data-interface={c.interface}>{follows}</p>
 	{/if}
 
 	{#if socks}

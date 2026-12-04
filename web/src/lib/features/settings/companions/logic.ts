@@ -56,6 +56,20 @@ export function wordsFor(code: string | null | undefined): string {
 	return (f ?? m.settings_companions_code_other)();
 }
 
+/**
+ * Whether its traffic follows the crawl interface (the row's `interface`), in words. Null when the
+ * row says nothing: no interface set, or a code newer than this UI (never guessed).
+ */
+const INTERFACE: Record<string, () => string> = {
+	follows: m.settings_companions_if_follows,
+	cant_follow: m.settings_companions_if_cant_follow,
+	not_run_by_lodestar: m.settings_companions_if_not_run_by_lodestar
+};
+export function interfaceWords(code: string | null | undefined): string | null {
+	const f = code && Object.hasOwn(INTERFACE, code) ? INTERFACE[code] : undefined;
+	return f ? f() : null;
+}
+
 /** Whether a failed request was refused because a companion Lodestar runs is still starting. */
 export function isStarting(e: unknown): boolean {
 	return e instanceof ApiError && e.code === 'companion_starting';

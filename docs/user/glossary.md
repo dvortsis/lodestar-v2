@@ -2,6 +2,10 @@
 
 Terms used in this guide, A to Z. Each chapter links a term here the first time it uses it.
 
+## Bind to an interface
+
+To tie a program's network traffic to one network interface. A program bound to your VPN's interface can't send its traffic out any other way.
+
 ## bitmagnet
 
 Another self-hosted torrent indexer. Lodestar can export its torrents as a file that bitmagnet imports.
@@ -34,6 +38,10 @@ Distributed hash table: the way BitTorrent nodes find torrents and each other wi
 
 A router setting that sends all unrequested internet traffic to one device. Never use it for Lodestar.
 
+## DNS server
+
+The service that turns names such as `example.com` into addresses. Whoever runs it can see which names you look up.
+
 ## Dynamic port range
 
 The block of temporary local ports Windows hands out to outgoing connections. Lodestar needs enough of them left for its peer connections.
@@ -45,6 +53,10 @@ A PowerShell window opened with **Run as administrator**. Windows asks you to co
 ## FUSE
 
 The layer behind Unraid's `/mnt/user` paths. It adds overhead that databases notice.
+
+## GeoIP
+
+A database that guesses a country from an IP address. qBittorrent downloads one to show where peers are.
 
 ## Indexer
 
@@ -61,6 +73,10 @@ The description a torrent publishes about itself: name, file list, sizes and dat
 ## Named volume and bind mount
 
 A named volume is a data folder Docker manages for you. A bind mount is a folder you pick on the host.
+
+## Network interface
+
+One network connection on a computer, with its own name: a network cable, Wi-Fi, or a VPN tunnel such as `wg0`.
 
 ## Network or shared-folder filesystem
 

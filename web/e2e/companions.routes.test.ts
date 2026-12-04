@@ -26,6 +26,7 @@ const rows: Companion[] = [
 		health: 'healthy',
 		id: 'qbittorrent',
 		installed: '5.0.0',
+		interface: 'follows',
 		licence: 'GPL-2.0-or-later',
 		name: 'qBittorrent',
 		opt_in: false,
@@ -40,6 +41,7 @@ const rows: Companion[] = [
 		health: null,
 		id: 'prowlarr',
 		installed: null,
+		interface: null,
 		licence: 'GPL-3.0-only',
 		name: 'Prowlarr',
 		opt_in: false,
@@ -77,6 +79,9 @@ test.describe('Settings → Companions', () => {
 		await expect(page.getByRole('heading', { name: 'qBittorrent' })).toBeVisible();
 		await expect(page.getByText(/can't install this program itself/)).toBeVisible();
 		await expect(page.getByText('native_in_container')).toHaveCount(0);
+		// X-vpn-companions: the row says whether it follows the VPN interface, never by its code.
+		await expect(page.getByText('Follows your VPN interface.')).toBeVisible();
+		await expect(page.getByText(/^follows$/)).toHaveCount(0);
 		await expectNoA11yViolations(page);
 	});
 

@@ -124,6 +124,7 @@ impl CompanionsGuidedApi for Fake {
                 egress: None,
                 health: None,
                 id,
+                interface: None,
                 installed: None,
                 licence: "GPL-2.0-or-later".into(),
                 name: "qBittorrent".into(),

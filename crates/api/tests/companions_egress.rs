@@ -97,6 +97,7 @@ fn companion(id: &str) -> Companion {
         }),
         health: None,
         id: id.into(),
+        interface: None,
         installed: Some("5.1.2".into()),
         licence: "GPL-2.0-or-later".into(),
         name: "qBittorrent".into(),
@@ -122,6 +123,7 @@ impl CompanionsApi for Fake {
                 "gluetun" => Ok(Companion {
                     egress: None,
                     runs: CompanionRuns::OwnContainer,
+                    interface: None,
                     installed: None,
                     ..companion(&id)
                 }),

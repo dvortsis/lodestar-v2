@@ -34,9 +34,9 @@ Lodestar's built-in catalogue lists the companions. It ships inside the program 
 In the build this chapter was written against, no entry has its checked download yet. Installs from the app say **This companion isn't available to install yet.** The Compose and Unraid files are refused for the same reason. Until a release pins them, run the companion as its own [container](glossary.md#container), or install it yourself. Today only qBittorrent can then be added to Lodestar (section 8.7).
 
 <details>
-<summary>What about FlareSolverr, i2pd and the others?</summary>
+<summary>What about i2pd and the others?</summary>
 
-Only qBittorrent, Prowlarr and gluetun are in the catalogue today. FlareSolverr (an optional helper for Prowlarr), a Usenet client, i2pd, aMule and Kubo come in later releases **(planned)**. This chapter doesn't cover them.
+The catalogue holds qBittorrent, Prowlarr, gluetun and FlareSolverr (an optional helper for Prowlarr, off unless you switch it on). A Usenet client, i2pd, aMule and Kubo come in later releases **(planned)**. This chapter doesn't cover those.
 
 </details>
 
@@ -259,7 +259,7 @@ It never scans a range or a subnet. A probe never sends a password.
 
 | Companion | Lodestar sets |
 |---|---|
-| **qBittorrent** | A random password, replacing the one it came with. The default save path and categories. Local sign-in is required, so a program on the same computer must sign in too. The web page's listening address. The network interface or address, when you route it through a VPN on Windows or Linux. |
+| **qBittorrent** | A random password, replacing the one it came with. The default save path and categories. Local sign-in is required, so a program on the same computer must sign in too. The web page's listening address. The [network interface](glossary.md#network-interface) or address, when Lodestar runs it and you route it through a VPN on Windows or Linux. |
 | **Prowlarr** | Its proxy: on to follow a SOCKS5 VPN route, off for a direct route. Nothing else. |
 | **gluetun** | Nothing. Lodestar only checks that it answers. |
 
@@ -281,6 +281,22 @@ A companion's route (direct or through a VPN) is copied from the source that nee
 - per-indexer proxies you add in Prowlarr bypass the route.
 
 The screen says the same under **If this companion's route uses a SOCKS5 proxy**.
+
+**Companions and the VPN interface (newer than v0.5.1).** **Settings → Crawler → VPN interface** limits crawling to one network interface, such as your VPN's (`wg0`). With it set, a companion follows it only where Lodestar runs it on its direct route. Each companion's row says which applies:
+
+| The row says | What it means | What to do |
+|---|---|---|
+| **Follows your VPN interface.** | Lodestar [binds](glossary.md#bind-to-an-interface) qBittorrent to the interface before each start, and holds it while the interface is down. It sets qBittorrent's own setting, **Options → Advanced → Network interface**, so leave that as it is. | Nothing. |
+| **Can't follow your VPN interface, so it isn't started.** | Prowlarr and FlareSolverr can't be bound to an interface. Lodestar won't start them outside it. | **Prowlarr:** give it a SOCKS5 route through your VPN with **Change route**, or leave it stopped. **FlareSolverr:** it can't take a SOCKS5 route. Leave it stopped, clear **VPN interface**, or run it behind gluetun in Docker ([section 8.3](#83-add-a-companion-with-docker-compose)). |
+| **Doesn't follow your VPN interface: Lodestar doesn't run it.** | You run it, or it runs in its own container. Lodestar never changes its network settings. | Route it yourself: gluetun ([section 8.3](#83-add-a-companion-with-docker-compose)), or its own interface setting. |
+
+Even when qBittorrent follows the interface, some of its traffic doesn't:
+
+- **Name lookups.** qBittorrent asks your computer's usual [DNS server](glossary.md#dns-server), by your usual route. Your DNS provider can see which trackers it looks up.
+- **qBittorrent's own requests.** Its [GeoIP](glossary.md#geoip) download (on by default), RSS feeds, torrents added by URL and search plugins don't follow the interface. Lodestar sends qBittorrent magnet links only, so its own downloads aren't affected. Lodestar leaves these qBittorrent settings as they are.
+- **The address fallback.** If qBittorrent can't bind to the interface itself, it binds to the interface's address instead. Whether that traffic stays on the VPN then depends on how your system routes by address.
+
+If you need all of qBittorrent's traffic inside the VPN, run it in Docker behind gluetun ([section 8.3](#83-add-a-companion-with-docker-compose)). There it has no other route out.
 
 **Certificates on a VPN or proxy route (newer than v0.5.1).** Such a route goes through a SOCKS5 proxy, a VPN address or a VPN interface. On such a route, Lodestar checks each server's certificate itself. A certificate is what proves a site is the one you meant to reach.
 

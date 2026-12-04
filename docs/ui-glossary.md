@@ -120,7 +120,7 @@ Category labels (facets, file tree) and the group each colours as
 | `setting_restart` | Applies after restart | Saved, but the running server uses the old value until it restarts. | 重启后生效 (TBD) |
 | `setting_changed` | Changed from default | Any value other than the default, whatever its source. | 已更改 (TBD) |
 | `setting_automatic` | Automatic | The value follows another setting; the effective value is shown next to it ("Automatic · 400 at Balanced"). | 自动 (TBD) |
-| `crawl_interface` | VPN interface | The network interface crawling is limited to (`crawler.interface`, `dht.interface` in `config.toml`), such as `wg0` or `tun0`. Empty means any connection. It covers only crawl traffic: not the torrent cache or the source plugins, which have their own route settings. | VPN 网络接口 (TBD; machine-drafted) |
+| `crawl_interface` | VPN interface | The network interface crawling is limited to (`crawler.interface`, `dht.interface` in `config.toml`), such as `wg0` or `tun0`. Empty means any connection. It covers crawl traffic and the companions Lodestar runs on their direct route: they follow it or aren't started (X-vpn-companions). Not the torrent cache, the source plugins (which have their own route settings) or companions you run yourself. | VPN 网络接口 (TBD; machine-drafted) |
 | `log_event` | Log event | One kind of thing that can be written to the log ("Each failed metadata fetch"), which you can turn on or off. | 日志事件 (TBD) |
 | `log_data_kind` | Data in log lines | One kind of information a log line may contain (info hashes, torrent names, file names and paths…), switched per output. | 日志内容 (TBD) |
 | `log_private` | Private | The default data preset: no torrent or peer identifiers in any line. | 私密 (TBD) |

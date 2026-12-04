@@ -3321,7 +3321,7 @@ Lodestar is the **central directory for every source**. When a source or a downl
 - **Auto-detection and auto-configuration on every platform.** However a companion was installed, Lodestar finds it (known ports, container names, or a URL you enter), then configures it through its API (credentials, categories, save paths, interface binding) and keeps checking its health.
 - **Rules:**
   - **Companions run with the least privilege:** a separate low-privilege process or container, bound to localhost or the internal network. Only the P2P ports they need are exposed.
-  - **Companion traffic follows your egress settings:** interface binding on native installs, `service:gluetun` in containers. The kill-switch covers companions.
+  - **Companion traffic follows your egress settings where Lodestar runs the companion:** on a native install it binds qBittorrent to the crawl interface, and doesn't start a companion that can't be bound. `service:gluetun` routes it in containers. The kill-switch covers the companions Lodestar runs. A companion you run yourself is never rebound, and its row says it doesn't follow (`docs/decisions/2026-12-04-X-vpn-companions-r2.md`).
   - **Lodestar stays a metadata index.** Downloads happen in the client you choose, at your request.
   - **A missing companion never breaks Lodestar.** Dependent plugins show "Needs i2pd · Set up" instead of failing.
 - **UI:**

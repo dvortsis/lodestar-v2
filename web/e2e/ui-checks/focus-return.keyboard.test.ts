@@ -42,6 +42,7 @@ const companion: Companion = {
 	health: 'healthy',
 	id: 'qbittorrent',
 	installed: '5.0.0',
+	interface: null,
 	licence: 'GPL-2.0-or-later',
 	name: 'qBittorrent',
 	opt_in: false,

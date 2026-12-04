@@ -24,9 +24,9 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use lodestar_api::companions::{CompanionsApi, CompanionsError, Revealed};
 use lodestar_api::dto::companions::{
-    Companion, CompanionEgress, CompanionEgressChanged, CompanionHealth, CompanionRuns,
-    CompanionTemplate, EgressFrom, InstallOffer, RemovalItem, RemovalItemKind, RemovalPlan,
-    TemplateKind, TemplateRequest, TemplateRoute, UnraidField, UnraidFile,
+    Companion, CompanionEgress, CompanionEgressChanged, CompanionHealth, CompanionInterface,
+    CompanionRuns, CompanionTemplate, EgressFrom, InstallOffer, RemovalItem, RemovalItemKind,
+    RemovalPlan, TemplateKind, TemplateRequest, TemplateRoute, UnraidField, UnraidFile,
 };
 use lodestar_companions::adapter::{AdapterError, BoxFuture, Credentials, Target};
 use lodestar_companions::catalogue::{Sha256, TemplateId};
@@ -45,6 +45,7 @@ use lodestar_companions::manager::{
     monitored,
 };
 use lodestar_companions::supervise::bind::Bindings;
+use lodestar_companions::supervise::egress::Follows;
 use lodestar_companions::supervise::logs::Redactor;
 use lodestar_companions::supervise::{Launcher, Limits, Sandbox, Status, Supervisor, Timings};
 use lodestar_companions::{Catalogue, CompanionId, Entry, Version, unraid};
@@ -327,7 +328,8 @@ async fn start_with(
     let rows = StoreRows(store.clone());
     let folder = data.clone();
     let wiring = Arc::new(Wiring::default());
-    let routes = Arc::new(CompanionRoutes::new(store.clone()).following(crawl_interface));
+    let crawl_interface = crawl_interface.filter(|n| !n.is_empty());
+    let routes = Arc::new(CompanionRoutes::new(store.clone()).following(crawl_interface.clone()));
     let (run, api) = (wiring.clone(), wiring.clone());
     let bindings = Arc::new(Bindings::new());
     // Before any source or download client is built (serve starts the
@@ -433,6 +435,7 @@ async fn start_with(
         secrets,
         rows,
         live,
+        crawl_interface,
         changing: Arc::default(),
         routing: Arc::default(),
         #[cfg(test)]
@@ -977,6 +980,9 @@ pub struct Service {
     secrets: Arc<SecretStore>,
     rows: StoreRows,
     live: Arc<dyn Live>,
+    /// The crawl interface, never empty (X-vpn-companions). It's read at
+    /// start, as the routes read it: changing it takes a restart.
+    crawl_interface: Option<String>,
     /// One change to a qBittorrent's hand-over at a time: a native install
     /// (its checks, hand-over and undo) and every guided step take it, so
     /// neither writes the managed entry while the other is deciding
@@ -1133,6 +1139,7 @@ impl Service {
             secrets: self.secrets.clone(),
             rows: self.rows.clone(),
             live: self.live.clone(),
+            crawl_interface: self.crawl_interface.clone(),
             changing: self.changing.clone(),
             routing: self.routing.clone(),
             #[cfg(test)]
@@ -1213,6 +1220,7 @@ impl Service {
         } else {
             None
         };
+        let interface = self.interface(&e.id, runs, egress.as_ref());
         Ok(Companion {
             available,
             credentials: self
@@ -1227,6 +1235,7 @@ impl Service {
             egress,
             id: e.id.as_str().to_owned(),
             installed: installed.map(|v| v.as_str().to_owned()),
+            interface,
             licence: e.licence.spdx.clone(),
             name: e.name.clone(),
             opt_in: e.opt_in,
@@ -1242,6 +1251,45 @@ impl Service {
                 })
                 .collect(),
         })
+    }
+
+    /// Whether its traffic follows the crawl interface, by the rule its
+    /// start uses ([`CompanionRoutes`]): only a companion Lodestar runs, on
+    /// its direct route, is bound, and only where it can be. One Lodestar
+    /// doesn't run is never rebound (X-vpn-companions, runner). `None`
+    /// with no crawl interface, for one that takes no route or isn't
+    /// here, and on a SOCKS5 or unreadable route (the route says so).
+    fn interface(
+        &self,
+        id: &CompanionId,
+        runs: CompanionRuns,
+        egress: Option<&CompanionEgress>,
+    ) -> Option<CompanionInterface> {
+        let name = self.crawl_interface.as_ref()?;
+        plugin_for(id)?;
+        match runs {
+            CompanionRuns::Yours | CompanionRuns::OwnContainer => {
+                Some(CompanionInterface::NotRunByLodestar)
+            }
+            CompanionRuns::NotHere => None,
+            CompanionRuns::Lodestar => {
+                let setting = egress?.setting.as_ref()?;
+                (setting.route == lodestar_api::dto::ops::EgressRoute::Direct).then(|| {
+                    // An interface route is built on Linux only; elsewhere
+                    // it stays down, so nothing starts on it. A name the
+                    // crawl takes but a companion's config can't (a space)
+                    // is down for good too.
+                    let binds = cfg!(target_os = "linux")
+                        && Follows::of(id).can(RouteKind::Interface)
+                        && configure::InterfaceName::parse(name).is_ok();
+                    if binds {
+                        CompanionInterface::Follows
+                    } else {
+                        CompanionInterface::CantFollow
+                    }
+                })
+            }
+        }
     }
 
     /// Its route as its next start reads it, without saving the copy that
@@ -2626,6 +2674,7 @@ pub(crate) fn test_service(
         secrets,
         rows: StoreRows(store),
         live: Arc::new(Unwired),
+        crawl_interface: None,
         changing: Arc::default(),
         routing: Arc::default(),
         park: None,
@@ -2881,6 +2930,7 @@ mod tests {
             secrets,
             rows: StoreRows(store),
             live,
+            crawl_interface: None,
             changing: Arc::default(),
             routing: Arc::default(),
             park: None,
@@ -4416,6 +4466,71 @@ mod tests {
         );
         let c = get(&s, "qbittorrent").await;
         assert_eq!((c.runs, c.egress), (CompanionRuns::Yours, None));
+    }
+
+    /// X-vpn-companions part 2: with a crawl interface set, each row says
+    /// whether its traffic follows it, by the rule its start uses. One
+    /// Lodestar runs on its direct route is bound if it can be (qBittorrent
+    /// on Linux) and refused if not; one it doesn't run says so; a SOCKS5
+    /// route, a companion that takes no route, and no interface say
+    /// nothing.
+    #[tokio::test]
+    async fn rows_say_whether_they_follow_the_crawl_interface() {
+        use CompanionInterface::*;
+        let dir = tempfile::tempdir().unwrap();
+        let plain = service(dir.path(), pinned(), NATIVE, Arc::new(Unwired));
+        installed(&plain, dir.path(), "qbittorrent").await;
+        installed(&plain, dir.path(), "prowlarr").await;
+        let s = Service {
+            crawl_interface: Some("wg0".into()),
+            ..plain.clone_parts()
+        };
+        let get = |s: &Service, id: &'static str| {
+            let s = s.clone_parts();
+            async move { s.get(id.into()).await.unwrap().interface }
+        };
+        let bound = if cfg!(target_os = "linux") {
+            Follows
+        } else {
+            CantFollow
+        };
+        assert_eq!(get(&s, "qbittorrent").await, Some(bound));
+        assert_eq!(get(&s, "prowlarr").await, Some(CantFollow));
+        assert_eq!(get(&s, "gluetun").await, None);
+        // A name the crawl takes but qBittorrent's config can't: its
+        // route stays down, so it isn't started.
+        let spaced = Service {
+            crawl_interface: Some("Ethernet 2".into()),
+            ..plain.clone_parts()
+        };
+        assert_eq!(get(&spaced, "qbittorrent").await, Some(CantFollow));
+        // No interface: nothing to say.
+        assert_eq!(get(&plain, "qbittorrent").await, None);
+        assert_eq!(get(&plain, "prowlarr").await, None);
+        // Its own SOCKS5 route: the route line says where it goes.
+        set_row(
+            &s.rows.0,
+            "companions.prowlarr.egress",
+            "socks5 10.8.0.1 1080 auto",
+        );
+        assert_eq!(get(&s, "prowlarr").await, None);
+        // In a container, it's whatever runs it that routes it.
+        let docker = Service {
+            host: CONTAINER,
+            ..s.clone_parts()
+        };
+        assert_eq!(get(&docker, "prowlarr").await, Some(NotRunByLodestar));
+        assert_eq!(get(&docker, "gluetun").await, None);
+        // Added by you: never rebound, and the row says so.
+        let qbt = CompanionId::parse("qbittorrent").unwrap();
+        std::fs::remove_file(dir.path().join("companions/qbittorrent/state.json")).unwrap();
+        set_row(
+            &s.rows.0,
+            &lodestar_companions::guided::origin_key(&qbt),
+            "added",
+        );
+        assert_eq!(get(&s, "qbittorrent").await, Some(NotRunByLodestar));
+        assert_eq!(get(&plain, "qbittorrent").await, None);
     }
 
     /// Past the API's check, the binary refuses the routes it doesn't

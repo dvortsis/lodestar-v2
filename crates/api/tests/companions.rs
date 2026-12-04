@@ -59,6 +59,7 @@ fn companion(id: &str) -> Companion {
         egress: None,
         health: None,
         id: id.into(),
+        interface: None,
         installed: None,
         licence: "GPL-2.0-or-later".into(),
         name: "qBittorrent".into(),
