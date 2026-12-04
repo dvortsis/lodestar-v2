@@ -11357,7 +11357,7 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-04T20:52Z",
+    "updated": "2026-12-04T21:05Z",
     "items": [
       {
         "slot": 1,
@@ -11373,9 +11373,9 @@
         "slice": "X-logscrub-fix-3",
         "role": "build",
         "agent": "claude",
-        "doing": "#1290 X-logscrub-fix-3 r2 (clean rebuild; #1288 closed): folding runner review FIX",
+        "doing": "#1290 X-logscrub-fix-3 r2: re-review FIX (1 important, 1 nit) folding; then merge; fix-4 queued",
         "session": "session_01MMjhnBJYSUyjcyWSQrPYwS",
-        "since": "2026-12-04T13:59Z"
+        "since": "2026-12-04T21:05Z"
       },
       {
         "slot": 3,
@@ -11409,8 +11409,8 @@
         "slice": "X-filter03-leftovers-3",
         "role": "build",
         "agent": "claude",
-        "doing": "#1281 merged; X-filter03-leftovers-3 step 0 (read-only)",
-        "since": "2026-12-04T20:35Z",
+        "doing": "X-filter03-leftovers-3: design ruled (index cap, check slices); security review, PR next",
+        "since": "2026-12-04T21:00Z",
         "session": "session_01MMjhnA2w4ZrSCeCropX8fJ"
       }
     ],
