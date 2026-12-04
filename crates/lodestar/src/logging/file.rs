@@ -36,6 +36,13 @@ pub const INDEX: &str = "index.json";
 /// A file whose presence in the folder makes the next compression panic.
 #[cfg(test)]
 const PANIC_ON_COMPRESS: &str = "panic-on-compress";
+/// A file whose presence in the folder makes the next deletion panic.
+#[cfg(test)]
+const PANIC_ON_DELETE: &str = "panic-on-delete";
+/// While this file is in the folder, a deletion's job waits after its
+/// prune, before it releases its set-aside file.
+#[cfg(test)]
+const PAUSE_BEFORE_RELEASE: &str = "pause-before-release";
 /// How long after a failed rotation the next one is tried.
 const ROTATION_RETRY: Duration = Duration::from_secs(60);
 
@@ -319,6 +326,10 @@ impl Worker {
                             // before the set-aside file is released.
                             let deleted =
                                 std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                                    #[cfg(test)]
+                                    if dir.join(PANIC_ON_DELETE).exists() {
+                                        panic!("deletion refused by the test");
+                                    }
                                     delete(&dir, &names, &take, &index)
                                 }));
                             if let Ok(done) = deleted {
@@ -334,6 +345,14 @@ impl Worker {
                                 }
                                 None => Ok(()),
                             };
+                            #[cfg(test)]
+                            if let Some(aside) = &aside {
+                                let pause = aside.cfg.dir.join(PAUSE_BEFORE_RELEASE);
+                                let until = Instant::now() + Duration::from_secs(30);
+                                while pause.exists() && Instant::now() < until {
+                                    std::thread::sleep(Duration::from_millis(5));
+                                }
+                            }
                             drop(aside);
                             pruned
                         }
@@ -514,7 +533,7 @@ impl Jobs {
             })
             .map_err(|_| None)?;
         rx.recv()
-            .map_err(|_| Some(io::Error::other("the log-rotate worker ended")))
+            .map_err(|_| Some(io::Error::other("the log deletion failed")))
     }
 }
 
@@ -1901,7 +1920,9 @@ mod tests {
         let release = sink.hold();
         let line = "w".repeat(99);
         // A rotation, its compression held; then part of a file set aside.
+        let until = Instant::now() + Duration::from_secs(10);
         while rotated(d).unwrap().is_empty() {
+            assert!(Instant::now() < until, "no rotation within 10 s");
             sink.write(&line, Flags::default()).unwrap();
         }
         for _ in 0..20 {
@@ -2004,35 +2025,88 @@ mod tests {
         drop((first, second));
     }
 
-    #[test]
-    fn a_set_aside_file_is_released_only_after_the_prune() {
+    /// Waits up to 10 s for `cond`.
+    fn wait_for(what: &str, cond: impl Fn() -> bool) {
+        let until = Instant::now() + Duration::from_secs(10);
+        while !cond() {
+            assert!(Instant::now() < until, "{what}: not within 10 s");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// A folder with an older file the cap has room for only until a
+    /// set-aside file stays, and that set-aside file, pending.
+    fn with_set_aside() -> (tempfile::TempDir, FileSink, PathBuf, Aside, FileConfig) {
         let dir = tempfile::tempdir().unwrap();
-        let d = dir.path();
-        let mut c = cfg(d, 4096);
+        let d = dir.path().to_path_buf();
+        let mut c = cfg(&d, 4096);
         c.total = 4096 * 3;
-        // An older file the cap has room for until a set-aside file stays.
-        fs::write(
-            d.join("lodestar-20261101T000000.000Z.jsonl.gz"),
-            noise(3999),
-        )
-        .unwrap();
+        let older = d.join("lodestar-20261101T000000.000Z.jsonl.gz");
+        fs::write(&older, noise(3999)).unwrap();
         let mut sink = FileSink::open(c.clone()).unwrap();
         sink.settle();
+        assert!(older.exists(), "kept at open");
         write_measured(&mut sink, 40, c.total);
-        let (aside, held) = sink.rotate_to_delete().unwrap();
-        // The deletion takes nothing; its prune must run before the
-        // writer may rotate: the older file goes to make room.
+        let (_, held) = sink.rotate_to_delete().unwrap();
+        (dir, sink, older, held, c)
+    }
+
+    #[test]
+    fn a_set_aside_file_is_released_only_after_the_prune() {
+        let (dir, sink, older, held, _) = with_set_aside();
+        let pause = dir.path().join(PAUSE_BEFORE_RELEASE);
+        fs::write(&pause, b"").unwrap();
+        // The deletion takes nothing (the file stays); the job then waits
+        // between its prune and the release.
         sink.jobs()
             .delete(Vec::new(), Take::Details, Some(held))
             .unwrap();
-        // Whatever the worker does next is held: a release before the
-        // prune would let the writer rotate over the older file.
-        let release = sink.hold();
-        write_measured(&mut sink, 100, c.total);
-        drop(release);
-        sink.settle();
-        assert!(d.join(&aside).exists() || rotated(d).unwrap().len() <= 2);
-        assert!(log_bytes(d) <= c.total);
+        // The prune ran (the older file went to make room for the one that
+        // stayed) and the set-aside file isn't released yet.
+        wait_for("the prune", || !older.exists());
+        assert!(sink.worker.deleting(), "released before the prune ended");
+        fs::remove_file(&pause).unwrap();
+        wait_for("the release", || !sink.worker.deleting());
+    }
+
+    #[test]
+    fn a_deletion_that_panics_still_prunes_and_releases() {
+        let (dir, sink, older, held, c) = with_set_aside();
+        fs::write(dir.path().join(PANIC_ON_DELETE), b"").unwrap();
+        let e = sink
+            .jobs()
+            .delete(Vec::new(), Take::Details, Some(held))
+            .unwrap_err()
+            .expect("the worker took the job");
+        assert!(e.to_string().contains("deletion failed"), "{e}");
+        assert!(!older.exists(), "pruned");
+        assert!(!sink.worker.deleting(), "released");
+        fs::remove_file(dir.path().join(PANIC_ON_DELETE)).unwrap();
+        // The worker goes on: the next rotation is compressed.
+        let mut sink = sink;
+        for _ in 0..60 {
+            sink.write(&"t".repeat(99), Flags::default()).unwrap();
+            sink.settle();
+        }
+        let names = rotated(dir.path()).unwrap();
+        assert!(names.iter().any(|n| n.ends_with(".gz")), "{names:?}");
+        assert!(log_bytes(dir.path()) <= c.total);
+    }
+
+    #[test]
+    fn set_aside_files_add_up_under_a_total_of_one_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut c = cfg(dir.path(), 4096);
+        c.total = 4096;
+        let mut sink = FileSink::open(c.clone()).unwrap();
+        write_measured(&mut sink, 20, c.total);
+        let (_, first) = sink.rotate_to_delete().unwrap();
+        // Room for 2096 B beside the first: written, then set aside too.
+        write_measured(&mut sink, 20, c.total);
+        let (_, second) = sink.rotate_to_delete().unwrap();
+        // Both pending: no room left for a line.
+        write_measured(&mut sink, 30, c.total);
+        drop((first, second));
     }
 
     #[test]
