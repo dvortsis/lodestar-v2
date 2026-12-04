@@ -26,4 +26,4 @@ The shorter wording was chosen for size: the first draft ("New to Lodestar? Help
 - `web/.size-limit.mjs`: the "Search home (lazy)" entry only.
 - `web/e2e/search-results.routes.test.ts`: the home's link count is scoped to the examples list, so the Help link and later home links don't break it.
 - `web/e2e/shell-home.routes.test.ts`: one case, the home shows the Help link and it opens `/help`.
-- The `/search` smoke and theme baselines, regenerated in CI with the `web/e2e/.update-snapshots` marker; only the ones that changed are kept.
+- The `/search` smoke and theme baselines: regenerated in CI with the `web/e2e/.update-snapshots` marker, and none changed. Those shots show the page before the lazy home appears, so the Help line isn't in them; no PNG is part of this PR.
