@@ -1,6 +1,6 @@
 {
   "runner_session": "session_01EYhgh4JX3AmHzKXPjYCoUg",
-  "updated_at": "2026-12-04T22:13Z",
+  "updated_at": "2026-12-04T22:23Z",
   "launches": {
     "date": "2026-10-22",
     "count": 45
@@ -11357,14 +11357,14 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-04T22:13Z",
+    "updated": "2026-12-04T22:23Z",
     "items": [
       {
         "slot": 1,
         "slice": "X-sec-cr-wire-b",
         "role": "build",
         "agent": "claude",
-        "doing": "#1289 X-sec-cr-wire-b ready f6312287; runner fresh+security review running",
+        "doing": "#1289 X-sec-cr-wire-b review FIX (2B/4I) rulings sent; fix round",
         "since": "2026-12-04T17:47Z",
         "session": "session_01MMjhnCvVgprJF1scFW2JGT"
       },
@@ -11382,16 +11382,16 @@
         "slice": "X-crfix-update",
         "role": "build",
         "agent": "claude",
-        "doing": "#1280 X-crfix-update ready f266d0e1; runner fresh+security review running; then X-win-upd-first-rollback",
+        "doing": "#1280 X-crfix-update review FIX (1B/2I) rulings sent; fix round; then X-win-upd-first-rollback",
         "session": "session_01MMjhn8X1DEaR2Tmzu2bqJn",
         "since": "2026-12-04T16:31Z"
       },
       {
         "slot": 4,
-        "slice": "X-crfix-companions",
+        "slice": "X-crfix-companions-r2",
         "role": "build",
         "agent": "claude",
-        "doing": "#1286 part 1 merged 738000e4; part 2 (CMP-02) building",
+        "doing": "X-crfix-companions-r2 (CMP-02, part 2) building; entry in r40 #1293",
         "since": "2026-12-04T21:42Z",
         "session": "session_01MMjhnCoxXpUzgMYt83PFGb"
       },
