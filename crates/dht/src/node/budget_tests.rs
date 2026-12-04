@@ -38,7 +38,8 @@ fn out_for(a: &Actor, lid: u32, seen: &mut HashSet<u64>) -> Vec<(u64, SocketAddr
         .pending
         .iter()
         .filter(|(t, p)| matches!(p.purpose, Purpose::Lookup(l) if l == lid) && !seen.contains(t))
-        .map(|(t, p)| (*t, p.to, p.id.expect("candidates have ids")))
+        // A router's query has no id yet: answer as a node of its own.
+        .map(|(t, p)| (*t, p.to, p.id.unwrap_or(NodeId([0xee; 20]))))
         .collect();
     out.sort_unstable_by_key(|(t, ..)| *t);
     for (t, ..) in &out {
@@ -130,6 +131,49 @@ proptest! {
         }
         // Replies keep naming closer nodes: the lookup runs to its budget.
         prop_assert_eq!(sent, MAX_LOOKUP_QUERIES);
+        prop_assert!(!a.lookups.contains_key(&lid), "the lookup ended");
+    }
+
+    /// Routers count against the budget too: a lookup started from more
+    /// routers than its budget sends at most the budget in all.
+    #[test]
+    fn routers_count_against_the_budget(routers in MAX_LOOKUP_QUERIES + 1..2 * MAX_LOOKUP_QUERIES) {
+        let (mut a, sockets) = actor();
+        let target = NodeId([0x55; 20]);
+        let seeds: Vec<SocketAddr> = (0..routers)
+            .map(|i| SocketAddr::from(([127, 0, 3, 1], 1 + i as u16)))
+            .collect();
+        a.start_lookup(&sockets, 0, target, &[], &seeds, None);
+        let lid = *a.lookups.keys().next().expect("the lookup started");
+        let mut seen = HashSet::new();
+        let mut next = 0u32;
+        let mut sent = 0usize;
+        for _ in 0..4 * MAX_LOOKUP_QUERIES {
+            let mut out = out_for(&a, lid, &mut seen);
+            if out.is_empty() && a.lookups.contains_key(&lid) {
+                a.drive_lookup(&sockets, lid);
+                out = out_for(&a, lid, &mut seen);
+            }
+            if out.is_empty() {
+                break;
+            }
+            for (tid, to, id) in out {
+                sent += 1;
+                next += 1;
+                let nodes = [NodeInfo {
+                    id: at_distance(target, u32::MAX - next),
+                    addr: SocketAddr::from(([127, 0, 4, 1], 1 + (next % 1000) as u16)),
+                }];
+                let raw = compact::encode_nodes(&nodes, false);
+                let r = Response {
+                    id,
+                    nodes: CompactNodes::v4(&raw).unwrap(),
+                    ..Default::default()
+                };
+                respond(&mut a, &sockets, to, tid, &r);
+            }
+        }
+        prop_assert!(sent <= MAX_LOOKUP_QUERIES, "sent {sent}");
         prop_assert!(!a.lookups.contains_key(&lid), "the lookup ended");
     }
 }

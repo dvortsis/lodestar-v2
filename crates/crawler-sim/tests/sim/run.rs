@@ -846,6 +846,13 @@ fn header(s: &Scenario, live: usize, held: usize, distinct: usize) -> String {
     if n.stale_permille > 0 {
         let _ = writeln!(t, "net: stale={}‰", n.stale_permille);
     }
+    if n.shared_ip_permille > 0 || n.bep42_permille > 0 {
+        let _ = writeln!(
+            t,
+            "net: shared_ip={}‰ bep42={}‰",
+            n.shared_ip_permille, n.bep42_permille
+        );
+    }
     let w = &s.swarm;
     let _ = writeln!(
         t,

@@ -1,0 +1,99 @@
+# crawler-sim scenario `shared-prefix`
+# Golden output. Regenerate: CRAWLER_SIM_BLESS=1 cargo test -p lodestar-crawler-sim --test sim
+seed=1 minutes=10 intensity=Balanced switches=none
+net: nodes=2000 dead=150‰ loss=20‰ error=5‰ rate_limit=Some(20) latency=40+U(160)ms slow=30‰@1500ms bep51=600‰ interval=300s sample_size=20
+net: shared_ip=333‰ bep42=500‰
+swarm: catalogue=20000 live=9110 held=59820 distinct_held=18975 max_peers=12
+fetch: unreachable=300‰ ok=450‰@900ms slow=100‰@6000ms refuse=250‰@80ms connect_timeout=4000ms timeout=8000ms
+pool: sockets=400 per_ip=2 max_pending=200000 max_lookups=256 lookup_wait=30s retry_backoff=120s max_attempts=4
+
+# per minute: counter deltas; gauges sampled each second as mean/max
+min admitted rejected completed peers_found fetch_started fetched stored harvested dht_active dht_queued pool_lookups pool_active
+  1 136 11927 136 57 115 49 49 12063 16/32 0/0 17/32 5/13
+  2 0 0 0 0 3 0 0 0 0/0 0/0 0/0 0/1
+  3 182 8813 182 58 121 51 51 109 20/32 0/0 21/32 6/14
+  4 35 0 5 3 8 2 2 34 1/31 0/0 2/31 0/2
+  5 269 10594 269 108 244 79 79 1959 29/32 0/0 31/32 10/19
+  6 263 1395 262 126 311 110 110 1656 29/32 0/0 30/32 17/23
+  7 296 11156 296 114 258 99 99 818 29/32 0/0 31/33 13/22
+  8 288 1331 290 102 242 81 81 73 29/32 0/0 30/32 13/18
+  9 282 11305 280 112 245 97 97 399 30/32 0/0 31/33 12/21
+ 10 285 1721 285 107 220 92 92 536 29/32 0/0 31/33 11/17
+steady (after 3 warmup min), per min: admitted=245.4 rejected=5357.4 completed=241.0 fetched=80.0 stored=80.0
+
+# DHT node stats at the end (node::StatsSnapshot), one per line
+packets_in=32826
+packets_out=39021
+malformed_in=0
+queries_in=0
+responses_in=32022
+errors_in=804
+queries_out=39021
+timeouts=6126
+throttled=131
+send_errors=0
+spoofed=0
+routing_nodes=70
+outstanding=68
+harvested_sample=17647
+harvest_dropped=0
+lookups_completed=2005
+samples_sent=3263
+sample_failures=1111
+sample_cooling=1956
+sample_inflight=0
+sample_stale=0
+sample_frontier=0
+sample_deferred=0
+peer_admitted=2036
+peer_rejected=58242
+peer_rejected_capacity=58242
+peer_rejected_paused=0
+peer_rejected_caller_closed=0
+peer_ack_failed=0
+peer_command_full=12796
+peer_command_closed=0
+peer_cancelled=0
+peer_queued_dropped_caller_closed=0
+peer_queued_dropped_paused=0
+peer_active=30
+peer_queued=0
+lookup_scheduled=38
+lookup_deadlines=0
+denied=0
+
+# fetch pool stats at the end (PoolStats)
+pending=16987 active=12 waiting=16975 lookups=31 lookup_backlog=0
+fetched=660 duplicates=0 finder_full=0 finder_closed=0 lookup_unaccepted=71038 retry_unaccepted=54308
+failures: Unreachable=508 TimedOut=289 Refused=298 EncryptionFailed=0 Invalid=0 Oversize=0 HashMismatch=0
+lost: NoPeers=0 TimedOut=0 Refused=0 EncryptionFailed=0 Oversize=0 Invalid=0 Blocked=0 Evicted=0 GaveUp=0 Unreachable=0
+evicted_service: unaccepted=0 lookup=0 peers=0 fetch=0
+admission_waits=0
+admission_wait_cancelled=0
+admission_wakeups=0
+admission_grants=0
+admission_refusals=0
+admission_holds=0
+admission_permit_returns=0
+dht_permit_returns=0
+stream_batches=0
+stream_peers_capped=0
+stream_terminals=0
+stream_source_failed=0
+stream_first_fetches=0
+stream_first_fetch_millis=0
+dht_stream_batches=0
+dht_stream_backpressure=0
+dht_stream_seen_full=0
+dht_stream_terminals=0
+dht_stream_first_batches=0
+dht_stream_first_batch_millis=0
+funnel: Harvested=17647 PeerFound=787 Fetched=660 Lost=0
+
+# scripted network
+queries=39021 ping=0 find_node=8173 get_peers=27585 sample=3263 other=0
+to_dead=4808 to_unknown=0 lost=1383 rate_limited=0 errors=161 unsupported=659 sample_early=0 replies=32830 values_replies=5327
+discoveries_dropped=0 pool_queue_at_end=16987
+
+outcome_log events=20074 fnv64=fba7b0f439bd0e68
+fingerprint=b8babad1e1a11e65

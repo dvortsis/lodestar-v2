@@ -76,8 +76,14 @@ pub fn is_exempt(ip: &IpAddr) -> bool {
 /// Generates a secure id for `ip`, with `r` (0–255; only the low 3 bits
 /// affect the prefix) stored in the last byte and random filler bits.
 pub fn generate(ip: &IpAddr, r: u8, rng: &mut impl RngExt) -> NodeId {
+    with_filler(ip, r, rng.random())
+}
+
+/// [`generate`] with the filler bits given: `filler`'s bits outside the
+/// BEP 42 prefix and `r` are kept. Deterministic, for simulations.
+pub fn with_filler(ip: &IpAddr, r: u8, filler: [u8; 20]) -> NodeId {
     let crc = prefix_hash(ip, r);
-    let mut id: [u8; 20] = rng.random();
+    let mut id = filler;
     id[0] = (crc >> 24) as u8;
     id[1] = (crc >> 16) as u8;
     id[2] = ((crc >> 8) as u8 & 0xf8) | (id[2] & 0x07);

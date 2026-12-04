@@ -5473,6 +5473,34 @@ mod tests {
     }
 
     #[test]
+    fn a_change_needs_quorum_reports_as_well_as_the_hold() {
+        let old: SocketAddr = "203.0.113.9:6881".parse().unwrap();
+        let new: SocketAddr = "198.51.100.7:6881".parse().unwrap();
+        let t0 = Instant::now();
+        let mut e = ExternalIp::default();
+        for i in 1..=ExternalIp::QUORUM as u8 {
+            e.vote_at(IpAddr::from([1, i, 0, 1]), old, t0);
+        }
+        // Enough reporters for a majority of the window: `new` leads from
+        // the last of these, its first report as challenger.
+        let mut n = 0u8;
+        let mut vote = |e: &mut ExternalIp, at| {
+            n += 1;
+            e.vote_at(IpAddr::from([2, n, 0, 1]), new, at)
+        };
+        for _ in 0..=ExternalIp::QUORUM {
+            assert_eq!(vote(&mut e, t0), None);
+        }
+        assert_eq!(e.challenger.map(|c| (c.0, c.2)), Some((new.ip(), 1)));
+        // Long past the hold, it still needs QUORUM reports in all.
+        let late = t0 + ExternalIp::HOLD * 3;
+        for _ in 2..ExternalIp::QUORUM {
+            assert_eq!(vote(&mut e, late), None, "short of the quorum");
+        }
+        assert_eq!(vote(&mut e, late), Some(new.ip()), "the QUORUM-th report");
+    }
+
+    #[test]
     fn a_runs_first_majority_replaces_a_restored_address_at_once() {
         let saved: IpAddr = "203.0.113.9".parse().unwrap();
         let now4: SocketAddr = "198.51.100.7:6881".parse().unwrap();

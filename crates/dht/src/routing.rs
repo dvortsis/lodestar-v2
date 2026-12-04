@@ -593,16 +593,26 @@ mod tests {
             t.insert(mapped_again, Contact::Response, 0),
             Inserted::Rejected(Reject::IpTaken)
         );
+        // Mapped addresses of different IPv4 addresses are different
+        // prefixes, though they share their top 64 bits.
+        let other = node(id(0x85, 1), "::ffff:7.1.2.4");
+        assert_eq!(t.insert(other, Contact::Response, 0), Inserted::Added);
+        // A mapped private address is exempt, as the IPv4 one is.
+        for i in 0..3u8 {
+            let private = node(id(0xa0 + i, 1), "::ffff:10.0.0.1");
+            assert_eq!(t.insert(private, Contact::Response, 0), Inserted::Added);
+        }
         // Exempt (link-local) addresses are never limited.
         for i in 0..3u8 {
             let ll = node(id(0x90 + i, 1), &format!("fe80::{i}"));
             assert_eq!(t.insert(ll, Contact::Response, 0), Inserted::Added);
         }
-        assert_eq!(
-            prefix_key("2001:db8::1".parse().unwrap()),
-            prefix_key("2001:db8::ffff:2".parse().unwrap())
-        );
-        assert_eq!(prefix_key("10.0.0.1".parse().unwrap()), None);
+        let ip = |s: &str| s.parse::<IpAddr>().unwrap();
+        assert_eq!(prefix_key(ip("::ffff:7.1.2.3")), Some(ip("7.1.2.3")));
+        assert_eq!(prefix_key(ip("7.1.2.3")), Some(ip("7.1.2.3")));
+        assert_eq!(prefix_key(ip("2001:db8::ffff:2")), Some(ip("2001:db8::")));
+        assert_eq!(prefix_key(ip("10.0.0.1")), None);
+        assert_eq!(prefix_key(ip("::ffff:10.0.0.1")), None);
     }
 
     #[test]
