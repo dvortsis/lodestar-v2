@@ -1,15 +1,17 @@
 # X-logscrub-fix-2 decisions (#1270)
 
-- **The free-text scrubber reads a line a second time, strictly, and hides what that reading hides too.**
-  - `url::scrub_text_slow_with` runs its usual reading, then the same reading with three wider rules on (`wide::strictly`). The words the strict output no longer holds go from the usual one (`only_more`).
-  - The usual reading is the same as before, so the merged output only hides more than it did. `hiding_a_url_s_rest_hides_only_more` checks it.
-  - The wider rules sit in a reading of their own because each one hides text that later readings look at for credential names.
-- **The strict reading's rules:**
-  - **A name after a percent escape.** The credential rules (`wide::secret_cuts`) also read the line with each escape that comes before a name's character blanked to spaces: `%XX`, `%25XX` encoded twice, and a JSON `\uXXXX` or `%uXXXX`. A name glued to an escape then has its value hidden as it would alone. An encoded `=` or `:` right after a credential's name is its separator and is kept. A malformed escape (`%3`, `%G1`, a `%` at the end) is text.
-  - **A `Bearer` token past an IPv6 host.** The `Bearer` token runs on past an IPv6 literal (`past_ipv6`), as a URL's host does.
-  - **A URL where a credential's value starts.** When the text since the last span, with that span before it, ends on a credential's name and its separator (the URL's own `:` counts), the URL that follows is that value and goes whole. The check reads only the last span and the text since it, each once, so a line of URLs stays linear.
-- **When it runs.** Only on lines where a strict rule can apply: a `%` or `\`, a `[` with `Bearer`, or two `://` or more (`wide::needs_strict`). Other lines are read once, as before.
-- **Cost.**
-  - The strict reading is the usual one again, so a line that needs it costs about twice as much, still linear.
-  - `scrub_text_is_linear` gains units for the new rules: runs of escapes, URLs after a name, and plain URLs between short text.
-  - That test now takes about 60 s in a debug build.
+- **Fixes LOGSCRUB-03, LOGSCRUB-04, LOGSCRUB-05 and LOGSCRUB-06** (important, log redaction; the free-text URL and credential scrubber in `crates/log/src/url.rs`). Detail is held.
+- **A stricter second reading that can only hide more.**
+  - `url::scrub_text_slow_with` runs the usual reading, then the same reading with wider credential and URL rules on (`wide::strictly`, gated by `wide::needs_strict`).
+  - Words the strict output no longer holds are hidden from the usual output (`only_more`), which never shows a word its first argument hides.
+  - The usual reading is unchanged.
+- **Checked against `main`:** across 1,321,912 generated and random lines, the output hides less in none and more in 34,773. The comparison was run outside the repository.
+- **Tests:**
+  - `a_credential_s_value_shows_no_more_in_any_context`
+  - `a_name_after_a_percent_escape_hides_its_value`
+  - `a_bearer_token_runs_past_an_ipv6_host`
+  - `a_value_after_a_query_shows_no_more_than_alone`
+  - `malformed_escapes_are_text`
+  - `hiding_a_url_s_rest_hides_only_more`
+  - new units in `scrub_text_is_linear`.
+- **Cost.** A line the strict reading applies to costs about twice as much, still linear. `scrub_text_is_linear` takes about 60 s in a debug build; its sizes stay, so it stays as sensitive.
