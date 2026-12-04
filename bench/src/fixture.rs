@@ -1842,16 +1842,28 @@ fn judge_as_served(store: &mut Store, now: i64, specs: &[Spec], ids: &[i64]) -> 
         quarantine_secs: 0,
         adult: AdultSources(0),
     };
-    loop {
+    let mut judged = 0;
+    let mut finished = false;
+    for _ in 0..10_000 {
         let Some(b) = rejudge_stored(store, &filter, 5000, &ctx, &|_, _| {})? else {
             break;
         };
         if b.rejected || b.engine_behind || b.waiting || b.stall.is_some() {
             return Err(format!("the fixture's re-judge stopped: {b:?}").into());
         }
+        judged += b.judged;
         if b.finished {
+            finished = true;
             break;
         }
+    }
+    if !finished || judged != ids.len() {
+        return Err(format!(
+            "the fixture's re-judge judged {judged} of {} torrents{}",
+            ids.len(),
+            if finished { "" } else { " and didn't finish" }
+        )
+        .into());
     }
     let after = flags_of(store)?;
     let drift: Vec<String> = before

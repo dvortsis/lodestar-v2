@@ -1,7 +1,7 @@
 //! A filter change that ends where it started changes no stored torrent:
 //! once a store is judged by today's filter, a core rule switched off and
 //! on again has every stored torrent judged again, and each keeps its
-//! decision and its kept marks. And the packs the re-judge reads are the
+//! decision and its kept marks, whatever corrections it carries. And the packs the re-judge reads are the
 //! ones the store records: a store an earlier build seeded keeps its
 //! packs as they were. Stand-in terms as in `stored.rs`.
 
@@ -13,7 +13,9 @@ use lodestar_bencode::{OwnedValue, to_vec};
 use lodestar_filter::packs::upgrade::ensure_seeded;
 use lodestar_filter::{Action, Core, CsList, Engine, Handle, Lists, Pack, Switches, TermSet};
 use lodestar_metainfo::Info;
-use lodestar_store::{NewTorrent, PACKS_FRESH_KEY, SourceId, Store, StoreConfig, flags};
+use lodestar_store::{
+    ClassCorrection, NewTorrent, PACKS_FRESH_KEY, SourceId, Store, StoreConfig, flags,
+};
 
 use super::UNREACHED;
 
@@ -147,6 +149,8 @@ struct Setup {
     copy_off: bool,
     /// Marks the re-judge can't give again (kept), by torrent.
     kept: Vec<Option<i64>>,
+    /// Your correction (Is adult or Not adult, Not junk), by torrent.
+    corrections: Vec<Option<ClassCorrection>>,
 }
 
 fn setup() -> impl Strategy<Value = Setup> {
@@ -164,14 +168,23 @@ fn setup() -> impl Strategy<Value = Setup> {
                     ),
                     n,
                 ),
+                prop::collection::vec(
+                    prop::option::weighted(
+                        0.4,
+                        (prop::option::of(any::<bool>()), any::<bool>())
+                            .prop_map(|(adult, not_junk)| ClassCorrection { adult, not_junk }),
+                    ),
+                    n,
+                ),
             )
         })
-        .prop_map(|(names, rules, packs, copy_off, kept)| Setup {
+        .prop_map(|(names, rules, packs, copy_off, kept, corrections)| Setup {
             names,
             rules,
             packs,
             copy_off,
             kept,
+            corrections,
         })
 }
 
@@ -200,6 +213,9 @@ fn build(s: &Setup) -> Store {
     }
     for (n, &name) in s.names.iter().enumerate() {
         let id = add(&mut store, NAMES[name], n);
+        if let Some(c) = s.corrections[n] {
+            store.set_correction(id, c).unwrap();
+        }
         if let Some(mark) = s.kept[n] {
             store
                 .connection()
@@ -254,6 +270,7 @@ fn an_earlier_builds_packs_stay_as_seeded_through_a_rejudge() {
             packs: Some(!earlier),
             copy_off: false,
             kept: vec![None; scene.len()],
+            corrections: vec![None; scene.len()],
         };
         let mut store = build(&s);
         let switches = store.rule_set().unwrap().pack_switches;
