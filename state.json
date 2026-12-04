@@ -9328,11 +9328,6 @@
     "2026-12-04T04:24Z Move the payload-signature 'specific' rule into lodestar-classify and have lodestar-filter call it; drop the store copy and its pin test (X-filter02-fix duplicate; after X-sec-S4-15-17-18 merges)",
     "2026-12-04T05:21Z Windows installer: secure-datadir.ps1 Get-InsideProblem lists then reads ACLs; a vanishing SQLite -shm while the service runs would stop an install or repair (fail-closed, robustness). Check whether the MSI stops the service before the scan; if not, skip items gone by read time (as #1262 does in smoke.ps1)",
     {
-      "id": "logging-over-cap-help",
-      "added": "2026-12-04T05:38Z",
-      "what": "web help text for logging.over_cap still says old files are removed; align with the strict cap from X-crfix-settings-logging (#1263)"
-    },
-    {
       "id": "worker-unreadable-since",
       "added": "2026-12-04T05:53Z",
       "what": "worker engine stamps its own unreadable-list since at snapshot decode; decide whether it should carry the coordinator value (test race fixed test-side in #1260)"
@@ -11268,7 +11263,7 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-04T05:53Z",
+    "updated": "2026-12-04T05:59Z",
     "items": [
       {
         "slot": 1,
@@ -11302,7 +11297,7 @@
         "slice": "X-crfix-settings-logging",
         "role": "build",
         "agent": "claude",
-        "doing": "#1263 under runner review at a23d0d02",
+        "doing": "#1263 fixing review (2 important, 3 polish)",
         "since": "2026-12-04T03:36Z",
         "session": "session_01MMjhnCoxXpUzgMYt83PFGb"
       },
