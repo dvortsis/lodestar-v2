@@ -1,0 +1,112 @@
+# X-cr-round1-tunnel decisions
+
+Round 1 day 1 (2026-12-01, lodestar-host) lost two arms' tunnels mid-day. PIA's servers stopped accepting arm A's and arm B's WireGuard keys at 07:20:11Z and 18:18:26Z. Under CR-SPEC-R1 §8 class 1 that voided the day, and the round allows no stack restart mid-day. This slice adds a per-arm watcher that restores a lost peer in place, on the same server, with no container restart. The runner approved the step-0 plan on 2026-12-04 with the changes noted below. Calls not marked as the runner's or the owner's are this PR's, and the runner flags them to the owner (`docs/owner-decisions.md` §2.19).
+
+## What PIA and gluetun do (step 0's findings)
+- **gluetun reads `wg0.conf` once, when its container starts** (v3.41.3, `internal/configuration/sources/files/wireguard.go:14-26`). Each internal VPN restart reuses the settings in memory (`internal/vpn/run.go:22`) and deletes and rebuilds `wg0` (`internal/wireguard/run.go:162-181`). The restarts come about every 6 s with no backoff while its health check fails (`internal/vpn/tunnelup.go:125-131`). So a `wg set` or `ip addr` change from outside is wiped within seconds, and editing the file mid-day does nothing.
+- **gluetun's control server can change the live peer.** `PUT /v1/vpn/settings` merges the fields it's sent into the settings in memory, validates them, and restarts only the VPN loop when something changed (`internal/server/vpn.go:104-131`, `internal/vpn/state/vpn.go:18-32`). The container and its network namespace stay up, so Lodestar keeps its sockets' namespace. When the endpoint port changes, gluetun deletes its old endpoint rule and appends the new one (`internal/firewall/vpn.go`). Our post-rules stay at positions 1 to 3.
+- **Checked against gluetun's own code.** A Go test was built in a v3.41.3 checkout with gluetun's real settings reader (a round-1 `wg0.conf` and environment), its auth middleware and its handler. It found:
+  - an empty auth file (the `/dev/null` default) keeps the default roles;
+  - with the watcher's file, every route but `PUT /v1/vpn/settings` answers 401, including `GET /v1/vpn/settings`, which would show the private key;
+  - `{}` answers "settings left unchanged" with no restart;
+  - the swap body changes exactly the private key, address, endpoint port and server key, and nothing else;
+  - the same body sent twice restarts nothing.
+
+  A live run of gluetun wasn't possible here: no kernel WireGuard, Docker Hub's rate limit, and ghcr's blob host is denied.
+- **PIA** (public sources):
+  - Keys drop when a server reboots, and possibly after hours of inactivity. A PIA contributor says not to "base any automation on the idea that the keys will stay on the server for a long time" (`pia-foss/manual-connections` issues #13 and #57).
+  - A second addKey with the same token on the same server may expire the first key (`thrnz/docker-wireguard-pia` README and issues #154 and #171).
+  - No public source says the same key can be registered again, and the reply's `peer_ip` and `server_key` can change (thrnz `run`).
+  - The token's "24 h" is only the manual-connections script's own `date --date='1 day'`. No public way refreshes a token without the password.
+
+## The mechanism (`infra/pia-bridge/vm/tunnel-watch.py`)
+- **One watcher per arm, run as root on the host.** Python standard library only, plus the host's `nsenter`, `ip`, `wg` and `docker`. It refuses to start, naming what's missing, without `wg` (wireguard-tools) or when the arm's `wg0` isn't kernel WireGuard (runner, Q4).
+- **Detection (runner's numbers):**
+  - It reads `wg0` every 2 s (`POLL_S`): `ip -d -o link show dev wg0` for the interface and its kind, then `wg show wg0 latest-handshakes` and `wg show wg0 transfer`. Neither prints a private key.
+  - It triggers when nothing has been received for 10 s while bytes go out (`RX_STALL_S`). Lodestar's traffic never stops, so a dead peer shows within seconds.
+  - A backstop triggers on a handshake 130 s old (`HANDSHAKE_BACKSTOP_S`).
+  - Both are tracked across gluetun's rebuilds of `wg0`: a new ifindex resets its counters, so any received byte on it counts as traffic back.
+- **Restore, current key first (runner):**
+  - addKey for the current key, then a fresh key at once if PIA refuses it.
+  - When PIA's answer matches what gluetun holds, nothing is sent to gluetun: its own retries handshake again.
+  - When it differs, the PUT sends the new private key, peer address, server key and port, with the same endpoint address.
+  - Then `wg0.conf` is rewritten atomically (root 0600). The `after` leak test recreates gluetun from that file, so it must hold the live key.
+  - Failures retry every 10 s, keep reading `wg0`, and count traffic that comes back on its own.
+- **The exit stays the same (R3, runner):**
+  - The watcher never changes the server, the endpoint address, the firewall, routes or a container.
+  - A reply naming another `server_ip` is refused and never applied (`server_moved`).
+  - The collector's egress check stays the guard if PIA's exit address ever changed.
+- **Measured end to end:**
+  - Real-time tests use the shipped thresholds, with real subprocesses, real TLS to a local fake PIA, and the control-server child over HTTP to a local fake gluetun.
+  - A lost key was restored 12.0 s after the drop with the same key, and 12.2 s with a fresh key.
+  - The outage was 10.1 s and 10.3 s, about one lost probe, against the runner's ~30 s target.
+  - addKey's real latency and gluetun's real loop restart are not in those numbers.
+- **A drill (R4, runner):** `drill` registers a fresh key and swaps it in, then waits for the new handshake. It is a deliberate restore, one per arm at day start before the `before` leak tests, and it leaves each day with a freshly registered key. A drill counts only its own registration, never the old key's traffic, and gives up after 3 attempts.
+
+## Leak guarantees and secrets
+- **The arm's traffic never leaves its tunnel.**
+  - The only packets the watcher sends from the arm's namespace go to 127.0.0.1:8000, gluetun's control server, from a child it starts there with `nsenter --net`.
+  - addKey goes from the host's own namespace to the server's address on port 1337, as `pia-wireguard.sh` did at setup. Inside the arm's namespace, gluetun's firewall would block it anyway.
+  - gluetun's firewall and our post-rules are untouched. A paused gluetun (a leak test holds it) is never restored under the pause.
+- **TLS to addKey.**
+  - It is pinned to the listed address and to PIA's CA (`vm/pia-ca.rsa.4096.crt`), and the server's name comes from PIA's server list by address when the watcher starts.
+  - The name check works as curl's does: a subjectAltName DNS entry, or the subject's CN when there's none.
+  - `VERIFY_X509_STRICT` is off for this one context. It is on by default from Python 3.13, and PIA's CA has no keyUsage extension, so strict mode refuses every chain it signs. A test pins both facts. The token and server-list hosts keep Python's defaults.
+- **What's written:**
+  - The events file and stdout carry times, outcomes, gaps, HTTP statuses, PIA's one-word status and the names of changed fields.
+  - Never an address, key, token, password or PIA reply.
+  - Every record is scrubbed with `round1-coordinator.py`'s patterns on top of that, and a record that needed it is marked `redacted`.
+  - A PUT's error body can echo settings, so it's never read out.
+- **The login and token (Q3, put to the owner by the runner):**
+  - The login source is a path: `--login` (the kept-login file, `{username, password}`) or `--token` (a token file written at day start).
+  - Each must be a root-owned regular file with mode 0600, never a link. The login is read only when a token is needed and dropped after the call. The token stays in memory and is refreshed after 12 h or after an auth refusal.
+  - Neither ever goes in the repo, the round's folder or a log.
+  - Whether the login may stay on lodestar-host for the round is the owner's answer. The watcher works either way. The token-only fallback depends on an unpublished lifetime.
+- **The control-server key:**
+  - `tunnel-watch.py auth-file` writes `<stack>/secrets/gluetun-auth.toml` (root 0600, 256 random bits). It is never replaced while it exists, since a running gluetun holds its key.
+  - Its one role may `PUT /v1/vpn/settings` and nothing else.
+  - The key goes to the child on stdin, never argv.
+
+## compose.yaml (Q1, runner's grant)
+- **A bind of `${LODESTAR_GLUETUN_AUTH:-/dev/null}` at `/gluetun/auth/config.toml`**, read-only, with `create_host_path: false`.
+  - **Unset:** `/dev/null` reads as an empty auth file, and gluetun keeps its default roles. The cloud lane and every other user of the file are unchanged.
+  - **Set to a missing file:** `up` fails, instead of Docker making a folder.
+  - **When it takes effect:** gluetun reads it once, so it applies from the next day whose stacks are brought up with the variable set. The coordinator's `stack_env` sets it (Q2a, below).
+- **Lodestar doesn't read gluetun's control server in round 1 (the runner's CMP-8a check).**
+  - With the auth file, gluetun drops its unauthenticated default role, so `/v1/vpn/status` answers 401 to anyone without the key.
+  - Lodestar watches only companions you added or it installed (`crates/lodestar/src/companion_wiring.rs`, `start`), and a round-1 day starts from a fresh data folder with none.
+  - Detection runs only when you ask for it in the guided setup.
+  - gluetun gates no plugin: the companion gate's map has only Prowlarr and the download clients (`crates/companions/src/requires.rs`, `MAP`). The DHT crawler isn't a gated plugin.
+  - So no status-only role was kept. The side effect is safer: Lodestar, which shares the namespace, can no longer stop the VPN through `PUT /v1/vpn/status`.
+
+## Handshake evidence and the class 1 rule
+- **`tunnel-events.jsonl` is the handshake evidence for CR-SPEC-R1 §8 (runner).** gluetun logs no handshakes (no non-test code logs or exposes them in v3.41.3).
+  - **Record kinds:** one line per event (`lost`, each `attempt`, `restored`, `restore_failed`, `gave_up`), plus `start` and `stop`, and an `hour` summary per arm per hour.
+  - **The `hour` summary:** reads, unread reads, paused reads, events, the highest handshake age and the longest receive stall seen. So "no gap" shows positively, not only by silence.
+  - **The archive:** it should list the file with its SHA-256 (Q2c).
+- **Two measures in each `restored` line:**
+  - `handshake_gap_s` is class 1's measure (R1, runner): the last good handshake to the next, as the watcher read them. `over_clause1` is true past 180 s.
+  - `outage_s` is the probe rule's measure: the last read that saw traffic coming back to the first that saw it again. With `probes_at_risk` = ⌈outage / 10 s⌉ against `tunnel_loss_max` 0.01, that is 360 probes an hour (CR-SPEC-R1 §7).
+  - **They differ:** a key lost just before a rekey gives a handshake gap well over 120 s with an outage of about 12 s.
+  - **Which one R2's "restored within 30 s" means needs the owner's answer.** The watcher records `within_restore_s` against `outage_s`.
+- **R2 is the owner's call (runner).** The runner's proposed reading is: "a gap the watcher restored within 30 s, recorded, with the leak tests passing, isn't a handshake gap for clause 2".
+  - **The watcher records the facts either way:**
+    - `within_restore_s` against the named constant `RESTORED_WITHIN_S` = 30;
+    - `over_clause1` against `CLAUSE1_S` = 180.
+  - **If the owner accepts:** a day with restored outages on two tunnels can stand.
+  - **If not:** clause 2 reads as written, and the watcher still saves a day where only one tunnel is hit.
+
+## Left for after X-cr-round1-day1-fixes merges (Q2, runner's grant then)
+- **(a)** `round1-coordinator.py` `stack_env`: `LODESTAR_GLUETUN_AUTH` = `<stack>/secrets/gluetun-auth.toml`.
+- **(b)** The run sheet:
+  - write each arm's auth file once;
+  - place the login source;
+  - `check` and `drill` each arm at day start, before the `before` leak tests;
+  - start one `watch` per arm after `up`, writing `<day dir>/<arm>/tunnel-events.jsonl`. It stops by itself when the stacks stop.
+- **(c)** The archive and manifest list each arm's `tunnel-events.jsonl` with its SHA-256.
+
+## Accepted residuals
+- **No live run against PIA or gluetun from here.** gluetun's PUT semantics are checked against its own code. The drill on lodestar-host at the next day's start is the first live run, and it happens outside any window.
+- **A restore can still fail:** a server that was removed or is down, or PIA refusing every key. The watcher records `restore_failed` once past 180 s and keeps trying. The day is then judged as it would have been without the watcher.
+- **A `wg0.conf` rewrite that fails** (a full disk) is recorded as `conf_written: false`. The live tunnel is restored, but the `after` leak test would then use the old key.
+- **The gateway (`tunnel_target`)** is PIA's `server_vip`. Nothing public says whether it changes with a new key. The collector's tunnel probes would show it.

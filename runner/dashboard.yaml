@@ -727,6 +727,7 @@ placement:
   - CR-SPEC-R1
   - X-cr-round1-collect-fixes
   - X-cr-round1-spec-fixes
+  - X-cr-round1-tunnel
   - X-cr-round1-1p1
 - ws: ws-cr-live
   match:
