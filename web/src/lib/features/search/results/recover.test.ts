@@ -78,6 +78,16 @@ describe('bannerFor', () => {
 		});
 	});
 
+	it('the index still loading shows its figures, after a rebuild and before growing', () => {
+		const catching_up = { searchable: 84_210, total: 200_000, total_approx: false };
+		expect(bannerFor(state({ growing: true, catching_up }), null)).toEqual({
+			kind: 'loading',
+			catchUp: catching_up
+		});
+		expect(bannerFor(state({ catching_up }), rebuild('building'))?.kind).toBe('rebuild');
+		expect(bannerFor(state({ catching_up: null, growing: true }), null)?.kind).toBe('growing');
+	});
+
 	it('a rebuild in progress wins over growing, and a finished one is gone', () => {
 		expect(bannerFor(state({ growing: true, rebuild: rebuild('building') }), null)?.kind).toBe(
 			'rebuild'

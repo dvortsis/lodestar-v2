@@ -377,6 +377,15 @@ lodestar_log::catalogue! {
         message: "The data folder can be read by other users on this computer, and Lodestar couldn't make it owner-only: Lodestar's user doesn't own it, it's a link, or it holds files that aren't Lodestar's. Point Lodestar at its own real folder (not a link) and give that folder to Lodestar's user (in Docker, set PUID and PGID instead of --user). Lodestar makes it owner-only at the next start.",
         fields: { path: Path },
     }
+    /// Windows (not the service): Lodestar left the data folder's
+    /// permissions as they are, and why (X-sec-TV-01-02).
+    SYSTEM_DATA_DIR_NOT_PRIVATE {
+        id: "system.data_dir_not_private",
+        component: System,
+        level: Warn,
+        message: "Lodestar left the data folder's permissions as they are; the reason field says why. Move the portable folder into a folder of your own that isn't synced or shared, on an NTFS drive, or leave it as it is.",
+        fields: { path: Path, reason: Label },
+    }
     /// The data directory is on Unraid's user share.
     SYSTEM_DATA_DIR_USER_SHARE {
         id: "system.data_dir_user_share",
@@ -1383,6 +1392,17 @@ lodestar_log::catalogue! {
         message: "A worker's saved standing couldn't be read; it counts as quarantined",
         fields: { worker: Label },
     }
+    /// A re-verification found a worker's result different from the info
+    /// dict this server fetched itself (WK-13b): the worker is quarantined.
+    /// `mismatch` names the first fact that differed (`private`, `name`,
+    /// `size`, `files`, `pieces`, `flags` or `invalid`).
+    WORKERS_REVERIFY_FAILED {
+        id: "workers.reverify_failed",
+        component: Workers,
+        level: Warn,
+        message: "A worker's result didn't match the torrent this server fetched itself",
+        fields: { worker: Label, mismatch: Label },
+    }
     /// A worker was quarantined: it gets no new work, its leases went back
     /// to other workers, and what it sends is refused until it's released.
     WORKERS_QUARANTINED {
@@ -1401,8 +1421,8 @@ lodestar_log::catalogue! {
         fields: { worker: Label },
     }
     /// A purge-by-worker started: the worker is refused for good and
-    /// revoked, its leases went back (`leases`), and its `torrents` are
-    /// being deleted. A purge that stops partway leaves this line alone.
+    /// revoked, its leases went back (`leases`), and the torrents it
+    /// stored are being deleted. A purge that stops partway leaves this line alone.
     WORKERS_PURGE_STARTED {
         id: "workers.purge_started",
         component: Workers,

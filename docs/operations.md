@@ -482,8 +482,11 @@ marks the container unhealthy.
 can't save what it finds, and its log repeats `pipeline.store_write_failed`.
 Free some space on the disk that holds the data folder (§6), or move the
 folder to a bigger disk. Health turns green by itself once a save works
-again, or two minutes after the last failed save. A self-installed update doesn't roll back for this, because a full
-disk isn't a fault in the new version.
+again, or two minutes after the last failed save. Green means only that no
+save has failed lately, not that space was freed: if the disk is still full,
+health turns red again once saves have failed for another minute. A
+self-installed update doesn't roll back for this, because a full disk isn't
+a fault in the new version.
 
 **Nothing is discovered.**
 1. Check the log for DHT bootstrap errors. DNS or outbound UDP blocked?

@@ -471,6 +471,19 @@ class FaultInjectionTests(Base):
         self.assertEqual(rc, 1)
         self.assertEqual(self.result()["reason"], "three_consecutive_capacity_violations")
 
+    def test_without_the_switch_gauge_the_sample_queue_bound_is_the_higher(self):
+        """X-cr-round1-day1-fixes: a run that doesn't read the switch gauge holds the queue to
+        40,000, its most with dht.sample_backoff_escalate on."""
+        for frontier, rc_want in ((40000, 0), (40001, 1)):
+            self.root = self.tmp / f"run-frontier-{frontier}"
+            self.clock.t = 0.0
+            self.lodestar.metrics = lambda t, f=frontier: (200, metrics_text(t).replace(
+                "lodestar_dht_sample_frontier 0", f"lodestar_dht_sample_frontier {f}").encode())
+            c, rc = self.run_docker()
+            self.assertEqual(rc, rc_want, frontier)
+            if rc_want:
+                self.assertEqual(self.result()["reason"], "three_consecutive_capacity_violations")
+
     def test_docker_working_set_over_one_gib_is_evidence_not_a_stop(self):
         instance = self.docker()
         write_cgroup(self.cgroup, memory=2 * GIB + 100, inactive=100)  # page cache; anon stays 250

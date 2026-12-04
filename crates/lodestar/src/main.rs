@@ -141,6 +141,8 @@ fn run() -> ExitCode {
     };
     // Hand-run `serve` and `healthcheck`: the service's folder only once
     // it's found private, as for every other command (S8-07).
+    // On Windows this is never the service (its start returned from
+    // `windows::hook`), so the web UI defaults to this PC only.
     let load = |path: Option<PathBuf>| {
         cli::load_serve_config(
             path.as_deref(),
@@ -148,6 +150,12 @@ fn run() -> ExitCode {
             |k| std::env::var(k).ok(),
             cli::check_this_service_dir,
         )
+        .map(|mut config| {
+            if cfg!(windows) {
+                config.local_only_by_default();
+            }
+            config
+        })
     };
     match command {
         Command::Lists => {
@@ -225,9 +233,23 @@ fn run() -> ExitCode {
                 eprintln!("lodestar serve: {e}");
                 return ExitCode::from(3);
             }
+            // The data folder made private before anything is written in
+            // it (Lodestar's own logs among it), warned about once logging
+            // is up. The service's folder, or one inside it, has passed the
+            // service's own check by now (`cli::check_this_service_dir`)
+            // and keeps the installer's permissions.
+            #[cfg(windows)]
+            let data_folder = match cli::Install::here().service_dir {
+                Some(service) if windows::service::within(&config.data_dir, &service) => {
+                    windows::data_folder::Outcome::Kept
+                }
+                _ => windows::data_folder::secure(&config.data_dir),
+            };
             // Logging first, so the child's update events are kept.
             init_logging(&config.log);
             dropped.log(&config.data_dir);
+            #[cfg(windows)]
+            data_folder.log(&config.data_dir);
             #[cfg(unix)]
             let supervised =
                 match update::probation::before_start(&config.data_dir, &config.db_path()) {
@@ -711,6 +733,38 @@ mod tests {
         );
     }
 
+    /// X-diskfull-folder-create: a data folder that can't be created on a
+    /// full disk is told as one, with the same text as before around it;
+    /// any other create error keeps today's kind and text.
+    #[test]
+    fn a_data_folder_that_cant_be_created_on_a_full_disk_is_told() {
+        let dir = tempfile::tempdir().unwrap();
+        let create = |source: std::io::Error| -> BoxError {
+            Box::new(crate::services::CreateDataDir {
+                path: dir.path().join("data"),
+                source,
+            })
+        };
+        let full = create(std::io::Error::from(std::io::ErrorKind::StorageFull));
+        assert!(disk_full(&*full, Some(10 << 30)));
+        assert_eq!(
+            failure_kind(&*full, "serve", Some(dir.path())),
+            DATA_FOLDER_DISK_FULL
+        );
+        let denied = create(std::io::Error::from(std::io::ErrorKind::PermissionDenied));
+        assert!(!disk_full(&*denied, Some(1)), "not a disk-full error");
+        assert_ne!(
+            failure_kind(&*denied, "serve", Some(dir.path())),
+            DATA_FOLDER_DISK_FULL
+        );
+        assert_eq!(failure_kind(&*denied, "serve", Some(dir.path())), "serve");
+        let text = denied.to_string();
+        assert!(
+            text.starts_with(&format!("creating {}: ", dir.path().join("data").display())),
+            "{text}"
+        );
+    }
+
     /// The console names the data folder, its free space and the fix, and
     /// keeps the error last.
     #[test]
@@ -735,6 +789,11 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         // A store error that's full whatever the free space.
         let e = sqlite(lodestar_store::rusqlite::ffi::SQLITE_FULL);
+        // The Windows service's kind, which Linux doesn't compile.
+        assert_eq!(
+            failure_kind(&*e, "serve", Some(dir.path())),
+            DATA_FOLDER_DISK_FULL
+        );
         assert_eq!(
             command_failed("serve", &*e, Some(dir.path())),
             ExitCode::FAILURE

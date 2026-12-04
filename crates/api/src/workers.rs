@@ -80,6 +80,19 @@ pub const RAM_MB: std::ops::RangeInclusive<u32> = 0..=1_048_576;
 pub const KBPS: std::ops::RangeInclusive<u32> = 0..=10_000_000;
 /// Fetch-pool cap, keys (`lodestar_cluster::assign::MAX_POOL_CAP`).
 pub const POOL_CAP: std::ops::RangeInclusive<u32> = 1..=1_000_000;
+/// Characters in a display name (after trimming).
+pub const DISPLAY_NAME_MAX: usize = 64;
+
+/// Whether `name` is a display name as stored: already trimmed, 1 to
+/// [`DISPLAY_NAME_MAX`] characters, one line, and no control, format
+/// (Cf), separator or tag character, so it can't hide or reorder what's
+/// shown around it.
+pub fn display_name_valid(name: &str) -> bool {
+    !name.is_empty()
+        && name.trim() == name
+        && name.chars().count() <= DISPLAY_NAME_MAX
+        && !name.chars().any(lodestar_metainfo::hidden_char)
+}
 
 /// The image the commands run (the one `packaging/docker` builds).
 const IMAGE: &str = "ghcr.io/dvortsis/lodestar-v2:latest";
@@ -622,8 +635,33 @@ pub(crate) async fn update_worker(
     extract::Json(patch): extract::Json<WorkerPatch>,
 ) -> ApiResult<Json<Worker>> {
     same_origin_json(&headers)?;
+    let patch = clean_display_name(patch)?;
     check_patch(&patch)?;
     Ok(Json(api(handle)?.update(worker_id(id)?, patch).await?))
+}
+
+/// Trims a `PATCH`'s display name; an empty one (`""`, or only spaces)
+/// removes it, as `null` does.
+fn clean_display_name(mut p: WorkerPatch) -> ApiResult<WorkerPatch> {
+    if let Some(Some(raw)) = &p.display_name {
+        let name = raw.trim();
+        p.display_name = if name.is_empty() {
+            Some(None)
+        } else if display_name_valid(name) {
+            Some(Some(name.to_string()))
+        } else {
+            return Err(ApiError::new(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "invalid_value",
+                format!(
+                    "display_name must be 1 to {DISPLAY_NAME_MAX} characters on one line, \
+                     with no control or invisible characters."
+                ),
+            )
+            .field("display_name"));
+        };
+    }
+    Ok(p)
 }
 
 /// Quarantines a worker (§19.4), connected or not. It gets no work, its

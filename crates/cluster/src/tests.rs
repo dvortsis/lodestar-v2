@@ -1867,4 +1867,187 @@ mod queues {
         assert!(server.snapshot().workers[0].draining);
         server.shutdown();
     }
+
+    /// A raw session as a worker of `minor`: `Hello`, then `Welcome` and
+    /// `Assign` read.
+    async fn raw(server: &Arc<ClusterServer>, minor: u16) -> crate::WorkerLink {
+        let mut link = server.connect_local();
+        let hello = Hello {
+            minor,
+            ..Hello::new(0, Capabilities::default())
+        };
+        link.send(ToCoordinator::Hello(hello)).await.unwrap();
+        match tokio::time::timeout(WAIT, link.recv()).await.unwrap() {
+            Ok(Some(ToWorker::Welcome(w))) => assert_eq!(w.minor, PROTOCOL_MINOR),
+            other => panic!("{other:?}"),
+        }
+        let assign = tokio::time::timeout(WAIT, link.recv()).await.unwrap();
+        assert!(
+            matches!(assign, Ok(Some(ToWorker::Assign(_)))),
+            "{assign:?}"
+        );
+        link
+    }
+
+    fn about(v: &str) -> ToCoordinator {
+        ToCoordinator::About {
+            version: v.to_string(),
+        }
+    }
+
+    /// The next stop the coordinator sends, skipping anything else.
+    async fn stopped(link: &mut crate::WorkerLink) -> StopReason {
+        loop {
+            match tokio::time::timeout(WAIT, link.recv()).await.unwrap() {
+                Ok(Some(ToWorker::Stop(r))) => return r,
+                Ok(Some(_)) => {}
+                other => panic!("{other:?}"),
+            }
+        }
+    }
+
+    fn version(server: &ClusterServer) -> Option<String> {
+        server
+            .snapshot()
+            .workers
+            .first()
+            .and_then(|w| w.version.clone())
+    }
+
+    /// A worker of minor 1 (no `About`) and one of minor 2 both join a
+    /// minor-2 coordinator; only the newer one shows a version, and a
+    /// session that reports none clears the last one's.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn workers_of_minor_1_and_2_both_join_and_only_the_newer_reports_a_version() {
+        let authority = Arc::new(LeaseAuthority::new(1, 600, Arc::new(NoEvents)));
+        let config = ServerConfig {
+            auto_tick: false,
+            ..ServerConfig::default()
+        };
+        let server = server(config, authority);
+        let clock: Arc<dyn Clock> = Arc::new(ManualClock::new(super::T0 * 1000));
+        let newer = WorkerConfig {
+            auto_heartbeat: false,
+            version: Some("0.5.0-nightly.1".into()),
+            ..WorkerConfig::default()
+        };
+        let s = WorkerSession::start(
+            server.connect_local(),
+            Hello::new(0, Capabilities::default()),
+            clock.clone(),
+            newer,
+        )
+        .await
+        .unwrap();
+        until("the version is in", || {
+            version(&server).as_deref() == Some("0.5.0-nightly.1")
+        })
+        .await;
+        let status = server.snapshot().workers[0].clone();
+        assert!(status.connected);
+        assert_eq!(status.connected_since_ms, Some(super::T0 * 1000));
+        s.heartbeat().await.unwrap();
+
+        // An older worker replaces it, says nothing more and keeps working.
+        let mut old = raw(&server, 1).await;
+        until("the older session took over", || {
+            server.snapshot().workers[0].session.is_some() && version(&server).is_none()
+        })
+        .await;
+        old.send(ToCoordinator::Heartbeat(Heartbeat::default()))
+            .await
+            .unwrap();
+        match tokio::time::timeout(WAIT, old.recv()).await.unwrap() {
+            Ok(Some(ToWorker::HeartbeatAck(_))) => {}
+            other => panic!("{other:?}"),
+        }
+        assert!(server.snapshot().workers[0].connected);
+        server.shutdown();
+    }
+
+    /// A worker of minor 2 sends no `About` to a coordinator of minor 1,
+    /// which would stop the session over a message it doesn't know.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_older_coordinator_gets_no_about() {
+        let (mut coordinator, worker) = local_pair(8);
+        let clock: Arc<dyn Clock> = Arc::new(ManualClock::new(super::T0 * 1000));
+        let config = WorkerConfig {
+            auto_heartbeat: false,
+            version: Some("0.5.0".into()),
+            ..WorkerConfig::default()
+        };
+        let (session, ()) = tokio::join!(
+            WorkerSession::start(
+                worker,
+                Hello::new(0, Capabilities::default()),
+                clock,
+                config
+            ),
+            async {
+                assert!(matches!(
+                    coordinator.recv().await,
+                    Ok(Some(ToCoordinator::Hello(_)))
+                ));
+                coordinator
+                    .send(ToWorker::Welcome(Welcome {
+                        major: PROTOCOL_MAJOR,
+                        minor: 1,
+                        worker: 0,
+                        heartbeat_ms: 5000,
+                        lease_ttl_secs: 600,
+                        renew_now: false,
+                    }))
+                    .await
+                    .unwrap();
+            }
+        );
+        let session = session.unwrap();
+        let beat = tokio::spawn(async move { session.heartbeat().await.map(|_| session) });
+        // The first message after `Hello` is the heartbeat, not an `About`.
+        match tokio::time::timeout(WAIT, coordinator.recv())
+            .await
+            .unwrap()
+        {
+            Ok(Some(ToCoordinator::Heartbeat(_))) => {}
+            other => panic!("{other:?}"),
+        }
+        drop(coordinator);
+        let _ = beat.await;
+    }
+
+    /// `About` from a worker that said minor 1, a second `About`, and one
+    /// that fails validation each stop the session as a protocol error.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_about_out_of_turn_or_invalid_is_refused() {
+        let authority = Arc::new(LeaseAuthority::new(1, 600, Arc::new(NoEvents)));
+        let config = ServerConfig {
+            auto_tick: false,
+            ..ServerConfig::default()
+        };
+        let server = server(config, authority);
+        let errors = || server.snapshot().protocol_errors;
+
+        let mut link = raw(&server, 1).await;
+        let before = errors();
+        link.send(about("0.5.0")).await.unwrap();
+        assert_eq!(stopped(&mut link).await, StopReason::Protocol);
+        assert_eq!(errors(), before + 1);
+        assert_eq!(version(&server), None);
+
+        let mut link = raw(&server, 2).await;
+        link.send(about("0.5.0")).await.unwrap();
+        until("the first is taken", || {
+            version(&server).as_deref() == Some("0.5.0")
+        })
+        .await;
+        link.send(about("0.6.0")).await.unwrap();
+        assert_eq!(stopped(&mut link).await, StopReason::Protocol);
+        assert_eq!(version(&server).as_deref(), Some("0.5.0"), "not replaced");
+
+        let mut link = raw(&server, 2).await;
+        link.send(about("0.5.0\nINFO forged")).await.unwrap();
+        assert_eq!(stopped(&mut link).await, StopReason::Protocol);
+        assert_eq!(version(&server), None);
+        server.shutdown();
+    }
 }

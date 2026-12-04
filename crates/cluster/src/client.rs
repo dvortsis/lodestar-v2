@@ -283,6 +283,10 @@ pub struct WorkerConfig {
     /// stalled caller holds at most this much (one event larger than the
     /// cap is let through alone).
     pub event_queue_bytes: usize,
+    /// The app version to report in [`ToCoordinator::About`], right after
+    /// `Welcome`, to a coordinator of minor [`MINOR_ABOUT`] or later. Not
+    /// sent when `None` or not [`version_valid`].
+    pub version: Option<String>,
 }
 
 /// The default byte cap on each queue between a worker and its caller, and
@@ -296,6 +300,7 @@ impl Default for WorkerConfig {
             reply_timeout: Duration::from_secs(15),
             event_queue: 256,
             event_queue_bytes: QUEUE_BYTES,
+            version: None,
         }
     }
 }
@@ -358,6 +363,15 @@ impl WorkerSession {
         if welcome.major != PROTOCOL_MAJOR {
             link.close().await;
             return Err(ClientError::Protocol);
+        }
+        // Once, before anything else, and only to a coordinator that knows
+        // it: an older one would stop the session over it. The session has
+        // started either way: a link that fails here ends it as any later
+        // failure would, so the caller sees a session that dropped.
+        if welcome.minor >= MINOR_ABOUT
+            && let Some(version) = config.version.filter(|v| version_valid(v))
+        {
+            let _ = link.send(ToCoordinator::About { version }).await;
         }
         let (commands, command_rx) = mpsc::channel(64);
         let (event_tx, events) = mpsc::channel(config.event_queue.max(1));

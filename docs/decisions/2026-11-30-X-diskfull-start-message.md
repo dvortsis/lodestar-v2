@@ -22,7 +22,7 @@ Queue item 3l, from X-test-vm's drills: a start with a full disk exits 1, and al
 - **Not in scope.**
   - `crates/search/src/index.rs`, `retry_dir.rs` and `live.rs` (3r).
   - `crates/pipeline/src/lib.rs` and the stop classification (3q).
-  - The other `cli` commands' failures, which go through `command_failed` too. They'd get the same mapping only where they pass a data folder, and this slice passes it only for `serve`.
+  - Other commands' failures. Only `serve` goes through `command_failed` today (see Rulings).
 - **Rulings (runner, 2026-11-30).**
   - 64 MiB is a runner number, not an owner one.
   - When free space can't be read, a bare `SQLITE_IOERR` doesn't count as a full disk. Only `SQLITE_FULL` or an OS disk-full error does.

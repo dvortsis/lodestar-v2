@@ -38,13 +38,16 @@ fn standing_key(worker: WorkerId) -> String {
     format!("{STANDING_PREFIX}{}", worker.0)
 }
 
-/// Why a worker is quarantined. Re-verification adds its own reason
-/// (WK-13b).
+/// Why a worker is quarantined.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Reason {
     /// The admin quarantined it (`POST /workers/{id}/quarantine`).
     Admin,
+    /// A re-verification found one of its results different from the info
+    /// dict the coordinator fetched itself (WK-13b,
+    /// `lodestar_pipeline::reverify`).
+    ReverifyFailed,
 }
 
 /// One row, as saved (JSON, version 1).
@@ -236,8 +239,9 @@ impl Standing {
 
     /// Quarantines `worker` at `now`. One already quarantined keeps its
     /// first time and reason; a row that didn't read back is written
-    /// whole. Returns the standing in force. The caller serializes
-    /// changes (`Workers`' edit lock). Blocking.
+    /// whole, with a purge at `now` as [`Self::release`] records, since it
+    /// may have held one. Returns the standing in force. The caller
+    /// serializes changes (`Workers`' edit lock). Blocking.
     pub fn quarantine(
         &self,
         store: &mut Store,
@@ -249,6 +253,9 @@ impl Standing {
         if r.quarantined.is_some() {
             return Ok(r);
         }
+        if r.unreadable {
+            r.purged_at = Some(r.purged_at.map_or(now, |p| p.max(now)));
+        }
         r.quarantined = Some((now, reason));
         r.unreadable = false;
         self.save(store, worker, r)?;
@@ -256,15 +263,22 @@ impl Standing {
     }
 
     /// Ends `worker`'s quarantine (and the reading of an unreadable row as
-    /// one); a purge stands. Returns whether it was quarantined. Blocking.
+    /// one); a purge stands. An unreadable row may have held a purge, so
+    /// its release records one at `now`: the worker stays refused for
+    /// good, whatever the row said. Returns whether it was quarantined.
+    /// Blocking.
     pub fn release(
         &self,
         store: &mut Store,
         worker: WorkerId,
+        now: i64,
     ) -> Result<bool, lodestar_store::Error> {
         let mut r = self.get(worker);
         if !r.quarantined() {
             return Ok(false);
+        }
+        if r.unreadable {
+            r.purged_at = Some(r.purged_at.map_or(now, |p| p.max(now)));
         }
         r.quarantined = None;
         r.unreadable = false;
@@ -339,17 +353,17 @@ mod tests {
         assert_eq!(again.quarantined, Some((100, Reason::Admin)));
         assert_eq!(rows(&s).len(), 1);
 
-        assert!(st.release(&mut s, w).unwrap());
+        assert!(st.release(&mut s, w, 1).unwrap());
         assert!(!st.refuses_late(w));
         assert!(rows(&s).is_empty(), "an empty standing deletes its row");
-        assert!(!st.release(&mut s, w).unwrap());
+        assert!(!st.release(&mut s, w, 1).unwrap());
 
         st.purge(&mut s, w, 300).unwrap();
         assert!(st.refuses_late(w));
         assert_eq!(st.last_purge(w), Some(300));
         // A release never ends a purge's refusal.
         st.quarantine(&mut s, w, Reason::Admin, 400).unwrap();
-        st.release(&mut s, w).unwrap();
+        st.release(&mut s, w, 1).unwrap();
         assert!(st.refuses_late(w));
         assert_eq!(st.refused_workers(), vec![w]);
         // A later purge moves the cutoff on, never back.
@@ -408,18 +422,30 @@ mod tests {
             assert!(st.get(WorkerId(id)).unreadable, "{id}");
         }
         assert!(!st.refuses_late(WorkerId(0)));
-        // Released, its row is written whole (here: deleted, as empty).
-        assert!(st.release(&mut s, WorkerId(2)).unwrap());
-        assert!(!st.refuses_late(WorkerId(2)));
-        assert!(s.setting_text("workers.standing.2").unwrap().is_none());
-        // Quarantined, it's written whole too.
+        // Released, its row is written whole, as purged at the release: it
+        // may have held a purge, so the worker stays refused for good.
+        assert!(st.release(&mut s, WorkerId(2), 7).unwrap());
+        assert!(st.refuses_late(WorkerId(2)));
+        let released = st.get(WorkerId(2));
+        assert_eq!(released.purged_at, Some(7));
+        assert!(!released.quarantined());
+        let text = s.setting_text("workers.standing.2").unwrap().unwrap();
+        assert_eq!(Row::parse(&text).unwrap().purged_at, Some(7));
+        // And so after a restart.
+        let again = Standing::default();
+        again.seed_from(&s).unwrap();
+        assert_eq!(again.get(WorkerId(2)), released);
+        // Quarantined, it's written whole too, with the same purge, so a
+        // release after it still leaves the worker refused for good.
         st.quarantine(&mut s, WorkerId(1), Reason::Admin, 9)
             .unwrap();
         let text = s.setting_text("workers.standing.1").unwrap().unwrap();
-        assert_eq!(
-            Row::parse(&text).unwrap().quarantined,
-            Some((9, Reason::Admin))
-        );
+        let row = Row::parse(&text).unwrap();
+        assert_eq!(row.quarantined, Some((9, Reason::Admin)));
+        assert_eq!(row.purged_at, Some(9));
+        assert!(st.release(&mut s, WorkerId(1), 11).unwrap());
+        assert!(st.refuses_late(WorkerId(1)));
+        assert_eq!(st.get(WorkerId(1)).purged_at, Some(9));
     }
 
     #[test]

@@ -44,6 +44,7 @@ const COMMITTED: i64 = 2;
 const LOST: i64 = 3;
 const OWN_REDISCOVERED: i64 = 4;
 const OWN_DROPPED: i64 = 5;
+const CLAIMED_PRIVATE: i64 = 6;
 
 fn by_worker_key(metric: u32, dim: u32, key: i64) -> i64 {
     (i64::from(metric) << 16) | (i64::from(dim) << 8) | key
@@ -200,6 +201,9 @@ fn worker(id: u32, status: WorkerStatus) -> Worker {
         },
         claimed: Some(10),
         clock_offset_ms: Some(0),
+        connected_since: None,
+        display_name: None,
+        version: None,
         clock_skewed: false,
         cpu_permille: None,
         dht: DhtPin::Auto,
@@ -343,6 +347,7 @@ fn fleet_hour(h: i64) -> Vec<Counter> {
         c(h, LEASES, 3, MARGINAL, 10),
         c(h, LEASES, 3, COMMITTED, 30),
         c(h, LEASES, 3, LOST, 8),
+        c(h, LEASES, 3, CLAIMED_PRIVATE, 3),
         c(h, LEASES, 4, GRANTED, 1),
         // Its only key was claimed by another worker too: no marginal.
     ]
@@ -355,10 +360,13 @@ fn expected(n: u64) -> (Value, Value) {
         json!({ "dropped": drop * n, "granted": granted * n, "marginal": marginal * n,
                 "rediscovered": red * n, "worker": w })
     };
-    let f = |w: u32, committed: u64, lost: u64| json!({ "committed": committed * n, "lost": lost * n, "worker": w });
+    let f = |w: u32, committed: u64, lost: u64, private: u64| {
+        json!({ "claimed_private": private * n, "committed": committed * n, "lost": lost * n,
+                "worker": w })
+    };
     (
         json!([d(0, 20, 3, 30, 25), d(3, 20, 2, 40, 10), d(4, 10, 0, 1, 0)]),
-        json!([f(0, 20, 5), f(3, 30, 8)]),
+        json!([f(0, 20, 5, 0), f(3, 30, 8, 3)]),
     )
 }
 
@@ -420,7 +428,10 @@ async fn discover_and_fetch_break_down_by_worker() {
         &discover["by_worker"],
         &["dropped", "granted", "marginal", "rediscovered", "worker"],
     );
-    counts_only(&fetch["by_worker"], &["committed", "lost", "worker"]);
+    counts_only(
+        &fetch["by_worker"],
+        &["claimed_private", "committed", "lost", "worker"],
+    );
     // The fleet's own numbers are as before.
     assert_eq!(discover["kpi"]["rediscovered"], 100);
     assert_eq!(discover["kpi"]["dropped"], 10);

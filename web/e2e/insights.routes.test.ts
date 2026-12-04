@@ -208,9 +208,9 @@ test.describe('states', () => {
 		});
 		const events = await liveEvents(page, crawlerEvent({ paused: true, vpn_down: 'missing' }));
 		await go('/insights');
-		// Overview opens the stream itself, and `liveEvents` stops nudging once any stream is asked
-		// for, so its nudges can all miss the shell. Without one, the top bar and its status pill
-		// wait 30 s for the shell's own fallback (X-flake-insights-vpn-pill).
+		// Overview opens a stream of its own. `liveEvents` keeps nudging until the shell's own
+		// stream starts (X-e2e-events-nudge), so this explicit nudge only starts the top bar and its
+		// status pill sooner (X-flake-insights-vpn-pill).
 		await engage(page);
 		await expect(page.getByTestId('insights-vpn-down')).toHaveText(
 			"VPN down: wg0 isn't there. Crawling stopped to keep your traffic on the VPN, and resumes on its own."

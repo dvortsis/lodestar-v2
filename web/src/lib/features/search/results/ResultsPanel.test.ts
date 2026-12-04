@@ -21,6 +21,22 @@ vi.mock('$lib/shell/status.svelte', async () => ({
 	shellStatus: (await import('./testing.svelte')).testStatus
 }));
 
+// The event stream, replaced by a stand-in that hands `crawler` snapshots to the panel's listener
+// (X-index-ready-partial); other topics are never sent.
+type Crawler = (d: { searchable?: number | null }) => void;
+const crawler = vi.hoisted(() => new Set<Crawler>());
+vi.mock('$lib/state/events.svelte', async (original) => ({
+	...(await original<typeof import('$lib/state/events.svelte')>()),
+	events: {
+		on: (topic: string, fn: Crawler) => {
+			if (topic !== 'crawler') return () => {};
+			crawler.add(fn);
+			return () => crawler.delete(fn);
+		}
+	}
+}));
+const snapshot = (searchable: number) => crawler.forEach((fn) => fn({ searchable }));
+
 // The key registry and S-detail's commands load after mount; the panel's tests don't use them.
 vi.mock('$lib/keys', () => ({ keys: { register: () => () => {} } }));
 vi.mock('$lib/features/detail/commands', () => ({ registerDetailCommands: async () => {} }));
@@ -74,6 +90,7 @@ afterAll(async () => {
 
 beforeEach(() => {
 	get.mockReset();
+	crawler.clear();
 	setRebuild(null);
 	visit('/search');
 });
@@ -127,6 +144,40 @@ describe('ResultsPanel, the bare page', () => {
 		setRebuild({ ...event, phase: 'building', done: 2 }); // progress is not a new phase
 		setRebuild({ ...event, phase: 'done' });
 		await waitFor(() => expect(reads()).toBe(3));
+	});
+
+	it('says the index is still loading, follows it as it fills, and drops it once caught up', async () => {
+		const loading = (n: number, total_approx = false) =>
+			figures(n, { catching_up: { searchable: n, total: 200_000, total_approx } });
+		// Before the server's count lands, the total is an upper bound: "≈".
+		let now = loading(84_210, true);
+		get.mockImplementation(async (path: string) => {
+			if (path === '/search/state') return now;
+			if (path === '/saved-searches') return [];
+			throw new Error(`unexpected GET ${path}`);
+		});
+		const reads = () => get.mock.calls.filter(([path]) => path === '/search/state').length;
+		render(ResultsPanel, { focusBar: () => {}, Home });
+		await waitFor(() =>
+			expect(screen.getByTestId('results-loading').textContent).toContain(
+				'84,210 of ≈\u00a0200,000'
+			)
+		);
+		await waitFor(() => expect(crawler.size).toBe(1));
+		// A snapshot with the same count reads nothing; a new count reads the state again.
+		snapshot(84_210);
+		expect(reads()).toBe(1);
+		now = loading(150_000);
+		snapshot(150_000);
+		await waitFor(() =>
+			expect(screen.getByTestId('results-loading').textContent).toContain('150,000 of 200,000')
+		);
+		now = figures(200_000);
+		snapshot(200_000);
+		await waitFor(() => expect(screen.queryByTestId('results-loading')).toBeNull());
+		// Caught up: the panel stops listening.
+		await waitFor(() => expect(crawler.size).toBe(0));
+		expect(reads()).toBe(3);
 	});
 
 	it('shows the full-page state on a cold start', async () => {
