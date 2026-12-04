@@ -349,6 +349,29 @@ fn detect_from(s: &Signals, release: &Release, base: ContentType) -> Option<(Adu
     Some((kind, score))
 }
 
+/// Whether counter words alone keep the torrent from Adult: its name and
+/// largest file score at least [`ADULT_THRESHOLD`] with the counter words
+/// read as plain words, and less with them counted. The same signals,
+/// release parse and threshold as [`crate::classify`]; a match or a
+/// correction isn't read.
+pub fn counters_lowered(name: &str, files: &[FileInfo]) -> bool {
+    let crate::FileScan {
+        composition,
+        largest,
+        ..
+    } = crate::scan_files(files);
+    let mut s = signals(name, largest.map(|i| &files[i]));
+    if !s.counter {
+        return false;
+    }
+    let title = crate::effective::resolve(name, files, &composition);
+    if s.score(&title.release) >= ADULT_THRESHOLD {
+        return false;
+    }
+    s.counter = false;
+    s.score(&title.release) >= ADULT_THRESHOLD
+}
+
 /// The adult kind for a torrent of type `base`, the nearest one where no
 /// kind fits exactly: Ebook as Comics, Other as Scene.
 pub(crate) fn forced_kind(base: ContentType) -> AdultKind {
@@ -601,5 +624,85 @@ mod tests {
         assert!(!scene_date(&w("Site.2024.01.15.Name")));
         assert!(!scene_date(&w("10.24.01.15")));
         assert!(!scene_date(&w("Site.24")));
+    }
+
+    /// True only where counter words alone keep a torrent from Adult.
+    #[test]
+    fn counters_lowered_only_where_counters_decide() {
+        let files = |name: &str| vec![FileInfo::new(vec![name.to_owned()], 1 << 30)];
+        let f = files("Part 1.mp4");
+        assert!(counters_lowered("Some.Title.XXX.Documentary.1080p", &f));
+        assert!(counters_lowered("Porn.Milf.Documentary.2019", &f));
+        // No counter, or nothing adult without it.
+        assert!(!counters_lowered("Some.Title.XXX.1080p", &f));
+        assert!(!counters_lowered("Nature.Documentary.2019", &f));
+        // Season numbers lower the supporting score, not the counters.
+        assert!(!counters_lowered("Show.Porn.Milf.Documentary.S01E02", &f));
+        // The largest file is read, as detection reads it.
+        let big = vec![
+            FileInfo::new(vec!["notes.txt".to_owned()], 1),
+            FileInfo::new(vec!["Part 1 XXX.mp4".to_owned()], 1 << 30),
+        ];
+        assert!(counters_lowered("Some Documentary", &big));
+        assert!(!counters_lowered("Some Title", &big));
+        // A smaller file's words aren't read.
+        let small = vec![
+            FileInfo::new(vec!["Part 1 XXX.mp4".to_owned()], 1),
+            FileInfo::new(vec!["notes.txt".to_owned()], 1 << 30),
+        ];
+        assert!(!counters_lowered("Some Documentary", &small));
+    }
+
+    proptest::proptest! {
+        /// `counters_lowered` agrees with classification: true exactly
+        /// where the torrent isn't classed Adult, and is once each counter
+        /// word in the name and file names is replaced by a plain one.
+        #[test]
+        fn counters_lowered_agrees_with_classify(
+            name in proptest::collection::vec(proptest::sample::select(vec![
+                "Some", "Title", "xxx", "porn", "milf", "nsfw", "documentary", "health",
+                "lecture", "2019", "1080p",
+            ]), 1..8),
+            files in proptest::collection::vec(
+                (
+                    proptest::collection::vec(proptest::sample::select(vec![
+                        "Part", "1", "xxx", "porn", "milf", "documentary", "tutorial", "clip",
+                    ]), 1..4),
+                    proptest::sample::select(vec!["mp4", "mkv", "txt", "jpg"]),
+                    1u64..1_000,
+                    proptest::bool::weighted(0.1),
+                ),
+                1..6,
+            ),
+        ) {
+            let counters = ["documentary", "health", "lecture", "tutorial"];
+            let strip = |words: &[&str]| -> String {
+                words
+                    .iter()
+                    .map(|w| if counters.contains(w) { "plain" } else { w })
+                    .collect::<Vec<_>>()
+                    .join(".")
+            };
+            let build = |strip_counters: bool| -> (String, Vec<FileInfo>) {
+                let n = if strip_counters { strip(&name) } else { name.join(".") };
+                let fs = files
+                    .iter()
+                    .map(|(words, ext, size, padding)| {
+                        let stem = if strip_counters { strip(words) } else { words.join(" ") };
+                        let mut f = FileInfo::new(vec![format!("{stem}.{ext}")], *size);
+                        f.padding = *padding;
+                        f
+                    })
+                    .collect();
+                (n, fs)
+            };
+            let (n, fs) = build(false);
+            let (bare_n, bare_fs) = build(true);
+            let adult = |n: &str, fs: &[FileInfo]| {
+                crate::classify(n, fs).content_type == ContentType::Adult
+            };
+            let expected = !adult(&n, &fs) && adult(&bare_n, &bare_fs);
+            proptest::prop_assert_eq!(counters_lowered(&n, &fs), expected, "{} {:?}", n, fs);
+        }
     }
 }

@@ -32,7 +32,9 @@ mod structure;
 
 use std::collections::HashSet;
 
-pub use adult::{ADULT_THRESHOLD, AdultKind, EnrichmentMatch, MATCH_CONFIDENCE, MatchKind};
+pub use adult::{
+    ADULT_THRESHOLD, AdultKind, EnrichmentMatch, MATCH_CONFIDENCE, MatchKind, counters_lowered,
+};
 pub use composition::{COMP_VERSION, CategoryStat, Composition, DecodeError};
 pub use content::ContentType;
 pub use effective::{Effective, MAX_PLUGIN_CONFIDENCE, PluginTitle, ResolvedVia, via_plugin};
@@ -145,6 +147,49 @@ pub fn file_infos(
         .collect()
 }
 
+/// What classification reads from the file list in one pass: the
+/// composition, the largest non-padding file (the first of equal ones),
+/// the folder depth and the extensions. Shared with
+/// [`counters_lowered`], so both read the same largest file.
+pub(crate) struct FileScan {
+    pub(crate) composition: Composition,
+    pub(crate) largest: Option<usize>,
+    pub(crate) depth: usize,
+    pub(crate) extensions: HashSet<ext::Ext>,
+}
+
+pub(crate) fn scan_files(files: &[FileInfo]) -> FileScan {
+    let mut composition = Composition::default();
+    let mut largest: Option<usize> = None;
+    let mut depth = 0usize;
+    let mut extensions: HashSet<ext::Ext> = HashSet::new();
+    for (i, f) in files.iter().enumerate() {
+        if f.padding {
+            composition.add_padding(f.size);
+            continue;
+        }
+        let e = ext::extension(f.name());
+        composition.add(
+            e.as_ref()
+                .map_or(Category::Other, |e| ext::category_of(e.as_str())),
+            f.size,
+        );
+        if let Some(e) = e {
+            extensions.insert(e);
+        }
+        if largest.is_none_or(|l| f.size > files[l].size) {
+            largest = Some(i);
+        }
+        depth = depth.max(f.path.len().saturating_sub(1));
+    }
+    FileScan {
+        composition,
+        largest,
+        depth,
+        extensions,
+    }
+}
+
 pub fn classify(name: &str, files: &[FileInfo]) -> Classification {
     classify_corrected(name, files, Correction::default())
 }
@@ -181,29 +226,12 @@ pub fn classify_enriched(
     fix: Correction,
     enrichment: Option<EnrichmentMatch>,
 ) -> Classification {
-    let mut composition = Composition::default();
-    let mut largest: Option<usize> = None;
-    let mut depth = 0usize;
-    let mut extensions: HashSet<ext::Ext> = HashSet::new();
-    for (i, f) in files.iter().enumerate() {
-        if f.padding {
-            composition.add_padding(f.size);
-            continue;
-        }
-        let e = ext::extension(f.name());
-        composition.add(
-            e.as_ref()
-                .map_or(Category::Other, |e| ext::category_of(e.as_str())),
-            f.size,
-        );
-        if let Some(e) = e {
-            extensions.insert(e);
-        }
-        if largest.is_none_or(|l| f.size > files[l].size) {
-            largest = Some(i);
-        }
-        depth = depth.max(f.path.len().saturating_sub(1));
-    }
+    let FileScan {
+        composition,
+        largest,
+        depth,
+        extensions,
+    } = scan_files(files);
     let structure = Structure::scan(files);
     let title = effective::resolve(name, files, &composition);
     let (mut content_type, mut confidence) =
