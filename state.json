@@ -3775,6 +3775,10 @@
     "runner-records-r33": {
       "state": "merged",
       "pr": 1265
+    },
+    "X-crfix-search02": {
+      "state": "merged",
+      "pr": 1266
     }
   },
   "heartbeat_trigger": "trig_01U8KNWyDovQ9omwvZi8cuLW",
@@ -11307,7 +11311,7 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-04T06:40:31Z",
+    "updated": "2026-12-04T08:19:00Z",
     "items": [
       {
         "slot": 1,
@@ -11320,13 +11324,12 @@
       },
       {
         "slot": 2,
-        "slice": "X-crfix-search02",
+        "slice": "X-log-url-scrub-prop",
         "role": "build",
         "agent": "claude",
-        "doing": "#1266 review CLEAN, waits CI; #1267 (X-log-url-scrub-prop) in review",
-        "session": "session_01MMjhn8WMXD1fYjTTcwWFcc",
-        "since": "2026-12-04T05:29Z",
-        "agent_session": "session_01MMjhnBJYSUyjcyWSQrPYwS"
+        "doing": "#1267 delta checked; waits CI and ready; then X-logscrub-fix (held)",
+        "session": "session_01MMjhnBJYSUyjcyWSQrPYwS",
+        "since": "2026-12-04T08:19Z"
       },
       {
         "slot": 3,
@@ -11342,7 +11345,7 @@
         "slice": "X-crfix-settings-logging",
         "role": "build",
         "agent": "claude",
-        "doing": "#1263 fixing review findings (2 important, 3 polish)",
+        "doing": "#1263 I1 fix pushed (d90da165); delta review running",
         "since": "2026-12-04T03:36Z",
         "session": "session_01MMjhnCoxXpUzgMYt83PFGb"
       },
