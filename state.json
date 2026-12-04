@@ -11357,7 +11357,7 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-04T21:05Z",
+    "updated": "2026-12-04T21:55Z",
     "items": [
       {
         "slot": 1,
@@ -11388,12 +11388,11 @@
       },
       {
         "slot": 4,
-        "slice": "X-crfix-companions",
+        "slice": "X-sec-S8-41",
         "role": "build",
         "agent": "claude",
-        "doing": "#1286 X-crfix-companions part 1: review FIX (2 blocking, 2 important), fix round",
-        "since": "2026-12-04T17:12Z",
-        "session": "session_01MMjhnCoxXpUzgMYt83PFGb"
+        "doing": "#1286 merged 738000e4; X-sec-S8-41 step 0 (held detail by message)",
+        "since": "2026-12-04T21:55Z"
       },
       {
         "slot": 5,
