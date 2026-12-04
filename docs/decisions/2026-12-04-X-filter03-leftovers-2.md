@@ -1,4 +1,4 @@
-# X-filter03-leftovers decisions, part 2
+# X-filter03-leftovers decisions, part 2 (#1269)
 
 What's removed from the store also leaves the search index's files and the folders a rollback sets aside. Calls were made by message with the runner.
 
