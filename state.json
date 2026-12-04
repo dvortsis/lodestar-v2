@@ -11243,7 +11243,7 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-04T03:24Z",
+    "updated": "2026-12-04T03:34Z",
     "items": [
       {
         "slot": 1,
@@ -11286,7 +11286,7 @@
         "slice": "X-filter03-leftovers",
         "role": "build",
         "agent": "claude",
-        "doing": "step 0: held detail sent; part 1 (re-judge regression) urgent",
+        "doing": "part 1 go given (fixture builder, UC off as test data, real promo hide rule, build-time self-check); then part 2",
         "since": "2026-12-04T03:24Z",
         "session": "session_01MMjhnCn2xHZeCPV6ZmU3tD"
       },
