@@ -1,0 +1,8 @@
+# X-log-url-scrub-prop decisions
+
+- **A run the wide rules hide up to the next `://` now stops at a percent-encoded magnet too, in their first pass as well as the second.** The wide rules' first pass (`wide::scrub_pass` with `encoded` false) starts spans at raw magnets only, and leaves percent-encoded ones to the second pass. When it hid everything from a `://` up to the next one, the "a magnet in what's hidden gets its own span" rule (B-log1) looked only for raw magnets. So in `://magnet%3A%3F…%26dn%3D<name>&tr=udp://tracker.example/a`, the hidden run took the tracker URL's scheme along with the encoded magnet. The second pass then saw only `://tracker.example/a`, a URL with no scheme, and showed its host. That hid less than a magnet anywhere else, which is never shown. The rule now uses its own finder for raw and encoded magnets alike. The first pass stops at the encoded magnet and leaves it whole, and the second pass hides it to its end, as it does with no `://` in front. Found by `magnets_keep_no_secret` (minimal case committed as a regression line and as `a_hidden_run_stops_at_an_encoded_magnet`).
+- **The finder is separate from the one that extends a URL's span (`in_span`).** `Next` remembers its last match and assumes its searches only move forward, and the two rules search different ranges in one pass.
+- **Unchanged:**
+  - A plain URL after a hidden run keeps its host (`a://b&tr=udp://h/` still shows `h`). Only a magnet's tracker is all torrent.
+  - A `&tr=http://u:p@…` tail already lost its userinfo, before this change and after.
+  - Stage 1 (`scrub_text_floor`) still doesn't know encoded magnets. `only_more` takes the wide rules' hiding into the output.

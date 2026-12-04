@@ -1709,6 +1709,10 @@ mod wide {
         };
         // The magnets that extend a URL's span (below).
         let mut in_span = magnets();
+        // The magnets that end a hidden run at the next `://` (below): raw or
+        // percent-encoded in both passes. Its own finder, as each one's
+        // searches only move forward.
+        let mut in_hidden = magnets();
         // A credential's name that ended the last span (see below).
         let mut carry: Option<String> = None;
         while pos < text.len() {
@@ -1859,11 +1863,19 @@ mod wide {
                         // after it can't print (`u:magnet:?dn=X <secret>@h://`).
                         // The last magnet before it, not the first (runner's
                         // review: `#magnet:?dn=A B magnet:?xt=a&dn=x@redis://`).
+                        // A percent-encoded one counts in the first pass too:
+                        // that pass doesn't scrub it, and the second only sees
+                        // what the first left, so a run hidden up to the next
+                        // `://` would take the encoded magnet's tracker scheme
+                        // with it and leave `://<tracker host>` behind
+                        // (`://magnet%3A…&tr=udp://h/`, X-log-url-scrub-prop).
+                        // Stopped at it, the first pass leaves the magnet
+                        // whole for the second, which hides it to its end.
                         let mut last = None;
-                        let mut m = magnet.from(text, pos + i + 3).map(|m| m - pos);
+                        let mut m = in_hidden.from(text, pos + i + 3).map(|m| m - pos);
                         while let Some(at) = m.filter(|&at| at < nested) {
                             last = Some(at);
-                            m = magnet.from(text, pos + at + 1).map(|m| m - pos);
+                            m = in_hidden.from(text, pos + at + 1).map(|m| m - pos);
                         }
                         let stop = last
                             .filter(|&m| !rest[m..nested].contains(hard_stop))
@@ -4443,6 +4455,36 @@ pass:"S3CRET"#,
             // (X-flake-trio).
             assert_linear(unit, 64 << 10, 16);
         }
+    }
+
+    /// A run hidden up to the next `://` stops at a percent-encoded magnet
+    /// inside it, so the magnet's tracker URL goes with the magnet: its
+    /// scheme isn't hidden alone, leaving `://<tracker host>` behind
+    /// (`magnets_keep_no_secret`'s minimal case, X-log-url-scrub-prop).
+    #[test]
+    fn a_hidden_run_stops_at_an_encoded_magnet() {
+        for encoded in ["magnet%3A%3F", "MAGNET%3a%3f", "magnet%253A%253F"] {
+            for tail in [
+                "&tr=udp://trk.invalid/a ok",
+                "&tr=http://u:p@trk.invalid/a ok",
+            ] {
+                for before in ["://", "x://", "\t://"] {
+                    let text =
+                        format!("{before}{encoded}xt%3Durn%3Abtih%3Aabc%26dn%3DZqA0AaA09{tail}");
+                    let s = scrub_text(&text);
+                    for kept in ["ZqA0AaA09", "trk.invalid", "u:p", "invalid"] {
+                        assert!(!s.contains(kept), "{text:?} -> {s:?} shows {kept}");
+                    }
+                    assert!(s.ends_with(" ok"), "{text:?} -> {s:?}");
+                }
+            }
+        }
+        // A plain URL's host after a hidden run still shows: only a magnet's
+        // tracker is all torrent.
+        assert_eq!(
+            scrub_text("a://b&tr=udp://trk.invalid/a ok"),
+            "a://[redacted]://trk.invalid/a ok"
+        );
     }
 
     /// Junk before a URL, weighted towards the characters URL syntax
