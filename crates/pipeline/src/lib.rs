@@ -690,6 +690,8 @@ pub struct Pipeline {
     uploads: (local_torrent::Uploads, JoinHandle<()>),
     /// The registered always-adult sources ([`Pipeline::adult_sources`]).
     adult: source_adult::AdultSources,
+    /// The node's parse pool ([`Pipeline::parses`]).
+    parses: parse::Parses,
 }
 
 impl std::fmt::Debug for Pipeline {
@@ -1376,6 +1378,7 @@ impl Pipeline {
             torrent_cache,
             uploads,
             adult,
+            parses,
         })
     }
 
@@ -1394,6 +1397,12 @@ impl Pipeline {
 
     pub fn monitor(&self) -> Monitor {
         self.monitor.clone()
+    }
+
+    /// How this node parses the dicts it fetches: its limits and its
+    /// parse pool, shared by every stage that parses one.
+    pub fn parses(&self) -> &parse::Parses {
+        &self.parses
     }
 
     /// The registered sources whose every find is classified adult

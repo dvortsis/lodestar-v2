@@ -360,3 +360,28 @@ async fn an_in_memory_store_is_counted_in_the_start() {
     assert!(m.have().is_filled() && m.have().is_sized());
     pipeline.shutdown().await.unwrap();
 }
+
+/// The node parses what it fetches under its own fetch bound, within a
+/// pool that holds the largest such parse.
+#[tokio::test]
+async fn the_node_parses_under_its_fetch_bound() {
+    for mib in [4, 32] {
+        let mut config = PipelineConfig::default();
+        config.fetch.max_metadata = mib << 20;
+        let pipeline = Pipeline::start_with(
+            config,
+            Store::open_in_memory(StoreConfig::default()).unwrap(),
+            Vec::new(),
+            Arc::new(Fetch(Arc::default())),
+        )
+        .await
+        .unwrap();
+        let parses = pipeline.parses();
+        assert_eq!(parses.limits().max_info_bytes, mib << 20);
+        assert_eq!(
+            parses.pool().capacity(),
+            lodestar_pipeline::parse::reserve(parses.limits(), mib << 20)
+        );
+        pipeline.shutdown().await.unwrap();
+    }
+}
