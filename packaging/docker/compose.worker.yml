@@ -47,8 +47,8 @@ services:
       # safe choice: leave these commented out unless the files in /data must
       # belong to a particular account (find its IDs with `id`). Never use 0:
       # that's root, which is unsafe, and Lodestar refuses it.
-      # Keep the ID to Lodestar: if another container uses it too, pick a
-      # number nothing else on the host uses, so /data stays Lodestar's alone.
+      # Keep the user ID to Lodestar: if another container uses it too, pick
+      # a PUID nothing else on the host uses, so /data stays Lodestar's alone.
       # PUID: "65532"
       # PGID: "65532"
       # The DHT port inside the container; the mapping below is the host side.
