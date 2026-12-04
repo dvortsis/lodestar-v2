@@ -2236,7 +2236,22 @@ mod tests {
             let b = prepared(&c, &name, 1 << 20).verdict;
             assert_eq!(a.decision.map(|d| d.rule), b.decision.map(|d| d.rule));
         }
-        assert_eq!(built.unreadable, c.unreadable);
+        // Each load stamps `since` with its own clock, so the two may
+        // differ by a second boundary; every other field is exact.
+        let at = |u: &[lodestar_filter::load::Unreadable], since| {
+            u.iter()
+                .map(|u| lodestar_filter::load::Unreadable { since, ..u.clone() })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(at(&built.unreadable, 0), at(&c.unreadable, 0));
+        for (a, b) in built.unreadable.iter().zip(&c.unreadable) {
+            assert!(
+                (a.since - b.since).abs() <= 5,
+                "{} and {}",
+                a.since,
+                b.since
+            );
+        }
     }
 
     proptest::proptest! {
