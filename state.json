@@ -11357,14 +11357,14 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-04T17:47Z",
+    "updated": "2026-12-04T18:30Z",
     "items": [
       {
         "slot": 1,
         "slice": "X-sec-cr-wire-b",
         "role": "build",
         "agent": "claude",
-        "doing": "#1277 merged; wire-b step 0 (read-only) while #1281 holds pipeline",
+        "doing": "wire-b step 0 go (17:5xZ); branches after #1281 merges",
         "since": "2026-12-04T17:47Z",
         "session": "session_01MMjhnCvVgprJF1scFW2JGT"
       },
@@ -11400,7 +11400,7 @@
         "slice": "X-sec-cr-dht",
         "role": "build",
         "agent": "claude",
-        "doing": "#1278 round 2 pushed, CI running",
+        "doing": "#1278 round 2 a9196203: delta approved, CI finishing; then X-flake-suggest-close",
         "since": "2026-12-04T14:14Z",
         "session": "session_01MMjhnB4pgtQfq5LQe99uYg"
       },
@@ -11409,7 +11409,7 @@
         "slice": "X-adultctx-fix",
         "role": "build",
         "agent": "claude",
-        "doing": "#1281: review FIX (budget), fix round",
+        "doing": "#1281 fix round 98ef63cf pushed; runner delta review running",
         "since": "2026-12-04T16:21Z",
         "session": "session_01MMjhnA2w4ZrSCeCropX8fJ"
       }
