@@ -21,7 +21,6 @@
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use lodestar_bencode::ErrorKind;
 use lodestar_metainfo::{Error, Info, Limits, ParseOptions};
 
 /// A parse's reserve, in eighths of its decode budget: 2.75 times. Measured
@@ -70,17 +69,13 @@ impl Refused {
     }
 }
 
-/// Whether a parse error is the dict's size: oversize rather than invalid.
+/// Whether a parse error is the dict's size ([`Error::is_oversize`]):
+/// oversize rather than invalid.
 pub fn refusal(e: &Error) -> Refused {
-    match e {
-        Error::TooLarge { .. } => Refused::Oversize,
-        Error::Bencode(d) if matches!(d.kind, ErrorKind::MemoryLimit | ErrorKind::ItemLimit) => {
-            Refused::Oversize
-        }
-        Error::LimitExceeded {
-            what: "file count", ..
-        } => Refused::Oversize,
-        _ => Refused::Invalid,
+    if e.is_oversize() {
+        Refused::Oversize
+    } else {
+        Refused::Invalid
     }
 }
 
