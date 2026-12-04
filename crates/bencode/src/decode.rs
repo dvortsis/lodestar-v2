@@ -29,10 +29,23 @@ impl Default for Limits {
 }
 
 /// Decoder configuration: limits plus strict/lenient mode (see crate docs).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DecodeOptions {
     pub limits: Limits,
     pub strict: bool,
+    /// The most memory the decoded value's slots may take, in bytes: each
+    /// container's slots as allocated, counted as they grow (the decoder
+    /// grows them itself, by doubling). A value can be far larger decoded
+    /// than encoded (a two-byte value takes a whole slot), so a caller
+    /// bounds it by its input ([`DecodeOptions::with_max_bytes`]).
+    /// Unbounded by default.
+    pub max_bytes: usize,
+}
+
+impl Default for DecodeOptions {
+    fn default() -> Self {
+        DecodeOptions::lenient()
+    }
 }
 
 impl DecodeOptions {
@@ -40,6 +53,7 @@ impl DecodeOptions {
         DecodeOptions {
             limits: Limits::DEFAULT,
             strict: false,
+            max_bytes: usize::MAX,
         }
     }
 
@@ -47,11 +61,17 @@ impl DecodeOptions {
         DecodeOptions {
             limits: Limits::DEFAULT,
             strict: true,
+            max_bytes: usize::MAX,
         }
     }
 
     pub const fn with_limits(mut self, limits: Limits) -> Self {
         self.limits = limits;
+        self
+    }
+
+    pub const fn with_max_bytes(mut self, max_bytes: usize) -> Self {
+        self.max_bytes = max_bytes;
         self
     }
 }
@@ -74,6 +94,9 @@ pub enum ErrorKind {
     DuplicateKey,
     DepthLimit,
     ItemLimit,
+    /// The decoded value would take more memory than
+    /// [`DecodeOptions::max_bytes`] allows.
+    MemoryLimit,
     TrailingData,
 }
 
@@ -97,6 +120,7 @@ impl fmt::Display for DecodeError {
             ErrorKind::DuplicateKey => "duplicate dictionary key".to_owned(),
             ErrorKind::DepthLimit => "nesting depth limit exceeded".to_owned(),
             ErrorKind::ItemLimit => "item count limit exceeded".to_owned(),
+            ErrorKind::MemoryLimit => "decoded size limit exceeded".to_owned(),
             ErrorKind::TrailingData => "trailing data after value".to_owned(),
         };
         write!(f, "bencode: {what} at offset {}", self.offset)
@@ -127,6 +151,32 @@ pub fn decode_with<'a>(input: &'a [u8], opts: &DecodeOptions) -> Result<Value<'a
     Ok(value)
 }
 
+/// [`decode_with`], with the most memory the decode held at once, as
+/// [`DecodeOptions::max_bytes`] counts it: the value's slots, or more
+/// while a duplicate-key check's scratch is held. A budget of at least
+/// this decodes the input; any less refuses it.
+pub fn decode_sized<'a>(
+    input: &'a [u8],
+    opts: &DecodeOptions,
+) -> Result<(Value<'a>, usize), DecodeError> {
+    let mut parser = Parser {
+        input,
+        pos: 0,
+        opts: *opts,
+        items: 0,
+        bytes: 0,
+        peak: 0,
+    };
+    let value = parser.parse()?;
+    if parser.pos != input.len() {
+        return Err(DecodeError {
+            kind: ErrorKind::TrailingData,
+            offset: parser.pos,
+        });
+    }
+    Ok((value, parser.peak.max(parser.bytes)))
+}
+
 /// Decodes one value from the start of `input` and returns it with the
 /// number of bytes consumed. Used where a bencoded header is followed by a
 /// raw payload (BEP 9 `ut_metadata` data messages).
@@ -139,6 +189,8 @@ pub fn decode_prefix<'a>(
         pos: 0,
         opts: *opts,
         items: 0,
+        bytes: 0,
+        peak: 0,
     };
     let value = parser.parse()?;
     Ok((value, parser.pos))
@@ -149,6 +201,34 @@ struct Parser<'a> {
     pos: usize,
     opts: DecodeOptions,
     items: usize,
+    /// Slot memory allocated so far ([`DecodeOptions::max_bytes`]). Nothing
+    /// is freed before the parse ends, so this is what's held.
+    bytes: usize,
+    /// The most memory held at once: `bytes`, plus a duplicate-key check's
+    /// scratch while it's held.
+    peak: usize,
+}
+
+/// Makes room for one more element in `v`, growing it by doubling (from
+/// one: most containers in metainfo hold one to three values, and a
+/// minimum of four would take up to four times their slots) and charging
+/// the growth to `bytes` first, so a value over `max` fails before its
+/// memory is taken.
+fn room<T>(bytes: &mut usize, max: usize, pos: usize, v: &mut Vec<T>) -> Result<(), DecodeError> {
+    if v.len() < v.capacity() {
+        return Ok(());
+    }
+    let cap = v.capacity();
+    let new_cap = cap.saturating_mul(2).max(1);
+    *bytes = bytes.saturating_add((new_cap - cap).saturating_mul(std::mem::size_of::<T>()));
+    if *bytes > max {
+        return Err(DecodeError {
+            kind: ErrorKind::MemoryLimit,
+            offset: pos,
+        });
+    }
+    v.reserve_exact(new_cap - v.len());
+    Ok(())
 }
 
 enum Frame<'a> {
@@ -233,6 +313,7 @@ impl<'a> Parser<'a> {
                             }
                             let start = self.pos;
                             self.pos += 1;
+                            room(&mut self.bytes, self.opts.max_bytes, start, &mut stack)?;
                             stack.push(if byte == b'l' {
                                 Frame::List {
                                     start,
@@ -254,10 +335,14 @@ impl<'a> Parser<'a> {
             };
             match stack.last_mut() {
                 None => return Ok(completed),
-                Some(Frame::List { items, .. }) => items.push(completed),
+                Some(Frame::List { items, .. }) => {
+                    room(&mut self.bytes, self.opts.max_bytes, self.pos, items)?;
+                    items.push(completed);
+                }
                 Some(Frame::Dict {
                     entries, pending, ..
                 }) => {
+                    room(&mut self.bytes, self.opts.max_bytes, self.pos, entries)?;
                     // A dict frame only expects a value once its key is pending.
                     let key = pending.take().expect("dict value without a pending key");
                     entries.push((key, completed));
@@ -267,7 +352,7 @@ impl<'a> Parser<'a> {
     }
 
     /// Turns a popped frame into a value; `self.pos` is just past its `e`.
-    fn finish(&self, frame: Option<Frame<'a>>) -> Result<Value<'a>, DecodeError> {
+    fn finish(&mut self, frame: Option<Frame<'a>>) -> Result<Value<'a>, DecodeError> {
         match frame.expect("finish called with an empty stack") {
             Frame::List { start, items } => Ok(Value::List(List {
                 items,
@@ -280,7 +365,15 @@ impl<'a> Parser<'a> {
                 ..
             } => {
                 if !sorted {
-                    // Adjacent-key checks can't catch duplicates once order is lost.
+                    // Adjacent-key checks can't catch duplicates once order is
+                    // lost. The sorted copy of the keys is held only here,
+                    // but it counts toward the budget while it is.
+                    let scratch = entries.len().saturating_mul(std::mem::size_of::<&[u8]>());
+                    let held = self.bytes.saturating_add(scratch);
+                    self.peak = self.peak.max(held);
+                    if held > self.opts.max_bytes {
+                        return Err(self.err(ErrorKind::MemoryLimit, start));
+                    }
                     let mut keys: Vec<&[u8]> = entries.iter().map(|(k, _)| *k).collect();
                     keys.sort_unstable();
                     if keys.windows(2).any(|w| w[0] == w[1]) {

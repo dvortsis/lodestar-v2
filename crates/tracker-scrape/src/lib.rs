@@ -107,6 +107,9 @@ pub enum Error {
     Resolve,
     /// Every address of the tracker is on a blocklist.
     Denied,
+    /// Every address a tracker's name resolved to is a private, loopback
+    /// or other non-public one ([`http::client`]).
+    NotPublic,
     Io(io::Error),
     /// The tracker refused with a message (UDP error action, HTTP
     /// `failure reason`). Rate limits and bans usually arrive this way.
@@ -128,6 +131,7 @@ impl fmt::Display for Error {
             Error::Timeout => f.write_str("tracker timed out"),
             Error::Resolve => f.write_str("tracker host did not resolve"),
             Error::Denied => f.write_str("tracker address is blocklisted"),
+            Error::NotPublic => f.write_str("tracker name resolved to no public address"),
             Error::Io(e) => write!(f, "tracker i/o: {e}"),
             Error::Refused(m) => write!(f, "tracker refused: {m}"),
             Error::Status(s) => write!(f, "tracker returned HTTP {s}"),

@@ -4,6 +4,17 @@ use std::fmt;
 use chardetng::{EncodingDetector, Iso2022JpDetection, Utf8Detection};
 use encoding_rs::Encoding;
 
+/// Text [`TextEncoding::detect`] reads at most. Detection quality plateaus
+/// long before this; it bounds the work on torrents with huge file lists
+/// or long names.
+const MAX_FED: usize = 64 * 1024;
+
+#[cfg(test)]
+thread_local! {
+    /// Text bytes `detect` fed on this thread, for the work-bound tests.
+    static FED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Every encoding `encoding_rs` knows, in a fixed order. A position in this
 /// table is a [`TextEncoding`] id and is persisted in the store, so the
 /// table is **append-only**.
@@ -110,18 +121,19 @@ impl TextEncoding {
         if let Some(hint) = hint.filter(|h| *h != TextEncoding::UTF8) {
             return hint;
         }
-        // Detection quality plateaus long before this; it bounds the work on
-        // torrents with huge file lists.
-        const MAX_FED: usize = 64 * 1024;
         let mut detector = EncodingDetector::new(Iso2022JpDetection::Deny);
         let mut fed = 0;
         for chunk in chunks {
             if fed >= MAX_FED {
                 break;
             }
+            // At most `MAX_FED` bytes in all.
+            let chunk = &chunk[..chunk.len().min(MAX_FED - fed)];
             detector.feed(chunk, false);
             detector.feed(b"\n", false);
             fed += chunk.len() + 1;
+            #[cfg(test)]
+            FED.with(|f| f.set(f.get() + chunk.len()));
         }
         detector.feed(b"", true);
         TextEncoding::from_encoding(detector.guess(None, Utf8Detection::Deny))
@@ -187,6 +199,26 @@ impl fmt::Debug for Text {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn detection_reads_at_most_its_cap_whatever_the_chunks() {
+        use proptest::prelude::*;
+        let shapes =
+            prop::collection::vec(prop::collection::vec(any::<u8>(), 0..(48 * 1024)), 0..6);
+        proptest!(ProptestConfig::with_cases(32), |(chunks in shapes)| {
+            // Never valid UTF-8, so detection runs.
+            let mut chunks = chunks;
+            chunks.push(vec![0xff]);
+            FED.with(|f| f.set(0));
+            let _ = TextEncoding::detect(chunks.iter().map(Vec::as_slice), None);
+            prop_assert!(FED.with(std::cell::Cell::get) <= MAX_FED);
+        });
+        // One chunk far over the cap.
+        FED.with(|f| f.set(0));
+        let big = vec![0xe4; 4 * MAX_FED];
+        let _ = TextEncoding::detect(std::iter::once(&big[..]), None);
+        assert_eq!(FED.with(std::cell::Cell::get), MAX_FED);
+    }
 
     #[test]
     fn ids_are_stable_and_complete() {

@@ -35,6 +35,22 @@ pub struct Limits {
     pub max_extra_bytes: usize,
 }
 
+/// Slot memory a decode may take per byte of input: enough for every info
+/// dict within the default limits (`tests/decode_budget.rs` holds each
+/// generated legal shape under it).
+pub const DECODED_PER_BYTE: usize = 32;
+/// Slot memory every decode may take whatever its size.
+pub const DECODED_SLACK: usize = 64 << 10;
+/// The least ceiling on one decode's slot memory ([`Limits::decode_ceiling`]).
+pub const MIN_DECODE_CEILING: usize = 64 << 20;
+
+/// Slot memory a v1 file with an 8-segment path takes decoded, at most:
+/// its slot in `files` (up to twice its size, as the list grows by
+/// doubling), its dictionary's two entries, and the path's eight values.
+const FILE_SLOTS: usize = 2 * std::mem::size_of::<bencode::Value<'static>>()
+    + 2 * std::mem::size_of::<(&'static [u8], bencode::Value<'static>)>()
+    + 8 * std::mem::size_of::<bencode::Value<'static>>();
+
 impl Limits {
     pub const DEFAULT: Limits = Limits {
         max_info_bytes: 16 << 20,
@@ -50,6 +66,48 @@ impl Limits {
         max_total_path_bytes: 32 << 20,
         max_extra_bytes: 64 << 10,
     };
+
+    /// The most slot memory one decode may take, whatever its input: room
+    /// for [`Limits::max_files`] files with 8-segment paths, rounded up to a
+    /// whole MiB, and never under [`MIN_DECODE_CEILING`]. A torrent whose
+    /// decoded form needs more is refused as too large to read.
+    pub fn decode_ceiling(&self) -> usize {
+        const MIB: usize = 1 << 20;
+        self.max_files
+            .saturating_mul(FILE_SLOTS)
+            .div_ceil(MIB)
+            .saturating_mul(MIB)
+            .max(MIN_DECODE_CEILING)
+    }
+
+    /// The most memory one whole parse may hold at once, for a caller to
+    /// reserve before parsing: the decoded tree, then the file list built
+    /// from it after the tree is dropped. [`Limits::decode_ceiling`] times
+    /// 1.6, rounded up to a whole MiB. Measured 2026-12-04 (peak resident
+    /// set over a parse, one process per shape, release build): the largest
+    /// legal file lists, up to `max_files`, peaked at 1.54 times the
+    /// ceiling at most (179 MiB for 180,000 files of 8 path segments).
+    pub fn parse_reserve(&self) -> usize {
+        const MIB: usize = 1 << 20;
+        self.decode_ceiling()
+            .saturating_mul(8)
+            .div_ceil(5)
+            .div_ceil(MIB)
+            .saturating_mul(MIB)
+    }
+
+    /// The decoder's options for `len` bytes of input: these limits, and
+    /// slot memory of at most [`DECODED_PER_BYTE`] times the input (plus
+    /// [`DECODED_SLACK`]), never more than [`Limits::decode_ceiling`].
+    pub(crate) fn decode_options(&self, len: usize) -> DecodeOptions {
+        DecodeOptions::lenient()
+            .with_limits(self.bencode())
+            .with_max_bytes(
+                len.saturating_mul(DECODED_PER_BYTE)
+                    .saturating_add(DECODED_SLACK)
+                    .min(self.decode_ceiling()),
+            )
+    }
 
     pub(crate) fn bencode(&self) -> bencode::Limits {
         // A v2 file tree nests one dictionary per path segment plus a few
@@ -298,8 +356,11 @@ impl Info {
                 limit: limits.max_info_bytes,
             });
         }
-        let value =
-            bencode::decode_with(raw, &DecodeOptions::lenient().with_limits(limits.bencode()))?;
+        // Anything but a dictionary is refused before it's decoded.
+        if raw.first() != Some(&b'd') {
+            return Err(wrong_type("info", "dictionary"));
+        }
+        let value = bencode::decode_with(raw, &limits.decode_options(raw.len()))?;
         let dict = value.as_dict().ok_or(wrong_type("info", "dictionary"))?;
         let mut warnings = Warnings::default();
 
@@ -334,7 +395,8 @@ impl Info {
             .ok()
             .flatten()
             .filter(|n| std::str::from_utf8(n).is_ok());
-        if name_utf8.unwrap_or(name_raw).len() > limits.max_name_bytes {
+        // A name is held to the name limit in both its forms.
+        if name_raw.len().max(name_utf8.map_or(0, <[u8]>::len)) > limits.max_name_bytes {
             return Err(Error::LimitExceeded {
                 what: "name length",
                 limit: limits.max_name_bytes,
@@ -396,6 +458,13 @@ impl Info {
             }
         };
 
+        let extra = encode_extras(dict, limits, &mut warnings);
+        let private = get_int(dict, "private").ok().flatten() == Some(1);
+        let source = get_bytes(dict, "source").ok().flatten().map(<[u8]>::to_vec);
+        // The decoded tree is done with: what's left borrows the input or is
+        // owned, so the paths are built without the tree held beside them.
+        drop(value);
+
         // One encoding decision per torrent (see `TextEncoding::detect`).
         // Each file prefers its own valid `path.utf-8`; the name (unless
         // `name.utf-8` labels it), the legacy paths left and the symlink
@@ -442,8 +511,6 @@ impl Info {
             })
             .collect();
 
-        let extra = encode_extras(dict, limits, &mut warnings);
-
         Ok(Info {
             v1: (version != MetaVersion::V2).then(|| InfoHash(Sha1::digest(raw).into())),
             v2: (version != MetaVersion::V1).then(|| InfoHashV2(Sha256::digest(raw).into())),
@@ -452,8 +519,8 @@ impl Info {
             piece_length,
             piece_count,
             total_size,
-            private: get_int(dict, "private").ok().flatten() == Some(1),
-            source: get_bytes(dict, "source").ok().flatten().map(<[u8]>::to_vec),
+            private,
+            source,
             single_file,
             files,
             path_encoding,
@@ -649,10 +716,10 @@ fn map_paths(
 /// The info dictionary re-encoded without `pieces`, for the optional raw
 /// archive (architecture §3: `pieces` is never stored).
 pub fn info_without_pieces(raw: &[u8]) -> Result<Vec<u8>, Error> {
-    let value = bencode::decode_with(
-        raw,
-        &DecodeOptions::lenient().with_limits(Limits::DEFAULT.bencode()),
-    )?;
+    if raw.first() != Some(&b'd') {
+        return Err(wrong_type("info", "dictionary"));
+    }
+    let value = bencode::decode_with(raw, &Limits::DEFAULT.decode_options(raw.len()))?;
     let dict = value.as_dict().ok_or(wrong_type("info", "dictionary"))?;
     Ok(encode_sorted(dict.iter().filter(|(k, _)| *k != b"pieces")))
 }
