@@ -93,7 +93,8 @@ pub enum CompanionInterface {
     /// interface: it's held while the interface is down.
     Follows,
     /// Lodestar runs it on its direct route, but it can't be bound to an
-    /// interface, so it isn't started. A SOCKS5 route lets it run.
+    /// interface, so it isn't started. A SOCKS5 route lets Prowlarr run;
+    /// FlareSolverr takes none.
     CantFollow,
     /// Lodestar doesn't run it, so its traffic goes wherever whatever runs
     /// it sends it. Lodestar never changes its network setting.

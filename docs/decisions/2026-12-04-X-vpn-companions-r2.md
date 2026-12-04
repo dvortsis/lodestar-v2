@@ -5,7 +5,7 @@ Part 2 of X-vpn-companions (owner §1.7.2, "Companion traffic follows the VPN se
 ## The companion's row says whether it follows
 - **Each row gets an `interface` field** (`GET /companions`, architecture §18.10). With a crawl interface set, it's one of:
   - `follows`: Lodestar runs it on its direct route and binds it to the interface. On Linux only, where an interface route is built, and only for a name its config can take. A name the crawl accepts but the config can't (a Windows name with a space) is `cant_follow`: its route stays down (security review).
-  - `cant_follow`: Lodestar runs it on its direct route, but it can't be bound, so it isn't started (part 1's fail-closed rule). A SOCKS5 route lets it run.
+  - `cant_follow`: Lodestar runs it on its direct route, but it can't be bound, so it isn't started (part 1's fail-closed rule). A SOCKS5 route lets it run: Prowlarr only. FlareSolverr can't take one (`cant_follow_route`), so it stays stopped unless the interface is cleared or it runs behind gluetun.
   - `not_run_by_lodestar`: you run it, or it runs in its own container. Lodestar never changes its network setting (part 1), so it doesn't follow.
 - **Null when there's nothing to say:**
   - no crawl interface is set;
@@ -41,8 +41,8 @@ These refine §1.7.2; the runner flags them to the owner.
 
 | Budget | Before | Measured | New limit | What grew |
 |---|---|---|---|---|
-| Settings section (own JS + CSS) | 33.23 KB | 33.54 KB | 33.57 KB | The VPN interface's set note (en and zh). |
-| Settings messages (on demand) | 5.3 KB | 5.56 KB | 5.6 KB | The same set note. |
+| Settings section (own JS + CSS) | 33.23 KB | 33.56 KB | 33.57 KB | The VPN interface's set note (en and zh). |
+| Settings messages (on demand) | 5.3 KB | 5.58 KB | 5.6 KB | The same set note. |
 | Settings CompanionsScreen (first view) | 33.24 KB | 33.47 KB | 33.5 KB | The row's three sentences (en and zh) and their lookup. |
 
 The "Before" figures are `main` after WK-16, which raised two of these by its own registry entry while this PR was open. The runner approved 33.5 and 33.4 KB on the earlier base; the same growth on the new one puts them at measured plus about 30 B, the runner's rule. The runner flags these to the owner.
