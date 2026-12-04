@@ -1043,8 +1043,7 @@ fn service(route: ComposeRoute, publish: Vec<Publish>) -> ServiceInput {
             downloads: None,
         },
         publish,
-        data: DataFolders::new("/mnt/cache/appdata/lodestar", None, None)
-            .unwrap_or_else(|e| panic!("{e:?}")),
+        data: DataFolders::new("/mnt/cache/appdata/lodestar").unwrap_or_else(|e| panic!("{e:?}")),
         taken: Vec::new(),
         gluetun_paths: None,
     }
@@ -1726,7 +1725,8 @@ async fn an_orphan_is_killed_at_start_and_an_uninstall_leaves_nothing() {
         removal
             .rows
             .iter()
-            .all(|r| r.starts_with("companions.prowlarr.secret.")),
+            .all(|r| r.starts_with("companions.prowlarr.secret.")
+                || *r == lodestar_companions::guided::folders_key(&prowlarr())),
         "{:?}",
         removal.rows
     );

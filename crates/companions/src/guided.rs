@@ -164,9 +164,21 @@ pub fn provenance_key(id: &CompanionId, field: Field) -> Option<String> {
     (field_of(id) == Some(field)).then(|| format!("{ROW_PREFIX}{id}.provenance.{}", field.as_str()))
 }
 
+/// `companions.<id>.folders`: the host folders its last template mounts,
+/// one per line, so another companion's template can't be given them
+/// (CMP-03). Cleared when the companion is removed or forgotten.
+pub fn folders_key(id: &CompanionId) -> String {
+    format!("{ROW_PREFIX}{id}.folders")
+}
+
 /// Every row key this module reads or writes for `id`, for removal.
 pub fn row_keys(id: &CompanionId) -> Vec<String> {
-    let mut keys = vec![target_key(id), origin_key(id), applied_key(id)];
+    let mut keys = vec![
+        target_key(id),
+        origin_key(id),
+        applied_key(id),
+        folders_key(id),
+    ];
     keys.extend(field_of(id).and_then(|f| provenance_key(id, f)));
     keys
 }
@@ -241,9 +253,15 @@ mod tests {
         }
         let g = CompanionId::parse("gluetun").unwrap();
         assert_eq!(applied_key(&q), "companions.qbittorrent.applied");
+        assert_eq!(folders_key(&q), "companions.qbittorrent.folders");
         assert_eq!(
             row_keys(&g),
-            vec![target_key(&g), origin_key(&g), applied_key(&g)]
+            vec![
+                target_key(&g),
+                origin_key(&g),
+                applied_key(&g),
+                folders_key(&g)
+            ]
         );
     }
 

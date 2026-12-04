@@ -859,6 +859,7 @@ impl Inner {
             rows: Field::ALL
                 .iter()
                 .map(|f| CredentialKey::new(id.clone(), *f).row_key())
+                .chain(std::iter::once(crate::guided::folders_key(id)))
                 .collect(),
         })
     }

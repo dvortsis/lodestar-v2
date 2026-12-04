@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex};
 
 use clap::{Args, Subcommand};
 use lodestar_companions::catalogue::Sha256;
-use lodestar_companions::compose::{self, DataFolders, Paths, Route, ServiceInput};
+use lodestar_companions::compose::{self, DataFolder, DataFolders, Paths, Route, ServiceInput};
 use lodestar_companions::inputs::{ContainerName, HostPath, NetworkName, Pgid, Puid};
 use lodestar_companions::manager::{InstallToken, Manager, ManagerError, Refusal};
 use lodestar_companions::{Catalogue, CompanionId};
@@ -65,6 +65,12 @@ pub struct ComposeArgs {
     /// The host folder it saves downloads in
     #[arg(long, value_name = "PATH")]
     pub downloads: Option<String>,
+    /// Lodestar's own data folder on the host, which no companion folder
+    /// may overlap: the folder mapped to /data (on Unraid, the Data path,
+    /// /mnt/cache/appdata/lodestar by default). Required when Lodestar
+    /// runs in a container
+    #[arg(long, value_name = "PATH")]
+    pub data_dir: Option<String>,
     /// The Docker network Lodestar is on
     #[arg(long, default_value = "lodestar")]
     pub network: String,
@@ -177,7 +183,9 @@ pub fn run(config: &Config, args: CompanionArgs) -> Outcome {
         CompanionCommand::Install { id: i, sha256 } => install(config, &id(&i)?, sha256.as_deref()),
         CompanionCommand::Remove { id: i, yes } => remove(config, &id(&i)?, yes),
         CompanionCommand::Compose(a) => {
-            print!("{}", compose_text(&a)?);
+            let running = (!cfg!(windows)).then_some(config.data_dir.as_path());
+            let in_container = crate::companions::host().in_container;
+            print!("{}", compose_text(catalogue()?, &a, running, in_container)?);
             Ok(())
         }
     }
@@ -275,7 +283,16 @@ fn remove(config: &Config, id: &CompanionId, yes: bool) -> Outcome {
     Ok(())
 }
 
-fn compose_text(a: &ComposeArgs) -> Outcome<String> {
+/// The compose service for `a`. `running` is this instance's own data
+/// folder, which no folder may overlap (none on Windows, where it's a
+/// drive path no host folder can name); in a container it's the
+/// container's path, so `--data-dir` is required there (CMP-03).
+fn compose_text(
+    catalogue: &Catalogue,
+    a: &ComposeArgs,
+    running: Option<&std::path::Path>,
+    in_container: bool,
+) -> Outcome<String> {
     fn bad(what: &'static str) -> impl Fn(lodestar_companions::inputs::InputError) -> Failure {
         move |e| Failure::Refused(format!("{what}: it is {e}"))
     }
@@ -302,11 +319,41 @@ fn compose_text(a: &ComposeArgs) -> Outcome<String> {
             downloads: path(&a.downloads, "--downloads")?,
         },
         publish: Vec::new(),
-        data: DataFolders::none(),
+        data: data_folders(a, running, in_container)?,
+        // Other companions' folders are kept by the server's own
+        // templates; the command line sees none of them.
         taken: Vec::new(),
         gluetun_paths: None,
     };
-    compose::compose(catalogue()?, &id(&a.id)?, &input).map_err(|e| Failure::Refused(e.to_string()))
+    compose::compose(catalogue, &id(&a.id)?, &input).map_err(|e| Failure::Refused(e.to_string()))
+}
+
+/// Lodestar's data folders on the host, which no companion folder may
+/// overlap: its own when it runs natively, and `--data-dir`.
+fn data_folders(
+    a: &ComposeArgs,
+    running: Option<&std::path::Path>,
+    in_container: bool,
+) -> Outcome<DataFolders> {
+    let mut data = DataFolders::none();
+    if !in_container && let Some(r) = running {
+        data = data.with(DataFolder::from_running(r).map_err(|e| {
+            Failure::Failed(format!("Lodestar's data folder couldn't be read: {e}"))
+        })?);
+    }
+    match a.data_dir.as_deref().filter(|d| !d.is_empty()) {
+        Some(d) => Ok(data.with(
+            DataFolder::parse(d).map_err(|e| Failure::Refused(format!("--data-dir: it is {e}")))?,
+        )),
+        None if in_container => Err(Failure::Refused(
+            "Lodestar runs in a container, so it can't see where its data is on the host. Add \
+             --data-dir with the host folder mapped to /data (on Unraid, the Data path in \
+             Lodestar's template, /mnt/cache/appdata/lodestar by default), so no companion \
+             folder can overlap it."
+                .into(),
+        )),
+        None => Ok(data),
+    }
 }
 
 #[cfg(test)]
@@ -419,16 +466,60 @@ mod tests {
             pgid: "1000".into(),
             gluetun: false,
             gluetun_container: None,
+            data_dir: None,
         }
+    }
+
+    /// The built-in catalogue with its container images pinned, so a
+    /// service is built and the folder rules reached.
+    fn imaged() -> &'static Catalogue {
+        static C: std::sync::OnceLock<Catalogue> = std::sync::OnceLock::new();
+        C.get_or_init(|| {
+            let mut v: serde_json::Value =
+                serde_json::from_str(include_str!("../../../companions/data/catalogue.json"))
+                    .unwrap();
+            for e in v["entries"].as_array_mut().unwrap() {
+                if e["container"].is_object() && e["container"]["digest"].is_null() {
+                    e["container"]["digest"] = format!("sha256:{}", "ab".repeat(32)).into();
+                }
+            }
+            Catalogue::from_json(&v.to_string()).unwrap()
+        })
+    }
+
+    /// CMP-03: `compose` keeps every folder out of Lodestar's data folder:
+    /// its own when it runs natively (before, the command line checked
+    /// none), and `--data-dir`, which a container requires.
+    #[cfg(unix)]
+    #[test]
+    fn compose_keeps_out_of_lodestars_data_folder() {
+        let refused = |r: Outcome<String>| matches!(r, Err(Failure::Refused(_)));
+        let data = tempfile::Builder::new().prefix("t").tempdir().unwrap();
+        let real = std::fs::canonicalize(data.path()).unwrap();
+        let mut inside = args("qbittorrent");
+        inside.downloads = Some(format!("{}/downloads", real.display()));
+        assert!(refused(compose_text(imaged(), &inside, Some(&real), false)));
+        let ok = args("qbittorrent");
+        compose_text(imaged(), &ok, Some(&real), false).unwrap();
+        // In a container: required, and checked.
+        assert!(refused(compose_text(imaged(), &ok, Some(&real), true)));
+        let mut given = args("qbittorrent");
+        given.data_dir = Some("/srv".into());
+        assert!(refused(compose_text(imaged(), &given, None, true)));
+        given.data_dir = Some("/srv/lodestar".into());
+        compose_text(imaged(), &given, None, true).unwrap();
     }
 
     #[test]
     fn compose_refuses_bad_input_and_unknown_companions() {
         let mut a = args("qbittorrent");
         a.puid = "x".into();
-        assert!(matches!(compose_text(&a), Err(Failure::Refused(_))));
         assert!(matches!(
-            compose_text(&args("Nope!")),
+            compose_text(catalogue().unwrap(), &a, None, false),
+            Err(Failure::Refused(_))
+        ));
+        assert!(matches!(
+            compose_text(catalogue().unwrap(), &args("Nope!"), None, false),
             Err(Failure::Refused(_))
         ));
         // The catalogue's images aren't pinned in this release, so nothing
@@ -441,7 +532,7 @@ mod tests {
             .is_err()
         {
             assert!(matches!(
-                compose_text(&args("qbittorrent")),
+                compose_text(catalogue().unwrap(), &args("qbittorrent"), None, false),
                 Err(Failure::Refused(_))
             ));
         }
