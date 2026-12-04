@@ -13711,6 +13711,7 @@
           "egress",
           "health",
           "id",
+          "interface",
           "installed",
           "licence",
           "name",
@@ -13772,6 +13773,23 @@
               "null"
             ],
             "description": "The version Lodestar installed; null when it didn't."
+          },
+          "interface": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "type": "string",
+                "description": "Whether a companion's traffic follows the crawl interface, when one\nis set (X-vpn-companions).",
+                "enum": [
+                  "follows",
+                  "cant_follow",
+                  "not_run_by_lodestar"
+                ]
+              }
+            ],
+            "description": "Whether its traffic follows the crawl interface (owner §1.7.2,\nX-vpn-companions). Null when no crawl interface is set, or when it\nisn't there or takes no route."
           },
           "licence": {
             "type": "string",

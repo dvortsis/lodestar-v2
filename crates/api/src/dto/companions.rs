@@ -57,6 +57,11 @@ pub struct Companion {
     pub health: Option<CompanionHealth>,
     /// The catalogue id, e.g. `qbittorrent`.
     pub id: String,
+    /// Whether its traffic follows the crawl interface (owner §1.7.2,
+    /// X-vpn-companions). Null when no crawl interface is set, or when it
+    /// isn't there or takes no route.
+    #[schema(required = true, inline)]
+    pub interface: Option<CompanionInterface>,
     /// The version Lodestar installed; null when it didn't.
     #[schema(required = true)]
     pub installed: Option<String>,
@@ -77,6 +82,22 @@ pub struct Companion {
     /// The templates it offers.
     #[schema(inline)]
     pub templates: Vec<TemplateKind>,
+}
+
+/// Whether a companion's traffic follows the crawl interface, when one
+/// is set (X-vpn-companions).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CompanionInterface {
+    /// Lodestar runs it on its direct route, and binds it to the
+    /// interface: it's held while the interface is down.
+    Follows,
+    /// Lodestar runs it on its direct route, but it can't be bound to an
+    /// interface, so it isn't started. A SOCKS5 route lets it run.
+    CantFollow,
+    /// Lodestar doesn't run it, so its traffic goes wherever whatever runs
+    /// it sends it. Lodestar never changes its network setting.
+    NotRunByLodestar,
 }
 
 /// Where a companion runs (CMP-9a's "where it runs").

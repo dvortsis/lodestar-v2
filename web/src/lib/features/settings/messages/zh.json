@@ -42,7 +42,7 @@
 	"settings_crawler_paused_help": "暂停新的爬取工作。",
 	"settings_crawler_interface_label": "VPN 网络接口",
 	"settings_crawler_interface_help": "只通过一个网络接口（例如 VPN 的 wg0、tun0）进行爬取。接口断开时，爬取会停止，而不会改用普通连接。留空则使用任意连接。",
-	"settings_crawler_interface_set_note": "种子缓存和其他来源不使用此设置：每个来源在“来源”中都有自己的网络设置。",
+	"settings_crawler_interface_set_note": "种子缓存和其他来源不使用此设置：每个来源在“来源”中都有自己的网络设置。由 Lodestar 运行的伴随程序会跟随它，你自己运行的不会。限制：qBittorrent 的域名解析和它自身的请求（GeoIP、RSS、搜索插件）走常规路由，且它可能改为绑定到该接口的地址。",
 	"settings_crawler_interface_keywords": "vpn 网络 接口 network interface wireguard openvpn tun wg0 泄露",
 	"settings_transport_utp_label": "uTP（尚未生效）",
 	"settings_transport_utp_help": "除 TCP 外，也通过 uTP（BEP 29）获取元数据。尚未生效：在后续版本之前 uTP 不起作用，更改此项只会改变已保存的设置。",

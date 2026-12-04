@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import { initLocale } from '$lib/i18n/locale.svelte';
 import CompanionsScreen from './CompanionsScreen.svelte';
-import { wordsFor } from './logic';
+import { interfaceWords, wordsFor } from './logic';
 
 const clip = vi.hoisted(() => ({
 	result: 'copied' as 'copied' | 'manual',
@@ -34,6 +34,7 @@ const row = (o: Record<string, unknown>) => ({
 	refusal: null,
 	runs: 'lodestar',
 	egress: null,
+	interface: null as string | null,
 	templates: [],
 	...o
 });
@@ -139,6 +140,24 @@ describe('the list', () => {
 			if (refusal) expect(dialog.textContent).not.toContain(refusal);
 		}
 	);
+	it('says on each row whether it follows the VPN interface, never by its code', async () => {
+		companions[0] = { ...companions[0]!, interface: 'follows' };
+		companions[1] = { ...companions[1]!, interface: 'not_run_by_lodestar' };
+		await open();
+		const say = (id: string) =>
+			document.querySelector(`[data-companion="${id}"] [data-interface]`)?.textContent;
+		expect(say('qbittorrent')).toMatch(/Follows your VPN interface/);
+		expect(say('prowlarr')).toBe("Doesn't follow your VPN interface: Lodestar doesn't run it.");
+		expect(document.body.textContent).not.toContain('not_run_by_lodestar');
+		expect(interfaceWords('cant_follow')).toMatch(/isn't started/);
+	});
+	it("says nothing about the interface with none set, or for a code it doesn't know", async () => {
+		companions[1] = { ...companions[1]!, interface: 'some_new_code_9' };
+		await open();
+		expect(document.querySelector('[data-interface]')).toBeNull();
+		expect(document.body.textContent).not.toContain('some_new_code_9');
+		expect(interfaceWords('__proto__')).toBeNull();
+	});
 	it('shows no route and no SOCKS5 warnings while no companion has a route', async () => {
 		await open();
 		expect(document.querySelector('[data-route]')).toBeNull();
