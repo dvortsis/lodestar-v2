@@ -655,6 +655,15 @@ pub struct Doc<'a> {
     tag_keys: OnceCell<IdSet>,
     /// A date or time of day was read ([`Doc::read_time`]).
     read_time: std::cell::Cell<bool>,
+    /// The core's Adult lookup, shared by both readings and the Adult
+    /// reading ([`Doc::as_adult`]): the same name and files.
+    adult_lookup: Lookup<'a>,
+}
+
+/// A [`Doc`]'s Adult lookup: its own, or the reading as found's.
+enum Lookup<'a> {
+    Own(crate::core::AdultLookup),
+    Shared(&'a crate::core::AdultLookup),
 }
 
 /// The core's read of a torrent: tokens, where each text ends, whether
@@ -764,6 +773,15 @@ impl<'a> Doc<'a> {
             near: None,
             tag_keys: OnceCell::new(),
             read_time: std::cell::Cell::new(false),
+            adult_lookup: Lookup::Own(Default::default()),
+        }
+    }
+
+    /// The core's Adult lookup for this torrent ([`crate::core::AdultLookup`]).
+    pub(crate) fn adult_lookup(&self) -> &crate::core::AdultLookup {
+        match &self.adult_lookup {
+            Lookup::Own(l) => l,
+            Lookup::Shared(l) => l,
         }
     }
 
@@ -818,6 +836,7 @@ impl<'a> Doc<'a> {
                 near: self.near,
                 tag_keys: OnceCell::new(),
                 read_time: std::cell::Cell::new(false),
+                adult_lookup: Lookup::Shared(self.adult_lookup()),
             },
             |tags| Doc {
                 item,
@@ -829,6 +848,7 @@ impl<'a> Doc<'a> {
                 near: self.near,
                 tag_keys,
                 read_time: std::cell::Cell::new(false),
+                adult_lookup: Lookup::Shared(self.adult_lookup()),
             },
         )
     }

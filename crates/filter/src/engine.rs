@@ -1235,15 +1235,23 @@ impl Engine {
         };
         let mut paired = rec.as_deref_mut().and_then(|r| r.paired.as_mut());
         let hits = match reading {
-            Reading::Before => self
-                .core
-                .pattern_hits_split(item, neutral, doc.reads_twice()),
+            Reading::Before => self.core.pattern_hits_split_in(
+                item,
+                neutral,
+                doc.reads_twice(),
+                doc.adult_lookup(),
+            ),
             Reading::Joined => None,
         };
         let hits = hits.unwrap_or_else(|| match seen.and_then(|s| s.signals.as_ref()) {
-            Some(s) => self.core.judge_signals(s, item.content_type),
+            Some(s) => {
+                doc.adult_lookup().joined(s);
+                self.core.judge_signals(s, item.content_type)
+            }
             None => {
-                let s = self.core.pattern_signals(item, neutral, doc.read());
+                let s = self
+                    .core
+                    .pattern_signals_in(item, neutral, doc.read(), doc.adult_lookup());
                 let hits = self.core.judge_signals(&s, item.content_type);
                 if let Some(p) = paired.as_deref_mut() {
                     p.signals = Some(s);

@@ -1,11 +1,13 @@
 # X-adultctx-fix decisions (#1281)
 
-The fix for held finding ADULTCTX-01 (blocking; child-safety core). Its detail is held until a release ships the fix (`docs/security/v1/README.md` §5), so this file says only what the code now does. Owns: `crates/filter/**`, `lodestar_classify::counters_lowered` in `crates/classify/src/adult.rs` and its re-export in `crates/classify/src/lib.rs` (runner, 2026-12-04), and this file.
+The fix for held finding ADULTCTX-01 (blocking; child-safety core). Its detail is held until a release ships the fix (`docs/security/v1/README.md` §5), so this file says only what the code now does. Owns: `crates/filter/**`, `lodestar_classify::counters_lowered` in `crates/classify/src/adult.rs`, its re-export and the file scan it shares with classification in `crates/classify/src/lib.rs` (runner, 2026-12-04), and this file.
 
 ## The core's Adult reading (§20.5, §20.9)
 - **A torrent the classifier would class as Adult but for counter words is judged by the core's Adult rules:** CS-5a and CS-5b at the Adult window, with no CSX-2, as for a torrent classed Adult. Its category, search placement and every other rule are unchanged.
 - **`lodestar_classify::counters_lowered` decides it:** the name and the largest file score at least `ADULT_THRESHOLD` with the counter words read as plain words, and less with them counted. It uses the classifier's own signals, release parse and threshold. Classification is unchanged, so `CLASSIFY_VERSION` doesn't move.
-- **It's looked up only where it can change a hit:** the torrent isn't Adult, and a text, in either reading, has a minor age or child-role term within the Adult window of a sexual term. The lookup is charged to the core's work meter (§20.8): the name, the longest file name and one unit per file.
+- **It's looked up only where it can change a hit:** the torrent isn't Adult, and a text, in either reading, has a minor age or child-role term within the Adult window of a sexual term.
+- **It's asked at most once per torrent, and its cost counts toward the budget in the reading that asks** (§20.8): 64 units a byte of the name and of the longest file name, 32 a file, and the pair search. The two readings, and the Adult reading of the same torrent, share the answer. Where the earlier reading asks, the joined reading's work and the lookup's must stay within the budget, or the torrent is held as too large to judge (CS-0a).
+- **`counters_lowered` reads the file list with classification's own scan** (`scan_files`), so both read the same largest file.
 - **Hashed fixtures keep their stored type:** they carry no text for the classifier.
 
 ## Core version and re-judge (§20.5)

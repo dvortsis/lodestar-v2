@@ -887,17 +887,49 @@ fn wide_pair(item: &Item, s: &PatternSignals) -> bool {
         })
 }
 
-/// What [`lodestar_classify::counters_lowered`] costs, in units of
-/// [`BUDGET`]: it reads the name, each file's entry and a few names.
-fn adult_lookup_work(item: &Item) -> u64 {
-    let largest = item.files.iter().map(|f| f.name().len()).max().unwrap_or(0);
-    (item.name.len() + largest + item.files.len()) as u64
+/// [`lodestar_classify::counters_lowered`]'s cost per byte of the name
+/// and of the largest file's name, in units of [`BUDGET`]: it lowercases
+/// and splits both into words, looks each up in its lists and parses the
+/// release name. Measured at about 50 ns a byte on the reference runner,
+/// with a margin.
+const LOOKUP_BYTE: u64 = 64;
+/// Its cost per file: each file's size and extension are read.
+const LOOKUP_FILE: u64 = 32;
+
+/// What looking up the Adult reading costs, in units of [`BUDGET`]:
+/// [`wide_pair`]'s search ([`search_work`]) and the classifier's read,
+/// with the longest file name standing in for the largest file's.
+fn adult_lookup_work(item: &Item, s: &PatternSignals) -> u64 {
+    let longest = item.files.iter().map(|f| f.name().len()).max().unwrap_or(0);
+    let search: u64 = s.texts.iter().map(|(_, t)| search_work(t)).sum();
+    ((item.name.len() + longest) as u64)
+        .saturating_mul(LOOKUP_BYTE)
+        .saturating_add((item.files.len() as u64).saturating_mul(LOOKUP_FILE))
+        .saturating_add(search)
 }
 
-/// Sets `s.adult_reading` where [`wide_pair`] holds.
-fn read_adult(item: &Item, s: &mut PatternSignals) {
-    s.adult_reading =
-        wide_pair(item, s) && lodestar_classify::counters_lowered(item.name, item.files);
+/// One torrent's Adult lookup, shared by its two readings so the
+/// classifier is asked at most once: what the joined reading's judging
+/// cost in all, and the classifier's answer once asked.
+#[derive(Debug, Default)]
+pub(crate) struct AdultLookup {
+    joined_work: std::cell::Cell<Option<u64>>,
+    answer: std::cell::OnceCell<bool>,
+}
+
+impl AdultLookup {
+    /// Records the joined reading's work, read again from stored signals.
+    pub(crate) fn joined(&self, s: &PatternSignals) {
+        if !s.over {
+            self.joined_work.set(Some(s.work));
+        }
+    }
+
+    fn answer(&self, item: &Item) -> bool {
+        *self
+            .answer
+            .get_or_init(|| lodestar_classify::counters_lowered(item.name, item.files))
+    }
 }
 
 /// `second`'s positions with their index in it, sorted, for
@@ -925,21 +957,28 @@ fn pairing_work(texts: &[(Field, Signals)]) -> u64 {
     const SIGNAL: u64 = 2;
     /// A step of a sort or search.
     const STEP: u64 = 1;
-    let log2 = |n: usize| u64::from(usize::BITS - n.leading_zeros());
     texts
         .iter()
         .map(|(_, s)| {
             let firsts = (s.ages.len() + s.roles.len()) as u64;
-            let sexual = s.sexual.len();
-            let kept = firsts + (sexual + s.codes.len() + s.context.len()) as u64;
-            let search = if indexed(s.ages.len().max(s.roles.len()), sexual) {
-                sexual as u64 * log2(sexual) + 2 * firsts * (log2(sexual) + 1)
-            } else {
-                2 * firsts * sexual as u64
-            };
-            TEXT + kept * SIGNAL + search * STEP
+            let kept = firsts + (s.sexual.len() + s.codes.len() + s.context.len()) as u64;
+            TEXT + kept * SIGNAL + search_work(s) * STEP
         })
         .fold(0, u64::saturating_add)
+}
+
+/// Sorting a text's sexual terms where [`indexed`] and searching them for
+/// a pair with each age and role, twice (two rules each): steps of
+/// [`pairing_work`].
+fn search_work(s: &Signals) -> u64 {
+    let log2 = |n: usize| u64::from(usize::BITS - n.leading_zeros());
+    let firsts = (s.ages.len() + s.roles.len()) as u64;
+    let sexual = s.sexual.len();
+    if indexed(s.ages.len().max(s.roles.len()), sexual) {
+        sexual as u64 * log2(sexual) + 2 * firsts * (log2(sexual) + 1)
+    } else {
+        2 * firsts * sexual as u64
+    }
 }
 
 /// The signals of a torrent's name (first) and files, as the pattern
@@ -1127,14 +1166,15 @@ impl Core {
         }
         let none = TermSet::default();
         let first = |hits: Vec<Hit>| hits.into_iter().find(|h| h.on);
-        let (joined, marks) = self.patterns(item, &none, None);
+        let lookup = AdultLookup::default();
+        let (joined, marks) = self.patterns_in(item, &none, None, &lookup);
         if too_large_read(&joined) {
             return first(joined);
         }
         let hit = first(joined);
         // The earlier reading's hit wins a tie, so its rule and evidence
         // stay as they were.
-        match self.pattern_hits_split(item, &none, marks) {
+        match self.pattern_hits_split_in(item, &none, marks, &lookup) {
             Some(split) => stronger(first(split), hit),
             None => hit,
         }
@@ -1172,11 +1212,12 @@ impl Core {
     /// hits of both, the earlier reading's first: a rule hits if it hits
     /// in either reading.
     pub fn pattern_hits(&self, item: &Item, neutral: &TermSet) -> Vec<Hit> {
-        let (joined, marks) = self.patterns(item, neutral, None);
+        let lookup = AdultLookup::default();
+        let (joined, marks) = self.patterns_in(item, neutral, None, &lookup);
         if too_large_read(&joined) {
             return joined;
         }
-        match self.pattern_hits_split(item, neutral, marks) {
+        match self.pattern_hits_split_in(item, neutral, marks, &lookup) {
             Some(mut hits) => {
                 hits.extend(joined);
                 hits
@@ -1190,11 +1231,27 @@ impl Core {
     /// joined reading found one in the name or a path); `None` otherwise,
     /// when both readings are the same. Read with the thread's tokenizer
     /// for that reading ([`normalize::with_splitting`]).
+    #[cfg(test)]
     pub(crate) fn pattern_hits_split(
         &self,
         item: &Item,
         neutral: &TermSet,
         marks: bool,
+    ) -> Option<Vec<Hit>> {
+        self.pattern_hits_split_in(item, neutral, marks, &AdultLookup::default())
+    }
+
+    /// [`Core::pattern_hits_split`], sharing `lookup` with the joined
+    /// reading, which judged first: the classifier is asked here only if
+    /// the joined reading didn't ask it, and the joined reading's work and
+    /// the lookup's stay within the budget, or the torrent is too large to
+    /// judge.
+    pub(crate) fn pattern_hits_split_in(
+        &self,
+        item: &Item,
+        neutral: &TermSet,
+        marks: bool,
+        lookup: &AdultLookup,
     ) -> Option<Vec<Hit>> {
         if !marks {
             return None;
@@ -1211,7 +1268,15 @@ impl Core {
             return Some(vec![self.too_large_hit()]);
         }
         let mut s = s;
-        read_adult(item, &mut s);
+        if wide_pair(item, &s) {
+            if lookup.answer.get().is_none() {
+                let before = lookup.joined_work.get().unwrap_or(BUDGET);
+                if before.saturating_add(adult_lookup_work(item, &s)) > BUDGET {
+                    return Some(vec![self.too_large_hit()]);
+                }
+            }
+            s.adult_reading = lookup.answer(item);
+        }
         Some(self.judge_signals(&s, item.content_type))
     }
 
@@ -1240,12 +1305,13 @@ impl Core {
             return hits;
         }
         let none = TermSet::default();
-        let (joined, marks) = self.patterns(item, &none, None);
+        let lookup = AdultLookup::default();
+        let (joined, marks) = self.patterns_in(item, &none, None, &lookup);
         if too_large_read(&joined) {
             hits.extend(joined);
             return hits;
         }
-        match self.pattern_hits_split(item, &none, marks) {
+        match self.pattern_hits_split_in(item, &none, marks, &lookup) {
             Some(split) => hits.extend(both_readings(split, joined)),
             None => hits.extend(joined),
         }
@@ -1361,13 +1427,25 @@ impl Core {
 
     /// The joined reading's hits, and whether a text reads differently
     /// in the earlier one.
+    #[cfg(test)]
     fn patterns(
         &self,
         item: &Item,
         neutral: &TermSet,
         read: Option<normalize::Read>,
     ) -> (Vec<Hit>, bool) {
-        let s = self.pattern_signals(item, neutral, read);
+        self.patterns_in(item, neutral, read, &AdultLookup::default())
+    }
+
+    /// [`Core::patterns`], sharing `lookup` with the earlier reading.
+    fn patterns_in(
+        &self,
+        item: &Item,
+        neutral: &TermSet,
+        read: Option<normalize::Read>,
+        lookup: &AdultLookup,
+    ) -> (Vec<Hit>, bool) {
+        let s = self.pattern_signals_in(item, neutral, read, lookup);
         (self.judge_signals(&s, item.content_type), s.marks)
     }
 
@@ -1402,6 +1480,19 @@ impl Core {
         item: &Item,
         neutral: &TermSet,
         read: Option<normalize::Read>,
+    ) -> PatternSignals {
+        self.pattern_signals_in(item, neutral, read, &AdultLookup::default())
+    }
+
+    /// [`Core::pattern_signals`], recording its work and the classifier's
+    /// answer, where it asks, in `lookup` for the earlier reading
+    /// ([`Core::pattern_hits_split_in`]).
+    pub(crate) fn pattern_signals_in(
+        &self,
+        item: &Item,
+        neutral: &TermSet,
+        read: Option<normalize::Read>,
+        lookup: &AdultLookup,
     ) -> PatternSignals {
         thread_local! {
             // Kept per thread: its buffers carry over between torrents.
@@ -1445,12 +1536,13 @@ impl Core {
                 .saturating_add(pairing_work(&s.texts).saturating_mul(readings));
             let wide = wide_pair(item, &s);
             if wide {
-                s.work = s.work.saturating_add(adult_lookup_work(item));
+                s.work = s.work.saturating_add(adult_lookup_work(item, &s));
             }
             if s.work > BUDGET {
                 return over(read.marks);
             }
-            s.adult_reading = wide && lodestar_classify::counters_lowered(item.name, item.files);
+            lookup.joined(&s);
+            s.adult_reading = wide && lookup.answer(item);
             s
         };
         if let Some(read) = read {
