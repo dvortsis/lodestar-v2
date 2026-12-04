@@ -181,7 +181,10 @@ const COPY_QUARANTINE_SECS: i64 = 30 * 86_400;
 /// floor, in a rollback's copy (which took the live store's lists), in
 /// `c`'s transaction, at `now`:
 /// - a copy with `list_pending` (V18 on) has each put aside, logged for the
-///   indexer, until today's filter judges it;
+///   indexer, until today's filter judges it, except one reached only
+///   through a partner from the live store's pairs (a copy without
+///   `swarm_pairs`, whose build doesn't read them): that one is held as
+///   below;
 /// - an older copy, whose build doesn't know the put-aside, has the list's
 ///   action applied: each is deleted with a tombstone (a dropping list) or
 ///   a quarantine row with no name (a quarantining one) under every swarm
@@ -243,8 +246,8 @@ pub(crate) fn hide_under_lists(
         )?
         .then_some(live)
     };
-    // A copy whose build doesn't read the pairs: a row reached only
-    // through a partner is held as the list holds.
+    // The rows reached under a listed hash itself, or through the copy's
+    // own pairs: only these may be put aside.
     let mut direct: std::collections::HashSet<i64> = std::collections::HashSet::new();
     let mut partners = pairs_in
         .map(|p| {
@@ -281,6 +284,9 @@ pub(crate) fn hide_under_lists(
     }
     let mut deleted = 0;
     for (&id, &(list, action)) in &found {
+        // A copy whose build doesn't read the pairs: a row reached only
+        // through a partner from the live store's pairs is held as the
+        // list holds, since that build wouldn't judge it under the list.
         let changed = if table && direct.contains(&id) {
             let changed = c
                 .prepare_cached(

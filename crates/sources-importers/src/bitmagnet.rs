@@ -1699,6 +1699,9 @@ pub struct Report {
     pub partial: u64,
     /// Rows that couldn't be imported: a bad hash, or no name or size.
     pub skipped: u64,
+    /// Not stored: one of its swarm hashes is held (a tombstone, a
+    /// quarantine row or the floor).
+    pub held: u64,
 }
 
 const CURSOR_TAG: &str = "bitmagnet-cursor-v2";
@@ -1822,8 +1825,9 @@ pub async fn import(
                     report.partial += u64::from(*partial);
                 }
                 lodestar_store::Inserted::Existing(_) => report.existing += 1,
-                // `Store::insert` returns neither.
-                lodestar_store::Inserted::Refused | lodestar_store::Inserted::Held => {}
+                lodestar_store::Inserted::Held => report.held += 1,
+                // `Store::insert` never returns it: only the pipeline's fetches are refused.
+                lodestar_store::Inserted::Refused => {}
             }
         }
         cursor = b.position;

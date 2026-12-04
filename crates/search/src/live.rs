@@ -33,6 +33,20 @@ pub struct LiveConfig {
     /// reader's reload fails.
     #[cfg(test)]
     pub(crate) fail_after_commits: Option<Arc<AtomicU64>>,
+    /// Tests only: the purge pass's interval in place of [`PURGE_EVERY`].
+    #[cfg(test)]
+    pub(crate) purge_every: Option<Duration>,
+}
+
+impl LiveConfig {
+    /// The purge pass's interval: [`PURGE_EVERY`].
+    fn purge_every(&self) -> Duration {
+        #[cfg(test)]
+        if let Some(every) = self.purge_every {
+            return every;
+        }
+        PURGE_EVERY
+    }
 }
 
 impl Default for LiveConfig {
@@ -47,9 +61,17 @@ impl Default for LiveConfig {
             fail_commits: None,
             #[cfg(test)]
             fail_after_commits: None,
+            #[cfg(test)]
+            purge_every: None,
         }
     }
 }
+
+/// The purge pass, which rewrites segments without their deleted
+/// documents ([`crate::Indexer::purge_deleted_if_due`]), runs at most this
+/// often: after a commit, or while the indexer is idle with nothing
+/// pending. The first chance after a start runs it.
+pub const PURGE_EVERY: Duration = Duration::from_secs(3600);
 
 /// An error waits at least the poll interval before the indexer retries,
 /// doubling up to this.
@@ -367,6 +389,7 @@ fn follow(
             // starts its backoff afresh.
             if indexer.pending() == 0 {
                 *backoff = config.poll;
+                idle(indexer, config);
             }
             std::thread::sleep(config.poll);
         }
@@ -399,10 +422,16 @@ struct Pending {
     indexed: u64,
 }
 
+/// Idle with everything committed: a due purge pass doesn't wait for the
+/// next commit. Until the interval has passed this returns at once.
+fn idle(indexer: &mut crate::Indexer, config: &LiveConfig) -> usize {
+    indexer.purge_deleted_if_due(config.purge_every())
+}
+
 fn commit(
     indexer: &mut crate::Indexer,
     pending: &mut Pending,
-    #[cfg_attr(not(test), allow(unused_variables))] config: &LiveConfig,
+    config: &LiveConfig,
     st: &IndexStats,
     hook: &CommitHook,
 ) -> Result<()> {
@@ -428,6 +457,8 @@ fn commit(
             "test: failed after the commit",
         ));
     }
+    // Scheduled in the background: the commit doesn't wait for it.
+    indexer.purge_deleted_if_due(config.purge_every());
     let Pending {
         added,
         adult,
@@ -514,6 +545,65 @@ mod tests {
     use crate::{IndexVersion, Serving, ServingConfig};
 
     const HEAP: usize = 15 << 20;
+
+    /// An index of ten torrents with the third removed from the store and
+    /// its delete applied, not committed: the writer and the index.
+    fn removed_one() -> (crate::Indexer, SearchIndex) {
+        let mut store = Store::open_in_memory(StoreConfig::default()).unwrap();
+        for i in 0..10 {
+            add(&mut store, &format!("Purge.{i}.mkv"));
+        }
+        let index = SearchIndex::in_memory().unwrap();
+        let mut w = index.writer(HEAP).unwrap();
+        while w.catch_up(&mut store, 100).unwrap() > 0 {}
+        w.commit().unwrap();
+        let gone = store.torrent(3).unwrap().unwrap().info_hash.0;
+        store.delete_torrents(&[gone]).unwrap();
+        while w.catch_up(&mut store, 100).unwrap() > 0 {}
+        (w, index)
+    }
+
+    /// The torrent index's deleted documents, once merges are done.
+    fn deleted_after(w: crate::Indexer, index: &SearchIndex) -> u32 {
+        w.finish().unwrap();
+        let (raw, _) = index.raw();
+        raw.searchable_segment_metas()
+            .unwrap()
+            .iter()
+            .map(|m| m.num_deleted_docs())
+            .sum()
+    }
+
+    fn purging(every: Duration) -> LiveConfig {
+        LiveConfig {
+            purge_every: Some(every),
+            ..LiveConfig::default()
+        }
+    }
+
+    /// A commit runs a due purge pass: the removed torrent's segment is
+    /// rewritten without it.
+    #[test]
+    fn a_commit_runs_a_due_purge_pass() {
+        let (mut w, index) = removed_one();
+        let (st, hook) = (IndexStats::default(), CommitHook::default());
+        let mut pending = Pending::default();
+        commit(&mut w, &mut pending, &purging(Duration::ZERO), &st, &hook).unwrap();
+        assert_eq!(deleted_after(w, &index), 0);
+    }
+
+    /// Idle with nothing pending, a due purge pass runs too; before its
+    /// interval nothing does.
+    #[test]
+    fn an_idle_indexer_runs_a_due_purge_pass() {
+        let (mut w, index) = removed_one();
+        let (st, hook) = (IndexStats::default(), CommitHook::default());
+        let hour = purging(Duration::from_secs(3600));
+        commit(&mut w, &mut Pending::default(), &hour, &st, &hook).unwrap();
+        assert_eq!(idle(&mut w, &hour), 0, "not due");
+        assert!(idle(&mut w, &purging(Duration::ZERO)) > 0);
+        assert_eq!(deleted_after(w, &index), 0);
+    }
 
     fn add(store: &mut Store, name: &str) {
         use lodestar_bencode::{OwnedValue, to_vec};

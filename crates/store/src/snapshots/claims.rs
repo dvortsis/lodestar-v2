@@ -25,9 +25,10 @@
 //!
 //! A snapshot whose claims can't be checked however often the pass tries
 //! ([`persistent`]) fails closed: the hourly pass deletes it once a pass
-//! an hour or more after the first finds the same, and a
-//! rollback refuses it (`super::purge_snapshots`, `super::purge_for_restore`,
-//! `super::apply_source_purges`). Any other error is retried next pass.
+//! an hour or more after the first finds the same
+//! (`super::purge_snapshots`), and a rollback refuses it
+//! (`super::purge_for_restore`), as `super::apply_source_purges` does. Any
+//! other error is retried next pass.
 //! The hourly pass spends at most [`PASS_BUDGET`] deleting claims.
 //!
 //! `lodestar-store` doesn't depend on `lodestar-sources`, where `Terms`
@@ -767,11 +768,10 @@ mod tests {
         assert_eq!(read_clock(&mark), Some(T + 5 * DAY));
     }
 
-    /// The update rollback's path (`apply_source_purges`, with no source
-    /// purge recorded) drops expired claims and raises the marks, by the
-    /// wall clock.
+    /// `apply_source_purges`, with no source purge recorded, drops expired
+    /// claims and raises the marks, by the wall clock.
     #[test]
-    fn an_update_rollback_brings_back_no_expired_claim() {
+    fn applying_source_purges_drops_expired_claims() {
         let dir = tempfile::tempdir().unwrap();
         let (store, db, [tmdb, _, _]) = live(dir.path());
         let tmdb = i64::from(tmdb.get());

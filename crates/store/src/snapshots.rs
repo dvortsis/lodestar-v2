@@ -1815,11 +1815,11 @@ fn purge_claims_only(
 }
 
 /// Applies every source purge `store` records to `snapshot`, in one
-/// transaction, before an update rollback restores it (SRC-14b; the update
-/// journal's `choose_snapshot`). That path renames a pre-migration
-/// snapshot over the store without [`purge_for_restore`], so a snapshot the
-/// hourly pass hasn't reached yet would bring a purged source's
-/// credentials and consent back, and lose the purge's record.
+/// transaction (SRC-14b): the source purges alone, without the rest of
+/// [`purge_for_restore`]. No restore path calls it: every one (`lodestar
+/// rollback`, the update journal's `choose_snapshot`, and the Windows
+/// portable and MSI rollbacks) scrubs its snapshot with
+/// [`purge_for_restore`], which applies the source purges too.
 ///
 /// Every purge applies, whatever the snapshot's time, and its record goes
 /// in, as [`purge_for_restore`] does: a restored store goes on scrubbing
