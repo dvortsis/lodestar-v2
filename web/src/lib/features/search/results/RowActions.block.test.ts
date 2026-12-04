@@ -32,6 +32,8 @@ const query = {
 	exact: false
 };
 
+let searches = 0;
+
 async function blockRow(
 	shown: number[],
 	after: number[],
@@ -40,7 +42,8 @@ async function blockRow(
 ) {
 	post.mockReset();
 	post.mockResolvedValueOnce(page(shown, totals.before));
-	await results.load(query);
+	// A query of its own, so the load isn't skipped as the one already shown.
+	await results.load({ ...query, ast: { op: 'term', value: `x${++searches}` } as never });
 	document.body.innerHTML = '';
 	const heading = document.body.appendChild(document.createElement('h2'));
 	heading.id = 'rp-label';
