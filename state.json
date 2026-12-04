@@ -11392,7 +11392,8 @@
         "role": "build",
         "agent": "claude",
         "doing": "#1286 merged 738000e4; X-sec-S8-41 step 0 (held detail by message)",
-        "since": "2026-12-04T21:55Z"
+        "since": "2026-12-04T21:55Z",
+        "session": "session_01MMjhnAbPveBQR5UQjpr5m5"
       },
       {
         "slot": 5,
