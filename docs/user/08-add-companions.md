@@ -77,11 +77,11 @@ The generated service joins an **existing** Docker network that Lodestar must be
 
 To use another network, name it with `--network <name>` instead.
 
-Lodestar can't see its own data folder on the host from inside its container, so you give it with `--data-dir`. It then refuses any companion folder inside that folder, or one that holds it, so no companion can reach Lodestar's secrets. If your data is in a Docker named volume, give `/var/lib/docker/volumes`.
+Lodestar can't see its own data folder on the host from inside its container, so you give it with `--data-dir`. It then refuses any companion folder inside that folder, or one that holds it, so no companion can reach Lodestar's secrets.
 
 To print qBittorrent's service:
 
-1. Find **Lodestar's data folder on the host**, the folder you mapped to `/data`. In Compose it's the left side of the `:/data` line, such as `/srv/lodestar`. On Unraid it's the **Data** path, `/mnt/cache/appdata/lodestar` by default.
+1. Find **Lodestar's data folder on the host**, mapped to `/data`. In Compose it's the left side of the `:/data` line, such as `/srv/lodestar`. For a named volume such as the default `lodestar-data`, use `/var/lib/docker/volumes`.
 2. Run the command in the Lodestar container. Replace the two folders with folders on your server, one for qBittorrent's settings and one for its downloads. Both are required for qBittorrent. Prowlarr takes `--config-dir` only, and gluetun takes neither:
 
    ```bash
@@ -98,7 +98,7 @@ A container that already has the same name stops the new one from starting, so r
 The command never starts anything. It refuses some input:
 
 - **without `--data-dir`, when Lodestar runs in a container:** **Lodestar runs in a container, so it can't see where its data is on the host. Add --data-dir …**;
-- a folder inside Lodestar's data folder, or one that holds it (on Windows and Linux the command knows its own data folder, and checks `--data-dir` too);
+- a folder inside Lodestar's data folder, or one that holds it. That's `--data-dir`. On Linux outside a container, it's also Lodestar's own data folder;
 - a folder that sits inside another companion's appdata folder;
 - a folder with a part starting with a dot, such as `.ssh`;
 - any value with a `$` in it.
@@ -246,7 +246,7 @@ On the qBittorrent row, the message says **This one is set up through the guided
 2. Select **Remove** in the dialog.
    **Result:** The companion stops, and its folder and those rows are deleted. The download client Lodestar set up for it in **Settings → Integrations** goes too. Nothing else changes.
 
-The terminal `remove` command does the same, with Lodestar stopped: it lists **the download client qBittorrent (Lodestar) in Integrations, if it's there** among what it deletes. If that entry can't be taken out, nothing is removed. It refuses while Lodestar is running, and it stops a companion an earlier run left running before it deletes the folder.
+The terminal `remove` command does the same, with Lodestar stopped: it lists **the download client qBittorrent (Lodestar) in Integrations, if it's there** among what it deletes. If that entry can't be taken out, nothing is removed. It refuses while Lodestar is running. Before it deletes anything, it stops any companion an earlier run left running, not only the one you remove.
 
 A companion folder lives under `companions/<name>` in Lodestar's data folder.
 

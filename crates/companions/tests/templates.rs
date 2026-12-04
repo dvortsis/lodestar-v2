@@ -125,6 +125,7 @@ fn input(companion: &str, route: Route) -> ServiceInput {
             .expect("data folders")
             .with(DataFolder::parse("/mnt/nvme/lodestar-hot").expect("second folder")),
         taken: Vec::new(),
+        files: Vec::new(),
         gluetun_paths: None,
     }
 }

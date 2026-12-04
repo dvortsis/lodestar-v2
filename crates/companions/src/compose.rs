@@ -358,6 +358,12 @@ pub struct ServiceInput {
     /// Other companions' host folders, where known (CMP-5 and CMP-6 know
     /// what they generated). A folder that overlaps one is refused.
     pub taken: Vec<HostPath>,
+    /// Lodestar's companion-files folders that gluetun templates already
+    /// mount (CMP-03): gluetun runs the post-rules in them as root, so no
+    /// companion's folder may overlap one. A gluetun template's own
+    /// companion-files folder may be one: they're Lodestar's, shared by
+    /// every gluetun template.
+    pub files: Vec<HostPath>,
     /// Where Lodestar saved gluetun's post-rules on the host, when it
     /// could. Unraid's gluetun template then mounts that file; without it,
     /// you save the file yourself. Compose carries the rules inline either
@@ -766,7 +772,12 @@ fn check_path(
     if input.data.0.iter().any(|d| overlaps(&c, &d.0)) {
         return Err(TemplateError::DataFolder);
     }
-    if input.taken.iter().any(|t| overlaps(&c, &components(t))) {
+    if input
+        .taken
+        .iter()
+        .chain(&input.files)
+        .any(|t| overlaps(&c, &components(t)))
+    {
         return Err(TemplateError::OtherCompanion);
     }
     let others: Vec<&str> = catalogue

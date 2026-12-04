@@ -137,8 +137,11 @@ fn refused(e: ManagerError) -> Failure {
     }
 }
 
-/// The manager over the store, with the server stopped.
-fn open(config: &Config) -> Outcome<(Manager, tokio::runtime::Runtime)> {
+/// The manager over the store, with the server stopped. `releasing`: a
+/// removal takes the managed download client out of Integrations first, as
+/// serve's does (CMP-04), so the settings are loaded; only `remove` needs
+/// them.
+fn open(config: &Config, releasing: bool) -> Outcome<(Manager, tokio::runtime::Runtime)> {
     refuse_during_update_rollback(&config.data_dir)?;
     let db = config.db_path();
     // The store must be free (the server stopped); the companion lock
@@ -147,19 +150,15 @@ fn open(config: &Config) -> Outcome<(Manager, tokio::runtime::Runtime)> {
     let store = Arc::new(Mutex::new(
         Store::open(&db, config.store_config()).map_err(failed("opening the store"))?,
     ));
-    // A removal takes the managed download client out of Integrations
-    // first, as serve's does (CMP-04).
-    let settings = Arc::new(
-        crate::settings::Registry::load(config, store.clone())
-            .map_err(failed("loading the settings"))?,
-    );
-    let m = crate::companions::releasing_manager(
-        config.data_dir.clone(),
-        store,
-        catalogue()?,
-        settings,
-    )
-    .map_err(|e| Failure::Failed(e.message))?;
+    let settings = match releasing {
+        true => Some(Arc::new(
+            crate::settings::Registry::load(config, store.clone())
+                .map_err(failed("loading the settings"))?,
+        )),
+        false => None,
+    };
+    let m = crate::companions::cli_manager(config.data_dir.clone(), store, catalogue()?, settings)
+        .map_err(|e| Failure::Failed(e.message))?;
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -192,7 +191,7 @@ pub fn run(config: &Config, args: CompanionArgs) -> Outcome {
 }
 
 fn list(config: &Config) -> Outcome {
-    let (m, _rt) = open(config)?;
+    let (m, _rt) = open(config, false)?;
     let installed = m.snapshot().borrow().companions.clone();
     for e in catalogue()?.entries() {
         let have = installed
@@ -211,7 +210,7 @@ fn list(config: &Config) -> Outcome {
 }
 
 fn install(config: &Config, id: &CompanionId, sha256: Option<&str>) -> Outcome {
-    let (m, rt) = open(config)?;
+    let (m, rt) = open(config, false)?;
     let offer = m.offer(id).map_err(refused)?;
     let Some(typed) = sha256 else {
         println!(
@@ -245,7 +244,7 @@ fn install(config: &Config, id: &CompanionId, sha256: Option<&str>) -> Outcome {
 }
 
 fn remove(config: &Config, id: &CompanionId, yes: bool) -> Outcome {
-    let (m, rt) = open(config)?;
+    let (m, rt) = open(config, true)?;
     let plan = m.removal(id).map_err(refused)?;
     let list = || {
         let mut s = format!(
@@ -323,6 +322,7 @@ fn compose_text(
         // Other companions' folders are kept by the server's own
         // templates; the command line sees none of them.
         taken: Vec::new(),
+        files: Vec::new(),
         gluetun_paths: None,
     };
     compose::compose(catalogue, &id(&a.id)?, &input).map_err(|e| Failure::Refused(e.to_string()))
@@ -436,7 +436,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let c = config(dir.path());
         let qbt = handed_over(&c);
-        let (store, _r) = registry(&c);
+        // Only the companion lock is held, over a store of its own: the
+        // CLI's store lock is free, so the refusal is the companion lock's.
+        let other = tempfile::tempdir().unwrap();
+        let store = Arc::new(Mutex::new(
+            Store::open(other.path().join("db"), Default::default()).unwrap(),
+        ));
         let held =
             crate::companions::manager(c.data_dir.clone(), store, catalogue().unwrap()).unwrap();
         let run = lodestar_companions::supervise::pidfile::run_dir(&c.data_dir);

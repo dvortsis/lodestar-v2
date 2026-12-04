@@ -171,6 +171,11 @@ pub fn folders_key(id: &CompanionId) -> String {
     format!("{ROW_PREFIX}{id}.folders")
 }
 
+/// The companion-files folders gluetun templates mount, one per line
+/// (CMP-03): Lodestar's own, shared by every gluetun template, so not any
+/// one companion's and never cleared with one.
+pub const FILES_FOLDERS_KEY: &str = "companions.gluetun-files.folders";
+
 /// Every row key this module reads or writes for `id`, for removal.
 pub fn row_keys(id: &CompanionId) -> Vec<String> {
     let mut keys = vec![

@@ -12,7 +12,9 @@ Part 1 of X-crfix-companions: findings CMP-03 and CMP-04 from the 2026-11-13 cod
   - Natively the running instance's own folder is always checked, and `data_dir` is checked as well if given. On Windows the native folder is a drive path no host folder can name, as before.
   - Nothing reads the host path from inside the container. `/proc/self/mountinfo`'s root is relative to the source filesystem, so it can't prove an overlap on Unraid pools.
 - **Other companions' folders are taken.**
-  - A built template's settings and downloads folders are kept in `companions.<id>.folders`, one per line.
+  - A built template's settings and downloads folders are kept in `companions.<id>.folders`, one per line. Each build adds to them: a container from an earlier template may still mount its folders, so they stay taken until the companion is removed or forgotten.
+  - The companion-files folder a gluetun template mounts is kept in `companions.gluetun-files.folders` (second read, I1). gluetun runs its post-rules as root, so no companion's folder may overlap it. Every gluetun template shares it, so it's a separate list (`ServiceInput.files`) that gluetun's own check ignores, and it isn't cleared with any one companion.
+  - Templates are built one at a time from the check to the save, so two built at once can't take the same folder.
   - A template for another companion may not overlap them (`inside_other_companion`). The same companion can be built again with its own.
   - The row is cleared when the companion is removed (natively, with its credential rows) or forgotten (the guided path's `row_keys`).
   - The command line sees no rows, so its `taken` stays empty, and the packaging README says Lodestar knows only the folders of templates it built.
@@ -23,9 +25,11 @@ Part 1 of X-crfix-companions: findings CMP-03 and CMP-04 from the 2026-11-13 cod
   - section 8.3 of the guide shows where it is in Compose, section 8.4 where it is on Unraid.
 - **Tests (each checked to fail without its change):**
   - `a_container_template_keeps_out_of_the_host_data_folder`;
-  - `another_companions_template_folders_are_refused`;
+  - `another_companions_template_folders_are_refused` (with folders kept across rebuilds);
+  - `the_gluetun_companion_files_folder_is_no_companions_folder`;
   - `removal_clears_the_template_folders`;
   - the CLI's `compose_keeps_out_of_lodestars_data_folder`;
+- **Not tested:** the CLI's refusal when the release itself fails to save. `Releasing` is the same `forget_client` call serve's removal makes, and the manager refuses any release error before deleting (its own tests).
   - the web template test.
 - **A test-only dev-dependency:** the lodestar crate's dev-dependencies turn on `lodestar-companions`'s `testing` feature, for a catalogue with pinned images. The shipped catalogue awaits its pins, so no template reaches the folder rules without it.
 
@@ -34,10 +38,10 @@ Part 1 of X-crfix-companions: findings CMP-03 and CMP-04 from the 2026-11-13 cod
 - **The fix:** the CLI loads the settings registry over the store, which needs no running server, and releases the entry as serve does (`forget_client`).
   - A failed save refuses the removal before anything is deleted.
   - The list of what it deletes names the entry.
-- **The CLI stops companions an earlier run left running** (`pidfile::kill_orphans`), only once it holds the companion lock. Serve supervises companions only while it holds that lock, so no companion the CLI kills has a live supervisor (runner's condition). While serve runs, the CLI's open is refused and nothing is killed or deleted.
+- **The CLI stops every companion an earlier run left running** (`pidfile::kill_orphans`, as serve does at start), not only the one being removed, and only once it holds the companion lock. Serve supervises companions only while it holds that lock, so no companion the CLI kills has a live supervisor (runner's condition). While serve runs, the CLI's open is refused and nothing is killed or deleted. The CLI loads the settings registry for `remove` only, so a bad saved setting doesn't stop `list` or `install`.
 - **Tests:**
   - `remove_takes_the_managed_client_out_of_integrations`;
-  - `remove_refuses_while_serve_holds_the_companions`, where a run record left in place proves nothing was killed.
+  - `remove_refuses_while_serve_holds_the_companions`, which holds only the companion lock over a store of its own, so the refusal is that lock's. A run record left in place proves nothing was killed.
 
   Both were checked to fail without their change.
 
@@ -51,7 +55,7 @@ Part 1 of X-crfix-companions: findings CMP-03 and CMP-04 from the 2026-11-13 cod
 ## Size budgets (runner §2.26)
 | Budget | Before | Measured | Limit |
 |---|---|---|---|
-| Settings companions parts (on demand) | 29.5 KB | 29.64 KB | 29.67 KB (raised) |
+| Settings companions parts (on demand) | 29.5 KB | 29.72 KB | 29.75 KB (raised) |
 | Settings companions route editor (on demand) | 6 KB | 5.57 KB | 6 KB |
 | Settings CompanionsScreen (first view) | 33.5 KB | 33.47 KB | 33.5 KB (unchanged) |
 

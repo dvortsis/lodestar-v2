@@ -1045,6 +1045,7 @@ fn service(route: ComposeRoute, publish: Vec<Publish>) -> ServiceInput {
         publish,
         data: DataFolders::new("/mnt/cache/appdata/lodestar").unwrap_or_else(|e| panic!("{e:?}")),
         taken: Vec::new(),
+        files: Vec::new(),
         gluetun_paths: None,
     }
 }
