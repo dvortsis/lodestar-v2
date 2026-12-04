@@ -61,8 +61,12 @@ impl Default for HttpConfig {
 /// the environment names. Redirects are limited, since a tracker has no
 /// business sending us far away. `local` sets the source address.
 ///
-/// With `deny`, host names resolve to their allowed addresses only, and a
-/// redirect to a blocklisted literal IP is refused.
+/// A host name resolves to its public addresses only, less any `deny`
+/// blocks; one with none fails. A redirect may not leave https for http,
+/// nor go to a literal address that isn't public or is blocklisted. A
+/// tracker the user named by a private address (one on their network) may
+/// follow redirects that stay private, and reach loopback only when it is
+/// on loopback itself.
 ///
 /// Bound to `local`, it verifies certificates as every routed client does
 /// (`lodestar_integrations::tls`); unbound, with the OS verifier.
@@ -144,24 +148,70 @@ fn builder(
     if let Some(tls) = tls_for(local, roots)? {
         builder = builder.tls_backend_preconfigured(tls);
     }
-    builder = match deny {
-        None => builder.redirect(reqwest::redirect::Policy::limited(MAX_REDIRECTS)),
-        Some(deny) => {
-            let d = deny.clone();
-            builder.dns_resolver(DenyResolver(deny.clone())).redirect(
-                reqwest::redirect::Policy::custom(move |attempt| {
-                    if attempt.previous().len() > MAX_REDIRECTS {
-                        attempt.error("too many redirects")
-                    } else if literal_ip(attempt.url()).is_some_and(|ip| d.denies(ip)) {
-                        attempt.error("redirect to a blocklisted address")
-                    } else {
-                        attempt.follow()
-                    }
-                }),
-            )
+    Ok(builder
+        .dns_resolver(PublicResolver(deny.cloned()))
+        .redirect(redirects(deny.cloned())))
+}
+
+/// Whether `ip` is a public address (any special range refused).
+fn public(ip: IpAddr) -> bool {
+    lodestar_network_policy::allows(SocketAddr::new(ip, 1), false)
+}
+
+/// `ip` with an IPv4-mapped IPv6 address read as the IPv4 one.
+fn plain(ip: IpAddr) -> IpAddr {
+    lodestar_network_policy::normalize(SocketAddr::new(ip, 1)).ip()
+}
+
+/// Whether a redirect from `from` (the request's first URL) through `last`
+/// to `to` may be followed ([`client`]'s rules); the reason when not.
+fn redirect_refusal(
+    from: &Url,
+    last: &Url,
+    to: &Url,
+    deny: Option<&crate::Deny>,
+) -> Option<&'static str> {
+    if last.scheme() == "https" && to.scheme() != "https" {
+        return Some("redirect from https to http");
+    }
+    // The user's tracker on their own network, named by address.
+    let lan = literal_ip(from).map(plain).filter(|ip| !public(*ip));
+    match (literal_ip(to).map(plain), lan) {
+        (Some(ip), _) if deny.is_some_and(|d| d.denies(ip)) => {
+            Some("redirect to a blocklisted address")
         }
-    };
-    Ok(builder)
+        (Some(ip), None) if !public(ip) => Some("redirect to an address that isn't public"),
+        (Some(ip), Some(origin)) => {
+            if public(ip) {
+                Some("redirect off the tracker's own network")
+            } else if ip.is_loopback() && !origin.is_loopback() {
+                Some("redirect to loopback")
+            } else {
+                None
+            }
+        }
+        // A name resolves to public addresses only, which a private
+        // tracker's redirect may not reach.
+        (None, Some(_)) => Some("redirect off the tracker's own network"),
+        _ => None,
+    }
+}
+
+/// The redirect policy of every routed client ([`redirect_refusal`]).
+fn redirects(deny: Option<crate::Deny>) -> reqwest::redirect::Policy {
+    reqwest::redirect::Policy::custom(move |attempt| {
+        if attempt.previous().len() > MAX_REDIRECTS {
+            return attempt.error("too many redirects");
+        }
+        let (Some(from), Some(last)) = (attempt.previous().first(), attempt.previous().last())
+        else {
+            return attempt.follow();
+        };
+        match redirect_refusal(from, last, attempt.url(), deny.as_ref()) {
+            Some(why) => attempt.error(why),
+            None => attempt.follow(),
+        }
+    })
 }
 
 const MAX_REDIRECTS: usize = 2;
@@ -210,23 +260,35 @@ impl reqwest::dns::Resolve for NoLookups {
     }
 }
 
-/// The system resolver, minus blocklisted addresses.
-struct DenyResolver(crate::Deny);
+/// The system resolver, kept to public addresses that aren't blocklisted.
+struct PublicResolver(Option<crate::Deny>);
 
-impl reqwest::dns::Resolve for DenyResolver {
+/// The answers a name may be reached at ([`PublicResolver`]): its public
+/// addresses, less blocklisted ones. None left from a non-empty answer is
+/// an error naming why.
+fn reachable(all: Vec<SocketAddr>, deny: Option<&crate::Deny>) -> Result<Vec<SocketAddr>> {
+    let public: Vec<SocketAddr> = all.iter().copied().filter(|a| public(a.ip())).collect();
+    if public.is_empty() && !all.is_empty() {
+        return Err(Error::NotPublic);
+    }
+    let allowed: Vec<SocketAddr> = public
+        .iter()
+        .copied()
+        .filter(|a| !deny.is_some_and(|d| d.denies(a.ip())))
+        .collect();
+    if allowed.is_empty() && !public.is_empty() {
+        return Err(Error::Denied);
+    }
+    Ok(allowed)
+}
+
+impl reqwest::dns::Resolve for PublicResolver {
     fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
         let (deny, host) = (self.0.clone(), name.as_str().to_owned());
         Box::pin(async move {
             crate::looked_up();
             let all: Vec<SocketAddr> = tokio::net::lookup_host((host.as_str(), 0)).await?.collect();
-            let allowed: Vec<SocketAddr> = all
-                .iter()
-                .copied()
-                .filter(|a| !deny.denies(a.ip()))
-                .collect();
-            if allowed.is_empty() && !all.is_empty() {
-                return Err(Error::Denied.into());
-            }
+            let allowed = reachable(all, deny.as_ref())?;
             Ok(Box::new(allowed.into_iter()) as reqwest::dns::Addrs)
         })
     }
@@ -491,6 +553,147 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn redirects_stay_public_and_a_lan_trackers_stay_on_its_network() {
+        let u = |s: &str| Url::parse(s).unwrap();
+        let deny = crate::Deny(std::sync::Arc::new(|ip: IpAddr| {
+            ip == IpAddr::from([9, 9, 9, 9])
+        }));
+        let refused = |from: &str, to: &str| {
+            redirect_refusal(&u(from), &u(from), &u(to), Some(&deny)).is_some()
+        };
+        let public = "http://1.1.1.1/announce";
+        // A public tracker: public targets only, by address or by name.
+        assert!(!refused(public, "http://1.0.0.1/x"));
+        assert!(!refused(public, "http://tracker.example/x"));
+        for to in [
+            "http://127.0.0.1/x",
+            "http://10.0.0.1/x",
+            "http://192.168.1.1/x",
+            "http://172.16.0.1/x",
+            "http://100.64.0.1/x",
+            "http://169.254.169.254/x",
+            "http://[::1]/x",
+            "http://[fd00::1]/x",
+            "http://[fe80::1]/x",
+            "http://[::ffff:127.0.0.1]/x",
+            "http://0.0.0.0/x",
+            // Blocklisted.
+            "http://9.9.9.9/x",
+        ] {
+            assert!(refused(public, to), "{to}");
+        }
+        // Never from https down to http.
+        assert!(refused("https://1.1.1.1/announce", "http://1.0.0.1/x"));
+        assert!(!refused("https://1.1.1.1/announce", "https://1.0.0.1/x"));
+        // A tracker on the user's network stays on it, and reaches loopback
+        // only from loopback.
+        let lan = "http://192.168.1.2/announce";
+        assert!(!refused(lan, "http://192.168.1.3/x"));
+        assert!(!refused(lan, "http://10.1.2.3/x"));
+        for to in [
+            "http://127.0.0.1/x",
+            "http://[::1]/x",
+            "http://1.0.0.1/x",
+            "http://tracker.example/x",
+        ] {
+            assert!(refused(lan, to), "{to}");
+        }
+        assert!(!refused(
+            "http://127.0.0.1:7000/announce",
+            "http://127.0.0.1:7001/x"
+        ));
+    }
+
+    #[test]
+    fn a_name_is_reached_at_its_public_addresses_only() {
+        let a = |s: &str| -> SocketAddr { s.parse().unwrap() };
+        let deny = crate::Deny(std::sync::Arc::new(|ip: IpAddr| {
+            ip == IpAddr::from([9, 9, 9, 9])
+        }));
+        // Private answers are dropped; a name with only those fails.
+        assert_eq!(
+            reachable(vec![a("10.0.0.1:0"), a("1.1.1.1:0")], None).unwrap(),
+            [a("1.1.1.1:0")]
+        );
+        for private in ["127.0.0.1:0", "192.168.0.1:0", "[::1]:0", "[fc00::1]:0"] {
+            assert!(matches!(
+                reachable(vec![a(private)], None),
+                Err(Error::NotPublic)
+            ));
+        }
+        // Blocklisted public ones go too.
+        assert!(matches!(
+            reachable(vec![a("9.9.9.9:0")], Some(&deny)),
+            Err(Error::Denied)
+        ));
+        assert!(reachable(Vec::new(), None).unwrap().is_empty());
+    }
+
+    /// A server on 127.0.0.1 answering every request with a redirect to
+    /// `to` (its own port substituted for `{port}`).
+    async fn redirecting(to: &'static str) -> SocketAddr {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            while let Ok((mut tcp, _)) = listener.accept().await {
+                let location = to.replace("{port}", &addr.port().to_string());
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 4096];
+                    let _ = tcp.read(&mut buf).await;
+                    let reply = format!(
+                        "HTTP/1.1 302 Found\r\nLocation: {location}\r\n\
+                         Content-Length: 0\r\nConnection: close\r\n\r\n"
+                    );
+                    let _ = tcp.write_all(reply.as_bytes()).await;
+                });
+            }
+        });
+        addr
+    }
+
+    /// The rules hold in the client itself, with or without a blocklist:
+    /// a name that resolves to loopback is refused, as a redirect target
+    /// or as the tracker's own host.
+    #[tokio::test]
+    async fn the_client_applies_the_rules_without_a_blocklist() {
+        let client = client(None, None).unwrap();
+        let addr = redirecting("http://localhost:{port}/x").await;
+        let err = client
+            .get(format!("http://{addr}/announce"))
+            .send()
+            .await
+            .unwrap_err();
+        assert!(err.is_redirect(), "{err:?}");
+        let err = client
+            .get(format!("http://localhost:{}/announce", addr.port()))
+            .send()
+            .await
+            .unwrap_err();
+        assert!(caused_by_not_public(&err), "{err:?}");
+        // Loopback to loopback, by address, is followed.
+        let addr = redirecting("http://127.0.0.1:{port}/loop").await;
+        let err = client
+            .get(format!("http://{addr}/announce"))
+            .send()
+            .await
+            .unwrap_err();
+        assert!(err.is_redirect(), "followed to the limit: {err:?}");
+        assert!(format!("{err:?}").contains("too many redirects"), "{err:?}");
+    }
+
+    fn caused_by_not_public(err: &(dyn std::error::Error + 'static)) -> bool {
+        let mut source = Some(err);
+        while let Some(e) = source {
+            if matches!(e.downcast_ref::<Error>(), Some(Error::NotPublic)) {
+                return true;
+            }
+            source = e.source();
+        }
+        false
+    }
 
     #[test]
     fn a_pinned_client_asks_only_trackers_it_can_keep_on_the_interface() {
