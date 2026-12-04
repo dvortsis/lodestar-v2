@@ -623,7 +623,7 @@ Three fields select results by where Lodestar found them and how sure it is of t
 
 | Field | Values | Meaning |
 |---|---|---|
-| `verified:` | `yes`, `no`, `imported` | `yes`: Lodestar fetched the torrent's metadata itself and checked it against its hash. `imported`: it came from an import. `no`: a source reported it, but Lodestar hasn't checked its metadata yet |
+| `verified:` | `yes`, `no`, `imported` | `yes`: Lodestar fetched the torrent's metadata itself and checked it against its hash. `imported`: its metadata came from another indexer's database you imported, and Lodestar hasn't checked it against its hash. `no`: a source reported it, but Lodestar hasn't checked its metadata yet. `true` and `1` also mean `yes`; `false` and `0` mean `no` |
 | `source:` | source IDs, such as `dht` or `nyaa` | the source that found it. An ID no source has finds nothing |
 | `network:` | `bt`, `bt-i2p`, `ed2k`, `ipfs`, `usenet` | the network it lives on. `bt` is ordinary BitTorrent |
 
@@ -641,6 +641,8 @@ network:bt-i2p
 ```
 
 **Unchecked results are hidden by default.** Every search adds `verified:yes,imported` unless your query mentions `verified:` itself. So you see checked and imported results, and not ones that a source only reported. To include them, write `verified:yes,imported,no`. To see only them, write `verified:no`. A query that mentions `verified:` anywhere is left alone.
+
+Filter rules can't use `verified:`, `source:` or `network:`: a rule with one is refused when you save it.
 
 ```query-fail
 verified:maybe => verified: expects yes, no or imported

@@ -4,8 +4,6 @@ import { expect, it, vi } from 'vitest';
 import { render, screen } from '@testing-library/svelte';
 import { hit, page } from './fixtures';
 import type { components } from '$lib/api/schema';
-
-type Response = components['schemas']['SearchResponse'];
 import BlockStub from './BlockDialog.test-double.svelte';
 
 vi.setConfig({ testTimeout: 20_000 });
@@ -25,6 +23,8 @@ const { results } = await import('./results.svelte');
 const { default: RowActions } = await import('./RowActions.svelte');
 void BlockStub;
 
+type Page = components['schemas']['SearchResponse'];
+
 const query = {
 	ast: { op: 'term', value: 'x' } as never,
 	sort: 'relevance',
@@ -38,7 +38,7 @@ async function blockRow(
 	shown: number[],
 	after: number[],
 	blocked: number,
-	totals: { before?: Partial<Response>; after?: Partial<Response> } = {}
+	totals: { before?: Partial<Page>; after?: Partial<Page> } = {}
 ) {
 	post.mockReset();
 	post.mockResolvedValueOnce(page(shown, totals.before));
@@ -96,6 +96,25 @@ it('announces no number when either total is approximate', async () => {
 		before: { total: 250_000, total_approx: true },
 		after: { total: 240_000, total_approx: true }
 	});
+	await vi.waitFor(
+		() => expect(results.note).toBe('Blocked. Results that matched the rule were removed.'),
+		{ timeout: 10_000 }
+	);
+});
+
+it('announces no number when only one total is approximate', async () => {
+	await blockRow([1, 2, 3], [1, 3], 2, {
+		before: { total: 150_000, total_approx: true },
+		after: { total: 149_000 }
+	});
+	await vi.waitFor(
+		() => expect(results.note).toBe('Blocked. Results that matched the rule were removed.'),
+		{ timeout: 10_000 }
+	);
+});
+
+it('still announces the block when arrivals left the exact total no lower', async () => {
+	await blockRow([1, 2, 3], [1, 3, 4], 2, { before: { total: 40 }, after: { total: 41 } });
 	await vi.waitFor(
 		() => expect(results.note).toBe('Blocked. Results that matched the rule were removed.'),
 		{ timeout: 10_000 }
