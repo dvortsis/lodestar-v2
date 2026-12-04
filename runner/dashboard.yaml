@@ -1022,6 +1022,7 @@ placement:
   - X-filter03-fix-b
   - X-filter03-fix-c
   - X-filter03-leftovers
+  - X-filter03-leftovers-3
   - X-sec-S8-28
   - X-sec-S8-29-31
   - X-sec-S8-32
@@ -1506,15 +1507,15 @@ conditions:
     label: You approve the Legal Notice section 2 sentence for Account sources (Prowlarr/Jackett)
     note: 'Approved as proposed by the runner on your delegation, §2.69, subject to X-consent-gate-lift-account adding the Account dialog''s password field'
   owner-s8-decisions:
-    met: false
+    met: true
     who: you
     label: You decide S8-37, S8-39 and S8-41 from the store and host review (the runner gives you the detail directly)
-    note: 'M8-SEC-8 (#1201) marked them "open: the owner decides"; queue item 55'
+    note: 'Decided as the runner recommended, on your answer of 2026-12-04 (owner-decisions §2.103); queue item 55'
   owner-s5-ci:
-    met: false
+    met: true
     who: you
     label: You answer the items the runner gives you directly for M8-SEC-5's CI fixes
-    note: 'M8-SEC-5 (#1208); queue item 61'
+    note: 'Answered as the runner recommended, on your answer of 2026-12-04 (owner-decisions §2.103); the GitHub settings in them stay your steps (queue item 62)'
 roadmap:
   steps:
   - id: soak
@@ -2045,6 +2046,7 @@ roadmap:
     - X-filter03-fix-b
     - X-filter03-fix-c
     - X-filter03-leftovers
+    - X-filter03-leftovers-3
     - X-sec-S8-28
     - X-sec-S8-29-31
     - X-sec-S8-32
@@ -2177,41 +2179,21 @@ owner_queue:
   action: Register Lodestar with winget and other package installers (§2.52)
   unblocks: Package-installer listings
   when: After 1.0
-- n: 11
-  type: review
-  action: 'Runner calls you may want to veto (§2.19): Torznab keys are shown once, when made or regenerated, and only after you enter your password (OUT-2); the installer pin check for SourceForge downloads (size, MD5, exact path, signature date near the GitHub tag; X-cmp13-installer-pins); the Legal Notice on main now says it applies to main''s development builds, not 0.5.2 (§2.57)'
-  unblocks: Nothing; these go ahead unless you object
-  when: Any time
 - n: 20
   type: action
   action: 'Open draft security advisories for the held findings, then delete the review branch that holds their detail (the runner gives you both directly)'
   unblocks: Disclosure records for the held findings, and their detail off the repository
   when: Any time; the advisories before the fixes ship
-- n: 23
-  type: review
-  action: 'Runner calls you may want to veto (§2.19): every restore path carries recorded holds and deletions, Windows included (UPDATE-01, UPDATE-05, STORE-01; the rule is already recorded in docs/decisions/2026-11-12-X-win-upd-manual-rollback.md follow-up 1); SRC-02, settled before X-consent-gate-lift-external, the Account round or the first Restricted or Overlay plug-in lets more sources run; TEST-05, the detail drawer''s size budget (28 KB in the gate against 15 KB in the architecture, a §2.26 call); the runner''s answers to owner-queue items 4, 10, 14, 16 to 19, 21 and 22, which you gave it on 2026-11-13 (§2.69; docs/decisions/2026-11-13-runner-owner-queue.md)'
-  unblocks: Nothing; these go ahead unless you object
-  when: Any time
 - n: 24
   type: action
   action: Run operator-apply.yml again from the Actions tab on main. `OWNER_USER_ID` and `OPERATOR_STOP` are set (§2.67)
   unblocks: Operator runs; after it passes, the runner posts check 5
   when: 'On hold: the operator is unfunded until you fund it again (§2.75)'
-- n: 25
-  type: review
-  action: 'Runner call you may want to veto (§2.19; you delegated it on 2026-11-14, §2.71): the PIA bridge helper keeps main''s VM sudo model for now, with a test tying the sudoers lines to what the fleet steps run, and a separate slice (X-fleet-sudo-narrow) then narrows sudo to root-owned fixed-verb helpers for every fleet step'
-  unblocks: Nothing; this goes ahead unless you object
-  when: Any time
 - n: 26
   type: action
   action: 'Walk first run → first search → copy a magnet yourself, and say where you got stuck (you said yes, §2.85 D7; emulation is accepted for the screen-reader and phone checks, which closes item 27). Nobody from that audience has used it yet (UI review 04 §6a)'
   unblocks: Confidence that the first-run and search fixes in Track U are the right ones
   when: Before the 1.0 design gate (M8-DR)
-- n: 28
-  type: review
-  action: 'Runner calls you may want to veto (§2.19, §2.26; docs/decisions/2026-11-14-runner-ui-review-placement.md): the three-step setup with a checklist instead of the nine-step wizard stays declined (U1, D7; §2.9, §2.13, §2.39); failed watch-folder files get Retry in the UI; with five badges on a row, safety and verification stay and the rest collapse into +N; worker display names are editable; where a platform cannot update itself, Workers shows that platform''s steps, not a button; the Insights intensity click gets Undo for 10 s'
-  unblocks: Nothing; these go ahead unless you object
-  when: Any time
 - n: 37
   type: action
   action: 'Optional: will you, or a person you choose, read TorBox''s current terms (and its abuse-system article) in a browser before v0.7 closes? Debrid cache status was skipped because no provider qualifies (docs/decisions/2026-11-23-ENR-debrid.md): TorBox appears to offer a cache check by hash (its changelog and third-party docs say so), but its docs and terms pages are script-rendered and couldn''t be read by a session. If the terms clearly allow a third-party app to check hashes with the user''s own key, the runner can relaunch ENR-debrid for TorBox within v0.7 under your Q4 answer. If they''re silent or ambiguous, that''s a grey case and comes back to you under §2.28'
@@ -2222,31 +2204,6 @@ owner_queue:
   action: 'Open draft security advisories for S8-25, S8-26 and S8-27 (the runner gives you the detail directly), as item 20 does for the earlier held findings. docs/security/v1/README.md §5 has you open them; Claude sessions here can''t create one'
   unblocks: Disclosure records for S8-25 to S8-27
   when: Any time; the advisories before the fixes ship
-- n: 41
-  type: review
-  action: 'Runner calls you may want to veto (§2.19; docs/decisions/2026-11-27-runner-records-r19.md): CR-0w (#1134) merged before round 1, its stage-1 timing hold being moot; round 1''s harness is built as three slices on disjoint files (X-dht-switch-identity, X-cr-round1-collect, X-cr-round1-gate) to meet the 12 h gap after the comparator; CR-AB-ADM, CR-AB-4 and CR-AB-LC no longer need cloud provisional runs, and the optional Aggressive cloud screen stays blocked while the test lanes'' SSM access is denied'
-  unblocks: Nothing; these go ahead unless you object
-  when: Any time
-- n: 42
-  type: review
-  action: 'Runner calls since r19 you may want to veto (§2.19; docs/decisions/2026-11-28-runner-records-r20.md, "Flags for the owner"): the round-1 harness and measurement refinements, the title-suggestion file rebuilt at every start, /healthz answering while the have-filter fills, the start-up count left for a follow-up with a contract change, the wizard opening the event stream, and the 1.0 scope changes from D1, D4, D5 and D13 as the runner applied them'
-  unblocks: Nothing; these go ahead unless you object
-  when: Any time
-- n: 43
-  type: review
-  action: 'Runner calls since r20 you may want to veto (§2.19; the "Flags for the owner" in docs/decisions/2026-11-28-runner-records-r21.md and -r22.md): the leak test''s held retries and its never-sent-is-never-clean rule, the round-1 gateway check and three stricter round-1 rules, remote workers waiting for the have-filter fill, the 10M re-run after round 1''s day 2, the VPN setting being restart-required, remote workers outside the VPN setting until X-vpn-bind-worker, and CMP-G''s privileged test runs and advisory smoke check'
-  unblocks: Nothing; these go ahead unless you object
-  when: Any time
-- n: 45
-  type: review
-  action: 'Runner calls since r22 you may want to veto (§2.19; "Flags for the owner" in docs/decisions/2026-11-28-runner-records-r23.md): skipping host-named trackers while a VPN interface is set, the VPN state on the open /metrics page, EADDRNOTAVAIL counted as VPN down on Windows only, the test-VM volume launch also requiring Environment and LaunchedBy, the zero-result chips offered unasked as §10.4 says, and the VPN setting covering crawl traffic only (the torrent cache, source plugins and companions keep their own egress, with a warning in Settings)'
-  unblocks: Nothing; these go ahead unless you object
-  when: Any time
-- n: 46
-  type: review
-  action: 'Runner calls since r23 you may want to veto (§2.19; "Flags for the owner" in docs/decisions/2026-11-28-runner-records-r24.md): the D1 rewiring as the runner drew it (G-v07 folded into the 1.0 audits gate, the M6 gate moved onto the 1.0 RC, the 1.0 cut waiting on Track Q''s fixes, Track U as fill work, and the Windows VPN binding not gating the cut); the toolbar caps and the grouped note''s 72rem threshold; the result row''s size grants; 20 s test timeouts; WK-12''s wider worker number and purge cursor; the 10M benchmark runner''s triggers, registration and token handling, with runner-guard recommended as a required check; and the runner''s security review of any change to the CI files'
-  unblocks: Nothing; these go ahead unless you object
-  when: Any time
 - n: 47
   type: action
   action: 'Install the 1.0 release candidate by hand: on your Unraid server from the app template, and on Windows from the MSI, then say whether its signing looks right (M6 Q14). By the runner''s D1 rewiring (§2.93, item 46) this happens on the 1.0 release candidate, not on an earlier release. The runner gives you the steps when the candidate is tagged'
@@ -2262,41 +2219,16 @@ owner_queue:
   action: 'Set up the 10M benchmark runner early: docs/operations/bench-runner.md steps 1 to 4, then a smoke-only run from the Actions tab. While it is registered, approve no workflow runs from forks. On the ruleset screen, check that the release patterns read release/v*.* and release/v*.*.*. The runner also recommends adding runner-guard to the main ruleset''s required checks (step 3)'
   unblocks: The 1.0 10M gate (G-v1-10m) without a wait for the runner after the cut
   when: Before the 1.0 cut (the estimate is 2026-12-05)
-- n: 53
-  type: review
-  action: 'Runner calls since r24 you may want to veto (§2.19; "Flags for the owner" in docs/decisions/2026-11-29-runner-records-r25.md): purging a worker also deletes the owner imports it upgraded, and WK-13''s preview must say so; the size grants for X-help, X-row-rail and X-vpn-bind-ui; X-help''s Search route without a header Help link; companions following the crawl interface becoming a 1.0 cut item (X-vpn-companions); the fuzz jobs packed into six; the flake fixes'' rulings'
-  unblocks: Nothing; these go ahead unless you object
-  when: Any time
 - n: 54
   type: action
   action: 'Open draft security advisories for S8-28 to S8-42, the held findings from the store and host review (M8-SEC-8, #1201). The runner gives you their detail directly when you say "advisories", as items 20 and 38 do for the earlier ones'
   unblocks: Disclosure records for S8-28 to S8-42
   when: Any time; the advisories before the fixes ship
-- n: 55
-  type: question
-  action: 'Decide S8-37, S8-39 and S8-41 (important; surfaces store, content safety and packaging). M8-SEC-8 left each of them to you. The runner gives you each one''s detail and its recommendation directly'
-  unblocks: X-sec-S8-37, X-sec-S8-39 and X-sec-S8-41, which the 1.0 cut needs
+- n: 62
+  type: action
+  action: Apply the GitHub settings the runner gives you directly for M8-SEC-5's CI fixes (your answer of 2026-12-04, §2.103, settled the questions; these steps need your account)
+  unblocks: The repository-side half of the fixes for S5-05 to S5-09
   when: Before the 1.0 cut
-- n: 56
-  type: question
-  action: 'A scope question for the FILTER-03 fix (held, by id only): the runner gives you the detail directly'
-  unblocks: Part of X-filter03-leftovers, which the 1.0 cut needs
-  when: Before X-filter03-leftovers starts
-- n: 58
-  type: review
-  action: 'Runner calls since r25 you may want to veto (§2.19; "Flags for the owner" in docs/decisions/2026-11-29-runner-records-r26.md): X-filter03-fix started before X-flake-adult-visibility merged; its split into two parts; two held step-0 rulings; the order of the new security fixes; X-vpn-bind-win''s family check reverted to the address''s'
-  unblocks: Nothing; these go ahead unless you object
-  when: Any time
-- n: 60
-  type: review
-  action: 'Runner calls since r26 you may want to veto (§2.19; "Flags for the owner" in docs/decisions/2026-11-29-runner-records-r27.md): X-sec-S8-32 needs no new minimum Windows version; cr-ab-comp-2 stays valid with the test VM''s overlap as a caveat; a held ruling on X-filter03-fix. Since r27 (docs/decisions/2026-11-29-runner-records-r28.md): the compose file keeps the web UI on the Docker host unless you set LODESTAR_WEB_IP. Since r28 (docs/decisions/2026-11-29-runner-records-r29.md): the search lease counts per client (64 per client, a proxy user one client on every device); three held rulings on the FILTER-03 fix, given to you directly'
-  unblocks: Nothing; these go ahead unless you object
-  when: Any time
-- n: 61
-  type: decision
-  action: Answer the items the runner gives you directly for M8-SEC-5's CI fixes. Nothing about them goes in the repository
-  unblocks: X-sec-S5-05-07 and X-sec-S5-08-09
-  when: Before those two slices launch
 gates:
 - id: G-v05
   name: v0.5 MVP exit
@@ -2537,7 +2469,7 @@ notes:
       controls and the Internet Archive reader are next. Your answers on terms of service, private sources, caches and
       the Sukebei feed are recorded, so the main plug-in can start once its foundations land.
   - label: Estimates
-    text: 'As of 2026-12-04T18:03Z, from the runner''s 6-hourly review (runner-state tools/estimate.py). They use how long slices actually took from launch to merge over the last 14 days (median 5.3 h, 8.7 h when slow), six build slots, and the live crawls and soaks at their fixed lengths. The crawler at 100 a minute (the v0.6 gate): likely 2026-12-11. 1.0 feature-complete (release/v1.0 cut): likely 2026-12-11, in both cases. 1.0 ready to tag: likely 2026-12-14, in both cases. The crawler and tag dates moved by a day since the 12:03Z review, because round 1 on the box still waits on three of your answers to the round-1 questions the runner sent you directly (Q3, R2 and Q4). The crawler chain sets the tag date: round 1 (the rehearsal, then two days), the change of defaults and its two-day acceptance, the v0.6 gate, the documentation steps, then the 1.0 cut and the side-by-side bitmagnet run on the release candidate. The longest chain is the crawler''s, eight steps to the tag. The Windows update steps added on 2026-12-04 (first-install rollback, then Install automatically) run beside it and don''t lengthen it. The dates assume each of your steps is on time. The biggest risk: if no round-1 candidate qualifies, round 2 needs your yes and adds about 4 days or more.'
+    text: 'As of 2026-12-04T18:03Z, from the runner''s 6-hourly review (runner-state tools/estimate.py). They use how long slices actually took from launch to merge over the last 14 days (median 5.3 h, 8.7 h when slow), six build slots, and the live crawls and soaks at their fixed lengths. The crawler at 100 a minute (the v0.6 gate): likely 2026-12-11. 1.0 feature-complete (release/v1.0 cut): likely 2026-12-11, in both cases. 1.0 ready to tag: likely 2026-12-14, in both cases. The crawler and tag dates moved by a day since the 12:03Z review, because round 1 on the box waited on three of your answers to the round-1 questions (Q3, R2 and Q4); you answered them on 2026-12-04 (§2.103), so round 1 now waits on its run-sheet steps. The crawler chain sets the tag date: round 1 (the rehearsal, then two days), the change of defaults and its two-day acceptance, the v0.6 gate, the documentation steps, then the 1.0 cut and the side-by-side bitmagnet run on the release candidate. The longest chain is the crawler''s, eight steps to the tag. The Windows update steps added on 2026-12-04 (first-install rollback, then Install automatically) run beside it and don''t lengthen it. The dates assume each of your steps is on time. The biggest risk: if no round-1 candidate qualifies, round 2 needs your yes and adds about 4 days or more.'
   - label: Six build sessions and two test sessions
     text: 'By your yes of 2026-11-28 (§2.91), six build sessions run at once, up from D6''s four (§2.85), with the two test sessions beside them, filled only when ready work fits the plan. The two extra slots take low-risk work first, and the runner steps back if CI queues grow. A review runs every 6 h to keep throughput up without lowering the bar, and updates this page''s plan and estimates (§2.92). The runner approves best-practice UX and performance decisions itself, flagged to you (§2.19, §2.26). By your split of 2026-11-28T21:44Z (§2.94), Claude Duet runs four of the six and the runner two, as the runner''s slices finish; the runner still reviews and merges every PR. The runner keeps the current list in its state file, shown on the slots view.'
   you:
