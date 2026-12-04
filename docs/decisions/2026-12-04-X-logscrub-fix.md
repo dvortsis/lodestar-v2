@@ -1,4 +1,4 @@
-# X-logscrub-fix decisions
+# X-logscrub-fix decisions (#1268)
 
 - **A URL whose start the free-text scrubber hid now goes whole.** A last pass (`url::hide_hidden_schemes`) hides the rest of each such URL: its host, path, userinfo and query. It runs over `scrub_text`'s output and over each reading the output is merged from. It treats two forms as a URL whose start is hidden:
   - A `://` with no scheme of its own after a marker (`[redacted]`, `[hidden]`, taken from the scrubber's constants). Only whitespace, line breaks included, or a credential's separators (`:`, `=`, `"`, `'`) may stand between.
