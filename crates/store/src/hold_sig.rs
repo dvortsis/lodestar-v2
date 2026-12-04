@@ -28,12 +28,13 @@ const SPECIFIC_FILES: usize = 2;
 const DISTINCTIVE: u64 = 64 << 10;
 
 /// The biggest stored file list read for a signature: metainfo's own
-/// limits, which every stored list is already within.
+/// limits (`Limits::DEFAULT`), which every list it parses is within, and
+/// the store's cap on a decompressed list.
 const BOUND: FilesBound = FilesBound {
-    files: 1 << 20,
-    path_bytes: 32 << 20,
-    segments: 2_000_000,
-    raw_bytes: 64 << 20,
+    files: lodestar_metainfo::Limits::DEFAULT.max_files,
+    path_bytes: lodestar_metainfo::Limits::DEFAULT.max_total_path_bytes as u64,
+    segments: lodestar_metainfo::Limits::DEFAULT.max_total_path_segments as u64,
+    raw_bytes: crate::compress::MAX_DECOMPRESSED,
 };
 
 /// CS-8a's key for a payload whose content files (padding left out) have

@@ -382,6 +382,10 @@ pub struct Hold {
     /// A floor or core (CS) rule decided: the hash is held even when a
     /// torrent is stored under it.
     pub core: bool,
+    /// The payload signature of the torrent's verified file list, when
+    /// it's specific: a quarantine keeps it until its name is purged.
+    /// `None` for claims, which carry no verified file list.
+    pub sig: Option<u64>,
 }
 
 // No name, sealed or not: it may be one a rule holds.
@@ -795,6 +799,7 @@ fn judge_text(
         // (§20.9).
         adult_hold: fix == Some(true) && adult_hold(&d),
         core,
+        sig: None,
     })
 }
 
@@ -1657,6 +1662,7 @@ mod tests {
             evidence: vec![],
             adult_hold: false,
             core: true,
+            sig: None,
         };
         let s = format!("{h:?}");
         assert!(!s.contains("sealed-secret") && !s.contains("115"), "{s}");

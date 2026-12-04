@@ -261,3 +261,119 @@ fn the_purge_leaves_no_signature() {
     assert!(s.confirm_cs(&adult, 0, 300).unwrap().sigs.is_empty());
     assert!(cs_sigs(&s).is_empty());
 }
+
+#[test]
+fn a_stored_torrent_held_by_the_rejudge_keeps_its_signature() {
+    let mut s = mem();
+    let sizes = [75_001, 95_007];
+    let (id, h) = stored(&mut s, "synthetic.e", &sizes);
+    let hashes = [h];
+    let generation = s.class_gen().unwrap();
+    let epoch = s.lists_epoch().unwrap();
+    s.set_rejudged_at(
+        generation,
+        epoch,
+        &[Refiled {
+            id,
+            filtered: hold(&hashes, "CS-2a", 1_000, false),
+            flags: 0,
+        }],
+        &[id],
+    )
+    .unwrap()
+    .unwrap();
+    assert!(s.torrent(id).unwrap().is_none());
+    assert_eq!(held_sig(&s, h), sig_of(&sizes).map(|v| v as i64));
+}
+
+#[test]
+fn a_report_of_several_torrents_ties_each_signature_to_its_own_entry() {
+    let mut s = mem();
+    let other = [80_003, 99_001];
+    let (_, a) = stored(&mut s, "synthetic.f", &SPECIFIC);
+    let (_, b) = stored(&mut s, "synthetic.g", &other);
+    let (sa, sb) = (sig_of(&SPECIFIC).unwrap(), sig_of(&other).unwrap());
+    let f = s.report_cs_hashes(&[a, b], 1, 20).unwrap();
+    assert_eq!(f.sigs.len(), 2);
+    // Removing one entry removes its own payload's signature only.
+    assert_eq!(s.remove_cs(&[a]).unwrap(), (1, vec![sa]));
+    assert_eq!(cs_sigs(&s), [sb]);
+}
+
+#[test]
+fn a_claims_hold_over_a_stored_torrent_keeps_its_signature() {
+    let mut s = mem();
+    let want = sig_of(&SPECIFIC).unwrap();
+    let (id, h) = stored(&mut s, "synthetic.h", &SPECIFIC);
+    let hashes = [h];
+    assert_eq!(
+        s.hold_claims(&[hold(&hashes, "CS-3a", 1_000, false)])
+            .unwrap(),
+        [id]
+    );
+    assert_eq!(held_sig(&s, h), Some(want as i64));
+    // A claims hold with nothing stored under it keeps none.
+    let bare = [[0x33; 20]];
+    s.hold_claims(&[hold(&bare, "CS-3a", 1_000, false)])
+        .unwrap();
+    assert_eq!(held_sig(&s, bare[0]), None);
+    // One given a verified list's signature keeps it.
+    let given = [[0x34; 20]];
+    s.hold_claims_with_sigs(&[hold(&given, "CS-3a", 1_000, false)], &[(given[0], 77)])
+        .unwrap();
+    assert_eq!(held_sig(&s, given[0]), Some(77));
+}
+
+#[test]
+fn a_refiled_item_held_keeps_the_signature_it_is_given() {
+    use lodestar_store::claims::{Claims, Confidence, Provenance};
+    use lodestar_store::unverified::{Network, NewUnverified, RefiledUnverified};
+    let mut s = mem();
+    let source = s.register_source("feed", "1", 1).unwrap();
+    let claims = Claims {
+        name: Some("Synthetic Claimed Name".into()),
+        size: None,
+        files: vec![],
+        trackers: vec![],
+        ids: vec![],
+        description: None,
+        publisher: None,
+        provenance: Provenance {
+            external_ref: None,
+            published_at: None,
+            confidence: Confidence::Medium,
+        },
+        adult: None,
+        details: None,
+    };
+    let refile = |s: &mut Store, key: [u8; 20], sigs: &[([u8; 20], u64)]| {
+        s.put_unverified(&[NewUnverified {
+            network: Network::Bt,
+            key: &key,
+            source,
+            private_source: false,
+            claims: Some(&claims),
+            at: 1,
+        }])
+        .unwrap();
+        let id = s.unverified(Network::Bt, &key).unwrap().unwrap().id;
+        let hashes = [key];
+        s.refile_unverified_with_sigs(
+            &[RefiledUnverified {
+                id,
+                filtered: Some(hold(&hashes, "CS-2a", 1_000, false)),
+            }],
+            sigs,
+            || true,
+        )
+        .unwrap()
+        .unwrap();
+    };
+    // Claims only: no verified file list, no signature.
+    refile(&mut s, [0x41; 20], &[]);
+    assert_eq!(held_sig(&s, [0x41; 20]), None);
+    // A promotion's verified list gives one.
+    refile(&mut s, [0x42; 20], &[([0x42; 20], 88)]);
+    assert_eq!(held_sig(&s, [0x42; 20]), Some(88));
+    assert_eq!(s.confirm_cs(&[0x42; 20], 0, 5).unwrap().sigs, [88]);
+}

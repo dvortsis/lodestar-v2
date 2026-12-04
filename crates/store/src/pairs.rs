@@ -277,8 +277,7 @@ pub(crate) fn carry_to_copy(
 enum CopyHold {
     Floor(&'static str),
     Tombstone(String, i64),
-    /// Rule, sealed name, at, expiry and payload signature.
-    Quarantine(String, Option<Vec<u8>>, i64, i64, Option<i64>),
+    Quarantine(String, Option<Vec<u8>>, i64, i64),
 }
 
 fn copy_hold(
@@ -311,25 +310,16 @@ fn copy_hold(
     {
         return Ok(Some(CopyHold::Tombstone(rule, at)));
     }
-    // A rollback's copy from before V20 has no signature column.
-    let sig = if crate::hold_sig::has_column(tx)? {
-        "sig"
-    } else {
-        "NULL"
-    };
-    tx.prepare_cached(&format!(
-        "SELECT rule, sealed, at, expires_at, {sig} FROM quarantine WHERE hash = ?1"
-    ))?
-    .query_row([&h[..]], |r| {
-        Ok(CopyHold::Quarantine(
-            r.get(0)?,
-            r.get(1)?,
-            r.get(2)?,
-            r.get(3)?,
-            r.get(4)?,
-        ))
-    })
-    .optional()
+    tx.prepare_cached("SELECT rule, sealed, at, expires_at FROM quarantine WHERE hash = ?1")?
+        .query_row([&h[..]], |r| {
+            Ok(CopyHold::Quarantine(
+                r.get(0)?,
+                r.get(1)?,
+                r.get(2)?,
+                r.get(3)?,
+            ))
+        })
+        .optional()
 }
 
 fn give_copy(tx: &Connection, h: &[u8; 20], src: &CopyHold, now: i64) -> rusqlite::Result<()> {
@@ -342,20 +332,11 @@ fn give_copy(tx: &Connection, h: &[u8; 20], src: &CopyHold, now: i64) -> rusqlit
             "INSERT OR IGNORE INTO tombstones (hash, rule, at) VALUES (?1, ?2, ?3)",
             params![&h[..], rule, at],
         )?,
-        CopyHold::Quarantine(rule, sealed, at, expires_at, sig) => {
-            let n = tx.execute(
-                "INSERT OR IGNORE INTO quarantine (hash, rule, sealed, at, expires_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5)",
-                params![&h[..], rule, sealed, at, expires_at],
-            )?;
-            if n > 0 && sig.is_some() {
-                tx.execute(
-                    "UPDATE quarantine SET sig = ?2 WHERE hash = ?1",
-                    params![&h[..], sig],
-                )?;
-            }
-            n
-        }
+        CopyHold::Quarantine(rule, sealed, at, expires_at) => tx.execute(
+            "INSERT OR IGNORE INTO quarantine (hash, rule, sealed, at, expires_at)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![&h[..], rule, sealed, at, expires_at],
+        )?,
     };
     Ok(())
 }
