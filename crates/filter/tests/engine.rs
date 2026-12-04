@@ -190,6 +190,66 @@ fn exceptions_cover_one_rule_only() {
     );
 }
 
+/// An exception releases only its own rule: where it releases the rule
+/// that holds a torrent the classifier would class as Adult but for
+/// counter words, the Adult rules still read it.
+#[test]
+fn an_exception_leaves_the_adult_reading() {
+    let mut e = engine();
+    // The counter word is far enough from the pair that CSX-2 leaves it.
+    let name = "Series xxx documentary w w w w w w w w rolea lexa";
+    assert_eq!(rule(&e, name, VIDEO), Some(RuleRef::Core(CoreRule::Cs4a)));
+    e.exceptions.push(Exception {
+        id: 1,
+        rule: RuleRef::Core(CoreRule::Cs4a),
+        what: Match::Hashes(vec![H]),
+    });
+    assert_eq!(rule(&e, name, VIDEO), Some(RuleRef::Core(CoreRule::Cs5a)));
+}
+
+/// An override that releases a torrent in one reading holds nothing in
+/// the other: where it matches only in the joined reading, the earlier
+/// reading is judged on its own work, and a torrent the core finds
+/// nothing in stays unheld.
+#[test]
+fn an_override_in_one_reading_holds_nothing_in_the_other() {
+    let mut e = engine();
+    // A pair within the Adult window but not the others', and a word
+    // joined only in the joined reading (the mark reads as nothing there
+    // and as a break in the earlier one).
+    let name = "Series pla\u{2065}inword rolea w w w w w w w w w lexa";
+    assert_eq!(rule(&e, name, VIDEO), None);
+    e.overrides.push(keyword("plainword", Strength::Override));
+    let v = judge(&e, name, VIDEO, 1000);
+    assert!(
+        v.decision
+            .as_ref()
+            .is_none_or(|d| d.rule != RuleRef::Core(CoreRule::Cs0a)),
+        "{:?}",
+        v.decision
+    );
+}
+
+/// An exception on a rule that doesn't hold the torrent leaves the core
+/// judging it as it would without one: a torrent a switched-on rule holds
+/// is held by it, however large its file list.
+#[test]
+fn an_unrelated_exception_leaves_the_holding_rule() {
+    let paths: Vec<String> = (0..2_000)
+        .map(|i| format!("{}/part {i}.mkv", "folder ".repeat(70)))
+        .collect();
+    let files: Vec<(&str, u64)> = paths.iter().map(|p| (p.as_str(), 1 << 20)).collect();
+    let name = "Series xxx documentary w w w w w w w w rolea lexa";
+    let mut e = engine();
+    assert_eq!(rule(&e, name, &files), Some(RuleRef::Core(CoreRule::Cs4a)));
+    e.exceptions.push(Exception {
+        id: 1,
+        rule: RuleRef::Core(CoreRule::Cs3a),
+        what: Match::Hashes(vec![H]),
+    });
+    assert_eq!(rule(&e, name, &files), Some(RuleRef::Core(CoreRule::Cs4a)));
+}
+
 #[test]
 fn your_rules_with_unless_and_shadow() {
     let mut e = engine();

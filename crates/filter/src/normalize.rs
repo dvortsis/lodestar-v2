@@ -950,6 +950,11 @@ impl Tokenizer {
         self.limit != 0 && self.work > self.limit
     }
 
+    /// The work counted since [`Tokenizer::meter`].
+    pub(crate) fn work(&self) -> u64 {
+        self.work
+    }
+
     /// A token was dropped at [`MAX_TOKENS`]: a metered read is past its
     /// limit, so it's never taken for the whole text.
     fn cut(&mut self) {

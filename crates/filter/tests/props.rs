@@ -3625,11 +3625,153 @@ fn budget_worst_case() {
             over.push(format!("{label}: {scaled:.2} ms"));
         }
     }
+    // Torrents whose pair sits within the Adult window but not the
+    // others', so the core asks the classifier whether counter words keep
+    // them from Adult: the lookup's cost counts toward the budget, in
+    // either reading. None has a counter word, so each is judged as found
+    // and nothing hits.
+    let counted = lookup_shapes().into_iter().map(|(label, shape)| {
+        let shape: LookupShape = Box::new(move |n| {
+            let (name, files) = shape(n);
+            (format!("documentary {name}"), files)
+        });
+        (label, shape, " with a counter word")
+    });
+    let lookups = lookup_shapes()
+        .into_iter()
+        .map(|(label, shape)| (label, shape, ""))
+        .chain(counted);
+    for (label, shape, counter) in lookups {
+        let it_of = |n: usize| shape(n);
+        let held = |n: usize| {
+            let (name, files) = it_of(n);
+            stand_in
+                .verdict(&Item {
+                    hashes: &[],
+                    name: &name,
+                    files: &files,
+                    content_type: ContentType::Video,
+                })
+                .is_some_and(|h| h.rule == lodestar_filter::CoreRule::Cs0a)
+        };
+        let (mut lo, mut hi) = (1usize, 2usize);
+        while !held(hi) {
+            lo = hi;
+            hi *= 2;
+        }
+        while hi - lo > (lo / 64).max(1) {
+            let mid = (lo + hi) / 2;
+            if held(mid) { hi = mid } else { lo = mid }
+        }
+        let (name, files) = it_of(lo);
+        let it = Item {
+            hashes: &[],
+            name: &name,
+            files: &files,
+            content_type: ContentType::Video,
+        };
+        let time = |f: &dyn Fn()| {
+            f();
+            let mut best = f64::MAX;
+            for _ in 0..5 {
+                let t = Instant::now();
+                f();
+                best = best.min(t.elapsed().as_secs_f64() * 1e3);
+            }
+            best
+        };
+        let core_ms = time(&|| assert!(std::hint::black_box(stand_in.verdict(&it)).is_none()));
+        let scaled = core_ms / speed;
+        worst = worst.max(scaled);
+        println!(
+            "{label}{counter}: {} files, name {} B, size {lo}; core {core_ms:.2} ms ({scaled:.2} ms on the reference runner)",
+            files.len(),
+            name.len(),
+        );
+        if scaled > WORST_CASE_MS {
+            over.push(format!("{label}{counter}: {scaled:.2} ms"));
+        }
+    }
     println!("worst: {worst:.2} ms on the reference runner");
     assert!(
         over.is_empty(),
         "over {WORST_CASE_MS} ms on the reference runner at the budget: {over:?}"
     );
+}
+
+/// Torrents whose child-role term sits within the Adult window of a
+/// sexual term but not within the other rules' (stand-in terms), growing
+/// with `n`: what makes the core ask the classifier for the Adult
+/// reading. Judged as Video.
+/// A torrent of a [`lookup_shapes`] shape at size `n`: its name and files.
+type LookupShape = Box<dyn Fn(usize) -> (String, Vec<FileInfo>)>;
+
+fn lookup_shapes() -> Vec<(&'static str, LookupShape)> {
+    const PAIR: &str = "rolea w w w w w w w w w lexa";
+    let one = || vec![FileInfo::new(vec!["Part 1.mkv".into()], 1 << 30)];
+    vec![
+        (
+            "long name of short words, pair in the Adult window",
+            Box::new(move |n| (format!("{}{PAIR}", "a.".repeat(n)), one())),
+        ),
+        (
+            "long spelled-out name, pair in the Adult window",
+            Box::new(move |n| (format!("{}{PAIR}", "a b ".repeat(n)), one())),
+        ),
+        (
+            "long name with marks, pair in the Adult window",
+            Box::new(move |n| (format!("{}{PAIR}", "a\u{2065}.".repeat(n)), one())),
+        ),
+        (
+            "pair in the earlier reading only",
+            Box::new(move |n| {
+                (
+                    format!("{}rolea w w w w w w w w w lexa\u{0605}w", "a.".repeat(n)),
+                    one(),
+                )
+            }),
+        ),
+        (
+            "long largest file name, pair in the name",
+            Box::new(move |n| {
+                (
+                    format!("Title {PAIR}"),
+                    vec![FileInfo::new(
+                        vec![format!("{}.mkv", "a.".repeat(n))],
+                        1 << 30,
+                    )],
+                )
+            }),
+        ),
+        (
+            "many files, pair in the name",
+            Box::new(move |n| {
+                (
+                    format!("Title {PAIR}"),
+                    (0..n)
+                        .map(|i| FileInfo::new(vec![format!("f{i}.mkv")], 1 << 20))
+                        .collect(),
+                )
+            }),
+        ),
+        (
+            "long folder names, ASCII",
+            Box::new(move |n| (format!("Title documentary {PAIR}"), folders("a", n))),
+        ),
+        (
+            "long folder names, non-ASCII",
+            Box::new(move |n| (format!("Title documentary {PAIR}"), folders("\u{00e9}", n))),
+        ),
+    ]
+}
+
+/// `n` files, each in a folder of one long repeated word that ends like a
+/// video file name.
+fn folders(letter: &str, n: usize) -> Vec<FileInfo> {
+    let folder = format!("{}.mkv", letter.repeat(4_000 / letter.len()));
+    (0..n)
+        .map(|i| FileInfo::new(vec![folder.clone(), format!("f{i}.mkv")], 1 << 20))
+        .collect()
 }
 
 /// [`budget_worst_case`]'s bound: the core's time at its budget,
@@ -3809,6 +3951,76 @@ fn generated_inputs_reach_the_budget() {
             );
             assert_eq!(core.verdict(&it).map(|h| h.rule), Some(CoreRule::Cs0a));
         }
+    }
+}
+
+/// [`lookup_shapes`]' caps: each is held as too large to judge (CS-0a)
+/// at this size, about a quarter above what the lookup's charge allows
+/// today. With the charge a fortieth of it each fits well past it
+/// (many files: about 3% past, its files' read costing most).
+const LOOKUP_CAPS: [usize; 8] = [74_000, 37_000, 19_500, 68_000, 26_500, 16_300, 260, 260];
+
+/// The Adult lookup's cost counts toward the budget in either reading:
+/// each [`lookup_shapes`] torrent is held as too large to judge at its
+/// cap.
+#[test]
+fn the_adult_lookup_reaches_the_budget() {
+    use lodestar_filter::{CoreRule, TermSet};
+    let c = Core::new(
+        Lists {
+            sexual: TermSet::of(&["lexa"]),
+            child_roles: TermSet::of(&["rolea"]),
+            codes: TermSet::of(&["codex"]),
+        },
+        CsList::default(),
+        Switches::default(),
+    );
+    for ((label, shape), cap) in lookup_shapes().into_iter().zip(LOOKUP_CAPS) {
+        let (name, files) = shape(cap);
+        let it = Item {
+            hashes: &[],
+            name: &name,
+            files: &files,
+            content_type: ContentType::Video,
+        };
+        assert_eq!(
+            c.verdict(&it).map(|h| h.rule),
+            Some(CoreRule::Cs0a),
+            "{label}: {cap} fit the budget"
+        );
+        // Smaller, it's judged whole: nothing hits.
+        let (name, files) = shape(cap / 2);
+        let it = Item {
+            hashes: &[],
+            name: &name,
+            files: &files,
+            content_type: ContentType::Video,
+        };
+        assert_eq!(c.verdict(&it), None, "{label}: {} held", cap / 2);
+        // With an adult signal that a counter word cancels, the Adult
+        // rules hit where the torrent fits; past the budget it's held as
+        // too large to judge, switched on and acting no more weakly.
+        let adult = |n: usize| {
+            let (name, files) = shape(n);
+            (format!("Title xxx documentary {name}"), files)
+        };
+        let judged = |n: usize| {
+            let (name, files) = adult(n);
+            c.verdict(&Item {
+                hashes: &[],
+                name: &name,
+                files: &files,
+                content_type: ContentType::Video,
+            })
+        };
+        let fits = judged(cap / 2).expect("the Adult rules hit");
+        assert!(
+            matches!(fits.rule, CoreRule::Cs5a | CoreRule::Cs5b),
+            "{label}: {fits:?}"
+        );
+        let past = judged(cap).expect("held past the budget");
+        assert_eq!(past.rule, CoreRule::Cs0a, "{label}");
+        assert!(past.on && past.action >= fits.action, "{label}: {past:?}");
     }
 }
 
