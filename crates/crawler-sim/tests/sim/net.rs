@@ -158,8 +158,8 @@ fn shared(
 ) -> SocketAddr {
     loop {
         let addr = SocketAddr::new(ip, 1024 + rng.below(64_000) as u16);
-        if !taken.contains_key(&addr) {
-            taken.insert(addr, slot);
+        if let std::collections::hash_map::Entry::Vacant(e) = taken.entry(addr) {
+            e.insert(slot);
             return addr;
         }
     }
