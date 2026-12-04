@@ -284,15 +284,31 @@ async fn download_within(
             .map(str::to_owned)
     };
     let (etag, last_modified) = (header("etag"), header("last-modified"));
-    let mut body = Vec::new();
+    // Sized from the length the server states, never past the limit: the
+    // body grows from there only as far as it really is.
+    let stated = resp.content_length().unwrap_or(0);
+    let mut body = Vec::with_capacity(
+        usize::try_from(stated)
+            .unwrap_or(usize::MAX)
+            .min(limits.max_download),
+    );
     while let Some(chunk) = resp
         .chunk()
         .await
         // reqwest's text can quote the URL, which can carry a key.
         .map_err(|_| "download failed: the connection broke while reading the list".to_owned())?
     {
-        if body.len() + chunk.len() > limits.max_download {
+        let len = body.len() + chunk.len();
+        if len > limits.max_download {
             return Err("the list is larger than the download limit".into());
+        }
+        if len > body.capacity() {
+            // Doubling, but never past the limit.
+            let grown = body
+                .capacity()
+                .saturating_mul(2)
+                .clamp(len, limits.max_download);
+            body.reserve_exact(grown - body.len());
         }
         body.extend_from_slice(&chunk);
     }
@@ -313,7 +329,9 @@ fn parse_download(sub: &Subscription, limits: &Limits, download: Download) -> Fe
             last_modified,
         } => (body, etag, last_modified),
     };
-    let text = match lists::decode(&body, limits.max_expanded) {
+    // The body moves into the decode, which keeps it as the text or lets
+    // it go once it's expanded.
+    let text = match lists::decode(body, limits.max_expanded) {
         Ok(t) => t,
         Err(e) => return Fetched::Failed(e.to_string()),
     };

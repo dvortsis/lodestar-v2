@@ -9,7 +9,7 @@ use lodestar_filter::lists::{self, Format, IpSet};
 use lodestar_filter::{Core, CsList, Item, Lists, Switches};
 
 fuzz_target!(|data: &[u8]| {
-    if let Ok(text) = lists::decode(data, 1 << 20) {
+    if let Ok(text) = lists::decode(data.to_vec(), 1 << 20) {
         let _ = lists::detect(&text);
         let _ = lists::parse_hashes(&text);
         for f in [Format::P2p, Format::Dat, Format::Cidr] {
