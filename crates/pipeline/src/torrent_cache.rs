@@ -314,9 +314,6 @@ pub enum Judged {
         /// Held by the Adult-only core only because your rule made it
         /// adult: a tombstone when the quarantine ends (§20.9).
         adult_hold: bool,
-        /// Its payload's signature when the payload is specific: a
-        /// quarantine keeps it until its name is purged.
-        sig: Option<u64>,
     },
     Refused(Refusal),
 }
@@ -394,16 +391,12 @@ pub fn judge_sealed(
                 .decision
                 .as_ref()
                 .is_some_and(lodestar_filter::reclassify::adult_hold);
-        let sig = lodestar_filter::payload_sig(&files)
-            .filter(|s| s.specific)
-            .map(|s| s.sig);
         return Judged::Held {
             hashes,
             verdict,
             version: engine.version,
             sealed,
             adult_hold,
-            sig,
         };
     }
     if fix.is_some() {

@@ -12,8 +12,10 @@
 //! filter depends on the store). `crates/pipeline/tests/floor_sig_pin.rs`
 //! holds the two equal, so a change to either copy fails it.
 
+use std::sync::atomic::{AtomicU64, Ordering};
+
 use lodestar_metainfo::File;
-use rusqlite::Connection;
+use rusqlite::{Connection, Transaction};
 
 use crate::compress::BlobCodec;
 use crate::{Error, FilesBound, Result};
@@ -63,14 +65,38 @@ pub fn of_files(files: &[File]) -> Option<u64> {
     )
 }
 
-/// [`specific_sig`] of stored torrent `id`'s file list. `None` when it has
-/// none, or one that won't read: the torrent is still held, only without
-/// a signature. A database error is returned.
-pub(crate) fn of_stored(conn: &Connection, codec: &BlobCodec, id: i64) -> Result<Option<u64>> {
-    match crate::filter::files_bounded_in(conn, codec, id, &BOUND) {
+/// Stored file lists a signature was wanted from that wouldn't read
+/// ([`of_stored`]), since this process started.
+static UNREADABLE: AtomicU64 = AtomicU64::new(0);
+
+/// How many stored file lists a signature was wanted from wouldn't read
+/// since this process started: their torrents were held or floored all
+/// the same, without a signature.
+pub fn unreadable_lists() -> u64 {
+    UNREADABLE.load(Ordering::Relaxed)
+}
+
+/// [`specific_sig`] of stored torrent `id`'s file list, only when this
+/// node verified the whole list itself (`import::verified_whole`: no
+/// partial list, no remote worker's unverified row, no import that
+/// claims more than it is). `None` otherwise, or when the list won't read
+/// (counted in [`unreadable_lists`]): the torrent is still held, only
+/// without a signature. A database error is returned.
+pub(crate) fn of_stored(tx: &Transaction<'_>, codec: &BlobCodec, id: i64) -> Result<Option<u64>> {
+    // A row already gone has nothing to read.
+    let stored: bool = tx
+        .prepare_cached("SELECT EXISTS (SELECT 1 FROM torrents WHERE id = ?1)")?
+        .query_row([id], |r| r.get(0))?;
+    if !stored || !crate::import::verified_whole(tx, id)? {
+        return Ok(None);
+    }
+    match crate::filter::files_bounded_in(tx, codec, id, &BOUND) {
         Ok(tree) => Ok(tree.and_then(|t| of_files(&t.files))),
         Err(Error::Sqlite(e)) => Err(Error::Sqlite(e)),
-        Err(_) => Ok(None),
+        Err(_) => {
+            UNREADABLE.fetch_add(1, Ordering::Relaxed);
+            Ok(None)
+        }
     }
 }
 

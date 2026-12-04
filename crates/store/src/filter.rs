@@ -4,6 +4,8 @@
 //! The store keeps plain values: rule ids as text, actions and origins as
 //! small integers. Their meaning belongs to the filter engine.
 
+use std::collections::HashSet;
+
 use lodestar_metainfo::InfoHash;
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
@@ -686,31 +688,34 @@ fn floor_sigs(
     codec: &crate::compress::BlobCodec,
     hashes: &[[u8; 20]],
 ) -> Result<Vec<([u8; 20], u64)>> {
+    let mut seen: HashSet<([u8; 20], u64)> = HashSet::new();
     let mut out: Vec<([u8; 20], u64)> = Vec::new();
+    let mut read: HashSet<i64> = HashSet::new();
     let mut held = tx.prepare_cached("SELECT sig FROM quarantine WHERE hash = ?1")?;
     for &given in hashes {
-        let mut push = |s: u64| {
-            if !out.contains(&(given, s)) {
-                out.push((given, s));
-            }
-        };
+        let mut sigs: Vec<u64> = Vec::new();
         let mut ids: Vec<i64> = Vec::new();
         for h in &crate::pairs::with_partners(tx, &[given])? {
-            for id in crate::all_by_hash(tx, h)? {
-                if !ids.contains(&id) {
-                    ids.push(id);
-                }
-            }
+            ids.extend(crate::all_by_hash(tx, h)?);
             if let Some(Some(s)) = held
                 .query_row([&h[..]], |r| r.get::<_, Option<i64>>(0))
                 .optional()?
             {
-                push(s as u64);
+                sigs.push(s as u64);
             }
         }
         for id in ids {
-            if let Some(s) = crate::hold_sig::of_stored(tx, codec, id)? {
-                push(s);
+            // A torrent under two given hashes is read once; its signature
+            // goes to the first.
+            if read.insert(id)
+                && let Some(s) = crate::hold_sig::of_stored(tx, codec, id)?
+            {
+                sigs.push(s);
+            }
+        }
+        for s in sigs {
+            if seen.insert((given, s)) {
+                out.push((given, s));
             }
         }
     }
@@ -718,41 +723,39 @@ fn floor_sigs(
 }
 
 /// Adds each signature as a CS-8 key given by the CS-1 entry beside it,
-/// and returns the signatures, each once. A new key puts the core
-/// re-judge due from the start, as [`Store::add_cs_sig`] does.
+/// and returns the signatures it holds now, each once. A new key puts the
+/// core re-judge due from the start, as [`Store::add_cs_sig`] does. A key
+/// already held that no entry gives (one a rollback carried back without
+/// its entries) stays unowned: an entry linked to it could remove it while
+/// what it came from still needs it.
 fn link_sigs(tx: &Transaction<'_>, linked: &[([u8; 20], u64)], at: i64) -> Result<Vec<u64>> {
     let mut added = 0;
     let mut sigs: Vec<u64> = Vec::new();
+    let mut seen: HashSet<u64> = HashSet::new();
     {
+        let mut unowned = tx.prepare_cached(
+            "SELECT EXISTS (SELECT 1 FROM cs_sigs WHERE sig = ?1)
+                AND NOT EXISTS (SELECT 1 FROM cs_sig_hashes WHERE sig = ?1)",
+        )?;
         let mut add =
             tx.prepare_cached("INSERT OR IGNORE INTO cs_sigs (sig, added_at) VALUES (?1, ?2)")?;
         let mut link =
             tx.prepare_cached("INSERT OR IGNORE INTO cs_sig_hashes (hash, sig) VALUES (?1, ?2)")?;
         for &(h, sig) in linked {
-            added += add.execute(params![sig as i64, at])?;
-            link.execute(params![&h[..], sig as i64])?;
-            if !sigs.contains(&sig) {
+            if seen.insert(sig) {
                 sigs.push(sig);
             }
+            if unowned.query_row([sig as i64], |r| r.get::<_, bool>(0))? {
+                continue;
+            }
+            added += add.execute(params![sig as i64, at])?;
+            link.execute(params![&h[..], sig as i64])?;
         }
     }
     if added > 0 {
         core_due_from_start(tx)?;
     }
     Ok(sigs)
-}
-
-/// [`write`], before anything stored under the holds is deleted: a
-/// quarantine keeps the signature `given` for it, or else the payload
-/// signature of a torrent stored under its hashes ([`stored_hold_sigs`]).
-pub(crate) fn write_stored(
-    tx: &Transaction<'_>,
-    codec: &crate::compress::BlobCodec,
-    filtered: &[Filtered<'_>],
-    given: &[([u8; 20], u64)],
-) -> Result<()> {
-    let sigs = stored_hold_sigs(tx, codec, filtered, given)?;
-    write_with_sigs(tx, filtered, &sigs)
 }
 
 /// `given`, plus the payload signature of a torrent stored under a hash

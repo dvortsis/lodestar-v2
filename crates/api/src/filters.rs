@@ -2477,6 +2477,13 @@ impl FiltersApi {
                 }
             }
             Change::ReportAbuse { hashes } => {
+                if hashes.len() > MAX_FLOOR_BATCH {
+                    return Err(bad(
+                        "too_many_hashes",
+                        format!("Report at most {MAX_FLOOR_BATCH} torrents at a time."),
+                    )
+                    .field("hashes"));
+                }
                 let hs: Vec<[u8; 20]> =
                     hashes.iter().map(|h| hex20(h)).collect::<ApiResult<_>>()?;
                 // In the floor, with the payload signature of what's

@@ -40,7 +40,10 @@ pub(crate) const MIGRATIONS: &[(i64, &str)] = &[
 /// `cs_sig_hashes` records which CS-1 entry each CS-8 signature came
 /// from: removing the entry removes a signature no other entry still
 /// gives. Holds written before this have no `sig`, and signatures stored
-/// before it have no entry, so nothing removes them with one. Additive
+/// before it have no entry, so nothing removes them with one. A rollback
+/// to a copy from before V20 keeps each link as a `settings` row keyed
+/// `filter.cs8.link.<hex hash>.<sig>` ([`crate::snapshots`]); migrating
+/// that copy again moves them back into the table. Additive
 /// only: an older build refuses the newer store (its schema version is
 /// too new) rather than ignore the column and table.
 const V20: &str = "
@@ -51,6 +54,12 @@ CREATE TABLE cs_sig_hashes (
     PRIMARY KEY (hash, sig)
 ) STRICT, WITHOUT ROWID;
 CREATE INDEX cs_sig_hashes_sig ON cs_sig_hashes (sig);
+INSERT OR IGNORE INTO cs_sig_hashes (hash, sig)
+    SELECT unhex(substr(key, 17, 40)), value FROM settings
+    WHERE key LIKE 'filter.cs8.link.%' AND typeof(value) = 'integer'
+      AND length(unhex(substr(key, 17, 40))) = 20
+      AND value IN (SELECT sig FROM cs_sigs);
+DELETE FROM settings WHERE key LIKE 'filter.cs8.link.%';
 ";
 
 /// X-filter03-fix-c (`docs/decisions/2026-11-29-X-filter03-fix-c.md`):

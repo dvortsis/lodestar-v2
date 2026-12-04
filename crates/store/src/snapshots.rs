@@ -2083,16 +2083,23 @@ fn carry_holds(tx: &Connection, live: &Connection) -> rusqlite::Result<()> {
         }
     }
     // CS-8 payload signatures (the floor's CS-8a), and the CS-1 entries
-    // that give them where both stores record it (V20).
+    // that give them (V20).
     let mut add = tx.prepare("INSERT OR IGNORE INTO cs_sigs (sig, added_at) VALUES (?1, ?2)")?;
     let mut stmt = live.prepare("SELECT sig, added_at FROM cs_sigs")?;
     let mut rows = stmt.query([])?;
     while let Some(r) = rows.next()? {
         add.execute(params![r.get::<_, i64>(0)?, r.get::<_, i64>(1)?])?;
     }
-    if has_table(tx, "cs_sig_hashes")? && has_table(live, "cs_sig_hashes")? {
-        let mut add =
-            tx.prepare("INSERT OR IGNORE INTO cs_sig_hashes (hash, sig) VALUES (?1, ?2)")?;
+    // A copy from before V20 keeps them as `settings` rows keyed
+    // `filter.cs8.link.<hex hash>.<sig>`, which V20 moves into the table
+    // when the copy is migrated again.
+    if has_table(live, "cs_sig_hashes")? {
+        let mut add = tx.prepare(if has_table(tx, "cs_sig_hashes")? {
+            "INSERT OR IGNORE INTO cs_sig_hashes (hash, sig) VALUES (?1, ?2)"
+        } else {
+            "INSERT OR IGNORE INTO settings (key, value)
+             VALUES ('filter.cs8.link.' || hex(?1) || '.' || ?2, ?2)"
+        })?;
         let mut stmt = live.prepare("SELECT hash, sig FROM cs_sig_hashes")?;
         let mut rows = stmt.query([])?;
         while let Some(r) = rows.next()? {
@@ -2831,6 +2838,21 @@ mod tests {
         purge_for_restore(store.connection(), &old, T + DAY).unwrap();
         assert_eq!(rows(&old, "SELECT hash FROM quarantine"), ["h40"]);
         assert_eq!(rows(&old, "SELECT sig FROM cs_sigs"), ["410"]);
+        // Its entry comes back when the copy is migrated again, and still
+        // removes the signature.
+        let mut back = Store::open(&old, StoreConfig::default()).unwrap();
+        assert_eq!(
+            rows(&old, "SELECT hash, sig FROM cs_sig_hashes"),
+            ["h41 410"]
+        );
+        assert_eq!(
+            rows(
+                &old,
+                "SELECT count(*) FROM settings WHERE key LIKE 'filter.cs8.link.%'"
+            ),
+            ["0"]
+        );
+        assert_eq!(back.remove_cs(&[[41; 20]]).unwrap(), (1, vec![410]));
     }
 
     /// A rollback keeps the copy's own core marker, never the store's: the

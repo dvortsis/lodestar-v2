@@ -10,6 +10,9 @@ use lodestar_store::{
     Filtered, Held, NewTorrent, Refiled, SourceId, Store, StoreConfig, WriteBatch,
 };
 
+#[path = "support/remote.rs"]
+mod support;
+
 const DHT: SourceId = SourceId::new(0).unwrap();
 /// Two sizes over 64 KiB and not multiples of it: a specific payload.
 const SPECIFIC: [i64; 2] = [70_001, 90_003];
@@ -301,9 +304,12 @@ fn a_report_of_several_torrents_ties_each_signature_to_its_own_entry() {
 }
 
 #[test]
-fn a_claims_hold_over_a_stored_torrent_keeps_its_signature() {
+fn a_hold_claims_earn_keeps_no_signature() {
+    use lodestar_store::claims::{Claims, Confidence, Provenance};
+    use lodestar_store::unverified::{Network, NewUnverified, RefiledUnverified};
     let mut s = mem();
-    let want = sig_of(&SPECIFIC).unwrap();
+    // Over a stored, verified torrent: the claims earned the hold, not its
+    // own name and files.
     let (id, h) = stored(&mut s, "synthetic.h", &SPECIFIC);
     let hashes = [h];
     assert_eq!(
@@ -311,24 +317,9 @@ fn a_claims_hold_over_a_stored_torrent_keeps_its_signature() {
             .unwrap(),
         [id]
     );
-    assert_eq!(held_sig(&s, h), Some(want as i64));
-    // A claims hold with nothing stored under it keeps none.
-    let bare = [[0x33; 20]];
-    s.hold_claims(&[hold(&bare, "CS-3a", 1_000, false)])
-        .unwrap();
-    assert_eq!(held_sig(&s, bare[0]), None);
-    // One given a verified list's signature keeps it.
-    let given = [[0x34; 20]];
-    s.hold_claims_with_sigs(&[hold(&given, "CS-3a", 1_000, false)], &[(given[0], 77)])
-        .unwrap();
-    assert_eq!(held_sig(&s, given[0]), Some(77));
-}
-
-#[test]
-fn a_refiled_item_held_keeps_the_signature_it_is_given() {
-    use lodestar_store::claims::{Claims, Confidence, Provenance};
-    use lodestar_store::unverified::{Network, NewUnverified, RefiledUnverified};
-    let mut s = mem();
+    assert_eq!(held_sig(&s, h), None);
+    assert!(s.confirm_cs(&h, 0, 5).unwrap().sigs.is_empty());
+    // An item's refile.
     let source = s.register_source("feed", "1", 1).unwrap();
     let claims = Claims {
         name: Some("Synthetic Claimed Name".into()),
@@ -346,34 +337,77 @@ fn a_refiled_item_held_keeps_the_signature_it_is_given() {
         adult: None,
         details: None,
     };
-    let refile = |s: &mut Store, key: [u8; 20], sigs: &[([u8; 20], u64)]| {
-        s.put_unverified(&[NewUnverified {
-            network: Network::Bt,
-            key: &key,
-            source,
-            private_source: false,
-            claims: Some(&claims),
-            at: 1,
-        }])
-        .unwrap();
-        let id = s.unverified(Network::Bt, &key).unwrap().unwrap().id;
-        let hashes = [key];
-        s.refile_unverified_with_sigs(
+    // An item's refile that also holds a stored, verified torrent's hash.
+    let (tid, k) = stored(&mut s, "synthetic.i", &[81_001, 91_003]);
+    let key = [0x45; 20];
+    s.put_unverified(&[NewUnverified {
+        network: Network::Bt,
+        key: &key,
+        source,
+        private_source: false,
+        claims: Some(&claims),
+        at: 1,
+    }])
+    .unwrap();
+    let item = s.unverified(Network::Bt, &key).unwrap().expect("an item");
+    let keys = [key, k];
+    let done = s
+        .refile_unverified(
             &[RefiledUnverified {
-                id,
-                filtered: Some(hold(&hashes, "CS-2a", 1_000, false)),
+                id: item.id,
+                filtered: Some(hold(&keys, "CS-2a", 1_000, false)),
             }],
-            sigs,
             || true,
         )
         .unwrap()
         .unwrap();
-    };
-    // Claims only: no verified file list, no signature.
-    refile(&mut s, [0x41; 20], &[]);
-    assert_eq!(held_sig(&s, [0x41; 20]), None);
-    // A promotion's verified list gives one.
-    refile(&mut s, [0x42; 20], &[([0x42; 20], 88)]);
-    assert_eq!(held_sig(&s, [0x42; 20]), Some(88));
-    assert_eq!(s.confirm_cs(&[0x42; 20], 0, 5).unwrap().sigs, [88]);
+    assert_eq!(done.torrents_deleted, [tid]);
+    assert_eq!(held_sig(&s, key), None);
+    assert_eq!(held_sig(&s, k), None);
+    assert!(cs_sigs(&s).is_empty());
+}
+
+#[test]
+fn a_file_list_this_node_didnt_verify_gives_no_signature() {
+    let mut s = mem();
+    // A remote worker's row, not verified here.
+    let (remote, r) = stored(&mut s, "synthetic.j", &SPECIFIC);
+    support::mark_remote_unverified(&s, remote);
+    // A partial list.
+    let raw = info_dict("synthetic.k", &[82_001, 92_003]);
+    let info = Info::parse(&raw).unwrap();
+    let p = info.swarm_hashes().next().unwrap().0;
+    s.insert(&[NewTorrent {
+        info: &info,
+        raw_info: Some(&raw),
+        discovered_at: 1,
+        metadata_at: 1,
+        extra_flags: lodestar_store::flags::FILES_PARTIAL,
+        source: DHT,
+    }])
+    .unwrap();
+    for h in [r, p] {
+        let f = s.report_cs_hashes(&[h], 1, 20).unwrap();
+        assert_eq!(f.deleted.len(), 1);
+        assert!(f.sigs.is_empty());
+    }
+    // Nor does a hold written over one.
+    let (other, q) = stored(&mut s, "synthetic.l", &[83_001, 93_003]);
+    support::mark_remote_unverified(&s, other);
+    quarantine(&mut s, q, None);
+    assert_eq!(held_sig(&s, q), None);
+    assert!(cs_sigs(&s).is_empty());
+}
+
+#[test]
+fn a_signature_no_entry_gives_stays_unowned() {
+    let mut s = mem();
+    // Held with no entry, as a rollback can leave one.
+    s.add_cs_sig(42, 1).unwrap();
+    let h = [0x51; 20];
+    quarantine(&mut s, h, Some(42));
+    assert_eq!(s.confirm_cs(&h, 0, 5).unwrap().sigs, [42]);
+    // The new entry doesn't take it over: removing it keeps the signature.
+    assert_eq!(s.remove_cs(&[h]).unwrap(), (1, vec![]));
+    assert_eq!(cs_sigs(&s), [42]);
 }

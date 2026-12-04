@@ -382,9 +382,10 @@ pub struct Hold {
     /// A floor or core (CS) rule decided: the hash is held even when a
     /// torrent is stored under it.
     pub core: bool,
-    /// The payload signature of the torrent's verified file list, when
-    /// it's specific: a quarantine keeps it until its name is purged.
-    /// `None` for claims, which carry no verified file list.
+    /// The payload signature a commit's own quarantine keeps
+    /// ([`crate::writer`]'s retry of a failed commit): a specific payload
+    /// this node verified, judged on its own name and files. `None` for
+    /// every hold claims earn.
     pub sig: Option<u64>,
 }
 

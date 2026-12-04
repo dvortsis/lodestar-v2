@@ -1479,7 +1479,6 @@ impl Writer {
                     version: judged_under,
                     sealed,
                     adult_hold,
-                    sig,
                 } => {
                     // Counted as `stale` when it was judged again.
                     let Some(d) = verdict.decision.filter(|_| judged_under == version) else {
@@ -1500,7 +1499,7 @@ impl Writer {
                         evidence: d.evidence_codes(),
                         adult_hold,
                         core: matches!(d.rule, lodestar_filter::RuleRef::Core(_)),
-                        sig: sig.filter(|_| held == Held::Quarantine),
+                        sig: None,
                     });
                 }
                 Judged::Refused(_) => {
@@ -1630,7 +1629,6 @@ impl Writer {
             let result = (|| {
                 for h in &holds {
                     let f = h.filtered(now, quarantine_secs);
-                    let sigs = hold_sig(h);
                     let item = h
                         .hashes
                         .iter()
@@ -1642,10 +1640,10 @@ impl Writer {
                                 id: item.id,
                                 filtered: Some(f),
                             };
-                            store.refile_unverified_with_sigs(&[refiled], &sigs, || true)?;
+                            store.refile_unverified(&[refiled], || true)?;
                         }
                         None => {
-                            store.hold_claims_with_sigs(&[f], &sigs)?;
+                            store.hold_claims(&[f])?;
                         }
                     }
                     written += 1;
@@ -2971,17 +2969,18 @@ fn commit_holds(committing: &[Committing], written: &[usize]) -> Vec<unverified:
                 adult_hold: c.results.fix == Some(true)
                     && lodestar_filter::reclassify::adult_hold(d),
                 core: matches!(d.rule, lodestar_filter::RuleRef::Core(_)),
-                sig: quarantine_sig(held, &c.results.files),
+                sig: quarantine_sig(held, &c.results),
             })
         })
         .collect()
 }
 
-/// The payload signature a quarantine of a torrent with these verified
-/// files keeps: a specific payload's only (CS-8a, §20.5.1).
-fn quarantine_sig(held: Held, files: &[lodestar_classify::FileInfo]) -> Option<u64> {
-    (held == Held::Quarantine)
-        .then(|| lodestar_filter::payload_sig(files))
+/// The payload signature a quarantine of `r` keeps (CS-8a, §20.5.1): a
+/// specific payload's, from a file list this node verified itself. A
+/// remote worker's result keeps none.
+fn quarantine_sig(held: Held, r: &Results) -> Option<u64> {
+    (held == Held::Quarantine && r.worker == WorkerId::LOCAL)
+        .then(|| lodestar_filter::payload_sig(&r.files))
         .flatten()
         .filter(|s| s.specific)
         .map(|s| s.sig)
@@ -3072,7 +3071,7 @@ fn transaction(
         .iter()
         .zip(&hashes)
         .filter_map(|(c, hs)| {
-            let sig = quarantine_sig(held(c)?, &c.results.files)?;
+            let sig = quarantine_sig(held(c)?, &c.results)?;
             Some((*hs.first()?, sig))
         })
         .collect();
@@ -3324,14 +3323,13 @@ fn promote(
             // stored under it (the item goes, journalled).
             Some(mut hold) if hold.core => {
                 hold.hashes = hashes.clone();
-                hold.sig = quarantine_sig(hold.held, &r.files);
                 (promo.mark)(store, &hold.hashes);
                 let f = hold.filtered(now, promo.ctx.quarantine_secs);
                 let refiled = RefiledUnverified {
                     id: item.id,
                     filtered: Some(f),
                 };
-                store.refile_unverified_with_sigs(&[refiled], &hold_sig(&hold), || true)?;
+                store.refile_unverified(&[refiled], || true)?;
                 stats.held.fetch_add(1, Ordering::Relaxed);
                 return Ok(Promotion::Held);
             }
@@ -6191,7 +6189,13 @@ mod tests {
                     .map(|(i, &s)| lodestar_classify::FileInfo::new(vec![format!("f{i}.bin")], s))
                     .collect();
             }
-            let mut c = committing(r, dht);
+            let mut c = committing(
+                Results {
+                    worker: WorkerId::LOCAL,
+                    ..r
+                },
+                dht,
+            );
             c.verdict = Some(Decision {
                 rule: RuleRef::Core(CoreRule::Cs3a),
                 action: Action::Quarantine,
@@ -6201,13 +6205,20 @@ mod tests {
             c
         };
         let specific = held(results_named("Synthetic Large Payload"), None);
+        // A remote worker's result: its file list wasn't verified here.
+        let mut remote = held(results_named("Synthetic Remote Payload"), None);
+        remote.results.worker = WorkerId(9);
         let small = held(
             results_named("Synthetic Small Payload"),
             Some(&[1_000, 2_000]),
         );
         let want = lodestar_filter::payload_sig(&specific.results.files).unwrap();
         assert!(want.specific);
-        let (a, b) = (specific.results.key.0, small.results.key.0);
+        let (a, b, far) = (
+            specific.results.key.0,
+            small.results.key.0,
+            remote.results.key.0,
+        );
         let e = engine();
         let stats = UnverifiedStats::default();
         let promo = Promo {
@@ -6219,7 +6230,7 @@ mod tests {
         };
         transaction(
             &mut store,
-            &[specific, small],
+            &[specific, small, remote],
             &[],
             &[],
             &[],
@@ -6229,7 +6240,7 @@ mod tests {
             100,
             100 + 86_400,
             None,
-            &[false, false],
+            &[false, false, false],
             &promo,
         )
         .unwrap();
@@ -6246,32 +6257,9 @@ mod tests {
         };
         assert_eq!(sig(a), Some(want.sig as i64));
         assert_eq!(sig(b), None);
+        assert_eq!(sig(far), None);
         assert_eq!(store.confirm_cs(&a, 0, 200).unwrap().sigs, [want.sig]);
-    }
-
-    /// A torrent from the cache that a rule quarantines carries its
-    /// payload's signature to the hold the writer records.
-    #[test]
-    fn a_cached_torrent_held_carries_its_signature() {
-        let store = Store::open_in_memory(StoreConfig::default()).unwrap();
-        let raw = info_named("Synthetic codex Title");
-        let info = Info::parse(&raw).unwrap();
-        let files = crate::enrich::file_infos(&info.files, info.path_encoding);
-        let want = lodestar_filter::payload_sig(&files).unwrap();
-        assert!(want.specific);
-        let judged = crate::torrent_cache::judge_sealed(
-            &engine(),
-            &mut store.preparer(),
-            None,
-            info.primary_hash(),
-            &raw,
-            100,
-        );
-        let crate::torrent_cache::Judged::Held { verdict, sig, .. } = judged else {
-            panic!("not held");
-        };
-        assert_eq!(verdict.decision.map(|d| d.action), Some(Action::Quarantine));
-        assert_eq!(sig, Some(want.sig));
+        assert!(store.confirm_cs(&far, 0, 200).unwrap().sigs.is_empty());
     }
 
     /// The holds of a commit that failed are written again with the
@@ -6280,7 +6268,11 @@ mod tests {
     fn holds_written_again_keep_their_signature() {
         let mut store = Store::open_in_memory(StoreConfig::default()).unwrap();
         let dht = store.register_source("dht", "1", 0).unwrap();
-        let mut c = committing(results_named("Synthetic Retry Payload"), dht);
+        let local = Results {
+            worker: WorkerId::LOCAL,
+            ..results_named("Synthetic Retry Payload")
+        };
+        let mut c = committing(local, dht);
         c.verdict = Some(Decision {
             rule: RuleRef::Core(CoreRule::Cs3a),
             action: Action::Quarantine,
@@ -6303,18 +6295,21 @@ mod tests {
         assert_eq!(store.confirm_cs(&key, 0, 200).unwrap().sigs, [want.sig]);
     }
 
-    /// A verified torrent whose unverified item's claims the core holds
-    /// is held at promotion with its verified payload's signature.
+    /// A verified torrent held at promotion only because its unverified
+    /// item's claims are held keeps no signature: the hold isn't one its
+    /// own name and files earned.
     #[test]
-    fn a_promotion_held_by_the_core_keeps_the_verified_signature() {
+    fn a_promotion_held_for_its_claims_keeps_no_signature() {
         use lodestar_store::claims::Claims;
         use lodestar_store::unverified::{Network, NewUnverified};
         let mut store = Store::open_in_memory(StoreConfig::default()).unwrap();
         let dht = store.register_source("dht", "1", 0).unwrap();
         let feed = store.register_source("feed", "1", 0).unwrap();
-        let r = results_named("Synthetic Clean Name");
+        let r = Results {
+            worker: WorkerId::LOCAL,
+            ..results_named("Synthetic Clean Name")
+        };
         let key = r.key.0;
-        let want = lodestar_filter::payload_sig(&r.files).unwrap();
         let claims = Claims {
             name: Some("Synthetic codex Claim".into()),
             ..Claims::default()
@@ -6363,7 +6358,8 @@ mod tests {
                 |r| r.get(0),
             )
             .unwrap();
-        assert_eq!(held, Some(want.sig as i64));
+        assert_eq!(held, None);
+        assert!(store.confirm_cs(&key, 0, 200).unwrap().sigs.is_empty());
     }
 
     /// The SP-3 decision each of `cs` gets, committed one by one.

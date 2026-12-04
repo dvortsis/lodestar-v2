@@ -725,18 +725,8 @@ impl Store {
     /// under a held hash. Returns the torrents deleted, logged for the
     /// search index as [`Store::delete_torrents`] does.
     pub fn hold_claims(&mut self, holds: &[Filtered<'_>]) -> Result<Vec<i64>> {
-        self.hold_claims_with_sigs(holds, &[])
-    }
-
-    /// [`Store::hold_claims`], with the payload signature of a verified
-    /// file list for a quarantine it writes, by any of its hashes.
-    pub fn hold_claims_with_sigs(
-        &mut self,
-        holds: &[Filtered<'_>],
-        sigs: &[([u8; 20], u64)],
-    ) -> Result<Vec<i64>> {
         let tx = begin_write(&mut self.conn)?;
-        filter::write_stored(&tx, &self.codec, holds, sigs)?;
+        filter::write(&tx, holds)?;
         let mut ids = Vec::new();
         for f in holds.iter().filter(|f| f.held.is_some()) {
             // Every stored torrent under the hash, as either of its own.
@@ -901,18 +891,6 @@ impl Store {
         refiled: &[RefiledUnverified<'_>],
         current: impl FnOnce() -> bool,
     ) -> Result<Option<UnverifiedRefiled>> {
-        self.refile_unverified_with_sigs(refiled, &[], current)
-    }
-
-    /// [`Store::refile_unverified`], with the payload signature of a
-    /// verified file list for a quarantine it writes, by any of its
-    /// hashes.
-    pub fn refile_unverified_with_sigs(
-        &mut self,
-        refiled: &[RefiledUnverified<'_>],
-        sigs: &[([u8; 20], u64)],
-        current: impl FnOnce() -> bool,
-    ) -> Result<Option<UnverifiedRefiled>> {
         let tx = begin_write(&mut self.conn)?;
         if !current() {
             return Ok(None);
@@ -927,7 +905,7 @@ impl Store {
                 continue;
             };
             if let Some(f) = &r.filtered {
-                filter::write_stored(&tx, &self.codec, std::slice::from_ref(f), sigs)?;
+                filter::write(&tx, std::slice::from_ref(f))?;
                 if f.held.is_some() {
                     let mut hashes: Vec<[u8; 20]> = f.hashes.to_vec();
                     if network == Network::Bt as i64
@@ -999,7 +977,7 @@ impl Store {
                 done.rederive = true;
             }
             let Some(f) = &r.filtered else { continue };
-            filter::write_stored(&tx, &self.codec, std::slice::from_ref(f), &[])?;
+            filter::write(&tx, std::slice::from_ref(f))?;
             if f.held.is_some()
                 && tx
                     .prepare_cached("DELETE FROM torrents WHERE id = ?1")?
