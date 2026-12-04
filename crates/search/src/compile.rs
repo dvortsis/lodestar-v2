@@ -1,7 +1,7 @@
 //! Query AST → Tantivy query (architecture §8).
 
 use std::ops::Bound;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use lodestar_classify::Category;
 use lodestar_store::{Col, HotColumns};
@@ -54,6 +54,12 @@ pub(crate) struct Cx<'a> {
     /// set by [`compile`] for `sig:<info hash>`, whose reference torrent
     /// must pass them ([`SamePayload`]). Callers pass `&[]`.
     pub visible: &'a [Q],
+    /// The query's `sig:<info hash>` references, built once by
+    /// [`compile`] ([`payload_refs`]): every [`SamePayload`] in the
+    /// compiled query is a clone of one, sharing its resolution, so the
+    /// segment cache's key and the query's weight read one answer per
+    /// snapshot (SEARCH-02). Callers pass `&[]`.
+    pub refs: &'a [SamePayload],
     /// Whether `name_trigram` is complete in the snapshot searched, so a
     /// `/…/` clause may prefilter on it (RX-1); otherwise it verifies
     /// every name.
@@ -404,6 +410,10 @@ pub(crate) struct Parts {
     /// Name boosts of top-level words, added to the phase-1 candidates
     /// only (phase 2, §8).
     pub boosts: Option<Q>,
+    /// The `sig:<info hash>` references the query resolves against the
+    /// whole searcher ([`SamePayload`]); the segment cache keys on what
+    /// each resolves to (`sorted::cache_key`).
+    pub refs: Vec<SamePayload>,
 }
 
 /// Compiles `node`; `now` (unix seconds) resolves relative dates.
@@ -426,8 +436,10 @@ pub(crate) fn compile(node: &Node, f: &Cx<'_>, now: i64) -> Parts {
         .filter(|n| visibility_clause(n))
         .filter_map(|n| compile_opt(n, f, now))
         .collect();
+    let refs = payload_refs(node, f.fields, &visible);
     let cx = Cx {
         visible: &visible,
+        refs: &refs,
         ..*f
     };
     let f = &cx;
@@ -517,6 +529,7 @@ pub(crate) fn compile(node: &Node, f: &Cx<'_>, now: i64) -> Parts {
         _ => Some(Box::new(BooleanQuery::new(boosts)) as Q),
     };
     Parts {
+        refs,
         query: conjunction(clauses),
         filters,
         boosts,
@@ -1116,12 +1129,14 @@ fn compile_opt(node: &Node, f: &Cx<'_>, now: i64) -> Option<Q> {
         },
         Node::Sig { sig } => match (hex16(sig), hex20(sig)) {
             (Some(sig), _) => sig_term(f.payload_sig, sig),
-            (None, Some(hash)) if f.hash != ABSENT => Box::new(SamePayload {
-                hash,
-                hash_field: f.hash,
-                sig_field: f.payload_sig,
-                visible: Arc::new(f.visible.iter().map(|q| q.box_clone()).collect()),
-            }),
+            (None, Some(hash)) if f.hash != ABSENT => {
+                let kept = f.refs.iter().find(|r| r.hash == hash);
+                debug_assert!(kept.is_some(), "sig:<info hash> not in the query's refs");
+                Box::new(match kept {
+                    Some(r) => r.clone(),
+                    None => SamePayload::new(hash, f.fields, f.visible),
+                })
+            }
             _ => Box::new(EmptyQuery),
         },
     })
@@ -1160,6 +1175,57 @@ pub(crate) struct SamePayload {
     hash_field: Field,
     sig_field: Field,
     visible: Arc<Vec<Q>>,
+    /// The last resolution and the snapshot it was made on, shared by
+    /// every clone: the segment cache's key and the weight of one search
+    /// resolve once, to the same answer.
+    memo: Arc<Mutex<Option<Resolved>>>,
+    /// Resolutions made, for tests.
+    #[cfg(test)]
+    resolves: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+/// A searcher's segments and their deletions: what a resolution depends
+/// on (the segment cache keys segments the same way).
+type Snapshot = Vec<(tantivy::index::SegmentId, u32)>;
+/// A resolution: the snapshot it was made on and the signature found.
+type Resolved = (Snapshot, Option<u64>);
+
+fn snapshot(searcher: &Searcher) -> Snapshot {
+    searcher
+        .segment_readers()
+        .iter()
+        .map(|r| (r.segment_id(), r.num_deleted_docs()))
+        .collect()
+}
+
+/// One [`SamePayload`] per distinct `sig:<info hash>` in `node`, file
+/// clauses included, each checked against the query's visibility clauses
+/// (`visible`). None on an index without the `hash` field, where the
+/// clause compiles to nothing.
+fn payload_refs(node: &Node, f: &Fields, visible: &[Q]) -> Vec<SamePayload> {
+    fn walk(n: &Node, out: &mut Vec<[u8; 20]>) {
+        match n {
+            Node::Sig { sig } => {
+                if let (None, Some(h)) = (hex16(sig), hex20(sig))
+                    && !out.contains(&h)
+                {
+                    out.push(h);
+                }
+            }
+            Node::And { of } | Node::Or { of } => of.iter().for_each(|n| walk(n, out)),
+            Node::Not { of } | Node::File { of } => walk(of, out),
+            _ => {}
+        }
+    }
+    if f.hash == ABSENT {
+        return Vec::new();
+    }
+    let mut hashes = Vec::new();
+    walk(node, &mut hashes);
+    hashes
+        .into_iter()
+        .map(|h| SamePayload::new(h, f, visible))
+        .collect()
 }
 
 /// A clause the search adds for the request's visibility, in the shape
@@ -1182,6 +1248,64 @@ fn visibility_clause(n: &Node) -> bool {
 }
 
 impl SamePayload {
+    fn new(hash: [u8; 20], f: &Fields, visible: &[Q]) -> SamePayload {
+        SamePayload {
+            hash,
+            hash_field: f.hash,
+            sig_field: f.payload_sig,
+            visible: Arc::new(visible.iter().map(|q| q.box_clone()).collect()),
+            memo: Arc::default(),
+            #[cfg(test)]
+            resolves: Arc::default(),
+        }
+    }
+
+    /// [`Self::resolve`] on `searcher`, made once per snapshot: a second
+    /// call on the same segments and deletions reads the first answer.
+    pub(crate) fn resolved(&self, searcher: &Searcher) -> tantivy::Result<Option<u64>> {
+        let at = snapshot(searcher);
+        // Only a cache: a panic in another search leaves it usable.
+        let mut memo = self
+            .memo
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some((seen, sig)) = memo.as_ref()
+            && *seen == at
+        {
+            return Ok(*sig);
+        }
+        #[cfg(test)]
+        self.resolves
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let sig = self.resolve(searcher)?;
+        *memo = Some((at, sig));
+        Ok(sig)
+    }
+
+    /// Resolutions made so far, by this reference and its clones.
+    #[cfg(test)]
+    pub(crate) fn resolves(&self) -> usize {
+        self.resolves.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// The segment cache's key part for this reference on `searcher`:
+    /// which documents of a segment match depends on the segment, its
+    /// deletions and what the reference resolves to, nothing else.
+    pub(crate) fn key_part(&self, searcher: &Searcher) -> tantivy::Result<String> {
+        use std::fmt::Write;
+        let mut part = String::from("@sig");
+        for b in self.hash {
+            let _ = write!(part, "{b:02x}");
+        }
+        match self.resolved(searcher)? {
+            Some(sig) => {
+                let _ = write!(part, "={sig:016x}");
+            }
+            None => part.push_str("=none"),
+        }
+        Ok(part)
+    }
+
     /// The signature of the torrent with this hash in `searcher`'s
     /// snapshot, if it's indexed and its document carries one.
     fn resolve(&self, searcher: &Searcher) -> tantivy::Result<Option<u64>> {
@@ -1221,7 +1345,7 @@ impl Query for SamePayload {
             Term::from_field_bytes(self.hash_field, &self.hash),
             IndexRecordOption::Basic,
         ));
-        let q: Q = match self.resolve(searcher)? {
+        let q: Q = match self.resolved(searcher)? {
             Some(sig) => Box::new(BooleanQuery::new(vec![
                 (Occur::Should, own),
                 (Occur::Should, sig_term(self.sig_field, sig)),

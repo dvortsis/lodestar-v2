@@ -541,6 +541,10 @@ pub struct Compiled {
     /// It has a `/…/` clause, which may stop partway: its per-segment
     /// tops aren't kept in the segment cache (`sorted`).
     pub(crate) regex: bool,
+    /// Its `sig:<info hash>` references, which resolve against the whole
+    /// snapshot searched: the segment cache keys on what each resolves to
+    /// there (`sorted::cache_key`, SEARCH-02).
+    pub(crate) refs: Vec<compile::SamePayload>,
 }
 
 impl std::fmt::Debug for Compiled {
@@ -1593,6 +1597,7 @@ impl SearchIndex {
             utc_offset,
             buckets,
             visible: &[],
+            refs: &[],
             // Only a query with a `/…/` clause reads it.
             trigrams: regexes > 0
                 && self.availability_at("name_trigram", snapshot) == Availability::Ready,
@@ -1607,17 +1612,21 @@ impl SearchIndex {
             query,
             filters,
             boosts,
+            refs,
         } = if regexes > crate::query::MAX_REGEX_CLAUSES {
             compile::Parts {
                 query: Box::new(tantivy::query::EmptyQuery),
                 filters: Vec::new(),
                 boosts: None,
+                refs: Vec::new(),
             }
         } else {
             compile::compile(node, &cx, now)
         };
         // Relative dates resolve against `now`, so they're part of the key,
-        // and file clauses against the file index's generation.
+        // and file clauses against the file index's generation. What a
+        // `sig:<info hash>` reference resolves to depends on the snapshot
+        // searched, so the segment cache adds it there (`refs`, SEARCH-02).
         let mut key = format!("{node:?}");
         if stems {
             key.push_str("@stems");
@@ -1649,6 +1658,7 @@ impl SearchIndex {
             reads_hot: compile::reads_hot(node),
             hot: self.hot.clone(),
             regex: regexes > 0,
+            refs,
         })
     }
 
@@ -1694,6 +1704,7 @@ impl SearchIndex {
             reads_hot: false,
             hot: None,
             regex: false,
+            refs: Vec::new(),
         };
         Ok(self.search(&q, 1)?.hits.first().map(|h| h.id))
     }
