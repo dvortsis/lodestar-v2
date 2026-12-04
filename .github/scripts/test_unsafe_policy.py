@@ -807,6 +807,18 @@ class Tree(unittest.TestCase):
                             got,
                         )
 
+    def test_a_manifest_sets_no_cargo_features(self):
+        for line in ['cargo-features = ["x"]', 'cargo-features = []', '"cargo-features" = ["x"]']:
+            for name in ["crates/a", "fuzz", "."]:
+                for static_only in (False, True):
+                    with self.subTest(line=line, name=name, static_only=static_only):
+                        clean_tree(self.root)
+                        path = self.root / name / "Cargo.toml"
+                        path.write_text(line + "\n" + path.read_text())
+                        rel = "Cargo.toml" if name == "." else f"{name}/Cargo.toml"
+                        got = unsafe_policy.check(self.root, static_only)
+                        self.assertIn(f"{rel}: a manifest sets no cargo-features. " + unsafe_policy.POLICY, got)
+
     def test_build_dependencies_come_from_crates_io(self):
         for spec in [
             '{ path = "../sha2" }',
@@ -1473,6 +1485,7 @@ COVERED = [
     FLAGS, "CARGO_" + "ENCODED_" + FLAGS, "CARGO_" + "HOME", "CARGO_" + "TARGET_DIR",
     "CARGO_" + "PROFILE_DEV_OPT_LEVEL", "CARGO_" + "PROFILE_DEV_DEBUG_ASSERTIONS",
     "RUSTUP_" + "DIST_SERVER", "RUSTUP_" + "TOOLCHAIN", "LD_" + "AUDIT", "LD_" + "PRELOAD", "C" + "C",
+    *("_" * k + "CARGO_" + "TERM_COLOR" for k in (1, 2)), "_CARGO_" + "HOME",
 ]
 # And names it leaves alone.
 KEPT = ["CARGO_" + "TERM_COLOR", "CARGO_" + "BUILD_JOBS", "CARGO_" + "PROFILE_RELEASE_STRIP",
@@ -1500,12 +1513,16 @@ SETTERS = [
     ("tools/b.py", "os.environ['{n}'] += 'x'"),
     ("tools/b.py", 'os.environ["{n}"] = "x"'),
     ("tools/b.py", 'd = {{"{n}": "x"}}'),
+    ("tools/b.cs", 'psi.EnvironmentVariables.Add("{n}", "x");'),
     ("crates/a/src/x.rs", 'Command::new("x").envs([("{n}", "x")]);'),
     ("crates/a/src/x.rs", 'Command::new("x").env("{n}", "x");'),
     (".github/workflows/x.yml", "env:\n  {n}: x"),
     (".github/workflows/x.yml", '  - run: echo "{n}=x" >> $GITHUB_ENV'),
+    (".github/workflows/x.yml", "  - run: {n}=x cargo build"),
+    (".github/workflows/x.yml", "    run: {n}=x cargo build"),
 ]
-TOOLS = ["cc", "c++", "gcc", "g++", "clang", "clang++", "cl", "ld", "lld", "ld.lld", "lld-link",
+TOOLS = ["cc", "c++", "gcc", "g++", "clang", "clang++", "cl", "ld", "lld", "ld.lld", "ld.bfd", "ld.gold", "lld-link",
+         "mold", "as", "collect2", "sh", "bash",
          "link", "rust-lld", "rustc", "rustdoc", "cargo", "rustup", "git", "ar"]
 
 
@@ -1542,16 +1559,33 @@ class EnvForms(unittest.TestCase):
                     self.assertIsNone(self.line(rel, form.format(n=name) + "\n"))
                     self.assertEqual(self.line(rel, form.format(n=name + "_X") + "\n"), 1 + form.count("\n"))
 
-    def test_a_toolchain_version_or_channel_passes_and_nothing_else(self):
+    def test_only_stable_or_a_release_from_the_first_linted_one_is_the_toolchain(self):
         name = "RUSTUP_" + "TOOLCHAIN"
-        for value in ["1.97.1", "1.97", "stable", "beta", "nightly", "nightly-2026-01-01", "1.97.1-x86_64-unknown-linux-gnu"]:
-            with self.subTest(value=value):
-                self.assertIsNone(self.line("tools/Dockerfile", f"ENV {name}={value}\n"))
-        for value in ["x", "/opt/tc", "../tc", "1.97.1/x", "$X"]:
-            with self.subTest(value=value):
-                self.assertEqual(self.line("tools/Dockerfile", f"ENV {name}={value}\n"), 1)
+        major, minor = unsafe_policy.FIRST_LINTS
+        triple = "-x86_64-unknown-linux-gnu"
+        good = ["stable", f"{major}.{minor}", f"{major}.{minor}.0", f"{major}.{minor + 23}", f"{major}.{minor + 23}.1"]
+        bad = [
+            "beta", "nightly", "nightly-2026-01-01", "beta-2026-01-01", "stable" + triple, "nightly" + triple,
+            f"{major}.{minor - 1}", f"{major}.{minor - 1}.9", f"{major}.{minor // 10}", f"{major}.{minor}-x",
+            f"{major}.{minor + 23}.1" + triple, f"{major}.{minor}.0.0", "x", "/opt/tc", "../tc", "1.97.1/x", "$X",
+        ]
+        forms = [
+            ("tools/Dockerfile", "ENV {n}={v}"),
+            ("tools/b.sh", "export {n}={v}"),
+            ("tools/b.sh", "{n}='{v}' cargo build"),
+            (".github/workflows/x.yml", "env:\n  {n}: {v}"),
+            ("tools/b.py", 'os.environ["{n}"] = "{v}"'),
+            ("crates/a/src/x.rs", 'Command::new("x").env("{n}", "{v}");'),
+        ]
+        for rel, form in forms:
+            for value in good:
+                with self.subTest(rel=rel, value=value):
+                    self.assertIsNone(self.line(rel, form.format(n=name, v=value) + "\n"))
+            for value in bad:
+                with self.subTest(rel=rel, value=value):
+                    self.assertEqual(self.line(rel, form.format(n=name, v=value) + "\n"), 1 + form.count("\n"))
 
-    def test_a_target_folder_with_a_dot_step_fails_wherever_it_ends(self):
+    def test_a_target_folder_is_under_tmp_or_target_with_no_dot_steps(self):
         name = "CARGO_" + "TARGET_DIR"
         for root in ["/tmp", "/tmp/a", "target", "target/a"]:
             for step in [".", ".."]:
@@ -1565,7 +1599,7 @@ class EnvForms(unittest.TestCase):
             with self.subTest(value=value):
                 self.assertIsNone(self.line("tools/b.sh", f"{name}={value} cargo build\n"))
 
-    def test_quotes_and_escapes_dont_hide_cargo_or_its_options(self):
+    def test_cargo_command_lines_are_read_as_a_shell_reads_them(self):
         for option in ["--config", "--target-dir"]:
             for form in quote_splits(option):
                 with self.subTest(form=form):
@@ -1576,6 +1610,35 @@ class EnvForms(unittest.TestCase):
         for form in quote_splits("--"):
             with self.subTest(form=form):
                 self.assertEqual(self.line("tools/b.sh", f"cargo rustc {form} -C link-arg=x\n"), 1)
+
+    def test_a_cargo_line_in_a_file_that_runs_keeps_the_toolchain_and_stable_options(self):
+        c = "car" + "go"
+        lines = [f"{c} +x build", f"{c}  +x build", f"{c}.exe +x build", f"{c}-x +x run",
+                 f"{c} build -Zx", f"{c} -Z x build", f"{c} build --release -Zx -- y"]
+        runs = [("tools/b.sh", "{c}"), ("tools/b.ps1", "& {c}"), ("tools/b.py", 'subprocess.run("{c}")'),
+                ("tools/Dockerfile", "RUN {c}"), (".github/workflows/x.yml", "  - run: {c}"),
+                ("tools/x", "#!/bin/sh\n{c}")]
+        for rel, form in runs:
+            for line in lines:
+                text = form.format(c=line) + "\n"
+                with self.subTest(rel=rel, text=text):
+                    self.assertEqual(self.line(rel, text), 1 + form.count("\n"))
+            for ok in [f"{c} build", f"{c} build -- -Zx", f"{c} build --features x+y", f"{c} build -z"]:
+                with self.subTest(rel=rel, ok=ok):
+                    self.assertIsNone(self.line(rel, form.format(c=ok) + "\n"))
+        for rel in ["docs/x.md", "tools/x.txt", "fuzz/README.md"]:
+            for line in lines:
+                with self.subTest(rel=rel, line=line):
+                    self.assertIsNone(self.line(rel, line + "\n"))
+        # The fuzz job's lines pass in ci.yml as they read there, and nowhere else.
+        wf, fuzz = unsafe_policy.CMD_CARGO_FUZZ
+        for line in sorted(fuzz):
+            text = b"      - run: " + line + b"\n"
+            with self.subTest(line=line):
+                self.assertIsNone(self.line(wf, text))
+                self.assertEqual(self.line(".github/workflows/x.yml", text), 1)
+                self.assertEqual(self.line(wf, text.replace(b"build", b"build -Zx").replace(b"run ", b"run -Zx ")), 1)
+                self.assertEqual(self.line(wf, text.replace(b"+nightly", b"+beta")), 1)
 
     def test_a_yaml_value_reads_its_continuation_lines(self):
         for head in ["run:", "- run:", "run: >", "run: >-", "- run: >"]:
@@ -1610,7 +1673,9 @@ class EnvForms(unittest.TestCase):
 
     def test_path_never_takes_the_workspace_or_a_relative_folder(self):
         bad = ["bin", "./bin", "../bin", "$PWD/bin", "${PWD}/bin", "$(pwd)/bin", "`pwd`/bin",
-               "$GITHUB_WORKSPACE/bin", "${GITHUB_WORKSPACE}/bin", "${{ github.workspace }}/bin"]
+               "$GITHUB_WORKSPACE/bin", "${GITHUB_WORKSPACE}/bin", "${{ github.workspace }}/bin",
+               "$(realpath bin)", "$(readlink -f bin)", "$(dirname x)/bin", "$(cd bin && pwd)",
+               "${BASH_SOURCE%/*}/bin", "$(dirname $0)/bin", "${0%/*}/bin"]
         good = ["/usr/local/bin", "$HOME/.cargo/bin", "$MOCK", "~/bin", "${RUNNER_TEMP}/bin"]
         forms = [
             ("tools/b.sh", "PATH={v}:$PATH"),
@@ -1631,7 +1696,7 @@ class EnvForms(unittest.TestCase):
         for empty in [":$PATH", "$PATH:", "/bin::$PATH"]:
             with self.subTest(empty=empty):
                 self.assertEqual(self.line("tools/b.sh", f"PATH={empty}\n", path=True), 1)
-        win_bad = [".\\bin", "bin", "$PSScriptRoot", "%CD%\\bin", "$(Get-Location)\\bin"]
+        win_bad = [".\\bin", "bin", "$PSScriptRoot", "%CD%\\bin", "$(Get-Location)\\bin", "$(Resolve-Path bin)"]
         win_forms = [("tools/b.ps1", n + ' = "{v};$env:Path"') for n in [f"$env:{c}" for c in cases("PATH")]]
         win_forms += [("tools/b.ps1", pieces('"{v}" | Out-File $env:G@ITHUB_P@ATH -Append')), ("tools/b.cmd", pieces("set P@ATH={v};%P@ATH%"))]
         for rel, form in win_forms:
@@ -1644,6 +1709,15 @@ class EnvForms(unittest.TestCase):
         for v in win_bad:
             with self.subTest(cmd=v):
                 self.assertEqual(self.line("tools/b.cmd", pieces(f"set P@ATH=%P@ATH%;{v}\n"), path=True), 1)
+        # A line that writes a resolved folder to GITHUB_PATH.
+        for cmd in ["realpath bin", "readlink -f bin", "dirname x", "cd bin && pwd"]:
+            with self.subTest(cmd=cmd):
+                self.assertEqual(self.line("tools/b.sh", pieces(f'{cmd} >> "$G@ITHUB_P@ATH"\n'), path=True), 1)
+        text = pieces("python3 -c 'import os; print(os.path.abspath(1))' >> $G@ITHUB_P@ATH\n")
+        self.assertEqual(self.line("tools/b.sh", text, path=True), 1)
+        # A GITHUB_PATH line leaves the next line read as before.
+        text = pieces('echo >> "$G@ITHUB_P@ATH"\nPATH=bin:$PATH\n')
+        self.assertEqual(self.line("tools/b.sh", text, path=True), 2)
         # A value PowerShell computes, and a key that only names a path.
         self.assertIsNone(self.line("tools/b.ps1", "$env:PATH = Get-TestPath $Root\n", path=True))
         self.assertIsNone(self.line(".github/workflows/x.yml", "with:\n  path: base\n", path=True))
@@ -1737,9 +1811,16 @@ class Built(unittest.TestCase):
         return {r: unsafe_policy._digest(self.root / r) for r in unsafe_policy.listing(self.root)["all"]}
 
     def built(
-        self, since: float = 0, files: dict | None = None, scripts: list | None = None, build: str = "target"
+        self, since: float = 0, files: dict | None = None, scripts: list | None = None, build: str = "target",
+        dep_info: bool = True,
     ) -> list[str]:
         marker = self.root / "target/marker"
+        for name in (scripts or []) if dep_info else []:
+            # Each build script's dep-info, older than any marker here.
+            if not any((self.root / build).glob(f"**/build/{name}*/**/build_script_build*.d")):
+                dep = f"{build}/debug/build/{name}-ffffffffffffffff/build_script_build-ffffffffffffffff.d"
+                write(self.root, dep, "x:\n")
+                os.utime(self.root / dep, (0, 0))
         files = self.scanned() if files is None else files
         marker_data = {
             "target_directory": str(self.root / "target"),
@@ -1936,6 +2017,35 @@ class Built(unittest.TestCase):
                 os.utime(self.root / dep, (1000, 1000))
                 os.utime(self.root / out, (1000, 1000))
                 self.assertEqual(self.built(since=2000, scripts=["a"]), [])
+                (self.root / out).unlink()
+                (self.root / dep).unlink()
+
+    def test_a_build_script_output_comes_with_its_dep_info(self):
+        for name in unsafe_policy.EXCEPTIONS:
+            self.dep(name.rsplit("/", 1)[1] + "-1", [f"{name}/src/lib.rs"])
+        layouts = [
+            ("target/debug/build/a-0123456789abcdef/output", "target/debug/build/a-fedcba9876543210/build_script_build-fedcba9876543210.d"),
+            ("target/debug/build/a/0123456789abcdef/run/stdout", "target/debug/build/a/fedcba9876543210/out/build_script_build.d"),
+        ]
+        missing = f"a: has a build script output but no build script dep-info under {self.root / 'target'}. "
+        for out, dep in layouts:
+            with self.subTest(out=out):
+                write(self.root, out, "cargo:rerun-if-changed=build.rs\n")
+                self.assertEqual(self.built(scripts=["a"], dep_info=False), [missing + unsafe_policy.POLICY])
+                for wrong in [
+                    "target/debug/build/a/fedcba9876543210/run/build_script_build.d",
+                    "target/debug/build/a/fedcba987654321/out/build_script_build.d",
+                    "target/debug/build/a-fedcba987654321/build_script_build.d",
+                    "target/debug/build/dep-fedcba9876543210/build_script_build.d",
+                ]:
+                    # A dep-info anywhere else doesn't count.
+                    write(self.root, wrong, "x:\n")
+                    self.assertEqual(self.built(scripts=["a"], dep_info=False), [missing + unsafe_policy.POLICY])
+                    (self.root / wrong).unlink()
+                write(self.root, dep, "x:\n")
+                os.utime(self.root / dep, (0, 0))
+                self.assertEqual(self.built(scripts=["a"], dep_info=False), [])
+                self.assertEqual(self.built(scripts=[], dep_info=False), [])
                 (self.root / out).unlink()
                 (self.root / dep).unlink()
 

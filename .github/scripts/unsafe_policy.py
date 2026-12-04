@@ -20,7 +20,7 @@ The workspace forbids `unsafe` (`[workspace.lints.rust] unsafe_code =
   `crate-type` included),
   a target whose source isn't a checked `.rs` file, or a package or
   target on an edition before 2021;
-- a manifest has a `[project]` table, or patches or replaces
+- a manifest has a `[project]` table or sets `cargo-features`, or patches or replaces
   dependencies; a lock file names a source other than crates.io, or
   gives a package BUILD_DEPENDENCIES names any source but crates.io; the
   repo holds anything under a folder named `target` (any letter case),
@@ -55,8 +55,9 @@ The workspace forbids `unsafe` (`[workspace.lints.rust] unsafe_code =
 - a file (but the docs/ files DOCS_DATA covers) sets an environment
   variable ENV_NAMES lists (or MSVC's LINK or CL, where it sets one),
   but for the settings ALLOWED_SETTING matches, or passes cargo a
-  config, a target folder or rustc flags a config's rustflags couldn't
-  (`_env_line`); or puts the workspace, the working folder or a relative
+  config, a target folder or rustc flags a config's rustflags couldn't,
+  or, in a file that runs, picks cargo's toolchain or unstable options
+  on its command line (`_env_line`); or puts the workspace, the working folder or a relative
   folder on PATH or in GITHUB_PATH (`_path_line`);
 - a script, or a file under `.github/`, is UTF-16 or UTF-32; a file is
   named after a toolchain tool (TOOL_NAMED); or a file is compiled code
@@ -206,7 +207,7 @@ BUILD_ENV = re.compile(r"LODESTAR_BUILD_[A-Z0-9_]+")
 # checked, and the settings ALLOWED_SETTING matches pass.
 ENV_CARGO_OK = r"TERM_COLOR|BUILD_JOBS|PROFILE_(?:DEV|TEST|RELEASE)_DEBUG|PROFILE_RELEASE_STRIP"
 ENV_NAMES = (
-    r"CARGO_(?!(?:" + ENV_CARGO_OK + r")(?![A-Za-z0-9_]))[A-Za-z0-9_]+|RUSTUP_[A-Za-z0-9_]+"
+    r"_+CARGO_[A-Za-z0-9_]+|CARGO_(?!(?:" + ENV_CARGO_OK + r")(?![A-Za-z0-9_]))[A-Za-z0-9_]+|RUSTUP_[A-Za-z0-9_]+"
     r"|RUSTFLAGS|RUSTDOCFLAGS|RUSTC|RUSTDOC|RUSTC_LINKER|RUSTC_WRAPPER|RUSTC_WORKSPACE_WRAPPER"
     r"|RUSTC_BOOTSTRAP|COMPILER_PATH|LIBRARY_PATH|LD_PRELOAD|LD_AUDIT"
     r"|(?:TARGET_|HOST_)?(?:CC|CXX|AR|CFLAGS|CXXFLAGS|ARFLAGS|LDFLAGS|CPPFLAGS)(?:_[a-z0-9_.-]+)?"
@@ -218,7 +219,7 @@ _NAME = rb"[\"']?(?:" + ENV_NAMES.encode() + rb")[\"']?(?![A-Za-z0-9_])"
 _QNAME = rb"[\"'](?:" + ENV_NAMES.encode() + rb")[\"']"
 _PSITEM = rb"(?<![A-Za-z0-9_])(?:Set-Item|New-Item|Set-Content|Add-Content|si|ni)\s[^\n]*env:[\\/]?"
 ENV_CALL = re.compile(
-    rb"(?<![A-Za-z0-9_])(?:env|set_var|insert|putenv|setdefault|SetEnvironmentVariable)\s*\(\s*"
+    rb"(?<![A-Za-z0-9_])(?:env|set_var|insert|putenv|setdefault|SetEnvironmentVariable|Add)\s*\(\s*"
     + _QNAME + rb"\s*,"
     rb"|(?<![A-Za-z0-9_])envs\s*\([^\n]*?" + _QNAME +
     rb"|\[\s*" + _QNAME + rb"\s*\]\s*\+?=(?![=>])"
@@ -238,11 +239,12 @@ _SETTER = (
     rb"(?:[ \t]+[A-Za-z_][A-Za-z0-9_]*" + _VALUE + rb")*?[ \t]+"
 )
 ENV_EXPORT = re.compile(_SETTER + _NAME, re.I)
-# A shell's assignment at the start of a command, `env`'s included, in
-# any letter case: `NAME=v cmd`, `A=1 NAME=v cmd`, `env -i NAME=v cmd`.
-# Files a shell runs are held to it (SHELL_EXT, a Dockerfile, `#!`).
+# A shell's assignment at the start of a command (a YAML `run:` value's
+# included), in any letter case. Files a shell runs are held to it
+# (SHELL_EXT, a Dockerfile, `#!`).
 ENV_PREFIX = re.compile(
-    rb"(?:^|[;&|(`{]|\$\(|(?<![A-Za-z0-9_])(?:env|RUN|then|do|else|exec|time|nohup)(?![A-Za-z0-9_-]))"
+    rb"(?:^|[;&|(`{]|\$\(|(?<![A-Za-z0-9_])(?:env|RUN|then|do|else|exec|time|nohup)(?![A-Za-z0-9_-])"
+    rb"|^[ \t]*(?:-[ \t]+)?run:)"
     rb"(?:[ \t]+-[A-Za-z-]+)*[ \t]*(?:[A-Za-z_][A-Za-z0-9_]*" + _VALUE + rb"[ \t]+)*"
     rb"(?:" + ENV_NAMES.encode() + rb")\+?=",
     re.I | re.M,
@@ -265,9 +267,10 @@ ENV_MSVC = re.compile(
 )
 ENV_MSVC_KEY = re.compile(rb"(?:^[ \t-]*|[{,][ \t]*)" + _MSVC + rb"\s*:", re.M)
 ENV_MSVC_WORD = re.compile(rb"(?<![A-Za-z0-9_])(?:LINK|CL|_LINK_|_CL_)\s*=")
-# Settings that pass: incremental builds turned off, and a target folder
+# Settings that pass: incremental builds turned off, a target folder
 # under /tmp or under the repo's own target folder (which holds nothing,
-# check_manifests). `_env_line` blanks them before it looks.
+# check_manifests), and a toolchain `_channel_ok` takes. `_env_line`
+# blanks them before it looks.
 _INCREMENTAL = rb"CARGO_INCREMENTAL|CARGO_BUILD_INCREMENTAL|CARGO_PROFILE_[A-Za-z0-9_]+_INCREMENTAL"
 _STEP = rb"/(?!\.\.?(?![A-Za-z0-9._-]))[A-Za-z0-9._-]+"
 _TMP = rb"/tmp(?:" + _STEP + rb")+"
@@ -277,8 +280,7 @@ ALLOWED_SETTING = re.compile(
     rb"|CARGO_TARGET_DIR[\"']?[ \t]*(?:\][ \t]*)?[:=,][ \t]*"
     rb"(?:[\"']?(?:" + _TMP + rb"|(?:\./)?target(?:" + _STEP + rb")*)[\"']?"
     rb"|str\(repo[ \t]*/[ \t]*\"target\"[ \t]*/[ \t]*\"[a-z0-9-]+\"\))"
-    rb"|RUSTUP_TOOLCHAIN[\"']?[ \t]*(?:\][ \t]*)?[:=,][ \t]*[\"']?"
-    rb"(?:stable|beta|nightly|[0-9]+\.[0-9]+(?:\.[0-9]+)?)(?:-[A-Za-z0-9_.]+)*[\"']?"
+    rb"|RUSTUP_TOOLCHAIN[\"']?[ \t]*(?:\][ \t]*)?[:=,][ \t]*[\"']?(?P<channel>[A-Za-z0-9._-]+)[\"']?"
     rb")(?=[\s,;)}\]#]|$)",
     re.M,
 )
@@ -314,6 +316,17 @@ ENV_KEY = re.compile(rb"(?:^[ \t-]*|[{,][ \t]*)" + _NAME + rb"\s*:", re.I | re.M
 # taken out of each word first, as a shell would.
 CMD_CARGO = re.compile(rb"(?<![A-Za-z0-9_])cargo(?![A-Za-z0-9_])(?:-[A-Za-z0-9_-]+)?(?:\.exe)?[\"']?\s[^\n]*", re.I)
 CMD_CARGO_CONFIG = re.compile(rb"\s(?:--config(?![A-Za-z0-9_-])|--target-dir(?![A-Za-z0-9_-])|-Z\s*config)", re.I)
+# A cargo command line that picks its own toolchain or turns on unstable
+# options, in a file that runs. The fuzz job's two lines in ci.yml, as
+# they read there, pass (cargo-fuzz needs a nightly toolchain).
+CMD_CARGO_CHANNEL = re.compile(rb"^[^\s]+\s+\+|\s-Z")
+CMD_CARGO_FUZZ = (
+    ".github/workflows/ci.yml",
+    frozenset({
+        b"cargo +nightly fuzz build --target x86_64-unknown-linux-gnu",
+        b"cargo +nightly fuzz run --target x86_64-unknown-linux-gnu $t ${corpus[@]} -- -max_total_time=60; then",
+    }),
+)
 CMD_CARGO_PASS = re.compile(rb"(?<![A-Za-z0-9_-])(?:rustc|rustdoc)(?![A-Za-z0-9_-])[^\n]*?\s--(?:\s+([^\n]*)|$)", re.I)
 # A line that writes to GITHUB_ENV or GITHUB_PATH and names a variable
 # ENV_NAMES lists, in any letter case.
@@ -1062,6 +1075,8 @@ def check_manifests(root: Path, crates: set[str], lints: dict, listed: dict) -> 
             )
         if "project" in manifest:
             findings.append(f"{rel}: a manifest names its package in [package], not [project]. " + POLICY)
+        if "cargo-features" in manifest:
+            findings.append(f"{rel}: a manifest sets no cargo-features. " + POLICY)
         if {"patch", "replace"} & set(manifest):
             findings.append(f"{rel}: a manifest can't patch or replace dependencies. " + POLICY)
         if folder == FUZZ and manifest.get("workspace", {}) != {}:
@@ -1109,8 +1124,8 @@ COMPILED_MAGIC = (
 # A file named as a toolchain tool, in any letter case, bare or as a
 # Windows or PowerShell script or executable.
 TOOL_NAMED = re.compile(
-    r"(?:cc|c\+\+|gcc|g\+\+|clang|clang\+\+|cl|ld|lld|ld\.lld|lld-link|link|rust-lld|rustc"
-    r"|rustdoc|cargo|rustup|git|ar)(?:\.(?:exe|cmd|bat|ps1|com))?",
+    r"(?:cc|c\+\+|gcc|g\+\+|clang|clang\+\+|cl|ld|lld|ld\.lld|ld\.bfd|ld\.gold|lld-link|link|mold"
+    r"|rust-lld|rustc|rustdoc|cargo|rustup|git|ar|as|collect2|sh|bash)(?:\.(?:exe|cmd|bat|ps1|com))?",
     re.I,
 )
 
@@ -1515,12 +1530,21 @@ def _yaml_join(data: bytes) -> bytes:
 YAML_HEAD = re.compile(rb"^([ \t]*)((?:-[ \t]+)*)((?:\"[^\"\n]*\"|'[^'\n]*'|[^\s#\"'][^:#\n]*?)[ \t]*:(?:[ \t]+|$))?(.*?)\r?$")
 
 
+def _blank_allowed(m: re.Match) -> bytes:
+    """An ALLOWED_SETTING match as spaces, but a toolchain setting whose
+    channel `_channel_ok` refuses, kept."""
+    channel = m.group("channel")
+    if channel is not None and not _channel_ok(channel.decode("latin-1")):
+        return m.group(0)
+    return b" " * len(m.group(0))
+
+
 def _env_line(rel: str, data: bytes) -> int | None:
     """The first line of `data` that sets a variable ENV_NAMES lists or
     passes cargo a config, a target folder or rustc flags (the forms
     above), or None. A UTF-16 or UTF-32 file is read as UTF-8 first."""
     data = _narrow(data)
-    data = ALLOWED_SETTING.sub(lambda m: b" " * len(m.group(0)), data)
+    data = ALLOWED_SETTING.sub(_blank_allowed, data)
     low = rel.lower()
     yaml = low.endswith((".yml", ".yaml"))
     hits = [m.start() for m in ENV_CALL.finditer(data)]
@@ -1544,6 +1568,7 @@ def _env_line(rel: str, data: bytes) -> int | None:
         joined = _yaml_join(data) if yaml else data
         # Lines joined where a shell continues them (`\` or PowerShell's `).
         joined = re.sub(rb"[\\`][ \t]*\r?\n", lambda m: b" " * len(m.group(0)), joined)
+        runs = rel.startswith(".github/") or low.endswith(SCRIPT_EXT) or _shell(low, data)
         offset = 0
         for line in joined.split(b"\n"):
             if GITHUB_FILE.search(line) and (ENV_WORD.search(line) or ENV_MSVC_WORD.search(line)):
@@ -1553,7 +1578,9 @@ def _env_line(rel: str, data: bytes) -> int | None:
             for cargo in CMD_CARGO.finditer(words):
                 args = cargo.group(0)
                 passed = CMD_CARGO_PASS.search(args)
-                if CMD_CARGO_CONFIG.search(re.split(rb"\s--(?:\s|$)", args)[0]) or (
+                own = re.split(rb"\s--(?:\s|$)", args)[0]
+                fuzz = rel == CMD_CARGO_FUZZ[0] and args.rstrip() in CMD_CARGO_FUZZ[1]
+                if CMD_CARGO_CONFIG.search(own) or (runs and not fuzz and CMD_CARGO_CHANNEL.search(own)) or (
                     passed and passed.group(1) is not None and not _flags_ok(passed.group(1).decode("latin-1").strip())
                 ):
                     hits.append(offset)
@@ -1587,7 +1614,8 @@ PATH_WRITER = re.compile(rb">|(?<![A-Za-z0-9_-])(?:Out-File|Add-Content|Set-Cont
 # A value that names the workspace or the working folder.
 PATH_HERE = re.compile(
     rb"GITHUB_WORKSPACE|github\.workspace|\$\{?PWD\b|env:PWD\b|\$\(\s*pwd\s*\)|`\s*pwd\s*`|%CD%"
-    rb"|Get-Location|\$PSScriptRoot|getcwd|process\.cwd|Path\.cwd",
+    rb"|Get-Location|\$PSScriptRoot|getcwd|process\.cwd|Path\.cwd|realpath|readlink|abspath"
+    rb"|Resolve-Path|dirname|BASH_SOURCE|\$\{?0(?![0-9])|&&\s*pwd\b",
     re.I,
 )
 # A PATH value: quoted, or a shell word.
@@ -1649,8 +1677,7 @@ def _path_line(rel: str, data: bytes) -> int | None:
                     bad = True
             echo = re.search(rb"(?<![A-Za-z0-9_-])(?:echo|printf)((?:[ \t]+[^\s>|;&]+)*)", line)
             if echo:
-                words = [w for w in echo.group(1).split() if not w.startswith(b"-")]
-                for w in words:
+                for w in (w for w in echo.group(1).split() if not w.startswith(b"-")):
                     w = w.strip(b"\"'")
                     if not PATH_ROOTED.match(w or b"."):
                         bad = True
@@ -2001,25 +2028,29 @@ def _build_outputs(build: Path, packages: set[str], scripts: set[str], since: fl
     """Each workspace build script's saved output, whatever its age, holds
     only BUILD_DIRECTIVES among its `cargo:` lines, with `rustc-env`
     setting only names BUILD_ENV matches, and can be read; each package in
-    `scripts` (those with a build script) has at least one, and one newer
-    than `since` when its build script's dep-info is newer (cargo runs a
-    build script it has just built). Cargo keeps the output at
+    `scripts` (those with a build script) has at least one and its build
+    script's dep-info, and an output newer than `since` when that dep-info
+    is newer (cargo runs a build script it has just built). Cargo keeps the output at
     `build/<package>-<hash>/output` or, in its newer layout, at
     `build/<package>/<hash>/run/stdout`, and the build script's dep-info
     at `build/<package>-<hash>/build_script_build-<hash>.d` or
     `build/<package>/<hash>/out/build_script_build.d`, under any profile
     or target in the build directory."""
     findings = []
-    seen, fresh, rebuilt = set(), set(), set()
+    seen, fresh, rebuilt, built = set(), set(), set(), set()
     outputs = []
     for top in ("*", "*/*"):
         for dep in build.glob(f"{top}/build/*/build_script_build*.d"):
             m = re.fullmatch(r"(.+)-[0-9a-f]{16}", dep.parent.name)
-            if m and _mtime(dep) >= since:
-                rebuilt.add(m[1])
+            if m:
+                built.add(m[1])
+                if _mtime(dep) >= since:
+                    rebuilt.add(m[1])
         for dep in build.glob(f"{top}/build/*/*/out/build_script_build*.d"):
-            if re.fullmatch(r"[0-9a-f]{16}", dep.parent.parent.name) and _mtime(dep) >= since:
-                rebuilt.add(dep.parent.parent.parent.name)
+            if re.fullmatch(r"[0-9a-f]{16}", dep.parent.parent.name):
+                built.add(dep.parent.parent.parent.name)
+                if _mtime(dep) >= since:
+                    rebuilt.add(dep.parent.parent.parent.name)
         for out in build.glob(f"{top}/build/*/output"):
             m = re.fullmatch(r"(.+)-[0-9a-f]{16}", out.parent.name)
             outputs.append((out, m[1] if m else None))
@@ -2055,6 +2086,8 @@ def _build_outputs(build: Path, packages: set[str], scripts: set[str], since: fl
                 break
     for name in sorted(scripts - seen):
         findings.append(f"{name}: has a build script but left no output under {build}. " + POLICY)
+    for name in sorted((seen & scripts) - built):
+        findings.append(f"{name}: has a build script output but no build script dep-info under {build}. " + POLICY)
     for name in sorted((rebuilt & scripts & seen) - fresh):
         findings.append(
             f"{name}: its build script was built after the check before the build, and left no "
