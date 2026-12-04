@@ -11357,7 +11357,7 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-04T20:35Z",
+    "updated": "2026-12-04T20:20Z",
     "items": [
       {
         "slot": 1,
@@ -11373,7 +11373,7 @@
         "slice": "X-logscrub-fix-3",
         "role": "build",
         "agent": "claude",
-        "doing": "LOGSCRUB-07 fix (important, log redaction; detail held): fixes done locally; push waits on the owner",
+        "doing": "#1288 X-logscrub-fix-3 open (owner allowed the push, §2.103); runner fresh review running",
         "session": "session_01MMjhnBJYSUyjcyWSQrPYwS",
         "since": "2026-12-04T13:59Z"
       },
