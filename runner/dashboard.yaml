@@ -1076,7 +1076,6 @@ placement:
   - X-sec-S4-09-c
   - X-sec-cr-wire
   - X-sec-cr-wire-b
-  - X-parse-pool-plugins
   - X-sec-cr-sources
   - X-sec-cr-api
   - X-sec-cr-cmp06
@@ -1095,7 +1094,9 @@ placement:
   - X-crfix-api-insights
   - X-crfix-integrations
   - X-crfix-companions
-  - X-crfix-companions-3
+  - X-crfix-companions-r2
+  - X-crfix-companions-r3
+  - X-companions-followups
   - X-crfix-update
   - X-crfix-platform
   - X-crfix-cluster03
