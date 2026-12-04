@@ -201,6 +201,9 @@ pub enum Point {
     /// After the snapshot is renamed over the store, before the journal
     /// goes.
     Restored,
+    /// Before the search index is renamed aside on a rollback that
+    /// restored the store.
+    IndexAside,
 }
 
 /// The system side.
@@ -753,7 +756,7 @@ fn rolling_back(sys: &dyn Sys, bin: &Bin, db: &Path, mut j: Journal) -> Start {
         }
         // Until the index is aside, neither version opens it over the
         // restored store: the next start tries again.
-        if index_aside(db).is_err() {
+        if index_aside(sys, db).is_err() {
             log_event!(UPDATE_INSTALL_FAILED, error = "index_not_moved");
             return Start::Refuse;
         }
@@ -1021,13 +1024,14 @@ fn restore_store(sys: &dyn Sys, db: &Path, snap: &Snapshot) -> io::Result<()> {
 /// `lodestar rollback` does. Done already when it's gone. A link in its
 /// place is renamed itself, never followed (this runs as the user, as
 /// the rest of the portable build's steps).
-fn index_aside(db: &Path) -> io::Result<()> {
+fn index_aside(sys: &dyn Sys, db: &Path) -> io::Result<()> {
     let root = db.with_file_name(layout::INDEX);
     match std::fs::symlink_metadata(&root) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
         Err(e) => return Err(e),
         Ok(_) => {}
     }
+    sys.fault(Point::IndexAside)?;
     let now = u64::try_from(crate::cli::util::unix_now()).unwrap_or(0);
     layout::rename_retrying(
         &root,
@@ -1974,6 +1978,35 @@ mod tests {
                 assert!(f.data().join("index").join("v2-t1").is_dir());
             }
         }
+    }
+
+    /// An index that can't be moved aside refuses the start with the store
+    /// already restored and the journal kept; the next start finds the
+    /// snapshot gone and the store restored, which counts as done, moves
+    /// the index aside once and clears the journal.
+    #[test]
+    fn an_index_that_cant_be_moved_aside_refuses_until_it_is() {
+        let f = Fake::new();
+        std::fs::create_dir_all(f.data().join("index").join("v1-t1")).unwrap();
+        f.install().unwrap();
+        f.run_as("0.5.5");
+        at_start(&f, &f.data(), &f.db());
+        f.migrate();
+        assert!(failed(&f, &f.data(), "/healthz"));
+        f.run_as("0.5.4");
+        f.fault.set(Some(Point::IndexAside));
+        assert_eq!(at_start(&f, &f.data(), &f.db()), Start::Refuse);
+        assert_eq!(label(&f.db()), "store at v4", "the store is restored");
+        assert!(f.journal().is_some(), "the journal stays");
+        assert!(f.data().join("index").join("v1-t1").is_dir());
+        assert!(asides(&f).is_empty());
+
+        f.fault.set(None);
+        assert_eq!(at_start(&f, &f.data(), &f.db()), Start::Normal);
+        assert_eq!(label(&f.db()), "store at v4");
+        assert!(!f.data().join("index").exists());
+        assert_eq!(asides(&f).len(), 1, "{:?}", asides(&f));
+        assert!(f.journal().is_none(), "the journal is cleared");
     }
 
     /// The failed version migrated twice: `pre-v5` (a v4 store) is the one

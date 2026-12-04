@@ -864,11 +864,17 @@ impl Pin {
     /// Renames the folder `from` in this folder to `to`, also in this
     /// folder; `NotFound` when `from` isn't there. On Windows it's opened
     /// beneath the pin's handle, as itself, with `DELETE` access, and
-    /// renamed by that handle (retried as [`rename_retrying`] is): no path
-    /// is resolved, and a link or junction under `from` is refused rather
-    /// than renamed or followed. An existing `to` is never replaced. On
-    /// Unix it's a rename by name, refused for anything but a real folder
-    /// (a link is never renamed in its place).
+    /// renamed by that handle, the open and the rename each retried as
+    /// [`rename_retrying`] is: no path is resolved, and a link or junction
+    /// under `from` is refused rather than renamed or followed. On Unix
+    /// it's a rename by name, refused for anything but a real folder (a
+    /// link is never renamed in its place). Either way, anything but a
+    /// folder of its own under `from` is refused with
+    /// [`io::ErrorKind::InvalidData`] ([`not_a_folder`]). `to` is refused
+    /// with `AlreadyExists` when it's there before the rename; the rename
+    /// itself would replace an entry that appears in between (Windows'
+    /// rename by handle replaces), which can only be one written there in
+    /// that moment by whoever can already write this folder.
     pub fn rename_dir(&self, from: &str, to: &str) -> io::Result<()> {
         #[cfg(windows)]
         {
@@ -879,19 +885,39 @@ impl Pin {
                     format!("{} already exists", self.path.join(to).display()),
                 ));
             }
-            let dir =
-                lodestar_winfs::open_deletable(&self.file, from, &lodestar_winfs::Beneath::dir())
-                    .map_err(|e| match e.kind() {
-                    io::ErrorKind::NotFound => e,
-                    kind => io::Error::new(
-                        kind,
+            let shown = self.path.join(from);
+            // Each is retried as `rename_retrying` is: `retry` tells a
+            // sharing conflict or a denied access by its OS code, so the
+            // open's error is worded only once it's final.
+            let mut opened = None;
+            retry(win::sharing_conflict, || {
+                opened = Some(lodestar_winfs::open_deletable(
+                    &self.file,
+                    from,
+                    &lodestar_winfs::Beneath::dir(),
+                )?);
+                Ok(())
+            })
+            .map_err(|e| match e.kind() {
+                io::ErrorKind::NotFound => e,
+                // The open refuses a reparse point (`Links::Refuse`) with
+                // `InvalidData`, and a file with `ERROR_DIRECTORY` (267).
+                _ if matches!(
+                    e.kind(),
+                    io::ErrorKind::InvalidData | io::ErrorKind::NotADirectory
+                ) || e.raw_os_error() == Some(267) =>
+                {
+                    io::Error::new(
+                        io::ErrorKind::InvalidData,
                         format!(
-                            "{}: can't be opened as a folder of its own (a link or junction \
-                             isn't accepted): {e}",
-                            self.path.join(from).display()
+                            "{} isn't a folder of its own (a link or junction isn't accepted): {e}",
+                            shown.display()
                         ),
-                    ),
-                })?;
+                    )
+                }
+                kind => io::Error::new(kind, format!("{} can't be opened: {e}", shown.display())),
+            })?;
+            let dir = opened.ok_or_else(|| io::Error::other("no folder opened"))?;
             retry(win::sharing_conflict, || {
                 lodestar_winfs::rename(&dir, &self.file, to)
             })
@@ -1012,6 +1038,13 @@ pub fn index_aside(root_name: &str, secs: u64) -> String {
         "{root_name}.before-rollback-{}",
         crate::cli::util::file_stamp(secs)
     )
+}
+
+/// Whether [`Pin::rename_dir`] refused its `from` for not being a folder
+/// of its own (a link, a junction, a file): a fault in the data folder no
+/// retry mends, unlike a sharing violation or a denied access.
+pub fn not_a_folder(e: &io::Error) -> bool {
+    e.kind() == io::ErrorKind::InvalidData
 }
 
 /// Renames `from` to `to`. On Windows a rename refused with a sharing
@@ -1166,9 +1199,16 @@ mod tests {
 
         let elsewhere = tempfile::tempdir().unwrap();
         std::os::unix::fs::symlink(elsewhere.path(), data.path().join("index")).unwrap();
-        assert!(pin.rename_dir("index", "index.linked").is_err());
+        let e = pin.rename_dir("index", "index.linked").unwrap_err();
+        assert!(not_a_folder(&e), "{e}");
         assert!(!data.path().join("index.linked").exists());
         assert!(elsewhere.path().is_dir());
+        fs::remove_file(data.path().join("index")).unwrap();
+
+        fs::write(data.path().join("index"), b"x").unwrap();
+        let e = pin.rename_dir("index", "index.file").unwrap_err();
+        assert!(not_a_folder(&e), "{e}");
+        assert!(!data.path().join("index.file").exists());
     }
 
     #[test]
@@ -1375,10 +1415,18 @@ mod windows_tests {
         let elsewhere = tempfile::tempdir().unwrap();
         fs::create_dir(elsewhere.path().join("v9-t9")).unwrap();
         junction(&data.path().join("index"), elsewhere.path());
-        assert!(pin.rename_dir("index", "index.linked").is_err());
+        let e = pin.rename_dir("index", "index.linked").unwrap_err();
+        assert!(not_a_folder(&e), "{e}");
         assert!(!data.path().join("index.linked").exists());
         assert!(fs::symlink_metadata(data.path().join("index")).is_ok());
         assert!(elsewhere.path().join("v9-t9").is_dir());
+        fs::remove_dir(data.path().join("index")).unwrap();
+
+        // A file isn't a folder of its own either.
+        fs::write(data.path().join("index"), b"x").unwrap();
+        let e = pin.rename_dir("index", "index.file").unwrap_err();
+        assert!(not_a_folder(&e), "{e}");
+        assert!(!data.path().join("index.file").exists());
     }
 
     #[test]

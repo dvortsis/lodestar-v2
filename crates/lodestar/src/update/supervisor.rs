@@ -174,7 +174,9 @@ struct Supervisor {
 }
 
 /// What this process has charged one probation (a version and its kind):
-/// the larger of this and `pending` counts (UPDATE-04).
+/// the larger of this and `pending` counts (UPDATE-04). It lasts as long
+/// as that probation: it's cleared when the probation passes, when its
+/// rollback begins and when a switch writes a fresh `pending`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Charged {
     version: String,
@@ -330,6 +332,8 @@ impl Supervisor {
         signals: &mut Signals,
         notices: &mut Vec<String>,
     ) -> Option<ExitCode> {
+        // The probation this process charged ends with its rollback.
+        self.charged = None;
         let ctx = self.ctx();
         let now = crate::unix_now().max(0) as u64;
         let job = r.clone();
@@ -1078,7 +1082,7 @@ impl Supervisor {
     /// is from [`overlay::compared_from`]: a running overlay whose signer
     /// is revoked is compared from the image when the store is at a schema
     /// this build opens, and the image is then what a rollback returns to.
-    fn switch(&self, running: &Version, to: &Version, notices: &mut Vec<String>) {
+    fn switch(&mut self, running: &Version, to: &Version, notices: &mut Vec<String>) {
         let revoked = *running != self.image
             && overlay::verify(&self.bin, running)
                 .is_ok_and(|v| overlay::signer_revoked(&self.bin, &v.overlay));
@@ -1138,6 +1142,8 @@ impl Supervisor {
             notices.push("pending_unwritable".into());
             return;
         }
+        // A fresh probation: nothing this process charged carries over.
+        self.charged = None;
         let active = Active {
             version: to.to_string(),
             previous,

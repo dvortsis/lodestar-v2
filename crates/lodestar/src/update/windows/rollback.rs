@@ -881,6 +881,10 @@ enum Stop {
     Retry(String),
     /// Final: nothing more is tried.
     Halt(String),
+    /// Final, after the store was restored: the search index beside it
+    /// isn't a folder of its own (a link or junction), so it's left where
+    /// it is (its recovery text says to move it).
+    Index(String),
     /// Final too: the journal couldn't be saved, so the rollback stops
     /// where it is (its recovery text says so, not what the step was).
     Journal(String),
@@ -924,6 +928,10 @@ fn roll_back(ctx: &Context, sys: &dyn System, mut j: Journal) -> Outcome {
             let done = done_of(&j);
             halt(ctx, sys, j, done, why, Cause::Step)
         }
+        Err(Stop::Index(why)) => {
+            let done = done_of(&j);
+            halt(ctx, sys, j, done, why, Cause::Index)
+        }
         Err(Stop::Journal(why)) => {
             let done = done_of(&j);
             halt(ctx, sys, j, done, why, Cause::Journal)
@@ -945,6 +953,9 @@ pub enum Cause {
     Step,
     /// The journal couldn't be saved after a step.
     Journal,
+    /// The store was restored, but the search index beside it couldn't be
+    /// moved aside (a link or junction in its place).
+    Index,
 }
 
 /// A final stop. Neither version starts once the service was stopped
@@ -992,7 +1003,10 @@ fn halt(
 
 /// What the store holds after a halt at `done`.
 fn store_state(j: &Journal, done: u8, cause: Cause) -> &'static str {
-    if cause == Cause::Journal {
+    if cause == Cause::Index {
+        "The store was restored, but the search index beside it couldn't be moved aside, so \
+         it still holds torrents the restored store doesn't."
+    } else if cause == Cause::Journal {
         if done < 3 {
             "The rollback's journal couldn't be saved, so it stopped there; the store may be \
              half restored."
@@ -1057,16 +1071,34 @@ pub fn recovery_event(j: &Journal, done: u8, cause: Cause) -> String {
         "{opening} stopped after step {done} of 5. The Lodestar service is stopped and disabled, so neither version opens \
          the store. {store} {marker} stays until the rollback finishes, so every store opener \
          refuses while it exists. To recover, an administrator: 1. reads {journal} (it has the \
-         reason) and the msiexec logs beside it; 2. installs the {from} MSI by hand (the service \
+         reason) and the msiexec logs beside it; {index}{install}. installs the {from} MSI by hand (the service \
          it starts stays idle while the marker exists, so the install completes), or restores \
-         a backup of Lodestar's data folder; 3. once the store is one the installed version \
+         a backup of Lodestar's data folder; {last}. once the store is one the installed version \
          reads, deletes {marker} and {journal}, then runs: sc config Lodestar start= \
          delayed-auto, and: sc start Lodestar. Installing a version other than {from} or {to} \
          clears both files at the next restart (the helper's run at boot). Neither file starts \
          anything.",
         store = store_state(j, done, cause),
         opening = opening(j, &to, &from),
+        index = index_step(cause, "the index folder in Lodestar's data folder"),
+        install = if cause == Cause::Index { 3 } else { 2 },
+        last = if cause == Cause::Index { 4 } else { 3 },
     )
+}
+
+/// After an index halt, the step that clears the way for a rebuild:
+/// `index` moved or deleted (a link removed itself), so the next start
+/// rebuilds the index from the restored store. Empty for any other halt.
+fn index_step(cause: Cause, index: &str) -> String {
+    if cause == Cause::Index {
+        format!(
+            "2. moves {index} out of the data folder or deletes it (if it's a link or \
+             junction, removes the link itself, not what it points to), so the index is \
+             rebuilt from the restored store; "
+        )
+    } else {
+        String::new()
+    }
 }
 
 /// What an administrator does after a halt: which step stopped, and how
@@ -1093,9 +1125,9 @@ pub fn recovery(ctx: &Context, j: &Journal, done: u8, why: &str, cause: Cause) -
     format!(
         "{opening} stopped after step {done} of 5: {why}. The Lodestar service is stopped and disabled, so neither version \
          opens the store. {store} To recover, an administrator: 1. reads {journal} and the \
-         msiexec logs beside it; 2. installs the {from} MSI by hand (the service it starts stays idle \
+         msiexec logs beside it; {index}{install}. installs the {from} MSI by hand (the service it starts stays idle \
          while the marker exists, so the install completes), or restores a backup of \
-         {data}; 3. once the store is one the installed version reads, deletes {marker} and \
+         {data}; {last}. once the store is one the installed version reads, deletes {marker} and \
          {journal}, then runs: sc config Lodestar start= delayed-auto, and: sc start Lodestar. \
          Installing a version other than {from} or {to} clears both files at the next \
          restart (the helper's run at boot). Neither \
@@ -1104,6 +1136,12 @@ pub fn recovery(ctx: &Context, j: &Journal, done: u8, why: &str, cause: Cause) -
         data = ctx.data_dir.display(),
         marker = marker.display(),
         opening = opening(j, to, from),
+        index = index_step(
+            cause,
+            &ctx.data_dir.join(layout::INDEX).display().to_string()
+        ),
+        install = if cause == Cause::Index { 3 } else { 2 },
+        last = if cause == Cause::Index { 4 } else { 3 },
     )
 }
 
@@ -1187,7 +1225,7 @@ fn steps(ctx: &Context, sys: &dyn System, j: &mut Journal) -> Result<(), Stop> {
     if done < 3 {
         stopped(sys)?;
         if let Some(s) = &snapshot {
-            halt_on(restore(ctx, sys, s))?;
+            restore(ctx, sys, s)?;
         }
         // The marker stays until step 5: whatever starts the service before
         // then (the MSI's own StartServices, a failed version still on disk
@@ -1627,11 +1665,12 @@ fn earliest_new(ctx: &Context, before: &[String]) -> Result<Option<StoreSnapshot
 
 /// Step 3: the snapshot over the store, then the search index aside, both
 /// beneath the pinned data folder.
-fn restore(ctx: &Context, sys: &dyn System, s: &SnapshotRef) -> Result<(), String> {
+fn restore(ctx: &Context, sys: &dyn System, s: &SnapshotRef) -> Result<(), Stop> {
     // Every change below goes beneath this pin's handle (`layout::Pin`):
     // no path through the data folder is resolved again.
-    let data = layout::pin_dir(&ctx.data_dir).map_err(|e| format!("the data folder: {e}"))?;
-    restore_store(&data, sys, s)?;
+    let data =
+        halt_on(layout::pin_dir(&ctx.data_dir).map_err(|e| format!("the data folder: {e}")))?;
+    halt_on(restore_store(&data, sys, s))?;
     index_aside(&data, sys)
 }
 
@@ -1643,14 +1682,24 @@ fn restore(ctx: &Context, sys: &dyn System, s: &SnapshotRef) -> Result<(), Strin
 /// the pin ([`layout::Pin::rename_dir`]): a link or junction in its place
 /// is refused, never renamed through, and the rollback halts with the
 /// store restored (the marker keeps the service from starting on it).
-fn index_aside(data: &layout::Pin, sys: &dyn System) -> Result<(), String> {
+/// Any other failure (a file under `index` held open by antivirus, the
+/// indexer or a backup, once the rename's own retries ran out) is retried
+/// by the helper's next run: step 3 again finds the store restored, which
+/// counts as done, and tries the index again.
+fn index_aside(data: &layout::Pin, sys: &dyn System) -> Result<(), Stop> {
     if !data.exists(layout::INDEX) {
         return Ok(());
     }
     let now = u64::try_from(crate::cli::util::unix_now()).unwrap_or(0);
     let aside = layout::index_aside(layout::INDEX, now);
-    data.rename_dir(layout::INDEX, &aside)
-        .map_err(|e| format!("moving the search index aside: {e}"))?;
+    data.rename_dir(layout::INDEX, &aside).map_err(|e| {
+        let why = format!("moving the search index aside: {e}");
+        if layout::not_a_folder(&e) {
+            Stop::Index(why)
+        } else {
+            Stop::Retry(why)
+        }
+    })?;
     sys.copied("index_aside");
     Ok(())
 }
@@ -2301,6 +2350,73 @@ mod tests {
         );
         assert!(asides(&env).is_empty());
         assert!(elsewhere.join("v2-t1").is_dir());
+        let Outcome::RollbackHalted { recovery, .. } = out else {
+            unreachable!()
+        };
+        // The store was restored: the steps say so and add the index's.
+        assert!(!recovery.contains("half restored"), "{recovery}");
+        assert!(
+            recovery.contains("The store was restored, but the search index"),
+            "{recovery}"
+        );
+        let index = env.ctx.data_dir.join(layout::INDEX).display().to_string();
+        assert!(
+            recovery.contains(&format!(
+                "2. moves {index} out of the data folder or deletes it"
+            )),
+            "{recovery}"
+        );
+        assert!(recovery.contains("removes the link itself"), "{recovery}");
+        assert!(recovery.contains("3. installs the 0.6.0 MSI"), "{recovery}");
+        assert!(recovery.contains("4. once the store"), "{recovery}");
+    }
+
+    /// Any other failure to move the index (a file in it held open past
+    /// the rename's own retries) leaves the rollback for the helper's next
+    /// run, with the store restored; that run finds the store done and
+    /// moves the index aside.
+    #[test]
+    fn an_index_that_cant_be_moved_now_is_retried_by_the_next_run() {
+        let env = env();
+        installed_and_passed(&env);
+        let index = env.ctx.data_dir.join(layout::INDEX);
+        std::fs::create_dir_all(index.join("v2-t1")).unwrap();
+        // Every aside name the move could take while this test runs is
+        // already taken, so it's refused (`AlreadyExists`).
+        let now = u64::try_from(crate::cli::util::unix_now()).unwrap();
+        let taken: Vec<_> = (now - 2..=now + 600)
+            .map(|t| env.ctx.data_dir.join(layout::index_aside(layout::INDEX, t)))
+            .collect();
+        for t in &taken {
+            std::fs::create_dir(t).unwrap();
+        }
+        let fake = Fake::new(Start::Manual);
+        let out = manual(&env.ctx, &fake, &v("0.7.0"), ID).unwrap();
+        assert!(
+            matches!(&out, Outcome::RollbackPending { why } if why.contains("search index")),
+            "{out:?}"
+        );
+        assert_eq!(
+            std::fs::read(env.ctx.data_dir.join(STORE)).unwrap(),
+            b"old store"
+        );
+        assert!(index.join("v2-t1").is_dir());
+        assert!(matches!(
+            read(&env.ctx).unwrap().unwrap().state,
+            State::RollingBack { done: 2, .. }
+        ));
+
+        for t in &taken {
+            std::fs::remove_dir(t).unwrap();
+        }
+        let out = resume(&env.ctx, &Fake::new(Start::Manual), &v("0.7.0"))
+            .unwrap()
+            .unwrap();
+        assert!(matches!(out, Outcome::RolledBack { .. }), "{out:?}");
+        assert!(!index.exists());
+        let aside = asides(&env);
+        assert_eq!(aside.len(), 1, "{aside:?}");
+        assert!(env.ctx.data_dir.join(&aside[0]).join("v2-t1").is_dir());
     }
 
     #[test]
