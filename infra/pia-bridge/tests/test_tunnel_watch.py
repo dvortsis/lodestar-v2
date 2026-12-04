@@ -45,7 +45,7 @@ ENDPOINT = "192.0.2.10"  # documentation addresses only
 PEER_IP, PEER_IP2 = "10.1.2.3", "10.9.8.7"
 USER, PASSWORD, TOKEN, TOKEN2 = "p1234567", "pw-SECRET-value", "TOKEN-SECRET-value-1", "TOKEN-SECRET-value-2"
 CN = "catest401"
-T0 = 1_796_000_000.0  # 2026-12-01T00:53:20Z, 3,200 s past a whole hour
+T0 = 1_796_000_000.0  # 2026-11-30T00:53:20Z, 3,200 s past a whole hour
 
 
 def key_of(seed):
@@ -214,6 +214,7 @@ class SimHost:
         self.keys = 0
         self.pending, self.limit, self.watcher = [], float("inf"), None
         self.inspect_fails = ()  # (from, to): `docker inspect` fails in that window
+        self.unreadable = ()  # (from, to): wg0 can't be read in that window
 
     def fire(self):
         while self.pending and self.clock.t >= self.pending[0][0]:
@@ -231,6 +232,10 @@ class SimHost:
         return (self.g.ifindex, "wireguard") if pid == self.g.pid else None
 
     def wg_show(self, pid, what):
+        if self.unreadable and self.unreadable[0] <= self.clock.t < self.unreadable[1]:
+            return None
+        if what == "public-key":
+            return pub_of(self.g.peer["priv"]) + "\n"
         if what == "latest-handshakes":
             return f"{pub_of('server')}\t{self.g.hs}\n"
         return f"{pub_of('server')}\t{self.g.rx}\t{self.g.tx}\n"
@@ -246,6 +251,9 @@ class SimHost:
         return self.g.put(apikey, body)
 
     def now(self):
+        return self.clock.t
+
+    def mono(self):
         return self.clock.t
 
     def sleep(self, s):
@@ -570,6 +578,89 @@ class SimulatedMoreTest(unittest.TestCase):
         self.assertIn("put_failed", outcomes)
         self.assertEqual(len(s.records("restored")), 1)
         self.assertEqual(s.conf()["priv"], s.g.peer["priv"])
+
+
+class RunnerReviewTest(unittest.TestCase):
+    """The runner's review of 01a34fbd: each finding, through the shipped loop."""
+
+    def test_b1_retries_wait_after_the_key_cap_when_pia_refuses_and_puts_fail(self):
+        s = Sim(self)
+        s.server.mode = "refuse_current"
+        real = s.g.put
+        s.g.put = lambda key, body: (400, "") if body else real(key, body)  # gluetun refuses every swap
+        s.run_until(T0 + 1500, actions=[(T0 + 300, s.drop)])
+        self.assertEqual(len(s.records("new_key_cap")), 1)
+        calls = [t for t, _ in s.server.calls]
+        gaps = [b - a for a, b in zip(calls, calls[1:])]
+        self.assertLessEqual(len([g for g in gaps if g < tw.RETRY_S]), 1)  # only the first refusal skips the wait
+        self.assertLess(len(calls), 60)
+
+    def test_i1_an_unreadable_wg0_on_a_healthy_tunnel_is_no_loss(self):
+        s = Sim(self)
+        s.host.unreadable = (T0 + 100, T0 + 400)
+        s.run_until(T0 + 600)
+        self.assertEqual(s.records("lost"), [])
+        self.assertEqual(s.server.calls, [])
+        self.assertEqual(s.g.puts, [])
+        self.assertEqual(len(s.records("unreadable")), 1)
+        self.assertEqual(len(s.records("readable")), 1)
+        self.assertGreater(sum(h["unread"] for h in s.records("hour")), 100)
+
+    def test_i1_a_restore_that_loses_sight_of_wg0_stops_without_churning_keys(self):
+        s = Sim(self)
+        s.run_until(T0 + 900, actions=[(T0 + 300, lambda: (s.drop(), setattr(s.server, "blackhole", True))),
+                                       (T0 + 330, lambda: setattr(s.host, "unreadable", (T0 + 330, T0 + 1000)))])
+        self.assertEqual(s.records("gave_up")[0]["reason"], "unreadable")
+        self.assertEqual(s.records("restore_failed"), [])
+        self.assertLessEqual(len(s.g.puts), 2)
+        self.assertEqual(len(s.records("lost")), 1)  # no new restore while it can't be read
+
+    def test_i2_a_lost_answer_then_a_refusal_keeps_the_peer_gluetun_holds(self):
+        s = Sim(self)
+        s.server.mode = "refuse_current"
+        s.server.blackhole = True
+        real, n = s.g.put, []
+
+        def put(key, body):
+            if not body:
+                return real(key, body)
+            n.append(1)
+            if len(n) == 1:
+                real(key, body)  # applied, but the answer was lost
+                return 0, ""
+            if len(n) == 2:
+                s.host.pending.append((s.clock.t + 5, lambda: setattr(s.server, "blackhole", False)))
+                return 400, ""  # refused: nothing applied
+            return real(key, body)
+
+        s.g.put = put
+        s.run_until(T0 + 500, actions=[(T0 + 300, s.drop)])
+        self.assertEqual([a["outcome"] for a in s.records("attempt") if a["outcome"] != "not_back_after_register"][:3],
+                         ["addkey_refused", "put_failed", "put_failed"])
+        self.assertEqual(len(s.records("restored")), 1)
+        self.assertEqual(s.conf()["priv"], s.g.peer["priv"])  # the file holds the key gluetun runs
+        self.assertNotEqual(s.conf()["priv"], PRIV)
+
+    def test_restore_failed_without_any_handshake_seen(self):
+        s = Sim(self)
+        s.drop()
+        s.server.mode = "down"  # down before any handshake was ever seen
+        s.g.hs, s.w.last_hs = 0, None
+        s.run_until(T0 + 700)
+        failed, = s.records("restore_failed")
+        self.assertIsNone(failed["handshake_age_s"])
+        self.assertGreater(failed["outage_s"], tw.CLAUSE1_S)
+        calls = [t for t, _ in s.server.calls]
+        self.assertGreaterEqual(max(b - a for a, b in zip(calls, calls[1:])), 2 * tw.RETRY_S)  # backing off
+
+    def test_an_unwritable_events_file_never_stops_a_restore(self):
+        s = Sim(self)
+        s.events_path.mkdir()  # every write now fails
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            s.run_until(T0 + 400, actions=[(T0 + 300, s.drop)])
+        self.assertIn("events file not written", err.getvalue())
+        self.assertIn('"kind":"restored"', s.out.getvalue())
 
 
 class CommandTest(unittest.TestCase):

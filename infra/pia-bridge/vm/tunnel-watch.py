@@ -29,8 +29,9 @@ times, outcomes, gaps, field names. Never an address, key, token or PIA reply.
   tunnel-watch.py drill --arm A --stack DIR (--login F | --token F) --events F
   tunnel-watch.py watch --arm A --stack DIR (--login F | --token F) --events F
 
-Exit codes: 0 done; 2 usage or a refused file; 3 a failed check; 1 a drill that didn't
-restore the tunnel.
+Exit codes: 0 done (a watch ends when its gluetun goes); 2 usage or a refused file; 3 a
+failed check; 4 the arm's gluetun isn't running; 1 a drill that didn't restore the tunnel,
+or a crash.
 """
 
 import argparse
@@ -182,6 +183,11 @@ def write_conf(path, conf):
         if os.geteuid() == 0:
             os.chown(tmp, 0, 0, follow_symlinks=False)
         os.replace(tmp, p)
+        dfd = os.open(p.parent, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(dfd)  # the rename itself survives a power cut
+        finally:
+            os.close(dfd)
     except BaseException:
         try:
             os.unlink(tmp)
@@ -244,14 +250,18 @@ class Events:
             clean["redacted"] = True
         line = json.dumps(clean, sort_keys=True, separators=(",", ":")) + "\n"
         if self.path:
-            fd = os.open(self.path, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
-            try:
-                if not stat.S_ISREG(os.fstat(fd).st_mode):
-                    raise OSError("events file: not a regular file")
-                os.write(fd, line.encode("utf-8"))
-                os.fsync(fd)
-            finally:
-                os.close(fd)
+            try:  # a record that can't be written never stops a restore: say so on stderr
+                fd = os.open(self.path, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+                try:
+                    st = os.fstat(fd)
+                    if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1:
+                        raise OSError("events file: not a regular file with one link")
+                    os.write(fd, line.encode("utf-8"))
+                    os.fsync(fd)
+                finally:
+                    os.close(fd)
+            except OSError as e:
+                print(f"tunnel-watch: events file not written ({type(e).__name__}): {kind}", file=sys.stderr)
         if self.out:
             try:  # best effort: a closed terminal never stops the record
                 self.out.write(line)
@@ -328,6 +338,9 @@ class Host:
 
     def now(self):
         return time.time()
+
+    def mono(self):
+        return time.monotonic()
 
     def sleep(self, s):
         time.sleep(max(0.0, s))
@@ -525,7 +538,11 @@ class Watcher:
         # what wg0 last showed
         self.cur_if, self.cur_rx, self.cur_tx = None, 0, 0
         self.last_hs = None  # newest handshake seen, unix time
-        self.last_rx = None  # last read at which something was received
+        self.last_rx = None  # last read at which something was received (monotonic)
+        self.read_ok = False  # whether the latest read of wg0 succeeded
+        self.last_read = None  # monotonic time of the latest successful read
+        self.unreadable_noted = False
+        self.back_m = None  # monotonic time wait_back saw traffic come back
         self.tx_since_rx = False
         self.started = None
         self.live = None  # the peer gluetun holds, as far as the watcher knows (a conf dict)
@@ -546,7 +563,7 @@ class Watcher:
                 raise Fail(f"`{tool}` isn't installed on this host{hint}", 3)
         c = h.container(self.container)
         if c is None:
-            raise Fail(f"{self.container} isn't running", 3)
+            raise Fail(f"{self.container} isn't running", 4)
         self.pid = c[0]
         link = h.link(self.pid)
         if link is None:
@@ -607,10 +624,13 @@ class Watcher:
         """Update what's known from one read. Returns True if this read showed traffic
         coming back."""
         r = self.read_wg(pid)
+        m = self.host.mono()
         self.hour["reads"] += 1
+        self.read_ok = r is not None
         if r is None:
             self.hour["unread"] += 1
             return False
+        self.last_read = m
         ifindex, hts, rx, tx = r
         if hts > 0 and (self.last_hs is None or hts > self.last_hs):
             self.last_hs = hts
@@ -620,18 +640,18 @@ class Watcher:
             got_rx, got_tx = rx > self.cur_rx, tx > self.cur_tx
         self.cur_if, self.cur_rx, self.cur_tx = ifindex, rx, tx
         if got_rx:
-            self.last_rx, self.tx_since_rx = now, False
+            self.last_rx, self.tx_since_rx = m, False
         elif got_tx:
             self.tx_since_rx = True
         age = now - (self.last_hs if self.last_hs is not None else self.started)
         self.hour["max_handshake_age_s"] = max(self.hour["max_handshake_age_s"], round(age))
-        self.hour["max_rx_stall_s"] = max(self.hour["max_rx_stall_s"], round(now - self.last_rx))
+        self.hour["max_rx_stall_s"] = max(self.hour["max_rx_stall_s"], round(m - self.last_rx))
         return got_rx
 
     def trigger(self, now):
         """Traffic received proves the peer still holds the key, so neither trigger fires
         while it arrives: a late rekey alone is no loss."""
-        stalled = now - self.last_rx
+        stalled = self.host.mono() - self.last_rx
         if stalled < RX_STALL_S:
             return None
         if self.tx_since_rx:
@@ -731,12 +751,27 @@ class Watcher:
         res = self.put(self.settings_body(new))
         details["put_http"] = res[0] if res else 0
         if res is None or res[0] != 200:
-            self.live_unsure = res is None or res[0] == 0
-            self.sent = new if self.live_unsure else self.sent
-            return False
-        self.live, self.live_unsure = new, False
+            if res is None or res[0] == 0:  # no answer: gluetun may hold `new` now
+                self.live_unsure, self.sent = True, new
+            return False  # a refusal changes nothing; an earlier unanswered PUT stays possible
+        self.live, self.live_unsure, self.sent = new, False, None
         details["conf_written"] = self.sync_conf()
         return True
+
+    def settle_live(self):
+        """After traffic came back with a PUT's outcome unknown: which peer gluetun holds,
+        by the interface's public key (`wg show wg0 public-key` prints no private key)."""
+        if not self.live_unsure:
+            return
+        shown = (self.host.wg_show(self.pid, "public-key") or "").strip()
+        for cand in (self.sent, self.live):
+            if cand is not None and WGKEY.fullmatch(shown) and self.host.pubkey(cand["priv"]) == shown:
+                self.live, self.live_unsure, self.sent = cand, False, None
+                return
+        if self.sent is not None and not WGKEY.fullmatch(shown):
+            # Unreadable: the old peer was dead and traffic is back, so gluetun took the new one
+            # (it applies, then answers).
+            self.live, self.live_unsure, self.sent = self.sent, False, None
 
     def attempt(self, new_key):
         """One restore attempt. Returns (outcome, details, action time)."""
@@ -776,28 +811,31 @@ class Watcher:
                 return None
             if (self.observe(now, self.pid) and now >= since
                     and (not need_handshake or (self.last_hs or 0) >= math.floor(since))):
+                self.back_m = self.host.mono()
                 return now
             if now >= until:
                 return None
             h.sleep(min(POLL_S, max(0.0, until - now)))
         return None
 
-    @staticmethod
-    def so_far(now, rx_before):
-        outage = now - rx_before
+    def so_far(self, rx_before, at=None):
+        """The outage so far (monotonic): from the last read that saw traffic come back."""
+        outage = (self.host.mono() if at is None else at) - rx_before
         return {"outage_s": round(outage, 1), "probes_at_risk": math.ceil(outage / PROBE_SLOT_S)}
 
     def restore(self, trigger, force_new_key=False):
         """Restore the peer: attempts until traffic is back, the container goes or is paused,
-        or a stop. One event per attempt and one for the outcome. Returns True if restored."""
+        wg0 can't be read, or a stop. One event per attempt and one for the outcome. Returns
+        True if restored."""
         h = self.host
-        t0 = h.now()
+        t0, t0_m = h.now(), h.mono()
         hs_before, rx_before = self.last_hs, self.last_rx
         self.hour["events"] += 1
         self.events.write(t0, "drill" if trigger == "drill" else "lost", trigger=trigger,
                           last_handshake_age_s=None if hs_before is None else round(t0 - hs_before),
-                          rx_stall_s=round(t0 - rx_before))
-        new_key, n, new_keys, slow, failed_noted, cap_noted = force_new_key, 0, 0, 0, False, False
+                          rx_stall_s=round(t0_m - rx_before))
+        new_key, n, new_keys, slow = force_new_key, 0, 0, 0
+        failed_noted = cap_noted = skipped_wait = False
         while not self.stop:
             n += 1
             if new_key and new_keys >= MAX_NEW_KEYS:
@@ -809,6 +847,7 @@ class Watcher:
                 outcome, details, acted = self.attempt(new_key)
             except (Fail, OSError) as e:
                 outcome, details, acted = "error", {"error": type(e).__name__}, h.now()
+            acted_m = h.mono()
             if new_key and outcome in ("registered", "put_failed"):
                 new_keys += 1
             self.events.write(acted, "attempt", n=n, outcome=outcome, **details)
@@ -820,48 +859,55 @@ class Watcher:
                 back = self.wait_back(acted, acted + HANDSHAKE_WAIT_S, need_handshake=details["applied"])
                 if back is None and not self.stop:
                     self.events.write(h.now(), "attempt", n=n, outcome="not_back_after_register")
-            if back is None and not (outcome == "addkey_refused" and not new_key):
-                # Until the next attempt, keep reading: a lost peer may come back by itself (with
-                # a new handshake). A drill starts on a working tunnel: only its own attempt counts.
-                # PIA refusing the current key goes straight to a fresh one.
+            # PIA refusing the current key goes straight to a fresh one, once per outage. Every
+            # other way, the next attempt waits `delay`, reading wg0 meanwhile: a lost peer may
+            # come back by itself (with a new handshake). A drill starts on a working tunnel, so
+            # only its own attempt counts there.
+            skip = outcome == "addkey_refused" and not new_key and not skipped_wait
+            skipped_wait = skipped_wait or skip
+            if back is None and not skip:
                 back = self.wait_back(math.inf if trigger == "drill" else t0, acted + delay, need_handshake=True)
             if back is not None:
-                if self.live_unsure and self.sent is not None:
-                    # Traffic came back after a PUT whose answer was lost: the old peer was dead,
-                    # so gluetun took the new one (it applies, then answers).
-                    self.live, self.live_unsure = self.sent, False
-                self.restored(back, t0, trigger, n, hs_before, rx_before)
+                self.settle_live()
+                self.restored(back, t0, t0_m, trigger, n, hs_before, rx_before)
                 if not self.sync_conf():
                     self.events.write(back, "conf_not_written")
                 return True
-            new_key = True  # the current key was refused, or didn't bring traffic back
             now = h.now()
             where = self.presence(now)
             if where in ("gone", "replaced", "paused"):
-                self.events.write(now, "gave_up", reason=f"container_{where}", attempts=n,
-                                  **self.so_far(now, rx_before))
+                self.events.write(now, "gave_up", reason=f"container_{where}", attempts=n, **self.so_far(rx_before))
                 return False
-            if not failed_noted and hs_before is not None and now - hs_before > CLAUSE1_S:
+            if not skip and (self.last_read is None or self.last_read < acted_m):
+                # No read of wg0 since the attempt: whether traffic came back is unknown. No new
+                # keys and no class-1 record on no data; the loop reports it as `unreadable`.
+                self.events.write(now, "gave_up", reason="unreadable", attempts=n, **self.so_far(rx_before))
+                return False
+            new_key = True  # the current key was refused, or didn't bring traffic back
+            down = (now - hs_before) if hs_before is not None else (h.mono() - rx_before)
+            if not failed_noted and down > CLAUSE1_S:
                 failed_noted = True
-                self.events.write(now, "restore_failed", attempts=n, handshake_age_s=round(now - hs_before),
-                                  **self.so_far(now, rx_before))
+                self.events.write(now, "restore_failed", attempts=n,
+                                  handshake_age_s=None if hs_before is None else round(now - hs_before),
+                                  **self.so_far(rx_before))
             if trigger == "drill" and n >= 3:
-                self.events.write(now, "gave_up", reason="drill_attempts", attempts=n, **self.so_far(now, rx_before))
+                self.events.write(now, "gave_up", reason="drill_attempts", attempts=n, **self.so_far(rx_before))
                 return False
         if self.stop:
-            self.events.write(h.now(), "gave_up", reason="stopped", attempts=n, **self.so_far(h.now(), rx_before))
+            self.events.write(h.now(), "gave_up", reason="stopped", attempts=n, **self.so_far(rx_before))
         return False
 
-    def restored(self, back, t0, trigger, n, hs_before, rx_before):
+    def restored(self, back, t0, t0_m, trigger, n, hs_before, rx_before):
         """The outcome line. `outage_s` runs from the last read that saw traffic come back to
-        the first that saw it again: the probe rule's measure (CR-SPEC-R1 §7), and R2's
-        (runner). The handshake gap is class 1's measure (R1: last good handshake to the
+        the first that saw it again (monotonic): the probe rule's measure (CR-SPEC-R1 §7), and
+        R2's (runner). The handshake gap is class 1's measure (R1: last good handshake to the
         next), and is null when the peer resumed without a new one (it was never lost)."""
         hs_after = self.last_hs
         gap = hs_after - hs_before if hs_before is not None and hs_after is not None and hs_after > hs_before else None
-        far = self.so_far(back, rx_before)
-        self.events.write(back, "restored", trigger=trigger, attempts=n, restore_s=round(back - t0, 1), **far,
-                          within_restore_s=back - rx_before <= RESTORED_WITHIN_S, handshake_gap_s=gap,
+        back_m = self.back_m if self.back_m is not None else self.host.mono()
+        far = self.so_far(rx_before, at=back_m)
+        self.events.write(back, "restored", trigger=trigger, attempts=n, restore_s=round(back_m - t0_m, 1), **far,
+                          within_restore_s=back_m - rx_before <= RESTORED_WITHIN_S, handshake_gap_s=gap,
                           over_clause1=gap is not None and gap > CLAUSE1_S, new_handshake=gap is not None)
 
     def rollback(self, original):
@@ -886,7 +932,7 @@ class Watcher:
     # -- the loop
     def start_state(self, now):
         self.started = now
-        self.last_rx = now
+        self.last_rx = self.last_read = self.host.mono()
         self.missing_since = None
         self.ended = False
         self.roll_hour(now)
@@ -900,9 +946,18 @@ class Watcher:
             return
         if where == "paused":  # a leak test holds it: no reading, no restoring
             self.hour["paused"] += 1
-            self.last_rx, self.tx_since_rx = now, False
+            self.last_rx, self.tx_since_rx = self.host.mono(), False
             return
         self.observe(now, self.pid)
+        if not self.read_ok:
+            # Triggers run only on a successful read: an unreadable wg0 is no evidence of a loss.
+            if not self.unreadable_noted and self.host.mono() - self.last_read >= RX_STALL_S:
+                self.unreadable_noted = True
+                self.events.write(now, "unreadable", unread_s=round(self.host.mono() - self.last_read))
+            return
+        if self.unreadable_noted:
+            self.unreadable_noted = False
+            self.events.write(now, "readable")
         why = self.trigger(now)
         if why and where == "ok":
             self.restore(why)
@@ -926,7 +981,7 @@ class Watcher:
                 self.note_error(now, e)
                 pause = RETRY_S  # a failure that repeats doesn't repeat every read
             if not self.ended:
-                h.sleep(max(0.0, now + pause - h.now()))
+                h.sleep(min(pause, max(0.0, now + pause - h.now())))  # a clock step never stretches it
         try:
             self.roll_hour(h.now(), final=True)
         except Exception as e:  # noqa: BLE001

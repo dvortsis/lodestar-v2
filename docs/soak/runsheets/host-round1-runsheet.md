@@ -323,13 +323,13 @@ Day folder: `<round>/<attempt>/day<1|2>`. A repeated day gets a new folder `day<
    $C collect $D
    ```
 
-   **Then start one tunnel watcher per arm**, each in its own `tmux` session. If one crashes it starts again by itself after 10 s; when its arm's gluetun stops, it ends:
+   **Then start one tunnel watcher per arm**, each in its own `tmux` session. If one stops for any other reason (a crash, or a check that failed mid-outage), it starts again by itself after 10 s. When its arm's gluetun stops, it ends (exit 0, or 4 if the gluetun had already gone):
 
    ```bash
    TW="python3 infra/pia-bridge/vm/tunnel-watch.py"; L="--login /root/.lodestar-pia/login.json"
    for arm in B A C; do
      tmux new -d -s tunnel-$arm "until $TW watch --arm $arm --stack <stacks>/${arm,,} $L \
-       --events <day dir>/tunnel-events-$arm.jsonl; [ \$? -ne 1 ]; do sleep 10; done"
+       --events <day dir>/tunnel-events-$arm.jsonl; rc=\$?; [ \$rc -eq 0 ] || [ \$rc -eq 4 ]; do sleep 10; done"
    done
    ```
 

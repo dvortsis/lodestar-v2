@@ -43,8 +43,8 @@ Round 1 day 1 (2026-12-01, lodestar-host) lost two arms' tunnels mid-day. PIA's 
   - The collector's egress check stays the guard if PIA's exit address ever changed.
 - **Measured end to end:**
   - Real-time tests use the shipped thresholds, with real subprocesses, real TLS to a local fake PIA, and the control-server child over HTTP to a local fake gluetun.
-  - A lost key was restored 12.0 s after the drop with the same key, and 12.2 s with a fresh key.
-  - The outage was 10.1 s and 10.3 s, about one lost probe, against the runner's ~30 s target.
+  - A lost key was restored 12.0 s after the drop with the same key, and 12.2–14.2 s with a fresh key, across runs.
+  - The outage was 10.1 s and 10.3–12.2 s, one or two lost probes, against the runner's ~30 s target.
   - addKey's real latency and gluetun's real loop restart are not in those numbers.
 - **A drill (R4, runner):** `drill` registers a fresh key and swaps it in, then waits for the new handshake. It is a deliberate restore, one per arm at day start before the `before` leak tests, and it leaves each day with a freshly registered key.
   - Its records are `drill`, not `lost`, so a classifier never reads one as a loss.
@@ -130,6 +130,24 @@ Round 1 day 1 (2026-12-01, lodestar-host) lost two arms' tunnels mid-day. PIA's 
   - The archive records each arm's `tunnel_events_sha256`, null when no watcher ran that day.
   - The manifest lists each day's `tunnel_events` by path and SHA-256, for the arms that have one.
   - `gate-round` doesn't check them yet. Like the gluetun logs, they're the runner's evidence. A gate-side hash check would be `analyze_cr.py`'s, which this slice doesn't own.
+
+## The runner's review of 01a34fbd (fixed in one round)
+- **B1. No tight addKey loop after the fresh-key cap.**
+  - Only the first refusal of the current key in an outage skips the wait between attempts. Every other attempt waits its delay: 10 s, backing off past 180 s.
+  - Before this fix, with the cap reached and PIA refusing the live key, the attempts ran back to back.
+- **I1. An unreadable `wg0` is no evidence of a loss.**
+  - Triggers run only on a successful read. After 10 s without one, the watcher writes one `unreadable` record, and `readable` when reads come back.
+  - A restore that loses sight of `wg0` stops with `gave_up` (`unreadable`). It makes no further keys and writes no `restore_failed` without data.
+- **I2. The peer gluetun holds survives a lost answer followed by a refusal.**
+  - A refused PUT no longer clears the doubt left by an earlier unanswered one.
+  - When traffic comes back with the outcome unknown, the watcher reads `wg show wg0 public-key` (it prints no private key). It takes as live whichever of the two candidate peers matches, and writes that to `wg0.conf`.
+- **Smaller fixes:**
+  - Outage and restore times use the monotonic clock; handshake ages stay on wall time against the kernel's. The loop's sleep is capped, so a clock step never stretches it.
+  - `restore_failed` and the back-off also apply when no handshake was ever seen, measured from the last traffic received.
+  - An events file that can't be written never stops a restore: the failure goes to stderr. The file must be a regular file with one link.
+  - `write_conf` syncs the folder after the rename.
+  - A gluetun that isn't running exits 4. The run sheet's `tmux` loop restarts the watcher on any exit but 0 and 4, so a crash mid-outage, whose check then fails with 3, comes back too.
+- **Not done (optional in the review):** comparing network-namespace inodes instead of trusting the container's PID. A recreated container is caught by its new PID anyway.
 
 ## Security review
 - **`/security-review` found nothing at or above its bar.**
