@@ -4,7 +4,7 @@
 //! The store keeps plain values: rule ids as text, actions and origins as
 //! small integers. Their meaning belongs to the filter engine.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use lodestar_metainfo::InfoHash;
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
@@ -690,7 +690,7 @@ fn floor_sigs(
 ) -> Result<Vec<([u8; 20], u64)>> {
     let mut seen: HashSet<([u8; 20], u64)> = HashSet::new();
     let mut out: Vec<([u8; 20], u64)> = Vec::new();
-    let mut read: HashSet<i64> = HashSet::new();
+    let mut read: HashMap<i64, Option<u64>> = HashMap::new();
     let mut held = tx.prepare_cached("SELECT sig FROM quarantine WHERE hash = ?1")?;
     for &given in hashes {
         let mut sigs: Vec<u64> = Vec::new();
@@ -705,13 +705,17 @@ fn floor_sigs(
             }
         }
         for id in ids {
-            // A torrent under two given hashes is read once; its signature
-            // goes to the first.
-            if read.insert(id)
-                && let Some(s) = crate::hold_sig::of_stored(tx, codec, id)?
-            {
-                sigs.push(s);
-            }
+            // A torrent under two given hashes is read once, and its
+            // signature goes to each of them.
+            let sig = match read.get(&id) {
+                Some(&sig) => sig,
+                None => {
+                    let sig = crate::hold_sig::of_stored(tx, codec, id)?;
+                    read.insert(id, sig);
+                    sig
+                }
+            };
+            sigs.extend(sig);
         }
         for s in sigs {
             if seen.insert((given, s)) {
@@ -754,35 +758,6 @@ fn link_sigs(tx: &Transaction<'_>, linked: &[([u8; 20], u64)], at: i64) -> Resul
     }
     if added > 0 {
         core_due_from_start(tx)?;
-    }
-    Ok(sigs)
-}
-
-/// `given`, plus the payload signature of a torrent stored under a hash
-/// `filtered` quarantines that `given` has none for: read before the
-/// write deletes it.
-pub(crate) fn stored_hold_sigs(
-    tx: &Transaction<'_>,
-    codec: &crate::compress::BlobCodec,
-    filtered: &[Filtered<'_>],
-    given: &[([u8; 20], u64)],
-) -> Result<Vec<([u8; 20], u64)>> {
-    let mut sigs = given.to_vec();
-    for f in filtered {
-        let Some(&first) = f.hashes.first() else {
-            continue;
-        };
-        if f.held != Some(Held::Quarantine) || sigs.iter().any(|(h, _)| f.hashes.contains(h)) {
-            continue;
-        }
-        'found: for h in f.hashes {
-            for id in crate::all_by_hash(tx, h)? {
-                if let Some(s) = crate::hold_sig::of_stored(tx, codec, id)? {
-                    sigs.push((first, s));
-                    break 'found;
-                }
-            }
-        }
     }
     Ok(sigs)
 }

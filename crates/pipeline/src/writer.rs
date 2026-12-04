@@ -6295,6 +6295,109 @@ mod tests {
         assert_eq!(store.confirm_cs(&key, 0, 200).unwrap().sigs, [want.sig]);
     }
 
+    /// A remote worker's quarantine over a torrent this node stored and
+    /// verified keeps no signature; nor does a hold retried after a failed
+    /// write that brought none (a torrent cache's).
+    #[test]
+    fn a_hold_without_its_own_verified_list_takes_none_from_whats_stored() {
+        let mut store = Store::open_in_memory(StoreConfig::default()).unwrap();
+        let dht = store.register_source("dht", "1", 0).unwrap();
+        let e = engine();
+        let stats = UnverifiedStats::default();
+        let promo = Promo {
+            engine: &e,
+            lists_epoch: 0,
+            ctx: unverified::Ctx::default(),
+            stats: &stats,
+            mark: &|_: &Store, _: &[[u8; 20]]| {},
+        };
+        let commit = |store: &mut Store, c: Committing| {
+            transaction(
+                store,
+                &[c],
+                &[],
+                &[],
+                &[],
+                &[],
+                &[],
+                0,
+                100,
+                100 + 86_400,
+                None,
+                &[false],
+                &promo,
+            )
+            .unwrap();
+        };
+        // Stored and verified here.
+        let local = Results {
+            worker: WorkerId::LOCAL,
+            ..results_named("Synthetic Stored Payload")
+        };
+        let key = local.key.0;
+        commit(&mut store, committing(local, dht));
+        assert_eq!(store.count().unwrap(), 1);
+        // The same key from a remote worker, quarantined.
+        let mut remote = committing(
+            Results {
+                worker: WorkerId(9),
+                ..results_named("Synthetic Stored Payload")
+            },
+            dht,
+        );
+        remote.verdict = Some(Decision {
+            rule: RuleRef::Core(CoreRule::Cs3a),
+            action: Action::Quarantine,
+            evidence: Vec::new(),
+        });
+        remote.sealed = Some(b"sealed".to_vec());
+        commit(&mut store, remote);
+        let sig = |store: &Store, h: [u8; 20]| -> Option<i64> {
+            store
+                .connection()
+                .query_row(
+                    "SELECT sig FROM quarantine WHERE hash = ?1",
+                    [&h[..]],
+                    |r| r.get(0),
+                )
+                .unwrap()
+        };
+        assert_eq!(store.count().unwrap(), 0);
+        let held =
+            |store: &Store, h: [u8; 20]| store.quarantined(10).unwrap().iter().any(|q| q.hash == h);
+        assert!(held(&store, key));
+        assert_eq!(sig(&store, key), None);
+        assert!(store.confirm_cs(&key, 0, 200).unwrap().sigs.is_empty());
+
+        // A retried hold that brought none, over another stored torrent.
+        let other = Results {
+            worker: WorkerId::LOCAL,
+            ..results_named("Synthetic Cached Payload")
+        };
+        let k2 = other.key.0;
+        commit(&mut store, committing(other, dht));
+        let h = unverified::Hold {
+            hashes: vec![k2],
+            rule: "CS-3a".into(),
+            action: Action::Quarantine.code(),
+            held: Held::Quarantine,
+            sealed: None,
+            evidence: Vec::new(),
+            adult_hold: false,
+            core: true,
+            sig: None,
+        };
+        store
+            .write(&WriteBatch {
+                filtered: &[h.filtered(100, 86_400)],
+                hold_sigs: &hold_sig(&h),
+                ..WriteBatch::default()
+            })
+            .unwrap();
+        assert!(held(&store, k2));
+        assert_eq!(sig(&store, k2), None);
+    }
+
     /// A verified torrent held at promotion only because its unverified
     /// item's claims are held keeps no signature: the hold isn't one its
     /// own name and files earned.

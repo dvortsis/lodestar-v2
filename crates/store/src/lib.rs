@@ -611,8 +611,9 @@ pub struct WriteBatch<'a> {
     pub lists_epoch: Option<i64>,
     /// The payload signature of torrents `filtered` quarantines, by any of
     /// their swarm hashes ([`hold_sig::of_files`]): the hold keeps it until
-    /// its name is purged. One stored already under a held hash gives its
-    /// own.
+    /// its name is purged. Only the writer's own judgement of a file list
+    /// this node verified gives one; a hold written without one keeps the
+    /// signature its row already has, and takes none from what's stored.
     pub hold_sigs: &'a [([u8; 20], u64)],
 }
 
@@ -992,8 +993,7 @@ impl Store {
             .map(|u| swarm::apply(&tx, u))
             .collect::<Result<_>>()?;
         insights::write(&tx, batch.counters, batch.cohorts, batch.events)?;
-        let sigs = filter::stored_hold_sigs(&tx, &self.codec, batch.filtered, batch.hold_sigs)?;
-        filter::write_with_sigs(&tx, batch.filtered, &sigs)?;
+        filter::write_with_sigs(&tx, batch.filtered, batch.hold_sigs)?;
         // Nothing stays stored under a hash this batch holds back.
         let deleted = delete_held(&tx, batch.filtered)?;
         let stale_class = match batch.class_gen {

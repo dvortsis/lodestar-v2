@@ -2853,6 +2853,26 @@ mod tests {
             ["0"]
         );
         assert_eq!(back.remove_cs(&[[41; 20]]).unwrap(), (1, vec![410]));
+        drop(back);
+
+        // An entry removed while the copy ran an older build: its link
+        // doesn't come back.
+        let gone = dir.path().join("sigs-v19-gone.tmp");
+        drop(fixture(&gone, 19));
+        purge_for_restore(store.connection(), &gone, T + DAY).unwrap();
+        Connection::open(&gone)
+            .unwrap()
+            .execute("DELETE FROM cs_hashes WHERE hash = ?1", [&[41u8; 20][..]])
+            .unwrap();
+        drop(Store::open(&gone, StoreConfig::default()).unwrap());
+        assert!(rows(&gone, "SELECT hash, sig FROM cs_sig_hashes").is_empty());
+        assert_eq!(
+            rows(
+                &gone,
+                "SELECT count(*) FROM settings WHERE key LIKE 'filter.cs8.link.%'"
+            ),
+            ["0"]
+        );
     }
 
     /// A rollback keeps the copy's own core marker, never the store's: the

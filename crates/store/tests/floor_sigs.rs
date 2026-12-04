@@ -187,11 +187,12 @@ fn a_hold_keeps_its_signature_and_a_confirmation_adds_it() {
 #[test]
 fn a_stored_torrent_held_keeps_its_signature() {
     let mut s = mem();
-    let want = sig_of(&SPECIFIC).unwrap();
-    // Held by a later write under its hash.
+    // A write that holds its hash brings no signature of its own: it
+    // takes none from the stored row, verified or not.
     let (_, a) = stored(&mut s, "synthetic.b", &SPECIFIC);
     quarantine(&mut s, a, None);
-    assert_eq!(held_sig(&s, a), Some(want as i64));
+    assert_eq!(held_sig(&s, a), None);
+    assert!(s.confirm_cs(&a, 0, 5).unwrap().sigs.is_empty());
     // Held when it's judged again.
     let sizes = [80_001, 100_005];
     let (id, b) = stored(&mut s, "synthetic.c", &sizes);
@@ -471,4 +472,51 @@ fn an_import_hold_over_a_stored_torrent_keeps_no_signature() {
     assert_eq!(held_sig(&s, h), None);
     assert!(s.confirm_cs(&h, 0, 5).unwrap().sigs.is_empty());
     assert!(cs_sigs(&s).is_empty());
+}
+
+/// A synthetic hybrid info dict: one file of `len` bytes, v1 and v2.
+fn hybrid_dict(name: &str, len: i64) -> Vec<u8> {
+    let tree = d(vec![(
+        "a.bin",
+        d(vec![(
+            "",
+            d(vec![
+                ("length", OwnedValue::Int(len)),
+                ("pieces root", OwnedValue::Bytes(vec![5; 32])),
+            ]),
+        )]),
+    )]);
+    let pieces = (len + 16_383) / 16_384;
+    to_vec(&d(vec![
+        ("file tree", tree),
+        ("length", OwnedValue::Int(len)),
+        ("meta version", OwnedValue::Int(2)),
+        ("name", OwnedValue::Bytes(name.as_bytes().to_vec())),
+        ("piece length", OwnedValue::Int(16_384)),
+        ("pieces", OwnedValue::Bytes(vec![0; pieces as usize * 20])),
+    ]))
+}
+
+#[test]
+fn a_hybrid_reported_by_both_hashes_links_its_signature_to_each() {
+    let mut s = mem();
+    let raw = hybrid_dict("synthetic.hybrid", 60 << 20);
+    let info = Info::parse(&raw).unwrap();
+    let hs: Vec<[u8; 20]> = info.swarm_hashes().map(|h| h.0).collect();
+    assert_eq!(hs.len(), 2, "a hybrid");
+    s.insert(&[NewTorrent {
+        info: &info,
+        raw_info: Some(&raw),
+        discovered_at: 1,
+        metadata_at: 1,
+        extra_flags: 0,
+        source: DHT,
+    }])
+    .unwrap();
+    let want = sig_of(&[60 << 20]).unwrap();
+    assert_eq!(s.report_cs_hashes(&hs, 1, 20).unwrap().sigs, [want]);
+    // Either entry alone keeps it.
+    assert_eq!(s.remove_cs(&hs[..1]).unwrap(), (1, vec![]));
+    assert_eq!(cs_sigs(&s), [want]);
+    assert_eq!(s.remove_cs(&hs[1..]).unwrap(), (1, vec![want]));
 }

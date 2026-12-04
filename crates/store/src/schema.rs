@@ -43,7 +43,8 @@ pub(crate) const MIGRATIONS: &[(i64, &str)] = &[
 /// before it have no entry, so nothing removes them with one. A rollback
 /// to a copy from before V20 keeps each link as a `settings` row keyed
 /// `filter.cs8.link.<hex hash>.<sig>` ([`crate::snapshots`]); migrating
-/// that copy again moves them back into the table. Additive
+/// that copy again moves back the ones whose entry and signature it still
+/// holds. Additive
 /// only: an older build refuses the newer store (its schema version is
 /// too new) rather than ignore the column and table.
 const V20: &str = "
@@ -58,7 +59,8 @@ INSERT OR IGNORE INTO cs_sig_hashes (hash, sig)
     SELECT unhex(substr(key, 17, 40)), value FROM settings
     WHERE key LIKE 'filter.cs8.link.%' AND typeof(value) = 'integer'
       AND length(unhex(substr(key, 17, 40))) = 20
-      AND value IN (SELECT sig FROM cs_sigs);
+      AND value IN (SELECT sig FROM cs_sigs)
+      AND unhex(substr(key, 17, 40)) IN (SELECT hash FROM cs_hashes);
 DELETE FROM settings WHERE key LIKE 'filter.cs8.link.%';
 ";
 
