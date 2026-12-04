@@ -23,6 +23,9 @@ export function worker(id: number, over: Partial<Worker> = {}): Worker {
 		intensity: 'balanced',
 		dht: 'auto',
 		quarantine: null,
+		connected_since: null,
+		display_name: null,
+		version: null,
 		...over
 	};
 }
