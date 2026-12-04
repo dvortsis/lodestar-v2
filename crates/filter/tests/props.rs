@@ -3630,7 +3630,18 @@ fn budget_worst_case() {
     // them from Adult: the lookup's cost counts toward the budget, in
     // either reading. None has a counter word, so each is judged as found
     // and nothing hits.
-    for (label, shape) in lookup_shapes() {
+    let counted = lookup_shapes().into_iter().map(|(label, shape)| {
+        let shape: LookupShape = Box::new(move |n| {
+            let (name, files) = shape(n);
+            (format!("documentary {name}"), files)
+        });
+        (label, shape, " with a counter word")
+    });
+    let lookups = lookup_shapes()
+        .into_iter()
+        .map(|(label, shape)| (label, shape, ""))
+        .chain(counted);
+    for (label, shape, counter) in lookups {
         let it_of = |n: usize| shape(n);
         let held = |n: usize| {
             let (name, files) = it_of(n);
@@ -3673,12 +3684,12 @@ fn budget_worst_case() {
         let scaled = core_ms / speed;
         worst = worst.max(scaled);
         println!(
-            "{label}: {} files, name {} B, size {lo}; core {core_ms:.2} ms ({scaled:.2} ms on the reference runner)",
+            "{label}{counter}: {} files, name {} B, size {lo}; core {core_ms:.2} ms ({scaled:.2} ms on the reference runner)",
             files.len(),
             name.len(),
         );
         if scaled > WORST_CASE_MS {
-            over.push(format!("{label}: {scaled:.2} ms"));
+            over.push(format!("{label}{counter}: {scaled:.2} ms"));
         }
     }
     println!("worst: {worst:.2} ms on the reference runner");
@@ -3700,7 +3711,7 @@ fn lookup_shapes() -> Vec<(&'static str, LookupShape)> {
     let one = || vec![FileInfo::new(vec!["Part 1.mkv".into()], 1 << 30)];
     vec![
         (
-            "long dotted name, pair in the Adult window",
+            "long name of short words, pair in the Adult window",
             Box::new(move |n| (format!("{}{PAIR}", "a.".repeat(n)), one())),
         ),
         (
@@ -3743,7 +3754,24 @@ fn lookup_shapes() -> Vec<(&'static str, LookupShape)> {
                 )
             }),
         ),
+        (
+            "long folder names, ASCII",
+            Box::new(move |n| (format!("Title documentary {PAIR}"), folders("a", n))),
+        ),
+        (
+            "long folder names, non-ASCII",
+            Box::new(move |n| (format!("Title documentary {PAIR}"), folders("\u{00e9}", n))),
+        ),
     ]
+}
+
+/// `n` files, each in a folder of one long repeated word that ends like a
+/// video file name.
+fn folders(letter: &str, n: usize) -> Vec<FileInfo> {
+    let folder = format!("{}.mkv", letter.repeat(4_000 / letter.len()));
+    (0..n)
+        .map(|i| FileInfo::new(vec![folder.clone(), format!("f{i}.mkv")], 1 << 20))
+        .collect()
 }
 
 /// [`budget_worst_case`]'s bound: the core's time at its budget,
@@ -3928,9 +3956,9 @@ fn generated_inputs_reach_the_budget() {
 
 /// [`lookup_shapes`]' caps: each is held as too large to judge (CS-0a)
 /// at this size, about a quarter above what the lookup's charge allows
-/// today. Without the charge each fits well past it (many files: about
-/// 6% past, its files' read costing most).
-const LOOKUP_CAPS: [usize; 6] = [74_000, 37_000, 19_500, 68_000, 74_000, 16_300];
+/// today. With the charge a fortieth of it each fits well past it
+/// (many files: about 3% past, its files' read costing most).
+const LOOKUP_CAPS: [usize; 8] = [74_000, 37_000, 19_500, 68_000, 26_500, 16_300, 260, 260];
 
 /// The Adult lookup's cost counts toward the budget in either reading:
 /// each [`lookup_shapes`] torrent is held as too large to judge at its

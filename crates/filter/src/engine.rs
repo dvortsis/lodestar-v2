@@ -1234,15 +1234,13 @@ impl Engine {
             d
         };
         let mut paired = rec.as_deref_mut().and_then(|r| r.paired.as_mut());
-        // An exception could release a core rule that holds the torrent,
-        // so the Adult reading is looked up whether or not one does.
-        if self
-            .exceptions
-            .iter()
-            .any(|e| matches!(e.rule, RuleRef::Core(r) if !r.locked()))
-        {
-            doc.adult_lookup().ask_always();
-        }
+        // A core rule an exception releases in this reading doesn't hold
+        // the torrent: the Adult reading is looked up past it.
+        doc.adult_lookup()
+            .excepting(self.exceptions.iter().filter_map(|e| match e.rule {
+                RuleRef::Core(r) if self.excepted(e.rule, item, doc, reading) => Some(r),
+                _ => None,
+            }));
         let hits = match reading {
             Reading::Before => self.core.pattern_hits_split_in(
                 item,

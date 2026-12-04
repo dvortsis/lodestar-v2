@@ -895,17 +895,47 @@ fn wide_pair(item: &Item, s: &PatternSignals) -> bool {
 const LOOKUP_BYTE: u64 = 64;
 /// Its cost per file: each file's size and extension are read.
 const LOOKUP_FILE: u64 = 32;
+/// Its cost per byte of every file's path: choosing the files a title is
+/// read from looks at each folder and file name. Measured at about 7 ns a
+/// byte of non-ASCII paths on this project's build host, with a margin.
+const LOOKUP_PATH_BYTE: u64 = 10;
+/// The file names a title may be parsed from (`effective::resolve`).
+const LOOKUP_NAMES: usize = 3;
 
 /// What looking up the Adult reading costs, in units of [`BUDGET`]:
-/// [`wide_pair`]'s search ([`search_work`]) and the classifier's read,
-/// with the longest file name standing in for the largest file's.
+/// [`wide_pair`]'s search ([`search_work`]) and the classifier's read:
+/// every path's bytes, the name, the longest few file names standing in
+/// for those a title is parsed from, and twice the longest folder or file
+/// name standing in for the folders it may parse.
 fn adult_lookup_work(item: &Item, s: &PatternSignals) -> u64 {
-    let longest = item.files.iter().map(|f| f.name().len()).max().unwrap_or(0);
+    let mut names: Vec<usize> = Vec::with_capacity(LOOKUP_NAMES + 1);
+    let (mut path_bytes, mut segment) = (0usize, 0usize);
+    for f in item.files.iter().filter(|f| !f.padding) {
+        for part in &f.path {
+            path_bytes = path_bytes.saturating_add(part.len());
+            segment = segment.max(part.len());
+        }
+        let n = f.name().len();
+        let at = names.partition_point(|&m| m >= n);
+        if at < LOOKUP_NAMES {
+            names.insert(at, n);
+            names.truncate(LOOKUP_NAMES);
+        }
+    }
+    let parsed = item.name.len() + names.iter().sum::<usize>() + 2 * segment;
     let search: u64 = s.texts.iter().map(|(_, t)| search_work(t)).sum();
-    ((item.name.len() + longest) as u64)
+    (parsed as u64)
         .saturating_mul(LOOKUP_BYTE)
+        .saturating_add((path_bytes as u64).saturating_mul(LOOKUP_PATH_BYTE))
         .saturating_add((item.files.len() as u64).saturating_mul(LOOKUP_FILE))
         .saturating_add(search)
+}
+
+fn rule_bit(r: CoreRule) -> u32 {
+    CoreRule::ALL
+        .iter()
+        .position(|x| *x == r)
+        .map_or(0, |i| 1 << i)
 }
 
 /// The pattern rules whose hits reading a torrent as Adult can add: the
@@ -924,15 +954,26 @@ pub(crate) const ADULT_READING_RULES: [CoreRule; 4] = [
 pub(crate) struct AdultLookup {
     joined_work: std::cell::Cell<Option<u64>>,
     answer: std::cell::OnceCell<bool>,
-    /// Ask even where a switched-on rule already holds the torrent: the
-    /// engine sets it where an exception could release that rule.
+    /// Ask even where a switched-on rule already holds the torrent.
     always: std::cell::Cell<bool>,
+    /// The core rules an exception releases for this torrent in the
+    /// reading being judged (bits by [`CoreRule::ALL`]): their hits don't
+    /// hold it ([`Core::holds`]).
+    excepted: std::cell::Cell<u32>,
 }
 
 impl AdultLookup {
     /// Asks wherever the lookup can change a hit, held or not.
+    #[cfg(test)]
     pub(crate) fn ask_always(&self) {
         self.always.set(true);
+    }
+
+    /// The core rules an exception releases for this torrent in the
+    /// reading about to be judged.
+    pub(crate) fn excepting(&self, rules: impl IntoIterator<Item = CoreRule>) {
+        self.excepted
+            .set(rules.into_iter().fold(0, |m, r| m | rule_bit(r)));
     }
 
     /// Records the joined reading's work, read again from stored signals.
@@ -1281,11 +1322,11 @@ impl Core {
         if !marks {
             return None;
         }
-        let (s, over) = normalize::with_splitting(|tok| {
+        let (s, over, read) = normalize::with_splitting(|tok| {
             tok.meter(normalize::CUT_ONLY);
             let mut scratch = Scratch::default();
             let s = self.patterns_with(tok, &mut scratch, item, neutral, None);
-            (s, tok.over())
+            (s, tok.over(), tok.work())
         });
         if over {
             // A text of this reading reached the token cap: it isn't read
@@ -1295,7 +1336,13 @@ impl Core {
         let mut s = s;
         if self.asks(item, &mut s, lookup) {
             if lookup.answer.get().is_none() {
-                let before = lookup.joined_work.get().unwrap_or(BUDGET);
+                // The joined reading's work where it was judged; where it
+                // wasn't (something above the core settled it), this
+                // reading's own.
+                let before = lookup
+                    .joined_work
+                    .get()
+                    .unwrap_or_else(|| read.saturating_add(pairing_work(&s.texts)));
                 if before.saturating_add(adult_lookup_work(item, &s)) > BUDGET {
                     return Some(vec![self.too_large_hit()]);
                 }
@@ -1509,20 +1556,21 @@ impl Core {
             return true;
         }
         let hits = self.judge(&s.texts, s.explicit, item.content_type);
-        let held = self.holds(&hits);
+        let excepted = lookup.excepted.get();
+        let held = self.holds(hits.iter().filter(|h| excepted & rule_bit(h.rule) == 0));
         s.found = Some((item.content_type, hits));
         !held
     }
 
     /// Whether a switched-on hit in `hits` acts at least as strongly as
     /// any hit the Adult reading can add ([`ADULT_READING_RULES`]).
-    fn holds(&self, hits: &[Hit]) -> bool {
+    fn holds<'h>(&self, mut hits: impl Iterator<Item = &'h Hit>) -> bool {
         let strongest = ADULT_READING_RULES
             .iter()
             .map(|r| r.action())
             .max()
             .unwrap_or(Action::Drop);
-        hits.iter().any(|h| h.on && h.action >= strongest)
+        hits.any(|h| h.on && h.action >= strongest)
     }
 
     /// CS-0a's hit: the torrent is too large to judge.
