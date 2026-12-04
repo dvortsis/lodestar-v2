@@ -1,4 +1,4 @@
-# X-logscrub-fix-2 decisions
+# X-logscrub-fix-2 decisions (#1270)
 
 - **The free-text scrubber reads a line a second time, strictly, and hides what that reading hides too.**
   - `url::scrub_text_slow_with` runs its usual reading, then the same reading with three wider rules on (`wide::strictly`). The words the strict output no longer holds go from the usual one (`only_more`).
