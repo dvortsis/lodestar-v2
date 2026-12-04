@@ -2340,6 +2340,10 @@ struct Side {
     /// opening): a segment that appeared since may hold a queued one's
     /// documents, merged into it.
     seen: std::collections::BTreeSet<tantivy::index::SegmentId>,
+    /// Tests only: the pass asks for nothing to be merged, as when its
+    /// rewrite never happens.
+    #[cfg(test)]
+    hold_merges: bool,
 }
 
 impl Side {
@@ -2375,6 +2379,8 @@ impl Side {
             population: population_of(&p, gens, side),
             purge,
             seen,
+            #[cfg(test)]
+            hold_merges: false,
         })
     }
 
@@ -2408,16 +2414,16 @@ impl Side {
     fn purge_deleted(&mut self, budget: usize) -> Option<usize> {
         let metas = self.writer.index().searchable_segment_metas().ok()?;
         let live: std::collections::BTreeMap<_, _> = metas.iter().map(|m| (m.id(), m)).collect();
-        // A segment queued for a removal that's gone, and that no pass
-        // asked to rewrite, was merged by the policy, which may have carried
-        // the removal's delete into what replaced it (one committed while
-        // the merge ran): every segment new since the last pass that holds
-        // deleted documents is queued in its place. Those, and a segment a
-        // pass asked for, going in turn trigger nothing more.
+        // A segment queued for a removal that's gone may have been merged
+        // by the policy, which may have carried the removal's delete into
+        // what replaced it (one committed while the merge ran), whether or
+        // not a pass had asked for its rewrite: every segment new since the
+        // last pass that holds deleted documents is queued in its place.
+        // Those going in turn, or being asked for, trigger nothing more.
         let lost = self
             .purge
             .iter()
-            .any(|(id, q)| *q == Queued::Removal && !live.contains_key(id));
+            .any(|(id, q)| q.fires() && !live.contains_key(id));
         if lost {
             for m in &metas {
                 if !self.seen.contains(&m.id()) && m.num_deleted_docs() > 0 {
@@ -2452,8 +2458,15 @@ impl Side {
             docs += m.max_doc() as usize;
             // The merge runs in the background whether or not its result
             // is awaited.
-            drop(self.writer.merge(&[m.id()]));
-            self.purge.insert(m.id(), Queued::Asked);
+            #[cfg(test)]
+            let held = self.hold_merges;
+            #[cfg(not(test))]
+            let held = false;
+            if !held {
+                drop(self.writer.merge(&[m.id()]));
+            }
+            let removal = self.purge.get(&m.id()).is_some_and(|q| q.fires());
+            self.purge.insert(m.id(), Queued::Asked { removal });
             asked += 1;
         }
         Some(asked)
@@ -2481,8 +2494,20 @@ enum Queued {
     Removal,
     /// It appeared while a removal's segment was merged away.
     Derived,
-    /// A pass asked for its rewrite.
-    Asked,
+    /// A pass asked for its rewrite; `removal` when it was queued for a
+    /// removal (or at open). The policy may have merged it first, carrying
+    /// a removal's delete into what replaced it, so such an entry going
+    /// sets off the rule for a gone segment, once: what that queues is
+    /// `Derived`.
+    Asked { removal: bool },
+}
+
+impl Queued {
+    /// Whether this entry's segment going queues the segments that
+    /// appeared since.
+    fn fires(self) -> bool {
+        matches!(self, Queued::Removal | Queued::Asked { removal: true })
+    }
 }
 
 /// What one [`Indexer::catch_up_counted`] step did.
@@ -3517,7 +3542,7 @@ mod population_tests {
                 let live = side.writer.index().searchable_segment_ids().unwrap();
                 side.purge
                     .iter()
-                    .any(|(id, q)| *q == Queued::Asked && live.contains(id))
+                    .any(|(id, q)| matches!(q, Queued::Asked { .. }) && live.contains(id))
             });
             if !pending {
                 return;
@@ -3530,8 +3555,9 @@ mod population_tests {
         }
     }
 
-    /// After one removal, passes stop: a rewrite the pass asked for, and
-    /// the updates that follow it, queue nothing more.
+    /// After one removal, passes stop: the rewrite the pass asked for
+    /// going sets off at most one more round, and the updates that follow
+    /// queue nothing more.
     #[test]
     fn passes_stop_after_a_removal_while_updates_go_on() {
         let (_tmp, dir, _index, mut store, mut w) = two_segments();
@@ -3549,11 +3575,53 @@ mod population_tests {
             }
             while w.catch_up(&mut store, 100).unwrap() > 0 {}
             w.commit().unwrap();
-            assert_eq!(w.purge_now(PURGE_DOCS), Some(0), "round {round}");
-            assert_eq!(w.purge_queued(), [0, 0], "round {round}");
+            let asked = w.purge_now(PURGE_DOCS).unwrap();
+            settle(&w);
+            if round > 0 {
+                assert_eq!(asked, 0, "round {round}");
+                assert_eq!(w.purge_queued(), [0, 0], "round {round}");
+            }
         }
         w.finish().unwrap();
         assert!(deleted_on_disk(&dir).0 > 0);
+    }
+
+    /// A segment a pass asked to rewrite for a removal, taken by another
+    /// merge before its own rewrite happens: what replaced it, holding
+    /// deleted documents, is queued and rewritten at the next pass.
+    #[test]
+    fn a_removals_segment_merged_before_its_rewrite_queues_the_result() {
+        let (_tmp, dir, _index, mut store, mut w) = two_segments();
+        for side in [&mut w.torrents, &mut w.files] {
+            side.hold_merges = true;
+        }
+        let gone = store.torrent(3).unwrap().unwrap().info_hash.0;
+        store.delete_torrents(&[gone]).unwrap();
+        while w.catch_up(&mut store, 100).unwrap() > 0 {}
+        w.commit().unwrap();
+        // Asked for, but the rewrite doesn't happen...
+        assert_eq!(w.purge_now(PURGE_DOCS), Some(2));
+        // ...because another merge takes the segment with the other one.
+        for side in [&mut w.torrents, &mut w.files] {
+            let both = side.writer.index().searchable_segment_ids().unwrap();
+            side.writer.merge(&both).wait().unwrap();
+            side.hold_merges = false;
+        }
+        // A delete in what replaced it, as one carried over by that merge.
+        store
+            .connection()
+            .execute("INSERT INTO reindex_log (torrent_id) VALUES (12)", [])
+            .unwrap();
+        while w.catch_up(&mut store, 100).unwrap() > 0 {}
+        w.commit().unwrap();
+        assert_eq!(
+            w.purge_now(PURGE_DOCS),
+            Some(2),
+            "the merged segment, each side"
+        );
+        w.finish().unwrap();
+        let (docs, deleted, _) = deleted_on_disk(&dir);
+        assert_eq!((docs, deleted), (19, 0));
     }
 
     /// When a queued segment is gone (merged while a removal's delete was

@@ -23,9 +23,9 @@ What's removed from the store also leaves the search index's files and the folde
     - It asks for up to 1M documents a pass on each index (`PURGE_DOCS`), and at least one segment, whatever its size. The rest stays queued for the next pass.
     - A segment the policy merges anyway (by its share of deleted documents) is left to it.
     - A queued segment stays queued until it's gone.
-    - Each entry records how it was queued: for a removal (or at open), for a segment that replaced one, or as asked for by a pass.
-    - When an entry queued for a removal is gone and no pass asked for its rewrite, the policy merged it. Every segment that appeared since the last pass and holds deleted documents is then queued in its place, so a merge that carried a removal's delete into a new segment has that segment rewritten.
-    - Neither those entries nor a segment a pass asked for set off the rule again when they go, so passes stop once the removals' segments are rewritten.
+    - Each entry records how it was queued: for a removal (or at open), for a segment that replaced one, or as asked for by a pass, and in that last case whether it was queued for a removal.
+    - When an entry queued for a removal is gone, whether or not a pass had asked for its rewrite, every segment that appeared since the last pass and holds deleted documents is queued in its place. So a merge, the policy's or the pass's own, that carried a removal's delete into a new segment has that segment rewritten.
+    - The entries that rule adds don't set it off again when they go, so a removal costs at most one more round after its segments' rewrite, and then passes stop.
     - The old segment's files are deleted once the rewrite commits.
   - **It never blocks:** the rewrites run on the writer's merge threads. Neither the commit nor search waits for them.
   - **Across a restart:** the queue isn't stored. A writer that opens queues every committed segment holding deleted documents, read from the segments' own counts, and rewrites them at the same budget from its first pass, 5 minutes after opening. The commit payload's format is unchanged, so an older build still reads the index.
@@ -42,7 +42,8 @@ What's removed from the store also leaves the search index's files and the folde
   - only a removed torrent's segment is queued, and the pass rewrites it when due, leaving a re-indexed torrent's segment to the policy; nothing runs within the interval;
   - a writer opened over an index with deleted documents queues every segment holding them, and a pass takes no more than its budget, leaving the rest queued for the next;
   - a removal after a merge queues the merged segment, and a queued segment merged away queues the new ones with deletes;
-  - after one removal, with updates going on, passes stop asking once its segment is rewritten;
+  - after one removal, with updates going on, passes stop asking after at most one more round;
+  - a removal's segment taken by another merge before the pass's own rewrite has what replaced it queued and rewritten;
   - a segment the policy merges is left to it, and the writers' deletes ratio is set.
 - `crates/search/src/live.rs`: a commit runs a due purge pass, and so does an idle indexer.
 - `crates/store/src/floor_tests.rs`: every hold kind (the floor's hash entries, a floor-marked list, a tombstone, a quarantine row), walked from either side and under either hash form, deletes what's stored under it across batch boundaries, and nothing beside it.
