@@ -73,8 +73,19 @@ fn free_port() -> u16 {
         .port()
 }
 
+/// A running `lodestar.exe`, stopped when dropped, so a failed assert
+/// never leaves it holding the temporary folder.
+struct Running(Child);
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
 /// `lodestar.exe serve` as the launcher starts it, left running.
-fn spawn(app: &Path, env: &[(&str, String)]) -> Child {
+fn spawn(app: &Path, env: &[(&str, String)]) -> Running {
     let mut cmd = Command::new(app.join("lodestar.exe"));
     cmd.arg("serve")
         .current_dir(app)
@@ -88,7 +99,7 @@ fn spawn(app: &Path, env: &[(&str, String)]) -> Child {
     for (k, v) in env {
         cmd.env(k, v);
     }
-    cmd.spawn().unwrap()
+    Running(cmd.spawn().unwrap())
 }
 
 fn healthz(addr: (&str, u16)) -> Option<String> {
@@ -103,16 +114,14 @@ fn healthz(addr: (&str, u16)) -> Option<String> {
 
 /// Waits for `/healthz` on `127.0.0.1:port`; panics with the run's
 /// stderr if it exits first or the deadline passes. How long it took.
-fn wait_healthy(child: &mut Child, app: &Path, port: u16) -> Duration {
+fn wait_healthy(child: &mut Running, app: &Path, port: u16) -> Duration {
     let started = Instant::now();
     loop {
         if healthz(("127.0.0.1", port)).is_some() {
             return started.elapsed();
         }
-        let exited = child.try_wait().unwrap();
+        let exited = child.0.try_wait().unwrap();
         if exited.is_some() || started.elapsed() > START {
-            let _ = child.kill();
-            let _ = child.wait();
             panic!(
                 "no healthz ({exited:?})\n{}",
                 std::fs::read_to_string(app.join("serve.stderr")).unwrap_or_default()
@@ -122,9 +131,8 @@ fn wait_healthy(child: &mut Child, app: &Path, port: u16) -> Duration {
     }
 }
 
-fn stop(mut child: Child) {
-    let _ = child.kill();
-    let _ = child.wait();
+fn stop(child: Running) {
+    drop(child);
 }
 
 /// The account this process runs as, from `whoami`.

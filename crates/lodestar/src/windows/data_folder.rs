@@ -17,12 +17,14 @@
 //!   the start get them too, and everything made later inherits them. An
 //!   entry inside that doesn't inherit keeps its own permissions.
 //! - **Only when Lodestar can vouch for the folder** ([`plan`]): a real
-//!   folder (not a link or junction), not a drive's root, plainly
+//!   folder (not a symbolic link or junction; a synced folder's
+//!   placeholder counts as a folder), not a drive's root, plainly
 //!   Lodestar's (empty, or holding one of its [`MARKERS`]), belonging to
 //!   the account Lodestar runs as (or to `Administrators`), with no entry
 //!   of its own that lets another account in. Anything else is left as it
-//!   is, with one warning. Nothing is ever widened, and a failure to read
-//!   or change the folder changes nothing more: the start carries on.
+//!   is, with one warning naming the [`Reason`]. Nothing is ever widened,
+//!   and a failure to read or change the folder changes nothing more: the
+//!   start carries on.
 //! - **A folder whose DACL is protected already** is never changed. Who
 //!   it names and who owns it are confirmed off the start path
 //!   ([`Outcome::log`]): an account by SID other than the one Lodestar
@@ -30,9 +32,12 @@
 //!   `Administrators`, gets the same warning.
 //!
 //! **Cost.** On the start path, a folder whose DACL is protected already
-//! costs one `icacls /save` of its DACL (SDDL, which isn't localised).
-//! `whoami` and PowerShell (for the folder's owner) run there only when
-//! the folder has to change; otherwise on a thread of their own.
+//! costs one `icacls /save` of its DACL (SDDL, which isn't localised), and
+//! so does one left for a reason that needs no account or owner
+//! ([`at_a_glance`]). `whoami` runs there only for a folder that may
+//! change, and PowerShell (for the folder's owner) only for one that will
+//! unless its owner says otherwise; otherwise both run on a thread of
+//! their own.
 //!
 //! The parsing and the decision are plain code tested on every OS; the
 //! system side runs the system's own tools by absolute path
@@ -149,10 +154,41 @@ fn flag_set(flags: &str, flag: &str) -> bool {
     flags.as_bytes().chunks(2).any(|c| c == flag.as_bytes())
 }
 
+/// Why a folder was left as it is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reason {
+    /// A symbolic link or junction.
+    Link,
+    /// A drive's root.
+    DriveRoot,
+    /// Neither empty nor holding one of the [`MARKERS`].
+    NotLodestars,
+    /// It belongs to an account Lodestar can't vouch for.
+    OtherOwner,
+    /// An entry of its own lets another account in.
+    HandMadeEntry,
+    /// Reading or changing its permissions failed.
+    ToolFailed,
+}
+
+impl Reason {
+    /// The reason as the log names it.
+    pub fn code(self) -> &'static str {
+        match self {
+            Reason::Link => "link",
+            Reason::DriveRoot => "drive_root",
+            Reason::NotLodestars => "not_lodestars",
+            Reason::OtherOwner => "other_owner",
+            Reason::HandMadeEntry => "hand_made_entry",
+            Reason::ToolFailed => "tool_failed",
+        }
+    }
+}
+
 /// What [`plan`] knows about the folder.
 #[derive(Debug, Clone)]
 pub struct Facts<'a> {
-    /// A link, junction or other reparse point.
+    /// A symbolic link or junction.
     pub link: bool,
     /// A drive's root (`C:\`).
     pub drive_root: bool,
@@ -173,7 +209,7 @@ pub enum Plan {
     /// Make it private ([`tighten_args`]).
     Tighten,
     /// Lodestar can't vouch for it: leave it as it is, with a warning.
-    Leave(String),
+    Leave(Reason),
 }
 
 /// The decision, as the module's header gives it.
@@ -181,22 +217,30 @@ pub fn plan(f: &Facts<'_>) -> Plan {
     if f.dacl.private(Some(f.own)) {
         return Plan::Keep;
     }
-    if f.link {
-        return Plan::Leave("it's a link or junction".into());
+    if let Some(why) = at_a_glance(f.link, f.drive_root, f.plainly_lodestars) {
+        return Plan::Leave(why);
     }
-    if f.drive_root {
-        return Plan::Leave("it's a drive's root".into());
-    }
-    if !f.plainly_lodestars {
-        return Plan::Leave("it holds files that aren't Lodestar's".into());
+    if !f.dacl.granted_by_hand(f.own).is_empty() {
+        return Plan::Leave(Reason::HandMadeEntry);
     }
     if f.owner != f.own && f.owner != ADMINISTRATORS {
-        return Plan::Leave(format!("it belongs to {}", f.owner));
-    }
-    if let Some(sid) = f.dacl.granted_by_hand(f.own).first() {
-        return Plan::Leave(format!("its own permissions let {sid} in"));
+        return Plan::Leave(Reason::OtherOwner);
     }
     Plan::Tighten
+}
+
+/// [`plan`]'s reasons that need no account and no owner, checked first so
+/// a folder that's left anyway costs no slow tool.
+pub fn at_a_glance(link: bool, drive_root: bool, plainly_lodestars: bool) -> Option<Reason> {
+    if link {
+        Some(Reason::Link)
+    } else if drive_root {
+        Some(Reason::DriveRoot)
+    } else if !plainly_lodestars {
+        Some(Reason::NotLodestars)
+    } else {
+        None
+    }
 }
 
 /// Whether a private folder's owner is one Lodestar can vouch for: the
@@ -273,9 +317,10 @@ pub enum Outcome {
     Tightened,
     /// Not looked at: the service's folder, which has its own rules.
     Kept,
-    /// Left as it is, and why: Lodestar can't vouch for it, or reading or
-    /// changing it failed.
-    Left(String),
+    /// Lodestar can't vouch for it, or reading or changing it failed. It
+    /// was never widened; a change that failed part way may have narrowed
+    /// it.
+    Left(Reason),
 }
 
 impl Outcome {
@@ -288,15 +333,15 @@ impl Outcome {
     /// ([`Dacl::private`], [`trusted_owner`]).
     pub fn log(&self, dir: &Path) {
         match self {
-            Outcome::Left(_) => warn(dir),
+            Outcome::Left(why) => warn(dir, *why),
             #[cfg(windows)]
             Outcome::Private => {
                 let dir = dir.to_path_buf();
                 let _ = std::thread::Builder::new()
                     .name("data-folder-owner".into())
                     .spawn(move || {
-                        if system::confirm_private(&dir).is_err() {
-                            warn(&dir);
+                        if let Err(why) = system::confirm_private(&dir) {
+                            warn(&dir, why);
                         }
                     });
             }
@@ -305,11 +350,15 @@ impl Outcome {
     }
 }
 
-/// The data folder's warning (`system.data_dir_open`).
-fn warn(dir: &Path) {
+/// The data folder's warning on Windows, with its reason.
+fn warn(dir: &Path, why: Reason) {
     use crate::logging::events;
     use lodestar_log::{Path as LogPath, log_event};
-    log_event!(events::SYSTEM_DATA_DIR_OPEN, path = LogPath::new(dir));
+    log_event!(
+        events::SYSTEM_DATA_DIR_NOT_PRIVATE,
+        path = LogPath::new(dir),
+        reason = why.code()
+    );
 }
 
 /// Creates `dir` if it's missing and makes it private when Lodestar can
@@ -317,45 +366,45 @@ fn warn(dir: &Path) {
 /// is an [`Outcome::Left`], which [`Outcome::log`] warns about.
 #[cfg(windows)]
 pub fn secure(dir: &Path) -> Outcome {
-    if let Err(e) = crate::data_dir::ensure(dir) {
-        return Outcome::Left(format!("it couldn't be created ({e})"));
+    if crate::data_dir::ensure(dir).is_err() {
+        // The start reports the folder it can't create.
+        return Outcome::Left(Reason::ToolFailed);
     }
-    system::secure(dir).unwrap_or_else(Outcome::Left)
+    system::secure(dir).unwrap_or(Outcome::Left(Reason::ToolFailed))
 }
 
 #[cfg(windows)]
 mod system {
     use std::io::Read;
-    use std::os::windows::fs::MetadataExt;
     use std::path::Path;
 
-    use super::{Facts, Outcome, Plan, acl};
+    use super::{Facts, Outcome, Plan, Reason, acl};
 
-    /// `FILE_ATTRIBUTE_REPARSE_POINT`.
-    const REPARSE_POINT: u32 = 0x400;
+    /// A tool's failure, for the caller's [`Reason::ToolFailed`].
+    type Failed = String;
 
-    pub(super) fn secure(dir: &Path) -> Result<Outcome, String> {
+    pub(super) fn secure(dir: &Path) -> Result<Outcome, Failed> {
         // `icacls` runs in System32, so it's given the full path.
         let dir = &std::path::absolute(dir).map_err(|e| e.to_string())?;
-        let name = dir
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        // A link or junction is never vouched for, whatever its own DACL.
-        let meta = std::fs::symlink_metadata(dir).map_err(|e| e.to_string())?;
-        let link = meta.file_attributes() & REPARSE_POINT != 0;
+        let name = name(dir);
+        // A symbolic link or junction is never vouched for, whatever its
+        // own DACL. Other reparse points (a synced folder's placeholder)
+        // are folders like any other.
+        let link = std::fs::symlink_metadata(dir)
+            .map_err(|e| e.to_string())?
+            .file_type()
+            .is_symlink();
         if link {
-            return Ok(Outcome::Left("it's a link or junction".into()));
+            return Ok(Outcome::Left(Reason::Link));
         }
-        let dacl = dacl(dir, &name, None)?;
+        let sddl = saved(dir, &name)?;
+        let dacl = super::parse_dacl(&sddl, None)?;
         // Protected already: never changed here, and confirmed off the
         // start path (`Outcome::log`).
         if dacl.protected && !dacl.null {
             return Ok(Outcome::Private);
         }
-        let own = acl::process_sid().ok_or("the account Lodestar runs as is unknown")?;
-        // Spelled out again, now that `own` is known.
-        let dacl = self::dacl(dir, &name, Some(own))?;
+        // What needs no slow tool first: a folder left anyway stops here.
         let drive_root = std::fs::canonicalize(dir)
             .map_err(|e| e.to_string())?
             .parent()
@@ -365,11 +414,21 @@ mod system {
             .map(|e| e.map(|e| e.file_name().to_string_lossy().into_owned()))
             .collect::<Result<_, _>>()
             .map_err(|e| e.to_string())?;
+        let plainly_lodestars = super::plainly_lodestars(&names);
+        if let Some(why) = super::at_a_glance(link, drive_root, plainly_lodestars) {
+            return Ok(Outcome::Left(why));
+        }
+        let own = acl::process_sid().ok_or("the account Lodestar runs as is unknown")?;
+        // Spelled out again, now that `own` is known.
+        let dacl = super::parse_dacl(&sddl, Some(own))?;
+        if !dacl.granted_by_hand(own).is_empty() {
+            return Ok(Outcome::Left(Reason::HandMadeEntry));
+        }
         let owner = owner(dir, own)?;
         let facts = Facts {
             link,
             drive_root,
-            plainly_lodestars: super::plainly_lodestars(&names),
+            plainly_lodestars,
             owner: &owner,
             own,
             dacl: &dacl,
@@ -379,44 +438,51 @@ mod system {
             Plan::Leave(why) => Ok(Outcome::Left(why)),
             Plan::Tighten => {
                 icacls(dir, &super::tighten_args(own))?;
-                if !self::dacl(dir, &name, Some(own))?.private(Some(own)) {
+                let after = super::parse_dacl(&saved(dir, &name)?, Some(own))?;
+                if !after.private(Some(own)) {
                     return Err("its permissions didn't change".into());
                 }
                 // Still the folder that was vouched for.
                 if !super::trusted_owner(&self::owner(dir, own)?, own) {
-                    return Err("it changed hands while it was made private".into());
+                    return Ok(Outcome::Left(Reason::OtherOwner));
                 }
                 Ok(Outcome::Tightened)
             }
         }
     }
 
+    /// The folder's own name, as `icacls /save` writes it.
+    fn name(dir: &Path) -> String {
+        dir.file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default()
+    }
+
     /// The folder's owner, spelled out (PowerShell's `Get-Acl`).
-    fn owner(dir: &Path, own: &str) -> Result<String, String> {
-        let sddl = acl::folder_sddl(dir)?;
+    fn owner(dir: &Path, own: &str) -> Result<String, Failed> {
+        let sddl = acl::folder_sddl_unless_link(dir)?;
         Ok(acl::full_sid(&acl::parse_sddl(&sddl)?.owner, Some(own)))
     }
 
     /// `Ok` when a folder whose DACL is protected names only accounts and
     /// has an owner Lodestar can vouch for.
-    pub(super) fn confirm_private(dir: &Path) -> Result<(), String> {
-        let dir = &std::path::absolute(dir).map_err(|e| e.to_string())?;
-        let name = dir
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        let own = acl::process_sid().ok_or("the account Lodestar runs as is unknown")?;
-        if !dacl(dir, &name, Some(own))?.private(Some(own)) {
-            return Err("its permissions let another account in".into());
+    pub(super) fn confirm_private(dir: &Path) -> Result<(), Reason> {
+        let failed = |_| Reason::ToolFailed;
+        let dir = &std::path::absolute(dir).map_err(|_| Reason::ToolFailed)?;
+        let own = acl::process_sid().ok_or(Reason::ToolFailed)?;
+        let dacl = super::parse_dacl(&saved(dir, &name(dir)).map_err(failed)?, Some(own))
+            .map_err(failed)?;
+        if !dacl.private(Some(own)) {
+            return Err(Reason::HandMadeEntry);
         }
-        if !super::trusted_owner(&owner(dir, own)?, own) {
-            return Err("it belongs to another account".into());
+        if !super::trusted_owner(&owner(dir, own).map_err(failed)?, own) {
+            return Err(Reason::OtherOwner);
         }
         Ok(())
     }
 
-    /// The folder's DACL, from `icacls <dir> /save`.
-    fn dacl(dir: &Path, name: &str, own: Option<&str>) -> Result<super::Dacl, String> {
+    /// The folder's DACL in SDDL, from `icacls <dir> /save`.
+    fn saved(dir: &Path, name: &str) -> Result<String, Failed> {
         let file = SaveFile::new()?;
         icacls(
             dir,
@@ -431,7 +497,7 @@ mod system {
         std::fs::File::open(&file.0)
             .and_then(|f| f.take(64 * 1024).read_to_end(&mut bytes))
             .map_err(|e| format!("icacls's output couldn't be read ({e})"))?;
-        super::parse_dacl(&super::saved_dacl(&bytes, name)?, own)
+        super::saved_dacl(&bytes, name)
     }
 
     /// `icacls <dir> <args>`, by absolute path, with no window.
@@ -582,24 +648,59 @@ mod tests {
             ..facts(&private, OTHER)
         };
         assert_eq!(plan(&kept), Plan::Keep);
-        // Anything Lodestar can't vouch for is left.
-        let leave = |f: Facts<'_>| assert!(matches!(plan(&f), Plan::Leave(_)), "{f:?}");
-        leave(Facts {
-            link: true,
-            ..facts(&open, USER)
-        });
-        leave(Facts {
-            drive_root: true,
-            ..facts(&open, USER)
-        });
-        leave(Facts {
-            plainly_lodestars: false,
-            ..facts(&open, USER)
-        });
-        leave(facts(&open, OTHER));
-        leave(facts(&open, "S-1-5-18"));
+        // Anything Lodestar can't vouch for is left, with its reason.
+        let leave = |f: Facts<'_>, why: Reason| assert_eq!(plan(&f), Plan::Leave(why), "{f:?}");
+        leave(
+            Facts {
+                link: true,
+                ..facts(&open, USER)
+            },
+            Reason::Link,
+        );
+        leave(
+            Facts {
+                drive_root: true,
+                ..facts(&open, USER)
+            },
+            Reason::DriveRoot,
+        );
+        leave(
+            Facts {
+                plainly_lodestars: false,
+                ..facts(&open, USER)
+            },
+            Reason::NotLodestars,
+        );
+        leave(facts(&open, OTHER), Reason::OtherOwner);
+        leave(facts(&open, "S-1-5-18"), Reason::OtherOwner);
         let by_hand = parse_dacl(&format!("{INHERITED}(A;OICI;FA;;;{OTHER})"), None).unwrap();
-        leave(facts(&by_hand, USER));
+        leave(facts(&by_hand, USER), Reason::HandMadeEntry);
+    }
+
+    #[test]
+    fn the_reasons_that_need_no_slow_tool_agree_with_the_plan() {
+        assert_eq!(at_a_glance(false, false, true), None);
+        assert_eq!(at_a_glance(true, true, false), Some(Reason::Link));
+        assert_eq!(at_a_glance(false, true, false), Some(Reason::DriveRoot));
+        assert_eq!(at_a_glance(false, false, false), Some(Reason::NotLodestars));
+        let codes: Vec<&str> = [
+            Reason::Link,
+            Reason::DriveRoot,
+            Reason::NotLodestars,
+            Reason::OtherOwner,
+            Reason::HandMadeEntry,
+            Reason::ToolFailed,
+        ]
+        .into_iter()
+        .map(Reason::code)
+        .collect();
+        for (i, c) in codes.iter().enumerate() {
+            assert!(!codes[..i].contains(c), "{c} twice");
+            assert!(
+                c.chars().all(|ch| ch.is_ascii_lowercase() || ch == '_'),
+                "{c}"
+            );
+        }
     }
 
     #[test]
@@ -700,6 +801,39 @@ mod windows_tests {
         let dir = tmp.path().join("someone");
         std::fs::create_dir(&dir).unwrap();
         std::fs::write(dir.join("notes.txt"), b"").unwrap();
-        assert!(matches!(secure(&dir), Outcome::Left(_)));
+        assert_eq!(secure(&dir), Outcome::Left(Reason::NotLodestars));
+    }
+
+    /// `icacls <path>`'s listing, to compare a folder's permissions
+    /// before and after.
+    fn listing(path: &Path) -> String {
+        let root = std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
+        let out = std::process::Command::new(Path::new(&root).join(r"System32\icacls.exe"))
+            .arg(path)
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    }
+
+    #[test]
+    fn a_junction_is_left_and_its_target_unchanged() {
+        let tmp = tempfile::tempdir().unwrap();
+        let target = tmp.path().join("target");
+        std::fs::create_dir(&target).unwrap();
+        let junction = tmp.path().join("data");
+        let root = std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
+        let made = std::process::Command::new(Path::new(&root).join(r"System32\cmd.exe"))
+            .arg("/c")
+            .arg("mklink")
+            .arg("/J")
+            .arg(&junction)
+            .arg(&target)
+            .output()
+            .unwrap();
+        assert!(made.status.success(), "{made:?}");
+        let before = listing(&target);
+        assert_eq!(secure(&junction), Outcome::Left(Reason::Link));
+        assert_eq!(listing(&target), before);
     }
 }

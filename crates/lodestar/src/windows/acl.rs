@@ -720,6 +720,15 @@ $f = Get-Item -LiteralPath $p -Force
 if (\"$($f.Attributes)\" -match 'ReparsePoint') { exit 0 }
 (Get-Acl -LiteralPath $p).Sddl";
 
+/// [`FOLDER_SCRIPT`], refusing only a symbolic link or a junction: other
+/// reparse points, such as a synced folder's placeholder, are read as
+/// folders.
+pub const FOLDER_UNLESS_LINK_SCRIPT: &str = "$ErrorActionPreference = 'Stop'
+$p = $env:LODESTAR_ACL_PATH
+$f = Get-Item -LiteralPath $p -Force
+if ($f.LinkType -eq 'SymbolicLink' -or $f.LinkType -eq 'Junction') { exit 0 }
+(Get-Acl -LiteralPath $p).Sddl";
+
 /// The account this process runs as, from `whoami` (the workspace forbids
 /// `unsafe`, so no token call): read once.
 #[cfg(windows)]
@@ -744,14 +753,26 @@ pub fn log_folder(dir: &Path) -> Result<(), String> {
 }
 
 /// The folder's own security descriptor in SDDL ([`FOLDER_SCRIPT`]). A
-/// link or junction, or one that can't be read, is an error.
+/// reparse point, or one that can't be read, is an error.
 #[cfg(windows)]
 pub fn folder_sddl(dir: &Path) -> Result<String, String> {
+    folder_sddl_by(FOLDER_SCRIPT, dir)
+}
+
+/// [`folder_sddl`] ([`FOLDER_UNLESS_LINK_SCRIPT`]): only a symbolic link
+/// or a junction is an error, so a synced folder's placeholder is read.
+#[cfg(windows)]
+pub fn folder_sddl_unless_link(dir: &Path) -> Result<String, String> {
+    folder_sddl_by(FOLDER_UNLESS_LINK_SCRIPT, dir)
+}
+
+#[cfg(windows)]
+fn folder_sddl_by(script: &str, dir: &Path) -> Result<String, String> {
     let ops = Windows {
         own_sid: process_sid(),
     };
     let sddl = ops
-        .powershell(FOLDER_SCRIPT, dir)
+        .powershell(script, dir)
         .map_err(|e| format!("its permissions couldn't be read ({e})"))?;
     let sddl = sddl.trim();
     if sddl.is_empty() {

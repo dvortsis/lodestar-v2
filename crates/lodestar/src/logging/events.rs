@@ -377,6 +377,15 @@ lodestar_log::catalogue! {
         message: "The data folder can be read by other users on this computer, and Lodestar couldn't make it owner-only: Lodestar's user doesn't own it, it's a link, or it holds files that aren't Lodestar's. Point Lodestar at its own real folder (not a link) and give that folder to Lodestar's user (in Docker, set PUID and PGID instead of --user). Lodestar makes it owner-only at the next start.",
         fields: { path: Path },
     }
+    /// Windows (not the service): Lodestar left the data folder's
+    /// permissions as they are, and why (X-sec-TV-01-02).
+    SYSTEM_DATA_DIR_NOT_PRIVATE {
+        id: "system.data_dir_not_private",
+        component: System,
+        level: Warn,
+        message: "Lodestar left the data folder's permissions as they are; the reason field says why. Move the portable folder into a folder of your own that isn't synced or shared, on an NTFS drive, or leave it as it is.",
+        fields: { path: Path, reason: Label },
+    }
     /// The data directory is on Unraid's user share.
     SYSTEM_DATA_DIR_USER_SHARE {
         id: "system.data_dir_user_share",
