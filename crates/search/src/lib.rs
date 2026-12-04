@@ -27,6 +27,7 @@ pub mod query;
 mod rebuild;
 pub mod recovery;
 pub mod regex;
+pub(crate) mod regex_permit;
 pub mod regex_verify;
 mod retry_dir;
 pub mod saved_rewrite;

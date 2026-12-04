@@ -52,6 +52,9 @@ pub mod key {
     pub const REDISCOVERED: i64 = 4;
     /// A remote worker's own dropped counter, likewise.
     pub const DROPPED: i64 = 5;
+    /// Results a remote worker delivered marked private (BEP 27), which
+    /// are never re-verified (WK-13b). Event time.
+    pub const CLAIMED_PRIVATE: i64 = 6;
 }
 
 /// The [`metric::WORKER_LEASES`] key a remote worker's admitted counter

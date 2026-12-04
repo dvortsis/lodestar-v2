@@ -5808,6 +5808,13 @@ export interface components {
         FetchWorker: {
             /**
              * Format: int64
+             * @description Results it delivered marked private (BEP 27): this server never
+             *     looks those up to re-verify them, so a worker that marks most of
+             *     its results private stands out here. Event time.
+             */
+            claimed_private: number;
+            /**
+             * Format: int64
              * @description Results it fetched that were committed. Event time.
              */
             committed: number;
@@ -8395,7 +8402,7 @@ export interface components {
          * @description Why a worker is quarantined.
          * @enum {string}
          */
-        QuarantineReason: "admin" | "unreadable";
+        QuarantineReason: "admin" | "unreadable" | "reverify_failed";
         /** @description A logged query and how often it ran (Serve, when query logging is on). */
         QueryRow: {
             /** Format: int64 */
@@ -11712,11 +11719,22 @@ export interface components {
             /** @description More than 60 s off (§19.3): fix NTP on the worker. */
             clock_skewed: boolean;
             /**
+             * Format: int64
+             * @description Unix seconds when its current session started; null while it
+             *     isn't connected.
+             */
+            connected_since: number | null;
+            /**
              * Format: int32
              * @description CPU use in ‰, as last reported.
              */
             cpu_permille: number | null;
             dht: components["schemas"]["DhtPin"];
+            /**
+             * @description The name the admin gave it here (`PATCH`), shown in place of
+             *     `name`; null when none is set. `name` and `id` don't change.
+             */
+            display_name: string | null;
             /**
              * @description The public addresses the worker reported for itself (its egress),
              *     at most 8. Never a peer's.
@@ -11776,6 +11794,12 @@ export interface components {
              */
             spool_bytes: number | null;
             status: components["schemas"]["WorkerStatus"];
+            /**
+             * @description The app version the worker reported when it connected, kept while
+             *     it's offline; its own word. Null for a worker that hasn't reported
+             *     one (a build older than 0.5.0's protocol minor 2).
+             */
+            version: string | null;
         };
         /** @description A worker's resource budget. 0 means no cap beyond the defaults. */
         WorkerBudget: {
@@ -11820,6 +11844,12 @@ export interface components {
         WorkerPatch: {
             budget?: components["schemas"]["WorkerBudget"];
             dht?: components["schemas"]["DhtPin"];
+            /**
+             * @description The name shown for it here, trimmed: 1–64 characters on one line,
+             *     with no control or invisible formatting characters. `null` or `""`
+             *     removes it.
+             */
+            display_name?: string | null;
             intensity?: components["schemas"]["WorkerIntensity"];
             /**
              * Format: int32

@@ -775,6 +775,10 @@ pub struct DiscoverWorker {
 /// One worker on Fetch (WK-15): its leases that ended in the range.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct FetchWorker {
+    /// Results it delivered marked private (BEP 27): this server never
+    /// looks those up to re-verify them, so a worker that marks most of
+    /// its results private stands out here. Event time.
+    pub claimed_private: u64,
     /// Results it fetched that were committed. Event time.
     pub committed: u64,
     /// Keys it lost, for any reason (`reason` doesn't narrow it). Event

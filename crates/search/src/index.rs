@@ -43,6 +43,9 @@ pub enum Error {
     Tantivy(tantivy::TantivyError),
     Store(lodestar_store::Error),
     Io(std::io::Error),
+    /// A file a cut-short commit left couldn't be cleared when a writer
+    /// opened (X-index-enospc-recover). The live indexer retries the open.
+    Unfinished(std::io::Error),
     /// The index's commit payload isn't ours.
     Corrupt(&'static str),
     /// Another process (or handle) is serving the index root.
@@ -69,6 +72,7 @@ impl std::fmt::Display for Error {
             Error::Tantivy(e) => write!(f, "index: {e}"),
             Error::Store(e) => e.fmt(f),
             Error::Io(e) => write!(f, "index directory: {e}"),
+            Error::Unfinished(e) => write!(f, "index directory: clearing a cut-short commit: {e}"),
             Error::Corrupt(what) => write!(f, "corrupt index: {what}"),
             Error::Locked(root) => write!(f, "{} is in use by another instance", root.display()),
             Error::LockFailed { root, error } => write!(
@@ -164,6 +168,9 @@ pub struct SearchIndex {
     /// tracked fields, brought up to `generations`; the writer updates it
     /// at each commit ([`SearchIndex::availability`]).
     population: Arc<RwLock<PopView>>,
+    /// The `/…/` verify permits (X-regex-permit): the process's pool,
+    /// unless [`SearchIndex::with_regex_permits`] gave this index its own.
+    regex_permits: Arc<crate::regex_permit::Permits>,
 }
 
 /// Tantivy's `MmapDirectory` (0.27) caches a weak entry for every file it
@@ -899,6 +906,7 @@ impl SearchIndex {
             mmaps,
             generations,
             population,
+            regex_permits: crate::regex_permit::shared(),
         })
     }
 
@@ -928,6 +936,16 @@ impl SearchIndex {
     #[doc(hidden)]
     pub fn set_mmap_cache_pruning(&self, on: bool) {
         self.mmaps.on.store(on, Ordering::Relaxed);
+    }
+
+    /// Gives this index a pool of its own of `permits` `/…/` verifies at
+    /// once ([`crate::regex_permit`]), instead of the process's (half the
+    /// cores, 1 to 4). With 0, every regex verify stops at once, as one
+    /// out of time does. Set it before cloning the index for other
+    /// threads.
+    pub fn with_regex_permits(mut self, permits: usize) -> SearchIndex {
+        self.regex_permits = crate::regex_permit::Permits::new(permits);
+        self
     }
 
     /// Searches with these hot columns (§7). Set it before cloning the
@@ -1289,9 +1307,9 @@ impl SearchIndex {
             population::Side::Torrents,
         )?;
         let files = Side::new(&self.files.index, file_heap, gens, population::Side::Files)?;
-        // X-index-enospc-recover: before this writer's first commit. These
-        // are writer()'s only `Error::Io`, which the live indexer retries
-        // at startup; keep it that way or narrow its match.
+        // X-index-enospc-recover: before this writer's first commit. Its
+        // errors are `Error::Unfinished`, which the live indexer retries
+        // at startup.
         let root = |i: usize| self.mmaps.roots.get(i).map(PathBuf::as_path);
         crate::unfinished::clear(&self.index, &torrents.writer, root(0))?;
         crate::unfinished::clear(&self.files.index, &files.writer, root(1))?;
@@ -1580,6 +1598,7 @@ impl SearchIndex {
                 && self.availability_at("name_trigram", snapshot) == Availability::Ready,
             regex_deadline,
             regex_shared,
+            regex_permits: &self.regex_permits,
         };
         // The parser refuses more than `MAX_REGEX_CLAUSES`; a stored node
         // over it isn't trusted, and matches nothing, verifying nothing
@@ -1679,6 +1698,24 @@ impl SearchIndex {
         Ok(self.search(&q, 1)?.hits.first().map(|h| h.id))
     }
 
+    /// Verifies `compiled`'s `/…/` clauses on every segment of
+    /// `searcher` here, on the caller's thread, before a pass searches
+    /// it (X-regex-permit): a pass otherwise verifies inside its
+    /// scorers, on the index's few search threads that every search
+    /// shares, where a verify waiting for a permit or holding one would
+    /// hold up plain searches. Under the clauses' deadline only, as a
+    /// pass that doesn't seal verifies.
+    fn seal_regex(&self, compiled: &Compiled, searcher: &tantivy::Searcher) -> Result<()> {
+        if compiled.regex {
+            crate::regex_verify::seal(
+                compiled.query.as_ref(),
+                searcher,
+                &crate::CancelToken::new(),
+            )?;
+        }
+        Ok(())
+    }
+
     pub fn search(&self, query: &Compiled, limit: usize) -> Result<Results> {
         self.search_page(query, Sort::Relevance, limit, 0)
     }
@@ -1715,6 +1752,7 @@ impl SearchIndex {
         explain: bool,
     ) -> Result<Results> {
         let searcher = self.reader.searcher();
+        self.seal_regex(compiled, &searcher)?;
         let query = compiled.query.as_ref();
         let ranges = &compiled.filters;
         let hot = self.hot.as_ref();
@@ -1823,6 +1861,7 @@ impl SearchIndex {
     /// `true` with them when more matched than `limit`.
     pub fn matching_ids(&self, compiled: &Compiled, limit: usize) -> Result<(Vec<u64>, bool)> {
         let searcher = self.reader.searcher();
+        self.seal_regex(compiled, &searcher)?;
         let left = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(limit));
         let over = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let collector = PostFilter {

@@ -146,6 +146,10 @@ export const NAMES: Record<string, [name: () => string, help: () => string]> = {
 		m.settings_logging_ev_workers_standing_skipped_n,
 		m.settings_logging_ev_workers_standing_skipped_h
 	],
+	'workers.reverify_failed': [
+		m.settings_logging_ev_workers_reverify_failed_n,
+		m.settings_logging_ev_workers_reverify_failed_h
+	],
 	'workers.quarantined': [
 		m.settings_logging_ev_workers_quarantined_n,
 		m.settings_logging_ev_workers_quarantined_h

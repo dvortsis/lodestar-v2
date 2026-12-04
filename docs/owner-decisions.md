@@ -922,7 +922,7 @@ Extracted the same way from the owner's messages and answers in the "M0 - M2 sta
 94. **Claude Duet takes four of the six build slots** (owner, 2026-11-28T21:44:54Z and 21:46:45Z, two cards relayed from the owner's main chat, Claude Duet).
     - **The split:** "Claude Duet ([the owner's] main chat) takes over four slices as yours wrap up, until you're running 2 and Duet runs 4. Please don't refill a slot when its slice finishes; hand that slot to Duet instead, until you're at 2."
     - **Bookkeeping:** for each slot handed over, the runner records it in `runner-state` as Duet-owned and writes the next slice's brief there as usual. Duet's bookkeeping thread reads `runner-state` and the hand-over note (`DUET-SLOTS.md`) to start each slice.
-    - **The night rule holds for Duet:** no CPU load tests at night (06:00Z–15:00Z, §2.89); soaks are fine.
+    - **The night rule holds for Duet:** no CPU load tests at night (06:00Z–15:00Z, or 05:00Z–14:00Z in §2.89's summer-time window); soaks are fine.
     - **The second card:** "Queue order and runner-only merging are fine as you set them." It also said that Duet's build threads can't message the runner, so it asked for a way for them to signal "ready <PR> <full sha>" through `runner-state`, "unless you have a better route", and that the owner had lifted the pause on Duet's slice work at 21:44Z, so `runner-state` should say so.
     - **Unchanged:** six slots in all (§2.91); only the runner merges (§2.22); every slice keeps the same bar (`runner/standards.md`), fresh review and `/security-review` included.
     - **Runner's reading and design:**
@@ -948,6 +948,7 @@ Extracted the same way from the owner's messages and answers in the "M0 - M2 sta
     - **Against the gates:** no open held findings, green CI and soak, and the release checklist. The runner sends the owner one line with the run link when a release is ready.
     - **The owner's hands stay only where a protection needs them:** the release environment's required-reviewer approval, unchanged, and pushing the `v*` tag if the tag rule keeps it to the owner.
     - **This settles two points:** there's no public pre-release for laptop testing, so the next public release stays 1.0 (§2.93); and Duet's PRs may merge without a ready signal once reviewed and green.
+    - **Runner's reading:** the second point relaxes §2.94's ready route. A slice still signals `ready <full sha>` as usual, but the runner doesn't have to wait for it.
 
 99. **The owner no longer reviews code changes** (owner, 2026-11-29T22:12Z and 22:15Z, in the runner session, answering queue item 50; "My review isn't needed in the future").
     - The 22:15Z answer replaces the 22:12Z one, which had kept owner review of `runner_guard.py`, `runner-guard.yml` and `bench-10m.yml`.
@@ -961,7 +962,7 @@ Extracted the same way from the owner's messages and answers in the "M0 - M2 sta
      - **Duet is now "the runner"** wherever `CLAUDE.md`, `runner/README.md`, `runner/standards.md` and this file say so: slot assignments, step-0 rulings, reviews, merges, records, `runner-state` and the runner-owned parts of `runner/dashboard.yaml`, the 6-hourly throughput review (§2.92) and the release go/no-go (§2.98).
      - **Held detail:** Duet's coordinator session holds it and passes each fix session only its own part, by private message. Nothing about it goes on a branch, a PR or an issue.
      - **The runner session keeps,** until the owner says otherwise: round 1 on lodestar-host (the owner told it "you do it") and the X-test-vm inbox. It sends round-1 results and each day's go or no-go to Duet.
-     - **Unchanged:** every standing owner rule, including §2.22 (nothing directly to `main`), §2.89 (no CPU load tests 06:00Z–15:00Z), §2.91 (six slots) and the held-findings rule.
+     - **Unchanged:** every standing owner rule, including §2.22 (nothing directly to `main`), §2.89 (no CPU load tests in its night hours, 06:00Z–15:00Z, or 05:00Z–14:00Z in the summer-time window it gives), §2.91 (six slots) and the held-findings rule.
 
 ## 3. Points still open (not decided by the owner)
 - **The libtorrent interop harness.** A commit adding it was rejected *(M0–M2, 10-20 23:41:23)*, possibly as an interruption rather than a refusal. It isn't built.

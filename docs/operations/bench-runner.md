@@ -136,12 +136,15 @@ The benchmark runs on pushes to release lines: branches named like `release/v1.0
 **Result:** the ruleset lists both patterns as **Active**. A collaborator who tries `git push origin HEAD:release/v9.9` is refused.
 
 **Recommended: make `runner-guard` a required check.** In the `main` ruleset, under **Require status checks to pass**, add `runner-guard`. Otherwise a pull request can merge while the guard is red, because only `ci-ok` is required today. The trade-off: every pull request waits for one more check, about a minute.
-- **Its limit:** a pull request runs its own workflows and its own copy of the guard, so the guard is a tripwire, not a wall. Until a planned change makes one CI setting fixed, review these yourself before they merge:
+- **Its limit:** a pull request runs its own workflows and its own copy of the guard, so the guard is a tripwire, not a wall.
+- **Who reviews the risky files:** you no longer review code changes (`docs/owner-decisions.md` §2.99). Instead, the runner gives each of these a fresh review and a `/security-review` before it merges:
   - any change to `.github/workflows/ci.yml`;
-  - any new or changed file in `.github/scripts/`;
+  - any new or changed file in `.github/scripts/`, including `CHAIN_BEFORE_SHA256` in `runner_guard.py`;
+  - any change to `.github/workflows/runner-guard.yml` or `.github/workflows/bench-10m.yml`;
   - any new or changed file in `docs/operations/imports/pilots/smoke/`;
-  - any new Python file at the top of the repository;
-  - any change to `CHAIN_BEFORE_SHA256` in `.github/scripts/runner_guard.py`.
+  - any new Python file at the top of the repository.
+
+  Changes to `runner_guard.py`, `runner-guard.yml` and `bench-10m.yml` land in small pull requests of their own, so each is easy to check.
 
 **Undo:** set the ruleset's **Enforcement status** to **Disabled**, or delete it.
 

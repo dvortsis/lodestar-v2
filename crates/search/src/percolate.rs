@@ -579,6 +579,40 @@ mod tests {
         assert_eq!(p.matched[2].torrent_ids, rare);
     }
 
+    /// X-regex-permit: a regex verify that gets no permit stops, and
+    /// percolation treats it as any other stop: the search keeps its
+    /// watermark, and the run's plain searches still match.
+    #[test]
+    fn a_verify_with_no_permit_keeps_its_watermark() {
+        let (index, _) = index_with(300, 4);
+        let index = index.with_regex_permits(0);
+        let regex = parse(r"/\brare\b/").unwrap();
+        let word = parse("Half").unwrap();
+        let due = |id, query| Due {
+            id,
+            watermark: 0,
+            query,
+            utc_offset: 0,
+            count_only: false,
+            stems: false,
+            stoppable: false,
+            hold_unresolved: true,
+        };
+        let p = percolate(
+            &index,
+            &[due(1, &regex), due(2, &word)],
+            300,
+            ALL,
+            0,
+            &CancelToken::new(),
+        )
+        .unwrap();
+        assert_eq!(p.regex_stopped, [1]);
+        assert!(!p.stopped && !p.more());
+        let ran: Vec<i64> = p.matched.iter().map(|m| m.id).collect();
+        assert_eq!(ran, [2]);
+    }
+
     /// Each search's regex clauses get a budget of their own: one the
     /// run's token already spent leaves the second regex search whole.
     #[test]

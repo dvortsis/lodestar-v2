@@ -332,6 +332,8 @@ struct SessionSlot {
     stop: mpsc::Sender<StopReason>,
     /// A drain request, ahead of everything queued: it can't be crowded out.
     drain: mpsc::Sender<()>,
+    /// The session sent its `About` (at most once).
+    about: bool,
 }
 
 impl SessionSlot {
@@ -368,6 +370,11 @@ struct WorkerState {
     session: Option<SessionSlot>,
     identity: Option<PeerIdentity>,
     last_seen_ms: i64,
+    /// When the live session started (the coordinator's clock).
+    connected_ms: i64,
+    /// The app version the worker reported this session or its last one
+    /// (`About`, minor 2): its own word, for the operator.
+    version: Option<String>,
     offset_ms: i64,
     skewed: bool,
     draining: bool,
@@ -471,6 +478,11 @@ pub struct WorkerStatus {
     pub skewed: bool,
     pub leases: usize,
     pub last_seen_ms: i64,
+    /// When the live session started; `None` while it isn't connected.
+    pub connected_since_ms: Option<i64>,
+    /// The app version the worker reported (`About`), kept after it
+    /// disconnects; `None` for a worker that didn't report one.
+    pub version: Option<String>,
     pub stats: Stats,
     /// The public addresses the worker reported in `Hello` (at most
     /// `MAX_EXTERNAL_IPS`): a placement hint, its own word (WK-5).
@@ -552,6 +564,9 @@ struct Peer {
     /// Set once the session is registered. Claims, outcomes and heartbeats
     /// count only while it is still the worker's current session.
     session: u64,
+    /// The minor the worker said in `Hello`: what it may send. Set with
+    /// `session`.
+    minor: u16,
 }
 
 /// The coordinator's cluster server: the listener, every session, the
@@ -940,6 +955,8 @@ impl ClusterServer {
             identity: None,
             // Never seen: `snapshot` reports 0.
             last_seen_ms: 0,
+            connected_ms: 0,
+            version: None,
             offset_ms: 0,
             skewed: false,
             draining: false,
@@ -991,6 +1008,8 @@ impl ClusterServer {
                     skewed: s.skewed,
                     leases,
                     last_seen_ms: s.last_seen_ms,
+                    connected_since_ms: s.session.as_ref().map(|_| s.connected_ms),
+                    version: s.version.clone(),
                     stats: s.stats,
                     external_ips: s.capabilities.external_ips.clone(),
                 }
@@ -1273,6 +1292,7 @@ impl ClusterServer {
                     worker: identity.worker,
                     identity: Some(identity),
                     session: 0,
+                    minor: 0,
                 };
                 self.session(link, peer).await;
             }
@@ -1366,6 +1386,7 @@ impl ClusterServer {
                     worker: WorkerId::LOCAL,
                     identity: None,
                     session: 0,
+                    minor: 0,
                 },
             )
             .await;
@@ -1403,6 +1424,7 @@ impl ClusterServer {
 
         let id = self.next_session.fetch_add(1, Ordering::Relaxed);
         peer.session = id;
+        peer.minor = hello.minor;
         let (ctl_tx, mut ctl) = mpsc::channel(self.config.session_queue.max(1));
         let budget = self.config.session_queue_bytes.clamp(1, u32::MAX as usize);
         let (stop_tx, mut stop) = mpsc::channel(1);
@@ -1426,6 +1448,8 @@ impl ClusterServer {
                     session: None,
                     identity: None,
                     last_seen_ms: now_ms,
+                    connected_ms: now_ms,
+                    version: None,
                     offset_ms: 0,
                     skewed: false,
                     draining: false,
@@ -1446,9 +1470,14 @@ impl ClusterServer {
                 budget,
                 stop: stop_tx,
                 drain: drain_tx,
+                about: false,
             });
             state.identity = peer.identity.clone();
             state.last_seen_ms = now_ms;
+            state.connected_ms = now_ms;
+            // A worker that reports no version this session (an older
+            // build) shows none, not the one before it.
+            state.version = None;
             // A drain survives a reconnect: it's asked for again below.
             state.last_ack = None;
             state.holding = None;
@@ -1729,7 +1758,32 @@ impl ClusterServer {
                 }
                 self.reply(link, ToWorker::Reconciled(answer)).await
             }
+            ToCoordinator::About { version } => self.about(peer, version),
         }
+    }
+
+    /// A worker's `About` (minor 2). Refused like any invalid frame from a
+    /// worker that said an older minor in `Hello`, or the second time in a
+    /// session; a replaced session's is ignored.
+    fn about(&self, peer: &Peer, version: String) -> Flow {
+        if peer.minor < MINOR_ABOUT {
+            bump(&self.counters.protocol_errors);
+            return Flow::Stop(StopReason::Protocol);
+        }
+        let mut fleet = lock(&self.fleet);
+        let Some(state) = fleet.workers.get_mut(&peer.worker) else {
+            return Flow::Continue;
+        };
+        let Some(slot) = state.session.as_mut().filter(|s| s.id == peer.session) else {
+            return Flow::Continue;
+        };
+        if slot.about {
+            bump(&self.counters.protocol_errors);
+            return Flow::Stop(StopReason::Protocol);
+        }
+        slot.about = true;
+        state.version = Some(version);
+        Flow::Continue
     }
 
     /// One part of a worker's reconcile list (module docs). The answer
@@ -2151,6 +2205,7 @@ impl ClusterServer {
             worker,
             identity: None,
             session: 0,
+            minor: 0,
         };
         self.outcome(&peer, items);
     }
