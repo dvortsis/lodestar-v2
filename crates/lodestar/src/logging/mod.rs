@@ -162,7 +162,8 @@ enum FileState {
         bytes: usize,
         dropped: u64,
     },
-    Open(FileSink),
+    /// Boxed: the sink is several times the size of the other states.
+    Open(Box<FileSink>),
     /// Turned off in the settings.
     Off,
     /// Stopped by a full disk, until a restart.
@@ -178,6 +179,7 @@ enum Note {
     Unavailable(std::path::PathBuf, std::io::Error),
     StartupDropped(u64),
     OverCap,
+    LinesDropped(u64, file::Dropped),
     Shared(std::path::PathBuf),
 }
 
@@ -373,13 +375,19 @@ impl Runtime {
         );
         self.publish();
         let mut file = lock(&self.file);
+        // Lines the file missed and hasn't reported, when it's turned off.
+        let mut pending = None;
         match (&mut *file, applied.file_enabled) {
             (FileState::Open(sink), true) => sink.set_limits(&applied.file),
-            (FileState::Open(_), false) => *file = FileState::Off,
+            (FileState::Open(sink), false) => {
+                pending = sink.take_pending_dropped();
+                *file = FileState::Off;
+            }
             _ => {}
         }
         let was_off = matches!(*file, FileState::Off);
         drop(file);
+        self.note(dropped_note(pending));
         if was_off && applied.file_enabled {
             self.open_file();
         }
@@ -434,20 +442,27 @@ impl Runtime {
                                 Ok(rotation) => {
                                     lodestar_log::note_written(Output::File, line.len() + 1);
                                     notes.extend(rotation.map(Note::RotationFailed));
+                                    notes.extend(
+                                        sink.take_dropped()
+                                            .map(|(n, why)| Note::LinesDropped(n, why)),
+                                    );
                                 }
                                 Err(e) => {
-                                    let note = write_note(e);
-                                    stopped = matches!(note, Some(Note::DiskFull));
-                                    notes.extend(note);
+                                    let noted = write_notes(e);
+                                    stopped = noted.iter().any(|n| matches!(n, Note::DiskFull));
+                                    notes.extend(noted);
                                     if stopped {
                                         break;
                                     }
                                 }
                             }
                         }
+                        if stopped {
+                            notes.extend(dropped_note(sink.take_pending_dropped()));
+                        }
                         *file = match stopped {
                             true => FileState::Stopped,
-                            false => FileState::Open(sink),
+                            false => FileState::Open(Box::new(sink)),
                         };
                         if dropped > 0 {
                             notes.push(Note::StartupDropped(dropped));
@@ -510,13 +525,18 @@ impl Runtime {
                     self.last_file_line
                         .store(Stamp::now().millis, Ordering::Relaxed);
                     notes.extend(rotation.map(Note::RotationFailed));
+                    notes.extend(
+                        sink.take_dropped()
+                            .map(|(n, why)| Note::LinesDropped(n, why)),
+                    );
                 }
                 Err(e) => {
-                    let note = write_note(e);
-                    if matches!(note, Some(Note::DiskFull)) {
+                    let noted = write_notes(e);
+                    if noted.iter().any(|n| matches!(n, Note::DiskFull)) {
+                        notes.extend(dropped_note(sink.take_pending_dropped()));
                         *file = FileState::Stopped;
                     }
-                    notes.extend(note);
+                    notes.extend(noted);
                 }
             },
             FileState::Off | FileState::Stopped => {}
@@ -559,6 +579,11 @@ impl Runtime {
                     count = lodestar_log::Count(n)
                 ),
                 Note::OverCap => lodestar_log::log_event!(events::LOGGING_OVER_CAP),
+                Note::LinesDropped(n, why) => lodestar_log::log_event!(
+                    events::LOGGING_LINES_DROPPED,
+                    count = lodestar_log::Count(n),
+                    reason = why.name()
+                ),
                 Note::Shared(dir) => lodestar_log::log_event!(
                     events::LOGGING_FOLDER_SHARED,
                     path = lodestar_log::Path::new(&dir)
@@ -802,11 +827,18 @@ impl Runtime {
             "lodestar-{}.jsonl",
             format::Stamp::now().compact()
         ));
+        // The writer's file set aside, released once the deletion ran.
+        let mut held = None;
         if current {
             let mut file = lock(&self.file);
             let aside = match &mut *file {
                 FileState::Open(sink) if self.folder.get().map(|d| d.as_path()) == Some(dir) => {
-                    sink.rotate_to_delete().map_err(|_| "failed")
+                    sink.rotate_to_delete()
+                        .map(|(name, aside)| {
+                            held = Some(aside);
+                            name
+                        })
+                        .map_err(|_| "failed")
                 }
                 // No writer in this folder: nothing is mid-write.
                 _ => file::set_aside(dir, &index).and_then(|n| n.ok_or("none")),
@@ -824,7 +856,7 @@ impl Runtime {
             true => file::Take::All { upto },
             false => file::Take::Details,
         };
-        let mut done = match jobs.map(|j| j.delete(names.clone(), take.clone())) {
+        let mut done = match jobs.map(|j| j.delete(names.clone(), take.clone(), held.take())) {
             Some(Ok(d)) => d,
             Some(Err(Some(e))) => return Err(e),
             // No worker for this folder: nothing compresses in it.
@@ -843,11 +875,22 @@ fn flags_of(a: &Applied) -> Flags {
     }
 }
 
-fn write_note(e: WriteError) -> Option<Note> {
+fn dropped_note(pending: Option<(u64, file::Dropped)>) -> Vec<Note> {
+    pending
+        .map(|(n, why)| Note::LinesDropped(n, why))
+        .into_iter()
+        .collect()
+}
+
+fn write_notes(e: WriteError) -> Vec<Note> {
     match e {
-        WriteError::DiskFull => Some(Note::DiskFull),
-        WriteError::OverCap { first } => first.then_some(Note::OverCap),
-        WriteError::Other(e) => Some(Note::FileError(e)),
+        WriteError::DiskFull => vec![Note::DiskFull],
+        WriteError::OverCap { first, rotation } => rotation
+            .map(Note::RotationFailed)
+            .into_iter()
+            .chain(first.then_some(Note::OverCap))
+            .collect(),
+        WriteError::Other(e) => vec![Note::FileError(e)],
     }
 }
 
@@ -858,6 +901,12 @@ impl Sink for Runtime {
         // Pending summaries go out before the stop line.
         if e.id == events::APP_STOP::EVENT.id {
             self.flush_folds(true);
+            // Lines the file missed and hasn't reported yet.
+            let pending = match &mut *lock(&self.file) {
+                FileState::Open(sink) => sink.take_pending_dropped(),
+                _ => None,
+            };
+            self.note(dropped_note(pending));
         }
         let a = read(&self.applied);
         let stamp = Stamp::now();

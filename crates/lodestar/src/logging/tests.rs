@@ -531,3 +531,63 @@ fn a_failed_fetch_shows_its_peer_only_with_peer_activity() {
         assert!(!c.contains("203.0.113.9"), "never on the console: {c}");
     }
 }
+
+#[test]
+fn dropped_lines_are_noted_once_when_the_file_resumes() {
+    let dir = tempfile::tempdir().unwrap();
+    let (rt, _console) = runtime(dir.path(), &Logging::default());
+    let small = |sink: &mut file::FileSink| {
+        sink.set_limits(&state::FileConfig {
+            dir: dir.path().join("logs"),
+            size: 300,
+            count: 7,
+            max_age_secs: 86_400,
+            total: 1 << 20,
+        });
+        sink.settle();
+        sink.fail_rotation = true;
+    };
+    match &mut *lock(&rt.file) {
+        FileState::Open(sink) => small(sink),
+        _ => panic!("open"),
+    }
+    let line = "l".repeat(99);
+    let before = file_text(dir.path()).len();
+    let mut notes = Vec::new();
+    for _ in 0..6 {
+        notes.extend(rt.write_file(line.clone(), Flags::default()));
+    }
+    // The rotation that failed and the pause, each said once.
+    let failed = notes
+        .iter()
+        .filter(|n| matches!(n, Note::RotationFailed(_)))
+        .count();
+    let paused = notes.iter().filter(|n| matches!(n, Note::OverCap)).count();
+    assert_eq!((failed, paused), (1, 1), "{notes:?}");
+    // The lines that went in before the file reached its size.
+    let written = ((file_text(dir.path()).len() - before) / 100) as u64;
+    assert!(!notes.iter().any(|n| matches!(n, Note::LinesDropped(..))));
+    match &mut *lock(&rt.file) {
+        FileState::Open(sink) => {
+            sink.fail_rotation = false;
+            sink.retry_now();
+        }
+        _ => panic!("open"),
+    }
+    let resumed = rt.write_file(line.clone(), Flags::default());
+    let dropped: Vec<_> = resumed
+        .iter()
+        .filter_map(|n| match n {
+            Note::LinesDropped(count, why) => Some((*count, *why)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        dropped,
+        [(6 - written, file::Dropped::RotationFailed)],
+        "{resumed:?}"
+    );
+    // Once only.
+    let next = rt.write_file(line, Flags::default());
+    assert!(!next.iter().any(|n| matches!(n, Note::LinesDropped(..))));
+}

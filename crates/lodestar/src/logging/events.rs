@@ -130,14 +130,26 @@ lodestar_log::catalogue! {
         message: "Start-up lines not kept in the log file",
         fields: { count: Label },
     }
-    /// The current file reached the folder's total cap because rotation
-    /// keeps failing: lines stop until a rotation succeeds.
+    /// The current file reached its limit and can't rotate yet (a rotation
+    /// failed, the last rotated file is still compressing, or a file set
+    /// aside for a deletion is still pending): lines stop, so the folder
+    /// stays within its total cap, until it can.
     LOGGING_OVER_CAP {
         id: "logging.over_cap",
         component: System,
         level: Warn,
-        message: "The log file reached the folder's total cap; file logging pauses until it rotates",
+        message: "The log file reached its size limit and can't rotate yet; file logging pauses so the folder stays within its cap",
         fields: {},
+    }
+    /// File logging resumed after `logging.over_cap`: how many lines the
+    /// file missed, and why (`rotation_failed`, `compressing` or
+    /// `deleting`; the last, for a run with more than one cause).
+    LOGGING_LINES_DROPPED {
+        id: "logging.lines_dropped",
+        component: System,
+        level: Warn,
+        message: "Log lines were left out of the log file to keep the folder within its cap",
+        fields: { count: Label, reason: Label },
     }
     /// The logs folder isn't private (another account's on Unix; one
     /// Lodestar didn't make on Windows), and it's left as it is.
