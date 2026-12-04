@@ -1,4 +1,4 @@
-# X-log-url-scrub-prop decisions
+# X-log-url-scrub-prop decisions (#1267)
 
 - **A run the wide rules hide up to the next `://` now accounts for a percent-encoded magnet inside it, in their first pass as well as the second.**
   - **Before:** the wide rules' first pass (`wide::scrub_pass` with `encoded` false) starts spans at raw magnets only and leaves percent-encoded ones to the second pass. When it hid everything from a `://` up to the next one, the "a magnet in what's hidden gets its own span" rule (B-log1) looked only for raw magnets. So in `://magnet%3A%3F…%26dn%3D<name>&tr=udp://tracker.example/a`, the hidden run took the tracker URL's scheme along with the magnet. The second pass then saw only `://tracker.example/a`, a URL with no scheme, and showed its host. A magnet anywhere else is never shown.
