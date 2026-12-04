@@ -3522,7 +3522,7 @@ mod tests {
             "[redacted]@a/",
             "[hidden] \n://a@",
             ": = \" ",
-            "token: magnet%3A&tr=udp://h/",
+            "[redacted]: ://h/",
             "[redacted]://[::1]",
         ] {
             assert_linear(unit, 32 << 10, 64);
@@ -4700,11 +4700,11 @@ pass:"S3CRET"#,
         assert_eq!(hide_hidden_schemes(text), text);
     }
 
-    /// Credentials and tracker URLs after raw and percent-encoded magnets,
-    /// in every separator: the value shows no more than it does alone, and
-    /// a magnet's tracker never shows.
+    /// A credential's value shows no more in a longer line than it does
+    /// alone, whatever stands before it and whatever separates it, and a
+    /// magnet's tracker never shows.
     #[test]
-    fn a_magnet_before_a_credential_shows_nothing_more() {
+    fn a_credential_s_value_shows_no_more_in_any_context() {
         let magnets = [
             "",
             "magnet:?xt=1&",
@@ -4713,6 +4713,7 @@ pass:"S3CRET"#,
             "magnet%3A%3Fxt%3D1&",
             "magnet%3A%3Fxt%3D1%26dn%3DX&",
             "magnet%253A%253Fxt%253D1&",
+            "magnet:?xt=1&tr=",
         ];
         let names = [
             "token",
@@ -4722,6 +4723,7 @@ pass:"S3CRET"#,
             "password",
             "api_key",
             "tr",
+            "key",
         ];
         let values = [
             "https://ZqHOSTa9.example/ZqPATHa9",
@@ -4731,9 +4733,7 @@ pass:"S3CRET"#,
             "http://[::1]:80/ZqPATHe9",
             "https://u%40ZqSECRETf9@ZqHOSTf9/x",
         ];
-        let ascii = [
-            ": ", "=", "=\"", " ", "\n", "\r\n", "\t", "%0A", "=key\n", ":",
-        ];
+        let ascii = [": ", "=", "=\"", " ", "\n", "\r\n", "\t", "%0A", ":"];
         let unicode = ["\u{a0}", "\u{2028}", "\u{3000}"];
         for (prefixes, seps) in [
             (
