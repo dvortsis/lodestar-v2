@@ -72,10 +72,8 @@ fn at_distance(target: NodeId, d: u32) -> NodeId {
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(24))]
 
-    /// Every reply names `fanout` new nodes, each closer than any before,
-    /// on `hosts` addresses with many ports (loopback, which the
-    /// one-per-prefix rule exempts, so only the budget stops it). However that's laid out,
-    /// the lookup sends at most its budget and then ends.
+    /// However its responders answer, even when every reply names closer
+    /// nodes, a lookup sends at most its budget and then ends.
     #[test]
     fn a_lookup_sends_at_most_its_budget_and_ends(
         fanout in 1usize..8,
@@ -130,7 +128,7 @@ proptest! {
                 respond(&mut a, &sockets, to, tid, &r);
             }
         }
-        // Every reply leads closer, so only the budget ends it.
+        // Replies keep naming closer nodes: the lookup runs to its budget.
         prop_assert_eq!(sent, MAX_LOOKUP_QUERIES);
         prop_assert!(!a.lookups.contains_key(&lid), "the lookup ended");
     }

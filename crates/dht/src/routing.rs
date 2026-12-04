@@ -583,17 +583,8 @@ mod tests {
     }
 
     #[test]
-    fn one_entry_per_ipv6_64_and_v4_mapped_is_ipv4() {
+    fn v4_mapped_is_ipv4_and_exempt_addresses_are_unlimited() {
         let mut t = RoutingTable::new(NodeId([0; 20]), true);
-        let a = node(id(0x80, 1), "2001:db8:1:2::1");
-        let same_64 = node(id(0x81, 1), "2001:db8:1:2:ffff::9");
-        let other_64 = node(id(0x82, 1), "2001:db8:1:3::1");
-        assert_eq!(t.insert(a, Contact::Response, 0), Inserted::Added);
-        assert_eq!(
-            t.insert(same_64, Contact::Response, 0),
-            Inserted::Rejected(Reject::IpTaken)
-        );
-        assert_eq!(t.insert(other_64, Contact::Response, 0), Inserted::Added);
         // A v4-mapped address is its IPv4 address: one prefix.
         let mapped = node(id(0x83, 1), "::ffff:7.1.2.3");
         let mapped_again = node(id(0x84, 1), "::ffff:7.1.2.3");
@@ -1059,11 +1050,11 @@ mod tests {
     proptest::proptest! {
         #![proptest_config(proptest::prelude::ProptestConfig::with_cases(512))]
 
-        #[test]
         /// Also: at most one entry per [`prefix_key`] (IPv4 address, IPv6
-    /// /64, a v4-mapped address as its IPv4 one) across entries and
-    /// replacements, exempt addresses unlimited.
-    fn invariants_hold_under_random_operations(
+        /// /64, a v4-mapped address as its IPv4 one) across entries and
+        /// replacements, exempt addresses unlimited.
+        #[test]
+        fn invariants_hold_under_random_operations(
             ipv6 in proptest::prelude::any::<bool>(),
             ops in proptest::collection::vec(op(), 1..300),
         ) {

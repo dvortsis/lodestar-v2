@@ -23,7 +23,7 @@ pub(crate) const ALPHA: usize = 3;
 const CAP: usize = 64;
 /// The most queries one lookup sends, to candidates and outside the list
 /// together. A lookup in crawler-sim sends at most 35 (2026-12-04), so
-/// an ordinary lookup never reaches it.
+/// an ordinary lookup rarely reaches it.
 pub(crate) const MAX_LOOKUP_QUERIES: usize = 64;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -114,15 +114,17 @@ impl Lookup {
     }
 
     /// Adds a candidate (from a routing table or a response's `nodes`).
-    /// One candidate per network prefix ([`prefix_key`]: an IPv4 address,
-    /// an IPv6 /64), the first one heard of; exempt addresses unlimited.
+    /// One live candidate per network prefix ([`prefix_key`]: an IPv4
+    /// address, an IPv6 /64), the first one heard of; a failed candidate
+    /// gives its prefix up. Exempt addresses are unlimited.
     pub fn add(&mut self, info: NodeInfo) {
         let key = prefix_key(info.addr.ip());
-        if self
-            .candidates
-            .iter()
-            .any(|c| c.info.id == info.id || (key.is_some() && prefix_key(c.info.addr.ip()) == key))
-        {
+        if self.candidates.iter().any(|c| {
+            c.info.id == info.id
+                || (key.is_some()
+                    && c.state != State::Failed
+                    && prefix_key(c.info.addr.ip()) == key)
+        }) {
             return;
         }
         let distance = info.id.distance(&self.target);
@@ -809,22 +811,43 @@ mod tests {
     }
 
     proptest::proptest! {
-        /// Whatever is added, no two candidates share a network prefix
-        /// (an IPv4 address, an IPv6 /64, a v4-mapped address counted as
-        /// its IPv4 one); exempt addresses are unlimited.
+        /// Whatever is added and whichever fail, no two live candidates
+        /// share a network prefix (an IPv4 address, an IPv6 /64, a
+        /// v4-mapped address counted as its IPv4 one), exempt addresses
+        /// are unlimited, and a failed candidate's prefix can be taken
+        /// again.
         #[test]
-        fn one_candidate_per_network_prefix(
+        fn one_live_candidate_per_network_prefix(
             adds in proptest::collection::vec(
-                (proptest::prelude::any::<u8>(), proptest::prelude::any::<u8>(), 1u16..40, proptest::prelude::any::<bool>(), proptest::prelude::any::<u8>()), 1..150),
+                (proptest::prelude::any::<u8>(), proptest::prelude::any::<u8>(), 1u16..40, proptest::prelude::any::<bool>(), proptest::prelude::any::<u8>(), proptest::prelude::any::<bool>()), 1..150),
         ) {
             use proptest::prop_assert;
             let mut l = Lookup::new(NodeId([0x42; 20]), 0);
-            for (kind, host, port, valid, salt) in adds {
-                l.add(pooled(kind, host, port, valid, salt));
+            for (kind, host, port, valid, salt, fail) in adds {
+                let node = pooled(kind, host, port, valid, salt);
+                let open = prefix_key(node.addr.ip()).is_none_or(|k| {
+                    !l.candidates.iter().any(|c| {
+                        c.state != State::Failed && prefix_key(c.info.addr.ip()) == Some(k)
+                    })
+                });
+                let known = l.candidates.iter().any(|c| c.info.id == node.id);
+                let room = l.candidates.len() < CAP;
+                l.add(node);
+                if open && !known && room {
+                    prop_assert!(
+                        l.candidates.iter().any(|c| c.info.id == node.id),
+                        "a free prefix takes the node"
+                    );
+                }
+                if fail {
+                    for n in l.next_limit(ALPHA) {
+                        l.on_failure(&n.id);
+                    }
+                }
                 let mut keys = std::collections::HashSet::new();
-                for c in &l.candidates {
+                for c in l.candidates.iter().filter(|c| c.state != State::Failed) {
                     if let Some(k) = prefix_key(c.info.addr.ip()) {
-                        prop_assert!(keys.insert(k), "two candidates share {k}");
+                        prop_assert!(keys.insert(k), "two live candidates share {k}");
                     }
                 }
             }

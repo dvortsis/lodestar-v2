@@ -280,18 +280,21 @@ fn voter(ip: IpAddr) -> Network {
 /// over the family it reports: an IPv4 address is voted for by IPv4
 /// reporters only, an IPv6 one by IPv6 reporters only.
 ///
-/// The first majority is adopted at once. After that, a new address must
-/// lead for [`ExternalIp::HOLD`] and win [`ExternalIp::QUORUM`] more
-/// reports meanwhile before it replaces the current one, and only a
-/// majority of the current address's family, or of IPv4 (the preferred
-/// family) when the current one is IPv6, can replace it.
+/// A run's first majority is adopted at once, whatever address was
+/// restored from saved state. After that, a new address must lead for
+/// [`ExternalIp::HOLD`] and win [`ExternalIp::QUORUM`] more reports
+/// meanwhile before it replaces the current one, and only a majority of
+/// the current address's family, or of IPv4 (the preferred family) when
+/// the current one is IPv6, can replace it.
 #[derive(Default)]
 struct ExternalIp {
     v4: VecDeque<(Network, SocketAddr)>,
     v6: VecDeque<(Network, SocketAddr)>,
     current: Option<IpAddr>,
-    /// The address leading against `current`, since when, and the reports
-    /// for it since then.
+    /// Whether this run has had a majority yet.
+    settled: bool,
+    /// The address leading against `current`, when its hold ends, and the
+    /// reports for it since it took the lead.
     challenger: Option<(IpAddr, Instant, usize)>,
 }
 
@@ -308,8 +311,9 @@ impl ExternalIp {
     /// Tests: as if the challenger had led for `by` longer.
     #[cfg(test)]
     fn age(&mut self, by: Duration) {
-        if let Some((_, since, _)) = &mut self.challenger {
-            *since = since.checked_sub(by).expect("the clock reaches back");
+        if let Some((_, until, _)) = &mut self.challenger {
+            // Never before the lead began, so this can't underflow.
+            *until = until.checked_sub(by).unwrap_or(*until - Self::HOLD);
         }
     }
 
@@ -337,22 +341,27 @@ impl ExternalIp {
             votes.pop_front();
         }
         let leader = match self.current {
-            Some(IpAddr::V4(_)) => Self::tally_of(&self.v4).ip,
-            None | Some(IpAddr::V6(_)) => self.tally().ip,
+            Some(IpAddr::V4(_)) if self.settled => Self::tally_of(&self.v4).ip,
+            _ => self.tally().ip,
         };
-        let Some(best) = leader.filter(|b| self.current != Some(*b)) else {
+        let Some(best) = leader else {
             self.challenger = None;
             return None;
         };
-        if self.current.is_some() {
-            let (_, since, reports) = match &mut self.challenger {
+        let first = !std::mem::replace(&mut self.settled, true);
+        if self.current == Some(best) {
+            self.challenger = None;
+            return None;
+        }
+        if !first {
+            let (_, until, reports) = match &mut self.challenger {
                 Some(c) if c.0 == best => c,
-                c => c.insert((best, now, 0)),
+                c => c.insert((best, now + Self::HOLD, 0)),
             };
             if reported.ip() == best {
                 *reports += 1;
             }
-            if now.duration_since(*since) < Self::HOLD || *reports < Self::QUORUM {
+            if now < *until || *reports < Self::QUORUM {
                 return None;
             }
         }
@@ -5461,6 +5470,46 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_runs_first_majority_replaces_a_restored_address_at_once() {
+        let saved: IpAddr = "203.0.113.9".parse().unwrap();
+        let now4: SocketAddr = "198.51.100.7:6881".parse().unwrap();
+        let mut e = ExternalIp {
+            current: Some(saved),
+            ..ExternalIp::default()
+        };
+        let mut changed = vec![];
+        for i in 1..=ExternalIp::QUORUM as u8 {
+            changed.extend(e.vote(IpAddr::from([1, i, 0, 1]), now4));
+        }
+        assert_eq!(changed, vec![now4.ip()]);
+        // Restored IPv4, now reached over IPv6 only: adopted at once too.
+        let now6: SocketAddr = "[2001:db8::9]:6881".parse().unwrap();
+        let mut e = ExternalIp {
+            current: Some(saved),
+            ..ExternalIp::default()
+        };
+        let mut changed = vec![];
+        for i in 1..=ExternalIp::QUORUM as u16 {
+            changed.extend(e.vote(IpAddr::from([0x2400, i, 0, 0, 0, 0, 0, 1]), now6));
+        }
+        assert_eq!(changed, vec![now6.ip()]);
+        // A first majority that confirms the restored address changes nothing
+        // and settles the run: a later change waits out the hold.
+        let mut e = ExternalIp {
+            current: Some(saved),
+            ..ExternalIp::default()
+        };
+        let me = SocketAddr::new(saved, 6881);
+        for i in 1..=ExternalIp::QUORUM as u8 {
+            assert_eq!(e.vote(IpAddr::from([1, i, 0, 1]), me), None);
+        }
+        for i in 1..=2 * ExternalIp::QUORUM as u8 {
+            assert_eq!(e.vote(IpAddr::from([2, i, 0, 1]), now4), None);
+        }
+        assert_eq!(e.current, Some(saved));
     }
 
     proptest! {
