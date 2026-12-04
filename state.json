@@ -11357,7 +11357,7 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-04T18:53Z",
+    "updated": "2026-12-04T19:34Z",
     "items": [
       {
         "slot": 1,
@@ -11397,11 +11397,11 @@
       },
       {
         "slot": 5,
-        "slice": "X-flake-suggest-close",
+        "slice": "X-crfix-search-api",
         "role": "build",
         "agent": "claude",
-        "doing": "X-flake-suggest-close: step 0 go (builder wakes on close), building",
-        "since": "2026-12-04T18:35Z",
+        "doing": "#1285 merged; X-crfix-search-api step 0",
+        "since": "2026-12-04T19:34Z",
         "session": "session_01MMjhnB4pgtQfq5LQe99uYg"
       },
       {
