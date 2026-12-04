@@ -2315,6 +2315,29 @@ pub struct Prelaunch {
     pub route: Route,
     /// The SOCKS5 proxy of a SOCKS5 route, when its address is known.
     pub proxy: Option<configure::Socks5Proxy>,
+    /// The interface of an interface route (X-vpn-companions: the crawl
+    /// interface), written into the companion's own config before it
+    /// starts.
+    pub interface: Option<configure::InterfaceName>,
+}
+
+/// Writes the interface route into the companion's own config file
+/// (X-vpn-companions): qBittorrent's `Session\Interface`. A companion with
+/// no such setting can't follow an interface route; the gate refuses it
+/// before this ([`egress::decide`]), and this refuses it again.
+pub fn bind_interface(
+    data: &Path,
+    id: &CompanionId,
+    interface: &configure::InterfaceName,
+) -> Result<(), &'static str> {
+    if id.as_str() != configure::qbittorrent::ID {
+        return Err("route_not_expressible");
+    }
+    let home = crate::supervise::process::home_dir(data, id);
+    let prof = profile(id, &home, 0).ok_or("route_not_expressible")?;
+    let dir = config_dir(&home, prof.config.0).map_err(|_| "route_not_expressible")?;
+    config_files::write_qbittorrent_interface(&dir.join(prof.config.1), interface)
+        .map_err(|_| "route_not_expressible")
 }
 
 /// The proxy variables every HTTP stack a companion uses reads at start
@@ -2452,12 +2475,15 @@ const NO_PROXY: &str = "localhost,127.0.0.1,::1,[::1]";
 /// The route in the companion's launch environment, or `None` when it
 /// can't be expressed there, and the companion mustn't start: Q8's "never
 /// direct, then fixed". Direct needs nothing. A SOCKS5 route is the proxy
-/// variables (`socks5://`, so names are resolved by the proxy). Interface
-/// and bind-address routes have no launch form yet: no companion setting
-/// can choose them (sources offer direct and SOCKS5 only).
+/// variables (`socks5://`, so names are resolved by the proxy). An
+/// interface route needs nothing here either: the binding is written into
+/// the companion's own config before it starts ([`bind_interface`]), and
+/// without a named interface it can't be. A bind-address route has no
+/// launch form yet: no companion setting can choose it.
 pub fn launch_env(p: &Prelaunch) -> Option<Vec<(EnvName, OsString)>> {
     match (p.route.kind, &p.proxy) {
         (RouteKind::Direct, _) => Some(Vec::new()),
+        (RouteKind::Interface, _) if p.interface.is_some() => Some(Vec::new()),
         (RouteKind::Socks5, Some(proxy)) => {
             let url = OsString::from(format!("socks5://{}", proxy.get()));
             let proxies = PROXY_VARS.iter().map(|v| (*v, url.clone()));
@@ -2604,6 +2630,16 @@ impl Run for Supervised {
             // could follow but can't be launched on, likewise.
             egress::decide(Follows::of(&l.id), pre.route.kind).map_err(|e| e.code())?;
             let env = launch_env(&pre).ok_or("route_not_expressible")?;
+            // An interface route binds the companion in its own config
+            // before its process can start: it never starts unbound. A
+            // file write: off the async runtime, and a failed one fails
+            // closed.
+            if let (RouteKind::Interface, Some(iface)) = (pre.route.kind, &pre.interface) {
+                let (data, id, iface) = (self.data.clone(), l.id.clone(), iface.clone());
+                tokio::task::spawn_blocking(move || bind_interface(&data, &id, &iface))
+                    .await
+                    .map_err(|_| "route_not_expressible")??;
+            }
             // Only a .NET that parses `socks5://` reads the variables:
             // an older one ignores them and goes direct.
             if !env.is_empty() {

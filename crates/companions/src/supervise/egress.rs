@@ -49,8 +49,8 @@ impl Follows {
     };
 
     /// What the catalogue's companions support: qBittorrent binds an
-    /// interface or an address (`Connection\Interface`,
-    /// `Connection\InterfaceAddress`); Prowlarr sends through a SOCKS5
+    /// interface or an address (`Session\Interface`,
+    /// `Session\InterfaceAddress`); Prowlarr sends through a SOCKS5
     /// proxy. Any other companion follows only direct until its adapter
     /// says otherwise.
     pub fn of(id: &CompanionId) -> Follows {
