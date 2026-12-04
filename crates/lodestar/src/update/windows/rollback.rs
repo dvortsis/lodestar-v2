@@ -1625,11 +1625,38 @@ fn earliest_new(ctx: &Context, before: &[String]) -> Result<Option<StoreSnapshot
         .map(|(_, s)| s))
 }
 
-/// Step 3: the snapshot over the store, beneath the pinned data folder.
+/// Step 3: the snapshot over the store, then the search index aside, both
+/// beneath the pinned data folder.
 fn restore(ctx: &Context, sys: &dyn System, s: &SnapshotRef) -> Result<(), String> {
     // Every change below goes beneath this pin's handle (`layout::Pin`):
     // no path through the data folder is resolved again.
     let data = layout::pin_dir(&ctx.data_dir).map_err(|e| format!("the data folder: {e}"))?;
+    restore_store(&data, sys, s)?;
+    index_aside(&data, sys)
+}
+
+/// The restored store is older than every index entry, so the whole
+/// `index` folder is renamed aside to `index.before-rollback-<stamp>`,
+/// which the search crate deletes at the next open before the index is
+/// rebuilt from the store (UPDATE-03), as `lodestar rollback` does. Done
+/// already when `index` is gone. It's renamed by its own handle, beneath
+/// the pin ([`layout::Pin::rename_dir`]): a link or junction in its place
+/// is refused, never renamed through, and the rollback halts with the
+/// store restored (the marker keeps the service from starting on it).
+fn index_aside(data: &layout::Pin, sys: &dyn System) -> Result<(), String> {
+    if !data.exists(layout::INDEX) {
+        return Ok(());
+    }
+    let now = u64::try_from(crate::cli::util::unix_now()).unwrap_or(0);
+    let aside = layout::index_aside(layout::INDEX, now);
+    data.rename_dir(layout::INDEX, &aside)
+        .map_err(|e| format!("moving the search index aside: {e}"))?;
+    sys.copied("index_aside");
+    Ok(())
+}
+
+/// The snapshot renamed over the store.
+fn restore_store(data: &layout::Pin, sys: &dyn System, s: &SnapshotRef) -> Result<(), String> {
     if s.name.contains(['/', '\\']) || snapshots::parse_name(STEM, &s.name).is_none() {
         return Err("the snapshot's name isn't one beside the store".into());
     }
@@ -2211,6 +2238,69 @@ mod tests {
         assert_eq!(pins.version, "0.6.0");
         // Once 0.6.0 runs, there's nothing to roll back.
         assert!(manual_plan(&env.ctx, &v("0.6.0")).is_err());
+    }
+
+    /// The search index entries left in `<data>\index`.
+    fn asides(env: &Env) -> Vec<String> {
+        let mut out: Vec<String> = std::fs::read_dir(&env.ctx.data_dir)
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter_map(|e| e.file_name().to_str().map(str::to_owned))
+            .filter(|n| n.starts_with("index.before-rollback-"))
+            .collect();
+        out.sort();
+        out
+    }
+
+    /// A rollback that restores the store moves the whole search index
+    /// aside, under the name the search crate deletes at the next open, so
+    /// the index is rebuilt from the restored store (UPDATE-03). A repeated
+    /// step 3 (the snapshot is gone and the store is it) is done already.
+    #[test]
+    fn a_rollback_that_restores_the_store_moves_the_index_aside() {
+        let env = env();
+        installed_and_passed(&env);
+        let index = env.ctx.data_dir.join(layout::INDEX);
+        std::fs::create_dir_all(index.join("v1-t1")).unwrap();
+        std::fs::create_dir_all(index.join("v2-t1")).unwrap();
+        let fake = Fake::new(Start::Manual);
+        let out = manual(&env.ctx, &fake, &v("0.7.0"), ID).unwrap();
+        assert!(matches!(out, Outcome::RolledBack { .. }), "{out:?}");
+        assert!(!index.exists(), "the index moved aside");
+        let aside = asides(&env);
+        assert_eq!(aside.len(), 1, "{aside:?}");
+        assert!(env.ctx.data_dir.join(&aside[0]).join("v2-t1").is_dir());
+        // Step 3 again, with the snapshot gone: done, nothing else moves.
+        let snap = SnapshotRef {
+            name: SNAP.into(),
+            sha256: Sha256::of(b"old store").to_hex(),
+        };
+        restore(&env.ctx, &fake, &snap).unwrap();
+        assert_eq!(asides(&env), aside);
+    }
+
+    /// A link in place of `index` is never renamed through: step 3 halts
+    /// with the store restored, and the link's target is left as it was.
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_index_halts_the_rollback_and_isnt_followed() {
+        let env = env();
+        installed_and_passed(&env);
+        let elsewhere = env._tmp.path().join("elsewhere");
+        std::fs::create_dir_all(elsewhere.join("v2-t1")).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, env.ctx.data_dir.join(layout::INDEX)).unwrap();
+        let fake = Fake::new(Start::Manual);
+        let out = manual(&env.ctx, &fake, &v("0.7.0"), ID).unwrap();
+        assert!(
+            matches!(&out, Outcome::RollbackHalted { why, .. } if why.contains("search index")),
+            "{out:?}"
+        );
+        assert_eq!(
+            std::fs::read(env.ctx.data_dir.join(STORE)).unwrap(),
+            b"old store"
+        );
+        assert!(asides(&env).is_empty());
+        assert!(elsewhere.join("v2-t1").is_dir());
     }
 
     #[test]

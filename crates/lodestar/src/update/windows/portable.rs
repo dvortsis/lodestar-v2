@@ -746,11 +746,17 @@ fn rolling_back(sys: &dyn Sys, bin: &Bin, db: &Path, mut j: Journal) -> Start {
             return Start::Refuse;
         }
     }
-    if let Some(Some(snap)) = &j.restore
-        && restore_store(sys, db, snap).is_err()
-    {
-        log_event!(UPDATE_INSTALL_FAILED, error = "store_not_restored");
-        return Start::Refuse;
+    if let Some(Some(snap)) = &j.restore {
+        if restore_store(sys, db, snap).is_err() {
+            log_event!(UPDATE_INSTALL_FAILED, error = "store_not_restored");
+            return Start::Refuse;
+        }
+        // Until the index is aside, neither version opens it over the
+        // restored store: the next start tries again.
+        if index_aside(db).is_err() {
+            log_event!(UPDATE_INSTALL_FAILED, error = "index_not_moved");
+            return Start::Refuse;
+        }
     }
     // A version that never started (the old one came back first) isn't
     // marked failed. `at_start` holds the lock (`skipped`'s one writer).
@@ -1006,6 +1012,27 @@ fn restore_store(sys: &dyn Sys, db: &Path, snap: &Snapshot) -> io::Result<()> {
     }
     layout::rename_retrying(&path, db)?;
     sys.fault(Point::Restored)
+}
+
+/// The restored store is older than every index entry, so the search
+/// index beside it (`<data>\index`) is renamed aside to
+/// `index.before-rollback-<stamp>`, which the search crate deletes at the
+/// next open before the index is rebuilt from the store (UPDATE-03), as
+/// `lodestar rollback` does. Done already when it's gone. A link in its
+/// place is renamed itself, never followed (this runs as the user, as
+/// the rest of the portable build's steps).
+fn index_aside(db: &Path) -> io::Result<()> {
+    let root = db.with_file_name(layout::INDEX);
+    match std::fs::symlink_metadata(&root) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e),
+        Ok(_) => {}
+    }
+    let now = u64::try_from(crate::cli::util::unix_now()).unwrap_or(0);
+    layout::rename_retrying(
+        &root,
+        &db.with_file_name(layout::index_aside(layout::INDEX, now)),
+    )
 }
 
 /// Whether a portable rollback is under way in `data_dir`: the journal
@@ -1902,6 +1929,51 @@ mod tests {
             before.exists(),
             "a snapshot from before the install is kept"
         );
+    }
+
+    /// The index entries moved aside beside the store.
+    fn asides(f: &Fake) -> Vec<std::path::PathBuf> {
+        std::fs::read_dir(f.data())
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|e| {
+                e.file_name()
+                    .to_string_lossy()
+                    .starts_with("index.before-rollback-")
+            })
+            .map(|e| e.path())
+            .collect()
+    }
+
+    /// A rollback that restores the store moves the whole search index
+    /// aside, so it's rebuilt from the restored store (UPDATE-03); one that
+    /// restores nothing leaves the index as it is.
+    #[test]
+    fn a_restoring_rollback_moves_the_index_aside() {
+        for migrates in [true, false] {
+            let f = Fake::new();
+            std::fs::create_dir_all(f.data().join("index").join("v1-t1")).unwrap();
+            f.install().unwrap();
+            f.run_as("0.5.5");
+            at_start(&f, &f.data(), &f.db());
+            if migrates {
+                f.migrate();
+            }
+            std::fs::create_dir_all(f.data().join("index").join("v2-t1")).unwrap();
+            assert!(failed(&f, &f.data(), "/healthz"));
+            f.run_as("0.5.4");
+            assert_eq!(at_start(&f, &f.data(), &f.db()), Start::Normal);
+            let aside = asides(&f);
+            if migrates {
+                assert_eq!(label(&f.db()), "store at v4");
+                assert!(!f.data().join("index").exists(), "the index moved aside");
+                assert_eq!(aside.len(), 1, "{aside:?}");
+                assert!(aside[0].join("v1-t1").is_dir() && aside[0].join("v2-t1").is_dir());
+            } else {
+                assert!(aside.is_empty(), "{aside:?}");
+                assert!(f.data().join("index").join("v2-t1").is_dir());
+            }
+        }
     }
 
     /// The failed version migrated twice: `pre-v5` (a v4 store) is the one
