@@ -16,6 +16,7 @@ WIRE-01 (important, wire parsers) and the wiring of part A's fixes. The detail o
 - **LAN trackers named by host name are scraped again.**
   - A single-label name, or one under `.lan`, `.local`, `.home.arpa`, `.internal` or `.localdomain`, is on the user's own network: public DNS doesn't answer for those. Such a name may be reached at its private-network addresses (RFC 1918, IPv6 unique-local) as well as public ones; never loopback, link-local or any other special range, and never a blocklisted one.
   - Its redirects follow part A's rule for a tracker named by a private address, unchanged: private-network addresses only, and no name.
+  - No other tracker's redirect may name such a host: its private answers are for the user's own tracker only.
   - The same rule now applies over UDP: a tracker named by host is reached at the addresses above only. A tracker named by address is reached as named.
   - With an interface set (X-vpn-bind), no name is looked up, a LAN name included.
 - **Pipeline health:** a scrape target refused as not public logs as `not_public`, not `other`.

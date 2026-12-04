@@ -68,7 +68,9 @@ impl Default for HttpConfig {
 /// nor go to a literal address that isn't public or is blocklisted. A
 /// tracker the user named by a private address (one on their network) may
 /// follow redirects that stay private, and reach loopback only when it is
-/// on loopback itself.
+/// on loopback itself. So may one named by a name only their network
+/// serves (a single label, or `.lan`, `.local` and the like), loopback
+/// aside; no other tracker's redirect may name one.
 ///
 /// Bound to `local`, it verifies certificates as every routed client does
 /// (`lodestar_integrations::tls`); unbound, with the OS verifier.
@@ -189,9 +191,14 @@ fn redirect_refusal(
                 Some("redirect off the tracker's own network")
             }
         }
-        // A name resolves to public addresses only, which a private
-        // tracker's redirect may not reach.
+        // A private tracker's redirect stays on its network, and a name is
+        // looked up beyond it.
         (None, Some(_)) => Some("redirect off the tracker's own network"),
+        // A name only the user's network serves is reached there: never by
+        // another tracker's redirect.
+        (None, None) if to.host_str().is_some_and(lan_name) => {
+            Some("redirect to a name on the user's network")
+        }
         _ => None,
     }
 }
@@ -604,7 +611,17 @@ mod tests {
                 assert!(refused(lan, to), "{to}");
             }
         }
-        // A tracker named by a public name is a public one.
+        // A tracker named by a public name is a public one, and none may
+        // send a scrape to a name only the user's network serves.
+        for from in [public, "http://tracker.example/announce"] {
+            for to in [
+                "http://nas/x",
+                "http://box.lan:8080/x",
+                "http://svc.internal/x",
+            ] {
+                assert!(refused(from, to), "{from} -> {to}");
+            }
+        }
         assert!(refused(
             "http://tracker.example/announce",
             "http://192.168.1.3/x"
