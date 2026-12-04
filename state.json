@@ -1,6 +1,6 @@
 {
   "runner_session": "session_01EYhgh4JX3AmHzKXPjYCoUg",
-  "updated_at": "2026-12-04T02:53:27Z",
+  "updated_at": "2026-12-04T03:39:00Z",
   "launches": {
     "date": "2026-10-22",
     "count": 45
@@ -4145,7 +4145,7 @@
   },
   "blocked_on_owner": [],
   "launches_today": 34,
-  "last_heartbeat": "2026-12-04T00:38:52Z",
+  "last_heartbeat": "2026-12-04T03:39:00Z",
   "owner_questions": [],
   "last_owner_push": "2026-10-22T14:19Z F1b sign-off reminder (blocks W6, X-email)",
   "runner_prs_open": [
@@ -11248,14 +11248,14 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-04T03:36Z",
+    "updated": "2026-12-04T03:39:00Z",
     "items": [
       {
         "slot": 1,
         "slice": "M8-SEC-4",
         "role": "build",
         "agent": "claude",
-        "doing": "#1258 report: fix round (body rewrite, labels, lists fuzz run)",
+        "doing": "#1258 fix round: lists fuzz run ends about 04:00Z, then delta review",
         "since": "2026-12-04T01:49Z",
         "session": "session_01MMjhn91P27TdVjSRBXgCdU"
       },
@@ -11264,7 +11264,7 @@
         "slice": "X-sec-link-inputs",
         "role": "build",
         "agent": "claude",
-        "doing": "#1251 green; runner held review running",
+        "doing": "#1251 held review fixes in progress; delta review on ready",
         "session": "session_01MMjhn8WMXD1fYjTTcwWFcc",
         "since": "2026-11-30T12:39Z"
       },
@@ -11282,7 +11282,7 @@
         "slice": "X-crfix-settings-logging",
         "role": "build",
         "agent": "claude",
-        "doing": "step 0 plan (LOGSET-01 load change, LOGSET-02 prune)",
+        "doing": "go given 03:37Z: LOGSET-01 whole-section load, LOGSET-02 cap incl. compression; building",
         "since": "2026-12-04T03:36Z",
         "session": "session_01MMjhnCoxXpUzgMYt83PFGb"
       },
@@ -11291,7 +11291,7 @@
         "slice": "X-filter03-leftovers",
         "role": "build",
         "agent": "claude",
-        "doing": "part 1 go given (fixture builder, UC off as test data, real promo hide rule, build-time self-check); then part 2",
+        "doing": "part 1 building (fixture builder; bench Cargo.toml filter dep granted); then part 2",
         "since": "2026-12-04T03:24Z",
         "session": "session_01MMjhnCn2xHZeCPV6ZmU3tD"
       },
@@ -11472,7 +11472,7 @@
       "effect": "AWS stop = 90% of the lower of $130.56 and $133.72 = $117.50 of new AWS spend from 2026-11-23T00:31Z (r15 rule; conservative: spend since 00:31Z already counts against it). Replaces the interim $100 stop."
     }
   ],
-  "heartbeat": "2026-12-04T00:38:52Z",
+  "heartbeat": "2026-12-04T03:39:00Z",
   "updated": "2026-12-04T02:47Z",
   "pause": {
     "active": false,
