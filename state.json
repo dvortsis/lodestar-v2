@@ -3767,6 +3767,10 @@
     "X-sec-link-inputs": {
       "state": "merged",
       "pr": 1251
+    },
+    "X-win-msi-acl-race": {
+      "state": "merged",
+      "pr": 1262
     }
   },
   "heartbeat_trigger": "trig_01U8KNWyDovQ9omwvZi8cuLW",
@@ -9340,7 +9344,7 @@
     {
       "id": "records-pr-next-1204",
       "added": "2026-12-04T06:10Z",
-      "what": "after #1262 merges: dashboard.yaml notes.now Estimates (text in scratch dash-estimates), notes.updated 2026-12-04, slots wording (Duet split ended); r32 notifications nit; e2e.yml commit-baselines guard slice; slices X-filter-budget-undecided"
+      "what": "DONE in #1265 (estimates, X-filter-budget-undecided, X-e2e-baselines-guard). Still open: r32 notifications-bullet nit; slots wording on dashboard (Duet split ended)"
     }
   ],
   "main_health": {
