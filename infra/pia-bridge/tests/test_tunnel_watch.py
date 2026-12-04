@@ -13,6 +13,7 @@ Every output is checked for addresses, keys, the token and the password.
 """
 
 import base64
+import contextlib
 import hashlib
 import importlib.util
 import io
@@ -574,14 +575,20 @@ class SimulatedMoreTest(unittest.TestCase):
 class CommandTest(unittest.TestCase):
     def test_drill_exit_codes_and_rollback(self):
         s = Sim(self)
-        self.assertEqual(tw.cmd_drill(s.args, s.host, s.pia, io.StringIO()), 0)
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(tw.cmd_drill(s.args, s.host, s.pia, io.StringIO()), 0)
+        self.assertTrue(out.getvalue().startswith("OK: arm A: drill"))
         self.assertEqual([r["kind"] for r in s.records()][:2], ["start", "drill"])
         first = s.conf()["priv"]
         self.assertNotEqual(first, PRIV)
         s2 = Sim(self)
         s2.server.blackhole = True  # registrations taken, traffic never returns
         s2.host.limit = T0 + 600
-        self.assertEqual(tw.cmd_drill(s2.args, s2.host, s2.pia, io.StringIO()), 1)
+        with contextlib.redirect_stderr(err):
+            self.assertEqual(tw.cmd_drill(s2.args, s2.host, s2.pia, io.StringIO()), 1)
+        self.assertIn("the original key is NOT back", err.getvalue())
+        assert_clean(self, out.getvalue() + err.getvalue())
         rb, = s2.records("rolled_back")
         self.assertFalse(rb["ok"])  # the blackhole takes the original key too
         self.assertEqual(s2.g.peer["priv"], PRIV)  # but gluetun holds the original peer again

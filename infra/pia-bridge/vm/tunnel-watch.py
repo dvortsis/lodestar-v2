@@ -1003,9 +1003,14 @@ def cmd_drill(args, host=None, pia=None, out=sys.stdout):
         w.start_state(now)
         w.observe(now, w.pid)
         ok = w.restore("drill", force_new_key=True)
-        if not ok and w.live != original:
-            w.rollback(original)
+        back = None if ok or w.live == original else w.rollback(original)
         w.roll_hour(w.host.now(), final=True)
+        if ok:
+            print(f"OK: arm {w.arm}: drill registered a fresh key and the tunnel is back")
+        else:
+            print(f"FAIL: arm {w.arm}: drill didn't bring the tunnel back; "
+                  + ("the original key is back" if back else "the original key is NOT back" if back is False
+                     else "nothing was changed"), file=sys.stderr)
         return 0 if ok else 1
     finally:
         os.close(lock)
@@ -1044,7 +1049,7 @@ def parser():
         s.add_argument("--login", help="the kept login file ({username, password}, root-only)")
         s.add_argument("--token", help="a file holding a PIA token, written at day start (root-only)")
         if name != "check":
-            s.add_argument("--events", required=True, help="the arm's tunnel-events.jsonl")
+            s.add_argument("--events", required=True, help="the arm's record: <day dir>/tunnel-events-<arm>.jsonl")
     return p
 
 

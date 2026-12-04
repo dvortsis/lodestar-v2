@@ -21,7 +21,7 @@ PIA can stop accepting a WireGuard key at any time. gluetun reads `wg0.conf` onl
   - It re-registers the arm's key with PIA's addKey on the same server, from the host's own network. It tries the current key first, then a fresh one.
   - It swaps the new peer into gluetun through gluetun's control server, over the arm namespace's loopback. Only gluetun's VPN loop restarts.
   - It rewrites `wg0.conf` to match.
-- **The record:** each event and an hourly summary go to the arm's `tunnel-events.jsonl`. They carry times, outcomes and gaps, never an address, key, token or PIA reply.
+- **The record:** each event and an hourly summary go to the arm's `tunnel-events-<arm>.jsonl` in the day folder. They carry times, outcomes and gaps, never an address, key, token or PIA reply.
 
 Decisions: `docs/decisions/2026-12-04-X-cr-round1-tunnel.md`.
 

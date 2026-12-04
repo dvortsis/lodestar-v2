@@ -95,7 +95,7 @@ Round 1 day 1 (2026-12-01, lodestar-host) lost two arms' tunnels mid-day. PIA's 
   - So no status-only role was kept. The side effect is safer: Lodestar, which shares the namespace, can no longer stop the VPN through `PUT /v1/vpn/status`.
 
 ## Handshake evidence and the class 1 rule
-- **`tunnel-events.jsonl` is the handshake evidence for CR-SPEC-R1 §8 (runner).** gluetun logs no handshakes (no non-test code logs or exposes them in v3.41.3).
+- **`tunnel-events-<arm>.jsonl` is the handshake evidence for CR-SPEC-R1 §8 (runner).** gluetun logs no handshakes (no non-test code logs or exposes them in v3.41.3).
   - **Record kinds:** one line per event (`lost`, each `attempt`, `restored`, `restore_failed`, `gave_up`), plus `start` and `stop`, and an `hour` summary per arm per hour.
   - **The `hour` summary:** reads, unread reads, paused reads, events, the highest handshake age and the longest receive stall seen. So "no gap" shows positively, not only by silence.
   - **The archive:** it should list the file with its SHA-256 (Q2c).
@@ -111,16 +111,36 @@ Round 1 day 1 (2026-12-01, lodestar-host) lost two arms' tunnels mid-day. PIA's 
   - **If the owner accepts:** a day with restored outages on two tunnels can stand.
   - **If not:** clause 2 reads as written, and the watcher still saves a day where only one tunnel is hit.
 
-## Left for after X-cr-round1-day1-fixes merges (Q2, runner's grant then)
-- **(a)** Every compose path for an arm carries `LODESTAR_GLUETUN_AUTH` = `<stack>/secrets/gluetun-auth.toml`: `round1-coordinator.py`'s `stack_env` and the leak test's own environment (`round1-coordinator.py`, the `leak_test` step) alike.
-  - Otherwise the leak test recreates gluetun with the `/dev/null` mount, and `up -d lodestar` then recreates it again, because gluetun's configuration differs. The window would then run on a gluetun no leak test checked (self-review I4).
-  - A test there checks both paths carry the same value.
-- **(b)** The run sheet:
-  - write each arm's auth file once;
-  - place the login source;
-  - `check` and `drill` each arm at day start, before the `before` leak tests;
-  - start one `watch` per arm after `up`, writing `<day dir>/<arm>/tunnel-events.jsonl`. It stops by itself when the stacks stop.
-- **(c)** The archive and manifest list each arm's `tunnel-events.jsonl` with its SHA-256.
+## The coordinator and the run sheet (Q2, runner's grant at 2026-12-04T01:45Z, after X-cr-round1-day1-fixes merged)
+- **(a) Every compose path for an arm carries `LODESTAR_GLUETUN_AUTH`** = `<stack>/secrets/gluetun-auth.toml` (`gluetun_auth` in `round1-coordinator.py`): `stack_env` and the leak test's own environment alike. `leak-test.sh` passes its environment on to compose.
+  - Otherwise the leak test would recreate gluetun with the `/dev/null` mount, and `up -d lodestar` would recreate it again, because gluetun's configuration differs. The window would then run on a gluetun no leak test checked (self-review I4). A test checks every compose call and leak run carries the arm's own path.
+  - `leak` and `up` refuse an arm whose auth file is missing, naming `tunnel-watch.py auth-file`. A missing bind source would otherwise fail inside the leak test, where it reads as a leak-test failure.
+- **(b) The run sheet:**
+  - §3 step 3: write each arm's auth file once, install `wireguard-tools` if missing, and place the login root-only at `/root/.lodestar-pia/login.json`. The owner's Q3 answer decides between that and a token file; the runner says which.
+  - §6 step 2: `check`, then `drill`, for each arm, **after** the `before` leak tests and before `bring-up`.
+  - §6 step 6: one `watch` per arm in its own `tmux` session, restarted after 10 s only on a crash (exit 1); it ends when its gluetun stops.
+  - §6 step 10: check no watcher is left before the `after` leak tests.
+  - A row in the "something goes wrong" table, and `/root/.lodestar-pia` added to the teardown.
+- **Why the drill comes after the `before` leak tests, not before them (a departure from R4's wording, flagged to the runner).**
+  - A drill needs the arm's gluetun running. Before a day's first leak test none is: the previous day's shutdown stopped the stacks, and a fresh round has none.
+  - Starting gluetun by hand would need a raw compose command with five variables.
+  - Each leak test ends by starting its arm's gluetun again (`leak-test.sh`, `gluetun_started`). The drill swaps the peer inside that same container without recreating it, so the gluetun the leak test checked is still the one the day runs.
+  - `bring-up`'s exit check comes after the drill, so the day's exits are read on the drilled key. The `after` leak test recreates gluetun from the drilled `wg0.conf`.
+- **(c) The record's place: `<day dir>/tunnel-events-<arm>.jsonl`, in the day's folder.** The arm's folder can't hold it: the collector refuses a run folder that isn't empty (`collect.py`, "Run directory is not empty"), and the drill runs before the collector starts.
+  - The archive records each arm's `tunnel_events_sha256`, null when no watcher ran that day.
+  - The manifest lists each day's `tunnel_events` by path and SHA-256, for the arms that have one.
+  - `gate-round` doesn't check them yet. Like the gluetun logs, they're the runner's evidence. A gate-side hash check would be `analyze_cr.py`'s, which this slice doesn't own.
+
+## Security review
+- **`/security-review` found nothing at or above its bar.**
+- Its notes:
+  - every subprocess takes an argv list, never a shell;
+  - every root file is checked on its descriptor;
+  - the pinned context loads only PIA's CA and requires a verified chain, and the name check runs before the token is sent;
+  - clearing `VERIFY_X509_STRICT` drops only RFC 5280 strictness checks (runner-agreed);
+  - the auth file narrows gluetun's control server;
+  - no secret reaches an output.
+- **One observation for later changes.** The private key and the API key cross the namespace's loopback as plain HTTP. That holds only while nothing in the namespace has `NET_RAW`: Lodestar's `cap_drop: ALL` today. A change that gave Lodestar `NET_RAW` would expose both.
 
 ## Accepted residuals
 - **No live run against PIA or gluetun from here.** gluetun's PUT semantics are checked against its own code. The drill on lodestar-host at the next day's start is the first live run, and it happens outside any window.
