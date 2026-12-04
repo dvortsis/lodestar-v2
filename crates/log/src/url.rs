@@ -3032,8 +3032,10 @@ mod wide {
     /// the usual one doesn't in `text`. Each rule of the first needs an
     /// escape (`%` or `\`), a `Bearer`, or a URL after another `://` (a span
     /// that a name may end); each rule the second adds needs a control
-    /// sequence, a `Bearer`, or an escape it reads further than the first
-    /// does (a character reference, raw or itself escaped).
+    /// sequence, a `Bearer`, a space before a quote and a separator, an
+    /// escape that stands for an ESC, or an escape
+    /// it reads further than the first does (a character reference, raw or
+    /// itself escaped).
     pub(super) fn needs_strict(text: &str, level: u8) -> bool {
         let b = text.as_bytes();
         match level {
@@ -3044,7 +3046,15 @@ mod wide {
                     || text.match_indices("://").nth(1).is_some()
             }
             _ => {
-                b.contains(&0x1b) || find_ci_bytes(b, b"bearer").is_some() || {
+                b.contains(&0x1b)
+                    || find_ci_bytes(b, b"bearer").is_some()
+                    // Space before a quote and a separator (`"token ": …`).
+                    || b.windows(2).enumerate().any(|(k, w)| {
+                        w[0].is_ascii_whitespace()
+                            && matches!(w[1], b'"' | b'\'')
+                            && matches!(b.get(skip_space(b, k + 2)), Some(b':' | b'='))
+                    })
+                    || {
                     // An escape that reads further at level 2: a character
                     // reference, raw or itself escaped.
                     let mut k = 0;
@@ -3054,8 +3064,8 @@ mod wide {
                             break false;
                         };
                         k += at;
-                        let wide = strictly(2, || escape_at(b, k).0);
-                        if wide > strictly(1, || escape_at(b, k).0) {
+                        let (wide, byte) = strictly(2, || escape_at(b, k));
+                        if wide > strictly(1, || escape_at(b, k).0) || (wide > 0 && byte == 0x1b) {
                             break true;
                         }
                         k += wide.max(1);
@@ -3189,14 +3199,20 @@ mod wide {
     /// The length of the ANSI control sequence at `k` in `b`, or 0: a CSI
     /// (ESC, `[`, parameters, intermediates, a final byte), an OSC (ESC, `]`,
     /// up to a BEL or ESC `\`, within 256 bytes), or any other escape
-    /// sequence (ESC, intermediates, a final byte).
+    /// sequence (ESC, intermediates, a final byte). The ESC that opens it may
+    /// be an escape that stands for one.
     fn control_len(b: &[u8], k: usize) -> usize {
-        if b.get(k) != Some(&0x1b) {
-            return 0;
-        }
-        match b.get(k + 1) {
+        // The ESC, raw or escaped.
+        let intro = match escape_at(b, k) {
+            _ if b.get(k) == Some(&0x1b) => 1,
+            (n, 0x1b) if n > 0 => n,
+            _ => return 0,
+        };
+        // The ESC's last byte.
+        let k1 = k + intro - 1;
+        match b.get(k1 + 1) {
             Some(b'[') => {
-                let mut j = k + 2;
+                let mut j = k1 + 2;
                 while b.get(j).is_some_and(|c| (0x30..=0x3f).contains(c)) {
                     j += 1;
                 }
@@ -3209,8 +3225,8 @@ mod wide {
                 }
             }
             Some(b']') => {
-                let bound = b.len().min(k + 256);
-                (k + 2..bound)
+                let bound = b.len().min(k1 + 256);
+                (k1 + 2..bound)
                     .find_map(|j| match b[j] {
                         0x07 => Some(j + 1 - k),
                         0x1b if b.get(j + 1) == Some(&b'\\') => Some(j + 2 - k),
@@ -3219,7 +3235,7 @@ mod wide {
                     .unwrap_or(0)
             }
             _ => {
-                let mut j = k + 1;
+                let mut j = k1 + 1;
                 while b.get(j).is_some_and(|c| (0x20..=0x2f).contains(c)) {
                     j += 1;
                 }
@@ -3282,6 +3298,7 @@ mod wide {
             Some(b'b') => Some((at + 1, 0x08)),
             Some(b'f') => Some((at + 1, 0x0c)),
             Some(b'v') => Some((at + 1, 0x0b)),
+            Some(b'e') if stricter() => Some((at + 1, 0x1b)),
             Some(&c) if c.is_ascii() => Some((at + 1, c)),
             _ => None,
         };
@@ -3293,7 +3310,8 @@ mod wide {
                     Some(b'x' | b'X') => (16, at + 2),
                     _ => (10, at + 1),
                 };
-                // Leading zeros, then at most seven digits.
+                // Leading zeros, then any number of digits; past seven, a
+                // value above ASCII.
                 let zeros = b
                     .get(from..)
                     .unwrap_or(&[])
@@ -3303,7 +3321,6 @@ mod wide {
                 let digits = b.get(from + zeros..).unwrap_or(&[]);
                 let n = digits
                     .iter()
-                    .take(7)
                     .take_while(|c| match radix {
                         16 => c.is_ascii_hexdigit(),
                         _ => c.is_ascii_digit(),
@@ -3312,6 +3329,7 @@ mod wide {
                 let v = match (zeros, n) {
                     (0, 0) => return None,
                     (_, 0) => 0,
+                    (_, 8..) => 0x80,
                     _ => {
                         u32::from_str_radix(std::str::from_utf8(&digits[..n]).ok()?, radix).ok()?
                     }
@@ -3323,7 +3341,19 @@ mod wide {
             _ => NAMED_REFERENCES
                 .iter()
                 .find(|(name, _)| b.get(at..).is_some_and(|r| r.starts_with(name)))
-                .map(|&(name, v)| (at + name.len(), v)),
+                .map(|&(name, v)| (at + name.len(), v))
+                .or_else(|| {
+                    // Any other name with its `;` stands for a character
+                    // above ASCII.
+                    let r = b.get(at..)?;
+                    let n = r
+                        .iter()
+                        .take(32)
+                        .take_while(|c| c.is_ascii_alphanumeric())
+                        .count();
+                    (n >= 2 && r[0].is_ascii_alphabetic() && r.get(n) == Some(&b';'))
+                        .then_some((at + n + 1, 0x80))
+                }),
         };
         let first = match b.get(k) {
             Some(b'%') => percent(k + 1),
@@ -3355,11 +3385,6 @@ mod wide {
         let b = text.as_bytes();
         let mut k = from;
         while k < b.len() {
-            let csi = if stricter() { control_len(b, k) } else { 0 };
-            if csi > 0 {
-                k += csi;
-                continue;
-            }
             let (len, byte) = escape_at(b, k);
             if len > 0
                 && (byte.is_ascii_whitespace() || matches!(byte, b'+' | 0x0b) || byte >= 0x80)
@@ -3473,11 +3498,32 @@ mod wide {
                         .find(|&j| !token_char(b[j]))
                         .unwrap_or(b.len())
                 };
+                // At level 2, the bracketed group opening at `k`: where it
+                // ends, at its matching `]`, or with none at the line's end or
+                // 64 bytes on; and whether it closed.
+                let group_end = |k: usize| {
+                    let bound = char_floor(text, k + 65);
+                    let mut depth = 0usize;
+                    for (j, &c) in b.iter().enumerate().take(bound).skip(k) {
+                        match c {
+                            b'[' => depth += 1,
+                            b']' => {
+                                depth -= 1;
+                                if depth == 0 {
+                                    return (j + 1, true);
+                                }
+                            }
+                            b'\n' | b'\r' => return (j, false),
+                            _ => {}
+                        }
+                    }
+                    (bound, false)
+                };
                 // A token that starts inside the last one ends where it did, or
                 // later (the strict reading may start one inside another), so
                 // each byte is read a bounded number of times.
                 let (last_start, last_end) = last_token.get();
-                let end = match last_start <= start && start <= last_end {
+                let end = match last_start <= start && start < last_end {
                     true => last_end,
                     false => {
                         // In the strict reading, a quoted token, its quote raw
@@ -3505,10 +3551,7 @@ mod wide {
                                     }
                                     // A bracketed group inside it, as below.
                                     if b[k] == b'[' {
-                                        let bound = char_floor(text, k + 65);
-                                        k = (k + 1..bound)
-                                            .find(|&j| matches!(b[j], b']' | b'\n' | b'\r'))
-                                            .map_or(bound, |j| j + usize::from(b[j] == b']'));
+                                        k = group_end(k).0;
                                         continue;
                                     }
                                     match escape_at(b, k) {
@@ -3534,18 +3577,23 @@ mod wide {
                         // it: it runs to the group's `]`, or with none to the
                         // next space; at level 2, spaces and all, within 64
                         // bytes and the line, and with none to that bound.
-                        while strict() && b.get(end) == Some(&b'[') {
-                            let close = match stricter() {
-                                true => {
-                                    let bound = char_floor(text, end + 65);
-                                    (end + 1..bound)
-                                        .find(|&j| matches!(b[j], b']' | b'\n' | b'\r'))
-                                        .unwrap_or(bound)
-                                }
-                                false => (end + 1..b.len())
-                                    .find(|&j| b[j] == b']' || b[j].is_ascii_whitespace())
-                                    .unwrap_or(b.len()),
-                            };
+                        // At level 2, groups nest, and a stray `]` doesn't end it.
+                        while stricter() && matches!(b.get(end), Some(b'[' | b']')) {
+                            if b[end] == b']' {
+                                end = token_end(end + 1);
+                                continue;
+                            }
+                            let (close, closed) = group_end(end);
+                            end = close;
+                            if !closed {
+                                break;
+                            }
+                            end = token_end(end);
+                        }
+                        while strict() && !stricter() && b.get(end) == Some(&b'[') {
+                            let close = (end + 1..b.len())
+                                .find(|&j| b[j] == b']' || b[j].is_ascii_whitespace())
+                                .unwrap_or(b.len());
                             if b.get(close) != Some(&b']') {
                                 end = close;
                                 break;
@@ -3568,6 +3616,10 @@ mod wide {
             // The name's closing quote (`"x-api-key": …`), then the separator,
             // with any space around it.
             let mut sep = name_end;
+            // At level 2, with space before it (`"token ": …`).
+            if stricter() {
+                sep = skip_space(b, sep);
+            }
             if matches!(b.get(sep), Some(b'"' | b'\'')) {
                 sep += 1;
             }
@@ -4132,6 +4184,11 @@ mod tests {
             "Bearer &quot;a\"",
             "&#xb",
             "&#x0",
+            "Bearer+'a'",
+            "Bearer [[",
+            "Bearer a]",
+            "\\x1b[",
+            "&ab;",
         ] {
             assert_linear(unit, 16 << 10, 32);
         }
@@ -4144,7 +4201,8 @@ mod tests {
             "a & b",
             "100% done",
             "C:\\x\\y",
-            "&unknown;",
+            "&a b;",
+            "say \"hi\"",
         ] {
             assert!(!wide::needs_strict(text, 2), "{text:?}");
         }
@@ -4154,6 +4212,9 @@ mod tests {
             "a\\x26amp;b",
             "a\u{1b}[0mb",
             "Bearer x",
+            "a\\x1b[0m",
+            "a&ab;",
+            "\"a \": b",
         ] {
             assert!(wide::needs_strict(text, 2), "{text:?}");
         }
@@ -5485,6 +5546,8 @@ pass:"S3CRET"#,
             seps in proptest::collection::vec(proptest::sample::select(vec![
                 " ", "&#32;", "&#x20;", "&#160;", "&#32", "&nbsp;", "&Tab;", "&emsp;", "&ZeroWidthSpace;",
                 "&NoBreak;", "&amp;#32;", "\u{1b}[0m", "\u{1b}[1;31m", "%20",
+                "\\u{1b}[0m", "\\u001b[1m", "\\x1b[0m", "\\033[0m", "\\e[0m", "&#27;[0m", "&#x1b;[0m",
+                "&Zz;", "&q1;", "&#00000000032;", "&#x1F600;",
             ]), 1..4),
             quote in proptest::sample::select(vec!["", "\"", "'", "&quot;", "&#34;"]),
             token in proptest::sample::select(vec!["ZqTok9", "a.ZqTok9-x", "http://[ ::1 ]/ZqP9", "//[::1 ]:80/ZqP9"]),
@@ -5494,15 +5557,69 @@ pass:"S3CRET"#,
             proptest::prop_assert!(zq_words(&s).is_empty(), "{:?} -> {:?}", line, s);
         }
 
+        /// A `Bearer` token's brackets, nested or with stray `]`, don't end
+        /// it before what follows them.
+        #[test]
+        fn a_bearer_token_runs_past_its_brackets(
+            first in proptest::sample::select(vec!["[", "a"]),
+            parts in proptest::collection::vec(proptest::sample::select(vec![
+                "[", "]", "::1", "a", ":", ".",
+            ]), 0..10),
+            lead in proptest::sample::select(vec!["", "//", "a"]),
+            sep in proptest::sample::select(vec![" ", "%20", "+"]),
+        ) {
+            let group = format!("{first}{}", parts.concat());
+            let line = format!("x Bearer{sep}{lead}{group}/ZqPath9 ok");
+            let s = scrub_text(&line);
+            proptest::prop_assert!(zq_words(&s).is_empty(), "{:?} -> {:?}", line, s);
+        }
+
+        /// `Bearer` tokens glued one after another, each quoted, all hide.
+        #[test]
+        fn glued_quoted_bearer_tokens_all_hide(
+            tokens in proptest::collection::vec((
+                proptest::sample::select(vec!["+", " ", "%20"]),
+                proptest::sample::select(vec!["'", "\""]),
+            ), 2..4),
+        ) {
+            let line: String = tokens
+                .iter()
+                .enumerate()
+                .map(|(n, (sep, q))| format!("Bearer{sep}{q}Zq{n}x{q}"))
+                .collect();
+            let s = scrub_text(&format!("{line} ok"));
+            proptest::prop_assert!(zq_words(&s).is_empty(), "{:?} -> {:?}", line, s);
+        }
+
+        /// A quoted credential's name with space or a control sequence before
+        /// its closing quote hides its value as it would without.
+        #[test]
+        fn a_quoted_name_s_padding_hides_its_value(
+            name in proptest::sample::select([CREDENTIAL_NAMES, CREDENTIAL_PARTS].concat()),
+            pad in proptest::sample::select(vec![" ", "  ", "\t", "\u{1b}[0m", "\\x1b[0m", " \u{1b}[1m"]),
+            q in proptest::sample::select(vec!["\"", "'"]),
+            sep in proptest::sample::select(vec![": ", "=", " : "]),
+        ) {
+            let line = format!("{q}{name}{pad}{q}{sep}{q}ZqSecret9{q} ok");
+            let s = scrub_text(&line);
+            let alone = scrub_text(&format!("{q}{name}{q}{sep}{q}ZqSecret9{q} ok"));
+            proptest::prop_assert!(
+                zq_words(&s).is_subset(&zq_words(&alone)),
+                "{:?} -> {:?} (alone {:?})", line, s, alone
+            );
+        }
+
         /// A credential's name between control sequences is read as the name,
         /// its value hidden as it would be alone.
         #[test]
         fn a_name_between_control_sequences_hides_its_value(
             before in proptest::sample::select(vec![
                 "", "x ", "\u{1b}[0m", "\u{1b}[1;31m", "\u{1b}[38;5;208m", "\u{1b}]0;t\u{7}", "\u{1b}(B",
+                "\\x1b[0m", "\\033[1m", "&#27;[0m",
             ]),
             after in proptest::sample::select(vec![
                 "", "\u{1b}[0m", "\u{1b}[22m", "\u{1b}[39;49m", "\u{1b}]8;;\u{1b}\\", "\u{1b}(B", "\u{1b}7",
+                "\\u001b[0m", "\\e[0m", "&#x1b;[0m",
             ]),
             name in proptest::sample::select([CREDENTIAL_NAMES, CREDENTIAL_PARTS].concat()),
             sep in proptest::sample::select(vec![": ", "=", "=\"", " ", "%3D", "%3A"]),
