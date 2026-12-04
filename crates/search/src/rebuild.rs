@@ -2042,10 +2042,15 @@ mod tests {
         }
         let (old, new) = exact_old(&root, &mut writer);
         let hold = Arc::new(AtomicBool::new(true));
+        // A TTL no pause on a slow runner comes near, so the scroll never
+        // depends on how long a step takes; the lease ends at the end by
+        // eviction (one per client), not by the clock. Expiry has its own
+        // test (`expired_leases_are_swept_without_another_search`).
         let config = ServingConfig {
             hold_before_finish: Some(hold.clone()),
             leases: LeaseConfig {
-                ttl: Duration::from_millis(1500),
+                ttl: Duration::from_secs(600),
+                per_client: 1,
                 ..LeaseConfig::default()
             },
             ..quick(new)
@@ -2085,18 +2090,12 @@ mod tests {
         for i in 0..20 {
             add(&mut writer, &format!("New.Show.{i}.mkv"));
         }
-        // A reader scrolling slowly keeps its lease alive meanwhile.
-        let touch = || drop(handle.leases().get(&id, 1).unwrap());
         wait_for("the old index to take the new torrents", || {
-            touch();
             found(&serving.index(), "new show") == 20
         });
         page(&mut next, &mut got);
         hold.store(false, Ordering::Relaxed);
-        wait_for("the swap", || {
-            touch();
-            !serving.rebuilding()
-        });
+        wait_for("the swap", || !serving.rebuilding());
         let old_dir = root.join(old.dir_name());
         assert!(old_dir.exists(), "a lease still reads the old index");
         while next.is_some() {
@@ -2109,9 +2108,17 @@ mod tests {
         // New searches read the new index, with everything.
         assert_eq!(found(&serving.index(), "show"), 320);
 
-        // Once the lease expires, the old directory goes.
+        // Once the lease is gone (the client's next one takes its place),
+        // the old directory goes.
+        let fresh =
+            Lease::new(handle.index(), &node, NOW, crate::Sort::Relevance, &cancel).unwrap();
+        let fresh = handle.leases().insert(Arc::new(fresh), 1);
+        assert!(
+            handle.leases().get(&id, 1).is_err(),
+            "the old lease is gone"
+        );
         wait_for("the old index to be deleted", || !old_dir.exists());
-        assert!(handle.leases().is_empty());
+        assert!(handle.leases().get(&fresh, 1).is_ok());
         drop(handle);
         Arc::try_unwrap(serving).unwrap().shutdown().unwrap();
     }
