@@ -17,9 +17,11 @@ mod reference {
     /// Tokens kept per text: the crate's own cap, a bound on memory that
     /// the texts here don't reach (the reference is verbatim otherwise).
     pub const MAX_TOKENS: usize = lodestar_filter::normalize::MAX_TOKENS;
-    /// Words longer than this (in chars) are kept whole, not split or
-    /// re-read: they're hashes or junk.
-    const MAX_WORD_CHARS: usize = 32;
+    /// An info hash in hex (v1 or v2) is kept whole, not split or
+    /// re-read; every other word is.
+    fn is_hash(word: &str) -> bool {
+        matches!(word.len(), 40 | 64) && word.bytes().all(|b| b.is_ascii_hexdigit())
+    }
     /// Single letters in a row that read as a spelled-out word.
     const MIN_SPELLED: usize = 3;
 
@@ -252,7 +254,7 @@ mod reference {
                 return;
             }
             let first = self.pos;
-            let long = self.plain.chars().count() > MAX_WORD_CHARS;
+            let long = is_hash(&self.plain);
             let mut split = 1;
             if long {
                 out.push(token(self.pos, &self.plain));

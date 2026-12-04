@@ -17,7 +17,9 @@
 //!
 //! Alternatives share their word's position, so windows (`within 8
 //! tokens`) measure words, however they're written. Input is untrusted:
-//! the token count and word length are capped.
+//! the token count is capped and the read metered. Every word is split
+//! and re-read, however long, but an info hash in hex, which is kept
+//! whole.
 
 use unicode_normalization::UnicodeNormalization;
 use unicode_normalization::char::is_combining_mark;
@@ -29,9 +31,6 @@ use crate::hash::term_hash;
 /// metered read that reaches it is past the core's budget, so the core
 /// holds the torrent (CS-0a).
 pub const MAX_TOKENS: usize = 1 << 19;
-/// Words longer than this (in chars) are kept whole, not split or
-/// re-read: they're hashes or junk.
-const MAX_WORD_CHARS: usize = 32;
 /// Single letters in a row that read as a spelled-out word.
 const MIN_SPELLED: usize = 3;
 
@@ -1207,10 +1206,8 @@ fn make_plan(plan: &mut Plan, plain: &mut String, swapped: &mut String) {
     if plan.empty {
         return;
     }
-    let long = plain.len() > MAX_WORD_CHARS
-        && (plain.is_ascii() || plain.chars().count() > MAX_WORD_CHARS);
     let mut pos = 0;
-    if long {
+    if is_hash(plain) {
         plan.tokens.push((Token::new(pos, plain), false));
         pos += 1;
     } else {
@@ -1264,6 +1261,28 @@ fn make_plan(plan: &mut Plan, plain: &mut String, swapped: &mut String) {
     {
         plan.letter = Some(c);
     }
+}
+
+/// Whether `text` may have a word core 2 read whole and this one reads
+/// in parts: longer than 32 characters, with a digit, and not an info
+/// hash. Only finds more than there are, never fewer: a word here runs
+/// between the ASCII bytes that always end one, and any character that
+/// isn't ASCII counts as a digit. For ordering a re-judge
+/// (`core::rejudge_first`), never for judging.
+pub(crate) fn long_mixed(text: &str) -> bool {
+    text.as_bytes()
+        .split(|&b| WORD[usize::from(b)] == 0 && b.is_ascii())
+        .any(|w| {
+            w.len() > 32
+                && w.iter().any(|b| b.is_ascii_digit() || !b.is_ascii())
+                && !(matches!(w.len(), 40 | 64) && w.iter().all(u8::is_ascii_hexdigit))
+        })
+}
+
+/// Whether a word is an info hash in hex (v1 or v2): read whole, not
+/// split or re-read. Every other word, however long, is.
+fn is_hash(word: &str) -> bool {
+    matches!(word.len(), 40 | 64) && word.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
 /// A word's slot in the plan cache: cheap, since a hit compares the
@@ -1913,6 +1932,58 @@ mod tests {
         let mut out = Vec::new();
         tokens(text, &mut out);
         out
+    }
+
+    proptest::proptest! {
+        /// A word is read in parts at its letter/digit boundaries however
+        /// long it is: the same parts, side by side, as with spaces
+        /// between them.
+        #[test]
+        fn long_words_read_in_parts(
+            head in "[g-z]{1,80}",
+            num in 0u16..1000,
+            tail in "[g-z]{1,40}",
+        ) {
+            let glued = format!("{head}{num}{tail}");
+            let t = toks(&glued);
+            let at = |w: &str| {
+                let h = term_hash(w);
+                t.iter().find(|t| t.hash == h).map(|t| t.pos)
+            };
+            let n = t.iter().find(|t| t.num == Some(num)).map(|t| t.pos);
+            proptest::prop_assert_eq!(at(&head), Some(0), "{}", glued);
+            proptest::prop_assert_eq!(n, Some(1), "{}", glued);
+            proptest::prop_assert_eq!(at(&tail), Some(2), "{}", glued);
+            // The whole word too, at the first part's position.
+            proptest::prop_assert_eq!(at(&glued), Some(0), "{}", glued);
+            if glued.len() > 32 {
+                let text = format!("x {glued}.y");
+                proptest::prop_assert!(long_mixed(&text), "{}", text);
+            }
+        }
+
+        /// An info hash in hex is one token, the whole of it.
+        #[test]
+        fn hex_hashes_read_whole(h in "[0-9a-f]{40}|[0-9A-F]{64}") {
+            let t = toks(&h);
+            proptest::prop_assert_eq!(t.len(), 1);
+            proptest::prop_assert_eq!(t[0].hash, term_hash(&h.to_ascii_lowercase()));
+            proptest::prop_assert!(!long_mixed(&h));
+        }
+    }
+
+    #[test]
+    fn long_mixed_finds_only_long_words_with_digits() {
+        assert!(!long_mixed("Some.Movie.2024.1080p.x264-GRP"));
+        assert!(!long_mixed(&"a".repeat(80)));
+        assert!(!long_mixed(&format!("{}.mkv", "ab12".repeat(8))));
+        assert!(long_mixed(&format!("{}.mkv", "ab12".repeat(9))));
+        // Characters that aren't ASCII may join a word or read as a digit.
+        assert!(long_mixed(&format!(
+            "{}\u{200b}{}",
+            "a".repeat(20),
+            "b".repeat(20)
+        )));
     }
 
     fn has(text: &str, word: &str, pos: u32) -> bool {

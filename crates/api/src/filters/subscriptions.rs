@@ -42,6 +42,34 @@ fn hashes(data: &[u8]) -> HashSet<[u8; 20]> {
         .collect()
 }
 
+/// A content list's hashes in order, each once: as the store keeps a
+/// version (`lists::parse_hashes` writes it so), read in place, or
+/// sorted into a copy where one isn't.
+fn sorted_hashes(data: &[u8]) -> std::borrow::Cow<'_, [[u8; 20]]> {
+    let (hashes, _) = data.as_chunks::<20>();
+    if hashes.is_sorted_by(|a, b| a < b) {
+        std::borrow::Cow::Borrowed(hashes)
+    } else {
+        let mut v = hashes.to_vec();
+        v.sort_unstable();
+        v.dedup();
+        std::borrow::Cow::Owned(v)
+    }
+}
+
+/// The hashes of `old` that `new` doesn't list, both in order, each once.
+fn missing(old: &[[u8; 20]], new: &[[u8; 20]]) -> HashSet<[u8; 20]> {
+    let mut out = HashSet::new();
+    let mut next = new.iter().peekable();
+    for h in old {
+        while next.next_if(|n| *n < h).is_some() {}
+        if next.peek() != Some(&h) {
+            out.insert(*h);
+        }
+    }
+    out
+}
+
 fn kind_name(ip: bool) -> &'static str {
     if ip { "ip" } else { "content" }
 }
@@ -224,11 +252,13 @@ pub(super) fn held_effect(store: &Store, sub: &Subscription) -> ApiResult<Option
         }
         effect.loosens = effect.unblocked > 0;
     } else {
-        let new = hashes(&held);
-        let old = hashes(&applied);
+        // Compared in order, so the two versions are read where they're
+        // held, with no set built from either.
+        let new = sorted_hashes(&held);
+        let old = sorted_hashes(&applied);
         effect.floor_growth =
             sub.floor && !old.is_empty() && new.len() > old.len().saturating_mul(MAX_GROWTH);
-        effect.dropped = old.into_iter().filter(|h| !new.contains(h)).collect();
+        effect.dropped = missing(&old, &new);
         effect.unblocked = effect.dropped.len();
         effect.loosens = effect.unblocked > 0;
     }
@@ -593,4 +623,48 @@ pub(crate) async fn list(State(s): State<ApiState>) -> ApiResult<Json<Subscripti
     tokio::task::spawn_blocking(move || f.subscriptions().map(Json))
         .await
         .map_err(internal)?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use proptest::prelude::*;
+
+    fn bytes(hashes: &[[u8; 20]]) -> Vec<u8> {
+        hashes.concat()
+    }
+
+    proptest! {
+        /// The in-order comparison finds what sets of both would: the
+        /// same dropped hashes and counts, sorted or not, with repeats.
+        #[test]
+        fn missing_matches_sets(
+            old in proptest::collection::vec(0u8..12, 0..40),
+            new in proptest::collection::vec(0u8..12, 0..40),
+        ) {
+            let h = |v: &[u8]| v.iter().map(|&b| [b; 20]).collect::<Vec<_>>();
+            let (old, new) = (h(&old), h(&new));
+            let (ob, nb) = (bytes(&old), bytes(&new));
+            let (os, ns) = (sorted_hashes(&ob), sorted_hashes(&nb));
+            let old_set: HashSet<_> = old.iter().copied().collect();
+            let new_set: HashSet<_> = new.iter().copied().collect();
+            prop_assert_eq!(os.len(), old_set.len());
+            prop_assert_eq!(ns.len(), new_set.len());
+            let want: HashSet<_> = old_set.difference(&new_set).copied().collect();
+            prop_assert_eq!(missing(&os, &ns), want);
+        }
+    }
+
+    #[test]
+    fn stored_version_read_in_place() {
+        let v = bytes(&[[1; 20], [2; 20], [3; 20]]);
+        assert!(matches!(sorted_hashes(&v), std::borrow::Cow::Borrowed(_)));
+        let unsorted = bytes(&[[2; 20], [1; 20]]);
+        assert!(matches!(
+            sorted_hashes(&unsorted),
+            std::borrow::Cow::Owned(_)
+        ));
+        // A trailing partial hash is ignored, as before.
+        assert_eq!(sorted_hashes(&[0u8; 30]).len(), 1);
+    }
 }

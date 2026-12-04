@@ -296,19 +296,27 @@ pub struct IpSet {
 
 fn merge<T: Ord + Copy>(mut v: Vec<(T, T)>, next: impl Fn(T) -> Option<T>) -> Vec<(T, T)> {
     v.sort_unstable();
-    let mut out: Vec<(T, T)> = Vec::with_capacity(v.len());
-    for (a, b) in v {
-        match out.last_mut() {
+    // In place: the merged ranges are never more than those read, so the
+    // set takes no second buffer the size of the list.
+    let mut kept: usize = 0;
+    for i in 0..v.len() {
+        let (a, b) = v[i];
+        match kept.checked_sub(1).map(|l| &mut v[l]) {
             // Overlapping or adjacent.
             Some(last) if next(last.1).is_none_or(|n| a <= n) => {
                 if b > last.1 {
                     last.1 = b;
                 }
             }
-            _ => out.push((a, b)),
+            _ => {
+                v[kept] = (a, b);
+                kept += 1;
+            }
         }
     }
-    out
+    v.truncate(kept);
+    v.shrink_to_fit();
+    v
 }
 
 /// How many addresses of `r` the merged ranges `v` cover. Saturates, so
@@ -657,27 +665,83 @@ impl std::fmt::Display for DecodeError {
 
 impl std::error::Error for DecodeError {}
 
+/// Byte sequences that aren't UTF-8 a list may hold, at most: one in
+/// [`INVALID_SHARE`] of its bytes, and never more than this many.
+pub const MAX_INVALID: usize = 1 << 23;
+/// See [`MAX_INVALID`].
+pub const INVALID_SHARE: usize = 8;
+/// How much of a compressed body is expanded at a time.
+const CHUNK: usize = 64 * 1024;
+
 /// A downloaded list as text: gunzipped if it's gzip, at most `max`
-/// bytes expanded. Invalid UTF-8 is replaced (descriptions in old lists
-/// are often Latin-1), but a binary body is refused.
+/// bytes expanded. A body that isn't mostly text is refused
+/// ([`DecodeError::NotText`]): one holding a NUL byte, or more byte
+/// sequences that aren't UTF-8 than [`MAX_INVALID`] allows. The few a
+/// list may hold are replaced (descriptions in old lists are often
+/// Latin-1), so the text is never much larger than the body.
+///
+/// Memory: the expanded body, held to `max` bytes, and its text, which
+/// needs a copy only where the body is plain or holds a replaced byte.
 pub fn decode(body: &[u8], max: usize) -> Result<String, DecodeError> {
-    let bytes = if body.starts_with(&[0x1f, 0x8b]) {
-        let mut out = Vec::new();
-        flate2::read::MultiGzDecoder::new(body)
-            .take(max as u64 + 1)
-            .read_to_end(&mut out)
-            .map_err(|_| DecodeError::Corrupt)?;
-        out
+    if body.starts_with(&[0x1f, 0x8b]) {
+        let bytes = gunzip(body, max)?;
+        check_text(&bytes)?;
+        Ok(match String::from_utf8(bytes) {
+            Ok(text) => text,
+            Err(e) => String::from_utf8_lossy(e.as_bytes()).into_owned(),
+        })
     } else {
-        body.to_vec()
-    };
-    if bytes.len() > max {
-        return Err(DecodeError::TooLarge);
+        if body.len() > max {
+            return Err(DecodeError::TooLarge);
+        }
+        check_text(body)?;
+        Ok(String::from_utf8_lossy(body).into_owned())
     }
-    if bytes.iter().take(4096).any(|&b| b == 0) {
+}
+
+/// Expands a gzip body, holding at most `max` bytes: the buffer grows as
+/// the output does and never past the limit.
+fn gunzip(body: &[u8], max: usize) -> Result<Vec<u8>, DecodeError> {
+    let mut d = flate2::read::MultiGzDecoder::new(body);
+    let mut out: Vec<u8> = Vec::new();
+    let mut chunk = vec![0u8; CHUNK];
+    loop {
+        let n = match d.read(&mut chunk) {
+            Ok(0) => return Ok(out),
+            Ok(n) => n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => return Err(DecodeError::Corrupt),
+        };
+        let len = out.len() + n;
+        if len > max {
+            return Err(DecodeError::TooLarge);
+        }
+        if len > out.capacity() {
+            let grown = out.capacity().saturating_mul(2).clamp(len, max);
+            out.try_reserve_exact(grown - out.len())
+                .map_err(|_| DecodeError::TooLarge)?;
+        }
+        out.extend_from_slice(&chunk[..n]);
+    }
+}
+
+/// Whether `bytes` read as a list's text: no NUL, and few enough byte
+/// sequences that aren't UTF-8 ([`MAX_INVALID`]).
+fn check_text(bytes: &[u8]) -> Result<(), DecodeError> {
+    if bytes.contains(&0) {
         return Err(DecodeError::NotText);
     }
-    Ok(String::from_utf8_lossy(&bytes).into_owned())
+    let allowed = (bytes.len() / INVALID_SHARE).min(MAX_INVALID);
+    let mut invalid = 0usize;
+    for chunk in bytes.utf8_chunks() {
+        if !chunk.invalid().is_empty() {
+            invalid += 1;
+            if invalid > allowed {
+                return Err(DecodeError::NotText);
+            }
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
