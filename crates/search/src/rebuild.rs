@@ -1226,6 +1226,15 @@ const CLEAN_ATTEMPTS: u32 = 20;
 fn clean_once(root: &Path, want: IndexVersion) -> Result<bool> {
     let complete = root.join(want.dir_name()).exists();
     let mut clean = true;
+    for path in moved_aside(root)? {
+        if let Err(e) = discard_aside(&path) {
+            lodestar_log::log_event!(
+                crate::log_events::CLEANUP_RETRY,
+                error = lodestar_log::Error::io(&e)
+            );
+            clean = false;
+        }
+    }
     for (path, entry) in scan(root)? {
         let obsolete = match entry {
             Entry::Trash => true,
@@ -1244,6 +1253,65 @@ fn clean_once(root: &Path, want: IndexVersion) -> Result<bool> {
         }
     }
     Ok(clean)
+}
+
+/// What `lodestar rollback` names the index root it moves aside:
+/// `<root>.before-rollback-<YYYYMMDD>-<HHMMSS>`, beside the root.
+const ASIDE: &str = ".before-rollback-";
+
+/// The entries beside `root` that a rollback moved the index aside to, or
+/// that their removal left as trash: named exactly
+/// `<root name>.before-rollback-<YYYYMMDD>-<HHMMSS>`, with or without the
+/// trash suffix. A folder of that name is never read again (the index is
+/// rebuilt from the store), but it keeps the names of torrents deleted
+/// since. Nothing else is listed, and the root itself never is.
+fn moved_aside(root: &Path) -> Result<Vec<PathBuf>> {
+    let (Some(parent), Some(name)) = (root.parent(), root.file_name().and_then(|n| n.to_str()))
+    else {
+        return Ok(Vec::new());
+    };
+    let prefix = format!("{name}{ASIDE}");
+    let mut out = Vec::new();
+    for e in std::fs::read_dir(parent).map_err(Error::Io)? {
+        let e = e.map_err(Error::Io)?;
+        let Some(stamp) = e
+            .file_name()
+            .to_str()
+            .and_then(|n| n.strip_prefix(&prefix).map(str::to_owned))
+        else {
+            continue;
+        };
+        let stamp = stamp.strip_suffix(TRASH).unwrap_or(&stamp);
+        if is_stamp(stamp) {
+            out.push(e.path());
+        }
+    }
+    Ok(out)
+}
+
+/// `YYYYMMDD-HHMMSS`, digits only.
+fn is_stamp(s: &str) -> bool {
+    let b = s.as_bytes();
+    b.len() == 15
+        && b[8] == b'-'
+        && b.iter()
+            .enumerate()
+            .all(|(i, c)| i == 8 || c.is_ascii_digit())
+}
+
+/// Removes one entry [`moved_aside`] lists. A link (a symlink, or a
+/// junction on Windows) is removed itself, never what it points to; a
+/// folder goes through trash, as [`discard`] does; anything else is left.
+fn discard_aside(path: &Path) -> std::io::Result<()> {
+    let kind = std::fs::symlink_metadata(path)?.file_type();
+    if kind.is_symlink() {
+        // A link to a folder is a directory entry on Windows.
+        return std::fs::remove_file(path).or_else(|_| std::fs::remove_dir(path));
+    }
+    if kind.is_dir() {
+        return discard(path);
+    }
+    Ok(())
 }
 
 /// Renames a directory to trash, then deletes it.
@@ -1295,6 +1363,64 @@ mod tests {
             |d| elapsed.set(elapsed.get() + d),
         );
         (got, attempts.get())
+    }
+
+    /// The folders a rollback moved the index aside to go at the next
+    /// clean-up, trash left by an interrupted removal too. Nothing else
+    /// beside the root is touched: the live root, a folder whose name only
+    /// looks like one, or a file of that name.
+    #[test]
+    fn the_clean_up_removes_only_the_folders_a_rollback_moved_aside() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("index");
+        let want = IndexVersion::CURRENT;
+        std::fs::create_dir_all(root.join(want.dir_name())).unwrap();
+        std::fs::write(root.join(want.dir_name()).join("meta.json"), b"{}").unwrap();
+        let aside = dir.path().join("index.before-rollback-20261112-101010");
+        std::fs::create_dir_all(aside.join("v1")).unwrap();
+        std::fs::write(aside.join("v1").join("seg.store"), b"old names").unwrap();
+        let trash = dir
+            .path()
+            .join("index.before-rollback-20261113-090000.trash");
+        std::fs::create_dir_all(&trash).unwrap();
+        let kept = [
+            dir.path().join("index.before-rollback-mine"),
+            dir.path().join("index.before-rollback-2026111-101010"),
+            dir.path().join("other.before-rollback-20261112-101010"),
+        ];
+        for k in &kept {
+            std::fs::create_dir_all(k).unwrap();
+        }
+        let file = dir.path().join("index.before-rollback-20261114-101010");
+        std::fs::write(&file, b"a file").unwrap();
+
+        assert!(clean_once(&root, want).unwrap());
+        assert!(!aside.exists() && !trash.exists());
+        assert!(kept.iter().all(|k| k.exists()), "{kept:?}");
+        assert!(file.exists(), "only folders and links are removed");
+        assert!(root.join(want.dir_name()).join("meta.json").exists());
+    }
+
+    /// A link of that name is removed itself, never the folder it points
+    /// to.
+    #[cfg(unix)]
+    #[test]
+    fn a_moved_aside_link_is_removed_not_followed() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("index");
+        std::fs::create_dir_all(&root).unwrap();
+        let target = dir.path().join("elsewhere");
+        std::fs::create_dir_all(&target).unwrap();
+        std::fs::write(target.join("keep.txt"), b"keep").unwrap();
+        let link = dir.path().join("index.before-rollback-20261112-101010");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+
+        assert!(clean_once(&root, IndexVersion::CURRENT).unwrap());
+        assert!(
+            std::fs::symlink_metadata(&link).is_err(),
+            "the link is gone"
+        );
+        assert!(target.join("keep.txt").exists(), "its target is untouched");
     }
 
     #[test]

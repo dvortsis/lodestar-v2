@@ -483,6 +483,7 @@ fn rules_judge_names_and_candidates_as_at_ingest() {
             named(4, "delta shadowme"),
             named(5, "epsilon"),
             nameless_size,
+            named(7, "zeta hideme"),
         ],
     );
     let (mut store, source) = mem();
@@ -490,6 +491,7 @@ fn rules_judge_names_and_candidates_as_at_ingest() {
         ("dropme", Action::Drop, None),
         ("quarantineme", Action::Quarantine, None),
         ("flagme", Action::Flag, None),
+        ("hideme", Action::Hide, None),
         ("shadowme", Action::Drop, Some(NOW + 3_600)),
     ] {
         store.add_rule(word, action.code(), shadow, None).unwrap();
@@ -509,7 +511,7 @@ fn rules_judge_names_and_candidates_as_at_ingest() {
     let c = r.counters;
     assert_eq!(
         (c.read, c.new, c.filtered, c.quarantined, c.candidates),
-        (6, 3, 2, 1, 0),
+        (7, 4, 2, 1, 0),
         "{c:?}"
     );
     let stored = |seed| {
@@ -534,6 +536,13 @@ fn rules_judge_names_and_candidates_as_at_ingest() {
     );
     let flagged = store.torrent(stored(3).unwrap()).unwrap().unwrap();
     assert_ne!(flagged.flags & flags::FLAGGED, 0);
+    // An import's marks come from rules the re-judge of stored torrents
+    // judges again, so none is kept from commit: the re-judge sets them.
+    let hidden = store.torrent(stored(7).unwrap()).unwrap().unwrap();
+    assert_ne!(hidden.flags & flags::HIDDEN, 0);
+    for t in [&flagged, &hidden] {
+        assert_eq!(t.flags & flags::MARKS_KEPT, 0, "{:#x}", t.flags);
+    }
     let shadowed = store.torrent(stored(4).unwrap()).unwrap().unwrap();
     assert_eq!(
         shadowed.flags & (flags::FLAGGED | flags::HIDDEN),

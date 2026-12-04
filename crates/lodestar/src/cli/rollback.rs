@@ -10,7 +10,8 @@
 //! 4. copy the current store to `lodestar.before-rollback-<time>.db`;
 //! 5. move the search index aside (`index.before-rollback-<time>`): its
 //!    documents and watermarks follow the current store, and ids reused
-//!    after the restore would show other torrents' data;
+//!    after the restore would show other torrents' data. The next start's
+//!    index clean-up deletes that folder;
 //! 6. copy the snapshot beside the store, apply the store's deletion
 //!    journal and holds to the copy (BB-1: a rollback never brings back a
 //!    deleted torrent), carry those holds into it (so it goes on refusing
@@ -163,7 +164,7 @@ pub fn run(config: &Config, options: Options<'_>) -> Outcome {
             if let Some(index) = r.index_aside {
                 println!(
                     "The search index was moved to {}; it's rebuilt from the store at the next \
-                     start. Delete that folder once search works again.",
+                     start, which also deletes that folder.",
                     index.display()
                 );
             }

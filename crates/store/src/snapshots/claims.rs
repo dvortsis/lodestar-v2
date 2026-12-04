@@ -767,9 +767,8 @@ mod tests {
         assert_eq!(read_clock(&mark), Some(T + 5 * DAY));
     }
 
-    /// The update rollback's path (`apply_source_purges`, with no source
-    /// purge recorded) drops expired claims and raises the marks, by the
-    /// wall clock.
+    /// `apply_source_purges`, with no source purge recorded, drops expired
+    /// claims and raises the marks, by the wall clock.
     #[test]
     fn an_update_rollback_brings_back_no_expired_claim() {
         let dir = tempfile::tempdir().unwrap();

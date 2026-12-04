@@ -8,7 +8,7 @@ use rusqlite::params;
 
 use crate::{
     CORE_EPOCH_KEY, CORE_JUDGED_KEY, CorePass, FAIL_AFTER_DELETE, FloorSource, Inserted,
-    NewSubscription, PreparedTorrent, Refresh, SourceId, Store, StoreConfig, WriteBatch,
+    NewSubscription, PreparedTorrent, Refresh, SourceId, Store, StoreConfig, WriteBatch, floor,
 };
 
 pub(crate) const T: i64 = 1_700_000_000;
@@ -616,6 +616,87 @@ fn each_walk_crosses_its_batch_boundaries() {
         let want: Vec<i64> = picks.iter().map(|&i| ids[i]).collect();
         assert_eq!(deleted, want, "by torrent: {by_torrent}");
         assert!(is_stored(&s, ids[n - 2]) && is_stored(&s, ids[n + 2]));
+    }
+}
+
+/// Every kind of hold the sweep reads deletes what's stored under it,
+/// from either side and under either hash form, across the batch
+/// boundaries: the floor's hash entries, a floor-marked list, a tombstone
+/// and a quarantine row. Held torrents at the last place of one batch, the
+/// first of the next and the one after go, and nothing beside them.
+#[test]
+fn every_hold_kind_sweeps_across_the_batch_boundaries_from_either_side() {
+    #[derive(Debug, Clone, Copy)]
+    enum Kind {
+        Floor,
+        List,
+        Tombstone,
+        Quarantine,
+    }
+    let n = crate::SWEEP_BATCH;
+    // Sorted by `i` first, so each index's hashes sit together in key
+    // order: its v1 (tag 1), an unstored filler (tag 2), its v2 (tag 3).
+    let h = |i: usize, tag: u8| {
+        let mut h = [0u8; 20];
+        h[..8].copy_from_slice(&(i as u64).to_be_bytes());
+        h[19] = tag;
+        h
+    };
+    let picks = [n - 1, n, n + 1];
+    for kind in [Kind::Floor, Kind::List, Kind::Tombstone, Kind::Quarantine] {
+        for by_torrent in [false, true] {
+            for via_v2 in [false, true] {
+                let how = format!("{kind:?}, by torrent {by_torrent}, via v2 {via_v2}");
+                let mut s = store();
+                // One held hash per index, in key order: the pick's own
+                // (its v1 or v2), or an unstored filler, so the picks sit
+                // at held positions n-1, n and n+1 too.
+                let held: Vec<[u8; 20]> = (0..2 * n + 2)
+                    .map(|i| match (picks.contains(&i), via_v2) {
+                        (false, _) => h(i, 2),
+                        (true, false) => h(i, 1),
+                        (true, true) => h(i, 3),
+                    })
+                    .collect();
+                // The holds first: each kind's own path deletes what's
+                // stored under what it adds, so the torrents come after,
+                // behind the floor's back.
+                match kind {
+                    Kind::Floor => s.add_cs_hashes(&held, 1, T).unwrap(),
+                    Kind::List => {
+                        let l = list(&mut s, true);
+                        updated(&mut s, l, &held);
+                    }
+                    Kind::Tombstone | Kind::Quarantine => {
+                        let table = if matches!(kind, Kind::Tombstone) {
+                            "tombstones"
+                        } else {
+                            "quarantine"
+                        };
+                        s.conn.execute_batch("BEGIN").unwrap();
+                        for x in &held {
+                            hold_row(&s, table, *x);
+                        }
+                        s.conn.execute_batch("COMMIT").unwrap();
+                    }
+                }
+                s.conn.execute_batch("BEGIN").unwrap();
+                let ids: Vec<i64> = (0..2 * n + 2)
+                    .map(|i| stored(&s, h(i, 1), Some(h(i, 3))))
+                    .collect();
+                s.conn.execute_batch("COMMIT").unwrap();
+                let lists = floor::list_hashes(&s.conn).unwrap();
+                let swept = s.sweep_held_stored_by(by_torrent, false, &lists).unwrap();
+                let mut deleted = swept.deleted;
+                deleted.sort();
+                let want: Vec<i64> = picks.iter().map(|&i| ids[i]).collect();
+                assert_eq!(deleted, want, "{how}");
+                assert!(
+                    is_stored(&s, ids[n - 2]) && is_stored(&s, ids[n + 2]),
+                    "{how}"
+                );
+            }
+        }
     }
 }
 
