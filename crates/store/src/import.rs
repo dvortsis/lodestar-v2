@@ -1720,7 +1720,7 @@ fn by_hash_rule(rule: &str) -> bool {
 /// file list, fetched by this node rather than imported (an import never
 /// claims verified metadata) or prepared by a remote worker this node
 /// hasn't verified yet (`REMOTE_UNVERIFIED`).
-fn verified_whole(tx: &Transaction<'_>, id: i64) -> Result<bool> {
+pub(crate) fn verified_whole(tx: &Transaction<'_>, id: i64) -> Result<bool> {
     let fl: i64 = tx
         .prepare_cached("SELECT flags FROM torrents WHERE id = ?1")?
         .query_row([id], |r| r.get(0))?;

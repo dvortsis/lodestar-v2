@@ -9,6 +9,7 @@ publish.workspace = true
 repository.workspace = true
 
 [dependencies]
+lodestar-classify.workspace = true
 lodestar-metainfo.workspace = true
 rusqlite = { version = "0.41.1", features = ["bundled"] }
 sha2 = "0.11.0"

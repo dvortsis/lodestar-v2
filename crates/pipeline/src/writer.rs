@@ -1499,6 +1499,7 @@ impl Writer {
                         evidence: d.evidence_codes(),
                         adult_hold,
                         core: matches!(d.rule, lodestar_filter::RuleRef::Core(_)),
+                        sig: None,
                     });
                 }
                 Judged::Refused(_) => {
@@ -1697,6 +1698,7 @@ impl Writer {
                 let f = h.filtered(now, quarantine_secs);
                 let written = store.write(&WriteBatch {
                     filtered: std::slice::from_ref(&f),
+                    hold_sigs: &hold_sig(&h),
                     ..WriteBatch::default()
                 });
                 if let Err(e) = written {
@@ -2967,8 +2969,29 @@ fn commit_holds(committing: &[Committing], written: &[usize]) -> Vec<unverified:
                 adult_hold: c.results.fix == Some(true)
                     && lodestar_filter::reclassify::adult_hold(d),
                 core: matches!(d.rule, lodestar_filter::RuleRef::Core(_)),
+                sig: quarantine_sig(held, &c.results),
             })
         })
+        .collect()
+}
+
+/// The payload signature a quarantine of `r` keeps (CS-8a, §20.5.1): a
+/// specific payload's, from a file list this node verified itself. A
+/// remote worker's result keeps none.
+fn quarantine_sig(held: Held, r: &Results) -> Option<u64> {
+    (held == Held::Quarantine && r.worker == WorkerId::LOCAL)
+        .then(|| lodestar_filter::payload_sig(&r.files))
+        .flatten()
+        .filter(|s| s.specific)
+        .map(|s| s.sig)
+}
+
+/// A hold's signature as the store takes it, by its first hash.
+fn hold_sig(h: &unverified::Hold) -> Vec<([u8; 20], u64)> {
+    h.sig
+        .zip(h.hashes.first())
+        .map(|(s, &first)| (first, s))
+        .into_iter()
         .collect()
 }
 
@@ -3039,6 +3062,17 @@ fn transaction(
                     && c.results.fix == Some(true)
                     && lodestar_filter::reclassify::adult_hold(d),
             }
+        })
+        .collect();
+    // A quarantine keeps the payload signature of a specific payload until
+    // its name is purged: confirming the hold adds it to the floor
+    // (§20.5.2).
+    let hold_sigs: Vec<([u8; 20], u64)> = committing
+        .iter()
+        .zip(&hashes)
+        .filter_map(|(c, hs)| {
+            let sig = quarantine_sig(held(c)?, &c.results)?;
+            Some((*hs.first()?, sig))
         })
         .collect();
     let all_prepared: Vec<PreparedTorrent<'_>> = accepted
@@ -3146,6 +3180,7 @@ fn transaction(
         cohorts,
         events,
         filtered: &filtered,
+        hold_sigs: &hold_sigs,
         class_gen,
         lists_epoch: Some(promo.lists_epoch),
         prepared_by: &rest
@@ -6139,6 +6174,297 @@ mod tests {
         }
     }
 
+    /// A torrent quarantined at commit keeps its payload's signature in
+    /// its hold when the payload is specific, so confirming the hold can
+    /// add it to the floor; one that isn't specific keeps none.
+    #[test]
+    fn a_quarantine_keeps_a_specific_payloads_signature() {
+        let mut store = Store::open_in_memory(StoreConfig::default()).unwrap();
+        let dht = store.register_source("dht", "1", 0).unwrap();
+        let held = |mut r: Results, sizes: Option<&[u64]>| {
+            if let Some(sizes) = sizes {
+                r.files = sizes
+                    .iter()
+                    .enumerate()
+                    .map(|(i, &s)| lodestar_classify::FileInfo::new(vec![format!("f{i}.bin")], s))
+                    .collect();
+            }
+            let mut c = committing(
+                Results {
+                    worker: WorkerId::LOCAL,
+                    ..r
+                },
+                dht,
+            );
+            c.verdict = Some(Decision {
+                rule: RuleRef::Core(CoreRule::Cs3a),
+                action: Action::Quarantine,
+                evidence: Vec::new(),
+            });
+            c.sealed = Some(b"sealed".to_vec());
+            c
+        };
+        let specific = held(results_named("Synthetic Large Payload"), None);
+        // A remote worker's result: its file list wasn't verified here.
+        let mut remote = held(results_named("Synthetic Remote Payload"), None);
+        remote.results.worker = WorkerId(9);
+        let small = held(
+            results_named("Synthetic Small Payload"),
+            Some(&[1_000, 2_000]),
+        );
+        let want = lodestar_filter::payload_sig(&specific.results.files).unwrap();
+        assert!(want.specific);
+        let (a, b, far) = (
+            specific.results.key.0,
+            small.results.key.0,
+            remote.results.key.0,
+        );
+        let e = engine();
+        let stats = UnverifiedStats::default();
+        let promo = Promo {
+            engine: &e,
+            lists_epoch: 0,
+            ctx: unverified::Ctx::default(),
+            stats: &stats,
+            mark: &|_: &Store, _: &[[u8; 20]]| {},
+        };
+        transaction(
+            &mut store,
+            &[specific, small, remote],
+            &[],
+            &[],
+            &[],
+            &[],
+            &[],
+            0,
+            100,
+            100 + 86_400,
+            None,
+            &[false, false, false],
+            &promo,
+        )
+        .unwrap();
+        assert_eq!(store.count().unwrap(), 0);
+        let sig = |h: [u8; 20]| -> Option<i64> {
+            store
+                .connection()
+                .query_row(
+                    "SELECT sig FROM quarantine WHERE hash = ?1",
+                    [&h[..]],
+                    |r| r.get(0),
+                )
+                .unwrap()
+        };
+        assert_eq!(sig(a), Some(want.sig as i64));
+        assert_eq!(sig(b), None);
+        assert_eq!(sig(far), None);
+        assert_eq!(store.confirm_cs(&a, 0, 200).unwrap().sigs, [want.sig]);
+        assert!(store.confirm_cs(&far, 0, 200).unwrap().sigs.is_empty());
+    }
+
+    /// The holds of a commit that failed are written again with the
+    /// signature the commit would have kept.
+    #[test]
+    fn holds_written_again_keep_their_signature() {
+        let mut store = Store::open_in_memory(StoreConfig::default()).unwrap();
+        let dht = store.register_source("dht", "1", 0).unwrap();
+        let local = Results {
+            worker: WorkerId::LOCAL,
+            ..results_named("Synthetic Retry Payload")
+        };
+        let mut c = committing(local, dht);
+        c.verdict = Some(Decision {
+            rule: RuleRef::Core(CoreRule::Cs3a),
+            action: Action::Quarantine,
+            evidence: Vec::new(),
+        });
+        let want = lodestar_filter::payload_sig(&c.results.files).unwrap();
+        let key = c.results.key.0;
+        let holds = commit_holds(&[c], &[]);
+        assert_eq!(holds.len(), 1);
+        assert_eq!(holds[0].sig, Some(want.sig));
+        // As the retry writes each hold.
+        let h = &holds[0];
+        store
+            .write(&WriteBatch {
+                filtered: &[h.filtered(100, 86_400)],
+                hold_sigs: &hold_sig(h),
+                ..WriteBatch::default()
+            })
+            .unwrap();
+        assert_eq!(store.confirm_cs(&key, 0, 200).unwrap().sigs, [want.sig]);
+    }
+
+    /// A remote worker's quarantine over a torrent this node stored and
+    /// verified keeps no signature; nor does a hold retried after a failed
+    /// write that brought none (a torrent cache's).
+    #[test]
+    fn a_hold_without_its_own_verified_list_takes_none_from_whats_stored() {
+        let mut store = Store::open_in_memory(StoreConfig::default()).unwrap();
+        let dht = store.register_source("dht", "1", 0).unwrap();
+        let e = engine();
+        let stats = UnverifiedStats::default();
+        let promo = Promo {
+            engine: &e,
+            lists_epoch: 0,
+            ctx: unverified::Ctx::default(),
+            stats: &stats,
+            mark: &|_: &Store, _: &[[u8; 20]]| {},
+        };
+        let commit = |store: &mut Store, c: Committing| {
+            transaction(
+                store,
+                &[c],
+                &[],
+                &[],
+                &[],
+                &[],
+                &[],
+                0,
+                100,
+                100 + 86_400,
+                None,
+                &[false],
+                &promo,
+            )
+            .unwrap();
+        };
+        // Stored and verified here.
+        let local = Results {
+            worker: WorkerId::LOCAL,
+            ..results_named("Synthetic Stored Payload")
+        };
+        let key = local.key.0;
+        commit(&mut store, committing(local, dht));
+        assert_eq!(store.count().unwrap(), 1);
+        // The same key from a remote worker, quarantined.
+        let mut remote = committing(
+            Results {
+                worker: WorkerId(9),
+                ..results_named("Synthetic Stored Payload")
+            },
+            dht,
+        );
+        remote.verdict = Some(Decision {
+            rule: RuleRef::Core(CoreRule::Cs3a),
+            action: Action::Quarantine,
+            evidence: Vec::new(),
+        });
+        remote.sealed = Some(b"sealed".to_vec());
+        commit(&mut store, remote);
+        let sig = |store: &Store, h: [u8; 20]| -> Option<i64> {
+            store
+                .connection()
+                .query_row(
+                    "SELECT sig FROM quarantine WHERE hash = ?1",
+                    [&h[..]],
+                    |r| r.get(0),
+                )
+                .unwrap()
+        };
+        assert_eq!(store.count().unwrap(), 0);
+        let held =
+            |store: &Store, h: [u8; 20]| store.quarantined(10).unwrap().iter().any(|q| q.hash == h);
+        assert!(held(&store, key));
+        assert_eq!(sig(&store, key), None);
+        assert!(store.confirm_cs(&key, 0, 200).unwrap().sigs.is_empty());
+
+        // A retried hold that brought none, over another stored torrent.
+        let other = Results {
+            worker: WorkerId::LOCAL,
+            ..results_named("Synthetic Cached Payload")
+        };
+        let k2 = other.key.0;
+        commit(&mut store, committing(other, dht));
+        let h = unverified::Hold {
+            hashes: vec![k2],
+            rule: "CS-3a".into(),
+            action: Action::Quarantine.code(),
+            held: Held::Quarantine,
+            sealed: None,
+            evidence: Vec::new(),
+            adult_hold: false,
+            core: true,
+            sig: None,
+        };
+        store
+            .write(&WriteBatch {
+                filtered: &[h.filtered(100, 86_400)],
+                hold_sigs: &hold_sig(&h),
+                ..WriteBatch::default()
+            })
+            .unwrap();
+        assert!(held(&store, k2));
+        assert_eq!(sig(&store, k2), None);
+    }
+
+    /// A verified torrent held at promotion only because its unverified
+    /// item's claims are held keeps no signature: the hold isn't one its
+    /// own name and files earned.
+    #[test]
+    fn a_promotion_held_for_its_claims_keeps_no_signature() {
+        use lodestar_store::claims::Claims;
+        use lodestar_store::unverified::{Network, NewUnverified};
+        let mut store = Store::open_in_memory(StoreConfig::default()).unwrap();
+        let dht = store.register_source("dht", "1", 0).unwrap();
+        let feed = store.register_source("feed", "1", 0).unwrap();
+        let r = Results {
+            worker: WorkerId::LOCAL,
+            ..results_named("Synthetic Clean Name")
+        };
+        let key = r.key.0;
+        let claims = Claims {
+            name: Some("Synthetic codex Claim".into()),
+            ..Claims::default()
+        };
+        store
+            .put_unverified(&[NewUnverified {
+                network: Network::Bt,
+                key: &key,
+                source: feed,
+                private_source: false,
+                claims: Some(&claims),
+                at: 1,
+            }])
+            .unwrap();
+        let e = engine();
+        let stats = UnverifiedStats::default();
+        let promo = Promo {
+            engine: &e,
+            lists_epoch: 0,
+            ctx: unverified::Ctx::default(),
+            stats: &stats,
+            mark: &|_: &Store, _: &[[u8; 20]]| {},
+        };
+        transaction(
+            &mut store,
+            &[committing(r, dht)],
+            &[],
+            &[],
+            &[],
+            &[],
+            &[],
+            0,
+            100,
+            100 + 86_400,
+            None,
+            &[false],
+            &promo,
+        )
+        .unwrap();
+        assert_eq!(store.count().unwrap(), 0);
+        let held: Option<i64> = store
+            .connection()
+            .query_row(
+                "SELECT sig FROM quarantine WHERE hash = ?1",
+                [&key[..]],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(held, None);
+        assert!(store.confirm_cs(&key, 0, 200).unwrap().sigs.is_empty());
+    }
+
     /// The SP-3 decision each of `cs` gets, committed one by one.
     fn sp3_of(
         store: &Store,
@@ -7477,6 +7803,7 @@ mod tests {
                 evidence: Vec::new(),
                 adult_hold: false,
                 core,
+                sig: None,
             };
             w.hold_retry.queue([hold(&[1, 2], first)]);
             for _ in 0..3 {
@@ -7537,6 +7864,7 @@ mod tests {
                 evidence: Vec::new(),
                 adult_hold: false,
                 core: true,
+                sig: None,
             };
             let mut q = HoldRetry::default();
             q.queue([hold(Held::Tombstone, "CS-8a")]);
@@ -7569,6 +7897,7 @@ mod tests {
                 evidence: Vec::new(),
                 adult_hold: false,
                 core: false,
+                sig: None,
             };
             let mut q = HoldRetry::default();
             for _ in 0..3 {
@@ -7608,6 +7937,7 @@ mod tests {
                 evidence: Vec::new(),
                 adult_hold: false,
                 core: false,
+                sig: None,
             };
             w.hold_retry.holds = vec![hold(stuck.key), hold(freed.key)];
             // The first hold's write always fails (a trigger takes no

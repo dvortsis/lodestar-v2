@@ -22,7 +22,7 @@
 
 <!-- The Toggle primitive's markup (ui/fields/Toggle.svelte), without its two-way binding: the URL
      owns the value, and the binding would bring Svelte's bind runtime into the toolbar. So the
-     switch shows `on` and only `on`: a press asks for the change and takes back its own flip, and
+     switch shows `on` and only `on`: a press asks for the change and puts back its own flip, and
      the switch moves when the new `on` arrives (a change that never lands leaves it as it was). The
      toolbar shows it twice (among its controls and in More), so it carries no test id. -->
 <label
@@ -35,7 +35,10 @@
 		checked={on}
 		aria-describedby={describedby}
 		onclick={(e) => {
-			e.preventDefault();
+			// Put the box back by hand rather than cancel the click: a cancelled click restores the old
+			// state after the browser has run the handler's microtasks, which can be after the new `on`
+			// has already landed, and the switch would then show the old value.
+			e.currentTarget.checked = on;
 			onchange(!on);
 		}}
 	/>

@@ -274,6 +274,8 @@ const bodyMaps = {
 	CompanionsScreen: [],
 	// Outputs (OUT-2) reads `content` with a plain GET, not through the engine.
 	OutputsScreen: [],
+	// Workers (WK-16) reads none either.
+	WorkersScreen: [],
 	// Add torrent files (UP-2): its watch part reads `watch`, loaded after the upload part paints.
 	UploadScreen: ['watch']
 };
@@ -398,7 +400,7 @@ const settingsSecurity = [
 	/features\/settings\/security\/icon\.ts$/
 ];
 const securityLoader = [
-	/features\/(?:settings\/(?:security|logging|about|updates|companions|outputs)|filters|jobs|blocklists|sources|upload)\/body\.ts$/
+	/features\/(?:settings\/(?:security|logging|about|updates|companions|outputs)|filters|jobs|blocklists|sources|upload|workers)\/body\.ts$/
 ];
 // Security part 2 (M-security-settings-2): the key manager, the proxy section and the secret's
 // reveal dialog load after the first view; gated on their own below.
@@ -432,6 +434,8 @@ const settingsCompanionsRoute = [/features\/settings\/companions\/Route\.svelte$
 // Outputs (OUT-2): the icon and purpose line load after the first view, like Companions'; its
 // 18+ dialog and Security's key flows (through `key-flows.ts`) load on the first press that needs them.
 const settingsOutputsModules = [/features\/settings\/outputs\/icon\.ts$/];
+// Workers (WK-16): the icon and purpose line load after the first view, like Companions'.
+const settingsWorkersModules = [/features\/workers\/icon\.ts$/];
 const settingsOutputsParts = [/features\/settings\/outputs\/(AdultDialog\.svelte|key-flows\.ts)$/];
 // Add torrent files (UP-2): the watch part (its form, with the engine) loads in `onMount`, after
 // the upload part paints, like Logging's later parts; gated on its own below.
@@ -492,6 +496,7 @@ const settingsFirstView = [
 	...settingsCompanionsParts,
 	...settingsOutputsModules,
 	...settingsOutputsParts,
+	...settingsWorkersModules,
 	...settingsUploadWatch,
 	...securityLoader,
 	...settingsLogging,
@@ -637,6 +642,13 @@ const sourcesConfig = [/features\/sources\/ConfigDialog\.svelte$/];
 const sourcesCompanion = [/features\/companions\/(?:NeedChip|SetupFlow)\.svelte$/];
 const sourcesAllLater = [...sourcesLater, ...sourcesConfig, ...sourcesCompanion];
 const sourcesBody = /features\/sources\/SourcesScreen\.svelte$/;
+// Workers (WK-16): a worker's drawer (with its budget form) and the dialogs load on first use, so
+// the screen's first view stops at them. They share modules with the screen, which the bundler keeps
+// in the screen's chunk, so their import of it is of code already loaded.
+const workersLater = [
+	/features\/workers\/(?:WorkerDrawer|BudgetForm|AddWorkerDialog|ReleaseDialog|RevokeDialog|PurgeDialog)\.svelte$/
+];
+const workersBody = /features\/workers\/WorkersScreen\.svelte$/;
 const staticHits = Object.entries(manifest).flatMap(([from, chunk]) =>
 	(chunk.imports ?? [])
 		.filter(
@@ -667,6 +679,7 @@ const staticHits = Object.entries(manifest).flatMap(([from, chunk]) =>
 		)
 		.filter((key) => !(filtersLater.some((re) => re.test(from)) && filtersBody.test(key)))
 		.filter((key) => !(sourcesAllLater.some((re) => re.test(from)) && sourcesBody.test(key)))
+		.filter((key) => !(workersLater.some((re) => re.test(from)) && workersBody.test(key)))
 		.map((key) => `${from} -> ${key}`)
 );
 if (staticHits.length)
@@ -731,6 +744,7 @@ const settingsHandBuilt = bodyKeys.map((key) => ({
 					...settingsCompanionsParts,
 					...settingsOutputsModules,
 					...settingsOutputsParts,
+					...settingsWorkersModules,
 					...settingsUploadWatch,
 					...settingsLogging,
 					...settingsLoggingFiles,
@@ -742,7 +756,9 @@ const settingsHandBuilt = bodyKeys.map((key) => ({
 					// Filters' own dialogs and queue stop only Filters' first view.
 					...(/FiltersScreen\.svelte$/.test(key) ? [...filtersDialogs, ...filtersLater] : []),
 					// Sources' dialogs stop only Sources' first view.
-					...(/SourcesScreen\.svelte$/.test(key) ? sourcesAllLater : [])
+					...(/SourcesScreen\.svelte$/.test(key) ? sourcesAllLater : []),
+					// And Workers' drawer and dialogs only Workers' first view.
+					...(workersBody.test(key) ? workersLater : [])
 				],
 				false,
 				settingsShellView
@@ -750,6 +766,16 @@ const settingsHandBuilt = bodyKeys.map((key) => ({
 		])
 	])
 }));
+// What Workers' drawer and dialogs add to its first view (WK-16): the body is loaded when they load.
+const workersFirstView =
+	settingsHandBuilt.find(({ name }) => name === 'WorkersScreen')?.files ?? [];
+const workersLaterLazy = requireMeasuredJs('Workers drawer and dialogs (on demand)', [
+	...new Set(
+		Object.keys(manifest)
+			.filter((key) => workersLater.some((re) => re.test(key)))
+			.flatMap((key) => ownChunk(key, [], false, [...settingsShellView, ...workersFirstView]))
+	)
+]);
 // What Security's later parts add to its first view (the body is loaded when they load).
 const securityFirstView =
 	settingsHandBuilt.find(({ name }) => name === 'SecurityScreen')?.files ?? [];
@@ -877,6 +903,18 @@ const settingsCompanionsModulesLazy = requireMeasuredJs(
 		...new Set(
 			Object.keys(manifest)
 				.filter((key) => settingsCompanionsModules.some((re) => re.test(key)))
+				.flatMap((key) =>
+					ownChunk(key, [...settingsOnDemand, ...settingsEdit], false, settingsShellView)
+				)
+		)
+	]
+);
+const settingsWorkersModulesLazy = requireMeasuredJs(
+	'Settings workers icon and purpose (on demand)',
+	[
+		...new Set(
+			Object.keys(manifest)
+				.filter((key) => settingsWorkersModules.some((re) => re.test(key)))
 				.flatMap((key) =>
 					ownChunk(key, [...settingsOnDemand, ...settingsEdit], false, settingsShellView)
 				)
@@ -1583,9 +1621,9 @@ export default [
 	// entry and the watch section's group heading.
 	// X-vpn-bind-ui (runner §2.26): 32.55 → 33.14 KB, measured 33,132 B: the VPN interface field's
 	// label, help, set note and keywords (en and zh) and the shared SettingField's set note.
-	// X-vpn-companions part 2 (runner §2.26): 33.19 → 33.5 KB, measured 33.47 KB: the VPN interface's
+	// X-vpn-companions part 2 (runner §2.26): 33.23 → 33.57 KB, measured 33.54 KB (+310 B): the VPN interface's
 	// set note now says which companions follow it and states qBittorrent's limits (en and zh).
-	routeEntry('Settings section (own JS + CSS)', settingsSectionView, '33.5 KB'),
+	routeEntry('Settings section (own JS + CSS)', settingsSectionView, '33.57 KB'),
 	// The engine's on-demand code on a Settings screen, still gated: 34.34 KB with S-settings-1's
 	// screen (limit = measured + 10%). The production screen now uses it: missing chunks fail.
 	entry('Settings controls (on demand)', settingsLazy, '38 KB'),
@@ -1623,6 +1661,8 @@ export default [
 	entry('Settings companions parts (on demand)', settingsCompanionsPartsLazy, '29.5 KB'),
 	entry('Settings companions route editor (on demand)', settingsCompanionsRouteLazy, '6 KB'),
 	entry('Settings companions icon and purpose (on demand)', settingsCompanionsModulesLazy, '1 KB'),
+	// WK-16: Workers' icon and purpose line, measured 687 B; limit = measured + ~8%.
+	entry('Settings workers icon and purpose (on demand)', settingsWorkersModulesLazy, '0.74 KB'),
 	// OUT-2: Outputs' 18+ dialog and Security's key flows measured 26.32 kB, limit 27 KB (~2.6%
 	// headroom); its icon and purpose line 0.68 kB, limit 0.75 KB (measured + ~10%).
 	entry('Settings outputs parts (on demand)', settingsOutputsPartsLazy, '27 KB'),
@@ -1712,34 +1752,42 @@ export default [
 	// and rounded up to the next 0.01 KB: Notifications 45.87 → 45.99 (45,982 B), Insights 45.67 →
 	// 45.78 (45,775 B), Language 45.43 → 45.54 (45,539 B), Logging 45.06 → 45.17 (45,169 B),
 	// Integrations 45.04 → 45.15 (45,150 B).
-	// X-vpn-companions part 2 (runner §2.26): Companions 33.16 → 33.4 KB, measured 33.38 KB: each
+	// WK-16 (runner §2.26, ≤ 85 B approved): the Workers registry entry (its title in en and zh, the
+	// entry and its three lazy chunks in the preload list) is +82 to +85 B on every Settings first
+	// view, measured and rounded up to the next 0.01 KB: Filters 31.79 → 31.87 (31,870 B), Companions
+	// 33.16 → 33.24 (33,233 B), Sources 34.3 → 34.39 (34,383 B), Notifications 46.03 → 46.11
+	// (46,106 B), Insights 45.82 → 45.9 (45,897 B), Language 45.58 → 45.67 (45,661 B), Logging
+	// 45.21 → 45.29 (45,290 B), Integrations 45.19 → 45.28 (45,272 B), Upload 27.76 → 27.84
+	// (27,838 B). Also Settings section 33.19 → 33.23 (33,229 B, +73 B). Workers' own first view:
+	// 32,366 B, under the 45 KB default.
+	// X-vpn-companions part 2 (runner §2.26): Companions 33.24 → 33.5 KB, measured 33.47 KB (+230 B): each
 	// row's line on whether it follows the VPN interface (three sentences, en and zh).
 	...settingsHandBuilt.map(({ name, files }) =>
 		entry(
 			`Settings ${name} (first view)`,
 			files,
 			name === 'FiltersScreen'
-				? '31.79 KB'
+				? '31.87 KB'
 				: name === 'JobsScreen'
 					? '28.5 KB'
 					: name === 'BlocklistsScreen'
 						? '30.4 KB'
 						: name === 'CompanionsScreen'
-							? '33.4 KB'
+							? '33.5 KB'
 							: name === 'SourcesScreen'
-								? '34.3 KB'
+								? '34.39 KB'
 								: name === 'NotificationsScreen'
-									? '46.03 KB'
+									? '46.11 KB'
 									: name === 'InsightsScreen'
-										? '45.82 KB'
+										? '45.9 KB'
 										: name === 'LanguageScreen'
-											? '45.58 KB'
+											? '45.67 KB'
 											: name === 'LoggingScreen'
-												? '45.21 KB'
+												? '45.29 KB'
 												: name === 'IntegrationsScreen'
-													? '45.19 KB'
+													? '45.28 KB'
 													: name === 'UploadScreen'
-														? '27.76 KB'
+														? '27.84 KB'
 														: '45 KB'
 		)
 	),
@@ -1765,6 +1813,9 @@ export default [
 	// first view above (the dialogs are unchanged). Limit = measured + ~1.2%.
 	entry('Sources dialogs (on demand)', sourcesDialogsLazy, '41.8 KB'),
 	entry('Sources config dialog (on demand)', sourcesConfigLazy, '6 KB'),
+	// WK-16: a worker's drawer with its budget form, and the add, release, revoke and purge dialogs,
+	// measured 45,010 B; limit = measured + ~1%.
+	entry('Workers drawer and dialogs (on demand)', workersLaterLazy, '45.46 KB'),
 	// X-cmp-egress-ui (runner, §2.26): 27 → 27.5 KB for the install dialog's "where it runs".
 	entry('Sources companion chip and setup (on demand)', sourcesCompanionLazy, '27.5 KB'),
 	// S-filters-2c: the flows' one door, `flows-door.ts`: the root's preload list (~0.5 KB), fetched
@@ -1931,7 +1982,10 @@ export default [
 	// anything (toolbar.css).
 	// runner §2.26 (X-hidden-count-grouped): 5.60 → 5.65 KB, measured 5,647 B: the grouped count's own
 	// note rule (a class from the count's kind, and its container queries in toolbar.css).
-	entry('Results toolbar (lazy)', toolbarLazy, '5.65 KB'),
+	// runner §2.26 (X-hidden-count-drawer-wrap): 5.65 → 5.66 KB, measured 5,658 B: the toolbar's
+	// 43rem step (Select and Save into More, a container query in toolbar.css) that keeps the longest
+	// count from wrapping the toolbar where the drawer narrows it.
+	entry('Results toolbar (lazy)', toolbarLazy, '5.66 KB'),
 	// X-ui-guards (runner §2.26): 2,938 → 2,576 B with Bold icons (its glyphs moved to the results
 	// chunk); the limit falls to the measured size, rounded up at 0.01 kB, so the bytes aren't respent.
 	// GS-5 (runner §2.26): +1 B of shared-chunk noise (no live-banner code changed), rounded up to 0.01 KB.

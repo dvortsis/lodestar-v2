@@ -28453,12 +28453,26 @@
         "required": [
           "allowed",
           "start_failure",
+          "offline",
+          "skewed",
           "workers"
         ],
         "properties": {
           "allowed": {
             "type": "boolean",
             "description": "\"Allow workers\" is on and the cluster port is serving."
+          },
+          "offline": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Of `workers`, how many are offline. Counted here, with `skewed`, so\nevery screen shows the server's number (`docs/metrics.md`).",
+            "minimum": 0
+          },
+          "skewed": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Of `workers`, connected ones whose clock is off: `clock_skewed` and\nnot offline (an offline worker's clock isn't being read).",
+            "minimum": 0
           },
           "start_failure": {
             "oneOf": [
@@ -28518,6 +28532,7 @@
           "stage",
           "torrents_deleted",
           "unattributed_deleted",
+          "torrents_deleted_total",
           "worker"
         ],
         "properties": {
@@ -28543,6 +28558,12 @@
             "description": "Torrents its records stored, deleted.",
             "minimum": 0
           },
+          "torrents_deleted_total": {
+            "type": "integer",
+            "format": "int64",
+            "description": "`torrents_deleted` and `unattributed_deleted` together: every\ntorrent the purge deleted.",
+            "minimum": 0
+          },
           "unattributed_deleted": {
             "type": "integer",
             "format": "int64",
@@ -28565,7 +28586,9 @@
           "revokes",
           "stored",
           "upgraded",
-          "unattributed"
+          "unattributed",
+          "total",
+          "total_with_unattributed"
         ],
         "properties": {
           "id": {
@@ -28587,6 +28610,21 @@
           "stored": {
             "$ref": "#/components/schemas/PurgeTorrents",
             "description": "What its records stored, deleted."
+          },
+          "total": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Torrents the purge deletes without `unattributed`.",
+            "minimum": 0
+          },
+          "total_with_unattributed": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Torrents the purge deletes with `unattributed`; null when\n`unattributed` is.",
+            "minimum": 0
           },
           "unattributed": {
             "oneOf": [

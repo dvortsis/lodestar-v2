@@ -4,6 +4,8 @@
 //! The store keeps plain values: rule ids as text, actions and origins as
 //! small integers. Their meaning belongs to the filter engine.
 
+use std::collections::{HashMap, HashSet};
+
 use lodestar_metainfo::InfoHash;
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
@@ -407,35 +409,7 @@ impl Store {
         id: i64,
         bound: &FilesBound,
     ) -> Result<Option<crate::FileTree>> {
-        // Its type and size first, so a blob past the bound is never read.
-        let size: Option<(bool, i64)> = self
-            .conn
-            .prepare_cached(
-                "SELECT typeof(data) = 'blob', length(data) FROM torrent_files
-                 WHERE torrent_id = ?1",
-            )?
-            .query_row([id], |r| Ok((r.get(0)?, r.get(1)?)))
-            .optional()?;
-        let Some((blob, size)) = size else {
-            return Ok(None);
-        };
-        if !blob || usize::try_from(size).map_or(true, |n| n > bound.raw_bytes) {
-            return Err(Error::Corrupt("file list over the bound"));
-        }
-        let (codec, dict_id, data): (i64, Option<i64>, Vec<u8>) = self
-            .conn
-            .prepare_cached("SELECT codec, dict_id, data FROM torrent_files WHERE torrent_id = ?1")?
-            .query_row([id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
-        let codec = crate::Codec::from_id(codec).ok_or(Error::Corrupt("unknown blob codec"))?;
-        let raw = self
-            .codec
-            .decompress_capped(codec, dict_id, &data, bound.raw_bytes)?;
-        let shape = crate::filetree::shape(&raw, bound.files, bound.files)?;
-        crate::within_path_limits(&shape)?;
-        if shape.path_bytes > bound.path_bytes || shape.components > bound.segments {
-            return Err(Error::Corrupt("file list over the bound"));
-        }
-        Ok(Some(crate::filetree::decode(&raw)?))
+        files_bounded_in(&self.conn, &self.codec, id, bound)
     }
 
     /// A stored torrent's swarm hashes as stored, read raw: for one whose
@@ -594,6 +568,17 @@ fn hash20(v: Vec<u8>) -> Result<[u8; 20]> {
 }
 
 pub(crate) fn write(tx: &Transaction<'_>, filtered: &[Filtered<'_>]) -> Result<()> {
+    write_with_sigs(tx, filtered, &[])
+}
+
+/// [`write`], with the payload signature of torrents it quarantines, by
+/// any of their swarm hashes ([`crate::hold_sig`]). A quarantine row
+/// keeps the signature it had when the new hold brings none.
+pub(crate) fn write_with_sigs(
+    tx: &Transaction<'_>,
+    filtered: &[Filtered<'_>],
+    sigs: &[([u8; 20], u64)],
+) -> Result<()> {
     if filtered.is_empty() {
         return Ok(());
     }
@@ -611,8 +596,10 @@ pub(crate) fn write(tx: &Transaction<'_>, filtered: &[Filtered<'_>]) -> Result<(
     // (`KEPT_RULES`), which only a floor or kept hold does: otherwise a
     // weaker rule there could later be released by rule and free the hash.
     let mut quarantine = tx.prepare_cached(&format!(
-        "INSERT OR REPLACE INTO quarantine (hash, rule, sealed, at, expires_at)
-         SELECT ?1, ?2, ?3, ?4, ?5 WHERE {floor_new}
+        "INSERT OR REPLACE INTO quarantine (hash, rule, sealed, at, expires_at, sig)
+         SELECT ?1, ?2, ?3, ?4, ?5,
+                coalesce(?6, (SELECT sig FROM quarantine WHERE hash = ?1))
+         WHERE {floor_new}
              OR ({kept_new} AND NOT EXISTS (
                  SELECT 1 FROM quarantine WHERE hash = ?1 AND {floor_old}
              ))
@@ -630,17 +617,167 @@ pub(crate) fn write(tx: &Transaction<'_>, filtered: &[Filtered<'_>]) -> Result<(
         };
         hit.execute(params![&first[..], f.rule, f.action, f.at, f.evidence])?;
         let rule = held_rule(f.rule, f.adult_hold);
+        let sig = sigs
+            .iter()
+            .find(|(h, _)| f.hashes.contains(h))
+            .map(|&(_, s)| s as i64);
         for h in f.hashes {
             match f.held {
                 Some(Held::Tombstone) => {
                     tomb.execute(params![&h[..], rule, f.at])?;
                 }
                 Some(Held::Quarantine) => {
-                    quarantine.execute(params![&h[..], rule, f.sealed, f.at, f.expires_at])?;
+                    quarantine.execute(params![&h[..], rule, f.sealed, f.at, f.expires_at, sig])?;
                 }
                 None => {}
             }
         }
+    }
+    Ok(())
+}
+
+/// [`Store::files_bounded`] on `conn`, a transaction's included.
+pub(crate) fn files_bounded_in(
+    conn: &Connection,
+    codec: &crate::compress::BlobCodec,
+    id: i64,
+    bound: &FilesBound,
+) -> Result<Option<crate::FileTree>> {
+    // Its type and size first, so a blob past the bound is never read.
+    let size: Option<(bool, i64)> = conn
+        .prepare_cached(
+            "SELECT typeof(data) = 'blob', length(data) FROM torrent_files
+             WHERE torrent_id = ?1",
+        )?
+        .query_row([id], |r| Ok((r.get(0)?, r.get(1)?)))
+        .optional()?;
+    let Some((blob, size)) = size else {
+        return Ok(None);
+    };
+    if !blob || usize::try_from(size).map_or(true, |n| n > bound.raw_bytes) {
+        return Err(Error::Corrupt("file list over the bound"));
+    }
+    let (codec_id, dict_id, data): (i64, Option<i64>, Vec<u8>) = conn
+        .prepare_cached("SELECT codec, dict_id, data FROM torrent_files WHERE torrent_id = ?1")?
+        .query_row([id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+    let blob_codec = crate::Codec::from_id(codec_id).ok_or(Error::Corrupt("unknown blob codec"))?;
+    let raw = codec.decompress_capped(blob_codec, dict_id, &data, bound.raw_bytes)?;
+    let shape = crate::filetree::shape(&raw, bound.files, bound.files)?;
+    crate::within_path_limits(&shape)?;
+    if shape.path_bytes > bound.path_bytes || shape.components > bound.segments {
+        return Err(Error::Corrupt("file list over the bound"));
+    }
+    Ok(Some(crate::filetree::decode(&raw)?))
+}
+
+/// What a report or a confirmation added to the floor: the stored
+/// torrents it deleted, and the CS-8 signatures its entries give (each
+/// specific, [`crate::hold_sig`]), for the engine.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Floored {
+    pub deleted: Vec<i64>,
+    pub sigs: Vec<u64>,
+}
+
+/// The payload signatures of what's under each of `hashes` and its
+/// partners, by the hash given: a stored torrent's, read from its file
+/// list, and a quarantine hold's. Read before anything under them is
+/// deleted.
+fn floor_sigs(
+    tx: &Transaction<'_>,
+    codec: &crate::compress::BlobCodec,
+    hashes: &[[u8; 20]],
+) -> Result<Vec<([u8; 20], u64)>> {
+    let mut seen: HashSet<([u8; 20], u64)> = HashSet::new();
+    let mut out: Vec<([u8; 20], u64)> = Vec::new();
+    let mut read: HashMap<i64, Option<u64>> = HashMap::new();
+    let mut held = tx.prepare_cached("SELECT sig FROM quarantine WHERE hash = ?1")?;
+    for &given in hashes {
+        let mut sigs: Vec<u64> = Vec::new();
+        let mut ids: Vec<i64> = Vec::new();
+        for h in &crate::pairs::with_partners(tx, &[given])? {
+            ids.extend(crate::all_by_hash(tx, h)?);
+            if let Some(Some(s)) = held
+                .query_row([&h[..]], |r| r.get::<_, Option<i64>>(0))
+                .optional()?
+            {
+                sigs.push(s as u64);
+            }
+        }
+        for id in ids {
+            // A torrent under two given hashes is read once, and its
+            // signature goes to each of them.
+            let sig = match read.get(&id) {
+                Some(&sig) => sig,
+                None => {
+                    let sig = crate::hold_sig::of_stored(tx, codec, id)?;
+                    read.insert(id, sig);
+                    sig
+                }
+            };
+            sigs.extend(sig);
+        }
+        for s in sigs {
+            if seen.insert((given, s)) {
+                out.push((given, s));
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Adds each signature as a CS-8 key given by the CS-1 entry beside it,
+/// and returns the signatures it holds now, each once. A new key puts the
+/// core re-judge due from the start, as [`Store::add_cs_sig`] does. A key
+/// already held that no entry gives (one a rollback carried back without
+/// its entries) stays unowned: an entry linked to it could remove it while
+/// what it came from still needs it.
+fn link_sigs(tx: &Transaction<'_>, linked: &[([u8; 20], u64)], at: i64) -> Result<Vec<u64>> {
+    let mut added = 0;
+    let mut sigs: Vec<u64> = Vec::new();
+    let mut seen: HashSet<u64> = HashSet::new();
+    {
+        let mut unowned = tx.prepare_cached(
+            "SELECT EXISTS (SELECT 1 FROM cs_sigs WHERE sig = ?1)
+                AND NOT EXISTS (SELECT 1 FROM cs_sig_hashes WHERE sig = ?1)",
+        )?;
+        let mut add =
+            tx.prepare_cached("INSERT OR IGNORE INTO cs_sigs (sig, added_at) VALUES (?1, ?2)")?;
+        let mut link =
+            tx.prepare_cached("INSERT OR IGNORE INTO cs_sig_hashes (hash, sig) VALUES (?1, ?2)")?;
+        for &(h, sig) in linked {
+            if seen.insert(sig) {
+                sigs.push(sig);
+            }
+            if unowned.query_row([sig as i64], |r| r.get::<_, bool>(0))? {
+                continue;
+            }
+            added += add.execute(params![sig as i64, at])?;
+            link.execute(params![&h[..], sig as i64])?;
+        }
+    }
+    if added > 0 {
+        core_due_from_start(tx)?;
+    }
+    Ok(sigs)
+}
+
+/// Adds the payload signature of stored torrent `r` to `sigs` when its
+/// refile quarantines it: read before the torrent is deleted.
+pub(crate) fn refiled_sig(
+    tx: &Transaction<'_>,
+    codec: &crate::compress::BlobCodec,
+    r: &Refiled<'_>,
+    sigs: &mut Vec<([u8; 20], u64)>,
+) -> Result<()> {
+    if r.filtered.held != Some(Held::Quarantine) {
+        return Ok(());
+    }
+    if let (Some(&first), Some(s)) = (
+        r.filtered.hashes.first(),
+        crate::hold_sig::of_stored(tx, codec, r.id)?,
+    ) {
+        sigs.push((first, s));
     }
     Ok(())
 }
@@ -716,8 +853,18 @@ impl Store {
     /// hash paired with it was given goes too, sealed name and all: the
     /// floor entry holds the pair ([`crate::pairs`]).
     pub fn confirm_cs_hash(&mut self, hash: &[u8; 20], origin: u8, at: i64) -> Result<Vec<i64>> {
+        self.confirm_cs(hash, origin, at).map(|f| f.deleted)
+    }
+
+    /// [`Store::confirm_cs_hash`], adding the payload signature its hold
+    /// kept, or that a stored torrent under it has, as a CS-8 key from
+    /// this entry ([`Floored`]).
+    pub fn confirm_cs(&mut self, hash: &[u8; 20], origin: u8, at: i64) -> Result<Floored> {
         let tx = crate::begin_write(&mut self.conn)?;
-        add_cs(&tx, std::slice::from_ref(hash), origin, at)?;
+        let one = std::slice::from_ref(hash);
+        let linked = floor_sigs(&tx, &self.codec, one)?;
+        add_cs(&tx, one, origin, at)?;
+        let sigs = link_sigs(&tx, &linked, at)?;
         let tomb = crate::pairs::rows_of(
             &tx,
             "tombstones",
@@ -729,23 +876,81 @@ impl Store {
         tx.execute("DELETE FROM quarantine WHERE hash = ?1", [&hash[..]])?;
         crate::pairs::release_copies(&tx, "tombstones", hash, &tomb)?;
         crate::pairs::release_copies(&tx, "quarantine", hash, &quar)?;
-        let deleted = crate::delete_stored_under(&tx, std::slice::from_ref(hash))?;
+        let deleted = crate::delete_stored_under(&tx, one)?;
         tx.commit()?;
         self.scrub_wal();
-        Ok(deleted)
+        Ok(Floored { deleted, sigs })
+    }
+
+    /// Reports torrents as abuse material (§20.5.2): their hashes join the
+    /// floor as [`Store::floor_hashes`] adds them, and the payload
+    /// signature of each stored torrent under them (or that a hold of one
+    /// kept) becomes a CS-8 key from these entries, read before the
+    /// torrents are deleted, all in one transaction.
+    pub fn report_cs_hashes(
+        &mut self,
+        hashes: &[[u8; 20]],
+        origin: u8,
+        at: i64,
+    ) -> Result<Floored> {
+        let tx = crate::begin_write(&mut self.conn)?;
+        let linked = floor_sigs(&tx, &self.codec, hashes)?;
+        add_cs(&tx, hashes, origin, at)?;
+        let sigs = link_sigs(&tx, &linked, at)?;
+        let deleted = crate::delete_stored_under(&tx, hashes)?;
+        tx.commit()?;
+        if !deleted.is_empty() {
+            self.scrub_wal();
+        }
+        Ok(Floored { deleted, sigs })
     }
 
     pub fn remove_cs_hashes(&mut self, hashes: &[[u8; 20]]) -> Result<usize> {
-        let tx = self.conn.transaction()?;
+        self.remove_cs(hashes).map(|r| r.0)
+    }
+
+    /// Removes CS-1 entries: how many were removed, and the CS-8
+    /// signatures no remaining entry gives, which go too. A signature
+    /// stored with no entry is left as it is.
+    pub fn remove_cs(&mut self, hashes: &[[u8; 20]]) -> Result<(usize, Vec<u64>)> {
+        let tx = crate::begin_write(&mut self.conn)?;
         let mut n = 0;
+        let mut given: Vec<u64> = Vec::new();
         {
-            let mut stmt = tx.prepare_cached("DELETE FROM cs_hashes WHERE hash = ?1")?;
+            let mut linked = tx.prepare_cached("SELECT sig FROM cs_sig_hashes WHERE hash = ?1")?;
+            let mut entry = tx.prepare_cached("DELETE FROM cs_hashes WHERE hash = ?1")?;
+            let mut unlink = tx.prepare_cached("DELETE FROM cs_sig_hashes WHERE hash = ?1")?;
             for h in hashes {
-                n += stmt.execute([&h[..]])?;
+                for sig in linked.query_map([&h[..]], |r| r.get::<_, i64>(0))? {
+                    let sig = sig? as u64;
+                    if !given.contains(&sig) {
+                        given.push(sig);
+                    }
+                }
+                n += entry.execute([&h[..]])?;
+                unlink.execute([&h[..]])?;
+            }
+        }
+        let mut removed = Vec::new();
+        {
+            let mut still = tx.prepare_cached(
+                "SELECT EXISTS (SELECT 1 FROM cs_sig_hashes l JOIN cs_hashes c ON c.hash = l.hash
+                                WHERE l.sig = ?1)",
+            )?;
+            let mut unlink = tx.prepare_cached("DELETE FROM cs_sig_hashes WHERE sig = ?1")?;
+            let mut del_sig = tx.prepare_cached("DELETE FROM cs_sigs WHERE sig = ?1")?;
+            for sig in given {
+                if still.query_row([sig as i64], |r| r.get::<_, bool>(0))? {
+                    continue;
+                }
+                unlink.execute([sig as i64])?;
+                if del_sig.execute([sig as i64])? > 0 {
+                    removed.push(sig);
+                }
             }
         }
         tx.commit()?;
-        Ok(n)
+        Ok((n, removed))
     }
 
     /// Adds a CS-8a payload signature. A new one puts the core re-judge

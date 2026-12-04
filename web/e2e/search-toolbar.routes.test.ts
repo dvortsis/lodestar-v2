@@ -666,9 +666,25 @@ for (const { lang, total, text, label } of WORST) {
 	}
 }
 
+// The toolbar settles (the drawer making room): its box is the same two frames running.
+async function settled(page: Page) {
+	const toolbar = page.getByTestId('results-toolbar');
+	let last = '';
+	await expect(async () => {
+		await page.evaluate(
+			() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))
+		);
+		const b = JSON.stringify(await toolbar.boundingBox());
+		const same = b === last;
+		last = b;
+		expect(same).toBe(true);
+	}).toPass({ timeout: 10_000 });
+}
+
 // A grouped count ("N groups · N torrents") is a long line, so its hidden note shows only from 72rem
-// of toolbar (1,152 px) and not at all below it; the controls keep their labels. Nothing moves when
-// the note arrives, at any width, in either language.
+// of toolbar (1,152 px) and not at all below it. The toolbar is one row at every width, with the
+// drawer open or closed (X-hidden-count-drawer-wrap: the drawer's 528-840 px boxes wrapped it), and
+// nothing moves when the note arrives, in either language.
 const GROUPED = [
 	{
 		lang: 'en',
@@ -712,6 +728,8 @@ const FULL_FROM = 72 * 16; // 72rem of toolbar, in px
 const SHOWS_AT: Record<number, boolean> = {
 	900: false,
 	1024: false,
+	1064: false,
+	1144: false,
 	1366: false,
 	1600: true,
 	2048: true,
@@ -721,11 +739,22 @@ for (const { lang, label, extra, text } of GROUPED) {
 	for (const [width, drawer] of [
 		[900, false],
 		[1024, false],
+		// Just above the toolbar's 49rem and 54rem steps (boxes of about 785 and 865 px; 900 px is its
+		// 43rem step, a 688 px box).
+		[1064, false],
+		[1144, false],
 		[1366, false],
 		[1600, false],
 		[2048, false],
 		[2560, false],
-		[2560, true]
+		[2560, true],
+		// With the drawer open the box is about 528 to 840 px (X-hidden-count-drawer-wrap).
+		[1368, true],
+		[1440, true],
+		[1536, true],
+		[1600, true],
+		[1680, true],
+		[1760, true]
 	] as const) {
 		test.describe(`a grouped count in ${lang} (${text.slice(0, 7)}) at ${width} px${drawer ? ' with the drawer open' : ''}`, () => {
 			test.use({ locale: lang });
@@ -746,21 +775,18 @@ for (const { lang, label, extra, text } of GROUPED) {
 					await expect(page.getByTestId('drawer')).toBeVisible();
 				}
 				const toolbar = page.getByTestId('results-toolbar');
-				// The toolbar settles (the drawer making room): its box is the same two frames running.
-				// A count this long can wrap a narrow line by itself; the note must not change that.
-				let last = '';
-				await expect(async () => {
-					await page.evaluate(
-						() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))
-					);
-					const b = JSON.stringify(await toolbar.boundingBox());
-					const same = b === last;
-					last = b;
-					expect(same).toBe(true);
-				}).toPass({ timeout: 10_000 });
+				await settled(page);
 				const before = await toolbar.boundingBox();
 				const first = (await row(page, 1).boundingBox())?.y;
 				const sort = await page.getByLabel(label).boundingBox();
+				// One row: as tall as a dense control. The widths say what didn't fit if it wraps.
+				const widths = await toolbar.evaluate((el) => {
+					const r = document.createRange();
+					r.selectNodeContents(el.querySelector('[data-testid="results-count"]')!);
+					const w = (e: Element) => Math.round(e.getBoundingClientRect().width * 10) / 10;
+					return `box ${w(el)}, count ${Math.round(r.getBoundingClientRect().width * 10) / 10}, controls ${w(el.querySelector('.tb-controls')!)}`;
+				});
+				expect(before?.height, widths).toBe(sort?.height);
 				release();
 				const show = page.getByTestId('results-hidden-show');
 				await expect(show).toHaveCount(1);
@@ -781,7 +807,178 @@ for (const { lang, label, extra, text } of GROUPED) {
 	}
 }
 
-test('below 46rem of toolbar Sort and View keep their names, without visible labels', async ({
+// The toolbar's steps follow its width alone, whatever the count (X-hidden-count-drawer-wrap,
+// runner): Select and Save are among the controls from 43rem of toolbar, Group versions from 54rem.
+for (const [width, drawer] of [
+	[1024, false],
+	[1368, true],
+	[1760, true]
+] as const) {
+	test(`a plain count has the same controls as a grouped one at ${width} px${drawer ? ' with the drawer open' : ''}`, async ({
+		page,
+		go,
+		mock
+	}) => {
+		await page.setViewportSize({ width, height: 900 });
+		server(mock, () => body(hits(3), { total: 3 }));
+		await go('/search?q=lantern&group=0');
+		await expect(row(page, 1)).toBeVisible();
+		if (drawer) {
+			await row(page, 2).click();
+			await expect(page.getByTestId('drawer')).toBeVisible();
+		}
+		await settled(page);
+		const toolbar = page.getByTestId('results-toolbar');
+		const tb = (await toolbar.boundingBox())!;
+		const select = page.getByTestId('select-mode');
+		if (tb.width >= 43 * 16) await expect(select).toBeVisible();
+		else await expect(select).toBeHidden();
+		const inline = toolbar.locator('.tb-controls > .tb-group');
+		if (tb.width >= 54 * 16) await expect(inline).toBeVisible();
+		else await expect(inline).toBeHidden();
+		expect(tb.height).toBe((await page.getByLabel('Sort').boundingBox())?.height);
+	});
+}
+
+const GROUPS = { total: 199_999, collapsed: true, groups: 150_000 } as never;
+
+// Sets the window so the toolbar's box is `box` px with the drawer closed (the box follows the
+// window one to one there), and returns it.
+async function boxAt(page: Page, box: number) {
+	const toolbar = page.getByTestId('results-toolbar');
+	let width = 1128;
+	await page.setViewportSize({ width, height: 900 });
+	await settled(page);
+	width += box - Math.round((await toolbar.boundingBox())!.width);
+	await page.setViewportSize({ width, height: 900 });
+	await settled(page);
+	return (await toolbar.boundingBox())!.width;
+}
+
+// Between 52rem and 54rem of toolbar Group versions waits in More for every count, so switching it
+// by keyboard keeps the switch: it was inline beside a plain count and in More beside a grouped one,
+// and focus fell to the page when the count changed kind under it.
+test('at 52 to 54rem of toolbar, Group versions switched by keyboard keeps focus', async ({
+	page,
+	go,
+	mock
+}) => {
+	server(mock, (sent) =>
+		body(hits(3), (sent as { collapse?: unknown }).collapse ? GROUPS : ({ total: 3 } as never))
+	);
+	await page.setViewportSize({ width: 1128, height: 900 });
+	await go('/search?q=lantern&group=1');
+	await expect(row(page, 1)).toBeVisible();
+	const tb = await boxAt(page, 848);
+	expect(tb).toBeGreaterThanOrEqual(52 * 16);
+	expect(tb).toBeLessThan(54 * 16);
+	const toolbar = page.getByTestId('results-toolbar');
+	await expect(toolbar.locator('.tb-controls > .tb-group')).toBeHidden();
+	const more = toolbar.getByRole('button', { name: 'More' });
+	await more.focus();
+	await page.keyboard.press('Enter');
+	const pop = toolbar.locator('.tb-pop');
+	await expect(pop).toBeVisible();
+	const toggle = pop.getByRole('switch', { name: 'Group versions' });
+	await page.keyboard.press('Tab');
+	await expect(toggle).toBeFocused();
+	for (const on of [false, true]) {
+		await page.keyboard.press('Space');
+		await expect(page).toHaveURL(new RegExp(`[?&]group=${on ? 1 : 0}(&|$)`));
+		await expect(toggle).toBeChecked({ checked: on });
+		await expect(more).toBeVisible();
+		await expect(toggle).toBeFocused();
+	}
+});
+
+// A mouse press on the switch among the controls (from 54rem of toolbar) follows the URL too: a
+// cancelled click used to put the old state back after the new one had landed.
+test('Group versions pressed with the mouse shows the state the URL has', async ({
+	page,
+	go,
+	mock
+}) => {
+	server(mock, (sent) =>
+		body(hits(3), (sent as { collapse?: unknown }).collapse ? GROUPS : ({ total: 3 } as never))
+	);
+	await page.setViewportSize({ width: 1366, height: 900 });
+	await go('/search?q=lantern&group=1');
+	await expect(row(page, 1)).toBeVisible();
+	const toggle = page
+		.getByTestId('results-toolbar')
+		.locator('.tb-controls > .tb-group')
+		.getByRole('switch', { name: 'Group versions' });
+	for (const on of [false, true]) {
+		await toggle.click();
+		await expect(page).toHaveURL(new RegExp(`[?&]group=${on ? 1 : 0}(&|$)`));
+		await expect(toggle).toBeChecked({ checked: on });
+	}
+});
+
+// A first answer that is grouped moves no control: the count is empty while it is out, and the
+// steps don't depend on it.
+for (const box of [700, 760, 800, 848]) {
+	test(`a grouped first answer moves no control at a ${box} px toolbar`, async ({
+		page,
+		go,
+		mock
+	}) => {
+		let release!: () => void;
+		const held = new Promise<void>((r) => (release = r));
+		server(mock, (sent) =>
+			JSON.stringify(sent.ast).includes('harbor')
+				? (held.then(() => body(hits(3), GROUPS)) as never)
+				: body(hits(3))
+		);
+		await page.setViewportSize({ width: 1128, height: 900 });
+		await go('/search?q=lantern&group=1');
+		await expect(row(page, 1)).toBeVisible();
+		await boxAt(page, box);
+		// A new search (not a refinement), so the count empties while its answer is out.
+		await go('/search?q=harbor&group=1');
+		await expect(count(page)).toHaveText('');
+		await settled(page);
+		const toolbar = page.getByTestId('results-toolbar');
+		const controls = toolbar.locator('.tb-controls');
+		const before = await controls.boundingBox();
+		const sort = await page.getByLabel('Sort').boundingBox();
+		release();
+		await expect(count(page)).toHaveText(/^150,000 groups · 199,999 torrents/);
+		await settled(page);
+		expect(await controls.boundingBox()).toEqual(before);
+		expect(await page.getByLabel('Sort').boundingBox()).toEqual(sort);
+		expect((await toolbar.boundingBox())?.height).toBe(sort?.height);
+	});
+}
+
+// Below 43rem of toolbar (a 1,368 px window with the drawer open), Select and Save are in More,
+// where they work as on a phone.
+test('below 43rem of toolbar, Select and Save are in More', async ({ page, go, mock }) => {
+	await page.setViewportSize({ width: 1368, height: 900 });
+	server(mock, () => body(hits(3), GROUPS));
+	await go('/search?q=lantern&group=1');
+	await expect(row(page, 1)).toBeVisible();
+	await row(page, 2).click();
+	await expect(page.getByTestId('drawer')).toBeVisible();
+	await settled(page);
+	const toolbar = page.getByTestId('results-toolbar');
+	expect((await toolbar.boundingBox())!.width).toBeLessThan(43 * 16);
+	await expect(page.getByTestId('select-mode')).toBeHidden();
+	for (const name of ['Sort', 'View'])
+		await expect(page.getByRole('combobox', { name, exact: true })).toBeVisible();
+	await toolbar.getByRole('button', { name: 'More' }).click();
+	const pop = toolbar.locator('.tb-pop');
+	await expect(pop).toBeVisible();
+	await expect(pop.getByRole('button', { name: 'Save search' })).toBeVisible();
+	const select = pop.getByRole('button', { name: 'Select', exact: true });
+	await expect(select).toHaveAttribute('aria-pressed', 'false');
+	await select.click();
+	await expect(pop).toBeHidden();
+	await expect(page.getByTestId('select-mode')).toHaveAttribute('aria-pressed', 'true');
+	await expectNoA11yViolations(page);
+});
+
+test('below 49rem of toolbar Sort and View keep their names, without visible labels', async ({
 	page,
 	go,
 	mock

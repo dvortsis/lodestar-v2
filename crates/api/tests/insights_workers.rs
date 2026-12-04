@@ -163,13 +163,7 @@ struct Fleet(Vec<Worker>);
 
 impl WorkersApi for Fleet {
     fn list(&self) -> BoxFuture<'_, Result<WorkerList, WorkersError>> {
-        Box::pin(async move {
-            Ok(WorkerList {
-                allowed: true,
-                start_failure: None,
-                workers: self.0.clone(),
-            })
-        })
+        Box::pin(async move { Ok(WorkerList::new(true, None, self.0.clone())) })
     }
     fn create_token(&self, _: String) -> BoxFuture<'_, Result<NewToken, WorkersError>> {
         Box::pin(async { Err(WorkersError::Off) })

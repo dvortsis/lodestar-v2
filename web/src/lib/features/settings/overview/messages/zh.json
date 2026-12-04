@@ -25,6 +25,8 @@
 	"settings_overview_retry_reload": "重新加载",
 	"settings_overview_changed_unavailable": "无法加载已更改的设置。",
 	"settings_overview_workers_start_failing": "工作节点暂时无法启动：{reason}。{when}重试。",
+	"settings_overview_workers_offline": "离线的工作节点：{count} 个。",
+	"settings_overview_workers_skewed": "时钟偏差超过一分钟的工作节点：{count} 个。",
 	"settings_overview_workers_soon": "稍后",
 	"settings_overview_workers_reason_port_in_use": "另一个程序正在使用集群端口。请关闭该程序，或在 config.toml 的 [cluster] 中设置其他端口",
 	"settings_overview_workers_reason_address": "集群地址不属于这台电脑。请在 config.toml 的 [cluster] 中设置其他地址",

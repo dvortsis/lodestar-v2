@@ -41,8 +41,8 @@ These refine §1.7.2; the runner flags them to the owner.
 
 | Budget | Before | Measured | New limit | What grew |
 |---|---|---|---|---|
-| Settings section (own JS + CSS) | 33.19 KB | 33.47 KB | 33.5 KB | The VPN interface's set note (en and zh). |
+| Settings section (own JS + CSS) | 33.23 KB | 33.54 KB | 33.57 KB | The VPN interface's set note (en and zh). |
 | Settings messages (on demand) | 5.3 KB | 5.56 KB | 5.6 KB | The same set note. |
-| Settings CompanionsScreen (first view) | 33.16 KB | 33.38 KB | 33.4 KB | The row's three sentences (en and zh) and their lookup. |
+| Settings CompanionsScreen (first view) | 33.24 KB | 33.47 KB | 33.5 KB | The row's three sentences (en and zh) and their lookup. |
 
-The runner flags these to the owner.
+The "Before" figures are `main` after WK-16, which raised two of these by its own registry entry while this PR was open. The runner approved 33.5 and 33.4 KB on the earlier base; the same growth on the new one puts them at measured plus about 30 B, the runner's rule. The runner flags these to the owner.

@@ -657,11 +657,11 @@ impl Workers {
 
     async fn list_now(&self) -> Result<WorkerList, WorkersError> {
         let Some(server) = self.follow() else {
-            return Ok(WorkerList {
-                allowed: false,
-                start_failure: self.cluster.start_failure(),
-                workers: Vec::new(),
-            });
+            return Ok(WorkerList::new(
+                false,
+                self.cluster.start_failure(),
+                Vec::new(),
+            ));
         };
         let workers = self
             .known(&server)
@@ -669,11 +669,11 @@ impl Workers {
             .iter()
             .map(|(w, k)| self.dto(*w, k))
             .collect();
-        Ok(WorkerList {
-            allowed: self.cluster.allowed(),
-            start_failure: self.cluster.start_failure(),
+        Ok(WorkerList::new(
+            self.cluster.allowed(),
+            self.cluster.start_failure(),
             workers,
-        })
+        ))
     }
 
     async fn token_now(&self, name: String) -> Result<NewToken, WorkersError> {
@@ -1024,17 +1024,17 @@ impl Workers {
         } else {
             None
         };
-        Ok(WorkerPurgePreview {
-            id: w.0,
+        Ok(WorkerPurgePreview::new(
+            w.0,
             name,
             revokes,
-            stored: PurgeTorrents {
+            PurgeTorrents {
                 torrents: stored.torrents,
                 with_claims: stored.with_claims,
             },
-            upgraded: stored.upgraded,
+            stored.upgraded,
             unattributed,
-        })
+        ))
     }
 
     /// Starts (or starts over) a purge: the worker is refused for good,
@@ -1498,14 +1498,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let c = coordinator(dir.path(), false).await;
         let list = c.workers.list().await.unwrap();
-        assert_eq!(
-            list,
-            WorkerList {
-                allowed: false,
-                start_failure: None,
-                workers: vec![]
-            }
-        );
+        assert_eq!(list, WorkerList::new(false, None, vec![]));
         assert_eq!(
             c.workers.create_token("w1".into()).await.unwrap_err(),
             WorkersError::Off
