@@ -4693,7 +4693,7 @@ pass:"S3CRET"#,
 
         #[test]
         fn scrubbing_never_panics_on_url_tokens(
-            text in "(://|\\[|\\]|::|@|/|\\?|#|é|ü|a|0|magnet:|path: \"|fragment: Some\\(\"|\"| ){0,60}",
+            text in "(://|\\[|\\]|::|@|/|\\?|#|é|ü|a|0|magnet:|magnet%3A|magnet%253A|path: \"|fragment: Some\\(\"|\"| ){0,60}",
         ) {
             let _ = scrub_text(&text);
             let _ = scrub(&text, Form::Absolute);
