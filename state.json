@@ -11357,7 +11357,7 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-04T19:34Z",
+    "updated": "2026-12-04T20:35Z",
     "items": [
       {
         "slot": 1,
@@ -11391,7 +11391,7 @@
         "slice": "X-crfix-companions",
         "role": "build",
         "agent": "claude",
-        "doing": "X-crfix-companions part 1 of 3: building, mutation checks",
+        "doing": "#1286 X-crfix-companions part 1: review FIX (2 blocking, 2 important), fix round",
         "since": "2026-12-04T17:12Z",
         "session": "session_01MMjhnCoxXpUzgMYt83PFGb"
       },
@@ -11400,17 +11400,17 @@
         "slice": "X-crfix-search-api",
         "role": "build",
         "agent": "claude",
-        "doing": "#1285 merged; X-crfix-search-api step 0",
+        "doing": "X-crfix-search-api building (A/B/C rulings given)",
         "since": "2026-12-04T19:34Z",
         "session": "session_01MMjhnB4pgtQfq5LQe99uYg"
       },
       {
         "slot": 6,
-        "slice": "X-adultctx-fix",
+        "slice": "X-filter03-leftovers-3",
         "role": "build",
         "agent": "claude",
-        "doing": "#1281 delta review FIX (2 blocking, detail held): fix round 3",
-        "since": "2026-12-04T16:21Z",
+        "doing": "#1281 merged; X-filter03-leftovers-3 step 0 (read-only)",
+        "since": "2026-12-04T20:35Z",
         "session": "session_01MMjhnA2w4ZrSCeCropX8fJ"
       }
     ],
