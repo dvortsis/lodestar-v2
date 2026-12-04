@@ -306,7 +306,7 @@ Day folder: `<round>/<attempt>/day<1|2>`. A repeated day gets a new folder `day<
    3. Save no other settings.
    4. Write the claim time (UTC) in the run record.
 9. **During the day:** touch nothing. Write a host-activity note for any event, in each running arm's evidence folder (`python3 docs/soak/tools/linux/collect.py note --root <day dir>/<arm> --category <category>`). Don't read rates.
-10. **After the watch ends:** leak tests after, every arm, `--phase after`. Then rewrite the archive with them in it. It also saves each arm's gluetun log for the day as `<arm>/gluetun.log`, with addresses and keys removed (X-cr-round1-spec-fixes):
+10. **After the watch ends:** leak tests after, every arm, `--phase after`. Then rewrite the archive with them in it. The watch's archive already saved each arm's gluetun log for the day as `<arm>/gluetun.log`, with addresses and keys removed (X-cr-round1-spec-fixes). Each leak test recreates its arm's gluetun, so this rewrite keeps those saved logs and their hashes and never reads the new containers (X-cr-round1-day1-fixes); an arm whose log the watch couldn't save gets a note, not an empty log. Run:
 
     ```bash
     $C archive $D
