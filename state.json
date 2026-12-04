@@ -3754,6 +3754,11 @@
       "state": "merged",
       "pr": 1257,
       "merge": "1dc6a512ab918cd8723c4ff18fa3f4b1171b90ed"
+    },
+    "X-shell-home-help-link": {
+      "state": "parked",
+      "pr": 1225,
+      "note": "parked at 2a0cf66f; relaunch a finish session after #1221 merges (handover comment on the PR)"
     }
   },
   "heartbeat_trigger": "trig_01U8KNWyDovQ9omwvZi8cuLW",
@@ -11243,7 +11248,7 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-04T03:34Z",
+    "updated": "2026-12-04T03:36Z",
     "items": [
       {
         "slot": 1,
@@ -11274,12 +11279,12 @@
       },
       {
         "slot": 4,
-        "slice": "X-shell-home-help-link",
+        "slice": "X-crfix-settings-logging",
         "role": "build",
         "agent": "claude",
-        "doing": "#1225 waits on #1221",
-        "session": "session_01MMjhn8w737F6WE9haPfdYk",
-        "since": "2026-11-29T22:05:08Z"
+        "doing": "step 0 plan (LOGSET-01 load change, LOGSET-02 prune)",
+        "since": "2026-12-04T03:36Z",
+        "session": "session_01MMjhnCoxXpUzgMYt83PFGb"
       },
       {
         "slot": 5,
