@@ -28,7 +28,12 @@ fuzz_target!(|data: &[u8]| {
             assert!(m <= max && m == n, "took {m} of {max}");
             assert_eq!(to_vec(&v), to_vec(&b));
         }
-        (Ok((_, n)), Err(e)) => assert!(e.kind == ErrorKind::MemoryLimit && n > max),
+        // Past the budget in slots, or with an unsorted dict's duplicate-key
+        // scratch (a key slot per input pair, at most 8 bytes an input
+        // byte) on top.
+        (Ok((_, n)), Err(e)) => {
+            assert!(e.kind == ErrorKind::MemoryLimit && n + data.len() * 8 > max)
+        }
         (Err(_), _) => {}
     }
 });
