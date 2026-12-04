@@ -420,7 +420,8 @@ fn migrates_a_v4_database_with_data() {
         store
             .connection()
             .execute_batch(
-                "DROP TRIGGER paired_tombstoned; DROP TRIGGER paired_quarantined;
+                "DROP TABLE cs_sig_hashes; ALTER TABLE quarantine DROP COLUMN sig;
+                 DROP TRIGGER paired_tombstoned; DROP TRIGGER paired_quarantined;
                  DROP TRIGGER paired_floored; DROP TABLE swarm_pairs; DROP TABLE floor_lists_delta;
                  DROP TABLE list_pending; DROP TABLE torrent_worker; DROP TABLE unverified_counts;
                  DROP TRIGGER unverified_tombstoned; DROP TRIGGER unverified_quarantined;
