@@ -51,6 +51,11 @@ impl Default for LiveConfig {
     }
 }
 
+/// The purge pass, which rewrites segments without their deleted
+/// documents ([`crate::Indexer::purge_deleted_if_due`]), runs at most this
+/// often, after a commit. The first commit after a start runs it.
+pub const PURGE_EVERY: Duration = Duration::from_secs(3600);
+
 /// An error waits at least the poll interval before the indexer retries,
 /// doubling up to this.
 const MAX_BACKOFF: Duration = Duration::from_secs(30);
@@ -428,6 +433,8 @@ fn commit(
             "test: failed after the commit",
         ));
     }
+    // Scheduled in the background: the commit doesn't wait for it.
+    indexer.purge_deleted_if_due(PURGE_EVERY);
     let Pending {
         added,
         adult,
