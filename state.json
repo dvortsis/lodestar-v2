@@ -11357,7 +11357,7 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-04T17:18Z",
+    "updated": "2026-12-04T17:47Z",
     "items": [
       {
         "slot": 1,
@@ -11382,7 +11382,7 @@
         "slice": "X-crfix-update",
         "role": "build",
         "agent": "claude",
-        "doing": "UPDATE-03, UPDATE-04 and UPDATE-06 fixes (important, updater): step 0 on a draft PR",
+        "doing": "#1280 step 0 go (17:47Z): building UPDATE-03/04/06",
         "session": "session_01MMjhn8X1DEaR2Tmzu2bqJn",
         "since": "2026-12-04T16:31Z"
       },
@@ -11400,7 +11400,7 @@
         "slice": "X-sec-cr-dht",
         "role": "build",
         "agent": "claude",
-        "doing": "#1278 open: round-2 fixes local, checks before one push",
+        "doing": "#1278 round 2 pushed, CI running",
         "since": "2026-12-04T14:14Z",
         "session": "session_01MMjhnB4pgtQfq5LQe99uYg"
       },
