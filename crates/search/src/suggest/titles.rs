@@ -971,6 +971,10 @@ pub struct Titles {
     state: Mutex<State>,
     /// Signalled when a build ends ([`Titles::close`] waits on it).
     idle: Condvar,
+    /// Set by [`Titles::close`]; a builder waiting out its interval
+    /// waits on it, so a close ends that wait at once. Shared with the
+    /// builder, which holds the titles only weakly while it waits.
+    wake: Arc<Wake>,
     /// Where its sets are built ([`TITLES_DIR`] beside a directory
     /// index); `None` builds them in memory (a RAM index).
     dir: Option<PathBuf>,
@@ -983,6 +987,38 @@ pub struct Titles {
     hold: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
     #[cfg(test)]
     held: std::sync::atomic::AtomicBool,
+    /// Tests only: holds the builder after a build ends, before it waits
+    /// out its interval, until a message (or the sender's drop), and says
+    /// when it's held there.
+    #[cfg(test)]
+    hold_after: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
+    #[cfg(test)]
+    held_after: std::sync::atomic::AtomicBool,
+}
+
+/// [`Titles::close`]'s flag for a builder waiting out its interval. The
+/// flag lives under the mutex the condvar waits on, so a close can't
+/// land between the builder's check and its wait unseen.
+#[derive(Default)]
+struct Wake {
+    closed: Mutex<bool>,
+    cv: Condvar,
+}
+
+impl Wake {
+    fn close(&self) {
+        *self.closed.lock().unwrap_or_else(PoisonError::into_inner) = true;
+        self.cv.notify_all();
+    }
+
+    /// Waits `pause`, or less once closed; spurious wake-ups wait on.
+    fn pause(&self, pause: Duration) {
+        let closed = self.closed.lock().unwrap_or_else(PoisonError::into_inner);
+        let _ = self
+            .cv
+            .wait_timeout_while(closed, pause, |closed| !*closed)
+            .unwrap_or_else(PoisonError::into_inner);
+    }
 }
 
 struct State {
@@ -1018,6 +1054,7 @@ impl Default for Titles {
                 interval: MIN_INTERVAL,
             }),
             idle: Condvar::new(),
+            wake: Arc::default(),
             dir: None,
             #[cfg(test)]
             failures: AtomicU64::new(0),
@@ -1025,6 +1062,10 @@ impl Default for Titles {
             hold: Mutex::new(None),
             #[cfg(test)]
             held: std::sync::atomic::AtomicBool::new(false),
+            #[cfg(test)]
+            hold_after: Mutex::new(None),
+            #[cfg(test)]
+            held_after: std::sync::atomic::AtomicBool::new(false),
         }
     }
 }
@@ -1119,10 +1160,10 @@ impl Titles {
     /// index's folder (X-bench-scratch-race): none starts again, and this
     /// waits up to `timeout` for one under way, which may still be
     /// writing in [`TITLES_DIR`]. Returns whether none is under way. A
-    /// builder waiting out its interval writes nothing more and exits
-    /// when it wakes. Once none is under way, the current set is let go
-    /// here, so its file goes now (unless a lookup still holds the set)
-    /// rather than whenever the last holder of these titles drops them,
+    /// builder waiting out its interval is woken and exits at once,
+    /// writing nothing more. Once none is under way, the current set is
+    /// let go here, so its file goes now (unless a lookup still holds the
+    /// set) rather than whenever the last holder of these titles drops them,
     /// which may be the builder's thread. The server doesn't call this:
     /// its builds end with the process, and the next start sweeps what
     /// they left.
@@ -1130,6 +1171,7 @@ impl Titles {
         let mut s = self.lock();
         s.closed = true;
         s.source = None;
+        self.wake.close();
         let (s, _) = self
             .idle
             .wait_timeout_while(s, timeout, |s| s.building)
@@ -1189,6 +1231,20 @@ impl Titles {
         }
     }
 
+    /// Tests only: holds a builder whose build has ended, before it
+    /// waits out its interval, while a hold is set.
+    #[cfg(test)]
+    fn wait_after_build(&self) {
+        let hold = self
+            .hold_after
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(rx) = hold.as_ref() {
+            self.held_after.store(true, Ordering::SeqCst);
+            let _ = rx.recv();
+        }
+    }
+
     fn kick(self: &Arc<Self>) {
         {
             let mut s = self.lock();
@@ -1198,9 +1254,10 @@ impl Titles {
             s.running = true;
         }
         let weak = Arc::downgrade(self);
+        let wake = Arc::clone(&self.wake);
         let spawned = std::thread::Builder::new()
             .name("titles".into())
-            .spawn(move || builder(weak));
+            .spawn(move || builder(weak, &wake));
         if spawned.is_err() {
             self.lock().running = false;
         }
@@ -1220,8 +1277,9 @@ fn builder_config() -> StoreConfig {
 
 /// The builder thread: builds while there are commits it hasn't seen,
 /// waiting out the interval after each build, and exits when there are
-/// none (or the index is gone).
-fn builder(titles: Weak<Titles>) {
+/// none, the index is gone, or it's closed ([`Titles::close`] ends the
+/// wait at once).
+fn builder(titles: Weak<Titles>, wake: &Wake) {
     // A panic mid-build mustn't leave the set marked as building forever,
     // so no later commit could start one.
     struct Reset<'a>(&'a Weak<Titles>);
@@ -1285,9 +1343,12 @@ fn builder(titles: Weak<Titles>) {
         }
         t.lock().building = false;
         t.idle.notify_all();
-        drop(t);
         // Rebuilds take at most a tenth of the time.
-        std::thread::sleep(interval.max(started.elapsed() * 10));
+        let pause = interval.max(started.elapsed() * 10);
+        #[cfg(test)]
+        t.wait_after_build();
+        drop(t);
+        wake.pause(pause);
     }
 }
 
@@ -2235,6 +2296,90 @@ mod tests {
         );
         // Nothing is building, so `close` returns at once.
         assert!(t.close(Duration::ZERO));
+    }
+
+    /// X-flake-suggest-close: a builder waiting out its interval after a
+    /// build exits as soon as the titles are closed, however long the
+    /// interval.
+    #[test]
+    fn close_ends_a_builders_wait_at_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("s.db");
+        let mut store = Store::open(&db, StoreConfig::default()).unwrap();
+        fill(&mut store, &["Alpha.2001.1080p.mkv"]);
+        let t = Arc::new(Titles::at(dir.path().join(TITLES_DIR)));
+        t.set_interval(Duration::from_secs(3600));
+        t.follow(db);
+        wait_for("the first build", || t.current().is_some());
+        wait_for("the build to end", || !t.lock().building);
+        assert!(t.is_running(), "the builder waits out its hour");
+        assert!(t.close(Duration::from_secs(10)));
+        wait_for("the builder to stop", || !t.is_running());
+    }
+
+    /// X-flake-suggest-close: a close that lands after a build ends but
+    /// before the builder starts its wait still ends that wait at once.
+    #[test]
+    fn a_close_before_the_wait_begins_is_not_lost() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("s.db");
+        let mut store = Store::open(&db, StoreConfig::default()).unwrap();
+        fill(&mut store, &["Alpha.2001.1080p.mkv"]);
+        let t = Arc::new(Titles::at(dir.path().join(TITLES_DIR)));
+        t.set_interval(Duration::from_secs(3600));
+        let (release, rx) = std::sync::mpsc::channel();
+        *t.hold_after.lock().unwrap() = Some(rx);
+        t.follow(db);
+        wait_for(
+            "the build to end and the builder to stop short of its wait",
+            || t.held_after.load(Ordering::SeqCst),
+        );
+        assert!(t.close(Duration::from_secs(10)), "no build is under way");
+        release.send(()).unwrap();
+        wait_for("the builder to stop", || !t.is_running());
+    }
+
+    /// `Wake::pause` waits its full time through spurious wake-ups, and
+    /// no longer once closed, whether closed before or during the wait.
+    #[test]
+    fn a_pause_waits_out_wake_ups_until_closed() {
+        let pause = Duration::from_millis(200);
+        let w = Arc::new(Wake::default());
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let noise = {
+            let (w, stop) = (Arc::clone(&w), Arc::clone(&stop));
+            std::thread::spawn(move || {
+                while !stop.load(Ordering::SeqCst) {
+                    w.cv.notify_all();
+                    std::thread::yield_now();
+                }
+            })
+        };
+        let start = Instant::now();
+        w.pause(pause);
+        assert!(
+            start.elapsed() >= pause,
+            "woken early: {:?}",
+            start.elapsed()
+        );
+        stop.store(true, Ordering::SeqCst);
+        noise.join().unwrap();
+        // Closed during the wait: it ends well before the hour.
+        let waiting = {
+            let w = Arc::clone(&w);
+            std::thread::spawn(move || {
+                let start = Instant::now();
+                w.pause(Duration::from_secs(3600));
+                start.elapsed()
+            })
+        };
+        w.close();
+        let waited = waiting.join().unwrap();
+        assert!(waited < Duration::from_secs(10), "waited {waited:?}");
+        // Closed before: it returns at once.
+        let start = Instant::now();
+        w.pause(Duration::from_secs(3600));
+        assert!(start.elapsed() < Duration::from_secs(10));
     }
 
     #[test]
