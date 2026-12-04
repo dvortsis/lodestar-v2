@@ -81,6 +81,8 @@ test.describe('keyboard: Settings → Overview', () => {
 							next_retry_at: Math.floor(Date.now() / 1000) + 150
 						}
 					: null,
+				offline: 0,
+				skewed: 0,
 				workers: []
 			}
 		}));
@@ -89,8 +91,10 @@ test.describe('keyboard: Settings → Overview', () => {
 		await expect(row).toHaveText(
 			/^Workers can't start yet: another program is using the cluster port\. Close that program, or set another port under \[cluster\] in config\.toml\. Trying again in \d+ minutes?\.$/
 		);
-		// The fix is in config.toml, and there's no Workers screen yet: no link.
-		await expect(page.getByTestId('attention-list').getByRole('link')).toHaveCount(0);
+		// The fix is in config.toml; the row links to the Workers screen, which says it too (WK-16).
+		const links = page.getByTestId('attention-list').getByRole('link');
+		await expect(links).toHaveCount(1);
+		await expect(links).toHaveAttribute('href', /\/settings\/workers$/);
 		await expectNoA11yViolations(page);
 		// Recovered: the next load has no row.
 		failing = false;

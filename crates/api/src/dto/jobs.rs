@@ -171,7 +171,24 @@ pub struct WorkerPurgeJob {
     pub torrents_deleted: u64,
     /// Remote torrents no worker is recorded for, deleted.
     pub unattributed_deleted: u64,
+    /// `torrents_deleted` and `unattributed_deleted` together: every
+    /// torrent the purge deleted.
+    pub torrents_deleted_total: u64,
     pub worker: u32,
+}
+
+impl WorkerPurgeJob {
+    /// Counts torrents its records stored, deleted, into the total too.
+    pub fn add_deleted(&mut self, n: u64) {
+        self.torrents_deleted = self.torrents_deleted.saturating_add(n);
+        self.torrents_deleted_total = self.torrents_deleted_total.saturating_add(n);
+    }
+
+    /// Counts unattributed torrents, deleted, into the total too.
+    pub fn add_unattributed_deleted(&mut self, n: u64) {
+        self.unattributed_deleted = self.unattributed_deleted.saturating_add(n);
+        self.torrents_deleted_total = self.torrents_deleted_total.saturating_add(n);
+    }
 }
 
 /// `POST /sources/{id}/purge`.

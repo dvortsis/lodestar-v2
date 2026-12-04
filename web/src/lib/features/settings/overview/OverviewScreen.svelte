@@ -197,6 +197,10 @@
 				return m.settings_overview_errors({ count: formatCount(a.count ?? 0) });
 			case 'workers_start_failing':
 				return a.startFailure ? startFailing(a.startFailure) : '';
+			case 'workers_offline':
+				return m.settings_overview_workers_offline({ count: formatCount(a.count ?? 0) });
+			case 'workers_skewed':
+				return m.settings_overview_workers_skewed({ count: formatCount(a.count ?? 0) });
 			case 'rebuilding':
 				return m.settings_overview_rebuilding();
 		}

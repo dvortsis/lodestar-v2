@@ -146,15 +146,22 @@ describe('needsAttention', () => {
 		const workers = (start_failure: StartFailure | null, allowed = false): Workers => ({
 			allowed,
 			start_failure,
+			offline: 0,
+			skewed: 0,
 			workers: []
 		});
 
-		it('shows a warning with no link while the port is being tried again', () => {
+		it('shows a warning linking to Workers while the port is being tried again', () => {
 			const rows = needsAttention(system(), undefined, undefined, workers(failure));
 			expect(rows).toEqual([
-				{ kind: 'workers_start_failing', severity: 'warning', startFailure: failure }
+				{
+					kind: 'workers_start_failing',
+					severity: 'warning',
+					screen: 'workers',
+					startFailure: failure
+				}
 			]);
-			expect(rows[0]!.screen).toBeUndefined();
+			expect(rows[0]!.href).toBeUndefined();
 		});
 
 		it('links to the logs when the fix is not in config.toml', () => {
@@ -169,6 +176,38 @@ describe('needsAttention', () => {
 					needsAttention(system(), undefined, undefined, workers(own))[0]!.href
 				).toBeUndefined();
 			}
+		});
+
+		const worker = (
+			id: number,
+			status: Workers['workers'][number]['status'],
+			clock_skewed = false
+		): Workers['workers'][number] => ({ id, status, clock_skewed }) as Workers['workers'][number];
+
+		it("shows the server's offline and clock-off counts, linking to Workers", () => {
+			// The counts are the server's, not the list's: the rows never count workers themselves.
+			const list: Workers = {
+				allowed: true,
+				start_failure: null,
+				offline: 2,
+				skewed: 1,
+				workers: [worker(1, 'online')]
+			};
+			expect(needsAttention(system(), undefined, undefined, list)).toEqual([
+				{ kind: 'workers_offline', severity: 'warning', screen: 'workers', count: 2 },
+				{ kind: 'workers_skewed', severity: 'warning', screen: 'workers', count: 1 }
+			]);
+		});
+
+		it('says nothing about offline workers while workers are off', () => {
+			const list: Workers = {
+				allowed: false,
+				start_failure: null,
+				offline: 1,
+				skewed: 0,
+				workers: [worker(1, 'offline')]
+			};
+			expect(needsAttention(system(), undefined, undefined, list)).toEqual([]);
 		});
 
 		it('goes away once the port opens', () => {
