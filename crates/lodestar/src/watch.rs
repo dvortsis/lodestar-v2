@@ -46,12 +46,28 @@
 //!   or swapped for a junction while it runs (rv-765 I2).
 //! - **No file name in any log line or status**, only counts and causes:
 //!   names in a user's folder are often torrent titles.
+//! - **Lodestar removes its own copies of a torrent it doesn't keep.** A
+//!   file refused or held at intake, or whose torrent a hold already
+//!   covers, is deleted, not kept in `failed/` or `added/`. Each file
+//!   moved to `added/` is recorded in an index in the data directory
+//!   ([`index`]); a copy whose torrent a hold later covers is deleted from
+//!   `added/`: on each poll after the store removed something, a bounded
+//!   share of the index on every other poll, and all of it once the watch
+//!   starts. Only a regular file with the size and identity recorded is
+//!   deleted, through the subfolder's own handle; anything else in its
+//!   place is left alone, and its entry dropped. A file in `added/` that
+//!   isn't in the index yet (moved there by an earlier build) is read once,
+//!   as intake reads a file, and recorded. Files an earlier build kept in
+//!   `failed/` as refused or held are deleted when the watch starts.
 
 use std::collections::{HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
+
+#[path = "watch_index.rs"]
+mod index;
 
 use lodestar_log::{Count, log_event};
 use lodestar_pipeline::local_torrent::{Closed, MAX_BYTES, Outcome, Uploads};
@@ -103,6 +119,18 @@ const MAX_SUFFIX: u32 = 1000;
 
 pub const ADDED: &str = "added";
 pub const FAILED: &str = "failed";
+/// Index entries checked against the holds on a poll when the store has
+/// removed nothing since the last (a §2.26 number): a full index of
+/// [`index::MAX_ENTRIES`] is checked through about every 65 minutes.
+pub const CHECK_SLICE: usize = if cfg!(test) { 2 } else { 256 };
+/// Index entries checked on a poll after the store removed something (a
+/// §2.26 number): an index of up to this many is checked whole, within
+/// one poll of a removal.
+pub const CHANGED_SLICE: usize = if cfg!(test) { 64 } else { 4_096 };
+/// Hashes asked about per store read.
+const HOLDS_BATCH: usize = 512;
+/// Files in `added/` not in the index yet, read and recorded per poll.
+const RECORD_PER_POLL: usize = 32;
 
 lodestar_log::catalogue! {
     "lodestar-watch";
@@ -156,6 +184,16 @@ lodestar_log::catalogue! {
         level: Warn,
         message: "Couldn't move a file out of the watch folder; it won't be read again",
         fields: { stuck: Label },
+    }
+    /// One poll deleted files from the watch folder whose torrent Lodestar
+    /// doesn't keep (`removed`), and how many it couldn't delete yet
+    /// (`errors`, tried again later). Counts only.
+    WATCH_REMOVED {
+        id: "watch.removed",
+        component: Sources,
+        level: Info,
+        message: "Removed copies of torrents Lodestar doesn't keep from the watch folder",
+        fields: { removed: Label, errors: Label },
     }
 }
 
@@ -234,9 +272,88 @@ impl Sink for Uploads {
     }
 }
 
+/// What the store holds, as the watch asks it. Called on the blocking
+/// pool.
+pub trait Holds: Send + Sync + std::fmt::Debug {
+    /// Per hash, whether a hold covers it; `None` when the store can't be
+    /// read now.
+    fn held(&self, hashes: &[[u8; 20]]) -> Option<Vec<bool>>;
+    /// Whether the store may have removed something since the last call.
+    fn changed(&self) -> bool;
+}
+
+/// [`Holds`] read from the store through a read-only connection of the
+/// watch's own, opened on first use.
+pub struct StoreHolds {
+    db: PathBuf,
+    config: lodestar_store::StoreConfig,
+    store: std::sync::Mutex<Option<(lodestar_store::Store, i64)>>,
+}
+
+impl std::fmt::Debug for StoreHolds {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("StoreHolds")
+    }
+}
+
+impl StoreHolds {
+    pub fn new(db: PathBuf, config: lodestar_store::StoreConfig) -> StoreHolds {
+        StoreHolds {
+            db,
+            config,
+            store: std::sync::Mutex::new(None),
+        }
+    }
+
+    fn with<T>(&self, f: impl FnOnce(&lodestar_store::Store, &mut i64) -> Option<T>) -> Option<T> {
+        let mut guard = self.store.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.is_none() {
+            let s = lodestar_store::Store::open_reader(&self.db, self.config.clone()).ok()?;
+            *guard = Some((s, 0));
+        }
+        let (s, seq) = guard.as_mut()?;
+        f(s, seq)
+    }
+}
+
+/// Rows of the store's removal log read per call of [`Holds::changed`],
+/// at most, in pages of this.
+const LOG_PAGE: usize = 4_096;
+const LOG_PAGES: usize = 16;
+
+impl Holds for StoreHolds {
+    fn held(&self, hashes: &[[u8; 20]]) -> Option<Vec<bool>> {
+        self.with(|s, _| s.held_any(hashes).ok())
+    }
+
+    fn changed(&self) -> bool {
+        self.with(|s, seq| {
+            let mut moved = false;
+            for _ in 0..LOG_PAGES {
+                let rows = s.reindex_after(*seq, LOG_PAGE).ok()?;
+                let Some(&(last, _)) = rows.last() else { break };
+                *seq = last;
+                moved = true;
+                if rows.len() < LOG_PAGE {
+                    break;
+                }
+            }
+            Some(moved)
+        })
+        // A store that can't be read: checked as if it changed, so
+        // nothing waits on the log.
+        .unwrap_or(true)
+    }
+}
+
 /// What one poll did.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Polled {
+    /// Files deleted because Lodestar doesn't keep their torrent: refused
+    /// or held at intake, or copies in `added/` a hold now covers.
+    pub removed: u64,
+    /// Of those, how many couldn't be deleted yet (tried again later).
+    pub remove_errors: u64,
     pub added: u64,
     pub failed: u64,
     /// Of `failed`, files whose judging panicked (`failed/<stem>.failed`):
@@ -272,6 +389,8 @@ struct Stuck {
     /// Its shape when it was taken; `None` for a link.
     shape: Option<Shape>,
     cause: Option<Cause>,
+    /// Its torrent's info hash, where it was accepted.
+    hash: Option<[u8; 20]>,
 }
 
 /// A file read as malformed and not failed yet: read again once it has
@@ -321,6 +440,21 @@ pub struct Watcher {
     /// Files read as malformed and held for one more read, by name. At
     /// most [`MAX_HELD`]; in memory only, so a restart judges them afresh.
     held: HashMap<OsString, Held>,
+    /// What the store holds; `None` keeps no index (tests of intake).
+    holds: Option<std::sync::Arc<dyn Holds>>,
+    /// The index of the watch's copies in `added/`, read on the first
+    /// poll.
+    index: Option<index::Index>,
+    /// The whole index was checked since the watch started.
+    checked: bool,
+    /// `failed/` was cleared of files an earlier build kept as refused or
+    /// held.
+    cleared: bool,
+    /// Files in `added/` that couldn't be read and recorded, by name: not
+    /// read again. At most [`MAX_STUCK`].
+    unread: HashSet<OsString>,
+    /// Every file in `added/` was found in the index, or couldn't be read.
+    recorded: bool,
     /// How far tests have moved [`Watcher::now`] forward.
     #[cfg(test)]
     skew: Duration,
@@ -340,9 +474,22 @@ impl Watcher {
             halted: false,
             left: HashSet::new(),
             held: HashMap::new(),
+            holds: None,
+            index: None,
+            checked: false,
+            cleared: false,
+            unread: HashSet::new(),
+            recorded: false,
             #[cfg(test)]
             skew: Duration::ZERO,
         })
+    }
+
+    /// This watcher, asking `holds` what the store holds and keeping the
+    /// index of its copies.
+    pub fn with_holds(mut self, holds: std::sync::Arc<dyn Holds>) -> Watcher {
+        self.holds = Some(holds);
+        self
     }
 
     /// Why the folder can't be watched now, if it can't. (The watch
@@ -362,6 +509,11 @@ impl Watcher {
             self.halted = before.halted;
             self.left = before.left;
             self.held = before.held;
+            self.index = before.index;
+            self.checked = before.checked;
+            self.cleared = before.cleared;
+            self.unread = before.unread;
+            self.recorded = before.recorded;
             #[cfg(test)]
             {
                 self.skew = before.skew;
@@ -409,6 +561,7 @@ impl Watcher {
             self.left.retain(|n| listed.contains(n));
             self.held.retain(|n, _| listed.contains(n));
         }
+        self.keep_copies(&folder, &mut out).await;
         let mut seen = HashMap::new();
         let mut submitted = 0;
         // Names an eviction dealt with this poll: what's there now is
@@ -507,7 +660,13 @@ impl Watcher {
                     break;
                 }
             };
+            let hash = match outcome {
+                Outcome::Accepted { key, .. } => Some(key.0),
+                _ => None,
+            };
             let cause = match outcome {
+                // A torrent a hold already covers is never kept here.
+                Outcome::Accepted { .. } if self.covered(hash).await => Some(Cause::Held),
                 Outcome::Accepted { .. } => None,
                 Outcome::Malformed => Some(Cause::Malformed),
                 Outcome::Refused => Some(Cause::Refused),
@@ -532,7 +691,7 @@ impl Watcher {
                     }
                 }
             }
-            self.finish(&folder, &name, Some(shape), cause, &mut out)
+            self.finish_with(&folder, &name, Some(shape), cause, hash, &mut out)
                 .await;
         }
         // What a stop left unvisited keeps its last shape, so it's not
@@ -541,6 +700,15 @@ impl Watcher {
             seen.extend(self.seen.remove_entry(&name));
         }
         self.seen = seen;
+        if let Some(mut idx) = self.index.take_if(|i| i.dirty) {
+            self.index = Some(
+                blocking(move || {
+                    let _ = idx.save();
+                    idx
+                })
+                .await,
+            );
+        }
         if self.halted {
             out.problem = Some(Problem::TooManyStuck);
         }
@@ -637,7 +805,7 @@ impl Watcher {
             self.stuck.remove(name);
             return false;
         }
-        match self.put_away(folder, name, stuck.cause).await {
+        match self.put_away(folder, name, stuck.cause, stuck.hash).await {
             Ok(()) => {
                 self.stuck.remove(name);
             }
@@ -650,36 +818,243 @@ impl Watcher {
         true
     }
 
-    /// Moves a taken file to `added/` (or deletes it, in delete mode) or
-    /// to `failed/` with its cause in its name.
+    /// Moves a taken file to `added/` (or deletes it, in delete mode, or
+    /// when the index is full) or to `failed/` with its cause in its name,
+    /// and deletes one refused or held. A file moved to `added/` is
+    /// recorded in the index under `hash`.
     async fn put_away(
-        &self,
+        &mut self,
         folder: &std::sync::Arc<Folder>,
         name: &OsStr,
         cause: Option<Cause>,
+        hash: Option<[u8; 20]>,
     ) -> Result<(), MoveError> {
-        let delete = cause.is_none() && self.after == After::Delete;
+        let full = self.index.as_ref().is_some_and(index::Index::full);
+        let delete = matches!(cause, Some(Cause::Refused | Cause::Held))
+            || (cause.is_none() && (self.after == After::Delete || full));
         let f = folder.clone();
         let n = name.to_os_string();
-        blocking(move || {
+        let moved = blocking(move || {
             if delete {
-                f.remove(&n)
+                f.remove(&n).map(|()| None)
             } else {
-                f.move_out(&n, cause)
+                f.move_out(&n, cause).map(|target| {
+                    cause.is_none().then(|| {
+                        let ident = f.ident_in(ADDED, &target);
+                        (target, ident)
+                    })
+                })
             }
         })
-        .await
+        .await?;
+        if let (Some((name, Some((ident, _)))), Some(hash), Some(idx)) =
+            (moved, hash, self.index.as_mut())
+        {
+            idx.add(index::Copy { hash, name, ident });
+        }
+        Ok(())
     }
 
-    /// Puts a taken file away and counts it. One that can't be moved or
-    /// deleted is remembered, never read again, and reported once; when
-    /// [`MAX_STUCK`] are, the watch holds.
+    /// Whether a hold covers `hash` now. A store that can't be read
+    /// answers no: the copy is recorded, and checked again later.
+    async fn covered(&self, hash: Option<[u8; 20]>) -> bool {
+        let (Some(h), Some(holds)) = (hash, self.holds.clone()) else {
+            return false;
+        };
+        blocking(move || holds.held(&[h]))
+            .await
+            .is_some_and(|v| v.first() == Some(&true))
+    }
+
+    /// Removes the watch's own copies of torrents a hold covers: reads
+    /// the index on the first poll, clears `failed/` of what an earlier
+    /// build kept as refused or held, records the files in `added/` the
+    /// index doesn't have yet, then checks index entries against the holds
+    /// (all of them once the watch starts, then [`CHANGED_SLICE`] after the
+    /// store removed something and [`CHECK_SLICE`] otherwise, in turn) and
+    /// deletes each covered copy that's still the file recorded. An entry
+    /// whose file is gone or isn't the one recorded is dropped. A delete
+    /// that fails keeps its entry for a later poll.
+    async fn keep_copies(&mut self, folder: &std::sync::Arc<Folder>, out: &mut Polled) {
+        let Some(holds) = self.holds.clone() else {
+            return;
+        };
+        let mut idx = match self.index.take() {
+            Some(i) => i,
+            None => {
+                let (data, path) = (self.data_dir.clone(), self.folder.clone());
+                blocking(move || index::Index::load(&data, &path)).await
+            }
+        };
+        if !self.cleared {
+            let f = folder.clone();
+            let (removed, errors, whole) = blocking(move || f.clear_failed()).await;
+            out.removed += removed;
+            out.remove_errors += errors;
+            self.cleared = whole && errors == 0;
+        }
+        if !self.recorded && !idx.full() {
+            idx = self.record(folder, idx).await;
+        }
+        let n = idx.entries.len();
+        let budget = if !self.checked {
+            n
+        } else if blocking({
+            let h = holds.clone();
+            move || h.changed()
+        })
+        .await
+        {
+            CHANGED_SLICE
+        } else {
+            CHECK_SLICE
+        };
+        let picked: Vec<usize> = (0..budget.min(n)).map(|k| (idx.next + k) % n).collect();
+        let copies: Vec<index::Copy> = picked.iter().map(|&i| idx.entries[i].clone()).collect();
+        let f = folder.clone();
+        let checked = blocking(move || {
+            let hashes: Vec<[u8; 20]> = copies.iter().map(|c| c.hash).collect();
+            let mut held = Vec::with_capacity(hashes.len());
+            for chunk in hashes.chunks(HOLDS_BATCH) {
+                held.extend(holds.held(chunk)?);
+            }
+            Some(
+                copies
+                    .into_iter()
+                    .zip(held)
+                    .map(|(c, held)| {
+                        let r = if held {
+                            f.remove_copy(ADDED, &c.name, c.ident)
+                        } else if f.ident_in(ADDED, &c.name).map(|(i, _)| i) == Some(c.ident) {
+                            Removal::Kept
+                        } else {
+                            Removal::Other
+                        };
+                        (c.name, r)
+                    })
+                    .collect::<Vec<_>>(),
+            )
+        })
+        .await;
+        if let Some(checked) = checked {
+            if n > 0 {
+                idx.next = (idx.next + picked.len()) % n;
+            }
+            self.checked = true;
+            let mut dropped: HashSet<OsString> = HashSet::new();
+            for (name, r) in checked {
+                match r {
+                    Removal::Kept => {}
+                    Removal::Removed => {
+                        out.removed += 1;
+                        dropped.insert(name);
+                    }
+                    Removal::Gone | Removal::Other => {
+                        dropped.insert(name);
+                    }
+                    Removal::Failed => out.remove_errors += 1,
+                }
+            }
+            if !dropped.is_empty() {
+                idx.entries.retain(|e| !dropped.contains(&e.name));
+                idx.next = if idx.entries.is_empty() {
+                    0
+                } else {
+                    idx.next % idx.entries.len()
+                };
+                idx.dirty = true;
+            }
+        }
+        // A write that fails leaves it changed, to be written next poll.
+        self.index = Some(
+            blocking(move || {
+                let _ = idx.save();
+                idx
+            })
+            .await,
+        );
+    }
+
+    /// Reads and records up to [`RECORD_PER_POLL`] files in `added/` the
+    /// index doesn't have, as intake reads a file (never following a
+    /// link, one link to it, within the size cap). One that can't be read
+    /// is remembered and not read again. Once a whole listing shows none
+    /// left, nothing more is listed.
+    async fn record(
+        &mut self,
+        folder: &std::sync::Arc<Folder>,
+        mut idx: index::Index,
+    ) -> index::Index {
+        let f = folder.clone();
+        let Some((names, whole)) = blocking(move || f.list_in(ADDED)).await else {
+            return idx;
+        };
+        let todo: Vec<OsString> = names
+            .into_iter()
+            .filter(|n| !idx.has(n) && !self.unread.contains(n))
+            .collect();
+        if todo.is_empty() {
+            self.recorded = whole;
+            return idx;
+        }
+        let batch: Vec<OsString> = todo.into_iter().take(RECORD_PER_POLL).collect();
+        let f = folder.clone();
+        let read = blocking(move || {
+            batch
+                .into_iter()
+                .map(|n| {
+                    let copy = f.read_in(ADDED, &n).and_then(|(body, ident)| {
+                        let local = lodestar_pipeline::local_torrent::read(&body).ok()?;
+                        Some((local.key.0, ident))
+                    });
+                    (n, copy)
+                })
+                .collect::<Vec<_>>()
+        })
+        .await;
+        for (name, copy) in read {
+            match copy {
+                Some((hash, ident)) => {
+                    if !idx.add(index::Copy { hash, name, ident }) {
+                        break;
+                    }
+                }
+                None if self.unread.len() < MAX_STUCK => {
+                    self.unread.insert(name);
+                }
+                // Too many unreadable: the rest is never recorded.
+                None => {
+                    self.recorded = true;
+                    break;
+                }
+            }
+        }
+        idx
+    }
+
+    /// [`Watcher::finish_with`] for a file whose torrent isn't known.
     async fn finish(
         &mut self,
         folder: &std::sync::Arc<Folder>,
         name: &OsStr,
         shape: Option<Shape>,
         cause: Option<Cause>,
+        out: &mut Polled,
+    ) {
+        self.finish_with(folder, name, shape, cause, None, out)
+            .await;
+    }
+
+    /// Puts a taken file away and counts it. One that can't be moved or
+    /// deleted is remembered, never read again, and reported once; when
+    /// [`MAX_STUCK`] are, the watch holds.
+    async fn finish_with(
+        &mut self,
+        folder: &std::sync::Arc<Folder>,
+        name: &OsStr,
+        shape: Option<Shape>,
+        cause: Option<Cause>,
+        hash: Option<[u8; 20]>,
         out: &mut Polled,
     ) {
         self.held.remove(name);
@@ -689,10 +1064,14 @@ impl Watcher {
                 out.failed += 1;
                 out.errors += 1;
             }
+            Some(Cause::Refused | Cause::Held) => out.removed += 1,
             Some(_) => out.failed += 1,
         }
-        let moved = self.put_away(folder, name, cause).await;
-        self.after_move(name, shape, cause, moved, out);
+        let moved = self.put_away(folder, name, cause, hash).await;
+        if moved.is_err() && matches!(cause, Some(Cause::Refused | Cause::Held)) {
+            out.remove_errors += 1;
+        }
+        self.after_move(name, shape, cause, hash, moved, out);
     }
 
     /// Fails the oldest pending file to make room in a full held set,
@@ -711,12 +1090,12 @@ impl Watcher {
             return;
         }
         let cause = Some(Cause::Malformed);
-        let moved = self.put_away(folder, name, cause).await;
+        let moved = self.put_away(folder, name, cause, None).await;
         if !matches!(moved, Err(MoveError::Gone)) {
             out.failed += 1;
             out.pending_full += 1;
         }
-        self.after_move(name, Some(shape), cause, moved, out);
+        self.after_move(name, Some(shape), cause, None, moved, out);
     }
 
     /// What a move's result leaves to remember: a file that couldn't be
@@ -727,6 +1106,7 @@ impl Watcher {
         name: &OsStr,
         shape: Option<Shape>,
         cause: Option<Cause>,
+        hash: Option<[u8; 20]>,
         moved: Result<(), MoveError>,
         out: &mut Polled,
     ) {
@@ -735,11 +1115,11 @@ impl Watcher {
             // Checked again next poll; the file stays where it is, and the
             // poll stops (rv-765 B2).
             Err(MoveError::Subfolder(p)) => {
-                self.remember(name, Stuck { shape, cause });
+                self.remember(name, Stuck { shape, cause, hash });
                 out.problem = Some(p);
             }
             Err(MoveError::Io) => {
-                if self.remember(name, Stuck { shape, cause }) {
+                if self.remember(name, Stuck { shape, cause, hash }) {
                     log_event!(WATCH_STUCK, stuck = Count(self.stuck.len() as u64));
                 }
             }
@@ -849,6 +1229,44 @@ enum MoveError {
     /// A link entry that isn't moved (Windows): left where it is.
     #[cfg_attr(not(windows), allow(dead_code))]
     Left,
+}
+
+/// A modification time in nanoseconds since 1970, as an index records
+/// it; 0 where there's none.
+fn nanos(t: Option<SystemTime>) -> u64 {
+    t.and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_nanos() as u64)
+}
+
+/// What became of one of the watch's own copies.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Removal {
+    /// Still there, and not covered: kept.
+    Kept,
+    Removed,
+    /// Nothing there by that name any more.
+    Gone,
+    /// Something else there now: left alone.
+    Other,
+    /// Couldn't be deleted now.
+    Failed,
+}
+
+/// A name an earlier build gave a refused or held file in `failed/`:
+/// `<stem>.refused.torrent` or `<stem>.held.torrent`, numbered or not.
+fn kept_by_earlier_build(name: &OsStr) -> bool {
+    if !is_torrent_name(name) {
+        return false;
+    }
+    let b = name.as_encoded_bytes();
+    let mut stem = &b[..b.len() - ".torrent".len()];
+    if let Some(dash) = stem.iter().rposition(|&c| c == b'-') {
+        let digits = &stem[dash + 1..];
+        if !digits.is_empty() && digits.iter().all(u8::is_ascii_digit) {
+            stem = &stem[..dash];
+        }
+    }
+    stem.ends_with(b".refused") || stem.ends_with(b".held")
 }
 
 /// Points in [`Folder::open_with`] between a check and the next step.
@@ -1203,7 +1621,7 @@ impl Folder {
 
     /// Moves `name` into `added/` (no cause) or `failed/`, never over a
     /// file already there.
-    fn move_out(&self, name: &OsStr, cause: Option<Cause>) -> Result<(), MoveError> {
+    fn move_out(&self, name: &OsStr, cause: Option<Cause>) -> Result<OsString, MoveError> {
         let sub = if cause.is_some() { FAILED } else { ADDED };
         // By path on Windows: never in a folder other than the held one.
         // The file stays, and the poll stops.
@@ -1223,7 +1641,7 @@ impl Folder {
         for n in 0..MAX_SUFFIX {
             let target = target_name(name, cause, n);
             match self.rename_no_replace(name, sub, &target) {
-                Ok(()) => return Ok(()),
+                Ok(()) => return Ok(target),
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
                 // Gone only if the file itself is: a missing `added/` or
                 // `failed/` leaves it stuck, never read again.
@@ -1328,6 +1746,223 @@ impl Folder {
             std::io::ErrorKind::NotFound if self.absent(name) => MoveError::Gone,
             _ => MoveError::Io,
         })
+    }
+
+    /// `sub` (`added/` or `failed/`), opened without following it.
+    #[cfg(unix)]
+    fn sub_fd(&self, sub: &str) -> Option<rustix::fd::OwnedFd> {
+        use rustix::fs::{Mode, OFlags};
+        rustix::fs::openat(
+            &self.fd,
+            sub,
+            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::empty(),
+        )
+        .ok()
+    }
+
+    /// What's at `name` in `sub`, read without following it: a regular
+    /// file's size and identity, and whether it's its only link (always on
+    /// Windows, which has no link count on stable Rust).
+    #[cfg(unix)]
+    fn ident_in(&self, sub: &str, name: &OsStr) -> Option<(index::Ident, bool)> {
+        use rustix::fs::{AtFlags, FileType};
+        let dir = self.sub_fd(sub)?;
+        let st = rustix::fs::statat(&dir, name, AtFlags::SYMLINK_NOFOLLOW).ok()?;
+        (FileType::from_raw_mode(st.st_mode) == FileType::RegularFile).then_some((
+            index::Ident {
+                size: st.st_size as u64,
+                id: st.st_ino as u64,
+                time: (st.st_mtime as u64)
+                    .wrapping_mul(1_000_000_000)
+                    .wrapping_add(st.st_mtime_nsec as u64),
+            },
+            st.st_nlink == 1,
+        ))
+    }
+
+    #[cfg(not(unix))]
+    fn ident_in(&self, sub: &str, name: &OsStr) -> Option<(index::Ident, bool)> {
+        #[cfg(windows)]
+        if !self.still_here() {
+            return None;
+        }
+        let meta = std::fs::symlink_metadata(self.path.join(sub).join(name)).ok()?;
+        if is_link(&meta) || !meta.is_file() {
+            return None;
+        }
+        Some((
+            index::Ident {
+                size: meta.len(),
+                id: 0,
+                time: nanos(meta.modified().ok()),
+            },
+            true,
+        ))
+    }
+
+    /// Deletes `name` from `sub` if it's still the file recorded: a
+    /// regular file, its only link, of the size and identity recorded.
+    /// Anything else there is left alone.
+    fn remove_copy(&self, sub: &str, name: &OsStr, ident: index::Ident) -> Removal {
+        match self.ident_in(sub, name) {
+            Some((now, true)) if now == ident => {}
+            Some(_) => return Removal::Other,
+            None if self.absent_in(sub, name) => return Removal::Gone,
+            None => return Removal::Other,
+        }
+        #[cfg(unix)]
+        let done = match self.sub_fd(sub) {
+            Some(dir) => rustix::fs::unlinkat(&dir, name, rustix::fs::AtFlags::empty())
+                .map_err(std::io::Error::from),
+            None => return Removal::Failed,
+        };
+        #[cfg(not(unix))]
+        let done = std::fs::remove_file(self.path.join(sub).join(name));
+        match done {
+            Ok(()) => Removal::Removed,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Removal::Gone,
+            Err(_) => Removal::Failed,
+        }
+    }
+
+    /// Whether nothing is in `sub` by `name`, read without following it.
+    fn absent_in(&self, sub: &str, name: &OsStr) -> bool {
+        #[cfg(unix)]
+        let found = match self.sub_fd(sub) {
+            Some(dir) => rustix::fs::statat(&dir, name, rustix::fs::AtFlags::SYMLINK_NOFOLLOW)
+                .map(drop)
+                .map_err(std::io::Error::from),
+            None => return false,
+        };
+        #[cfg(not(unix))]
+        let found = std::fs::symlink_metadata(self.path.join(sub).join(name)).map(drop);
+        found.is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+    }
+
+    /// The `.torrent` names in `sub`, with whether the listing is whole,
+    /// within the same bounds as the folder's own ([`Folder::list`]).
+    fn list_in(&self, sub: &str) -> Option<(Vec<OsString>, bool)> {
+        let mut names = Vec::new();
+        let mut whole = true;
+        #[cfg(unix)]
+        let dir = self.sub_fd(sub)?;
+        #[cfg(unix)]
+        let entries = rustix::fs::Dir::read_from(&dir)
+            .ok()?
+            .map(|e| {
+                use std::os::unix::ffi::OsStrExt;
+                e.map(|e| OsStr::from_bytes(e.file_name().to_bytes()).to_os_string())
+            })
+            .filter(|e| !e.as_ref().is_ok_and(|n| n == "." || n == ".."));
+        #[cfg(not(unix))]
+        let entries = std::fs::read_dir(self.path.join(sub))
+            .ok()?
+            .map(|e| e.map(|e| e.file_name()));
+        for (read, entry) in entries.enumerate() {
+            if read == MAX_LIST || names.len() == MAX_SCAN {
+                whole = false;
+                break;
+            }
+            let Ok(name) = entry else {
+                whole = false;
+                continue;
+            };
+            if is_torrent_name(&name) {
+                names.push(name);
+            }
+        }
+        #[cfg(windows)]
+        if !self.still_here() {
+            return None;
+        }
+        Some((names, whole))
+    }
+
+    /// Reads `name` in `sub` as a file is read at intake: opened without
+    /// following it, a regular file with one link (Unix), within the cap.
+    /// With its size and identity.
+    fn read_in(&self, sub: &str, name: &OsStr) -> Option<(Vec<u8>, index::Ident)> {
+        #[cfg(unix)]
+        let file = {
+            use rustix::fs::{Mode, OFlags};
+            let dir = self.sub_fd(sub)?;
+            std::fs::File::from(
+                rustix::fs::openat(
+                    &dir,
+                    name,
+                    OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+                    Mode::empty(),
+                )
+                .ok()?,
+            )
+        };
+        #[cfg(windows)]
+        let file = {
+            use std::os::windows::fs::OpenOptionsExt;
+            const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+            if !self.still_here() {
+                return None;
+            }
+            std::fs::OpenOptions::new()
+                .read(true)
+                .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+                .open(self.path.join(sub).join(name))
+                .ok()?
+        };
+        let meta = file.metadata().ok()?;
+        #[cfg(windows)]
+        if is_link(&meta) {
+            return None;
+        }
+        if !meta.is_file() || meta.len() > MAX_BYTES as u64 {
+            return None;
+        }
+        #[cfg(unix)]
+        let ident = {
+            use std::os::unix::fs::MetadataExt;
+            if meta.nlink() != 1 {
+                return None;
+            }
+            index::Ident {
+                size: meta.len(),
+                id: meta.ino(),
+                time: nanos(meta.modified().ok()),
+            }
+        };
+        #[cfg(not(unix))]
+        let ident = index::Ident {
+            size: meta.len(),
+            id: 0,
+            time: nanos(meta.modified().ok()),
+        };
+        let mut body = Vec::with_capacity(meta.len() as usize);
+        file.take(MAX_BYTES as u64 + 1)
+            .read_to_end(&mut body)
+            .ok()?;
+        (body.len() <= MAX_BYTES).then_some((body, ident))
+    }
+
+    /// Deletes from `failed/` the files an earlier build kept there as
+    /// refused or held (by the cause in their name), each a regular file
+    /// with one link. How many went, how many couldn't, and whether the
+    /// listing was whole.
+    fn clear_failed(&self) -> (u64, u64, bool) {
+        let Some((names, whole)) = self.list_in(FAILED) else {
+            return (0, 0, false);
+        };
+        let (mut removed, mut errors) = (0, 0);
+        for name in names.iter().filter(|n| kept_by_earlier_build(n)) {
+            let Some((ident, true)) = self.ident_in(FAILED, name) else {
+                continue;
+            };
+            match self.remove_copy(FAILED, name, ident) {
+                Removal::Removed => removed += 1,
+                Removal::Failed => errors += 1,
+                _ => {}
+            }
+        }
+        (removed, errors, whole)
     }
 
     /// Whether nothing is in the folder by `name`, read without following
@@ -1500,11 +2135,14 @@ pub fn follow(
     mut rx: watch::Receiver<Watch>,
     data_dir: PathBuf,
     uploads: Uploads,
+    holds: std::sync::Arc<dyn Holds>,
 ) -> JoinHandle<()> {
     let first = rx.borrow_and_update().clone();
     tokio::spawn(async move {
         let mut shown = None;
-        let mut watcher = apply(&first, &data_dir, None, &mut shown).await;
+        let mut watcher = apply(&first, &data_dir, None, &mut shown)
+            .await
+            .map(|w| w.with_holds(holds.clone()));
         let mut tick = tokio::time::interval(POLL_EVERY);
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
@@ -1514,7 +2152,9 @@ pub fn follow(
                         return;
                     }
                     let now = rx.borrow_and_update().clone();
-                    watcher = apply(&now, &data_dir, watcher.take(), &mut shown).await;
+                    watcher = apply(&now, &data_dir, watcher.take(), &mut shown)
+                        .await
+                        .map(|w| w.with_holds(holds.clone()));
                 }
                 _ = tick.tick() => {
                     let Some(w) = watcher.as_mut() else { continue };
@@ -1526,6 +2166,13 @@ pub fn follow(
                             failed = Count(polled.failed),
                             errors = Count(polled.errors),
                             pending_full = Count(polled.pending_full)
+                        );
+                    }
+                    if polled.removed + polled.remove_errors > 0 {
+                        log_event!(
+                            WATCH_REMOVED,
+                            removed = Count(polled.removed),
+                            errors = Count(polled.remove_errors)
                         );
                     }
                     show(polled.problem, &mut shown);
@@ -1606,8 +2253,14 @@ mod tests {
             } else if has(b"CLOSED") {
                 return Err(Closed);
             } else {
+                // `KEY` and a byte: that byte, twenty times, is its hash.
+                let k = body
+                    .windows(3)
+                    .position(|w| w == b"KEY")
+                    .and_then(|i| body.get(i + 3).copied())
+                    .unwrap_or(1);
                 Outcome::Accepted {
-                    key: lodestar_metainfo::InfoHash([1; 20]),
+                    key: lodestar_metainfo::InfoHash([k; 20]),
                     private: false,
                 }
             };
@@ -1618,6 +2271,42 @@ mod tests {
 
     fn calls(f: &Fake) -> usize {
         f.calls.load(Ordering::SeqCst)
+    }
+
+    /// Stands in for the store's holds: the hashes held, and whether one
+    /// was added since the watch last asked.
+    #[derive(Debug, Default)]
+    struct Holding {
+        held: Mutex<HashSet<[u8; 20]>>,
+        changed: std::sync::atomic::AtomicBool,
+        /// Moves nothing on a new hold: only the bounded check finds it.
+        quiet: std::sync::atomic::AtomicBool,
+    }
+
+    impl Holding {
+        fn hold(&self, k: u8) {
+            self.held.lock().unwrap().insert([k; 20]);
+            if !self.quiet.load(Ordering::SeqCst) {
+                self.changed.store(true, Ordering::SeqCst);
+            }
+        }
+    }
+
+    impl Holds for Holding {
+        fn held(&self, hashes: &[[u8; 20]]) -> Option<Vec<bool>> {
+            let held = self.held.lock().unwrap();
+            Some(hashes.iter().map(|h| held.contains(h)).collect())
+        }
+        fn changed(&self) -> bool {
+            self.changed.swap(false, Ordering::SeqCst)
+        }
+    }
+
+    /// A file body the fake pipeline accepts under hash `[k; 20]`.
+    fn keyed(k: u8) -> Vec<u8> {
+        let mut b = b"fine KEY".to_vec();
+        b.push(k);
+        b
     }
 
     struct T {
@@ -1644,6 +2333,9 @@ mod tests {
                 after,
             };
             Watcher::new(&w, self.data.path()).unwrap()
+        }
+        fn holding(&self, holds: &std::sync::Arc<Holding>) -> Watcher {
+            self.watcher(After::Move).with_holds(holds.clone())
         }
         fn names(&self, sub: &str) -> Vec<String> {
             let mut v: Vec<String> = std::fs::read_dir(self.dir().join(sub))
@@ -1704,8 +2396,10 @@ mod tests {
         assert_eq!(calls(&f), 1);
     }
 
+    /// A refused or held file is deleted; every other outcome goes to
+    /// `failed/` with its cause.
     #[tokio::test]
-    async fn every_other_outcome_goes_to_failed_with_its_cause() {
+    async fn refused_and_held_files_go_and_others_go_to_failed() {
         let t = T::new();
         t.put("a.torrent", b"MALF");
         t.put("b.torrent", b"HELD");
@@ -1715,21 +2409,16 @@ mod tests {
         let f = Fake::default();
         let mut w = t.watcher(After::Move);
         let p = settle(&mut w, &f).await;
-        assert_eq!((p.added, p.failed, p.errors, p.rechecking), (1, 3, 1, 1));
+        assert_eq!(
+            (p.added, p.failed, p.errors, p.rechecking, p.removed),
+            (1, 1, 1, 1, 2)
+        );
         // Malformed is held; unchanged for MALFORMED_SPAN, it's failed.
         assert_eq!(t.top(), ["a.torrent"]);
         age(&mut w);
         let p = w.poll(&f).await;
         assert_eq!((p.added, p.failed, p.rechecking), (0, 1, 0));
-        assert_eq!(
-            t.names(FAILED),
-            [
-                "a.malformed.torrent",
-                "b.held.torrent",
-                "c.refused.torrent",
-                "d.failed.torrent"
-            ]
-        );
+        assert_eq!(t.names(FAILED), ["a.malformed.torrent", "d.failed.torrent"]);
         // rv-753 N3: the file after the panicking one was still taken.
         assert_eq!(t.names(ADDED), ["e.torrent"]);
     }
@@ -1931,7 +2620,7 @@ mod tests {
         for i in 1..=MAX_HELD {
             t.put(&format!("m{i}.torrent"), b"MALF");
         }
-        t.put("z.torrent", b"FLOOR");
+        t.put("z.torrent", b"PANIC");
         let p = settle(&mut w, &f).await;
         assert_eq!(
             (p.rechecking, p.failed, p.pending_full),
@@ -1941,7 +2630,7 @@ mod tests {
         assert!(!w.held.contains_key(OsStr::new("m0.torrent")));
         assert_eq!(
             t.names(FAILED),
-            ["m0.malformed.torrent", "z.refused.torrent"]
+            ["m0.malformed.torrent", "z.failed.torrent"]
         );
         age(&mut w);
         let p = w.poll(&f).await;
@@ -2688,7 +3377,7 @@ mod tests {
             crate::test_log::install();
             let t = T::new();
             let long = |i: usize| format!("{}{i}.torrent", "q".repeat(240));
-            t.put(&long(0), b"FLOOR");
+            t.put(&long(0), b"PANIC");
             let f = Fake::default();
             let mut w = t.watcher(After::Move);
             let p = settle(&mut w, &f).await;
@@ -2699,7 +3388,7 @@ mod tests {
             assert_eq!(calls(&f), 1, "never read again");
             // Fill the set: the watch stops.
             for i in 1..MAX_STUCK {
-                t.put(&long(i), b"FLOOR");
+                t.put(&long(i), b"PANIC");
             }
             w.poll(&f).await;
             let p = w.poll(&f).await;
@@ -2739,7 +3428,7 @@ mod tests {
             let t = T::new();
             let outside = tempfile::tempdir().unwrap();
             for i in 0..MAX_STUCK * 3 {
-                t.put(&format!("m{i:02}.torrent"), b"FLOOR");
+                t.put(&format!("m{i:02}.torrent"), b"PANIC");
             }
             let s = Swapper {
                 inner: Fake::default(),
@@ -2775,7 +3464,7 @@ mod tests {
         async fn a_stuck_file_removed_by_hand_is_forgotten() {
             let t = T::new();
             let long = format!("{}.torrent", "r".repeat(244));
-            t.put(&long, b"FLOOR");
+            t.put(&long, b"PANIC");
             let f = Fake::default();
             let mut w = t.watcher(After::Move);
             settle(&mut w, &f).await;
@@ -2953,6 +3642,319 @@ mod tests {
             drop(held);
             w.poll(&f).await;
             assert_eq!(t.names(ADDED), ["a.torrent"]);
+        }
+    }
+
+    /// The index entries' names, sorted.
+    fn indexed(w: &Watcher) -> Vec<String> {
+        let mut v: Vec<String> = w
+            .index
+            .as_ref()
+            .map(|i| {
+                i.entries
+                    .iter()
+                    .map(|e| e.name.to_string_lossy().into_owned())
+                    .collect()
+            })
+            .unwrap_or_default();
+        v.sort();
+        v
+    }
+
+    /// Each copy whose torrent a hold covers goes from `added/` within one
+    /// poll of the hold; every other copy stays, and stays in the index.
+    #[test]
+    fn copies_of_held_torrents_go_and_the_rest_stay() {
+        use proptest::prelude::*;
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        proptest!(ProptestConfig::with_cases(24), |(
+            n in 1u8..7,
+            held in prop::collection::vec(any::<bool>(), 7),
+        )| {
+            rt.block_on(async {
+                let t = T::new();
+                for k in 0..n {
+                    t.put(&format!("f{k}.torrent"), &keyed(10 + k));
+                }
+                let f = Fake::default();
+                let h = std::sync::Arc::new(Holding::default());
+                let mut w = t.holding(&h);
+                settle(&mut w, &f).await;
+                assert_eq!(t.names(ADDED).len(), n as usize);
+                assert_eq!(indexed(&w).len(), n as usize);
+                for k in 0..n {
+                    if held[k as usize] {
+                        h.hold(10 + k);
+                    }
+                }
+                let p = w.poll(&f).await;
+                let want: Vec<String> = (0..n)
+                    .filter(|&k| !held[k as usize])
+                    .map(|k| format!("f{k}.torrent"))
+                    .collect();
+                assert_eq!(t.names(ADDED), want);
+                assert_eq!(indexed(&w), want);
+                assert_eq!(p.removed as usize, n as usize - want.len());
+            });
+        });
+    }
+
+    /// A hold the store's log doesn't show is still found: the bounded
+    /// check goes through the index in turn.
+    #[tokio::test]
+    async fn the_bounded_check_finds_a_hold_in_turn() {
+        let t = T::new();
+        let n = CHECK_SLICE * 3;
+        for k in 0..n as u8 {
+            t.put(&format!("f{k}.torrent"), &keyed(10 + k));
+        }
+        let f = Fake::default();
+        let h = std::sync::Arc::new(Holding::default());
+        h.quiet.store(true, Ordering::SeqCst);
+        let mut w = t.holding(&h);
+        settle(&mut w, &f).await;
+        h.hold(10 + n as u8 - 1);
+        for _ in 0..3 {
+            w.poll(&f).await;
+        }
+        assert_eq!(t.names(ADDED).len(), n - 1);
+        assert!(!t.names(ADDED).contains(&format!("f{}.torrent", n - 1)));
+    }
+
+    /// A torrent a hold already covers when its file is taken is deleted,
+    /// never moved to `added/`.
+    #[tokio::test]
+    async fn a_file_of_a_held_torrent_is_deleted_when_taken() {
+        let t = T::new();
+        t.put("a.torrent", &keyed(5));
+        t.put("b.torrent", &keyed(6));
+        let f = Fake::default();
+        let h = std::sync::Arc::new(Holding::default());
+        h.hold(5);
+        let mut w = t.holding(&h);
+        let p = settle(&mut w, &f).await;
+        assert_eq!((p.added, p.removed), (1, 1));
+        assert_eq!(t.names(ADDED), ["b.torrent"]);
+        assert!(t.top().is_empty() && t.names(FAILED).is_empty());
+    }
+
+    /// Once the watch starts again, every copy in the index is checked:
+    /// a hold made while it was off removes its copy on the first poll.
+    #[tokio::test]
+    async fn a_new_start_checks_every_copy() {
+        let t = T::new();
+        for k in 0..(CHECK_SLICE * 3) as u8 {
+            t.put(&format!("f{k}.torrent"), &keyed(10 + k));
+        }
+        let f = Fake::default();
+        let h = std::sync::Arc::new(Holding::default());
+        let mut w = t.holding(&h);
+        settle(&mut w, &f).await;
+        drop(w);
+        let quiet = std::sync::Arc::new(Holding::default());
+        quiet.quiet.store(true, Ordering::SeqCst);
+        quiet.hold(10 + (CHECK_SLICE * 3) as u8 - 1);
+        let mut again = t.holding(&quiet);
+        let p = again.poll(&f).await;
+        assert_eq!(p.removed, 1);
+        assert_eq!(t.names(ADDED).len(), CHECK_SLICE * 3 - 1);
+    }
+
+    /// The index is written to the data directory, never the folder, and
+    /// read back by the next watcher of the same folder.
+    #[tokio::test]
+    async fn the_index_is_kept_in_the_data_directory() {
+        let t = T::new();
+        t.put("a.torrent", &keyed(7));
+        let f = Fake::default();
+        let h = std::sync::Arc::new(Holding::default());
+        let mut w = t.holding(&h);
+        settle(&mut w, &f).await;
+        assert!(t.data.path().join(index::FILE).is_file());
+        assert!(t.top().is_empty());
+        let again = index::Index::load(t.data.path(), &w.folder);
+        assert_eq!(again.entries.len(), 1);
+        assert_eq!(again.entries[0].hash, [7; 20]);
+    }
+
+    /// Files an earlier build kept in `failed/` as refused or held go when
+    /// the watch starts; nothing else there is touched.
+    #[tokio::test]
+    async fn refused_or_held_files_an_earlier_build_kept_go() {
+        let t = T::new();
+        std::fs::create_dir(t.dir().join(FAILED)).unwrap();
+        for n in [
+            "a.refused.torrent",
+            "b.held-2.torrent",
+            "c.malformed.torrent",
+            "d.failed.torrent",
+            "e.held.torrent.part",
+            "f-held.torrent",
+        ] {
+            std::fs::write(t.dir().join(FAILED).join(n), b"x").unwrap();
+        }
+        let f = Fake::default();
+        let h = std::sync::Arc::new(Holding::default());
+        let mut w = t.holding(&h);
+        let p = w.poll(&f).await;
+        assert_eq!(p.removed, 2);
+        assert_eq!(
+            t.names(FAILED),
+            [
+                "c.malformed.torrent",
+                "d.failed.torrent",
+                "e.held.torrent.part",
+                "f-held.torrent"
+            ]
+        );
+    }
+
+    /// A file in `added/` that the index doesn't have yet is read as
+    /// intake reads it and recorded, so a hold removes it too; one that
+    /// doesn't read stays.
+    #[tokio::test]
+    async fn older_copies_in_added_are_recorded() {
+        let t = T::new();
+        std::fs::create_dir(t.dir().join(ADDED)).unwrap();
+        let body = tiny_torrent("Older");
+        std::fs::write(t.dir().join(ADDED).join("old.torrent"), &body).unwrap();
+        std::fs::write(t.dir().join(ADDED).join("junk.torrent"), b"not one").unwrap();
+        let key = lodestar_pipeline::local_torrent::read(&body).unwrap().key.0;
+        let f = Fake::default();
+        let h = std::sync::Arc::new(Holding::default());
+        let mut w = t.holding(&h);
+        w.poll(&f).await;
+        assert_eq!(indexed(&w), ["old.torrent"]);
+        h.held.lock().unwrap().insert(key);
+        h.changed.store(true, Ordering::SeqCst);
+        let p = w.poll(&f).await;
+        assert_eq!(p.removed, 1);
+        assert_eq!(t.names(ADDED), ["junk.torrent"]);
+    }
+
+    /// A minimal single-file `.torrent` named `name`.
+    fn tiny_torrent(name: &str) -> Vec<u8> {
+        let mut b = format!("d4:infod6:lengthi100e4:name{}:{name}", name.len()).into_bytes();
+        b.extend_from_slice(b"12:piece lengthi16384e6:pieces20:");
+        b.extend_from_slice(&[4; 20]);
+        b.extend_from_slice(b"ee");
+        b
+    }
+
+    /// Only the file recorded is deleted: one replaced since, a link in
+    /// its place, a second link to it, and anything outside the folder are
+    /// left alone, and the entry dropped.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn only_the_recorded_file_is_deleted() {
+        let t = T::new();
+        let outside = tempfile::tempdir().unwrap();
+        let target = outside.path().join("target.torrent");
+        std::fs::write(&target, b"theirs").unwrap();
+        for k in 0..4u8 {
+            t.put(&format!("f{k}.torrent"), &keyed(20 + k));
+        }
+        let f = Fake::default();
+        let h = std::sync::Arc::new(Holding::default());
+        let mut w = t.holding(&h);
+        settle(&mut w, &f).await;
+        let added = t.dir().join(ADDED);
+        // Replaced by another file (a new inode).
+        std::fs::remove_file(added.join("f0.torrent")).unwrap();
+        std::fs::write(added.join("f0.torrent"), keyed(20)).unwrap();
+        // A link in its place, to a file outside the folder.
+        std::fs::remove_file(added.join("f1.torrent")).unwrap();
+        std::os::unix::fs::symlink(&target, added.join("f1.torrent")).unwrap();
+        // A second link to it, outside the folder.
+        std::fs::hard_link(added.join("f2.torrent"), outside.path().join("second")).unwrap();
+        for k in 0..4u8 {
+            h.hold(20 + k);
+        }
+        let p = w.poll(&f).await;
+        assert_eq!(p.removed, 1, "only f3");
+        assert_eq!(t.names(ADDED), ["f0.torrent", "f1.torrent", "f2.torrent"]);
+        assert_eq!(std::fs::read(&target).unwrap(), b"theirs");
+        assert!(outside.path().join("second").is_file());
+        assert!(indexed(&w).is_empty(), "entries dropped");
+    }
+
+    /// Through the store itself: a copy goes within one poll of each kind
+    /// of hold (the floor, a floor-marked list, a tombstone, quarantine),
+    /// and a copy no hold covers stays.
+    #[tokio::test]
+    async fn every_kind_of_hold_in_the_store_removes_its_copy() {
+        use lodestar_store::{
+            Filtered, Held, NewSubscription, Refresh, Store, StoreConfig, WriteBatch,
+        };
+        for kind in ["floor", "list", "tombstone", "quarantine"] {
+            let t = T::new();
+            let db = t.data.path().join("store.db");
+            let mut store = Store::open(&db, StoreConfig::default()).unwrap();
+            t.put("held.torrent", &keyed(30));
+            t.put("kept.torrent", &keyed(31));
+            let f = Fake::default();
+            let holds = std::sync::Arc::new(StoreHolds::new(db.clone(), StoreConfig::default()));
+            let mut w = t.watcher(After::Move).with_holds(holds);
+            settle(&mut w, &f).await;
+            assert_eq!(t.names(ADDED), ["held.torrent", "kept.torrent"], "{kind}");
+            let h = [30u8; 20];
+            match kind {
+                "floor" => store.add_cs_hashes(&[h], 1, 1).unwrap(),
+                "list" => {
+                    let id = store
+                        .add_subscription(&NewSubscription {
+                            url: "https://lists.invalid/floor",
+                            name: "list",
+                            kind: 0,
+                            format: None,
+                            action: 0,
+                            floor: true,
+                            interval_secs: 86_400,
+                        })
+                        .unwrap();
+                    store
+                        .record_refresh(
+                            id,
+                            1,
+                            &Refresh::Updated {
+                                data: &h,
+                                entries: 1,
+                                etag: None,
+                                last_modified: None,
+                            },
+                        )
+                        .unwrap();
+                }
+                "tombstone" => {
+                    store.tombstone_from_worker(&[h], 1, 1).unwrap();
+                }
+                _ => {
+                    let hashes = [h];
+                    let filtered = [Filtered {
+                        hashes: &hashes,
+                        rule: "CS-2a",
+                        action: 3,
+                        held: Some(Held::Quarantine),
+                        sealed: Some(b"x"),
+                        evidence: b"",
+                        at: 1,
+                        expires_at: i64::MAX,
+                        adult_hold: false,
+                    }];
+                    store
+                        .write(&WriteBatch {
+                            filtered: &filtered,
+                            ..WriteBatch::default()
+                        })
+                        .unwrap();
+                }
+            }
+            let p = w.poll(&f).await;
+            assert_eq!(p.removed, 1, "{kind}");
+            assert_eq!(t.names(ADDED), ["kept.torrent"], "{kind}");
         }
     }
 }
