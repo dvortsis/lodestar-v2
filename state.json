@@ -11357,7 +11357,7 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-04T16:21:34Z",
+    "updated": "2026-12-04T16:31:59Z",
     "items": [
       {
         "slot": 1,
@@ -11379,12 +11379,12 @@
       },
       {
         "slot": 3,
-        "slice": "X-shell-home-help-link",
+        "slice": "X-crfix-update",
         "role": "build",
         "agent": "claude",
-        "doing": "#1225 green; ready and fresh review next",
+        "doing": "UPDATE-03, UPDATE-04 and UPDATE-06 fixes (important, updater): step 0 on a draft PR",
         "session": "session_01MMjhn8X1DEaR2Tmzu2bqJn",
-        "since": "2026-12-04T14:20Z"
+        "since": "2026-12-04T16:31Z"
       },
       {
         "slot": 4,
@@ -11400,7 +11400,7 @@
         "slice": "X-sec-cr-dht",
         "role": "build",
         "agent": "claude",
-        "doing": "DHT-05, DHT-09, DHT-10 and S4-09 fix (important, network; detail held): building, 60-min crawler-sim run",
+        "doing": "#1278 open: test-only review fixes",
         "since": "2026-12-04T14:14Z",
         "session": "session_01MMjhnB4pgtQfq5LQe99uYg"
       },
