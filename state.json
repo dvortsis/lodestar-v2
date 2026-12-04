@@ -10884,6 +10884,12 @@
       "pr": 1255,
       "slice": "X-cr-round1-day1-fixes",
       "at": "2026-12-04T01:45Z"
+    },
+    {
+      "pr": 1256,
+      "slice": "X-sec-TV-01-02",
+      "at": "2026-12-04T02:44Z",
+      "sha": "793935b2"
     }
   ],
   "active_sessions": {
@@ -11204,14 +11210,14 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-04T01:49Z",
+    "updated": "2026-12-04T02:47Z",
     "items": [
       {
         "slot": 1,
         "slice": "M8-SEC-4",
         "role": "build",
         "agent": "claude",
-        "doing": "step 0: threat model",
+        "doing": "#1258 report: fix round (body rewrite, labels, lists fuzz run)",
         "since": "2026-12-04T01:49Z",
         "session": "session_01MMjhn91P27TdVjSRBXgCdU"
       },
@@ -11247,18 +11253,18 @@
         "slice": "X-cr-round1-tunnel",
         "role": "build",
         "agent": "claude",
-        "doing": "#1255 merged; adding coordinator and run-sheet lines (Q2 granted)",
+        "doing": "#1257 ready 234ffcfd; runner re-review",
         "since": "2026-12-04T00:35:27Z",
         "session": "session_01MMjhn9qxG31HfP1BLXDa3Y"
       },
       {
         "slot": 6,
-        "slice": "X-sec-TV-01-02",
+        "slice": "X-sec-S4-15-17-18",
         "role": "build",
         "agent": "claude",
-        "doing": "#1256 review back (one body fix + 3 important); one round, then ready",
-        "since": "2026-12-04T00:35:27Z",
-        "session": "session_01MMjhnBkEmufgLmtRJSF9vM"
+        "doing": "step 0: held detail sent",
+        "since": "2026-12-04T02:47Z",
+        "session": "session_01MMjhnA2w4ZrSCeCropX8fJ"
       }
     ],
     "compacted": "2026-11-15T05:18Z: owner asked (via the dashboard session) to reorganize; 26 archived/retired/idle rows dropped, active rows renumbered 1-4 (old 7->1, 15->2, 30->3, 32->4). Cloud-testing and the Fable slot are tracked in `extra`, not here (slices.yaml limits.extra_shared).",
@@ -11429,7 +11435,7 @@
     }
   ],
   "heartbeat": "2026-12-04T00:38:52Z",
-  "updated": "2026-12-04T01:49Z",
+  "updated": "2026-12-04T02:47Z",
   "pause": {
     "active": false,
     "ended": "2026-12-04T00:35:27Z",
