@@ -59,7 +59,7 @@ use crate::synth::{EPOCH, Generator};
 /// The manifest's format. Bump it whenever the data set or the manifest
 /// changes, so `serve --fixture DIR` refuses an old fixture folder (and
 /// asks for it to be deleted) rather than reuse it.
-pub const FORMAT: u32 = 3;
+pub const FORMAT: u32 = 4;
 /// The manifest's file name, beside the database.
 pub const MANIFEST: &str = "fixture.json";
 /// The database's file name (the server's `Config::db_path`).
@@ -543,6 +543,11 @@ pub fn build(dir: &Path, anchor: i64) -> Result<Manifest, Error> {
         events: &insights.events,
         ..WriteBatch::default()
     })?;
+
+    // The filter a server on this directory starts with, and every stored
+    // torrent judged by it as the writer's re-judge judges, keeping the
+    // marks it was written with.
+    judge_as_served(&mut store, clock.first_run, &specs, &ids)?;
 
     // The index (§8), then the hours each id became searchable in.
     let index = SearchIndex::open(&index_dir(&dir.join("index")))?;
@@ -1785,6 +1790,82 @@ fn extension(name: &str) -> Option<String> {
         && (1..=10).contains(&ext.len())
         && ext.chars().all(|c| c.is_ascii_alphanumeric()))
     .then(|| ext.to_ascii_lowercase())
+}
+
+/// The rule that hides the fixture's filter-hidden torrents
+/// ([`flags::HIDDEN`]): their names, and nothing else stored.
+pub const HIDE_RULE: &str = "promo | spam | installer | (fake sample)";
+
+/// Sets up the filter a server on this directory starts with, then has
+/// the writer's re-judge of stored torrents judge every one by it:
+///
+/// - the packs seeded as a fresh store's first start seeds them, with the
+///   `unauthorised-copy` pack then switched off, as an install that was
+///   offered the packs and left that one off has it;
+/// - [`HIDE_RULE`], hiding the torrents the fixture specifies as hidden.
+///
+/// The build fails unless every torrent keeps exactly the flags it was
+/// written with and none is held back: what the fixture marks is what
+/// the filter gives, so a later re-judge (any filter change on the
+/// served directory) changes nothing.
+fn judge_as_served(store: &mut Store, now: i64, specs: &[Spec], ids: &[i64]) -> Result<(), Error> {
+    use lodestar_filter::{Action, Pack, packs::upgrade::ensure_seeded};
+    use lodestar_pipeline::core_rejudge::rejudge_stored;
+    use lodestar_pipeline::enrich::Backfill;
+    use lodestar_pipeline::source_adult::AdultSources;
+
+    let filter = lodestar_pipeline::default_filter();
+    let manifest = filter.current().manifest.clone();
+    ensure_seeded(store, &manifest, now)?;
+    store.set_pack_switch(Pack::UnauthorisedCopy.as_str(), false)?;
+    store.add_rule(HIDE_RULE, Action::Hide.code(), None, None)?;
+    let notes =
+        lodestar_pipeline::load_filter(&filter, &lodestar_pipeline::StoreFilter::read(store)?);
+    if !notes.is_empty() {
+        return Err(format!("the fixture's filter: {}", notes.join("; ")).into());
+    }
+
+    let flags_of = |store: &Store| -> Result<Vec<Option<i64>>, Error> {
+        ids.iter()
+            .map(|&id| Ok(store.torrent_any(id)?.map(|r| r.flags)))
+            .collect()
+    };
+    let before = flags_of(store)?;
+    let ctx = Backfill {
+        filter: Some(&filter),
+        sealer: None,
+        quarantine_secs: 0,
+        adult: AdultSources(0),
+    };
+    loop {
+        let Some(b) = rejudge_stored(store, &filter, 5000, &ctx, &|_, _| {})? else {
+            break;
+        };
+        if b.rejected || b.engine_behind || b.waiting || b.stall.is_some() {
+            return Err(format!("the fixture's re-judge stopped: {b:?}").into());
+        }
+        if b.finished {
+            break;
+        }
+    }
+    let after = flags_of(store)?;
+    let drift: Vec<String> = before
+        .iter()
+        .zip(&after)
+        .enumerate()
+        .filter(|(_, (b, a))| b != a)
+        .map(|(i, (b, a))| format!("{}: flags {b:?} became {a:?}", specs[i].key))
+        .collect();
+    if !drift.is_empty() {
+        let n = drift.len();
+        let shown: Vec<String> = drift.into_iter().take(10).collect();
+        return Err(format!(
+            "{n} torrents judged differently from what the fixture specifies: {}",
+            shown.join("; ")
+        )
+        .into());
+    }
+    Ok(())
 }
 
 /// The `torrents.flags` bits the fixture specifies (and the manifest
@@ -3210,6 +3291,71 @@ mod tests {
         assert_eq!(extension("noext"), None);
         assert_eq!(extension("a.tar-gz"), None);
         assert_eq!(extension("a.b.flac").as_deref(), Some("flac"));
+    }
+
+    /// A server on the fixture: the filter loaded as at its start, then a
+    /// core rule switched off and on again, which has every stored torrent
+    /// judged again. No torrent's flags change, nothing is held back, and
+    /// what's hidden is still only what the fixture hides.
+    #[test]
+    fn a_rule_switched_off_and_on_again_changes_no_torrent() {
+        use lodestar_pipeline::core_rejudge::rejudge_stored;
+        use lodestar_pipeline::enrich::Backfill;
+        use lodestar_pipeline::source_adult::AdultSources;
+
+        let dir = tempfile::tempdir().unwrap();
+        let anchor = anchor(EPOCH + 40 * DAY);
+        let m = build(dir.path(), anchor).unwrap();
+        let mut store = Store::open(dir.path().join(DB), StoreConfig::default()).unwrap();
+        let start = |store: &mut Store| {
+            let filter = lodestar_pipeline::default_filter();
+            let manifest = filter.current().manifest.clone();
+            lodestar_filter::packs::upgrade::ensure_seeded(store, &manifest, anchor).unwrap();
+            let from = lodestar_pipeline::StoreFilter::read(store).unwrap();
+            assert!(lodestar_pipeline::load_filter(&filter, &from).is_empty());
+            filter
+        };
+        start(&mut store);
+        let flags_of = |store: &Store| -> Vec<(i64, i64)> {
+            store
+                .ids_after(0, usize::MAX)
+                .unwrap()
+                .into_iter()
+                .map(|id| (id, store.torrent_any(id).unwrap().expect("stored").flags))
+                .collect()
+        };
+        let before = flags_of(&store);
+        assert_eq!(before.len() as u64, m.counts.total);
+
+        store.set_core_switch("CS-4a", false).unwrap();
+        store.set_core_switch("CS-4a", true).unwrap();
+        let filter = start(&mut store);
+        let ctx = Backfill {
+            filter: Some(&filter),
+            sealer: None,
+            quarantine_secs: 0,
+            adult: AdultSources(0),
+        };
+        let (mut judged, mut finished) = (0, false);
+        while let Some(b) = rejudge_stored(&mut store, &filter, 5000, &ctx, &|_, _| {}).unwrap() {
+            assert!(
+                b.held.is_empty() && !b.rejected && !b.engine_behind,
+                "{b:?}"
+            );
+            judged += b.judged;
+            if b.finished {
+                finished = true;
+                break;
+            }
+        }
+        assert!(finished, "the pass ran to its end");
+        assert_eq!(judged as u64, m.counts.total, "every torrent judged again");
+
+        let after = flags_of(&store);
+        let changed: Vec<_> = before.iter().zip(&after).filter(|(b, a)| b != a).collect();
+        assert!(changed.is_empty(), "{} changed: {changed:?}", changed.len());
+        let hidden = after.iter().filter(|(_, f)| f & flags::HIDDEN != 0).count();
+        assert_eq!(hidden, 5, "only the fixture's own hidden torrents");
     }
 
     #[test]
