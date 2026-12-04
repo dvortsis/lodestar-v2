@@ -29,10 +29,23 @@ impl Default for Limits {
 }
 
 /// Decoder configuration: limits plus strict/lenient mode (see crate docs).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DecodeOptions {
     pub limits: Limits,
     pub strict: bool,
+    /// The most memory the decoded value's slots may take, in bytes: each
+    /// container's slots as allocated, counted as they grow (the decoder
+    /// grows them itself, by doubling). A value can be far larger decoded
+    /// than encoded (a two-byte value takes a whole slot), so a caller
+    /// bounds it by its input ([`DecodeOptions::with_max_bytes`]).
+    /// Unbounded by default.
+    pub max_bytes: usize,
+}
+
+impl Default for DecodeOptions {
+    fn default() -> Self {
+        DecodeOptions::lenient()
+    }
 }
 
 impl DecodeOptions {
@@ -40,6 +53,7 @@ impl DecodeOptions {
         DecodeOptions {
             limits: Limits::DEFAULT,
             strict: false,
+            max_bytes: usize::MAX,
         }
     }
 
@@ -47,11 +61,17 @@ impl DecodeOptions {
         DecodeOptions {
             limits: Limits::DEFAULT,
             strict: true,
+            max_bytes: usize::MAX,
         }
     }
 
     pub const fn with_limits(mut self, limits: Limits) -> Self {
         self.limits = limits;
+        self
+    }
+
+    pub const fn with_max_bytes(mut self, max_bytes: usize) -> Self {
+        self.max_bytes = max_bytes;
         self
     }
 }
@@ -74,6 +94,9 @@ pub enum ErrorKind {
     DuplicateKey,
     DepthLimit,
     ItemLimit,
+    /// The decoded value would take more memory than
+    /// [`DecodeOptions::max_bytes`] allows.
+    MemoryLimit,
     TrailingData,
 }
 
@@ -97,6 +120,7 @@ impl fmt::Display for DecodeError {
             ErrorKind::DuplicateKey => "duplicate dictionary key".to_owned(),
             ErrorKind::DepthLimit => "nesting depth limit exceeded".to_owned(),
             ErrorKind::ItemLimit => "item count limit exceeded".to_owned(),
+            ErrorKind::MemoryLimit => "decoded size limit exceeded".to_owned(),
             ErrorKind::TrailingData => "trailing data after value".to_owned(),
         };
         write!(f, "bencode: {what} at offset {}", self.offset)
@@ -139,6 +163,7 @@ pub fn decode_prefix<'a>(
         pos: 0,
         opts: *opts,
         items: 0,
+        bytes: 0,
     };
     let value = parser.parse()?;
     Ok((value, parser.pos))
@@ -149,6 +174,31 @@ struct Parser<'a> {
     pos: usize,
     opts: DecodeOptions,
     items: usize,
+    /// Slot memory allocated so far ([`DecodeOptions::max_bytes`]). Nothing
+    /// is freed before the parse ends, so this is what's held.
+    bytes: usize,
+}
+
+/// Makes room for one more element in `v`, growing it by doubling (from
+/// one: most containers in metainfo hold one to three values, and a
+/// minimum of four would take up to four times their slots) and charging
+/// the growth to `bytes` first, so a value over `max` fails before its
+/// memory is taken.
+fn room<T>(bytes: &mut usize, max: usize, pos: usize, v: &mut Vec<T>) -> Result<(), DecodeError> {
+    if v.len() < v.capacity() {
+        return Ok(());
+    }
+    let cap = v.capacity();
+    let new_cap = cap.saturating_mul(2).max(1);
+    *bytes = bytes.saturating_add((new_cap - cap).saturating_mul(std::mem::size_of::<T>()));
+    if *bytes > max {
+        return Err(DecodeError {
+            kind: ErrorKind::MemoryLimit,
+            offset: pos,
+        });
+    }
+    v.reserve_exact(new_cap - v.len());
+    Ok(())
 }
 
 enum Frame<'a> {
@@ -233,6 +283,7 @@ impl<'a> Parser<'a> {
                             }
                             let start = self.pos;
                             self.pos += 1;
+                            room(&mut self.bytes, self.opts.max_bytes, start, &mut stack)?;
                             stack.push(if byte == b'l' {
                                 Frame::List {
                                     start,
@@ -254,10 +305,14 @@ impl<'a> Parser<'a> {
             };
             match stack.last_mut() {
                 None => return Ok(completed),
-                Some(Frame::List { items, .. }) => items.push(completed),
+                Some(Frame::List { items, .. }) => {
+                    room(&mut self.bytes, self.opts.max_bytes, self.pos, items)?;
+                    items.push(completed);
+                }
                 Some(Frame::Dict {
                     entries, pending, ..
                 }) => {
+                    room(&mut self.bytes, self.opts.max_bytes, self.pos, entries)?;
                     // A dict frame only expects a value once its key is pending.
                     let key = pending.take().expect("dict value without a pending key");
                     entries.push((key, completed));
