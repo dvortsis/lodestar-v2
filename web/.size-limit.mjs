@@ -1658,7 +1658,11 @@ export default [
 	entry('Settings updates icon and purpose (on demand)', settingsUpdatesModulesLazy, '0.8 KB'),
 	// X-cmp-egress-ui (runner, §2.26): the parts 29 → 29.5 KB (InstallDialog's "where it runs" from
 	// `runs`); the route editor on its own, measured 5.3 kB.
-	entry('Settings companions parts (on demand)', settingsCompanionsPartsLazy, '29.5 KB'),
+	// X-crfix-companions part 1 (runner §2.26, lazily loaded): the parts 29.5 → 29.67 KB, measured
+	// 29.64 kB (+510 B): the template form's field for Lodestar's host data folder, its help and its
+	// refusal in en and zh (CMP-03). The route editor measured 5.57 kB (+270 B: following the VPN
+	// interface), inside its 6 KB.
+	entry('Settings companions parts (on demand)', settingsCompanionsPartsLazy, '29.67 KB'),
 	entry('Settings companions route editor (on demand)', settingsCompanionsRouteLazy, '6 KB'),
 	entry('Settings companions icon and purpose (on demand)', settingsCompanionsModulesLazy, '1 KB'),
 	// WK-16: Workers' icon and purpose line, measured 687 B; limit = measured + ~8%.
