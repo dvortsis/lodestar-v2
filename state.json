@@ -9326,7 +9326,12 @@
       "added": "2026-11-25"
     },
     "2026-12-04T04:24Z Move the payload-signature 'specific' rule into lodestar-classify and have lodestar-filter call it; drop the store copy and its pin test (X-filter02-fix duplicate; after X-sec-S4-15-17-18 merges)",
-    "2026-12-04T05:21Z Windows installer: secure-datadir.ps1 Get-InsideProblem lists then reads ACLs; a vanishing SQLite -shm while the service runs would stop an install or repair (fail-closed, robustness). Check whether the MSI stops the service before the scan; if not, skip items gone by read time (as #1262 does in smoke.ps1)"
+    "2026-12-04T05:21Z Windows installer: secure-datadir.ps1 Get-InsideProblem lists then reads ACLs; a vanishing SQLite -shm while the service runs would stop an install or repair (fail-closed, robustness). Check whether the MSI stops the service before the scan; if not, skip items gone by read time (as #1262 does in smoke.ps1)",
+    {
+      "id": "logging-over-cap-help",
+      "added": "2026-12-04T05:38Z",
+      "what": "web help text for logging.over_cap still says old files are removed; align with the strict cap from X-crfix-settings-logging (#1263)"
+    }
   ],
   "main_health": {
     "previous": [
@@ -11258,7 +11263,7 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-04T05:30Z",
+    "updated": "2026-12-04T05:38Z",
     "items": [
       {
         "slot": 1,
@@ -11292,7 +11297,7 @@
         "slice": "X-crfix-settings-logging",
         "role": "build",
         "agent": "claude",
-        "doing": "building: LOGSET-01 done locally; LOGSET-02 strict cap + lines_dropped event (3 web files granted)",
+        "doing": "#1263 under runner review at a23d0d02",
         "since": "2026-12-04T03:36Z",
         "session": "session_01MMjhnCoxXpUzgMYt83PFGb"
       },
