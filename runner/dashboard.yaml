@@ -511,6 +511,8 @@ placement:
   - X-win-upd-history
   - X-win-upd-manual-rollback
   - X-win-upd-first-rollback
+  - X-win-auto-install
+  - X-win-upd-manual-rollback-2
   - X-smoke-polish
   - X-unraid-validate-all
   - X-prowlarr-settings
