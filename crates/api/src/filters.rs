@@ -1895,8 +1895,9 @@ impl FiltersApi {
         for _note in self.engine.update_engine(|e| {
             // The core as of this epoch: the core re-judge waits for it.
             e.core_epoch = state.core_epoch;
-            // Payload signatures only ever join here; none is removed
-            // through the API (the start loads the set whole).
+            // Payload signatures the store holds join here. Remove CS-1
+            // entry takes the ones it removes out of the engine itself, and
+            // they're gone from the store, so this never brings one back.
             for sig in &state.cs_sigs {
                 e.core.cs.add_sig(*sig);
             }
