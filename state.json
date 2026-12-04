@@ -11273,14 +11273,14 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-04T05:59Z",
+    "updated": "2026-12-04T06:20Z",
     "items": [
       {
         "slot": 1,
         "slice": "X-filter02-fix",
         "role": "build",
         "agent": "claude",
-        "doing": "go given 04:25Z: schema V20, store/pipeline writer/api filters.rs arms; building",
+        "doing": "#1264 in runner review (fresh + security) at 38f8cd3e",
         "since": "2026-12-04T04:17Z",
         "session": "session_01MMjhnCvVgprJF1scFW2JGT"
       },
