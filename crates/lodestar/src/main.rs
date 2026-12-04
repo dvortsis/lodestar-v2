@@ -141,6 +141,8 @@ fn run() -> ExitCode {
     };
     // Hand-run `serve` and `healthcheck`: the service's folder only once
     // it's found private, as for every other command (S8-07).
+    // On Windows this is never the service (its start returned from
+    // `windows::hook`), so the web UI defaults to this PC only.
     let load = |path: Option<PathBuf>| {
         cli::load_serve_config(
             path.as_deref(),
@@ -148,6 +150,12 @@ fn run() -> ExitCode {
             |k| std::env::var(k).ok(),
             cli::check_this_service_dir,
         )
+        .map(|mut config| {
+            if cfg!(windows) {
+                config.local_only_by_default();
+            }
+            config
+        })
     };
     match command {
         Command::Lists => {
