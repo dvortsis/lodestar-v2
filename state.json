@@ -11357,14 +11357,14 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-04T18:38Z",
+    "updated": "2026-12-04T18:53Z",
     "items": [
       {
         "slot": 1,
         "slice": "X-sec-cr-wire-b",
         "role": "build",
         "agent": "claude",
-        "doing": "wire-b step 0 go; branches after #1281 merges",
+        "doing": "X-sec-cr-wire-b: building (pipeline owns released from #1281)",
         "since": "2026-12-04T17:47Z",
         "session": "session_01MMjhnCvVgprJF1scFW2JGT"
       },
@@ -11400,7 +11400,7 @@
         "slice": "X-flake-suggest-close",
         "role": "build",
         "agent": "claude",
-        "doing": "X-flake-suggest-close: root-causing",
+        "doing": "X-flake-suggest-close: step 0 go (builder wakes on close), building",
         "since": "2026-12-04T18:35Z",
         "session": "session_01MMjhnB4pgtQfq5LQe99uYg"
       },
@@ -11409,7 +11409,7 @@
         "slice": "X-adultctx-fix",
         "role": "build",
         "agent": "claude",
-        "doing": "#1281 fix round 98ef63cf green; runner delta review running",
+        "doing": "#1281 delta review FIX (2 blocking, detail held): fix round 3",
         "since": "2026-12-04T16:21Z",
         "session": "session_01MMjhnA2w4ZrSCeCropX8fJ"
       }
