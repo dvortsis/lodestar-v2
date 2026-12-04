@@ -23,6 +23,7 @@ Developer and operator doc. Follow it top to bottom, one step at a time. The ope
 - **Attempt:** a two-day block with one layout, named in the declaration (for example `r1-a1`).
 - **Coordinator:** `infra/fleet/steps/vm/round1-coordinator.py`. It checks the start gates, records the exits and leak tests, starts the collectors and the host sampler, keeps every arm running through the overhang and stops them all together, and writes each day's archive and the round's manifest.
 - **Salt:** a random secret that turns addresses into hashes. It lives only in `/root/round1.salt`, never in the round's folder.
+- **Tunnel watcher:** `infra/pia-bridge/vm/tunnel-watch.py`, one per arm (X-cr-round1-tunnel). PIA can stop accepting an arm's VPN key mid-day. The watcher notices within seconds, registers the key again on the same server, and swaps it into that arm's gluetun without restarting anything. It writes `tunnel-events-<arm>.jsonl` in the day folder: times and outcomes, never an address or key. That file is the handshake evidence for the day. A span where the watcher couldn't read the tunnel (`unreadable`, then `readable`) is unknown for class 1 when its `over_clause1` is null: the runner judges it with that window's tunnel probes.
 
 ## 1. What runs, in order
 
@@ -93,6 +94,23 @@ Do this once, before the rehearsal. Run everything as root on the experiment VM,
    done
    # then put each arm's own wg0.conf in <stacks>/<arm>/secrets/wg0.conf (mode 0600)
    ```
+
+   Then give each arm's gluetun the tunnel watcher's key (once for the round). The coordinator refuses `leak` and `up` for an arm without it. The file holds a secret: it stays in `<stacks>`, never in `<round>`.
+
+   ```bash
+   for arm in b a c; do python3 infra/pia-bridge/vm/tunnel-watch.py auth-file --stack <stacks>/$arm; done
+   command -v wg || apt-get install -y wireguard-tools   # the watcher reads each tunnel with `wg`
+   ```
+
+   **Place the PIA login for the watchers** (once for the round), root-only, outside `<round>`. Nothing you type is shown:
+
+   ```bash
+   ( umask 077; install -d -m 0700 /root/.lodestar-pia
+     read -rp 'PIA username: ' u; read -rsp 'PIA password: ' pw; echo
+     U=$u P=$pw jq -n '{username: env.U, password: env.P}' > /root/.lodestar-pia/login.json )
+   ```
+
+   Whether the login may stay on this host for the round is the owner's call (X-cr-round1-tunnel, Q3). The runner tells you which to use. If the owner says no, the runner gives you the steps for a token file, written each day and passed as `--token` in place of `--login`. Delete `/root/.lodestar-pia` at teardown (§9).
 
 4. **Make the round's folder** `<round>` on the data volume, and the coordinator file `/root/round1-coordinator.json`. The coordinator file stays **outside** `<round>`: it names the stacks, the salt and the password files, and `<round>` is copied off (the coordinator refuses a file inside it). Fill in the `<...>` parts; ask the runner for any you don't know:
 
@@ -267,6 +285,18 @@ Day folder: `<round>/<attempt>/day<1|2>`. A repeated day gets a new folder `day<
    $C leak $D --arm C --phase before
    ```
 
+   **Then drill each arm's tunnel watcher**, after the leak tests and not before them: no gluetun runs before a day's first leak test, and each leak test ends by starting its arm's gluetun again. The drill runs inside the container the leak test just checked, without recreating it (runner's call, X-cr-round1-tunnel). The drill checks the watcher has everything it needs, registers a fresh key for the arm on the same server, and swaps it in. So the day starts on a new key, and the swap has worked once before any window opens:
+
+   ```bash
+   TW="python3 infra/pia-bridge/vm/tunnel-watch.py"; L="--login /root/.lodestar-pia/login.json"
+   for arm in B A C; do
+     $TW check --arm $arm --stack <stacks>/${arm,,} $L &&
+       $TW drill --arm $arm --stack <stacks>/${arm,,} $L --events <day dir>/tunnel-events-$arm.jsonl
+   done
+   ```
+
+   Each `check` and each drill prints a last line starting `OK:`. If either fails, stop and tell the runner. A failed drill puts the arm's original key back by itself (`rolled_back`). If that also failed (`"ok":false`), the arm needs a fresh `wg0.conf` (§3, step 3) and a `--phase retest` leak test before `bring-up`.
+
 3. **Exits.** The coordinator reads each arm's address inside its own tunnel and keeps only the hash, by exit label. It refuses two arms on one exit, or an arm whose traffic leaves outside its tunnel:
 
    ```bash
@@ -293,6 +323,20 @@ Day folder: `<round>/<attempt>/day<1|2>`. A repeated day gets a new folder `day<
    $C collect $D
    ```
 
+   **Then start one tunnel watcher per arm**, each in its own `tmux` session.
+   - A passing problem at start is retried inside the watcher: every 10 s for one on this host (Docker, no tunnel yet), and slowing to once every 5 min for PIA's API.
+   - If it stops for any other reason (a crash, or Docker not answering for 15 s, exit 5), it starts again by itself. It waits 10 s, then twice as long each time, up to 5 min; the wait drops back to 10 s after a run of 30 min or more.
+   - When its arm's gluetun stops, it ends (exit 0, or 4 if the gluetun had already gone).
+
+   ```bash
+   TW="python3 infra/pia-bridge/vm/tunnel-watch.py"; L="--login /root/.lodestar-pia/login.json"
+   for arm in B A C; do
+     tmux new -d -s tunnel-$arm "d=10; until t=\$(date +%s); $TW watch --arm $arm --stack <stacks>/${arm,,} $L \
+       --events <day dir>/tunnel-events-$arm.jsonl; rc=\$?; [ \$rc -eq 0 ] || [ \$rc -eq 4 ]; do
+       [ \$(( \$(date +%s) - t )) -ge 1800 ] && d=10; sleep \$d; d=\$(( d * 2 > 300 ? 300 : d * 2 )); done"
+   done
+   ```
+
 7. **Start the watch straight away** in `tmux`, and leave it running until it ends by itself (about 25 h):
 
    ```bash
@@ -306,7 +350,7 @@ Day folder: `<round>/<attempt>/day<1|2>`. A repeated day gets a new folder `day<
    3. Save no other settings.
    4. Write the claim time (UTC) in the run record.
 9. **During the day:** touch nothing. Write a host-activity note for any event, in each running arm's evidence folder (`python3 docs/soak/tools/linux/collect.py note --root <day dir>/<arm> --category <category>`). Don't read rates.
-10. **After the watch ends:** leak tests after, every arm, `--phase after`. Then rewrite the archive with them in it. It also saves each arm's gluetun log for the day as `<arm>/gluetun.log`, with addresses and keys removed (X-cr-round1-spec-fixes):
+10. **After the watch ends:** the tunnel watchers end within about 15 s of the coordinator stopping the stacks. Check `tmux ls` lists no `tunnel-<arm>` session; end any that's left with `tmux kill-session -t tunnel-<arm>`. This matters: a watcher still waiting in its restart loop would otherwise start again and attach to the gluetun the `after` leak test recreates. Then leak tests after, every arm, `--phase after`. Then rewrite the archive with them in it. The watch's archive already saved each arm's gluetun log for the day as `<arm>/gluetun.log`, with addresses and keys removed (X-cr-round1-spec-fixes). Each leak test recreates its arm's gluetun, so this rewrite keeps those saved logs and their hashes and never reads the new containers (X-cr-round1-day1-fixes); an arm whose log the watch couldn't save gets a note, not an empty log. Run:
 
     ```bash
     $C archive $D
@@ -320,6 +364,7 @@ Day folder: `<round>/<attempt>/day<1|2>`. A repeated day gets a new folder `day<
 |---|---|
 | A leak test failed | §4: the coordinator stopped the arm. Tell the runner. Before the day's start: it's a note; repair, pass a `--phase retest`, and the day runs. After the start (an `after` test): the day is repeated from fresh stores |
 | An arm's collector stopped early (its `result.json` names a reason other than `baseline_window_complete`) | Leave the others running: the watch carries on and records the event. Tell the runner, who diagnoses it with a fresh reviewer |
+| A tunnel watcher recorded `restore_failed`, `gave_up`, `unreadable` or `error`, or its `tmux` session is gone while its arm runs | Tell the runner the arm and the time. Restart a missing session with the same command; only one watcher per arm can run. Never restart a stack for it: the watcher's record is the day's handshake evidence |
 | The watch died, or your session dropped | Start the watch again at once with the same command. Inside a window, the collectors' own scrapes cover the gap. In the overhang, a gap of over 3 min ends the arms' recorded activity, so later candidates may not be judged: tell the runner the times. If every window has closed and the overhang has passed, it stops everything at once |
 | The host rebooted or lost power | The day is invalid. Round 1's stacks never restart by themselves, so no arm crawls untested after a reboot. Leave them down. Write a note when you can, restore, and tell the runner. The repeated day starts as any day does: leak tests, `bring-up`, then `up` |
 | A parity operation, sync, rebuild or mover run | Write the note in each running arm's evidence folder, saying what ran and on which pool: `collect.py note --root <day dir>/<arm> --category array_operation --kind <mover, parity or other> --pool <name>`, with one `--pool` for **every** pool it touches (the mover moves files between a cache pool and the array: name both). A mover run or parity check spares a window only when none of the pools it touched holds that arm's `/data` (§8 item 6, D3); a sync or rebuild is `--kind other` and always counts. Tell the runner either way |
@@ -366,7 +411,7 @@ python3 docs/soak/tools/analyze_cr.py gate-round <round>/manifest.json --output 
 ## 9. After day 2's windows: restart observation and teardown
 
 1. Only after day 2's windows have closed, and only if the runner asks: the restart drill on each candidate (§6.6). The runner gives the steps.
-2. **Teardown** only when the runner confirms `gate-round` reproduced from the archive: then delete the stores, the stack folders' data and the salt.
+2. **Teardown** only when the runner confirms `gate-round` reproduced from the archive: then delete the stores, the stack folders' data and the salt, and `/root/.lodestar-pia` (the watchers' PIA login).
 
 ## 10. Run record (one per day)
 

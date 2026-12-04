@@ -149,6 +149,7 @@ class EndToEnd(unittest.TestCase):
         for arm, a_ in arms.items():
             (Path(a_["stack"]) / "secrets").mkdir(parents=True)
             (Path(a_["stack"]) / "secrets" / "wg0.conf").write_text(f"Endpoint = 192.0.2.{PORTS[arm] - 8000}:1337\n")
+            (Path(a_["stack"]) / "secrets" / "gluetun-auth.toml").write_text("[[roles]]\n")
         cls.cfg_path = cls.tmp / "coordinator.json"  # outside the round's folder, as the run sheet keeps it
         cls.data = cls.tmp / "data-volume"
         cls.data.mkdir()

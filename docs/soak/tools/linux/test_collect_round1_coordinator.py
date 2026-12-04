@@ -75,6 +75,9 @@ class FakeHost:
         self.netns = {pid: dict(NETNS) for pid in self.pids.values()}
         self.netns_calls = []
         self.logs, self.log_calls = {}, []  # container -> its log (bytes), and each read
+        # Each container's creation, as `docker inspect` prints it (nanoseconds); a leak test
+        # recreates its arm's gluetun when `leak_recreates` is set, as the real one does.
+        self.created, self.leak_recreates = {}, False
 
     def alive(self, pid, needle):
         return pid is not None and pid not in self.dead
@@ -92,9 +95,14 @@ class FakeHost:
             if self.leak_rc is not None:
                 return self.leak_rc, self.leak_out
             work = Path(argv[6])
+            if self.leak_recreates:  # the new container's log is empty for the day before it
+                name = "gluetun-" + (env or {})["LODESTAR_ARM"]
+                self.created[name], self.logs[name] = self.t.strftime("%Y-%m-%dT%H:%M:%S.123456789Z"), b""
             self.leak_runs.append({"argv": list(argv), "env": dict(env or {}), "work": work,
                                    "files": sorted(p.name for p in work.iterdir()), "mode": work.stat().st_mode & 0o777})
             return (0 if self.leak_out.rstrip().endswith("ok leak_test") else 1), self.leak_out + "a stray stderr-like line\n"
+        if argv[:2] == ["docker", "inspect"] and "{{.Created}}" in argv:
+            return 0, self.created.get(argv[-1], "2026-11-29T07:00:00.000000001Z") + "\n"
         if argv[:2] == ["docker", "inspect"]:
             pid = self.pids.get(argv[-1])
             return (0, f"{pid}\n") if pid else (1, "")
@@ -172,6 +180,7 @@ class CoordinatorBase(unittest.TestCase):
             stack = self.tmp / f"stack-{arm.lower()}"
             (stack / "secrets").mkdir(parents=True)
             (stack / "secrets" / "wg0.conf").write_text(f"[Peer]\nEndpoint = 192.0.2.{port - 8000}:1337\n")
+            (stack / "secrets" / "gluetun-auth.toml").write_text("[[roles]]\n")  # tunnel-watch.py auth-file's
             arms[arm] = {"stack": str(stack), "suffix": "-" + arm.lower(), "port": port, "tunnel_target": "10.0.0.1",
                          "password_file": str(self.tmp / "pw")}
         self.cfg_path = self.tmp / "coordinator.json"  # outside the round's folder (it names host paths)
@@ -367,6 +376,36 @@ class ReviewFixTests(CoordinatorBase):
         self.go("leak", "--arm", "A", "--phase", "before", "--log", str(self.leak_log()))
         self.assertIn("after the last exit check", self.go("check-start")[1][-1])
         self.assertIn("after the last exit check", self.go("up")[1][-1])
+        self.assertFalse([c for c in self.host.commands() if " up -d " in c])
+
+    def test_every_compose_path_mounts_the_arms_gluetun_auth(self):
+        """X-cr-round1-tunnel: the leak test and `up` give compose the same auth file, so the
+        gluetun the leak test checked is the one the day runs (no recreate in between)."""
+        self.pass_leaks()
+        self.go("bring-up")
+        self.go("up")
+        stacks = {a: v["stack"] for a, v in json.loads(self.cfg_path.read_text())["arms"].items()}
+        want = {a: str(Path(st) / "secrets" / "gluetun-auth.toml") for a, st in stacks.items()}
+        for run in self.host.leak_runs:
+            arm = next(a for a, st in stacks.items() if run["argv"][7] == st)
+            self.assertEqual(run["env"]["LODESTAR_GLUETUN_AUTH"], want[arm])
+        composed = [(argv, env) for argv, env in self.host.calls if "compose" in argv]
+        self.assertTrue(composed)
+        for argv, env in composed:
+            arm = next(a for a, st in stacks.items() if st in argv)
+            self.assertEqual(env["LODESTAR_GLUETUN_AUTH"], want[arm])
+
+    def test_a_missing_gluetun_auth_refuses_the_leak_test_and_up(self):
+        self.pass_leaks()
+        self.go("bring-up")
+        stack = Path(json.loads(self.cfg_path.read_text())["arms"]["C"]["stack"])
+        (stack / "secrets" / "gluetun-auth.toml").unlink()
+        rc, out = self.go("leak", "--arm", "C", "--phase", "retest", "--log", str(self.leak_log()))
+        self.assertEqual(rc, 1)
+        self.assertIn("tunnel-watch.py auth-file", out[-1])
+        rc, out = self.go("up")
+        self.assertEqual(rc, 1)
+        self.assertIn("gluetun-auth.toml is missing", out[-1])
         self.assertFalse([c for c in self.host.commands() if " up -d " in c])
 
     def test_round1_stacks_never_restart_on_their_own(self):
@@ -772,6 +811,112 @@ class WatchTests(CoordinatorBase):
         self.assertEqual(archive["arms"]["C"]["collector"]["reason"], "collector_died")
         self.assertEqual(archive["events"], [{"class": "unclassified", "arms": ["C"], "cause": "collector_died"}])
 
+    def logs_now(self):
+        return {arm: (self.day_dir() / arm / "gluetun.log").read_bytes() for arm in "BAC"}
+
+    def test_the_after_leak_tests_keep_the_watchs_gluetun_logs(self):
+        """X-cr-round1-day1-fixes: run sheet §6 step 10. Each `leak --phase after` recreates its
+        arm's gluetun, whose new log is empty for the day; the second `archive` keeps the
+        watch's logs and hashes (day 1 lost all three this way)."""
+        self.go("watch")
+        saved, first = self.logs_now(), json.loads((self.day_dir() / "archive.json").read_text())
+        self.assertTrue(all(saved.values()))
+        reads = len(self.host.log_calls)
+        self.host.t += timedelta(minutes=20)
+        self.host.leak_recreates = True
+        self.pass_leaks(phase="after")
+        rc, out = self.go("archive", placement=False)
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(self.logs_now(), saved)
+        self.assertEqual(len(self.host.log_calls), reads)  # never read again
+        archive = json.loads((self.day_dir() / "archive.json").read_text())
+        for arm in "BAC":
+            self.assertEqual(archive["arms"][arm]["gluetun_log_sha256"], first["arms"][arm]["gluetun_log_sha256"])
+            self.assertEqual(archive["arms"][arm]["leak_test"], {"before": "pass", "after": "pass"})
+        self.assertFalse([n for n in archive["notes"] if "gluetun" in n])
+
+    def test_a_log_the_watch_couldnt_read_isnt_taken_from_a_container_created_after_the_shutdown(self):
+        self.host.logs["gluetun-a"] = None
+        self.go("watch")
+        self.assertFalse((self.day_dir() / "A" / "gluetun.log").exists())
+        reads = len(self.host.log_calls)
+        self.host.t += timedelta(minutes=20)
+        self.host.leak_recreates = True
+        self.pass_leaks(phase="after")
+        self.go("archive", placement=False)
+        self.assertFalse((self.day_dir() / "A" / "gluetun.log").exists())
+        self.assertNotIn("gluetun-a", [c[0] for c in self.host.log_calls[reads:]])
+        archive = json.loads((self.day_dir() / "archive.json").read_text())
+        self.assertNotIn("gluetun_log_sha256", archive["arms"]["A"])
+        self.assertEqual(len([n for n in archive["notes"] if "gluetun's log" in n]), 1)  # once, from the watch
+        self.assertIn("gluetun_log_sha256", archive["arms"]["B"])
+
+    def test_after_the_shutdown_a_recreated_container_is_never_read(self):
+        """An arm the watch couldn't read: the after-leak archive skips its new container."""
+        self.host.logs["gluetun-a"] = None
+        self.go("watch")
+        reads = len(self.host.log_calls)
+        state = json.loads((self.day_dir() / "state.json").read_text())
+        state["notes"] = []  # as if the watch's note weren't there: the cause is named
+        (self.day_dir() / "state.json").write_text(json.dumps(state))
+        self.host.t += timedelta(minutes=20)
+        self.host.leak_recreates = True
+        self.pass_leaks(phase="after")
+        self.go("archive", placement=False)
+        self.assertNotIn("gluetun-a", [c[0] for c in self.host.log_calls[reads:]])
+        self.assertTrue(any(n.endswith("(its container was created after the shutdown)") for n in self.state()["notes"]))
+
+    def test_after_the_shutdown_an_empty_read_is_unread_when_docker_cant_say_when_it_was_made(self):
+        """`docker inspect` fails, so the creation time is unknown; the empty log still isn't kept."""
+        self.host.logs["gluetun-b"] = None
+        self.go("watch")
+        self.host.created["gluetun-b"] = "not a time"
+        self.host.logs["gluetun-b"] = b""
+        self.go("archive", placement=False)
+        self.assertFalse((self.day_dir() / "B" / "gluetun.log").exists())
+        archive = json.loads((self.day_dir() / "archive.json").read_text())
+        self.assertNotIn("gluetun_log_sha256", archive["arms"]["B"])
+        self.host.logs["gluetun-b"] = GLUETUN_LOG  # an unknown time and a log: read as before
+        self.go("archive", placement=False)
+        self.assertTrue((self.day_dir() / "B" / "gluetun.log").read_bytes())
+
+    def test_a_log_saved_before_the_shutdown_is_read_again_up_to_it(self):
+        self.go("archive", placement=False)
+        partial = self.state()["arms"]["B"]["gluetun_log"]["until"]
+        self.go("watch")
+        s = self.state()
+        self.assertNotEqual(partial, s["shutdown_utc"])
+        self.assertEqual(s["arms"]["B"]["gluetun_log"]["until"], s["shutdown_utc"])
+        self.assertEqual(self.host.log_calls[-1][2], s["shutdown_utc"])
+
+    def test_an_empty_log_is_never_saved_after_the_shutdown_and_is_read_again(self):
+        self.host.logs["gluetun-b"] = b""
+        self.go("watch")
+        self.assertFalse((self.day_dir() / "B" / "gluetun.log").exists())
+        self.assertTrue(any(n.endswith("arm B: gluetun's log couldn't be read for the archive (it was empty)")
+                            for n in self.state()["notes"]))
+        self.host.logs["gluetun-b"] = GLUETUN_LOG  # the same container, read again
+        self.go("archive", placement=False)
+        self.assertTrue((self.day_dir() / "B" / "gluetun.log").read_bytes())
+
+    def test_a_kept_log_changed_by_hand_is_noted_and_hashed_as_it_is(self):
+        self.go("watch")
+        path = self.day_dir() / "C" / "gluetun.log"
+        path.write_bytes(b"edited\n")
+        self.go("archive", placement=False)
+        archive = json.loads((self.day_dir() / "archive.json").read_text())
+        self.assertEqual(archive["arms"]["C"]["gluetun_log_sha256"], co.sha256(path))
+        self.assertTrue(any(n.endswith("arm C: gluetun.log changed after the archive saved it") for n in archive["notes"]))
+
+    def test_dockers_creation_time_is_read_to_the_microsecond(self):
+        for text, micro in (("2026-12-01T22:30:00.123456789Z", 123456), ("2026-12-01T22:30:00.1234Z", 123400),
+                            ("2026-12-01T22:30:00.5Z", 500000), ("2026-12-01T22:30:00Z", 0)):
+            self.host.created["gluetun-b"] = text
+            self.assertEqual(co.container_created(self.host, "gluetun-b"),
+                             datetime(2026, 12, 1, 22, 30, 0, micro, tzinfo=timezone.utc), text)
+        self.host.created["gluetun-b"] = "garbage"
+        self.assertIsNone(co.container_created(self.host, "gluetun-b"))
+
     def test_watch_runs_once_and_stop_ends_a_day_early(self):
         self.go("watch")
         rc, out = self.go("watch")
@@ -1031,8 +1176,15 @@ class GluetunLogTests(CoordinatorBase):
         for arm in "BAC":
             log = self.day_dir() / arm / "gluetun.log"
             self.assertEqual(archive["arms"][arm]["gluetun_log_sha256"], co.sha256(log))
+            self.assertIsNone(archive["arms"][arm]["tunnel_events_sha256"])  # no watcher ran
             for secret in ("192.0.2.91", "203.0.113.21", WG_PRIVATE):
                 self.assertNotIn(secret, log.read_text())
+        events = self.day_dir() / "tunnel-events-B.jsonl"  # the watcher's, beside the arm's folder
+        events.write_text('{"kind":"hour"}\n')
+        self.go("archive", placement=False)
+        archive = json.loads((self.day_dir() / "archive.json").read_text())
+        self.assertEqual(archive["arms"]["B"]["tunnel_events_sha256"], co.sha256(events))
+        self.assertIsNone(archive["arms"]["A"]["tunnel_events_sha256"])
 
     def test_up_again_keeps_the_logs_start(self):
         self.pass_leaks()
@@ -1174,6 +1326,7 @@ class ManifestTests(CoordinatorBase):
         for arm in arms:
             (d / arm).mkdir(exist_ok=True)
             (d / arm / "gluetun.log").write_text(f"redacted log of {arm}\n")
+        (d / "tunnel-events-B.jsonl").write_text('{"kind":"hour"}\n')  # B's watcher ran; the others' didn't
 
     def test_the_manifest_lists_every_input_by_hash(self):
         self.make_day(1)
@@ -1186,6 +1339,10 @@ class ManifestTests(CoordinatorBase):
         self.assertEqual(ref["path"], "r1-a1/day1/B.report.json")
         self.assertEqual(ref["sha256"], co.sha256(self.round / ref["path"]))
         self.assertEqual(man["declaration"]["path"], "declaration.json")
+        te = man["days"][0]["tunnel_events"]
+        self.assertEqual(sorted(te), ["B"])
+        self.assertEqual(te["B"]["path"], "r1-a1/day1/tunnel-events-B.jsonl")
+        self.assertEqual(te["B"]["sha256"], co.sha256(self.round / te["B"]["path"]))
 
     def test_duplicate_run_ids_repeat_gaps_and_another_image_are_refused(self):
         self.make_day(1, run_ids={"A": "r1-a1-d1-B"})

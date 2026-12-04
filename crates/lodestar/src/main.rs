@@ -141,6 +141,8 @@ fn run() -> ExitCode {
     };
     // Hand-run `serve` and `healthcheck`: the service's folder only once
     // it's found private, as for every other command (S8-07).
+    // On Windows this is never the service (its start returned from
+    // `windows::hook`), so the web UI defaults to this PC only.
     let load = |path: Option<PathBuf>| {
         cli::load_serve_config(
             path.as_deref(),
@@ -148,6 +150,12 @@ fn run() -> ExitCode {
             |k| std::env::var(k).ok(),
             cli::check_this_service_dir,
         )
+        .map(|mut config| {
+            if cfg!(windows) {
+                config.local_only_by_default();
+            }
+            config
+        })
     };
     match command {
         Command::Lists => {
@@ -225,9 +233,23 @@ fn run() -> ExitCode {
                 eprintln!("lodestar serve: {e}");
                 return ExitCode::from(3);
             }
+            // The data folder made private before anything is written in
+            // it (Lodestar's own logs among it), warned about once logging
+            // is up. The service's folder, or one inside it, has passed the
+            // service's own check by now (`cli::check_this_service_dir`)
+            // and keeps the installer's permissions.
+            #[cfg(windows)]
+            let data_folder = match cli::Install::here().service_dir {
+                Some(service) if windows::service::within(&config.data_dir, &service) => {
+                    windows::data_folder::Outcome::Kept
+                }
+                _ => windows::data_folder::secure(&config.data_dir),
+            };
             // Logging first, so the child's update events are kept.
             init_logging(&config.log);
             dropped.log(&config.data_dir);
+            #[cfg(windows)]
+            data_folder.log(&config.data_dir);
             #[cfg(unix)]
             let supervised =
                 match update::probation::before_start(&config.data_dir, &config.db_path()) {
