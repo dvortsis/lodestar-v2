@@ -3088,6 +3088,18 @@ mod wide {
             None => None,
         };
         let backslash = |at: usize| match b.get(at) {
+            // Rust's `Debug` form, `\u{1F600}`: one to six hex digits.
+            Some(b'u') if b.get(at + 1) == Some(&b'{') => {
+                let n = b[at + 2..]
+                    .iter()
+                    .take(6)
+                    .take_while(|c| c.is_ascii_hexdigit())
+                    .count();
+                (n > 0 && b.get(at + 2 + n) == Some(&b'}'))
+                    .then(|| hex(at + 2, n))
+                    .flatten()
+                    .map(|v| (at + 3 + n, if v < 0x80 { v as u8 } else { 0x80 }))
+            }
             Some(b'u' | b'U') => hex(at + 1, 4).map(|v| (at + 5, v as u8)),
             Some(b'x' | b'X') => hex(at + 1, 2).map(|v| (at + 3, v as u8)),
             Some(b'0'..=b'7') => {
@@ -3106,6 +3118,7 @@ mod wide {
             Some(b'r') => Some((at + 1, b'\r')),
             Some(b'b') => Some((at + 1, 0x08)),
             Some(b'f') => Some((at + 1, 0x0c)),
+            Some(b'v') => Some((at + 1, 0x0b)),
             Some(&c) if c.is_ascii() => Some((at + 1, c)),
             _ => None,
         };
@@ -3158,6 +3171,8 @@ mod wide {
         // Where an unquoted value ends, remembered (the last search's start and
         // answer), since values are read again from their start (below).
         let last = std::cell::Cell::new((usize::MAX, 0));
+        // The last `Bearer` token's start and end, the same way.
+        let last_token = std::cell::Cell::new((usize::MAX, 0));
         let stop = |from: usize| {
             let (start, at) = last.get();
             if start <= from && from <= at {
@@ -3214,11 +3229,31 @@ mod wide {
                         .find(|&j| !token_char(b[j]))
                         .unwrap_or(b.len())
                 };
-                let mut end = token_end(start);
-                // In the strict reading, an IPv6 literal doesn't end it.
-                while strict() && past_ipv6(text, end) > end {
-                    end = token_end(past_ipv6(text, end));
-                }
+                // A token that starts inside the last one ends where it did, or
+                // later (the strict reading may start one inside another), so
+                // each byte is read a bounded number of times.
+                let (last_start, last_end) = last_token.get();
+                let end = match last_start <= start && start <= last_end {
+                    true => last_end,
+                    false => {
+                        let mut end = token_end(start);
+                        // In the strict reading, a bracketed group doesn't end
+                        // it: it runs to the group's `]`, or to the next space
+                        // with none.
+                        while strict() && b.get(end) == Some(&b'[') {
+                            let close = (end + 1..b.len())
+                                .find(|&j| b[j] == b']' || b[j].is_ascii_whitespace())
+                                .unwrap_or(b.len());
+                            if b.get(close) != Some(&b']') {
+                                end = close;
+                                break;
+                            }
+                            end = token_end(close + 1);
+                        }
+                        last_token.set((start, end));
+                        end
+                    }
+                };
                 if end > start {
                     cut(start, end);
                 }
@@ -3776,6 +3811,8 @@ mod tests {
             "%252525252525252525252526a",
             "\\\\\\\\\\\\n",
             "Bearer %20%20%20%20%20%20%20%20 + + + +\u{a0}\u{a0}[",
+            "Bearer+a+",
+            "Bearer+[a+",
         ] {
             assert_linear(unit, 16 << 10, 32);
         }
