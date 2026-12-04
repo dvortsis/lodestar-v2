@@ -677,6 +677,10 @@ type SplitRead = (Vec<crate::normalize::Token>, Vec<usize>, bool);
 /// every file of a torrent within its budget ([`crate::MAX_FILES`]).
 pub const MATCH_FILES: usize = 1_000;
 
+/// The most files [`Doc::read_whole`] sizes its buffers for before it
+/// reads: a typical torrent's, so its read seldom grows them.
+const RESERVE_FILES: usize = 256;
+
 /// The parts of a [`Doc`] read from the name and paths alone, the same
 /// in every reading of the classification: the Adult reading of a
 /// torrent shares the reading as found's ([`Doc::as_adult`]).
@@ -1002,8 +1006,10 @@ impl<'a> Doc<'a> {
     /// metered against the core's budget ([`crate::normalize::read_whole`]).
     fn read_whole(&self) -> &NormalizedRead {
         self.texts().normalized.get_or_init(|| {
-            // Sized for a typical path, so the read seldom grows them.
-            let files = self.item.files.len();
+            // Sized for a typical torrent, never more: past that they
+            // grow with what the read keeps, so what's held follows the
+            // text read, not how many files the torrent lists.
+            let files = self.item.files.len().min(RESERVE_FILES);
             let mut tokens = Vec::with_capacity(32 + files * 24);
             let mut ends = Vec::with_capacity(files + 1);
             let mut apart = Vec::with_capacity(files);
@@ -1930,6 +1936,32 @@ mod tests {
             "{query}"
         );
         ours
+    }
+
+    proptest! {
+        /// What the core's read holds follows what it read: past the
+        /// first reservation, each buffer is at most twice what it keeps,
+        /// however many files the torrent lists.
+        #[test]
+        fn read_holds_what_it_reads(
+            n in 0usize..3_000,
+            path in "[a-z0-9]{0,3}",
+            name in "[a-z]{1,8}",
+        ) {
+            let f: Vec<FileInfo> = (0..n)
+                .map(|i| FileInfo::new(vec![format!("{path}{}", i % 7)], 1))
+                .collect();
+            let item = Item { hashes: &[[1; 20]], name: &name, files: &f, content_type: ContentType::Other };
+            let doc = Doc::new(&item, None);
+            let (tokens, ends, apart, _) = doc.read_whole();
+            let first = 32 + RESERVE_FILES * 24;
+            prop_assert!(tokens.capacity() <= first.max(2 * tokens.len()), "{} for {}", tokens.capacity(), tokens.len());
+            prop_assert!(ends.capacity() <= (RESERVE_FILES + 1).max(2 * ends.len()));
+            prop_assert!(apart.capacity() <= RESERVE_FILES.max(2 * apart.len()));
+            // Nothing is reserved that the text doesn't account for.
+            let bytes: usize = name.len() + f.iter().map(|f| f.path.iter().map(String::len).sum::<usize>() + 1).sum::<usize>();
+            prop_assert!(tokens.len() <= 2 * bytes + 1);
+        }
     }
 
     const MOVIE: &str = "The.Matrix.1999.1080p.BluRay.x264-GRP";

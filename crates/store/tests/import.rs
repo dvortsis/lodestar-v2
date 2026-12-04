@@ -20,6 +20,7 @@ const T: i64 = 1_700_000_000;
 const PASS: Decision<'static> = Decision {
     hits: &[],
     marks: 0,
+    matched: None,
 };
 
 fn info_bytes(name: &str, private: bool) -> Vec<u8> {
@@ -666,6 +667,7 @@ fn a_held_decision_writes_its_hold_and_keeps_the_record_out() {
         decision: Decision {
             hits: &hits,
             marks: 0,
+            matched: None,
         },
         ..match torrent(&a, Privacy::Public) {
             ImportRecord::Torrent(t) => t,
@@ -709,6 +711,7 @@ fn a_verified_row_only_gains_provenance() {
         decision: Decision {
             hits: &[],
             marks: flags::HIDDEN,
+            matched: None,
         },
         ..match torrent(&p, Privacy::Private) {
             ImportRecord::Torrent(t) => t,

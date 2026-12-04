@@ -23,6 +23,27 @@ pub const EXIT_ROLLBACK: i32 = 82;
 
 /// The environment variable the supervisor gives its child.
 pub const ENV: &str = "LODESTAR_SUPERVISOR";
+/// The newest store schema the supervisor (the image) opens, beside the
+/// hint rather than in it, so a child of any version reads the hint. Its
+/// value is `<run_id>:<schema>`, for the hint with that `run_id`.
+pub const SCHEMA_ENV: &str = "LODESTAR_IMAGE_SCHEMA";
+
+/// [`SCHEMA_ENV`]'s value for the hint with `run_id`.
+pub fn schema_value(run_id: &str, schema: i64) -> String {
+    format!("{run_id}:{schema}")
+}
+
+/// The schema [`SCHEMA_ENV`]'s `text` gives for the hint with `run_id`;
+/// `None` (unknown) when it's absent, for another run, or not a number.
+pub fn image_schema(text: Option<&str>, run_id: &str) -> Option<i64> {
+    let (id, schema) = text?.split_once(':')?;
+    let digits =
+        !schema.is_empty() && schema.len() <= 18 && schema.bytes().all(|b| b.is_ascii_digit());
+    (id == run_id && digits)
+        .then(|| schema.parse().ok())
+        .flatten()
+}
+
 /// Its value is at most this long.
 pub const MAX_ENV: usize = 4096;
 
@@ -204,12 +225,45 @@ mod tests {
             notices: vec!["bad_overlay".into()],
         };
         assert_eq!(h.run_id.len(), 16);
-        assert_eq!(Hint::decode(&h.encode()), Some(h));
+        assert_eq!(Hint::decode(&h.encode()), Some(h.clone()));
+        // Its fields stay those every child version reads (its decoder
+        // refuses unknown ones): the image's schema travels beside it.
+        let v: serde_json::Value = serde_json::from_str(&h.encode()).unwrap();
+        let mut keys: Vec<&str> = v.as_object().unwrap().keys().map(String::as_str).collect();
+        keys.sort_unstable();
+        assert_eq!(
+            keys,
+            ["image_version", "notices", "pid", "run_id", "version"]
+        );
         assert!(Hint::decode(&"x".repeat(MAX_ENV + 1)).is_none());
         assert!(Hint::decode("{}").is_none());
         // The codes stay clear of 0–3, clap's 2, a panic's 101 and 128 + n.
         for c in [EXIT_RESTART, EXIT_SWITCH, EXIT_ROLLBACK] {
             assert!((4..101).contains(&c));
         }
+    }
+
+    /// The image's schema travels beside the hint, for that hint's run:
+    /// a number, or unknown when it's absent, for another run or anything
+    /// else.
+    #[test]
+    fn the_image_schema_is_a_number_for_this_run_or_unknown() {
+        let run = new_run_id();
+        assert_eq!(image_schema(Some(&schema_value(&run, 12)), &run), Some(12));
+        assert_eq!(
+            image_schema(Some(&schema_value(&new_run_id(), 12)), &run),
+            None
+        );
+        for t in ["", ":12", "-1", "12a", " 12", "9999999999999999999"] {
+            assert_eq!(
+                image_schema(Some(&format!("{run}:{t}")), &run),
+                None,
+                "{t:?}"
+            );
+        }
+        for t in ["", "12", ":12"] {
+            assert_eq!(image_schema(Some(t), &run), None, "{t:?}");
+        }
+        assert_eq!(image_schema(None, &run), None);
     }
 }

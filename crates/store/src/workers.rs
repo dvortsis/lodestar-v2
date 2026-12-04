@@ -26,7 +26,8 @@
 //! Nothing else is touched: holds (tombstones, quarantine, `cs_hashes`
 //! and the worker's floor reports, which [`Store::purge_worker_floor`]
 //! removes), the fetch queue (which records no holder), the worker's
-//! Insights rows (WK-13's) and every torrent without that worker's row.
+//! Insights rows ([`Store::purge_worker_rollups`], WK-13) and every
+//! torrent without that worker's row.
 //! A purged key stays in the have-filter, so it comes back only through
 //! rediscovery, fetched and judged again by a worker in good standing.
 
@@ -60,6 +61,11 @@ pub struct WorkerTorrents {
     /// deletes with them (a source that reports the key again stores its
     /// claims as an unverified item).
     pub with_claims: u64,
+    /// Of those, owner imports the worker's record upgraded (it fetched
+    /// the metadata a partial import lacked, WK-12 ruling Q3): a purge
+    /// deletes the import too. Always 0 from
+    /// [`Store::unattributed_remote_torrents`], where no record says.
+    pub upgraded: u64,
 }
 
 /// What one [`Store::purge_worker_step`] did.
@@ -132,18 +138,24 @@ impl Store {
     /// How many torrents `worker`'s records wrote, and how many of them
     /// hold claims (see [`WorkerTorrents`]). 0 for the built-in worker.
     pub fn worker_torrents(&self, worker: u32) -> Result<WorkerTorrents> {
-        let (torrents, with_claims): (i64, i64) = self
+        let (torrents, with_claims, upgraded): (i64, i64, i64) = self
             .conn
             .prepare_cached(
                 "SELECT count(*),
                         count(*) FILTER (WHERE EXISTS (
-                            SELECT 1 FROM torrent_claims c WHERE c.torrent_id = w.torrent_id))
+                            SELECT 1 FROM torrent_claims c WHERE c.torrent_id = w.torrent_id)),
+                        count(*) FILTER (WHERE EXISTS (
+                            SELECT 1 FROM torrents t
+                            WHERE t.id = w.torrent_id AND t.flags & ?2 != 0))
                  FROM torrent_worker w WHERE w.worker = ?1",
             )?
-            .query_row([i64::from(worker)], |r| Ok((r.get(0)?, r.get(1)?)))?;
+            .query_row(params![i64::from(worker), crate::flags::IMPORTED], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })?;
         Ok(WorkerTorrents {
             torrents: torrents as u64,
             with_claims: with_claims as u64,
+            upgraded: upgraded as u64,
         })
     }
 
@@ -184,6 +196,33 @@ impl Store {
         Ok(WorkerPurgeStep { deleted, done })
     }
 
+    /// Deletes `worker`'s Insights rows (WK-13): its counters
+    /// (`BY_WORKER`, metric 17) and leases (`WORKER_LEASES`, 18), dim =
+    /// the worker, hourly and daily, in one write transaction. Returns the
+    /// rows deleted. Other metrics' rows hold fleet totals with no worker
+    /// in them and stay. The caller drops any sealed-day sums it caches.
+    ///
+    /// `Error::Invalid` for the built-in worker (0), whose rows are the
+    /// coordinator's own.
+    pub fn purge_worker_rollups(&mut self, worker: u32) -> Result<u64> {
+        if worker == 0 {
+            return Err(Error::Invalid("purge of the built-in worker"));
+        }
+        let tx = begin_write(&mut self.conn)?;
+        let mut n = 0;
+        for table in ["rollup_hour", "rollup_day"] {
+            n += tx.execute(
+                &format!("DELETE FROM {table} WHERE metric IN (?1, ?2) AND dim = ?3"),
+                params![BY_WORKER, WORKER_LEASES, i64::from(worker)],
+            )?;
+        }
+        tx.commit()?;
+        if n > 0 {
+            self.scrub_wal();
+        }
+        Ok(n as u64)
+    }
+
     /// Stored torrents a remote worker wrote with no record of which one:
     /// [`flags::REMOTE_UNVERIFIED`](crate::flags::REMOTE_UNVERIFIED) and no
     /// `torrent_worker` row. Only a build before V17 that ran workers
@@ -203,6 +242,7 @@ impl Store {
         Ok(WorkerTorrents {
             torrents: torrents as u64,
             with_claims: with_claims as u64,
+            upgraded: 0,
         })
     }
 
@@ -260,6 +300,89 @@ impl Store {
     }
 }
 
+/// Where a remote worker's stored row stands for re-verification (WK-13b,
+/// [`Store::remote_unverified`], [`Store::clear_remote_unverified`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RemoteRow {
+    /// Stored under that hash, still `REMOTE_UNVERIFIED`, and that worker's
+    /// record wrote it: the row's id.
+    Pending(i64),
+    /// No torrent is stored under that hash (never, or deleted since).
+    NotStored,
+    /// Stored, but not `REMOTE_UNVERIFIED` (verified already, or this
+    /// node's own fetch wrote it).
+    Verified,
+    /// Stored and `REMOTE_UNVERIFIED`, but another worker's record (or none
+    /// that's recorded) wrote it last.
+    OtherWorker,
+    /// That worker's unverified row, but `PRIVATE` or `PRIVATE_SOURCE`
+    /// too: never looked up on a public network (§18.7), so never
+    /// re-verified, and the bit stays.
+    Private,
+}
+
+/// [`RemoteRow`] for `key` and `worker`, read in `conn`.
+fn remote_row(conn: &Connection, key: &[u8; 20], worker: u32) -> Result<RemoteRow> {
+    let row: Option<(i64, i64, Option<i64>)> = conn
+        .prepare_cached(
+            "SELECT t.id, t.flags, w.worker FROM torrents t
+             LEFT JOIN torrent_worker w ON w.torrent_id = t.id
+             WHERE t.info_hash = ?1",
+        )?
+        .query_row([&key[..]], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        .optional()?;
+    Ok(match row {
+        None => RemoteRow::NotStored,
+        Some((_, fl, _)) if fl & REMOTE == 0 => RemoteRow::Verified,
+        Some((id, fl, Some(w))) if worker != 0 && w == i64::from(worker) => {
+            if fl & (crate::flags::PRIVATE | crate::flags::PRIVATE_SOURCE) != 0 {
+                RemoteRow::Private
+            } else {
+                RemoteRow::Pending(id)
+            }
+        }
+        Some(_) => RemoteRow::OtherWorker,
+    })
+}
+
+impl Store {
+    /// Where the torrent stored under `key` stands for re-verifying
+    /// `worker`'s record of it ([`RemoteRow`]). A read: nothing changes.
+    pub fn remote_unverified(&self, key: &[u8; 20], worker: u32) -> Result<RemoteRow> {
+        remote_row(&self.conn, key, worker)
+    }
+
+    /// Clears `REMOTE_UNVERIFIED` on the torrent stored under `key`, when
+    /// it is still [`RemoteRow::Pending`] for `worker`, and logs it for
+    /// reindexing, in one write transaction. The only path that clears the
+    /// bit (WK-13b): the coordinator fetched the info dict itself, and
+    /// everything `worker`'s record said of it matched. Returns what it
+    /// found; `Pending(id)` means row `id` was cleared, and anything else
+    /// that nothing was written. One row only: other torrents of the
+    /// worker's keep the bit until each is checked.
+    ///
+    /// A hybrid's pair isn't recorded (`swarm_pairs` takes this node's own
+    /// fetches only), so it stays as a remote row's does.
+    pub fn clear_remote_unverified(&mut self, key: &[u8; 20], worker: u32) -> Result<RemoteRow> {
+        let tx = begin_write(&mut self.conn)?;
+        let found = remote_row(&tx, key, worker)?;
+        if let RemoteRow::Pending(id) = found {
+            let n = tx
+                .prepare_cached(
+                    "UPDATE torrents SET flags = flags & ~?2 WHERE id = ?1 AND flags & ?2 != 0",
+                )?
+                .execute(params![id, REMOTE])?;
+            if n != 1 {
+                return Err(Error::Corrupt("remote row changed in its transaction"));
+            }
+            tx.prepare_cached("INSERT INTO reindex_log (torrent_id) VALUES (?1)")?
+                .execute([id])?;
+            tx.commit()?;
+        }
+        Ok(found)
+    }
+}
+
 /// What one [`Store::purge_unattributed_remote_step`] did.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RemotePurgeStep {
@@ -272,6 +395,10 @@ pub struct RemotePurgeStep {
 
 /// `REMOTE_UNVERIFIED`, as SQL takes it.
 const REMOTE: i64 = crate::flags::REMOTE_UNVERIFIED;
+/// The Insights metrics keyed by worker (`lodestar_pipeline::rollups::
+/// metric`): a remote worker's own counters and each worker's leases.
+const BY_WORKER: i64 = 17;
+const WORKER_LEASES: i64 = 18;
 
 /// Deletes `ids` from `torrents`, each with its `reindex_log` row, in
 /// `tx`; with `unattributed` set (the remote flag), only rows that still
@@ -393,5 +520,55 @@ mod tests {
         torrent(&s, 8);
         record(&s.conn, Some(8), 7).unwrap();
         assert_eq!(s.purge_worker_step(7, 0).unwrap().deleted, vec![8]);
+    }
+
+    #[test]
+    fn upgraded_imports_are_counted() {
+        let s = store();
+        for id in 1..=3 {
+            torrent(&s, id);
+            record(&s.conn, Some(id), 7).unwrap();
+        }
+        s.conn
+            .execute(
+                "UPDATE torrents SET flags = ?1 WHERE id = 2",
+                [crate::flags::IMPORTED],
+            )
+            .unwrap();
+        let t = s.worker_torrents(7).unwrap();
+        assert_eq!((t.torrents, t.upgraded), (3, 1));
+        assert_eq!(s.worker_torrents(8).unwrap(), WorkerTorrents::default());
+    }
+
+    #[test]
+    fn rollup_purge_takes_only_that_workers_rows() {
+        let mut s = store();
+        let row = |table: &str, metric: i64, dim: i64| {
+            s.conn
+                .execute(
+                    &format!("INSERT INTO {table} VALUES (1, ?1, ?2, 0, 5)"),
+                    params![metric, dim],
+                )
+                .unwrap();
+        };
+        for table in ["rollup_hour", "rollup_day"] {
+            row(table, BY_WORKER, 7);
+            row(table, WORKER_LEASES, 7);
+            // Another worker's, the built-in worker's, and a fleet metric
+            // whose dim happens to be 7.
+            row(table, WORKER_LEASES, 8);
+            row(table, WORKER_LEASES, 0);
+            row(table, 4, 7);
+        }
+        assert!(matches!(s.purge_worker_rollups(0), Err(Error::Invalid(_))));
+        assert_eq!(s.purge_worker_rollups(7).unwrap(), 4);
+        assert_eq!(s.purge_worker_rollups(7).unwrap(), 0);
+        for table in ["rollup_hour", "rollup_day"] {
+            let left: i64 = s
+                .conn
+                .query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(left, 3, "{table}");
+        }
     }
 }

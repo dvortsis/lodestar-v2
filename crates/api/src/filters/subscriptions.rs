@@ -7,8 +7,6 @@
 //! `POST /filters/apply`, behind the same effect warning and password
 //! (§20.11). Nothing here subscribes anything.
 
-use std::collections::HashSet;
-
 use sha2::Digest as _;
 
 use axum::Json;
@@ -36,10 +34,49 @@ pub(super) fn rule_id(id: i64) -> String {
     format!("L-{id}")
 }
 
-fn hashes(data: &[u8]) -> HashSet<[u8; 20]> {
-    data.chunks_exact(20)
-        .map(|c| <[u8; 20]>::try_from(c).expect("20 bytes"))
-        .collect()
+/// A content list's hashes in order, each once: as the store keeps a
+/// version (`lists::parse_hashes` writes it so), read in place, or
+/// sorted into a copy where one isn't.
+fn sorted_hashes(data: &[u8]) -> std::borrow::Cow<'_, [[u8; 20]]> {
+    let (hashes, _) = data.as_chunks::<20>();
+    if hashes.is_sorted_by(|a, b| a < b) {
+        std::borrow::Cow::Borrowed(hashes)
+    } else {
+        let mut v = hashes.to_vec();
+        v.sort_unstable();
+        v.dedup();
+        std::borrow::Cow::Owned(v)
+    }
+}
+
+/// The hashes of `old` that `new` doesn't list (both in order, each once),
+/// in order, each once.
+fn missing(old: &[[u8; 20]], new: &[[u8; 20]]) -> Vec<[u8; 20]> {
+    let mut out = Vec::new();
+    let mut next = new.iter().peekable();
+    for h in old {
+        while next.next_if(|n| *n < h).is_some() {}
+        if next.peek() != Some(&h) {
+            out.push(*h);
+        }
+    }
+    out
+}
+
+/// The entries of `a` and `b` (both in order, each once), in order and
+/// each once.
+fn union<'a>(a: &'a [[u8; 20]], b: &'a [[u8; 20]]) -> impl Iterator<Item = &'a [u8; 20]> {
+    let (mut a, mut b) = (a.iter().peekable(), b.iter().peekable());
+    std::iter::from_fn(move || match (a.peek(), b.peek()) {
+        (Some(x), Some(y)) if x < y => a.next(),
+        (Some(x), Some(y)) if y < x => b.next(),
+        (Some(_), Some(_)) => {
+            b.next();
+            a.next()
+        }
+        (Some(_), None) => a.next(),
+        (None, _) => b.next(),
+    })
 }
 
 fn kind_name(ip: bool) -> &'static str {
@@ -180,8 +217,8 @@ pub(super) struct HeldEffect {
     /// applied ranges not wholly covered for an IP list.
     pub unblocked: usize,
     /// For a content list: the hashes the applied version lists and the
-    /// held one doesn't.
-    pub dropped: HashSet<[u8; 20]>,
+    /// held one doesn't, in order, each once.
+    pub dropped: Vec<[u8; 20]>,
     /// A floor-marked list's held version grew past §20.13's sanity gate:
     /// accepting it locks every new entry in the floor, so it takes the
     /// effect warning and the password.
@@ -210,7 +247,7 @@ pub(super) fn held_effect(store: &Store, sub: &Subscription) -> ApiResult<Option
         version: digest.iter().map(|b| format!("{b:02x}")).collect(),
         loosens: false,
         unblocked: 0,
-        dropped: HashSet::new(),
+        dropped: Vec::new(),
         floor_growth: false,
     };
     let Some(applied) = applied else {
@@ -224,11 +261,13 @@ pub(super) fn held_effect(store: &Store, sub: &Subscription) -> ApiResult<Option
         }
         effect.loosens = effect.unblocked > 0;
     } else {
-        let new = hashes(&held);
-        let old = hashes(&applied);
+        // Compared in order, so the two versions are read where they're
+        // held, with no set built from either.
+        let new = sorted_hashes(&held);
+        let old = sorted_hashes(&applied);
         effect.floor_growth =
             sub.floor && !old.is_empty() && new.len() > old.len().saturating_mul(MAX_GROWTH);
-        effect.dropped = old.into_iter().filter(|h| !new.contains(h)).collect();
+        effect.dropped = missing(&old, &new);
         effect.unblocked = effect.dropped.len();
         effect.loosens = effect.unblocked > 0;
     }
@@ -240,11 +279,13 @@ pub(super) fn held_effect(store: &Store, sub: &Subscription) -> ApiResult<Option
 pub(super) fn dropped_holds(
     store: &Store,
     id: i64,
-    dropped: &HashSet<[u8; 20]>,
+    dropped: &[[u8; 20]],
 ) -> ApiResult<(usize, usize, Vec<[u8; 20]>)> {
     let (q, t) = store.held_by_rule(&rule_id(id)).map_err(internal)?;
-    let q: Vec<_> = q.into_iter().filter(|h| dropped.contains(h)).collect();
-    let t: Vec<_> = t.into_iter().filter(|h| dropped.contains(h)).collect();
+    // `dropped` is in order ([`missing`]), so each look-up is a search.
+    let listed = |h: &[u8; 20]| dropped.binary_search(h).is_ok();
+    let q: Vec<_> = q.into_iter().filter(listed).collect();
+    let t: Vec<_> = t.into_iter().filter(listed).collect();
     let (nq, nt) = (q.len(), t.len());
     let mut all: Vec<_> = q.into_iter().chain(t).collect();
     all.sort_unstable();
@@ -263,20 +304,21 @@ pub(super) fn floor_leaving(
     if !sub.floor || !sub.enabled {
         return Ok(0);
     }
-    let mut entries = store
+    let data = store
         .subscription_data(sub.id, false)
         .map_err(internal)?
-        .map(|d| hashes(&d))
         .unwrap_or_default();
-    entries.extend(
-        store
-            .pending_floor_of(&FloorSource::List(sub.id))
-            .map_err(internal)?,
-    );
+    let mut pending = store
+        .pending_floor_of(&FloorSource::List(sub.id))
+        .map_err(internal)?;
+    pending.sort_unstable();
+    pending.dedup();
+    // Both in order, each once: walked together, each entry counted once
+    // with no set built from either.
     let cs = &engine.core.cs;
-    Ok(entries
-        .iter()
-        .filter(|h| !cs.held_without_list(h, sub.id as u32))
+    let leaves = |h: &[u8; 20]| !cs.held_without_list(h, sub.id as u32);
+    Ok(union(&sorted_hashes(&data), &pending)
+        .filter(|h| leaves(h))
         .count())
 }
 
@@ -593,4 +635,55 @@ pub(crate) async fn list(State(s): State<ApiState>) -> ApiResult<Json<Subscripti
     tokio::task::spawn_blocking(move || f.subscriptions().map(Json))
         .await
         .map_err(internal)?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use proptest::prelude::*;
+    use std::collections::HashSet;
+
+    fn bytes(hashes: &[[u8; 20]]) -> Vec<u8> {
+        hashes.concat()
+    }
+
+    proptest! {
+        /// The in-order comparison finds what sets of both would: the
+        /// same dropped hashes and counts, sorted or not, with repeats.
+        #[test]
+        fn missing_matches_sets(
+            old in proptest::collection::vec(0u8..12, 0..40),
+            new in proptest::collection::vec(0u8..12, 0..40),
+        ) {
+            let h = |v: &[u8]| v.iter().map(|&b| [b; 20]).collect::<Vec<_>>();
+            let (old, new) = (h(&old), h(&new));
+            let (ob, nb) = (bytes(&old), bytes(&new));
+            let (os, ns) = (sorted_hashes(&ob), sorted_hashes(&nb));
+            let old_set: HashSet<_> = old.iter().copied().collect();
+            let new_set: HashSet<_> = new.iter().copied().collect();
+            prop_assert_eq!(os.len(), old_set.len());
+            prop_assert_eq!(ns.len(), new_set.len());
+            let want: HashSet<_> = old_set.difference(&new_set).copied().collect();
+            let got = missing(&os, &ns);
+            prop_assert!(got.is_sorted_by(|a, b| a < b));
+            prop_assert_eq!(got.into_iter().collect::<HashSet<_>>(), want);
+            let both: HashSet<_> = old_set.union(&new_set).copied().collect();
+            let u: Vec<_> = union(&os, &ns).copied().collect();
+            prop_assert!(u.is_sorted_by(|a, b| a < b));
+            prop_assert_eq!(u.into_iter().collect::<HashSet<_>>(), both);
+        }
+    }
+
+    #[test]
+    fn stored_version_read_in_place() {
+        let v = bytes(&[[1; 20], [2; 20], [3; 20]]);
+        assert!(matches!(sorted_hashes(&v), std::borrow::Cow::Borrowed(_)));
+        let unsorted = bytes(&[[2; 20], [1; 20]]);
+        assert!(matches!(
+            sorted_hashes(&unsorted),
+            std::borrow::Cow::Owned(_)
+        ));
+        // A trailing partial hash is ignored, as before.
+        assert_eq!(sorted_hashes(&[0u8; 30]).len(), 1);
+    }
 }

@@ -973,15 +973,38 @@ pub fn scrub_text(text: &str) -> String {
 /// wide rules hide, and then what the credential rules find in their
 /// output, hidden in it too.
 fn scrub_text_slow(text: &str) -> String {
+    scrub_text_slow_with(text, hide_hidden_schemes)
+}
+
+/// [`scrub_text_slow`], with `hide` for [`hide_hidden_schemes`] (tests
+/// compare it with the identity): the usual reading, with what the strict
+/// one ([`wide::strictly`]) hides hidden in it too.
+fn scrub_text_slow_with(text: &str, hide: fn(&str) -> String) -> String {
+    let usual = scrub_text_slow_once(text, hide);
+    if !wide::needs_strict(text) {
+        return usual;
+    }
+    let strict = wide::strictly(|| scrub_text_slow_once(text, hide));
+    only_more(&usual, &strict)
+}
+
+/// One reading of [`scrub_text_slow_with`].
+fn scrub_text_slow_once(text: &str, hide: fn(&str) -> String) -> String {
     let (wide, loose) = wide::scrub_text_and_loose(text);
+    // Each reading's output with the rest of a URL whose start it hid
+    // hidden too ([`hide_hidden_schemes`]): a word it then no longer holds
+    // goes from the output, even where the same word shows elsewhere in the
+    // line. The readings themselves read the wide output as it was, so a
+    // credential's name in it still hides its value.
+    let loose = loose.map(|l| hide(&l));
     // A credential's name the first pass leaves at a URL's end, once its
     // query goes (`https://h/pass?x": "<s>"` reads `…/pass": "<s>"`), takes
     // the value after it: the credential rules read the wide output again
     // (X-log-url-redact-4). Each `only_more` only hides more of its first
     // argument, so together they hide all that the first one does.
     let mut out = only_more(
-        &only_more(&scrub_text_floor(text), &wide),
-        &wide::redact_secrets(&ascii_separators(&wide, false)),
+        &only_more(&scrub_text_floor(text), &hide(&wide)),
+        &hide(&wide::redact_secrets(&ascii_separators(&wide, false))),
     );
     // The other look-alikes (X-log-url-redact-5), in readings of their own:
     // a look-alike space can end a value that the reading above hid whole
@@ -999,7 +1022,8 @@ fn scrub_text_slow(text: &str) -> String {
         if let std::borrow::Cow::Owned(ascii) = ascii_separators(read, true) {
             // Runs hidden as the stages hide them, so a word glued to one
             // (`<hash>日本`) is the same word in both.
-            out = only_more(&out, &hide_runs(&wide::redact_secrets(&ascii)));
+            let reading = hide_runs(&wide::redact_secrets(&ascii));
+            out = only_more(&out, &hide(&reading));
         }
     }
     // The original text read with URL forms rewritten even in a credential's
@@ -1009,6 +1033,105 @@ fn scrub_text_slow(text: &str) -> String {
     if let Some(loose) = loose {
         out = only_more(&out, &loose);
     }
+    hide(&out)
+}
+
+/// What the scrubber writes in place of what it hides.
+const MARKERS: [&str; 2] = [REDACTED, crate::HIDDEN];
+
+/// Between a marker and what it hid the start of: whitespace, line breaks
+/// included, and a credential's separators.
+fn after_marker(c: char) -> bool {
+    c.is_whitespace() || matches!(c, ':' | '=' | '"' | '\'')
+}
+
+/// Whether `before` ends with a marker ([`MARKERS`]), past any
+/// [`after_marker`] characters.
+fn ends_hidden(before: &str) -> bool {
+    let before = before.trim_end_matches(after_marker);
+    MARKERS.iter().any(|m| before.ends_with(m))
+}
+
+/// `text` with the rest of every URL whose start is hidden hidden too, to
+/// the URL's end (where [`scrub_text_floor`]'s ends, past its userinfo and
+/// an IPv6 host):
+/// - a `://` with no scheme after a marker ([`MARKERS`]), with only
+///   whitespace or a credential's separators between: its scheme was
+///   hidden, and without one it is never read as a URL again;
+/// - an `@` right after a marker: its userinfo was hidden, and the host
+///   and path after it are the same URL's.
+///
+/// A marker the input itself holds counts too, which only hides more.
+/// One forward scan.
+fn hide_hidden_schemes(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut pos = 0;
+    let mut scheme = Next::new("://", false);
+    let mut at_sign = Next::new("]@", false);
+    loop {
+        let s = scheme.from(text, pos);
+        let a = at_sign.from(text, pos);
+        // The next candidate and where what it hides starts.
+        let (at, host) = match (s, a) {
+            (Some(s), Some(a)) if a + 1 < s => (a + 1, a + 2),
+            (Some(s), _) => (s, s + 3),
+            (None, Some(a)) => (a + 1, a + 2),
+            (None, None) => break,
+        };
+        let hidden = match text[at..].starts_with('@') {
+            // Not after a scheme the output still shows (`https://[redacted]@h`
+            // keeps its host, as a URL's does).
+            true => MARKERS.iter().any(|m| {
+                text[..at]
+                    .strip_suffix(m)
+                    .is_some_and(|b| !b.ends_with(['/', ':']))
+            }),
+            false => ends_hidden(&text[..at]),
+        };
+        if !hidden {
+            out.push_str(&text[pos..host]);
+            pos = host;
+            continue;
+        }
+        let next = scheme.from(text, host).unwrap_or(text.len());
+        let scan = match text[at..].starts_with('@') {
+            true => host,
+            false => userinfo_in_text(&text[host..], next - host).map_or(host, |u| host + u + 1),
+        };
+        let scan = past_ipv6(text, scan);
+        // A marker in it is hidden text, not an end: skipped whole.
+        let mut end = scan;
+        while let Some(c) = text[end..].chars().next() {
+            // A `://` it runs over: an IPv6 host after it doesn't end it
+            // either.
+            if text[end..].starts_with("://") {
+                end = past_ipv6(text, end + 3).max(end + 3);
+                continue;
+            }
+            match MARKERS.iter().find(|m| text[end..].starts_with(*m)) {
+                // And a `]` right after one: a bracketed host it hid part of.
+                Some(m) => end += m.len() + usize::from(text[end + m.len()..].starts_with(']')),
+                None if url_char(c) => end += c.len_utf8(),
+                None => break,
+            }
+        }
+        // Already hidden whole (markers and their joins only): left as is.
+        let mut rest = &text[host..end];
+        while let Some(r) = MARKERS
+            .iter()
+            .find_map(|m| rest.strip_prefix(m))
+            .or_else(|| rest.strip_prefix(['@', ':', '/']))
+        {
+            rest = r;
+        }
+        out.push_str(&text[pos..host]);
+        match rest.is_empty() {
+            true => out.push_str(&text[host..end]),
+            false => out.push_str(REDACTED),
+        }
+        pos = end;
+    }
+    out.push_str(&text[pos..]);
     out
 }
 
@@ -1709,6 +1832,10 @@ mod wide {
         };
         // The magnets that extend a URL's span (below).
         let mut in_span = magnets();
+        // The first pass's percent-encoded magnets in a run hidden up to the
+        // next `://` (below). Its own finder, so each one's searches only
+        // move forward and every byte is scanned once.
+        let mut in_hidden = magnets();
         // A credential's name that ended the last span (see below).
         let mut carry: Option<String> = None;
         while pos < text.len() {
@@ -1859,15 +1986,30 @@ mod wide {
                         // after it can't print (`u:magnet:?dn=X <secret>@h://`).
                         // The last magnet before it, not the first (runner's
                         // review: `#magnet:?dn=A B magnet:?xt=a&dn=x@redis://`).
-                        let mut last = None;
-                        let mut m = magnet.from(text, pos + i + 3).map(|m| m - pos);
-                        while let Some(at) = m.filter(|&at| at < nested) {
-                            last = Some(at);
-                            m = magnet.from(text, pos + at + 1).map(|m| m - pos);
-                        }
-                        let stop = last
-                            .filter(|&m| !rest[m..nested].contains(hard_stop))
-                            .unwrap_or(nested);
+                        let last = |finder: &mut AnyOf| {
+                            let mut last = None;
+                            let mut m = finder.from(text, pos + i + 3).map(|m| m - pos);
+                            while let Some(at) = m.filter(|&at| at < nested) {
+                                last = Some(at);
+                                m = finder.from(text, pos + at + 1).map(|m| m - pos);
+                            }
+                            last.filter(|&m| !rest[m..nested].contains(hard_stop))
+                        };
+                        // The first pass scrubs no percent-encoded magnet and
+                        // the second sees only what the first left, so with no
+                        // raw one to stop at, an encoded one in the run goes
+                        // with it, to the magnet's end: its tracker URL with
+                        // it (`://magnet%3A…&tr=udp://h/` kept `://h/`,
+                        // X-log-url-scrub-prop). A raw one keeps priority, as
+                        // its own span reads its display name.
+                        let stop = match last(&mut magnet) {
+                            Some(m) => m,
+                            None if !encoded => match last(&mut in_hidden) {
+                                Some(m) => magnet_span(text, pos, m, &mut scheme, &ats).max(nested),
+                                None => nested,
+                            },
+                            None => nested,
+                        };
                         // After a look-ahead that ran over a `://`, the next URL
                         // goes too, to its first hard stop: what the look-ahead
                         // took may be its password (`://#://@=://<secret>`).
@@ -1926,8 +2068,27 @@ mod wide {
                 end = end.max(span);
                 m = in_span.from(text, pos + span.max(at + 1)).map(|m| m - pos);
             }
+            // In the strict reading, whether a credential's value starts where
+            // this URL does: a name and separator that the last span or the
+            // text since it ended on, a query that went with the last span
+            // included. Read over the carry and the text since the last span
+            // only, each read once, so a line of URLs stays linear. Then the
+            // whole URL is that value.
+            let value_here = url && strict() && {
+                let carried = carry.as_deref().unwrap_or("");
+                let lead_text = &rest[..i];
+                let glue = match (carried.bytes().last(), lead_text.bytes().next()) {
+                    (Some(a), Some(b)) if name_char(a) && name_char(b) => " ",
+                    _ => "",
+                };
+                // The URL's own `://` too: its `:` may be the name's
+                // separator.
+                let probe = format!("{carried}{glue}{lead_text}://x");
+                let at = probe.len() - 1;
+                secret_cuts(&probe).iter().any(|&(a, b)| a <= at && at < b)
+            };
             out.push_str(&lead(rest, start, i, carry.take(), whole.at(pos)));
-            match value_in_userinfo {
+            match value_in_userinfo || value_here {
                 true => {
                     out.push_str("://");
                     out.push_str(REDACTED);
@@ -2338,8 +2499,21 @@ mod wide {
             bound -= 1;
         }
         let literal = &rest[host + 1..bound];
+        // In the strict reading, a zone after `%` may be any unreserved
+        // characters (RFC 6874), not hex digits only.
+        let zone_from = match strict() {
+            true => literal.find('%').unwrap_or(literal.len()),
+            false => literal.len(),
+        };
         match literal
-            .find(|c: char| !(c.is_ascii_hexdigit() || matches!(c, ':' | '.' | '%')))
+            .char_indices()
+            .find(|&(k, c)| {
+                !(c.is_ascii_hexdigit()
+                    || matches!(c, ':' | '.' | '%')
+                    || (k > zone_from
+                        && (c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '~'))))
+            })
+            .map(|(k, _)| k)
             .filter(|&k| literal[k..].starts_with(']'))
         {
             // A malformed literal's extra `]` (`[::1]]:80/<passkey>`) doesn't
@@ -2802,12 +2976,203 @@ mod wide {
         out
     }
 
-    /// The byte ranges [`redact_secrets`] replaces, in order and apart.
+    /// The byte ranges [`redact_secrets`] replaces, in order and apart: the
+    /// text's own, and in the strict reading ([`strictly`]) those of the same
+    /// text with each percent escape before a name's character blanked
+    /// ([`escapes_blanked`]) too, so a name glued to an escape is a word of
+    /// its own as well. Their union: the second reading only adds cuts.
     fn secret_cuts(text: &str) -> Vec<(usize, usize)> {
+        let mut cuts = secret_cuts_of(text);
+        if let Some(blanked) = escapes_blanked(text).filter(|_| strict()) {
+            cuts.extend(secret_cuts_of(&blanked));
+            cuts.sort_unstable();
+            let mut merged: Vec<(usize, usize)> = Vec::with_capacity(cuts.len());
+            for (a, b) in cuts {
+                match merged.last_mut() {
+                    Some(last) if a <= last.1 => last.1 = last.1.max(b),
+                    _ => merged.push((a, b)),
+                }
+            }
+            cuts = merged;
+        }
+        cuts
+    }
+
+    thread_local! {
+        /// Whether the reading under way is the strict one ([`strictly`]).
+        static STRICT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+
+    fn strict() -> bool {
+        STRICT.with(|s| s.get())
+    }
+
+    /// Whether the strict reading ([`strictly`]) can hide anything the
+    /// usual one doesn't in `text`: each of its rules needs an escape (`%` or
+    /// `\`), a `Bearer`, or a URL after another `://` (a span that a name may
+    /// end).
+    pub(super) fn needs_strict(text: &str) -> bool {
+        let b = text.as_bytes();
+        b.contains(&b'%')
+            || b.contains(&b'\\')
+            || find_ci_bytes(b, b"bearer").is_some()
+            || text.match_indices("://").nth(1).is_some()
+    }
+
+    /// `f` run as the strict reading: the credential and URL rules that
+    /// check [`strict`] read more widely. Its output is merged into the usual
+    /// reading's, so it only hides more.
+    pub(super) fn strictly<R>(f: impl FnOnce() -> R) -> R {
+        struct Reset(bool);
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                STRICT.with(|s| s.set(self.0));
+            }
+        }
+        let _reset = Reset(STRICT.with(|s| s.replace(true)));
+        f()
+    }
+
+    /// `text` with each escape ([`escape_at`]) that a name's character
+    /// follows turned into spaces of the same length, or `None` if it has
+    /// none. Byte offsets stay the same.
+    fn escapes_blanked(text: &str) -> Option<String> {
+        let b = text.as_bytes();
+        let mut out = b.to_vec();
+        let mut any = false;
+        let mut k = 0;
+        // Where the run of a name's characters before `k` starts.
+        let mut run = 0;
+        while k < b.len() {
+            let (len, byte) = escape_at(b, k);
+            if len == 0 {
+                if !name_char(b[k]) {
+                    run = k + 1;
+                }
+                k += 1;
+                continue;
+            }
+            // An encoded `=` or `:` right after a credential's name is its
+            // separator, and stays.
+            let separator = matches!(byte, b'=' | b':') && run < k && credential(&text[run..k]);
+            // Before a name's character. An encoded `%` is text (an IPv6
+            // zone's `%25`).
+            let blank = byte != b'%' && b.get(k + len).is_some_and(|&c| name_char(c));
+            if !separator && blank {
+                out[k..k + len].fill(b' ');
+                any = true;
+            }
+            k += len;
+            run = k;
+        }
+        // Only ASCII bytes were replaced, by ASCII.
+        any.then(|| String::from_utf8(out).expect("ASCII replaced by ASCII"))
+    }
+
+    /// The escape at `k` in `b`, if one starts there: its length and the
+    /// byte it stands for; `(0, 0)` if none. A `%` or `\` starts one, and an
+    /// escape that stands for `%` or `\` goes on with what follows it, at any
+    /// depth, so an escape encoded over and over reads as the one it encodes.
+    fn escape_at(b: &[u8], k: usize) -> (usize, u8) {
+        let hex = |at: usize, n: usize| {
+            b.get(at..at + n)
+                .filter(|h| h.iter().all(u8::is_ascii_hexdigit))
+                .and_then(|h| u32::from_str_radix(std::str::from_utf8(h).ok()?, 16).ok())
+        };
+        // What follows a `%`, and what follows a `\`: the end and the byte.
+        let percent = |at: usize| match hex(at, 2) {
+            Some(v) => Some((at + 2, v as u8)),
+            None if matches!(b.get(at), Some(b'u' | b'U')) => {
+                hex(at + 1, 4).map(|v| (at + 5, v as u8))
+            }
+            None => None,
+        };
+        let backslash = |at: usize| match b.get(at) {
+            // Rust's `Debug` form, `\u{1F600}`: one to six hex digits.
+            Some(b'u') if b.get(at + 1) == Some(&b'{') => {
+                let n = b[at + 2..]
+                    .iter()
+                    .take(6)
+                    .take_while(|c| c.is_ascii_hexdigit())
+                    .count();
+                (n > 0 && b.get(at + 2 + n) == Some(&b'}'))
+                    .then(|| hex(at + 2, n))
+                    .flatten()
+                    .map(|v| (at + 3 + n, if v < 0x80 { v as u8 } else { 0x80 }))
+            }
+            Some(b'u' | b'U') => hex(at + 1, 4).map(|v| (at + 5, v as u8)),
+            Some(b'x' | b'X') => hex(at + 1, 2).map(|v| (at + 3, v as u8)),
+            Some(b'0'..=b'7') => {
+                let n = b[at..]
+                    .iter()
+                    .take(3)
+                    .take_while(|c| matches!(c, b'0'..=b'7'))
+                    .count();
+                let v = b[at..at + n]
+                    .iter()
+                    .fold(0u32, |v, c| v * 8 + u32::from(c - b'0'));
+                Some((at + n, v as u8))
+            }
+            Some(b'n') => Some((at + 1, b'\n')),
+            Some(b't') => Some((at + 1, b'\t')),
+            Some(b'r') => Some((at + 1, b'\r')),
+            Some(b'b') => Some((at + 1, 0x08)),
+            Some(b'f') => Some((at + 1, 0x0c)),
+            Some(b'v') => Some((at + 1, 0x0b)),
+            Some(&c) if c.is_ascii() => Some((at + 1, c)),
+            _ => None,
+        };
+        let first = match b.get(k) {
+            Some(b'%') => percent(k + 1),
+            Some(b'\\') => backslash(k + 1),
+            _ => None,
+        };
+        let Some((mut end, mut byte)) = first else {
+            return (0, 0);
+        };
+        loop {
+            let next = match byte {
+                b'%' => percent(end),
+                b'\\' => backslash(end),
+                _ => None,
+            };
+            match next {
+                Some((e, v)) => (end, byte) = (e, v),
+                None => return (end - k, byte),
+            }
+        }
+    }
+
+    /// Where a run of separators from `from` in `text` ends: whitespace of
+    /// any kind, `+`, and escapes that stand for either or for a byte of a
+    /// non-ASCII character.
+    fn past_separators(text: &str, from: usize) -> usize {
+        let b = text.as_bytes();
+        let mut k = from;
+        while k < b.len() {
+            let (len, byte) = escape_at(b, k);
+            if len > 0
+                && (byte.is_ascii_whitespace() || matches!(byte, b'+' | 0x0b) || byte >= 0x80)
+            {
+                k += len;
+                continue;
+            }
+            match text[k..].chars().next() {
+                Some(c) if c.is_whitespace() || c == '+' => k += c.len_utf8(),
+                _ => break,
+            }
+        }
+        k
+    }
+
+    /// One reading of [`secret_cuts`].
+    fn secret_cuts_of(text: &str) -> Vec<(usize, usize)> {
         let b = text.as_bytes();
         // Where an unquoted value ends, remembered (the last search's start and
         // answer), since values are read again from their start (below).
         let last = std::cell::Cell::new((usize::MAX, 0));
+        // The last `Bearer` token's start and end, the same way.
+        let last_token = std::cell::Cell::new((usize::MAX, 0));
         let stop = |from: usize| {
             let (start, at) = last.get();
             if start <= from && from <= at {
@@ -2847,13 +3212,48 @@ mod wide {
                 continue;
             }
             let word = &b[i..name_end];
+            // In the strict reading, any run of separators stands before the
+            // token ([`past_separators`]).
+            let token_at = || match strict() {
+                true => Some(past_separators(text, name_end)).filter(|&k| k > name_end),
+                false => b
+                    .get(name_end)
+                    .is_some_and(|c| c.is_ascii_whitespace())
+                    .then(|| skip_space(b, name_end)),
+            };
             if word.eq_ignore_ascii_case(b"bearer")
-                && b.get(name_end).is_some_and(|c| c.is_ascii_whitespace())
+                && let Some(start) = token_at()
             {
-                let start = skip_space(b, name_end);
-                let end = (start..b.len())
-                    .find(|&j| !token_char(b[j]))
-                    .unwrap_or(b.len());
+                let token_end = |from: usize| {
+                    (from..b.len())
+                        .find(|&j| !token_char(b[j]))
+                        .unwrap_or(b.len())
+                };
+                // A token that starts inside the last one ends where it did, or
+                // later (the strict reading may start one inside another), so
+                // each byte is read a bounded number of times.
+                let (last_start, last_end) = last_token.get();
+                let end = match last_start <= start && start <= last_end {
+                    true => last_end,
+                    false => {
+                        let mut end = token_end(start);
+                        // In the strict reading, a bracketed group doesn't end
+                        // it: it runs to the group's `]`, or to the next space
+                        // with none.
+                        while strict() && b.get(end) == Some(&b'[') {
+                            let close = (end + 1..b.len())
+                                .find(|&j| b[j] == b']' || b[j].is_ascii_whitespace())
+                                .unwrap_or(b.len());
+                            if b.get(close) != Some(&b']') {
+                                end = close;
+                                break;
+                            }
+                            end = token_end(close + 1);
+                        }
+                        last_token.set((start, end));
+                        end
+                    }
+                };
                 if end > start {
                     cut(start, end);
                 }
@@ -3395,6 +3795,27 @@ mod tests {
         ] {
             assert_linear(unit, 32 << 10, 64);
         }
+        // Runs of markers, escapes, separators and URLs: 16 KiB 32 times
+        // against 512 KiB once.
+        for unit in [
+            "[redacted]://",
+            "[redacted]@a/",
+            "[hidden] \n://a@",
+            ": = \" ",
+            "[redacted]: ://h/",
+            "[redacted]://[::1]",
+            "?token= ://h/",
+            "https://h/p x ",
+            "%3D%26sid",
+            "Bearer http://[::1]",
+            "%252525252525252525252526a",
+            "\\\\\\\\\\\\n",
+            "Bearer %20%20%20%20%20%20%20%20 + + + +\u{a0}\u{a0}[",
+            "Bearer+a+",
+            "Bearer+[a+",
+        ] {
+            assert_linear(unit, 16 << 10, 32);
+        }
     }
 
     #[test]
@@ -3488,10 +3909,11 @@ mod tests {
             "see http://h/a then://[redacted]://[redacted]@[redacted]"
         );
         // With no userinfo before it, all up to the next `://` goes: it
-        // may be a password holding one.
+        // may be a password holding one. The next URL's scheme went with it,
+        // so the rest of that URL goes too.
         assert_eq!(
             scrub_text("go http://h/r/https://h2/b?token=t"),
-            "go http://[redacted]://h2/b"
+            "go http://[redacted]://[redacted]"
         );
         // The userinfo's look-ahead runs over the `://` in the password
         // (X-log-url-redact-2), so the host goes with it.
@@ -3641,10 +4063,11 @@ mod tests {
         // runner withdrew a narrowing that left this one).
         assert!(!scrub_text("see http://S3CRET/ x@h/ ok").contains("S3CRET"));
         // A `:` with no port, or `%3A`, marks it: the look-ahead crosses
-        // the line break. With no sign of userinfo it doesn't.
+        // the line break. With no sign of userinfo it doesn't. The host
+        // after a userinfo hidden past a line break goes too.
         assert_eq!(
             scrub_text("ssh://u:\nS3CRET@h ok"),
-            "ssh://[redacted]\n[redacted]@h ok"
+            "ssh://[redacted]\n[redacted]@[redacted] ok"
         );
         assert_eq!(
             scrub_text("see https://h.example:8080/x\nme@x"),
@@ -4445,6 +4868,185 @@ pass:"S3CRET"#,
         }
     }
 
+    /// A run hidden up to the next `://` takes a percent-encoded magnet in
+    /// it whole, its tracker URL with it, instead of leaving
+    /// `://<tracker host>` behind (`magnets_keep_no_secret`'s minimal
+    /// case, X-log-url-scrub-prop).
+    #[test]
+    fn a_hidden_run_takes_an_encoded_magnet_whole() {
+        for encoded in ["magnet%3A%3F", "MAGNET%3a%3f", "magnet%253A%253F"] {
+            for tail in [
+                "&tr=udp://trk.invalid/a ok",
+                "&tr=http://u:p@trk.invalid/a ok",
+            ] {
+                for before in ["://", "x://", "\t://", "://token=", "://key%3D"] {
+                    let text =
+                        format!("{before}{encoded}xt%3Durn%3Abtih%3Aabc%26dn%3DZqA0AaA09{tail}");
+                    let s = scrub_text(&text);
+                    for kept in ["ZqA0AaA09", "u:p", "invalid"] {
+                        assert!(!s.contains(kept), "{text:?} -> {s:?} shows {kept}");
+                    }
+                    assert!(s.ends_with(" ok"), "{text:?} -> {s:?}");
+                }
+            }
+        }
+        // A hard stop between the magnet and the next `://`: the run ends at
+        // that `://`, and the magnet's own span still hides the secret.
+        let s =
+            scrub_text("://magnet%3A%3Fxt%3Durn%3Abtih%3Aabc%26dn%3DZqA0AaA09 x&tr=udp://h/a ok");
+        assert!(!s.contains("ZqA0AaA09"), "{s:?}");
+        // A URL whose scheme a hidden run took goes whole, its host too.
+        assert_eq!(
+            scrub_text("a://b&tr=udp://trk.invalid/a ok"),
+            "a://[redacted]://[redacted] ok"
+        );
+    }
+
+    /// A raw magnet whose display name runs on, then a percent-encoded one,
+    /// in a run hidden up to the next `://`: the raw one keeps priority, so
+    /// its display name carries the span past a raw space and a secret
+    /// after it never shows, whatever stands before the run
+    /// (X-log-url-scrub-prop).
+    #[test]
+    fn a_raw_magnet_keeps_priority_in_a_hidden_run() {
+        let secret = "ZqMixedSecret9";
+        let raws = ["magnet:&dn=", "magnet:?dn=A", "MAGNET:?xt=a&dn="];
+        let encoded = [
+            "magnet%3A",
+            "magnet%253A%253F",
+            "magnet%3A%3Fdn%3D",
+            "magnet%3A%3Fxt%3Durn%3Abtih%3Aabc%26dn%3D",
+            "magnet%3A?dn=",
+        ];
+        let befores = [
+            "://",
+            "x://",
+            "://token=",
+            "://key%3D",
+            "http://h/",
+            "a ",
+            "://u:",
+            "://#",
+        ];
+        for before in befores {
+            for raw in raws {
+                for enc in encoded {
+                    let text = format!("{before}{raw}{enc}:// {secret} more");
+                    let s = scrub_text(&text);
+                    assert!(!s.contains(secret), "{text:?} -> {s:?}");
+                }
+            }
+        }
+    }
+
+    /// Words in `s` holding `Zq`: the tests' synthetic secrets, hosts and
+    /// paths, glued to what comes before them or not.
+    fn zq_words(s: &str) -> std::collections::BTreeSet<&str> {
+        s.split(|c: char| !c.is_alphanumeric())
+            .filter(|w| w.contains("Zq"))
+            .collect()
+    }
+
+    /// A URL whose start is hidden goes whole: its host, path and userinfo
+    /// with it, wherever it ends.
+    #[test]
+    fn a_url_whose_start_is_hidden_goes_whole() {
+        for (text, kept) in [
+            // An IPv6 host: its `]` doesn't end the URL.
+            ("[redacted]://[::1]:80/ZqPATH9 ok", " ok"),
+            ("[redacted]://u:p@[::1]/ZqPATH9 ok", " ok"),
+            ("[redacted]://[redacted]]:80/ZqPATH9 ok", " ok"),
+            ("[redacted]://a://[::1]/ZqPATH9 ok", " ok"),
+            // A percent-encoded `@` in the userinfo, then the real one.
+            ("[redacted]://u%40ZqUSER9:p@ZqHOST9/x ok", " ok"),
+            // At the end of the input.
+            ("[redacted]://ZqHOST9", ""),
+            ("x [hidden]://ZqHOST9/ZqPATH9", ""),
+            // Whitespace and a credential's separators between, line
+            // breaks and other Unicode spaces too.
+            ("[redacted]\n://ZqHOST9/p ok", " ok"),
+            ("[redacted]\r\n://ZqHOST9/p ok", " ok"),
+            ("[redacted]\u{2028}://ZqHOST9/p ok", " ok"),
+            ("[redacted]: \"://ZqHOST9/p\" ok", "\" ok"),
+            ("[redacted]\t= '://ZqHOST9/p ok", " ok"),
+            // Userinfo hidden with no scheme shown before it.
+            ("[redacted]@ZqHOST9/ZqPATH9 ok", " ok"),
+        ] {
+            let s = hide_hidden_schemes(text);
+            assert!(zq_words(&s).is_empty(), "{text:?} -> {s:?}");
+            assert!(s.ends_with(kept), "{text:?} -> {s:?}");
+        }
+        // A scheme that shows keeps its URL as before, and a URL's own
+        // hidden userinfo keeps its host.
+        for text in [
+            "see https://ZqHOST9/p ok",
+            "https://[redacted]@ZqHOST9/p",
+            "http:/[redacted]@ZqHOST9/p",
+            "[redacted]https://ZqHOST9/p",
+            "[redacted] x://ZqHOST9/p",
+        ] {
+            assert_eq!(hide_hidden_schemes(text), text);
+        }
+        // Already hidden whole: left as it is.
+        let text = "://[redacted]://[redacted]@[redacted]";
+        assert_eq!(hide_hidden_schemes(text), text);
+    }
+
+    /// Malformed and cut-off escapes are text: no panic.
+    #[test]
+    fn malformed_escapes_are_text() {
+        for text in [
+            "%",
+            "x%",
+            "%3",
+            "%3ab: v",
+            "%G1xy: v",
+            "%%3Dab",
+            "%3%3D",
+            "ab%",
+            "\\",
+            "\\u00",
+            "\\x",
+            "\\x4",
+            "\\0",
+            "\\09ab",
+            "%5C",
+            "%5Cu00",
+            "%u",
+            "%252",
+            "%2525",
+            "%25252525",
+        ] {
+            let _ = scrub_text(text);
+            let _ = scrub(text, Form::Absolute);
+        }
+    }
+
+    /// A credential's value after a URL shows no more than it does alone.
+    #[test]
+    fn a_value_after_a_query_shows_no_more_than_alone() {
+        for host in ["h", "h.example"] {
+            for path in ["", "/x"] {
+                for query in ["?", "?a=1&", "#"] {
+                    for name in CREDENTIAL_NAMES {
+                        for sep in [": ", "=", ":\n", "=\r\n", "=\"", "\n"] {
+                            for value in ["://ZqHost9/ZqPath9", "://u:ZqPw9@ZqHost9/ZqPath9"] {
+                                let tail = format!("{name}{sep}{value} ok");
+                                let line = format!("https://{host}{path}{query}{tail}");
+                                let s = scrub_text(&line);
+                                let alone = scrub_text(&tail);
+                                assert!(
+                                    zq_words(&s).is_subset(&zq_words(&alone)),
+                                    "{line:?} -> {s:?} (alone {alone:?})"
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     /// Junk before a URL, weighted towards the characters URL syntax
     /// turns on.
     fn junk() -> impl proptest::strategy::Strategy<Value = String> {
@@ -4459,6 +5061,119 @@ pass:"S3CRET"#,
 
     proptest::proptest! {
         #![proptest_config(proptest::prelude::ProptestConfig::with_cases(1024))]
+
+        /// A credential's value shows no more in a longer line than it does
+        /// alone, whatever URL or magnet text stands before its name and
+        /// whatever separates the two.
+        #[test]
+        fn a_credential_s_value_shows_no_more_in_any_context(
+            before in proptest::collection::vec(proptest::sample::select(vec![
+                "x/", " ", "://", "a://", "h/", "/", "magnet:", "magnet%3A", "&", "=", ":",
+                "\"", "%3F", "%26", "%3D", "%2F", "%20", "?", "#", "dn=", "tr=", "1&", "\n",
+            ]), 0..8),
+            name in proptest::sample::select(
+                [CREDENTIAL_NAMES, CREDENTIAL_PARTS, &["key", "word"]].concat(),
+            ),
+            sep in proptest::sample::select(vec![
+                ": ", ":", "=", "=\"", " ", "\n", "\r\n", "\t", "\u{a0}", "\u{2028}", "\u{3000}", "%0A",
+            ]),
+            scheme in proptest::sample::select(vec!["https", "udp", "http", ""]),
+            userinfo in proptest::sample::select(vec!["", "u:ZqPw9@"]),
+            host in proptest::sample::select(vec!["ZqHost9.example", "[::1]"]),
+            tail in proptest::sample::select(vec!["", " ok", "\" ok", "&x=1 ok"]),
+        ) {
+            let value = format!("{scheme}://{userinfo}{host}/ZqPath9{tail}");
+            let line = format!("{}{name}{sep}{value}", before.concat());
+            let s = scrub_text(&line);
+            let alone = scrub_text(&format!("{name}{sep}{value}"));
+            proptest::prop_assert!(
+                zq_words(&s).is_subset(&zq_words(&alone)),
+                "{:?} -> {:?} (alone {:?})", line, s, alone
+            );
+        }
+
+        /// A `Bearer` token runs on past an IPv6 host, whatever stands before
+        /// it and whatever space follows the word.
+        #[test]
+        fn a_bearer_token_runs_past_an_ipv6_host(
+            before in proptest::collection::vec(proptest::sample::select(vec![
+                "x ", "a/", "h/", "://", "?", "&", "=", " ",
+            ]), 0..4),
+            space in proptest::collection::vec(proptest::sample::select(vec![
+                " ", "\t", "\u{a0}", "\u{2028}", "\u{3000}", "\u{2003}", "%20", "%C2%A0", "+", "%2B", "%0B",
+            ]), 1..4),
+            lead in proptest::sample::select(vec!["http://", "https:/", "//", "x/", "", "http:%2F%2F"]),
+            host in proptest::sample::select(vec!["[::1]", "[fe80::1%25eth0]", "[fe80::1%eth0]", "[fe80::1%25en-0_x~]"]),
+        ) {
+            let line = format!("{}Bearer{}{lead}{host}:80/ZqPath9 ok", before.concat(), space.concat());
+            let s = scrub_text(&line);
+            proptest::prop_assert!(zq_words(&s).is_empty(), "{:?} -> {:?}", line, s);
+        }
+
+        /// A credential's name right after percent escapes is read as the
+        /// name, its value hidden as it would be alone.
+        #[test]
+        fn a_name_after_a_percent_escape_hides_its_value(
+            before in proptest::collection::vec(proptest::sample::select(vec![
+                "x=", "%3D", "%26", "%2F", "%20", "%3A", "%3F", "%0A", "%2526", "\\u0026",
+                "\\u003d", "%u0026", "\\U002F", "%252526", "%25252526", "%5Cu0026", "\\x26", "\\046",
+                "%2525252526", "\\\\u0026", "%5C%5Cu0026", "%5Cx26", "\\n", "\\t", "\\/", "\\46",
+            ]), 1..4),
+            name in proptest::sample::select(
+                [CREDENTIAL_NAMES, CREDENTIAL_PARTS, &["bearer", "Bearer"]].concat(),
+            ),
+            sep in proptest::sample::select(vec![": ", "=", "=\"", " ", "%3D", "%3A", "%3d", "%253D"]),
+            value in proptest::sample::select(vec![
+                "ZqSecret9", "https://ZqHost9.example/ZqPath9", "://ZqHost9/ZqPath9",
+            ]),
+        ) {
+            let line = format!("{}{name}{sep}{value} ok", before.concat());
+            let s = scrub_text(&line);
+            let alone = scrub_text(&format!("{name}{sep}{value} ok"));
+            proptest::prop_assert!(
+                zq_words(&s).is_subset(&zq_words(&alone)),
+                "{:?} -> {:?} (alone {:?})", line, s, alone
+            );
+        }
+
+        /// The strict reading only ever hides more: no word shows that the
+        /// usual reading hides.
+        #[test]
+        fn the_strict_reading_hides_only_more(
+            parts in proptest::collection::vec(proptest::sample::select(vec![
+                "://", "a://", "h/", "?", "&", "#", "=", ":", "\"", " ", "\n", "\u{3000}", "%3D", "%26",
+                "%25", "%5C", "\\", "u0026", "x26", "magnet:?", "magnet%3A", "[::1]", "%20", "+",
+                "Bearer", "token", "sid", "user", "key", "Zq0", "ZqA9",
+            ]), 0..30),
+        ) {
+            let text = parts.concat();
+            let words = |s: &str| -> std::collections::BTreeSet<String> {
+                s.split(|c: char| !c.is_alphanumeric() && c != '_')
+                    .filter(|w| !w.is_empty() && *w != "redacted" && *w != "hidden")
+                    .map(String::from)
+                    .collect()
+            };
+            let merged = scrub_text_slow(&text);
+            let usual = scrub_text_slow_once(&text, hide_hidden_schemes);
+            proptest::prop_assert!(words(&merged).is_subset(&words(&usual)), "{:?}: {:?} vs {:?}", text, merged, usual);
+        }
+
+        /// The pass that hides the rest of a URL whose start is hidden only
+        /// ever hides more: no word shows that the scrubber without it hides.
+        #[test]
+        fn hiding_a_url_s_rest_hides_only_more(
+            text in "(://|\\[redacted\\]|\\[hidden\\]|magnet:\\?|magnet%3A%3F|&tr=|token: |=\"|@|\\[::1\\]|\n|\u{2028}| |a|Zq0|/|:){0,40}",
+        ) {
+            let words = |s: &str| -> std::collections::BTreeSet<String> {
+                s.split(|c: char| !c.is_alphanumeric() && c != '_')
+                    .filter(|w| !w.is_empty() && *w != "redacted" && *w != "hidden")
+                    .map(String::from)
+                    .collect()
+            };
+            let with = scrub_text_slow(&text);
+            let without = scrub_text_slow_with(&text, |s| s.to_string());
+            proptest::prop_assert!(words(&with).is_subset(&words(&without)), "{:?}: {:?} vs {:?}", text, with, without);
+        }
 
         #[test]
         fn planted_secrets_never_get_through(
@@ -4602,7 +5317,7 @@ pass:"S3CRET"#,
 
         #[test]
         fn scrubbing_never_panics_on_url_tokens(
-            text in "(://|\\[|\\]|::|@|/|\\?|#|é|ü|a|0|magnet:|path: \"|fragment: Some\\(\"|\"| ){0,60}",
+            text in "(://|\\[|\\]|::|@|/|\\?|#|é|ü|a|0|magnet:|magnet%3A|magnet%253A|path: \"|fragment: Some\\(\"|\"| ){0,60}",
         ) {
             let _ = scrub_text(&text);
             let _ = scrub(&text, Form::Absolute);

@@ -52,7 +52,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
-use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::{InfoHash, Store};
 
@@ -314,7 +314,7 @@ pub(crate) struct Plan {
 impl Plan {
     /// The newest schema version this table knows. A new migration must
     /// say here what its schema means for the purge.
-    pub(crate) const KNOWN_THROUGH: i64 = 18;
+    pub(crate) const KNOWN_THROUGH: i64 = 20;
 
     /// Per schema version (see the PR's table and `docs/decisions`):
     ///
@@ -414,6 +414,14 @@ impl Plan {
             // purged torrents leave every snapshot by the journal.
             // V18 (X-filter03-fix-b) adds `list_pending`, ids only, which
             // goes with its torrents the same way.
+            // V19 (X-filter03-fix-c) adds `swarm_pairs` and
+            // `floor_lists_delta`, hashes only: a hash deleted from the
+            // store is journalled as any other, and a snapshot loses what's
+            // under a held hash's partner as under the hash.
+            // V20 (X-filter02-fix) adds a quarantine row's payload
+            // signature, which the purge clears with its sealed name, and
+            // `cs_sig_hashes`, hashes and signatures of the floor's own
+            // entries, which nothing purges (as `cs_hashes`).
             15..=Self::KNOWN_THROUGH => Some(Plan {
                 torrents: true,
                 filter: true,
@@ -664,6 +672,29 @@ impl Live {
         for row in rows {
             let (h, at) = row?;
             held.extend(hash(h).map(|h| (h, at)));
+        }
+        // What's under a held hash's partner goes as what's under the hash.
+        if has_table(conn, "swarm_pairs")? {
+            let mut stmt = conn.prepare_cached(
+                "SELECT v2 FROM swarm_pairs WHERE v1 = ?1
+                 UNION SELECT v1 FROM swarm_pairs WHERE v2 = ?1",
+            )?;
+            let mut partners = |h: &[u8; 20]| -> rusqlite::Result<Vec<[u8; 20]>> {
+                let rows = stmt.query_map([&h[..]], |r| r.get::<_, Vec<u8>>(0))?;
+                let mut out = Vec::new();
+                for p in rows {
+                    out.extend(hash(p?));
+                }
+                Ok(out)
+            };
+            for i in 0..reported.len() {
+                let h = reported[i];
+                reported.extend(partners(&h)?);
+            }
+            for i in 0..held.len() {
+                let (h, at) = held[i];
+                held.extend(partners(&h)?.into_iter().map(|p| (p, at)));
+            }
         }
         Ok(())
     }
@@ -1187,15 +1218,11 @@ fn remove_snapshot(path: &Path) -> (bool, Vec<(PathBuf, std::io::Error)>) {
     (gone, failed)
 }
 
-/// Opens a snapshot for writing; never creates one, so a snapshot that
-/// vanished meanwhile is an error, not a new empty file.
-fn open_rw(path: &Path) -> rusqlite::Result<Connection> {
-    let conn = Connection::open_with_flags(
-        path,
-        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    )?;
-    conn.busy_timeout(SNAPSHOT_BUSY)?;
-    Ok(conn)
+/// Opens a snapshot for writing, with the store's settings and its schema
+/// checked ([`crate::open::open_file`]); never creates one, so a
+/// snapshot that vanished meanwhile is an error, not a new empty file.
+fn open_rw(path: &Path) -> crate::Result<Connection> {
+    crate::open::open_file(path, crate::open::Access::ReadWrite, SNAPSHOT_BUSY)
 }
 
 /// Puts a snapshot's modification time back to `at` when dropped. The
@@ -1277,14 +1304,14 @@ fn note_restore(path: &Path, failed: &RestoreFailed, report: &mut PurgeReport) {
 /// journal, keeping the file's modification time. `lodestar rollback`
 /// calls it before checking and copying a snapshot, so the copy holds the
 /// purge. Whether there was a WAL to fold.
-pub fn settle(path: &Path) -> rusqlite::Result<bool> {
+pub fn settle(path: &Path) -> crate::Result<bool> {
     let _time = KeepTime {
         path,
         at: modified(path),
         failed: None,
     };
     let conn = open_rw(path)?;
-    settle_conn(&conn)
+    Ok(settle_conn(&conn)?)
 }
 
 fn settle_conn(conn: &Connection) -> rusqlite::Result<bool> {
@@ -1326,7 +1353,14 @@ fn purge_one(
         at: snap.taken_at,
         failed: hourly.map(|h| h.failed),
     };
-    let mut conn = open_rw(&snap.path)?;
+    let mut conn = match open_rw(&snap.path) {
+        // A schema this build doesn't define can't be checked: it fails
+        // closed, as a damaged one does.
+        Err(e @ crate::Error::SchemaMismatch(_)) => {
+            return Ok(Outcome::ClaimsUnchecked(e.to_string()));
+        }
+        conn => conn?,
+    };
     // A WAL left by an interrupted purge goes first, so it's either
     // folded in or nothing is written.
     settle_conn(&conn)?;
@@ -1568,7 +1602,18 @@ fn purge_one(
             // build doesn't know the put-aside, held as the list holds),
             // and the lists epoch moves past both stores', so an engine
             // loaded from either judges nothing written under them.
-            torrents += crate::list_pending::hide_under_lists(&tx, now)?;
+            // A copy that knows the pairs takes the live store's first, so
+            // the lists' put-aside reaches what's under a listed hash's
+            // partner; an older one has them applied after, to the holds
+            // the lists left too.
+            let paired = has_table(&tx, "swarm_pairs")?;
+            if paired {
+                crate::pairs::carry_to_copy(&tx, live, now)?;
+            }
+            torrents += crate::list_pending::hide_under_lists(&tx, live, now)?;
+            if !paired {
+                torrents += crate::pairs::carry_to_copy(&tx, live, now)?;
+            }
             let epoch = |c: &Connection| -> rusqlite::Result<i64> {
                 Ok(c.query_row(
                     "SELECT value FROM settings WHERE key = ?1",
@@ -1587,13 +1632,16 @@ fn purge_one(
         }
         let mut quarantine = 0;
         if plan.filter {
+            let sig_column = crate::hold_sig::has_column(&tx)?;
             for h in &unsealed {
                 // A kept hold never expires, so it's cleared here whatever
                 // its expiry: the purge below leaves it.
+                // The signature goes with the name (V20).
                 quarantine += tx.execute(
                     &format!(
-                        "UPDATE quarantine SET sealed = NULL
+                        "UPDATE quarantine SET sealed = NULL{}
                          WHERE hash = ?1 AND (expires_at > ?2 OR {})",
+                        if sig_column { ", sig = NULL" } else { "" },
                         crate::filter::kept_hold_sql("rule")
                     ),
                     params![h, now],
@@ -1774,11 +1822,11 @@ fn purge_claims_only(
 }
 
 /// Applies every source purge `store` records to `snapshot`, in one
-/// transaction, before an update rollback restores it (SRC-14b; the update
-/// journal's `choose_snapshot`). That path renames a pre-migration
-/// snapshot over the store without [`purge_for_restore`], so a snapshot the
-/// hourly pass hasn't reached yet would bring a purged source's
-/// credentials and consent back, and lose the purge's record.
+/// transaction (SRC-14b): the source purges alone, without the rest of
+/// [`purge_for_restore`]. No restore path calls it: every one (`lodestar
+/// rollback`, the update journal's `choose_snapshot`, and the Windows
+/// portable and MSI rollbacks) scrubs its snapshot with
+/// [`purge_for_restore`], which applies the source purges too.
 ///
 /// Every purge applies, whatever the snapshot's time, and its record goes
 /// in, as [`purge_for_restore`] does: a restored store goes on scrubbing
@@ -2007,21 +2055,56 @@ fn carry_holds(tx: &Connection, live: &Connection) -> rusqlite::Result<()> {
         hold_rank("excluded.rule"),
         hold_rank("quarantine.rule"),
     ))?;
-    let mut stmt = live.prepare("SELECT hash, rule, sealed, at, expires_at FROM quarantine")?;
+    // A hold's payload signature comes with it (V20, both stores): the
+    // row the carry keeps takes the store's when it brings one.
+    let sigs = crate::hold_sig::has_column(tx)? && crate::hold_sig::has_column(live)?;
+    let mut put_sig = if sigs {
+        Some(
+            tx.prepare("UPDATE quarantine SET sig = ?2 WHERE hash = ?1 AND at = ?3 AND rule = ?4")?,
+        )
+    } else {
+        None
+    };
+    let mut stmt = live.prepare(if sigs {
+        "SELECT hash, rule, sealed, at, expires_at, sig FROM quarantine"
+    } else {
+        "SELECT hash, rule, sealed, at, expires_at, NULL FROM quarantine"
+    })?;
     let mut rows = stmt.query([])?;
     while let Some(r) = rows.next()? {
         let (hash, rule, sealed, at, expires_at): (Vec<u8>, String, Option<Vec<u8>>, i64, i64) =
             (r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?);
+        let sig: Option<i64> = r.get(5)?;
         add.execute(params![
             floor[0], floor[1], floor[2], ADULT_HOLD, hash, rule, sealed, at, expires_at
         ])?;
+        if let (Some(put), Some(sig)) = (put_sig.as_mut(), sig) {
+            put.execute(params![hash, sig, at, rule])?;
+        }
     }
-    // CS-8 payload signatures (the floor's CS-8a).
+    // CS-8 payload signatures (the floor's CS-8a), and the CS-1 entries
+    // that give them (V20).
     let mut add = tx.prepare("INSERT OR IGNORE INTO cs_sigs (sig, added_at) VALUES (?1, ?2)")?;
     let mut stmt = live.prepare("SELECT sig, added_at FROM cs_sigs")?;
     let mut rows = stmt.query([])?;
     while let Some(r) = rows.next()? {
         add.execute(params![r.get::<_, i64>(0)?, r.get::<_, i64>(1)?])?;
+    }
+    // A copy from before V20 keeps them as `settings` rows keyed
+    // `filter.cs8.link.<hex hash>.<sig>`, which V20 moves into the table
+    // when the copy is migrated again.
+    if has_table(live, "cs_sig_hashes")? {
+        let mut add = tx.prepare(if has_table(tx, "cs_sig_hashes")? {
+            "INSERT OR IGNORE INTO cs_sig_hashes (hash, sig) VALUES (?1, ?2)"
+        } else {
+            "INSERT OR IGNORE INTO settings (key, value)
+             VALUES ('filter.cs8.link.' || hex(?1) || '.' || ?2, ?2)"
+        })?;
+        let mut stmt = live.prepare("SELECT hash, sig FROM cs_sig_hashes")?;
+        let mut rows = stmt.query([])?;
+        while let Some(r) = rows.next()? {
+            add.execute(params![r.get::<_, Vec<u8>>(0)?, r.get::<_, i64>(1)?])?;
+        }
     }
     // Core switches: a rule is on unless it's listed off, so one the copy
     // has off goes back on when the store has it on (listed or not).
@@ -2299,6 +2382,7 @@ mod tests {
     use super::*;
     use crate::schema::MIGRATIONS;
     use crate::{Store, StoreConfig};
+    use rusqlite::OpenFlags;
 
     const DAY: i64 = 86_400;
     /// The tests' clock: snapshots are taken at `T`.
@@ -2696,6 +2780,101 @@ mod tests {
         );
     }
 
+    /// A rollback carries a hold's payload signature and the CS-1 entries
+    /// that give each CS-8 signature into a copy that has them (V20), and
+    /// leaves an older copy's schema as it is.
+    #[test]
+    fn a_rollback_carries_hold_signatures_into_a_copy_that_has_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut store, _db) = live(dir.path());
+        let filtered = |h: &'static [[u8; 20]]| crate::Filtered {
+            hashes: h,
+            rule: "CS-2a",
+            action: 3,
+            held: Some(crate::Held::Quarantine),
+            sealed: Some(b"sealed"),
+            evidence: &[],
+            at: T,
+            expires_at: T + 30 * DAY,
+            adult_hold: false,
+        };
+        for (h, sig) in [(&[[40; 20]], 400), (&[[41; 20]], 410)] {
+            store
+                .write(&crate::WriteBatch {
+                    filtered: &[filtered(h)],
+                    hold_sigs: &[(h[0], sig)],
+                    ..Default::default()
+                })
+                .unwrap();
+        }
+        store.confirm_cs(&[41; 20], 0, T).unwrap();
+
+        let copy = dir.path().join("sigs.tmp");
+        // The copy's own hold, whose name the store no longer keeps: its
+        // signature goes with the name.
+        fixture(&copy, Plan::KNOWN_THROUGH)
+            .execute(
+                "INSERT INTO quarantine (hash, rule, sealed, at, expires_at, sig)
+                 VALUES (zeroblob(20), 'CS-3a', x'01', ?1, ?2, 5)",
+                params![T, T + 30 * DAY],
+            )
+            .unwrap();
+        purge_for_restore(store.connection(), &copy, T + DAY).unwrap();
+        assert_eq!(
+            rows(
+                &copy,
+                "SELECT hash, sealed IS NULL, sig FROM quarantine ORDER BY hash"
+            ),
+            ["h0 1 Null", "h40 0 400"]
+        );
+        assert_eq!(rows(&copy, "SELECT sig FROM cs_sigs"), ["410"]);
+        assert_eq!(
+            rows(&copy, "SELECT hash, sig FROM cs_sig_hashes"),
+            ["h41 410"]
+        );
+
+        let old = dir.path().join("sigs-v19.tmp");
+        drop(fixture(&old, 19));
+        purge_for_restore(store.connection(), &old, T + DAY).unwrap();
+        assert_eq!(rows(&old, "SELECT hash FROM quarantine"), ["h40"]);
+        assert_eq!(rows(&old, "SELECT sig FROM cs_sigs"), ["410"]);
+        // Its entry comes back when the copy is migrated again, and still
+        // removes the signature.
+        let mut back = Store::open(&old, StoreConfig::default()).unwrap();
+        assert_eq!(
+            rows(&old, "SELECT hash, sig FROM cs_sig_hashes"),
+            ["h41 410"]
+        );
+        assert_eq!(
+            rows(
+                &old,
+                "SELECT count(*) FROM settings WHERE key LIKE 'filter.cs8.link.%'"
+            ),
+            ["0"]
+        );
+        assert_eq!(back.remove_cs(&[[41; 20]]).unwrap(), (1, vec![410]));
+        drop(back);
+
+        // An entry removed while the copy ran an older build: its link
+        // doesn't come back.
+        let gone = dir.path().join("sigs-v19-gone.tmp");
+        drop(fixture(&gone, 19));
+        purge_for_restore(store.connection(), &gone, T + DAY).unwrap();
+        Connection::open(&gone)
+            .unwrap()
+            .execute("DELETE FROM cs_hashes WHERE hash = ?1", [&[41u8; 20][..]])
+            .unwrap();
+        drop(Store::open(&gone, StoreConfig::default()).unwrap());
+        assert!(rows(&gone, "SELECT hash, sig FROM cs_sig_hashes").is_empty());
+        assert_eq!(
+            rows(
+                &gone,
+                "SELECT count(*) FROM settings WHERE key LIKE 'filter.cs8.link.%'"
+            ),
+            ["0"]
+        );
+    }
+
     /// A rollback keeps the copy's own core marker, never the store's: the
     /// restored torrents were judged by the core the copy records. They're
     /// judged again from the start all the same, since the copy now holds
@@ -2864,6 +3043,195 @@ mod tests {
                 for h in [dropped, quarantined, both, hybrid] {
                     assert!(journal.contains(&hex(h)), "journalled: {journal:?}");
                 }
+            }
+        }
+    }
+
+    /// A rollback's copy and the live store's pairs. The purge deletes
+    /// what's stored under a held hash's partner, logged and counted. A
+    /// copy that knows the pairs takes them, for its build's own checks.
+    /// An older copy has them applied: the partner of a hash held there
+    /// gets a copy of the hold's tombstone or quarantine row (a floor
+    /// hash's, a tombstone under the floor's rule), never a floor entry.
+    #[test]
+    fn a_rollback_copy_takes_the_live_stores_pairs() {
+        for version in [Plan::KNOWN_THROUGH, 18] {
+            let dir = tempfile::tempdir().unwrap();
+            let (store, _db) = live(dir.path());
+            let (t1, t2, q1, q2, f1, f2) = (
+                [0xe1u8; 20],
+                [0xe2u8; 20],
+                [0xe3u8; 20],
+                [0xe4u8; 20],
+                [0xe5u8; 20],
+                [0xe6u8; 20],
+            );
+            let c = store.connection();
+            for (a, b) in [(t1, t2), (q1, q2), (f1, f2)] {
+                c.execute(
+                    "INSERT INTO swarm_pairs (v1, v2) VALUES (?1, ?2)",
+                    params![&a[..], &b[..]],
+                )
+                .unwrap();
+            }
+            c.execute(
+                "INSERT INTO tombstones (hash, rule, at) VALUES (?1, 'P-1', 5)",
+                [&t1[..]],
+            )
+            .unwrap();
+            c.execute(
+                "INSERT INTO quarantine (hash, rule, sealed, at, expires_at)
+                 VALUES (?1, 'P-2', NULL, 6, ?2)",
+                params![&q1[..], T + 9 * DAY],
+            )
+            .unwrap();
+            c.execute(
+                "INSERT INTO cs_hashes (hash, origin, added_at) VALUES (?1, 1, 7)",
+                [&f1[..]],
+            )
+            .unwrap();
+            let copy = dir.path().join("pairs.tmp");
+            {
+                let c = fixture(&copy, version);
+                for (h, h2) in [
+                    (t2, None),
+                    ([0xe7; 20], Some(q2)),
+                    (f2, None),
+                    ([0xe8; 20], None),
+                ] {
+                    let v2 = h2.map(|h: [u8; 20]| {
+                        let mut v = [0x55u8; 32];
+                        v[..20].copy_from_slice(&h);
+                        v
+                    });
+                    c.execute(
+                        "INSERT INTO torrents (info_hash, info_hash_v2, name, size, piece_len,
+                             piece_count, file_count, info_size, flags, discovered_at,
+                             metadata_at, last_seen_at)
+                         VALUES (?1, ?2, 'x', 1, 1, 1, 1, 1, 0, 1, 1, 1)",
+                        params![&h[..], v2.as_ref().map(|v| &v[..])],
+                    )
+                    .unwrap();
+                }
+            }
+            let counted = purge_for_restore(store.connection(), &copy, T).unwrap();
+            let one = |sql: &str| rows(&copy, sql);
+            let hex = |h: [u8; 20]| h.iter().map(|b| format!("{b:02X}")).collect::<String>();
+            if version == Plan::KNOWN_THROUGH {
+                assert_eq!(
+                    one("SELECT count(*) FROM swarm_pairs"),
+                    ["3"],
+                    "the live store's pairs"
+                );
+            }
+            // The purge loses what's under a held hash's partner as what's
+            // under the hash, whatever the copy's version.
+            assert_eq!(counted, Some(3), "the held ones counted");
+            assert_eq!(one("SELECT id FROM torrents"), ["4"]);
+            if version == Plan::KNOWN_THROUGH {
+                let mut restored = Store::open(&copy, StoreConfig::default()).unwrap();
+                assert!(restored.sweep_held_stored().unwrap().deleted.is_empty());
+            } else {
+                assert_eq!(
+                    one(
+                        "SELECT hex(hash) || ' ' || rule || ' ' || at FROM tombstones
+                         ORDER BY hex(hash)"
+                    ),
+                    [
+                        format!("{} P-1 5", hex(t1)),
+                        format!("{} P-1 5", hex(t2)),
+                        format!("{} CS-1a {T}", hex(f2)),
+                    ],
+                    "a copy of the hold, and the floor's rule for a floor hash's partner"
+                );
+                assert_eq!(
+                    one(
+                        "SELECT hex(hash) || ' ' || rule || ' ' || at FROM quarantine
+                         ORDER BY hex(hash)"
+                    ),
+                    [format!("{} P-2 6", hex(q1)), format!("{} P-2 6", hex(q2))]
+                );
+                assert_eq!(
+                    one("SELECT count(*) FROM cs_hashes"),
+                    ["1"],
+                    "nothing written into the floor"
+                );
+            }
+        }
+    }
+
+    /// A rollback's copy follows a dropping list through a listed hash's
+    /// partner, by its own pairs or, for an older copy, by the live
+    /// store's: the torrent stored under the partner alone is put aside
+    /// (a copy that knows the put-aside) or held as the list holds.
+    #[test]
+    fn a_rollback_copy_follows_a_list_through_the_pairs() {
+        for version in [Plan::KNOWN_THROUGH, 18, 17] {
+            let dir = tempfile::tempdir().unwrap();
+            let (mut store, _db) = live(dir.path());
+            let (listed, partner) = ([0xf1u8; 20], [0xf2u8; 20]);
+            store
+                .connection()
+                .execute(
+                    "INSERT INTO swarm_pairs (v1, v2) VALUES (?1, ?2)",
+                    params![&listed[..], &partner[..]],
+                )
+                .unwrap();
+            let id = store
+                .add_subscription(&crate::NewSubscription {
+                    url: "https://lists.invalid/d",
+                    name: "plain",
+                    kind: 0,
+                    format: None,
+                    action: 4,
+                    floor: false,
+                    interval_secs: 86_400,
+                })
+                .unwrap();
+            store
+                .record_refresh(
+                    id,
+                    T,
+                    &crate::Refresh::Updated {
+                        data: &listed,
+                        entries: 1,
+                        etag: None,
+                        last_modified: None,
+                    },
+                )
+                .unwrap();
+            let copy = dir.path().join("pairs-list.tmp");
+            {
+                let c = fixture(&copy, version);
+                for h in [partner, [0xf3; 20]] {
+                    c.execute(
+                        "INSERT INTO torrents (info_hash, name, size, piece_len, piece_count,
+                             file_count, info_size, flags, discovered_at, metadata_at,
+                             last_seen_at)
+                         VALUES (?1, 'x', 1, 1, 1, 1, 1, 0, 1, 1, 1)",
+                        [&h[..]],
+                    )
+                    .unwrap();
+                }
+            }
+            purge_for_restore(store.connection(), &copy, T).unwrap();
+            let one = |sql: &str| rows(&copy, sql);
+            if version == Plan::KNOWN_THROUGH {
+                assert_eq!(one("SELECT id FROM list_pending"), ["1"], "v{version}");
+            } else {
+                // A build that doesn't read the pairs: held as the list
+                // holds, whether or not it knows the put-aside.
+                assert_eq!(one("SELECT id FROM torrents"), ["2"], "v{version}");
+                // Under the stored row's hash, and through the pair under
+                // the listed one too.
+                assert_eq!(
+                    one("SELECT hex(hash) || ' ' || rule FROM tombstones ORDER BY hash"),
+                    [
+                        format!("{} L-{id}", "F1".repeat(20)),
+                        format!("{} L-{id}", "F2".repeat(20))
+                    ],
+                    "v{version}"
+                );
             }
         }
     }

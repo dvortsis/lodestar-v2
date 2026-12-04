@@ -19,6 +19,7 @@
 //! | C → W | [`ToWorker::Drain`] / [`ToWorker::Stop`] | graceful drain; a stop with its reason |
 //! | W → C | [`ToCoordinator::Drained`] | the drain finished |
 //! | W → C | [`ToCoordinator::Holding`] / C → W [`ToWorker::Reconciled`] | the leases a worker still holds, in parts, after a replay with drift (minor 1, WK-11b) |
+//! | W → C | [`ToCoordinator::About`] | the worker's app version, once, right after `Welcome` (minor 2, X-worker-facts) |
 //!
 //! Every v1 message exists (WK-0). The payloads other slices define stay
 //! opaque bytes here: `Assign`'s (WK-5), `Results` and `Counters` (WK-6),
@@ -39,12 +40,20 @@ use crate::JoinGrant;
 /// another major version.
 pub const PROTOCOL_MAJOR: u16 = 1;
 /// Minor 1 (WK-11b): the coordinator takes [`ToCoordinator::Holding`].
+/// Minor 2 (X-worker-facts): it takes [`ToCoordinator::About`].
 /// A minor version only adds messages a peer sends when the other side's
 /// minor says it knows them, so peers of any minor work together.
-pub const PROTOCOL_MINOR: u16 = 1;
+pub const PROTOCOL_MINOR: u16 = 2;
 /// The first minor whose coordinator takes [`ToCoordinator::Holding`]: a
 /// worker sends it only when `Welcome.minor` is at least this.
 pub const MINOR_HOLDING: u16 = 1;
+/// The first minor whose coordinator takes [`ToCoordinator::About`]: a
+/// worker sends it only when `Welcome.minor` is at least this, and a
+/// coordinator takes it only from a worker whose `Hello.minor` is.
+pub const MINOR_ABOUT: u16 = 2;
+/// Bytes in an [`ToCoordinator::About`] version: the most a build stamps
+/// (`LODESTAR_BUILD_VERSION`, strict semver of at most 64).
+pub const MAX_VERSION: usize = 64;
 
 /// Keys per claim (§19.2: "≤ 512 or every 250 ms").
 pub const MAX_CLAIM_BATCH: usize = 512;
@@ -505,6 +514,12 @@ pub enum ToCoordinator {
     /// Minor 1: sent only to a coordinator whose `Welcome.minor` is at
     /// least [`MINOR_HOLDING`]. Last, so older variants keep their tags.
     Holding(Holding),
+    /// Minor 2: the worker's app version, once per session right after
+    /// `Welcome`, and only to a coordinator whose `Welcome.minor` is at
+    /// least [`MINOR_ABOUT`]. Shown to the operator; never trusted.
+    About {
+        version: String,
+    },
 }
 
 /// `Debug` is written out below: the opaque payloads show only their
@@ -620,6 +635,7 @@ impl ToCoordinator {
             ToCoordinator::Holding(h) => {
                 h.round != 0 && h.part < MAX_HOLDING_PARTS && h.leases.0.len() <= MAX_HOLDING_BATCH
             }
+            ToCoordinator::About { version } => version_valid(version),
         }
     }
 
@@ -640,8 +656,21 @@ impl ToCoordinator {
             ToCoordinator::SnapshotAck(_) => 0,
             ToCoordinator::Reverified(r) => r.payload.len(),
             ToCoordinator::Holding(h) => h.leases.0.len() * 32,
+            ToCoordinator::About { version } => version.len(),
         }
     }
+}
+
+/// An app version a worker may report: 1 to [`MAX_VERSION`] bytes of
+/// ASCII letters, digits and `.`, `+`, `-` (semver's own alphabet), so it
+/// can't carry markup, control characters or a second line into a log or
+/// the UI.
+pub fn version_valid(version: &str) -> bool {
+    !version.is_empty()
+        && version.len() <= MAX_VERSION
+        && version
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'+' | b'-'))
 }
 
 impl ToWorker {
@@ -842,6 +871,10 @@ mod tests {
             9
         );
         assert_eq!(tag(&holding(0, true)), 10);
+        let about = ToCoordinator::About {
+            version: "0.5.0".into(),
+        };
+        assert_eq!(tag(&about), 11);
         let reply = ToWorker::Reconciled(Reconciled {
             round: 1,
             answer: ReconcileAnswer::Refused,
@@ -855,5 +888,44 @@ mod tests {
             .unwrap()[0],
             14
         );
+    }
+
+    /// A version is semver's alphabet, 1 to 64 bytes; anything else (a
+    /// control character, markup, a second line, a space, non-ASCII)
+    /// fails validation, so the coordinator stops the session over it.
+    #[test]
+    fn an_about_carries_only_a_plain_version() {
+        let encode = |v: &str| {
+            frame::encode(&ToCoordinator::About {
+                version: v.to_string(),
+            })
+            .unwrap()
+        };
+        let (longest, over) = ("9".repeat(MAX_VERSION), "9".repeat(MAX_VERSION + 1));
+        for good in [
+            "0.5.0",
+            "0.5.0-nightly.20261023",
+            "1.2.3+build.7",
+            longest.as_str(),
+        ] {
+            let msg = decode_to_coordinator(&encode(good)).unwrap();
+            assert!(msg.approx_size() >= postcard::to_allocvec(&msg).unwrap().len());
+        }
+        for bad in [
+            "",
+            "0.5.0 ",
+            "0.5.0\n1.0",
+            "<b>1</b>",
+            "1.0\u{200b}",
+            "1.0é",
+            "0_5",
+            over.as_str(),
+        ] {
+            assert_eq!(
+                decode_to_coordinator(&encode(bad)),
+                Err(FrameError::Invalid),
+                "{bad:?}"
+            );
+        }
     }
 }

@@ -141,6 +141,8 @@ fn run() -> ExitCode {
     };
     // Hand-run `serve` and `healthcheck`: the service's folder only once
     // it's found private, as for every other command (S8-07).
+    // On Windows this is never the service (its start returned from
+    // `windows::hook`), so the web UI defaults to this PC only.
     let load = |path: Option<PathBuf>| {
         cli::load_serve_config(
             path.as_deref(),
@@ -148,6 +150,12 @@ fn run() -> ExitCode {
             |k| std::env::var(k).ok(),
             cli::check_this_service_dir,
         )
+        .map(|mut config| {
+            if cfg!(windows) {
+                config.local_only_by_default();
+            }
+            config
+        })
     };
     match command {
         Command::Lists => {
@@ -225,9 +233,23 @@ fn run() -> ExitCode {
                 eprintln!("lodestar serve: {e}");
                 return ExitCode::from(3);
             }
+            // The data folder made private before anything is written in
+            // it (Lodestar's own logs among it), warned about once logging
+            // is up. The service's folder, or one inside it, has passed the
+            // service's own check by now (`cli::check_this_service_dir`)
+            // and keeps the installer's permissions.
+            #[cfg(windows)]
+            let data_folder = match cli::Install::here().service_dir {
+                Some(service) if windows::service::within(&config.data_dir, &service) => {
+                    windows::data_folder::Outcome::Kept
+                }
+                _ => windows::data_folder::secure(&config.data_dir),
+            };
             // Logging first, so the child's update events are kept.
             init_logging(&config.log);
             dropped.log(&config.data_dir);
+            #[cfg(windows)]
+            data_folder.log(&config.data_dir);
             #[cfg(unix)]
             let supervised =
                 match update::probation::before_start(&config.data_dir, &config.db_path()) {
@@ -264,6 +286,8 @@ fn run() -> ExitCode {
                     return ExitCode::FAILURE;
                 }
             };
+            // For a failure's message (X-diskfull-start-message).
+            let data_dir = config.data_dir.clone();
             let served = runtime.block_on(serve_as(config, supervised, probation));
             // A blocking task still running (a stuck read, a download's
             // reader) can't hold the exit.
@@ -271,7 +295,7 @@ fn run() -> ExitCode {
             match served {
                 Ok(Some(code)) => ExitCode::from(code),
                 Ok(None) => ExitCode::SUCCESS,
-                Err(e) => command_failed("serve", &*e),
+                Err(e) => command_failed("serve", &*e, Some(&data_dir)),
             }
         }
         other => cli::run(other, config_path.as_deref(), &dropped),
@@ -426,8 +450,46 @@ async fn shutdown_signal() {
 }
 
 /// GET /healthz on the local instance with plain std networking (the
-/// distroless image has no curl).
+/// distroless image has no curl): `Ok` on a 200, otherwise the
+/// response's last line.
 fn healthcheck(bind: SocketAddr) -> Result<(), String> {
+    match get_healthz(bind)? {
+        (200, _) => Ok(()),
+        (_, last) => Err(last),
+    }
+}
+
+/// [`healthcheck`] for the update probation: it also passes a 503 whose
+/// only reason is [`http::STORE_WRITES_FAILING`], since a store that
+/// can't write (a full disk) says nothing about the new version, and
+/// rolling back wouldn't make room
+/// (`docs/decisions/2026-11-30-X-healthz-store-writes.md`).
+fn healthcheck_for_update(bind: SocketAddr) -> Result<(), String> {
+    match get_healthz(bind)? {
+        (200, _) => Ok(()),
+        (503, last) if only_store_writes_failing(&last) => Ok(()),
+        (_, last) => Err(last),
+    }
+}
+
+/// A Lodestar server answers on `bind`: `/healthz` with any HTTP status.
+/// For `stats` and `reindex`, which ask whether one is running: a 503 (a
+/// stopped source, a full disk) is a running server all the same
+/// (`docs/decisions/2026-11-30-X-healthz-store-writes.md`).
+fn server_answers(bind: SocketAddr) -> bool {
+    get_healthz(bind).is_ok_and(|(code, _)| code != 0)
+}
+
+/// `/healthz`'s 503 line names no reason but the store's writes.
+fn only_store_writes_failing(line: &str) -> bool {
+    line.trim()
+        .split(http::REASONS)
+        .all(|reason| reason == http::STORE_WRITES_FAILING)
+}
+
+/// GET /healthz: its status code, and its last line (the status line if
+/// it has no body).
+fn get_healthz(bind: SocketAddr) -> Result<(u16, String), String> {
     let mut addr = bind;
     if addr.ip().is_unspecified() {
         addr.set_ip(match addr.ip() {
@@ -452,36 +514,123 @@ fn healthcheck(bind: SocketAddr) -> Result<(), String> {
         .map_err(|e| e.to_string())?;
     let text = String::from_utf8_lossy(&response);
     let status = text.lines().next().unwrap_or("");
-    if status.split_whitespace().nth(1) == Some("200") {
-        Ok(())
-    } else {
-        Err(text.lines().last().unwrap_or(status).to_string())
-    }
+    let code = status
+        .split_whitespace()
+        .nth(1)
+        .and_then(|c| c.parse().ok())
+        .unwrap_or(0);
+    Ok((code, text.lines().last().unwrap_or(status).to_string()))
 }
 
 /// A command's error: logged by its kind, and its text, scrubbed of URL
 /// credentials (an import's database URL can hold a password), to stderr.
-fn command_failed(command: &'static str, e: &(dyn std::error::Error + 'static)) -> ExitCode {
+/// With `data_dir`, a full disk under it is said plainly
+/// (X-diskfull-start-message).
+fn command_failed(
+    command: &'static str,
+    e: &(dyn std::error::Error + 'static),
+    data_dir: Option<&std::path::Path>,
+) -> ExitCode {
+    let free = data_dir.and_then(system::info::free_bytes);
+    let full = data_dir.is_some() && disk_full(e, free);
+    let kind = if full {
+        DATA_FOLDER_DISK_FULL
+    } else {
+        failure_kind(e, "failed", None)
+    };
     lodestar_log::log_event!(
         logging::events::APP_COMMAND_FAILED,
         command = command,
-        error = lodestar_log::Error::kind(failure_kind(e, "failed"))
+        error = lodestar_log::Error::kind(kind)
     );
-    eprintln!(
-        "{command}: {}",
-        lodestar_log::url::scrub_text(&e.to_string())
-    );
+    let text = lodestar_log::url::scrub_text(&e.to_string());
+    match data_dir.filter(|_| full) {
+        Some(dir) => eprintln!("{}", disk_full_message(command, dir, free, &text)),
+        None => eprintln!("{command}: {text}"),
+    }
     ExitCode::FAILURE
+}
+
+/// The log kind for a start that failed because the disk that holds the
+/// data folder is full (X-diskfull-start-message). A kind, never a path.
+const DATA_FOLDER_DISK_FULL: &str = "data_folder_disk_full";
+
+/// Below this much free space on the data folder's disk, a SQLite I/O
+/// error counts as a full disk (runner's number, 3l): when the disk fills,
+/// SQLite mostly says "disk I/O error", not "database or disk is full".
+const NEARLY_FULL: u64 = 64 << 20;
+
+/// Whether `e` comes from a full disk: SQLite's `SQLITE_FULL` or an OS
+/// disk-full error anywhere in its chain, or a SQLite I/O error while the
+/// data folder's disk has under [`NEARLY_FULL`] free. Free space that
+/// can't be read never makes an I/O error a full disk.
+fn disk_full(e: &(dyn std::error::Error + 'static), free: Option<u64>) -> bool {
+    let chain = || std::iter::successors(Some(e), |e| e.source()).take(16);
+    let code = |e: &(dyn std::error::Error + 'static)| {
+        e.downcast_ref::<lodestar_store::rusqlite::Error>()
+            .and_then(lodestar_store::rusqlite::Error::sqlite_error_code)
+    };
+    let full = chain().any(|e| {
+        code(e) == Some(lodestar_store::rusqlite::ErrorCode::DiskFull)
+            || e.downcast_ref::<std::io::Error>().is_some_and(os_disk_full)
+    });
+    let io = chain().any(|e| code(e) == Some(lodestar_store::rusqlite::ErrorCode::SystemIoFailure));
+    full || (io && free.is_some_and(|f| f < NEARLY_FULL))
+}
+
+/// An OS disk-full error: ENOSPC or EDQUOT, ERROR_DISK_FULL or
+/// ERROR_HANDLE_DISK_FULL (as the log file's own check, `logging::file`).
+fn os_disk_full(e: &std::io::Error) -> bool {
+    if matches!(
+        e.kind(),
+        std::io::ErrorKind::StorageFull | std::io::ErrorKind::QuotaExceeded
+    ) {
+        return true;
+    }
+    #[cfg(unix)]
+    let codes = [28, 122];
+    #[cfg(windows)]
+    let codes = [39, 112];
+    #[cfg(not(any(unix, windows)))]
+    let codes: [i32; 0] = [];
+    e.raw_os_error().is_some_and(|c| codes.contains(&c))
+}
+
+/// What the console says when a command failed on a full disk: the data
+/// folder, its free space, the fix, and the error itself last.
+fn disk_full_message(
+    command: &str,
+    data_dir: &std::path::Path,
+    free: Option<u64>,
+    error: &str,
+) -> String {
+    let free = match free {
+        Some(b) if b >= 1 << 20 => format!("{} MiB free", b >> 20),
+        Some(b) => format!("{} KiB free", b >> 10),
+        None => "free space unknown".into(),
+    };
+    format!(
+        "{command}: the disk that holds the data folder is full ({free}). \
+         Free some space on it, then start Lodestar again. \
+         Data folder: {}. ({error})",
+        data_dir.display()
+    )
 }
 
 /// A fixed label for why a command or the service failed, for the log
 /// line, which gets no message because a message can name a path. The
 /// store's refusal of a folder without WAL is named, as its fix is the
-/// user's (X-store-wal-nits); anything else is `default`.
+/// user's (X-store-wal-nits); with `data_dir`, so is a full disk under it
+/// ([`DATA_FOLDER_DISK_FULL`], X-diskfull-start-message); anything else
+/// is `default`.
 pub(crate) fn failure_kind(
     e: &(dyn std::error::Error + 'static),
     default: &'static str,
+    data_dir: Option<&std::path::Path>,
 ) -> &'static str {
+    if data_dir.is_some_and(|d| disk_full(e, system::info::free_bytes(d))) {
+        return DATA_FOLDER_DISK_FULL;
+    }
     // Bounded, in case a chain loops back on itself.
     let wal = std::iter::successors(Some(e), |e| e.source())
         .take(16)
@@ -519,11 +668,17 @@ mod tests {
             }
         }
         let bare: BoxError = Box::new(lodestar_store::Error::WalUnavailable);
-        assert_eq!(failure_kind(&*bare, "failed"), "store_wal_unavailable");
+        assert_eq!(
+            failure_kind(&*bare, "failed", None),
+            "store_wal_unavailable"
+        );
         let wrapped: BoxError = Box::new(Wrapped(lodestar_store::Error::WalUnavailable));
-        assert_eq!(failure_kind(&*wrapped, "serve"), "store_wal_unavailable");
+        assert_eq!(
+            failure_kind(&*wrapped, "serve", None),
+            "store_wal_unavailable"
+        );
         let other: BoxError = Box::new(lodestar_store::Error::Corrupt("x"));
-        assert_eq!(failure_kind(&*other, "serve"), "serve");
+        assert_eq!(failure_kind(&*other, "serve", None), "serve");
         // What the console and `docker logs` show: the plain fix.
         assert!(
             bare.to_string().starts_with(
@@ -531,6 +686,127 @@ mod tests {
             ),
             "{bare}"
         );
+    }
+
+    /// A SQLite error with `code` (an extended code is a primary one plus
+    /// flags), wrapped as the store wraps it.
+    fn sqlite(code: i32) -> BoxError {
+        use lodestar_store::rusqlite::{Error, ffi};
+        let e = Error::SqliteFailure(ffi::Error::new(code), None);
+        Box::new(lodestar_store::Error::Sqlite(e))
+    }
+
+    /// A full disk is told by SQLite's "full", an OS disk-full error, or a
+    /// SQLite I/O error with under 64 MiB free; never by an I/O error
+    /// with room, or with free space unknown (X-diskfull-start-message).
+    #[test]
+    fn a_full_disk_is_told_from_the_error_and_the_free_space() {
+        use lodestar_store::rusqlite::ffi;
+        let lots = Some(10 << 30);
+        let little = Some(3 << 20);
+        // SQLITE_FULL, and an I/O error's extended code (a write).
+        assert!(disk_full(&*sqlite(ffi::SQLITE_FULL), lots));
+        assert!(disk_full(&*sqlite(ffi::SQLITE_FULL), None));
+        let ioerr = sqlite(ffi::SQLITE_IOERR_WRITE);
+        assert!(disk_full(&*ioerr, little));
+        assert!(!disk_full(&*ioerr, lots), "an I/O error with room");
+        assert!(!disk_full(&*ioerr, None), "free space unknown");
+        assert!(!disk_full(&*ioerr, Some(NEARLY_FULL)));
+        assert!(disk_full(&*ioerr, Some(NEARLY_FULL - 1)));
+        // An OS disk-full error, bare and inside the store's error.
+        let enospc = std::io::Error::from(std::io::ErrorKind::StorageFull);
+        assert!(disk_full(&enospc, lots));
+        #[cfg(unix)]
+        assert!(disk_full(&std::io::Error::from_raw_os_error(28), lots));
+        #[cfg(windows)]
+        assert!(disk_full(&std::io::Error::from_raw_os_error(112), lots));
+        let wrapped: BoxError = Box::new(lodestar_store::Error::Compression(enospc));
+        assert!(disk_full(&*wrapped, lots));
+        // Anything else isn't.
+        assert!(!disk_full(&*sqlite(ffi::SQLITE_CORRUPT), little));
+        let other: BoxError = Box::new(lodestar_store::Error::Corrupt("x"));
+        assert!(!disk_full(&*other, little));
+        // Without a data folder, the kind stays the caller's.
+        assert_eq!(
+            failure_kind(&*sqlite(ffi::SQLITE_FULL), "serve", None),
+            "serve"
+        );
+    }
+
+    /// X-diskfull-folder-create: a data folder that can't be created on a
+    /// full disk is told as one, with the same text as before around it;
+    /// any other create error keeps today's kind and text.
+    #[test]
+    fn a_data_folder_that_cant_be_created_on_a_full_disk_is_told() {
+        let dir = tempfile::tempdir().unwrap();
+        let create = |source: std::io::Error| -> BoxError {
+            Box::new(crate::services::CreateDataDir {
+                path: dir.path().join("data"),
+                source,
+            })
+        };
+        let full = create(std::io::Error::from(std::io::ErrorKind::StorageFull));
+        assert!(disk_full(&*full, Some(10 << 30)));
+        assert_eq!(
+            failure_kind(&*full, "serve", Some(dir.path())),
+            DATA_FOLDER_DISK_FULL
+        );
+        let denied = create(std::io::Error::from(std::io::ErrorKind::PermissionDenied));
+        assert!(!disk_full(&*denied, Some(1)), "not a disk-full error");
+        assert_ne!(
+            failure_kind(&*denied, "serve", Some(dir.path())),
+            DATA_FOLDER_DISK_FULL
+        );
+        assert_eq!(failure_kind(&*denied, "serve", Some(dir.path())), "serve");
+        let text = denied.to_string();
+        assert!(
+            text.starts_with(&format!("creating {}: ", dir.path().join("data").display())),
+            "{text}"
+        );
+    }
+
+    /// The console names the data folder, its free space and the fix, and
+    /// keeps the error last.
+    #[test]
+    fn a_full_disk_is_said_plainly_on_the_console() {
+        let dir = std::path::Path::new("/srv/lodestar-data");
+        let text = disk_full_message("serve", dir, Some(3 << 20), "sqlite: disk I/O error");
+        assert_eq!(
+            text,
+            "serve: the disk that holds the data folder is full (3 MiB free). \
+             Free some space on it, then start Lodestar again. \
+             Data folder: /srv/lodestar-data. (sqlite: disk I/O error)"
+        );
+        assert!(disk_full_message("serve", dir, Some(512 << 10), "e").contains("(512 KiB free)"));
+        assert!(disk_full_message("serve", dir, None, "e").contains("(free space unknown)"));
+    }
+
+    /// The log line carries the kind and no path; the console's text is
+    /// the only place the folder is named.
+    #[test]
+    fn a_full_disk_is_logged_by_kind_without_the_path() {
+        crate::test_log::install();
+        let dir = tempfile::tempdir().unwrap();
+        // A store error that's full whatever the free space.
+        let e = sqlite(lodestar_store::rusqlite::ffi::SQLITE_FULL);
+        // The Windows service's kind, which Linux doesn't compile.
+        assert_eq!(
+            failure_kind(&*e, "serve", Some(dir.path())),
+            DATA_FOLDER_DISK_FULL
+        );
+        assert_eq!(
+            command_failed("serve", &*e, Some(dir.path())),
+            ExitCode::FAILURE
+        );
+        let logged = crate::test_log::text();
+        let line = logged
+            .lines()
+            .find(|l| {
+                l.contains(r#"event="app.command_failed""#) && l.contains(DATA_FOLDER_DISK_FULL)
+            })
+            .expect("the failure is logged with the disk-full kind");
+        let path = dir.path().to_string_lossy();
+        assert!(!line.contains(&*path), "no path in the event: {line}");
     }
 
     #[test]
@@ -554,5 +830,95 @@ mod tests {
         t.join().unwrap();
         drop(listener);
         assert!(healthcheck(addr).is_err());
+    }
+
+    /// The update probation passes a 503 for the store's writes alone,
+    /// and nothing else that isn't a 200 (X-healthz-store-writes).
+    #[test]
+    fn the_update_check_passes_a_store_that_cant_write() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let serve = |reply: &'static str| {
+            let l = listener.try_clone().unwrap();
+            std::thread::spawn(move || {
+                let (mut s, _) = l.accept().unwrap();
+                let mut buf = [0u8; 256];
+                let _ = s.read(&mut buf);
+                s.write_all(reply.as_bytes()).unwrap();
+            })
+        };
+        for (reply, update, plain) in [
+            ("HTTP/1.1 200 OK\r\n\r\nok\n", Ok(()), Ok(())),
+            (
+                "HTTP/1.1 503 Service Unavailable\r\n\r\nstore_writes_failing\n",
+                Ok(()),
+                Err("store_writes_failing"),
+            ),
+            (
+                "HTTP/1.1 503 Service Unavailable\r\n\r\nstopped: dht; store_writes_failing\n",
+                Err("stopped: dht; store_writes_failing"),
+                Err("stopped: dht; store_writes_failing"),
+            ),
+            (
+                "HTTP/1.1 503 Service Unavailable\r\n\r\nstopped: dht\n",
+                Err("stopped: dht"),
+                Err("stopped: dht"),
+            ),
+            ("HTTP/1.1 503 Service Unavailable\r\n\r\n", Err(""), Err("")),
+            (
+                "HTTP/1.1 500 Internal Server Error\r\n\r\nstore_writes_failing\n",
+                Err("store_writes_failing"),
+                Err("store_writes_failing"),
+            ),
+        ] {
+            let t = serve(reply);
+            assert_eq!(
+                healthcheck_for_update(addr),
+                update.map_err(String::from),
+                "{reply:?}"
+            );
+            t.join().unwrap();
+            let t = serve(reply);
+            assert_eq!(healthcheck(addr), plain.map_err(String::from), "{reply:?}");
+            t.join().unwrap();
+        }
+        drop(listener);
+        assert!(healthcheck_for_update(addr).is_err());
+    }
+
+    /// `stats` and `reindex` count any HTTP answer from `/healthz` as a
+    /// running server, a 503 included, and nothing else.
+    #[test]
+    fn a_server_answers_with_any_http_status() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let serve = |reply: &'static str| {
+            let l = listener.try_clone().unwrap();
+            std::thread::spawn(move || {
+                let (mut s, _) = l.accept().unwrap();
+                let mut buf = [0u8; 256];
+                let _ = s.read(&mut buf);
+                s.write_all(reply.as_bytes()).unwrap();
+            })
+        };
+        for (reply, up) in [
+            ("HTTP/1.1 200 OK\r\n\r\nok\n", true),
+            (
+                "HTTP/1.1 503 Service Unavailable\r\n\r\nstore_writes_failing\n",
+                true,
+            ),
+            (
+                "HTTP/1.1 503 Service Unavailable\r\n\r\nstopped: dht\n",
+                true,
+            ),
+            ("SSH-2.0-OpenSSH\r\n", false),
+            ("", false),
+        ] {
+            let t = serve(reply);
+            assert_eq!(server_answers(addr), up, "{reply:?}");
+            t.join().unwrap();
+        }
+        drop(listener);
+        assert!(!server_answers(addr), "nothing listening");
     }
 }

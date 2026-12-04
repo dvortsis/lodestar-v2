@@ -17,9 +17,11 @@ mod reference {
     /// Tokens kept per text: the crate's own cap, a bound on memory that
     /// the texts here don't reach (the reference is verbatim otherwise).
     pub const MAX_TOKENS: usize = lodestar_filter::normalize::MAX_TOKENS;
-    /// Words longer than this (in chars) are kept whole, not split or
-    /// re-read: they're hashes or junk.
-    const MAX_WORD_CHARS: usize = 32;
+    /// An info hash in hex (v1 or v2) is kept whole, not split or
+    /// re-read; every other word is.
+    fn is_hash(word: &str) -> bool {
+        matches!(word.len(), 40 | 64) && word.bytes().all(|b| b.is_ascii_hexdigit())
+    }
     /// Single letters in a row that read as a spelled-out word.
     const MIN_SPELLED: usize = 3;
 
@@ -252,7 +254,7 @@ mod reference {
                 return;
             }
             let first = self.pos;
-            let long = self.plain.chars().count() > MAX_WORD_CHARS;
+            let long = is_hash(&self.plain);
             let mut split = 1;
             if long {
                 out.push(token(self.pos, &self.plain));
@@ -345,6 +347,8 @@ fn texty() -> impl Strategy<Value = String> {
         "[A-Za-z]",
         "h3ll0|he\\$\\$@|16yo|S01E02|x264|1080p|@@|\\$",
         "[a-z]{30,40}",
+        "[0-9a-f]{40}|[0-9A-F]{64}|[0-9a-f]{39}",
+        "[a-z0-9@$]{60,200}",
         "\\PC{1,4}",
         "\u{0435}|\u{043E}|\u{200B}|\u{00AD}|ｈｅｌｌｏ|é|ß",
         "\u{0600}|\u{2028}|\u{FFF9}|\u{E0001}|\u{E0041}|\u{1D173}|\u{110BD}",

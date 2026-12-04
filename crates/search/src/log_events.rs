@@ -150,6 +150,17 @@ lodestar_log::catalogue! {
         message: "Indexer: a step failed; trying again",
         fields: { backoff_ms: Size, error: Error },
     }
+    /// Collecting the files no commit refers to failed when an index
+    /// writer opened (X-index-enospc-recover). It's tried again after
+    /// the next commit; until then the files take space but no commit
+    /// reuses their names.
+    INDEX_COLLECT_FAILED {
+        id: "search.index_collect_failed",
+        component: Search,
+        level: Debug,
+        message: "Index: clearing unused files failed; trying again after the next commit",
+        fields: { error: Error },
+    }
     /// Counting the newly indexed torrents for Insights failed.
     INDEXER_COUNT_FAILED {
         id: "search.indexer_count_failed",
@@ -178,6 +189,16 @@ lodestar_log::catalogue! {
         message: "A torrent's enrichment is unreadable; indexed without it",
         fields: { torrent_id: Size },
     }
+    /// A torrent's stored file list was refused by the store's read, so
+    /// the index's load skips that torrent and the build carries on.
+    /// Named by its id only.
+    FILE_LIST_REFUSED {
+        id: "search.file_list_refused",
+        component: Search,
+        level: Warn,
+        message: "A torrent's file list was refused, so it was skipped",
+        fields: { torrent_id: Size },
+    }
     /// Saved searches and alerts stored with `verified:yes,no` (made with
     /// "Show unverified" before imports had their own value) now take
     /// `verified:yes,imported,no`, so they keep finding imports
@@ -200,7 +221,7 @@ pub fn error(e: &crate::Error) -> LogError<'static> {
     match e {
         E::Tantivy(_) => LogError::kind("tantivy"),
         E::Store(_) => LogError::kind("store"),
-        E::Io(e) => LogError::io(e),
+        E::Io(e) | E::Unfinished(e) => LogError::io(e),
         E::Corrupt(_) => LogError::kind("corrupt"),
         E::Locked(_) => LogError::kind("locked"),
         E::LockFailed { error, .. } => LogError::io(error),

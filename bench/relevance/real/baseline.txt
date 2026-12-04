@@ -1,0 +1,8 @@
+# The relevance gate's baseline (bench/README.md, "Relevance").
+# Written by `relevance --write-baseline`; update it only as
+# docs/decisions/2026-10-22-R-relevance.md describes.
+ndcg@10 0.8752
+mrr 0.9459
+recall@50 0.6725
+queries 74
+inputs bc3235e4644c6b3e

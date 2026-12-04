@@ -646,6 +646,7 @@ fn rebuild_keeps_the_newest_overlay_mark() {
         timestamp: ts,
         sha256: Sha256::of(&ts.to_le_bytes()),
         statements: vec![],
+        signer: t.release.public(),
     };
     let s = TrustState::rebuild(&emb, &[mark(T + 5), mark(T + 9), mark(T + 1)]).unwrap();
     assert_eq!(s.marks(Channel::Beta).hwm_ts, T + 9);
@@ -873,4 +874,109 @@ fn merge_keeps_a_stored_digest_and_takes_later_marks_at_the_same_sequence() {
         (10, sha, 9)
     );
     assert_eq!(merged.marks(Channel::Beta).hwm_ts, 7);
+}
+
+/// `check` holds each channel's mark at least at the build's own time less
+/// a day, above a lower stored mark: a manifest dated between the two is
+/// `Older`, one at or after the floor is accepted, a stored mark above the
+/// floor rules, and `built` 0 leaves the stored mark alone.
+#[test]
+fn check_holds_the_mark_at_least_at_the_build_time() {
+    let t = trust();
+    let built = t.embedded(vec![]).built_at(T + 1_000 + DAY);
+    let mut stored = TrustState::default();
+    let m = stored.channels.entry(Channel::Stable).or_default();
+    m.hwm_ts = T + 500;
+    m.hwm_sha256 = Some(Sha256::of(b"an earlier manifest"));
+    let at = |ts| {
+        envelope(
+            &signed_manifest(&t.release, Channel::Stable, ts, "0.5.4"),
+            None,
+        )
+    };
+    for ts in [T + 600, T + 999] {
+        assert_eq!(
+            check(&at(ts), Channel::Stable, T + 2_000, &built, &stored).unwrap_err(),
+            Error::Older,
+            "dated {ts}"
+        );
+    }
+    for ts in [T + 1_000, T + 1_500] {
+        let c = check(&at(ts), Channel::Stable, T + 2_000, &built, &stored).unwrap();
+        assert_eq!(c.next.marks(Channel::Stable).hwm_ts, ts);
+    }
+    // A stored mark above the floor rules.
+    let mut higher = stored.clone();
+    higher.channels.entry(Channel::Stable).or_default().hwm_ts = T + 1_200;
+    assert_eq!(
+        check(&at(T + 1_100), Channel::Stable, T + 2_000, &built, &higher).unwrap_err(),
+        Error::Older
+    );
+    // `built` 0: the stored mark alone.
+    let unset = t.embedded(vec![]);
+    assert!(check(&at(T + 600), Channel::Stable, T + 2_000, &unset, &stored).is_ok());
+}
+
+/// A mark from an overlay whose signer the state revokes is never taken,
+/// by a rebuild or on top of a found state; one from the current key is.
+#[test]
+fn a_revoked_signers_overlay_never_raises_a_mark() {
+    let t = trust();
+    let k5 = TestKey::new(5);
+    let rot = statement(&t.recovery, 1, Role::Release, &k5.public(), T);
+    let emb = t.embedded(vec![]);
+    let mark = |ts: u64, signer: &TestKey, statements: Vec<_>| OverlayMark {
+        channel: Channel::Stable,
+        timestamp: ts,
+        sha256: Sha256::of(&ts.to_le_bytes()),
+        statements,
+        signer: signer.public(),
+    };
+    let old = mark(T + 900, &t.release, vec![]);
+    let new = mark(T + 50, &k5, vec![rot.clone()]);
+    let s = TrustState::rebuild(&emb, &[old.clone(), new.clone()]).unwrap();
+    assert!(s.revokes(&t.release.public()));
+    assert_eq!(s.marks(Channel::Stable).hwm_ts, T + 50);
+
+    // A state that already holds the rotation skips it the same way.
+    let with_rot = t.embedded(vec![rot]);
+    let mut found = TrustState::rebuild(&with_rot, &[]).unwrap();
+    let chain = found.chain(&emb).unwrap();
+    found.take_marks(&chain, &[old]);
+    assert_eq!(found.marks(Channel::Stable).hwm_ts, T);
+    found.take_marks(&chain, &[new]);
+    assert_eq!(found.marks(Channel::Stable).hwm_ts, T + 50);
+}
+
+/// The stored list only adds refusals of replaced keys: a list naming a
+/// role's current key revokes nothing, and that key's marks are taken.
+#[test]
+fn a_stored_list_never_revokes_a_current_key() {
+    let t = trust();
+    let emb = t.embedded(vec![]);
+    let mut state = TrustState {
+        revoked: vec![t.release.public().to_base64()],
+        ..TrustState::default()
+    };
+    let chain = state.chain(&emb).unwrap();
+    assert!(state.revokes(&t.release.public()));
+    assert!(!state.revokes_in(&chain, &t.release.public()));
+    state.take_marks(
+        &chain,
+        &[OverlayMark {
+            channel: Channel::Stable,
+            timestamp: T + 10,
+            sha256: Sha256::of(b"m"),
+            statements: vec![],
+            signer: t.release.public(),
+        }],
+    );
+    assert_eq!(state.marks(Channel::Stable).hwm_ts, T + 10);
+    // A key the chain replaced is refused, listed or derived.
+    let k5 = TestKey::new(5);
+    let rot = statement(&t.recovery, 1, Role::Release, &k5.public(), T);
+    let rotated = TrustState::rebuild(&t.embedded(vec![rot]), &[]).unwrap();
+    let chain = rotated.chain(&emb).unwrap();
+    assert!(rotated.revokes_in(&chain, &t.release.public()));
+    assert!(!rotated.revokes_in(&chain, &k5.public()));
 }

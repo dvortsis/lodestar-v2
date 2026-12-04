@@ -44,6 +44,10 @@ export const NAMES: Record<string, [name: () => string, help: () => string]> = {
 		m.settings_logging_ev_logging_over_cap_n,
 		m.settings_logging_ev_logging_over_cap_h
 	],
+	'logging.lines_dropped': [
+		m.settings_logging_ev_logging_lines_dropped_n,
+		m.settings_logging_ev_logging_lines_dropped_h
+	],
 	'logging.folder_shared': [
 		m.settings_logging_ev_logging_folder_shared_n,
 		m.settings_logging_ev_logging_folder_shared_h
@@ -135,6 +139,10 @@ export const NAMES: Record<string, [name: () => string, help: () => string]> = {
 	'system.data_dir_open': [
 		m.settings_logging_ev_system_data_dir_open_n,
 		m.settings_logging_ev_system_data_dir_open_h
+	],
+	'system.data_dir_not_private': [
+		m.settings_logging_ev_system_data_dir_not_private_n,
+		m.settings_logging_ev_system_data_dir_not_private_h
 	],
 	'system.data_dir_user_share': [
 		m.settings_logging_ev_system_data_dir_user_share_n,
@@ -311,6 +319,10 @@ export const NAMES: Record<string, [name: () => string, help: () => string]> = {
 	'app.command_failed': [
 		m.settings_logging_ev_app_command_failed_n,
 		m.settings_logging_ev_app_command_failed_h
+	],
+	'app.stop_saves_failed': [
+		m.settings_logging_ev_app_stop_saves_failed_n,
+		m.settings_logging_ev_app_stop_saves_failed_h
 	],
 	'app.stopped_cleanly': [
 		m.settings_logging_ev_app_stopped_cleanly_n,

@@ -300,11 +300,20 @@ pub async fn start(
     data: PathBuf,
     store: Arc<Mutex<Store>>,
     integrations: watch::Receiver<crate::settings::integrations::Integrations>,
+    crawl_interface: Option<String>,
 ) -> Option<Companions> {
     // No catalogue, no companions this run, and no gate. It can't happen:
     // the catalogue is compiled in, and its tests load it.
     let catalogue = lodestar_companions::builtin().ok()?;
-    start_with(data, store, integrations, catalogue, host()).await
+    start_with(
+        data,
+        store,
+        integrations,
+        catalogue,
+        host(),
+        crawl_interface,
+    )
+    .await
 }
 
 async fn start_with(
@@ -313,11 +322,12 @@ async fn start_with(
     mut integrations: watch::Receiver<crate::settings::integrations::Integrations>,
     catalogue: &'static Catalogue,
     host: Host,
+    crawl_interface: Option<String>,
 ) -> Option<Companions> {
     let rows = StoreRows(store.clone());
     let folder = data.clone();
     let wiring = Arc::new(Wiring::default());
-    let routes = Arc::new(CompanionRoutes::new(store.clone()));
+    let routes = Arc::new(CompanionRoutes::new(store.clone()).following(crawl_interface));
     let (run, api) = (wiring.clone(), wiring.clone());
     let bindings = Arc::new(Bindings::new());
     // Before any source or download client is built (serve starts the
@@ -754,6 +764,10 @@ fn shown(saved: &SavedEgress) -> Option<lodestar_api::dto::ops::EgressSetting> {
 /// one its last start was built with.
 pub struct CompanionRoutes {
     store: Arc<Mutex<Store>>,
+    /// The crawl interface (`crawler.interface`, X-vpn-companions): with
+    /// one set, a companion whose own setting is direct follows it
+    /// instead (owner §1.7.2), or doesn't start if it can't.
+    crawl_interface: Option<String>,
     /// No SOCKS5 credentials: a companion's own proxy setting has none
     /// (CMP-8b's `Socks5Proxy` is an address), and the probe only connects.
     factory: EgressFactory,
@@ -770,9 +784,16 @@ impl CompanionRoutes {
     pub fn new(store: Arc<Mutex<Store>>) -> CompanionRoutes {
         CompanionRoutes {
             store,
+            crawl_interface: None,
             factory: EgressFactory::new(Arc::new(NoCredentials)),
             configured: Mutex::new(HashMap::new()),
         }
+    }
+
+    /// Routes that follow the crawl interface `name`, when one is set.
+    pub fn following(mut self, name: Option<String>) -> CompanionRoutes {
+        self.crawl_interface = name.filter(|n| !n.is_empty());
+        self
     }
 
     /// CMP-8b's form of the route `id` was last started on. `None` when it
@@ -798,12 +819,36 @@ impl Routes for CompanionRoutes {
             // The probe is all that's used: the companion makes its own
             // connections, and this client may reach nothing.
             let none = || Endpoints::manifest(&[]);
-            let (egress, config) = match &saved {
-                Ok(EgressSetting::Direct) => (
+            let (egress, config) = match (&saved, &self.crawl_interface) {
+                // The crawl interface instead of the direct route
+                // (X-vpn-companions). Its probe holds the companion while
+                // the interface is down or missing; a name this crate
+                // can't write into a companion's config is down for good,
+                // so the companion never starts.
+                (Ok(EgressSetting::Direct), Some(name)) => {
+                    match configure::InterfaceName::parse(name) {
+                        Ok(iface) => (
+                            self.factory
+                                .build(&label, &Egress::Interface(name.clone()), none())
+                                .await,
+                            Some(configure::Route::Interface(iface)),
+                        ),
+                        Err(_) => (
+                            self.factory.unavailable(
+                                &label,
+                                RouteKind::Interface,
+                                DownReason::InvalidInterface,
+                                none(),
+                            ),
+                            None,
+                        ),
+                    }
+                }
+                (Ok(EgressSetting::Direct), None) => (
                     self.factory.build(&label, &Egress::Direct, none()).await,
                     Some(configure::Route::Direct),
                 ),
-                Ok(EgressSetting::Socks5(spec)) => {
+                (Ok(EgressSetting::Socks5(spec)), _) => {
                     let (e, built) = self.factory.build_socks5(&label, spec, none()).await;
                     let config = match built {
                         Some(Egress::Socks5 { proxy, .. }) => {
@@ -813,7 +858,7 @@ impl Routes for CompanionRoutes {
                     };
                     (e, config)
                 }
-                Err(Unreadable) => (
+                (Err(Unreadable), _) => (
                     self.factory.unavailable(
                         &label,
                         RouteKind::Socks5,
@@ -825,6 +870,10 @@ impl Routes for CompanionRoutes {
             };
             let proxy = match &config {
                 Some(configure::Route::Socks5(p)) => Some(*p),
+                _ => None,
+            };
+            let interface = match &config {
+                Some(configure::Route::Interface(i)) => Some(i.clone()),
                 _ => None,
             };
             {
@@ -840,7 +889,11 @@ impl Routes for CompanionRoutes {
                 monitored(Arc::new(egress), lodestar_pipeline::EGRESS_PROBE_EVERY);
             // Launched on the same proxy it's configured for
             // (X-cmp-egress-prelaunch).
-            Some(Prelaunch { route, proxy })
+            Some(Prelaunch {
+                route,
+                proxy,
+                interface,
+            })
         })
     }
 }
@@ -2664,6 +2717,7 @@ mod tests {
             tx.subscribe(),
             cat,
             NATIVE,
+            None,
         )
         .await;
         assert!(got.is_none());
@@ -2674,6 +2728,7 @@ mod tests {
             tx.subscribe(),
             cat,
             NATIVE,
+            None,
         )
         .await;
         assert!(got.is_some());
@@ -2698,6 +2753,7 @@ mod tests {
             tx.subscribe(),
             cat,
             NATIVE,
+            None,
         )
         .await;
         assert!(got.is_some());
@@ -2717,6 +2773,7 @@ mod tests {
             tx.subscribe(),
             cat,
             NATIVE,
+            None,
         )
         .await
         .unwrap();
@@ -3485,6 +3542,90 @@ mod tests {
         assert_eq!(egress_row(&st, "companions.gluetun.egress"), None);
     }
 
+    /// X-vpn-companions (owner §1.7.2): with a crawl interface set, a
+    /// companion whose own setting is direct follows the interface
+    /// instead, and is held until it's up: a missing interface is never
+    /// up. A route you chose yourself (SOCKS5) is kept, an unreadable one
+    /// stays down, and a name that can't be written into a companion's
+    /// config is down for good.
+    #[tokio::test]
+    async fn routes_follow_the_crawl_interface() {
+        use lodestar_sources::egress::RouteState;
+        let dir = tempfile::tempdir().unwrap();
+        let st = store(dir.path());
+        let missing = "lsnoiface0";
+        let routes = CompanionRoutes::new(st.clone()).following(Some(missing.into()));
+        let qbt = CompanionId::parse("qbittorrent").unwrap();
+        let pre = routes.route(&qbt).await.unwrap();
+        assert_eq!(pre.route.kind, RouteKind::Interface);
+        let name = configure::InterfaceName::parse(missing).unwrap();
+        assert_eq!(pre.interface, Some(name.clone()));
+        assert_eq!(pre.proxy, None);
+        assert_eq!(
+            routes.configured(&qbt),
+            Some(configure::Route::Interface(name))
+        );
+        let mut state = pre.route.state;
+        let down = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            state.wait_for(|s| matches!(s, RouteState::Down(_))),
+        )
+        .await
+        .expect("a missing interface never went down");
+        assert!(down.is_ok());
+        drop(down);
+        assert_ne!(*state.borrow(), RouteState::Up);
+        // Prowlarr gets the same route, which it can't follow: the gate
+        // then never starts it.
+        let prowlarr = CompanionId::parse("prowlarr").unwrap();
+        let p = routes.route(&prowlarr).await.unwrap();
+        assert_eq!(p.route.kind, RouteKind::Interface);
+        assert_eq!(
+            lodestar_companions::supervise::egress::decide(
+                lodestar_companions::supervise::egress::Follows::of(&prowlarr),
+                p.route.kind
+            )
+            .map_err(|e| e.code()),
+            Err("cant_follow_route")
+        );
+        // Your own SOCKS5 route is kept.
+        set_row(&st, "companions.prowlarr.egress", "socks5 127.0.0.1 9 auto");
+        let socks = routes.route(&prowlarr).await.unwrap();
+        assert_eq!(socks.route.kind, RouteKind::Socks5);
+        assert_eq!(socks.interface, None);
+        // An unreadable setting stays down, never the interface.
+        set_row(&st, "companions.qbittorrent.egress", "interface tun0");
+        let bad = routes.route(&qbt).await.unwrap();
+        assert_eq!(bad.interface, None);
+        assert_eq!(routes.configured(&qbt), None);
+        // A name no companion config can hold: down for good.
+        let st2 = store(tempfile::tempdir().unwrap().path());
+        let odd = CompanionRoutes::new(st2).following(Some("wg+0".into()));
+        let pre = odd.route(&qbt).await.unwrap();
+        assert_eq!(pre.route.kind, RouteKind::Interface);
+        assert_eq!(pre.interface, None);
+        assert_eq!(odd.configured(&qbt), None);
+        let mut state = pre.route.state;
+        let down = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            state.wait_for(|s| *s == RouteState::Down(DownReason::InvalidInterface)),
+        )
+        .await
+        .expect("an unusable name never went down");
+        assert!(down.is_ok());
+    }
+
+    /// Without a crawl interface nothing changes: direct stays direct.
+    #[tokio::test]
+    async fn no_crawl_interface_leaves_routes_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let routes = CompanionRoutes::new(store(dir.path())).following(Some(String::new()));
+        let qbt = CompanionId::parse("qbittorrent").unwrap();
+        let pre = routes.route(&qbt).await.unwrap();
+        assert_eq!(pre.route.kind, RouteKind::Direct);
+        assert_eq!(pre.interface, None);
+    }
+
     /// Each start's route follows the saved setting: its kind, its live
     /// state, and the form CMP-8b configures the companion for.
     #[tokio::test]
@@ -3541,6 +3682,7 @@ mod tests {
             tx.subscribe(),
             cat,
             NATIVE,
+            None,
         )
         .await
         .unwrap();
@@ -3592,6 +3734,7 @@ mod tests {
             tx.subscribe(),
             cat,
             NATIVE,
+            None,
         )
         .await
         .unwrap();
@@ -3654,6 +3797,7 @@ mod tests {
             tx.subscribe(),
             lodestar_companions::builtin().unwrap(),
             NATIVE,
+            None,
         )
         .await
         .unwrap();
@@ -3679,6 +3823,7 @@ mod tests {
             tx.subscribe(),
             cat,
             NATIVE,
+            None,
         )
         .await
         .unwrap();
@@ -3714,6 +3859,7 @@ mod tests {
             tx.subscribe(),
             cat,
             docker,
+            None,
         )
         .await
         .unwrap();

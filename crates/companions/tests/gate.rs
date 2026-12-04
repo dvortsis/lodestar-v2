@@ -715,6 +715,7 @@ async fn run_installed(
     let pre = Prelaunch {
         route: route.clone(),
         proxy,
+        interface: None,
     };
     let mut env: Vec<(String, OsString)> = launch_env(&pre)
         .unwrap_or_else(|| panic!("the route has no launch form"))
@@ -1224,6 +1225,7 @@ fn a_companion_follows_its_route_and_no_other() {
             state: rx.clone(),
         },
         proxy,
+        interface: None,
     };
     let names = |p: &Prelaunch| {
         launch_env(p).map(|e| {
@@ -1265,6 +1267,11 @@ fn a_companion_follows_its_route_and_no_other() {
     ] {
         assert_eq!(names(&pre(kind, proxy)), None, "{kind:?}");
     }
+    // X-vpn-companions: an interface route with its name needs nothing in
+    // the environment (the binding is in the companion's own config).
+    let mut bound = pre(RouteKind::Interface, None);
+    bound.interface = Some(lodestar_companions::configure::InterfaceName::parse("wg0").unwrap());
+    assert_eq!(names(&bound), Some(Vec::new()));
     // Who can follow what; never direct instead.
     assert_eq!(
         egress::decide(Follows::of(&prowlarr()), RouteKind::Socks5),
@@ -1460,6 +1467,7 @@ async fn a_missing_or_unset_companion_needs_setup_and_is_not_started() {
                     state: rx.clone(),
                 },
                 proxy: None,
+                interface: None,
             })),
             "route_not_expressible",
         ),

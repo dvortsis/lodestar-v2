@@ -40,6 +40,15 @@ describe('GroupToggle', () => {
 		});
 	});
 
+	it('keeps a new value that lands before the press has finished', async () => {
+		// In a browser a press's microtasks can carry the new `on` to the box before the click is
+		// done; a cancelled click would then put the old value back.
+		const sw = (): HTMLInputElement => screen.getByRole('switch', { name: 'Group versions' });
+		render(GroupToggle, { on: true, onchange: () => (sw().checked = false) });
+		await fireEvent.click(sw());
+		expect(sw().checked).toBe(false);
+	});
+
 	it('stays usable and points at the line that says why the rows came ungrouped', () => {
 		render(GroupToggle, { on: true, describedby: 'why', onchange: () => {} });
 		const sw = screen.getByRole('switch', { name: 'Group versions' });

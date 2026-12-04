@@ -1768,6 +1768,7 @@ dependencies = [
  "encoding_rs",
  "lodestar-api",
  "lodestar-bencode",
+ "lodestar-filter",
  "lodestar-integrations",
  "lodestar-metainfo",
  "lodestar-peer-wire",
@@ -2009,6 +2010,8 @@ dependencies = [
  "lodestar-store",
  "lodestar-tracker-scrape",
  "proptest",
+ "sha1",
+ "sha2",
  "siphasher",
  "tempfile",
  "tokio",
@@ -2142,6 +2145,7 @@ version = "0.5.0"
 dependencies = [
  "encoding_rs",
  "lodestar-bencode",
+ "lodestar-classify",
  "lodestar-metainfo",
  "proptest",
  "rusqlite",
@@ -2558,9 +2562,9 @@ dependencies = [
 
 [[package]]
 name = "pin-project-lite"
-version = "0.2.17"
+version = "0.2.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a89322df9ebe1c1578d689c92318e070967d1042b512afbe49518723f4e6d5cd"
+checksum = "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe"
 
 [[package]]
 name = "pkg-config"

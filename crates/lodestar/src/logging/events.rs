@@ -130,14 +130,26 @@ lodestar_log::catalogue! {
         message: "Start-up lines not kept in the log file",
         fields: { count: Label },
     }
-    /// The current file reached the folder's total cap because rotation
-    /// keeps failing: lines stop until a rotation succeeds.
+    /// The current file reached its limit and can't rotate yet (a rotation
+    /// failed, the last rotated file is still compressing, or a file set
+    /// aside for a deletion is still pending): lines stop, so the folder
+    /// stays within its total cap, until it can.
     LOGGING_OVER_CAP {
         id: "logging.over_cap",
         component: System,
         level: Warn,
-        message: "The log file reached the folder's total cap; file logging pauses until it rotates",
+        message: "The log file reached its size limit and can't rotate yet; file logging pauses so the folder stays within its cap",
         fields: {},
+    }
+    /// File logging resumed after `logging.over_cap`: how many lines the
+    /// file missed, and why (`rotation_failed`, `compressing` or
+    /// `deleting`; the last, for a run with more than one cause).
+    LOGGING_LINES_DROPPED {
+        id: "logging.lines_dropped",
+        component: System,
+        level: Warn,
+        message: "Log lines were left out of the log file to keep the folder within its cap",
+        fields: { count: Label, reason: Label },
     }
     /// The logs folder isn't private (another account's on Unix; one
     /// Lodestar didn't make on Windows), and it's left as it is.
@@ -376,6 +388,15 @@ lodestar_log::catalogue! {
         level: Warn,
         message: "The data folder can be read by other users on this computer, and Lodestar couldn't make it owner-only: Lodestar's user doesn't own it, it's a link, or it holds files that aren't Lodestar's. Point Lodestar at its own real folder (not a link) and give that folder to Lodestar's user (in Docker, set PUID and PGID instead of --user). Lodestar makes it owner-only at the next start.",
         fields: { path: Path },
+    }
+    /// Windows (not the service): Lodestar left the data folder's
+    /// permissions as they are, and why (X-sec-TV-01-02).
+    SYSTEM_DATA_DIR_NOT_PRIVATE {
+        id: "system.data_dir_not_private",
+        component: System,
+        level: Warn,
+        message: "Lodestar left the data folder's permissions as they are; the reason field says why. Move the portable folder into a folder of your own that isn't synced or shared, on an NTFS drive, or leave it as it is.",
+        fields: { path: Path, reason: Label },
     }
     /// The data directory is on Unraid's user share.
     SYSTEM_DATA_DIR_USER_SHARE {
@@ -987,6 +1008,18 @@ lodestar_log::catalogue! {
         message: "Importing from bitmagnet",
         fields: { read: Size, new: Size, per_second: Size },
     }
+    /// A save at shutdown failed (`failed`: commit, queue, holds, judged,
+    /// checkpoint, hot, stop_event or a source plugin's id), one line per
+    /// save: the stop carried on, but is recorded as unclean, so the next
+    /// start runs the repair. Logged in place of `app.stopped_cleanly`
+    /// (X-stop-clean-on-save-fail).
+    APP_STOP_SAVES_FAILED {
+        id: "app.stop_saves_failed",
+        component: System,
+        level: Warn,
+        message: "a save failed while stopping: the next start recounts the last 72 hours of Insights totals",
+        fields: { failed: Label },
+    }
     /// Every service stopped in order: the queue, the DHT state and the
     /// index are saved.
     APP_STOPPED_CLEANLY {
@@ -1359,5 +1392,64 @@ lodestar_log::catalogue! {
         level: Info,
         message: "A worker was revoked",
         fields: { worker: Label, leases: Label },
+    }
+
+    // ── Trust but verify (WK-13, §19.4, §19.7) ──
+    /// A worker's saved standing didn't read back (another version, or
+    /// damaged): it counts as quarantined until the admin releases it.
+    WORKERS_STANDING_SKIPPED {
+        id: "workers.standing_skipped",
+        component: Workers,
+        level: Warn,
+        message: "A worker's saved standing couldn't be read; it counts as quarantined",
+        fields: { worker: Label },
+    }
+    /// A re-verification found a worker's result different from the info
+    /// dict this server fetched itself (WK-13b): the worker is quarantined.
+    /// `mismatch` names the first fact that differed (`private`, `name`,
+    /// `size`, `files`, `pieces`, `flags` or `invalid`).
+    WORKERS_REVERIFY_FAILED {
+        id: "workers.reverify_failed",
+        component: Workers,
+        level: Warn,
+        message: "A worker's result didn't match the torrent this server fetched itself",
+        fields: { worker: Label, mismatch: Label },
+    }
+    /// A worker was quarantined: it gets no new work, its leases went back
+    /// to other workers, and what it sends is refused until it's released.
+    WORKERS_QUARANTINED {
+        id: "workers.quarantined",
+        component: Workers,
+        level: Warn,
+        message: "A worker was quarantined",
+        fields: { worker: Label, reason: Label, leases: Label },
+    }
+    /// The admin released a worker from quarantine.
+    WORKERS_RELEASED {
+        id: "workers.released",
+        component: Workers,
+        level: Info,
+        message: "A worker was released from quarantine",
+        fields: { worker: Label },
+    }
+    /// A purge-by-worker started: the worker is refused for good and
+    /// revoked, its leases went back (`leases`), and the torrents it
+    /// stored are being deleted. A purge that stops partway leaves this line alone.
+    WORKERS_PURGE_STARTED {
+        id: "workers.purge_started",
+        component: Workers,
+        level: Warn,
+        message: "A worker's purge started; it is refused and revoked",
+        fields: { worker: Label, leases: Label },
+    }
+    /// A purge-by-worker finished: the torrents its records wrote are
+    /// deleted (`torrents`: by this run; a purge started over counts only
+    /// its own), and it's revoked and refused for good.
+    WORKERS_PURGED {
+        id: "workers.purged",
+        component: Workers,
+        level: Info,
+        message: "A worker's data was purged",
+        fields: { worker: Label, torrents: Label },
     }
 }

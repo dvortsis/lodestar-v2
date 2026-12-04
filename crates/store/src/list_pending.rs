@@ -68,8 +68,10 @@ thread_local! {
 }
 
 /// Puts aside, in `c`'s transaction, every stored torrent under any of
-/// `hashes` (as its own v1 hash or its truncated v2 hash).
+/// `hashes` or a hash paired with one of them (as its own v1 hash or its
+/// truncated v2 hash).
 pub(crate) fn hide_under(c: &Connection, hashes: &[[u8; 20]]) -> Result<usize> {
+    let hashes = &crate::pairs::with_partners(c, hashes)?[..];
     let mut v1 = c.prepare_cached("SELECT id FROM torrents WHERE info_hash = ?1")?;
     let mut v2 = c.prepare_cached(
         "SELECT id FROM torrents
@@ -125,7 +127,9 @@ pub const LISTS_THROUGH_KEY: &str = "filter.lists.through";
 
 /// After a write judged by an engine loaded at lists epoch `judged`, in
 /// the write's transaction: when the store's lists moved past it, the
-/// torrents `ids` it wrote are put aside to be judged again. Either way
+/// torrents `ids` it wrote are put aside to be judged again. So is each
+/// one paired with a hash it doesn't carry itself ([`crate::pairs`]): its
+/// judgment reads the hashes paired with its own. Either way
 /// [`LISTS_THROUGH_KEY`] covers them.
 pub(crate) fn note_written(c: &Connection, judged: i64, ids: &[i64]) -> Result<usize> {
     let Some(&top) = ids.iter().max() else {
@@ -137,9 +141,36 @@ pub(crate) fn note_written(c: &Connection, judged: i64, ids: &[i64]) -> Result<u
     )?
     .execute(params![LISTS_THROUGH_KEY, top])?;
     if judged >= epoch(c)? {
-        return Ok(0);
+        return hide_ids(c, &paired_outside(c, ids)?);
     }
     hide_ids(c, ids)
+}
+
+/// Those of stored torrents `ids` paired with a hash that isn't one of
+/// their own.
+fn paired_outside(c: &Connection, ids: &[i64]) -> Result<Vec<i64>> {
+    let mut stmt = c.prepare_cached(
+        "SELECT info_hash, substr(info_hash_v2, 1, 20) FROM torrents WHERE id = ?1",
+    )?;
+    let mut out = Vec::new();
+    for &id in ids {
+        let Some((v1, v2)) = stmt
+            .query_row([id], |r| {
+                Ok((r.get::<_, Vec<u8>>(0)?, r.get::<_, Option<Vec<u8>>>(1)?))
+            })
+            .optional()?
+        else {
+            continue;
+        };
+        let own: Vec<[u8; 20]> = std::iter::once(v1)
+            .chain(v2)
+            .filter_map(|h| <[u8; 20]>::try_from(h).ok())
+            .collect();
+        if !crate::pairs::outside(c, &own)?.is_empty() {
+            out.push(id);
+        }
+    }
+    Ok(out)
 }
 
 /// How long a quarantine a rollback's copy writes lasts: the default
@@ -150,7 +181,10 @@ const COPY_QUARANTINE_SECS: i64 = 30 * 86_400;
 /// floor, in a rollback's copy (which took the live store's lists), in
 /// `c`'s transaction, at `now`:
 /// - a copy with `list_pending` (V18 on) has each put aside, logged for the
-///   indexer, until today's filter judges it;
+///   indexer, until today's filter judges it, except one reached only
+///   through a partner from the live store's pairs (a copy without
+///   `swarm_pairs`, whose build doesn't read them): that one is held as
+///   below;
 /// - an older copy, whose build doesn't know the put-aside, has the list's
 ///   action applied: each is deleted with a tombstone (a dropping list) or
 ///   a quarantine row with no name (a quarantining one) under every swarm
@@ -159,7 +193,15 @@ const COPY_QUARANTINE_SECS: i64 = 30 * 86_400;
 /// A torrent under more than one list follows the strongest action
 /// (drop over quarantine), as the filter decides. Returns how many it
 /// deleted.
-pub(crate) fn hide_under_lists(c: &Connection, now: i64) -> rusqlite::Result<usize> {
+///
+/// What's stored under a listed hash's partner counts as under the hash:
+/// by the copy's own pairs, or, for an older copy without them, by the
+/// live store's (`live`).
+pub(crate) fn hide_under_lists(
+    c: &Connection,
+    live: &Connection,
+    now: i64,
+) -> rusqlite::Result<usize> {
     let has = |name: &str| -> rusqlite::Result<bool> {
         c.query_row(
             "SELECT EXISTS (SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = ?1)",
@@ -191,14 +233,50 @@ pub(crate) fn hide_under_lists(c: &Connection, now: i64) -> rusqlite::Result<usi
     // (the first by id among equals): any but quarantine drops.
     let drops = |a: u8| a != QUARANTINE;
     let mut found: std::collections::BTreeMap<i64, (i64, u8)> = std::collections::BTreeMap::new();
+    // What's under a listed hash's partner is under the list too.
+    let copy_pairs = has("swarm_pairs")?;
+    let pairs_in = if copy_pairs {
+        Some(c)
+    } else {
+        live.query_row(
+            "SELECT EXISTS (SELECT 1 FROM sqlite_schema WHERE type = 'table'
+                 AND name = 'swarm_pairs')",
+            [],
+            |r| r.get::<_, bool>(0),
+        )?
+        .then_some(live)
+    };
+    // The rows reached under a listed hash itself, or through the copy's
+    // own pairs: only these may be put aside.
+    let mut direct: std::collections::HashSet<i64> = std::collections::HashSet::new();
+    let mut partners = pairs_in
+        .map(|p| {
+            p.prepare(
+                "SELECT v2 FROM swarm_pairs WHERE v1 = ?1
+                 UNION SELECT v1 FROM swarm_pairs WHERE v2 = ?1",
+            )
+        })
+        .transpose()?;
     for (list, action, data) in &lists {
         for h in data.chunks_exact(20) {
-            for stmt in [&mut v1, &mut v2] {
-                let mut rows = stmt.query([h])?;
-                while let Some(r) = rows.next()? {
-                    let e = found.entry(r.get::<_, i64>(0)?).or_insert((*list, *action));
-                    if !drops(e.1) && drops(*action) {
-                        *e = (*list, *action);
+            let mut probe = vec![(h.to_vec(), true)];
+            if let Some(stmt) = &mut partners {
+                for p in stmt.query_map([h], |r| r.get::<_, Vec<u8>>(0))? {
+                    probe.push((p?, copy_pairs));
+                }
+            }
+            for (h, counts_direct) in &probe {
+                for stmt in [&mut v1, &mut v2] {
+                    let mut rows = stmt.query([h])?;
+                    while let Some(r) = rows.next()? {
+                        let id = r.get::<_, i64>(0)?;
+                        if *counts_direct {
+                            direct.insert(id);
+                        }
+                        let e = found.entry(id).or_insert((*list, *action));
+                        if !drops(e.1) && drops(*action) {
+                            *e = (*list, *action);
+                        }
                     }
                 }
             }
@@ -206,7 +284,10 @@ pub(crate) fn hide_under_lists(c: &Connection, now: i64) -> rusqlite::Result<usi
     }
     let mut deleted = 0;
     for (&id, &(list, action)) in &found {
-        let changed = if table {
+        // A copy whose build doesn't read the pairs: a row reached only
+        // through a partner from the live store's pairs is held as the
+        // list holds, since that build wouldn't judge it under the list.
+        let changed = if table && direct.contains(&id) {
             let changed = c
                 .prepare_cached(
                     "UPDATE torrents SET flags = flags | ?2 WHERE id = ?1 AND flags & ?2 = 0",

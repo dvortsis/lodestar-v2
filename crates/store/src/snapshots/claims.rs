@@ -25,9 +25,10 @@
 //!
 //! A snapshot whose claims can't be checked however often the pass tries
 //! ([`persistent`]) fails closed: the hourly pass deletes it once a pass
-//! an hour or more after the first finds the same, and a
-//! rollback refuses it (`super::purge_snapshots`, `super::purge_for_restore`,
-//! `super::apply_source_purges`). Any other error is retried next pass.
+//! an hour or more after the first finds the same
+//! (`super::purge_snapshots`), and a rollback refuses it
+//! (`super::purge_for_restore`), as `super::apply_source_purges` does. Any
+//! other error is retried next pass.
 //! The hourly pass spends at most [`PASS_BUDGET`] deleting claims.
 //!
 //! `lodestar-store` doesn't depend on `lodestar-sources`, where `Terms`
@@ -88,12 +89,13 @@ pub(crate) struct Limit<'a> {
 
 /// Whether `e` shows the snapshot itself can't be checked, however often
 /// the pass tries: damaged, not a database, or missing a table or column
-/// the check reads. Then the snapshot fails closed. A busy lock, an I/O
+/// the check reads, or holding a schema this build doesn't define. Then
+/// the snapshot fails closed. A busy lock, an I/O
 /// error, a full disk, no memory or an interrupt is retried on the next
 /// pass instead: the one-day margin before the limit leaves time.
 pub(crate) fn persistent(e: &crate::Error) -> bool {
     match e {
-        crate::Error::Corrupt(_) => true,
+        crate::Error::Corrupt(_) | crate::Error::SchemaMismatch(_) => true,
         crate::Error::Sqlite(e) => persistent_sqlite(e),
         _ => false,
     }
@@ -325,6 +327,11 @@ fn purge_within(
 ) -> rusqlite::Result<(usize, bool)> {
     // `done` counts the rows chosen, for the cap; `deleted` the rows gone.
     let (mut done, mut deleted) = (0usize, 0usize);
+    // The purge works on an ordinary table only, and each chunk must
+    // delete a row; otherwise the snapshot can't be purged.
+    if due.iter().any(|d| d.any) && !ordinary_table(conn, "torrent_claims")? {
+        return Err(cannot_purge());
+    }
     for d in due.iter().filter(|d| d.any) {
         loop {
             let room = rows.map_or(CHUNK, |r| r.saturating_sub(done).min(CHUNK));
@@ -352,11 +359,15 @@ fn purge_within(
                 let mut mark = tx.prepare_cached(
                     "UPDATE torrent_parsed SET parser_ver = 0 WHERE torrent_id = ?1",
                 )?;
+                let before = deleted;
                 for id in &ids {
                     if delete.execute(params![id, d.source])? > 0 {
                         mark.execute([id])?;
                         deleted += 1;
                     }
+                }
+                if !ids.is_empty() && deleted == before {
+                    return Err(cannot_purge());
                 }
             }
             tx.commit()?;
@@ -367,6 +378,28 @@ fn purge_within(
         }
     }
     Ok((deleted, false))
+}
+
+/// Whether `table` in `conn` is an ordinary table: its rows are stored in
+/// the file.
+fn ordinary_table(conn: &Connection, table: &str) -> rusqlite::Result<bool> {
+    let kind: Option<String> = conn
+        .query_row(
+            "SELECT type FROM pragma_table_list WHERE schema = 'main' AND name = ?1",
+            [table],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(kind.as_deref() == Some("table"))
+}
+
+/// The snapshot's claims can't be purged: it fails closed, as a damaged
+/// snapshot does ([`persistent_sqlite`]).
+fn cannot_purge() -> rusqlite::Error {
+    rusqlite::Error::SqliteFailure(
+        rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CORRUPT),
+        Some("the snapshot's claims can't be purged".into()),
+    )
 }
 
 /// Raises each source's retention mark in `conn` to the clock its purge
@@ -735,11 +768,10 @@ mod tests {
         assert_eq!(read_clock(&mark), Some(T + 5 * DAY));
     }
 
-    /// The update rollback's path (`apply_source_purges`, with no source
-    /// purge recorded) drops expired claims and raises the marks, by the
-    /// wall clock.
+    /// `apply_source_purges`, with no source purge recorded, drops expired
+    /// claims and raises the marks, by the wall clock.
     #[test]
-    fn an_update_rollback_brings_back_no_expired_claim() {
+    fn applying_source_purges_drops_expired_claims() {
         let dir = tempfile::tempdir().unwrap();
         let (store, db, [tmdb, _, _]) = live(dir.path());
         let tmdb = i64::from(tmdb.get());
@@ -764,6 +796,23 @@ mod tests {
         drop(conn);
         assert_eq!(super::super::modified(&snap), Some(T));
         assert!(!super::super::side_exists(&snap, "-wal"));
+    }
+
+    /// The claims purge only runs on an ordinary table, whose rows are
+    /// stored in the file.
+    #[test]
+    fn only_an_ordinary_table_is_purged() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE stored (a);
+             CREATE VIEW shown AS SELECT 1 AS a;",
+        )
+        .unwrap();
+        assert!(ordinary_table(&conn, "stored").unwrap());
+        for other in ["shown", "absent"] {
+            assert!(!ordinary_table(&conn, other).unwrap(), "{other}");
+        }
+        assert!(persistent_sqlite(&cannot_purge()));
     }
 
     /// A snapshot whose claims can't be checked is deleted, never kept.
@@ -973,14 +1022,17 @@ mod tests {
         torrent(store.connection(), 1);
         claim(store.connection(), 1, i64::from(tmdb.get()), T - 30 * DAY);
         let snap = take(&store, &db);
+        let readable = std::fs::read(&snap).unwrap();
         let rename = |sql: &str| {
             Connection::open(&snap).unwrap().execute_batch(sql).unwrap();
             super::super::set_modified(&snap, T).unwrap();
         };
         rename("ALTER TABLE source_state RENAME TO plugin_state");
         assert!(pass(&mut store, T).unchecked.is_empty());
-        // Readable again for one pass: the sighting is forgotten.
-        rename("ALTER TABLE plugin_state RENAME TO source_state");
+        // Readable again for one pass (the copy as it was taken): the
+        // sighting is forgotten.
+        std::fs::write(&snap, &readable).unwrap();
+        super::super::set_modified(&snap, T).unwrap();
         let r = pass(&mut store, T + 3_600);
         assert!(
             r.unchecked.is_empty() && r.stuck.is_empty(),
@@ -1123,8 +1175,10 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let (mut store, snap) = one_claim(dir.path(), newer);
             if !newer {
-                // No schema version: skipped, as an older schema is.
-                run(&snap, "DELETE FROM schema_migrations");
+                // An empty database records no schema version: skipped, as
+                // an older schema is.
+                std::fs::write(&snap, b"").unwrap();
+                super::super::set_modified(&snap, T).unwrap();
             }
             let stuck = |store: &mut Store, now| {
                 let holder = Connection::open(&snap).unwrap();

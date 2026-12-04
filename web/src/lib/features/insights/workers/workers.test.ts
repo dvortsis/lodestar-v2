@@ -19,7 +19,15 @@ const disc = [
 	{ worker: 3, granted: 0, marginal: 0, rediscovered: 0, dropped: 0 },
 	{ worker: 7, granted: 400, marginal: 100, rediscovered: 4, dropped: 1 }
 ];
-const fleet = { workers: 3, online: 2, draining: 1, paused: 1, offline: 2, stored_per_hour: 4200 };
+const fleet = {
+	workers: 3,
+	online: 2,
+	draining: 1,
+	paused: 1,
+	offline: 2,
+	quarantined: 0,
+	stored_per_hour: 4200
+};
 const none = { searchable: 5, done: null, total: null };
 
 beforeEach(() => {
@@ -91,9 +99,10 @@ describe('WorkerBreakdown', () => {
 		get.mockRejectedValue(new Error('403'));
 		render(WorkerBreakdown, {
 			stage: 'fetch',
-			byWorker: [{ worker: 0, committed: 9, lost: 1 }]
+			byWorker: [{ worker: 0, committed: 9, lost: 1, claimed_private: 4 }]
 		});
 		expect(screen.getByTestId('insights-workers').textContent).toContain('does not narrow');
+		expect(screen.getByTestId('insights-workers').textContent).toContain('Marked private');
 		expect(screen.queryByTestId('insights-marginal')).toBeNull();
 	});
 });

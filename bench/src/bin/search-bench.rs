@@ -882,8 +882,10 @@ fn run(
     drop((index, reader));
     // The rows that write, on a scratch copy: the dataset stays as built.
     let scratch = dataset::scratch(ds)?;
+    let mut titles = None;
     let written = (|| {
         let mut index = SearchIndex::open(&index_dir(&scratch.join("index")))?;
+        titles = Some(Arc::clone(index.titles()));
         let db = scratch.join(dataset::DB);
         let reader = Store::open_reader(&db, StoreConfig::default())?;
         if a.hot {
@@ -898,8 +900,16 @@ fn run(
         ok &= nrt_under_ingest(a, &index, &db, rows)?;
         Ok::<_, Box<dyn std::error::Error>>(ok)
     })();
+    // A title build the live indexers started may still be writing in
+    // the copy: it ends before the copy is removed (X-bench-scratch-race).
+    let removed = if titles.as_ref().is_none_or(|t| t.close(BACKGROUND_WAIT)) {
+        dataset::drop_scratch(ds)
+    } else {
+        Err(std::io::Error::other(
+            "a title build in the scratch copy didn't end",
+        ))
+    };
     // The run's own error first: a failed removal mustn't hide it.
-    let removed = dataset::drop_scratch(ds);
     ok &= written?;
     removed?;
     if a.low_resource {
@@ -924,6 +934,10 @@ fn run(
     }
     Ok(ok)
 }
+
+/// How long the bench waits for background work in its scratch copy to
+/// end before removing it.
+const BACKGROUND_WAIT: Duration = Duration::from_secs(120);
 
 /// New torrent → searchable (§3) over the whole corpus, through a live
 /// indexer at its production settings ([`LiveConfig::default`]): each
@@ -959,14 +973,15 @@ fn nrt(
         let started = Instant::now();
         while index.num_docs() < want {
             if started.elapsed() > NRT_GIVE_UP {
-                live.stop()?;
+                live.stop_and_finish()?;
                 return Err("the live indexer never indexed a new torrent".into());
             }
             std::thread::sleep(Duration::from_millis(5));
         }
         times.push(started.elapsed());
     }
-    live.stop()?;
+    // Its merges end too: the scratch copy is removed after (X-bench-scratch-race).
+    live.stop_and_finish()?;
     times.sort();
     let worst = *times.last().expect("rounds");
     let pass = worst <= NRT_MAX;
@@ -2198,7 +2213,8 @@ fn under_ingest<T>(
         (out, bg)
     });
     let elapsed = started.elapsed();
-    let stopped = live.stop();
+    // Its merges end too: the scratch copy is removed after (X-bench-scratch-race).
+    let stopped = live.stop_and_finish();
     let (out, bg) = out;
     let out = out?;
     bg?;

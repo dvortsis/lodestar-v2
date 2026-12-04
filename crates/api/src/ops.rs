@@ -103,6 +103,12 @@ pub trait OpsApi: Send + Sync + fmt::Debug {
     fn crawler_interface(&self) -> Option<CrawlerInterface> {
         None
     }
+    /// Torrents in the store, from the count the process keeps (as
+    /// `/stats`'s `stored_torrents`): no store read. `None` (the default)
+    /// while the start-up count runs, or when nothing keeps one.
+    fn stored_torrents(&self) -> Option<u64> {
+        None
+    }
     /// Applies the registry's `crawler` section as it is *now* (pause,
     /// and the intensity's event), after a save. It reads the section
     /// under the same lock every change takes, so concurrent saves leave

@@ -395,7 +395,19 @@ class Compose(unittest.TestCase):
         self.assertEqual(g["environment"]["HEALTH_SMALL_CHECK_TYPE"], "dns")
         self.assertFalse(any(k.startswith("FIREWALL_ENABLED") for k in g["environment"]))  # its firewall stays on
         self.assertEqual(g["oom_score_adj"], -500)
-        self.assertEqual(g["volumes"], ["./secrets/wg0.conf:/gluetun/wireguard/wg0.conf:ro"])
+        self.assertEqual(g["volumes"][0], "./secrets/wg0.conf:/gluetun/wireguard/wg0.conf:ro")
+        self.assertEqual(len(g["volumes"]), 2)
+
+    def test_gluetun_control_auth_mount_is_off_unless_round1_sets_it(self):
+        """X-cr-round1-tunnel: the tunnel watcher's auth file, read-only, at gluetun's auth path.
+        Unset, /dev/null is an empty auth file, so gluetun keeps its default roles (the cloud
+        lane is unchanged); a named file that's missing fails `up` rather than becoming a folder."""
+        auth = self.svc["gluetun"]["volumes"][1]
+        self.assertEqual(auth, {"type": "bind", "source": "${LODESTAR_GLUETUN_AUTH:-/dev/null}",
+                                "target": "/gluetun/auth/config.toml", "read_only": True,
+                                "bind": {"create_host_path": False}})
+        self.assertNotIn("HTTP_CONTROL_SERVER_AUTH_DEFAULT_ROLE", self.svc["gluetun"]["environment"])
+        self.assertNotIn("HTTP_CONTROL_SERVER_ADDRESS", self.svc["gluetun"]["environment"])
 
     def test_gluetun_loads_the_post_rules_read_only(self):
         """X-gluetun-leak: gluetun's post-rules close its established-flow leak.

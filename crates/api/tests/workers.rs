@@ -62,6 +62,9 @@ fn worker(id: u32) -> Worker {
         },
         claimed: Some(10),
         clock_offset_ms: Some(-12),
+        connected_since: Some(1_700_000_000),
+        display_name: None,
+        version: None,
         clock_skewed: false,
         cpu_permille: Some(150),
         dht: DhtPin::Auto,
@@ -76,6 +79,7 @@ fn worker(id: u32) -> Worker {
         pool_cap: 50_000,
         processed: Some(8),
         rss_mb: Some(120),
+        quarantine: None,
         spool_bytes: Some(0),
         status: WorkerStatus::Online,
     }
@@ -105,11 +109,11 @@ impl Fake {
 impl WorkersApi for Fake {
     fn list(&self) -> BoxFuture<'_, Result<WorkerList, WorkersError>> {
         Box::pin(async move {
-            Ok(WorkerList {
-                allowed: true,
-                start_failure: None,
-                workers: self.workers.lock().unwrap().values().cloned().collect(),
-            })
+            Ok(WorkerList::new(
+                true,
+                None,
+                self.workers.lock().unwrap().values().cloned().collect(),
+            ))
         })
     }
 
@@ -167,6 +171,9 @@ impl WorkersApi for Fake {
                 }
                 if let Some(p) = patch.dht {
                     w.dht = p;
+                }
+                if let Some(name) = patch.display_name {
+                    w.display_name = name;
                 }
             })
         })
@@ -348,17 +355,25 @@ async fn the_token_is_shown_once_with_its_commands() {
     let c = &r.body["commands"];
     let read = c["cli_read"].as_str().unwrap();
     assert!(read.contains("read -rs") && !read.contains(TOKEN), "{read}");
+    assert!(
+        read.starts_with("( ") && read.ends_with(" )"),
+        "a subshell: {read}"
+    );
+    assert!(read.contains("--join 'https://nas.local:8091' "), "{read}");
     assert_eq!(
         c["cli"],
         format!(
-            "printf '%s\\n' '{TOKEN}' | lodestar worker --join https://nas.local:8091 --token-file -"
+            "printf '%s\\n' '{TOKEN}' | lodestar worker --join 'https://nas.local:8091' --token-file -"
         )
     );
+    let run = c["docker_run"].as_str().unwrap();
     assert!(
-        c["docker_run"]
-            .as_str()
-            .unwrap()
-            .contains(&format!("-e LODESTAR_TOKEN={TOKEN}"))
+        run.contains(&format!("-e LODESTAR_TOKEN='{TOKEN}'")),
+        "{run}"
+    );
+    assert!(
+        run.contains("-e LODESTAR_JOIN='https://nas.local:8091'"),
+        "{run}"
     );
     assert!(
         c["compose"]
@@ -544,7 +559,7 @@ async fn ids_are_checked_and_unknown_ones_are_404() {
         (r.status, r.body.clone()),
         (
             200,
-            json!({ "allowed": false, "start_failure": null, "workers": [] })
+            json!({ "allowed": false, "start_failure": null, "offline": 0, "skewed": 0, "workers": [] })
         )
     );
     let r = send(
@@ -614,6 +629,64 @@ async fn patch_ranges_are_enforced() {
     )
     .await;
     assert_eq!(r.status, 200, "{}", r.text);
+}
+
+/// A display name reaches the binary trimmed; `""` and `null` remove it;
+/// one too long, on two lines, or with a control or invisible character is
+/// refused before it gets there. The joined name and id can't be patched.
+#[tokio::test]
+async fn display_names_are_trimmed_checked_and_cleared() {
+    let f = fixture();
+    let cookie = session(&f);
+    let patch = |body: Value| req("PATCH", "/api/v1/workers/3", Some(&cookie), Some(body));
+    let longest = "é".repeat(64);
+    for (body, shown) in [
+        (
+            json!({ "display_name": "  Garage NAS \u{00a0}" }),
+            json!("Garage NAS"),
+        ),
+        (json!({ "display_name": longest }), json!(longest)),
+        (json!({}), json!(longest)),
+        (json!({ "display_name": "  " }), Value::Null),
+        (json!({ "display_name": "Attic" }), json!("Attic")),
+        (json!({ "display_name": null }), Value::Null),
+    ] {
+        let r = send(&f, patch(body.clone())).await;
+        assert_eq!(r.status, 200, "{body}: {}", r.text);
+        assert_eq!(r.body["display_name"], shown, "{body}");
+        assert_eq!(r.body["name"], "nas", "{body}");
+    }
+    let calls = f.fake.as_ref().unwrap().calls.lock().unwrap().len();
+    for bad in [
+        "é".repeat(65),
+        "two\nlines".into(),
+        "tab\there".into(),
+        "line\u{2028}separator".into(),
+        "\u{202e}reversed".into(),
+        "zero\u{200b}width".into(),
+        "tag\u{e0041}".into(),
+        "nul\u{0}".into(),
+    ] {
+        let r = send(&f, patch(json!({ "display_name": bad }))).await;
+        assert_eq!(r.status, 422, "{bad:?}: {}", r.text);
+        assert_eq!(r.body["error"]["code"], "invalid_value");
+        assert_eq!(r.body["error"]["field"], "display_name");
+    }
+    for body in [
+        json!({ "name": "other" }),
+        json!({ "id": 5 }),
+        json!({ "version": "9.9.9" }),
+        json!({ "display_name": 7 }),
+    ] {
+        let r = send(&f, patch(body.clone())).await;
+        assert_eq!(r.status, 422, "{body}: {}", r.text);
+        assert_eq!(r.body["error"]["code"], "bad_body");
+    }
+    assert_eq!(
+        f.fake.as_ref().unwrap().calls.lock().unwrap().len(),
+        calls,
+        "no refused patch reached it"
+    );
 }
 
 #[tokio::test]
@@ -747,26 +820,51 @@ fn start_failure_labels_match_the_log_and_are_null_when_fine() {
             serde_json::json!(k.as_str())
         );
     }
-    let fine = WorkerList {
-        allowed: true,
-        start_failure: None,
-        workers: vec![],
-    };
+    let fine = WorkerList::new(true, None, vec![]);
     assert_eq!(
         serde_json::to_value(&fine).unwrap(),
-        serde_json::json!({"allowed": true, "start_failure": null, "workers": []})
+        serde_json::json!({
+            "allowed": true, "start_failure": null, "offline": 0, "skewed": 0, "workers": []
+        })
     );
-    let failing = WorkerList {
-        allowed: true,
-        start_failure: Some(ClusterStartFailure {
+    let failing = WorkerList::new(
+        true,
+        Some(ClusterStartFailure {
             step: S::Bind,
             kind: K::AddrInUse,
             next_retry_at: 1_700_000_000,
         }),
-        workers: vec![],
-    };
+        vec![],
+    );
     assert_eq!(
         serde_json::to_value(&failing).unwrap()["start_failure"],
         serde_json::json!({"step": "bind", "kind": "addr_in_use", "next_retry_at": 1_700_000_000})
     );
+}
+
+/// The list counts offline workers and connected ones whose clock is off
+/// itself, so no screen adds them up (`docs/metrics.md`). An offline
+/// worker's last clock reading doesn't count as skewed.
+#[test]
+fn the_list_counts_offline_and_skewed_workers() {
+    let with = |id, status, clock_skewed| Worker {
+        status,
+        clock_skewed,
+        ..worker(id)
+    };
+    let list = WorkerList::new(
+        true,
+        None,
+        vec![
+            with(1, WorkerStatus::Online, false),
+            with(2, WorkerStatus::Online, true),
+            with(3, WorkerStatus::Paused, true),
+            with(4, WorkerStatus::Offline, false),
+            with(5, WorkerStatus::Offline, true),
+            with(6, WorkerStatus::Quarantined, false),
+        ],
+    );
+    assert_eq!((list.offline, list.skewed), (2, 2));
+    let json = serde_json::to_value(&list).unwrap();
+    assert_eq!((&json["offline"], &json["skewed"]), (&json!(2), &json!(2)));
 }

@@ -23,6 +23,7 @@ mod floor;
 #[cfg(test)]
 mod floor_tests;
 pub mod history;
+pub mod hold_sig;
 pub mod hot;
 pub mod identify_sweep;
 pub mod import;
@@ -32,10 +33,15 @@ mod list_pending;
 #[cfg(test)]
 mod list_pending_tests;
 pub mod memstats;
+pub mod open;
+#[cfg(test)]
+mod pair_tests;
+mod pairs;
 mod reporting;
 mod rules;
 mod saved;
 mod schema;
+mod schema_check;
 mod settings;
 pub mod snapshots;
 mod sources;
@@ -46,7 +52,7 @@ mod user_data;
 mod user_items;
 pub mod workers;
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -63,8 +69,9 @@ pub use filetree::{CodecError, FileTree};
 pub use filter::{
     CORE_AFTER_KEY, CORE_EPOCH_KEY, CORE_FOUND_KEY, CORE_HELD_KEY, CORE_JUDGED_KEY, CORE_PASS_KEY,
     CORE_PHASE_KEY, CORE_SEEN_KEY, CORE_START_KEY, CORE_UNREADABLE_KEY, CorePass, FLOOR_RULES,
-    FilesBound, FilterHit, FilterState, Filtered, Held, HoldRow, KEPT_RULES, LATEST_HITS_CHUNK,
-    Quarantined, Refiled, SHADOW, Tombstone, WORKER_FLOOR_PREFIX, is_floor_hold, is_kept_hold,
+    FilesBound, FilterHit, FilterState, Filtered, Floored, Held, HoldRow, KEPT_RULES,
+    LATEST_HITS_CHUNK, Quarantined, Refiled, SHADOW, Tombstone, WORKER_FLOOR_PREFIX, is_floor_hold,
+    is_kept_hold,
 };
 pub use floor::{FloorSource, LISTS_GEN_KEY, PendingFloor, Settled};
 pub use history::{History, trend};
@@ -181,6 +188,16 @@ pub enum Error {
     /// shared memory (X-store-wal-nits). The store refuses to open rather
     /// than run without it.
     WalUnavailable,
+    /// A stored file list this build won't decode: over metainfo's limits
+    /// (files, depth, a path's bytes, or its totals over every file path
+    /// and symlink target), over the decompression cap, or unreadable.
+    /// Only that row's file list is refused: a reader walking many rows
+    /// skips it, and a request that needs it answers with an error.
+    FileListRefused,
+    /// The database holds a table, index, trigger or view that this
+    /// build's migrations don't define for its schema version, or lacks
+    /// one they do; says which kind. The store refuses to open it.
+    SchemaMismatch(&'static str),
 }
 
 impl fmt::Display for Error {
@@ -208,6 +225,14 @@ impl fmt::Display for Error {
             Error::WalUnavailable => write!(
                 f,
                 "the data folder can't use SQLite's WAL journal: keep it on a local disk, not a network share"
+            ),
+            Error::FileListRefused => {
+                write!(f, "a stored file list is over its limits or unreadable")
+            }
+            Error::SchemaMismatch(kind) => write!(
+                f,
+                "the database's schema isn't this build's (an unexpected or missing {kind}); \
+                 it was not opened"
             ),
         }
     }
@@ -471,15 +496,55 @@ pub(crate) fn within_path_limits(shape: &filetree::Shape) -> Result<()> {
     Ok(())
 }
 
+/// Decodes a stored file-tree blob read from this store: decompressed
+/// within [`compress::MAX_DECOMPRESSED`], its [`filetree::Shape`] read
+/// before any path is built and held to the limits metainfo puts on every
+/// list it parses (file count, path depth and length, and its totals over
+/// every file path and symlink target). Any refusal is
+/// [`Error::FileListRefused`], for that row alone.
+pub(crate) fn local_files(
+    codec: &mut BlobCodec,
+    codec_id: i64,
+    dict_id: Option<i64>,
+    data: &[u8],
+) -> Result<FileTree> {
+    let codec_id = Codec::from_id(codec_id).ok_or(Error::FileListRefused)?;
+    let raw = codec
+        .decompress(codec_id, dict_id, data)
+        .map_err(|_| Error::FileListRefused)?;
+    let limits = lodestar_metainfo::Limits::DEFAULT;
+    // Every directory lies on some file's path, so there are no more of
+    // them than the paths' components.
+    let shape = filetree::shape(&raw, limits.max_total_path_segments, limits.max_files)
+        .map_err(|_| Error::FileListRefused)?;
+    if within_path_limits(&shape).is_err()
+        || shape.link_depth > limits.max_path_depth
+        || shape.link_longest > limits.max_path_bytes as u64
+        || shape.listed_components > limits.max_total_path_segments as u64
+        || shape.listed_bytes > limits.max_total_path_bytes as u64
+    {
+        return Err(Error::FileListRefused);
+    }
+    filetree::decode(&raw).map_err(|_| Error::FileListRefused)
+}
+
 /// Held hashes or stored torrents [`Store::sweep_held_stored`] reads per
 /// transaction.
 pub const SWEEP_BATCH: usize = 2_000;
+
+/// How many stored torrents the start-up sweep's walk by torrent reads in
+/// the time its walk by held hash takes over one held hash (its deletes'
+/// seeks, its partners, and the unverified items and candidates under it):
+/// what [`Store::sweep_held_stored`] weighs the two sides by.
+pub(crate) const HELD_WEIGHT: u64 = 16;
 
 /// The hold tables [`Store::sweep_held_stored`] walks, besides the
 /// floor-marked lists.
 const SWEPT_TABLES: [&str; 3] = ["cs_hashes", "tombstones", "quarantine"];
 
-/// Whether a hash is in one of [`SWEPT_TABLES`].
+/// Whether a hash is in one of [`SWEPT_TABLES`]. The walks by row check
+/// the floor-marked lists, and the hashes paired with a held one, from the
+/// sets they're given.
 const SWEPT_HELD: &str = "SELECT EXISTS (SELECT 1 FROM tombstones WHERE hash = ?1)
          OR EXISTS (SELECT 1 FROM quarantine WHERE hash = ?1)
          OR EXISTS (SELECT 1 FROM cs_hashes WHERE hash = ?1)";
@@ -544,6 +609,12 @@ pub struct WriteBatch<'a> {
     /// moved past it, what the batch stores is put aside until today's
     /// filter judges it ([`flags::LIST_PENDING`]).
     pub lists_epoch: Option<i64>,
+    /// The payload signature of torrents `filtered` quarantines, by any of
+    /// their swarm hashes ([`hold_sig::of_files`]): the hold keeps it until
+    /// its name is purged. Only the writer's own judgement of a file list
+    /// this node verified gives one; a hold written without one keeps the
+    /// signature its row already has, and takes none from what's stored.
+    pub hold_sigs: &'a [([u8; 20], u64)],
 }
 
 /// A stored torrent seen again: its swarm hash, the sources (a bitset)
@@ -705,19 +776,21 @@ impl Store {
     /// handlers (WAL lets readers run alongside it). It can't migrate, so
     /// the schema must already be this build's.
     pub fn open_reader(path: impl AsRef<Path>, config: StoreConfig) -> Result<Store> {
-        let conn = Connection::open_with_flags(
-            path,
-            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
-        )?;
+        let conn = open::open_file(path.as_ref(), open::Access::ReadOnly, schema::BUSY_TIMEOUT)?;
         conn.pragma_update(None, "mmap_size", config.mmap_size as i64)?;
-        conn.busy_timeout(schema::BUSY_TIMEOUT)?;
         schema::check_current(&conn)?;
         Store::load(conn, config)
     }
 
-    fn init(mut conn: Connection, path: Option<&Path>, config: StoreConfig) -> Result<Store> {
+    /// The store's settings and a check of its schema
+    /// ([`open::checked`]) come before anything else reads or writes the
+    /// file; the schema is checked again once migrated.
+    fn init(conn: Connection, path: Option<&Path>, config: StoreConfig) -> Result<Store> {
+        conn.busy_timeout(schema::BUSY_TIMEOUT)?;
+        let mut conn = open::checked(conn, open::Access::ReadWrite)?;
         schema::configure(&conn, config.mmap_size)?;
         schema::migrate(&mut conn, path)?;
+        schema_check::check(&conn)?;
         let mut store = Store::load(conn, config)?;
         store.path = path.map(Path::to_path_buf);
         Ok(store)
@@ -852,6 +925,10 @@ impl Store {
                 source: t.source,
                 verified: t.raw_info.is_some(),
             };
+            if locally_verified(&pt) {
+                let hs: Vec<[u8; 20]> = pt.torrent.swarm_hashes().map(|h| h.0).collect();
+                pairs::record(&tx, &hs)?;
+            }
             // Under a held hash, nothing is stored: as for a prepared
             // torrent below.
             if is_held(&tx, pt.torrent.swarm_hashes())? {
@@ -916,7 +993,7 @@ impl Store {
             .map(|u| swarm::apply(&tx, u))
             .collect::<Result<_>>()?;
         insights::write(&tx, batch.counters, batch.cohorts, batch.events)?;
-        filter::write(&tx, batch.filtered)?;
+        filter::write_with_sigs(&tx, batch.filtered, batch.hold_sigs)?;
         // Nothing stays stored under a hash this batch holds back.
         let deleted = delete_held(&tx, batch.filtered)?;
         let stale_class = match batch.class_gen {
@@ -1037,8 +1114,10 @@ impl Store {
         let done = enrich_rows(&tx, batch)?;
         let mut filtered: Vec<Filtered<'_>> = Vec::with_capacity(refiled.len());
         let mut deleted = false;
+        let mut sigs = Vec::new();
         for r in refiled {
             if r.filtered.held.is_some() {
+                filter::refiled_sig(&tx, &self.codec, r, &mut sigs)?;
                 // Cached: the delete carries Insights' trigger.
                 deleted |= tx
                     .prepare_cached("DELETE FROM torrents WHERE id = ?1")?
@@ -1058,7 +1137,7 @@ impl Store {
             }
             filtered.push(r.filtered);
         }
-        filter::write(&tx, &filtered)?;
+        filter::write_with_sigs(&tx, &filtered, &sigs)?;
         tx.commit()?;
         if deleted {
             self.scrub_wal();
@@ -1101,8 +1180,10 @@ impl Store {
         let mut filtered: Vec<Filtered<'_>> = Vec::with_capacity(refiled.len());
         let mut deleted = false;
         let mut marks: HashMap<i64, &Refiled<'_>> = HashMap::new();
+        let mut sigs = Vec::new();
         for r in refiled {
             if r.filtered.held.is_some() {
+                filter::refiled_sig(&tx, &self.codec, r, &mut sigs)?;
                 deleted |= !delete_stored_ids(&tx, &[r.id])?.is_empty();
                 filtered.push(r.filtered);
             } else {
@@ -1144,7 +1225,7 @@ impl Store {
                 filtered.push(r.filtered);
             }
         }
-        filter::write(&tx, &filtered)?;
+        filter::write_with_sigs(&tx, &filtered, &sigs)?;
         tx.commit()?;
         if deleted {
             self.scrub_wal();
@@ -1275,7 +1356,24 @@ impl Store {
         Ok(Some(row))
     }
 
+    /// Stored torrent `id`'s file list, read as [`local_files`] reads every
+    /// stored list; a list it refuses is [`Error::FileListRefused`].
     pub fn files(&mut self, id: i64) -> Result<Option<FileTree>> {
+        // Its type and size first, so a blob past the cap is never read.
+        let size: Option<(bool, i64)> = self
+            .conn
+            .prepare_cached(
+                "SELECT typeof(data) = 'blob', length(data) FROM torrent_files
+                 WHERE torrent_id = ?1",
+            )?
+            .query_row([id], |r| Ok((r.get(0)?, r.get(1)?)))
+            .optional()?;
+        let Some((blob, size)) = size else {
+            return Ok(None);
+        };
+        if !blob || usize::try_from(size).map_or(true, |n| n > compress::MAX_STORED) {
+            return Err(Error::FileListRefused);
+        }
         let row = self
             .conn
             .prepare_cached("SELECT codec, dict_id, data FROM torrent_files WHERE torrent_id = ?1")?
@@ -1290,9 +1388,7 @@ impl Store {
         let Some((codec, dict_id, data)) = row else {
             return Ok(None);
         };
-        let codec = Codec::from_id(codec).ok_or(Error::Corrupt("unknown blob codec"))?;
-        let raw = self.codec.decompress(codec, dict_id, &data)?;
-        Ok(Some(filetree::decode(&raw)?))
+        Ok(Some(local_files(&mut self.codec, codec, dict_id, &data)?))
     }
 
     /// Unknown info keys, as a canonical bencode dictionary.
@@ -1363,13 +1459,15 @@ impl Store {
     /// Deletes every stored torrent under a hash that's held, as each
     /// hold's own write does, and logs them for the search indexer: the
     /// floor's hashes (`cs_hashes`, and what the floor-marked lists that
-    /// are on hold, pending removals included), tombstones and quarantine.
+    /// are on hold, pending removals included), tombstones and quarantine,
+    /// and under a hash paired with one of those ([`pairs`]).
     /// It runs on every start, before anything is served: each call walks
     /// again and deletes whatever it finds stored under a held hash, which
     /// is nothing the call before deleted, and keeps no marker.
     ///
-    /// It walks whichever side is smaller: the held hashes in key order,
-    /// or the stored torrents in id order (by [`Store::torrent_bound`]);
+    /// It walks whichever side costs less: the held hashes in key order,
+    /// or the stored torrents in id order (by [`Store::torrent_bound`]), a
+    /// held hash counting as [`HELD_WEIGHT`] stored torrents;
     /// and, for the unverified items and import candidates under a held
     /// hash, the held hashes or those rows, chosen on their own. Each walk
     /// goes in batches of [`SWEEP_BATCH`], one short transaction each.
@@ -1384,7 +1482,7 @@ impl Store {
                     .query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0))?;
             held = held.saturating_add(n as u64);
         }
-        let by_torrent = self.torrent_bound()? < held;
+        let by_torrent = self.torrent_bound()? < held.saturating_mul(HELD_WEIGHT);
         // The unverified items and import candidates are swept from the
         // smaller side as well, on their own.
         let rows: i64 = self.conn.query_row(
@@ -1410,13 +1508,18 @@ impl Store {
         let (deleted, unstored) = match (by_torrent, unstored_by_row) {
             (false, false) => self.sweep_by_hash(lists, true)?,
             (by_torrent, by_row) => {
+                // A walk by row reads, besides the holds, the hashes
+                // paired with a held one, taken once as the walk starts. A
+                // hold added while it walks deletes under its own partners
+                // in its own transaction, so that set is enough.
+                let paired: HashSet<[u8; 20]> = self.held_partners()?.into_iter().collect();
                 let deleted = if by_torrent {
-                    self.sweep_by_torrent(lists)?
+                    self.sweep_by_torrent(lists, &paired)?
                 } else {
                     self.sweep_by_hash(lists, false)?.0
                 };
                 let unstored = if by_row {
-                    self.sweep_unstored_by_row(lists)?
+                    self.sweep_unstored_by_row(lists, &paired)?
                 } else {
                     self.sweep_by_hash_unstored(lists)?
                 };
@@ -1506,7 +1609,11 @@ impl Store {
     /// The unverified items (BitTorrent's) and import candidates in id
     /// order, for the walk by torrent: each under a held hash goes, as
     /// [`floor::clear_unstored_under`] deletes them. Returns how many.
-    fn sweep_unstored_by_row(&mut self, lists: &BTreeSet<[u8; 20]>) -> Result<usize> {
+    fn sweep_unstored_by_row(
+        &mut self,
+        lists: &BTreeSet<[u8; 20]>,
+        paired: &HashSet<[u8; 20]>,
+    ) -> Result<usize> {
         let mut n = 0;
         for sql in [
             "SELECT id, key, NULL FROM unverified_items
@@ -1531,7 +1638,10 @@ impl Store {
                             let Ok(h) = <[u8; 20]>::try_from(&h[..]) else {
                                 continue;
                             };
-                            if lists.contains(&h) || held.query_row([&h[..]], |r| r.get(0))? {
+                            if lists.contains(&h)
+                                || paired.contains(&h)
+                                || held.query_row([&h[..]], |r| r.get(0))?
+                            {
                                 hit.push(h);
                             }
                         }
@@ -1548,7 +1658,11 @@ impl Store {
         Ok(n)
     }
 
-    fn sweep_by_torrent(&mut self, lists: &BTreeSet<[u8; 20]>) -> Result<Vec<i64>> {
+    fn sweep_by_torrent(
+        &mut self,
+        lists: &BTreeSet<[u8; 20]>,
+        paired: &HashSet<[u8; 20]>,
+    ) -> Result<Vec<i64>> {
         let mut ids = Vec::new();
         let mut after = i64::MIN;
         loop {
@@ -1572,7 +1686,8 @@ impl Store {
                     let mut hit = false;
                     for h in std::iter::once(v1).chain(v2) {
                         hit = hit
-                            || <[u8; 20]>::try_from(&h[..]).is_ok_and(|h| lists.contains(&h))
+                            || <[u8; 20]>::try_from(&h[..])
+                                .is_ok_and(|h| lists.contains(&h) || paired.contains(&h))
                             || held.query_row([&h[..]], |r| r.get::<_, bool>(0))?;
                     }
                     if hit && delete.execute([id])? > 0 {
@@ -1684,9 +1799,15 @@ impl Store {
             })?
             .collect::<Result<_, _>>()?;
         let mut samples = Vec::with_capacity(rows.len());
+        // A blob this build won't read (unknown codec, over the cap) is no
+        // sample.
         for (codec, dict_id, data) in rows {
-            let codec = Codec::from_id(codec).ok_or(Error::Corrupt("unknown blob codec"))?;
-            samples.push(self.codec.decompress(codec, dict_id, &data)?);
+            let Some(codec) = Codec::from_id(codec) else {
+                continue;
+            };
+            if let Ok(raw) = self.codec.decompress(codec, dict_id, &data) {
+                samples.push(raw);
+            }
         }
         if samples.len() < MIN_SAMPLES {
             return Ok(None);
@@ -1734,8 +1855,14 @@ impl Store {
             last_id = last;
             let tx = self.conn.transaction()?;
             for (id, codec, dict_id, data) in rows {
-                let codec = Codec::from_id(codec).ok_or(Error::Corrupt("unknown blob codec"))?;
-                let raw = self.codec.decompress(codec, dict_id, &data)?;
+                // A blob this build won't read is left as it is: its reads
+                // refuse it ([`Error::FileListRefused`]).
+                let Some(codec) = Codec::from_id(codec) else {
+                    continue;
+                };
+                let Ok(raw) = self.codec.decompress(codec, dict_id, &data) else {
+                    continue;
+                };
                 let z = self.codec.compress(&raw)?;
                 if z.codec != codec || z.dict_id != dict_id {
                     tx.prepare_cached(
@@ -1870,22 +1997,13 @@ fn finders_in(touches: &[Touch], stopped: u64) -> HashMap<InfoHash, u64> {
     finders
 }
 
-/// Whether any of `hashes` is held: a tombstone or a quarantine row, or
-/// the floor's own hashes (`cs_hashes`, and what floor-marked lists hold,
-/// as [`floor::sync_lists`] copied them in this transaction).
+/// Whether any of `hashes`, or a hash paired with one of them
+/// ([`pairs`]), is held: a tombstone or a quarantine row, or the floor's
+/// own hashes (`cs_hashes`, and what floor-marked lists hold, as
+/// [`floor::sync_lists`] copied them in this transaction).
 fn is_held(tx: &Connection, hashes: impl Iterator<Item = InfoHash>) -> Result<bool> {
-    let mut stmt = tx.prepare_cached(
-        "SELECT EXISTS (SELECT 1 FROM tombstones WHERE hash = ?1)
-             OR EXISTS (SELECT 1 FROM quarantine WHERE hash = ?1)
-             OR EXISTS (SELECT 1 FROM cs_hashes WHERE hash = ?1)
-             OR EXISTS (SELECT 1 FROM temp.floor_lists WHERE hash = ?1)",
-    )?;
-    for h in hashes {
-        if stmt.query_row([&h.0[..]], |r| r.get::<_, bool>(0))? {
-            return Ok(true);
-        }
-    }
-    Ok(false)
+    let hashes: Vec<[u8; 20]> = hashes.map(|h| h.0).collect();
+    Ok(pairs::held_hashes(tx, &hashes)?.is_some())
 }
 
 /// Deletes the stored torrents under any hash a held decision in
@@ -1918,6 +2036,11 @@ fn commit_live(
     stopped: u64,
     finders: &HashMap<InfoHash, u64>,
 ) -> Result<(Inserted, bool)> {
+    // A dict verified here proves its swarm hashes are one swarm's.
+    if locally_verified(t) {
+        let hs: Vec<[u8; 20]> = t.torrent.swarm_hashes().map(|h| h.0).collect();
+        pairs::record(tx, &hs)?;
+    }
     // Held since it was judged: nothing is stored under a held hash.
     if is_held(tx, t.torrent.swarm_hashes())? {
         // A dict verified here proves its swarm hashes are one torrent's:
@@ -2246,9 +2369,19 @@ const ALL_BY_HASH: &str = "SELECT id FROM torrents WHERE info_hash = ?1
      WHERE info_hash_v2 IS NOT NULL AND substr(info_hash_v2, 1, 20) = ?1";
 
 /// Deletes, in `tx`'s transaction, every stored torrent under any of
-/// `hashes` (as its own v1 hash or its truncated v2 hash), and logs each
-/// for the search indexer. Returns the deleted ids, each once.
+/// `hashes` or a hash paired with one of them ([`pairs`]), as its own v1
+/// hash or its truncated v2 hash, and logs each for the search indexer.
+/// Returns the deleted ids, each once.
 pub(crate) fn delete_stored_under(tx: &Connection, hashes: &[[u8; 20]]) -> Result<Vec<i64>> {
+    if hashes.is_empty() {
+        return Ok(Vec::new());
+    }
+    delete_stored_exact(tx, &pairs::with_partners(tx, hashes)?)
+}
+
+/// [`delete_stored_under`] for `hashes` as given, their partners already
+/// among them.
+pub(crate) fn delete_stored_exact(tx: &Connection, hashes: &[[u8; 20]]) -> Result<Vec<i64>> {
     let mut ids = Vec::new();
     if hashes.is_empty() {
         return Ok(ids);
@@ -2763,6 +2896,126 @@ mod tests {
             assert_eq!(ours.has_dict(7), with_dict);
             assert!(!ours.has_dict(8));
         }
+    }
+
+    fn listed(path: Vec<Vec<u8>>, size: u64) -> lodestar_metainfo::File {
+        lodestar_metainfo::File {
+            path,
+            size,
+            attrs: lodestar_metainfo::FileAttrs::empty(),
+            symlink_target: None,
+            pieces_root: None,
+            hashes: lodestar_metainfo::FileHashes::default(),
+        }
+    }
+
+    /// A file list stored as a writer stores it, read back through the
+    /// store's own read.
+    fn read_back(files: &[lodestar_metainfo::File]) -> Result<FileTree> {
+        let raw = filetree::encode(files, lodestar_metainfo::TextEncoding::UTF8).unwrap();
+        let mut codec = BlobCodec::new(3);
+        let blob = codec.compress(&raw).unwrap();
+        local_files(&mut codec, blob.codec as i64, blob.dict_id, &blob.data)
+    }
+
+    proptest::proptest! {
+        /// Any file list within metainfo's limits reads back exactly as
+        /// it was written.
+        #[test]
+        fn a_file_list_within_its_limits_reads_back(
+            entries in proptest::collection::vec(
+                (
+                    proptest::collection::vec(
+                        proptest::collection::vec(proptest::prelude::any::<u8>(), 1..12),
+                        1..8,
+                    ),
+                    proptest::prelude::any::<u64>(),
+                ),
+                1..48,
+            )
+        ) {
+            let files: Vec<_> = entries.into_iter().map(|(p, n)| listed(p, n)).collect();
+            let tree = read_back(&files).unwrap();
+            proptest::prop_assert_eq!(tree.files, files);
+        }
+    }
+
+    /// A file list past metainfo's limits (more files, or a deeper path,
+    /// than it accepts) is refused for that row, as is a blob in a codec
+    /// this build doesn't know or one that doesn't decompress.
+    #[test]
+    fn a_file_list_past_its_limits_is_refused() {
+        let limits = lodestar_metainfo::Limits::DEFAULT;
+        let name = |i: usize| i.to_string().into_bytes();
+        let at_most: Vec<_> = (0..limits.max_files)
+            .map(|i| listed(vec![name(i)], 1))
+            .collect();
+        assert_eq!(read_back(&at_most).unwrap().files.len(), limits.max_files);
+        let mut over = at_most;
+        over.push(listed(vec![b"one more".to_vec()], 1));
+        assert!(matches!(read_back(&over), Err(Error::FileListRefused)));
+
+        let deep = |depth: usize| vec![listed((0..depth).map(name).collect(), 1)];
+        assert!(read_back(&deep(limits.max_path_depth)).is_ok());
+        assert!(matches!(
+            read_back(&deep(limits.max_path_depth + 1)),
+            Err(Error::FileListRefused)
+        ));
+
+        // At metainfo's path totals, every file under directories of its
+        // own: read back, and one component more is refused.
+        let per_file = limits.max_total_path_segments / limits.max_files;
+        let chains = |last_depth: usize| -> Vec<_> {
+            (0..limits.max_files)
+                .map(|i| {
+                    let depth = if i + 1 == limits.max_files {
+                        last_depth
+                    } else {
+                        per_file
+                    };
+                    let mut path = vec![name(i)];
+                    path.resize(depth, b"d".to_vec());
+                    listed(path, 1)
+                })
+                .collect()
+        };
+        assert!(read_back(&chains(per_file)).is_ok());
+        assert!(matches!(
+            read_back(&chains(per_file + 1)),
+            Err(Error::FileListRefused)
+        ));
+
+        // A symlink target is held to a path's own depth and length.
+        let link = |target: Vec<Vec<u8>>| {
+            let mut file = listed(vec![b"link".to_vec()], 0);
+            file.attrs = lodestar_metainfo::FileAttrs::SYMLINK;
+            file.symlink_target = Some(target);
+            vec![file]
+        };
+        let segments = |n: usize| (0..n).map(name).collect::<Vec<_>>();
+        assert!(read_back(&link(segments(limits.max_path_depth))).is_ok());
+        assert!(matches!(
+            read_back(&link(segments(limits.max_path_depth + 1))),
+            Err(Error::FileListRefused)
+        ));
+        let long = |n: usize| vec![vec![b'x'; n]];
+        assert!(read_back(&link(long(limits.max_path_bytes))).is_ok());
+        assert!(matches!(
+            read_back(&link(long(limits.max_path_bytes + 1))),
+            Err(Error::FileListRefused)
+        ));
+
+        let raw = filetree::encode(&deep(2), lodestar_metainfo::TextEncoding::UTF8).unwrap();
+        let mut codec = BlobCodec::new(3);
+        assert!(matches!(
+            local_files(&mut codec, 9, None, &raw),
+            Err(Error::FileListRefused)
+        ));
+        assert!(matches!(
+            local_files(&mut codec, Codec::Zstd as i64, None, &raw),
+            Err(Error::FileListRefused)
+        ));
+        assert!(local_files(&mut codec, Codec::Raw as i64, None, &raw).is_ok());
     }
 
     /// Writes the `remote_blob` fuzz seed for a huge directory claim (run by

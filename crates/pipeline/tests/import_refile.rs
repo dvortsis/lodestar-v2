@@ -79,6 +79,7 @@ fn imported(store: &mut Store, names: &[String]) -> ImportJob {
                     decision: Decision {
                         hits: &[],
                         marks: 0,
+                        matched: None,
                     },
                 })
             })

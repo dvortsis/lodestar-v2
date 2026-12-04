@@ -296,19 +296,27 @@ pub struct IpSet {
 
 fn merge<T: Ord + Copy>(mut v: Vec<(T, T)>, next: impl Fn(T) -> Option<T>) -> Vec<(T, T)> {
     v.sort_unstable();
-    let mut out: Vec<(T, T)> = Vec::with_capacity(v.len());
-    for (a, b) in v {
-        match out.last_mut() {
+    // In place: the merged ranges are never more than those read, so the
+    // set takes no second buffer the size of the list.
+    let mut kept: usize = 0;
+    for i in 0..v.len() {
+        let (a, b) = v[i];
+        match kept.checked_sub(1).map(|l| &mut v[l]) {
             // Overlapping or adjacent.
             Some(last) if next(last.1).is_none_or(|n| a <= n) => {
                 if b > last.1 {
                     last.1 = b;
                 }
             }
-            _ => out.push((a, b)),
+            _ => {
+                v[kept] = (a, b);
+                kept += 1;
+            }
         }
     }
-    out
+    v.truncate(kept);
+    v.shrink_to_fit();
+    v
 }
 
 /// How many addresses of `r` the merged ranges `v` cover. Saturates, so
@@ -657,27 +665,102 @@ impl std::fmt::Display for DecodeError {
 
 impl std::error::Error for DecodeError {}
 
+/// Byte sequences that aren't UTF-8 a list may hold, at most: one in
+/// [`INVALID_SHARE`] of its bytes, and never more than this many.
+pub const MAX_INVALID: usize = 1 << 23;
+/// See [`MAX_INVALID`].
+pub const INVALID_SHARE: usize = 8;
+/// How much of a compressed body is expanded at a time.
+const CHUNK: usize = 64 * 1024;
+
 /// A downloaded list as text: gunzipped if it's gzip, at most `max`
-/// bytes expanded. Invalid UTF-8 is replaced (descriptions in old lists
-/// are often Latin-1), but a binary body is refused.
-pub fn decode(body: &[u8], max: usize) -> Result<String, DecodeError> {
-    let bytes = if body.starts_with(&[0x1f, 0x8b]) {
-        let mut out = Vec::new();
-        flate2::read::MultiGzDecoder::new(body)
-            .take(max as u64 + 1)
-            .read_to_end(&mut out)
-            .map_err(|_| DecodeError::Corrupt)?;
+/// bytes expanded. A body that isn't mostly text is refused
+/// ([`DecodeError::NotText`]): one holding a NUL byte, or more byte
+/// sequences that aren't UTF-8 than [`MAX_INVALID`] allows. Each of the
+/// few a list may hold (descriptions in old lists are often Latin-1)
+/// reads as `?`, in place.
+///
+/// Memory: the text is the body itself, or the expanded body, which is
+/// held to `max` bytes; nothing is copied, and no buffer is larger than
+/// the text in it.
+pub fn decode(body: Vec<u8>, max: usize) -> Result<String, DecodeError> {
+    let mut bytes = if body.starts_with(&[0x1f, 0x8b]) {
+        let out = gunzip(&body, max)?;
+        drop(body);
         out
-    } else {
-        body.to_vec()
-    };
-    if bytes.len() > max {
+    } else if body.len() > max {
         return Err(DecodeError::TooLarge);
+    } else {
+        body
+    };
+    check_text(&bytes)?;
+    mark_invalid(&mut bytes);
+    bytes.shrink_to_fit();
+    String::from_utf8(bytes).map_err(|_| DecodeError::NotText)
+}
+
+/// Overwrites each byte of a sequence that isn't UTF-8 with `?`, as it
+/// finds them: one pass, nothing allocated.
+fn mark_invalid(bytes: &mut [u8]) {
+    let mut at = 0;
+    while let Err(e) = std::str::from_utf8(&bytes[at..]) {
+        let start = at + e.valid_up_to();
+        // A sequence cut short by the end runs to it.
+        let end = e.error_len().map_or(bytes.len(), |n| start + n);
+        bytes[start..end].fill(b'?');
+        at = end;
     }
-    if bytes.iter().take(4096).any(|&b| b == 0) {
+}
+
+/// Expands a gzip body, holding at most `max` bytes: the buffer grows as
+/// the output does and never past the limit.
+fn gunzip(body: &[u8], max: usize) -> Result<Vec<u8>, DecodeError> {
+    let mut d = flate2::read::MultiGzDecoder::new(body);
+    let mut out: Vec<u8> = Vec::new();
+    let mut chunk = vec![0u8; CHUNK];
+    loop {
+        let n = match d.read(&mut chunk) {
+            Ok(0) => return Ok(out),
+            Ok(n) => n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => return Err(DecodeError::Corrupt),
+        };
+        let len = out.len() + n;
+        if len > max {
+            return Err(DecodeError::TooLarge);
+        }
+        if len > out.capacity() {
+            let grown = out.capacity().saturating_mul(2).clamp(len, max);
+            out.try_reserve_exact(grown - out.len())
+                .map_err(|_| DecodeError::TooLarge)?;
+        }
+        out.extend_from_slice(&chunk[..n]);
+    }
+}
+
+/// Whether `bytes` read as a list's text: no NUL, and few enough byte
+/// sequences that aren't UTF-8 ([`MAX_INVALID`]).
+fn check_text(bytes: &[u8]) -> Result<(), DecodeError> {
+    check_text_within(bytes, MAX_INVALID)
+}
+
+/// [`check_text`] with at most `cap` sequences that aren't UTF-8.
+fn check_text_within(bytes: &[u8], cap: usize) -> Result<(), DecodeError> {
+    if bytes.contains(&0) {
         return Err(DecodeError::NotText);
     }
-    Ok(String::from_utf8_lossy(&bytes).into_owned())
+    // At least one, so a short list with one such byte still loads.
+    let allowed = (bytes.len() / INVALID_SHARE).max(1).min(cap);
+    let mut invalid = 0usize;
+    for chunk in bytes.utf8_chunks() {
+        if !chunk.invalid().is_empty() {
+            invalid += 1;
+            if invalid > allowed {
+                return Err(DecodeError::NotText);
+            }
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -686,6 +769,103 @@ mod tests {
 
     fn ip(s: &str) -> IpAddr {
         s.parse().unwrap()
+    }
+
+    /// Text with `n` single bytes that aren't UTF-8, each after seven
+    /// ASCII ones, then `pad` more ASCII bytes.
+    fn with_invalid(n: usize, pad: usize) -> Vec<u8> {
+        let mut v = b"\xffabcdefg".repeat(n);
+        v.resize(v.len() + pad, b'a');
+        v
+    }
+
+    #[test]
+    fn invalid_share_boundary() {
+        // One in 8 bytes is allowed; one more isn't.
+        assert_eq!(check_text_within(&with_invalid(4, 0), usize::MAX), Ok(()));
+        let mut over = with_invalid(4, 0);
+        over[3] = 0xff;
+        assert_eq!(
+            check_text_within(&over, usize::MAX),
+            Err(DecodeError::NotText)
+        );
+        // A NUL anywhere, however far in.
+        let mut nul = vec![b'a'; 1 << 16];
+        nul[(1 << 16) - 2] = 0;
+        assert_eq!(check_text(&nul), Err(DecodeError::NotText));
+        assert_eq!(decode(Vec::new(), 0), Ok(String::new()));
+    }
+
+    #[test]
+    fn invalid_cap_boundary() {
+        // Padding lifts the share's allowance past the cap, so the cap
+        // decides: exactly at it passes, one over is refused.
+        let at = with_invalid(MAX_INVALID, 8 * 1024);
+        assert_eq!(check_text(&at), Ok(()));
+        let mut over = at;
+        over[3] = 0xff;
+        assert_eq!(check_text(&over), Err(DecodeError::NotText));
+    }
+
+    #[test]
+    fn latin1_descriptions_load() {
+        let line = b"\"Org \xe9tude\":10.0.0.0-10.0.0.255\n";
+        let body = line.repeat(1000);
+        let text = decode(body.clone(), body.len()).unwrap();
+        assert!(text.contains("Org ?tude"));
+        assert_eq!(text.capacity(), text.len(), "no larger than its text");
+        assert_eq!(detect(&text), Some(Format::P2p));
+        let p = parse_ips(&text, Format::P2p);
+        assert_eq!((p.entries.len(), p.invalid), (1000, 0));
+        // Compressed, the same.
+        let mut e = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        std::io::Write::write_all(&mut e, &body).unwrap();
+        let gz = e.finish().unwrap();
+        assert_eq!(decode(gz.clone(), body.len()), Ok(text));
+        assert_eq!(
+            decode(gz.clone(), body.len() - 1),
+            Err(DecodeError::TooLarge)
+        );
+        assert_eq!(
+            decode(gz[..gz.len() / 2].to_vec(), body.len()),
+            Err(DecodeError::Corrupt)
+        );
+    }
+
+    /// The text is never held in a buffer larger than the limit: for a
+    /// body with one byte that isn't UTF-8, one per line, and one in 8,
+    /// plain or compressed.
+    #[test]
+    fn text_capacity_within_limit() {
+        let max = 1 << 16;
+        let mut one = vec![b'a'; max];
+        one[max / 2] = 0xe9;
+        let line = b"\"Org \xe9tude\":10.0.0.0-10.0.0.255\n";
+        let latin = line.repeat(max / line.len());
+        let eighth = b"\xffabcdefg".repeat(max / 8);
+        for body in [one, latin, eighth] {
+            let mut e = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+            std::io::Write::write_all(&mut e, &body).unwrap();
+            for b in [body.clone(), e.finish().unwrap()] {
+                let text = decode(b, max).unwrap();
+                assert_eq!(text.len(), body.len());
+                assert!(text.capacity() <= max, "{}", text.capacity());
+                assert!(!text.contains('\u{fffd}'));
+            }
+        }
+    }
+
+    #[test]
+    fn merge_in_place() {
+        let set = IpSet::new([
+            IpRange::V4(10, 20),
+            IpRange::V4(21, 30),
+            IpRange::V4(5, 12),
+            IpRange::V4(40, 50),
+            IpRange::V4(45, 46),
+        ]);
+        assert_eq!(set.v4, vec![(5, 30), (40, 50)]);
+        assert_eq!(IpSet::new([]).len(), 0);
     }
 
     #[test]
@@ -783,10 +963,13 @@ mod tests {
         let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
         gz.write_all(b"1.2.3.4\n").unwrap();
         let gz = gz.finish().unwrap();
-        assert_eq!(decode(&gz, 100).unwrap(), "1.2.3.4\n");
-        assert_eq!(decode(&gz, 4), Err(DecodeError::TooLarge));
-        assert_eq!(decode(&gz[..gz.len() - 4], 100), Err(DecodeError::Corrupt));
-        assert_eq!(decode(b"a\0b", 100), Err(DecodeError::NotText));
-        assert_eq!(decode(b"plain", 100).unwrap(), "plain");
+        assert_eq!(decode(gz.clone(), 100).unwrap(), "1.2.3.4\n");
+        assert_eq!(decode(gz.clone(), 4), Err(DecodeError::TooLarge));
+        assert_eq!(
+            decode(gz[..gz.len() - 4].to_vec(), 100),
+            Err(DecodeError::Corrupt)
+        );
+        assert_eq!(decode(b"a\0b".to_vec(), 100), Err(DecodeError::NotText));
+        assert_eq!(decode(b"plain".to_vec(), 100).unwrap(), "plain");
     }
 }

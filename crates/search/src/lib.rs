@@ -27,6 +27,7 @@ pub mod query;
 mod rebuild;
 pub mod recovery;
 pub mod regex;
+pub(crate) mod regex_permit;
 pub mod regex_verify;
 mod retry_dir;
 pub mod saved_rewrite;
@@ -38,6 +39,7 @@ pub mod suggest;
 #[cfg(test)]
 mod testing;
 pub mod tokenizer;
+mod unfinished;
 
 pub use cache::{
     CacheConfig, CacheStats, CachedFacets, CachedSearch, FacetSpec, Generation, KindStats, Outcome,

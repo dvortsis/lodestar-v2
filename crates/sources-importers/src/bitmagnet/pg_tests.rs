@@ -20,6 +20,7 @@ const NOW: i64 = 1_700_000_000;
 const PASS: Decision<'static> = Decision {
     hits: &[],
     marks: 0,
+    matched: None,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -856,12 +857,15 @@ async fn the_legacy_import_runs_on_the_adapter() {
             row(2, "multi", &[("a", 1000), ("b/c", 2000)]),
             private,
             bad,
+            row(5, "single", &[]),
         ],
     )
     .await;
     let dir = tempfile::tempdir().unwrap();
     let mut store = Store::open(dir.path().join("l.db"), StoreConfig::default()).unwrap();
     let source = store.register_source(PLUGIN_ID, "1", 0).unwrap();
+    // A hash the store holds is counted as held, not stored.
+    store.add_cs_hashes(&[[5; 20]], 2, 1).unwrap();
     let opts = Options {
         batch: 2,
         cursor: Some(dir.path().join("cursor")),
@@ -875,14 +879,16 @@ async fn the_legacy_import_runs_on_the_adapter() {
     assert_eq!(
         report,
         Report {
-            read: 4,
+            read: 5,
             new: 3,
             existing: 0,
             partial: 1,
-            skipped: 1
+            skipped: 1,
+            held: 1
         }
     );
-    assert_eq!(batches, 2);
+    assert_eq!(batches, 3);
+    assert!(store.find(&InfoHash([5; 20])).unwrap().is_none());
     let id = store.find(&InfoHash([3; 20])).unwrap().unwrap();
     let t = store.torrent(id).unwrap().unwrap();
     assert_ne!(t.flags & flags::PRIVATE, 0);

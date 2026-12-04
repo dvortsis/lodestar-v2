@@ -632,6 +632,17 @@ impl Serving {
             rename(&building, &final_dir)?;
         }
         let open_reader = || Store::open_reader(store_path, config.store.clone());
+        // The folders a rollback moved the index aside to go first, on a
+        // thread of their own: whatever this start opens or builds, and
+        // without holding it up.
+        let aside = root.to_path_buf();
+        if std::thread::Builder::new()
+            .name("index-aside".into())
+            .spawn(move || purge_moved_aside(&aside))
+            .is_err()
+        {
+            purge_moved_aside(root);
+        }
 
         let mut from = None;
         let (serving, writable) = if final_dir.exists() {
@@ -1246,6 +1257,100 @@ fn clean_once(root: &Path, want: IndexVersion) -> Result<bool> {
     Ok(clean)
 }
 
+/// What `lodestar rollback` names the index root it moves aside:
+/// `<root>.before-rollback-<YYYYMMDD>-<HHMMSS>`, beside the root.
+const ASIDE: &str = ".before-rollback-";
+
+/// The entries beside `root` that a rollback moved the index aside to, or
+/// that their removal left as trash: named exactly
+/// `<root name>.before-rollback-<YYYYMMDD>-<HHMMSS>`, with or without the
+/// trash suffix. Nothing reads a folder of that name again: the index is
+/// rebuilt from the store. Nothing else is listed, and the root itself
+/// never is.
+fn moved_aside(root: &Path) -> Result<Vec<PathBuf>> {
+    let (Some(parent), Some(name)) = (root.parent(), root.file_name().and_then(|n| n.to_str()))
+    else {
+        return Ok(Vec::new());
+    };
+    let prefix = format!("{name}{ASIDE}");
+    let mut out = Vec::new();
+    for e in std::fs::read_dir(parent).map_err(Error::Io)? {
+        let e = e.map_err(Error::Io)?;
+        let Some(stamp) = e
+            .file_name()
+            .to_str()
+            .and_then(|n| n.strip_prefix(&prefix).map(str::to_owned))
+        else {
+            continue;
+        };
+        let stamp = stamp.strip_suffix(TRASH).unwrap_or(&stamp);
+        if is_stamp(stamp) {
+            out.push(e.path());
+        }
+    }
+    Ok(out)
+}
+
+/// Removes, once, what [`moved_aside`] lists beside `root`. Each failure
+/// is logged and left for the next start. Returns whether nothing was
+/// left.
+fn purge_moved_aside(root: &Path) -> bool {
+    let paths = match moved_aside(root) {
+        Ok(paths) => paths,
+        Err(e) => {
+            lodestar_log::log_event!(
+                crate::log_events::CLEANUP_RETRY,
+                error = crate::log_events::error(&e)
+            );
+            return false;
+        }
+    };
+    let mut clean = true;
+    for path in paths {
+        if let Err(e) = discard_aside(&path) {
+            lodestar_log::log_event!(
+                crate::log_events::CLEANUP_RETRY,
+                error = lodestar_log::Error::io(&e)
+            );
+            clean = false;
+        }
+    }
+    if !clean {
+        lodestar_log::log_event!(crate::log_events::CLEANUP_LEFT);
+    }
+    clean
+}
+
+/// `YYYYMMDD-HHMMSS`, digits only.
+fn is_stamp(s: &str) -> bool {
+    let b = s.as_bytes();
+    b.len() == 15
+        && b[8] == b'-'
+        && b.iter()
+            .enumerate()
+            .all(|(i, c)| i == 8 || c.is_ascii_digit())
+}
+
+/// Removes one entry [`moved_aside`] lists. A link (a symlink, or a
+/// junction on Windows) is removed itself, never what it points to; a
+/// folder goes through trash, as [`discard`] does; anything else is left.
+fn discard_aside(path: &Path) -> std::io::Result<()> {
+    let kind = match std::fs::symlink_metadata(path) {
+        Ok(m) => m.file_type(),
+        // Gone already: an earlier entry's removal took it.
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e),
+    };
+    if kind.is_symlink() {
+        // A link to a folder is a directory entry on Windows.
+        return std::fs::remove_file(path).or_else(|_| std::fs::remove_dir(path));
+    }
+    if kind.is_dir() {
+        return discard(path);
+    }
+    Ok(())
+}
+
 /// Renames a directory to trash, then deletes it.
 fn discard(path: &Path) -> std::io::Result<()> {
     let trash = if path.to_string_lossy().ends_with(TRASH) {
@@ -1254,8 +1359,11 @@ fn discard(path: &Path) -> std::io::Result<()> {
         let mut name = path.file_name().unwrap_or_default().to_os_string();
         name.push(TRASH);
         let trash = path.with_file_name(name);
-        if trash.exists() {
-            std::fs::remove_dir_all(&trash)?;
+        match std::fs::symlink_metadata(&trash) {
+            Ok(m) if m.is_dir() => std::fs::remove_dir_all(&trash)?,
+            // A file or a link in the way: removed itself.
+            Ok(_) => std::fs::remove_file(&trash).or_else(|_| std::fs::remove_dir(&trash))?,
+            Err(_) => {}
         }
         std::fs::rename(path, &trash)?;
         trash
@@ -1295,6 +1403,136 @@ mod tests {
             |d| elapsed.set(elapsed.get() + d),
         );
         (got, attempts.get())
+    }
+
+    /// The folders a rollback moved the index aside to go at the next
+    /// clean-up, trash left by an interrupted removal too. Nothing else
+    /// beside the root is touched: the live root, a folder whose name only
+    /// looks like one, or a file of that name.
+    #[test]
+    fn the_clean_up_removes_only_the_folders_a_rollback_moved_aside() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("index");
+        let want = IndexVersion::CURRENT;
+        std::fs::create_dir_all(root.join(want.dir_name())).unwrap();
+        std::fs::write(root.join(want.dir_name()).join("meta.json"), b"{}").unwrap();
+        let aside = dir.path().join("index.before-rollback-20261112-101010");
+        std::fs::create_dir_all(aside.join("v1")).unwrap();
+        std::fs::write(aside.join("v1").join("seg.store"), b"old names").unwrap();
+        let trash = dir
+            .path()
+            .join("index.before-rollback-20261113-090000.trash");
+        std::fs::create_dir_all(&trash).unwrap();
+        let kept = [
+            dir.path().join("index.before-rollback-mine"),
+            dir.path().join("index.before-rollback-2026111-101010"),
+            dir.path().join("other.before-rollback-20261112-101010"),
+        ];
+        for k in &kept {
+            std::fs::create_dir_all(k).unwrap();
+        }
+        let file = dir.path().join("index.before-rollback-20261114-101010");
+        std::fs::write(&file, b"a file").unwrap();
+
+        assert!(purge_moved_aside(&root));
+        assert!(!aside.exists() && !trash.exists());
+        assert!(kept.iter().all(|k| k.exists()), "{kept:?}");
+        assert!(file.exists(), "only folders and links are removed");
+        assert!(root.join(want.dir_name()).join("meta.json").exists());
+    }
+
+    /// A file where a moved-aside folder's trash would go is removed with
+    /// it, so the folder's removal doesn't fail on it; a file of that name
+    /// alone is left.
+    #[test]
+    fn a_file_in_the_trash_name_does_not_stop_the_removal() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("index");
+        std::fs::create_dir_all(&root).unwrap();
+        let aside = dir.path().join("index.before-rollback-20261112-101010");
+        std::fs::create_dir_all(&aside).unwrap();
+        std::fs::write(aside.join("x"), b"x").unwrap();
+        let in_the_way = dir
+            .path()
+            .join("index.before-rollback-20261112-101010.trash");
+        std::fs::write(&in_the_way, b"a file").unwrap();
+        let lone = dir
+            .path()
+            .join("index.before-rollback-20261113-101010.trash");
+        std::fs::write(&lone, b"a file").unwrap();
+
+        assert!(purge_moved_aside(&root));
+        assert!(!aside.exists() && !in_the_way.exists());
+        assert!(lone.exists(), "a file alone is left");
+    }
+
+    /// Opening the index removes the moved-aside folders whatever it
+    /// opens, a version rebuild still to come included.
+    #[test]
+    fn opening_removes_the_moved_aside_folders() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("index");
+        let aside = dir.path().join("index.before-rollback-20261112-101010");
+        std::fs::create_dir_all(aside.join("v1")).unwrap();
+        let store = dir.path().join("l.db");
+        drop(Store::open(&store, lodestar_store::StoreConfig::default()).unwrap());
+        let serving = Serving::open_or_rebuild(&root, &store, ServingConfig::default()).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while aside.exists() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(!aside.exists(), "still there after 20 s");
+        serving.shutdown().unwrap();
+    }
+
+    /// A link of that name is removed itself, never the folder it points
+    /// to.
+    #[cfg(unix)]
+    #[test]
+    fn a_moved_aside_link_is_removed_not_followed() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("index");
+        std::fs::create_dir_all(&root).unwrap();
+        let target = dir.path().join("elsewhere");
+        std::fs::create_dir_all(&target).unwrap();
+        std::fs::write(target.join("keep.txt"), b"keep").unwrap();
+        let link = dir.path().join("index.before-rollback-20261112-101010");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+
+        assert!(purge_moved_aside(&root));
+        assert!(
+            std::fs::symlink_metadata(&link).is_err(),
+            "the link is gone"
+        );
+        assert!(target.join("keep.txt").exists(), "its target is untouched");
+    }
+
+    /// A junction of that name is removed itself, never the folder it
+    /// points to.
+    #[cfg(windows)]
+    #[test]
+    fn a_moved_aside_junction_is_removed_not_followed() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("index");
+        std::fs::create_dir_all(&root).unwrap();
+        let target = dir.path().join("elsewhere");
+        std::fs::create_dir_all(&target).unwrap();
+        std::fs::write(target.join("keep.txt"), b"keep").unwrap();
+        let link = dir.path().join("index.before-rollback-20261112-101010");
+        let made = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&link)
+            .arg(&target)
+            .output()
+            .unwrap();
+        assert!(made.status.success(), "{made:?}");
+
+        assert!(purge_moved_aside(&root));
+        assert!(
+            std::fs::symlink_metadata(&link).is_err(),
+            "the junction is gone"
+        );
+        assert!(target.join("keep.txt").exists(), "its target is untouched");
     }
 
     #[test]
@@ -1804,10 +2042,15 @@ mod tests {
         }
         let (old, new) = exact_old(&root, &mut writer);
         let hold = Arc::new(AtomicBool::new(true));
+        // A TTL no pause on a slow runner comes near, so the scroll never
+        // depends on how long a step takes; the lease ends at the end by
+        // eviction (one per client), not by the clock. Expiry has its own
+        // test (`expired_leases_are_swept_without_another_search`).
         let config = ServingConfig {
             hold_before_finish: Some(hold.clone()),
             leases: LeaseConfig {
-                ttl: Duration::from_millis(1500),
+                ttl: Duration::from_secs(600),
+                per_client: 1,
                 ..LeaseConfig::default()
             },
             ..quick(new)
@@ -1847,18 +2090,12 @@ mod tests {
         for i in 0..20 {
             add(&mut writer, &format!("New.Show.{i}.mkv"));
         }
-        // A reader scrolling slowly keeps its lease alive meanwhile.
-        let touch = || drop(handle.leases().get(&id, 1).unwrap());
         wait_for("the old index to take the new torrents", || {
-            touch();
             found(&serving.index(), "new show") == 20
         });
         page(&mut next, &mut got);
         hold.store(false, Ordering::Relaxed);
-        wait_for("the swap", || {
-            touch();
-            !serving.rebuilding()
-        });
+        wait_for("the swap", || !serving.rebuilding());
         let old_dir = root.join(old.dir_name());
         assert!(old_dir.exists(), "a lease still reads the old index");
         while next.is_some() {
@@ -1871,9 +2108,17 @@ mod tests {
         // New searches read the new index, with everything.
         assert_eq!(found(&serving.index(), "show"), 320);
 
-        // Once the lease expires, the old directory goes.
+        // Once the lease is gone (the client's next one takes its place),
+        // the old directory goes.
+        let fresh =
+            Lease::new(handle.index(), &node, NOW, crate::Sort::Relevance, &cancel).unwrap();
+        let fresh = handle.leases().insert(Arc::new(fresh), 1);
+        assert!(
+            handle.leases().get(&id, 1).is_err(),
+            "the old lease is gone"
+        );
         wait_for("the old index to be deleted", || !old_dir.exists());
-        assert!(handle.leases().is_empty());
+        assert!(handle.leases().get(&fresh, 1).is_ok());
         drop(handle);
         Arc::try_unwrap(serving).unwrap().shutdown().unwrap();
     }

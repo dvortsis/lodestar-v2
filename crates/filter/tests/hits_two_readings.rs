@@ -74,7 +74,7 @@ fn the_fuzz_crash_agrees() {
         89, 37, 52, 58, 89, 48, 239, 191, 179, 52, 97, 55, 88, 37, 88, 10, 47, 88, 88, 239, 191,
         170, 39, 88, 44, 88, 10, 47, 88, 4,
     ];
-    let text = lists::decode(data, 1 << 20).unwrap();
+    let text = lists::decode(data.to_vec(), 1 << 20).unwrap();
     assert!(text.contains('\u{FFF3}'));
     agrees(&shipped(), &text).unwrap();
 }

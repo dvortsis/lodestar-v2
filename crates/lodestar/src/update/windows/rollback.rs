@@ -1918,6 +1918,7 @@ mod tests {
             target: Some(Target::X86_64WindowsMsvc),
             now: 1_800_000_000,
             embedded: trust.embedded(vec![]),
+            build_channel: "dev".into(),
             lock_wait: Duration::from_millis(300),
         };
         std::fs::create_dir_all(&ctx.data_dir).unwrap();

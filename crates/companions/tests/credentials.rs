@@ -822,3 +822,64 @@ proptest! {
         }
     }
 }
+
+/// X-vpn-companions: qBittorrent's interface keys, as plain text.
+fn interface_conf(existing: Option<&str>, name: &str) -> Result<String, ConfigError> {
+    let iface = lodestar_companions::configure::InterfaceName::parse(name).unwrap();
+    lodestar_companions::config_files::qbittorrent_interface_conf(existing, &iface)
+        .map(|s| s.expose().to_owned())
+}
+
+#[test]
+fn qbittorrent_interface_into_a_new_file() {
+    assert_eq!(
+        interface_conf(None, "wg0").unwrap(),
+        "[BitTorrent]\nSession\\Interface=wg0\nSession\\InterfaceAddress=\nSession\\InterfaceName=wg0\n"
+    );
+}
+
+/// Into the existing `[BitTorrent]`, replacing an earlier binding and
+/// keeping everything else, the credential keys included; a second run
+/// changes nothing.
+#[test]
+fn qbittorrent_interface_keeps_every_other_key() {
+    let creds = qbittorrent_conf(None, &Username::default(), fixed_hash()).unwrap();
+    let existing = format!(
+        "[BitTorrent]\nSession\\Interface=eth0\nSession\\Port=6881\n\n{creds}\n[LegalNotice]\nAccepted=true\n"
+    );
+    let out = interface_conf(Some(&existing), "tun0").unwrap();
+    assert_eq!(
+        out,
+        format!(
+            "[BitTorrent]\nSession\\Interface=tun0\nSession\\Port=6881\nSession\\InterfaceAddress=\nSession\\InterfaceName=tun0\n\n{creds}\n[LegalNotice]\nAccepted=true\n"
+        )
+    );
+    assert_eq!(interface_conf(Some(&out), "tun0").unwrap(), out);
+    // And the credential writer keeps the binding.
+    let again = qbittorrent_conf(Some(&out), &Username::default(), fixed_hash()).unwrap();
+    assert_eq!(again, out);
+}
+
+/// Qt's other spellings of the same keys are found, never written twice,
+/// and a key or section differing only in case is refused.
+#[test]
+fn qbittorrent_interface_finds_its_keys_and_refuses_lookalikes() {
+    let out = interface_conf(
+        Some("[General]\nBitTorrent\\Session\\Interface=eth0\nBitTorrent/Session/InterfaceName=eth0\n"),
+        "wg0",
+    )
+    .unwrap();
+    assert_eq!(
+        out,
+        "[General]\nBitTorrent\\Session\\Interface=wg0\nBitTorrent/Session/InterfaceName=wg0\n\n[BitTorrent]\nSession\\InterfaceAddress=\n"
+    );
+    for (bad, line) in [
+        ("[BitTorrent]\nsession\\interface=eth0\n", Some(2)),
+        ("[bittorrent]\nSession\\Port=1\n", Some(1)),
+    ] {
+        match interface_conf(Some(bad), "wg0") {
+            Err(ConfigError::Malformed { line: l, .. }) => assert_eq!(l, line, "{bad:?}"),
+            other => panic!("{bad:?}: {other:?}"),
+        }
+    }
+}

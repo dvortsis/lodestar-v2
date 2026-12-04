@@ -11,6 +11,9 @@ repository.workspace = true
 [dependencies]
 encoding_rs = "0.8.35"
 lodestar-bencode.workspace = true
+# The fixture seeds the packs as a server's first start does, and judges
+# what it stores by that filter.
+lodestar-filter.workspace = true
 lodestar-metainfo.workspace = true
 lodestar-pipeline.workspace = true
 lodestar-search.workspace = true

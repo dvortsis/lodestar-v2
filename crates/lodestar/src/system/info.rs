@@ -254,7 +254,7 @@ impl Sizes {
 /// Bytes free to this user on `dir`'s volume: `statvfs` on Unix, and
 /// `GetDiskFreeSpaceExW` through `fs4` on Windows (which honours quotas);
 /// unknown elsewhere.
-fn free_bytes(dir: &Path) -> Option<u64> {
+pub(crate) fn free_bytes(dir: &Path) -> Option<u64> {
     #[cfg(unix)]
     {
         let s = rustix::fs::statvfs(dir).ok()?;

@@ -8,7 +8,7 @@
 //! peer's.
 //!
 //! Fields a later slice fills (version, uptime, egress, assigned shards,
-//! per-minute throughput, quarantine) are left out rather than faked.
+//! per-minute throughput) are left out rather than faked.
 
 use std::fmt;
 
@@ -18,7 +18,6 @@ use utoipa::ToSchema;
 use super::REDACTED;
 
 /// A worker's state as Settings → Workers shows it (icon + text).
-/// `quarantined` arrives with WK-13.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum WorkerStatus {
@@ -30,6 +29,34 @@ pub enum WorkerStatus {
     Paused,
     /// Joined, not connected now.
     Offline,
+    /// Quarantined (§19.4): it gets no work and what it sends is refused,
+    /// connected or not, until it's released. Purge it to delete what it
+    /// stored. See `quarantine`.
+    Quarantined,
+}
+
+/// Why a worker is quarantined.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum QuarantineReason {
+    /// The admin quarantined it.
+    Admin,
+    /// Its saved standing couldn't be read, so it's treated as quarantined
+    /// until released.
+    Unreadable,
+    /// This server fetched the info dict of one of its results itself, and
+    /// what the worker said of it didn't match (re-verification, about one
+    /// result in 200).
+    ReverifyFailed,
+}
+
+/// A worker's quarantine.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct WorkerQuarantine {
+    /// Unix seconds; null when its saved standing couldn't be read.
+    #[schema(required = true)]
+    pub since: Option<i64>,
+    pub reason: QuarantineReason,
 }
 
 /// Whether a worker may run the DHT (§19.5 placement pins). `off` keeps
@@ -76,10 +103,18 @@ pub struct Worker {
     pub clock_offset_ms: Option<i64>,
     /// More than 60 s off (§19.3): fix NTP on the worker.
     pub clock_skewed: bool,
+    /// Unix seconds when its current session started; null while it
+    /// isn't connected.
+    #[schema(required = true)]
+    pub connected_since: Option<i64>,
     /// CPU use in ‰, as last reported.
     #[schema(required = true)]
     pub cpu_permille: Option<u16>,
     pub dht: DhtPin,
+    /// The name the admin gave it here (`PATCH`), shown in place of
+    /// `name`; null when none is set. `name` and `id` don't change.
+    #[schema(required = true)]
+    pub display_name: Option<String>,
     /// The public addresses the worker reported for itself (its egress),
     /// at most 8. Never a peer's.
     pub external_ips: Vec<String>,
@@ -110,10 +145,19 @@ pub struct Worker {
     /// Resident memory in MB, as last reported.
     #[schema(required = true)]
     pub rss_mb: Option<u32>,
+    /// Quarantined (§19.4): since when and why; null when it isn't. While
+    /// it's set, `status` is `quarantined`.
+    #[schema(required = true)]
+    pub quarantine: Option<WorkerQuarantine>,
     /// Bytes waiting in its on-disk spool (§19.6).
     #[schema(required = true)]
     pub spool_bytes: Option<u64>,
     pub status: WorkerStatus,
+    /// The app version the worker reported when it connected, kept while
+    /// it's offline; its own word. Null for a worker that hasn't reported
+    /// one (a build older than 0.5.0's protocol minor 2).
+    #[schema(required = true)]
+    pub version: Option<String>,
 }
 
 /// `GET /workers`.
@@ -126,8 +170,39 @@ pub struct WorkerList {
     /// it's set, `allowed` is false: the port isn't serving.
     #[schema(required = true)]
     pub start_failure: Option<ClusterStartFailure>,
+    /// Of `workers`, how many are offline. Counted here, with `skewed`, so
+    /// every screen shows the server's number (`docs/metrics.md`).
+    pub offline: u64,
+    /// Of `workers`, connected ones whose clock is off: `clock_skewed` and
+    /// not offline (an offline worker's clock isn't being read).
+    pub skewed: u64,
     /// Every joined worker, by id. Empty on a single machine.
     pub workers: Vec<Worker>,
+}
+
+impl WorkerList {
+    /// The list with its counts, which are always taken from `workers`.
+    pub fn new(
+        allowed: bool,
+        start_failure: Option<ClusterStartFailure>,
+        workers: Vec<Worker>,
+    ) -> Self {
+        let offline = workers
+            .iter()
+            .filter(|w| w.status == WorkerStatus::Offline)
+            .count() as u64;
+        let skewed = workers
+            .iter()
+            .filter(|w| w.clock_skewed && w.status != WorkerStatus::Offline)
+            .count() as u64;
+        Self {
+            allowed,
+            start_failure,
+            offline,
+            skewed,
+            workers,
+        }
+    }
 }
 
 /// A cluster port that couldn't open, and when it's tried next. Fixed
@@ -251,8 +326,9 @@ pub struct JoinCommands {
     /// in the line, so it lands in the shell's history; it's single use
     /// and expires in 15 minutes. `cli_read` keeps it out.
     pub cli: String,
-    /// The same, reading the token from a hidden prompt (`read -rs`):
-    /// paste the token when asked. Nothing secret is in the line.
+    /// The same as a bash line, reading the token from a hidden prompt
+    /// (`read -rs`) in a subshell: paste the token when asked. Nothing
+    /// secret is in the line, and the token leaves with the subshell.
     pub cli_read: String,
     /// A compose service.
     pub compose: String,
@@ -323,6 +399,16 @@ pub struct WorkerPatch {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub dht: Option<DhtPin>,
+    /// The name shown for it here, trimmed: 1–64 characters on one line,
+    /// with no control or invisible formatting characters. `null` or `""`
+    /// removes it.
+    #[serde(
+        default,
+        deserialize_with = "super::user_items::nullable",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schema(value_type = Option<String>, nullable = true)]
+    pub display_name: Option<Option<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub intensity: Option<WorkerIntensity>,
@@ -330,4 +416,118 @@ pub struct WorkerPatch {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub pool_cap: Option<u32>,
+}
+
+/// `POST /workers/{id}/release`. `Debug` redacts the password.
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct WorkerRelease {
+    /// The admin password: a release undoes a protective action, so it's
+    /// confirmed fresh (428 `confirm_required` without it, 401
+    /// `bad_password` when wrong).
+    #[serde(default)]
+    #[schema(nullable = false)]
+    pub password: Option<String>,
+}
+
+impl fmt::Debug for WorkerRelease {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("WorkerRelease")
+            .field("password", &REDACTED)
+            .finish()
+    }
+}
+
+/// `POST /workers/{id}/purge`. `Debug` redacts the password.
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct WorkerPurgeRequest {
+    /// The admin password, checked fresh: a purge can't be undone.
+    #[serde(default)]
+    #[schema(nullable = false)]
+    pub password: Option<String>,
+    /// Also delete the remote torrents no worker is recorded for (written
+    /// by v0.5.2 with workers on, before Lodestar recorded which worker
+    /// stored what). See `unattributed` in the preview.
+    #[serde(default)]
+    pub unattributed: bool,
+}
+
+impl fmt::Debug for WorkerPurgeRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("WorkerPurgeRequest")
+            .field("password", &REDACTED)
+            .field("unattributed", &self.unattributed)
+            .finish()
+    }
+}
+
+/// Stored torrents counted for a purge.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct PurgeTorrents {
+    /// Torrents deleted.
+    pub torrents: u64,
+    /// Of those, ones that also hold a source's claims, deleted with them
+    /// (the source stores the key again as an unverified item if it
+    /// reports it again).
+    pub with_claims: u64,
+}
+
+/// `GET /workers/{id}/purge/preview`: what purging the worker would do if
+/// it ran now (§10.10.7: shown before you commit). Nothing is changed.
+///
+/// A purge revokes the worker (it can't reconnect), refuses anything it
+/// sends from then on, and deletes every torrent its records stored, its
+/// floor reports and its Insights rows. It can't be undone. Torrents it
+/// stored stay in the have-filter: they come back only if rediscovered,
+/// fetched and judged again by another worker.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct WorkerPurgePreview {
+    pub id: u32,
+    /// Its certificate's name; null when none is on record.
+    #[schema(required = true)]
+    pub name: Option<String>,
+    /// Still holding a certificate that stands: the purge revokes it.
+    pub revokes: bool,
+    /// What its records stored, deleted.
+    pub stored: PurgeTorrents,
+    /// Of `stored`, your own imports the worker completed (it fetched the
+    /// metadata a partial import lacked): purging the worker deletes those
+    /// imports too.
+    pub upgraded: u64,
+    /// Remote torrents no worker is recorded for, deleted too when the
+    /// purge asks for `unattributed`. Null unless the preview asked
+    /// (`?unattributed=true`): counting them reads the whole store.
+    #[schema(required = true)]
+    pub unattributed: Option<PurgeTorrents>,
+    /// Torrents the purge deletes without `unattributed`.
+    pub total: u64,
+    /// Torrents the purge deletes with `unattributed`; null when
+    /// `unattributed` is.
+    #[schema(required = true)]
+    pub total_with_unattributed: Option<u64>,
+}
+
+impl WorkerPurgePreview {
+    /// The preview with its totals, which are always taken from the counts.
+    pub fn new(
+        id: u32,
+        name: Option<String>,
+        revokes: bool,
+        stored: PurgeTorrents,
+        upgraded: u64,
+        unattributed: Option<PurgeTorrents>,
+    ) -> Self {
+        Self {
+            id,
+            name,
+            revokes,
+            stored,
+            upgraded,
+            unattributed,
+            total: stored.torrents,
+            total_with_unattributed: unattributed
+                .map(|u| stored.torrents.saturating_add(u.torrents)),
+        }
+    }
 }

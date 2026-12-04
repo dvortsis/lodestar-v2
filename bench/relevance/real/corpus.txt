@@ -1,0 +1,197 @@
+# The real-name relevance corpus (bench/README.md, "Relevance").
+#
+# Every name here is a real, openly licensed work, written the way its
+# publisher names its downloads. SOURCES.md lists each source and its
+# licence. Nothing comes from a crawl, a soak, a pilot or an import.
+#
+# Format: the synthetic set's (bench/relevance/corpus.txt).
+# `key [seeders=N] | size | name` for a single-file torrent, or
+# `key [seeders=N] | dir | name` followed by indented `size | path`
+# lines for a multi-file one. Sizes are powers of 1024 (K, M, G, T).
+
+# ---- Debian -----------------------------------------------------------------
+deb12-net | 631M | debian-12.8.0-amd64-netinst.iso
+deb12-dvd | 3.7G | debian-12.8.0-amd64-DVD-1.iso
+deb12-gnome | 3.2G | debian-live-12.8.0-amd64-gnome.iso
+deb12-kde | 3.4G | debian-live-12.8.0-amd64-kde.iso
+deb12-arm | 526M | debian-12.8.0-arm64-netinst.iso
+deb11-net | 389M | debian-11.11.0-amd64-netinst.iso
+deb11-dvd | 3.7G | debian-11.11.0-amd64-DVD-1.iso
+
+# ---- Ubuntu and its flavours ------------------------------------------------
+ub2404-desk | 5.8G | ubuntu-24.04.1-desktop-amd64.iso
+ub2404-srv | 2.6G | ubuntu-24.04.1-live-server-amd64.iso
+ub2404-arm | 2.5G | ubuntu-24.04.1-live-server-arm64.iso
+ub2204-desk | 4.4G | ubuntu-22.04.5-desktop-amd64.iso
+ub2204-srv | 2.0G | ubuntu-22.04.5-live-server-amd64.iso
+ub2410-desk | 5.7G | ubuntu-24.10-desktop-amd64.iso
+kub2404 | 4.0G | kubuntu-24.04.1-desktop-amd64.iso
+xub2404 | 3.9G | xubuntu-24.04.1-desktop-amd64.iso
+
+# ---- Fedora (each torrent is a folder with the image and its checksum) ------
+fed41-ws | dir | Fedora-Workstation-Live-x86_64-41
+    2.2G | Fedora-Workstation-Live-x86_64-41-1.4.iso
+    1K | Fedora-Workstation-41-1.4-x86_64-CHECKSUM
+fed41-kde | dir | Fedora-KDE-Live-x86_64-41
+    2.6G | Fedora-KDE-Live-x86_64-41-1.4.iso
+    1K | Fedora-Spins-41-1.4-x86_64-CHECKSUM
+fed41-srv | dir | Fedora-Server-dvd-x86_64-41
+    2.5G | Fedora-Server-dvd-x86_64-41-1.4.iso
+    1K | Fedora-Server-41-1.4-x86_64-CHECKSUM
+fed40-ws | dir | Fedora-Workstation-Live-x86_64-40
+    2.1G | Fedora-Workstation-Live-x86_64-40-1.14.iso
+    1K | Fedora-Workstation-40-1.14-x86_64-CHECKSUM
+
+# ---- Other Linux distributions ----------------------------------------------
+arch | 1.1G | archlinux-2024.11.01-x86_64.iso
+mint22-cin | 2.8G | linuxmint-22-cinnamon-64bit.iso
+mint22-xfce | 2.8G | linuxmint-22-xfce-64bit.iso
+mint22-mate | 2.8G | linuxmint-22-mate-64bit.iso
+mint213-cin | 2.9G | linuxmint-21.3-cinnamon-64bit.iso
+lmde6 | 2.6G | lmde-6-cinnamon-64bit.iso
+suse-tw | 4.4G | openSUSE-Tumbleweed-DVD-x86_64-Current.iso
+suse-leap | 4.3G | openSUSE-Leap-15.6-DVD-x86_64-Media.iso
+rocky-dvd | 11G | Rocky-9.5-x86_64-dvd.iso
+rocky-min | 1.8G | Rocky-9.5-x86_64-minimal.iso
+alma-dvd | 11G | AlmaLinux-9.5-x86_64-dvd.iso
+alma-min | 1.9G | AlmaLinux-9.5-x86_64-minimal.iso
+alpine-std | 207M | alpine-standard-3.20.3-x86_64.iso
+alpine-ext | 1.0G | alpine-extended-3.20.3-x86_64.iso
+kali-inst | 4.0G | kali-linux-2024.3-installer-amd64.iso
+kali-live | 4.1G | kali-linux-2024.3-live-amd64.iso
+tails-img | 1.4G | tails-amd64-6.9.img
+tails-iso | 1.4G | tails-amd64-6.9.iso
+
+# ---- BSD systems ------------------------------------------------------------
+fbsd141-dvd | 4.4G | FreeBSD-14.1-RELEASE-amd64-dvd1.iso
+fbsd141-disc | 1.2G | FreeBSD-14.1-RELEASE-amd64-disc1.iso
+fbsd141-arm | 1.1G | FreeBSD-14.1-RELEASE-arm64-aarch64-memstick.img
+fbsd134-disc | 1.1G | FreeBSD-13.4-RELEASE-amd64-disc1.iso
+netbsd10 | 641M | NetBSD-10.0-amd64.iso
+
+# ---- Free software ----------------------------------------------------------
+blend-lin | 340M | blender-4.2.3-linux-x64.tar.xz
+blend-win | 320M | blender-4.2.3-windows-x64.msi
+blend-mac | 330M | blender-4.2.3-macos-arm64.dmg
+lo-win | 352M | LibreOffice_24.8.3_Win_x86-64.msi
+lo-deb | 230M | LibreOffice_24.8.3_Linux_x86-64_deb.tar.gz
+lo-help | 9M | LibreOffice_24.8.3_Win_x86-64_helppack_en-US.msi
+gimp-win | 300M | gimp-2.10.38-setup.exe
+vlc-win | 41M | vlc-3.0.21-win64.exe
+vlc-src | 26M | vlc-3.0.21.tar.xz
+krita-win | 150M | krita-x64-5.2.6-setup.exe
+
+# ---- Blender open movies ----------------------------------------------------
+ed-dir | dir | ElephantsDream
+    425M | ed_hd.avi
+    213M | ed_1024.avi
+ed-mp4 | 690M | elephants_dream_1080p.mp4
+bbb-1080 | 692M | big_buck_bunny_1080p_h264.mov
+bbb-720 | 210M | big_buck_bunny_720p_stereo.ogg
+bbb-4k | 642M | bbb_sunflower_2160p_60fps_normal.mp4
+bbb-wt | dir | Big Buck Bunny
+    263M | Big Buck Bunny.mp4
+    140K | poster.jpg
+sintel-1080 | 1.1G | Sintel.2010.1080p.mkv
+sintel-720 | 581M | Sintel.2010.720p.mkv
+sintel-4k | 4.3G | Sintel.2010.4k.mkv
+sintel-tr | 37M | sintel_trailer-1080p.mp4
+sintel-ost | dir | Jan Morgenstern - Sintel (Original Soundtrack)
+    22M | 01 - Snow Fight.flac
+    31M | 02 - Finding Scales.flac
+    44M | 03 - The Dragon Hunt.flac
+    2M | cover.jpg
+tos-1080 | 541M | tears_of_steel_1080p.mov
+tos-720 | 365M | tears_of_steel_720p.mov
+tos-wt | dir | Tears of Steel
+    571M | Tears of Steel.webm
+cosmos | dir | Cosmos Laundromat
+    221M | Cosmos Laundromat.mp4
+spring | 512M | spring_1080p.mp4
+sprite | 660M | sprite_fright_1080p.mp4
+
+# ---- Public-domain films (US, published before 1931) ------------------------
+trip | 98M | Le Voyage dans la lune (1902).webm
+train | 112M | The Great Train Robbery (1903).webm
+caligari | 640M | The Cabinet of Dr. Caligari (1920).webm
+nosf | 812M | Nosferatu (1922).webm
+nanook | 701M | Nanook of the North (1922).webm
+general | 760M | The General (1926).webm
+metro | 1.6G | Metropolis (1927).webm
+
+# ---- Project Gutenberg books ------------------------------------------------
+pp-book | dir | Pride and Prejudice by Jane Austen
+    25M | pg1342-images.epub
+    752K | pg1342.txt
+frank-book | dir | Frankenstein; Or, The Modern Prometheus by Mary Wollstonecraft Shelley
+    460K | pg84-images.epub
+    438K | pg84.txt
+moby-book | dir | Moby Dick; Or, The Whale by Herman Melville
+    1.3M | pg2701-images.epub
+    1.2M | pg2701.txt
+alice-book | dir | Alice's Adventures in Wonderland by Lewis Carroll
+    4M | pg11-images.epub
+    170K | pg11.txt
+glass-book | dir | Through the Looking-Glass by Lewis Carroll
+    3M | pg12-images.epub
+    180K | pg12.txt
+holmes-book | dir | The Adventures of Sherlock Holmes by Arthur Conan Doyle
+    1.1M | pg1661-images.epub
+    594K | pg1661.txt
+hound-book | dir | The Hound of the Baskervilles by Arthur Conan Doyle
+    800K | pg2852-images.epub
+    360K | pg2852.txt
+drac-book | dir | Dracula by Bram Stoker
+    1.4M | pg345-images.epub
+    870K | pg345.txt
+time-book | dir | The Time Machine by H. G. Wells
+    320K | pg35-images.epub
+    200K | pg35.txt
+wotw-book | dir | The War of the Worlds by H. G. Wells
+    500K | pg36-images.epub
+    360K | pg36.txt
+leagues-book | dir | Twenty Thousand Leagues under the Sea by Jules Verne
+    2.2M | pg164-images.epub
+    620K | pg164.txt
+pgdvd | 7.9G | pgdvd042010.iso
+
+# ---- LibriVox audiobooks (archive item folders) ------------------------------
+pp-lv | dir | pride_and_prejudice_librivox
+    18M | prideandprejudice_01_austen_64kb.mp3
+    16M | prideandprejudice_02_austen_64kb.mp3
+    15M | prideandprejudice_03_austen_64kb.mp3
+frank-lv | dir | frankenstein_shelley_librivox
+    21M | frankenstein_01_shelley_64kb.mp3
+    19M | frankenstein_02_shelley_64kb.mp3
+drac-lv | dir | dracula_librivox
+    24M | dracula_01_stoker_64kb.mp3
+    22M | dracula_02_stoker_64kb.mp3
+holmes-lv | dir | adventures_holmes_librivox
+    26M | adventuresofsherlockholmes_01_doyle_64kb.mp3
+    25M | adventuresofsherlockholmes_02_doyle_64kb.mp3
+
+# ---- CC0 music --------------------------------------------------------------
+goldberg | dir | Kimiko Ishizaka - J.S. Bach - Open Goldberg Variations (2012) [FLAC]
+    18M | 01 - Aria.flac
+    9M | 02 - Variatio 1 a 1 Clav.flac
+    10M | 03 - Variatio 2 a 1 Clav.flac
+    19M | 32 - Aria da Capo.flac
+    1M | cover.jpg
+goldberg-mp3 | dir | Kimiko Ishizaka - J.S. Bach - Open Goldberg Variations (2012) [MP3]
+    7M | 01 - Aria.mp3
+    3M | 02 - Variatio 1 a 1 Clav.mp3
+    7M | 32 - Aria da Capo.mp3
+wtc | dir | Kimiko Ishizaka - J.S. Bach - The Open Well-Tempered Clavier (2015) [FLAC]
+    12M | 01 - Prelude No. 1 in C major, BWV 846.flac
+    14M | 02 - Fugue No. 1 in C major, BWV 846.flac
+    9M | 03 - Prelude No. 2 in C minor, BWV 847.flac
+    1M | cover.jpg
+
+# ---- Open data --------------------------------------------------------------
+enwiki | 22G | enwiki-20241101-pages-articles-multistream.xml.bz2
+enwiki-idx | 255M | enwiki-20241101-pages-articles-multistream-index.txt.bz2
+dewiki | 6.8G | dewiki-20241101-pages-articles-multistream.xml.bz2
+enwikt | 1.4G | enwiktionary-20241101-pages-articles-multistream.xml.bz2
+osm-pbf | 78G | planet-241104.osm.pbf
+osm-bz2 | 150G | planet-241104.osm.bz2
+osm-de | 4.1G | germany-latest.osm.pbf

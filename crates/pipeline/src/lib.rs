@@ -35,6 +35,7 @@ pub mod marginal;
 mod presend;
 pub mod remote;
 pub mod requires;
+pub mod reverify;
 mod rollups;
 mod setup_hold;
 pub mod source_adult;
@@ -82,7 +83,7 @@ pub use dht::{DhtSource, strategy};
 pub use have::Have;
 pub use have::{Bloom, FillGate, HaveObserver, new_key};
 pub use rollups::{Rollups, metric};
-pub use writer::{LIVE_FEEDS, WriterStats};
+pub use writer::{LIVE_FEEDS, Stopped, WriterStats, stop_save};
 
 /// `events.kind` codes. Persisted: append only.
 pub mod event {
@@ -96,7 +97,12 @@ pub mod event {
 }
 
 const FIRST_RUN_SETTING: &str = "first_run_at";
-const PLUGIN_STOP_TIMEOUT: Duration = Duration::from_secs(15);
+/// How long a plugin gets to stop before it's aborted, unless the config
+/// says otherwise ([`PipelineConfig::plugin_stop_timeout`]).
+pub const PLUGIN_STOP_TIMEOUT: Duration = Duration::from_secs(15);
+/// A source's `last_error` once its task panicked: the panic's own message
+/// is never shown, since it may hold anything.
+pub const STOPPED_UNEXPECTEDLY: &str = "stopped unexpectedly";
 /// A worker silent this long loses its leases (§19.3).
 const LEASE_TTL_SECS: i64 = 600;
 const HEARTBEAT_EVERY: Duration = Duration::from_secs(5);
@@ -193,6 +199,10 @@ pub struct PipelineConfig {
     /// the companion manager exists. CMP-5 must wire `Some`; with `Some`
     /// the gate fails closed.
     pub companions: Option<requires::Companions>,
+    /// How long a plugin, or its egress monitor, gets to end after its
+    /// stop before it's aborted ([`PLUGIN_STOP_TIMEOUT`]); at the
+    /// pipeline's stop and a purge alike. Shorter in tests.
+    pub plugin_stop_timeout: Duration,
     /// Tests only: run on the have-filter's fill thread after its scan and
     /// before it's marked filled, so a test can hold the fill
     /// (X-healthz-cold-start).
@@ -250,6 +260,7 @@ impl Default for PipelineConfig {
             setup_done: None,
             vpn: None,
             companions: None,
+            plugin_stop_timeout: PLUGIN_STOP_TIMEOUT,
             fill_gate: None,
             count_gate: None,
         }
@@ -459,6 +470,8 @@ pub struct Monitor {
     /// [`PipelineConfig::reenrich`], for [`Control`]: a purge that removed
     /// claims starts another backfill pass (ENR-G).
     reenrich: Arc<AtomicBool>,
+    /// [`PipelineConfig::plugin_stop_timeout`].
+    stop_timeout: Duration,
 }
 
 impl std::fmt::Debug for Monitor {
@@ -486,7 +499,7 @@ impl Monitor {
                 let _ = stop.send(true);
             }
             let running = Arc::clone(&s.running);
-            let ended = tokio::time::timeout(PLUGIN_STOP_TIMEOUT, async {
+            let ended = tokio::time::timeout(self.stop_timeout, async {
                 while running.load(Ordering::Relaxed) {
                     tokio::time::sleep(Duration::from_millis(10)).await;
                 }
@@ -667,7 +680,7 @@ pub struct Pipeline {
     heartbeat: JoinHandle<()>,
     saver: JoinHandle<()>,
     finish: oneshot::Sender<Vec<QueuedKey>>,
-    writer: JoinHandle<Store>,
+    writer: JoinHandle<Stopped>,
     /// The scrape scheduler, stopped first.
     health: Option<(watch::Sender<bool>, JoinHandle<Store>)>,
     /// The torrent-cache feed and its judge task (SRC-13b).
@@ -1007,6 +1020,14 @@ impl Pipeline {
             let hold = config.setup_done.clone();
             let companions = config.companions.clone();
             let task = tokio::spawn(async move {
+                // A run that panics, or a task aborted, reads as not
+                // running too: the stop counts only a running plugin
+                // toward an unclean stop. A panic also says why.
+                let _not_running = NotRunning {
+                    running: Arc::clone(&flag),
+                    error: Arc::clone(&last_error),
+                    plugin: p.manifest().id,
+                };
                 // Held until setup (LEGAL-2): a stop while waiting ends
                 // the plugin without ever running it.
                 if let Some(hold) = hold {
@@ -1022,6 +1043,11 @@ impl Pipeline {
                 }
                 let result =
                     requires::run(p.manifest().id, companions, ctx, &flag, |c| p.run(c)).await;
+                // The reason first: a status never reads as stopped with
+                // no reason while it has one.
+                if let Err(e) = &result {
+                    *last_error.lock().expect("source error lock") = Some(e.to_string());
+                }
                 flag.store(false, Ordering::Relaxed);
                 if let Err(e) = &result {
                     lodestar_log::log_event!(
@@ -1029,7 +1055,6 @@ impl Pipeline {
                         plugin = p.manifest().id,
                         error = lodestar_log::Error::new(e)
                     );
-                    *last_error.lock().expect("source error lock") = Some(e.to_string());
                 }
                 result
             });
@@ -1062,6 +1087,16 @@ impl Pipeline {
         // The pool, the prepare stage and the worker's funnel, built as a
         // remote worker builds them (WK-7), on today's queues.
         let writer_stats = Arc::new(WriterStats::default());
+        // Re-verification's own fetches (WK-13b): this pool's fetcher and
+        // peer finders, outside the pool.
+        let refetch = config.remote_workers.then(|| {
+            Arc::new(reverify::PoolRefetch {
+                fetcher: fetcher.clone(),
+                finders: finders.clone(),
+                lookup_wait: reverify::LOOKUP_WAIT,
+                peers: reverify::PEERS,
+            }) as Arc<dyn reverify::Refetch>
+        });
         let stages = WorkerStages {
             worker: WorkerId::LOCAL,
             pool: pool_config,
@@ -1100,6 +1135,9 @@ impl Pipeline {
             ),
         }));
         remote.wait_for_fill(&have);
+        if let Some(r) = refetch {
+            remote.set_refetch(r);
+        }
         let (pool, pool_task, prepare) = (stages.pool, stages.pool_task, stages.prepare);
 
         let intake_stats = Arc::new(IntakeStats::default());
@@ -1312,6 +1350,7 @@ impl Pipeline {
                 vpn: config.vpn.clone(),
                 companions: config.companions.clone(),
                 reenrich: config.reenrich.clone(),
+                stop_timeout: config.plugin_stop_timeout,
             },
             tasks,
             egress_tasks,
@@ -1381,14 +1420,53 @@ impl Pipeline {
     }
 
     /// Stops the stages in order (plugins, intake, pool, prepare, writer), saving
-    /// the DHT state and the fetch queue, and returns the store.
-    pub async fn shutdown(mut self) -> Result<Store, Error> {
+    /// the DHT state and the fetch queue, and returns the store. The stop
+    /// event is written last, and only when every save worked; when one
+    /// failed it returns the store all the same, the failures logged, and
+    /// the next start runs the repair.
+    pub async fn shutdown(self) -> Result<Store, Error> {
+        let Stopped {
+            mut store,
+            failed,
+            queued,
+        } = self.stop().await?;
+        if !failed.is_empty() {
+            return Ok(store);
+        }
+        tokio::task::spawn_blocking(move || {
+            if let Err(e) = record_stop(&mut store, queued) {
+                lodestar_log::log_event!(
+                    log_events::STORE_WRITE_FAILED,
+                    error = log_events::store_error(&e)
+                );
+            }
+            store
+        })
+        .await
+        .map_err(Error::Join)
+    }
+
+    /// Stops like [`Pipeline::shutdown`], but leaves the stop event to the
+    /// caller, which writes it ([`record_stop`]) last, once its own saves
+    /// have worked too, and only if nothing in [`Stopped::failed`] failed:
+    /// a stop with a failed save is then unclean, and the next start runs
+    /// the repair (X-stop-clean-on-save-fail).
+    pub async fn stop(mut self) -> Result<Stopped, Error> {
+        let mut failed = Vec::new();
         // The scheduler first: its last rounds reach the writer, which
         // commits them on its way out.
         if let Some((stop, task)) = self.health {
             let _ = stop.send(true);
             task.await.map_err(Error::Join)?;
         }
+        // A plugin that wasn't running when the stop was sent (one whose
+        // run ended with an error hours ago, one a purge stopped, one
+        // waiting for a companion it requires) has nothing left to save
+        // at the stop: only one that was running counts toward an
+        // unclean stop.
+        let running: Vec<bool> = (self.monitor.sources.iter())
+            .map(|s| s.running.load(Ordering::Relaxed))
+            .collect();
         let _ = self.stop_plugins.send(true);
         // The cluster port stopped first; the writer's input closes once
         // the prepare stage's does.
@@ -1398,18 +1476,48 @@ impl Pipeline {
         // then in the pool's queue or in the remote rows below, once.
         self.heartbeat.abort();
         let _ = (&mut self.heartbeat).await;
-        for (s, mut task) in self.monitor.sources.iter().zip(self.tasks) {
+        let stop_timeout = self.monitor.stop_timeout;
+        let sources = self.monitor.sources.iter().zip(self.tasks).zip(running);
+        for ((s, mut task), was_running) in sources {
             let id = s.plugin.manifest().id;
             // A plugin that ignores shutdown mustn't hold up the rest.
-            match tokio::time::timeout(PLUGIN_STOP_TIMEOUT, &mut task).await {
-                Ok(Ok(Err(e))) => lodestar_log::log_event!(
-                    log_events::SOURCE_STOP_FAILED,
-                    plugin = id,
-                    error = lodestar_log::Error::new(&e)
-                ),
-                Ok(_) => {}
+            // A plugin that didn't stop cleanly may not have saved its
+            // state (the DHT's, for one).
+            match tokio::time::timeout(stop_timeout, &mut task).await {
+                Ok(Ok(Err(e))) => {
+                    if was_running {
+                        failed.push(id);
+                    }
+                    lodestar_log::log_event!(
+                        log_events::SOURCE_STOP_FAILED,
+                        plugin = id,
+                        error = lodestar_log::Error::new(&e)
+                    );
+                }
+                Ok(Ok(Ok(()))) => {}
+                // A panic, logged once, when it happened (`NotRunning`); a
+                // purge's abort isn't a failure worth a line.
+                Ok(Err(_)) => {
+                    if was_running {
+                        failed.push(id);
+                    }
+                }
+                // Aborted. A plugin whose saves at the stop have all
+                // landed loses nothing to the abort, so the stop stays
+                // clean; one still saving (the DHT's state, say) may lose
+                // it, so it doesn't. Read while the task may still run:
+                // the DHT's only turns `true` once a stop is under way, so
+                // reading early can only count a saved stop as unclean.
                 Err(_) => {
-                    lodestar_log::log_event!(log_events::SOURCE_STOP_TIMEOUT, plugin = id);
+                    let saved = s.plugin.saved_at_stop();
+                    if !saved {
+                        failed.push(id);
+                    }
+                    lodestar_log::log_event!(
+                        log_events::SOURCE_STOP_TIMEOUT,
+                        plugin = id,
+                        saved = saved
+                    );
                     task.abort();
                 }
             }
@@ -1423,10 +1531,7 @@ impl Pipeline {
         self.uploads.1.abort();
         // The egress monitors end at the same signal.
         for mut task in self.egress_tasks {
-            if tokio::time::timeout(PLUGIN_STOP_TIMEOUT, &mut task)
-                .await
-                .is_err()
-            {
+            if tokio::time::timeout(stop_timeout, &mut task).await.is_err() {
                 task.abort();
             }
         }
@@ -1443,8 +1548,64 @@ impl Pipeline {
         self.prepare.await.map_err(Error::Join)?;
         self.saver.abort();
         let _ = self.finish.send(queue);
-        self.writer.await.map_err(Error::Join)
+        let mut stopped = self.writer.await.map_err(Error::Join)?;
+        failed.append(&mut stopped.failed);
+        stopped.failed = failed;
+        Ok(stopped)
     }
+}
+
+/// Clears a plugin's running flag when its task ends, however it ends
+/// (a panic or an abort included). A panic also sets the source's error
+/// to [`STOPPED_UNEXPECTEDLY`], so its status says why it isn't running,
+/// and is logged here, once (`pipeline.source_failed`, kind `panic`).
+/// An abort (a purge, or a stop that timed out) isn't an error.
+struct NotRunning {
+    running: Arc<AtomicBool>,
+    error: Arc<Mutex<Option<String>>>,
+    plugin: &'static str,
+}
+
+impl Drop for NotRunning {
+    fn drop(&mut self) {
+        if !std::thread::panicking() {
+            self.running.store(false, Ordering::Relaxed);
+            return;
+        }
+        // Nothing here may panic again: that would abort the process. A
+        // lock the panic poisoned still holds a usable slot. The reason
+        // first, as for an error.
+        let mut error = self
+            .error
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *error = Some(STOPPED_UNEXPECTEDLY.to_owned());
+        drop(error);
+        self.running.store(false, Ordering::Relaxed);
+        lodestar_log::log_event!(
+            log_events::SOURCE_FAILED,
+            plugin = self.plugin,
+            error = lodestar_log::Error::kind("panic")
+        );
+    }
+}
+
+/// Records a clean stop (blocking): the stop event, which the next start
+/// reads ([`Store::stopped_uncleanly`]). The last write of a stop, made
+/// only once every save before it has worked; a store whose newest
+/// start/stop event is a start ran no repair-free stop. A stop event an
+/// older build's writer wrote reads the same.
+pub fn record_stop(store: &mut Store, queued: usize) -> Result<(), lodestar_store::Error> {
+    store
+        .write(&WriteBatch {
+            events: &[Event {
+                at: unix_now(),
+                kind: event::STOP,
+                detail: format!("{queued} keys queued"),
+            }],
+            ..WriteBatch::default()
+        })
+        .map(drop)
 }
 
 /// A refetch saved in the fetch queue: strategy code 200 under
@@ -1662,7 +1823,15 @@ fn prepare(
     // RP-0: pack versions are seeded once, before the filter is first read.
     let packs = lodestar_filter::packs::manifest::Manifest::builtin();
     lodestar_filter::packs::upgrade::ensure_seeded(&mut store, &packs, now)?;
-    let filter = StoreFilter::read(&store)?;
+    let mut filter = StoreFilter::read(&store)?;
+    // A hash paired with a held one is refused as the held one is
+    // (`swarm_pairs`): intake never fetches it.
+    filter.state.held.extend(
+        store
+            .held_partners()?
+            .into_iter()
+            .map(|h| (h, lodestar_store::Held::Tombstone)),
+    );
     let mut sources = Vec::with_capacity(ids.len());
     for (m, id) in manifests.iter().zip(&ids) {
         sources.push((

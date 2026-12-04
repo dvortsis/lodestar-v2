@@ -17,7 +17,9 @@
 //!
 //! Alternatives share their word's position, so windows (`within 8
 //! tokens`) measure words, however they're written. Input is untrusted:
-//! the token count and word length are capped.
+//! the token count is capped and the read metered. Every word is split
+//! and re-read, however long, but an info hash in hex, which is kept
+//! whole.
 
 use unicode_normalization::UnicodeNormalization;
 use unicode_normalization::char::is_combining_mark;
@@ -29,9 +31,6 @@ use crate::hash::term_hash;
 /// metered read that reaches it is past the core's budget, so the core
 /// holds the torrent (CS-0a).
 pub const MAX_TOKENS: usize = 1 << 19;
-/// Words longer than this (in chars) are kept whole, not split or
-/// re-read: they're hashes or junk.
-const MAX_WORD_CHARS: usize = 32;
 /// Single letters in a row that read as a spelled-out word.
 const MIN_SPELLED: usize = 3;
 
@@ -972,6 +971,9 @@ impl Tokenizer {
         self.emit(&word, out);
         self.word = word;
         self.word.clear();
+        if self.word.capacity() > MAX_PLANNED_BYTES * 4 {
+            self.word = String::new();
+        }
     }
 
     /// [`Tokenizer::end_word`] for `word`, lowercase or ASCII in any case.
@@ -1022,15 +1024,24 @@ impl Tokenizer {
             }
             plan
         } else {
+            // Charged before it's planned, so a word past the budget is
+            // never planned in a metered read.
+            self.work += cost::PLAN + word.len() as u64 * cost::PLANNED_BYTE;
+            if self.over() {
+                return;
+            }
             let plan = &mut self.long;
             plan.word.clear();
             plan.word.push_str(word);
             plan.word.make_ascii_lowercase();
             make_plan(plan, &mut self.plain, &mut self.swapped);
-            self.work += cost::PLAN
-                + word.len() as u64 * cost::PLANNED_BYTE
-                + plan.tokens.len() as u64 * cost::PLANNED_TOKEN;
-            plan
+            self.work += plan.tokens.len() as u64 * cost::PLANNED_TOKEN;
+            // `Tokenizer::over`, on the fields: the plan is borrowed.
+            if self.limit != 0 && self.work > self.limit {
+                self.release_long();
+                return;
+            }
+            &mut self.long
         };
         if metered {
             self.cold += cost::PLAN
@@ -1038,13 +1049,22 @@ impl Tokenizer {
                 + plan.tokens.len() as u64 * cost::PLANNED_TOKEN;
         }
         if plan.empty {
+            if word.len() > MAX_PLANNED_BYTES {
+                self.release_long();
+            }
             return;
         }
         let first = self.pos;
         // Each token is looked at again once read (its flags, the
         // signals).
         self.work += plan.tokens.len() as u64 * cost::TOKEN;
-        out.reserve(plan.tokens.len());
+        // No more than the cap leaves room for, and the one token kept
+        // past it (a hash's).
+        out.reserve(
+            plan.tokens
+                .len()
+                .min(MAX_TOKENS.saturating_sub(out.len() - self.start) + 1),
+        );
         let mut cut = false;
         for (t, guarded) in &plan.tokens {
             if !guarded || out.len() - self.start < MAX_TOKENS {
@@ -1069,6 +1089,23 @@ impl Tokenizer {
                 self.spelled.push(c);
             }
             None => self.flush_spelled(out),
+        }
+        if word.len() > MAX_PLANNED_BYTES {
+            self.release_long();
+        }
+    }
+
+    /// Lets go of a long word's buffers once it's read, so a thread
+    /// doesn't keep them: its plan, and the scratch text it was planned in.
+    fn release_long(&mut self) {
+        const KEEP: usize = MAX_PLANNED_BYTES * 4;
+        if self.long.tokens.capacity() > KEEP {
+            self.long.tokens = Vec::new();
+        }
+        for s in [&mut self.long.word, &mut self.plain, &mut self.swapped] {
+            if s.capacity() > KEEP {
+                *s = String::new();
+            }
         }
     }
 
@@ -1207,10 +1244,8 @@ fn make_plan(plan: &mut Plan, plain: &mut String, swapped: &mut String) {
     if plan.empty {
         return;
     }
-    let long = plain.len() > MAX_WORD_CHARS
-        && (plain.is_ascii() || plain.chars().count() > MAX_WORD_CHARS);
     let mut pos = 0;
-    if long {
+    if is_hash(plain) {
         plan.tokens.push((Token::new(pos, plain), false));
         pos += 1;
     } else {
@@ -1228,7 +1263,11 @@ fn make_plan(plan: &mut Plan, plain: &mut String, swapped: &mut String) {
             }
             let digit = b.is_ascii_digit();
             if prev.is_some_and(|p| p != digit) {
-                plan.tokens.push((Token::new(pos, &plain[from..i]), true));
+                // Parts past the cap would be cut as they're emitted, so
+                // they aren't planned; their positions still count.
+                if plan.tokens.len() < MAX_TOKENS {
+                    plan.tokens.push((Token::new(pos, &plain[from..i]), true));
+                }
                 pos += 1;
                 split += 1;
                 from = i;
@@ -1264,6 +1303,28 @@ fn make_plan(plan: &mut Plan, plain: &mut String, swapped: &mut String) {
     {
         plan.letter = Some(c);
     }
+}
+
+/// Whether `text` has a word of over 32 bytes holding a digit, `@`, `$`
+/// or a character that isn't ASCII, other than a hex info hash: such
+/// torrents are judged first in a re-judge (`core::rejudge_first`). A word
+/// here runs between the ASCII bytes that always end one, so it may be
+/// longer than the tokenizer's. For ordering, never for judging.
+pub(crate) fn long_mixed(text: &str) -> bool {
+    text.as_bytes()
+        .split(|&b| WORD[usize::from(b)] == 0 && b.is_ascii())
+        .any(|w| {
+            w.len() > 32
+                && w.iter()
+                    .any(|b| b.is_ascii_digit() || matches!(b, b'@' | b'$') || !b.is_ascii())
+                && !(matches!(w.len(), 40 | 64) && w.iter().all(u8::is_ascii_hexdigit))
+        })
+}
+
+/// Whether a word is an info hash in hex (v1 or v2): read whole, not
+/// split or re-read. Every other word, however long, is.
+fn is_hash(word: &str) -> bool {
+    matches!(word.len(), 40 | 64) && word.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
 /// A word's slot in the plan cache: cheap, since a hit compares the
@@ -1913,6 +1974,91 @@ mod tests {
         let mut out = Vec::new();
         tokens(text, &mut out);
         out
+    }
+
+    proptest::proptest! {
+        /// A word is read in parts at its letter/digit boundaries however
+        /// long it is: the same parts, side by side, as with spaces
+        /// between them.
+        #[test]
+        fn long_words_read_in_parts(
+            head in "[g-z]{1,80}",
+            num in 0u16..1000,
+            tail in "[g-z]{1,40}",
+        ) {
+            let glued = format!("{head}{num}{tail}");
+            let t = toks(&glued);
+            let at = |w: &str| {
+                let h = term_hash(w);
+                t.iter().find(|t| t.hash == h).map(|t| t.pos)
+            };
+            let n = t.iter().find(|t| t.num == Some(num)).map(|t| t.pos);
+            proptest::prop_assert_eq!(at(&head), Some(0), "{}", glued);
+            proptest::prop_assert_eq!(n, Some(1), "{}", glued);
+            proptest::prop_assert_eq!(at(&tail), Some(2), "{}", glued);
+            // The whole word too, at the first part's position.
+            proptest::prop_assert_eq!(at(&glued), Some(0), "{}", glued);
+            if glued.len() > 32 {
+                let text = format!("x {glued}.y");
+                proptest::prop_assert!(long_mixed(&text), "{}", text);
+            }
+        }
+
+        /// An info hash in hex is one token, the whole of it.
+        #[test]
+        fn hex_hashes_read_whole(h in "[0-9a-f]{40}|[0-9A-F]{64}") {
+            let t = toks(&h);
+            proptest::prop_assert_eq!(t.len(), 1);
+            proptest::prop_assert_eq!(t[0].hash, term_hash(&h.to_ascii_lowercase()));
+            proptest::prop_assert!(!long_mixed(&h));
+        }
+    }
+
+    /// A word of any length yields at most the cap's tokens, and the
+    /// buffer holding them stays within twice that.
+    #[test]
+    fn a_long_word_stays_within_the_cap() {
+        for word in [
+            "a1".repeat(MAX_TOKENS),
+            "b2c".repeat(MAX_TOKENS / 2),
+            "d".repeat(1 << 21),
+        ] {
+            let t = toks(&word);
+            assert!(t.len() <= MAX_TOKENS, "{}", t.len());
+            assert!(t.capacity() <= 2 * MAX_TOKENS + 2, "{}", t.capacity());
+        }
+        // In a metered read, a word that can't fit the budget is over
+        // before it's planned.
+        let word = "a1".repeat(crate::core::BUDGET as usize / 4);
+        let (mut out, mut ends, mut apart) = (Vec::new(), Vec::new(), Vec::new());
+        let read = read_whole(
+            &word,
+            std::iter::empty::<&[String]>(),
+            &mut out,
+            &mut ends,
+            &mut apart,
+        );
+        assert!(read.work.is_none());
+        assert!(out.capacity() <= 2 * MAX_TOKENS + 2, "{}", out.capacity());
+    }
+
+    #[test]
+    fn long_mixed_finds_long_words_with_digits_or_signs() {
+        assert!(!long_mixed("Some.Movie.2024.1080p.x264-GRP"));
+        assert!(!long_mixed(&"a".repeat(80)));
+        assert!(!long_mixed(&format!("{}.mkv", "ab12".repeat(8))));
+        assert!(long_mixed(&format!("{}.mkv", "ab12".repeat(9))));
+        assert!(long_mixed(&format!(
+            "{}@{}",
+            "a".repeat(20),
+            "b".repeat(20)
+        )));
+        // Characters that aren't ASCII may join a word or read as a digit.
+        assert!(long_mixed(&format!(
+            "{}\u{200b}{}",
+            "a".repeat(20),
+            "b".repeat(20)
+        )));
     }
 
     fn has(text: &str, word: &str, pos: u32) -> bool {

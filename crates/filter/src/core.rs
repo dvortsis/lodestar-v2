@@ -582,8 +582,9 @@ pub const BUDGET: u64 = 9_000_000;
 /// so the store re-judges every torrent judged by an older one (§20.5).
 /// 1 is every core before X-filter01-fix (#843): the released one, which
 /// read text one way, and the later one, which read it both ways. A store
-/// that records none was judged by one of them.
-pub const CORE_VERSION: i64 = 2;
+/// that records none was judged by one of them. 3 reads every word at
+/// letter/digit boundaries ([`normalize::long_mixed`]).
+pub const CORE_VERSION: i64 = 3;
 
 /// Version 1 of the core's limits (detail held, docs/security/v1 §5).
 const V1_TOKENS: usize = 128;
@@ -616,14 +617,15 @@ pub fn read_whole_by_v1(item: &Item) -> bool {
 
 /// Whether a core re-judge reads stored torrent `item` first (§20.5):
 /// version 1 didn't read it whole, or it reads differently in the earlier
-/// reading, which the released core used alone. Every other stored
+/// reading, which the released core used alone; or it has a long word
+/// that may read in parts ([`normalize::long_mixed`]). Every other stored
 /// torrent is judged again after these.
 pub fn rejudge_first(item: &Item) -> bool {
     let paths: Vec<String> = item.files.iter().map(|f| f.path.join("/")).collect();
+    let texts = || std::iter::once(item.name).chain(paths.iter().map(String::as_str));
     !read_whole_by_v1(item)
-        || crate::normalize::splits(
-            std::iter::once(item.name).chain(paths.iter().map(String::as_str)),
-        )
+        || crate::normalize::splits(texts())
+        || texts().any(normalize::long_mixed)
 }
 
 /// The most files a torrent within the budget can have: each costs some

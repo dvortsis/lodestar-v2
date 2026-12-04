@@ -1470,6 +1470,38 @@ mod tests {
         );
     }
 
+    /// X-regex-permit: a regex verify that gets no permit stops, and
+    /// export refuses the lease as it does one out of time (Torznab's
+    /// `q` can't carry a pattern, and shares the refusal).
+    #[test]
+    fn a_regex_with_no_permit_is_refused_whole() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = corpus(dir.path());
+        let index = SearchIndex::in_memory().unwrap();
+        let mut w = index.writer(15 << 20).unwrap();
+        w.catch_up(&mut store, 100).unwrap();
+        w.commit().unwrap();
+        drop(w);
+        let index = std::sync::Arc::new(index.with_regex_permits(0));
+        let e = crate::export::query_lease(
+            index.clone(),
+            &q("/movie/"),
+            lodestar_search::Sort::Relevance,
+            &CancelToken::new(),
+        )
+        .err()
+        .unwrap();
+        assert_eq!(e.code(), "regex_stopped");
+        // Plain words still export.
+        let plain = crate::export::query_lease(
+            index,
+            &q("movie"),
+            lodestar_search::Sort::Relevance,
+            &CancelToken::new(),
+        );
+        assert_eq!(plain.unwrap().total().value, 3);
+    }
+
     // The endpoints.
 
     struct Http {

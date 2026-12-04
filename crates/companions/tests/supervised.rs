@@ -12,7 +12,7 @@ use lodestar_companions::adapter::{
     AdapterError, BoxFuture, GuardedHttp, ProbeRequest, ProbeResponse, Target,
 };
 use lodestar_companions::adapter::{Limits as ProbeLimits, RequestPath};
-use lodestar_companions::configure::Socks5Proxy;
+use lodestar_companions::configure::{InterfaceName, Socks5Proxy};
 use lodestar_companions::detect::CompanionHttp;
 use lodestar_companions::inputs::{CompanionId, PortNumber};
 use lodestar_companions::manager::{Launch, Prelaunch, Routes, Run, Supervised, launch_env};
@@ -65,6 +65,7 @@ impl World {
         let route = kind.map(|kind| Prelaunch {
             route: Route { kind, state: rx },
             proxy: (kind == RouteKind::Socks5).then(proxy),
+            interface: None,
         });
         World {
             data: tempfile::tempdir().unwrap(),
@@ -224,6 +225,7 @@ fn the_launch_environment_carries_the_route() {
             state: rx.clone(),
         },
         proxy,
+        interface: None,
     };
     let env = |p: &Prelaunch| {
         launch_env(p).map(|e| {
@@ -367,4 +369,99 @@ async fn a_companion_not_running_gets_no_credentialed_request() {
         .await
         .unwrap();
     assert_eq!(got.status(), 200);
+}
+
+/// X-vpn-companions: qBittorrent on the crawl interface's route. Its
+/// `qBittorrent.conf` names the interface before anything starts, and it's
+/// held (never spawned) while the interface's state is unchecked or down.
+#[tokio::test]
+async fn an_interface_route_binds_qbittorrent_first_and_holds_it_until_up() {
+    for first in [
+        RouteState::Unchecked,
+        RouteState::Down(DownReason::InterfaceMissing),
+        RouteState::Down(DownReason::InterfaceDown),
+    ] {
+        let w = World::new(Some(RouteKind::Interface));
+        w.state.send_replace(first);
+        if let Some(p) = w.routes.0.lock().unwrap().as_mut() {
+            p.interface = Some(InterfaceName::parse("wg0").unwrap());
+        }
+        let s = w.supervised().await;
+        let l = w.launch("qbittorrent", 8080);
+        let id = l.id.clone();
+        s.start(l).await.unwrap();
+        let conf = w
+            .data
+            .path()
+            .join("companions/qbittorrent/home/qBittorrent/config/qBittorrent.conf");
+        let text = std::fs::read_to_string(&conf).expect("no qBittorrent.conf before the start");
+        for line in [
+            "[BitTorrent]",
+            "Session\\Interface=wg0",
+            "Session\\InterfaceName=wg0",
+            "Session\\InterfaceAddress=",
+        ] {
+            assert!(text.lines().any(|l| l == line), "{first:?}: {line}: {text}");
+        }
+        let status = s.status(&id).expect("not supervised");
+        {
+            let st = status.borrow();
+            assert_eq!(st.state, State::Held, "{first:?}");
+            // Held, so never spawned: no run of its process, no pid.
+            assert_eq!((st.run, st.up, st.pid), (0, false, None), "{first:?}");
+        }
+        // An interface route puts nothing in the launch environment.
+        assert_eq!(s.launched_env(&id), Some(Vec::new()));
+        s.stop(&id).await;
+    }
+}
+
+/// X-vpn-companions: Prowlarr can't bind an interface, so on the crawl
+/// interface's route it never starts, and nothing is written for it.
+#[tokio::test]
+async fn a_companion_that_cant_bind_is_refused_the_interface_route() {
+    let w = World::new(Some(RouteKind::Interface));
+    if let Some(p) = w.routes.0.lock().unwrap().as_mut() {
+        p.interface = Some(InterfaceName::parse("wg0").unwrap());
+    }
+    let s = w.supervised().await;
+    let l = w.launch("prowlarr", 9696);
+    let id = l.id.clone();
+    assert_eq!(s.start(l).await, Err("cant_follow_route"));
+    assert!(s.status(&id).is_none());
+    assert!(!w.data.path().join("companions/prowlarr/home").exists());
+}
+
+/// An interface route with no interface named can't be launched on: it
+/// isn't started at all, never unbound.
+#[tokio::test]
+async fn an_interface_route_without_its_name_is_refused() {
+    let w = World::new(Some(RouteKind::Interface));
+    let s = w.supervised().await;
+    let l = w.launch("qbittorrent", 8080);
+    let id = l.id.clone();
+    assert_eq!(s.start(l).await, Err("route_not_expressible"));
+    assert!(s.status(&id).is_none());
+}
+
+/// A conf the interface can't be written into (here an unclean exit's
+/// leftover `qBittorrent_new.conf`, which qBittorrent would load instead)
+/// refuses the start: never unbound.
+#[tokio::test]
+async fn a_conf_that_cant_name_the_interface_refuses_the_start() {
+    let w = World::new(Some(RouteKind::Interface));
+    if let Some(p) = w.routes.0.lock().unwrap().as_mut() {
+        p.interface = Some(InterfaceName::parse("wg0").unwrap());
+    }
+    let dir = w
+        .data
+        .path()
+        .join("companions/qbittorrent/home/qBittorrent/config");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("qBittorrent_new.conf"), "[Preferences]\n").unwrap();
+    let s = w.supervised().await;
+    let l = w.launch("qbittorrent", 8080);
+    let id = l.id.clone();
+    assert_eq!(s.start(l).await, Err("interface_not_written"));
+    assert!(s.status(&id).is_none());
 }

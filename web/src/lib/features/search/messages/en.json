@@ -199,6 +199,7 @@
 	"search_recover_gives": "Removing {clause} gives {count}",
 	"search_state_rebuilding": "The index is being rebuilt: {done} of {total} torrents. Search uses the current index until it's done.",
 	"search_state_unavailable": "Until then these fields match nothing: {fields}.",
+	"search_state_loading": "Search is still loading: {count} of {total} torrents searchable.",
 	"search_state_cold_title": "The index is still growing",
 	"search_state_growing": "Index still growing: {count} searchable.",
 	"search_state_growing_rate": "Index still growing: {count} searchable, +{rate}.",
