@@ -3,7 +3,7 @@
 Runner brief, 2026-12-04. Opus, core work: the metadata pipeline, settings and a network client. Part B of X-sec-cr-wire; part A (#1277) changed the parser crates and the scrape client only. WIRE-01 is not held; the rest of part B's detail is, and the runner sends it by message.
 
 - **Branch:** `slice/X-sec-cr-wire-b` from current main, after #1277 and X-adultctx-fix (#1281) merge (X-adultctx-fix owns `crates/pipeline/src/**` until then). **PR title:** `X-sec-cr-wire-b: WIRE-01 fix and the wire parsers' wiring (important, wire parsers; detail held)`.
-- **Owns:** `crates/pipeline/src/**`, `crates/lodestar/src/**` (not `crates/lodestar/src/update/**` or `cli/rollback.rs`, which X-crfix-update holds), `crates/tracker-scrape/**`, `docs/decisions/*-X-sec-cr-wire-b.md`. Anything outside goes to the runner first.
+- **Owns:** `crates/pipeline/src/**`, `crates/lodestar/src/**` (not `crates/lodestar/src/update/**` or `cli/rollback.rs`, which X-crfix-update holds, nor `companions.rs`, `companion_wiring.rs` or `cli/companion.rs`, which X-crfix-companions holds), `crates/tracker-scrape/**`, `docs/decisions/*-X-sec-cr-wire-b.md`. Anything outside goes to the runner first.
 - **Spec:** part A's decisions file (`docs/decisions/2026-12-04-X-sec-cr-wire.md`), `docs/architecture.md` §3 (budgets) and line 138 ("anything larger is recorded as oversize"), `docs/security/v1/README.md` §3 and §5, `runner/standards.md`.
 
 ## Scope
