@@ -1938,7 +1938,9 @@ export default [
 	// X-shell-home (runner r14): measured 2.704 KB (the chunk, with the modules only it reaches), rounded up to 0.01 KB. The home loads on the results path too (the page's Promise.all), so every entry that loads after the results counts it as already loaded.
 	// runner §2.26 (X-hidden-count): 2.71 → 2.72 KB, measured 2,717 B: "Search {count} searchable
 	// torrents" (en, zh).
-	entry('Search home (lazy)', homeLazy, '2.72 KB'),
+	// X-shell-home-help-link (runner, step 0 on #1225): 2.72 → 2.85 KB, measured 2,849 B: the
+	// "New here? Help explains each screen." link (en, zh).
+	entry('Search home (lazy)', homeLazy, '2.85 KB'),
 	entry('Search results key commands (on demand)', resultsKeysLazy, '3.4 KB'),
 	// Over the 15 KB target (§10.1; runner, 2026-10-24: 16.8 KB). The self-review added Release year,
 	// the unavailable and stale-lease states, the staged-count announcement and day-snapped brushes.

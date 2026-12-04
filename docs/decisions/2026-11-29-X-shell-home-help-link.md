@@ -10,17 +10,20 @@ Slice session, 2026-11-29Z, in a Duet build slot. Source: X-help's follow-up (`d
 
 ## Size
 
-Measured with `npm run size:ci` on `origin/main` 692481bf, gzipped, before → after:
+Measured with `npm run size:ci` after bringing in `origin/main` (with #1221 and #1254 merged), gzipped, before → after:
 
 | Entry                     | Before | After  | Change |
 | ------------------------- | ------ | ------ | ------ |
-| Search route JS (initial) | 45,048 | 45,048 | 0      |
+| Search route JS (initial) | 45,052 | 45,052 | 0      |
 | Search home (lazy)        | 2,717  | 2,849  | +132   |
+
+The "Search home (lazy)" limit goes from 2.72 to 2.85 KB (runner, step 0 on #1225), 1 B above the measure.
 
 The shorter wording was chosen for size: the first draft ("New to Lodestar? Help explains each screen and the words it uses.") measured +155 B, since the chunk carries both the en and the zh text; the shorter one +125 B, and the `target` class 7 B more.
 
 ## Files beyond the brief's owns (runner, step 0 on #1225)
 
+- `web/.size-limit.mjs`: the "Search home (lazy)" entry only.
 - `web/e2e/search-results.routes.test.ts`: the home's link count is scoped to the examples list, so the Help link and later home links don't break it.
 - `web/e2e/shell-home.routes.test.ts`: one case, the home shows the Help link and it opens `/help`.
 - The `/search` smoke and theme baselines, regenerated in CI with the `web/e2e/.update-snapshots` marker; only the ones that changed are kept.
