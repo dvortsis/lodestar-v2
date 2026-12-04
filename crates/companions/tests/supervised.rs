@@ -443,3 +443,25 @@ async fn an_interface_route_without_its_name_is_refused() {
     assert_eq!(s.start(l).await, Err("route_not_expressible"));
     assert!(s.status(&id).is_none());
 }
+
+/// A conf the interface can't be written into (here an unclean exit's
+/// leftover `qBittorrent_new.conf`, which qBittorrent would load instead)
+/// refuses the start: never unbound.
+#[tokio::test]
+async fn a_conf_that_cant_name_the_interface_refuses_the_start() {
+    let w = World::new(Some(RouteKind::Interface));
+    if let Some(p) = w.routes.0.lock().unwrap().as_mut() {
+        p.interface = Some(InterfaceName::parse("wg0").unwrap());
+    }
+    let dir = w
+        .data
+        .path()
+        .join("companions/qbittorrent/home/qBittorrent/config");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("qBittorrent_new.conf"), "[Preferences]\n").unwrap();
+    let s = w.supervised().await;
+    let l = w.launch("qbittorrent", 8080);
+    let id = l.id.clone();
+    assert_eq!(s.start(l).await, Err("interface_not_written"));
+    assert!(s.status(&id).is_none());
+}

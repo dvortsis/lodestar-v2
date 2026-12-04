@@ -2321,6 +2321,11 @@ pub struct Prelaunch {
     pub interface: Option<configure::InterfaceName>,
 }
 
+/// Why a companion on an interface route wasn't started: its own config
+/// couldn't be made to name the interface (a full disk, an unclean exit's
+/// leftover file, a malformed file). It's never started unbound.
+pub const INTERFACE_NOT_WRITTEN: &str = "interface_not_written";
+
 /// Writes the interface route into the companion's own config file
 /// (X-vpn-companions): qBittorrent's `Session\Interface`. A companion with
 /// no such setting can't follow an interface route; the gate refuses it
@@ -2335,9 +2340,9 @@ pub fn bind_interface(
     }
     let home = crate::supervise::process::home_dir(data, id);
     let prof = profile(id, &home, 0).ok_or("route_not_expressible")?;
-    let dir = config_dir(&home, prof.config.0).map_err(|_| "route_not_expressible")?;
+    let dir = config_dir(&home, prof.config.0).map_err(|_| INTERFACE_NOT_WRITTEN)?;
     config_files::write_qbittorrent_interface(&dir.join(prof.config.1), interface)
-        .map_err(|_| "route_not_expressible")
+        .map_err(|_| INTERFACE_NOT_WRITTEN)
 }
 
 /// The proxy variables every HTTP stack a companion uses reads at start
@@ -2638,7 +2643,7 @@ impl Run for Supervised {
                 let (data, id, iface) = (self.data.clone(), l.id.clone(), iface.clone());
                 tokio::task::spawn_blocking(move || bind_interface(&data, &id, &iface))
                     .await
-                    .map_err(|_| "route_not_expressible")??;
+                    .map_err(|_| INTERFACE_NOT_WRITTEN)??;
             }
             // Only a .NET that parses `socks5://` reads the variables:
             // an older one ignores them and goes direct.
