@@ -1,0 +1,111 @@
+//! The payload signature the floor keeps for CS-8a (§20.5.1, §20.5.2): a
+//! hash of a torrent's content file sizes, the same under any name. A
+//! quarantine hold keeps its torrent's signature until its name is
+//! purged, and reporting or confirming a torrent adds it to `cs_sigs`.
+//!
+//! Only a **specific** payload gets one, as CS-8a judges: one that an
+//! unrelated torrent can't share. Anything else could never match, and
+//! adding it would put the core re-judge due for nothing.
+//!
+//! The rule is a copy of `lodestar_filter::payload::payload_sig`'s
+//! (`crates/filter/src/payload.rs`), which can't be called from here (the
+//! filter depends on the store). `crates/pipeline/tests/floor_sig_pin.rs`
+//! holds the two equal, so a change to either copy fails it.
+
+use lodestar_metainfo::File;
+use rusqlite::Connection;
+
+use crate::compress::BlobCodec;
+use crate::{Error, FilesBound, Result};
+
+/// A payload at least this large is specific (the filter's
+/// `SPECIFIC_BYTES`).
+const SPECIFIC_BYTES: u64 = 50 << 20;
+/// Or it has at least this many files of distinctive size (the filter's
+/// `SPECIFIC_FILES`).
+const SPECIFIC_FILES: usize = 2;
+/// A size is distinctive if it's at least this and not a multiple of it.
+const DISTINCTIVE: u64 = 64 << 10;
+
+/// The biggest stored file list read for a signature: metainfo's own
+/// limits, which every stored list is already within.
+const BOUND: FilesBound = FilesBound {
+    files: 1 << 20,
+    path_bytes: 32 << 20,
+    segments: 2_000_000,
+    raw_bytes: 64 << 20,
+};
+
+/// CS-8a's key for a payload whose content files (padding left out) have
+/// these sizes, in any order: `None` when there are none or the payload
+/// isn't specific.
+pub fn specific_sig(sizes: Vec<u64>) -> Option<u64> {
+    let total: u64 = sizes.iter().fold(0u64, |a, &s| a.saturating_add(s));
+    let distinctive = sizes
+        .iter()
+        .filter(|&&s| s >= DISTINCTIVE && s % DISTINCTIVE != 0)
+        .count();
+    if total < SPECIFIC_BYTES && distinctive < SPECIFIC_FILES {
+        return None;
+    }
+    lodestar_classify::payload::payload_sig_of_sizes(sizes)
+}
+
+/// [`specific_sig`] of a file list.
+pub fn of_files(files: &[File]) -> Option<u64> {
+    specific_sig(
+        files
+            .iter()
+            .filter(|f| !f.is_padding())
+            .map(|f| f.size)
+            .collect(),
+    )
+}
+
+/// [`specific_sig`] of stored torrent `id`'s file list. `None` when it has
+/// none, or one that won't read: the torrent is still held, only without
+/// a signature. A database error is returned.
+pub(crate) fn of_stored(conn: &Connection, codec: &BlobCodec, id: i64) -> Result<Option<u64>> {
+    match crate::filter::files_bounded_in(conn, codec, id, &BOUND) {
+        Ok(tree) => Ok(tree.and_then(|t| of_files(&t.files))),
+        Err(Error::Sqlite(e)) => Err(Error::Sqlite(e)),
+        Err(_) => Ok(None),
+    }
+}
+
+/// Whether `conn`'s quarantine has the signature column (V20): a
+/// rollback's copy may be older.
+pub(crate) fn has_column(conn: &Connection) -> rusqlite::Result<bool> {
+    conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM pragma_table_info('quarantine') WHERE name = 'sig')",
+        [],
+        |r| r.get(0),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_specific_payload_has_a_signature() {
+        // Small, block-aligned or single-file: not specific.
+        assert_eq!(specific_sig(vec![]), None);
+        assert_eq!(specific_sig(vec![1, 2, 3]), None);
+        assert_eq!(specific_sig(vec![DISTINCTIVE * 3, DISTINCTIVE]), None);
+        assert_eq!(specific_sig(vec![DISTINCTIVE + 1]), None);
+        assert_eq!(specific_sig(vec![SPECIFIC_BYTES - 1]), None);
+        // Large enough, or two distinctive sizes: specific, in any order.
+        let big = specific_sig(vec![SPECIFIC_BYTES]);
+        assert!(big.is_some());
+        let two = specific_sig(vec![DISTINCTIVE + 1, DISTINCTIVE + 7]);
+        assert_eq!(two, specific_sig(vec![DISTINCTIVE + 7, DISTINCTIVE + 1]));
+        assert_eq!(
+            two,
+            lodestar_classify::payload::payload_sig_of_sizes(vec![
+                DISTINCTIVE + 1,
+                DISTINCTIVE + 7
+            ])
+        );
+    }
+}

@@ -30,7 +30,28 @@ pub(crate) const MIGRATIONS: &[(i64, &str)] = &[
     (17, V17),
     (18, V18),
     (19, V19),
+    (20, V20),
 ];
+
+/// X-filter02-fix (`docs/decisions/2026-12-04-X-filter02-fix.md`): a
+/// quarantine row keeps its torrent's payload signature (`sig`, CS-8a's
+/// key; a hash of file sizes, no names) until its name is purged, so
+/// confirming it can add the signature to the floor (§20.5.2).
+/// `cs_sig_hashes` records which CS-1 entry each CS-8 signature came
+/// from: removing the entry removes a signature no other entry still
+/// gives. Holds written before this have no `sig`, and signatures stored
+/// before it have no entry, so nothing removes them with one. Additive
+/// only: an older build refuses the newer store (its schema version is
+/// too new) rather than ignore the column and table.
+const V20: &str = "
+ALTER TABLE quarantine ADD COLUMN sig INTEGER;
+CREATE TABLE cs_sig_hashes (
+    hash BLOB NOT NULL CHECK (length(hash) = 20),
+    sig  INTEGER NOT NULL,
+    PRIMARY KEY (hash, sig)
+) STRICT, WITHOUT ROWID;
+CREATE INDEX cs_sig_hashes_sig ON cs_sig_hashes (sig);
+";
 
 /// X-filter03-fix-c (`docs/decisions/2026-11-29-X-filter03-fix-c.md`):
 /// `swarm_pairs` records which v1 hash and (truncated) v2 hash an info
@@ -1901,12 +1922,12 @@ mod tests {
 
     /// Older builds opening this build's store refuse it as newer and
     /// change nothing: no migration, no snapshot, the file as it was. The
-    /// v0.5.1 code path (migrations through V12) and V13–V18 builds all
-    /// refuse a V19 store, and so do their read-only connections.
+    /// v0.5.1 code path (migrations through V12) and V13–V19 builds all
+    /// refuse a V20 store, and so do their read-only connections.
     #[test]
     fn older_builds_refuse_a_newer_store_untouched() {
         let latest = latest_schema_version();
-        assert_eq!(latest, 19);
+        assert_eq!(latest, 20);
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("lodestar.db");
         drop(crate::Store::open(&path, crate::StoreConfig::default()).unwrap());
@@ -1920,7 +1941,7 @@ mod tests {
         };
         let (files, bytes) = (listing(), std::fs::read(&path).unwrap());
 
-        for older in [12, 13, 14, 15, 16, 17, 18] {
+        for older in [12, 13, 14, 15, 16, 17, 18, 19] {
             let mut conn = Connection::open(&path).unwrap();
             configure(&conn, 0).unwrap();
             let err =
@@ -2357,7 +2378,7 @@ mod tests {
         };
 
         // Up.
-        migrate_with(&mut conn, Some(&path), MIGRATIONS).unwrap();
+        migrate_with(&mut conn, Some(&path), &MIGRATIONS[..19]).unwrap();
         assert_eq!(version(&conn), 19);
         let snapshot = dir.path().join("lodestar.pre-v19.db");
         assert!(snapshot.exists(), "pre-V19 snapshot");
@@ -2375,10 +2396,10 @@ mod tests {
         assert_eq!(paired, [1], "only the hybrid fetched and verified here");
         assert_eq!(count(&conn, "floor_lists_delta"), 0);
         let mut fresh = Connection::open_in_memory().unwrap();
-        migrate_with(&mut fresh, None, MIGRATIONS).unwrap();
+        migrate_with(&mut fresh, None, &MIGRATIONS[..19]).unwrap();
         assert_eq!(schema_of(&fresh), schema_of(&conn));
         // Once only.
-        migrate_with(&mut conn, Some(&path), MIGRATIONS).unwrap();
+        migrate_with(&mut conn, Some(&path), &MIGRATIONS[..19]).unwrap();
         assert!(!dir.path().join("lodestar.pre-v19.1.db").exists());
         drop(conn);
 
@@ -2409,11 +2430,90 @@ mod tests {
         drop(crate::Store::open(&path, crate::StoreConfig::default()).unwrap());
         let conn = Connection::open(&path).unwrap();
 
-        // Up again: on that open.
-        assert_eq!(version(&conn), 19);
+        // Up again: on that open, to this build's latest.
+        assert_eq!(version(&conn), MIGRATIONS.last().unwrap().0);
         assert!(dir.path().join("lodestar.pre-v19.1.db").exists());
         assert_eq!(count(&conn, "torrents"), 49);
         assert_eq!(count(&conn, "swarm_pairs"), 1);
+    }
+
+    #[test]
+    fn v20_upgrades_a_v19_store_and_comes_back_after_a_rollback() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("lodestar.db");
+        let mut conn = Connection::open(&path).unwrap();
+        configure(&conn, 0).unwrap();
+        migrate_with(&mut conn, Some(&path), &MIGRATIONS[..19]).unwrap();
+        fill_torrents(&conn, 20);
+        conn.execute_batch(
+            "INSERT INTO quarantine (hash, rule, sealed, at, expires_at)
+                 VALUES (zeroblob(20), 'CS-2a', x'01', 1, 99);
+             INSERT INTO cs_hashes (hash, origin, added_at) VALUES (randomblob(20), 0, 1);
+             INSERT INTO cs_sigs (sig, added_at) VALUES (7, 1);",
+        )
+        .unwrap();
+        let count = |conn: &Connection, sql: &str| -> i64 {
+            conn.query_row(sql, [], |r| r.get(0)).unwrap()
+        };
+
+        // Up: every row kept; a hold from before has no signature, and a
+        // signature from before no CS-1 entry.
+        migrate_with(&mut conn, Some(&path), MIGRATIONS).unwrap();
+        assert_eq!(version(&conn), 20);
+        let snapshot = dir.path().join("lodestar.pre-v20.db");
+        assert!(snapshot.exists(), "pre-V20 snapshot");
+        assert_eq!(count(&conn, "SELECT count(*) FROM torrents"), 20);
+        assert_eq!(
+            count(
+                &conn,
+                "SELECT count(*) FROM quarantine WHERE sig IS NULL AND sealed = x'01'"
+            ),
+            1
+        );
+        assert_eq!(count(&conn, "SELECT count(*) FROM cs_sigs"), 1);
+        assert_eq!(count(&conn, "SELECT count(*) FROM cs_sig_hashes"), 0);
+        let mut fresh = Connection::open_in_memory().unwrap();
+        migrate_with(&mut fresh, None, MIGRATIONS).unwrap();
+        assert_eq!(schema_of(&fresh), schema_of(&conn));
+        migrate_with(&mut conn, Some(&path), MIGRATIONS).unwrap();
+        assert!(!dir.path().join("lodestar.pre-v20.1.db").exists());
+        drop(conn);
+
+        // Down: the snapshot replaces the store, and a V19 build runs on it.
+        for side in ["lodestar.db-wal", "lodestar.db-shm"] {
+            let _ = std::fs::remove_file(dir.path().join(side));
+        }
+        std::fs::copy(&snapshot, &path).unwrap();
+        let mut conn = Connection::open(&path).unwrap();
+        configure(&conn, 0).unwrap();
+        migrate_with(&mut conn, Some(&path), &MIGRATIONS[..19]).unwrap();
+        assert_eq!(version(&conn), 19);
+        assert_eq!(
+            count(
+                &conn,
+                "SELECT count(*) FROM sqlite_schema WHERE name LIKE 'cs_sig_hashes%'"
+            ),
+            0,
+            "no V20 object in a V19 store"
+        );
+        conn.execute(
+            "INSERT INTO quarantine (hash, rule, sealed, at, expires_at)
+                 VALUES (randomblob(20), 'CS-3a', NULL, 2, 99)",
+            [],
+        )
+        .unwrap();
+        drop(conn);
+        // The V19 snapshot opens as a store of this build too.
+        drop(crate::Store::open(&path, crate::StoreConfig::default()).unwrap());
+        let conn = Connection::open(&path).unwrap();
+
+        // Up again: on that open.
+        assert_eq!(version(&conn), 20);
+        assert!(dir.path().join("lodestar.pre-v20.1.db").exists());
+        assert_eq!(
+            count(&conn, "SELECT count(*) FROM quarantine WHERE sig IS NULL"),
+            2
+        );
     }
 
     /// V17's cost (WK-12) on V16 stores of 1M and 2M torrents with file

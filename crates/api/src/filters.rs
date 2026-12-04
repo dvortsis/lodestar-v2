@@ -2479,26 +2479,35 @@ impl FiltersApi {
             Change::ReportAbuse { hashes } => {
                 let hs: Vec<[u8; 20]> =
                     hashes.iter().map(|h| hex20(h)).collect::<ApiResult<_>>()?;
-                // In the floor and gone from the store in one transaction;
-                // the indexer drops the documents on its next catch-up.
-                let deleted = store
-                    .floor_hashes(&hs, Origin::Reported.code(), now)
+                // In the floor, with the payload signature of what's
+                // stored under them (CS-8a), and gone from the store in one
+                // transaction; the indexer drops the documents on its next
+                // catch-up.
+                let floored = store
+                    .report_cs_hashes(&hs, Origin::Reported.code(), now)
                     .map_err(internal)?;
-                // Refused from now on.
+                // Refused from now on, and so are its renamed reposts.
                 self.engine.update(|c| {
                     for h in &hs {
                         c.cs.add_hash(*h, Origin::Reported);
                     }
+                    for s in &floored.sigs {
+                        c.cs.add_sig(*s);
+                    }
                 });
-                out.deleted = Some(deleted.len());
+                out.deleted = Some(floored.deleted.len());
             }
             Change::RemoveCs1 { hashes } => {
                 let hs: Vec<[u8; 20]> =
                     hashes.iter().map(|h| hex20(h)).collect::<ApiResult<_>>()?;
-                let n = store.remove_cs_hashes(&hs).map_err(internal)?;
+                // The signatures no remaining entry gives go with them.
+                let (n, sigs) = store.remove_cs(&hs).map_err(internal)?;
                 self.engine.update(|c| {
                     for h in &hs {
                         c.cs.remove_hash(h);
+                    }
+                    for s in &sigs {
+                        c.cs.remove_sig(*s);
                     }
                 });
                 self.release_many(store, &hs)?;
@@ -2564,15 +2573,21 @@ impl FiltersApi {
                 if !held {
                     return Err(gone());
                 }
-                // In the floor, its quarantine row and sealed name gone,
-                // and every stored torrent under it deleted (a quarantined
+                // In the floor with the payload signature its hold kept
+                // (CS-8a), its quarantine row and sealed name gone, and
+                // every stored torrent under it deleted (a quarantined
                 // torrent isn't stored, but another of its swarm hashes may
                 // have been), in one transaction.
-                let deleted = store
-                    .confirm_cs_hash(&h, Origin::Confirmed.code(), now)
+                let floored = store
+                    .confirm_cs(&h, Origin::Confirmed.code(), now)
                     .map_err(internal)?;
-                self.engine.update(|c| c.cs.add_hash(h, Origin::Confirmed));
-                out.deleted = Some(deleted.len());
+                self.engine.update(|c| {
+                    c.cs.add_hash(h, Origin::Confirmed);
+                    for s in &floored.sigs {
+                        c.cs.add_sig(*s);
+                    }
+                });
+                out.deleted = Some(floored.deleted.len());
             }
             Change::RevealName { hash } => {
                 let h = hex20(hash)?;

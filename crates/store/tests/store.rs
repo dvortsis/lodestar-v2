@@ -424,6 +424,7 @@ fn counters_add_up_inside_writes() {
             prepared_by: &[],
             class_gen: None,
             lists_epoch: None,
+            hold_sigs: &[],
         })
         .unwrap();
     // A counters-only transaction (nothing to ingest).

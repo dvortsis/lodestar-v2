@@ -314,7 +314,7 @@ pub(crate) struct Plan {
 impl Plan {
     /// The newest schema version this table knows. A new migration must
     /// say here what its schema means for the purge.
-    pub(crate) const KNOWN_THROUGH: i64 = 19;
+    pub(crate) const KNOWN_THROUGH: i64 = 20;
 
     /// Per schema version (see the PR's table and `docs/decisions`):
     ///
@@ -418,6 +418,10 @@ impl Plan {
             // `floor_lists_delta`, hashes only: a hash deleted from the
             // store is journalled as any other, and a snapshot loses what's
             // under a held hash's partner as under the hash.
+            // V20 (X-filter02-fix) adds a quarantine row's payload
+            // signature, which the purge clears with its sealed name, and
+            // `cs_sig_hashes`, hashes and signatures of the floor's own
+            // entries, which nothing purges (as `cs_hashes`).
             15..=Self::KNOWN_THROUGH => Some(Plan {
                 torrents: true,
                 filter: true,
@@ -1628,13 +1632,16 @@ fn purge_one(
         }
         let mut quarantine = 0;
         if plan.filter {
+            let sig_column = crate::hold_sig::has_column(&tx)?;
             for h in &unsealed {
                 // A kept hold never expires, so it's cleared here whatever
                 // its expiry: the purge below leaves it.
+                // The signature goes with the name (V20).
                 quarantine += tx.execute(
                     &format!(
-                        "UPDATE quarantine SET sealed = NULL
+                        "UPDATE quarantine SET sealed = NULL{}
                          WHERE hash = ?1 AND (expires_at > ?2 OR {})",
+                        if sig_column { ", sig = NULL" } else { "" },
                         crate::filter::kept_hold_sql("rule")
                     ),
                     params![h, now],
@@ -2048,21 +2055,49 @@ fn carry_holds(tx: &Connection, live: &Connection) -> rusqlite::Result<()> {
         hold_rank("excluded.rule"),
         hold_rank("quarantine.rule"),
     ))?;
-    let mut stmt = live.prepare("SELECT hash, rule, sealed, at, expires_at FROM quarantine")?;
+    // A hold's payload signature comes with it (V20, both stores): the
+    // row the carry keeps takes the store's when it brings one.
+    let sigs = crate::hold_sig::has_column(tx)? && crate::hold_sig::has_column(live)?;
+    let mut put_sig = if sigs {
+        Some(
+            tx.prepare("UPDATE quarantine SET sig = ?2 WHERE hash = ?1 AND at = ?3 AND rule = ?4")?,
+        )
+    } else {
+        None
+    };
+    let mut stmt = live.prepare(if sigs {
+        "SELECT hash, rule, sealed, at, expires_at, sig FROM quarantine"
+    } else {
+        "SELECT hash, rule, sealed, at, expires_at, NULL FROM quarantine"
+    })?;
     let mut rows = stmt.query([])?;
     while let Some(r) = rows.next()? {
         let (hash, rule, sealed, at, expires_at): (Vec<u8>, String, Option<Vec<u8>>, i64, i64) =
             (r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?);
+        let sig: Option<i64> = r.get(5)?;
         add.execute(params![
             floor[0], floor[1], floor[2], ADULT_HOLD, hash, rule, sealed, at, expires_at
         ])?;
+        if let (Some(put), Some(sig)) = (put_sig.as_mut(), sig) {
+            put.execute(params![hash, sig, at, rule])?;
+        }
     }
-    // CS-8 payload signatures (the floor's CS-8a).
+    // CS-8 payload signatures (the floor's CS-8a), and the CS-1 entries
+    // that give them where both stores record it (V20).
     let mut add = tx.prepare("INSERT OR IGNORE INTO cs_sigs (sig, added_at) VALUES (?1, ?2)")?;
     let mut stmt = live.prepare("SELECT sig, added_at FROM cs_sigs")?;
     let mut rows = stmt.query([])?;
     while let Some(r) = rows.next()? {
         add.execute(params![r.get::<_, i64>(0)?, r.get::<_, i64>(1)?])?;
+    }
+    if has_table(tx, "cs_sig_hashes")? && has_table(live, "cs_sig_hashes")? {
+        let mut add =
+            tx.prepare("INSERT OR IGNORE INTO cs_sig_hashes (hash, sig) VALUES (?1, ?2)")?;
+        let mut stmt = live.prepare("SELECT hash, sig FROM cs_sig_hashes")?;
+        let mut rows = stmt.query([])?;
+        while let Some(r) = rows.next()? {
+            add.execute(params![r.get::<_, Vec<u8>>(0)?, r.get::<_, i64>(1)?])?;
+        }
     }
     // Core switches: a rule is on unless it's listed off, so one the copy
     // has off goes back on when the store has it on (listed or not).
@@ -2736,6 +2771,66 @@ mod tests {
             ),
             [format!("h34 {floor}"), format!("h35 {floor}")]
         );
+    }
+
+    /// A rollback carries a hold's payload signature and the CS-1 entries
+    /// that give each CS-8 signature into a copy that has them (V20), and
+    /// leaves an older copy's schema as it is.
+    #[test]
+    fn a_rollback_carries_hold_signatures_into_a_copy_that_has_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut store, _db) = live(dir.path());
+        let filtered = |h: &'static [[u8; 20]]| crate::Filtered {
+            hashes: h,
+            rule: "CS-2a",
+            action: 3,
+            held: Some(crate::Held::Quarantine),
+            sealed: Some(b"sealed"),
+            evidence: &[],
+            at: T,
+            expires_at: T + 30 * DAY,
+            adult_hold: false,
+        };
+        for (h, sig) in [(&[[40; 20]], 400), (&[[41; 20]], 410)] {
+            store
+                .write(&crate::WriteBatch {
+                    filtered: &[filtered(h)],
+                    hold_sigs: &[(h[0], sig)],
+                    ..Default::default()
+                })
+                .unwrap();
+        }
+        store.confirm_cs(&[41; 20], 0, T).unwrap();
+
+        let copy = dir.path().join("sigs.tmp");
+        // The copy's own hold, whose name the store no longer keeps: its
+        // signature goes with the name.
+        fixture(&copy, Plan::KNOWN_THROUGH)
+            .execute(
+                "INSERT INTO quarantine (hash, rule, sealed, at, expires_at, sig)
+                 VALUES (zeroblob(20), 'CS-3a', x'01', ?1, ?2, 5)",
+                params![T, T + 30 * DAY],
+            )
+            .unwrap();
+        purge_for_restore(store.connection(), &copy, T + DAY).unwrap();
+        assert_eq!(
+            rows(
+                &copy,
+                "SELECT hash, sealed IS NULL, sig FROM quarantine ORDER BY hash"
+            ),
+            ["h0 1 Null", "h40 0 400"]
+        );
+        assert_eq!(rows(&copy, "SELECT sig FROM cs_sigs"), ["410"]);
+        assert_eq!(
+            rows(&copy, "SELECT hash, sig FROM cs_sig_hashes"),
+            ["h41 410"]
+        );
+
+        let old = dir.path().join("sigs-v19.tmp");
+        drop(fixture(&old, 19));
+        purge_for_restore(store.connection(), &old, T + DAY).unwrap();
+        assert_eq!(rows(&old, "SELECT hash FROM quarantine"), ["h40"]);
+        assert_eq!(rows(&old, "SELECT sig FROM cs_sigs"), ["410"]);
     }
 
     /// A rollback keeps the copy's own core marker, never the store's: the

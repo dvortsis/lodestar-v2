@@ -3041,6 +3041,19 @@ fn transaction(
             }
         })
         .collect();
+    // A quarantine keeps the payload signature of a specific payload until
+    // its name is purged: confirming the hold adds it to the floor
+    // (§20.5.2).
+    let hold_sigs: Vec<([u8; 20], u64)> = committing
+        .iter()
+        .zip(&hashes)
+        .filter(|(c, _)| held(c) == Some(Held::Quarantine))
+        .filter_map(|(c, hs)| {
+            let first = *hs.first()?;
+            let sig = lodestar_filter::payload_sig(&c.results.files).filter(|s| s.specific)?;
+            Some((first, sig.sig))
+        })
+        .collect();
     let all_prepared: Vec<PreparedTorrent<'_>> = accepted
         .iter()
         .map(|&i| {
@@ -3146,6 +3159,7 @@ fn transaction(
         cohorts,
         events,
         filtered: &filtered,
+        hold_sigs: &hold_sigs,
         class_gen,
         lists_epoch: Some(promo.lists_epoch),
         prepared_by: &rest
@@ -6137,6 +6151,79 @@ mod tests {
             sealed: None,
             publisher: None,
         }
+    }
+
+    /// A torrent quarantined at commit keeps its payload's signature in
+    /// its hold when the payload is specific, so confirming the hold can
+    /// add it to the floor; one that isn't specific keeps none.
+    #[test]
+    fn a_quarantine_keeps_a_specific_payloads_signature() {
+        let mut store = Store::open_in_memory(StoreConfig::default()).unwrap();
+        let dht = store.register_source("dht", "1", 0).unwrap();
+        let held = |mut r: Results, sizes: Option<&[u64]>| {
+            if let Some(sizes) = sizes {
+                r.files = sizes
+                    .iter()
+                    .enumerate()
+                    .map(|(i, &s)| lodestar_classify::FileInfo::new(vec![format!("f{i}.bin")], s))
+                    .collect();
+            }
+            let mut c = committing(r, dht);
+            c.verdict = Some(Decision {
+                rule: RuleRef::Core(CoreRule::Cs3a),
+                action: Action::Quarantine,
+                evidence: Vec::new(),
+            });
+            c.sealed = Some(b"sealed".to_vec());
+            c
+        };
+        let specific = held(results_named("Synthetic Large Payload"), None);
+        let small = held(
+            results_named("Synthetic Small Payload"),
+            Some(&[1_000, 2_000]),
+        );
+        let want = lodestar_filter::payload_sig(&specific.results.files).unwrap();
+        assert!(want.specific);
+        let (a, b) = (specific.results.key.0, small.results.key.0);
+        let e = engine();
+        let stats = UnverifiedStats::default();
+        let promo = Promo {
+            engine: &e,
+            lists_epoch: 0,
+            ctx: unverified::Ctx::default(),
+            stats: &stats,
+            mark: &|_: &Store, _: &[[u8; 20]]| {},
+        };
+        transaction(
+            &mut store,
+            &[specific, small],
+            &[],
+            &[],
+            &[],
+            &[],
+            &[],
+            0,
+            100,
+            100 + 86_400,
+            None,
+            &[false, false],
+            &promo,
+        )
+        .unwrap();
+        assert_eq!(store.count().unwrap(), 0);
+        let sig = |h: [u8; 20]| -> Option<i64> {
+            store
+                .connection()
+                .query_row(
+                    "SELECT sig FROM quarantine WHERE hash = ?1",
+                    [&h[..]],
+                    |r| r.get(0),
+                )
+                .unwrap()
+        };
+        assert_eq!(sig(a), Some(want.sig as i64));
+        assert_eq!(sig(b), None);
+        assert_eq!(store.confirm_cs(&a, 0, 200).unwrap().sigs, [want.sig]);
     }
 
     /// The SP-3 decision each of `cs` gets, committed one by one.
