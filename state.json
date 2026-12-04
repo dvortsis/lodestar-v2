@@ -11220,7 +11220,7 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-04T03:25Z",
+    "updated": "2026-12-04T03:09Z",
     "items": [
       {
         "slot": 1,
@@ -12406,7 +12406,7 @@
     ]
   },
   "next_pick": {
-    "note": "2026-12-04T03:25Z: slot 5 -> X-filter03-leftovers (part 1 urgent); slot 1 (after #1258) -> X-filter02-fix; then X-crfix-search02, X-crfix-settings-logging, X-sec-cr-dht by lane",
+    "note": "2026-12-04T03:09Z: slot 5 -> X-filter03-leftovers (part 1 urgent); slot 1 (after #1258) -> X-filter02-fix; then X-crfix-search02, X-crfix-settings-logging, X-sec-cr-dht by lane",
     "unheld": true
   },
   "merge_order": [],
