@@ -663,6 +663,66 @@ class RunnerReviewTest(unittest.TestCase):
         self.assertIn('"kind":"restored"', s.out.getvalue())
 
 
+class RunnerReReviewTest(unittest.TestCase):
+    """The runner's re-review of 7deebfaf."""
+
+    def test_n1_a_gap_closed_out_of_sight_is_still_recorded(self):
+        """Reads fail from T0+95 to T0+600; PIA drops the key at T0+100 and takes it back at
+        T0+450 (the reviewer's probe)."""
+        s = Sim(self)
+        original = dict(s.server.keys)
+        s.host.unreadable = (T0 + 95, T0 + 600)
+        s.run_until(T0 + 900, actions=[(T0 + 100, s.drop), (T0 + 450, lambda: s.server.keys.update(original))])
+        self.assertEqual(s.records("lost"), [])  # nothing restored on what couldn't be read
+        back, = s.records("readable")
+        self.assertGreater(back["handshake_gap_s"], tw.CLAUSE1_S)
+        self.assertTrue(back["over_clause1"])
+        self.assertGreater(back["unread_s"], 400)
+        self.assertGreater(max(h["max_handshake_age_s"] for h in s.records("hour")), tw.CLAUSE1_S)
+
+    def test_n2_watch_retries_a_passing_start_problem_with_back_off(self):
+        s = Sim(self)
+        real, n = s.pia.server_name, []
+        s.pia.server_name = lambda ip: (n.append(s.clock.t), None)[1] if len(n) < 3 else real(ip)
+        saved = {sig: signal.getsignal(sig) for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)}
+        self.addCleanup(lambda: [signal.signal(k, v) for k, v in saved.items()])
+        s.host.pending = [(T0 + 200, lambda: setattr(s.g, "running", False))]
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            self.assertEqual(tw.cmd_watch(s.args, s.host, s.pia, io.StringIO()), 0)
+        self.assertEqual(err.getvalue().count("trying again"), 3)
+        self.assertEqual([round(b - a) for a, b in zip(n, n[1:])], [10, 20])  # doubling
+        self.assertLessEqual(s.pia.token_calls, 3)  # the shared login, at most once per try that got that far
+
+    def test_n2_a_fatal_start_problem_still_exits_3(self):
+        s = Sim(self)
+        s.g.put = lambda key, body: (401, "")
+        with self.assertRaises(tw.Fail) as e:
+            tw.cmd_watch(s.args, s.host, s.pia, io.StringIO())
+        self.assertEqual((e.exception.code, e.exception.transient), (3, False))
+
+    def test_no_attempt_while_docker_inspect_fails(self):
+        s = Sim(self)
+        s.run_until(T0 + 600, actions=[(T0 + 300, lambda: (s.drop(), setattr(s.server, "blackhole", True))),
+                                       (T0 + 312, lambda: setattr(s.host, "inspect_fails", (T0 + 312, T0 + 326)))])
+        self.assertTrue(s.server.calls)
+        self.assertFalse([t for t, _ in s.server.calls if T0 + 312 < t < T0 + 326])
+
+    def test_a_bad_events_path_fails_at_launch(self):
+        s = Sim(self)
+        s.events_path.mkdir()
+        with self.assertRaisesRegex(tw.Fail, "events file"):
+            tw.cmd_drill(s.args, s.host, s.pia, io.StringIO())
+
+    def test_settle_live_matches_any_unanswered_put(self):
+        s = Sim(self)
+        a, b = ({**s.w.live, "priv": key_of(x)} for x in ("a", "b"))
+        s.w.sent, s.w.live_unsure = [a, b], True
+        s.g.peer["priv"] = a["priv"]  # gluetun took the first unanswered one
+        s.w.settle_live()
+        self.assertEqual((s.w.live["priv"], s.w.live_unsure, s.w.sent), (a["priv"], False, []))
+
+
 class CommandTest(unittest.TestCase):
     def test_drill_exit_codes_and_rollback(self):
         s = Sim(self)

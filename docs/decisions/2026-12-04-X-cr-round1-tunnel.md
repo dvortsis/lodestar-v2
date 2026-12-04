@@ -43,8 +43,8 @@ Round 1 day 1 (2026-12-01, lodestar-host) lost two arms' tunnels mid-day. PIA's 
   - The collector's egress check stays the guard if PIA's exit address ever changed.
 - **Measured end to end:**
   - Real-time tests use the shipped thresholds, with real subprocesses, real TLS to a local fake PIA, and the control-server child over HTTP to a local fake gluetun.
-  - A lost key was restored 12.0 s after the drop with the same key, and 12.2–14.2 s with a fresh key, across runs.
-  - The outage was 10.1 s and 10.3–12.2 s, one or two lost probes, against the runner's ~30 s target.
+  - Across runs, a lost key was restored 12–14 s after the drop, with the same key or a fresh one.
+  - The outage was 10.1–12.2 s, one or two lost probes, against the runner's ~30 s target.
   - addKey's real latency and gluetun's real loop restart are not in those numbers.
 - **A drill (R4, runner):** `drill` registers a fresh key and swaps it in, then waits for the new handshake. It is a deliberate restore, one per arm at day start before the `before` leak tests, and it leaves each day with a freshly registered key.
   - Its records are `drill`, not `lost`, so a classifier never reads one as a loss.
@@ -148,6 +148,22 @@ Round 1 day 1 (2026-12-01, lodestar-host) lost two arms' tunnels mid-day. PIA's 
   - `write_conf` syncs the folder after the rename.
   - A gluetun that isn't running exits 4. The run sheet's `tmux` loop restarts the watcher on any exit but 0 and 4, so a crash mid-outage, whose check then fails with 3, comes back too.
 - **Not done (optional in the review):** comparing network-namespace inodes instead of trusting the container's PID. A recreated container is caught by its new PID anyway.
+
+## The runner's re-review of 7deebfaf (fixed in one round)
+- **N1. A gap that opened and closed out of sight still shows in the record.**
+  - **Before:** reads were failing while PIA dropped a key and then took it back. The record showed only `unreadable` and `readable`, and the hour summaries said no gap: a false negative in the class-1 evidence.
+  - **The hour summary:** each newly seen handshake now raises that hour's `max_handshake_age_s` to its distance from the previous one. That covers an unreadable span, an unknown or paused one, and any gap a read missed.
+  - **The `readable` record** carries `unread_s`, `handshake_gap_s` (the newest handshake before the span to the newest after it), `over_clause1` and the current handshake age.
+- **For class 1, an `unreadable` span is unknown, evidence neither way,** unless its `readable` record carries a handshake gap. The run sheet's tell-the-runner row includes `unreadable`.
+- **N2. No restart loop on the shared login.**
+  - `watch` retries the passing problems at start inside the process: no `wg0` yet, an unreadable read, PIA's server list, gluetun's control server not answering, no token. The wait between tries doubles from 10 s to at most 300 s (`PREFLIGHT_BACKOFF_MAX_S`).
+  - Only fatal setup errors exit 3. The run sheet's `tmux` loop backs off the same way, so even a lock refusal doesn't spin.
+- **Smaller fixes:**
+  - Every remaining timer runs on the monotonic clock: `wait_back`'s deadline, the delay between attempts and `GONE_AFTER_S`. A clock step can't end the watch.
+  - A restore holds while `docker inspect` is failing, so nothing is sent on an unconfirmed PID.
+  - `settle_live` matches the interface's key against every unanswered PUT, not only the last.
+  - The first `start` record must be written, so a bad events path fails at launch.
+  - Comparing namespace inodes was declined, and the runner agreed.
 
 ## Security review
 - **`/security-review` found nothing at or above its bar.**

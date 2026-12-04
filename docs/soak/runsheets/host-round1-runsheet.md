@@ -323,13 +323,17 @@ Day folder: `<round>/<attempt>/day<1|2>`. A repeated day gets a new folder `day<
    $C collect $D
    ```
 
-   **Then start one tunnel watcher per arm**, each in its own `tmux` session. If one stops for any other reason (a crash, or a check that failed mid-outage), it starts again by itself after 10 s. When its arm's gluetun stops, it ends (exit 0, or 4 if the gluetun had already gone):
+   **Then start one tunnel watcher per arm**, each in its own `tmux` session.
+   - A passing problem at start, such as PIA's API being down or no tunnel yet, is retried inside the watcher, slowing to once every 5 min.
+   - If it stops for any other reason, it starts again by itself after 10 s, waiting twice as long each time, up to 5 min.
+   - When its arm's gluetun stops, it ends (exit 0, or 4 if the gluetun had already gone).
 
    ```bash
    TW="python3 infra/pia-bridge/vm/tunnel-watch.py"; L="--login /root/.lodestar-pia/login.json"
    for arm in B A C; do
-     tmux new -d -s tunnel-$arm "until $TW watch --arm $arm --stack <stacks>/${arm,,} $L \
-       --events <day dir>/tunnel-events-$arm.jsonl; rc=\$?; [ \$rc -eq 0 ] || [ \$rc -eq 4 ]; do sleep 10; done"
+     tmux new -d -s tunnel-$arm "d=10; until $TW watch --arm $arm --stack <stacks>/${arm,,} $L \
+       --events <day dir>/tunnel-events-$arm.jsonl; rc=\$?; [ \$rc -eq 0 ] || [ \$rc -eq 4 ]; do
+       sleep \$d; d=\$(( d * 2 > 300 ? 300 : d * 2 )); done"
    done
    ```
 
@@ -360,7 +364,7 @@ Day folder: `<round>/<attempt>/day<1|2>`. A repeated day gets a new folder `day<
 |---|---|
 | A leak test failed | §4: the coordinator stopped the arm. Tell the runner. Before the day's start: it's a note; repair, pass a `--phase retest`, and the day runs. After the start (an `after` test): the day is repeated from fresh stores |
 | An arm's collector stopped early (its `result.json` names a reason other than `baseline_window_complete`) | Leave the others running: the watch carries on and records the event. Tell the runner, who diagnoses it with a fresh reviewer |
-| A tunnel watcher recorded `restore_failed`, `gave_up` or `error`, or its `tmux` session is gone while its arm runs | Tell the runner the arm and the time. Restart a missing session with the same command; only one watcher per arm can run. Never restart a stack for it: the watcher's record is the day's handshake evidence |
+| A tunnel watcher recorded `restore_failed`, `gave_up`, `unreadable` or `error`, or its `tmux` session is gone while its arm runs | Tell the runner the arm and the time. Restart a missing session with the same command; only one watcher per arm can run. Never restart a stack for it: the watcher's record is the day's handshake evidence |
 | The watch died, or your session dropped | Start the watch again at once with the same command. Inside a window, the collectors' own scrapes cover the gap. In the overhang, a gap of over 3 min ends the arms' recorded activity, so later candidates may not be judged: tell the runner the times. If every window has closed and the overhang has passed, it stops everything at once |
 | The host rebooted or lost power | The day is invalid. Round 1's stacks never restart by themselves, so no arm crawls untested after a reboot. Leave them down. Write a note when you can, restore, and tell the runner. The repeated day starts as any day does: leak tests, `bring-up`, then `up` |
 | A parity operation, sync, rebuild or mover run | Write the note in each running arm's evidence folder, saying what ran and on which pool: `collect.py note --root <day dir>/<arm> --category array_operation --kind <mover, parity or other> --pool <name>`, with one `--pool` for **every** pool it touches (the mover moves files between a cache pool and the array: name both). A mover run or parity check spares a window only when none of the pools it touched holds that arm's `/data` (§8 item 6, D3); a sync or rebuild is `--kind other` and always counts. Tell the runner either way |

@@ -66,6 +66,7 @@ HANDSHAKE_WAIT_S = 12  # after an attempt, how long traffic gets (WireGuard retr
 MAX_NEW_KEYS = 3  # fresh keys per outage; after that the last one is re-registered
 GONE_AFTER_S = 15  # `docker inspect` failing this long means the container is gone
 TOKEN_MAX_AGE_S = 12 * 3600  # PIA publishes no lifetime; refreshed sooner on a refusal
+PREFLIGHT_BACKOFF_MAX_S = 300  # `watch` retries a passing problem at start up to this far apart
 PROBE_SLOT_S = 10  # the sampler's tunnel probe: one per 10 s slot (CR-SPEC-R1 §7)
 CLAUSE1_S = 180  # CR-SPEC-R1 §8 class 1: "a tunnel without a handshake for more than 180 s"
 # The runner's proposed reading of class 1's "handshake gaps on 2 or more tunnels" (R2, the
@@ -104,9 +105,9 @@ CONF = ("[Interface]\nAddress = {peer_ip}/32\nPrivateKey = {priv}\n\n[Peer]\nPub
 class Fail(Exception):
     """A refusal with a message that names no address, key or secret."""
 
-    def __init__(self, msg, code=2):
+    def __init__(self, msg, code=2, transient=False):
         super().__init__(msg)
-        self.code = code
+        self.code, self.transient = code, transient
 
 
 def iso(t):
@@ -243,7 +244,7 @@ class Events:
             return {k: Events.scrub(x) for k, x in v.items()}
         return v
 
-    def write(self, now, kind, **fields):
+    def write(self, now, kind, strict=False, **fields):
         rec = {"utc": iso(now), "arm": self.arm, "kind": kind, **fields}
         clean = self.scrub(rec)
         if clean != rec:
@@ -261,6 +262,8 @@ class Events:
                 finally:
                     os.close(fd)
             except OSError as e:
+                if strict:  # the first record: a bad path fails at launch, not silently all day
+                    raise Fail(f"events file: can't be written ({type(e).__name__})") from None
                 print(f"tunnel-watch: events file not written ({type(e).__name__}): {kind}", file=sys.stderr)
         if self.out:
             try:  # best effort: a closed terminal never stops the record
@@ -542,12 +545,14 @@ class Watcher:
         self.read_ok = False  # whether the latest read of wg0 succeeded
         self.last_read = None  # monotonic time of the latest successful read
         self.unreadable_noted = False
+        self.unread_from = None  # monotonic time of the last good read before an unreadable span
+        self.unread_hs = None  # the newest handshake known when the span began
         self.back_m = None  # monotonic time wait_back saw traffic come back
         self.tx_since_rx = False
         self.started = None
         self.live = None  # the peer gluetun holds, as far as the watcher knows (a conf dict)
         self.live_unsure = False  # a PUT whose outcome is unknown: the next attempt sends it again
-        self.sent = None  # the peer that PUT carried
+        self.sent = []  # peers sent by PUTs that got no answer, oldest first
         self.gateway = None  # PIA's server_vip in the last answer this run
         self.missing_since = None
         self.ended = False
@@ -567,24 +572,27 @@ class Watcher:
         self.pid = c[0]
         link = h.link(self.pid)
         if link is None:
-            raise Fail(f"{self.container} has no {INTERFACE} right now: start the watcher once its tunnel is up", 3)
+            raise Fail(f"{self.container} has no {INTERFACE} right now: start the watcher once its tunnel is up", 3,
+                       transient=True)
         if link[1] != "wireguard":
             raise Fail(f"{self.container}'s {INTERFACE} isn't kernel WireGuard: the watcher reads it through the "
                        "kernel and can't watch a userspace tunnel (load the wireguard module on the host)", 3)
         if self.read_wg(self.pid) is None:
-            raise Fail(f"{INTERFACE}'s handshakes can't be read inside {self.container}'s namespace", 3)
+            raise Fail(f"{INTERFACE}'s handshakes can't be read inside {self.container}'s namespace", 3, transient=True)
         conf = parse_conf(read_private(self.conf_path, "wg0.conf"))
         read_apikey(self.auth_path)
         self.cn = self.pia.server_name(conf["ip"])
         if self.cn is None:
             raise Fail("this arm's server isn't in PIA's server list (or the list couldn't be read): "
-                       "its key can't be re-registered", 3)
+                       "its key can't be re-registered", 3, transient=True)
         r = self.put({})  # an empty change: proves the key works, changes nothing
-        if r is None or r[0] != 200:
+        if r is None or r[0] == 0:
+            raise Fail("gluetun's control server didn't answer", 3, transient=True)
+        if r[0] != 200:
             raise Fail("gluetun's control server refused the watcher's key: was this gluetun created with "
                        "LODESTAR_GLUETUN_AUTH set to the stack's secrets/gluetun-auth.toml?", 3)
         if self.get_token(refresh=True) is None:
-            raise Fail("no PIA token from the login source", 3)
+            raise Fail("no PIA token from the login source", 3, transient=True)
         self.live = conf
         return conf
 
@@ -594,9 +602,10 @@ class Watcher:
         nothing is restored on what can't be confirmed."""
         c = self.host.container(self.container)
         if c is None:
+            m = self.host.mono()
             if self.missing_since is None:
-                self.missing_since = now
-            return "gone" if now - self.missing_since >= GONE_AFTER_S else "unknown"
+                self.missing_since = m
+            return "gone" if m - self.missing_since >= GONE_AFTER_S else "unknown"
         self.missing_since = None
         if c[0] != self.pid:
             return "replaced"
@@ -633,6 +642,10 @@ class Watcher:
         self.last_read = m
         ifindex, hts, rx, tx = r
         if hts > 0 and (self.last_hs is None or hts > self.last_hs):
+            if self.last_hs is not None:
+                # A gap that opened and closed out of sight (unreadable, unknown or paused) still
+                # shows in the hour's highest handshake age.
+                self.hour["max_handshake_age_s"] = max(self.hour["max_handshake_age_s"], round(hts - self.last_hs))
             self.last_hs = hts
         if ifindex != self.cur_if:  # gluetun rebuilt wg0: its counters start again
             got_rx, got_tx = rx > 0, tx > 0
@@ -752,9 +765,10 @@ class Watcher:
         details["put_http"] = res[0] if res else 0
         if res is None or res[0] != 200:
             if res is None or res[0] == 0:  # no answer: gluetun may hold `new` now
-                self.live_unsure, self.sent = True, new
+                self.live_unsure = True
+                self.sent.append(new)
             return False  # a refusal changes nothing; an earlier unanswered PUT stays possible
-        self.live, self.live_unsure, self.sent = new, False, None
+        self.live, self.live_unsure, self.sent = new, False, []
         details["conf_written"] = self.sync_conf()
         return True
 
@@ -764,14 +778,14 @@ class Watcher:
         if not self.live_unsure:
             return
         shown = (self.host.wg_show(self.pid, "public-key") or "").strip()
-        for cand in (self.sent, self.live):
-            if cand is not None and WGKEY.fullmatch(shown) and self.host.pubkey(cand["priv"]) == shown:
-                self.live, self.live_unsure, self.sent = cand, False, None
+        for cand in [*reversed(self.sent), self.live]:
+            if WGKEY.fullmatch(shown) and self.host.pubkey(cand["priv"]) == shown:
+                self.live, self.live_unsure, self.sent = cand, False, []
                 return
-        if self.sent is not None and not WGKEY.fullmatch(shown):
-            # Unreadable: the old peer was dead and traffic is back, so gluetun took the new one
-            # (it applies, then answers).
-            self.live, self.live_unsure, self.sent = self.sent, False, None
+        if self.sent and not WGKEY.fullmatch(shown):
+            # Unreadable: the old peer was dead and traffic is back, so gluetun took the last one
+            # sent (it applies, then answers).
+            self.live, self.live_unsure, self.sent = self.sent[-1], False, []
 
     def attempt(self, new_key):
         """One restore attempt. Returns (outcome, details, action time)."""
@@ -800,9 +814,10 @@ class Watcher:
         return "registered", details, self.host.now()
 
     def wait_back(self, since, until, need_handshake):
-        """Read wg0 every POLL_S until traffic comes back after `since` (with a handshake made
-        at or after `since`, when `need_handshake`), or `until` passes, or the container
-        isn't plainly running, or a stop. Returns the time it came back, or None."""
+        """Read wg0 every POLL_S until traffic comes back after `since` (wall time, to compare
+        with the kernel's handshake times; with a handshake made at or after it, when
+        `need_handshake`), or the monotonic `until` passes, or the container isn't plainly
+        running, or a stop. Returns the wall time it came back, or None."""
         h = self.host
         while not self.stop:
             now = h.now()
@@ -813,9 +828,10 @@ class Watcher:
                     and (not need_handshake or (self.last_hs or 0) >= math.floor(since))):
                 self.back_m = self.host.mono()
                 return now
-            if now >= until:
+            left = until - h.mono()
+            if left <= 0:
                 return None
-            h.sleep(min(POLL_S, max(0.0, until - now)))
+            h.sleep(min(POLL_S, left))
         return None
 
     def so_far(self, rx_before, at=None):
@@ -837,6 +853,14 @@ class Watcher:
         new_key, n, new_keys, slow = force_new_key, 0, 0, 0
         failed_noted = cap_noted = skipped_wait = False
         while not self.stop:
+            where = self.presence(h.now())
+            if where == "unknown":  # `docker inspect` failing: nothing is sent on an unconfirmed PID
+                h.sleep(POLL_S)
+                continue
+            if where != "ok":
+                self.events.write(h.now(), "gave_up", reason=f"container_{where}", attempts=n,
+                                  **self.so_far(rx_before))
+                return False
             n += 1
             if new_key and new_keys >= MAX_NEW_KEYS:
                 new_key = False  # PIA takes keys but traffic doesn't return: stop making new ones
@@ -856,7 +880,7 @@ class Watcher:
             back = None
             if outcome == "registered":
                 # A changed peer must show a new handshake; an unchanged one may simply resume.
-                back = self.wait_back(acted, acted + HANDSHAKE_WAIT_S, need_handshake=details["applied"])
+                back = self.wait_back(acted, acted_m + HANDSHAKE_WAIT_S, need_handshake=details["applied"])
                 if back is None and not self.stop:
                     self.events.write(h.now(), "attempt", n=n, outcome="not_back_after_register")
             # PIA refusing the current key goes straight to a fresh one, once per outage. Every
@@ -866,7 +890,7 @@ class Watcher:
             skip = outcome == "addkey_refused" and not new_key and not skipped_wait
             skipped_wait = skipped_wait or skip
             if back is None and not skip:
-                back = self.wait_back(math.inf if trigger == "drill" else t0, acted + delay, need_handshake=True)
+                back = self.wait_back(math.inf if trigger == "drill" else t0, acted_m + delay, need_handshake=True)
             if back is not None:
                 self.settle_live()
                 self.restored(back, t0, t0_m, trigger, n, hs_before, rx_before)
@@ -923,7 +947,7 @@ class Watcher:
                 details = {}
                 if self.apply(peer, details):
                     acted = self.host.now()
-                    ok = self.wait_back(acted, acted + HANDSHAKE_WAIT_S, need_handshake=True) is not None
+                    ok = self.wait_back(acted, self.host.mono() + HANDSHAKE_WAIT_S, need_handshake=True) is not None
         except (Fail, OSError):
             ok = False
         self.events.write(self.host.now(), "rolled_back", ok=ok)
@@ -950,14 +974,20 @@ class Watcher:
             return
         self.observe(now, self.pid)
         if not self.read_ok:
-            # Triggers run only on a successful read: an unreadable wg0 is no evidence of a loss.
+            # Triggers run only on a successful read: an unreadable wg0 is no evidence of a loss,
+            # nor of its absence. The span's handshake gap is recorded when reads come back.
             if not self.unreadable_noted and self.host.mono() - self.last_read >= RX_STALL_S:
                 self.unreadable_noted = True
+                self.unread_from, self.unread_hs = self.last_read, self.last_hs
                 self.events.write(now, "unreadable", unread_s=round(self.host.mono() - self.last_read))
             return
         if self.unreadable_noted:
             self.unreadable_noted = False
-            self.events.write(now, "readable")
+            gap = (self.last_hs - self.unread_hs if self.unread_hs is not None and self.last_hs is not None
+                   and self.last_hs > self.unread_hs else None)
+            self.events.write(now, "readable", unread_s=round(self.host.mono() - self.unread_from),
+                              handshake_gap_s=gap, over_clause1=gap is not None and gap > CLAUSE1_S,
+                              handshake_age_s=None if self.last_hs is None else round(now - self.last_hs))
         why = self.trigger(now)
         if why and where == "ok":
             self.restore(why)
@@ -1054,7 +1084,7 @@ def cmd_drill(args, host=None, pia=None, out=sys.stdout):
     try:
         original = w.preflight()
         now = w.host.now()
-        w.events.write(now, "start", mode="drill", watcher_sha256=own_sha256())
+        w.events.write(now, "start", strict=True, mode="drill", watcher_sha256=own_sha256())
         w.start_state(now)
         w.observe(now, w.pid)
         ok = w.restore("drill", force_new_key=True)
@@ -1074,7 +1104,20 @@ def cmd_drill(args, host=None, pia=None, out=sys.stdout):
 def cmd_watch(args, host=None, pia=None, out=sys.stdout):
     w = make_watcher(args, host, pia, out)
     take_lock(args.stack)  # held for the process's life
-    w.preflight()
+    pause = RETRY_S
+    while True:
+        try:
+            w.preflight()
+            break
+        except Fail as e:
+            if not e.transient:
+                raise
+            # A passing problem at start (no wg0 yet mid-outage, PIA's API or server list down):
+            # retried here, slowing to PREFLIGHT_BACKOFF_MAX_S, so a restart loop never posts the
+            # shared login every few seconds.
+            print(f"tunnel-watch: {e}; trying again in {pause} s", file=sys.stderr)
+            w.host.sleep(pause)
+            pause = min(PREFLIGHT_BACKOFF_MAX_S, pause * 2)
 
     def stop(_sig, _frame):
         w.stop = True
@@ -1082,7 +1125,7 @@ def cmd_watch(args, host=None, pia=None, out=sys.stdout):
     signal.signal(signal.SIGTERM, stop)
     signal.signal(signal.SIGINT, stop)
     signal.signal(signal.SIGHUP, signal.SIG_IGN)  # a dropped SSH session doesn't end the day's watch
-    w.events.write(w.host.now(), "start", mode="watch", watcher_sha256=own_sha256(), poll_s=POLL_S,
+    w.events.write(w.host.now(), "start", strict=True, mode="watch", watcher_sha256=own_sha256(), poll_s=POLL_S,
                    rx_stall_s=RX_STALL_S, handshake_backstop_s=HANDSHAKE_BACKSTOP_S,
                    restored_within_s=RESTORED_WITHIN_S)
     w.run()
