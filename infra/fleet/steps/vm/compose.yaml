@@ -41,6 +41,17 @@ services:
       TZ: Etc/UTC
     volumes:
       - ./secrets/wg0.conf:/gluetun/wireguard/wg0.conf:ro
+      # Round 1's tunnel watcher (X-cr-round1-tunnel, infra/pia-bridge/vm/tunnel-watch.py):
+      # LODESTAR_GLUETUN_AUTH names the arm's secrets/gluetun-auth.toml, whose one role may
+      # PUT /v1/vpn/settings and nothing else. Unset, /dev/null reads as an empty auth file
+      # and gluetun keeps its default roles, as before. A missing file fails `up` instead
+      # of Docker making a folder in its place.
+      - type: bind
+        source: ${LODESTAR_GLUETUN_AUTH:-/dev/null}
+        target: /gluetun/auth/config.toml
+        read_only: true
+        bind:
+          create_host_path: false
     # Compose copies a config into the container (mode 0444, so only gluetun's
     # own root could change it). gluetun reads it once, when it turns its
     # firewall on, before the tunnel starts.
