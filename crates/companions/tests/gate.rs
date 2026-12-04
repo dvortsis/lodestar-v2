@@ -1730,7 +1730,8 @@ async fn an_orphan_is_killed_at_start_and_an_uninstall_leaves_nothing() {
             .rows
             .iter()
             .all(|r| r.starts_with("companions.prowlarr.secret.")
-                || *r == lodestar_companions::guided::folders_key(&prowlarr())),
+                || *r == lodestar_companions::guided::folders_key(&prowlarr())
+                || *r == lodestar_companions::guided::downloads_key(&prowlarr())),
         "{:?}",
         removal.rows
     );
