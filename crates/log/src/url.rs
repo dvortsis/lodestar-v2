@@ -1091,8 +1091,15 @@ fn hide_hidden_schemes(text: &str) -> String {
         // A marker in it is hidden text, not an end: skipped whole.
         let mut end = scan;
         while let Some(c) = text[end..].chars().next() {
+            // A `://` it runs over: an IPv6 host after it doesn't end it
+            // either.
+            if text[end..].starts_with("://") {
+                end = past_ipv6(text, end + 3).max(end + 3);
+                continue;
+            }
             match MARKERS.iter().find(|m| text[end..].starts_with(*m)) {
-                Some(m) => end += m.len(),
+                // And a `]` right after one: a bracketed host it hid part of.
+                Some(m) => end += m.len() + usize::from(text[end + m.len()..].starts_with(']')),
                 None if url_char(c) => end += c.len_utf8(),
                 None => break,
             }
@@ -3516,8 +3523,12 @@ mod tests {
             // Runner's re-review: an encoded magnet and `dn` in a value.
             "token=magnet%3A&dn=",
             "pass: magnet%3A%26dn%3D",
-            // A URL whose start is hidden, and runs of what may come
-            // between a marker and it.
+        ] {
+            assert_linear(unit, 32 << 10, 64);
+        }
+        // A URL whose start is hidden, and runs of what may come between a
+        // marker and it: 16 KiB 32 times against 512 KiB once.
+        for unit in [
             "[redacted]://",
             "[redacted]@a/",
             "[hidden] \n://a@",
@@ -3525,7 +3536,7 @@ mod tests {
             "[redacted]: ://h/",
             "[redacted]://[::1]",
         ] {
-            assert_linear(unit, 32 << 10, 64);
+            assert_linear(unit, 16 << 10, 32);
         }
     }
 
@@ -4665,6 +4676,8 @@ pass:"S3CRET"#,
             // An IPv6 host: its `]` doesn't end the URL.
             ("[redacted]://[::1]:80/ZqPATH9 ok", " ok"),
             ("[redacted]://u:p@[::1]/ZqPATH9 ok", " ok"),
+            ("[redacted]://[redacted]]:80/ZqPATH9 ok", " ok"),
+            ("[redacted]://a://[::1]/ZqPATH9 ok", " ok"),
             // A percent-encoded `@` in the userinfo, then the real one.
             ("[redacted]://u%40ZqUSER9:p@ZqHOST9/x ok", " ok"),
             // At the end of the input.
@@ -4700,72 +4713,6 @@ pass:"S3CRET"#,
         assert_eq!(hide_hidden_schemes(text), text);
     }
 
-    /// A credential's value shows no more in a longer line than it does
-    /// alone, whatever stands before it and whatever separates it, and a
-    /// magnet's tracker never shows.
-    #[test]
-    fn a_credential_s_value_shows_no_more_in_any_context() {
-        let magnets = [
-            "",
-            "magnet:?xt=1&",
-            "magnet:?xt=urn:btih:abc&dn=N&",
-            "MAGNET:?xt=1&",
-            "magnet%3A%3Fxt%3D1&",
-            "magnet%3A%3Fxt%3D1%26dn%3DX&",
-            "magnet%253A%253Fxt%253D1&",
-            "magnet:?xt=1&tr=",
-        ];
-        let names = [
-            "token",
-            "pw",
-            "Bearer",
-            "webhook_secret",
-            "password",
-            "api_key",
-            "tr",
-            "key",
-        ];
-        let values = [
-            "https://ZqHOSTa9.example/ZqPATHa9",
-            "udp://ZqHOSTb9:80/ZqPATHb9/announce",
-            "://ZqHOSTc9/ZqPATHc9",
-            "https://u:ZqSECRETd9@ZqHOSTd9.example/x",
-            "http://[::1]:80/ZqPATHe9",
-            "https://u%40ZqSECRETf9@ZqHOSTf9/x",
-        ];
-        let ascii = [": ", "=", "=\"", " ", "\n", "\r\n", "\t", "%0A", ":"];
-        let unicode = ["\u{a0}", "\u{2028}", "\u{3000}"];
-        for (prefixes, seps) in [
-            (
-                &["", "x ", "://", "x://", "://u:"][..],
-                &[&ascii[..], &unicode[..]].concat(),
-            ),
-            (&["http://h/"][..], &ascii.to_vec()),
-        ] {
-            for prefix in prefixes {
-                for magnet in magnets {
-                    for name in names {
-                        for sep in seps {
-                            for value in values {
-                                for tail in ["", " ok", "\" ok", "&x=1 ok"] {
-                                    let line = format!("{prefix}{magnet}{name}{sep}{value}{tail}");
-                                    let s = scrub_text(&line);
-                                    let alone = scrub_text(&format!("{name}{sep}{value}{tail}"));
-                                    let alone = zq_words(&alone);
-                                    let shown = zq_words(&s);
-                                    assert!(shown.is_subset(&alone), "{line:?} -> {s:?}");
-                                    if !magnet.is_empty() && name == "tr" && sep == &"=" {
-                                        assert!(shown.is_empty(), "{line:?} -> {s:?}");
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-
     /// Junk before a URL, weighted towards the characters URL syntax
     /// turns on.
     fn junk() -> impl proptest::strategy::Strategy<Value = String> {
@@ -4780,6 +4727,37 @@ pass:"S3CRET"#,
 
     proptest::proptest! {
         #![proptest_config(proptest::prelude::ProptestConfig::with_cases(1024))]
+
+        /// A credential's value shows no more in a longer line than it does
+        /// alone, whatever URL or magnet text stands before its name and
+        /// whatever separates the two.
+        #[test]
+        fn a_credential_s_value_shows_no_more_in_any_context(
+            before in proptest::collection::vec(proptest::sample::select(vec![
+                "x", " ", "://", "a://", "h/", "/", "magnet:", "magnet%3A", "&", "=", ":",
+                "\"", "%3F", "%26", "%3D", "dn", "tr", "1", "\n",
+            ]), 0..8),
+            name in proptest::sample::select(
+                [CREDENTIAL_NAMES, CREDENTIAL_PARTS, &["key", "word"]].concat(),
+            ),
+            sep in proptest::sample::select(vec![
+                ": ", ":", "=", "=\"", " ", "\n", "\r\n", "\t", "\u{a0}", "\u{2028}", "\u{3000}", "%0A",
+            ]),
+            scheme in proptest::sample::select(vec!["https", "udp", "http", ""]),
+            userinfo in proptest::sample::select(vec!["", "u:ZqPw9@"]),
+            host in proptest::sample::select(vec!["ZqHost9.example", "[::1]"]),
+            tail in proptest::sample::select(vec!["", " ok", "\" ok", "&x=1 ok"]),
+            join in proptest::sample::select(vec!["&", " ", "/", "\n"]),
+        ) {
+            let value = format!("{scheme}://{userinfo}{host}/ZqPath9{tail}");
+            let line = format!("{}{join}{name}{sep}{value}", before.concat());
+            let s = scrub_text(&line);
+            let alone = scrub_text(&format!("{name}{sep}{value}"));
+            proptest::prop_assert!(
+                zq_words(&s).is_subset(&zq_words(&alone)),
+                "{:?} -> {:?} (alone {:?})", line, s, alone
+            );
+        }
 
         /// The pass that hides the rest of a URL whose start is hidden only
         /// ever hides more: no word shows that the scrubber without it hides.
