@@ -28,9 +28,7 @@ pub fn input(count: usize, depth: usize, wide: bool) -> Vec<u8> {
             _ => b"i0e",
         });
     }
-    for _ in open {
-        out.push(b'e');
-    }
+    out.extend(std::iter::repeat_n(b'e', open.len()));
     out
 }
 

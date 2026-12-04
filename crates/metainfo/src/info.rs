@@ -35,11 +35,10 @@ pub struct Limits {
     pub max_extra_bytes: usize,
 }
 
-/// Slot memory a decode may take per byte of input. Every info dict within
-/// the default limits decodes in under 9.5 times its size (generated shapes
-/// in `tests/decode_budget.rs`); a value can't take more than this however
-/// it's shaped.
-pub const DECODED_PER_BYTE: usize = 10;
+/// Slot memory a decode may take per byte of input: enough for every info
+/// dict within the default limits (`tests/decode_budget.rs` holds each
+/// generated legal shape under it).
+pub const DECODED_PER_BYTE: usize = 32;
 /// Slot memory every decode may take whatever its size.
 pub const DECODED_SLACK: usize = 64 << 10;
 /// The most slot memory one decode may take, whatever its size: a file

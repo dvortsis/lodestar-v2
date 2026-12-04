@@ -72,8 +72,9 @@ fn v2(n: usize, seg: usize) -> Vec<u8> {
     ]))
 }
 
-/// Every legitimate shape decodes in fewer slot bytes than the budget
-/// gives per byte of input.
+/// Every legal shape decodes in fewer slot bytes than the budget gives per
+/// byte of input, and parses: a change to how slots grow can't start
+/// refusing legal torrents unnoticed.
 #[test]
 fn legitimate_shapes_fit_the_per_byte_budget() {
     for (what, raw) in [
@@ -84,7 +85,10 @@ fn legitimate_shapes_fit_the_per_byte_budget() {
         ("paths of 64 one-byte segments", v1(2_000, 64, 1)),
         ("a v2 file tree", v2(20_000, 6)),
         ("longer names", v1(5_000, 3, 20)),
-    ] {
+    ]
+    .into_iter()
+    .chain((1..=64).map(|segs| ("one-byte segments", v1(400, segs, 1))))
+    {
         let n = needed(&raw);
         assert!(
             n <= raw.len() * DECODED_PER_BYTE,
@@ -116,17 +120,5 @@ fn the_fixed_ceiling_holds_at_both_edges() {
     match Info::parse(&past) {
         Err(Error::Bencode(e)) => assert_eq!(e.kind, ErrorKind::MemoryLimit),
         other => panic!("just over the ceiling: {other:?}"),
-    }
-}
-
-#[test]
-#[ignore]
-fn measure() {
-    for segs in [1, 2, 3, 5, 9, 17, 33, 40, 63, 64] {
-        let raw = v1(3_000, segs, 1);
-        println!(
-            "{segs} segs: ratio {:.1}",
-            needed(&raw) as f64 / raw.len() as f64
-        );
     }
 }
