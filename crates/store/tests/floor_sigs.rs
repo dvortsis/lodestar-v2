@@ -411,3 +411,64 @@ fn a_signature_no_entry_gives_stays_unowned() {
     assert_eq!(s.remove_cs(&[h]).unwrap(), (1, vec![]));
     assert_eq!(cs_sigs(&s), [42]);
 }
+
+#[test]
+fn an_import_hold_over_a_stored_torrent_keeps_no_signature() {
+    use lodestar_metainfo::InfoHash;
+    use lodestar_store::import::{
+        Decision, ImportBatch, ImportCandidate, ImportRecord, NewImportJob, Phase, Privacy,
+    };
+    let mut s = mem();
+    let (id, h) = stored(&mut s, "synthetic.m", &SPECIFIC);
+    let src = s.register_source("importer", "1", 1).unwrap();
+    let job = s
+        .create_import_job(&NewImportJob {
+            adapter: "importer",
+            adapter_ver: 1,
+            dataset: b"ds",
+            schema_sig: b"sig",
+            options: b"{}",
+            credential: None,
+            at: 1,
+        })
+        .unwrap();
+    let job = s
+        .set_import_phase(job.id, job.revision, Phase::Ready, 1)
+        .unwrap();
+    let job = s
+        .set_import_phase(job.id, job.revision, Phase::Reading, 1)
+        .unwrap();
+    // The import's own decision holds the hash it names.
+    let hashes = [h];
+    let hits = [hold(&hashes, "L-1", 1_000, false)];
+    let records = [ImportRecord::Candidate(ImportCandidate {
+        hash: InfoHash(h),
+        hash_v2: None,
+        name: Some(b"Synthetic Imported Name"),
+        size: None,
+        privacy: Privacy::Unknown,
+        source_at: None,
+        decision: Decision {
+            hits: &hits,
+            marks: 0,
+            matched: Some(h),
+        },
+    })];
+    s.commit_import_batch(&ImportBatch {
+        job: job.id,
+        seq: 1,
+        position: b"pos",
+        source: src,
+        source_bytes: 1,
+        at: 1,
+        class_gen: None,
+        lists_epoch: None,
+        records: &records,
+    })
+    .unwrap();
+    assert!(s.torrent(id).unwrap().is_none());
+    assert!(s.quarantined(10).unwrap().iter().any(|q| q.hash == h));
+    assert_eq!(held_sig(&s, h), None);
+    assert!(s.confirm_cs(&h, 0, 5).unwrap().sigs.is_empty());
+    assert!(cs_sigs(&s).is_empty());
+}
