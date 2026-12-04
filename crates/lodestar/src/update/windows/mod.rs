@@ -5,11 +5,16 @@
 //!   the notification, in the service or the portable build, with the
 //!   same window, policy, check request and trust file as on Unix, and
 //!   which artifact this installation would take (the MSI or the portable
-//!   zip). Install and Roll back answer `not_built_yet`.
+//!   zip).
+//! - [`msi`] and [`helper`] (PK-win-upd-2, PK-win-upd-3): the MSI install
+//!   through the update helper, its probation, rollback ([`rollback`]) and
+//!   resume; [`history`] records the helper's outcomes.
+//! - [`portable`] (PK-win-portable-upd): the portable build's own install
+//!   and rollback.
 //!
-//! Later slices add their modules here: the MSI install through the
-//! update helper (PK-win-upd-2), its rollback and resume (PK-win-upd-3),
-//! and the portable build's own install (PK-win-portable-upd).
+//! Not built yet (`not_built_yet`): installing automatically, which comes
+//! with X-win-auto-install, and a manual Roll back, which comes with
+//! X-win-manual-rollback.
 //!
 //! It compiles and is tested on every OS; only the system side of
 //! [`check::signals`] is Windows-only.

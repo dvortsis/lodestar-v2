@@ -119,6 +119,7 @@ pub fn run(
         image: build_version(),
         limits: testing::limits(),
         stopping: false,
+        charged: None,
     };
     runtime.block_on(s.supervise())
 }
@@ -167,6 +168,21 @@ struct Supervisor {
     limits: Limits,
     /// A stop signal arrived: exit once the child has.
     stopping: bool,
+    /// The probation this process charged, kept beside `pending` so a
+    /// write that fails can't lose an attempt or the time used.
+    charged: Option<Charged>,
+}
+
+/// What this process has charged one probation (a version and its kind):
+/// the larger of this and `pending` counts (UPDATE-04). It lasts as long
+/// as that probation: it's cleared when the probation passes, when its
+/// rollback begins and when a switch writes a fresh `pending`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Charged {
+    version: String,
+    kind: Kind,
+    attempts: u32,
+    used_ms: u64,
 }
 
 /// What one child run ended with.
@@ -245,7 +261,11 @@ impl Supervisor {
                     None => continue,
                 }
             }
-            let pending = self.charge(&plan.version);
+            let pending = match self.charge(&plan.version) {
+                Ok(p) => p,
+                // Never a probation run without its attempt on record.
+                Err(code) => return code,
+            };
             let run_id = control::new_run_id();
             let ended = match self.spawn(&plan, &run_id) {
                 Ok(pid) => {
@@ -312,6 +332,8 @@ impl Supervisor {
         signals: &mut Signals,
         notices: &mut Vec<String>,
     ) -> Option<ExitCode> {
+        // The probation this process charged ends with its rollback.
+        self.charged = None;
         let ctx = self.ctx();
         let now = crate::unix_now().max(0) as u64;
         let job = r.clone();
@@ -673,26 +695,62 @@ impl Supervisor {
         }
     }
 
-    /// Charges an attempt in `pending` before a start in probation.
-    fn charge(&self, version: &Version) -> Option<Pending> {
+    /// Charges an attempt in `pending` before a start in probation:
+    /// `Ok(None)` outside probation. An attempt that can't be written
+    /// starts nothing (exit non-zero): a restart would otherwise find the
+    /// same count and start it again, for ever (UPDATE-04).
+    fn charge(&mut self, version: &Version) -> Result<Option<Pending>, ExitCode> {
         // Damage was repaired at the top of the loop.
-        let mut p = pending::read(&self.bin).ok().flatten()?;
+        let Some(p) = pending::read(&self.bin).ok().flatten() else {
+            return Ok(None);
+        };
         if p.version != version.to_string() {
-            return None;
+            return Ok(None);
         }
+        let mut p = self.with_charged(p);
         p.attempts += 1;
         if let Err(e) = self.bin.write("pending", &p) {
-            // The attempt still counts in memory for this run; a restart
-            // of the supervisor would see one fewer.
-            say!("can't record the attempt in pending: {e}");
+            say!(
+                "can't record attempt {} of {ATTEMPTS} of {}'s probation in {}: {e}. Nothing \
+                 will start until it can be written: free some space on that disk or make the \
+                 folder writable by Lodestar's user, then start Lodestar again.",
+                p.attempts,
+                p.version,
+                self.bin.path("pending").display()
+            );
+            return Err(ExitCode::FAILURE);
         }
-        Some(p)
+        self.remember(&p);
+        Ok(Some(p))
+    }
+
+    /// `p` with what this process charged the same probation, whichever
+    /// is larger: a write that failed can't take an attempt or time back.
+    fn with_charged(&self, mut p: Pending) -> Pending {
+        if let Some(c) = self
+            .charged
+            .as_ref()
+            .filter(|c| c.version == p.version && c.kind == p.kind)
+        {
+            p.attempts = p.attempts.max(c.attempts);
+            p.used_ms = p.used_ms.max(c.used_ms);
+        }
+        p
+    }
+
+    fn remember(&mut self, p: &Pending) {
+        self.charged = Some(Charged {
+            version: p.version.clone(),
+            kind: p.kind,
+            attempts: p.attempts,
+            used_ms: p.used_ms,
+        });
     }
 
     /// `pending` for `version` has used every attempt: begin its rollback
     /// (or halt a restored version).
     fn out_of_attempts(&self, version: &Version) -> Option<Next> {
-        let p = pending::read(&self.bin).ok().flatten()?;
+        let p = self.with_charged(pending::read(&self.bin).ok().flatten()?);
         if p.version != version.to_string() || p.attempts < ATTEMPTS {
             return None;
         }
@@ -833,14 +891,25 @@ impl Supervisor {
 
     /// Records the time spent starting in `pending` (now that no child
     /// runs).
-    fn settle_time(&self, ended: Ended, pending: Option<&Pending>, starting: Duration) -> Ended {
+    /// The time counts in this process's memory even when the write fails
+    /// (UPDATE-04).
+    fn settle_time(
+        &mut self,
+        ended: Ended,
+        pending: Option<&Pending>,
+        starting: Duration,
+    ) -> Ended {
         if let (Some(p), false) = (pending, ended.passed)
-            && let Ok(Some(mut now)) = pending::read(&self.bin)
+            && let Ok(Some(now)) = pending::read(&self.bin)
             && now.version == p.version
         {
+            let mut now = self.with_charged(now);
             let ms = u64::try_from(starting.as_millis()).unwrap_or(u64::MAX);
             now.used_ms = now.used_ms.saturating_add(ms);
-            let _ = self.bin.write("pending", &now);
+            self.remember(&now);
+            if let Err(e) = self.bin.write("pending", &now) {
+                say!("can't record the time spent starting in pending: {e}");
+            }
         }
         ended
     }
@@ -848,7 +917,8 @@ impl Supervisor {
     /// Probation passed (applied once the child has exited, since the
     /// supervisor writes only while no child runs): keep `active` and its
     /// previous overlay; the older overlays go.
-    fn passed(&self) {
+    fn passed(&mut self) {
+        self.charged = None;
         let active: Option<Active> = self.bin.read("active").ok().flatten();
         let keep: Vec<String> = active
             .map(|a| vec![a.version, a.previous])
@@ -997,9 +1067,11 @@ impl Supervisor {
 
     /// Refunds the attempt charged for a run that ended in a forwarded stop
     /// or a supervised restart.
-    fn refund(&self) {
-        if let Ok(Some(mut p)) = pending::read(&self.bin) {
+    fn refund(&mut self) {
+        if let Ok(Some(p)) = pending::read(&self.bin) {
+            let mut p = self.with_charged(p);
             p.attempts = p.attempts.saturating_sub(1);
+            self.remember(&p);
             let _ = self.bin.write("pending", &p);
         }
     }
@@ -1010,7 +1082,7 @@ impl Supervisor {
     /// is from [`overlay::compared_from`]: a running overlay whose signer
     /// is revoked is compared from the image when the store is at a schema
     /// this build opens, and the image is then what a rollback returns to.
-    fn switch(&self, running: &Version, to: &Version, notices: &mut Vec<String>) {
+    fn switch(&mut self, running: &Version, to: &Version, notices: &mut Vec<String>) {
         let revoked = *running != self.image
             && overlay::verify(&self.bin, running)
                 .is_ok_and(|v| overlay::signer_revoked(&self.bin, &v.overlay));
@@ -1070,6 +1142,8 @@ impl Supervisor {
             notices.push("pending_unwritable".into());
             return;
         }
+        // A fresh probation: nothing this process charged carries over.
+        self.charged = None;
         let active = Active {
             version: to.to_string(),
             previous,
@@ -1259,6 +1333,116 @@ fn exit_code(status: i32) -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A supervisor over a fresh data folder, with `0.9.0` in probation
+    /// (no attempt charged yet).
+    fn in_probation(dir: &Path) -> Supervisor {
+        let bin = Bin::open(dir).unwrap();
+        bin.write(
+            "pending",
+            &Pending {
+                format: pending::PENDING_FORMAT,
+                version: "0.9.0".into(),
+                previous: "image".into(),
+                kind: Kind::Install,
+                attempts: 0,
+                used_ms: 0,
+                index_before: vec![],
+            },
+        )
+        .unwrap();
+        Supervisor {
+            #[cfg(target_os = "linux")]
+            data_dir: dir.to_owned(),
+            bin,
+            db: dir.join("lodestar.db"),
+            index_root: dir.join("index"),
+            args: vec![],
+            own: dir.join("lodestar"),
+            image: Version::parse("0.5.0").unwrap(),
+            limits: Limits::default(),
+            stopping: false,
+            charged: None,
+        }
+    }
+
+    fn on_disk(s: &Supervisor) -> Pending {
+        pending::read(&s.bin).unwrap().unwrap()
+    }
+
+    /// `pending` can't be written from here on: a folder sits at the name
+    /// its atomic write creates first.
+    fn block_writes(s: &Supervisor) {
+        std::fs::create_dir(s.bin.path(".pending.tmp")).unwrap();
+    }
+
+    fn unblock_writes(s: &Supervisor) {
+        std::fs::remove_dir(s.bin.path(".pending.tmp")).unwrap();
+    }
+
+    fn crashed() -> Ended {
+        Ended {
+            status: 1,
+            forwarded: false,
+            failed: None,
+            passed: false,
+        }
+    }
+
+    /// An attempt that can't be recorded starts nothing: otherwise every
+    /// start re-reads the same count and probation never runs out
+    /// (UPDATE-04).
+    #[test]
+    fn an_attempt_that_cant_be_recorded_starts_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = in_probation(dir.path());
+        let v = Version::parse("0.9.0").unwrap();
+        block_writes(&s);
+        assert!(s.charge(&v).is_err(), "nothing starts");
+        assert_eq!(on_disk(&s).attempts, 0);
+        unblock_writes(&s);
+        assert_eq!(s.charge(&v).unwrap().unwrap().attempts, 1);
+        assert_eq!(on_disk(&s).attempts, 1);
+        // Outside probation there's nothing to charge.
+        let other = Version::parse("0.8.0").unwrap();
+        assert!(s.charge(&other).unwrap().is_none());
+    }
+
+    /// Time and attempts this process charged count even when writing
+    /// them failed: the larger of memory and `pending` wins, so three
+    /// failed attempts reach the rollback (UPDATE-04).
+    #[test]
+    fn what_this_process_charged_counts_when_pending_lags() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = in_probation(dir.path());
+        let v = Version::parse("0.9.0").unwrap();
+        let p = s.charge(&v).unwrap().unwrap();
+        block_writes(&s);
+        let ended = s.settle_time(crashed(), Some(&p), Duration::from_secs(5));
+        assert_eq!(on_disk(&s).used_ms, 0, "the write failed");
+        assert!(matches!(
+            s.after(&v, Some(p), ended, None, &mut vec![]),
+            Next::Again
+        ));
+        unblock_writes(&s);
+        let p = s.charge(&v).unwrap().unwrap();
+        assert_eq!((p.attempts, p.used_ms), (2, 5000));
+        assert_eq!((on_disk(&s).attempts, on_disk(&s).used_ms), (2, 5000));
+
+        // A `pending` that went back (a stale copy) doesn't undo them.
+        let mut stale = on_disk(&s);
+        stale.attempts = 0;
+        stale.used_ms = 0;
+        s.bin.write("pending", &stale).unwrap();
+        let p = s.charge(&v).unwrap().unwrap();
+        assert_eq!((p.attempts, p.used_ms), (3, 5000));
+        assert!(matches!(
+            s.after(&v, Some(p), crashed(), None, &mut vec![]),
+            Next::Rollback(_)
+        ));
+        s.bin.write("pending", &stale).unwrap();
+        assert!(matches!(s.out_of_attempts(&v), Some(Next::Rollback(_))));
+    }
 
     #[test]
     fn the_child_runs_serve_with_child_and_the_config() {

@@ -19,9 +19,10 @@
 //!   `when: now` downloads the MSI and hands it to the update helper
 //!   ([`super::msi::hand_over`], [`super::helper`]). The portable build
 //!   downloads its zip and installs it itself, then restarts into the new
-//!   program ([`super::portable`]). Roll back comes with PK-win-upd-3
-//!   (`not_built_yet`). Nothing installs automatically: the policy
-//!   treats `auto` as Check and notify.
+//!   program ([`super::portable`]). A failed probation rolls back by
+//!   itself; a manual Roll back answers `not_built_yet` until
+//!   X-win-manual-rollback. Nothing installs automatically yet: the
+//!   policy treats `auto` as Check and notify until X-win-auto-install.
 //! - **The one writer:** the notifier holds `<data>\bin\.lock` for its
 //!   whole life. If another process holds it, nothing is fetched or
 //!   written (`bin_unavailable`).
