@@ -1515,7 +1515,7 @@ conditions:
     met: true
     who: you
     label: You answer the items the runner gives you directly for M8-SEC-5's CI fixes
-    note: 'Answered as the runner recommended, on your answer of 2026-12-04 (owner-decisions §2.103); the GitHub settings in them stay your steps (queue item 62)'
+    note: 'Answered as the runner recommended, on your answer of 2026-12-04 (owner-decisions §2.103); the steps only you can take are queue item 62'
 roadmap:
   steps:
   - id: soak
@@ -2226,9 +2226,14 @@ owner_queue:
   when: Any time; the advisories before the fixes ship
 - n: 62
   type: action
-  action: Apply the GitHub settings the runner gives you directly for M8-SEC-5's CI fixes (your answer of 2026-12-04, §2.103, settled the questions; these steps need your account)
-  unblocks: The repository-side half of the fixes for S5-05 to S5-09
+  action: Take the steps the runner gives you directly for M8-SEC-5's CI fixes; only you can take them (your answer of 2026-12-04, §2.103)
+  unblocks: X-sec-S5-05-07 and X-sec-S5-08-09, with the 1.0 cut
   when: Before the 1.0 cut
+- n: 63
+  type: action
+  action: Take round 1's run-sheet steps on lodestar-host when the runner gives them to you, including the two you said yes to on 2026-12-04 (Q3 and Q4, §2.103)
+  unblocks: Round 1 (two days), then the new defaults and the crawler gate
+  when: When the runner books round 1
 gates:
 - id: G-v05
   name: v0.5 MVP exit
@@ -2469,9 +2474,9 @@ notes:
       controls and the Internet Archive reader are next. Your answers on terms of service, private sources, caches and
       the Sukebei feed are recorded, so the main plug-in can start once its foundations land.
   - label: Estimates
-    text: 'As of 2026-12-04T18:03Z, from the runner''s 6-hourly review (runner-state tools/estimate.py). They use how long slices actually took from launch to merge over the last 14 days (median 5.3 h, 8.7 h when slow), six build slots, and the live crawls and soaks at their fixed lengths. The crawler at 100 a minute (the v0.6 gate): likely 2026-12-11. 1.0 feature-complete (release/v1.0 cut): likely 2026-12-11, in both cases. 1.0 ready to tag: likely 2026-12-14, in both cases. The crawler and tag dates moved by a day since the 12:03Z review, because round 1 on the box waited on three of your answers to the round-1 questions (Q3, R2 and Q4); you answered them on 2026-12-04 (§2.103), so round 1 now waits on its run-sheet steps. The crawler chain sets the tag date: round 1 (the rehearsal, then two days), the change of defaults and its two-day acceptance, the v0.6 gate, the documentation steps, then the 1.0 cut and the side-by-side bitmagnet run on the release candidate. The longest chain is the crawler''s, eight steps to the tag. The Windows update steps added on 2026-12-04 (first-install rollback, then Install automatically) run beside it and don''t lengthen it. The dates assume each of your steps is on time. The biggest risk: if no round-1 candidate qualifies, round 2 needs your yes and adds about 4 days or more.'
+    text: 'As of 2026-12-04T18:03Z, from the runner''s 6-hourly review (runner-state tools/estimate.py). They use how long slices actually took from launch to merge over the last 14 days (median 5.3 h, 8.7 h when slow), six build slots, and the live crawls and soaks at their fixed lengths. The crawler at 100 a minute (the v0.6 gate): likely 2026-12-11. 1.0 feature-complete (release/v1.0 cut): likely 2026-12-11, in both cases. 1.0 ready to tag: likely 2026-12-14, in both cases. The crawler and tag dates moved by a day since the 12:03Z review, because round 1 on the box waited on three of your answers to the round-1 questions (Q3, R2 and Q4); you answered them at about 20:10Z (§2.103), so round 1 now waits on its run-sheet steps, which you take (queue item 63). The crawler chain sets the tag date: round 1 (the rehearsal, then two days), the change of defaults and its two-day acceptance, the v0.6 gate, the documentation steps, then the 1.0 cut and the side-by-side bitmagnet run on the release candidate. The longest chain is the crawler''s, eight steps to the tag. The Windows update steps added on 2026-12-04 (first-install rollback, then Install automatically) run beside it and don''t lengthen it. The dates assume each of your steps is on time. The biggest risk: if no round-1 candidate qualifies, round 2 needs your yes and adds about 4 days or more.'
   - label: Six build sessions and two test sessions
-    text: 'By your yes of 2026-11-28 (§2.91), six build sessions run at once, up from D6''s four (§2.85), with the two test sessions beside them, filled only when ready work fits the plan. The two extra slots take low-risk work first, and the runner steps back if CI queues grow. A review runs every 6 h to keep throughput up without lowering the bar, and updates this page''s plan and estimates (§2.92). The runner approves best-practice UX and performance decisions itself, flagged to you (§2.19, §2.26). By your split of 2026-11-28T21:44Z (§2.94), Claude Duet runs four of the six and the runner two, as the runner''s slices finish; the runner still reviews and merges every PR. The runner keeps the current list in its state file, shown on the slots view.'
+    text: 'By your yes of 2026-11-28 (§2.91), six build sessions run at once, up from D6''s four (§2.85), with the two test sessions beside them, filled only when ready work fits the plan. The two extra slots take low-risk work first, and the runner steps back if CI queues grow. A review runs every 6 h to keep throughput up without lowering the bar, and updates this page''s plan and estimates (§2.92). The runner approves best-practice UX and performance decisions itself, flagged to you (§2.19, §2.26). Since 2026-12-04 (§2.102) the runner session runs all six again, and reviews and merges every PR. The runner keeps the current list in its state file, shown on the slots view.'
   you:
   - label: New decisions from the reviews
     text: Owner queue item 20 (the draft security advisories); the runner gives you its detail directly. FILTER-01 and FILTER-03 are chosen (§2.70); the others are the runner's now (§2.69).

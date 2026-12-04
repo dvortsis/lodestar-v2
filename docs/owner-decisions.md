@@ -964,19 +964,20 @@ Extracted the same way from the owner's messages and answers in the "M0 - M2 sta
      - **The runner session keeps,** until the owner says otherwise: round 1 on lodestar-host (the owner told it "you do it") and the X-test-vm inbox. It sends round-1 results and each day's go or no-go to Duet.
      - **Unchanged:** every standing owner rule, including §2.22 (nothing directly to `main`), §2.89 (no CPU load tests in its night hours, 06:00Z–15:00Z, or 05:00Z–14:00Z in the summer-time window it gives), §2.91 (six slots) and the held-findings rule.
 
-102. **The runner session runs the build again** (owner, 2026-12-04, in the runner session: "Continue developing with up to 6 sessions. Ensure you are regularly reassessing the strategy and next steps to build as quickly and efficiently as possible, without sacrificing quality.").
-     - **This session is "the runner" again** wherever §2.101 named Claude Duet: slots, step-0 rulings, reviews, merges, records, `runner-state`, the 6-hourly throughput review (§2.92) and the release go/no-go (§2.98). Duet's scheduled work stays switched off.
+102. **The runner session runs the build again** (owner, 2026-12-04, about 00:40Z, in the runner session: "Continue developing with up to 6 sessions. Ensure you are regularly reassessing the strategy and next steps to build as quickly and efficiently as possible, without sacrificing quality."; as the runner reads it, flagged to the owner under §2.19).
+     - **This session is "the runner" again** wherever §2.101 named Claude Duet: slots, step-0 rulings, reviews, merges, records, `runner-state`, the runner-owned parts of `runner/dashboard.yaml`, the 6-hourly throughput review (§2.92) and the release go/no-go (§2.98).
+     - **Held detail:** the runner session holds it and passes each fix session only its own part, by private message, as §2.101 had Duet's coordinator do.
      - **Unchanged:** §2.91's six slots, §2.89's night hours, §2.99 (no owner code review), §2.100 (no updates unless something is needed) and the held-findings rule.
 
-103. **The runner's recommendation stands for every question that waited on the owner** (owner, 2026-12-04, about 20:10Z, in the runner session: "Go with your recommendation for all questions waiting for me.").
+103. **The runner's recommendation stands for every question it had one for** (owner, 2026-12-04, about 20:10Z, in the runner session: "Go with your recommendation for all questions waiting for me.").
      - **Settled, as the runner recommended:**
        - queue item 55: S8-37, S8-39 and S8-41 (by id only; the detail stays held under `docs/security/v1/README.md` §5);
        - queue item 56: the FILTER-03 scope question (held; its part goes in X-filter03-leftovers-3);
-       - queue item 61: the questions for M8-SEC-5's CI fixes (held). The GitHub settings in them need the owner's account, so they become queue item 62;
-       - round 1's R2: a VPN tunnel that is back within 30 s isn't a gap under the round's second clause. Q3 and Q4 were yes; they're steps on the box, which the owner takes from the run sheet as before;
-       - X-logscrub-fix-3's push, which the owner allows in that session;
-       - every runner call on the veto lists (queue items 11, 23, 25, 28, 41, 42, 43, 45, 46, 53, 58 and 60): none is vetoed, and the items close.
-     - **Still the owner's, because they need the owner's own account or hands:** the draft advisories (items 20, 38 and 54), deleting branches (item 51 and the others the runner names directly; the session proxy refuses deletions), removing old PR-body revisions and the purge request to GitHub, the first-run walk (item 26), the benchmark runner (item 52) and installing the release candidate (item 47).
+       - queue item 61: the questions for M8-SEC-5's CI fixes (held). Steps only the owner can take follow from them: queue item 62;
+       - round 1's R2: a VPN tunnel that is back within 30 s isn't counted as a tunnel gap in round 1's verdict. Q3 and Q4 were yes; they're steps on the box, which the owner takes from the run sheet as before (queue item 63);
+       - X-logscrub-fix-3's push: the owner's sentence is the permission, the runner told that session, and it pushed;
+       - every runner call on the veto lists (queue items 11, 23, 25, 28, 41, 42, 43, 45, 46, 53, 58 and 60): none is vetoed, and the items close. Reading "questions" to cover these calls is the runner's, flagged under §2.19.
+     - **Still the owner's, because they need the owner's own account or hands:** the draft advisories (items 20, 38 and 54), deleting branches (item 51 and the others the runner names directly; the session proxy refuses deletions), a clean-up step the runner gives them directly, the first-run walk (item 26), the benchmark runner (item 52) and installing the release candidate (item 47). Item 37 (optional) stays open.
 
 ## 3. Points still open (not decided by the owner)
 - **The libtorrent interop harness.** A commit adding it was rejected *(M0–M2, 10-20 23:41:23)*, possibly as an interruption rather than a refusal. It isn't built.
