@@ -30,6 +30,12 @@ describe('Search home', () => {
 		expect(screen.getByTestId('results-empty').querySelectorAll('.rp-examples a')).toHaveLength(3);
 	});
 
+	it('links to Help for a first visit', () => {
+		render(Home, props);
+		const link = screen.getByRole('link', { name: 'New here? Help explains each screen.' });
+		expect(link.getAttribute('href')).toBe('/help');
+	});
+
 	it('does without the count', () => {
 		render(Home, { ...props, count: null });
 		expect(screen.getByTestId('results-empty-title').textContent).toBe('Search torrents');
