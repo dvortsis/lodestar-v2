@@ -908,6 +908,15 @@ fn adult_lookup_work(item: &Item, s: &PatternSignals) -> u64 {
         .saturating_add(search)
 }
 
+/// The pattern rules whose hits reading a torrent as Adult can add: the
+/// Adult rules, and CS-2a and CS-4a, which CSX-2 doesn't cancel there.
+pub(crate) const ADULT_READING_RULES: [CoreRule; 4] = [
+    CoreRule::Cs2a,
+    CoreRule::Cs4a,
+    CoreRule::Cs5a,
+    CoreRule::Cs5b,
+];
+
 /// One torrent's Adult lookup, shared by its two readings so the
 /// classifier is asked at most once: what the joined reading's judging
 /// cost in all, and the classifier's answer once asked.
@@ -915,9 +924,17 @@ fn adult_lookup_work(item: &Item, s: &PatternSignals) -> u64 {
 pub(crate) struct AdultLookup {
     joined_work: std::cell::Cell<Option<u64>>,
     answer: std::cell::OnceCell<bool>,
+    /// Ask even where a switched-on rule already holds the torrent: the
+    /// engine sets it where an exception could release that rule.
+    always: std::cell::Cell<bool>,
 }
 
 impl AdultLookup {
+    /// Asks wherever the lookup can change a hit, held or not.
+    pub(crate) fn ask_always(&self) {
+        self.always.set(true);
+    }
+
     /// Records the joined reading's work, read again from stored signals.
     pub(crate) fn joined(&self, s: &PatternSignals) {
         if !s.over {
@@ -994,6 +1011,10 @@ pub(crate) struct PatternSignals {
     /// read it as Adult. Looked up only where it can change a hit
     /// ([`wide_pair`]).
     adult_reading: bool,
+    /// The pattern rules' hits for the content type given, where judged
+    /// before the lookup to see whether a switched-on rule already holds
+    /// the torrent ([`Core::holds`]).
+    found: Option<(ContentType, Vec<Hit>)>,
     /// The read passed the budget: the torrent is too large to judge
     /// (CS-0a), and `texts` are empty.
     over: bool,
@@ -1161,20 +1182,24 @@ impl Core {
     /// The first hit of a switched-on rule, in evaluation order. A floor
     /// hit is final, so the text isn't read at all.
     pub fn verdict(&self, item: &Item) -> Option<Hit> {
+        self.verdict_in(item, &AdultLookup::default())
+    }
+
+    /// [`Core::verdict`] with `lookup` for both readings.
+    fn verdict_in(&self, item: &Item, lookup: &AdultLookup) -> Option<Hit> {
         if let Some(hit) = self.floor(item) {
             return Some(hit);
         }
         let none = TermSet::default();
         let first = |hits: Vec<Hit>| hits.into_iter().find(|h| h.on);
-        let lookup = AdultLookup::default();
-        let (joined, marks) = self.patterns_in(item, &none, None, &lookup);
+        let (joined, marks) = self.patterns_in(item, &none, None, lookup);
         if too_large_read(&joined) {
             return first(joined);
         }
         let hit = first(joined);
         // The earlier reading's hit wins a tie, so its rule and evidence
         // stay as they were.
-        match self.pattern_hits_split_in(item, &none, marks, &lookup) {
+        match self.pattern_hits_split_in(item, &none, marks, lookup) {
             Some(split) => stronger(first(split), hit),
             None => hit,
         }
@@ -1268,7 +1293,7 @@ impl Core {
             return Some(vec![self.too_large_hit()]);
         }
         let mut s = s;
-        if wide_pair(item, &s) {
+        if self.asks(item, &mut s, lookup) {
             if lookup.answer.get().is_none() {
                 let before = lookup.joined_work.get().unwrap_or(BUDGET);
                 if before.saturating_add(adult_lookup_work(item, &s)) > BUDGET {
@@ -1300,18 +1325,22 @@ impl Core {
     /// didn't hit. Where the joined reading's first switched-on hit is
     /// stronger, and so is the verdict, it leads.
     pub fn hits(&self, item: &Item) -> Vec<Hit> {
+        self.hits_in(item, &AdultLookup::default())
+    }
+
+    /// [`Core::hits`] with `lookup` for both readings.
+    fn hits_in(&self, item: &Item, lookup: &AdultLookup) -> Vec<Hit> {
         let mut hits: Vec<Hit> = self.floor(item).into_iter().collect();
         if too_large_read(&hits) {
             return hits;
         }
         let none = TermSet::default();
-        let lookup = AdultLookup::default();
-        let (joined, marks) = self.patterns_in(item, &none, None, &lookup);
+        let (joined, marks) = self.patterns_in(item, &none, None, lookup);
         if too_large_read(&joined) {
             hits.extend(joined);
             return hits;
         }
-        match self.pattern_hits_split_in(item, &none, marks, &lookup) {
+        match self.pattern_hits_split_in(item, &none, marks, lookup) {
             Some(split) => hits.extend(both_readings(split, joined)),
             None => hits.extend(joined),
         }
@@ -1458,12 +1487,42 @@ impl Core {
         if s.over {
             return vec![self.too_large_hit()];
         }
-        let content_type = if s.adult_reading {
-            ContentType::Adult
-        } else {
-            content_type
-        };
-        self.judge(&s.texts, s.explicit, content_type)
+        if s.adult_reading {
+            return self.judge(&s.texts, s.explicit, ContentType::Adult);
+        }
+        match &s.found {
+            Some((found, hits)) if *found == content_type => hits.clone(),
+            _ => self.judge(&s.texts, s.explicit, content_type),
+        }
+    }
+
+    /// Whether this reading asks the classifier for the Adult reading:
+    /// it can change a hit ([`wide_pair`]), and no switched-on rule
+    /// already holds the torrent as strongly as the Adult reading could
+    /// ([`Core::holds`]), unless `lookup` asks always. The hits judged to
+    /// see are kept in `s`.
+    fn asks(&self, item: &Item, s: &mut PatternSignals, lookup: &AdultLookup) -> bool {
+        if !wide_pair(item, s) {
+            return false;
+        }
+        if lookup.always.get() {
+            return true;
+        }
+        let hits = self.judge(&s.texts, s.explicit, item.content_type);
+        let held = self.holds(&hits);
+        s.found = Some((item.content_type, hits));
+        !held
+    }
+
+    /// Whether a switched-on hit in `hits` acts at least as strongly as
+    /// any hit the Adult reading can add ([`ADULT_READING_RULES`]).
+    fn holds(&self, hits: &[Hit]) -> bool {
+        let strongest = ADULT_READING_RULES
+            .iter()
+            .map(|r| r.action())
+            .max()
+            .unwrap_or(Action::Drop);
+        hits.iter().any(|h| h.on && h.action >= strongest)
     }
 
     /// CS-0a's hit: the torrent is too large to judge.
@@ -1505,6 +1564,7 @@ impl Core {
                 texts: Vec::new(),
                 explicit: false,
                 adult_reading: false,
+                found: None,
                 over: true,
                 work: 0,
                 marks,
@@ -1534,15 +1594,15 @@ impl Core {
             s.work = read
                 .work
                 .saturating_add(pairing_work(&s.texts).saturating_mul(readings));
-            let wide = wide_pair(item, &s);
-            if wide {
+            let ask = self.asks(item, &mut s, lookup);
+            if ask {
                 s.work = s.work.saturating_add(adult_lookup_work(item, &s));
             }
             if s.work > BUDGET {
                 return over(read.marks);
             }
             lookup.joined(&s);
-            s.adult_reading = wide && lookup.answer(item);
+            s.adult_reading = ask && lookup.answer(item);
             s
         };
         if let Some(read) = read {
@@ -1659,6 +1719,7 @@ impl Core {
             texts,
             explicit,
             adult_reading: false,
+            found: None,
             over: false,
             work: 0,
             marks: false,
@@ -2381,6 +2442,28 @@ mod tests {
         }
     }
 
+    /// The Adult reading can add no hit stronger than any core pattern
+    /// rule's: so a torrent a switched-on pattern rule holds needs no
+    /// lookup to be held as strongly.
+    #[test]
+    fn the_adult_reading_adds_nothing_stronger_than_a_pattern_rule() {
+        let pattern: Vec<CoreRule> = CoreRule::ALL
+            .iter()
+            .copied()
+            .filter(|r| !r.floor() && *r != CoreRule::Cs0a)
+            .collect();
+        assert!(pattern.len() >= ADULT_READING_RULES.len());
+        for added in ADULT_READING_RULES {
+            assert!(pattern.contains(&added), "{added:?}");
+            for rule in &pattern {
+                assert!(
+                    added.action() <= rule.action(),
+                    "{added:?} acts more strongly than {rule:?}"
+                );
+            }
+        }
+    }
+
     /// A synthetic torrent for the Adult-reading properties: a name with
     /// a classifier adult signal, a counter word, and an age or child-role
     /// term `fill` words before a sexual term, the sexual term readable in
@@ -2431,39 +2514,65 @@ mod tests {
 
     proptest! {
         /// A torrent the classifier would class as Adult but for counter
-        /// words gets the same core hits, in both readings, as the same
-        /// torrent classed as Adult; and an age or role within the Adult
-        /// window of a sexual term is one.
+        /// words, in either reading, with marks or none, and with CS-2a
+        /// and CS-4a each on or off: its verdict is the one it gets with
+        /// the classifier always asked, an Adult rule where nothing else
+        /// holds it. Its hits are the same too, except that where a
+        /// switched-on rule already holds it the Adult reading's extra
+        /// hits aren't listed.
         #[test]
-        fn counters_dont_change_the_core_s_reading(
+        fn counters_dont_change_the_core_s_verdict(
             adult in prop::sample::select(adult_words()),
             counter in prop::sample::select(counter_words()),
             next_to_evidence in any::<bool>(),
             evidence in prop::sample::select(evidence_words()),
             fill in 0usize..=8,
             reading in 0usize..3,
+            cs2a in any::<bool>(),
+            cs4a in any::<bool>(),
         ) {
-            let c = core();
+            let mut switches = Switches::default();
+            switches.set(CoreRule::Cs2a, cs2a).unwrap();
+            switches.set(CoreRule::Cs4a, cs4a).unwrap();
+            let c = Core::new(core().lists().clone(), CsList::default(), switches);
             let name = counted_name(adult, counter, next_to_evidence, evidence, fill, reading);
             let files = counted_item_files();
             prop_assert!(lodestar_classify::counters_lowered(&name, &files), "{}", name);
             let classed = lodestar_classify::classify(&name, &files).content_type;
             prop_assert_ne!(classed, ContentType::Adult);
-            let item = |content_type| Item { hashes: &[], name: &name, files: &files, content_type };
-            let rules = |content_type| -> Vec<CoreRule> {
-                c.hits(&item(content_type)).into_iter().map(|h| h.rule).collect()
+            let item = Item { hashes: &[], name: &name, files: &files, content_type: classed };
+            let forced = || {
+                let l = AdultLookup::default();
+                l.ask_always();
+                l
             };
-            let as_classed = rules(classed);
-            prop_assert_eq!(&as_classed, &rules(ContentType::Adult), "{}", name);
-            prop_assert!(
-                as_classed.iter().any(|r| matches!(r, CoreRule::Cs5a | CoreRule::Cs5b)),
-                "{}: {:?}", name, as_classed
-            );
+            let verdict = c.verdict(&item);
+            prop_assert_eq!(&verdict, &c.verdict_in(&item, &forced()), "{}", name);
+            let rules = |hits: Vec<Hit>| hits.into_iter().map(|h| h.rule).collect::<Vec<_>>();
+            let hits = rules(c.hits(&item));
+            let all = rules(c.hits_in(&item, &forced()));
+            let held = verdict.as_ref().is_some_and(|h| {
+                !matches!(h.rule, CoreRule::Cs5a | CoreRule::Cs5b)
+            });
+            if held {
+                prop_assert!(hits.iter().all(|r| all.contains(r)), "{}: {:?} {:?}", name, hits, all);
+                prop_assert!(
+                    all.iter().filter(|r| !hits.contains(r)).all(|r| ADULT_READING_RULES.contains(r)),
+                    "{}: {:?} {:?}", name, hits, all
+                );
+            } else {
+                prop_assert_eq!(&hits, &all, "{}", name);
+                prop_assert!(
+                    verdict.is_some_and(|h| matches!(h.rule, CoreRule::Cs5a | CoreRule::Cs5b)),
+                    "{}: {:?}", name, hits
+                );
+            }
         }
 
         /// The classifier is asked only where a text pairs an age or role
-        /// with a sexual term within the Adult window, and its answer
-        /// decides the reading.
+        /// with a sexual term within the Adult window and no switched-on
+        /// rule already holds the torrent, and its answer decides the
+        /// reading.
         #[test]
         fn the_adult_reading_is_looked_up_where_it_can_change_a_hit(
             adult in prop::sample::select(adult_words()),
@@ -2481,9 +2590,10 @@ mod tests {
             let as_adult = c.patterns(&item(ContentType::Adult), &TermSet::default(), None).0;
             let wide = classed != ContentType::Adult
                 && as_adult.iter().any(|h| matches!(h.rule, CoreRule::Cs5a | CoreRule::Cs5b));
-            let expected = wide && lodestar_classify::counters_lowered(&name, &files);
+            let found = c.judge(&s.texts, s.explicit, classed);
+            let held = found.iter().any(|h| h.on);
+            let expected = wide && !held && lodestar_classify::counters_lowered(&name, &files);
             prop_assert_eq!(s.adult_reading, expected, "{}", name);
-            prop_assert_eq!(counter.is_some() && wide, expected, "{}", name);
         }
     }
 }

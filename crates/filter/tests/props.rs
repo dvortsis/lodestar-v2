@@ -3969,6 +3969,30 @@ fn the_adult_lookup_reaches_the_budget() {
             content_type: ContentType::Video,
         };
         assert_eq!(c.verdict(&it), None, "{label}: {} held", cap / 2);
+        // With an adult signal that a counter word cancels, the Adult
+        // rules hit where the torrent fits; past the budget it's held as
+        // too large to judge, switched on and acting no more weakly.
+        let adult = |n: usize| {
+            let (name, files) = shape(n);
+            (format!("Title xxx documentary {name}"), files)
+        };
+        let judged = |n: usize| {
+            let (name, files) = adult(n);
+            c.verdict(&Item {
+                hashes: &[],
+                name: &name,
+                files: &files,
+                content_type: ContentType::Video,
+            })
+        };
+        let fits = judged(cap / 2).expect("the Adult rules hit");
+        assert!(
+            matches!(fits.rule, CoreRule::Cs5a | CoreRule::Cs5b),
+            "{label}: {fits:?}"
+        );
+        let past = judged(cap).expect("held past the budget");
+        assert_eq!(past.rule, CoreRule::Cs0a, "{label}");
+        assert!(past.on && past.action >= fits.action, "{label}: {past:?}");
     }
 }
 
