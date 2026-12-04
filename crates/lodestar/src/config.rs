@@ -150,6 +150,24 @@ impl Default for Http {
     }
 }
 
+/// The web UI's address on this PC only: `127.0.0.1` at the default port.
+pub const LOCAL_ONLY_BIND: SocketAddr =
+    SocketAddr::new(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST), 8090);
+
+impl Config {
+    /// The default for a Windows `serve` that isn't the service (the
+    /// portable build, a run by hand): the web UI answers on this PC only
+    /// ([`LOCAL_ONLY_BIND`]) unless `config.toml` or `LODESTAR_HTTP_BIND`
+    /// sets `http.bind`. An address saved in the app wins over this
+    /// default at start, as it wins over the file's, so Settings → Network
+    /// opens it to other PCs (`LODESTAR_HTTP_BIND` still wins over both).
+    pub fn local_only_by_default(&mut self) {
+        if !self.layers.in_file("http.bind") && !self.layers.in_env("LODESTAR_HTTP_BIND") {
+            self.http.bind = LOCAL_ONLY_BIND;
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum IntensityName {
@@ -1441,6 +1459,45 @@ mod tests {
             c.pipeline_config().unwrap().fetch.encryption,
             Encryption::Require
         );
+    }
+
+    #[test]
+    fn local_only_by_default_yields_to_the_file_and_the_environment() {
+        let mut c = Config::load(None, no_env).unwrap();
+        c.local_only_by_default();
+        assert_eq!(c.http.bind, LOCAL_ONLY_BIND);
+        assert!(c.http.bind.ip().is_loopback());
+        assert_eq!(c.http.bind.port(), Http::default().bind.port());
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(&path, "[http]\nbind = \"0.0.0.0:8090\"\n").unwrap();
+        let mut c = Config::load(Some(&path), no_env).unwrap();
+        c.local_only_by_default();
+        assert_eq!(c.http.bind, "0.0.0.0:8090".parse().unwrap());
+
+        // Another key in [http] leaves the address to the default.
+        std::fs::write(&path, "[http]\nsecure_cookies = true\n").unwrap();
+        let mut c = Config::load(Some(&path), no_env).unwrap();
+        c.local_only_by_default();
+        assert_eq!(c.http.bind, LOCAL_ONLY_BIND);
+
+        let env = |k: &str| (k == "LODESTAR_HTTP_BIND").then(|| "192.168.1.20:8090".to_string());
+        let mut c = Config::load(None, env).unwrap();
+        c.local_only_by_default();
+        assert_eq!(c.http.bind, "192.168.1.20:8090".parse().unwrap());
+    }
+
+    /// The portable launcher opens the page where the local-only default
+    /// answers, by address, so no name lookup comes first.
+    #[test]
+    fn the_portable_launcher_opens_the_local_only_address() {
+        let cmd = include_str!("../../../packaging/windows/portable/Start Lodestar.cmd");
+        let url = format!("http://{LOCAL_ONLY_BIND}/");
+        assert!(cmd.contains(&format!("start {url}")), "{cmd}");
+        assert!(!cmd.contains("localhost"), "{cmd}");
+        let readme = include_str!("../../../packaging/windows/portable/README.txt");
+        assert!(readme.contains(&url), "{readme}");
     }
 
     #[test]
