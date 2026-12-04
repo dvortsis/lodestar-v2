@@ -973,15 +973,27 @@ pub fn scrub_text(text: &str) -> String {
 /// wide rules hide, and then what the credential rules find in their
 /// output, hidden in it too.
 fn scrub_text_slow(text: &str) -> String {
+    scrub_text_slow_with(text, hide_hidden_schemes)
+}
+
+/// [`scrub_text_slow`], with `hide` for [`hide_hidden_schemes`] (tests
+/// compare it with the identity).
+fn scrub_text_slow_with(text: &str, hide: fn(&str) -> String) -> String {
     let (wide, loose) = wide::scrub_text_and_loose(text);
+    // Each reading's output with the rest of a URL whose start it hid
+    // hidden too ([`hide_hidden_schemes`]): a word it then no longer holds
+    // goes from the output, even where the same word shows elsewhere in the
+    // line. The readings themselves read the wide output as it was, so a
+    // credential's name in it still hides its value.
+    let loose = loose.map(|l| hide(&l));
     // A credential's name the first pass leaves at a URL's end, once its
     // query goes (`https://h/pass?x": "<s>"` reads `…/pass": "<s>"`), takes
     // the value after it: the credential rules read the wide output again
     // (X-log-url-redact-4). Each `only_more` only hides more of its first
     // argument, so together they hide all that the first one does.
     let mut out = only_more(
-        &only_more(&scrub_text_floor(text), &wide),
-        &wide::redact_secrets(&ascii_separators(&wide, false)),
+        &only_more(&scrub_text_floor(text), &hide(&wide)),
+        &hide(&wide::redact_secrets(&ascii_separators(&wide, false))),
     );
     // The other look-alikes (X-log-url-redact-5), in readings of their own:
     // a look-alike space can end a value that the reading above hid whole
@@ -999,7 +1011,8 @@ fn scrub_text_slow(text: &str) -> String {
         if let std::borrow::Cow::Owned(ascii) = ascii_separators(read, true) {
             // Runs hidden as the stages hide them, so a word glued to one
             // (`<hash>日本`) is the same word in both.
-            out = only_more(&out, &hide_runs(&wide::redact_secrets(&ascii)));
+            let reading = hide_runs(&wide::redact_secrets(&ascii));
+            out = only_more(&out, &hide(&reading));
         }
     }
     // The original text read with URL forms rewritten even in a credential's
@@ -1009,6 +1022,105 @@ fn scrub_text_slow(text: &str) -> String {
     if let Some(loose) = loose {
         out = only_more(&out, &loose);
     }
+    hide(&out)
+}
+
+/// What the scrubber writes in place of what it hides.
+const MARKERS: [&str; 2] = [REDACTED, crate::HIDDEN];
+
+/// Between a marker and what it hid the start of: whitespace, line breaks
+/// included, and a credential's separators.
+fn after_marker(c: char) -> bool {
+    c.is_whitespace() || matches!(c, ':' | '=' | '"' | '\'')
+}
+
+/// Whether `before` ends with a marker ([`MARKERS`]), past any
+/// [`after_marker`] characters.
+fn ends_hidden(before: &str) -> bool {
+    let before = before.trim_end_matches(after_marker);
+    MARKERS.iter().any(|m| before.ends_with(m))
+}
+
+/// `text` with the rest of every URL whose start is hidden hidden too, to
+/// the URL's end (where [`scrub_text_floor`]'s ends, past its userinfo and
+/// an IPv6 host):
+/// - a `://` with no scheme after a marker ([`MARKERS`]), with only
+///   whitespace or a credential's separators between: its scheme was
+///   hidden, and without one it is never read as a URL again;
+/// - an `@` right after a marker: its userinfo was hidden, and the host
+///   and path after it are the same URL's.
+///
+/// A marker the input itself holds counts too, which only hides more.
+/// One forward scan.
+fn hide_hidden_schemes(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut pos = 0;
+    let mut scheme = Next::new("://", false);
+    let mut at_sign = Next::new("]@", false);
+    loop {
+        let s = scheme.from(text, pos);
+        let a = at_sign.from(text, pos);
+        // The next candidate and where what it hides starts.
+        let (at, host) = match (s, a) {
+            (Some(s), Some(a)) if a + 1 < s => (a + 1, a + 2),
+            (Some(s), _) => (s, s + 3),
+            (None, Some(a)) => (a + 1, a + 2),
+            (None, None) => break,
+        };
+        let hidden = match text[at..].starts_with('@') {
+            // Not after a scheme the output still shows (`https://[redacted]@h`
+            // keeps its host, as a URL's does).
+            true => MARKERS.iter().any(|m| {
+                text[..at]
+                    .strip_suffix(m)
+                    .is_some_and(|b| !b.ends_with(['/', ':']))
+            }),
+            false => ends_hidden(&text[..at]),
+        };
+        if !hidden {
+            out.push_str(&text[pos..host]);
+            pos = host;
+            continue;
+        }
+        let next = scheme.from(text, host).unwrap_or(text.len());
+        let scan = match text[at..].starts_with('@') {
+            true => host,
+            false => userinfo_in_text(&text[host..], next - host).map_or(host, |u| host + u + 1),
+        };
+        let scan = past_ipv6(text, scan);
+        // A marker in it is hidden text, not an end: skipped whole.
+        let mut end = scan;
+        while let Some(c) = text[end..].chars().next() {
+            // A `://` it runs over: an IPv6 host after it doesn't end it
+            // either.
+            if text[end..].starts_with("://") {
+                end = past_ipv6(text, end + 3).max(end + 3);
+                continue;
+            }
+            match MARKERS.iter().find(|m| text[end..].starts_with(*m)) {
+                // And a `]` right after one: a bracketed host it hid part of.
+                Some(m) => end += m.len() + usize::from(text[end + m.len()..].starts_with(']')),
+                None if url_char(c) => end += c.len_utf8(),
+                None => break,
+            }
+        }
+        // Already hidden whole (markers and their joins only): left as is.
+        let mut rest = &text[host..end];
+        while let Some(r) = MARKERS
+            .iter()
+            .find_map(|m| rest.strip_prefix(m))
+            .or_else(|| rest.strip_prefix(['@', ':', '/']))
+        {
+            rest = r;
+        }
+        out.push_str(&text[pos..host]);
+        match rest.is_empty() {
+            true => out.push_str(&text[host..end]),
+            false => out.push_str(REDACTED),
+        }
+        pos = end;
+    }
+    out.push_str(&text[pos..]);
     out
 }
 
@@ -3414,6 +3526,18 @@ mod tests {
         ] {
             assert_linear(unit, 32 << 10, 64);
         }
+        // A URL whose start is hidden, and runs of what may come between a
+        // marker and it: 16 KiB 32 times against 512 KiB once.
+        for unit in [
+            "[redacted]://",
+            "[redacted]@a/",
+            "[hidden] \n://a@",
+            ": = \" ",
+            "[redacted]: ://h/",
+            "[redacted]://[::1]",
+        ] {
+            assert_linear(unit, 16 << 10, 32);
+        }
     }
 
     #[test]
@@ -3507,10 +3631,11 @@ mod tests {
             "see http://h/a then://[redacted]://[redacted]@[redacted]"
         );
         // With no userinfo before it, all up to the next `://` goes: it
-        // may be a password holding one.
+        // may be a password holding one. The next URL's scheme went with it,
+        // so the rest of that URL goes too.
         assert_eq!(
             scrub_text("go http://h/r/https://h2/b?token=t"),
-            "go http://[redacted]://h2/b"
+            "go http://[redacted]://[redacted]"
         );
         // The userinfo's look-ahead runs over the `://` in the password
         // (X-log-url-redact-2), so the host goes with it.
@@ -3660,10 +3785,11 @@ mod tests {
         // runner withdrew a narrowing that left this one).
         assert!(!scrub_text("see http://S3CRET/ x@h/ ok").contains("S3CRET"));
         // A `:` with no port, or `%3A`, marks it: the look-ahead crosses
-        // the line break. With no sign of userinfo it doesn't.
+        // the line break. With no sign of userinfo it doesn't. The host
+        // after a userinfo hidden past a line break goes too.
         assert_eq!(
             scrub_text("ssh://u:\nS3CRET@h ok"),
-            "ssh://[redacted]\n[redacted]@h ok"
+            "ssh://[redacted]\n[redacted]@[redacted] ok"
         );
         assert_eq!(
             scrub_text("see https://h.example:8080/x\nme@x"),
@@ -4491,11 +4617,10 @@ pass:"S3CRET"#,
         let s =
             scrub_text("://magnet%3A%3Fxt%3Durn%3Abtih%3Aabc%26dn%3DZqA0AaA09 x&tr=udp://h/a ok");
         assert!(!s.contains("ZqA0AaA09"), "{s:?}");
-        // A plain URL's host after a hidden run still shows: only a magnet's
-        // tracker is all torrent.
+        // A URL whose scheme a hidden run took goes whole, its host too.
         assert_eq!(
             scrub_text("a://b&tr=udp://trk.invalid/a ok"),
-            "a://[redacted]://trk.invalid/a ok"
+            "a://[redacted]://[redacted] ok"
         );
     }
 
@@ -4536,6 +4661,58 @@ pass:"S3CRET"#,
         }
     }
 
+    /// `Zq…` words in `s`: the tests' synthetic secrets, hosts and paths.
+    fn zq_words(s: &str) -> std::collections::BTreeSet<&str> {
+        s.split(|c: char| !c.is_alphanumeric())
+            .filter(|w| w.starts_with("Zq"))
+            .collect()
+    }
+
+    /// A URL whose start is hidden goes whole: its host, path and userinfo
+    /// with it, wherever it ends.
+    #[test]
+    fn a_url_whose_start_is_hidden_goes_whole() {
+        for (text, kept) in [
+            // An IPv6 host: its `]` doesn't end the URL.
+            ("[redacted]://[::1]:80/ZqPATH9 ok", " ok"),
+            ("[redacted]://u:p@[::1]/ZqPATH9 ok", " ok"),
+            ("[redacted]://[redacted]]:80/ZqPATH9 ok", " ok"),
+            ("[redacted]://a://[::1]/ZqPATH9 ok", " ok"),
+            // A percent-encoded `@` in the userinfo, then the real one.
+            ("[redacted]://u%40ZqUSER9:p@ZqHOST9/x ok", " ok"),
+            // At the end of the input.
+            ("[redacted]://ZqHOST9", ""),
+            ("x [hidden]://ZqHOST9/ZqPATH9", ""),
+            // Whitespace and a credential's separators between, line
+            // breaks and other Unicode spaces too.
+            ("[redacted]\n://ZqHOST9/p ok", " ok"),
+            ("[redacted]\r\n://ZqHOST9/p ok", " ok"),
+            ("[redacted]\u{2028}://ZqHOST9/p ok", " ok"),
+            ("[redacted]: \"://ZqHOST9/p\" ok", "\" ok"),
+            ("[redacted]\t= '://ZqHOST9/p ok", " ok"),
+            // Userinfo hidden with no scheme shown before it.
+            ("[redacted]@ZqHOST9/ZqPATH9 ok", " ok"),
+        ] {
+            let s = hide_hidden_schemes(text);
+            assert!(zq_words(&s).is_empty(), "{text:?} -> {s:?}");
+            assert!(s.ends_with(kept), "{text:?} -> {s:?}");
+        }
+        // A scheme that shows keeps its URL as before, and a URL's own
+        // hidden userinfo keeps its host.
+        for text in [
+            "see https://ZqHOST9/p ok",
+            "https://[redacted]@ZqHOST9/p",
+            "http:/[redacted]@ZqHOST9/p",
+            "[redacted]https://ZqHOST9/p",
+            "[redacted] x://ZqHOST9/p",
+        ] {
+            assert_eq!(hide_hidden_schemes(text), text);
+        }
+        // Already hidden whole: left as it is.
+        let text = "://[redacted]://[redacted]@[redacted]";
+        assert_eq!(hide_hidden_schemes(text), text);
+    }
+
     /// Junk before a URL, weighted towards the characters URL syntax
     /// turns on.
     fn junk() -> impl proptest::strategy::Strategy<Value = String> {
@@ -4550,6 +4727,54 @@ pass:"S3CRET"#,
 
     proptest::proptest! {
         #![proptest_config(proptest::prelude::ProptestConfig::with_cases(1024))]
+
+        /// A credential's value shows no more in a longer line than it does
+        /// alone, whatever URL or magnet text stands before its name and
+        /// whatever separates the two.
+        #[test]
+        fn a_credential_s_value_shows_no_more_in_any_context(
+            before in proptest::collection::vec(proptest::sample::select(vec![
+                "x", " ", "://", "a://", "h/", "/", "magnet:", "magnet%3A", "&", "=", ":",
+                "\"", "%3F", "%26", "%3D", "dn", "tr", "1", "\n",
+            ]), 0..8),
+            name in proptest::sample::select(
+                [CREDENTIAL_NAMES, CREDENTIAL_PARTS, &["key", "word"]].concat(),
+            ),
+            sep in proptest::sample::select(vec![
+                ": ", ":", "=", "=\"", " ", "\n", "\r\n", "\t", "\u{a0}", "\u{2028}", "\u{3000}", "%0A",
+            ]),
+            scheme in proptest::sample::select(vec!["https", "udp", "http", ""]),
+            userinfo in proptest::sample::select(vec!["", "u:ZqPw9@"]),
+            host in proptest::sample::select(vec!["ZqHost9.example", "[::1]"]),
+            tail in proptest::sample::select(vec!["", " ok", "\" ok", "&x=1 ok"]),
+            join in proptest::sample::select(vec!["&", " ", "/", "\n"]),
+        ) {
+            let value = format!("{scheme}://{userinfo}{host}/ZqPath9{tail}");
+            let line = format!("{}{join}{name}{sep}{value}", before.concat());
+            let s = scrub_text(&line);
+            let alone = scrub_text(&format!("{name}{sep}{value}"));
+            proptest::prop_assert!(
+                zq_words(&s).is_subset(&zq_words(&alone)),
+                "{:?} -> {:?} (alone {:?})", line, s, alone
+            );
+        }
+
+        /// The pass that hides the rest of a URL whose start is hidden only
+        /// ever hides more: no word shows that the scrubber without it hides.
+        #[test]
+        fn hiding_a_url_s_rest_hides_only_more(
+            text in "(://|\\[redacted\\]|\\[hidden\\]|magnet:\\?|magnet%3A%3F|&tr=|token: |=\"|@|\\[::1\\]|\n|\u{2028}| |a|Zq0|/|:){0,40}",
+        ) {
+            let words = |s: &str| -> std::collections::BTreeSet<String> {
+                s.split(|c: char| !c.is_alphanumeric() && c != '_')
+                    .filter(|w| !w.is_empty() && *w != "redacted" && *w != "hidden")
+                    .map(String::from)
+                    .collect()
+            };
+            let with = scrub_text_slow(&text);
+            let without = scrub_text_slow_with(&text, |s| s.to_string());
+            proptest::prop_assert!(words(&with).is_subset(&words(&without)), "{:?}: {:?} vs {:?}", text, with, without);
+        }
 
         #[test]
         fn planted_secrets_never_get_through(
