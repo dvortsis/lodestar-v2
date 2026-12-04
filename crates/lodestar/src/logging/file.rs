@@ -314,16 +314,28 @@ impl Worker {
                             reply,
                             aside,
                         } => {
-                            let _ = reply.send(delete(&dir, &names, &take, &index));
+                            // A deletion that panics answers nothing (the
+                            // caller sees the worker end) but still prunes
+                            // before the set-aside file is released.
+                            let deleted =
+                                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                                    delete(&dir, &names, &take, &index)
+                                }));
+                            if let Ok(done) = deleted {
+                                let _ = reply.send(done);
+                            }
                             // A set-aside file the deletion couldn't remove
                             // (another program holds it) is an ordinary
-                            // rotated file from here: counted, and pruned.
-                            match aside {
+                            // rotated file from here: counted, and pruned,
+                            // before the writer may rotate again.
+                            let pruned = match &aside {
                                 Some(aside) => {
                                     prune(&aside.cfg, &index, SystemTime::now()).map(drop)
                                 }
                                 None => Ok(()),
-                            }
+                            };
+                            drop(aside);
+                            pruned
                         }
                         #[cfg(test)]
                         Job::Barrier(done) => {
@@ -842,23 +854,24 @@ impl FileSink {
         }
     }
 
-    /// The current file's limit: its size, or less while a compression
-    /// is pending and the cap has no room for the rest. A prune before a
-    /// compression holds room for one current file: a file set aside for
-    /// a deletion meanwhile takes part of it, and under a total of two
-    /// files' size the file being compressed takes part of the total.
+    /// The current file's limit: its size, less what's pending in the room
+    /// a prune held for it. While a compression is pending, the file being
+    /// compressed takes part of the total (under two files' size, part of
+    /// the current file's room); while deletions are pending, the files
+    /// set aside for them take part of the current file's room.
     fn limit(&self) -> u64 {
-        if !self.worker.compressing() {
-            return self.cfg.size;
-        }
+        let rotated = match self.worker.compressing() {
+            true => self.rotated_len,
+            false => 0,
+        };
         let aside = match self.worker.deleting() {
             true => self.aside_len,
             false => 0,
         };
         self.cfg
             .size
+            .min(self.cfg.total.saturating_sub(rotated))
             .saturating_sub(aside)
-            .min(self.cfg.total.saturating_sub(self.rotated_len))
     }
 
     fn due(&self, len: u64) -> bool {
@@ -937,7 +950,8 @@ impl FileSink {
         let len = std::mem::take(&mut self.size);
         match compress {
             true => self.rotated_len = len,
-            false => self.aside_len = len,
+            // Each set-aside file pending counts, until its deletion ran.
+            false => self.aside_len += len,
         }
         self.opened = SystemTime::now();
         self.flags = Flags::default();
@@ -1924,6 +1938,101 @@ mod tests {
             matches!(sink.take_dropped(), Some((n, Dropped::Deleting)) if n > 0),
             "the last run's reason"
         );
+    }
+
+    /// Writes `n` lines of 100 bytes, measuring the folder after each.
+    fn write_measured(sink: &mut FileSink, n: usize, total: u64) {
+        let line = "s".repeat(99);
+        for i in 0..n {
+            let _ = sink.write(&line, Flags::default());
+            let now = log_bytes(&sink.cfg.dir);
+            assert!(now <= total, "write {i}: {now} > {total}");
+        }
+    }
+
+    #[test]
+    fn a_set_aside_file_counts_against_a_total_of_one_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut c = cfg(dir.path(), 4096);
+        c.total = 4096;
+        let mut sink = FileSink::open(c.clone()).unwrap();
+        write_measured(&mut sink, 30, c.total);
+        // Set aside, its deletion not run yet.
+        let (_, held) = sink.rotate_to_delete().unwrap();
+        write_measured(&mut sink, 60, c.total);
+        drop(held);
+    }
+
+    #[test]
+    fn a_set_aside_file_counts_beside_a_held_compression() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        let mut c = cfg(d, 4096);
+        c.total = 6144;
+        let mut sink = FileSink::open(c.clone()).unwrap();
+        let release = sink.hold();
+        while rotated(d).unwrap().is_empty() {
+            write_measured(&mut sink, 1, c.total);
+        }
+        write_measured(&mut sink, 10, c.total);
+        let (_, held) = sink.rotate_to_delete().unwrap();
+        write_measured(&mut sink, 60, c.total);
+        drop(held);
+        drop(release);
+        sink.settle();
+    }
+
+    #[test]
+    fn two_set_aside_files_both_count() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        let mut c = cfg(d, 4096);
+        c.total = 4096 * 3;
+        fs::write(
+            d.join("lodestar-20261101T000000.000Z.jsonl.gz"),
+            noise(3999),
+        )
+        .unwrap();
+        let mut sink = FileSink::open(c.clone()).unwrap();
+        sink.settle();
+        assert_eq!(rotated(d).unwrap().len(), 1, "kept at open");
+        write_measured(&mut sink, 40, c.total);
+        let (_, first) = sink.rotate_to_delete().unwrap();
+        write_measured(&mut sink, 40, c.total);
+        let (_, second) = sink.rotate_to_delete().unwrap();
+        write_measured(&mut sink, 60, c.total);
+        drop((first, second));
+    }
+
+    #[test]
+    fn a_set_aside_file_is_released_only_after_the_prune() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        let mut c = cfg(d, 4096);
+        c.total = 4096 * 3;
+        // An older file the cap has room for until a set-aside file stays.
+        fs::write(
+            d.join("lodestar-20261101T000000.000Z.jsonl.gz"),
+            noise(3999),
+        )
+        .unwrap();
+        let mut sink = FileSink::open(c.clone()).unwrap();
+        sink.settle();
+        write_measured(&mut sink, 40, c.total);
+        let (aside, held) = sink.rotate_to_delete().unwrap();
+        // The deletion takes nothing; its prune must run before the
+        // writer may rotate: the older file goes to make room.
+        sink.jobs()
+            .delete(Vec::new(), Take::Details, Some(held))
+            .unwrap();
+        // Whatever the worker does next is held: a release before the
+        // prune would let the writer rotate over the older file.
+        let release = sink.hold();
+        write_measured(&mut sink, 100, c.total);
+        drop(release);
+        sink.settle();
+        assert!(d.join(&aside).exists() || rotated(d).unwrap().len() <= 2);
+        assert!(log_bytes(d) <= c.total);
     }
 
     #[test]

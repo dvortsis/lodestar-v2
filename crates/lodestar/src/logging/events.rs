@@ -131,8 +131,9 @@ lodestar_log::catalogue! {
         fields: { count: Label },
     }
     /// The current file reached its limit and can't rotate yet (a rotation
-    /// failed, or the last rotated file is still compressing): lines stop,
-    /// so the folder stays within its total cap, until it can.
+    /// failed, the last rotated file is still compressing, or a file set
+    /// aside for a deletion is still pending): lines stop, so the folder
+    /// stays within its total cap, until it can.
     LOGGING_OVER_CAP {
         id: "logging.over_cap",
         component: System,
