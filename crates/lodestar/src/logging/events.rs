@@ -141,7 +141,8 @@ lodestar_log::catalogue! {
         fields: {},
     }
     /// File logging resumed after `logging.over_cap`: how many lines the
-    /// file missed, and why (`rotation_failed` or `compressing`).
+    /// file missed, and why (`rotation_failed`, `compressing` or
+    /// `deleting`; the last, for a run with more than one cause).
     LOGGING_LINES_DROPPED {
         id: "logging.lines_dropped",
         component: System,

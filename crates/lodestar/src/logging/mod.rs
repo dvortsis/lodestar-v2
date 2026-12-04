@@ -374,13 +374,19 @@ impl Runtime {
         );
         self.publish();
         let mut file = lock(&self.file);
+        // Lines the file missed and hasn't reported, when it's turned off.
+        let mut pending = None;
         match (&mut *file, applied.file_enabled) {
             (FileState::Open(sink), true) => sink.set_limits(&applied.file),
-            (FileState::Open(_), false) => *file = FileState::Off,
+            (FileState::Open(sink), false) => {
+                pending = sink.take_pending_dropped();
+                *file = FileState::Off;
+            }
             _ => {}
         }
         let was_off = matches!(*file, FileState::Off);
         drop(file);
+        self.note(dropped_note(pending));
         if was_off && applied.file_enabled {
             self.open_file();
         }
@@ -449,6 +455,9 @@ impl Runtime {
                                     }
                                 }
                             }
+                        }
+                        if stopped {
+                            notes.extend(dropped_note(sink.take_pending_dropped()));
                         }
                         *file = match stopped {
                             true => FileState::Stopped,
@@ -523,6 +532,7 @@ impl Runtime {
                 Err(e) => {
                     let noted = write_notes(e);
                     if noted.iter().any(|n| matches!(n, Note::DiskFull)) {
+                        notes.extend(dropped_note(sink.take_pending_dropped()));
                         *file = FileState::Stopped;
                     }
                     notes.extend(noted);
@@ -816,11 +826,18 @@ impl Runtime {
             "lodestar-{}.jsonl",
             format::Stamp::now().compact()
         ));
+        // The writer's file set aside, released once the deletion ran.
+        let mut held = None;
         if current {
             let mut file = lock(&self.file);
             let aside = match &mut *file {
                 FileState::Open(sink) if self.folder.get().map(|d| d.as_path()) == Some(dir) => {
-                    sink.rotate_to_delete().map_err(|_| "failed")
+                    sink.rotate_to_delete()
+                        .map(|(name, aside)| {
+                            held = Some(aside);
+                            name
+                        })
+                        .map_err(|_| "failed")
                 }
                 // No writer in this folder: nothing is mid-write.
                 _ => file::set_aside(dir, &index).and_then(|n| n.ok_or("none")),
@@ -838,7 +855,7 @@ impl Runtime {
             true => file::Take::All { upto },
             false => file::Take::Details,
         };
-        let mut done = match jobs.map(|j| j.delete(names.clone(), take.clone())) {
+        let mut done = match jobs.map(|j| j.delete(names.clone(), take.clone(), held.take())) {
             Some(Ok(d)) => d,
             Some(Err(Some(e))) => return Err(e),
             // No worker for this folder: nothing compresses in it.
@@ -855,6 +872,13 @@ fn flags_of(a: &Applied) -> Flags {
         details: a.file_mask.has_details(),
         opt_in: a.file_mask.has(Kind::PeerActivity) || a.file_mask.has(Kind::FilterChange),
     }
+}
+
+fn dropped_note(pending: Option<(u64, file::Dropped)>) -> Vec<Note> {
+    pending
+        .map(|(n, why)| Note::LinesDropped(n, why))
+        .into_iter()
+        .collect()
 }
 
 fn write_notes(e: WriteError) -> Vec<Note> {
@@ -876,6 +900,12 @@ impl Sink for Runtime {
         // Pending summaries go out before the stop line.
         if e.id == events::APP_STOP::EVENT.id {
             self.flush_folds(true);
+            // Lines the file missed and hasn't reported yet.
+            let pending = match &mut *lock(&self.file) {
+                FileState::Open(sink) => sink.take_pending_dropped(),
+                _ => None,
+            };
+            self.note(dropped_note(pending));
         }
         let a = read(&self.applied);
         let stamp = Stamp::now();

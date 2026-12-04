@@ -16,6 +16,7 @@ Code-review findings LOGSET-01 and LOGSET-02 (2026-11-13 review, re-checked 2026
   The last two loaded only because of key order. Each section has a reload test, and the tests load the saved rows in both orders.
 - **A fail-closed field (`crawler.interface`) is never dropped.** It keeps the old rule: a value of the wrong type becomes the poison, and a value that fails its check is kept. Either way the start fails, so it never runs without the field.
 - **A field the environment sets is skipped in pass 2.** Its saved value isn't used while the environment's is. It's checked at the first start without that variable.
+- **A secret that can't be opened takes its whole channel with it (accepted, runner).** The secret is dropped in pass 1, and pass 2 then drops the rest of the channel's fields, which fail the sender check without it (an email channel with a login and no password). The channel would fail to deliver without the password either way; dropping it and asking for the channel again is the safe outcome.
 - **Log lines name the section, the field and the reason, never the value.** A test saves a password and a token, drops them at load, and checks that neither appears in the log.
 
 ## Logs folder cap (LOGSET-02)
@@ -28,14 +29,16 @@ Code-review findings LOGSET-01 and LOGSET-02 (2026-11-13 review, re-checked 2026
 - **The current file never passes its size limit.**
   - **While a rotation is failing:** before, the current file could grow to the folder's total during the 60 s retry. Now new lines stop at the file's size until a retry succeeds. The retry interval is unchanged.
   - **While the last rotated file is still compressing:** the file doesn't rotate again until the compression ends, so in a burst faster than one compression new lines stop at the file's size. Under a total of less than two files, the limit while compressing is the total minus the rotated file.
-  - **Dropped lines are counted, never written over the cap:** `logging.over_cap` once when lines stop. When writing resumes, the new `logging.lines_dropped` event gives the count and the reason (`rotation_failed` or `compressing`), once per run of dropped lines. Like the runtime's other notes about itself, both go to the console, the event log and the live view, not the file. No metric exists for dropped log lines, and none was added (runner).
-  - **One exception:** a single line longer than the size limit still goes into an empty file. That's one line, and the next prune counts it.
+  - **Dropped lines are counted, never written over the cap:** `logging.over_cap` once when lines stop. When writing resumes, the new `logging.lines_dropped` event gives the count and the reason (`rotation_failed`, `compressing` or `deleting`), once per run of dropped lines. A run with more than one cause reports the last. A count not yet reported goes out when the file stops on a full disk, is turned off, or the app stops. Like the runtime's other notes about itself, both go to the console, the event log and the live view, not the file. No metric exists for dropped log lines, and none was added (runner).
+  - **One exception:** a single line longer than the size limit still goes into an empty file, when no compression or deletion is pending. That's one line, and the next prune counts it.
 - **How many rotated files are kept:**
   - `total == size` keeps none.
   - Any total under two files' size keeps none.
   - Otherwise up to one to two files' size less history than before, as the price of the strict cap. At the defaults (16 MiB files, 256 MiB total, 7 files) the count of 7 binds first, so nothing changes.
 - **The compression's busy count can't stick.** Each compression job carries its own count, released when the job value is dropped: when it ran, failed, panicked or was never received. A compression that panics counts as a failed one, and the prune after it still runs before the writer may rotate again. Each job on the cleanup thread also runs inside a panic catch, so the thread goes on. Tests cover a panicking compression under a tight total, a byte limit being hit, and a job never received.
-- **Deleting logs during a compression:** setting the current file aside for a deletion while a compression runs takes part of the room the cap held for the current file. The new current file's limit shrinks by the set-aside file's size, and the file doesn't rotate until the deletion has taken it.
-- **Follow-up, outside this slice's paths:** the web help for `logging.over_cap` still says old files are removed; it should say file logging pauses until it can rotate.
+- **Deleting logs while writing:** the current file set aside for a deletion is counted until the deletion job has run and pruned after it, not until the file is gone.
+  - Until then the file doesn't rotate. During a compression, the new current file's limit also shrinks by the set-aside file's size, since it takes part of the room the cap held for the current file. Lines refused meanwhile have the reason `deleting`.
+  - A file the deletion couldn't remove (another program holds it, on Windows) is then an ordinary rotated file: counted and pruned. Rotation goes on.
+- **Web:** `logging.over_cap`'s name and help now say file logging pauses at the size cap, rather than that old files are removed (runner).
 - **The cap holds from the first prune after a start or a change to the limits.** A folder an earlier run or a lower total left larger is trimmed by that prune.
 - **Web:** the event's name and help, in en and zh, are in the logging event list (runner granted those three files).

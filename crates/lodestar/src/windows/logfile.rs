@@ -81,7 +81,7 @@ fn create_private(dir: &Path) -> io::Result<()> {
 /// reaches the cap plus what [`ROTATION_RETRY`] of writes adds, and grows
 /// by that again for each further failed attempt, but never past twice
 /// the cap: a record that would take a non-empty file past that is
-/// refused (an error, as the JSONL sink refuses lines at its total cap)
+/// refused (an error, as the JSONL sink refuses lines at its file size)
 /// until a rotation succeeds. Either file can reach twice the cap (a
 /// rotation moves the whole current file), so the folder holds at most
 /// four times the cap.

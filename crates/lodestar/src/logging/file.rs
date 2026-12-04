@@ -6,8 +6,9 @@
 //! - **Writers never wait on compression.** Rotating is two renames' worth
 //!   of work under the caller's lock; compressing and pruning run on one
 //!   background thread.
-//! - **A failed rotation keeps appending** to the current file rather than
-//!   dropping lines, and is retried a minute later.
+//! - **A failed rotation stops the current file at its size** (lines
+//!   past it are dropped and counted, so the folder stays within its cap),
+//!   and is retried a minute later.
 //! - **Disk full** is reported to the caller, which stops file logging.
 //! - **The details index** (`index.json` beside the files) says which files
 //!   were written while an identifying kind or an opt-in was on, so B-log2
@@ -178,6 +179,8 @@ pub enum Dropped {
     RotationFailed,
     /// The last rotated file is still compressing.
     Compressing,
+    /// The current file was set aside for a deletion that hasn't run yet.
+    Deleting,
 }
 
 impl Dropped {
@@ -185,6 +188,7 @@ impl Dropped {
         match self {
             Dropped::RotationFailed => "rotation_failed",
             Dropped::Compressing => "compressing",
+            Dropped::Deleting => "deleting",
         }
     }
 }
@@ -204,7 +208,7 @@ pub fn disk_full(e: &io::Error) -> bool {
 }
 
 pub(super) enum Job {
-    /// Counted in the writer's busy count until the job value is dropped:
+    /// Counted in the writer's compression count until the job value is dropped:
     /// run, failed, panicked, or never received.
     Compress(String, FileConfig, Counted),
     Prune(FileConfig),
@@ -216,6 +220,9 @@ pub(super) enum Job {
         names: Vec<LogName>,
         take: Take,
         reply: mpsc::Sender<Deleted>,
+        /// The writer's current file set aside for this deletion: released
+        /// once the deletion and a prune ran, whether or not the file went.
+        aside: Option<Aside>,
     },
     #[cfg(test)]
     Barrier(mpsc::Sender<()>),
@@ -233,6 +240,18 @@ struct Worker {
     /// the writer doesn't rotate (LOGSET-02), since the folder's cap holds
     /// room for one rotated file's `.part` and one current file, not more.
     compressing: Arc<AtomicUsize>,
+    /// Deletions of a set-aside current file not yet run (and pruned
+    /// after), counted the same way.
+    deleting: Arc<AtomicUsize>,
+}
+
+/// The writer's current file set aside for a deletion: counted in the
+/// writer's deletion count until dropped, with the limits for the prune
+/// after the deletion.
+#[derive(Debug)]
+pub(super) struct Aside {
+    _counted: Counted,
+    cfg: FileConfig,
 }
 
 /// One compression in the busy count, counted as finished when dropped:
@@ -258,6 +277,7 @@ impl Worker {
     fn start(index: Arc<Mutex<Index>>) -> Worker {
         let (tx, rx) = mpsc::channel::<Job>();
         let compressing = Arc::new(AtomicUsize::new(0));
+        let deleting = Arc::new(AtomicUsize::new(0));
         let spawned = std::thread::Builder::new()
             .name("log-rotate".into())
             .spawn(move || {
@@ -292,9 +312,18 @@ impl Worker {
                             names,
                             take,
                             reply,
+                            aside,
                         } => {
                             let _ = reply.send(delete(&dir, &names, &take, &index));
-                            Ok(())
+                            // A set-aside file the deletion couldn't remove
+                            // (another program holds it) is an ordinary
+                            // rotated file from here: counted, and pruned.
+                            match aside {
+                                Some(aside) => {
+                                    prune(&aside.cfg, &index, SystemTime::now()).map(drop)
+                                }
+                                None => Ok(()),
+                            }
                         }
                         #[cfg(test)]
                         Job::Barrier(done) => {
@@ -321,9 +350,17 @@ impl Worker {
             // No thread: rotated files stay uncompressed until a later
             // start compresses them; nothing is lost.
             let (tx, _) = mpsc::channel();
-            return Worker { tx, compressing };
+            return Worker {
+                tx,
+                compressing,
+                deleting,
+            };
         }
-        Worker { tx, compressing }
+        Worker {
+            tx,
+            compressing,
+            deleting,
+        }
     }
 
     fn send(&self, job: Job) {
@@ -340,6 +377,10 @@ impl Worker {
 
     fn compressing(&self) -> bool {
         self.compressing.load(Ordering::Acquire) > 0
+    }
+
+    fn deleting(&self) -> bool {
+        self.deleting.load(Ordering::Acquire) > 0
     }
 }
 
@@ -444,7 +485,12 @@ impl Jobs {
     /// compressions queued before it take: it never runs beside them.
     /// `Err(None)`: there's no worker, so the deletion may run elsewhere.
     /// `Err(Some(_))`: the worker took the job and ended without an answer.
-    pub fn delete(&self, names: Vec<LogName>, take: Take) -> Result<Deleted, Option<io::Error>> {
+    pub fn delete(
+        &self,
+        names: Vec<LogName>,
+        take: Take,
+        aside: Option<Aside>,
+    ) -> Result<Deleted, Option<io::Error>> {
         let (reply, rx) = mpsc::channel();
         self.tx
             .send(Job::Delete {
@@ -452,6 +498,7 @@ impl Jobs {
                 names,
                 take,
                 reply,
+                aside,
             })
             .map_err(|_| None)?;
         rx.recv()
@@ -485,10 +532,10 @@ pub struct FileSink {
     /// The size of the file this sink last rotated, which takes room in
     /// the folder until its compression ends.
     rotated_len: u64,
-    /// The current file set aside for a deletion, and its size, until
-    /// the deletion takes it: it holds room the cap kept for the current
-    /// file.
-    aside: Option<(String, u64)>,
+    /// The size of the current file last set aside for a deletion, while
+    /// that deletion is pending: it holds room the cap kept for the
+    /// current file.
+    aside_len: u64,
     #[cfg(test)]
     pub fail_rotation: bool,
     /// Every write fails as with a full disk.
@@ -669,7 +716,7 @@ impl FileSink {
             dropped_why: Dropped::RotationFailed,
             resumed: None,
             rotated_len: 0,
-            aside: None,
+            aside_len: 0,
             cfg,
             #[cfg(test)]
             fail_rotation: false,
@@ -737,33 +784,36 @@ impl FileSink {
     pub fn write(&mut self, line: &str, flags: Flags) -> Result<Option<io::Error>, WriteError> {
         let len = line.len() as u64 + 1;
         let mut rotation = None;
-        if self
-            .aside
-            .as_ref()
-            .is_some_and(|(name, _)| !self.cfg.dir.join(name).exists())
-        {
-            self.aside = None;
+        if !self.worker.deleting() {
+            self.aside_len = 0;
         }
         // Not while a compression or a deletion is pending: the folder
         // holds room for one more file, not two.
-        let busy = self.worker.compressing() || self.aside.is_some();
+        let pending = self.worker.compressing() || self.worker.deleting();
         if self.due(len)
-            && !busy
+            && !pending
             && let Err(e) = self.rotate()
         {
             self.retry_at = Some(Instant::now() + ROTATION_RETRY);
             rotation = Some(e);
         }
+        // Read again: a rotation just now queued its compression.
+        let (compressing, deleting) = (self.worker.compressing(), self.worker.deleting());
+        let busy = compressing || deleting;
         // The current file never passes its limit, which is what a prune
         // holds room for (LOGSET-02): lines that can't go in a new file yet
         // are refused and counted. (A line longer than the limit still
-        // goes in an empty file: one line, which the next prune counts.)
-        if self.size > 0 && self.size + len > self.limit() {
+        // goes in an empty file when nothing else is pending: one line,
+        // which the next prune counts.)
+        if (self.size > 0 || busy) && self.size + len > self.limit() {
             let first = self.dropped == 0;
             self.dropped += 1;
-            self.dropped_why = match busy {
-                true => Dropped::Compressing,
-                false => Dropped::RotationFailed,
+            self.dropped_why = if deleting {
+                Dropped::Deleting
+            } else if compressing {
+                Dropped::Compressing
+            } else {
+                Dropped::RotationFailed
             };
             return Err(WriteError::OverCap { first, rotation });
         }
@@ -801,7 +851,10 @@ impl FileSink {
         if !self.worker.compressing() {
             return self.cfg.size;
         }
-        let aside = self.aside.as_ref().map_or(0, |(_, n)| *n);
+        let aside = match self.worker.deleting() {
+            true => self.aside_len,
+            false => 0,
+        };
         self.cfg
             .size
             .saturating_sub(aside)
@@ -825,6 +878,15 @@ impl FileSink {
         self.resumed.take()
     }
 
+    /// Lines refused and not yet reported, whether or not writing resumed:
+    /// for when the file stops, is turned off or the app stops. A run with
+    /// more than one cause reports the last.
+    pub fn take_pending_dropped(&mut self) -> Option<(u64, Dropped)> {
+        let pending =
+            (self.dropped > 0).then(|| (std::mem::take(&mut self.dropped), self.dropped_why));
+        self.resumed.take().or(pending)
+    }
+
     /// Renames the current file to `lodestar-<time>.jsonl`, starts a new
     /// one, and hands the old one to the background thread. Returns the
     /// rotated name.
@@ -833,9 +895,16 @@ impl FileSink {
     }
 
     /// Rotates for a deletion: the rotated file isn't compressed, since
-    /// the deletion queued behind it takes it.
-    pub(super) fn rotate_to_delete(&mut self) -> io::Result<String> {
-        self.rotate_then(false)
+    /// the deletion queued behind it takes it. The [`Aside`] goes with that
+    /// deletion ([`Jobs::delete`]); until it's dropped, the file doesn't
+    /// rotate again.
+    pub(super) fn rotate_to_delete(&mut self) -> io::Result<(String, Aside)> {
+        // Counted first: no write in between sees the file as gone.
+        let aside = Aside {
+            _counted: Counted::new(&self.worker.deleting),
+            cfg: self.cfg.clone(),
+        };
+        self.rotate_then(false).map(|name| (name, aside))
     }
 
     fn rotate_then(&mut self, compress: bool) -> io::Result<String> {
@@ -868,7 +937,7 @@ impl FileSink {
         let len = std::mem::take(&mut self.size);
         match compress {
             true => self.rotated_len = len,
-            false => self.aside = Some((name.clone(), len)),
+            false => self.aside_len = len,
         }
         self.opened = SystemTime::now();
         self.flags = Flags::default();
@@ -1546,7 +1615,7 @@ mod tests {
             }
         );
         // Rotation: the flags move with the file, and the new one is clean.
-        sink.write(&"z".repeat(70), Flags::default()).unwrap();
+        sink.write(&"z".repeat(50), Flags::default()).unwrap();
         sink.settle();
         let files = read();
         assert!(!files.contains_key(CURRENT), "{files:?}");
@@ -1817,19 +1886,21 @@ mod tests {
         let mut sink = FileSink::open(c.clone()).unwrap();
         let release = sink.hold();
         let line = "w".repeat(99);
-        // A rotation, its compression held; then half a file set aside.
+        // A rotation, its compression held; then part of a file set aside.
         while rotated(d).unwrap().is_empty() {
             sink.write(&line, Flags::default()).unwrap();
         }
         for _ in 0..20 {
             sink.write(&line, Flags::default()).unwrap();
         }
-        let aside = sink.rotate_to_delete().unwrap();
+        let (aside, held) = sink.rotate_to_delete().unwrap();
         let aside_len = fs::metadata(d.join(&aside)).unwrap().len();
         let mut written = 0u64;
+        let mut refused = 0u64;
         for _ in 0..100 {
-            if sink.write(&line, Flags::default()).is_ok() {
-                written += line.len() as u64 + 1;
+            match sink.write(&line, Flags::default()) {
+                Ok(_) => written += line.len() as u64 + 1,
+                Err(_) => refused += 1,
             }
             let now = log_bytes(d);
             assert!(now <= c.total, "{now} > {}", c.total);
@@ -1837,20 +1908,94 @@ mod tests {
         assert!(written <= 4096 - aside_len, "{written} {aside_len}");
         drop(release);
         sink.settle();
-        // Until the deletion takes it, no rotation; then rotation resumes.
+        // No rotation until the deletion has run, however long.
         let before = rotated(d).unwrap();
         for _ in 0..60 {
-            let _ = sink.write(&line, Flags::default());
+            if sink.write(&line, Flags::default()).is_err() {
+                refused += 1;
+            }
         }
         sink.settle();
         assert_eq!(rotated(d).unwrap(), before);
-        fs::remove_file(d.join(&aside)).unwrap();
-        for _ in 0..60 {
-            let _ = sink.write(&line, Flags::default());
+        assert!(refused > 0);
+        drop(held);
+        sink.write(&line, Flags::default()).unwrap();
+        assert!(
+            matches!(sink.take_dropped(), Some((n, Dropped::Deleting)) if n > 0),
+            "the last run's reason"
+        );
+    }
+
+    #[test]
+    fn a_deletion_that_leaves_its_file_lets_rotation_go_on() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        let mut c = cfg(d, 2048);
+        c.total = 2048 * 4;
+        let mut sink = FileSink::open(c.clone()).unwrap();
+        let line = "v".repeat(99);
+        for _ in 0..10 {
+            sink.write(&line, Flags::default()).unwrap();
+        }
+        let (aside, held) = sink.rotate_to_delete().unwrap();
+        // The deletion runs and takes nothing (as when another program
+        // holds the file): the set-aside file stays, the writer goes on.
+        let done = sink
+            .jobs()
+            .delete(Vec::new(), Take::Details, Some(held))
+            .unwrap();
+        assert_eq!(done.deleted, 0);
+        assert!(d.join(&aside).exists());
+        for _ in 0..100 {
+            sink.write(&line, Flags::default()).unwrap();
             sink.settle();
+            let now = log_bytes(d);
+            assert!(now <= c.total, "{now} > {}", c.total);
         }
         let after = rotated(d).unwrap();
-        assert!(after.iter().any(|n| !before.contains(n)), "{after:?}");
+        assert!(after.iter().any(|n| n.ends_with(".gz")), "{after:?}");
+        assert_eq!(sink.take_dropped(), None);
+    }
+
+    #[test]
+    fn a_total_of_one_file_holds_at_every_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        let mut c = cfg(d, 4096);
+        c.total = 4096;
+        let mut sink = FileSink::open(c.clone()).unwrap();
+        let line = "u".repeat(99);
+        for round in 0..3 {
+            // Each rotation's compression held while lines keep coming.
+            let release = sink.hold();
+            for _ in 0..80 {
+                let _ = sink.write(&line, Flags::default());
+                let now = log_bytes(d);
+                assert!(now <= c.total, "round {round}: {now} > {}", c.total);
+            }
+            drop(release);
+            sink.settle();
+        }
+        assert_eq!(rotated(d).unwrap(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn dropped_lines_not_yet_reported_are_handed_over() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut sink = FileSink::open(cfg(dir.path(), 40)).unwrap();
+        sink.fail_rotation = true;
+        let line = "twenty bytes of line";
+        sink.write(line, Flags::default()).unwrap();
+        for _ in 0..3 {
+            let _ = sink.write(line, Flags::default());
+        }
+        // Not resumed: reported when the file stops instead, once.
+        assert_eq!(sink.take_dropped(), None);
+        assert_eq!(
+            sink.take_pending_dropped(),
+            Some((3, Dropped::RotationFailed))
+        );
+        assert_eq!(sink.take_pending_dropped(), None);
     }
 
     #[test]
