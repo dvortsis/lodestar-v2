@@ -190,7 +190,7 @@ How it differs from the service:
 
 #### The portable data folder and web page (newer than v0.5.1)
 
-At each start, the portable copy sets the `data` folder so that only you, SYSTEM and Administrators can open it. Everything inside inherits that. If the folder belongs to another account, holds other files or is the top of a drive, Lodestar logs a warning and leaves it. Keep the folder inside your own user folder, as step 1 says.
+At each start, the portable copy sets the `data` folder so that only you, SYSTEM and Administrators can open it. Everything inside inherits that. If the folder belongs to another account, holds other files or is the top of a drive, Lodestar logs the warning `system.data_dir_not_private` and leaves it. Keep the folder inside your own user folder, as step 1 says.
 
 The web page answers on this PC only. To open it from another trusted computer on your home network:
 
