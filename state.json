@@ -3786,6 +3786,14 @@
       "state": "in review",
       "pr": 1268,
       "held": true
+    },
+    "X-sec-S4-15-17-18": {
+      "state": "merged",
+      "pr": 1260
+    },
+    "X-filter05-fix": {
+      "state": "step 0",
+      "held": true
     }
   },
   "heartbeat_trigger": "trig_01U8KNWyDovQ9omwvZi8cuLW",
@@ -11333,7 +11341,7 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-04T09:44:56Z",
+    "updated": "2026-12-04T10:24:00Z",
     "items": [
       {
         "slot": 1,
@@ -11382,11 +11390,11 @@
       },
       {
         "slot": 6,
-        "slice": "X-sec-S4-15-17-18",
+        "slice": "X-filter05-fix",
         "role": "build",
         "agent": "claude",
-        "doing": "#1260 main merge + since-race fix at 89a81d41; ready then merge",
-        "since": "2026-12-04T02:47Z",
+        "doing": "FILTER-05 fix (blocking, child-safety core; detail held): step-0 plan",
+        "since": "2026-12-04T10:24Z",
         "session": "session_01MMjhnA2w4ZrSCeCropX8fJ"
       }
     ],
