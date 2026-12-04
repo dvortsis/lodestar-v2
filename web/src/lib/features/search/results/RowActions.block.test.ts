@@ -38,7 +38,7 @@ async function blockRow(
 	shown: number[],
 	after: number[],
 	blocked: number,
-	totals: { before?: Partial<Page>; after?: Partial<Page> } = {}
+	totals: { before?: Partial<Page>; after?: Partial<Page> | Error } = {}
 ) {
 	post.mockReset();
 	post.mockResolvedValueOnce(page(shown, totals.before));
@@ -55,7 +55,10 @@ async function blockRow(
 		row.tabIndex = -1;
 		row.innerHTML = `<div data-hash="${h.hash}"></div>`;
 	}
-	post.mockResolvedValueOnce(page(after, totals.after));
+	if (totals.after instanceof Error) post.mockRejectedValueOnce(totals.after);
+	else post.mockResolvedValueOnce(page(after, totals.after));
+	// Each test's note is its own: the store is shared by the whole file.
+	results.note = '';
 	render(RowActions, {
 		hit: hit(blocked),
 		density: 'comfortable',
@@ -64,6 +67,8 @@ async function blockRow(
 	(await screen.findByTestId('r-more')).click();
 	(await screen.findByRole('menuitem', { name: /block/i }, { timeout: 10_000 })).click();
 	(await screen.findByTestId('stub-apply', {}, { timeout: 10_000 })).click();
+	// The reload has been asked for: what the note says next is this block's.
+	await vi.waitFor(() => expect(post).toHaveBeenCalledTimes(2), { timeout: 10_000 });
 	return heading;
 }
 
@@ -119,4 +124,15 @@ it('still announces the block when arrivals left the exact total no lower', asyn
 		() => expect(results.note).toBe('Blocked. Results that matched the rule were removed.'),
 		{ timeout: 10_000 }
 	);
+});
+
+it('leaves the note alone when the reload fails', async () => {
+	const heading = await blockRow([1, 2, 3], [], 2, {
+		before: { total: 40 },
+		after: new Error('offline')
+	});
+	await vi.waitFor(() => expect(results.error).not.toBeNull(), { timeout: 10_000 });
+	// Settled: focus moved after the failed reload (no row of the old list is on screen).
+	await vi.waitFor(() => expect(document.activeElement).toBe(heading), { timeout: 10_000 });
+	expect(results.note).toBe('');
 });

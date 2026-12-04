@@ -586,8 +586,10 @@ pub struct SearchHit {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub matched_files: Option<Vec<u64>>,
-    /// How many of the torrent's files match, exactly, however many
-    /// `matched_files` lists; present exactly when it is.
+    /// How many of the torrent's indexed files match, exactly, however many
+    /// `matched_files` lists; present exactly when it is. Files the file
+    /// index leaves out (in smart mode, some files of large packs) never
+    /// count.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub matched_file_count: Option<u64>,

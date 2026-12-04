@@ -9003,8 +9003,10 @@ export interface components {
             leechers: number | null;
             /**
              * Format: int64
-             * @description How many of the torrent's files match, exactly, however many
-             *     `matched_files` lists; present exactly when it is.
+             * @description How many of the torrent's indexed files match, exactly, however many
+             *     `matched_files` lists; present exactly when it is. Files the file
+             *     index leaves out (in smart mode, some files of large packs) never
+             *     count.
              */
             matched_file_count?: number;
             /**
