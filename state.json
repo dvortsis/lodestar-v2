@@ -3759,6 +3759,10 @@
       "state": "parked",
       "pr": 1225,
       "note": "parked at 2a0cf66f; relaunch a finish session after #1221 merges (handover comment on the PR)"
+    },
+    "M8-SEC-4": {
+      "state": "merged",
+      "pr": 1258
     }
   },
   "heartbeat_trigger": "trig_01U8KNWyDovQ9omwvZi8cuLW",
@@ -11248,16 +11252,16 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-04T04:07Z",
+    "updated": "2026-12-04T04:17Z",
     "items": [
       {
         "slot": 1,
-        "slice": "M8-SEC-4",
+        "slice": "X-filter02-fix",
         "role": "build",
         "agent": "claude",
-        "doing": "#1258 delta fixes pushed (eb318a8b), runner-checked clean; merge on green",
-        "since": "2026-12-04T01:49Z",
-        "session": "session_01MMjhn91P27TdVjSRBXgCdU"
+        "doing": "step 0 (read-only); held detail sent; owns narrowed at go",
+        "since": "2026-12-04T04:17Z",
+        "session": "session_01MMjhnCvVgprJF1scFW2JGT"
       },
       {
         "slot": 2,
