@@ -88,7 +88,7 @@ Round 1 day 1 (2026-12-01, lodestar-host) lost two arms' tunnels mid-day. PIA's 
   - `handshake_gap_s` is class 1's measure (R1, runner): the last good handshake to the next, as the watcher read them. `over_clause1` is true past 180 s.
   - `outage_s` is the probe rule's measure: the last read that saw traffic coming back to the first that saw it again. With `probes_at_risk` = ⌈outage / 10 s⌉ against `tunnel_loss_max` 0.01, that is 360 probes an hour (CR-SPEC-R1 §7).
   - **They differ:** a key lost just before a rekey gives a handshake gap well over 120 s with an outage of about 12 s.
-  - **Which one R2's "restored within 30 s" means needs the owner's answer.** The watcher records `within_restore_s` against `outage_s`.
+  - **R2's "restored within 30 s" means the traffic outage, `outage_s` (runner, 2026-12-04, put to the owner in those words).** The watcher records `within_restore_s` against it.
 - **R2 is the owner's call (runner).** The runner's proposed reading is: "a gap the watcher restored within 30 s, recorded, with the leak tests passing, isn't a handshake gap for clause 2".
   - **The watcher records the facts either way:**
     - `within_restore_s` against the named constant `RESTORED_WITHIN_S` = 30;
