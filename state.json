@@ -3783,7 +3783,7 @@
       "pr": 1267
     },
     "X-logscrub-fix": {
-      "state": "in review",
+      "state": "merged",
       "pr": 1268,
       "held": true
     },
@@ -3801,6 +3801,10 @@
     },
     "X-vpn-companions": {
       "state": "step 0"
+    },
+    "X-logscrub-fix-2": {
+      "state": "step 0",
+      "held": true
     }
   },
   "heartbeat_trigger": "trig_01U8KNWyDovQ9omwvZi8cuLW",
@@ -11353,7 +11357,7 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-04T10:52:00Z",
+    "updated": "2026-12-04T11:02:00Z",
     "items": [
       {
         "slot": 1,
@@ -11366,12 +11370,12 @@
       },
       {
         "slot": 2,
-        "slice": "X-logscrub-fix",
+        "slice": "X-logscrub-fix-2",
         "role": "build",
         "agent": "claude",
-        "doing": "#1268 round 2 at b7ea2a84 (public text, tests); next X-logscrub-fix-2",
+        "doing": "LOGSCRUB-03/04/05 fix (important, log redaction; detail held): step 0",
         "session": "session_01MMjhnBJYSUyjcyWSQrPYwS",
-        "since": "2026-12-04T08:54Z"
+        "since": "2026-12-04T11:02Z"
       },
       {
         "slot": 3,
