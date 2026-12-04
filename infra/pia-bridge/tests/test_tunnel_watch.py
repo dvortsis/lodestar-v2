@@ -225,7 +225,7 @@ class SimHost:
 
     def container(self, name):
         if self.inspect_fails and self.inspect_fails[0] <= self.clock.t < self.inspect_fails[1]:
-            return None
+            return "error"  # Docker didn't answer
         return (self.g.pid, self.g.paused) if self.g.running and name == "gluetun-a" else None
 
     def link(self, pid):
@@ -603,8 +603,28 @@ class RunnerReviewTest(unittest.TestCase):
         self.assertEqual(s.server.calls, [])
         self.assertEqual(s.g.puts, [])
         self.assertEqual(len(s.records("unreadable")), 1)
-        self.assertEqual(len(s.records("readable")), 1)
-        self.assertGreater(sum(h["unread"] for h in s.records("hour")), 100)
+        back, = s.records("readable")
+        self.assertIsNone(back["over_clause1"])  # N3: a healthy tunnel's unseen span is unknown, never a void day
+        self.assertGreater(back["handshake_gap_max_s"], tw.CLAUSE1_S)
+        hours = s.records("hour")
+        self.assertGreater(sum(h["unread"] for h in hours), 100)
+        self.assertLessEqual(max(h["max_handshake_age_s"] for h in hours), 125)
+        self.assertGreater(max(h["max_unseen_gap_s"] for h in hours), tw.CLAUSE1_S)
+
+    def test_n3_a_short_unseen_span_rules_a_gap_out(self):
+        s = Sim(self)
+        s.host.unreadable = (T0 + 100, T0 + 150)
+        s.run_until(T0 + 400)
+        back, = s.records("readable")
+        self.assertIsNone(back["handshake_gap_max_s"])  # no new handshake inside the span yet
+        self.assertLess(back["handshake_age_s"], tw.CLAUSE1_S)
+        self.assertIs(back["over_clause1"], False)  # the age bounds the span: no class-1 gap
+        s2 = Sim(self)
+        s2.host.unreadable = (T0 + 60, T0 + 160)  # spans a rekey: a bound under 180 s
+        s2.run_until(T0 + 400)
+        back, = s2.records("readable")
+        self.assertLessEqual(back["handshake_gap_max_s"], tw.CLAUSE1_S)
+        self.assertIs(back["over_clause1"], False)
 
     def test_i1_a_restore_that_loses_sight_of_wg0_stops_without_churning_keys(self):
         s = Sim(self)
@@ -675,10 +695,12 @@ class RunnerReReviewTest(unittest.TestCase):
         s.run_until(T0 + 900, actions=[(T0 + 100, s.drop), (T0 + 450, lambda: s.server.keys.update(original))])
         self.assertEqual(s.records("lost"), [])  # nothing restored on what couldn't be read
         back, = s.records("readable")
-        self.assertGreater(back["handshake_gap_s"], tw.CLAUSE1_S)
-        self.assertTrue(back["over_clause1"])
+        self.assertGreater(back["handshake_gap_max_s"], tw.CLAUSE1_S)
+        self.assertIsNone(back["over_clause1"])  # a bound over 180 s can't rule a gap in or out
         self.assertGreater(back["unread_s"], 400)
-        self.assertGreater(max(h["max_handshake_age_s"] for h in s.records("hour")), tw.CLAUSE1_S)
+        hours = s.records("hour")
+        self.assertGreater(max(h["max_unseen_gap_s"] for h in hours), tw.CLAUSE1_S)
+        self.assertLessEqual(max(h["max_handshake_age_s"] for h in hours), 125)  # observed ages only
 
     def test_n2_watch_retries_a_passing_start_problem_with_back_off(self):
         s = Sim(self)
@@ -721,6 +743,57 @@ class RunnerReReviewTest(unittest.TestCase):
         s.g.peer["priv"] = a["priv"]  # gluetun took the first unanswered one
         s.w.settle_live()
         self.assertEqual((s.w.live["priv"], s.w.live_unsure, s.w.sent), (a["priv"], False, []))
+
+
+class RunnerLastRoundTest(unittest.TestCase):
+    """The runner's review of 234ffcfd."""
+
+    def test_docker_not_answering_ends_the_watch_non_zero(self):
+        s = Sim(self)
+        s.host.inspect_fails = (T0 + 100, T0 + 200)
+        s.run_until(T0 + 400)
+        self.assertEqual(s.records("stop")[0]["reason"], "docker_not_answering")
+        self.assertEqual(s.w.exit_code, 5)  # the restart loop starts it again
+        self.assertLess(s.clock.t, T0 + 100 + tw.GONE_AFTER_S + 5)
+
+    def test_a_stopped_gluetun_ends_the_watch_at_once(self):
+        s = Sim(self)
+        s.run_until(T0 + 400, actions=[(T0 + 100, lambda: setattr(s.g, "running", False))])
+        self.assertEqual(s.records("stop")[0]["reason"], "container_gone")
+        self.assertEqual(s.w.exit_code, 0)
+        self.assertLess(s.clock.t, T0 + 100 + tw.POLL_S + 2)
+
+    def _watch(self, s, err):
+        saved = {sig: signal.getsignal(sig) for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)}
+        self.addCleanup(lambda: [signal.signal(k, v) for k, v in saved.items()])
+        with contextlib.redirect_stderr(err):
+            return tw.cmd_watch(s.args, s.host, s.pia, io.StringIO())
+
+    def test_local_start_problems_retry_every_10_s_without_doubling(self):
+        s = Sim(self)
+        real, n = s.host.link, []
+        s.host.link = lambda pid: (n.append(s.clock.t), None)[1] if len(n) < 4 else real(pid)
+        s.host.pending = [(T0 + 200, lambda: setattr(s.g, "running", False))]
+        err = io.StringIO()
+        self.assertEqual(self._watch(s, err), 0)
+        self.assertEqual(err.getvalue().count("trying again in 10 s"), 4)
+        self.assertEqual([round(b - a) for a, b in zip(n, n[1:])], [10, 10, 10])
+
+    def test_a_signal_during_the_start_retries_ends_it(self):
+        s = Sim(self)
+        s.pia.server_name = lambda ip: None  # remote and failing: waits grow
+        s.host.pending = [(T0 + 25, lambda: os.kill(os.getpid(), signal.SIGTERM))]
+        t = s.clock.t
+        self.assertEqual(self._watch(s, io.StringIO()), 0)
+        self.assertLess(s.clock.t - t, 40)  # stopped within a read, not after the 40 s wait
+
+    def test_a_bad_events_path_costs_no_token(self):
+        s = Sim(self)
+        s.events_path.mkdir()
+        before = s.pia.token_calls
+        with self.assertRaisesRegex(tw.Fail, "events file"):
+            self._watch(s, io.StringIO())
+        self.assertEqual(s.pia.token_calls, before)
 
 
 class CommandTest(unittest.TestCase):
@@ -1066,7 +1139,8 @@ exec "$@"
 """
 DOCKER = r"""#!/usr/bin/env bash
 [ "$1 $2" = "inspect --format" ] || exit 9
-cat "$STUB/container" 2>/dev/null || exit 1
+[ -e "$STUB/docker-down" ] && { echo "Cannot connect to the Docker daemon" >&2; exit 1; }
+cat "$STUB/container" 2>/dev/null || { echo "Error: No such object: $4" >&2; exit 1; }
 """
 IP = r"""#!/usr/bin/env bash
 [ "$*" = "-d -o link show dev wg0" ] || exit 9
@@ -1252,7 +1326,11 @@ class LiveTest(unittest.TestCase):
         r = w.read_wg(4242)
         self.assertEqual(r[0], 5)
         (rig.stub / "container").write_text("false false 0\n")
-        self.assertIsNone(h.container("gluetun-a"))
+        self.assertIsNone(h.container("gluetun-a"))  # stopped
+        (rig.stub / "container").unlink()
+        self.assertIsNone(h.container("gluetun-a"))  # removed: "No such object"
+        (rig.stub / "docker-down").write_text("")
+        self.assertEqual(h.container("gluetun-a"), "error")  # Docker didn't answer: not a stopped gluetun
 
     def test_control_put_child_over_the_namespace_loopback(self):
         rig = LiveRig(self, self.certs)

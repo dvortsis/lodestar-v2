@@ -23,7 +23,7 @@ Developer and operator doc. Follow it top to bottom, one step at a time. The ope
 - **Attempt:** a two-day block with one layout, named in the declaration (for example `r1-a1`).
 - **Coordinator:** `infra/fleet/steps/vm/round1-coordinator.py`. It checks the start gates, records the exits and leak tests, starts the collectors and the host sampler, keeps every arm running through the overhang and stops them all together, and writes each day's archive and the round's manifest.
 - **Salt:** a random secret that turns addresses into hashes. It lives only in `/root/round1.salt`, never in the round's folder.
-- **Tunnel watcher:** `infra/pia-bridge/vm/tunnel-watch.py`, one per arm (X-cr-round1-tunnel). PIA can stop accepting an arm's VPN key mid-day. The watcher notices within seconds, registers the key again on the same server, and swaps it into that arm's gluetun without restarting anything. It writes `tunnel-events-<arm>.jsonl` in the day folder: times and outcomes, never an address or key. That file is the handshake evidence for the day.
+- **Tunnel watcher:** `infra/pia-bridge/vm/tunnel-watch.py`, one per arm (X-cr-round1-tunnel). PIA can stop accepting an arm's VPN key mid-day. The watcher notices within seconds, registers the key again on the same server, and swaps it into that arm's gluetun without restarting anything. It writes `tunnel-events-<arm>.jsonl` in the day folder: times and outcomes, never an address or key. That file is the handshake evidence for the day. A span where the watcher couldn't read the tunnel (`unreadable`, then `readable`) is unknown for class 1 when its `over_clause1` is null: the runner judges it with that window's tunnel probes.
 
 ## 1. What runs, in order
 
@@ -324,16 +324,16 @@ Day folder: `<round>/<attempt>/day<1|2>`. A repeated day gets a new folder `day<
    ```
 
    **Then start one tunnel watcher per arm**, each in its own `tmux` session.
-   - A passing problem at start, such as PIA's API being down or no tunnel yet, is retried inside the watcher, slowing to once every 5 min.
-   - If it stops for any other reason, it starts again by itself after 10 s, waiting twice as long each time, up to 5 min.
+   - A passing problem at start is retried inside the watcher: every 10 s for one on this host (Docker, no tunnel yet), and slowing to once every 5 min for PIA's API.
+   - If it stops for any other reason (a crash, or Docker not answering for 15 s, exit 5), it starts again by itself. It waits 10 s, then twice as long each time, up to 5 min; the wait drops back to 10 s after a run of 30 min or more.
    - When its arm's gluetun stops, it ends (exit 0, or 4 if the gluetun had already gone).
 
    ```bash
    TW="python3 infra/pia-bridge/vm/tunnel-watch.py"; L="--login /root/.lodestar-pia/login.json"
    for arm in B A C; do
-     tmux new -d -s tunnel-$arm "d=10; until $TW watch --arm $arm --stack <stacks>/${arm,,} $L \
+     tmux new -d -s tunnel-$arm "d=10; until t=\$(date +%s); $TW watch --arm $arm --stack <stacks>/${arm,,} $L \
        --events <day dir>/tunnel-events-$arm.jsonl; rc=\$?; [ \$rc -eq 0 ] || [ \$rc -eq 4 ]; do
-       sleep \$d; d=\$(( d * 2 > 300 ? 300 : d * 2 )); done"
+       [ \$(( \$(date +%s) - t )) -ge 1800 ] && d=10; sleep \$d; d=\$(( d * 2 > 300 ? 300 : d * 2 )); done"
    done
    ```
 
@@ -350,7 +350,7 @@ Day folder: `<round>/<attempt>/day<1|2>`. A repeated day gets a new folder `day<
    3. Save no other settings.
    4. Write the claim time (UTC) in the run record.
 9. **During the day:** touch nothing. Write a host-activity note for any event, in each running arm's evidence folder (`python3 docs/soak/tools/linux/collect.py note --root <day dir>/<arm> --category <category>`). Don't read rates.
-10. **After the watch ends:** the tunnel watchers end within about 15 s of the coordinator stopping the stacks. Check `tmux ls` lists no `tunnel-<arm>` session; end any that's left with `tmux kill-session -t tunnel-<arm>`. Then leak tests after, every arm, `--phase after`. Then rewrite the archive with them in it. The watch's archive already saved each arm's gluetun log for the day as `<arm>/gluetun.log`, with addresses and keys removed (X-cr-round1-spec-fixes). Each leak test recreates its arm's gluetun, so this rewrite keeps those saved logs and their hashes and never reads the new containers (X-cr-round1-day1-fixes); an arm whose log the watch couldn't save gets a note, not an empty log. Run:
+10. **After the watch ends:** the tunnel watchers end within about 15 s of the coordinator stopping the stacks. Check `tmux ls` lists no `tunnel-<arm>` session; end any that's left with `tmux kill-session -t tunnel-<arm>`. This matters: a watcher still waiting in its restart loop would otherwise start again and attach to the gluetun the `after` leak test recreates. Then leak tests after, every arm, `--phase after`. Then rewrite the archive with them in it. The watch's archive already saved each arm's gluetun log for the day as `<arm>/gluetun.log`, with addresses and keys removed (X-cr-round1-spec-fixes). Each leak test recreates its arm's gluetun, so this rewrite keeps those saved logs and their hashes and never reads the new containers (X-cr-round1-day1-fixes); an arm whose log the watch couldn't save gets a note, not an empty log. Run:
 
     ```bash
     $C archive $D

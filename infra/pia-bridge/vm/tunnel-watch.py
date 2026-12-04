@@ -30,8 +30,8 @@ times, outcomes, gaps, field names. Never an address, key, token or PIA reply.
   tunnel-watch.py watch --arm A --stack DIR (--login F | --token F) --events F
 
 Exit codes: 0 done (a watch ends when its gluetun goes); 2 usage or a refused file; 3 a
-failed check; 4 the arm's gluetun isn't running; 1 a drill that didn't restore the tunnel,
-or a crash.
+failed check; 4 the arm's gluetun isn't running; 5 Docker stopped answering (the restart
+loop starts the watch again); 1 a drill that didn't restore the tunnel, or a crash.
 """
 
 import argparse
@@ -105,9 +105,9 @@ CONF = ("[Interface]\nAddress = {peer_ip}/32\nPrivateKey = {priv}\n\n[Peer]\nPub
 class Fail(Exception):
     """A refusal with a message that names no address, key or secret."""
 
-    def __init__(self, msg, code=2, transient=False):
+    def __init__(self, msg, code=2, transient=False, local=False):
         super().__init__(msg)
-        self.code, self.transient = code, transient
+        self.code, self.transient, self.local = code, transient, local
 
 
 def iso(t):
@@ -232,6 +232,22 @@ class Events:
             if not self.path.parent.is_dir():
                 raise Fail("events file: its folder doesn't exist")
 
+    def check(self):
+        """The events file can be opened for appending: checked before anything else, so a bad
+        path fails at launch and costs no token."""
+        if not self.path:
+            return
+        try:
+            fd = os.open(self.path, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+            try:
+                st = os.fstat(fd)
+                if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1:
+                    raise OSError("not a regular file with one link")
+            finally:
+                os.close(fd)
+        except OSError as e:
+            raise Fail(f"events file: can't be written ({type(e).__name__})") from None
+
     @staticmethod
     def scrub(v):
         if isinstance(v, str):
@@ -283,12 +299,20 @@ class Host:
     """Everything that touches the system, so the tests can stand in for it."""
 
     def run(self, argv, data=None, timeout=10):
+        r = self.run_full(argv, data, timeout)
+        return r[1] if r is not None and r[0] == 0 else None
+
+    def run_full(self, argv, data=None, timeout=10, keep_stderr=False):
+        """(exit code, stdout, stderr) or None if it couldn't run or timed out. stderr is
+        kept only when asked (docker's "No such object"), never printed."""
         try:
-            done = subprocess.run(argv, input=data, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            done = subprocess.run(argv, input=data, stdout=subprocess.PIPE,
+                                  stderr=subprocess.PIPE if keep_stderr else subprocess.DEVNULL,
                                   timeout=timeout, check=False, env={**base_env(), **self.env_extra()})
         except (OSError, subprocess.SubprocessError):
             return None
-        return done.stdout.decode("utf-8", "replace") if done.returncode == 0 else None
+        return (done.returncode, done.stdout.decode("utf-8", "replace"),
+                (done.stderr or b"").decode("utf-8", "replace"))
 
     def env_extra(self):
         return {}
@@ -297,11 +321,19 @@ class Host:
         return any(os.access(Path(d) / tool, os.X_OK) for d in base_env()["PATH"].split(":"))
 
     def container(self, name):
-        """(pid, paused) of a running container, or None."""
-        out = self.run(["docker", "inspect", "--format", "{{.State.Running}} {{.State.Paused}} {{.State.Pid}}",
-                        name])
-        m = re.fullmatch(r"(true|false) (true|false) ([0-9]+)\s*", out or "")
-        if not m or m[1] != "true" or int(m[3]) <= 0:
+        """(pid, paused) of a running container; None when Docker says it isn't running or
+        doesn't exist; "error" when Docker didn't answer (a daemon hiccup or a timeout)."""
+        r = self.run_full(["docker", "inspect", "--format", "{{.State.Running}} {{.State.Paused}} {{.State.Pid}}",
+                           name], keep_stderr=True)
+        if r is None:
+            return "error"
+        rc, out, err = r
+        if rc != 0:
+            return None if re.search(r"No such (object|container)", err) else "error"
+        m = re.fullmatch(r"(true|false) (true|false) ([0-9]+)\s*", out)
+        if not m:
+            return "error"
+        if m[1] != "true" or int(m[3]) <= 0:
             return None
         return int(m[3]), m[2] == "true"
 
@@ -556,6 +588,9 @@ class Watcher:
         self.gateway = None  # PIA's server_vip in the last answer this run
         self.missing_since = None
         self.ended = False
+        self.exit_code = 0
+        self.blind = False  # wg0 went unseen (unreadable or paused) since the newest handshake
+        self.gap_bound = False  # the current restore's gap is only a bound (wg0 went unseen first)
         self.hour = None
         self.reset_hour()
 
@@ -567,18 +602,21 @@ class Watcher:
                 hint = " (install wireguard-tools)" if tool == "wg" else ""
                 raise Fail(f"`{tool}` isn't installed on this host{hint}", 3)
         c = h.container(self.container)
+        if c == "error":
+            raise Fail("Docker didn't answer", 3, transient=True, local=True)
         if c is None:
             raise Fail(f"{self.container} isn't running", 4)
         self.pid = c[0]
         link = h.link(self.pid)
         if link is None:
             raise Fail(f"{self.container} has no {INTERFACE} right now: start the watcher once its tunnel is up", 3,
-                       transient=True)
+                       transient=True, local=True)
         if link[1] != "wireguard":
             raise Fail(f"{self.container}'s {INTERFACE} isn't kernel WireGuard: the watcher reads it through the "
                        "kernel and can't watch a userspace tunnel (load the wireguard module on the host)", 3)
         if self.read_wg(self.pid) is None:
-            raise Fail(f"{INTERFACE}'s handshakes can't be read inside {self.container}'s namespace", 3, transient=True)
+            raise Fail(f"{INTERFACE}'s handshakes can't be read inside {self.container}'s namespace", 3, transient=True,
+                       local=True)
         conf = parse_conf(read_private(self.conf_path, "wg0.conf"))
         read_apikey(self.auth_path)
         self.cn = self.pia.server_name(conf["ip"])
@@ -587,7 +625,7 @@ class Watcher:
                        "its key can't be re-registered", 3, transient=True)
         r = self.put({})  # an empty change: proves the key works, changes nothing
         if r is None or r[0] == 0:
-            raise Fail("gluetun's control server didn't answer", 3, transient=True)
+            raise Fail("gluetun's control server didn't answer", 3, transient=True, local=True)
         if r[0] != 200:
             raise Fail("gluetun's control server refused the watcher's key: was this gluetun created with "
                        "LODESTAR_GLUETUN_AUTH set to the stack's secrets/gluetun-auth.toml?", 3)
@@ -597,16 +635,19 @@ class Watcher:
         return conf
 
     def presence(self, now):
-        """"ok", "paused", "replaced", "gone" or "unknown". A failed `docker inspect` (a daemon
-        hiccup) is "unknown" until it has failed for GONE_AFTER_S: wg0 is still read, but
-        nothing is restored on what can't be confirmed."""
+        """"ok", "paused", "replaced", "gone", "unknown" or "lost". Docker saying the container
+        isn't running is "gone". Docker not answering is "unknown": wg0 is still read, but
+        nothing is restored on what can't be confirmed. After GONE_AFTER_S of that it's
+        "lost", and the watch ends with exit 5 so its restart loop starts it again."""
         c = self.host.container(self.container)
-        if c is None:
+        if c == "error":
             m = self.host.mono()
             if self.missing_since is None:
                 self.missing_since = m
-            return "gone" if m - self.missing_since >= GONE_AFTER_S else "unknown"
+            return "lost" if m - self.missing_since >= GONE_AFTER_S else "unknown"
         self.missing_since = None
+        if c is None:
+            return "gone"
         if c[0] != self.pid:
             return "replaced"
         return "paused" if c[1] else "ok"
@@ -638,15 +679,18 @@ class Watcher:
         self.read_ok = r is not None
         if r is None:
             self.hour["unread"] += 1
+            self.blind = True
             return False
         self.last_read = m
         ifindex, hts, rx, tx = r
         if hts > 0 and (self.last_hs is None or hts > self.last_hs):
             if self.last_hs is not None:
-                # A gap that opened and closed out of sight (unreadable, unknown or paused) still
-                # shows in the hour's highest handshake age.
-                self.hour["max_handshake_age_s"] = max(self.hour["max_handshake_age_s"], round(hts - self.last_hs))
-            self.last_hs = hts
+                # `latest-handshakes` shows only the newest handshake. Watched without a break,
+                # the step from the last is a gap observed; across a span wg0 went unseen, rekeys
+                # may hide inside it, so it's only an upper bound, kept apart.
+                field = "max_unseen_gap_s" if self.blind else "max_handshake_age_s"
+                self.hour[field] = max(self.hour[field], round(hts - self.last_hs))
+            self.last_hs, self.blind = hts, False
         if ifindex != self.cur_if:  # gluetun rebuilt wg0: its counters start again
             got_rx, got_tx = rx > 0, tx > 0
         else:
@@ -676,7 +720,7 @@ class Watcher:
     # -- the hourly summary
     def reset_hour(self, start=None):
         self.hour = {"from": start, "reads": 0, "unread": 0, "paused": 0, "events": 0, "max_handshake_age_s": 0,
-                     "max_rx_stall_s": 0}
+                     "max_unseen_gap_s": 0, "max_rx_stall_s": 0}
 
     def roll_hour(self, now, final=False):
         start = math.floor(now / 3600) * 3600
@@ -686,7 +730,8 @@ class Watcher:
             h = self.hour
             self.events.write(now, "hour", hour_utc=iso(h["from"]), partial=final, reads=h["reads"],
                               unread=h["unread"], paused=h["paused"], events=h["events"],
-                              max_handshake_age_s=h["max_handshake_age_s"], max_rx_stall_s=h["max_rx_stall_s"])
+                              max_handshake_age_s=h["max_handshake_age_s"], max_unseen_gap_s=h["max_unseen_gap_s"],
+                              max_rx_stall_s=h["max_rx_stall_s"])
             self.reset_hour(start)
 
     # -- PIA and gluetun
@@ -822,7 +867,7 @@ class Watcher:
         while not self.stop:
             now = h.now()
             self.roll_hour(now)
-            if self.presence(now) in ("gone", "replaced", "paused"):
+            if self.presence(now) in ("gone", "replaced", "paused", "lost"):
                 return None
             if (self.observe(now, self.pid) and now >= since
                     and (not need_handshake or (self.last_hs or 0) >= math.floor(since))):
@@ -846,6 +891,7 @@ class Watcher:
         h = self.host
         t0, t0_m = h.now(), h.mono()
         hs_before, rx_before = self.last_hs, self.last_rx
+        self.gap_bound = self.blind  # wg0 went unseen since hs_before: the gap will be only a bound
         self.hour["events"] += 1
         self.events.write(t0, "drill" if trigger == "drill" else "lost", trigger=trigger,
                           last_handshake_age_s=None if hs_before is None else round(t0 - hs_before),
@@ -899,7 +945,7 @@ class Watcher:
                 return True
             now = h.now()
             where = self.presence(now)
-            if where in ("gone", "replaced", "paused"):
+            if where in ("gone", "replaced", "paused", "lost"):
                 self.events.write(now, "gave_up", reason=f"container_{where}", attempts=n, **self.so_far(rx_before))
                 return False
             if not skip and (self.last_read is None or self.last_read < acted_m):
@@ -930,9 +976,12 @@ class Watcher:
         gap = hs_after - hs_before if hs_before is not None and hs_after is not None and hs_after > hs_before else None
         back_m = self.back_m if self.back_m is not None else self.host.mono()
         far = self.so_far(rx_before, at=back_m)
+        bound = self.gap_bound
+        over = gap is not None and gap > CLAUSE1_S
         self.events.write(back, "restored", trigger=trigger, attempts=n, restore_s=round(back_m - t0_m, 1), **far,
                           within_restore_s=back_m - rx_before <= RESTORED_WITHIN_S, handshake_gap_s=gap,
-                          over_clause1=gap is not None and gap > CLAUSE1_S, new_handshake=gap is not None)
+                          gap_is_bound=bound, over_clause1=None if bound and over else over,
+                          new_handshake=gap is not None)
 
     def rollback(self, original):
         """After a failed drill: the arm's original key registered again and put back, so the
@@ -968,9 +1017,13 @@ class Watcher:
             self.events.write(now, "stop", reason=f"container_{where}")
             self.ended = True
             return
+        if where == "lost":  # Docker hasn't answered for GONE_AFTER_S: not a stopped gluetun
+            self.events.write(now, "stop", reason="docker_not_answering")
+            self.ended, self.exit_code = True, 5
+            return
         if where == "paused":  # a leak test holds it: no reading, no restoring
             self.hour["paused"] += 1
-            self.last_rx, self.tx_since_rx = self.host.mono(), False
+            self.last_rx, self.tx_since_rx, self.blind = self.host.mono(), False, True
             return
         self.observe(now, self.pid)
         if not self.read_ok:
@@ -983,11 +1036,18 @@ class Watcher:
             return
         if self.unreadable_noted:
             self.unreadable_noted = False
-            gap = (self.last_hs - self.unread_hs if self.unread_hs is not None and self.last_hs is not None
-                   and self.last_hs > self.unread_hs else None)
+            # Only an upper bound: rekeys inside the span are invisible. Under 180 s it rules a
+            # class-1 gap out; over it, it can't rule one in or out (`over_clause1` null). With no
+            # new handshake yet, the current handshake age bounds the span the same way (and a
+            # gap still open is the triggers' to judge from here).
+            bound = (self.last_hs - self.unread_hs if self.unread_hs is not None and self.last_hs is not None
+                     and self.last_hs > self.unread_hs else None)
+            age = None if self.last_hs is None else now - self.last_hs
+            limit = bound if bound is not None else age
             self.events.write(now, "readable", unread_s=round(self.host.mono() - self.unread_from),
-                              handshake_gap_s=gap, over_clause1=gap is not None and gap > CLAUSE1_S,
-                              handshake_age_s=None if self.last_hs is None else round(now - self.last_hs))
+                              handshake_gap_max_s=bound,
+                              over_clause1=False if limit is not None and limit <= CLAUSE1_S else None,
+                              handshake_age_s=None if age is None else round(age))
         why = self.trigger(now)
         if why and where == "ok":
             self.restore(why)
@@ -1082,6 +1142,7 @@ def cmd_drill(args, host=None, pia=None, out=sys.stdout):
     w = make_watcher(args, host, pia, out)
     lock = take_lock(args.stack)
     try:
+        w.events.check()
         original = w.preflight()
         now = w.host.now()
         w.events.write(now, "start", strict=True, mode="drill", watcher_sha256=own_sha256())
@@ -1104,6 +1165,14 @@ def cmd_drill(args, host=None, pia=None, out=sys.stdout):
 def cmd_watch(args, host=None, pia=None, out=sys.stdout):
     w = make_watcher(args, host, pia, out)
     take_lock(args.stack)  # held for the process's life
+
+    def stop(_sig, _frame):
+        w.stop = True
+
+    signal.signal(signal.SIGTERM, stop)
+    signal.signal(signal.SIGINT, stop)
+    signal.signal(signal.SIGHUP, signal.SIG_IGN)  # a dropped SSH session doesn't end the day's watch
+    w.events.check()
     pause = RETRY_S
     while True:
         try:
@@ -1112,26 +1181,26 @@ def cmd_watch(args, host=None, pia=None, out=sys.stdout):
         except Fail as e:
             if not e.transient:
                 raise
-            # A passing problem at start (no wg0 yet mid-outage, PIA's API or server list down):
-            # retried here, slowing to PREFLIGHT_BACKOFF_MAX_S, so a restart loop never posts the
-            # shared login every few seconds.
-            print(f"tunnel-watch: {e}; trying again in {pause} s", file=sys.stderr)
-            w.host.sleep(pause)
-            pause = min(PREFLIGHT_BACKOFF_MAX_S, pause * 2)
-
-    def stop(_sig, _frame):
-        w.stop = True
-
-    signal.signal(signal.SIGTERM, stop)
-    signal.signal(signal.SIGINT, stop)
-    signal.signal(signal.SIGHUP, signal.SIG_IGN)  # a dropped SSH session doesn't end the day's watch
+            # A passing problem at start. A local one (Docker, no wg0 yet mid-outage, gluetun's
+            # control server) is tried again every RETRY_S; a remote one (PIA's server list or a
+            # token) waits twice as long each time, up to PREFLIGHT_BACKOFF_MAX_S, so a restart
+            # never posts the shared login every few seconds.
+            wait = RETRY_S if e.local else pause
+            if not e.local:
+                pause = min(PREFLIGHT_BACKOFF_MAX_S, pause * 2)
+            print(f"tunnel-watch: {e}; trying again in {wait} s", file=sys.stderr)
+            end = w.host.mono() + wait
+            while not w.stop and w.host.mono() < end:
+                w.host.sleep(min(POLL_S, end - w.host.mono()))
+            if w.stop:
+                return 0
     w.events.write(w.host.now(), "start", strict=True, mode="watch", watcher_sha256=own_sha256(), poll_s=POLL_S,
                    rx_stall_s=RX_STALL_S, handshake_backstop_s=HANDSHAKE_BACKSTOP_S,
                    restored_within_s=RESTORED_WITHIN_S)
     w.run()
     if w.stop:
         w.events.write(w.host.now(), "stop", reason="signal")
-    return 0
+    return w.exit_code
 
 
 def parser():

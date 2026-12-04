@@ -101,6 +101,7 @@ Round 1 day 1 (2026-12-01, lodestar-host) lost two arms' tunnels mid-day. PIA's 
   - **The archive:** it should list the file with its SHA-256 (Q2c).
 - **Two measures in each `restored` line:**
   - `handshake_gap_s` is class 1's measure (R1, runner): the last good handshake to the next, as the watcher read them. `over_clause1` is true past 180 s.
+  - If `wg0` went unseen between them, `gap_is_bound` is true and the gap is only an upper bound; past 180 s, `over_clause1` is then null (N3).
   - `outage_s` is the probe rule's measure: the last read that saw traffic coming back to the first that saw it again. With `probes_at_risk` = ⌈outage / 10 s⌉ against `tunnel_loss_max` 0.01, that is 360 probes an hour (CR-SPEC-R1 §7).
   - **They differ:** a key lost just before a rekey gives a handshake gap well over 120 s with an outage of about 12 s.
   - **R2's "restored within 30 s" means the traffic outage, `outage_s` (runner, 2026-12-04, put to the owner in those words).** The watcher records `within_restore_s` against it.
@@ -152,9 +153,8 @@ Round 1 day 1 (2026-12-01, lodestar-host) lost two arms' tunnels mid-day. PIA's 
 ## The runner's re-review of 7deebfaf (fixed in one round)
 - **N1. A gap that opened and closed out of sight still shows in the record.**
   - **Before:** reads were failing while PIA dropped a key and then took it back. The record showed only `unreadable` and `readable`, and the hour summaries said no gap: a false negative in the class-1 evidence.
-  - **The hour summary:** each newly seen handshake now raises that hour's `max_handshake_age_s` to its distance from the previous one. That covers an unreadable span, an unknown or paused one, and any gap a read missed.
-  - **The `readable` record** carries `unread_s`, `handshake_gap_s` (the newest handshake before the span to the newest after it), `over_clause1` and the current handshake age.
-- **For class 1, an `unreadable` span is unknown, evidence neither way,** unless its `readable` record carries a handshake gap. The run sheet's tell-the-runner row includes `unreadable`.
+  - **The hour summary:** each newly seen handshake raises the hour's figures by its distance from the previous one. Refined by N3, below.
+  - **The `readable` record** carries `unread_s` and the span's bound. N3 below gives the field names.
 - **N2. No restart loop on the shared login.**
   - `watch` retries the passing problems at start inside the process: no `wg0` yet, an unreadable read, PIA's server list, gluetun's control server not answering, no token. The wait between tries doubles from 10 s to at most 300 s (`PREFLIGHT_BACKOFF_MAX_S`).
   - Only fatal setup errors exit 3. The run sheet's `tmux` loop backs off the same way, so even a lock refusal doesn't spin.
@@ -164,6 +164,27 @@ Round 1 day 1 (2026-12-01, lodestar-host) lost two arms' tunnels mid-day. PIA's 
   - `settle_live` matches the interface's key against every unanswered PUT, not only the last.
   - The first `start` record must be written, so a bad events path fails at launch.
   - Comparing namespace inodes was declined, and the runner agreed.
+
+## The runner's review of 234ffcfd (its last round before the merge)
+- **N3. An unseen span gives a bound, not a measure.** `wg show latest-handshakes` shows only the newest handshake, so rekeys inside a span the watcher couldn't see are invisible.
+  - The `readable` record names its figure `handshake_gap_max_s`: the newest handshake before the span to the newest after it.
+  - `over_clause1` is `false` when that bound, or with no new handshake yet the current handshake age, is 180 s or less: that rules a class-1 gap out. Otherwise it's `null`: it can't be ruled in or out.
+  - The hour summary keeps the two apart.
+    - `max_handshake_age_s` holds only gaps observed: handshakes read without a break between them.
+    - `max_unseen_gap_s` holds the bounds across a span `wg0` went unseen, whether unreadable or paused.
+- **How the runner reads it.** An unseen gap over 180 s is unknown for class 1. The runner judges it with that window's tunnel probes (`tunnel_loss`). It never counts as a gap by itself. The run sheet says the same.
+- **Docker not answering is no stopped gluetun.**
+  - `docker inspect`'s answer now tells the cases apart: not running, or "No such object", is stopped and ends the watch at once (exit 0).
+  - Docker not answering is "unknown". After 15 s of that the watch ends with exit 5, which the restart loop starts again.
+  - Preflight retries Docker not answering, and exits 4 only for a container that really is stopped.
+- **The start retries:**
+  - Signal handlers are in place before them, and a stop during a wait ends the watch within a read.
+  - The events file is checked before preflight, so a bad path costs no token.
+  - Local problems are tried again every 10 s without doubling: Docker, no `wg0` yet, an unreadable read, gluetun's control server.
+  - Remote ones double from 10 s to 5 min: PIA's server list, a token.
+- **A PIA token failure at start stays a passing problem (the runner's call).** It's tried again with the wait doubling from 10 s to 5 min, then at most once every 5 min per arm, with no cap on the number of tries. That pace is safe for the login the three arms share.
+- **The run sheet's restart loop** drops its wait back to 10 s after a run of 30 min or more.
+- **Step 10 explains why leftover `tunnel-<arm>` sessions are ended.** A watcher waiting in its restart loop would otherwise start again and attach to the gluetun the `after` leak test recreates.
 
 ## Security review
 - **`/security-review` found nothing at or above its bar.**
