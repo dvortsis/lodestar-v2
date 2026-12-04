@@ -285,12 +285,32 @@ def compose(cfg, arm, *args):
             str(Path(stack) / "compose.yaml"), *args]
 
 
+def gluetun_auth(cfg, arm):
+    """The arm's gluetun control-server role file, written once by `tunnel-watch.py auth-file`
+    (X-cr-round1-tunnel). Every compose run for the arm mounts it (stack_env and the leak
+    test's environment alike), so the gluetun the leak test checks is the one the day runs."""
+    return str(Path(cfg["arms"][arm]["stack"]) / "secrets" / "gluetun-auth.toml")
+
+
+def require_gluetun_auth(cfg, arm):
+    if not Path(gluetun_auth(cfg, arm)).is_file():
+        raise Fail(f"arm {arm}: secrets/gluetun-auth.toml is missing in its stack: run "
+                   "infra/pia-bridge/vm/tunnel-watch.py auth-file --stack <the arm's stack> first")
+
+
+def tunnel_events(day, arm):
+    """The arm's tunnel watcher record for the day (X-cr-round1-tunnel): in the day's folder,
+    not the arm's, which the collector needs empty when it starts."""
+    return day.dir / f"tunnel-events-{arm}.jsonl"
+
+
 def stack_env(cfg, arm):
     a = cfg["arms"][arm]
     # Round 1's gluetun never restarts on its own (a reboot brings no arm back without its
     # leak test; runner's review of #1150).
     return {"LODESTAR_ARM_SUFFIX": a["suffix"], "LODESTAR_UI_PORT": str(a["port"]),
-            "LODESTAR_IMAGE": cfg.get("image") or "unused", "DOCKER_GID": "unused", "LODESTAR_GLUETUN_RESTART": "no"}
+            "LODESTAR_IMAGE": cfg.get("image") or "unused", "DOCKER_GID": "unused", "LODESTAR_GLUETUN_RESTART": "no",
+            "LODESTAR_GLUETUN_AUTH": gluetun_auth(cfg, arm)}
 
 
 # ------------------------------------------------------------------ the day's state
@@ -531,7 +551,8 @@ def run_leak_test(cfg, host, arm):
         os.chmod(work, 0o700)
         for name in LEAK_FILES:
             shutil.copyfile(HERE / name, Path(work) / name)
-        env = {"LODESTAR_ARM": a["suffix"][1:], "LODESTAR_UI_PORT": str(a["port"]), "LODESTAR_GLUETUN_RESTART": "no"}
+        env = {"LODESTAR_ARM": a["suffix"][1:], "LODESTAR_UI_PORT": str(a["port"]), "LODESTAR_GLUETUN_RESTART": "no",
+               "LODESTAR_GLUETUN_AUTH": gluetun_auth(cfg, arm)}
         # `timeout` sends TERM, so the test's own traps release its guards, its endpoint block and
         # its captures before the folder goes (a kill from Python would skip them); Python's own
         # limit is longer, for that cleanup (steps/remote.py runs steps the same way).
@@ -569,6 +590,7 @@ def cmd_leak(cfg, day, host, args):
     busy = measuring(day, host)
     if busy:
         raise Fail(f"arm(s) {busy} are still measuring: leak tests run only while no window is open")
+    require_gluetun_auth(cfg, args.arm)
     lock = leak_lock(cfg)
     try:
         lines_out = run_leak_test(cfg, host, args.arm)
@@ -621,6 +643,8 @@ def cmd_up(cfg, day, host, args):
         raise Fail("config: image must be pinned by digest (name@sha256:...)")
     if cfg["image"] != cfg["decl"]["image_digest"]:  # both name@sha256:<hex>: run by the declared digest
         raise Fail("config: image's digest isn't the declaration's image_digest")
+    for arm in day.arms():
+        require_gluetun_auth(cfg, arm)
     lines, up = [], []
     for arm in day.arms():
         env = dict(stack_env(cfg, arm), **arm_switch_env(day.entry(arm)))
@@ -1101,6 +1125,10 @@ def cmd_archive(cfg, day, host, args):
                      "tunnel_gateway_check": st.get("tunnel_gateway_check")}
         if arm in logs:
             arms[arm]["gluetun_log_sha256"] = logs[arm]
+        # The tunnel watcher's record, the handshake evidence gluetun's log lacks (X-cr-round1-tunnel);
+        # null when no watcher ran that day.
+        te = tunnel_events(day, arm)
+        arms[arm]["tunnel_events_sha256"] = sha256(te) if te.is_file() else None
         ev = classify_close(arm, col, s.get("coordinator_stopped", ()))
         if ev is not None and not any(e.get("cause") == ev["cause"] and e.get("arms") == ev["arms"] for e in events):
             events.append(ev)
@@ -1195,10 +1223,12 @@ def cmd_manifest(cfg, day, host, args):
             if not p.exists():
                 raise Fail(f"{p} is missing: run `archive` for that day again")
             logs[arm] = ref(p)
+        watched = {arm: ref(p) for arm in sorted(reports)
+                   for p in [d["dir"] / f"tunnel-events-{arm}.jsonl"] if p.is_file()}
         repeats.setdefault((d["attempt"], d["day"]), []).append(d["repeat"])
         days.append({"attempt": d["attempt"], "day": d["day"], "repeat": d["repeat"], "reports": reports,
                      "archive": ref(d["dir"] / "archive.json"), "contention": ref(d["dir"] / "host-samples.json"),
-                     "gluetun_logs": logs})
+                     "gluetun_logs": logs, "tunnel_events": watched})
     if None in run_ids or len(set(run_ids)) != len(run_ids):
         raise Fail("run IDs must be present and unique across the manifest, the comparator's included")
     for key, reps in repeats.items():

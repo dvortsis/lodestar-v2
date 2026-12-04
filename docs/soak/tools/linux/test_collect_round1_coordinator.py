@@ -180,6 +180,7 @@ class CoordinatorBase(unittest.TestCase):
             stack = self.tmp / f"stack-{arm.lower()}"
             (stack / "secrets").mkdir(parents=True)
             (stack / "secrets" / "wg0.conf").write_text(f"[Peer]\nEndpoint = 192.0.2.{port - 8000}:1337\n")
+            (stack / "secrets" / "gluetun-auth.toml").write_text("[[roles]]\n")  # tunnel-watch.py auth-file's
             arms[arm] = {"stack": str(stack), "suffix": "-" + arm.lower(), "port": port, "tunnel_target": "10.0.0.1",
                          "password_file": str(self.tmp / "pw")}
         self.cfg_path = self.tmp / "coordinator.json"  # outside the round's folder (it names host paths)
@@ -375,6 +376,36 @@ class ReviewFixTests(CoordinatorBase):
         self.go("leak", "--arm", "A", "--phase", "before", "--log", str(self.leak_log()))
         self.assertIn("after the last exit check", self.go("check-start")[1][-1])
         self.assertIn("after the last exit check", self.go("up")[1][-1])
+        self.assertFalse([c for c in self.host.commands() if " up -d " in c])
+
+    def test_every_compose_path_mounts_the_arms_gluetun_auth(self):
+        """X-cr-round1-tunnel: the leak test and `up` give compose the same auth file, so the
+        gluetun the leak test checked is the one the day runs (no recreate in between)."""
+        self.pass_leaks()
+        self.go("bring-up")
+        self.go("up")
+        stacks = {a: v["stack"] for a, v in json.loads(self.cfg_path.read_text())["arms"].items()}
+        want = {a: str(Path(st) / "secrets" / "gluetun-auth.toml") for a, st in stacks.items()}
+        for run in self.host.leak_runs:
+            arm = next(a for a, st in stacks.items() if run["argv"][7] == st)
+            self.assertEqual(run["env"]["LODESTAR_GLUETUN_AUTH"], want[arm])
+        composed = [(argv, env) for argv, env in self.host.calls if "compose" in argv]
+        self.assertTrue(composed)
+        for argv, env in composed:
+            arm = next(a for a, st in stacks.items() if st in argv)
+            self.assertEqual(env["LODESTAR_GLUETUN_AUTH"], want[arm])
+
+    def test_a_missing_gluetun_auth_refuses_the_leak_test_and_up(self):
+        self.pass_leaks()
+        self.go("bring-up")
+        stack = Path(json.loads(self.cfg_path.read_text())["arms"]["C"]["stack"])
+        (stack / "secrets" / "gluetun-auth.toml").unlink()
+        rc, out = self.go("leak", "--arm", "C", "--phase", "retest", "--log", str(self.leak_log()))
+        self.assertEqual(rc, 1)
+        self.assertIn("tunnel-watch.py auth-file", out[-1])
+        rc, out = self.go("up")
+        self.assertEqual(rc, 1)
+        self.assertIn("gluetun-auth.toml is missing", out[-1])
         self.assertFalse([c for c in self.host.commands() if " up -d " in c])
 
     def test_round1_stacks_never_restart_on_their_own(self):
@@ -1145,8 +1176,15 @@ class GluetunLogTests(CoordinatorBase):
         for arm in "BAC":
             log = self.day_dir() / arm / "gluetun.log"
             self.assertEqual(archive["arms"][arm]["gluetun_log_sha256"], co.sha256(log))
+            self.assertIsNone(archive["arms"][arm]["tunnel_events_sha256"])  # no watcher ran
             for secret in ("192.0.2.91", "203.0.113.21", WG_PRIVATE):
                 self.assertNotIn(secret, log.read_text())
+        events = self.day_dir() / "tunnel-events-B.jsonl"  # the watcher's, beside the arm's folder
+        events.write_text('{"kind":"hour"}\n')
+        self.go("archive", placement=False)
+        archive = json.loads((self.day_dir() / "archive.json").read_text())
+        self.assertEqual(archive["arms"]["B"]["tunnel_events_sha256"], co.sha256(events))
+        self.assertIsNone(archive["arms"]["A"]["tunnel_events_sha256"])
 
     def test_up_again_keeps_the_logs_start(self):
         self.pass_leaks()
@@ -1288,6 +1326,7 @@ class ManifestTests(CoordinatorBase):
         for arm in arms:
             (d / arm).mkdir(exist_ok=True)
             (d / arm / "gluetun.log").write_text(f"redacted log of {arm}\n")
+        (d / "tunnel-events-B.jsonl").write_text('{"kind":"hour"}\n')  # B's watcher ran; the others' didn't
 
     def test_the_manifest_lists_every_input_by_hash(self):
         self.make_day(1)
@@ -1300,6 +1339,10 @@ class ManifestTests(CoordinatorBase):
         self.assertEqual(ref["path"], "r1-a1/day1/B.report.json")
         self.assertEqual(ref["sha256"], co.sha256(self.round / ref["path"]))
         self.assertEqual(man["declaration"]["path"], "declaration.json")
+        te = man["days"][0]["tunnel_events"]
+        self.assertEqual(sorted(te), ["B"])
+        self.assertEqual(te["B"]["path"], "r1-a1/day1/tunnel-events-B.jsonl")
+        self.assertEqual(te["B"]["sha256"], co.sha256(self.round / te["B"]["path"]))
 
     def test_duplicate_run_ids_repeat_gaps_and_another_image_are_refused(self):
         self.make_day(1, run_ids={"A": "r1-a1-d1-B"})
