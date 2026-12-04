@@ -56,67 +56,6 @@ pub const MAX_LIMIT: usize = 200;
 pub const MAX_WINDOW: usize = 10_000;
 /// Matched files listed per hit for a query with `file:(…)`.
 pub const MATCHED_FILES: usize = 20;
-/// The most time one `/search` request may take, waiting for a slot
-/// included (SEARCH-05): far beyond any §3 target (the slowest, a regex
-/// search's 500 ms p95), so only a runaway query meets it, and answers
-/// `503 search_timeout`.
-pub const SEARCH_BUDGET: Duration = Duration::from_secs(10);
-/// Searches that run at once (SEARCH-05): twice the threads one search's
-/// passes use. More wait for a slot within [`SEARCH_BUDGET`], then
-/// answer `503 search_busy`.
-pub const SEARCH_SLOTS: usize = 2 * lodestar_search::SEARCH_THREADS;
-
-/// `/search`'s budget and slots ([`SEARCH_BUDGET`], [`SEARCH_SLOTS`]),
-/// shared by every request: `Extension(SearchGate::new(..))` replaces the
-/// default, so a test can shorten them.
-#[derive(Clone, Debug)]
-pub struct SearchGate {
-    budget: Duration,
-    slots: Arc<tokio::sync::Semaphore>,
-}
-
-impl SearchGate {
-    pub fn new(budget: Duration, slots: usize) -> SearchGate {
-        SearchGate {
-            budget,
-            slots: Arc::new(tokio::sync::Semaphore::new(slots)),
-        }
-    }
-
-    /// A slot, waited for until `deadline`; `None` when it passed.
-    async fn slot(&self, deadline: tokio::time::Instant) -> Option<tokio::sync::OwnedSemaphorePermit> {
-        tokio::time::timeout_at(deadline, Arc::clone(&self.slots).acquire_owned())
-            .await
-            .ok()?
-            .ok()
-    }
-}
-
-impl Default for SearchGate {
-    /// The process's one gate: every request shares its slots.
-    fn default() -> Self {
-        static GATE: OnceLock<SearchGate> = OnceLock::new();
-        GATE.get_or_init(|| SearchGate::new(SEARCH_BUDGET, SEARCH_SLOTS))
-            .clone()
-    }
-}
-
-fn search_timeout() -> ApiError {
-    ApiError::new(
-        StatusCode::SERVICE_UNAVAILABLE,
-        "search_timeout",
-        "The search took too long; narrow it and try again.",
-    )
-    .field("q")
-}
-
-fn search_busy() -> ApiError {
-    ApiError::new(
-        StatusCode::SERVICE_UNAVAILABLE,
-        "search_busy",
-        "Too many searches are running; try again in a moment.",
-    )
-}
 
 /// Whether "Show adult content" is on (§20.9), read live: the server
 /// hands in a reader over the settings registry's `content` channel, so
@@ -511,13 +450,11 @@ pub(crate) fn sort_param(s: Option<&str>) -> ApiResult<Sort> {
 pub(crate) async fn search_route(
     State(s): State<ApiState>,
     access: Option<Extension<Access>>,
-    gate: Option<Extension<SearchGate>>,
     client: LeaseClient,
     Query(p): Query<SearchRequest>,
 ) -> ApiResult<axum::Json<SearchResponse>> {
     let viewer = Viewer::of(access.as_ref().map(|a| &a.0));
-    let gate = gate.map(|Extension(g)| g).unwrap_or_default();
-    get_search(s, Some(viewer), gate, client, p).await
+    get_search(s, Some(viewer), client, p).await
 }
 
 /// `GET /search` for another handler's page (Discover's Newest), whose
@@ -528,20 +465,19 @@ pub(crate) async fn search_get(
     client: LeaseClient,
     Query(p): Query<SearchRequest>,
 ) -> ApiResult<axum::Json<SearchResponse>> {
-    get_search(s, None, SearchGate::default(), client, p).await
+    get_search(s, None, client, p).await
 }
 
 async fn get_search(
     s: ApiState,
     viewer: Option<Viewer>,
-    gate: SearchGate,
     client: LeaseClient,
     p: SearchRequest,
 ) -> ApiResult<axum::Json<SearchResponse>> {
     if p.ast.is_some() {
         return Err(ast_on_get());
     }
-    run_search(s, viewer, gate, client, p).await
+    run_search(s, viewer, client, p).await
 }
 
 /// Searches with query text or a query AST. The body also takes
@@ -560,7 +496,6 @@ async fn get_search(
 pub(crate) async fn search_post(
     State(s): State<ApiState>,
     access: Option<Extension<Access>>,
-    gate: Option<Extension<SearchGate>>,
     client: LeaseClient,
     headers: HeaderMap,
     Json(p): Json<SearchRequest>,
@@ -569,7 +504,6 @@ pub(crate) async fn search_post(
     run_search(
         s,
         Some(Viewer::of(access.as_ref().map(|a| &a.0))),
-        gate.map(|Extension(g)| g).unwrap_or_default(),
         client,
         p,
     )
@@ -581,7 +515,6 @@ pub(crate) async fn search_post(
 async fn run_search(
     s: ApiState,
     viewer: Option<Viewer>,
-    gate: SearchGate,
     LeaseClient(client): LeaseClient,
     p: SearchRequest,
 ) -> ApiResult<axum::Json<SearchResponse>> {
@@ -655,17 +588,10 @@ async fn run_search(
         None => None,
     };
     // Axum drops this future when the client disconnects; the guard then
-    // cancels the search running on the blocking pool. The gate's budget
-    // covers the wait for a slot and the whole search (SEARCH-05).
+    // cancels the search running on the blocking pool.
     let cancel = CancelToken::new();
     let _guard = cancel.cancel_on_drop();
-    let deadline = tokio::time::Instant::now() + gate.budget;
-    let Some(slot) = gate.slot(deadline).await else {
-        return Err(search_busy());
-    };
-    let cancel = cancel.with_budget(deadline.saturating_duration_since(tokio::time::Instant::now()));
     tokio::task::spawn_blocking(move || {
-        let _slot = slot;
         let started = Instant::now();
         // A search that fails while running counts in the Serve rollups as
         // failed. A bad or expired cursor isn't a failed search.
@@ -673,10 +599,7 @@ async fn run_search(
             if let Some(ev) = &events {
                 ev.searched(started.elapsed(), None);
             }
-            match e {
-                SearchError::OutOfTime => search_timeout(),
-                e => search_error(e),
-            }
+            search_error(e)
         };
         // A first page comes from the result cache (§8) unless it's
         // explained, which bypasses it.
@@ -832,7 +755,7 @@ async fn run_search(
                     Some(
                         lease
                             .index()
-                            .matched_files(&ast, h.id, MATCHED_FILES)
+                            .matched_files_counted(&ast, h.id, MATCHED_FILES)
                             .map_err(internal)?,
                     )
                 } else {

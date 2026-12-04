@@ -23278,6 +23278,12 @@
             "description": "Null = never scraped.",
             "minimum": 0
           },
+          "matched_file_count": {
+            "type": "integer",
+            "format": "int64",
+            "description": "How many of the torrent's files match, exactly, however many\n`matched_files` lists; present exactly when it is.",
+            "minimum": 0
+          },
           "matched_files": {
             "type": "array",
             "items": {
@@ -23285,7 +23291,7 @@
               "format": "int64",
               "minimum": 0
             },
-            "description": "Positions in the torrent's file list; present only when the query\nhas a file clause."
+            "description": "Positions in the torrent's file list, at most 20; present only when\nthe query has a file clause."
           },
           "metadata_at": {
             "type": "integer",

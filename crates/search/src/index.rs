@@ -696,8 +696,7 @@ pub(crate) fn sort_field(sort: Sort) -> Option<(&'static str, bool)> {
 }
 
 /// Segments searched at once, at most: the §3 targets assume 4 cores.
-/// The most threads one search's passes run on (the index's executor).
-pub const SEARCH_THREADS: usize = 4;
+const SEARCH_THREADS: usize = 4;
 
 impl SearchIndex {
     /// Opens the index in `dir`, creating it if absent.

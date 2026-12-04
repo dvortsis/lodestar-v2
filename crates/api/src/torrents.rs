@@ -596,9 +596,10 @@ fn flags(row: &TorrentRow) -> Vec<String> {
 pub(crate) fn hit(
     row: &TorrentRow,
     score: f32,
-    matched_files: Option<Vec<u64>>,
+    matched_files: Option<(Vec<u64>, u64)>,
     swarm: Summary,
 ) -> SearchHit {
+    let (matched_files, matched_file_count) = matched_files.unzip();
     SearchHit {
         adult_kind: None,
         completed: swarm.completed,
@@ -617,6 +618,7 @@ pub(crate) fn hit(
         leechers: swarm.leechers,
         others: None,
         matched_files,
+        matched_file_count,
         metadata_at: row.metadata_at,
         name: row.name.clone(),
         piece_len: row.piece_len,
