@@ -30,6 +30,13 @@ let v = unsafe { f() };
 """
 
 
+def pieces(text):
+    """A fixture written with `@` between the parts of a name or a word
+    the environment check reads, so this file doesn't hold the forms it
+    tests; the `@`s are taken out here."""
+    return text.replace(b"@", b"") if isinstance(text, bytes) else text.replace("@", "")
+
+
 def scan(src: str) -> dict:
     return unsafe_policy.scan(textwrap.dedent(src))
 
@@ -782,10 +789,10 @@ class Tree(unittest.TestCase):
         )
 
     def test_a_manifest_has_no_project_table(self):
-        for extra in [
-            '[project]\nname = "x"\nbuild = "../b/x.rs"\nlinks = "z"\n',
-            '[project]\nname = "x"\n',
-        ]:
+        # Every way a TOML header names the table, bare and with a key.
+        names = ["project", " project ", '"project"', "'project'", ' "project" ', "project.metadata"]
+        bodies = ["", 'name = "x"\n']
+        for extra in [f"[{n}]\n{b}" for n in names for b in bodies]:
             for name in ["crates/a", "fuzz", "."]:
                 for static_only in (False, True):
                     with self.subTest(extra=extra, name=name, static_only=static_only):
@@ -890,23 +897,23 @@ class Tree(unittest.TestCase):
 
     def test_no_file_sets_build_flags_through_the_environment(self):
         for rel, text in [
-            (".github/workflows/x.yml", "env:\n  RUSTFLAGS: -Clinker=x\n"),
-            (".github/workflows/x.yml", "env:\n  CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER: x\n"),
-            (".github/workflows/x.yml", "    env:\n      CC: clang\n"),
-            (".github/workflows/x.yml", "  - run: echo \"RUSTC_WRAPPER=w\" >> $GITHUB_ENV\n"),
-            ("tools/b.sh", "export CARGO_ENCODED_RUSTFLAGS\n"),
-            ("tools/b.sh", "RUSTDOCFLAGS='-Clink-arg=x' cargo doc\n"),
-            ("tools/b.ps1", "$env:CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER = 'w'\n"),
-            ("tools/b.cmd", "set CFLAGS_x86_64_unknown_linux_gnu=-O2\n"),
-            ("packaging/Dockerfile", "ENV RUSTC_LINKER x\n"),
-            ("packaging/Dockerfile", "ARG TARGET_CC\n"),
-            ("tools/b.py", "os.environ['CARGO_BUILD_RUSTFLAGS'] = 'x'\n"),
+            (".github/workflows/x.yml", pieces("env:\n  R@USTFLAGS: -C@linker=x\n")),
+            (".github/workflows/x.yml", pieces("env:\n  C@ARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_L@INKER: x\n")),
+            (".github/workflows/x.yml", pieces("    env:\n      C@C: c@lang\n")),
+            (".github/workflows/x.yml", pieces("  - run: echo \"R@USTC_WRAPPER=w\" >> $G@ITHUB_ENV\n")),
+            ("tools/b.sh", pieces("export C@ARGO_ENCODED_R@USTFLAGS\n")),
+            ("tools/b.sh", pieces("R@USTDOCFLAGS='-C@link-a@rg=x' c@argo doc\n")),
+            ("tools/b.ps1", pieces("$env:C@ARGO_BUILD_R@USTC_WORKSPACE_WRAPPER = 'w'\n")),
+            ("tools/b.cmd", pieces("set C@FLAGS_x86_64_unknown_linux_gnu=-O2\n")),
+            ("packaging/Dockerfile", pieces("ENV R@USTC_L@INKER x\n")),
+            ("packaging/Dockerfile", pieces("A@RG TARGET_C@C\n")),
+            ("tools/b.py", pieces("os.environ['C@ARGO_BUILD_R@USTFLAGS'] = 'x'\n")),
             ("tools/b.py", "subprocess.run(c, env={\"LDFLAGS\": \"x\"})\n"),
-            ("web/x.json", '{"CARGO_HOST_LINKER": "x"}\n'),
-            ("README.md", "RUSTFLAGS=-Clinker=x cargo build\n"),
-            ("crates/a/src/lib.rs", 'fn f(c: &mut Command) { c.env("RUSTC", "x"); }\n'),
-            ("crates/a/src/lib.rs", 'fn f() { std::env::set_var("AR", "x"); }\n'),
-            ("crates/a/src/lib.rs", 'fn f(m: &mut M) { m.insert("CXXFLAGS", "x"); }\n'),
+            ("web/x.json", pieces('{"C@ARGO_HOST_L@INKER": "x"}\n')),
+            ("README.md", pieces("R@USTFLAGS=-C@linker=x c@argo build\n")),
+            ("crates/a/src/lib.rs", pieces('fn f(c: &mut Command) { c.env("R@USTC", "x"); }\n')),
+            ("crates/a/src/lib.rs", pieces('fn f() { std::env::set_var("A@R", "x"); }\n')),
+            ("crates/a/src/lib.rs", pieces('fn f(m: &mut M) { m.insert("C@XXFLAGS", "x"); }\n')),
         ]:
             with self.subTest(rel=rel, text=text):
                 clean_tree(self.root)
@@ -916,39 +923,39 @@ class Tree(unittest.TestCase):
                 self.assertTrue(any(f.startswith(f"{rel}:{no}: no file sets rustc's") for f in got), got)
                 (self.root / rel).unlink()
         clean_tree(self.root)
-        write(self.root, "docs/build.md", "Set `RUSTFLAGS=-Ctarget-cpu=native` for speed.\n")
-        write(self.root, "crates/a/src/k.rs", "pub const AR: u8 = 1;\npub const CC: [u8; 2] = [1, 2];\npub fn f(x: u8) -> u8 { match x { AR => 1, _ => 0 } }\n")
+        write(self.root, "docs/build.md", pieces("Set `R@USTFLAGS=-Ctarget-cpu=native` for speed.\n"))
+        write(self.root, "crates/a/src/k.rs", pieces("pub const A@R: u8 = 1;\npub const C@C: [u8; 2] = [1, 2];\npub fn f(x: u8) -> u8 { match x { A@R => 1, _ => 0 } }\n"))
         write(self.root, "web/x.js", "const g = CC => CC + 1;\nconst h = { CC_UNUSED: 1 };\n")
         write(self.root, "README.md", "Licensed CC BY 4.0. RUSTC_BOOTSTRAP is never set. if RUSTC == x\n")
         write(self.root, "crates/a/src/lib.rs", 'pub fn f() -> Option<String> { std::env::var("RUSTC").ok() }\n'
               'const T: [(&str, u8); 1] = [("CC", 1)];\n')
-        (self.root / "x.png").write_bytes(b"\x89PNG\0 RUSTFLAGS=x")
+        (self.root / "x.png").write_bytes(pieces(b"\x89PNG\0 R@USTFLAGS=x"))
         self.assertEqual(unsafe_policy.check(self.root, True), [])
 
     def test_no_file_sets_build_variables_in_any_case_or_passes_cargo_a_config(self):
         for rel, text in [
-            ("tools/b.ps1", "$env:rustflags = '-Clinker=x'\n"),
-            ("tools/b.ps1", "Set-Item -Path env:RUSTFLAGS -Value x\n"),
-            ("tools/b.cmd", "set rustflags=-Clinker=x\n"),
-            ("tools/b.cmd", "setx CC x\n"),
-            ("tools/b.py", "os.environ['rustc'] = 'x'\n"),
-            ("tools/b.py", "os.environ.setdefault('Cc', 'x')\n"),
-            ("tools/b.mjs", "process.env.cc = 'x';\n"),
+            ("tools/b.ps1", pieces("$env:r@ustflags = '-C@linker=x'\n")),
+            ("tools/b.ps1", pieces("Set-Item -P@ath env:R@USTFLAGS -Value x\n")),
+            ("tools/b.cmd", pieces("set r@ustflags=-C@linker=x\n")),
+            ("tools/b.cmd", pieces("setx C@C x\n")),
+            ("tools/b.py", pieces("os.environ['r@ustc'] = 'x'\n")),
+            ("tools/b.py", pieces("os.environ.setdefault('C@c', 'x')\n")),
+            ("tools/b.mjs", pieces("process.env.c@c = 'x';\n")),
             (".github/workflows/x.yml", "    rustflags: -Clinker=x\n"),
             (".github/workflows/x.yml", "  env: { a: 1, rustflags: -Clinker=x }\n"),
-            (".github/workflows/x.yml", "  - run: echo \"rustc=x\" >> $GITHUB_ENV\n"),
-            (".github/workflows/x.yml", "  - run: printf '%s=%s' Rustc_Wrapper w >> \"$GITHUB_ENV\"\n"),
-            (".github/workflows/x.yml", "  - run: echo cc >> $GITHUB_PATH\n"),
-            (".github/workflows/x.yml", "  - run: cargo build --config 'target.x.linker=\"y\"'\n"),
-            (".github/workflows/x.yml", "  - run: cargo +stable -Z config-include build\n"),
-            ("tools/b.sh", "cargo rustc --release -- -Clinker=x\n"),
-            ("tools/b.sh", "cargo rustc --release \\\n  -- -C link-arg=x\n"),
-            ("tools/b.ps1", "cargo rustdoc `\n  -- -L x\n"),
-            ("tools/b.sh", "cargo-zigbuild rustc -p x -- -C incremental=x\n"),
+            (".github/workflows/x.yml", pieces("  - run: echo \"r@ustc=x\" >> $G@ITHUB_ENV\n")),
+            (".github/workflows/x.yml", pieces("  - run: printf '%s=%s' R@ustc_Wrapper w >> \"$G@ITHUB_ENV\"\n")),
+            (".github/workflows/x.yml", pieces("  - run: echo c@c >> $G@ITHUB_P@ATH\n")),
+            (".github/workflows/x.yml", pieces("  - run: c@argo build --config 'target.x.l@inker=\"y\"'\n")),
+            (".github/workflows/x.yml", pieces("  - run: c@argo +stable -Z config-include build\n")),
+            ("tools/b.sh", pieces("c@argo r@ustc --release -- -C@linker=x\n")),
+            ("tools/b.sh", pieces("c@argo r@ustc --release \\\n  -- -C l@ink-a@rg=x\n")),
+            ("tools/b.ps1", pieces("c@argo r@ustdoc `\n  -- -L x\n")),
+            ("tools/b.sh", pieces("c@argo-zigbuild r@ustc -p x -- -C incremental=x\n")),
             ("docs/soak/tools/x.py", "subprocess.run(c, env={\"RUSTFLAGS\": \"x\"})\n"),
-            ("docs/soak/tools/x.ps1", "$env:CARGO_HOME = 'x'\n"),
-            ("tools/b.sh", "export RUSTUP_HOME=x\n"),
-            ("tools/b.sh", "RUSTC_BOOTSTRAP=1 cargo build\n"),
+            ("docs/soak/tools/x.ps1", pieces("$env:C@ARGO_HOME = 'x'\n")),
+            ("tools/b.sh", pieces("export R@USTUP_HOME=x\n")),
+            ("tools/b.sh", pieces("R@USTC_BOOTSTRAP=1 c@argo build\n")),
         ]:
             with self.subTest(rel=rel, text=text):
                 clean_tree(self.root)
@@ -956,7 +963,7 @@ class Tree(unittest.TestCase):
                 got = unsafe_policy.check(self.root, True)
                 self.assertTrue(any(f.startswith(f"{rel}:1: no file sets rustc's") for f in got), got)
                 (self.root / rel).unlink()
-        for data in [b"\x89PNG\0\n$env:RUSTFLAGS = 'x'\n", b"\0\nset CC=x\n"]:
+        for data in [pieces(b"\x89PNG\0\n$env:R@USTFLAGS = 'x'\n"), pieces(b"\0\nset C@C=x\n")]:
             with self.subTest(data=data):
                 clean_tree(self.root)
                 (self.root / "x.png").write_bytes(data)
@@ -965,41 +972,36 @@ class Tree(unittest.TestCase):
                 (self.root / "x.png").unlink()
         clean_tree(self.root)
         write(self.root, "tools/b.ps1", "$h = $env:CARGO_HOME\nif ($env:CC -eq 'x') {}\n$t = @{ rustc = '1' }\n")
-        write(self.root, "tools/b.sh", "cargo-zigbuild rustc -p x -- -C strip=none\ncargo rustc -p x\ncargo build -- --config\n")
-        write(self.root, "web/x.json", '{"rustc": "1.80", "cc": "x"}\n')
+        write(self.root, "tools/b.sh", pieces("c@argo-zigbuild r@ustc -p x -- -C strip=none\ncargo r@ustc -p x\ncargo build -- --config\n"))
+        write(self.root, "web/x.json", pieces('{"r@ustc": "1.80", "c@c": "x"}\n'))
         write(self.root, "web/x.ts", "const RustDoc = 1;\nconst g = (env) => env.cc=> 1;\n")
-        write(self.root, ".github/workflows/x.yml", "  - run: echo \"$dir/bin\" >> \"$GITHUB_PATH\"\n")
-        write(self.root, "docs/notes.md", "$env:RUSTFLAGS = 'x'\ncargo build --config x\n")
+        write(self.root, ".github/workflows/x.yml", pieces("  - run: echo \"$dir/bin\" >> \"$G@ITHUB_P@ATH\"\n"))
+        write(self.root, "docs/notes.md", pieces("$env:R@USTFLAGS = 'x'\ncargo build --config x\n"))
         self.assertEqual(unsafe_policy.check(self.root, True), [])
 
     def test_target_folders_incremental_builds_and_more_toolchain_variables(self):
         for rel, text in [
-            ("tools/b.sh", "export CARGO_TARGET_DIR=x\n"),
-            ("tools/b.sh", "CARGO_BUILD_BUILD_DIR=x cargo build\n"),
-            ("tools/b.sh", "CARGO_INCREMENTAL=1 cargo build\n"),
-            ("tools/b.sh", "CARGO_INCREMENTAL=0 CARGO_INCREMENTAL=1 cargo build\n"),
-            (".github/workflows/x.yml", "    CARGO_PROFILE_DEV_INCREMENTAL: true\n"),
+            ("tools/b.sh", pieces("export C@ARGO_TARGET_DIR=x\n")),
+            ("tools/b.sh", pieces("C@ARGO_BUILD_BUILD_DIR=x c@argo build\n")),
+            ("tools/b.sh", pieces("C@ARGO_INCREMENTAL=1 c@argo build\n")),
+            ("tools/b.sh", pieces("C@ARGO_INCREMENTAL=0 C@ARGO_INCREMENTAL=1 c@argo build\n")),
+            (".github/workflows/x.yml", pieces("    C@ARGO_PROFILE_DEV_INCREMENTAL: true\n")),
             ("tools/b.py", "env = {\"cargo_incremental\": \"1\"}\n"),
-            ("tools/Dockerfile", "RUN CARGO_TARGET_DIR=/tmp/../src/t cargo build\n"),
-            ("tools/Dockerfile", "RUN CARGO_TARGET_DIR=assets/t cargo build\n"),
-            ("tools/b.sh", "cargo build --target-dir assets\n"),
-            ("tools/b.sh", "cargo build \"--target-dir\" assets\n"),
-            ("tools/b.sh", "cargo build '--con'fig x\n"),
-            ("tools/b.sh", "\"cargo\" build --config x\n"),
-            ("tools/b.sh", "cargo rustc \"--\" -C link-arg=x\n"),
-            ("tools/b.sh", "export rustflags=x\n"),
-            ("tools/b.sh", "declare -x Rustflags=x\n"),
-            ("tools/b.sh", "typeset -gx A=1 rustflags\n"),
+            ("tools/Dockerfile", pieces("RUN C@ARGO_TARGET_DIR=assets/t c@argo build\n")),
+            ("tools/b.sh", pieces("c@argo build --target-dir assets\n")),
+            ("tools/b.sh", pieces("export r@ustflags=x\n")),
+            ("tools/b.sh", pieces("declare -x R@ustflags=x\n")),
+            ("tools/b.sh", pieces("typeset -gx A=1 r@ustflags\n")),
             ("tools/b.py", "d = {\"Rustflags\": \"x\"}\n"),
-            ("tools/b.sh", "export LD_PRELOAD=x\n"),
-            ("tools/b.sh", "LIBRARY_PATH=x cargo build\n"),
-            ("tools/b.sh", "COMPILER_PATH=x cargo build\n"),
-            ("tools/b.sh", "export LINK=x\n"),
-            ("tools/b.ps1", "$env:CL = 'x'\n"),
-            ("tools/b.cmd", "setx _LINK_ x\n"),
-            ("tools/Dockerfile", "ENV _CL_=x\n"),
+            ("tools/b.sh", pieces("export L@D_PRELOAD=x\n")),
+            ("tools/b.sh", pieces("L@IBRARY_PATH=x c@argo build\n")),
+            ("tools/b.sh", pieces("C@OMPILER_PATH=x c@argo build\n")),
+            ("tools/b.sh", pieces("export L@INK=x\n")),
+            ("tools/b.ps1", pieces("$env:C@L = 'x'\n")),
+            ("tools/b.cmd", pieces("setx _@LINK_ x\n")),
+            ("tools/Dockerfile", pieces("ENV _@CL_=x\n")),
             (".github/workflows/x.yml", "    LINK: x\n"),
-            (".github/workflows/x.yml", "  - run: echo \"CL=x\" >> $GITHUB_ENV\n"),
+            (".github/workflows/x.yml", pieces("  - run: echo \"C@L=x\" >> $G@ITHUB_ENV\n")),
         ]:
             with self.subTest(rel=rel, text=text):
                 clean_tree(self.root)
@@ -1009,7 +1011,7 @@ class Tree(unittest.TestCase):
                 (self.root / rel).unlink()
         rel = ".github/workflows/x.yml"
         clean_tree(self.root)
-        write(self.root, rel, "steps:\n  - run: >\n      cargo build\n      --config x\n")
+        write(self.root, rel, pieces("steps:\n  - run: >\n      c@argo build\n      --config x\n"))
         got = unsafe_policy.check(self.root, True)
         self.assertTrue(any(f.startswith(f"{rel}:3: no file sets rustc's") for f in got), got)
         (self.root / rel).unlink()
@@ -1025,19 +1027,74 @@ class Tree(unittest.TestCase):
         write(self.root, "tools/b.sh", "CARGO_INCREMENTAL=0 cargo build\nLD_LIBRARY_PATH=x\nexport link=x\n")
         write(self.root, "tools/c.sh", "steps\ncargo build \\\n  -- --config x\n")
         write(self.root, ".github/workflows/x.yml", (
-            "env:\n  CARGO_INCREMENTAL: 0\n  CARGO_PROFILE_DEV_INCREMENTAL: 'false'\n"
-            "links:\n  link: x\nsteps:\n  - run: |\n      cargo build\n      echo --config x\n"
+            pieces("env:\n  C@ARGO_INCREMENTAL: 0\n  C@ARGO_PROFILE_DEV_INCREMENTAL: 'false'\n")
+            + pieces("l@inks:\n  l@ink: x\nsteps:\n  - run: |\n      c@argo build\n      echo --config x\n")
         ))
         write(self.root, "tools/b.py", (
             'env = {"CARGO_INCREMENTAL": "0", "CARGO_TARGET_DIR": str(repo / "target" / "cargo")}\n'
             'd = {"rustc": "x", "rustdoc": "y"}\n'
         ))
         write(self.root, "tools/Dockerfile", "RUN CARGO_TARGET_DIR=/tmp/zz cargo install x\n")
-        write(self.root, "web/x.ts", "export interface RustDoc {}\nexport const Cc = 1;\n")
+        write(self.root, "web/x.ts", pieces("export interface R@ustDoc {}\nexport const C@c = 1;\n"))
         write(self.root, "docs/notes.md", "LINK and CL\n")
         (self.root / "x.png").write_bytes(b"\x89PNG\0\nRUSTFLAGS=x\nexport LINK=x\n")
         self.assertEqual(unsafe_policy.check(self.root, True), [])
         (self.root / "x.png").unlink()
+
+    def test_scripts_and_github_files_are_utf8(self):
+        for rel in [".github/workflows/x.yml", ".github/x.txt", "tools/b.ps1", "tools/b.cmd", "tools/b.py"]:
+            for enc in ["utf-16", "utf-32", "utf-16-be"]:
+                with self.subTest(rel=rel, enc=enc):
+                    clean_tree(self.root)
+                    (self.root / rel).parent.mkdir(parents=True, exist_ok=True)
+                    (self.root / rel).write_bytes(("\ufeff" if enc.endswith("be") else "").encode(enc) + "x\n".encode(enc))
+                    got = unsafe_policy.check(self.root, True)
+                    self.assertIn(f"{rel}: scripts, and the files under .github/, are UTF-8. " + unsafe_policy.POLICY, got)
+                    (self.root / rel).unlink()
+        clean_tree(self.root)
+        (self.root / "docs/notes.txt").write_bytes("x\n".encode("utf-16"))
+        self.assertEqual(unsafe_policy.check(self.root, True), [])
+
+    def test_no_file_is_named_as_a_toolchain_tool(self):
+        for tool in TOOLS:
+            for suffix in ["", ".exe", ".cmd", ".bat", ".ps1"]:
+                for name in cases(tool + suffix)[:2]:
+                    with self.subTest(name=name):
+                        clean_tree(self.root)
+                        write(self.root, f"tools/bin/{name}", "#!/bin/sh\n")
+                        got = unsafe_policy.check(self.root, True)
+                        self.assertIn(
+                            f"tools/bin/{name}: no file in the repo is named after a toolchain tool. "
+                            + unsafe_policy.POLICY,
+                            got,
+                        )
+                        (self.root / f"tools/bin/{name}").unlink()
+        clean_tree(self.root)
+        for name in ["cargo-deny.toml", "links.md", "clang-format.txt", "cc.md", "gitignore"]:
+            write(self.root, f"docs/{name}", "x\n")
+        self.assertEqual(unsafe_policy.check(self.root, True), [])
+
+    def test_compiled_code_is_found_by_its_first_bytes(self):
+        for magic in unsafe_policy.COMPILED_MAGIC:
+            with self.subTest(magic=magic):
+                clean_tree(self.root)
+                (self.root / "assets").mkdir(exist_ok=True)
+                (self.root / "assets/blob").write_bytes(magic + b"\0\0\0\0rest")
+                got = unsafe_policy.check(self.root, True)
+                self.assertIn(
+                    "assets/blob: the repo holds no compiled code (crates, objects, libraries). " + unsafe_policy.POLICY,
+                    got,
+                )
+                (self.root / "assets/blob").unlink()
+
+    def test_path_findings_name_the_line(self):
+        clean_tree(self.root)
+        write(self.root, "tools/b.sh", "set -e\nPATH=bin:$PATH\n")
+        got = unsafe_policy.check(self.root, True)
+        self.assertEqual(got, [
+            "tools/b.sh:2: no file puts the workspace, the working folder or a relative folder on PATH, "
+            "or writes one to GITHUB_PATH. " + unsafe_policy.POLICY
+        ])
 
     def test_no_link_attribute_adds_a_native_library(self):
         rel = "crates/a/src/lib.rs"
@@ -1392,6 +1449,206 @@ class Tree(unittest.TestCase):
         self.assertFails("crates/a/tests/fixture/Cargo.toml: not readable as TOML")
 
 
+def quote_splits(word: str) -> list[str]:
+    """Every way a shell's quotes and escapes split `word` and still read
+    it as `word`."""
+    forms = [f"$'{word}'"]
+    for i in range(len(word) + 1):
+        a, b = word[:i], word[i:]
+        for q in ('"', "'"):
+            forms += [f"{q}{a}{q}{b}", f"{a}{q}{b}{q}", f"{a}{q}{q}{b}"]
+        if a and b:
+            forms.append(f"{a}\\{b}")
+    return forms
+
+
+def cases(name: str) -> list[str]:
+    """`name` as Windows reads it: in upper, lower and title case."""
+    return [name, name.lower(), name.title()]
+
+
+# Names the environment check covers, built from their parts.
+FLAGS = "RUST" + "FLAGS"
+COVERED = [
+    FLAGS, "CARGO_" + "ENCODED_" + FLAGS, "CARGO_" + "HOME", "CARGO_" + "TARGET_DIR",
+    "CARGO_" + "PROFILE_DEV_OPT_LEVEL", "CARGO_" + "PROFILE_DEV_DEBUG_ASSERTIONS",
+    "RUSTUP_" + "DIST_SERVER", "RUSTUP_" + "TOOLCHAIN", "LD_" + "AUDIT", "LD_" + "PRELOAD", "C" + "C",
+]
+# And names it leaves alone.
+KEPT = ["CARGO_" + "TERM_COLOR", "CARGO_" + "BUILD_JOBS", "CARGO_" + "PROFILE_RELEASE_STRIP",
+        "CARGO_" + "PROFILE_DEV_DEBUG", "CARGO_" + "PROFILE_TEST_DEBUG", "CARGO_" + "PROFILE_RELEASE_DEBUG"]
+# Each form that sets a variable, by the file it's in.
+SETTERS = [
+    ("tools/b.ps1", "Set-Item -Path Env:\\{n} -Value x"),
+    ("tools/b.ps1", "New-Item Env:\\{n} -Value x"),
+    ("tools/b.ps1", "Set-Item Env:/{n} x"),
+    ("tools/b.ps1", "${{env:{n}}} = 'x'"),
+    ("tools/b.ps1", "$env:{n} += 'x'"),
+    ("tools/b.ps1", "$env:{n} = 'x'"),
+    ("tools/b.sh", "{n}+=x cargo build"),
+    ("tools/b.sh", "{n}=x cargo build"),
+    ("tools/b.sh", "A=1 {n}=x cargo build"),
+    ("tools/b.sh", "env {n}=x cargo build"),
+    ("tools/b.sh", "env -i {n}=x cargo build"),
+    ("tools/b.sh", "true && {n}=x cargo build"),
+    ("tools/b.sh", "export {n}=x"),
+    ("tools/b.sh", "export A='a b' {n}=x"),
+    ("tools/b.sh", "f() {{ local -x {n}=x; }}"),
+    ("tools/b.sh", "readonly {n}=x"),
+    ("tools/b.sh", '{{ echo "{n}<<EOF"; echo x; echo EOF; }} >> "$GITHUB_ENV"'),
+    ("tools/Dockerfile", "RUN {n}=x cargo build"),
+    ("tools/b.py", "os.environ['{n}'] += 'x'"),
+    ("tools/b.py", 'os.environ["{n}"] = "x"'),
+    ("tools/b.py", 'd = {{"{n}": "x"}}'),
+    ("crates/a/src/x.rs", 'Command::new("x").envs([("{n}", "x")]);'),
+    ("crates/a/src/x.rs", 'Command::new("x").env("{n}", "x");'),
+    (".github/workflows/x.yml", "env:\n  {n}: x"),
+    (".github/workflows/x.yml", '  - run: echo "{n}=x" >> $GITHUB_ENV'),
+]
+TOOLS = ["cc", "c++", "gcc", "g++", "clang", "clang++", "cl", "ld", "lld", "ld.lld", "lld-link",
+         "link", "rust-lld", "rustc", "rustdoc", "cargo", "rustup", "git", "ar"]
+
+
+class EnvForms(unittest.TestCase):
+    """The environment and PATH checks, over forms generated from their
+    parts rather than written out."""
+
+    def line(self, rel: str, text, path: bool = False):
+        data = text if isinstance(text, bytes) else text.encode()
+        return (unsafe_policy._path_line if path else unsafe_policy._env_line)(rel, data)
+
+    def test_every_setter_of_a_covered_name_is_caught_in_any_case(self):
+        for name in COVERED:
+            for n in cases(name):
+                for rel, form in SETTERS:
+                    text = "\n" + form.format(n=n) + "\n"
+                    with self.subTest(rel=rel, text=text):
+                        self.assertEqual(self.line(rel, text), 2 + form.count("\n"))
+
+    def test_a_multi_line_value_and_an_appended_one_are_caught(self):
+        for name in COVERED:
+            for n in cases(name):
+                text = f'{{\n  echo "{n}<<EOF"\n  echo x\n  echo EOF\n}} >> "$G' + 'ITHUB_ENV"\n'
+                with self.subTest(text=text):
+                    self.assertEqual(self.line("tools/b.sh", text), 2)
+            for rel in ["tools/Makefile", "tools/b.txt", "tools/b.toml"]:
+                with self.subTest(rel=rel, name=name):
+                    self.assertEqual(self.line(rel, f"\n{name}+=x\n"), 2)
+
+    def test_kept_names_pass_and_their_neighbours_dont(self):
+        for name in KEPT:
+            for rel, form in SETTERS:
+                with self.subTest(rel=rel, name=name):
+                    self.assertIsNone(self.line(rel, form.format(n=name) + "\n"))
+                    self.assertEqual(self.line(rel, form.format(n=name + "_X") + "\n"), 1 + form.count("\n"))
+
+    def test_a_toolchain_version_or_channel_passes_and_nothing_else(self):
+        name = "RUSTUP_" + "TOOLCHAIN"
+        for value in ["1.97.1", "1.97", "stable", "beta", "nightly", "nightly-2026-01-01", "1.97.1-x86_64-unknown-linux-gnu"]:
+            with self.subTest(value=value):
+                self.assertIsNone(self.line("tools/Dockerfile", f"ENV {name}={value}\n"))
+        for value in ["x", "/opt/tc", "../tc", "1.97.1/x", "$X"]:
+            with self.subTest(value=value):
+                self.assertEqual(self.line("tools/Dockerfile", f"ENV {name}={value}\n"), 1)
+
+    def test_a_target_folder_with_a_dot_step_fails_wherever_it_ends(self):
+        name = "CARGO_" + "TARGET_DIR"
+        for root in ["/tmp", "/tmp/a", "target", "target/a"]:
+            for step in [".", ".."]:
+                for tail in ["", "/", "/x"]:
+                    for end in ["", " cargo build", ";", "\t#"]:
+                        for q in ["", '"', "'"]:
+                            text = f"{name}={q}{root}/{step}{tail}{q}{end}\n"
+                            with self.subTest(text=text):
+                                self.assertEqual(self.line("tools/b.sh", text), 1)
+        for value in ["/tmp/a", "/tmp/.a", "/tmp/..a", "/tmp/a..", "/tmp/...", "target", "target/a.b"]:
+            with self.subTest(value=value):
+                self.assertIsNone(self.line("tools/b.sh", f"{name}={value} cargo build\n"))
+
+    def test_quotes_and_escapes_dont_hide_cargo_or_its_options(self):
+        for option in ["--config", "--target-dir"]:
+            for form in quote_splits(option):
+                with self.subTest(form=form):
+                    self.assertEqual(self.line("tools/b.sh", f"cargo build {form} x\n"), 1)
+        for form in quote_splits("cargo"):
+            with self.subTest(form=form):
+                self.assertEqual(self.line("tools/b.sh", f"{form} build --config x\n"), 1)
+        for form in quote_splits("--"):
+            with self.subTest(form=form):
+                self.assertEqual(self.line("tools/b.sh", f"cargo rustc {form} -C link-arg=x\n"), 1)
+
+    def test_a_yaml_value_reads_its_continuation_lines(self):
+        for head in ["run:", "- run:", "run: >", "run: >-", "- run: >"]:
+            for q in ["", '"', "'"]:
+                if q and ">" in head:
+                    continue
+                text = pieces(f"steps:\n  {head} {q}c@argo build\n      --config x{q}\n")
+                if ">" in head:
+                    text = pieces(f"steps:\n  {head}\n      c@argo build\n      --config x\n")
+                with self.subTest(text=text):
+                    self.assertIsNotNone(self.line(".github/workflows/x.yml", text))
+        self.assertIsNone(self.line(".github/workflows/x.yml", "steps:\n  - run: |\n      cargo build\n      echo --config\n"))
+        self.assertIsNone(self.line(".github/workflows/x.yml", pieces("a: c@argo build\nb: --config x\n")))
+
+    def test_wide_files_are_read_as_text(self):
+        text = "first\n" + FLAGS + "=x\n"
+        for enc in ["utf-16", "utf-16-le", "utf-16-be", "utf-32", "utf-32-le", "utf-32-be"]:
+            # The plain codec names write a byte order mark; the others get one.
+            data = text.encode(enc) if enc in ("utf-16", "utf-32") else ("\ufeff" + text).encode(enc)
+            for rel in ["tools/b.ps1", "tools/notes.txt"]:
+                with self.subTest(enc=enc, rel=rel):
+                    self.assertEqual(self.line(rel, data), 2)
+
+    def test_a_nul_byte_spares_only_known_binary_formats(self):
+        body = b"\x89\0\0\n" + FLAGS.encode() + b"=x\n"
+        for ext in unsafe_policy.BINARY_EXT:
+            with self.subTest(ext=ext):
+                self.assertIsNone(self.line(f"assets/x{ext}", body))
+        for ext in [".bin", ".dat", ".txt", ".cfg", ""]:
+            with self.subTest(ext=ext):
+                self.assertEqual(self.line(f"assets/x{ext}", body), 2)
+
+    def test_path_never_takes_the_workspace_or_a_relative_folder(self):
+        bad = ["bin", "./bin", "../bin", "$PWD/bin", "${PWD}/bin", "$(pwd)/bin", "`pwd`/bin",
+               "$GITHUB_WORKSPACE/bin", "${GITHUB_WORKSPACE}/bin", "${{ github.workspace }}/bin"]
+        good = ["/usr/local/bin", "$HOME/.cargo/bin", "$MOCK", "~/bin", "${RUNNER_TEMP}/bin"]
+        forms = [
+            ("tools/b.sh", "PATH={v}:$PATH"),
+            ("tools/b.sh", 'export PATH="{v}:$PATH"'),
+            ("tools/b.sh", pieces('echo "{v}" >> "$G@ITHUB_P@ATH"')),
+            ("tools/b.sh", pieces("echo {v} >> $G@ITHUB_P@ATH")),
+            ("tools/Dockerfile", "ENV PATH={v}:$PATH"),
+            ("tools/b.py", 'os.environ["PATH"] = "{v}:/usr/bin"'),
+            (".github/workflows/x.yml", "env:\n  PATH: {v}:/usr/bin"),
+        ]
+        for rel, form in forms:
+            for v in bad:
+                with self.subTest(rel=rel, v=v):
+                    self.assertIsNotNone(self.line(rel, form.format(v=v) + "\n", path=True))
+            for v in good:
+                with self.subTest(rel=rel, v=v):
+                    self.assertIsNone(self.line(rel, form.format(v=v) + "\n", path=True))
+        for empty in [":$PATH", "$PATH:", "/bin::$PATH"]:
+            with self.subTest(empty=empty):
+                self.assertEqual(self.line("tools/b.sh", f"PATH={empty}\n", path=True), 1)
+        win_bad = [".\\bin", "bin", "$PSScriptRoot", "%CD%\\bin", "$(Get-Location)\\bin"]
+        win_forms = [("tools/b.ps1", n + ' = "{v};$env:Path"') for n in [f"$env:{c}" for c in cases("PATH")]]
+        win_forms += [("tools/b.ps1", pieces('"{v}" | Out-File $env:G@ITHUB_P@ATH -Append')), ("tools/b.cmd", pieces("set P@ATH={v};%P@ATH%"))]
+        for rel, form in win_forms:
+            for v in win_bad:
+                with self.subTest(rel=rel, v=v):
+                    self.assertIsNotNone(self.line(rel, form.format(v=v) + "\n", path=True))
+            with self.subTest(rel=rel, v="C:\\tools"):
+                self.assertIsNone(self.line(rel, form.format(v="C:\\tools") + "\n", path=True))
+        # cmd reads the whole line as the value.
+        for v in win_bad:
+            with self.subTest(cmd=v):
+                self.assertEqual(self.line("tools/b.cmd", pieces(f"set P@ATH=%P@ATH%;{v}\n"), path=True), 1)
+        # A value PowerShell computes, and a key that only names a path.
+        self.assertIsNone(self.line("tools/b.ps1", "$env:PATH = Get-TestPath $Root\n", path=True))
+        self.assertIsNone(self.line(".github/workflows/x.yml", "with:\n  path: base\n", path=True))
+
+
 class Guard(unittest.TestCase):
     """The base-branch workflow that runs main's check on a pull
     request's files keeps its shape."""
@@ -1654,6 +1911,33 @@ class Built(unittest.TestCase):
                     got, [f"a: has a build script but left no output under {self.root / 'target'}. " + unsafe_policy.POLICY]
                 )
                 (self.root / rel).unlink()
+
+    def test_a_rebuilt_build_script_leaves_a_new_output(self):
+        for name in unsafe_policy.EXCEPTIONS:
+            self.dep(name.rsplit("/", 1)[1] + "-1", [f"{name}/src/lib.rs"])
+        layouts = [
+            ("target/debug/build/a-0123456789abcdef/output", "target/debug/build/a-0123456789abcdef/build_script_build-0123456789abcdef.d"),
+            ("target/debug/build/a/0123456789abcdef/run/stdout", "target/debug/build/a/fedcba9876543210/out/build_script_build.d"),
+        ]
+        for out, dep in layouts:
+            with self.subTest(out=out):
+                write(self.root, out, "cargo:rerun-if-changed=build.rs\n")
+                write(self.root, dep, "x:\n")
+                for path, when in [(out, 1000), (dep, 3000)]:
+                    os.utime(self.root / path, (when, when))
+                got = self.built(since=2000, scripts=["a"])
+                self.assertIn(
+                    f"a: its build script was built after the check before the build, and left no output "
+                    f"since under {self.root / 'target'}. " + unsafe_policy.POLICY,
+                    got,
+                )
+                os.utime(self.root / out, (3000, 3000))
+                self.assertEqual(self.built(since=2000, scripts=["a"]), [])
+                os.utime(self.root / dep, (1000, 1000))
+                os.utime(self.root / out, (1000, 1000))
+                self.assertEqual(self.built(since=2000, scripts=["a"]), [])
+                (self.root / out).unlink()
+                (self.root / dep).unlink()
 
     def test_a_separate_build_directory_is_read(self):
         write(self.root, ".gitignore", "/target\n/bd\n/fuzz/target\n/node_modules/\n")

@@ -52,11 +52,15 @@ The workspace forbids `unsafe` (`[workspace.lints.rust] unsafe_code =
 - a `.rs` file, or any file in a crate BUILD_SCRIPTS lists, names a
   build-script line outside BUILD_DIRECTIVES that adds to what rustc
   links (LINK_DIRECTIVE);
-- a file (but ENV_EXEMPT and the docs/ files DOCS_DATA covers) sets an
-  environment variable ENV_NAMES lists (or MSVC's LINK or CL, where it
-  sets one), but for the settings ALLOWED_SETTING matches, or passes
-  cargo a config, a target folder or rustc flags a config's rustflags
-  couldn't (`_env_line`);
+- a file (but the docs/ files DOCS_DATA covers) sets an environment
+  variable ENV_NAMES lists (or MSVC's LINK or CL, where it sets one),
+  but for the settings ALLOWED_SETTING matches, or passes cargo a
+  config, a target folder or rustc flags a config's rustflags couldn't
+  (`_env_line`); or puts the workspace, the working folder or a relative
+  folder on PATH or in GITHUB_PATH (`_path_line`);
+- a script, or a file under `.github/`, is UTF-16 or UTF-32; a file is
+  named after a toolchain tool (TOOL_NAMED); or a file is compiled code
+  by its name (COMPILED) or its first bytes (COMPILED_MAGIC);
 - a scanned file has a `link` attribute (`link` named in any attribute,
   `cfg_attr` included, or `link(` with one of that attribute's keys
   anywhere);
@@ -195,43 +199,55 @@ BUILD_DIRECTIVES = {
 }
 # The variables a `rustc-env` line may set.
 BUILD_ENV = re.compile(r"LODESTAR_BUILD_[A-Z0-9_]+")
-# Environment variables that set rustc's or rustdoc's flags, the compiler,
-# a wrapper or a linker, a C toolchain a build may use, where cargo builds
-# or whether it builds incrementally. No file but ENV_EXEMPT and the docs/
-# files DOCS_DATA covers sets one (`_env_line`), but for the settings
-# ALLOWED_SETTING matches.
+# Environment variables a file may not set (`_env_line`): every
+# CARGO_* and RUSTUP_* variable but ENV_CARGO_OK, and those that set
+# rustc's or rustdoc's flags, the compiler, a wrapper or a linker, or a C
+# toolchain a build may use. The docs/ files DOCS_DATA covers aren't
+# checked, and the settings ALLOWED_SETTING matches pass.
+ENV_CARGO_OK = r"TERM_COLOR|BUILD_JOBS|PROFILE_(?:DEV|TEST|RELEASE)_DEBUG|PROFILE_RELEASE_STRIP"
 ENV_NAMES = (
-    r"RUSTFLAGS|RUSTDOCFLAGS|CARGO_ENCODED_RUSTFLAGS|CARGO_ENCODED_RUSTDOCFLAGS"
-    r"|CARGO_BUILD_RUSTFLAGS|CARGO_BUILD_RUSTDOCFLAGS"
-    r"|CARGO_(?:TARGET_[A-Z0-9_]+|HOST)_(?:RUSTFLAGS|LINKER)"
-    r"|RUSTC|RUSTDOC|RUSTC_LINKER|RUSTC_WRAPPER|RUSTC_WORKSPACE_WRAPPER"
-    r"|CARGO_BUILD_RUSTC|CARGO_BUILD_RUSTDOC|CARGO_BUILD_RUSTC_WRAPPER"
-    r"|CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER|CARGO_HOME|RUSTUP_HOME|RUSTC_BOOTSTRAP"
-    r"|CARGO_TARGET_DIR|CARGO_BUILD_TARGET_DIR|CARGO_BUILD_BUILD_DIR"
-    r"|CARGO_INCREMENTAL|CARGO_BUILD_INCREMENTAL|CARGO_PROFILE_[A-Z0-9_]+_INCREMENTAL"
-    r"|COMPILER_PATH|LIBRARY_PATH|LD_PRELOAD"
+    r"CARGO_(?!(?:" + ENV_CARGO_OK + r")(?![A-Za-z0-9_]))[A-Za-z0-9_]+|RUSTUP_[A-Za-z0-9_]+"
+    r"|RUSTFLAGS|RUSTDOCFLAGS|RUSTC|RUSTDOC|RUSTC_LINKER|RUSTC_WRAPPER|RUSTC_WORKSPACE_WRAPPER"
+    r"|RUSTC_BOOTSTRAP|COMPILER_PATH|LIBRARY_PATH|LD_PRELOAD|LD_AUDIT"
     r"|(?:TARGET_|HOST_)?(?:CC|CXX|AR|CFLAGS|CXXFLAGS|ARFLAGS|LDFLAGS|CPPFLAGS)(?:_[a-z0-9_.-]+)?"
 )
 _NAME = rb"[\"']?(?:" + ENV_NAMES.encode() + rb")[\"']?(?![A-Za-z0-9_])"
 # Forms that name the variable through a call, a subscript, a Windows
 # shell or a process.env field; matched in any letter case, as Windows
-# reads names. Every file but ENV_EXEMPT is held to these.
+# reads names. Every checked file is held to these.
+_QNAME = rb"[\"'](?:" + ENV_NAMES.encode() + rb")[\"']"
+_PSITEM = rb"(?<![A-Za-z0-9_])(?:Set-Item|New-Item|Set-Content|Add-Content|si|ni)\s[^\n]*env:[\\/]?"
 ENV_CALL = re.compile(
     rb"(?<![A-Za-z0-9_])(?:env|set_var|insert|putenv|setdefault|SetEnvironmentVariable)\s*\(\s*"
-    rb"[\"'](?:" + ENV_NAMES.encode() + rb")[\"']\s*,"
-    rb"|\[\s*[\"'](?:" + ENV_NAMES.encode() + rb")[\"']\s*\]\s*=(?![=>])"
-    rb"|(?<![A-Za-z0-9_])env[:.]" + _NAME + rb"\s*=(?![=>])"
-    rb"|(?<![A-Za-z0-9_])(?:Set-Item|New-Item|Set-Content|Add-Content|si|ni)\s[^\n]*env:" + _NAME +
+    + _QNAME + rb"\s*,"
+    rb"|(?<![A-Za-z0-9_])envs\s*\([^\n]*?" + _QNAME +
+    rb"|\[\s*" + _QNAME + rb"\s*\]\s*\+?=(?![=>])"
+    rb"|(?<![A-Za-z0-9_])env(?::[\\/]?|\.)" + _NAME + rb"\}?\s*\+?=(?![=>])"
+    rb"|" + _PSITEM + _NAME +
     rb"|(?<![A-Za-z0-9_])setx\s+" + _NAME +
-    rb"|(?<![A-Za-z0-9_])set\s+(?:/[aApP]\s+)?" + _NAME + rb"\s*=",
+    rb"|(?<![A-Za-z0-9_])set\s+(?:/[aApP]\s+)?" + _NAME + rb"\s*\+?=",
     re.I,
 )
-# `export`, `declare` or `typeset` naming one, in any letter case (not in
-# JavaScript or TypeScript, where `export` is a keyword), and in a Python
-# file a dict key naming one, in any letter case (but the data keys
-# `rustc` and `rustdoc`, in lower case).
-_SETTER = rb"(?<![A-Za-z0-9_])(?:export|declare|typeset)(?:[ \t]+-[A-Za-z]+)*(?:[ \t]+[A-Za-z_][A-Za-z0-9_]*(?:=[^\s;]*)?)*?[ \t]+"
+# `export`, `declare`, `typeset`, `local` or `readonly` naming one, in
+# any letter case (not in JavaScript or TypeScript, where `export` is a
+# keyword), and in a Python file a dict key naming one, in any letter
+# case (but the data keys `rustc` and `rustdoc`, in lower case).
+_VALUE = rb"(?:=(?:'[^'\n]*'|\"[^\"\n]*\"|[^\s;'\"])*)?"
+_SETTER = (
+    rb"(?<![A-Za-z0-9_])(?:export|declare|typeset|local|readonly)(?:[ \t]+-[A-Za-z]+)*"
+    rb"(?:[ \t]+[A-Za-z_][A-Za-z0-9_]*" + _VALUE + rb")*?[ \t]+"
+)
 ENV_EXPORT = re.compile(_SETTER + _NAME, re.I)
+# A shell's assignment at the start of a command, `env`'s included, in
+# any letter case: `NAME=v cmd`, `A=1 NAME=v cmd`, `env -i NAME=v cmd`.
+# Files a shell runs are held to it (SHELL_EXT, a Dockerfile, `#!`).
+ENV_PREFIX = re.compile(
+    rb"(?:^|[;&|(`{]|\$\(|(?<![A-Za-z0-9_])(?:env|RUN|then|do|else|exec|time|nohup)(?![A-Za-z0-9_-]))"
+    rb"(?:[ \t]+-[A-Za-z-]+)*[ \t]*(?:[A-Za-z_][A-Za-z0-9_]*" + _VALUE + rb"[ \t]+)*"
+    rb"(?:" + ENV_NAMES.encode() + rb")\+?=",
+    re.I | re.M,
+)
+SHELL_EXT = (".sh", ".bash", ".zsh", ".yml", ".yaml", ".dockerfile")
 ENV_PY_KEY = re.compile(rb"[\"'](?:" + ENV_NAMES.encode() + rb")[\"']\s*:", re.I)
 # MSVC's LINK and CL (and _LINK_, _CL_), in their own case and only in
 # forms that set them: export and the like, a Dockerfile's ENV or ARG,
@@ -241,10 +257,11 @@ _MSVC = rb"[\"']?(?:LINK|CL|_LINK_|_CL_)[\"']?(?![A-Za-z0-9_])"
 ENV_MSVC = re.compile(
     _SETTER + _MSVC
     + rb"|(?<![A-Za-z0-9_])(?:ENV|ARG|setenv|setx)[ \t]+" + _MSVC
-    + rb"|(?<![A-Za-z0-9_])set[ \t]+(?:/[aApP][ \t]+)?" + _MSVC + rb"\s*="
-    + rb"|(?<![A-Za-z0-9_])env:" + _MSVC + rb"\s*=(?![=>])"
-    + rb"|(?<![A-Za-z0-9_])(?:Set-Item|New-Item|Set-Content|Add-Content|si|ni)\s[^\n]*env:" + _MSVC
-    + rb"|\[\s*" + _MSVC + rb"\s*\]\s*=(?![=>])"
+    + rb"|(?<![A-Za-z0-9_])set[ \t]+(?:/[aApP][ \t]+)?" + _MSVC + rb"\s*\+?="
+    + rb"|(?<![A-Za-z0-9_])env:[\\/]?" + _MSVC + rb"\}?\s*\+?=(?![=>])"
+    + rb"|" + _PSITEM + _MSVC
+    + rb"|\[\s*" + _MSVC + rb"\s*\]\s*\+?=(?![=>])"
+    + rb"|(?<![A-Za-z0-9_])" + _MSVC + rb"<<"
 )
 ENV_MSVC_KEY = re.compile(rb"(?:^[ \t-]*|[{,][ \t]*)" + _MSVC + rb"\s*:", re.M)
 ENV_MSVC_WORD = re.compile(rb"(?<![A-Za-z0-9_])(?:LINK|CL|_LINK_|_CL_)\s*=")
@@ -252,40 +269,52 @@ ENV_MSVC_WORD = re.compile(rb"(?<![A-Za-z0-9_])(?:LINK|CL|_LINK_|_CL_)\s*=")
 # under /tmp or under the repo's own target folder (which holds nothing,
 # check_manifests). `_env_line` blanks them before it looks.
 _INCREMENTAL = rb"CARGO_INCREMENTAL|CARGO_BUILD_INCREMENTAL|CARGO_PROFILE_[A-Za-z0-9_]+_INCREMENTAL"
-_TMP = rb"/tmp(?:/(?!\.\.?(?:/|[\"'\s]|$))[A-Za-z0-9._-]+)+"
+_STEP = rb"/(?!\.\.?(?![A-Za-z0-9._-]))[A-Za-z0-9._-]+"
+_TMP = rb"/tmp(?:" + _STEP + rb")+"
 ALLOWED_SETTING = re.compile(
     rb"(?<![A-Za-z0-9_])[\"']?(?:"
     rb"(?:" + _INCREMENTAL + rb")[\"']?[ \t]*(?:\][ \t]*)?[:=,][ \t]*[\"']?(?:0|false)[\"']?"
     rb"|CARGO_TARGET_DIR[\"']?[ \t]*(?:\][ \t]*)?[:=,][ \t]*"
-    rb"(?:[\"']?" + _TMP + rb"[\"']?|str\(repo[ \t]*/[ \t]*\"target\"[ \t]*/[ \t]*\"[a-z0-9-]+\"\))"
+    rb"(?:[\"']?(?:" + _TMP + rb"|(?:\./)?target(?:" + _STEP + rb")*)[\"']?"
+    rb"|str\(repo[ \t]*/[ \t]*\"target\"[ \t]*/[ \t]*\"[a-z0-9-]+\"\))"
+    rb"|RUSTUP_TOOLCHAIN[\"']?[ \t]*(?:\][ \t]*)?[:=,][ \t]*[\"']?"
+    rb"(?:stable|beta|nightly|[0-9]+\.[0-9]+(?:\.[0-9]+)?)(?:-[A-Za-z0-9_.]+)*[\"']?"
     rb")(?=[\s,;)}\]#]|$)",
     re.M,
 )
-# Files a shell, PowerShell, Python or Node may run: held to every form,
-# even when they hold a NUL byte.
+# Files a shell, PowerShell, Python or Node may run. A UTF-16 or UTF-32
+# file among them, or under `.github/`, fails (`_wide`).
 SCRIPT_EXT = (
     ".sh", ".bash", ".zsh", ".ps1", ".psm1", ".psd1", ".py", ".pyw", ".cmd", ".bat",
     ".js", ".mjs", ".cjs", ".ts", ".mts", ".cts", ".yml", ".yaml", ".dockerfile",
 )
 JS_EXT = (".js", ".mjs", ".cjs", ".ts", ".mts", ".cts", ".svelte", ".jsx", ".tsx")
+# Binary formats: a file with one of these extensions that holds a NUL
+# byte is held to the any-case forms only. Every other file is held to
+# every form.
+BINARY_EXT = (
+    ".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico", ".bmp", ".avif", ".woff", ".woff2",
+    ".ttf", ".otf", ".eot", ".zip", ".gz", ".tgz", ".xz", ".zst", ".bz2", ".7z", ".pdf",
+    ".wasm", ".sqlite", ".db", ".mp3", ".mp4", ".webm", ".ogg", ".wav",
+)
 # Bare forms, in the names' own case: `NAME=` (not `==` or `=>`),
 # `NAME:`, `["NAME"] =`, `export|ENV|ARG|setenv|set NAME`. Every text
 # file but a `.rs` file (where both are Rust) is held to these.
 ENV_SET = re.compile(
-    rb"(?<![A-Za-z0-9_])" + _NAME + rb"\s*(?::|=(?![=>])|\]\s*=)"
+    rb"(?<![A-Za-z0-9_])" + _NAME + rb"\s*(?::|\+?=(?![=>])|\]\s*\+?=)"
     rb"|(?<![A-Za-z0-9_])(?:export|ENV|ARG|setenv|set)\s+" + _NAME
 )
+# A multi-line value written to GITHUB_ENV (`NAME<<EOF`), in any case.
+ENV_HEREDOC = re.compile(rb"(?<![A-Za-z0-9_])" + _NAME + rb"<<", re.I)
 # A workflow's env keys, in any letter case (a Windows runner reads them so).
 ENV_KEY = re.compile(rb"(?:^[ \t-]*|[{,][ \t]*)" + _NAME + rb"\s*:", re.I | re.M)
 # A cargo command line that passes `--config` (or `-Z config`) or
 # `--target-dir`, and the flags after `--` on `cargo ... rustc|rustdoc`,
 # which pass only what a config's rustflags may (`_flags_ok`). Quotes are
 # taken out of each word first, as a shell would.
-CARGO_LINE = re.compile(rb"(?<![A-Za-z0-9_])cargo(?![A-Za-z0-9_])(?:-[A-Za-z0-9_-]+)?(?:\.exe)?[\"']?\s[^\n]*", re.I)
-CARGO_CONFIG = re.compile(rb"\s(?:--config(?![A-Za-z0-9_-])|--target-dir(?![A-Za-z0-9_-])|-Z\s*config)", re.I)
-# A YAML block scalar folded with `>`: its lines run as one.
-YAML_FOLDED = re.compile(rb"^([ \t]*)[^#\n]*:[ \t]*>[-+0-9]*[ \t]*(?:#[^\n]*)?\r?$")
-CARGO_PASS = re.compile(rb"(?<![A-Za-z0-9_-])(?:rustc|rustdoc)(?![A-Za-z0-9_-])[^\n]*?\s--(?:\s+([^\n]*)|$)", re.I)
+CMD_CARGO = re.compile(rb"(?<![A-Za-z0-9_])cargo(?![A-Za-z0-9_])(?:-[A-Za-z0-9_-]+)?(?:\.exe)?[\"']?\s[^\n]*", re.I)
+CMD_CARGO_CONFIG = re.compile(rb"\s(?:--config(?![A-Za-z0-9_-])|--target-dir(?![A-Za-z0-9_-])|-Z\s*config)", re.I)
+CMD_CARGO_PASS = re.compile(rb"(?<![A-Za-z0-9_-])(?:rustc|rustdoc)(?![A-Za-z0-9_-])[^\n]*?\s--(?:\s+([^\n]*)|$)", re.I)
 # A line that writes to GITHUB_ENV or GITHUB_PATH and names a variable
 # ENV_NAMES lists, in any letter case.
 GITHUB_FILE = re.compile(rb"GITHUB_(?:ENV|PATH)", re.I)
@@ -296,7 +325,6 @@ DOCS_DATA = {
     ".md", ".txt", ".csv", ".log", ".prom", ".json", ".jsonl", ".sql", ".png", ".svg",
     ".jpg", ".jpeg", ".gif", ".webp", ".zip",
 }
-ENV_EXEMPT = {".github/scripts/test_unsafe_policy.py"}
 # Text no `.rs` file, and no file in a crate BUILD_SCRIPTS lists, holds:
 # the build-script lines that add to what rustc links.
 LINK_DIRECTIVE = re.compile(rb"rustc[-_][a-z_-]*link|rustc[-_]flags", re.I)
@@ -1059,9 +1087,11 @@ def check_manifests(root: Path, crates: set[str], lints: dict, listed: dict) -> 
     for rel in listed["all"]:
         if "target" in rel.lower().split("/")[:-1]:
             findings.append(f"{rel}: the repo holds nothing under a folder named target. " + POLICY)
-        if COMPILED.search(rel):
+        if COMPILED.search(rel) or _head(root / rel).startswith(COMPILED_MAGIC):
             findings.append(f"{rel}: the repo holds no compiled code (crates, objects, libraries). " + POLICY)
         name = rel.rpartition("/")[2]
+        if TOOL_NAMED.fullmatch(name):
+            findings.append(f"{rel}: no file in the repo is named after a toolchain tool. " + POLICY)
         if name.lower() in {"cargo.toml", "cargo.lock"} and name not in {"Cargo.toml", "Cargo.lock"}:
             findings.append(f"{rel}: Cargo's files are named Cargo.toml and Cargo.lock. " + POLICY)
     return findings
@@ -1070,6 +1100,28 @@ def check_manifests(root: Path, crates: set[str], lints: dict, listed: dict) -> 
 # Compiled code, in any letter case: Rust crates, objects, static and
 # shared libraries, executables, debug databases, LLVM bitcode and IR.
 COMPILED = re.compile(r"\.(rlib|rmeta|a|o|obj|lib|so|dll|dylib|exe|pdb|bc|ll)$|\.so(\.\d+)+$", re.I)
+# And by its first bytes: ELF, PE, Mach-O (either order, and universal)
+# and `ar` archives.
+COMPILED_MAGIC = (
+    b"\x7fELF", b"MZ", b"!<arch>", b"\xfe\xed\xfa\xce", b"\xfe\xed\xfa\xcf",
+    b"\xce\xfa\xed\xfe", b"\xcf\xfa\xed\xfe", b"\xca\xfe\xba\xbe", b"\xbe\xba\xfe\xca",
+)
+# A file named as a toolchain tool, in any letter case, bare or as a
+# Windows or PowerShell script or executable.
+TOOL_NAMED = re.compile(
+    r"(?:cc|c\+\+|gcc|g\+\+|clang|clang\+\+|cl|ld|lld|ld\.lld|lld-link|link|rust-lld|rustc"
+    r"|rustdoc|cargo|rustup|git|ar)(?:\.(?:exe|cmd|bat|ps1|com))?",
+    re.I,
+)
+
+
+def _head(path: Path) -> bytes:
+    """The first bytes of a file, or none when it can't be read."""
+    try:
+        with path.open("rb") as f:
+            return f.read(8)
+    except OSError:
+        return b""
 
 
 LOCK_SOURCES = {
@@ -1394,24 +1446,93 @@ def check_toolchains(root: Path, listed: dict) -> list[str]:
     return findings
 
 
+# Byte order marks of the UTF-16 and UTF-32 encodings, longest first.
+WIDE_BOMS = (
+    (b"\x00\x00\xfe\xff", "utf-32-be"), (b"\xff\xfe\x00\x00", "utf-32-le"),
+    (b"\xfe\xff", "utf-16-be"), (b"\xff\xfe", "utf-16-le"),
+)
+
+
+def _wide(data: bytes) -> str | None:
+    """The encoding a UTF-16 or UTF-32 byte order mark at the start of
+    `data` names, or None."""
+    return next((enc for bom, enc in WIDE_BOMS if data.startswith(bom)), None)
+
+
+def _narrow(data: bytes) -> bytes:
+    """`data` as UTF-8 when it starts with a UTF-16 or UTF-32 byte order
+    mark (what can't be decoded is replaced), else unchanged."""
+    enc = _wide(data)
+    return data.decode(enc, errors="replace").encode("utf-8") if enc else data
+
+
+def _shell(low: str, data: bytes) -> bool:
+    """Whether a shell runs the file: SHELL_EXT, a Dockerfile, or a `#!`
+    line naming a shell."""
+    first = data.split(b"\n", 1)[0]
+    return (
+        low.endswith(SHELL_EXT) or low.rsplit("/", 1)[-1].startswith("dockerfile")
+        or (first.startswith(b"#!") and re.search(rb"sh\b", first) is not None)
+    )
+
+
+def _yaml_join(data: bytes) -> bytes:
+    """A YAML file with each scalar's continuation lines read as one: a
+    plain or quoted value's, or a block folded with `>`, whose lines are
+    more indented than the key or the `-` they follow. A literal block's
+    (`|`) lines stay apart."""
+    lines = data.split(b"\n")
+    joined = bytearray(data)
+    starts, offset = [], 0
+    for line in lines:
+        starts.append(offset)
+        offset += len(line) + 1
+    i = 0
+    while i < len(lines):
+        head = YAML_HEAD.match(lines[i])
+        i += 1
+        if not head:
+            continue
+        base = len(head.group(1)) + (len(head.group(2)) if head.group(3) else max(len(head.group(2)) - 2, 0))
+        value = head.group(4).strip()
+        literal = value.startswith(b"|")
+        if not value or (value.startswith(b"#") and not literal):
+            continue
+        last = None if value.startswith((b">", b"|")) else i - 1
+        while i < len(lines):
+            line = lines[i]
+            if line.strip() and len(line) - len(line.lstrip(b" \t")) <= base:
+                break
+            if not literal and line.strip() and last is not None:
+                joined[starts[last] + len(lines[last])] = 0x20
+            last = i if line.strip() else None
+            i += 1
+    return bytes(joined)
+
+
+# A YAML line: its indent, its `- ` marks, a key if it has one, and the
+# value after it.
+YAML_HEAD = re.compile(rb"^([ \t]*)((?:-[ \t]+)*)((?:\"[^\"\n]*\"|'[^'\n]*'|[^\s#\"'][^:#\n]*?)[ \t]*:(?:[ \t]+|$))?(.*?)\r?$")
+
+
 def _env_line(rel: str, data: bytes) -> int | None:
     """The first line of `data` that sets a variable ENV_NAMES lists or
     passes cargo a config, a target folder or rustc flags (the forms
-    above), or None."""
+    above), or None. A UTF-16 or UTF-32 file is read as UTF-8 first."""
+    data = _narrow(data)
     data = ALLOWED_SETTING.sub(lambda m: b" " * len(m.group(0)), data)
     low = rel.lower()
     yaml = low.endswith((".yml", ".yaml"))
     hits = [m.start() for m in ENV_CALL.finditer(data)]
     if not rel.endswith(".rs"):
-        runs = (
-            low.endswith(SCRIPT_EXT) or rel.startswith(".github/") or data.startswith(b"#!")
-            or low.rsplit("/", 1)[-1].startswith("dockerfile")
-        )
-        if b"\0" not in data or runs:
+        if b"\0" not in data or not low.endswith(BINARY_EXT):
             hits += [m.start() for m in ENV_SET.finditer(data)]
             hits += [m.start() for m in ENV_MSVC.finditer(data)]
+            hits += [m.start() for m in ENV_HEREDOC.finditer(data)]
             if not low.endswith(JS_EXT):
                 hits += [m.start() for m in ENV_EXPORT.finditer(data)]
+        if _shell(low, data):
+            hits += [m.start() for m in ENV_PREFIX.finditer(data)]
         if low.endswith((".py", ".pyw")):
             hits += [
                 m.start() for m in ENV_PY_KEY.finditer(data)
@@ -1420,45 +1541,123 @@ def _env_line(rel: str, data: bytes) -> int | None:
         if yaml:
             hits += [m.start() for m in ENV_KEY.finditer(data)]
             hits += [m.start() for m in ENV_MSVC_KEY.finditer(data)]
-        joined = bytearray(data)
-        if yaml:
-            # A folded block's lines read as one.
-            lines = data.split(b"\n")
-            offset, i = 0, 0
-            starts = []
-            for line in lines:
-                starts.append(offset)
-                offset += len(line) + 1
-            while i < len(lines):
-                head = YAML_FOLDED.match(lines[i])
-                i += 1
-                if not head:
-                    continue
-                indent = len(head.group(1))
-                last = None
-                while i < len(lines) and (
-                    not lines[i].strip() or len(lines[i]) - len(lines[i].lstrip(b" \t")) > indent
-                ):
-                    if last is not None:
-                        joined[starts[last] + len(lines[last])] = 0x20
-                    last = i
-                    i += 1
+        joined = _yaml_join(data) if yaml else data
         # Lines joined where a shell continues them (`\` or PowerShell's `).
-        joined = re.sub(rb"[\\`][ \t]*\r?\n", lambda m: b" " * len(m.group(0)), bytes(joined))
+        joined = re.sub(rb"[\\`][ \t]*\r?\n", lambda m: b" " * len(m.group(0)), joined)
         offset = 0
         for line in joined.split(b"\n"):
             if GITHUB_FILE.search(line) and (ENV_WORD.search(line) or ENV_MSVC_WORD.search(line)):
                 hits.append(offset)
-            for cargo in CARGO_LINE.finditer(line):
-                # Quotes out of each word, as a shell reads it.
-                args = re.sub(rb"[\"']", b"", cargo.group(0))
-                passed = CARGO_PASS.search(args)
-                if CARGO_CONFIG.search(re.split(rb"\s--(?:\s|$)", args)[0]) or (
+            # Quotes and escapes out, as a shell reads the words.
+            words = re.sub(rb"\$'|[\"'\\]", b"", line)
+            for cargo in CMD_CARGO.finditer(words):
+                args = cargo.group(0)
+                passed = CMD_CARGO_PASS.search(args)
+                if CMD_CARGO_CONFIG.search(re.split(rb"\s--(?:\s|$)", args)[0]) or (
                     passed and passed.group(1) is not None and not _flags_ok(passed.group(1).decode("latin-1").strip())
                 ):
-                    hits.append(offset + cargo.start())
+                    hits.append(offset)
             offset += len(line) + 1
     return data.count(b"\n", 0, min(hits)) + 1 if hits else None
+
+
+# Forms that set PATH, and the value each sets (`_path_line`): in a file
+# a shell runs or a YAML file, `PATH=` with or without `export` and the
+# like, and a Dockerfile's `ENV PATH`; in any file, PowerShell's and
+# cmd's forms in any letter case, and a subscript, a key or a field
+# naming PATH.
+PATH_SHELL = re.compile(
+    rb"(?:(?<![A-Za-z0-9_$.\[\"'{:-])PATH\+?=(?![=>])|(?<![A-Za-z0-9_])(?:ENV|ARG)[ \t]+PATH[ \t]+)(.*)"
+)
+PATH_ANY = re.compile(
+    rb"(?:(?<![A-Za-z0-9_])(?:\$env:[\\/]?|\$\{env:)PATH\}?[ \t]*\+?=(?![=>])"
+    rb"|(?<![A-Za-z0-9_])(?:Set-Item|New-Item|Set-Content|Add-Content|si|ni)\s[^\n]*env:[\\/]?PATH"
+    rb"(?![A-Za-z0-9_])(?:[^\n]*?-Value)?[ \t]+"
+    rb"|(?<![A-Za-z0-9_])(?:setx[ \t]+PATH[ \t]+|set[ \t]+(?:/[aApP][ \t]+)?PATH[ \t]*\+?=))(.*)",
+    re.I,
+)
+PATH_FIELD = re.compile(
+    rb"(?:\[[ \t]*[\"']PATH[\"'][ \t]*\][ \t]*\+?=(?![=>])|[\"']PATH[\"'][ \t]*:[ \t]*"
+    rb"|(?<![A-Za-z0-9_])env\.PATH[ \t]*\+?=(?![=>]))[ \t]*(.*)"
+)
+PATH_YAML = re.compile(rb"^[ \t-]*[\"']?(?:PATH|Path)[\"']?[ \t]*:[ \t]+(.*)", re.M)
+# A line that writes to GITHUB_PATH.
+PATH_WRITE = re.compile(rb"GITHUB_PATH", re.I)
+PATH_WRITER = re.compile(rb">|(?<![A-Za-z0-9_-])(?:Out-File|Add-Content|Set-Content|ac|tee)(?![A-Za-z0-9_-])", re.I)
+# A value that names the workspace or the working folder.
+PATH_HERE = re.compile(
+    rb"GITHUB_WORKSPACE|github\.workspace|\$\{?PWD\b|env:PWD\b|\$\(\s*pwd\s*\)|`\s*pwd\s*`|%CD%"
+    rb"|Get-Location|\$PSScriptRoot|getcwd|process\.cwd|Path\.cwd",
+    re.I,
+)
+# A PATH value: quoted, or a shell word.
+PATH_WORD = re.compile(
+    rb"[fFrRbBuU]?\"((?:[^\"\\\n]|\\.)*)\"|[fFrRbBuU]?'([^'\n]*)'"
+    rb"|((?:\$\{\{[^}\n]*\}\}|\$\([^)\n]*\)|`[^`\n]*`|[^\s;&|)'\"])+)"
+)
+# A path component that isn't relative: a root, a variable or a drive.
+PATH_ROOTED = re.compile(rb"[/$~%\\{]|[A-Za-z][:|]")
+
+
+def _path_bad(value: bytes) -> bool:
+    """Whether a PATH value names the workspace or the working folder,
+    has an empty component, or has a relative one."""
+    if PATH_HERE.search(value):
+        return True
+    sep = b";" if b";" in value else b":"
+    if sep == b":":
+        # Drive letters and `${{ }}` aren't separators.
+        value = re.sub(rb"(?<![A-Za-z0-9_])([A-Za-z]):(?=[\\/])", rb"\1|", value)
+        value = re.sub(rb"\$\{\{[^}]*\}\}", lambda m: m.group(0).replace(b":", b"|"), value)
+    parts = value.split(sep)
+    if len(parts) > 1 and any(not p.strip() for p in parts):
+        return True
+    return any(p.strip() and not PATH_ROOTED.match(p.strip()) for p in parts)
+
+
+def _path_line(rel: str, data: bytes) -> int | None:
+    """The first line of `data` that sets PATH, or writes to GITHUB_PATH,
+    to a value naming the workspace or the working folder, or with an
+    empty or relative component, or None. A value counts when it's quoted
+    or, in a file a shell runs, a shell word; on a GITHUB_PATH line, every
+    quoted string and each word `echo` or `printf` writes."""
+    data = _narrow(data)
+    low = rel.lower()
+    shell = _shell(low, data)
+    words = shell or low.endswith((".yml", ".yaml", ".cmd", ".bat"))
+    forms = [PATH_ANY, PATH_FIELD] + ([PATH_SHELL] if shell or low.endswith((".yml", ".yaml")) else [])
+    forms += [PATH_YAML] if low.endswith((".yml", ".yaml")) else []
+    offset = 0
+    for line in data.split(b"\n"):
+        bad = False
+        for m in (m for form in forms for m in form.finditer(line)):
+            rest = m.group(1).lstrip(b" \t")
+            v = PATH_WORD.match(rest)
+            if v and (v.group(3) is None or words) and not (
+                v.group(3) is not None and re.match(rb"[\[(]", rest)
+            ):
+                value = next(g for g in v.groups() if g is not None)
+                if v.group(3) is not None and low.endswith((".cmd", ".bat")):
+                    value = rest.split(b"&")[0].strip()  # cmd splits only at &
+                bad = bad or _path_bad(value)
+        if PATH_WRITE.search(line) and PATH_WRITER.search(line):
+            if PATH_HERE.search(line):
+                bad = True
+            for q in re.finditer(rb"\"((?:[^\"\\\n]|\\.)*)\"|'([^'\n]*)'", line):
+                text = next(g for g in q.groups() if g is not None)
+                if text.strip() and not PATH_WRITE.search(text) and not PATH_ROOTED.match(text.strip()):
+                    bad = True
+            echo = re.search(rb"(?<![A-Za-z0-9_-])(?:echo|printf)((?:[ \t]+[^\s>|;&]+)*)", line)
+            if echo:
+                words = [w for w in echo.group(1).split() if not w.startswith(b"-")]
+                for w in words:
+                    w = w.strip(b"\"'")
+                    if not PATH_ROOTED.match(w or b"."):
+                        bad = True
+        if bad:
+            return data.count(b"\n", 0, offset) + 1
+        offset += len(line) + 1
+    return None
 
 
 def check(root: Path, static_only: bool = False) -> list[str]:
@@ -1514,14 +1713,23 @@ def check(root: Path, static_only: bool = False) -> list[str]:
                 f"{', '.join(sorted(BUILD_DIRECTIVES))}, and this file names another kind of "
                 "`cargo:` line. " + POLICY
             )
-        docs_data = rel.startswith("docs/") and rel.lower().endswith(tuple(DOCS_DATA))
-        no = None if docs_data or rel in ENV_EXEMPT else _env_line(rel, data)
+        low = rel.lower()
+        if _wide(data) and (rel.startswith(".github/") or low.endswith(SCRIPT_EXT)):
+            findings.append(f"{rel}: scripts, and the files under .github/, are UTF-8. " + POLICY)
+        docs_data = rel.startswith("docs/") and low.endswith(tuple(DOCS_DATA))
+        no = None if docs_data else _env_line(rel, data)
         if no is not None:
             findings.append(
                 f"{rel}:{no}: no file sets rustc's or rustdoc's flags, compiler, wrapper or linker, "
-                "a C toolchain, or where cargo builds or whether incrementally, through the "
-                "environment (ENV_NAMES), or passes cargo a config, a target folder or rustc flags "
-                "beyond what a config's rustflags may. " + POLICY
+                "a C toolchain, or a cargo or rustup setting, through the environment (ENV_NAMES), "
+                "or passes cargo a config, a target folder or rustc flags beyond what a config's "
+                "rustflags may. " + POLICY
+            )
+        no = None if docs_data or rel.endswith(".rs") else _path_line(rel, data)
+        if no is not None:
+            findings.append(
+                f"{rel}:{no}: no file puts the workspace, the working folder or a relative folder "
+                "on PATH, or writes one to GITHUB_PATH. " + POLICY
             )
     for rel in listed["rust"]:
         if (root / rel).is_symlink():
@@ -1780,7 +1988,7 @@ def check_built(root: Path, marker: Path) -> list[str]:
                     f"{src}: a crate read this .rs file, which the check didn't scan "
                     f"({dep.name}). " + POLICY
                 )
-    findings += _build_outputs(build, packages, scripts)
+    findings += _build_outputs(build, packages, scripts, since)
     for crate in sorted(EXCEPTIONS - seen):
         findings.append(
             f"{crate}: no dep-info for it was found after the build; run this after "
@@ -1789,18 +1997,29 @@ def check_built(root: Path, marker: Path) -> list[str]:
     return findings
 
 
-def _build_outputs(build: Path, packages: set[str], scripts: set[str]) -> list[str]:
+def _build_outputs(build: Path, packages: set[str], scripts: set[str], since: float = 0) -> list[str]:
     """Each workspace build script's saved output, whatever its age, holds
     only BUILD_DIRECTIVES among its `cargo:` lines, with `rustc-env`
     setting only names BUILD_ENV matches, and can be read; each package in
-    `scripts` (those with a build script) has at least one. Cargo keeps it
-    at `build/<package>-<hash>/output` or, in its newer layout, at
-    `build/<package>/<hash>/run/stdout`, under any profile or target in
-    the build directory."""
+    `scripts` (those with a build script) has at least one, and one newer
+    than `since` when its build script's dep-info is newer (cargo runs a
+    build script it has just built). Cargo keeps the output at
+    `build/<package>-<hash>/output` or, in its newer layout, at
+    `build/<package>/<hash>/run/stdout`, and the build script's dep-info
+    at `build/<package>-<hash>/build_script_build-<hash>.d` or
+    `build/<package>/<hash>/out/build_script_build.d`, under any profile
+    or target in the build directory."""
     findings = []
-    seen = set()
+    seen, fresh, rebuilt = set(), set(), set()
     outputs = []
     for top in ("*", "*/*"):
+        for dep in build.glob(f"{top}/build/*/build_script_build*.d"):
+            m = re.fullmatch(r"(.+)-[0-9a-f]{16}", dep.parent.name)
+            if m and _mtime(dep) >= since:
+                rebuilt.add(m[1])
+        for dep in build.glob(f"{top}/build/*/*/out/build_script_build*.d"):
+            if re.fullmatch(r"[0-9a-f]{16}", dep.parent.parent.name) and _mtime(dep) >= since:
+                rebuilt.add(dep.parent.parent.parent.name)
         for out in build.glob(f"{top}/build/*/output"):
             m = re.fullmatch(r"(.+)-[0-9a-f]{16}", out.parent.name)
             outputs.append((out, m[1] if m else None))
@@ -1811,6 +2030,8 @@ def _build_outputs(build: Path, packages: set[str], scripts: set[str]) -> list[s
         if name not in packages:
             continue  # a dependency's build script
         seen.add(name)
+        if _mtime(out) >= since:
+            fresh.add(name)
         try:
             lines = out.read_bytes().decode("utf-8").splitlines()
         except (OSError, UnicodeDecodeError):
@@ -1834,7 +2055,20 @@ def _build_outputs(build: Path, packages: set[str], scripts: set[str]) -> list[s
                 break
     for name in sorted(scripts - seen):
         findings.append(f"{name}: has a build script but left no output under {build}. " + POLICY)
+    for name in sorted((rebuilt & scripts & seen) - fresh):
+        findings.append(
+            f"{name}: its build script was built after the check before the build, and left no "
+            f"output since under {build}. " + POLICY
+        )
     return findings
+
+
+def _mtime(path: Path) -> float:
+    """A file's modification time, or 0 when it can't be read."""
+    try:
+        return path.stat().st_mtime
+    except OSError:
+        return 0.0
 
 
 def record(root: Path, marker: Path) -> list[str]:
