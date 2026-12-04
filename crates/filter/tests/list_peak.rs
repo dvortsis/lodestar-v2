@@ -9,8 +9,8 @@
 //! process of its own, so heap an earlier case freed doesn't count toward
 //! its peak. Other platforms check the results only.
 //!
-//! The default limit is 16 MiB; `LIST_PEAK_MIB` sets another (the
-//! decisions file records 256 MiB, the default size limit).
+//! The default limit is 16 MiB; `LIST_PEAK_MIB` sets another (256 is
+//! the default size limit; it needs about 1 GiB free).
 
 use std::io::Write;
 use std::process::Command;
@@ -127,7 +127,7 @@ fn measure(name: &str, body: Vec<u8>, max: usize, bound: usize) -> Result<usize,
 }
 
 /// Bytes that aren't text, as many as the limit allows.
-fn junk(max: usize) -> Vec<u8> {
+fn non_text(max: usize) -> Vec<u8> {
     vec![0xff; max]
 }
 
@@ -145,19 +145,24 @@ fn decode_bound(max: usize) -> usize {
 }
 
 #[test]
-fn junk_plain_refused_without_copy() {
-    in_own_process("junk_plain_refused_without_copy", || {
+fn non_text_plain_bounded() {
+    in_own_process("non_text_plain_bounded", || {
         let max = limit();
-        let r = measure("junk plain", junk(max), max, 8 * MIB);
+        let r = measure("non-text plain", non_text(max), max, 8 * MIB);
         assert_eq!(r, Err(DecodeError::NotText));
     });
 }
 
 #[test]
-fn junk_gzip_refused_within_limit() {
-    in_own_process("junk_gzip_refused_within_limit", || {
+fn non_text_gzip_bounded() {
+    in_own_process("non_text_gzip_bounded", || {
         let max = limit();
-        let r = measure("junk gzip", gzip(&junk(max)), max, decode_bound(max));
+        let r = measure(
+            "non-text gzip",
+            gzip(&non_text(max)),
+            max,
+            decode_bound(max),
+        );
         assert_eq!(r, Err(DecodeError::NotText));
     });
 }
