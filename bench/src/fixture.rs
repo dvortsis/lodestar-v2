@@ -18,6 +18,11 @@
 //!   [`flags::PRIVATE_SOURCE`], pure v2 and hybrid with padding files, a
 //!   non-UTF-8 (GBK) name, a pack of more than 1,000 files, ambiguous
 //!   names resolved by their files, imports.
+//! - **The filter a server on it loads:** the packs seeded as a fresh
+//!   store's first start seeds them, with `unauthorised-copy` then off,
+//!   and [`HIDE_RULE`] hiding the filter-hidden torrents. Every stored
+//!   torrent is judged by it at build ([`judge_as_served`]), so what the
+//!   fixture marks is what that filter gives.
 //! - **Swarm health:** scrape results for some torrents (seeders,
 //!   leechers, completed, trackers, a DHT estimate, a suspect swarm,
 //!   history) and none for others, with every swarm bucket filled.
@@ -3316,6 +3321,10 @@ mod tests {
             filter
         };
         start(&mut store);
+        assert!(
+            lodestar_pipeline::core_rejudge::is_current(&mut store).unwrap(),
+            "a server's start judges nothing again"
+        );
         let flags_of = |store: &Store| -> Vec<(i64, i64)> {
             store
                 .ids_after(0, usize::MAX)
@@ -3337,9 +3346,17 @@ mod tests {
             adult: AdultSources(0),
         };
         let (mut judged, mut finished) = (0, false);
-        while let Some(b) = rejudge_stored(&mut store, &filter, 5000, &ctx, &|_, _| {}).unwrap() {
+        for _ in 0..10_000 {
+            let Some(b) = rejudge_stored(&mut store, &filter, 5000, &ctx, &|_, _| {}).unwrap()
+            else {
+                break;
+            };
             assert!(
-                b.held.is_empty() && !b.rejected && !b.engine_behind,
+                b.held.is_empty()
+                    && !b.rejected
+                    && !b.engine_behind
+                    && !b.waiting
+                    && b.stall.is_none(),
                 "{b:?}"
             );
             judged += b.judged;
@@ -3355,7 +3372,10 @@ mod tests {
         let changed: Vec<_> = before.iter().zip(&after).filter(|(b, a)| b != a).collect();
         assert!(changed.is_empty(), "{} changed: {changed:?}", changed.len());
         let hidden = after.iter().filter(|(_, f)| f & flags::HIDDEN != 0).count();
-        assert_eq!(hidden, 5, "only the fixture's own hidden torrents");
+        assert_eq!(
+            hidden as u64, m.counts.filter_hidden,
+            "only the fixture's own hidden torrents"
+        );
     }
 
     #[test]
