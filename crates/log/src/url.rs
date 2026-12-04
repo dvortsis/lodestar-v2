@@ -2995,12 +2995,14 @@ mod wide {
     }
 
     /// Whether the strict reading ([`strictly`]) can hide anything the
-    /// usual one doesn't in `text`: each of its rules needs a percent escape,
+    /// usual one doesn't in `text`: each of its rules needs an escape (`%` or
+    /// `\`),
     /// a `[` with a `Bearer`, or a URL after another `://` (a span that a
     /// name may end).
     pub(super) fn needs_strict(text: &str) -> bool {
         let b = text.as_bytes();
         b.contains(&b'%')
+            || b.contains(&b'\\')
             || (b.contains(&b'[') && find_ci_bytes(b, b"bearer").is_some())
             || text.match_indices("://").nth(1).is_some()
     }
@@ -3020,9 +3022,10 @@ mod wide {
         f()
     }
 
-    /// `text` with each percent escape that a name's character follows
-    /// (`%XX`, or `%25XX` encoded twice) turned into spaces of the same
-    /// length, or `None` if it has none. Byte offsets stay the same.
+    /// `text` with each escape that a name's character follows (`%XX`,
+    /// `%25XX` encoded twice, a JSON `\uXXXX` or `%uXXXX`) turned into spaces
+    /// of the same length, or `None` if it has none. Byte offsets stay the
+    /// same.
     fn escapes_blanked(text: &str) -> Option<String> {
         let b = text.as_bytes();
         let hex = |k: usize| b.get(k).is_some_and(|c| c.is_ascii_hexdigit());
@@ -3035,6 +3038,12 @@ mod wide {
             let len = match b[k] {
                 b'%' if b[k..].starts_with(b"%25") && hex(k + 3) && hex(k + 4) => 5,
                 b'%' if hex(k + 1) && hex(k + 2) => 3,
+                // A JSON `\uXXXX` escape, or the `%uXXXX` form.
+                b'\\' | b'%'
+                    if matches!(b.get(k + 1), Some(b'u' | b'U')) && (2..6).all(|d| hex(k + d)) =>
+                {
+                    6
+                }
                 _ => 0,
             };
             if len == 0 {
@@ -4939,7 +4948,8 @@ pass:"S3CRET"#,
         #[test]
         fn a_name_after_a_percent_escape_hides_its_value(
             before in proptest::collection::vec(proptest::sample::select(vec![
-                "x=", "%3D", "%26", "%2F", "%20", "%3A", "%3F", "%0A", "%2526",
+                "x=", "%3D", "%26", "%2F", "%20", "%3A", "%3F", "%0A", "%2526", "\\u0026",
+                "\\u003d", "%u0026", "\\U002F",
             ]), 1..4),
             name in proptest::sample::select(
                 [CREDENTIAL_NAMES, CREDENTIAL_PARTS, &["bearer", "Bearer"]].concat(),
