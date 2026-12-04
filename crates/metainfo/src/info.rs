@@ -41,9 +41,15 @@ pub struct Limits {
 pub const DECODED_PER_BYTE: usize = 32;
 /// Slot memory every decode may take whatever its size.
 pub const DECODED_SLACK: usize = 64 << 10;
-/// The most slot memory one decode may take, whatever its size: a file
-/// list past it is refused as too large to read.
-pub const MAX_DECODED: usize = 64 << 20;
+/// The least ceiling on one decode's slot memory ([`Limits::decode_ceiling`]).
+pub const MIN_DECODE_CEILING: usize = 64 << 20;
+
+/// Slot memory a v1 file with an 8-segment path takes decoded, at most:
+/// its slot in `files` (up to twice its size, as the list grows by
+/// doubling), its dictionary's two entries, and the path's eight values.
+const FILE_SLOTS: usize = 2 * std::mem::size_of::<bencode::Value<'static>>()
+    + 2 * std::mem::size_of::<(&'static [u8], bencode::Value<'static>)>()
+    + 8 * std::mem::size_of::<bencode::Value<'static>>();
 
 impl Limits {
     pub const DEFAULT: Limits = Limits {
@@ -61,16 +67,29 @@ impl Limits {
         max_extra_bytes: 64 << 10,
     };
 
+    /// The most slot memory one decode may take, whatever its input: room
+    /// for [`Limits::max_files`] files with 8-segment paths, rounded up to a
+    /// whole MiB, and never under [`MIN_DECODE_CEILING`]. A torrent whose
+    /// decoded form needs more is refused as too large to read.
+    pub fn decode_ceiling(&self) -> usize {
+        const MIB: usize = 1 << 20;
+        self.max_files
+            .saturating_mul(FILE_SLOTS)
+            .div_ceil(MIB)
+            .saturating_mul(MIB)
+            .max(MIN_DECODE_CEILING)
+    }
+
     /// The decoder's options for `len` bytes of input: these limits, and
     /// slot memory of at most [`DECODED_PER_BYTE`] times the input (plus
-    /// [`DECODED_SLACK`]), never more than [`MAX_DECODED`].
+    /// [`DECODED_SLACK`]), never more than [`Limits::decode_ceiling`].
     pub(crate) fn decode_options(&self, len: usize) -> DecodeOptions {
         DecodeOptions::lenient()
             .with_limits(self.bencode())
             .with_max_bytes(
                 len.saturating_mul(DECODED_PER_BYTE)
                     .saturating_add(DECODED_SLACK)
-                    .min(MAX_DECODED),
+                    .min(self.decode_ceiling()),
             )
     }
 
@@ -443,7 +462,7 @@ impl Info {
             }
         }
         let hint = opts.encoding_hint.filter(TextEncoding::is_name_encoding);
-        let detected = legacy_encoding(&unlabelled, &drafts, hint, limits.max_path_bytes);
+        let detected = legacy_encoding(&unlabelled, &drafts, hint);
         let name = match name_utf8 {
             Some(n) => Text {
                 raw: n.to_vec(),
@@ -536,17 +555,13 @@ fn legacy_encoding(
     unlabelled: &[&[u8]],
     drafts: &[Draft<'_>],
     hint: Option<TextEncoding>,
-    max_pair_bytes: usize,
 ) -> TextEncoding {
     if unlabelled.iter().all(|s| std::str::from_utf8(s).is_ok()) {
         return TextEncoding::UTF8;
     }
-    // A pair is decoded once per candidate encoding: only pairs whose
-    // legacy side fits a path's byte limit are compared.
     let pairs: Vec<(&[&[u8]], &RawPath<'_>)> = drafts
         .iter()
         .filter_map(|d| Some((&d.path[..], d.path_utf8.as_ref()?)))
-        .filter(|(raw, _)| raw.iter().map(|s| s.len()).sum::<usize>() <= max_pair_bytes)
         .filter(|(raw, _)| raw.iter().any(|s| std::str::from_utf8(s).is_err()))
         .take(MAX_ENCODING_PAIRS)
         .collect();

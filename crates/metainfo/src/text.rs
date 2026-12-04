@@ -127,7 +127,7 @@ impl TextEncoding {
             if fed >= MAX_FED {
                 break;
             }
-            // Within the cap byte by byte, not only between chunks.
+            // At most `MAX_FED` bytes in all.
             let chunk = &chunk[..chunk.len().min(MAX_FED - fed)];
             detector.feed(chunk, false);
             detector.feed(b"\n", false);
@@ -198,6 +198,8 @@ impl fmt::Debug for Text {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
     #[test]
     fn detection_reads_at_most_its_cap_whatever_the_chunks() {
         use proptest::prelude::*;
@@ -217,8 +219,6 @@ mod tests {
         let _ = TextEncoding::detect(std::iter::once(&big[..]), None);
         assert_eq!(FED.with(std::cell::Cell::get), MAX_FED);
     }
-
-    use super::*;
 
     #[test]
     fn ids_are_stable_and_complete() {

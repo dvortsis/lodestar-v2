@@ -3,7 +3,7 @@
 //! holds at both edges. Every shape is generated.
 
 use lodestar_bencode::{DecodeOptions, ErrorKind, OwnedValue, to_vec};
-use lodestar_metainfo::{DECODED_PER_BYTE, Error, Info, MAX_DECODED};
+use lodestar_metainfo::{DECODED_PER_BYTE, Error, Info, Limits};
 
 fn d(entries: Vec<(Vec<u8>, OwnedValue)>) -> OwnedValue {
     OwnedValue::Dict(entries.into_iter().collect())
@@ -99,23 +99,39 @@ fn legitimate_shapes_fit_the_per_byte_budget() {
     }
 }
 
+/// The ceiling at the defaults: room for every file at 8 path segments
+/// (608 slot bytes each, on a 64-bit target), rounded up to a MiB.
+#[test]
+fn the_default_ceiling_holds_the_most_files() {
+    assert_eq!(
+        Limits::DEFAULT.decode_ceiling(),
+        200_000usize.saturating_mul(608).div_ceil(1 << 20) << 20
+    );
+    // And a torrent with that many files parses, at the deepest paths the
+    // item limit allows them (six segments: nine values a file).
+    let raw = v1(Limits::DEFAULT.max_files, 6, 1);
+    let info = Info::parse(&raw).expect("the most files parse");
+    assert_eq!(info.files.len(), Limits::DEFAULT.max_files);
+}
+
 /// The ceiling: an info dict whose decode takes just under it parses, and
 /// one just over it is refused as too large, whatever its input size.
 #[test]
-fn the_fixed_ceiling_holds_at_both_edges() {
+fn the_ceiling_holds_at_both_edges() {
+    let ceiling = Limits::DEFAULT.decode_ceiling();
     // One-byte segments: about 980 slot bytes a file.
     let files = |n| v1(n, 10, 1);
     let (mut under, mut over) = (1usize, 200_000usize);
     while under + 1 < over {
         let mid = (under + over) / 2;
-        if needed(&files(mid)) <= MAX_DECODED {
+        if needed(&files(mid)) <= ceiling {
             under = mid
         } else {
             over = mid
         }
     }
     let (fits, past) = (files(under), files(over));
-    assert!(needed(&fits) <= MAX_DECODED && needed(&past) > MAX_DECODED);
+    assert!(needed(&fits) <= ceiling && needed(&past) > ceiling);
     Info::parse(&fits).expect("just under the ceiling parses");
     match Info::parse(&past) {
         Err(Error::Bencode(e)) => assert_eq!(e.kind, ErrorKind::MemoryLimit),

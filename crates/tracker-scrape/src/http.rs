@@ -158,6 +158,16 @@ fn public(ip: IpAddr) -> bool {
     lodestar_network_policy::allows(SocketAddr::new(ip, 1), false)
 }
 
+/// Whether `ip` is on a private network: RFC 1918, or IPv6 unique-local
+/// (`fc00::/7`). Loopback, link-local, unspecified and every other special
+/// range are not.
+fn private_network(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => v4.is_private(),
+        IpAddr::V6(v6) => (v6.segments()[0] & 0xfe00) == 0xfc00,
+    }
+}
+
 /// `ip` with an IPv4-mapped IPv6 address read as the IPv4 one.
 fn plain(ip: IpAddr) -> IpAddr {
     lodestar_network_policy::normalize(SocketAddr::new(ip, 1)).ip()
@@ -182,12 +192,10 @@ fn redirect_refusal(
         }
         (Some(ip), None) if !public(ip) => Some("redirect to an address that isn't public"),
         (Some(ip), Some(origin)) => {
-            if public(ip) {
-                Some("redirect off the tracker's own network")
-            } else if ip.is_loopback() && !origin.is_loopback() {
-                Some("redirect to loopback")
-            } else {
+            if ip.is_loopback() && origin.is_loopback() || private_network(ip) {
                 None
+            } else {
+                Some("redirect off the tracker's own network")
             }
         }
         // A name resolves to public addresses only, which a private
@@ -205,7 +213,7 @@ fn redirects(deny: Option<crate::Deny>) -> reqwest::redirect::Policy {
         }
         let (Some(from), Some(last)) = (attempt.previous().first(), attempt.previous().last())
         else {
-            return attempt.follow();
+            return attempt.error("a redirect with no request before it");
         };
         match redirect_refusal(from, last, attempt.url(), deny.as_ref()) {
             Some(why) => attempt.error(why),
@@ -434,8 +442,10 @@ fn http_error(e: reqwest::Error) -> Error {
     // The resolver's refusal comes back wrapped in connect errors.
     let mut source: Option<&(dyn std::error::Error + 'static)> = Some(&e);
     while let Some(err) = source {
-        if matches!(err.downcast_ref::<Error>(), Some(Error::Denied)) {
-            return Error::Denied;
+        match err.downcast_ref::<Error>() {
+            Some(Error::Denied) => return Error::Denied,
+            Some(Error::NotPublic) => return Error::NotPublic,
+            _ => {}
         }
         source = err.source();
     }
@@ -555,7 +565,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn redirects_stay_public_and_a_lan_trackers_stay_on_its_network() {
+    fn redirects_stay_public_and_a_lan_trackers_redirects_stay_on_its_network() {
         let u = |s: &str| Url::parse(s).unwrap();
         let deny = crate::Deny(std::sync::Arc::new(|ip: IpAddr| {
             ip == IpAddr::from([9, 9, 9, 9])
@@ -592,14 +602,31 @@ mod tests {
         let lan = "http://192.168.1.2/announce";
         assert!(!refused(lan, "http://192.168.1.3/x"));
         assert!(!refused(lan, "http://10.1.2.3/x"));
+        assert!(!refused(lan, "http://[fd00::5]/x"));
         for to in [
             "http://127.0.0.1/x",
             "http://[::1]/x",
             "http://1.0.0.1/x",
             "http://tracker.example/x",
+            "http://0.0.0.0/x",
+            "http://0.1.2.3/x",
+            "http://[::]/x",
+            "http://169.254.169.254/x",
+            "http://[fe80::1]/x",
+            "http://100.64.0.1/x",
+            "http://[::127.0.0.1]/x",
+            "http://[64:ff9b::7f00:1]/x",
+            "http://[2002:7f00:1::]/x",
+            "http://255.255.255.255/x",
+            "http://224.0.0.1/x",
+            "http://192.0.2.1/x",
         ] {
             assert!(refused(lan, to), "{to}");
         }
+        // From loopback, loopback but nothing unspecified.
+        let local = "http://127.0.0.1:7000/announce";
+        assert!(refused(local, "http://0.0.0.0:7001/x"));
+        assert!(refused(local, "http://[::]:7001/x"));
         assert!(!refused(
             "http://127.0.0.1:7000/announce",
             "http://127.0.0.1:7001/x"

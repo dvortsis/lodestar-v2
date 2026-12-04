@@ -28,8 +28,7 @@ fn a_budgeted_decode_holds_at_most_its_budget() {
         max_depth: 64,
         max_items: 50_000_000,
     };
-    // Wide lists of two-byte values: 4 MiB of input, which unbudgeted would
-    // take tens of times its size in slots.
+    // Wide lists of two-byte values, the most slots per input byte.
     let shapes: [(&str, Vec<u8>); 3] = [
         ("empty lists", {
             let mut v = vec![b'l'];

@@ -5,3 +5,4 @@
 # It is recommended to check this file in to source control so that
 # everyone who runs the test benefits from these saved cases.
 cc c6aa8fe084772b146f45ec1ab33efe26191b9bae3a75e5e6f796d466f10f96dc # shrinks to count = 7, depth = 4, wide = false, per_byte = 1
+cc 0d68b630138ff3523a48e2e9eca65dfde437874d875b36d35037b439ca54a603 # shrinks to count = 4699, depth = 21, wide = false, per_byte = 14

@@ -58,7 +58,9 @@ proptest! {
             }
             Err(e) => {
                 prop_assert_eq!(e.kind, ErrorKind::MemoryLimit);
-                prop_assert!(needs > max);
+                // Past the budget in slots, or with an unsorted dict's
+                // duplicate-check scratch (a key slot per input pair) on top.
+                prop_assert!(needs + raw.len() * 8 > max);
             }
         }
     }

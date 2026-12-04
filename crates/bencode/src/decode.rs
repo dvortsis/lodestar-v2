@@ -358,7 +358,13 @@ impl<'a> Parser<'a> {
                 ..
             } => {
                 if !sorted {
-                    // Adjacent-key checks can't catch duplicates once order is lost.
+                    // Adjacent-key checks can't catch duplicates once order is
+                    // lost. The sorted copy of the keys is held only here,
+                    // but it counts toward the budget while it is.
+                    let scratch = entries.len().saturating_mul(std::mem::size_of::<&[u8]>());
+                    if self.bytes.saturating_add(scratch) > self.opts.max_bytes {
+                        return Err(self.err(ErrorKind::MemoryLimit, start));
+                    }
                     let mut keys: Vec<&[u8]> = entries.iter().map(|(k, _)| *k).collect();
                     keys.sort_unstable();
                     if keys.windows(2).any(|w| w[0] == w[1]) {

@@ -23,7 +23,7 @@ pub use display::{format_char, hidden_char};
 pub use error::{Error, Warning};
 pub use hash::{InfoHash, InfoHashV2, ParseHashError};
 pub use info::{
-    DECODED_PER_BYTE, DECODED_SLACK, File, FileAttrs, FileHashes, Info, Limits, MAX_DECODED,
+    DECODED_PER_BYTE, DECODED_SLACK, File, FileAttrs, FileHashes, Info, Limits, MIN_DECODE_CEILING,
     MetaVersion, ParseOptions, info_without_pieces,
 };
 pub use text::{Text, TextEncoding};
