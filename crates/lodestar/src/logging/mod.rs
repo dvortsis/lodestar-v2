@@ -162,7 +162,8 @@ enum FileState {
         bytes: usize,
         dropped: u64,
     },
-    Open(FileSink),
+    /// Boxed: the sink is several times the size of the other states.
+    Open(Box<FileSink>),
     /// Turned off in the settings.
     Off,
     /// Stopped by a full disk, until a restart.
@@ -461,7 +462,7 @@ impl Runtime {
                         }
                         *file = match stopped {
                             true => FileState::Stopped,
-                            false => FileState::Open(sink),
+                            false => FileState::Open(Box::new(sink)),
                         };
                         if dropped > 0 {
                             notes.push(Note::StartupDropped(dropped));
