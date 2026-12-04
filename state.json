@@ -11357,7 +11357,7 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-04T17:16Z",
+    "updated": "2026-12-04T17:18Z",
     "items": [
       {
         "slot": 1,
@@ -11391,7 +11391,7 @@
         "slice": "X-crfix-companions",
         "role": "build",
         "agent": "claude",
-        "doing": "step 0: re-check CMP-02 to CMP-05 against main, design, size",
+        "doing": "part 1 of 3 (CMP-03, CMP-04, route editor): building",
         "since": "2026-12-04T17:12Z",
         "session": "session_01MMjhnCoxXpUzgMYt83PFGb"
       },
