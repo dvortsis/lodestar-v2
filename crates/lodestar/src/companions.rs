@@ -164,10 +164,12 @@ impl ApiConfigure for Unwired {
     }
 }
 
-/// The manager over this data folder and store, for the CLI. Downloads go
-/// direct, as the updater's do (CMP-1's decision); nothing is started
-/// ([`Unwired`]). Blocking (the store, the secrets file, the lock): async
-/// callers use `spawn_blocking`.
+/// The manager over this data folder and store, with nothing started or
+/// released ([`Unwired`]): the CLI uses [`releasing_manager`]; tests hold
+/// the companion lock with this. Downloads go direct, as the updater's do
+/// (CMP-1's decision). Blocking (the store, the secrets file, the lock):
+/// async callers use `spawn_blocking`.
+#[cfg(test)]
 pub fn manager(
     data: PathBuf,
     store: Arc<Mutex<Store>>,
@@ -228,6 +230,7 @@ impl ApiConfigure for Releasing {
     }
 }
 
+#[cfg(test)]
 fn manager_on(
     data: PathBuf,
     store: Arc<Mutex<Store>>,
