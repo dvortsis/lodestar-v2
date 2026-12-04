@@ -67,6 +67,7 @@ The rest of this page is the precise reference: every field, operator and error.
 - [Plurals fallback](#plurals-fallback)
 - [Counts, pages and "reload"](#counts-pages-and-reload)
 - [Errors](#errors)
+- [Where results come from](#where-results-come-from)
 - [Hidden torrents and Adult](#hidden-torrents-and-adult)
 - [Not available yet](#not-available-yet)
 - [Limits](#limits)
@@ -614,6 +615,36 @@ Searched as plain words instead (no error):
 re:zero
 rs:1080p
 Size:>4GB
+```
+
+## Where results come from
+
+Three fields select results by where Lodestar found them and how sure it is of them.
+
+| Field | Values | Meaning |
+|---|---|---|
+| `verified:` | `yes`, `no`, `imported` | `yes`: Lodestar fetched the torrent's metadata itself and checked it against its hash. `imported`: it came from an import. `no`: a source reported it, but Lodestar hasn't checked its metadata yet |
+| `source:` | source IDs, such as `dht` or `nyaa` | the source that found it. An ID no source has finds nothing |
+| `network:` | `bt`, `bt-i2p`, `ed2k`, `ipfs`, `usenet` | the network it lives on. `bt` is ordinary BitTorrent |
+
+Each field takes several values separated by commas, and matches any of them.
+
+```query
+verified:yes
+verified:no
+verified:yes,imported,no
+source:dht
+source:dht,nyaa
+network:bt
+network:bt-i2p
+-source:nyaa
+```
+
+**Unchecked results are hidden by default.** Every search adds `verified:yes,imported` unless your query mentions `verified:` itself. So you see checked and imported results, and not ones that a source only reported. To include them, write `verified:yes,imported,no`. To see only them, write `verified:no`. A query that mentions `verified:` anywhere is left alone.
+
+```query-fail
+verified:maybe => verified: expects yes, no or imported
+network:web => network: expects one of bt, bt-i2p, ed2k, ipfs, usenet
 ```
 
 ## Hidden torrents and Adult

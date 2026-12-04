@@ -696,7 +696,8 @@ pub(crate) fn sort_field(sort: Sort) -> Option<(&'static str, bool)> {
 }
 
 /// Segments searched at once, at most: the §3 targets assume 4 cores.
-const SEARCH_THREADS: usize = 4;
+/// The most threads one search's passes run on (the index's executor).
+pub const SEARCH_THREADS: usize = 4;
 
 impl SearchIndex {
     /// Opens the index in `dir`, creating it if absent.
@@ -1895,6 +1896,17 @@ impl SearchIndex {
     /// `id` that match any `file:(…)` clause of `node`, at most `limit`:
     /// the "matched files" a result shows (§8).
     pub fn matched_files(&self, node: &Node, id: u64, limit: usize) -> Result<Vec<u64>> {
+        Ok(self.matched_files_counted(node, id, limit)?.0)
+    }
+
+    /// [`SearchIndex::matched_files`], with how many of the torrent's
+    /// files match in all: exact, however many there are beyond `limit`.
+    pub fn matched_files_counted(
+        &self,
+        node: &Node,
+        id: u64,
+        limit: usize,
+    ) -> Result<(Vec<u64>, u64)> {
         let mut clauses = Vec::new();
         compile::file_clauses(node, &mut clauses);
         let searcher = self.files.reader.searcher();
@@ -1915,8 +1927,9 @@ impl SearchIndex {
         }
         out.sort_unstable();
         out.dedup();
+        let count = out.len() as u64;
         out.truncate(limit);
-        Ok(out)
+        Ok((out, count))
     }
 
     /// The torrents with a file of one of `files`' (size, v2 `pieces_root`)

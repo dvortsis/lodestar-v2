@@ -3,6 +3,9 @@
 import { expect, it, vi } from 'vitest';
 import { render, screen } from '@testing-library/svelte';
 import { hit, page } from './fixtures';
+import type { components } from '$lib/api/schema';
+
+type Response = components['schemas']['SearchResponse'];
 import BlockStub from './BlockDialog.test-double.svelte';
 
 vi.setConfig({ testTimeout: 20_000 });
@@ -29,9 +32,14 @@ const query = {
 	exact: false
 };
 
-async function blockRow(shown: number[], after: number[], blocked: number) {
+async function blockRow(
+	shown: number[],
+	after: number[],
+	blocked: number,
+	totals: { before?: Partial<Response>; after?: Partial<Response> } = {}
+) {
 	post.mockReset();
-	post.mockResolvedValueOnce(page(shown));
+	post.mockResolvedValueOnce(page(shown, totals.before));
 	await results.load(query);
 	document.body.innerHTML = '';
 	const heading = document.body.appendChild(document.createElement('h2'));
@@ -44,7 +52,7 @@ async function blockRow(shown: number[], after: number[], blocked: number) {
 		row.tabIndex = -1;
 		row.innerHTML = `<div data-hash="${h.hash}"></div>`;
 	}
-	post.mockResolvedValueOnce(page(after));
+	post.mockResolvedValueOnce(page(after, totals.after));
 	render(RowActions, {
 		hit: hit(blocked),
 		density: 'comfortable',
@@ -67,4 +75,26 @@ it('focuses the row that took the blocked row’s place and announces it', async
 it('focuses the heading when nothing is left', async () => {
 	const heading = await blockRow([1], [], 1);
 	await vi.waitFor(() => expect(document.activeElement).toBe(heading), { timeout: 10_000 });
+});
+
+it('announces how many went from the server totals, however many rows were shown', async () => {
+	// 3 rows shown of 10,000: the rule hid 120 more than the rows on screen.
+	await blockRow([1, 2, 3], [1, 3, 4], 2, {
+		before: { total: 10_000 },
+		after: { total: 9_880 }
+	});
+	await vi.waitFor(() => expect(results.note).toBe('Blocked. 120 results removed.'), {
+		timeout: 10_000
+	});
+});
+
+it('announces no number when either total is approximate', async () => {
+	await blockRow([1, 2, 3], [1, 3], 2, {
+		before: { total: 250_000, total_approx: true },
+		after: { total: 240_000, total_approx: true }
+	});
+	await vi.waitFor(
+		() => expect(results.note).toBe('Blocked. Results that matched the rule were removed.'),
+		{ timeout: 10_000 }
+	);
 });

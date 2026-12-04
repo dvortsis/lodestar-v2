@@ -48,6 +48,7 @@
 	"search_results_announce_about": "About {count} torrents",
 	"search_results_blocked_one": "Blocked. 1 result removed.",
 	"search_results_blocked_other": "Blocked. {count} results removed.",
+	"search_results_blocked_some": "Blocked. Results that matched the rule were removed.",
 	"search_results_load_more": "Load more torrents",
 	"search_results_end": "End of the results",
 	"search_results_seeders_one": "1 seeder",
