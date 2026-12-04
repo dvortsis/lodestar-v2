@@ -100,7 +100,7 @@ The check Lodestar runs on a new version right after an update. A service must k
 
 ## PUID and PGID
 
-The user ID and group ID a container runs as. They decide who owns the files in the data folder.
+The user ID and group ID a container runs as. They decide who owns the files in the data folder. Numbers that only Lodestar uses keep its data folder private to it.
 
 ## Restart record
 

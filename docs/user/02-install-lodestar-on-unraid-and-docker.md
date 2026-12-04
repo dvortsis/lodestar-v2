@@ -9,7 +9,7 @@ This chapter installs Lodestar from the Unraid template or with Docker Compose, 
 > **What you will learn**
 > - Install Lodestar from the Unraid template with the data folder on a pool.
 > - Set the template fields to their recommended values.
-> - Keep the [PUID and PGID](glossary.md#puid-and-pgid) that let Lodestar own its data folder.
+> - Give Lodestar a [PUID and PGID](glossary.md#puid-and-pgid) of its own, so its data folder stays private to it.
 > - Install with Docker Compose.
 > - Create the admin password with the [setup token](glossary.md#setup-token).
 
@@ -86,9 +86,11 @@ The folder where Lodestar keeps its index, database and settings. It is the one 
 
 The user ID and group ID Lodestar runs as. The [PUID and PGID](glossary.md#puid-and-pgid) decide who owns the files in **Data**. On start, Lodestar makes **Data** belong to this user and then gives up root for good.
 
-**Recommended:** leave `99` and `100`, Unraid's `nobody` and `users`.
+**Recommended:** a PUID and PGID that only Lodestar uses, such as `1500` for both. Many Unraid containers run as `99` and `100`. A user ID that only Lodestar uses keeps its data folder private to it, even from other containers. Section 2.3 shows how to set one. `99` and `100`, Unraid's `nobody` and `users`, also work.
 
-**Unsafe:** `0`. That is root, and Lodestar refuses to start with it. Use `99` and `100` instead.
+**Unsafe:** `0`. That is root, and Lodestar refuses to start with it. Use a number of its own, or `99` and `100`, instead.
+
+**Safe to change later:** Yes. Lodestar makes **Data** belong to the new user on the next start.
 
 ### TZ (advanced)
 
@@ -124,14 +126,44 @@ To check the user:
 
 1. On the Docker tab, select the **Lodestar** icon, then **Edit**.
 2. Turn on **Advanced View** at the top right.
-3. Check that **PUID** is `99` and **PGID** is `100`.
-   **Result:** Both fields show the Unraid defaults. Leave them.
+3. Check **PUID** and **PGID**.
+   **Result:** They show `99` and `100`, the template's defaults, or the numbers you chose.
 
 ![Unraid Advanced View showing PUID 99 and PGID 100 fields](images/unraid-puid-pgid-illustration.svg)
 *Figure 2.2: PUID and PGID in Advanced View set to Unraid's nobody and users defaults. Illustration, not a live screenshot.*
 
 > [!CAUTION]
 > Never set **PUID** or **PGID** to `0`. That is root, so a bug in Lodestar could change anything on your server.
+
+### Give Lodestar its own user ID (recommended)
+
+A user ID is the number Linux uses to decide who owns a file. Many Unraid containers run as `99`, so they share one owner. Give Lodestar a number that nothing else on your server uses. Its data folder then stays private to Lodestar, even from other containers.
+
+1. Choose a number that you haven't used for another container or an Unraid user, such as `1500`.
+   Unraid keeps no list of the numbers containers use. Check the **PUID** of each other container in **Advanced View** if you're not sure.
+2. Optional: check that no Unraid user or group has the number. In the terminal, run:
+
+    ```bash
+    grep -E '^[^:]*:[^:]*:1500:' /etc/passwd /etc/group
+    ```
+
+   **Result:** Nothing is printed. If a line is printed, choose another number.
+3. On the Docker tab, select the **Lodestar** icon, then **Edit**, and turn on **Advanced View**.
+4. Set **PUID** and **PGID** to your number, then select **Apply**.
+   **Result:** The container restarts. On start, Lodestar makes **Data** belong to the new user. You don't change owners yourself.
+5. If you run the gluetun template, set the same number in its **Lodestar** container the same way.
+6. If you run a worker, stop it, give its **State path** to the number in the terminal, then set its **PUID** and **PGID** and apply:
+
+    ```bash
+    chown -R 1500:1500 /mnt/cache/appdata/lodestar-worker
+    ```
+
+   Use your number and your **State path**. **Result:** The worker starts and connects again.
+
+To undo it, set **PUID** back to `99` and **PGID** to `100` and apply.
+
+> [!NOTE]
+> Folders Lodestar uses outside **Data**, such as a watch folder, must still be readable and writable by the new number. If the log reports `unreadable` or `subfolder_create_failed` for one, run **Tools → New Permissions** on the share that holds it.
 
 Two log messages point at this step:
 
@@ -213,6 +245,8 @@ To install with the named volume:
 
 > [!WARNING]
 > Keep the data on local SSD or NVMe storage. Don't put the volume on a network share or a [FUSE](glossary.md#fuse) filesystem. The database is [SQLite](glossary.md#sqlite) and misbehaves there. Lodestar will refuse to start if its data folder is on a share where the database can't work properly **(planned)**.
+
+Lodestar runs as user and group `65532` unless you set `PUID` and `PGID`. Keep that number to Lodestar: if another container you run also uses `65532`, set `PUID` and `PGID` to a number nothing else on the host uses. A user ID that only Lodestar uses keeps its data folder private to it, even from other containers.
 
 To keep the data in a folder you own instead:
 
@@ -354,13 +388,13 @@ If you set up Lodestar on release candidate rc.1, rc.2 or rc.3, it never showed 
 ## 2.6 Check your understanding
 
 1. Which Unraid path do you use for **Data**, and why not `/mnt/user/appdata/lodestar`?
-2. Which values do you leave in **PUID** and **PGID** on Unraid, and which value never?
+2. Which **PUID** and **PGID** do you choose on Unraid, and which value never?
 3. When does the setup token stop being needed?
 
 > [!TIP]
 > **Key takeaways**
 > - Map **Data** to a pool path such as `/mnt/cache/appdata/lodestar`.
-> - Leave **PUID** `99` and **PGID** `100`, and never use `0`.
+> - Give Lodestar a **PUID** and **PGID** only it uses, such as `1500`, and never use `0`.
 > - Create the admin password straight after the first start.
 
 <!-- nav:start -->

@@ -124,8 +124,12 @@ choose that user:
   files in `/data` to belong to a particular account on your server.
 - **`PGID`**: the group ID. Default `65532`.
 
+Keep the ID to Lodestar. If another container on the server runs as the same
+ID, pick a number nothing else uses, so `/data` stays private to Lodestar.
+
 On Unraid, the template sets `PUID=99` and `PGID=100` (Unraid's `nobody` and
-`users`). Leave those as they are.
+`users`). Those work. Recommended: a number only Lodestar uses, such as `1500`
+for both; the user guide's section 2.3 shows how.
 
 To use your own account, find its IDs by running `id` on the server, then set
 them:
