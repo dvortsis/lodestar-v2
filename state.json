@@ -9409,6 +9409,11 @@
       "id": "LOGSCRUB-05",
       "note": "important, log redaction; detail held. Slice X-logscrub-fix-2 after #1268.",
       "at": "2026-12-04T09:52Z"
+    },
+    {
+      "id": "ADULTCTX-01",
+      "note": "blocking, child-safety core; detail held. Slice X-adultctx-fix, lane F1 after X-filter05-fix.",
+      "at": "2026-12-04T10:36Z"
     }
   ],
   "main_health": {
