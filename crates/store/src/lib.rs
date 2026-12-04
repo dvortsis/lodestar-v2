@@ -23,6 +23,7 @@ mod floor;
 #[cfg(test)]
 mod floor_tests;
 pub mod history;
+pub mod hold_sig;
 pub mod hot;
 pub mod identify_sweep;
 pub mod import;
@@ -68,8 +69,9 @@ pub use filetree::{CodecError, FileTree};
 pub use filter::{
     CORE_AFTER_KEY, CORE_EPOCH_KEY, CORE_FOUND_KEY, CORE_HELD_KEY, CORE_JUDGED_KEY, CORE_PASS_KEY,
     CORE_PHASE_KEY, CORE_SEEN_KEY, CORE_START_KEY, CORE_UNREADABLE_KEY, CorePass, FLOOR_RULES,
-    FilesBound, FilterHit, FilterState, Filtered, Held, HoldRow, KEPT_RULES, LATEST_HITS_CHUNK,
-    Quarantined, Refiled, SHADOW, Tombstone, WORKER_FLOOR_PREFIX, is_floor_hold, is_kept_hold,
+    FilesBound, FilterHit, FilterState, Filtered, Floored, Held, HoldRow, KEPT_RULES,
+    LATEST_HITS_CHUNK, Quarantined, Refiled, SHADOW, Tombstone, WORKER_FLOOR_PREFIX, is_floor_hold,
+    is_kept_hold,
 };
 pub use floor::{FloorSource, LISTS_GEN_KEY, PendingFloor, Settled};
 pub use history::{History, trend};
@@ -607,6 +609,12 @@ pub struct WriteBatch<'a> {
     /// moved past it, what the batch stores is put aside until today's
     /// filter judges it ([`flags::LIST_PENDING`]).
     pub lists_epoch: Option<i64>,
+    /// The payload signature of torrents `filtered` quarantines, by any of
+    /// their swarm hashes ([`hold_sig::of_files`]): the hold keeps it until
+    /// its name is purged. Only the writer's own judgement of a file list
+    /// this node verified gives one; a hold written without one keeps the
+    /// signature its row already has, and takes none from what's stored.
+    pub hold_sigs: &'a [([u8; 20], u64)],
 }
 
 /// A stored torrent seen again: its swarm hash, the sources (a bitset)
@@ -985,7 +993,7 @@ impl Store {
             .map(|u| swarm::apply(&tx, u))
             .collect::<Result<_>>()?;
         insights::write(&tx, batch.counters, batch.cohorts, batch.events)?;
-        filter::write(&tx, batch.filtered)?;
+        filter::write_with_sigs(&tx, batch.filtered, batch.hold_sigs)?;
         // Nothing stays stored under a hash this batch holds back.
         let deleted = delete_held(&tx, batch.filtered)?;
         let stale_class = match batch.class_gen {
@@ -1106,8 +1114,10 @@ impl Store {
         let done = enrich_rows(&tx, batch)?;
         let mut filtered: Vec<Filtered<'_>> = Vec::with_capacity(refiled.len());
         let mut deleted = false;
+        let mut sigs = Vec::new();
         for r in refiled {
             if r.filtered.held.is_some() {
+                filter::refiled_sig(&tx, &self.codec, r, &mut sigs)?;
                 // Cached: the delete carries Insights' trigger.
                 deleted |= tx
                     .prepare_cached("DELETE FROM torrents WHERE id = ?1")?
@@ -1127,7 +1137,7 @@ impl Store {
             }
             filtered.push(r.filtered);
         }
-        filter::write(&tx, &filtered)?;
+        filter::write_with_sigs(&tx, &filtered, &sigs)?;
         tx.commit()?;
         if deleted {
             self.scrub_wal();
@@ -1170,8 +1180,10 @@ impl Store {
         let mut filtered: Vec<Filtered<'_>> = Vec::with_capacity(refiled.len());
         let mut deleted = false;
         let mut marks: HashMap<i64, &Refiled<'_>> = HashMap::new();
+        let mut sigs = Vec::new();
         for r in refiled {
             if r.filtered.held.is_some() {
+                filter::refiled_sig(&tx, &self.codec, r, &mut sigs)?;
                 deleted |= !delete_stored_ids(&tx, &[r.id])?.is_empty();
                 filtered.push(r.filtered);
             } else {
@@ -1213,7 +1225,7 @@ impl Store {
                 filtered.push(r.filtered);
             }
         }
-        filter::write(&tx, &filtered)?;
+        filter::write_with_sigs(&tx, &filtered, &sigs)?;
         tx.commit()?;
         if deleted {
             self.scrub_wal();
