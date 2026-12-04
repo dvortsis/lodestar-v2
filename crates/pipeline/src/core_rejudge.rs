@@ -1042,6 +1042,7 @@ mod tests {
     /// test `tests/core_rejudge.rs`).
     mod pending;
     mod stored;
+    mod toggle;
 
     fn add(store: &mut Store, name: &str) -> (i64, [u8; 20]) {
         use lodestar_bencode::{OwnedValue, to_vec};
