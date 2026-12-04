@@ -11357,7 +11357,7 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-04T17:12Z",
+    "updated": "2026-12-04T17:16Z",
     "items": [
       {
         "slot": 1,
@@ -11409,7 +11409,7 @@
         "slice": "X-adultctx-fix",
         "role": "build",
         "agent": "claude",
-        "doing": "#1281 open: fresh review and security review running",
+        "doing": "#1281: review FIX (budget), fix round",
         "since": "2026-12-04T16:21Z",
         "session": "session_01MMjhnA2w4ZrSCeCropX8fJ"
       }
