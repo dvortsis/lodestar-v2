@@ -676,26 +676,39 @@ const CHUNK: usize = 64 * 1024;
 /// A downloaded list as text: gunzipped if it's gzip, at most `max`
 /// bytes expanded. A body that isn't mostly text is refused
 /// ([`DecodeError::NotText`]): one holding a NUL byte, or more byte
-/// sequences that aren't UTF-8 than [`MAX_INVALID`] allows. The few a
-/// list may hold are replaced (descriptions in old lists are often
-/// Latin-1), so the text is never much larger than the body.
+/// sequences that aren't UTF-8 than [`MAX_INVALID`] allows. Each of the
+/// few a list may hold (descriptions in old lists are often Latin-1)
+/// reads as `?`, in place.
 ///
-/// Memory: the expanded body, held to `max` bytes, and its text, which
-/// needs a copy only where the body is plain or holds a replaced byte.
-pub fn decode(body: &[u8], max: usize) -> Result<String, DecodeError> {
-    if body.starts_with(&[0x1f, 0x8b]) {
-        let bytes = gunzip(body, max)?;
-        check_text(&bytes)?;
-        Ok(match String::from_utf8(bytes) {
-            Ok(text) => text,
-            Err(e) => String::from_utf8_lossy(e.as_bytes()).into_owned(),
-        })
+/// Memory: the text is the body itself, or the expanded body, which is
+/// held to `max` bytes; nothing is copied, and no buffer is larger than
+/// the text in it.
+pub fn decode(body: Vec<u8>, max: usize) -> Result<String, DecodeError> {
+    let mut bytes = if body.starts_with(&[0x1f, 0x8b]) {
+        let out = gunzip(&body, max)?;
+        drop(body);
+        out
+    } else if body.len() > max {
+        return Err(DecodeError::TooLarge);
     } else {
-        if body.len() > max {
-            return Err(DecodeError::TooLarge);
-        }
-        check_text(body)?;
-        Ok(String::from_utf8_lossy(body).into_owned())
+        body
+    };
+    check_text(&bytes)?;
+    mark_invalid(&mut bytes);
+    bytes.shrink_to_fit();
+    String::from_utf8(bytes).map_err(|_| DecodeError::NotText)
+}
+
+/// Overwrites each byte of a sequence that isn't UTF-8 with `?`, as it
+/// finds them: one pass, nothing allocated.
+fn mark_invalid(bytes: &mut [u8]) {
+    let mut at = 0;
+    while let Err(e) = std::str::from_utf8(&bytes[at..]) {
+        let start = at + e.valid_up_to();
+        // A sequence cut short by the end runs to it.
+        let end = e.error_len().map_or(bytes.len(), |n| start + n);
+        bytes[start..end].fill(b'?');
+        at = end;
     }
 }
 
@@ -780,7 +793,7 @@ mod tests {
         let mut nul = vec![b'a'; 1 << 16];
         nul[(1 << 16) - 2] = 0;
         assert_eq!(check_text(&nul), Err(DecodeError::NotText));
-        assert_eq!(decode(b"", 0), Ok(String::new()));
+        assert_eq!(decode(Vec::new(), 0), Ok(String::new()));
     }
 
     #[test]
@@ -798,7 +811,9 @@ mod tests {
     fn latin1_descriptions_load() {
         let line = b"\"Org \xe9tude\":10.0.0.0-10.0.0.255\n";
         let body = line.repeat(1000);
-        let text = decode(&body, body.len()).unwrap();
+        let text = decode(body.clone(), body.len()).unwrap();
+        assert!(text.contains("Org ?tude"));
+        assert_eq!(text.capacity(), text.len(), "no larger than its text");
         assert_eq!(detect(&text), Some(Format::P2p));
         let p = parse_ips(&text, Format::P2p);
         assert_eq!((p.entries.len(), p.invalid), (1000, 0));
@@ -806,12 +821,38 @@ mod tests {
         let mut e = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
         std::io::Write::write_all(&mut e, &body).unwrap();
         let gz = e.finish().unwrap();
-        assert_eq!(decode(&gz, body.len()), Ok(text));
-        assert_eq!(decode(&gz, body.len() - 1), Err(DecodeError::TooLarge));
+        assert_eq!(decode(gz.clone(), body.len()), Ok(text));
         assert_eq!(
-            decode(&gz[..gz.len() / 2], body.len()),
+            decode(gz.clone(), body.len() - 1),
+            Err(DecodeError::TooLarge)
+        );
+        assert_eq!(
+            decode(gz[..gz.len() / 2].to_vec(), body.len()),
             Err(DecodeError::Corrupt)
         );
+    }
+
+    /// The text is never held in a buffer larger than the limit: for a
+    /// body with one byte that isn't UTF-8, one per line, and one in 8,
+    /// plain or compressed.
+    #[test]
+    fn text_capacity_within_limit() {
+        let max = 1 << 16;
+        let mut one = vec![b'a'; max];
+        one[max / 2] = 0xe9;
+        let line = b"\"Org \xe9tude\":10.0.0.0-10.0.0.255\n";
+        let latin = line.repeat(max / line.len());
+        let eighth = b"\xffabcdefg".repeat(max / 8);
+        for body in [one, latin, eighth] {
+            let mut e = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+            std::io::Write::write_all(&mut e, &body).unwrap();
+            for b in [body.clone(), e.finish().unwrap()] {
+                let text = decode(b, max).unwrap();
+                assert_eq!(text.len(), body.len());
+                assert!(text.capacity() <= max, "{}", text.capacity());
+                assert!(!text.contains('\u{fffd}'));
+            }
+        }
     }
 
     #[test]
@@ -922,10 +963,13 @@ mod tests {
         let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
         gz.write_all(b"1.2.3.4\n").unwrap();
         let gz = gz.finish().unwrap();
-        assert_eq!(decode(&gz, 100).unwrap(), "1.2.3.4\n");
-        assert_eq!(decode(&gz, 4), Err(DecodeError::TooLarge));
-        assert_eq!(decode(&gz[..gz.len() - 4], 100), Err(DecodeError::Corrupt));
-        assert_eq!(decode(b"a\0b", 100), Err(DecodeError::NotText));
-        assert_eq!(decode(b"plain", 100).unwrap(), "plain");
+        assert_eq!(decode(gz.clone(), 100).unwrap(), "1.2.3.4\n");
+        assert_eq!(decode(gz.clone(), 4), Err(DecodeError::TooLarge));
+        assert_eq!(
+            decode(gz[..gz.len() - 4].to_vec(), 100),
+            Err(DecodeError::Corrupt)
+        );
+        assert_eq!(decode(b"a\0b".to_vec(), 100), Err(DecodeError::NotText));
+        assert_eq!(decode(b"plain".to_vec(), 100).unwrap(), "plain");
     }
 }

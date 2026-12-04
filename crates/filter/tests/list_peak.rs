@@ -86,7 +86,7 @@ fn gzip(data: &[u8]) -> Vec<u8> {
 
 /// What a refresh does with a body: decode, then parse and encode it as
 /// the store keeps it. Returns the entries kept.
-fn refresh(body: &[u8], max: usize) -> Result<usize, DecodeError> {
+fn refresh(body: Vec<u8>, max: usize) -> Result<usize, DecodeError> {
     let text = lists::decode(body, max)?;
     Ok(match lists::detect(&text) {
         Some(Format::Hashes) => lists::parse_hashes(&text).entries.concat().len() / 20,
@@ -103,16 +103,18 @@ fn refresh(body: &[u8], max: usize) -> Result<usize, DecodeError> {
 /// Measures a refresh of `body` and holds its peak above the body to
 /// `bound` bytes.
 fn measure(name: &str, body: Vec<u8>, max: usize, bound: usize) -> Result<usize, DecodeError> {
+    let len = body.len();
     let before = status("VmRSS:");
     reset_peak();
-    let r = refresh(&body, max);
+    // The body moves into the refresh, as the download does.
+    let r = refresh(body, max);
     let peak = status("VmHWM:");
     if let (Some(before), Some(peak)) = (before, peak) {
         let used = peak.saturating_sub(before);
         eprintln!(
             "{name}: limit {} MiB, body {} B, peak {} MiB above it ({:.2}× the limit), {r:?}",
             max / MIB,
-            body.len(),
+            len,
             used / MIB,
             used as f64 / max as f64
         );
@@ -138,10 +140,10 @@ fn latin(max: usize) -> Vec<u8> {
     line.repeat(max / line.len())
 }
 
-/// Decoding a body is held to a little over twice the limit: the
-/// expanded body, and its text where that needs a copy.
+/// Decoding a body is held to the limit: the expanded body, which is the
+/// text, with no copy (the plain body is the text itself).
 fn decode_bound(max: usize) -> usize {
-    max * 21 / 10 + 8 * MIB
+    max + 8 * MIB
 }
 
 #[test]

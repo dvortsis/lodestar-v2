@@ -971,6 +971,9 @@ impl Tokenizer {
         self.emit(&word, out);
         self.word = word;
         self.word.clear();
+        if self.word.capacity() > MAX_PLANNED_BYTES * 4 {
+            self.word = String::new();
+        }
     }
 
     /// [`Tokenizer::end_word`] for `word`, lowercase or ASCII in any case.
@@ -1028,16 +1031,17 @@ impl Tokenizer {
                 return;
             }
             let plan = &mut self.long;
-            // A plan this long isn't kept from word to word.
-            if plan.tokens.capacity() > MAX_PLANNED_BYTES * 4 {
-                plan.tokens = Vec::new();
-            }
             plan.word.clear();
             plan.word.push_str(word);
             plan.word.make_ascii_lowercase();
             make_plan(plan, &mut self.plain, &mut self.swapped);
             self.work += plan.tokens.len() as u64 * cost::PLANNED_TOKEN;
-            plan
+            // `Tokenizer::over`, on the fields: the plan is borrowed.
+            if self.limit != 0 && self.work > self.limit {
+                self.release_long();
+                return;
+            }
+            &mut self.long
         };
         if metered {
             self.cold += cost::PLAN
@@ -1045,6 +1049,9 @@ impl Tokenizer {
                 + plan.tokens.len() as u64 * cost::PLANNED_TOKEN;
         }
         if plan.empty {
+            if word.len() > MAX_PLANNED_BYTES {
+                self.release_long();
+            }
             return;
         }
         let first = self.pos;
@@ -1082,6 +1089,23 @@ impl Tokenizer {
                 self.spelled.push(c);
             }
             None => self.flush_spelled(out),
+        }
+        if word.len() > MAX_PLANNED_BYTES {
+            self.release_long();
+        }
+    }
+
+    /// Lets go of a long word's buffers once it's read, so a thread
+    /// doesn't keep them: its plan, and the scratch text it was planned in.
+    fn release_long(&mut self) {
+        const KEEP: usize = MAX_PLANNED_BYTES * 4;
+        if self.long.tokens.capacity() > KEEP {
+            self.long.tokens = Vec::new();
+        }
+        for s in [&mut self.long.word, &mut self.plain, &mut self.swapped] {
+            if s.capacity() > KEEP {
+                *s = String::new();
+            }
         }
     }
 
