@@ -382,7 +382,7 @@ async fn an_interface_route_binds_qbittorrent_first_and_holds_it_until_up() {
         RouteState::Down(DownReason::InterfaceDown),
     ] {
         let w = World::new(Some(RouteKind::Interface));
-        w.state.send_replace(first.clone());
+        w.state.send_replace(first);
         if let Some(p) = w.routes.0.lock().unwrap().as_mut() {
             p.interface = Some(InterfaceName::parse("wg0").unwrap());
         }

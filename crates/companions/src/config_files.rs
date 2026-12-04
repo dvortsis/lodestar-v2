@@ -431,7 +431,7 @@ fn qt_set(
                 None => appended.push((sec, lines)),
             }
         }
-        at.sort_by(|a, b| b.0.cmp(&a.0));
+        at.sort_by_key(|b| std::cmp::Reverse(b.0));
         for (pos, lines) in at {
             out.splice(pos..pos, lines);
         }
