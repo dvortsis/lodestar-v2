@@ -753,15 +753,42 @@ fn a_reference_withdrawn_later_leaves_no_sorted_search_listing_clones() {
                 assert_eq!(store.delete_torrents(&[bytes]).unwrap().len(), 1);
                 catch_up(&index, &mut store);
             }
-            _ => rewrite(&dir, &mut store, id, how == "hidden"),
+            _ => rewrite(&dir, &mut store, id, how),
         }
         index.refresh().unwrap();
         assert_eq!(agree_under_every_sort(&index, &q), 0, "{how}: after");
     }
 }
 
-/// Re-indexes torrent `id` in a new segment, hidden or else unverified.
-fn rewrite(dir: &Path, store: &mut Store, id: u64, hidden: bool) {
+/// Forward: a reference indexed while withheld (hidden or unverified)
+/// and then released or promoted reaches the clones every sorted search
+/// cached as unmatched.
+#[test]
+fn a_reference_released_later_reaches_every_sorted_search() {
+    for how in ["hidden", "unverified"] {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = index_dir(tmp.path());
+        let (mut store, _) = store(tmp.path());
+        let index = complete_index(tmp.path(), &mut store);
+        let reference = add_reference(&mut store);
+        catch_up(&index, &mut store);
+        let id = index
+            .find_hash(&reference.parse().unwrap())
+            .unwrap()
+            .unwrap();
+        rewrite(&dir, &mut store, id, how);
+        index.refresh().unwrap();
+        let q = format!("sig:{reference}");
+        assert_eq!(agree_under_every_sort(&index, &q), 0, "{how}: withheld");
+        rewrite(&dir, &mut store, id, "shown");
+        index.refresh().unwrap();
+        assert_eq!(agree_under_every_sort(&index, &q), 10, "{how}: released");
+    }
+}
+
+/// Re-indexes torrent `id` in a new segment, `as_` "hidden",
+/// "unverified" or else as stored (shown and verified).
+fn rewrite(dir: &Path, store: &mut Store, id: u64, as_: &str) {
     let raw = tantivy::Index::open_in_dir(dir).unwrap();
     raw.tokenizers()
         .register(NAME_TOKENIZER, NameTokenizer::default());
@@ -773,10 +800,10 @@ fn rewrite(dir: &Path, store: &mut Store, id: u64, hidden: bool) {
     let row = store.torrent(id as i64).unwrap().unwrap();
     let tree = store.files(id as i64).unwrap().unwrap();
     let mut doc = lodestar_search::TorrentDoc::new(&row, &tree);
-    if hidden {
-        doc.flags |= flags::HIDDEN;
-    } else {
-        doc.provenance.verified = lodestar_search::query::Verified::No;
+    match as_ {
+        "hidden" => doc.flags |= flags::HIDDEN,
+        "unverified" => doc.provenance.verified = lodestar_search::query::Verified::No,
+        _ => {}
     }
     let (_, f) = lodestar_search::schema::build();
     let mut w = raw.writer::<TantivyDocument>(HEAP).unwrap();

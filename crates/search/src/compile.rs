@@ -1264,7 +1264,11 @@ impl SamePayload {
     /// call on the same segments and deletions reads the first answer.
     pub(crate) fn resolved(&self, searcher: &Searcher) -> tantivy::Result<Option<u64>> {
         let at = snapshot(searcher);
-        let mut memo = self.memo.lock().expect("sig memo lock");
+        // Only a cache: a panic in another search leaves it usable.
+        let mut memo = self
+            .memo
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some((seen, sig)) = memo.as_ref()
             && *seen == at
         {

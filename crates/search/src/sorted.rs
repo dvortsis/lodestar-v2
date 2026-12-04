@@ -529,7 +529,9 @@ mod payload_ref_tests {
 
     /// The key and the weight of one search read one resolution (the
     /// runner's condition on SEARCH-02): a cached search resolves once,
-    /// a new snapshot once more.
+    /// a new snapshot once more. "Once" holds on one thread; concurrent
+    /// searches on other snapshots sharing a `Compiled` may resolve again,
+    /// to the same answer for the same snapshot.
     #[test]
     fn a_reference_resolves_once_per_snapshot() {
         let index = SearchIndex::in_memory().unwrap();
@@ -546,5 +548,32 @@ mod payload_ref_tests {
         // A relevance search on the same snapshot reads the same answer.
         assert_eq!(index.search(&q, 100).unwrap().total, 7);
         assert_eq!(q.refs[0].resolves(), 2);
+    }
+
+    /// Every `sig:<info hash>` the compiled query holds is one of its
+    /// refs, wherever it sits, and each distinct one adds a key part: a
+    /// clause outside them would have no key part (SEARCH-02 again).
+    #[test]
+    fn every_reference_in_the_tree_is_a_ref() {
+        let index = SearchIndex::in_memory().unwrap();
+        append(&index, 1..4, true);
+        let s = index.searcher();
+        let h1: String = REFERENCE.iter().map(|b| format!("{b:02x}")).collect();
+        let h2 = "cd".repeat(20);
+        for (q, refs) in [
+            (format!("sig:{h1}"), 1),
+            (format!("sig:{h1} | sig:{h2}"), 2),
+            (format!("-sig:{h1}"), 1),
+            (format!("sig:{h1} sig:{h1}"), 1),
+            (format!("x | (y -sig:{h2})"), 1),
+            (format!("sig:{h1} | (x sig:{h2})"), 2),
+        ] {
+            let c = index.query(&parse(&q).unwrap(), 0);
+            assert_eq!(c.refs.len(), refs, "{q}");
+            let key = cache_key(&c, by_size(), &s).unwrap();
+            assert_eq!(key.matches("@sig").count(), refs, "{q}: {key}");
+            // Runs without the compile-time check (`compile_opt`) firing.
+            search(&s, index.segment_cache(), &c, by_size(), 0..10, PIECE_DOCS).unwrap();
+        }
     }
 }
