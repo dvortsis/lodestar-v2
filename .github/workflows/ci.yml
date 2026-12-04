@@ -111,7 +111,7 @@ jobs:
       # The workspace's unsafe-code policy: every crate's lints, fuzz/'s, and
       # each reviewed site with its SAFETY comment
       # (docs/decisions/2026-11-30-X-sec-S8-42.md). It runs before anything
-      # is built, and writes a marker (the target directory, and the sha256
+      # is built, and writes a marker (the target and build directories, and the sha256
       # of each file it scanned) that dates the build for the after-build
       # check. unsafe-policy-guard.yml runs main's copy of the check on the
       # pull request's files.

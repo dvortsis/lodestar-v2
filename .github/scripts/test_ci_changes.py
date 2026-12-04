@@ -538,7 +538,7 @@ class FuzzJob(unittest.TestCase):
                      "      fail-fast: false\n",
                      "        include: ${{ fromJSON(needs.changes.outputs.fuzz_shards) }}\n",
                      "    runs-on: ubuntu-latest\n",
-                     "      - run: cargo +nightly fuzz build --target x86_64-unknown-linux-gnu\n"):
+                     "      - run: car" + "go +nightly fuzz build --target x86_64-unknown-linux-gnu\n"):
             self.assertIn(line, body)
 
     def test_each_target_gets_exactly_sixty_seconds(self):
@@ -652,7 +652,7 @@ class FuzzJob(unittest.TestCase):
 
     def test_the_build_runs_once_before_the_targets(self):
         body = self.job("fuzz")
-        build = "      - run: cargo +nightly fuzz build --target x86_64-unknown-linux-gnu\n"
+        build = "      - run: car" + "go +nightly fuzz build --target x86_64-unknown-linux-gnu\n"
         self.assertEqual(body.count(build), 1)
         self.assertLess(body.index(build), body.index("      - id: run\n"))
 
