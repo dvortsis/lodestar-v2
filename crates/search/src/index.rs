@@ -1323,9 +1323,10 @@ impl SearchIndex {
             files,
             pending: 0,
             sources: SourceNames::default(),
-            // The first pass waits a whole interval after the writer opens,
-            // so a start doesn't begin with rewrites.
+            // The first pass waits `FIRST_PURGE_AFTER`, so a start doesn't
+            // begin with rewrites.
             last_purge: std::time::Instant::now(),
+            purged: false,
         })
     }
 
@@ -2331,10 +2332,10 @@ struct Side {
     reindex_seq: i64,
     /// Its tracked fields' population, committed with the watermarks.
     population: PopState,
-    /// Committed segments queued for the purge pass: those holding a
-    /// removed torrent's documents, and, from a start, every one holding
-    /// deleted documents.
-    purge: std::collections::BTreeSet<tantivy::index::SegmentId>,
+    /// Committed segments queued for the purge pass, by how each came to be
+    /// queued: those holding a removed torrent's documents, and, from a
+    /// start, every one holding deleted documents.
+    purge: std::collections::BTreeMap<tantivy::index::SegmentId, Queued>,
     /// The committed segments live at the last purge pass (or the writer's
     /// opening): a segment that appeared since may hold a queued one's
     /// documents, merged into it.
@@ -2364,7 +2365,7 @@ impl Side {
         let purge = metas
             .iter()
             .filter(|m| m.num_deleted_docs() > 0)
-            .map(|m| m.id())
+            .map(|m| (m.id(), Queued::Removal))
             .collect();
         let seen = metas.iter().map(|m| m.id()).collect();
         Ok(Side {
@@ -2387,7 +2388,8 @@ impl Side {
         let found = searcher.search(&q, &tantivy::collector::DocSetCollector)?;
         for d in found {
             let id = searcher.segment_reader(d.segment_ord).segment_id();
-            self.purge.insert(id);
+            // A removal since the pass asked for its rewrite counts again.
+            self.purge.insert(id, Queued::Removal);
         }
         Ok(())
     }
@@ -2406,24 +2408,29 @@ impl Side {
     fn purge_deleted(&mut self, budget: usize) -> Option<usize> {
         let metas = self.writer.index().searchable_segment_metas().ok()?;
         let live: std::collections::BTreeMap<_, _> = metas.iter().map(|m| (m.id(), m)).collect();
-        // A queued segment that's gone was merged, by the policy or by an
-        // earlier pass, and a removal's delete may have been carried into
-        // what replaced it (one committed while the merge ran): every
-        // segment new since the last pass that holds deleted documents is
-        // queued in its place.
-        if self.purge.iter().any(|id| !live.contains_key(id)) {
+        // A segment queued for a removal that's gone, and that no pass
+        // asked to rewrite, was merged by the policy, which may have carried
+        // the removal's delete into what replaced it (one committed while
+        // the merge ran): every segment new since the last pass that holds
+        // deleted documents is queued in its place. Those, and a segment a
+        // pass asked for, going in turn trigger nothing more.
+        let lost = self
+            .purge
+            .iter()
+            .any(|(id, q)| *q == Queued::Removal && !live.contains_key(id));
+        if lost {
             for m in &metas {
                 if !self.seen.contains(&m.id()) && m.num_deleted_docs() > 0 {
-                    self.purge.insert(m.id());
+                    self.purge.entry(m.id()).or_insert(Queued::Derived);
                 }
             }
         }
         self.seen = live.keys().copied().collect();
         self.purge
-            .retain(|id| live.get(id).is_some_and(|m| m.num_deleted_docs() > 0));
+            .retain(|id, _| live.get(id).is_some_and(|m| m.num_deleted_docs() > 0));
         let mut due: Vec<&tantivy::SegmentMeta> = self
             .purge
-            .iter()
+            .keys()
             .filter_map(|id| live.get(id).copied())
             .filter(|m| {
                 // Of `max_doc`, where the policy divides by the live
@@ -2446,6 +2453,7 @@ impl Side {
             // The merge runs in the background whether or not its result
             // is awaited.
             drop(self.writer.merge(&[m.id()]));
+            self.purge.insert(m.id(), Queued::Asked);
             asked += 1;
         }
         Some(asked)
@@ -2463,6 +2471,18 @@ impl Side {
         reader.reload()?;
         Ok(())
     }
+}
+
+/// How a segment came to be in the purge queue.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Queued {
+    /// It holds a removed torrent's documents, or held deleted documents
+    /// when the writer opened.
+    Removal,
+    /// It appeared while a removal's segment was merged away.
+    Derived,
+    /// A pass asked for its rewrite.
+    Asked,
 }
 
 /// What one [`Indexer::catch_up_counted`] step did.
@@ -2492,7 +2512,13 @@ pub struct Indexer {
     sources: SourceNames,
     /// When the last purge pass ran, or the writer opened.
     last_purge: std::time::Instant,
+    /// A purge pass has run since the writer opened.
+    purged: bool,
 }
+
+/// The first purge pass waits this long after the writer opens (or the
+/// interval, if that's shorter); later ones wait the interval.
+pub const FIRST_PURGE_AFTER: std::time::Duration = std::time::Duration::from_secs(300);
 
 /// The documents one purge pass asks to rewrite at most, across the
 /// segments it takes ([`Indexer::purge_deleted_if_due`]); a single larger
@@ -2548,16 +2574,8 @@ impl Indexer {
         }
         let mut counted = self.catch_up_new(store, limit)?;
         let after = self.torrents.reindex_seq.min(self.files.reindex_seq);
-        // The removals' lookups read the segments as committed now: a
-        // merge that ended since the last commit has replaced the ones the
-        // reader last saw.
-        let mut reloaded = false;
         for (seq, id) in store.reindex_after(after, limit)? {
             let t = load(store, id)?;
-            if t.is_none() && !std::mem::replace(&mut reloaded, true) {
-                self.index.reader.reload()?;
-                self.index.files.reader.reload()?;
-            }
             let fields = &self.index.fields;
             let torrents = &mut self.torrents;
             // Ids past a watermark get their current data when reached.
@@ -2777,7 +2795,8 @@ impl Indexer {
     }
 
     /// Runs the purge pass once `every` has passed since the last one, or
-    /// since the writer opened: the segments holding a removed torrent's
+    /// [`FIRST_PURGE_AFTER`] (at most `every`) since the writer opened for
+    /// the first: the segments holding a removed torrent's
     /// documents (no longer stored), and, from a start, every segment
     /// holding deleted documents, are rewritten without them in the
     /// background, up to [`PURGE_DOCS`] documents a pass on each side.
@@ -2787,13 +2806,18 @@ impl Indexer {
     /// asks for nothing and tries again at the next call.
     pub fn purge_deleted_if_due(&mut self, every: std::time::Duration) -> usize {
         let now = std::time::Instant::now();
-        if now.duration_since(self.last_purge) < every {
+        let wait = if self.purged {
+            every
+        } else {
+            every.min(FIRST_PURGE_AFTER)
+        };
+        if now.duration_since(self.last_purge) < wait {
             return 0;
         }
         let Some(asked) = self.purge_now(PURGE_DOCS) else {
             return 0;
         };
-        self.last_purge = now;
+        (self.last_purge, self.purged) = (now, true);
         asked
     }
 
@@ -3484,6 +3508,54 @@ mod population_tests {
         assert_eq!(deleted_on_disk(&dir).1, 0);
     }
 
+    /// Waits, up to 20 s, until no segment a pass asked to rewrite is
+    /// still live on either side.
+    fn settle(w: &Indexer) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        loop {
+            let pending = [&w.torrents, &w.files].iter().any(|side| {
+                let live = side.writer.index().searchable_segment_ids().unwrap();
+                side.purge
+                    .iter()
+                    .any(|(id, q)| *q == Queued::Asked && live.contains(id))
+            });
+            if !pending {
+                return;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "rewrites still running after 20 s"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+
+    /// After one removal, passes stop: a rewrite the pass asked for, and
+    /// the updates that follow it, queue nothing more.
+    #[test]
+    fn passes_stop_after_a_removal_while_updates_go_on() {
+        let (_tmp, dir, _index, mut store, mut w) = two_segments();
+        remove_and_change(&mut store, &mut w, 3, 15);
+        assert_eq!(w.purge_now(PURGE_DOCS), Some(2));
+        settle(&w);
+        for round in 0..5 {
+            // An update to a torrent in the rewritten segment, and one in
+            // the other.
+            for id in [5 + round, 12 + round] {
+                store
+                    .connection()
+                    .execute("INSERT INTO reindex_log (torrent_id) VALUES (?1)", [id])
+                    .unwrap();
+            }
+            while w.catch_up(&mut store, 100).unwrap() > 0 {}
+            w.commit().unwrap();
+            assert_eq!(w.purge_now(PURGE_DOCS), Some(0), "round {round}");
+            assert_eq!(w.purge_queued(), [0, 0], "round {round}");
+        }
+        w.finish().unwrap();
+        assert!(deleted_on_disk(&dir).0 > 0);
+    }
+
     /// When a queued segment is gone (merged while a removal's delete was
     /// committed), every segment new since the last pass that holds
     /// deleted documents is queued in its place.
@@ -3502,9 +3574,10 @@ mod population_tests {
         w.commit().unwrap();
         // As if a merge had replaced the queued segment by the new one.
         w.torrents.purge.clear();
-        w.torrents
-            .purge
-            .insert(tantivy::index::SegmentId::generate_random());
+        w.torrents.purge.insert(
+            tantivy::index::SegmentId::generate_random(),
+            Queued::Removal,
+        );
         assert!(w.purge_now(PURGE_DOCS).unwrap() >= 1);
         w.finish().unwrap();
         assert_eq!(deleted_on_disk(&dir).1, 0);

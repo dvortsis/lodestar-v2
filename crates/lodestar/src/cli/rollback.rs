@@ -10,8 +10,8 @@
 //! 4. copy the current store to `lodestar.before-rollback-<time>.db`;
 //! 5. move the search index aside (`index.before-rollback-<time>`): its
 //!    documents and watermarks follow the current store, and ids reused
-//!    after the restore would show other torrents' data. The next start's
-//!    index clean-up deletes that folder;
+//!    after the restore would show other torrents' data. Opening the
+//!    index at the next start deletes that folder;
 //! 6. copy the snapshot beside the store, apply the store's deletion
 //!    journal and holds to the copy (BB-1: a rollback never brings back a
 //!    deleted torrent), carry those holds into it (so it goes on refusing
