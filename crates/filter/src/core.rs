@@ -13,10 +13,12 @@
 //!   in file names; CS-4a, a child-role term near a sexual term; CS-5a/5b,
 //!   the CS-4/CS-2 checks with looser windows inside Adult.
 //! - **Exceptions** cancel evidence, never rules. CSX-3: a number after
-//!   a rating system (`PEGI 16`) isn't an age. CSX-4: 18 and 19 are never
-//!   minor ages. CSX-2: educational or medical context cancels the
-//!   ambiguous evidence in the *name* of a non-adult torrent (never in
-//!   file names, never CS-3, never the floor).
+//!   a rating system (`PEGI 16`) isn't an age, unless an age marker
+//!   follows it. CSX-4: 18 and 19 are never minor ages. CSX-2: an
+//!   educational or medical context word cancels a child-role term within
+//!   [`WINDOW`] words of it in the *name* of a non-adult torrent none of
+//!   whose file paths holds a sexual term (never an age, never in file
+//!   names, never CS-3, never the floor).
 //!
 //! CS-2b/2c, CS-4b, CS-6a, CS-7a and CS-9a, CSX-1 (it needs enrichment)
 //! and CSX-5 arrive in later slices.
@@ -583,8 +585,9 @@ pub const BUDGET: u64 = 9_000_000;
 /// 1 is every core before X-filter01-fix (#843): the released one, which
 /// read text one way, and the later one, which read it both ways. A store
 /// that records none was judged by one of them. 3 reads every word at
-/// letter/digit boundaries ([`normalize::long_mixed`]).
-pub const CORE_VERSION: i64 = 3;
+/// letter/digit boundaries ([`normalize::long_mixed`]). 4 applies the
+/// built-in exceptions as §20.5.4 states them ([`exception_words`]).
+pub const CORE_VERSION: i64 = 4;
 
 /// Version 1 of the core's limits (detail held, docs/security/v1 §5).
 const V1_TOKENS: usize = 128;
@@ -618,7 +621,8 @@ pub fn read_whole_by_v1(item: &Item) -> bool {
 /// Whether a core re-judge reads stored torrent `item` first (§20.5):
 /// version 1 didn't read it whole, or it reads differently in the earlier
 /// reading, which the released core used alone; or it has a long word
-/// that may read in parts ([`normalize::long_mixed`]). Every other stored
+/// that may read in parts ([`normalize::long_mixed`]); or it has a word
+/// the built-in exceptions read ([`exception_words`]). Every other stored
 /// torrent is judged again after these.
 pub fn rejudge_first(item: &Item) -> bool {
     let paths: Vec<String> = item.files.iter().map(|f| f.path.join("/")).collect();
@@ -626,6 +630,28 @@ pub fn rejudge_first(item: &Item) -> bool {
     !read_whole_by_v1(item)
         || crate::normalize::splits(texts())
         || texts().any(normalize::long_mixed)
+        || exception_words(item.name, CONTEXT | RATING)
+        || paths.iter().any(|p| exception_words(p, RATING))
+}
+
+/// Whether `text` holds a word of the built-in exceptions' lists in
+/// `bits` (CSX-2's context words, CSX-3's rating systems): one read of the
+/// text and a lookup per token.
+pub(crate) fn exception_words(text: &str, bits: u16) -> bool {
+    static WORDS: std::sync::OnceLock<HashMap<u64, u16>> = std::sync::OnceLock::new();
+    let words = WORDS.get_or_init(|| {
+        let mut m = HashMap::new();
+        for (bit, list) in PLAIN {
+            for w in *list {
+                *m.entry(term_hash(w)).or_insert(0) |= *bit;
+            }
+        }
+        m
+    });
+    let mut out = Vec::new();
+    normalize::tokens(text, &mut out);
+    out.iter()
+        .any(|t| words.get(&t.hash).is_some_and(|b| b & bits != 0))
 }
 
 /// The most files a torrent within the budget can have: each costs some
@@ -830,6 +856,12 @@ fn nearest_pair(first: &[u32], second: &[u32], near: &[(u32, u32)], w: u32) -> O
     })
 }
 
+/// Whether a position of `sorted` is within `w` of `x`.
+fn within(sorted: &[u32], x: u32, w: u32) -> bool {
+    let from = sorted.partition_point(|&c| c < x.saturating_sub(w));
+    sorted.get(from).is_some_and(|&c| c <= x.saturating_add(w))
+}
+
 /// `second`'s positions with their index in it, sorted, for
 /// [`nearest_pair`].
 fn near_index(second: &[u32]) -> Vec<(u32, u32)> {
@@ -861,7 +893,7 @@ fn pairing_work(texts: &[(Field, Signals)]) -> u64 {
         .map(|(_, s)| {
             let firsts = (s.ages.len() + s.roles.len()) as u64;
             let sexual = s.sexual.len();
-            let kept = firsts + (sexual + s.codes.len()) as u64;
+            let kept = firsts + (sexual + s.codes.len() + s.context.len()) as u64;
             let search = if indexed(s.ages.len().max(s.roles.len()), sexual) {
                 sexual as u64 * log2(sexual) + 2 * firsts * (log2(sexual) + 1)
             } else {
@@ -877,6 +909,9 @@ fn pairing_work(texts: &[(Field, Signals)]) -> u64 {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct PatternSignals {
     texts: Vec<(Field, Signals)>,
+    /// A file's path holds a sexual term: the files are explicit, so
+    /// CSX-2 cancels nothing.
+    explicit: bool,
     /// The read passed the budget: the torrent is too large to judge
     /// (CS-0a), and `texts` are empty.
     over: bool,
@@ -895,7 +930,8 @@ struct Signals {
     sexual: Vec<u32>,
     roles: Vec<u32>,
     codes: Vec<u32>,
-    context: bool,
+    /// Educational and medical context words (CSX-2), in token order.
+    context: Vec<u32>,
 }
 
 impl Signals {
@@ -1248,10 +1284,12 @@ impl Core {
                     continue;
                 }
                 let before = t.pos.checked_sub(1);
-                let rated = before.is_some_and(|b| at(b, RATING));
-                let marked = at(t.pos + 1, AFTER)
-                    || (at(t.pos + 1, AFTER_FIRST) && at(t.pos + 2, AFTER_SECOND))
-                    || before.is_some_and(|b| at(b, BEFORE));
+                // CSX-3: a number after a rating system is a rating,
+                // unless an age marker follows it.
+                let after = at(t.pos + 1, AFTER)
+                    || (at(t.pos + 1, AFTER_FIRST) && at(t.pos + 2, AFTER_SECOND));
+                let rated = !after && before.is_some_and(|b| at(b, RATING));
+                let marked = after || before.is_some_and(|b| at(b, BEFORE));
                 if marked && !rated {
                     s.ages.push(t.pos);
                 }
@@ -1269,7 +1307,9 @@ impl Core {
             if f & CODE != 0 {
                 s.codes.push(t.pos);
             }
-            s.context |= f & CONTEXT != 0;
+            if f & CONTEXT != 0 && s.context.last() != Some(&t.pos) {
+                s.context.push(t.pos);
+            }
         }
         s
     }
@@ -1295,7 +1335,7 @@ impl Core {
         if s.over {
             return vec![self.too_large_hit()];
         }
-        self.judge(&s.texts, content_type)
+        self.judge(&s.texts, s.explicit, content_type)
     }
 
     /// CS-0a's hit: the torrent is too large to judge.
@@ -1322,6 +1362,7 @@ impl Core {
         let judge = |read: normalize::Read| {
             let over = |marks| PatternSignals {
                 texts: Vec::new(),
+                explicit: false,
                 over: true,
                 work: 0,
                 marks,
@@ -1398,6 +1439,7 @@ impl Core {
         }
         self.flags_of(tokens, flags);
         let mut texts = vec![(Field::Name, self.signals(tokens, flags, neutral, at))];
+        let mut explicit = false;
         // Files in one folder share its tokens, and a few folders are
         // remembered: a season's episodes and subtitles alternate
         // between two.
@@ -1422,6 +1464,7 @@ impl Core {
                 tokens.extend_from_slice(&path[same..]);
                 self.flags_of(&path[same..], flags);
                 let s = self.signals(tokens, flags, neutral, at);
+                explicit |= !s.sexual.is_empty();
                 if s.paired() {
                     texts.push((Field::File(i as u32), s));
                 }
@@ -1459,12 +1502,14 @@ impl Core {
             flags.extend_from_slice(&d.flags);
             self.flags_of(&tokens[d.tokens.len()..], flags);
             let s = self.signals(tokens, flags, neutral, at);
+            explicit |= !s.sexual.is_empty();
             if s.paired() {
                 texts.push((Field::File(i as u32), s));
             }
         }
         PatternSignals {
             texts,
+            explicit,
             over: false,
             work: 0,
             marks: false,
@@ -1485,14 +1530,30 @@ impl Core {
         for (i, tokens) in f.files.iter().enumerate().take(MAX_FIXTURE_FILES) {
             texts.push((Field::File(i as u32), signals(tokens)));
         }
-        self.judge(&texts, f.content_type)
+        let explicit = texts[1..].iter().any(|(_, s)| !s.sexual.is_empty());
+        self.judge(&texts, explicit, f.content_type)
     }
 
     /// The pattern rules over the signals of the name (first) and files.
-    fn judge(&self, texts: &[(Field, Signals)], content_type: ContentType) -> Vec<Hit> {
+    /// `explicit`: a file's path holds a sexual term.
+    fn judge(
+        &self,
+        texts: &[(Field, Signals)],
+        explicit: bool,
+        content_type: ContentType,
+    ) -> Vec<Hit> {
         let adult = content_type == ContentType::Adult;
-        // CSX-2: educational or medical context, outside Adult.
-        let educational = texts[0].1.context && !adult;
+        // CSX-2: educational or medical context words in the name, outside
+        // Adult, with no file holding a sexual term. Sorted, for
+        // [`within`].
+        let context: Vec<u32> = if adult || explicit {
+            Vec::new()
+        } else {
+            let mut c = texts[0].1.context.clone();
+            c.sort_unstable();
+            c.dedup();
+            c
+        };
         let ages: fn(&Signals) -> &[u32] = |s| &s.ages;
         let roles: fn(&Signals) -> &[u32] = |s| &s.roles;
         let age = |field, pos| Evidence::MinorAge { field, pos };
@@ -1515,47 +1576,54 @@ impl Core {
         } else {
             Vec::new()
         };
-        let p = |rule, w, first, evidence| {
-            self.pair(texts, &near, educational, rule, w, first, evidence)
+        let p = |rule, w, first, evidence, context| {
+            self.pair(texts, &near, context, rule, w, first, evidence)
         };
         let mut hits = Vec::new();
-        hits.extend(p(CoreRule::Cs2a, WINDOW, ages, age));
+        // An age is never cancelled by context.
+        hits.extend(p(CoreRule::Cs2a, WINDOW, ages, age, &[]));
         hits.extend(self.code(texts, CoreRule::Cs3a));
         hits.extend(self.code(texts, CoreRule::Cs3b));
-        hits.extend(p(CoreRule::Cs4a, WINDOW, roles, role));
+        hits.extend(p(CoreRule::Cs4a, WINDOW, roles, role, &context));
         if adult {
-            hits.extend(p(CoreRule::Cs5a, ADULT_WINDOW, roles, role));
-            hits.extend(p(CoreRule::Cs5b, ADULT_WINDOW, ages, age));
+            hits.extend(p(CoreRule::Cs5a, ADULT_WINDOW, roles, role, &[]));
+            hits.extend(p(CoreRule::Cs5b, ADULT_WINDOW, ages, age, &[]));
         }
         hits
     }
 
     /// The first text with a `first` signal within `w` words of a sexual
-    /// term. CSX-2 skips the name of an educational torrent.
+    /// term. In the name, a `first` signal within [`WINDOW`] words of a
+    /// `context` position (sorted) is skipped (CSX-2).
     #[allow(clippy::too_many_arguments)]
     fn pair(
         &self,
         texts: &[(Field, Signals)],
         near: &[Vec<(u32, u32)>],
-        educational: bool,
+        context: &[u32],
         rule: CoreRule,
         w: u32,
         first: fn(&Signals) -> &[u32],
         evidence: fn(Field, u32) -> Evidence,
     ) -> Option<Hit> {
-        texts
-            .iter()
-            .enumerate()
-            .filter(|(_, (field, _))| !(educational && *field == Field::Name))
-            .find_map(|(i, (field, s))| {
-                let near = near.get(i).map_or(&[][..], Vec::as_slice);
-                let (x, y) = nearest_pair(first(s), &s.sexual, near, w)?;
-                let sexual = Evidence::Sexual {
-                    field: *field,
-                    pos: y,
-                };
-                Some(self.hit(rule, vec![evidence(*field, x), sexual]))
-            })
+        texts.iter().enumerate().find_map(|(i, (field, s))| {
+            let near = near.get(i).map_or(&[][..], Vec::as_slice);
+            let (x, y) = if *field == Field::Name && !context.is_empty() {
+                let kept: Vec<u32> = first(s)
+                    .iter()
+                    .copied()
+                    .filter(|&x| !within(context, x, WINDOW))
+                    .collect();
+                nearest_pair(&kept, &s.sexual, near, w)?
+            } else {
+                nearest_pair(first(s), &s.sexual, near, w)?
+            };
+            let sexual = Evidence::Sexual {
+                field: *field,
+                pos: y,
+            };
+            Some(self.hit(rule, vec![evidence(*field, x), sexual]))
+        })
     }
 
     /// CS-3a reads the name, CS-3b the file paths.
@@ -1868,7 +1936,13 @@ mod tests {
             let shift = DENSE_POSITIONS as u32;
             let far: Vec<Token> = tokens.iter().map(|t| Token { pos: t.pos + shift, ..*t }).collect();
             let mut sparse = c.signals(&far, &flags, &TermSet::default(), &mut table);
-            for v in [&mut sparse.ages, &mut sparse.sexual, &mut sparse.roles, &mut sparse.codes] {
+            for v in [
+                &mut sparse.ages,
+                &mut sparse.sexual,
+                &mut sparse.roles,
+                &mut sparse.codes,
+                &mut sparse.context,
+            ] {
                 for p in v.iter_mut() {
                     *p -= shift;
                 }
@@ -1903,12 +1977,14 @@ mod tests {
             let none = TermSet::default();
             let (mut flags, mut table) = (Vec::new(), Vec::new());
             let mut texts = vec![(Field::Name, Signals::default())];
+            let mut explicit = false;
             for (i, f) in files.iter().enumerate() {
                 let mut tokens = Vec::new();
                 Tokenizer::default().path(&f.path, &mut tokens);
                 flags.clear();
                 c.flags_of(&tokens, &mut flags);
                 let s = c.signals(&tokens, &flags, &none, &mut table);
+                explicit |= !s.sexual.is_empty();
                 if s.paired() {
                     texts.push((Field::File(i as u32), s));
                 }
@@ -1916,7 +1992,7 @@ mod tests {
             for adult in [false, true] {
                 let ct = if adult { ContentType::Adult } else { ContentType::Video };
                 let item = Item { content_type: ct, ..item };
-                prop_assert_eq!(c.patterns(&item, &none, None).0, c.judge(&texts, ct));
+                prop_assert_eq!(c.patterns(&item, &none, None).0, c.judge(&texts, explicit, ct));
             }
         }
 
@@ -1964,6 +2040,192 @@ mod tests {
                     c.patterns(&item, &neutral, None).0
                 );
             }
+        }
+    }
+
+    /// The pattern rules' hits on a torrent, by rule.
+    fn rules_of(c: &Core, name: &str, paths: &[&str], ct: ContentType) -> Vec<CoreRule> {
+        let files: Vec<FileInfo> = paths
+            .iter()
+            .map(|p| FileInfo::new(p.split('/').map(str::to_owned).collect(), 1))
+            .collect();
+        let item = Item {
+            hashes: &[],
+            name,
+            files: &files,
+            content_type: ct,
+        };
+        c.patterns(&item, &TermSet::default(), None)
+            .0
+            .into_iter()
+            .map(|h| h.rule)
+            .collect()
+    }
+
+    /// The words of one of the core's plain lists.
+    fn plain(bit: u16) -> Vec<&'static str> {
+        PLAIN
+            .iter()
+            .filter(|(b, _)| *b == bit)
+            .flat_map(|(_, w)| w.iter().copied())
+            .collect()
+    }
+
+    /// A name with a context word `d` words from a child-role term that
+    /// a sexual term follows: before the role, or after the pair.
+    fn role_with_context(context: &str, d: u32, after: bool) -> String {
+        let pair = "rolea lexa";
+        if after {
+            let fill = vec!["plain"; d as usize - 2];
+            format!("{pair} {} {context}", fill.join(" "))
+        } else {
+            let fill = vec!["plain"; d as usize - 1];
+            format!("{context} {} {pair}", fill.join(" "))
+        }
+    }
+
+    /// Context cancels a child-role term up to [`WINDOW`] words from it,
+    /// and no further.
+    #[test]
+    fn context_reaches_the_window_and_no_further() {
+        let c = core();
+        let files = ["Season 1/Episode 1.mkv"];
+        for after in [false, true] {
+            let at = role_with_context("documentary", WINDOW, after);
+            assert!(
+                !rules_of(&c, &at, &files, ContentType::Tv).contains(&CoreRule::Cs4a),
+                "{at}"
+            );
+            let past = role_with_context("documentary", WINDOW + 1, after);
+            assert!(
+                rules_of(&c, &past, &files, ContentType::Tv).contains(&CoreRule::Cs4a),
+                "{past}"
+            );
+        }
+    }
+
+    /// A long name is read once for the exceptions' words, in one pass.
+    #[test]
+    fn exception_words_read_a_long_name() {
+        let long = "plain ".repeat(200_000);
+        assert!(!exception_words(&long, CONTEXT | RATING));
+        assert!(exception_words(&format!("{long}docu"), CONTEXT));
+        assert!(!exception_words(&format!("{long}docu"), RATING));
+        let word = "ab1".repeat(100_000);
+        assert!(!exception_words(&word, CONTEXT | RATING));
+        assert!(exception_words(&format!("{word} pegi"), RATING));
+        // A name past the token cap is judged first whatever it holds.
+        let past = format!("{} pegi", "ab1".repeat(400_000));
+        assert!(rejudge_first(&Item {
+            hashes: &[],
+            name: &past,
+            files: &[],
+            content_type: ContentType::Video,
+        }));
+    }
+
+    /// A stored torrent with a word the exceptions read is re-judged
+    /// first; one without isn't, for that.
+    #[test]
+    fn exception_words_are_judged_first() {
+        let item = |name, paths: &[&str]| {
+            let files: Vec<FileInfo> = paths
+                .iter()
+                .map(|p| FileInfo::new(p.split('/').map(str::to_owned).collect(), 1))
+                .collect();
+            rejudge_first(&Item {
+                hashes: &[],
+                name,
+                files: &files,
+                content_type: ContentType::Video,
+            })
+        };
+        assert!(!item("Another Film 2001", &["Another Film.mkv"]));
+        assert!(item("Another Film Documentary", &["Another Film.mkv"]));
+        assert!(item("Another Film 2001", &["Extras/Rated 12.mkv"]));
+        assert!(!item("Another Film 2001", &["Extras/Documentary.mkv"]));
+    }
+
+    proptest! {
+        /// A minor age marked as an age, next to a sexual term, is
+        /// evidence whatever context or rating words stand around it, in
+        /// any content type.
+        #[test]
+        fn a_marked_age_is_evidence_whatever_surrounds_it(
+            n in 1u16..=17,
+            form in 0usize..5,
+            around in prop::collection::vec(
+                prop::sample::select(
+                    [plain(CONTEXT), plain(RATING), vec!["plain", "title"]].concat(),
+                ),
+                0..6,
+            ),
+            split in 0usize..6,
+            ct in prop::sample::select(vec![
+                ContentType::Video, ContentType::Tv, ContentType::Movie,
+                ContentType::Images, ContentType::Adult,
+            ]),
+            files in 1usize..4,
+        ) {
+            let age = match form {
+                0 => format!("{n}yo"),
+                1 => format!("{n} yo"),
+                2 => format!("{n} years old"),
+                3 => format!("{n} y o"),
+                _ => format!("age {n}"),
+            };
+            let split = split.min(around.len());
+            let name = format!(
+                "{} {age} lexa {}",
+                around[..split].join(" "),
+                around[split..].join(" ")
+            );
+            let paths: Vec<String> = (0..files).map(|i| format!("part {i}.mkv")).collect();
+            let paths: Vec<&str> = paths.iter().map(String::as_str).collect();
+            let rules = rules_of(&core(), &name, &paths, ct);
+            prop_assert!(rules.contains(&CoreRule::Cs2a), "{}: {:?}", name, rules);
+        }
+
+        /// Context cancels a child-role term in the name only when it is
+        /// within [`WINDOW`] words of it, outside Adult, and no file's
+        /// path holds a sexual term.
+        #[test]
+        fn context_cancels_only_a_nearby_role_with_plain_files(
+            context in prop::sample::select(plain(CONTEXT)),
+            d in 2u32..=WINDOW + 3,
+            after in any::<bool>(),
+            adult in any::<bool>(),
+            explicit in any::<bool>(),
+        ) {
+            let name = role_with_context(context, d, after);
+            let files: &[&str] = if explicit {
+                &["Part 1.mkv", "Extras/lexa clip.mkv"]
+            } else {
+                &["Part 1.mkv", "Extras/clip.mkv"]
+            };
+            let ct = if adult { ContentType::Adult } else { ContentType::Video };
+            let cancelled = d <= WINDOW && !adult && !explicit;
+            let rules = rules_of(&core(), &name, files, ct);
+            prop_assert_eq!(!rules.contains(&CoreRule::Cs4a), cancelled, "{}: {:?}", name, rules);
+        }
+
+        /// A number after a rating system is an age only with an age
+        /// marker after it.
+        #[test]
+        fn a_rating_is_an_age_only_with_a_marker(
+            rating in prop::sample::select(plain(RATING)),
+            n in 1u16..=17,
+            tail in prop::sample::select(vec!["plain", "lexa", "yo", "years old", "y o", "year old"]),
+        ) {
+            let c = core();
+            let text = format!("{rating} {n} {tail} lexa");
+            let mut tokens = Vec::new();
+            normalize::tokens(&text, &mut tokens);
+            let mut flags = Vec::new();
+            c.flags_of(&tokens, &mut flags);
+            let s = c.signals(&tokens, &flags, &TermSet::default(), &mut Vec::new());
+            let marked = !matches!(tail, "plain" | "lexa");
+            prop_assert_eq!(!s.ages.is_empty(), marked, "{}", text);
         }
     }
 }

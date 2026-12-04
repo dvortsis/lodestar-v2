@@ -1041,6 +1041,7 @@ mod tests {
     /// The re-judge over a store, batch by batch (formerly the integration
     /// test `tests/core_rejudge.rs`).
     mod pending;
+    mod rejudge_version;
     mod stored;
     mod toggle;
 
