@@ -1005,30 +1005,59 @@ def redact_log(text):
     return IPV4_LOG.sub("[ipv4]", text)
 
 
+def container_created(host, name):
+    """When the container was created (UTC), or None if Docker can't say."""
+    rc, out = host.run(["docker", "inspect", "--type", "container", "-f", "{{.Created}}", name], timeout=30)
+    # Docker gives nanoseconds; older Pythons parse at most microseconds.
+    text = re.sub(r"(\.[0-9]{6})[0-9]+", r"\1", (out or "").strip())
+    return parse_utc(text) if rc == 0 else None
+
+
 def save_gluetun_logs(cfg, day, host):
     """Each arm's gluetun log for the day, from its start (`up`) to the shutdown, redacted, as
     <arm>/gluetun.log (X-cr-round1-spec-fixes item 6): the evidence for handshake events.
-    Returns {arm: sha256}; an arm whose log can't be read is noted and has none."""
+    Returns {arm: sha256}; an arm whose log can't be read is noted and has none.
+
+    Once the shutdown is recorded, a non-empty log saved up to it is the day's and is kept
+    (X-cr-round1-day1-fixes): the after-leak tests recreate each gluetun, and the new
+    container's log is empty for the day. Nor is a log read from a container created after
+    the shutdown; a day whose log was never saved reads it from the container as before."""
     s, out = day.require(), {}
-    until = s.get("shutdown_utc") or iso(host.now())
+    shutdown = s.get("shutdown_utc")
+    until = shutdown or iso(host.now())
     for arm in day.arms():
         st = s["arms"][arm]
         since = st.get("up_utc") or ((s.get("exit_checks") or [{}])[0].get("utc"))
         if not since:
             continue  # never started: no log for the day
-        raw = host.container_logs(gluetun(cfg, arm), since, until)
+        path = day.dir / arm / "gluetun.log"
+        saved = st.get("gluetun_log") or {}
+        if shutdown and saved.get("until") == shutdown and path.is_file() and path.stat().st_size > 0:
+            out[arm] = sha256(path)
+            if out[arm] != saved.get("sha256"):
+                note = f"arm {arm}: gluetun.log changed after the archive saved it"
+                if not any(n.endswith(note) for n in s["notes"]):
+                    s["notes"].append(f"{iso(host.now())} {note}")
+                    day.save()
+            continue
+        created = container_created(host, gluetun(cfg, arm)) if shutdown else None
+        fresh = created is not None and created > parse_utc(shutdown)
+        raw = None if fresh else host.container_logs(gluetun(cfg, arm), since, until)
         if raw is None:
-            (day.dir / arm / "gluetun.log").unlink(missing_ok=True)  # an earlier, partial one isn't the day's
+            path.unlink(missing_ok=True)  # an earlier, partial one isn't the day's
             note = f"arm {arm}: gluetun's log couldn't be read for the archive"
+            if fresh:
+                note += " (its container was created after the shutdown)"
             if not any(n.endswith(note) for n in s["notes"]):
                 s["notes"].append(f"{iso(host.now())} {note}")
                 day.save()
             continue
         data = redact_log(raw.decode("utf-8", "replace")).encode("utf-8")
-        path = day.dir / arm / "gluetun.log"
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(data)
         out[arm] = hashlib.sha256(data).hexdigest()
+        st["gluetun_log"] = {"until": until, "sha256": out[arm]}
+        day.save()
     return out
 
 

@@ -16,6 +16,7 @@ from pathlib import Path
 from unittest import mock
 
 HERE = Path(__file__).resolve().parent
+ROOT = HERE.parents[3]
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parent))
 
@@ -342,7 +343,8 @@ class StartAndBoundsTests(Round1Base):
         sim.outstanding = lambda e: 3000
         c, rc = self.round1_run(sim=sim)
         self.assertEqual(rc, 0, self.result()["reason"])
-        self.assertEqual(self.run_doc()["settings"]["round1"]["bounds"], {"peer_requests": 256, "outstanding": 4096})
+        self.assertEqual(self.run_doc()["settings"]["round1"]["bounds"],
+                         {"peer_requests": 256, "outstanding": 4096, "frontier": 40_000})
 
     def test_a_balanced_arm_still_stops_over_its_own_bound(self):
         sim = gr.Round1Sim()
@@ -367,7 +369,40 @@ class StartAndBoundsTests(Round1Base):
     def test_without_the_gauge_the_bounds_are_the_declared_presets(self):
         c = collect.Collector.__new__(collect.Collector)
         c.args = args_for(self.root, intensity="aggressive")
-        self.assertEqual(c.round1_bounds(None), {"peer_requests": 256, "outstanding": 4096})
+        self.assertEqual(c.round1_bounds(None), {"peer_requests": 256, "outstanding": 4096, "frontier": 40_000})
+
+    def frontier_run(self, frontier, gauge=ALL_ON):
+        """A run whose dht_sample_frontier reads `frontier` throughout."""
+        sim = gr.Round1Sim()
+        base = sim.snapshot
+        sim.snapshot = lambda e, row: base(e, row) + [f"lodestar_dht_sample_frontier {frontier}"]
+        return self.round1_run(sim=sim, gauge=gauge)
+
+    def test_the_sample_queue_bound_follows_the_escalation_switch(self):
+        """X-cr-round1-day1-fixes: with dht.sample_backoff_escalate on, the gauge counts the
+        frontier and the held queue, each up to 20,000, so day 1's arm B (20,008) was in bounds."""
+        self.assertTrue(ALL_ON["sample_backoff_escalate"])
+        c, rc = self.frontier_run(20_008)
+        self.assertEqual(rc, 0, self.result()["reason"])
+        self.assertEqual(self.run_doc()["settings"]["round1"]["bounds"]["frontier"], 40_000)
+        for name, frontier, gauge in (("over", 40_001, ALL_ON),
+                                      ("off", 20_001, dict(ALL_ON, sample_backoff_escalate=False))):
+            self.root = self.tmp / f"run-{name}"
+            self.clock.t = 0.0
+            c, rc = self.frontier_run(frontier, gauge)
+            self.assertEqual(self.result()["reason"], "three_consecutive_capacity_violations", name)
+
+    def test_without_the_gauge_the_sample_queue_bound_is_the_higher(self):
+        c, rc = self.frontier_run(40_000, gauge=None)
+        self.assertEqual(rc, 0, self.result()["reason"])
+        self.assertEqual(collect.frontier_bound(None), 40_000)
+        self.assertEqual(collect.frontier_bound(dict(ALL_ON, sample_backoff_escalate=False)), 20_000)
+        self.assertEqual(collect.frontier_bound(dict(ALL_ON, sample_backoff_escalate=True)), 40_000)
+
+    def test_the_sample_queue_cap_is_the_samplers(self):
+        source = (ROOT / "crates/dht/src/node/sampler.rs").read_text()
+        self.assertIn(f"const MAX_FRONTIER: usize = {collect.MAX_FRONTIER:_};", source)
+        self.assertIn("self.frontier.len() + self.held.len()", source)  # frontier_len, the gauge
 
     def test_the_presets_caps_are_the_analyzers(self):
         self.assertEqual(collect.PRESET_OUTSTANDING, dict(analyze_cr.PRESET_OUTSTANDING))
