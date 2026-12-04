@@ -429,6 +429,9 @@ impl Services {
                 config.data_dir.clone(),
                 control.clone(),
                 settings.subscribe(),
+                // Companions follow the crawl interface too
+                // (X-vpn-companions, owner §1.7.2).
+                config.dht.crawl_interface()?.map(|i| i.name().to_owned()),
             )
             .await
         };

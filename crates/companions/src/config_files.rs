@@ -33,6 +33,7 @@ use quick_xml::{Reader, Writer};
 use sha2::Sha512;
 use zeroize::{Zeroize, Zeroizing};
 
+use crate::configure::InterfaceName;
 use crate::credentials::{STANDARD, base64, hex, random_bytes, validate_api_key};
 use crate::inputs::InputError;
 
@@ -183,31 +184,52 @@ impl fmt::Debug for PasswordHash {
     }
 }
 
-/// qBittorrent's keys, as logical paths (`/` and `\` alike), with the
-/// spelling written into `[Preferences]` when a key is missing, in Qt's
-/// sorted order. Besides the bind address and the login, two keys that
-/// would let a request skip the password: localhost bypass and the subnet
-/// whitelist (runner, CMP-3 review).
-const QBIT_KEYS: [(&str, &str); 5] = [
-    ("Preferences\\WebUI\\Address", "WebUI\\Address"),
-    (
-        "Preferences\\WebUI\\AuthSubnetWhitelistEnabled",
-        "WebUI\\AuthSubnetWhitelistEnabled",
-    ),
-    ("Preferences\\WebUI\\LocalHostAuth", "WebUI\\LocalHostAuth"),
-    (
-        "Preferences\\WebUI\\Password_PBKDF2",
-        "WebUI\\Password_PBKDF2",
-    ),
-    ("Preferences\\WebUI\\Username", "WebUI\\Username"),
+/// One key of `qBittorrent.conf`: the section Qt writes it under, and
+/// its name inside that section. Its logical path is `section\name`.
+#[derive(Debug, Clone, Copy)]
+struct QtKey {
+    section: &'static str,
+    name: &'static str,
+}
+
+impl QtKey {
+    const fn new(section: &'static str, name: &'static str) -> QtKey {
+        QtKey { section, name }
+    }
+
+    fn logical(&self) -> String {
+        format!("{}\\{}", self.section, self.name)
+    }
+}
+
+/// qBittorrent's credential keys, in `[Preferences]` in Qt's sorted
+/// order. Besides the bind address and the login, two keys that would let
+/// a request skip the password: localhost bypass and the subnet whitelist
+/// (runner, CMP-3 review).
+const QBIT_KEYS: [QtKey; 5] = [
+    QtKey::new("Preferences", "WebUI\\Address"),
+    QtKey::new("Preferences", "WebUI\\AuthSubnetWhitelistEnabled"),
+    QtKey::new("Preferences", "WebUI\\LocalHostAuth"),
+    QtKey::new("Preferences", "WebUI\\Password_PBKDF2"),
+    QtKey::new("Preferences", "WebUI\\Username"),
 ];
 
-/// `qBittorrent.conf` with our three keys set, from the existing file's
-/// text if there is one (Qt's INI format: sections as key prefixes,
-/// `[General]` for the root). Qt matches keys case-sensitively on Unix and
-/// case-insensitively on Windows, so a key or section that differs from
-/// ours only in case is refused: on either platform we'd write the wrong
-/// one.
+/// qBittorrent's network interface keys (X-vpn-companions), in
+/// `[BitTorrent]`: the interface its torrent traffic is bound to, its
+/// shown name, and the address on it (empty: any address of that
+/// interface). Set before a start, so qBittorrent never starts unbound.
+const QBIT_INTERFACE_KEYS: [QtKey; 3] = [
+    QtKey::new("BitTorrent", "Session\\Interface"),
+    QtKey::new("BitTorrent", "Session\\InterfaceAddress"),
+    QtKey::new("BitTorrent", "Session\\InterfaceName"),
+];
+
+/// `qBittorrent.conf` with our credential keys set, from the existing
+/// file's text if there is one (Qt's INI format: sections as key
+/// prefixes, `[General]` for the root). Qt matches keys case-sensitively
+/// on Unix and case-insensitively on Windows, so a key or section that
+/// differs from ours only in case is refused: on either platform we'd
+/// write the wrong one.
 pub fn qbittorrent_conf(
     existing: Option<&str>,
     username: &Username,
@@ -220,6 +242,33 @@ pub fn qbittorrent_conf(
         format!("\"{}\"", hash.to_qbittorrent()),
         username.as_str().to_owned(),
     ];
+    qt_set(existing, &QBIT_KEYS, &values)
+}
+
+/// `qBittorrent.conf` with its torrent traffic bound to `interface`
+/// (X-vpn-companions), every other key kept as [`qbittorrent_conf`] keeps
+/// them. The name is a checked [`InterfaceName`] (`A–Z a–z 0–9 _ . : -`),
+/// so it needs no quoting or escaping in Qt's INI format.
+pub fn qbittorrent_interface_conf(
+    existing: Option<&str>,
+    interface: &InterfaceName,
+) -> Result<Secret, ConfigError> {
+    let name = interface.as_str().to_owned();
+    let values = [name.clone(), String::new(), name];
+    qt_set(existing, &QBIT_INTERFACE_KEYS, &values)
+}
+
+/// Sets `keys` to `values` in Qt INI `existing`, keeping everything else.
+/// A key missing from the file goes after the last entry of the first
+/// section named as its own, or into a new section of that name at the
+/// end.
+fn qt_set(
+    existing: Option<&str>,
+    keys: &[QtKey],
+    values: &[String],
+) -> Result<Secret, ConfigError> {
+    debug_assert_eq!(keys.len(), values.len());
+    let logical: Vec<String> = keys.iter().map(QtKey::logical).collect();
     let (bom, text) = split_bom(existing.unwrap_or(""));
     if text.contains('\0') {
         return Err(malformed("contains NUL", None));
@@ -229,13 +278,16 @@ pub fn qbittorrent_conf(
     // Lines of the existing file, which may hold other plaintext secrets
     // (`Network\Proxy\Password`): zeroed on drop.
     let mut out: Vec<Zeroizing<String>> = Vec::new();
-    let mut written = [false; QBIT_KEYS.len()];
+    let mut written = vec![false; keys.len()];
     let mut section = String::new();
-    // Where missing keys go: after the last entry of the first
-    // `[Preferences]`.
-    let mut insert_at: Option<usize> = None;
-    let mut in_first_prefs = false;
-    let mut seen_prefs = false;
+    // Where each of our sections' missing keys go: after the last entry
+    // of the first section of that name. `current` is the one of ours
+    // being read, while it's the first of its name.
+    let mut sections: Vec<&'static str> = keys.iter().map(|k| k.section).collect();
+    sections.dedup();
+    let mut insert_at: Vec<Option<usize>> = vec![None; sections.len()];
+    let mut seen = vec![false; sections.len()];
+    let mut current: Option<usize> = None;
 
     for (n, raw) in text.split_inclusive('\n').enumerate() {
         let line_no = Some(n + 1);
@@ -291,17 +343,25 @@ pub fn qbittorrent_conf(
             } else {
                 normalize(name)
             };
-            if section != "Preferences" && section.eq_ignore_ascii_case("preferences") {
+            if sections
+                .iter()
+                .any(|s| section != *s && section.eq_ignore_ascii_case(s))
+            {
                 return Err(malformed(
                     "a section differing from qBittorrent's in case",
                     line_no,
                 ));
             }
-            in_first_prefs = !seen_prefs && section == "Preferences";
-            seen_prefs |= in_first_prefs;
+            current = sections
+                .iter()
+                .position(|s| section == *s)
+                .filter(|&i| !seen[i]);
+            if let Some(i) = current {
+                seen[i] = true;
+            }
             out.push(Zeroizing::new(raw.to_owned()));
-            if in_first_prefs {
-                insert_at = Some(out.len());
+            if let Some(i) = current {
+                insert_at[i] = Some(out.len());
             }
             continue;
         }
@@ -313,21 +373,21 @@ pub fn qbittorrent_conf(
         if !key_text.bytes().all(name_byte) {
             return Err(malformed("a key Qt would read differently", line_no));
         }
-        let logical = if section.is_empty() {
+        let key_logical = if section.is_empty() {
             normalize(key_text)
         } else {
             format!("{section}\\{}", normalize(key_text))
         };
-        if QBIT_KEYS
+        if logical
             .iter()
-            .any(|(k, _)| *k != logical && k.eq_ignore_ascii_case(&logical))
+            .any(|k| *k != key_logical && k.eq_ignore_ascii_case(&key_logical))
         {
             return Err(malformed(
                 "a key differing from qBittorrent's in case",
                 line_no,
             ));
         }
-        match QBIT_KEYS.iter().position(|(k, _)| *k == logical) {
+        match logical.iter().position(|k| *k == key_logical) {
             Some(i) if written[i] => {} // a duplicate: dropped
             Some(i) => {
                 written[i] = true;
@@ -335,16 +395,18 @@ pub fn qbittorrent_conf(
             }
             None => out.push(Zeroizing::new(raw.to_owned())),
         }
-        if in_first_prefs {
-            insert_at = Some(out.len());
+        if let Some(i) = current {
+            insert_at[i] = Some(out.len());
         }
     }
 
-    let missing: Vec<Zeroizing<String>> = (0..QBIT_KEYS.len())
-        .filter(|&i| !written[i])
-        .map(|i| Zeroizing::new(format!("{}={}{eol}", QBIT_KEYS[i].1, values[i])))
-        .collect();
-    if !missing.is_empty() {
+    let missing = |sec: &str| -> Vec<Zeroizing<String>> {
+        (0..keys.len())
+            .filter(|&i| !written[i] && keys[i].section == sec)
+            .map(|i| Zeroizing::new(format!("{}={}{eol}", keys[i].name, values[i])))
+            .collect()
+    };
+    if written.iter().any(|w| !w) {
         // The last line may lack its newline.
         if let Some(last) = out.last_mut()
             && !last.ends_with('\n')
@@ -356,17 +418,29 @@ pub fn qbittorrent_conf(
             line.push_str(eol);
             *last = line;
         }
-        match insert_at {
-            Some(at) => {
-                out.splice(at..at, missing);
+        // Later positions first, so earlier ones stay where they were.
+        let mut at: Vec<(usize, Vec<Zeroizing<String>>)> = Vec::new();
+        let mut appended: Vec<(&str, Vec<Zeroizing<String>>)> = Vec::new();
+        for (i, sec) in sections.iter().enumerate() {
+            let lines = missing(sec);
+            if lines.is_empty() {
+                continue;
             }
-            None => {
-                if out.iter().any(|l| !ascii_trim(l).is_empty()) {
-                    out.push(Zeroizing::new(eol.to_owned()));
-                }
-                out.push(Zeroizing::new(format!("[Preferences]{eol}")));
-                out.extend(missing);
+            match insert_at[i] {
+                Some(pos) => at.push((pos, lines)),
+                None => appended.push((sec, lines)),
             }
+        }
+        at.sort_by_key(|b| std::cmp::Reverse(b.0));
+        for (pos, lines) in at {
+            out.splice(pos..pos, lines);
+        }
+        for (sec, lines) in appended {
+            if out.iter().any(|l| !ascii_trim(l).is_empty()) {
+                out.push(Zeroizing::new(eol.to_owned()));
+            }
+            out.push(Zeroizing::new(format!("[{sec}]{eol}")));
+            out.extend(lines);
         }
     }
     let mut text = String::with_capacity(bom.len() + out.iter().map(|l| l.len()).sum::<usize>());
@@ -431,6 +505,19 @@ pub fn write_qbittorrent(
         username,
         &PasswordHash::new(password)?,
     )?;
+    write_atomic(path, text.expose().as_bytes())
+}
+
+/// Binds qBittorrent's torrent traffic to `interface` in its
+/// `qBittorrent.conf` at `path`, before it starts (X-vpn-companions). The
+/// rest of the file is kept, and a file that isn't there yet is made.
+pub fn write_qbittorrent_interface(
+    path: &Path,
+    interface: &InterfaceName,
+) -> Result<(), ConfigError> {
+    refuse_pending_rewrite(path)?;
+    let existing = read_existing(path)?;
+    let text = qbittorrent_interface_conf(existing.as_deref().map(String::as_str), interface)?;
     write_atomic(path, text.expose().as_bytes())
 }
 
