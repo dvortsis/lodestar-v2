@@ -1067,6 +1067,8 @@ placement:
   - X-sec-cr-filter-ui
   - X-sec-S4-07-10-12-13
   - X-sec-cr-dht
+  - X-sec-S4-09-b
+  - X-sec-S4-09-c
   - X-sec-cr-wire
   - X-sec-cr-wire-b
   - X-sec-cr-sources
