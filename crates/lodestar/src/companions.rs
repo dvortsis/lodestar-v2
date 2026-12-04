@@ -1265,7 +1265,7 @@ impl Service {
         runs: CompanionRuns,
         egress: Option<&CompanionEgress>,
     ) -> Option<CompanionInterface> {
-        self.crawl_interface.as_ref()?;
+        let name = self.crawl_interface.as_ref()?;
         plugin_for(id)?;
         match runs {
             CompanionRuns::Yours | CompanionRuns::OwnContainer => {
@@ -1276,9 +1276,12 @@ impl Service {
                 let setting = egress?.setting.as_ref()?;
                 (setting.route == lodestar_api::dto::ops::EgressRoute::Direct).then(|| {
                     // An interface route is built on Linux only; elsewhere
-                    // it stays down, so nothing starts on it.
-                    let binds =
-                        cfg!(target_os = "linux") && Follows::of(id).can(RouteKind::Interface);
+                    // it stays down, so nothing starts on it. A name the
+                    // crawl takes but a companion's config can't (a space)
+                    // is down for good too.
+                    let binds = cfg!(target_os = "linux")
+                        && Follows::of(id).can(RouteKind::Interface)
+                        && configure::InterfaceName::parse(name).is_ok();
                     if binds {
                         CompanionInterface::Follows
                     } else {
@@ -4494,6 +4497,13 @@ mod tests {
         assert_eq!(get(&s, "qbittorrent").await, Some(bound));
         assert_eq!(get(&s, "prowlarr").await, Some(CantFollow));
         assert_eq!(get(&s, "gluetun").await, None);
+        // A name the crawl takes but qBittorrent's config can't: its
+        // route stays down, so it isn't started.
+        let spaced = Service {
+            crawl_interface: Some("Ethernet 2".into()),
+            ..plain.clone_parts()
+        };
+        assert_eq!(get(&spaced, "qbittorrent").await, Some(CantFollow));
         // No interface: nothing to say.
         assert_eq!(get(&plain, "qbittorrent").await, None);
         assert_eq!(get(&plain, "prowlarr").await, None);

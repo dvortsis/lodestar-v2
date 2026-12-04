@@ -4,7 +4,7 @@ Part 2 of X-vpn-companions (owner §1.7.2, "Companion traffic follows the VPN se
 
 ## The companion's row says whether it follows
 - **Each row gets an `interface` field** (`GET /companions`, architecture §18.10). With a crawl interface set, it's one of:
-  - `follows`: Lodestar runs it on its direct route and binds it to the interface. On Linux only, where an interface route is built.
+  - `follows`: Lodestar runs it on its direct route and binds it to the interface. On Linux only, where an interface route is built, and only for a name its config can take. A name the crawl accepts but the config can't (a Windows name with a space) is `cant_follow`: its route stays down (security review).
   - `cant_follow`: Lodestar runs it on its direct route, but it can't be bound, so it isn't started (part 1's fail-closed rule). A SOCKS5 route lets it run.
   - `not_run_by_lodestar`: you run it, or it runs in its own container. Lodestar never changes its network setting (part 1), so it doesn't follow.
 - **Null when there's nothing to say:**
