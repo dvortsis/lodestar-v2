@@ -11364,7 +11364,7 @@
         "slice": "X-sec-cr-wire",
         "role": "build",
         "agent": "claude",
-        "doing": "part A open (#1277): review fixes in progress",
+        "doing": "#1277 open: review fixes pushed, CI running",
         "since": "2026-12-04T13:34Z",
         "session": "session_01MMjhnCvVgprJF1scFW2JGT"
       },
@@ -11400,7 +11400,7 @@
         "slice": "X-sec-cr-dht",
         "role": "build",
         "agent": "claude",
-        "doing": "#1278 open: test-only review fixes",
+        "doing": "#1278 open: round-2 fixes local, checks before one push",
         "since": "2026-12-04T14:14Z",
         "session": "session_01MMjhnB4pgtQfq5LQe99uYg"
       },
@@ -11409,7 +11409,7 @@
         "slice": "X-adultctx-fix",
         "role": "build",
         "agent": "claude",
-        "doing": "ADULTCTX-01 fix (blocking, child-safety core; detail held): step 0",
+        "doing": "#1281 open: fresh review and security review running",
         "since": "2026-12-04T16:21Z",
         "session": "session_01MMjhnA2w4ZrSCeCropX8fJ"
       }
