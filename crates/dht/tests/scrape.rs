@@ -30,6 +30,7 @@ fn config(bootstrap: Vec<String>) -> Config {
         read_only: false,
         harvest: Default::default(),
         deny: None,
+        held: None,
         paused: false,
         restart: None,
         responder_hints: false,

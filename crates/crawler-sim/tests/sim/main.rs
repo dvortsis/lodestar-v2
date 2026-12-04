@@ -240,6 +240,13 @@ fn high_latency_matches_golden() {
     check_golden(&scenario::high_latency());
 }
 
+/// X-sec-cr-dht: shared addresses and BEP 42-valid ids, so the per-prefix
+/// limits and the BEP 42 preference act on the crawl.
+#[test]
+fn shared_prefix_matches_golden() {
+    check_golden(&scenario::shared_prefix());
+}
+
 #[test]
 fn admission_pressure_matches_golden() {
     check_golden(&scenario::admission_pressure());

@@ -39,6 +39,7 @@ Regenerate only when the change is intended, and say why in the PR.
 | `admission-pressure` | H2: 90% BEP 51 nodes on 60 s intervals over a 200,000-hash catalogue, 15% live, so keys far outrun the 32-request cap and churn through retries and eviction |
 | `restart-honoured` | CR-0d's restored restrictions end to end: `healthy` on 15 min ± 25% intervals, a first start that samples at once, then restarted cleanly with `dht.safe_restart` on (below) |
 | `live-lookup` | The live lookup as CR-0 measured it: slots full, lookups held to the 25 s deadline by stale contacts in the closest set. The calibrated scenario for lookup-cost changes (below) |
+| `shared-prefix` | `healthy` with one node in three sharing the previous node's IP (another port) and half the ids BEP 42-valid, so the node's per-prefix limits and BEP 42 preference act (X-sec-cr-dht) |
 
 `admission-pressure` also departs from the production pool defaults:
 `max_pending` 20,000 (not 200,000) and `retry_backoff` 30 s (not 120 s).

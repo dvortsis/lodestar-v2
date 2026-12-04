@@ -72,6 +72,12 @@ pub struct NetConfig {
     /// must time out before a lookup can end (`live-lookup`). 0 in the
     /// baselines.
     pub stale_permille: u32,
+    /// Nodes that share the previous node's IP address on another port,
+    /// as several clients behind one address do. 0 in the baselines.
+    pub shared_ip_permille: u32,
+    /// Nodes whose id is a valid BEP 42 id for their address; the rest
+    /// are random. 0 in the baselines.
+    pub bep42_permille: u32,
 }
 
 /// Reply delay: `base + U(0, jitter)`, or `slow` instead with
@@ -227,6 +233,8 @@ pub fn base(name: &'static str) -> Scenario {
             held_per_node: 60,
             samplers_hold: false,
             stale_permille: 0,
+            shared_ip_permille: 0,
+            bep42_permille: 0,
         },
         swarm: SwarmConfig {
             catalogue: 20_000,
@@ -255,6 +263,16 @@ pub fn base(name: &'static str) -> Scenario {
 /// Everything well behaved: the reference shape.
 pub fn healthy() -> Scenario {
     base("healthy")
+}
+
+/// X-sec-cr-dht: `healthy` with nodes sharing addresses (one in three on
+/// the previous node's IP, another port) and half the ids BEP 42-valid,
+/// so the node's per-prefix limits and its BEP 42 preference act.
+pub fn shared_prefix() -> Scenario {
+    let mut s = base("shared-prefix");
+    s.net.shared_ip_permille = 333;
+    s.net.bep42_permille = 500;
+    s
 }
 
 /// H1: lookup latency × the 32-request cap. Replies are slow and often

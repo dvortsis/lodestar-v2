@@ -17,12 +17,13 @@
 
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BinaryHeap, HashMap, HashSet};
-use std::net::{Ipv4Addr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 
 use lodestar_dht::NodeId;
 use lodestar_dht::compact::{CompactNodes, NodeInfo, encode_nodes};
 use lodestar_dht::krpc::{self, Body, ErrorBody, Message, Method, Response, Samples, error_code};
 use lodestar_dht::node::testing::SimPort;
+use lodestar_dht::secure_id;
 use lodestar_metainfo::InfoHash;
 use tokio::sync::watch;
 use tokio::time::{Duration, Instant, sleep_until};
@@ -148,6 +149,22 @@ pub fn address(rng: &mut Rng, taken: &mut HashMap<SocketAddr, usize>, slot: usiz
     }
 }
 
+/// A fresh port on `ip`, an address no one else has.
+fn shared(
+    rng: &mut Rng,
+    taken: &mut HashMap<SocketAddr, usize>,
+    slot: usize,
+    ip: IpAddr,
+) -> SocketAddr {
+    loop {
+        let addr = SocketAddr::new(ip, 1024 + rng.below(64_000) as u16);
+        if let std::collections::hash_map::Entry::Vacant(e) = taken.entry(addr) {
+            e.insert(slot);
+            return addr;
+        }
+    }
+}
+
 fn xor(a: &[u8; 20], b: &[u8; 20]) -> [u8; 20] {
     std::array::from_fn(|i| a[i] ^ b[i])
 }
@@ -172,6 +189,7 @@ impl Net {
         let catalogue: Vec<InfoHash> = (0..swarm.catalogue)
             .map(|_| InfoHash(rng.bytes20()))
             .collect();
+        let mut prev = None;
         let mut nodes: Vec<SimNode> = (0..cfg.nodes)
             .map(|i| {
                 let alive = !rng.chance(cfg.dead_permille);
@@ -183,8 +201,19 @@ impl Net {
                 } else {
                     Vec::new()
                 };
-                let id = NodeId(rng.bytes20());
-                let addr = address(&mut rng, &mut taken, i);
+                let mut id = NodeId(rng.bytes20());
+                let addr = match prev {
+                    Some(ip)
+                        if cfg.shared_ip_permille > 0 && rng.chance(cfg.shared_ip_permille) =>
+                    {
+                        shared(&mut rng, &mut taken, i, ip)
+                    }
+                    _ => address(&mut rng, &mut taken, i),
+                };
+                prev = Some(addr.ip());
+                if cfg.bep42_permille > 0 && rng.chance(cfg.bep42_permille) {
+                    id = secure_id::with_filler(&addr.ip(), id.0[19], id.0);
+                }
                 let quarter = u64::from(cfg.sample_interval_s / 4);
                 let interval_s = (u64::from(cfg.sample_interval_s) - quarter
                     + rng.below(2 * quarter + 1)) as u32;
