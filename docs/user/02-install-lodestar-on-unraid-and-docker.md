@@ -86,7 +86,7 @@ The folder where Lodestar keeps its index, database and settings. It is the one 
 
 The user ID and group ID Lodestar runs as. The [PUID and PGID](glossary.md#puid-and-pgid) decide who owns the files in **Data**. On start, Lodestar makes **Data** belong to this user and then gives up root for good.
 
-**Recommended:** a PUID and PGID that only Lodestar uses, such as `1500` for both. Many Unraid containers run as `99` and `100`. A user ID that only Lodestar uses keeps its data folder private to it, even from other containers. Section 2.3 shows how to set one. `99` and `100`, Unraid's `nobody` and `users`, also work.
+**Recommended:** a PUID and PGID that only Lodestar uses, such as `1500` for both. A user ID that only Lodestar uses keeps its data folder private to it, even from other containers. Section 2.3 shows how to set one. `99` and `100`, Unraid's `nobody` and `users`, also work.
 
 **Unsafe:** `0`. That is root, and Lodestar refuses to start with it. Use a number of its own, or `99` and `100`, instead.
 
@@ -137,7 +137,7 @@ To check the user:
 
 ### Give Lodestar its own user ID (recommended)
 
-A user ID is the number Linux uses to decide who owns a file. Many Unraid containers run as `99`, so they share one owner. Give Lodestar a number that nothing else on your server uses. Its data folder then stays private to Lodestar, even from other containers.
+A user ID is the number Linux uses to decide who owns a file. Give Lodestar a number that nothing else on your server uses. Its data folder then stays private to Lodestar, even from other containers.
 
 1. Choose a number that you haven't used for another container or an Unraid user, such as `1500`.
    Unraid keeps no list of the numbers containers use. Check the **PUID** of each other container in **Advanced View** if you're not sure.
@@ -151,19 +151,33 @@ A user ID is the number Linux uses to decide who owns a file. Many Unraid contai
 3. On the Docker tab, select the **Lodestar** icon, then **Edit**, and turn on **Advanced View**.
 4. Set **PUID** and **PGID** to your number, then select **Apply**.
    **Result:** The container restarts. On start, Lodestar makes **Data** belong to the new user. You don't change owners yourself.
-5. If you run the gluetun template, set the same number in its **Lodestar** container the same way.
-6. If you run a worker, stop it, give its **State path** to the number in the terminal, then set its **PUID** and **PGID** and apply:
+5. If you installed the **Lodestar-gluetun** template instead, do steps 3 and 4 on the **Lodestar-gluetun** container.
+
+To undo it, set **PUID** back to `99` and **PGID** to `100` and apply. Lodestar makes **Data** belong to that user again on start.
+
+> [!NOTE]
+> Folders Lodestar uses outside **Data**, such as a watch folder, must still be readable and writable by the new number. If the log shows a warning about one, run **Tools → New Permissions** on the share that holds it, never on `appdata`.
+
+#### A worker
+
+A worker doesn't take over its **State path** on its own when the number changes, so you hand it over first. On a worker on another server, choose a number that server doesn't use.
+
+> [!CAUTION]
+> Type the worker's **State path** exactly, such as `/mnt/cache/appdata/lodestar-worker`. Never run the command on `/mnt/user`, `/mnt/cache/appdata` or a whole share: it changes the owner of everything inside. Run it only on the worker's own folder instead.
+
+1. On the Docker tab, select the **Lodestar-worker** icon, then **Stop**.
+2. In the terminal, give the **State path** to your number:
 
     ```bash
     chown -R 1500:1500 /mnt/cache/appdata/lodestar-worker
     ```
 
-   Use your number and your **State path**. **Result:** The worker starts and connects again.
+   Use your number and your **State path**. **Result:** Nothing is printed.
+3. Select the **Lodestar-worker** icon, then **Edit**, and turn on **Advanced View**.
+4. Set **PUID** and **PGID** to your number, then select **Apply**.
+   **Result:** The worker starts and connects again.
 
-To undo it, set **PUID** back to `99` and **PGID** to `100` and apply.
-
-> [!NOTE]
-> Folders Lodestar uses outside **Data**, such as a watch folder, must still be readable and writable by the new number. If the log reports `unreadable` or `subfolder_create_failed` for one, run **Tools → New Permissions** on the share that holds it.
+To undo it, stop the worker, run the same command with `99:100`, then set **PUID** back to `99` and **PGID** to `100` and apply.
 
 Two log messages point at this step:
 
