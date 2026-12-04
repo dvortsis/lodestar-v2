@@ -3763,6 +3763,10 @@
     "M8-SEC-4": {
       "state": "merged",
       "pr": 1258
+    },
+    "X-sec-link-inputs": {
+      "state": "merged",
+      "pr": 1251
     }
   },
   "heartbeat_trigger": "trig_01U8KNWyDovQ9omwvZi8cuLW",
@@ -11254,7 +11258,7 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-04T05:21Z",
+    "updated": "2026-12-04T05:30Z",
     "items": [
       {
         "slot": 1,
@@ -11267,12 +11271,12 @@
       },
       {
         "slot": 2,
-        "slice": "X-sec-link-inputs",
+        "slice": "X-crfix-search02",
         "role": "build",
-        "agent": "claude",
-        "doing": "#1251 clean, auto-merge on; then slot -> X-crfix-search02",
+        "agent": "session_01MMjhnBJYSUyjcyWSQrPYwS",
+        "doing": "step 0 (SEARCH-02 sig cache key)",
         "session": "session_01MMjhn8WMXD1fYjTTcwWFcc",
-        "since": "2026-11-30T12:39Z"
+        "since": "2026-12-04T05:29Z"
       },
       {
         "slot": 3,
