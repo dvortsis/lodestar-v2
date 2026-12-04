@@ -1,6 +1,6 @@
 {
   "runner_session": "session_01EYhgh4JX3AmHzKXPjYCoUg",
-  "updated_at": "2026-12-04T09:44:56Z",
+  "updated_at": "2026-12-04T12:39:00Z",
   "launches": {
     "date": "2026-10-22",
     "count": 45
@@ -4191,7 +4191,7 @@
   },
   "blocked_on_owner": [],
   "launches_today": 34,
-  "last_heartbeat": "2026-12-04T09:44:56Z",
+  "last_heartbeat": "2026-12-04T12:39:00Z",
   "owner_questions": [],
   "last_owner_push": "2026-10-22T14:19Z F1b sign-off reminder (blocks W6, X-email)",
   "runner_prs_open": [
@@ -11357,14 +11357,14 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-04T11:02:00Z",
+    "updated": "2026-12-04T12:39:00Z",
     "items": [
       {
         "slot": 1,
         "slice": "X-filter02-fix",
         "role": "build",
         "agent": "claude",
-        "doing": "#1264 main merged at 19df0709; fuzz lockfile fix next push; then delta review (held)",
+        "doing": "#1264 fix round reviewed clean (held); waits on CI, then merge",
         "since": "2026-12-04T04:17Z",
         "session": "session_01MMjhnCvVgprJF1scFW2JGT"
       },
@@ -11373,7 +11373,7 @@
         "slice": "X-logscrub-fix-2",
         "role": "build",
         "agent": "claude",
-        "doing": "LOGSCRUB-03/04/05 fix (important, log redaction; detail held): step 0",
+        "doing": "#1270 LOGSCRUB-03 to -06 fix (important, log redaction; detail held): final round checked by runner; waits on CI, then merge",
         "session": "session_01MMjhnBJYSUyjcyWSQrPYwS",
         "since": "2026-12-04T11:02Z"
       },
@@ -11382,7 +11382,7 @@
         "slice": "WK-16",
         "role": "build",
         "agent": "claude",
-        "doing": "WK-16 #1221/#1254 main merged; baselines check, then ready",
+        "doing": "WK-16 #1254 and #1221 review fixes pushed and checked by runner; waits on CI, then merge",
         "session": "session_01MMjhn8X1DEaR2Tmzu2bqJn",
         "since": "2026-11-30T12:51Z"
       },
@@ -11391,7 +11391,7 @@
         "slice": "X-vpn-companions",
         "role": "build",
         "agent": "claude",
-        "doing": "step-0 design (companions follow the crawl interface)",
+        "doing": "#1271 part 1 (managed companions follow the crawl interface) reviewed MERGE; waits on CI; part 2 next",
         "since": "2026-12-04T10:52Z",
         "session": "session_01MMjhnCoxXpUzgMYt83PFGb"
       },
@@ -11400,7 +11400,7 @@
         "slice": "X-filter03-leftovers",
         "role": "build",
         "agent": "claude",
-        "doing": "X-filter03-leftovers part 2 building (index purge, merge purge, docs)",
+        "doing": "#1269 part 2 checked by runner; one Windows lib re-run; then X-flake-lease-ttl",
         "since": "2026-12-04T08:37Z",
         "session": "session_01MMjhnCn2xHZeCPV6ZmU3tD"
       },
@@ -11409,7 +11409,7 @@
         "slice": "X-filter05-fix",
         "role": "build",
         "agent": "claude",
-        "doing": "FILTER-05 fix (blocking, child-safety core; detail held): step-0 plan",
+        "doing": "FILTER-05 fix (blocking, child-safety core; detail held): building",
         "since": "2026-12-04T10:24Z",
         "session": "session_01MMjhnA2w4ZrSCeCropX8fJ"
       }
@@ -11581,7 +11581,7 @@
       "effect": "AWS stop = 90% of the lower of $130.56 and $133.72 = $117.50 of new AWS spend from 2026-11-23T00:31Z (r15 rule; conservative: spend since 00:31Z already counts against it). Replaces the interim $100 stop."
     }
   ],
-  "heartbeat": "2026-12-04T09:44:56Z",
+  "heartbeat": "2026-12-04T12:39:00Z",
   "updated": "2026-12-04T02:47Z",
   "pause": {
     "active": false,
