@@ -16,7 +16,7 @@ What's removed from the store also leaves the search index's files and the folde
 - **Deleted documents leave the search index's files.**
   - **The merge policy:** both index writers use tantivy's log merge policy with a deletes ratio of 0.1 (`MERGE_DELETED_RATIO`). Once a segment of up to 10M documents (`POLICY_MAX_DOCS`) is more than a tenth deleted, the policy merges that segment's size level, besides its size-tiered merges.
   - **Removals:** a torrent no longer stored is a removal. When one is applied, the live indexer looks up which committed segments hold its documents (one term lookup on each index) and queues them for the purge pass.
-  - **The purge pass:** it runs after a commit, at most once an hour (`PURGE_EVERY`), and at the first commit after a start.
+  - **The purge pass:** it runs at most once an hour (`PURGE_EVERY`): after a commit, or while the indexer is idle with nothing pending, so a queued removal doesn't wait for crawl traffic. The first chance after a start runs it.
     - It asks the writer's merge threads to rewrite each queued segment on its own, most deleted first, so none grows.
     - It stops at 1M documents a pass on each index (`PURGE_DOCS`), though one larger segment is still taken. The rest waits for the next pass.
     - A segment the policy merges anyway is left to it.
@@ -26,7 +26,6 @@ What's removed from the store also leaves the search index's files and the folde
   - **Across a restart:** the queue isn't stored. A writer that opens queues every committed segment holding deleted documents, read from the segments' own counts, and the budget bounds what that costs. The commit payload's format is unchanged, so an older build still reads the index.
   - **Limits:**
     - A torrent added and removed before the next commit (about 2 s) has no committed segment to queue; the policy's deletes merge takes it in time.
-    - An idle indexer runs the pass at its next commit.
     - A segment the policy is merging in a size-tiered merge when the pass asks for it may be rewritten twice. The result is the same either way; only the work is repeated.
   - **Measurement:** measured on a small index only. The cost on a large index is to be measured after 15:00Z, as a follow-up.
 - **The legacy bitmagnet import counts the rows the store holds back** (`Report::held`). `Store::insert` returns them; only a fetch is ever refused.

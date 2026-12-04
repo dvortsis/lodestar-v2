@@ -53,7 +53,8 @@ impl Default for LiveConfig {
 
 /// The purge pass, which rewrites segments without their deleted
 /// documents ([`crate::Indexer::purge_deleted_if_due`]), runs at most this
-/// often, after a commit. The first commit after a start runs it.
+/// often: after a commit, or while the indexer is idle with nothing
+/// pending. The first chance after a start runs it.
 pub const PURGE_EVERY: Duration = Duration::from_secs(3600);
 
 /// An error waits at least the poll interval before the indexer retries,
@@ -372,6 +373,10 @@ fn follow(
             // starts its backoff afresh.
             if indexer.pending() == 0 {
                 *backoff = config.poll;
+                // Idle with everything committed: a queued purge doesn't
+                // wait for the next commit. Until the interval has passed
+                // this returns at once.
+                indexer.purge_deleted_if_due(PURGE_EVERY);
             }
             std::thread::sleep(config.poll);
         }
