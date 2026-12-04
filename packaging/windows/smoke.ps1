@@ -338,7 +338,17 @@ if ($Msi) {
   & $icacls $dataDir /remove:g "*$other" /C /Q | Out-Null
   # Only the administrator's own entry: Repair removes it everywhere and the service starts.
   Invoke-Msiexec @('/fa', "`"$Msi`"", '/qn', '/norestart', '/l*v', "`"$logs\msi-repair.log`"") 'Repair of the administrator entry'
-  $left = @(Get-ChildItem -LiteralPath $dataDir -Force -Recurse | Where-Object { (Get-Acl -LiteralPath $_.FullName).GetAccessRules($true, $false, [Security.Principal.SecurityIdentifier]).IdentityReference.Value -contains $me })
+  # SQLite's -shm and -journal files can go away between the listing and
+  # Get-Acl. Skip an item only when it's gone; any other error still fails.
+  $left = @(Get-ChildItem -LiteralPath $dataDir -Force -Recurse | Where-Object {
+    $item = $_.FullName
+    try {
+      (Get-Acl -LiteralPath $item -ErrorAction Stop).GetAccessRules($true, $false, [Security.Principal.SecurityIdentifier]).IdentityReference.Value -contains $me
+    } catch [System.Management.Automation.ItemNotFoundException] {
+      if (Test-Path -LiteralPath $item) { throw }
+      $false
+    }
+  })
   $top = (Get-Acl $dataDir).GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]).IdentityReference.Value -contains $me
   Assert (-not $top -and $left.Count -eq 0) "Repair left the administrator's entry on $(if ($top) { $dataDir } else { $left[0].FullName })"
   Assert (Test-Path "$dataDir\config.toml") 'Repair lost the data'
