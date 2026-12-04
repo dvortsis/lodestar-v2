@@ -1,6 +1,6 @@
 # runner-records-r36 decisions (#1282)
 
-The runner's records from the 2026-12-04 evening merges. The rulings are the runner's under §2.19; no owner decision, gate or owner-set number changes.
+The runner's records from the merges of 2026-12-04 (UTC) up to #1282. The rulings are the runner's under §2.19; no owner decision, gate or owner-set number changes.
 
 ## Done elsewhere
 - **X-sec-cr-cmp06 is done by X-vpn-companions (#1271 and #1276).** Its slice entry asked the runner to check at launch. A native companion Lodestar runs now binds to the crawl interface where it can and is held while the interface is down, fails closed where it can't, and the Companions screen says per row whether it follows. X-crfix-companions, which followed it, starts now.
