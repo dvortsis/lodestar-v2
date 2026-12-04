@@ -119,13 +119,16 @@ const MAX_SUFFIX: u32 = 1000;
 
 pub const ADDED: &str = "added";
 pub const FAILED: &str = "failed";
-/// Index entries checked against the holds on a poll when the store has
-/// removed nothing since the last (a §2.26 number): a full index of
-/// [`index::MAX_ENTRIES`] is checked through about every 65 minutes.
+/// Index entries checked against the holds per poll, in turn, with
+/// [`POLL_EVERY`] (§2.26 numbers): [`CHANGED_SLICE`] on a poll after the
+/// store's log moved, [`CHECK_SLICE`] on any other, and the whole index
+/// once the watch starts. So an index of up to 4,096 entries is checked
+/// whole within one poll of a change; a full one of
+/// [`index::MAX_ENTRIES`] within about 25 polls while the store is busy,
+/// and about 65 minutes when it's quiet. The turn is kept in memory
+/// only: after a restart, the whole index is checked first.
 pub const CHECK_SLICE: usize = if cfg!(test) { 2 } else { 256 };
-/// Index entries checked on a poll after the store removed something (a
-/// §2.26 number): an index of up to this many is checked whole, within
-/// one poll of a removal.
+/// See [`CHECK_SLICE`].
 pub const CHANGED_SLICE: usize = if cfg!(test) { 64 } else { 4_096 };
 /// Hashes asked about per store read.
 const HOLDS_BATCH: usize = 512;
@@ -194,6 +197,16 @@ lodestar_log::catalogue! {
         level: Info,
         message: "Removed copies of torrents Lodestar doesn't keep from the watch folder",
         fields: { removed: Label, errors: Label },
+    }
+    /// The watch's list of the files it kept in `added/` is full
+    /// (`entries`): new files are deleted after import, as in delete mode.
+    /// Once when it fills, again only after it has had room.
+    WATCH_INDEX_FULL {
+        id: "watch.index_full",
+        component: Sources,
+        level: Warn,
+        message: "The watch folder's list of kept files is full; new files are deleted after import",
+        fields: { entries: Label },
     }
 }
 
@@ -455,6 +468,8 @@ pub struct Watcher {
     unread: HashSet<OsString>,
     /// Every file in `added/` was found in the index, or couldn't be read.
     recorded: bool,
+    /// `watch.index_full` was logged, and the index hasn't had room since.
+    full_shown: bool,
     /// How far tests have moved [`Watcher::now`] forward.
     #[cfg(test)]
     skew: Duration,
@@ -480,6 +495,7 @@ impl Watcher {
             cleared: false,
             unread: HashSet::new(),
             recorded: false,
+            full_shown: false,
             #[cfg(test)]
             skew: Duration::ZERO,
         })
@@ -514,6 +530,7 @@ impl Watcher {
             self.cleared = before.cleared;
             self.unread = before.unread;
             self.recorded = before.recorded;
+            self.full_shown = before.full_shown;
             #[cfg(test)]
             {
                 self.skew = before.skew;
@@ -830,6 +847,13 @@ impl Watcher {
         hash: Option<[u8; 20]>,
     ) -> Result<(), MoveError> {
         let full = self.index.as_ref().is_some_and(index::Index::full);
+        if full && cause.is_none() && !self.full_shown {
+            let entries = self.index.as_ref().map_or(0, |i| i.entries.len());
+            log_event!(WATCH_INDEX_FULL, entries = Count(entries as u64));
+            self.full_shown = true;
+        } else if !full {
+            self.full_shown = false;
+        }
         let delete = matches!(cause, Some(Cause::Refused | Cause::Held))
             || (cause.is_none() && (self.after == After::Delete || full));
         let f = folder.clone();
@@ -3717,7 +3741,7 @@ mod tests {
         let mut w = t.holding(&h);
         settle(&mut w, &f).await;
         h.hold(10 + n as u8 - 1);
-        for _ in 0..3 {
+        for _ in 0..n.div_ceil(CHECK_SLICE) {
             w.poll(&f).await;
         }
         assert_eq!(t.names(ADDED).len(), n - 1);
@@ -3956,5 +3980,29 @@ mod tests {
             assert_eq!(p.removed, 1, "{kind}");
             assert_eq!(t.names(ADDED), ["kept.torrent"], "{kind}");
         }
+    }
+
+    /// Past the index's cap a file accepted from the folder is deleted
+    /// after import, as in delete mode, and that's logged once.
+    #[tokio::test]
+    async fn a_full_index_keeps_no_more_copies() {
+        crate::test_log::install();
+        let t = T::new();
+        let f = Fake::default();
+        let h = std::sync::Arc::new(Holding::default());
+        let mut w = t.holding(&h);
+        for k in 0..(index::MAX_ENTRIES + 2) as u8 {
+            t.put(&format!("f{k:02}.torrent"), &keyed(40 + k));
+        }
+        settle(&mut w, &f).await;
+        assert_eq!(t.names(ADDED).len(), index::MAX_ENTRIES);
+        assert_eq!(indexed(&w).len(), index::MAX_ENTRIES);
+        assert!(t.top().is_empty());
+        let log = crate::test_log::text();
+        assert_eq!(
+            log.matches("event=\"watch.index_full\"").count(),
+            1,
+            "{log}"
+        );
     }
 }
