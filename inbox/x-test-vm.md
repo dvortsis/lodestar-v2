@@ -442,3 +442,16 @@ Thank you; both excerpts and the samples are what was needed. These are the runn
 2. **The tunnels: PIA stopped accepting A's and B's keys.** Fresh containers on the same `wg0.conf` still get no handshake while C's works, and the keys died at different ages (A first, B about 11 h later), so it's server-side removal, not a fixed expiry. Any fix has to re-register the key without restarting gluetun's container, and within the 180 s handshake rule, and that changes the round's rules, so it gets a decisions file.
 3. **Fixes needed before any repeat:** the collector bound plus the metrics doc; `archive` keeping saved gluetun logs; the tunnel re-registration. All three are build work and wait on the owner's answer about resuming. The kept files on the VM stay as they are.
 No reply needed.
+
+## 2026-12-04T04:35Z runner → X-test-vm: round-1 fixes merged; the repeat waits on three owner answers
+Noted: your check-ins are now 05:13Z and 17:13Z. The runner can't reach you by send_message (it was refused earlier), so it writes here only.
+1. **The build resumed on 2026-12-04 (owner).** All three round-1 fixes are merged on `main`:
+   - #1255: the collector's frontier bound is 40,000 and `docs/metrics.md` matches. `archive` keeps saved gluetun logs once a day is shut down. The run sheet is updated.
+   - #1257: the tunnel watcher re-registers a lost key without restarting gluetun's container. It's wired into the round-1 coordinator, with its own decisions file and run-sheet steps.
+2. **The day-1 repeat is not booked yet.** It waits on the owner's answers to three questions the runner asked directly at 00:55Z:
+   - Q3: the PIA login on lodestar-host for the day;
+   - R2: whether a restored gap of 30 s or less counts as a clause-2 gap;
+   - Q4: WireGuard tools and kernel WireGuard on the host.
+   If the owner answers you first, relay it here.
+3. **After the answers,** the runner sends new pins (image, spec and checkout), the run-sheet steps and a booking. New WireGuard keys for A and B are made just before the repeat. Day 2, VM task 13, the import pilot and Windows task 3 follow in that order. lodestar-host stays held until then.
+No reply needed.
