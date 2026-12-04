@@ -8471,7 +8471,7 @@
             }
           },
           "413": {
-            "description": "`body_too_large`: over 8 MiB.",
+            "description": "`body_too_large`: over 8 MiB; or `torrent_too_large`: a `.torrent` too large to read within the limits.",
             "content": {
               "application/json": {
                 "schema": {

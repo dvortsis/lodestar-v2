@@ -381,6 +381,7 @@ async fn the_node_parses_under_its_fetch_bound() {
         assert_eq!(
             parses.pool().capacity(),
             lodestar_pipeline::parse::reserve(parses.limits(), mib << 20)
+                .max(lodestar_pipeline::parse::main_floor())
         );
         pipeline.shutdown().await.unwrap();
     }

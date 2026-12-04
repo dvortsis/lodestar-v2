@@ -1590,7 +1590,7 @@ impl Writer {
                         )
                     }));
                     match judged {
-                        Ok(j) => t.judged = j,
+                        Ok(j) => crate::torrent_cache::rejudge(&mut t.judged, j, engine.version),
                         Err(_) => {
                             failed += 1;
                             if let Judged::Held { version, .. } = &mut t.judged {

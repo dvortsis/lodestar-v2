@@ -26,10 +26,11 @@ const SOCKETS: usize = super::runtime::MAX_SOCKETS;
 /// the measured worst case, about 212 MiB during a have-filter swap,
 /// less the pool's 44 (`docs/decisions/2026-11-08-WK-10c.md`).
 pub const FIXED_MIB: u64 = 168;
-/// MiB a worker's parse pool holds ([`lodestar_pipeline::parse::WORKER_ROOM`]):
-/// with [`FIXED_MIB`] and the pool's 44 at defaults, 252 of §3's 256 MB.
+/// MiB a worker's parse pool holds ([`lodestar_pipeline::parse::WORKER_ROOM`]).
 pub const PARSE_MIB: u64 = (lodestar_pipeline::parse::WORKER_ROOM >> 20) as u64;
-const _: () = assert!(FIXED_MIB + 44 + PARSE_MIB <= 256);
+// With the rest of the process and the fetch pool's 44 MiB at defaults, a
+// worker stays within §3's 256 MB read as bytes, the stricter reading.
+const _: () = assert!((FIXED_MIB + 44 + PARSE_MIB) << 20 <= 256_000_000);
 /// Bytes the pool takes per key (plan Q5, the observed upper bound).
 const BYTES_PER_KEY: u64 = 973;
 pub const MIN_POOL: u32 = 1_000;
@@ -240,15 +241,15 @@ mod tests {
             };
             Limits::of(&assignment(Intensity::Balanced, b, cap)).pool_cap
         };
-        // 256 MiB: 48 MiB for the pool beside the parse pool, about 51k
+        // 256 MiB: 56 MiB for the pool beside the parse pool, about 60k
         // keys, so 50k stands, and an operator's 1M is cut to what fits.
         assert_eq!(at(256, 50_000), 50_000);
         let fits = ((256 - FIXED_MIB - PARSE_MIB) << 20) / BYTES_PER_KEY;
         assert_eq!(u64::from(at(256, 1_000_000)), fits);
         assert!(fits * BYTES_PER_KEY + ((FIXED_MIB + PARSE_MIB) << 20) <= 256 << 20);
-        // 240 MiB: 32 MiB, about 34k keys.
-        let fits = ((240 - FIXED_MIB - PARSE_MIB) << 20) / BYTES_PER_KEY;
-        assert_eq!(u64::from(at(240, 50_000)), fits);
+        // 232 MiB: 32 MiB, about 34k keys.
+        let fits = ((232 - FIXED_MIB - PARSE_MIB) << 20) / BYTES_PER_KEY;
+        assert_eq!(u64::from(at(232, 50_000)), fits);
         // Less than the fixed part and the parse pool: the floor.
         assert_eq!(at(200, 50_000), MIN_POOL);
         assert_eq!(at(100, 50_000), MIN_POOL);

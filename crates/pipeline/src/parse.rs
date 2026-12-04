@@ -18,6 +18,7 @@
 //! A refusal for size (bytes, decode memory, files or items) is oversize;
 //! any other parse failure is invalid.
 
+use std::collections::VecDeque;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -37,7 +38,7 @@ pub const WAIT: Duration = Duration::from_secs(30);
 
 /// A worker's parse pool: what its budget leaves beside the rest of the
 /// process and its fetch pool (`lodestar` worker budget).
-pub const WORKER_ROOM: usize = 40 << 20;
+pub const WORKER_ROOM: usize = 32 << 20;
 
 /// The largest info dict any node admits (`fetch.max_metadata_mib`'s
 /// ceiling): every later parse of a stored dict uses these limits, so it
@@ -88,6 +89,15 @@ pub fn reserve(limits: &Limits, len: usize) -> usize {
         .div_ceil(8)
 }
 
+/// The least the main node's pool holds, whatever its fetch bound: the
+/// largest upload's reserve and the largest cached file's, which don't
+/// follow that bound.
+pub fn main_floor() -> usize {
+    let upload = &crate::local_torrent::LIMITS;
+    reserve(upload, crate::local_torrent::MAX_BYTES)
+        .max(reserve(&Limits::DEFAULT, Limits::DEFAULT.max_info_bytes))
+}
+
 /// One node's parse pool.
 #[derive(Debug)]
 pub struct Pool {
@@ -101,6 +111,10 @@ struct State {
     used: usize,
     /// The most ever held at once.
     peak: usize,
+    /// Reserves waiting for room, by ticket, in the order they asked: each
+    /// waits for the ones before it, so a large one isn't overtaken.
+    waiting: VecDeque<u64>,
+    next: u64,
 }
 
 impl Pool {
@@ -132,17 +146,25 @@ impl Pool {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Reserves `bytes`, waiting for room until `deadline`. Blocks the
-    /// thread: call it where blocking is allowed. More than the whole
-    /// pool is refused at once as [`Refused::Oversize`].
+    /// Reserves `bytes`, waiting for room until `deadline`, behind every
+    /// reserve that asked before it. Blocks the thread: call it where
+    /// blocking is allowed. More than the whole pool is refused at once as
+    /// [`Refused::Oversize`].
     pub fn take(self: &Arc<Pool>, bytes: usize, deadline: Instant) -> Result<Reserved, Refused> {
         if bytes > self.capacity {
             return Err(Refused::Oversize);
         }
         let mut s = self.lock();
-        while self.capacity - s.used < bytes {
+        let ticket = s.next;
+        s.next += 1;
+        s.waiting.push_back(ticket);
+        while s.waiting.front() != Some(&ticket) || self.capacity - s.used < bytes {
             let left = deadline.saturating_duration_since(Instant::now());
             if left.is_zero() {
+                s.waiting.retain(|t| *t != ticket);
+                drop(s);
+                // The next in line may fit now that this one has gone.
+                self.freed.notify_all();
                 return Err(Refused::Busy);
             }
             s = self
@@ -151,8 +173,12 @@ impl Pool {
                 .unwrap_or_else(PoisonError::into_inner)
                 .0;
         }
+        s.waiting.pop_front();
         s.used += bytes;
         s.peak = s.peak.max(s.used);
+        drop(s);
+        // The next in line may fit beside this one.
+        self.freed.notify_all();
         Ok(Reserved {
             pool: self.clone(),
             bytes,
@@ -196,14 +222,15 @@ pub struct Parses {
 
 impl Parses {
     /// The main node's: dicts up to `max_info_bytes`, a pool that holds
-    /// the largest one's reserve, and [`WAIT`].
+    /// the largest one's reserve and never less than [`main_floor`], and
+    /// [`WAIT`].
     pub fn main(max_info_bytes: usize) -> Parses {
         let limits = Limits {
             max_info_bytes,
             ..Limits::DEFAULT
         };
         Parses {
-            pool: Pool::new(reserve(&limits, max_info_bytes)),
+            pool: Pool::new(reserve(&limits, max_info_bytes).max(main_floor())),
             limits,
             wait: WAIT,
         }

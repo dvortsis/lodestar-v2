@@ -1142,8 +1142,7 @@ impl Pipeline {
         }));
         remote.wait_for_fill(&have);
         if let Some(r) = refetch {
-            remote.set_refetch(r);
-            remote.set_parses(parses.clone());
+            remote.set_refetch(r, parses.clone());
         }
         let (pool, pool_task, prepare) = (stages.pool, stages.pool_task, stages.prepare);
 

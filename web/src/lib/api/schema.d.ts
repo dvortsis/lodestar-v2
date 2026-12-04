@@ -17544,7 +17544,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description `body_too_large`: over 8 MiB. */
+            /** @description `body_too_large`: over 8 MiB; or `torrent_too_large`: a `.torrent` too large to read within the limits. */
             413: {
                 headers: {
                     [name: string]: unknown;

@@ -30,7 +30,7 @@ pub(crate) fn dict(files: usize, segs: usize, seg: usize, name: usize, pieces: u
 }
 
 fn far() -> Instant {
-    Instant::now() + Duration::from_secs(60)
+    Instant::now() + Duration::from_secs(15)
 }
 
 /// Waits for `f` to hold, for at most ten seconds.
@@ -111,6 +111,38 @@ proptest! {
         prop_assert!(pool.peak() <= 1000);
         prop_assert_eq!(pool.used(), 0);
     }
+}
+
+/// Reserves are served in the order they ask: a whole-pool reserve
+/// waiting behind small ones isn't overtaken by small ones that ask after
+/// it, however many keep coming.
+#[test]
+fn a_large_reserve_isnt_starved_by_small_ones() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let pool = Pool::new(100);
+    let stop = Arc::new(AtomicBool::new(false));
+    let small: Vec<_> = (0..8)
+        .map(|_| {
+            let (pool, stop) = (pool.clone(), stop.clone());
+            thread::spawn(move || {
+                while !stop.load(Ordering::Relaxed) {
+                    if let Ok(r) = pool.take(20, far()) {
+                        thread::yield_now();
+                        drop(r);
+                    }
+                }
+            })
+        })
+        .collect();
+    assert!(eventually(|| pool.used() > 0), "the small ones are running");
+    let whole = pool.take(100, Instant::now() + Duration::from_secs(15));
+    assert_eq!(whole.as_ref().map(Reserved::bytes), Ok(100));
+    drop(whole);
+    stop.store(true, Ordering::Relaxed);
+    for t in small {
+        t.join().unwrap();
+    }
+    assert_eq!(pool.used(), 0);
 }
 
 #[test]
@@ -270,8 +302,27 @@ fn a_small_pool_refuses_only_what_really_needs_more() {
 fn the_main_pool_holds_its_largest_parse_and_stored_limits_hold_every_node() {
     let parses = Parses::main(47 << 20);
     let largest = reserve(parses.limits(), 47 << 20);
-    assert_eq!(parses.pool().capacity(), largest);
+    assert_eq!(parses.pool().capacity(), largest.max(main_floor()));
     assert!(parses.reserve_for(&STORED_LIMITS, 64 << 20).is_ok());
     let worker = Parses::worker(3 << 20);
     assert!(reserve(worker.limits(), 3 << 20) <= WORKER_ROOM);
+}
+
+/// Whatever the fetch bound, the main pool holds the largest upload and
+/// cached file.
+#[test]
+fn a_small_fetch_bound_still_holds_an_upload_and_a_cached_file() {
+    let parses = Parses::main(1 << 20);
+    assert_eq!(parses.limits().max_info_bytes, 1 << 20);
+    let upload = &crate::local_torrent::LIMITS;
+    assert!(
+        parses
+            .reserve_for(upload, crate::local_torrent::MAX_BYTES)
+            .is_ok()
+    );
+    assert!(
+        parses
+            .reserve_for(&Limits::DEFAULT, Limits::DEFAULT.max_info_bytes)
+            .is_ok()
+    );
 }

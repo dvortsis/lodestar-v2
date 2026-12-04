@@ -323,6 +323,20 @@ pub enum Judged {
     Refused(Refusal),
 }
 
+/// A held file judged again under rules at `version`: it takes the new
+/// judgment, unless the parse pool had no room for it in time, when it
+/// stays held as it was (as a panic judging it leaves it).
+pub(crate) fn rejudge(held: &mut Judged, new: Judged, version: u64) {
+    match new {
+        Judged::Refused(Refusal::Busy) => {
+            if let Judged::Held { version: v, .. } = held {
+                *v = version;
+            }
+        }
+        new => *held = new,
+    }
+}
+
 /// Judges a cached file's info dict for `key` as the worker judges a
 /// fetched one: the hash check, the floor's hash list, preparing,
 /// enrichment, then the full filter with your classification rules.
@@ -644,5 +658,34 @@ pub(crate) async fn judge_task(
         if out.send(commit).await.is_err() {
             return;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn held(version: u64) -> Judged {
+        Judged::Held {
+            hashes: vec![[1; 20]],
+            verdict: Verdict::default(),
+            version,
+            sealed: None,
+            adult_hold: false,
+        }
+    }
+
+    /// A held file judged again while the parse pool has no room stays
+    /// held, now under the current rules; any other judgment replaces it.
+    #[test]
+    fn a_held_file_stays_held_when_it_cant_be_parsed_in_time() {
+        let mut j = held(1);
+        rejudge(&mut j, Judged::Refused(Refusal::Busy), 2);
+        assert!(matches!(j, Judged::Held { version: 2, .. }), "{j:?}");
+        rejudge(&mut j, Judged::Refused(Refusal::Invalid), 3);
+        assert!(matches!(j, Judged::Refused(Refusal::Invalid)), "{j:?}");
+        let mut j = held(1);
+        rejudge(&mut j, held(3), 3);
+        assert!(matches!(j, Judged::Held { version: 3, .. }));
     }
 }

@@ -379,9 +379,7 @@ pub struct RemoteIntake {
     pub stats: Arc<RemoteStats>,
     /// The coordinator's own fetcher for re-verification (WK-13b), once
     /// the pipeline sets it.
-    refetch: OnceLock<Arc<dyn Refetch>>,
-    /// [`RemoteIntake::set_parses`].
-    parses: OnceLock<Parses>,
+    refetch: OnceLock<(Arc<dyn Refetch>, Parses)>,
     /// Where picked results go for their check, while a cluster server
     /// runs re-verification ([`RemoteIntake::start_reverify`]).
     reverify: RwLock<Option<Arc<Offers>>>,
@@ -465,24 +463,16 @@ impl RemoteIntake {
             have: OnceLock::new(),
             stats: Arc::new(RemoteStats::default()),
             refetch: OnceLock::new(),
-            parses: OnceLock::new(),
             reverify: RwLock::new(None),
             reverify_stats: Arc::new(ReverifyStats::default()),
         }
     }
 
-    /// The coordinator's own fetcher for re-verification. Set once, by the
-    /// pipeline; unset, [`start_reverify`](Self::start_reverify) starts
-    /// nothing.
-    pub fn set_refetch(&self, refetch: Arc<dyn Refetch>) {
-        let _ = self.refetch.set(refetch);
-    }
-
-    /// The node's parse pool, which re-verification parses within. Set
-    /// once, by the pipeline; unset, re-verification parses within a pool
-    /// of its own.
-    pub fn set_parses(&self, parses: Parses) {
-        let _ = self.parses.set(parses);
+    /// The coordinator's own fetcher for re-verification, and the node's
+    /// parse pool it parses within. Set once, by the pipeline; unset,
+    /// [`start_reverify`](Self::start_reverify) starts nothing.
+    pub fn set_refetch(&self, refetch: Arc<dyn Refetch>, parses: Parses) {
+        let _ = self.refetch.set((refetch, parses));
     }
 
     /// Whether results are being offered for re-verification.
@@ -506,7 +496,7 @@ impl RemoteIntake {
         verdicts: Arc<dyn Verdicts>,
         settle: std::time::Duration,
     ) -> bool {
-        let Some(refetch) = self.refetch.get().cloned() else {
+        let Some((refetch, parses)) = self.refetch.get().cloned() else {
             return false;
         };
         // No floor to ask, no checks: a key is never fetched unchecked.
@@ -520,11 +510,6 @@ impl RemoteIntake {
         });
         let sampler = Arc::new(sampler);
         let (offers, rx) = Offers::channel(sampler.clone(), self.reverify_stats.clone());
-        let parses = self
-            .parses
-            .get()
-            .cloned()
-            .unwrap_or_else(|| Parses::main(crate::parse::STORED_LIMITS.max_info_bytes));
         let task = Reverifier {
             parses,
             sampler,
