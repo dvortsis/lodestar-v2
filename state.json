@@ -3777,6 +3777,14 @@
     "X-crfix-search02": {
       "state": "merged",
       "pr": 1266
+    },
+    "X-log-url-scrub-prop": {
+      "state": "merged",
+      "pr": 1267
+    },
+    "X-logscrub-fix": {
+      "state": "step 0",
+      "held": true
     }
   },
   "heartbeat_trigger": "trig_01U8KNWyDovQ9omwvZi8cuLW",
@@ -11309,7 +11317,7 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-04T08:37:00Z",
+    "updated": "2026-12-04T08:54:00Z",
     "items": [
       {
         "slot": 1,
@@ -11322,12 +11330,12 @@
       },
       {
         "slot": 2,
-        "slice": "X-log-url-scrub-prop",
+        "slice": "X-logscrub-fix",
         "role": "build",
         "agent": "claude",
-        "doing": "#1267 delta checked; waits CI and ready; then X-logscrub-fix (held)",
+        "doing": "LOGSCRUB-01/02 fix (important, log redaction; detail held): step-0 plan",
         "session": "session_01MMjhnBJYSUyjcyWSQrPYwS",
-        "since": "2026-12-04T08:19Z"
+        "since": "2026-12-04T08:54Z"
       },
       {
         "slot": 3,
