@@ -1710,8 +1710,8 @@ mod wide {
         // The magnets that extend a URL's span (below).
         let mut in_span = magnets();
         // The magnets that end a hidden run at the next `://` (below): raw or
-        // percent-encoded in both passes. Its own finder, as each one's
-        // searches only move forward.
+        // percent-encoded in both passes. Its own finder, so each one's
+        // searches only move forward and every byte is scanned once.
         let mut in_hidden = magnets();
         // A credential's name that ended the last span (see below).
         let mut carry: Option<String> = None;
@@ -1869,17 +1869,30 @@ mod wide {
                         // `://` would take the encoded magnet's tracker scheme
                         // with it and leave `://<tracker host>` behind
                         // (`://magnet%3A…&tr=udp://h/`, X-log-url-scrub-prop).
-                        // Stopped at it, the first pass leaves the magnet
-                        // whole for the second, which hides it to its end.
+                        // The first pass hides an encoded one with the run,
+                        // to the magnet's end: stopped at it, a credential's
+                        // name before it (`://token=magnet%3A…`) would cut
+                        // its value at the tracker's scheme, and the second
+                        // pass would never see a magnet. A raw one gets its
+                        // own span here as before.
                         let mut last = None;
                         let mut m = in_hidden.from(text, pos + i + 3).map(|m| m - pos);
                         while let Some(at) = m.filter(|&at| at < nested) {
                             last = Some(at);
                             m = in_hidden.from(text, pos + at + 1).map(|m| m - pos);
                         }
-                        let stop = last
-                            .filter(|&m| !rest[m..nested].contains(hard_stop))
-                            .unwrap_or(nested);
+                        let raw = |m: usize| {
+                            rest.as_bytes()
+                                .get(m..m + 7)
+                                .is_some_and(|b| b.eq_ignore_ascii_case(b"magnet:"))
+                        };
+                        let stop = match last.filter(|&m| !rest[m..nested].contains(hard_stop)) {
+                            Some(m) if !encoded && !raw(m) => {
+                                magnet_span(text, pos, m, &mut scheme, &ats).max(nested)
+                            }
+                            Some(m) => m,
+                            None => nested,
+                        };
                         // After a look-ahead that ran over a `://`, the next URL
                         // goes too, to its first hard stop: what the look-ahead
                         // took may be its password (`://#://@=://<secret>`).
@@ -4468,17 +4481,22 @@ pass:"S3CRET"#,
                 "&tr=udp://trk.invalid/a ok",
                 "&tr=http://u:p@trk.invalid/a ok",
             ] {
-                for before in ["://", "x://", "\t://"] {
+                for before in ["://", "x://", "\t://", "://token=", "://key%3D"] {
                     let text =
                         format!("{before}{encoded}xt%3Durn%3Abtih%3Aabc%26dn%3DZqA0AaA09{tail}");
                     let s = scrub_text(&text);
-                    for kept in ["ZqA0AaA09", "trk.invalid", "u:p", "invalid"] {
+                    for kept in ["ZqA0AaA09", "u:p", "invalid"] {
                         assert!(!s.contains(kept), "{text:?} -> {s:?} shows {kept}");
                     }
                     assert!(s.ends_with(" ok"), "{text:?} -> {s:?}");
                 }
             }
         }
+        // A hard stop between the magnet and the next `://`: the run ends at
+        // that `://`, and the magnet's own span still hides the secret.
+        let s =
+            scrub_text("://magnet%3A%3Fxt%3Durn%3Abtih%3Aabc%26dn%3DZqA0AaA09 x&tr=udp://h/a ok");
+        assert!(!s.contains("ZqA0AaA09"), "{s:?}");
         // A plain URL's host after a hidden run still shows: only a magnet's
         // tracker is all torrent.
         assert_eq!(
