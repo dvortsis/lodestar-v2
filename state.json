@@ -11357,15 +11357,15 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-04T23:40Z",
+    "updated": "2026-12-04T23:51Z",
     "items": [
       {
         "slot": 1,
-        "slice": "X-sec-cr-wire-b",
+        "slice": "X-sec-cr-sources",
         "role": "build",
         "agent": "claude",
-        "doing": "#1289 X-sec-cr-wire-b review FIX (2B/4I) rulings sent; fix round",
-        "since": "2026-12-04T17:47Z",
+        "doing": "step 0: plan",
+        "since": "2026-12-04T23:51Z",
         "session": "session_01MMjhnCvVgprJF1scFW2JGT"
       },
       {
