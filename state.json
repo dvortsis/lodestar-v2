@@ -1,6 +1,6 @@
 {
   "runner_session": "session_01EYhgh4JX3AmHzKXPjYCoUg",
-  "updated_at": "2026-12-04T13:15:15Z",
+  "updated_at": "2026-12-04T13:34:31Z",
   "launches": {
     "date": "2026-10-22",
     "count": 45
@@ -11357,15 +11357,15 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-04T13:15:15Z",
+    "updated": "2026-12-04T13:34:31Z",
     "items": [
       {
         "slot": 1,
-        "slice": "X-filter02-fix",
+        "slice": "X-sec-cr-wire",
         "role": "build",
         "agent": "claude",
-        "doing": "#1264 fix round reviewed clean (held); waits on CI, then merge",
-        "since": "2026-12-04T04:17Z",
+        "doing": "part A: WIRE-02 to WIRE-04 fix (blocking, wire parsers; detail held): step 0",
+        "since": "2026-12-04T13:34Z",
         "session": "session_01MMjhnCvVgprJF1scFW2JGT"
       },
       {
@@ -11816,6 +11816,12 @@
       "slice": "X-vpn-companions",
       "merge": "22e0c5e87",
       "at": "2026-12-04T13:15:15Z"
+    },
+    {
+      "pr": 1264,
+      "slice": "X-filter02-fix",
+      "merge": "7d85a4a3b",
+      "at": "2026-12-04T13:34:31Z"
     }
   ],
   "cloud_tester": {
