@@ -14,13 +14,20 @@ What's removed from the store also leaves the search index's files and the folde
   - A failure is retried and logged as the rest of the clean-up is, and start goes on.
   - `lodestar rollback` now says the next start deletes the folder.
 - **Deleted documents leave the search index's files.**
-  - **The merge policy:** both index writers merge a segment by deletes alone once deletes are a tenth of it (`del_docs_ratio_before_merge` 0.1; it was 1.0, so deletes alone never merged).
-  - **The purge pass:** the live indexer runs it after a commit, at most once an hour (`PURGE_EVERY`), and at the first commit after a start.
-    - It rewrites each committed segment whose deleted documents reach a tenth of it (`PURGE_SHARE`).
-    - After a torrent was removed (no longer stored), it rewrites every segment holding deleted documents, so a removal doesn't wait for a share to build up.
-    - Each segment is rewritten on its own, so none grows. The old segment's files are deleted once the rewrite commits.
-  - **It never blocks:** the rewrite runs on the writer's merge threads. Neither the commit nor search waits for it.
-  - **Across a restart:** what to rewrite is read from the segments' own deleted counts, and the first pass after a start treats every segment with deletions as due. A pass a restart cut short is therefore taken up again.
+  - **The merge policy:** both index writers use tantivy's log merge policy with a deletes ratio of 0.1 (`MERGE_DELETED_RATIO`). Once a segment of up to 10M documents (`POLICY_MAX_DOCS`) is more than a tenth deleted, the policy merges that segment's size level, besides its size-tiered merges.
+  - **Removals:** a torrent no longer stored is a removal. When one is applied, the live indexer looks up which committed segments hold its documents (one term lookup on each index) and queues them for the purge pass.
+  - **The purge pass:** it runs after a commit, at most once an hour (`PURGE_EVERY`), and at the first commit after a start.
+    - It asks the writer's merge threads to rewrite each queued segment on its own, most deleted first, so none grows.
+    - It stops at 1M documents a pass on each index (`PURGE_DOCS`), though one larger segment is still taken. The rest waits for the next pass.
+    - A segment the policy merges anyway is left to it.
+    - A segment stays queued until it's gone, so a rewrite that didn't happen is asked for again.
+    - The old segment's files are deleted once the rewrite commits.
+  - **It never blocks:** the rewrites run on the writer's merge threads. Neither the commit nor search waits for them.
+  - **Across a restart:** the queue isn't stored. A writer that opens queues every committed segment holding deleted documents, read from the segments' own counts, and the budget bounds what that costs. The commit payload's format is unchanged, so an older build still reads the index.
+  - **Limits:**
+    - A torrent added and removed before the next commit (about 2 s) has no committed segment to queue; the policy's deletes merge takes it in time.
+    - An idle indexer runs the pass at its next commit.
+    - A segment the policy is merging in a size-tiered merge when the pass asks for it may be rewritten twice. The result is the same either way; only the work is repeated.
   - **Measurement:** measured on a small index only. The cost on a large index is to be measured after 15:00Z, as a follow-up.
 - **The legacy bitmagnet import counts the rows the store holds back** (`Report::held`). `Store::insert` returns them; only a fetch is ever refused.
 - **Restoring a snapshot applies the store's deletion journal and holds on every path.** These all scrub the snapshot with `purge_for_restore`: `lodestar rollback`, the update journal's `choose_snapshot` (probation, the API's Roll back and `rollback --update`), and the Windows portable and MSI rollbacks. `apply_source_purges` is called by no restore path, and its doc now says so.
@@ -28,7 +35,9 @@ What's removed from the store also leaves the search index's files and the folde
 ## Tests
 - `crates/search/src/rebuild.rs`:
   - the clean-up removes only the moved-aside folders and their trash, leaving look-alike names, a file of that name and the live root;
-  - a link of that name is removed, and its target is untouched (Unix).
-- `crates/search/src/index.rs`: a removed torrent's segment is rewritten at the next due pass and its old files are deleted, while nothing runs within the interval.
+  - a link of that name is removed, and its target is untouched (a symlink on Unix, a junction on Windows).
+- `crates/search/src/index.rs`:
+  - only a removed torrent's segment is queued, and the pass rewrites it when due, leaving a re-indexed torrent's segment to the policy; nothing runs within the interval;
+  - a writer opened over an index with deleted documents queues every segment holding them, and a pass takes no more than its budget, leaving the rest queued for the next.
 - `crates/store/src/floor_tests.rs`: every hold kind (the floor's hash entries, a floor-marked list, a tombstone, a quarantine row), walked from either side and under either hash form, deletes what's stored under it across batch boundaries, and nothing beside it.
 - `crates/sources-importers`: the legacy import counts a held row; an imported torrent's marks carry no `MARKS_KEPT`.

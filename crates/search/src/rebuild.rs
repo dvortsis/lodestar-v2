@@ -1226,11 +1226,23 @@ const CLEAN_ATTEMPTS: u32 = 20;
 fn clean_once(root: &Path, want: IndexVersion) -> Result<bool> {
     let complete = root.join(want.dir_name()).exists();
     let mut clean = true;
-    for path in moved_aside(root)? {
-        if let Err(e) = discard_aside(&path) {
+    // Its own failure doesn't hold up the root's clean-up below.
+    match moved_aside(root) {
+        Ok(paths) => {
+            for path in paths {
+                if let Err(e) = discard_aside(&path) {
+                    lodestar_log::log_event!(
+                        crate::log_events::CLEANUP_RETRY,
+                        error = lodestar_log::Error::io(&e)
+                    );
+                    clean = false;
+                }
+            }
+        }
+        Err(e) => {
             lodestar_log::log_event!(
                 crate::log_events::CLEANUP_RETRY,
-                error = lodestar_log::Error::io(&e)
+                error = crate::log_events::error(&e)
             );
             clean = false;
         }
@@ -1262,9 +1274,9 @@ const ASIDE: &str = ".before-rollback-";
 /// The entries beside `root` that a rollback moved the index aside to, or
 /// that their removal left as trash: named exactly
 /// `<root name>.before-rollback-<YYYYMMDD>-<HHMMSS>`, with or without the
-/// trash suffix. A folder of that name is never read again (the index is
-/// rebuilt from the store), but it keeps the names of torrents deleted
-/// since. Nothing else is listed, and the root itself never is.
+/// trash suffix. Nothing reads a folder of that name again: the index is
+/// rebuilt from the store. Nothing else is listed, and the root itself
+/// never is.
 fn moved_aside(root: &Path) -> Result<Vec<PathBuf>> {
     let (Some(parent), Some(name)) = (root.parent(), root.file_name().and_then(|n| n.to_str()))
     else {
@@ -1419,6 +1431,34 @@ mod tests {
         assert!(
             std::fs::symlink_metadata(&link).is_err(),
             "the link is gone"
+        );
+        assert!(target.join("keep.txt").exists(), "its target is untouched");
+    }
+
+    /// A junction of that name is removed itself, never the folder it
+    /// points to.
+    #[cfg(windows)]
+    #[test]
+    fn a_moved_aside_junction_is_removed_not_followed() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("index");
+        std::fs::create_dir_all(&root).unwrap();
+        let target = dir.path().join("elsewhere");
+        std::fs::create_dir_all(&target).unwrap();
+        std::fs::write(target.join("keep.txt"), b"keep").unwrap();
+        let link = dir.path().join("index.before-rollback-20261112-101010");
+        let made = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&link)
+            .arg(&target)
+            .output()
+            .unwrap();
+        assert!(made.status.success(), "{made:?}");
+
+        assert!(clean_once(&root, IndexVersion::CURRENT).unwrap());
+        assert!(
+            std::fs::symlink_metadata(&link).is_err(),
+            "the junction is gone"
         );
         assert!(target.join("keep.txt").exists(), "its target is untouched");
     }
