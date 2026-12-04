@@ -84,11 +84,9 @@
 			purged: m.workers_purge_stage_purged
 		}[stage]()
 	);
-	// What goes: the worker's own torrents, plus the unattributed ones when ticked and counted.
+	// What goes, as the server totals it: with the unattributed ones when ticked and counted.
 	const total = $derived(
-		preview
-			? preview.stored.torrents + (unattributed ? (preview.unattributed?.torrents ?? 0) : 0)
-			: 0
+		preview ? ((unattributed ? preview.total_with_unattributed : null) ?? preview.total) : 0
 	);
 
 	async function poll(jobId: number) {
@@ -244,10 +242,7 @@
 				<Banner kind="success">
 					{m.workers_purge_done({
 						name,
-						count: count(
-							(job.worker_purge?.torrents_deleted ?? 0) +
-								(job.worker_purge?.unattributed_deleted ?? 0)
-						)
+						count: count(job.worker_purge?.torrents_deleted_total ?? 0)
 					})}
 				</Banner>
 			{:else if job.state === 'cancelled'}

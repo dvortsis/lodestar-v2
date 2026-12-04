@@ -175,10 +175,13 @@
 								<td class="py-2 pe-3 font-mono text-caption break-all">
 									{w.external_ips.length > 0 ? w.external_ips.join(', ') : DASH}
 								</td>
-								<td class="py-2 pe-3 text-end tabular-nums">{rate(w)}</td>
-								<td class="py-2 pe-3 text-end tabular-nums">{formatBytes(w.spool_bytes, locale)}</td
+								<td class="py-2 pe-3 text-end tabular-nums" data-testid="worker-rate">{rate(w)}</td>
+								<td class="py-2 pe-3 text-end tabular-nums" data-testid="worker-spool"
+									>{formatBytes(w.spool_bytes, locale)}</td
 								>
-								<td class="py-2 text-end tabular-nums">{formatCount(w.leases, locale)}</td>
+								<td class="py-2 text-end tabular-nums" data-testid="worker-leases"
+									>{formatCount(w.leases, locale)}</td
+								>
 							</tr>
 						{/each}
 					</tbody>

@@ -11833,6 +11833,18 @@ export interface components {
         WorkerList: {
             /** @description "Allow workers" is on and the cluster port is serving. */
             allowed: boolean;
+            /**
+             * Format: int64
+             * @description Of `workers`, how many are offline. Counted here, with `skewed`, so
+             *     every screen shows the server's number (`docs/metrics.md`).
+             */
+            offline: number;
+            /**
+             * Format: int64
+             * @description Of `workers`, connected ones whose clock is off: `clock_skewed` and
+             *     not offline (an offline worker's clock isn't being read).
+             */
+            skewed: number;
             start_failure: null | components["schemas"]["ClusterStartFailure"];
             /** @description Every joined worker, by id. Empty on a single machine. */
             workers: components["schemas"]["Worker"][];
@@ -11879,6 +11891,12 @@ export interface components {
             torrents_deleted: number;
             /**
              * Format: int64
+             * @description `torrents_deleted` and `unattributed_deleted` together: every
+             *     torrent the purge deleted.
+             */
+            torrents_deleted_total: number;
+            /**
+             * Format: int64
              * @description Remote torrents no worker is recorded for, deleted.
              */
             unattributed_deleted: number;
@@ -11904,6 +11922,17 @@ export interface components {
             revokes: boolean;
             /** @description What its records stored, deleted. */
             stored: components["schemas"]["PurgeTorrents"];
+            /**
+             * Format: int64
+             * @description Torrents the purge deletes without `unattributed`.
+             */
+            total: number;
+            /**
+             * Format: int64
+             * @description Torrents the purge deletes with `unattributed`; null when
+             *     `unattributed` is.
+             */
+            total_with_unattributed: number | null;
             unattributed: null | components["schemas"]["PurgeTorrents"];
             /**
              * Format: int64

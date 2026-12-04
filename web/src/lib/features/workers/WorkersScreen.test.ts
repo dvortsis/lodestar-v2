@@ -205,6 +205,7 @@ describe('Workers screen: the Danger zone', () => {
 			expect(document.activeElement).toBe(within(dlg).getByRole('button', { name: 'Cancel' }))
 		);
 		expect(text(dlg)).toContain('The 3 leases it holds go back to the other workers.');
+		expect(within(dlg).getByTestId('revoke-purge-first').textContent).toContain('purge it instead');
 		await fireEvent.click(within(dlg).getByTestId('revoke-confirm'));
 		expect(
 			await within(dlg).findByText(/alpha is revoked\. Its connection closes within 10 seconds\./)
@@ -213,6 +214,21 @@ describe('Workers screen: the Danger zone', () => {
 			expect(document.activeElement).toBe(within(dlg).getByTestId('revoke-close'))
 		);
 		expect(writes().map((w) => w.path)).toEqual(['/workers/1/revoke']);
+	});
+
+	it('says one second and one lease in the singular', async () => {
+		setup();
+		net.on('POST /workers/{id}/revoke', {
+			body: { id: 1, name: 'alpha', certificates: 1, gone_within_secs: 1, leases_returned: 1 }
+		});
+		const drawer = await openDrawer('alpha');
+		await fireEvent.click(within(drawer).getByRole('button', { name: 'Revoke…' }));
+		const dlg = await screen.findByRole('dialog', { name: 'Revoke alpha?' });
+		await fireEvent.click(within(dlg).getByTestId('revoke-confirm'));
+		expect(
+			await within(dlg).findByText(/alpha is revoked\. Its connection closes within 1 second\./)
+		).toBeTruthy();
+		expect(text(dlg)).toContain('1 lease went back to the other workers.');
 	});
 
 	it('keeps a revoked worker on screen, marked gone, with no actions', async () => {
@@ -239,7 +255,12 @@ describe('Workers screen: the Danger zone', () => {
 				revokes: true,
 				stored: { torrents: 12, with_claims: 2 },
 				upgraded: 0,
-				unattributed: req.url.includes('unattributed=true') ? { torrents: 5, with_claims: 0 } : null
+				unattributed: req.url.includes('unattributed=true')
+					? { torrents: 5, with_claims: 0 }
+					: null,
+				// The server's totals: the dialog shows one and never adds the counts up itself.
+				total: 12,
+				total_with_unattributed: req.url.includes('unattributed=true') ? 17 : null
 			}
 		}));
 		const job = (state: string, stage: string) => ({
@@ -252,6 +273,7 @@ describe('Workers screen: the Danger zone', () => {
 				stage,
 				torrents_deleted: 12,
 				unattributed_deleted: state === 'done' ? 5 : 0,
+				torrents_deleted_total: state === 'done' ? 17 : 12,
 				insights_rows_deleted: 4
 			}
 		});
@@ -270,6 +292,9 @@ describe('Workers screen: the Danger zone', () => {
 		expect(
 			await within(dlg).findByText('5 more torrents that no worker is recorded for')
 		).toBeTruthy();
+		expect(within(dlg).getByTestId('worker-purge-confirm').textContent).toContain(
+			'Delete 17 torrents from alpha'
+		);
 		await fireEvent.click(within(dlg).getByTestId('worker-purge-confirm'));
 		expect(await within(dlg).findByText('Enter your password.')).toBeTruthy();
 		const pw = within(dlg).getByTestId('worker-purge-password') as HTMLInputElement;

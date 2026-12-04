@@ -170,8 +170,39 @@ pub struct WorkerList {
     /// it's set, `allowed` is false: the port isn't serving.
     #[schema(required = true)]
     pub start_failure: Option<ClusterStartFailure>,
+    /// Of `workers`, how many are offline. Counted here, with `skewed`, so
+    /// every screen shows the server's number (`docs/metrics.md`).
+    pub offline: u64,
+    /// Of `workers`, connected ones whose clock is off: `clock_skewed` and
+    /// not offline (an offline worker's clock isn't being read).
+    pub skewed: u64,
     /// Every joined worker, by id. Empty on a single machine.
     pub workers: Vec<Worker>,
+}
+
+impl WorkerList {
+    /// The list with its counts, which are always taken from `workers`.
+    pub fn new(
+        allowed: bool,
+        start_failure: Option<ClusterStartFailure>,
+        workers: Vec<Worker>,
+    ) -> Self {
+        let offline = workers
+            .iter()
+            .filter(|w| w.status == WorkerStatus::Offline)
+            .count() as u64;
+        let skewed = workers
+            .iter()
+            .filter(|w| w.clock_skewed && w.status != WorkerStatus::Offline)
+            .count() as u64;
+        Self {
+            allowed,
+            start_failure,
+            offline,
+            skewed,
+            workers,
+        }
+    }
 }
 
 /// A cluster port that couldn't open, and when it's tried next. Fixed
@@ -469,4 +500,34 @@ pub struct WorkerPurgePreview {
     /// (`?unattributed=true`): counting them reads the whole store.
     #[schema(required = true)]
     pub unattributed: Option<PurgeTorrents>,
+    /// Torrents the purge deletes without `unattributed`.
+    pub total: u64,
+    /// Torrents the purge deletes with `unattributed`; null when
+    /// `unattributed` is.
+    #[schema(required = true)]
+    pub total_with_unattributed: Option<u64>,
+}
+
+impl WorkerPurgePreview {
+    /// The preview with its totals, which are always taken from the counts.
+    pub fn new(
+        id: u32,
+        name: Option<String>,
+        revokes: bool,
+        stored: PurgeTorrents,
+        upgraded: u64,
+        unattributed: Option<PurgeTorrents>,
+    ) -> Self {
+        Self {
+            id,
+            name,
+            revokes,
+            stored,
+            upgraded,
+            unattributed,
+            total: stored.torrents,
+            total_with_unattributed: unattributed
+                .map(|u| stored.torrents.saturating_add(u.torrents)),
+        }
+    }
 }

@@ -33,6 +33,9 @@ export function worker(id: number, over: Partial<Worker> = {}): Worker {
 export const list = (workers: Worker[], over: Partial<WorkerList> = {}): WorkerList => ({
 	allowed: true,
 	start_failure: null,
+	// The server's counts, as it reckons them (crates/api/src/dto/workers.rs).
+	offline: workers.filter((w) => w.status === 'offline').length,
+	skewed: workers.filter((w) => w.clock_skewed && w.status !== 'offline').length,
 	workers,
 	...over
 });

@@ -58,9 +58,14 @@
 	<div class="flex flex-col gap-3" role="status" data-testid="revoke-body">
 		{#if done}
 			<Banner kind="success" live={false}>
-				{done.leases_returned > 0
-					? `${m.workers_revoked({ name, secs: count(done.gone_within_secs) })} ${m.workers_revoked_leases({ count: count(done.leases_returned) })}`
+				{done.gone_within_secs === 1
+					? m.workers_revoked_one({ name })
 					: m.workers_revoked({ name, secs: count(done.gone_within_secs) })}
+				{#if done.leases_returned === 1}
+					{m.workers_revoked_leases_one()}
+				{:else if done.leases_returned > 1}
+					{m.workers_revoked_leases({ count: count(done.leases_returned) })}
+				{/if}
 			</Banner>
 		{:else}
 			<p>{m.workers_revoke_body({ name })}</p>
@@ -69,6 +74,7 @@
 			{:else if leases > 1}
 				<p>{m.workers_revoke_leases({ count: count(leases) })}</p>
 			{/if}
+			<p data-testid="revoke-purge-first">{m.workers_revoke_purge_first({ name })}</p>
 			{#if problem}<Banner kind="error" live={false}>{problem}</Banner>{/if}
 		{/if}
 	</div>

@@ -81,6 +81,8 @@ test.describe('keyboard: Settings → Overview', () => {
 							next_retry_at: Math.floor(Date.now() / 1000) + 150
 						}
 					: null,
+				offline: 0,
+				skewed: 0,
 				workers: []
 			}
 		}));

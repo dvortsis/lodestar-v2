@@ -146,6 +146,8 @@ describe('needsAttention', () => {
 		const workers = (start_failure: StartFailure | null, allowed = false): Workers => ({
 			allowed,
 			start_failure,
+			offline: 0,
+			skewed: 0,
 			workers: []
 		});
 
@@ -182,17 +184,14 @@ describe('needsAttention', () => {
 			clock_skewed = false
 		): Workers['workers'][number] => ({ id, status, clock_skewed }) as Workers['workers'][number];
 
-		it('counts offline workers and connected ones with a clock off, linking to Workers', () => {
+		it("shows the server's offline and clock-off counts, linking to Workers", () => {
+			// The counts are the server's, not the list's: the rows never count workers themselves.
 			const list: Workers = {
 				allowed: true,
 				start_failure: null,
-				workers: [
-					worker(1, 'offline'),
-					worker(2, 'offline', true),
-					worker(3, 'online', true),
-					worker(4, 'paused'),
-					worker(5, 'online')
-				]
+				offline: 2,
+				skewed: 1,
+				workers: [worker(1, 'online')]
 			};
 			expect(needsAttention(system(), undefined, undefined, list)).toEqual([
 				{ kind: 'workers_offline', severity: 'warning', screen: 'workers', count: 2 },
@@ -204,6 +203,8 @@ describe('needsAttention', () => {
 			const list: Workers = {
 				allowed: false,
 				start_failure: null,
+				offline: 1,
+				skewed: 0,
 				workers: [worker(1, 'offline')]
 			};
 			expect(needsAttention(system(), undefined, undefined, list)).toEqual([]);

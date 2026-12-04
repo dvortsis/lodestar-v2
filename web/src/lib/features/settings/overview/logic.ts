@@ -119,12 +119,21 @@ export function needsAttention(
 	// Workers that need a look (WK-16): away, or with a clock off. Only while workers are on: off,
 	// none of them can connect and nothing on the Workers screen changes that.
 	if (workers?.allowed) {
-		const offline = workers.workers.filter((w) => w.status === 'offline').length;
-		if (offline > 0)
-			out.push({ kind: 'workers_offline', severity: 'warning', screen: 'workers', count: offline });
-		const skewed = workers.workers.filter((w) => w.clock_skewed && w.status !== 'offline').length;
-		if (skewed > 0)
-			out.push({ kind: 'workers_skewed', severity: 'warning', screen: 'workers', count: skewed });
+		// The server's counts (docs/metrics.md): the client never counts the list itself.
+		if (workers.offline > 0)
+			out.push({
+				kind: 'workers_offline',
+				severity: 'warning',
+				screen: 'workers',
+				count: workers.offline
+			});
+		if (workers.skewed > 0)
+			out.push({
+				kind: 'workers_skewed',
+				severity: 'warning',
+				screen: 'workers',
+				count: workers.skewed
+			});
 	}
 	if (system.restart_required.length > 0)
 		out.push({
