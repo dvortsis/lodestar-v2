@@ -35,23 +35,28 @@ use crate::index::{Error, Result};
 pub(crate) fn clear(index: &Index, writer: &IndexWriter, root: Option<&Path>) -> Result<()> {
     // A collection that fails (a file still mapped on Windows) leaves
     // only space behind, never a name a commit reuses.
-    let _ = writer.garbage_collect_files().wait();
+    if let Err(e) = writer.garbage_collect_files().wait() {
+        lodestar_log::log_event!(
+            crate::log_events::INDEX_COLLECT_FAILED,
+            error = crate::log_events::error(&Error::Tantivy(e))
+        );
+    }
     let Some(root) = root else { return Ok(()) };
     let committed = index.load_metas()?.opstamp;
-    for entry in std::fs::read_dir(root).map_err(Error::Io)? {
-        let entry = entry.map_err(Error::Io)?;
+    for entry in std::fs::read_dir(root).map_err(Error::Unfinished)? {
+        let entry = entry.map_err(Error::Unfinished)?;
         let name = entry.file_name();
         let Some(name) = name.to_str().filter(|n| is_unfinished_delete(n, committed)) else {
             continue;
         };
         // The entry's own type: a symlink reads as one, not as its target.
-        if !entry.file_type().map_err(Error::Io)?.is_file() {
+        if !entry.file_type().map_err(Error::Unfinished)?.is_file() {
             continue;
         }
         match index.directory().delete(Path::new(name)) {
             Ok(()) | Err(DeleteError::FileDoesNotExist(_)) => {}
             Err(DeleteError::IoError { io_error, filepath }) => {
-                return Err(Error::Io(std::io::Error::new(
+                return Err(Error::Unfinished(std::io::Error::new(
                     io_error.kind(),
                     format!("removing {}: {io_error}", filepath.display()),
                 )));

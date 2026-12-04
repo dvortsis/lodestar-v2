@@ -675,6 +675,8 @@
 	"settings_logging_ev_search_cleanup_left_h": "无法删除旧索引。",
 	"settings_logging_ev_search_indexer_retry_n": "索引器重试",
 	"settings_logging_ev_search_indexer_retry_h": "搜索索引器在出现问题后重试。",
+	"settings_logging_ev_search_index_collect_failed_n": "索引文件清理失败",
+	"settings_logging_ev_search_index_collect_failed_h": "索引器开始写入时，清理未使用的索引文件失败。下次保存后会再次尝试。",
 	"settings_logging_ev_search_indexer_count_failed_n": "索引计数失败",
 	"settings_logging_ev_search_indexer_count_failed_h": "无法统计已索引的种子数。",
 	"settings_logging_ev_search_file_search_failed_n": "文件搜索失败",

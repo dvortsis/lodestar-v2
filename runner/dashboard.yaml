@@ -465,6 +465,9 @@ placement:
   - X-flake-rebuild-dirbytes-win
   - X-healthz-store-writes
   - X-plugin-panic-status
+  - X-flake-insights-vpn-pill
+  - X-stop-clean-on-save-fail
+  - X-stop-clean-polish
   - X-index-ready-partial
   - X-e2e-events-nudge
   - X-index-enospc-recover
@@ -1020,6 +1023,7 @@ placement:
   - X-sec-S8-40
   - X-sec-S8-41
   - X-sec-S8-42
+  - X-sec-S8-42b
   - X-sec-S5-11-12
   - X-upd-notice-owners
   - X-stream-client-key
@@ -1999,6 +2003,7 @@ roadmap:
     - X-sec-S8-40
     - X-sec-S8-41
     - X-sec-S8-42
+    - X-sec-S8-42b
     - X-sec-S5-11-12
     - X-sec-S5-03-10
     - X-sec-S5-02-04
@@ -2196,21 +2201,6 @@ owner_queue:
   action: 'Install the 1.0 release candidate by hand: on your Unraid server from the app template, and on Windows from the MSI, then say whether its signing looks right (M6 Q14). By the runner''s D1 rewiring (§2.93, item 46) this happens on the 1.0 release candidate, not on an earlier release. The runner gives you the steps when the candidate is tagged'
   unblocks: The M6 exit gate (G-m6), and with it the 1.0 tag
   when: After you tag v1.0.0-rc.1
-- n: 48
-  type: question
-  action: 'May the Windows VPN binding''s tests hold a second, test-only `unsafe` block? X-vpn-bind-win sets IP_UNICAST_IF and IPV6_UNICAST_IF in the one `unsafe` block you allowed (§2.90). A test that reads the options back with getsockopt would prove they are set on a real socket, but that read is a second `unsafe` block, which §2.90 doesn''t cover. The runner recommends yes: `#[cfg(all(windows, test))]` only, never in the shipped program, with its own SAFETY comment. The slice builds without it, and adds it only on your yes'
-  unblocks: A Windows test that proves the crawl sockets carry the option; without it, the tests check the values passed, not the socket
-  when: Before X-vpn-bind-win merges; otherwise it merges without the read-back
-- n: 49
-  type: action
-  action: 'Check the rehearsal image''s revision label: pull :nightly by its digest (the runner gave you both, 2026-11-28T20:30Z) and confirm its org.opencontainers.image.revision is ee2224fa5574ab3c41ed2171400b8eeaa8a0c0c9. The runner couldn''t read the label from here, and recorded it as unconfirmed'
-  unblocks: The round-1 rehearsal, then CR-R1 day 1 (no earlier than 2026-11-29T06:00:52Z)
-  when: Before the rehearsal starts
-- n: 50
-  type: question
-  action: 'Now that ci.yml''s test matrix is literal (X-ci-test-shard, #1189), may the list of changes you review yourself shrink? docs/operations/bench-runner.md (step 3) and runner-guard.yml''s header still list every ci.yml change, every file in .github/scripts/ and the smoke folder, any new top-level Python file and CHAIN_BEFORE_SHA256 (M8-PERF-3, under §2.47). The runner recommends you review only changes to runner_guard.py, runner-guard.yml and bench-10m.yml; the runner keeps a /security-review on every PR that touches ci.yml or .github/scripts/'
-  unblocks: Fewer reviews for you; the runner then corrects both lists in a small PR
-  when: Any time
 - n: 51
   type: action
   action: 'Delete the branch wip/X-ci-test-shard (Code → Branches). The X-ci-test-shard session''s own delete was refused, and the runner doesn''t route a refused action through another session'
@@ -2241,11 +2231,6 @@ owner_queue:
   action: 'A scope question for the FILTER-03 fix (held, by id only): the runner gives you the detail directly'
   unblocks: Part of X-filter03-leftovers, which the 1.0 cut needs
   when: Before X-filter03-leftovers starts
-- n: 57
-  type: question
-  action: 'May the runner take a third build slot from Duet''s four (so 3 and 3) while the held security fixes last? Their detail goes to a session by message only, and only the runner''s sessions get it (and the owner-started reviewer session, for X-update01-store01-fix), so they run in the runner''s two slots. Those now hold the held Track Q fixes, plus 9 new fix slices from the store and host review and the FILTER-03 fix''s 2 new parts, many of them in a row. The runner recommends yes, until the held fixes are merged'
-  unblocks: 'Time on the 1.0 cut. By the runner''s estimate the held fixes are about 23 slices, most of them in a row: about 2.5 days in two slots (5 in the slow case, close to the 2026-12-05 cut estimate), or about 1.7 days in three (3.3 in the slow case)'
-  when: Any time; the sooner, the more it saves
 - n: 58
   type: review
   action: 'Runner calls since r25 you may want to veto (§2.19; "Flags for the owner" in docs/decisions/2026-11-29-runner-records-r26.md): X-filter03-fix started before X-flake-adult-visibility merged; its split into two parts; two held step-0 rulings; the order of the new security fixes; X-vpn-bind-win''s family check reverted to the address''s'

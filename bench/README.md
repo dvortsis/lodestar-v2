@@ -215,6 +215,22 @@ in the PR description (`docs/decisions/2026-10-22-R-relevance.md`):
 cargo run --release -p lodestar-bench --bin relevance -- --write-baseline
 ```
 
+### The real-name set
+
+`bench/relevance/real/` is a second set in the same format: about 100
+names of real, openly licensed works (Linux and BSD releases, free
+software, open movies, public-domain books, films and audiobooks, CC0
+music and open data), judged by 74 queries. `SOURCES.md` lists each
+source and its licence; nothing in it comes from a crawl or an import.
+CI gates it after the synthetic set. `--dir` points every command above
+at it, and its baseline is updated by the same rules:
+
+```sh
+cargo run --release -p lodestar-bench --bin relevance -- --dir bench/relevance/real                   # report
+cargo run --release -p lodestar-bench --bin relevance -- --dir bench/relevance/real --gate            # as CI runs it
+cargo run --release -p lodestar-bench --bin relevance -- --dir bench/relevance/real --write-baseline  # rewrite its baseline
+```
+
 ### Scoring an existing data directory
 
 ```sh
