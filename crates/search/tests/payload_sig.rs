@@ -649,3 +649,140 @@ fn one_id_passes_hold_forward_runs_but_not_promoted_ones() {
     assert_eq!(ran.len(), 1);
     assert!(ran[0].torrent_ids.is_empty());
 }
+
+/// Every field sort, both ways.
+const FIELD_SORTS: [fn(bool) -> lodestar_search::Sort; 7] = [
+    |desc| lodestar_search::Sort::Discovered { desc },
+    |desc| lodestar_search::Sort::Size { desc },
+    |desc| lodestar_search::Sort::Files { desc },
+    |desc| lodestar_search::Sort::Seeders { desc },
+    |desc| lodestar_search::Sort::Leechers { desc },
+    |desc| lodestar_search::Sort::Trackers { desc },
+    |desc| lodestar_search::Sort::Seen { desc },
+];
+
+/// `q` with the visibility clauses `/search` adds (Adult shown), under
+/// every field sort: each listing must hold the relevance answer, and
+/// its count must be its length. Returns that answer's size.
+fn agree_under_every_sort(index: &SearchIndex, q: &str) -> usize {
+    let node = parse(q).unwrap().without_hidden().without_unverified();
+    let ids = |sort| {
+        let r = index
+            .search_page(&index.query(&node, NOW), sort, 1000, 0)
+            .unwrap();
+        let mut ids: Vec<u64> = r.hits.iter().map(|h| h.id).collect();
+        assert_eq!(ids.len(), r.total, "{q} under {sort:?}: listing and count");
+        ids.sort_unstable();
+        ids
+    };
+    let relevance = ids(lodestar_search::Sort::Relevance);
+    for sort in FIELD_SORTS {
+        for desc in [true, false] {
+            let sort = sort(desc);
+            assert_eq!(ids(sort), relevance, "{q} under {sort:?}");
+        }
+    }
+    relevance.len()
+}
+
+/// The reference: torrent 30, payload 0, stored after the first 30.
+fn add_reference(store: &mut Store) -> String {
+    let raw = torrent(N);
+    let info = Info::parse(&raw).unwrap();
+    store
+        .insert(&[NewTorrent {
+            info: &info,
+            raw_info: Some(&raw),
+            discovered_at: 1_700_000_050,
+            metadata_at: 1_700_000_051,
+            extra_flags: 0,
+            source: SourceId::new(0).unwrap(),
+        }])
+        .unwrap();
+    info.v1.unwrap().to_string()
+}
+
+/// Indexes what the store holds since the last catch-up, in a new segment.
+fn catch_up(index: &SearchIndex, store: &mut Store) {
+    let mut w = index.writer(HEAP).unwrap();
+    while w.catch_up(store, 1000).unwrap() > 0 {}
+    w.commit().unwrap();
+    w.finish().unwrap();
+    index.refresh().unwrap();
+}
+
+/// SEARCH-02: a sorted `sig:<info hash>` search asked before its
+/// reference is indexed caches "no match" for every old segment; once the
+/// reference arrives in a new segment, every field sort lists the clones
+/// in the old ones too, with the count and relevance answer.
+#[test]
+fn a_reference_indexed_later_reaches_every_sorted_search() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (mut store, _) = store(tmp.path());
+    let index = complete_index(tmp.path(), &mut store);
+    let reference = Info::parse(&torrent(N)).unwrap().v1.unwrap().to_string();
+    let q = format!("sig:{reference}");
+    assert_eq!(agree_under_every_sort(&index, &q), 0, "not indexed yet");
+    assert_eq!(add_reference(&mut store), reference);
+    catch_up(&index, &mut store);
+    // Payload 0: torrents 3, 6, …, 27 (0 is hidden) and the reference.
+    assert_eq!(agree_under_every_sort(&index, &q), 10);
+}
+
+/// The reverse: a reference deleted, hidden or made unverified after the
+/// sorted searches cached its clones looks unknown to every one of them
+/// (GS-0, "a withheld reference looks unknown").
+#[test]
+fn a_reference_withdrawn_later_leaves_no_sorted_search_listing_clones() {
+    for how in ["deleted", "hidden", "unverified"] {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = index_dir(tmp.path());
+        let (mut store, _) = store(tmp.path());
+        let index = complete_index(tmp.path(), &mut store);
+        let reference = add_reference(&mut store);
+        catch_up(&index, &mut store);
+        let q = format!("sig:{reference}");
+        assert_eq!(agree_under_every_sort(&index, &q), 10, "{how}: before");
+        let id = index
+            .find_hash(&reference.parse().unwrap())
+            .unwrap()
+            .unwrap();
+        match how {
+            "deleted" => {
+                let bytes = reference.parse::<lodestar_metainfo::InfoHash>().unwrap().0;
+                assert_eq!(store.delete_torrents(&[bytes]).unwrap().len(), 1);
+                catch_up(&index, &mut store);
+            }
+            _ => rewrite(&dir, &mut store, id, how == "hidden"),
+        }
+        index.refresh().unwrap();
+        assert_eq!(agree_under_every_sort(&index, &q), 0, "{how}: after");
+    }
+}
+
+/// Re-indexes torrent `id` in a new segment, hidden or else unverified.
+fn rewrite(dir: &Path, store: &mut Store, id: u64, hidden: bool) {
+    let raw = tantivy::Index::open_in_dir(dir).unwrap();
+    raw.tokenizers()
+        .register(NAME_TOKENIZER, NameTokenizer::default());
+    raw.tokenizers().register(
+        lodestar_search::schema::TRIGRAM_TOKENIZER,
+        lodestar_search::schema::trigram_analyzer(),
+    );
+    let payload = raw.load_metas().unwrap().payload.unwrap();
+    let row = store.torrent(id as i64).unwrap().unwrap();
+    let tree = store.files(id as i64).unwrap().unwrap();
+    let mut doc = lodestar_search::TorrentDoc::new(&row, &tree);
+    if hidden {
+        doc.flags |= flags::HIDDEN;
+    } else {
+        doc.provenance.verified = lodestar_search::query::Verified::No;
+    }
+    let (_, f) = lodestar_search::schema::build();
+    let mut w = raw.writer::<TantivyDocument>(HEAP).unwrap();
+    w.delete_term(tantivy::Term::from_field_u64(f.id, id));
+    w.add_document(doc.to_document(&f)).unwrap();
+    let mut prepared = w.prepare_commit().unwrap();
+    prepared.set_payload(&payload);
+    prepared.commit().unwrap();
+}
