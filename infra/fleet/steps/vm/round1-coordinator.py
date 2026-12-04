@@ -1008,8 +1008,9 @@ def redact_log(text):
 def container_created(host, name):
     """When the container was created (UTC), or None if Docker can't say."""
     rc, out = host.run(["docker", "inspect", "--type", "container", "-f", "{{.Created}}", name], timeout=30)
-    # Docker gives nanoseconds; older Pythons parse at most microseconds.
-    text = re.sub(r"(\.[0-9]{6})[0-9]+", r"\1", (out or "").strip())
+    # Docker gives up to nine fraction digits, trailing zeros trimmed; Python 3.10 parses
+    # exactly three or six.
+    text = re.sub(r"\.([0-9]+)", lambda m: "." + (m[1] + "000000")[:6], (out or "").strip(), count=1)
     return parse_utc(text) if rc == 0 else None
 
 
@@ -1021,7 +1022,8 @@ def save_gluetun_logs(cfg, day, host):
     Once the shutdown is recorded, a non-empty log saved up to it is the day's and is kept
     (X-cr-round1-day1-fixes): the after-leak tests recreate each gluetun, and the new
     container's log is empty for the day. Nor is a log read from a container created after
-    the shutdown; a day whose log was never saved reads it from the container as before."""
+    the shutdown, and after it an empty read counts as unread; a day whose log was never
+    saved reads it from the container as before."""
     s, out = day.require(), {}
     shutdown = s.get("shutdown_utc")
     until = shutdown or iso(host.now())
@@ -1043,11 +1045,16 @@ def save_gluetun_logs(cfg, day, host):
         created = container_created(host, gluetun(cfg, arm)) if shutdown else None
         fresh = created is not None and created > parse_utc(shutdown)
         raw = None if fresh else host.container_logs(gluetun(cfg, arm), since, until)
-        if raw is None:
+        empty = raw is not None and not raw.strip() and shutdown is not None
+        if raw is None or empty:  # after the shutdown, an empty read is a container that can't hold the day's
             path.unlink(missing_ok=True)  # an earlier, partial one isn't the day's
             note = f"arm {arm}: gluetun's log couldn't be read for the archive"
+            if any(n.endswith(note) or f"{note} (" in n for n in s["notes"]):
+                continue  # noted once, whatever the cause
             if fresh:
                 note += " (its container was created after the shutdown)"
+            elif empty:
+                note += " (it was empty)"
             if not any(n.endswith(note) for n in s["notes"]):
                 s["notes"].append(f"{iso(host.now())} {note}")
                 day.save()

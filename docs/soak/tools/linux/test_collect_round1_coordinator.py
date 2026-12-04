@@ -808,16 +808,46 @@ class WatchTests(CoordinatorBase):
         self.host.logs["gluetun-a"] = None
         self.go("watch")
         self.assertFalse((self.day_dir() / "A" / "gluetun.log").exists())
+        reads = len(self.host.log_calls)
         self.host.t += timedelta(minutes=20)
         self.host.leak_recreates = True
         self.pass_leaks(phase="after")
         self.go("archive", placement=False)
         self.assertFalse((self.day_dir() / "A" / "gluetun.log").exists())
-        self.assertNotIn("gluetun-a", [c[0] for c in self.host.log_calls[3:]])
+        self.assertNotIn("gluetun-a", [c[0] for c in self.host.log_calls[reads:]])
         archive = json.loads((self.day_dir() / "archive.json").read_text())
         self.assertNotIn("gluetun_log_sha256", archive["arms"]["A"])
-        self.assertTrue(any(n.endswith("(its container was created after the shutdown)") for n in archive["notes"]))
+        self.assertEqual(len([n for n in archive["notes"] if "gluetun's log" in n]), 1)  # once, from the watch
         self.assertIn("gluetun_log_sha256", archive["arms"]["B"])
+
+    def test_after_the_shutdown_a_recreated_container_is_never_read(self):
+        """An arm the watch couldn't read: the after-leak archive skips its new container."""
+        self.host.logs["gluetun-a"] = None
+        self.go("watch")
+        reads = len(self.host.log_calls)
+        state = json.loads((self.day_dir() / "state.json").read_text())
+        state["notes"] = []  # as if the watch's note weren't there: the cause is named
+        (self.day_dir() / "state.json").write_text(json.dumps(state))
+        self.host.t += timedelta(minutes=20)
+        self.host.leak_recreates = True
+        self.pass_leaks(phase="after")
+        self.go("archive", placement=False)
+        self.assertNotIn("gluetun-a", [c[0] for c in self.host.log_calls[reads:]])
+        self.assertTrue(any(n.endswith("(its container was created after the shutdown)") for n in self.state()["notes"]))
+
+    def test_after_the_shutdown_an_empty_read_is_unread_when_docker_cant_say_when_it_was_made(self):
+        """`docker inspect` fails, so the creation time is unknown; the empty log still isn't kept."""
+        self.host.logs["gluetun-b"] = None
+        self.go("watch")
+        self.host.created["gluetun-b"] = "not a time"
+        self.host.logs["gluetun-b"] = b""
+        self.go("archive", placement=False)
+        self.assertFalse((self.day_dir() / "B" / "gluetun.log").exists())
+        archive = json.loads((self.day_dir() / "archive.json").read_text())
+        self.assertNotIn("gluetun_log_sha256", archive["arms"]["B"])
+        self.host.logs["gluetun-b"] = GLUETUN_LOG  # an unknown time and a log: read as before
+        self.go("archive", placement=False)
+        self.assertTrue((self.day_dir() / "B" / "gluetun.log").read_bytes())
 
     def test_a_log_saved_before_the_shutdown_is_read_again_up_to_it(self):
         self.go("archive", placement=False)
@@ -828,10 +858,12 @@ class WatchTests(CoordinatorBase):
         self.assertEqual(s["arms"]["B"]["gluetun_log"]["until"], s["shutdown_utc"])
         self.assertEqual(self.host.log_calls[-1][2], s["shutdown_utc"])
 
-    def test_an_empty_saved_log_is_read_again(self):
+    def test_an_empty_log_is_never_saved_after_the_shutdown_and_is_read_again(self):
         self.host.logs["gluetun-b"] = b""
         self.go("watch")
-        self.assertEqual((self.day_dir() / "B" / "gluetun.log").read_bytes(), b"")
+        self.assertFalse((self.day_dir() / "B" / "gluetun.log").exists())
+        self.assertTrue(any(n.endswith("arm B: gluetun's log couldn't be read for the archive (it was empty)")
+                            for n in self.state()["notes"]))
         self.host.logs["gluetun-b"] = GLUETUN_LOG  # the same container, read again
         self.go("archive", placement=False)
         self.assertTrue((self.day_dir() / "B" / "gluetun.log").read_bytes())
@@ -846,9 +878,13 @@ class WatchTests(CoordinatorBase):
         self.assertTrue(any(n.endswith("arm C: gluetun.log changed after the archive saved it") for n in archive["notes"]))
 
     def test_dockers_creation_time_is_read_to_the_microsecond(self):
-        self.host.created["gluetun-b"] = "2026-12-01T22:30:00.123456789Z"
-        self.assertEqual(co.container_created(self.host, "gluetun-b"),
-                         datetime(2026, 12, 1, 22, 30, 0, 123456, tzinfo=timezone.utc))
+        for text, micro in (("2026-12-01T22:30:00.123456789Z", 123456), ("2026-12-01T22:30:00.1234Z", 123400),
+                            ("2026-12-01T22:30:00.5Z", 500000), ("2026-12-01T22:30:00Z", 0)):
+            self.host.created["gluetun-b"] = text
+            self.assertEqual(co.container_created(self.host, "gluetun-b"),
+                             datetime(2026, 12, 1, 22, 30, 0, micro, tzinfo=timezone.utc), text)
+        self.host.created["gluetun-b"] = "garbage"
+        self.assertIsNone(co.container_created(self.host, "gluetun-b"))
 
     def test_watch_runs_once_and_stop_ends_a_day_early(self):
         self.go("watch")
