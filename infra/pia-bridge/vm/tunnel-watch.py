@@ -34,6 +34,7 @@ restore the tunnel.
 """
 
 import argparse
+import fcntl
 import hashlib
 import http.client
 import ipaddress
@@ -59,7 +60,10 @@ POLL_S = 2  # how often wg0 is read
 RX_STALL_S = 10  # nothing received for this long while sending: the peer is gone
 HANDSHAKE_BACKSTOP_S = 130  # WireGuard rekeys about every 120 s while traffic flows
 RETRY_S = 10  # between restore attempts
-HANDSHAKE_WAIT_S = 20  # after an attempt, how long traffic gets to come back
+BACKOFF_MAX_S = 60  # past class 1's 180 s the day is void anyway: retries slow to this
+HANDSHAKE_WAIT_S = 12  # after an attempt, how long traffic gets (WireGuard retries every 5 s)
+MAX_NEW_KEYS = 3  # fresh keys per outage; after that the last one is re-registered
+GONE_AFTER_S = 15  # `docker inspect` failing this long means the container is gone
 TOKEN_MAX_AGE_S = 12 * 3600  # PIA publishes no lifetime; refreshed sooner on a refusal
 PROBE_SLOT_S = 10  # the sampler's tunnel probe: one per 10 s slot (CR-SPEC-R1 §7)
 CLAUSE1_S = 180  # CR-SPEC-R1 §8 class 1: "a tunnel without a handshake for more than 180 s"
@@ -118,27 +122,22 @@ def valid_ipv4(s):
 
 
 # ------------------------------------------------------------------ files
-def root_only(path, what):
-    """A regular file, not a symlink, owned by root (when we run as root), group and others
-    with no access. Read only after the check; refused with a message naming `what`."""
-    p = Path(path)
-    try:
-        st = os.lstat(p)
-    except OSError:
-        raise Fail(f"{what}: not found") from None
-    if not stat.S_ISREG(st.st_mode):
-        raise Fail(f"{what}: must be a regular file, not a link or folder")
-    if st.st_mode & 0o077:
-        raise Fail(f"{what}: must be readable by its owner only (mode 0600)")
-    if os.geteuid() == 0 and st.st_uid != 0:
-        raise Fail(f"{what}: must be owned by root")
-    return p
-
-
 def read_private(path, what, limit=4096):
-    p = root_only(path, what)
-    fd = os.open(p, os.O_RDONLY | os.O_NOFOLLOW)
+    """A regular file, not a link, owned by root (when we run as root), with no access for
+    group or others: checked on the open descriptor itself, then read. Refused with a
+    message naming `what`, never the contents."""
+    try:
+        fd = os.open(Path(path), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError:
+        raise Fail(f"{what}: not found, or a link") from None
     with os.fdopen(fd, "rb") as f:
+        st = os.fstat(f.fileno())
+        if not stat.S_ISREG(st.st_mode):
+            raise Fail(f"{what}: must be a regular file")
+        if st.st_mode & 0o077:
+            raise Fail(f"{what}: must be readable by its owner only (mode 0600)")
+        if os.geteuid() == 0 and st.st_uid != 0:
+            raise Fail(f"{what}: must be owned by root")
         data = f.read(limit + 1)
     if len(data) > limit:
         raise Fail(f"{what}: too large")
@@ -245,15 +244,20 @@ class Events:
             clean["redacted"] = True
         line = json.dumps(clean, sort_keys=True, separators=(",", ":")) + "\n"
         if self.path:
-            fd = os.open(self.path, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW, 0o644)
+            fd = os.open(self.path, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
             try:
+                if not stat.S_ISREG(os.fstat(fd).st_mode):
+                    raise OSError("events file: not a regular file")
                 os.write(fd, line.encode("utf-8"))
                 os.fsync(fd)
             finally:
                 os.close(fd)
         if self.out:
-            self.out.write(line)
-            self.out.flush()
+            try:  # best effort: a closed terminal never stops the record
+                self.out.write(line)
+                self.out.flush()
+            except (OSError, ValueError):
+                self.out = None
         return clean
 
 
@@ -389,27 +393,19 @@ class PIA:
         try:
             status, body = self._web(self.token_url, parts + f"--{b}--\r\n".encode(),
                                      {"Content-Type": f"multipart/form-data; boundary={b}"})
-            tok = json.loads(body).get("token") if status == 200 else None
-        except (OSError, ValueError, AttributeError, http.client.HTTPException):
+        except (OSError, http.client.HTTPException):
             return None
-        return tok if isinstance(tok, str) and re.fullmatch(r"[A-Za-z0-9._~+/=-]{8,1024}", tok) else None
+        data = loads(body) if status == 200 else None
+        tok = data.get("token") if isinstance(data, dict) else None
+        return tok if valid_token(tok) else None
 
     def server_name(self, ip):
         """The certificate name of the WireGuard server listed at `ip`, or None."""
         try:
             status, body = self._web(self.serverlist_url)
-            if status != 200:
-                return None
-            data = json.loads(body.split(b"\n", 1)[0])
-        except (OSError, ValueError, http.client.HTTPException):
+        except (OSError, http.client.HTTPException):
             return None
-        names = set()
-        for region in (data.get("regions") or []) if isinstance(data, dict) else []:
-            for s in (((region or {}).get("servers") or {}).get("wg") or []) if isinstance(region, dict) else []:
-                if isinstance(s, dict) and s.get("ip") == ip and isinstance(s.get("cn"), str):
-                    names.add(s["cn"].lower())
-        names = {n for n in names if len(n) <= 253 and HOSTNAME.fullmatch(n)}
-        return names.pop() if len(names) == 1 else None
+        return parse_server_list(body, ip) if status == 200 else None
 
     def addkey(self, ip, cn, token, pubkey):
         """GET https://<cn>:1337/addKey at `ip`, the certificate checked against PIA's CA
@@ -435,28 +431,61 @@ class PIA:
         finally:
             if sock is not None:
                 sock.close()
-        if len(body) > MAX_REPLY:
-            return Reply(False, http=status, code="reply_too_large")
-        try:
-            data = json.loads(body)
-        except ValueError:
-            data = None
-        if not isinstance(data, dict):
-            return Reply(False, http=status, code="reply_not_json")
-        word = re.sub(r"[^A-Za-z_]", "", str(data.get("status", "")))[:16]
-        msg = str(data.get("message", "")).lower()
-        if not (200 <= status < 300 and data.get("status") == "OK"):
-            return Reply(False, http=status, pia_status=word, auth_refused="login" in msg or status in (401, 403),
-                         code="refused")
-        peer_ip = str(data.get("peer_ip", "")).removesuffix("/32")
-        port = data.get("server_port")
-        fields = {"server_key": data.get("server_key"), "port": port, "peer_ip": peer_ip,
-                  "server_ip": data.get("server_ip")}
-        if not (isinstance(fields["server_key"], str) and WGKEY.fullmatch(fields["server_key"])
-                and isinstance(port, int) and not isinstance(port, bool) and 1 <= port <= 65535
-                and valid_ipv4(peer_ip)):
-            return Reply(False, http=status, pia_status=word, code="reply_fields")
-        return Reply(True, http=status, pia_status=word, fields=fields)
+        return parse_addkey(status, body)
+
+
+def loads(body):
+    """JSON from an untrusted reply, or None: never an exception (deep nesting included)."""
+    try:
+        return json.loads(body)
+    except (ValueError, RecursionError, TypeError):
+        return None
+
+
+def valid_token(tok):
+    return isinstance(tok, str) and re.fullmatch(r"[A-Za-z0-9._~+/=-]{8,1024}", tok) is not None
+
+
+def parse_server_list(body, ip):
+    """The one certificate name PIA's server list (its first line) gives the WireGuard
+    server at `ip`, lowercased and a valid hostname, or None."""
+    data = loads(body.split(b"\n", 1)[0])
+    regions = data.get("regions") if isinstance(data, dict) else None
+    names = set()
+    for region in regions if isinstance(regions, list) else []:
+        servers = region.get("servers") if isinstance(region, dict) else None
+        wg = servers.get("wg") if isinstance(servers, dict) else None
+        for s in wg if isinstance(wg, list) else []:
+            if isinstance(s, dict) and s.get("ip") == ip and isinstance(s.get("cn"), str):
+                names.add(s["cn"].lower())
+    names = {n for n in names if len(n) <= 253 and HOSTNAME.fullmatch(n)}
+    return names.pop() if len(names) == 1 else None
+
+
+def parse_addkey(status, body):
+    """addKey's answer, reduced to a Reply: success needs a 2xx status, "status": "OK" and
+    every field in form. Nothing from the reply is kept but those fields and PIA's one-word
+    status."""
+    if len(body) > MAX_REPLY:
+        return Reply(False, http=status, code="reply_too_large")
+    data = loads(body)
+    if not isinstance(data, dict):
+        return Reply(False, http=status, code="reply_not_json")
+    word = re.sub(r"[^A-Za-z_]", "", str(data.get("status", "")))[:16]
+    msg = str(data.get("message", "")).lower()
+    if not (200 <= status < 300 and data.get("status") == "OK"):
+        return Reply(False, http=status, pia_status=word, auth_refused="login" in msg or status in (401, 403),
+                     code="refused")
+    peer_ip = str(data.get("peer_ip", "")).removesuffix("/32")
+    port = data.get("server_port")
+    vip = data.get("server_vip")
+    fields = {"server_key": data.get("server_key"), "port": port, "peer_ip": peer_ip,
+              "server_ip": data.get("server_ip"), "gateway": vip if valid_ipv4(vip) else None}
+    if not (isinstance(fields["server_key"], str) and WGKEY.fullmatch(fields["server_key"])
+            and isinstance(port, int) and not isinstance(port, bool) and 1 <= port <= 65535
+            and valid_ipv4(peer_ip)):
+        return Reply(False, http=status, pia_status=word, code="reply_fields")
+    return Reply(True, http=status, pia_status=word, fields=fields)
 
 
 def pinned_context(cafile):
@@ -499,6 +528,12 @@ class Watcher:
         self.last_rx = None  # last read at which something was received
         self.tx_since_rx = False
         self.started = None
+        self.live = None  # the peer gluetun holds, as far as the watcher knows (a conf dict)
+        self.live_unsure = False  # a PUT whose outcome is unknown: the next attempt sends it again
+        self.sent = None  # the peer that PUT carried
+        self.gateway = None  # PIA's server_vip in the last answer this run
+        self.missing_since = None
+        self.ended = False
         self.hour = None
         self.reset_hour()
 
@@ -533,7 +568,22 @@ class Watcher:
                        "LODESTAR_GLUETUN_AUTH set to the stack's secrets/gluetun-auth.toml?", 3)
         if self.get_token(refresh=True) is None:
             raise Fail("no PIA token from the login source", 3)
+        self.live = conf
         return conf
+
+    def presence(self, now):
+        """"ok", "paused", "replaced", "gone" or "unknown". A failed `docker inspect` (a daemon
+        hiccup) is "unknown" until it has failed for GONE_AFTER_S: wg0 is still read, but
+        nothing is restored on what can't be confirmed."""
+        c = self.host.container(self.container)
+        if c is None:
+            if self.missing_since is None:
+                self.missing_since = now
+            return "gone" if now - self.missing_since >= GONE_AFTER_S else "unknown"
+        self.missing_since = None
+        if c[0] != self.pid:
+            return "replaced"
+        return "paused" if c[1] else "ok"
 
     # -- reading wg0
     def read_wg(self, pid):
@@ -579,10 +629,15 @@ class Watcher:
         return got_rx
 
     def trigger(self, now):
-        if self.tx_since_rx and now - self.last_rx >= RX_STALL_S:
+        """Traffic received proves the peer still holds the key, so neither trigger fires
+        while it arrives: a late rekey alone is no loss."""
+        stalled = now - self.last_rx
+        if stalled < RX_STALL_S:
+            return None
+        if self.tx_since_rx:
             return "rx_stall"
         if now - (self.last_hs if self.last_hs is not None else self.started) >= HANDSHAKE_BACKSTOP_S:
-            return "handshake_age"
+            return "handshake_age"  # nothing sent either: the backstop
         return None
 
     # -- the hourly summary
@@ -611,9 +666,10 @@ class Watcher:
             tok = self.login_token()
         elif self.token_file:
             try:
-                tok = read_private(self.token_file, "token file").strip() or None
+                tok = read_private(self.token_file, "token file").strip()
             except Fail:
                 tok = None
+            tok = tok if valid_token(tok) else None
         if tok:
             self.token, self.token_at = tok, now
         return tok
@@ -647,50 +703,76 @@ class Watcher:
             r = self.pia.addkey(conf["ip"], self.cn, tok, pub)
         return r
 
+    @staticmethod
+    def settings_body(peer):
+        """gluetun's PUT /v1/vpn/settings body (v3.41.3 settings.VPN): only the fields that
+        change. The endpoint address is always the arm's own."""
+        return {"wireguard": {"private_key": peer["priv"], "addresses": [f"{peer['peer_ip']}/32"]},
+                "provider": {"server_selection": {"wireguard": {
+                    "endpoint_ip": peer["ip"], "endpoint_port": peer["port"], "public_key": peer["server_key"]}}}}
+
+    def sync_conf(self):
+        """wg0.conf made to match the live peer (the `after` leak test recreates gluetun from
+        it). Returns whether it matches now."""
+        try:
+            if parse_conf(read_private(self.conf_path, "wg0.conf")) == self.live:
+                return True
+        except Fail:
+            pass
+        try:
+            write_conf(self.conf_path, self.live)
+            return True
+        except OSError:
+            return False
+
+    def apply(self, new, details):
+        """PUT `new` to gluetun. A refusal leaves the live peer as it was; no answer (a
+        timeout) may have applied it, so the next attempt sends again."""
+        res = self.put(self.settings_body(new))
+        details["put_http"] = res[0] if res else 0
+        if res is None or res[0] != 200:
+            self.live_unsure = res is None or res[0] == 0
+            self.sent = new if self.live_unsure else self.sent
+            return False
+        self.live, self.live_unsure = new, False
+        details["conf_written"] = self.sync_conf()
+        return True
+
     def attempt(self, new_key):
         """One restore attempt. Returns (outcome, details, action time)."""
-        conf = parse_conf(read_private(self.conf_path, "wg0.conf"))
-        priv = self.host.genkey() if new_key else conf["priv"]
+        base = dict(self.live)
+        priv = self.host.genkey() if new_key else base["priv"]
         pub = self.host.pubkey(priv) if WGKEY.fullmatch(priv or "") else ""
         if not WGKEY.fullmatch(pub):
-            return "key_failed", {}, self.host.now()
-        r = self.register(conf, priv, pub)
+            return "key_failed", {"key": "new" if new_key else "current"}, self.host.now()
+        r = self.register(base, priv, pub)
         details = {"key": "new" if new_key else "current", "http": r.http, "pia_status": r.pia_status}
         if not r.ok:
             return ("token_failed" if r.code == "token_failed" else "addkey_" + r.code), details, self.host.now()
         f = r.fields
-        if f["server_ip"] is not None and f["server_ip"] != conf["ip"]:
+        if f["server_ip"] is not None and f["server_ip"] != base["ip"]:
             return "server_moved", details, self.host.now()  # never applied: the exit must stay
-        new = {"peer_ip": f["peer_ip"], "priv": priv, "server_key": f["server_key"], "ip": conf["ip"],
+        if f.get("gateway") is not None:
+            details["gateway_changed"] = self.gateway is not None and f["gateway"] != self.gateway
+            self.gateway = f["gateway"]
+        new = {"peer_ip": f["peer_ip"], "priv": priv, "server_key": f["server_key"], "ip": base["ip"],
                "port": f["port"]}
-        changed = [k for k in ("priv", "peer_ip", "server_key", "port") if new[k] != conf[k]]
+        changed = [k for k in ("priv", "peer_ip", "server_key", "port") if new[k] != base[k]]
         details["changed"] = ["key" if k == "priv" else k for k in changed]
-        details["applied"] = bool(changed)
-        if changed:
-            body = {"wireguard": {"private_key": new["priv"], "addresses": [f"{new['peer_ip']}/32"]},
-                    "provider": {"server_selection": {"wireguard": {
-                        "endpoint_ip": new["ip"], "endpoint_port": new["port"], "public_key": new["server_key"]}}}}
-            res = self.put(body)
-            details["put_http"] = res[0] if res else 0
-            if res is None or res[0] != 200:
-                return "put_failed", details, self.host.now()
-            try:
-                write_conf(self.conf_path, new)
-                details["conf_written"] = True
-            except OSError:
-                details["conf_written"] = False
+        details["applied"] = bool(changed) or self.live_unsure
+        if details["applied"] and not self.apply(new, details):
+            return "put_failed", details, self.host.now()
         return "registered", details, self.host.now()
 
     def wait_back(self, since, until, need_handshake):
         """Read wg0 every POLL_S until traffic comes back after `since` (with a handshake made
-        at or after `since`, when `need_handshake`), or `until` passes, the container goes or
-        a stop. Returns the time it came back, or None."""
+        at or after `since`, when `need_handshake`), or `until` passes, or the container
+        isn't plainly running, or a stop. Returns the time it came back, or None."""
         h = self.host
         while not self.stop:
             now = h.now()
             self.roll_hour(now)
-            c = h.container(self.container)
-            if c is None or c[0] != self.pid:
+            if self.presence(now) in ("gone", "replaced", "paused"):
                 return None
             if (self.observe(now, self.pid) and now >= since
                     and (not need_handshake or (self.last_hs or 0) >= math.floor(since))):
@@ -700,92 +782,155 @@ class Watcher:
             h.sleep(min(POLL_S, max(0.0, until - now)))
         return None
 
+    @staticmethod
+    def so_far(now, rx_before):
+        outage = now - rx_before
+        return {"outage_s": round(outage, 1), "probes_at_risk": math.ceil(outage / PROBE_SLOT_S)}
+
     def restore(self, trigger, force_new_key=False):
-        """Restore the peer: attempts until traffic is back, the container goes, or a stop.
-        Writes one event per attempt and one for the outcome. Returns True if restored."""
+        """Restore the peer: attempts until traffic is back, the container goes or is paused,
+        or a stop. One event per attempt and one for the outcome. Returns True if restored."""
         h = self.host
         t0 = h.now()
         hs_before, rx_before = self.last_hs, self.last_rx
         self.hour["events"] += 1
-        self.events.write(t0, "lost", trigger=trigger,
+        self.events.write(t0, "drill" if trigger == "drill" else "lost", trigger=trigger,
                           last_handshake_age_s=None if hs_before is None else round(t0 - hs_before),
                           rx_stall_s=round(t0 - rx_before))
-        new_key, n, failed_noted = force_new_key, 0, False
+        new_key, n, new_keys, slow, failed_noted, cap_noted = force_new_key, 0, 0, 0, False, False
         while not self.stop:
             n += 1
-            outcome, details, acted = self.attempt(new_key)
+            if new_key and new_keys >= MAX_NEW_KEYS:
+                new_key = False  # PIA takes keys but traffic doesn't return: stop making new ones
+                if not cap_noted:
+                    cap_noted = True
+                    self.events.write(h.now(), "new_key_cap", new_keys=new_keys)
+            try:
+                outcome, details, acted = self.attempt(new_key)
+            except (Fail, OSError) as e:
+                outcome, details, acted = "error", {"error": type(e).__name__}, h.now()
+            if new_key and outcome in ("registered", "put_failed"):
+                new_keys += 1
             self.events.write(acted, "attempt", n=n, outcome=outcome, **details)
+            delay = RETRY_S if not failed_noted else min(BACKOFF_MAX_S, RETRY_S * 2 ** slow)
+            slow += failed_noted
+            back = None
             if outcome == "registered":
                 # A changed peer must show a new handshake; an unchanged one may simply resume.
                 back = self.wait_back(acted, acted + HANDSHAKE_WAIT_S, need_handshake=details["applied"])
                 if back is None and not self.stop:
                     self.events.write(h.now(), "attempt", n=n, outcome="not_back_after_register")
-            elif outcome == "addkey_refused" and not new_key:
-                back = None  # PIA refused the current key: a fresh one at once, no wait
-            else:
-                # Between attempts, keep reading: a lost peer may come back without one. A drill
-                # starts on a working tunnel, so only its own registration counts.
-                since = math.inf if trigger == "drill" else t0
-                back = self.wait_back(since, acted + RETRY_S, need_handshake=True)
+            if back is None and not (outcome == "addkey_refused" and not new_key):
+                # Until the next attempt, keep reading: a lost peer may come back by itself (with
+                # a new handshake). A drill starts on a working tunnel: only its own attempt counts.
+                # PIA refusing the current key goes straight to a fresh one.
+                back = self.wait_back(math.inf if trigger == "drill" else t0, acted + delay, need_handshake=True)
             if back is not None:
+                if self.live_unsure and self.sent is not None:
+                    # Traffic came back after a PUT whose answer was lost: the old peer was dead,
+                    # so gluetun took the new one (it applies, then answers).
+                    self.live, self.live_unsure = self.sent, False
                 self.restored(back, t0, trigger, n, hs_before, rx_before)
+                if not self.sync_conf():
+                    self.events.write(back, "conf_not_written")
                 return True
             new_key = True  # the current key was refused, or didn't bring traffic back
-            c = h.container(self.container)
-            if c is None or c[0] != self.pid:
-                self.events.write(h.now(), "gave_up", reason="container_gone", attempts=n)
-                return False
             now = h.now()
+            where = self.presence(now)
+            if where in ("gone", "replaced", "paused"):
+                self.events.write(now, "gave_up", reason=f"container_{where}", attempts=n,
+                                  **self.so_far(now, rx_before))
+                return False
             if not failed_noted and hs_before is not None and now - hs_before > CLAUSE1_S:
                 failed_noted = True
-                self.events.write(now, "restore_failed", attempts=n, handshake_age_s=round(now - hs_before))
+                self.events.write(now, "restore_failed", attempts=n, handshake_age_s=round(now - hs_before),
+                                  **self.so_far(now, rx_before))
             if trigger == "drill" and n >= 3:
-                self.events.write(now, "gave_up", reason="drill_attempts", attempts=n)
+                self.events.write(now, "gave_up", reason="drill_attempts", attempts=n, **self.so_far(now, rx_before))
                 return False
-            if outcome == "registered":
-                h.sleep(max(0.0, acted + RETRY_S - h.now()))
+        if self.stop:
+            self.events.write(h.now(), "gave_up", reason="stopped", attempts=n, **self.so_far(h.now(), rx_before))
         return False
 
     def restored(self, back, t0, trigger, n, hs_before, rx_before):
         """The outcome line. `outage_s` runs from the last read that saw traffic come back to
-        the first that saw it again: the probe rule's measure (CR-SPEC-R1 §7). The handshake
-        gap is class 1's measure (R1: last good handshake to the next), and is null when the
-        peer resumed without a new one (it was never lost)."""
+        the first that saw it again: the probe rule's measure (CR-SPEC-R1 §7), and R2's
+        (runner). The handshake gap is class 1's measure (R1: last good handshake to the
+        next), and is null when the peer resumed without a new one (it was never lost)."""
         hs_after = self.last_hs
-        outage = back - rx_before
         gap = hs_after - hs_before if hs_before is not None and hs_after is not None and hs_after > hs_before else None
-        self.events.write(back, "restored", trigger=trigger, attempts=n, restore_s=round(back - t0, 1),
-                          outage_s=round(outage, 1), probes_at_risk=math.ceil(outage / PROBE_SLOT_S),
-                          within_restore_s=outage <= RESTORED_WITHIN_S, handshake_gap_s=gap,
+        far = self.so_far(back, rx_before)
+        self.events.write(back, "restored", trigger=trigger, attempts=n, restore_s=round(back - t0, 1), **far,
+                          within_restore_s=back - rx_before <= RESTORED_WITHIN_S, handshake_gap_s=gap,
                           over_clause1=gap is not None and gap > CLAUSE1_S, new_handshake=gap is not None)
+
+    def rollback(self, original):
+        """After a failed drill: the arm's original key registered again and put back, so the
+        day doesn't start on a key that never worked. Returns whether traffic came back."""
+        try:
+            pub = self.host.pubkey(original["priv"])
+            r = self.register(original, original["priv"], pub) if WGKEY.fullmatch(pub or "") else Reply(False)
+            ok = False
+            if r.ok and r.fields["server_ip"] in (None, original["ip"]):
+                f = r.fields
+                peer = {**original, "peer_ip": f["peer_ip"], "server_key": f["server_key"], "port": f["port"]}
+                details = {}
+                if self.apply(peer, details):
+                    acted = self.host.now()
+                    ok = self.wait_back(acted, acted + HANDSHAKE_WAIT_S, need_handshake=True) is not None
+        except (Fail, OSError):
+            ok = False
+        self.events.write(self.host.now(), "rolled_back", ok=ok)
+        return ok
 
     # -- the loop
     def start_state(self, now):
         self.started = now
         self.last_rx = now
+        self.missing_since = None
+        self.ended = False
         self.roll_hour(now)
+
+    def tick(self, now):
+        self.roll_hour(now)
+        where = self.presence(now)
+        if where in ("gone", "replaced"):
+            self.events.write(now, "stop", reason=f"container_{where}")
+            self.ended = True
+            return
+        if where == "paused":  # a leak test holds it: no reading, no restoring
+            self.hour["paused"] += 1
+            self.last_rx, self.tx_since_rx = now, False
+            return
+        self.observe(now, self.pid)
+        why = self.trigger(now)
+        if why and where == "ok":
+            self.restore(why)
+
+    def note_error(self, now, e):
+        """A failure inside one read or restore never ends the watch: its class is recorded
+        (never its message, which could carry a path or a value) and the next read goes on."""
+        try:
+            self.events.write(now, "error", error=type(e).__name__)
+        except Exception:  # noqa: BLE001 (the events file itself failing: say so on stderr)
+            print(f"tunnel-watch: {type(e).__name__}", file=sys.stderr)
 
     def run(self):
         h = self.host
         self.start_state(h.now())
-        while not self.stop:
-            now = h.now()
-            self.roll_hour(now)
-            c = h.container(self.container)
-            if c is None or c[0] != self.pid:
-                self.events.write(now, "stop", reason="container_gone" if c is None else "container_replaced")
-                break
-            if c[1]:  # paused (a leak test holds it): no reading, no restoring
-                self.hour["paused"] += 1
-                self.last_rx, self.tx_since_rx = now, False
-                h.sleep(POLL_S)
-                continue
-            self.observe(now, self.pid)
-            why = self.trigger(now)
-            if why:
-                self.restore(why)
-            h.sleep(max(0.0, now + POLL_S - h.now()))
-        self.roll_hour(h.now(), final=True)
+        while not self.stop and not self.ended:
+            now, pause = h.now(), POLL_S
+            try:
+                self.tick(now)
+            except Exception as e:  # noqa: BLE001 (the watch outlives any one failure)
+                self.note_error(now, e)
+                pause = RETRY_S  # a failure that repeats doesn't repeat every read
+            if not self.ended:
+                h.sleep(max(0.0, now + pause - h.now()))
+        try:
+            self.roll_hour(h.now(), final=True)
+        except Exception as e:  # noqa: BLE001
+            self.note_error(h.now(), e)
 
 
 # ------------------------------------------------------------------ commands
@@ -835,20 +980,40 @@ def cmd_check(args, host=None, pia=None):
     return 0
 
 
+def take_lock(stack):
+    """One drill or watch per arm at a time: two would register keys and swap the peer
+    against each other. Held until the process ends."""
+    path = Path(stack) / "secrets" / ".tunnel-watch.lock"
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        os.close(fd)
+        raise Fail("another drill or watch is running for this arm") from None
+    return fd
+
+
 def cmd_drill(args, host=None, pia=None, out=sys.stdout):
     w = make_watcher(args, host, pia, out)
-    w.preflight()
-    now = w.host.now()
-    w.events.write(now, "start", mode="drill", watcher_sha256=own_sha256())
-    w.start_state(now)
-    w.observe(now, w.pid)
-    ok = w.restore("drill", force_new_key=True)
-    w.roll_hour(w.host.now(), final=True)
-    return 0 if ok else 1
+    lock = take_lock(args.stack)
+    try:
+        original = w.preflight()
+        now = w.host.now()
+        w.events.write(now, "start", mode="drill", watcher_sha256=own_sha256())
+        w.start_state(now)
+        w.observe(now, w.pid)
+        ok = w.restore("drill", force_new_key=True)
+        if not ok and w.live != original:
+            w.rollback(original)
+        w.roll_hour(w.host.now(), final=True)
+        return 0 if ok else 1
+    finally:
+        os.close(lock)
 
 
 def cmd_watch(args, host=None, pia=None, out=sys.stdout):
     w = make_watcher(args, host, pia, out)
+    take_lock(args.stack)  # held for the process's life
     w.preflight()
 
     def stop(_sig, _frame):
@@ -856,6 +1021,7 @@ def cmd_watch(args, host=None, pia=None, out=sys.stdout):
 
     signal.signal(signal.SIGTERM, stop)
     signal.signal(signal.SIGINT, stop)
+    signal.signal(signal.SIGHUP, signal.SIG_IGN)  # a dropped SSH session doesn't end the day's watch
     w.events.write(w.host.now(), "start", mode="watch", watcher_sha256=own_sha256(), poll_s=POLL_S,
                    rx_stall_s=RX_STALL_S, handshake_backstop_s=HANDSHAKE_BACKSTOP_S,
                    restored_within_s=RESTORED_WITHIN_S)

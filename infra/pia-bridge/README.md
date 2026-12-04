@@ -34,6 +34,6 @@ Decisions: `docs/decisions/2026-12-04-X-cr-round1-tunnel.md`.
 
 `--token F` (a token file written at day start) can replace `--login F` (the kept login, `{"username", "password"}`). Either must be a root-owned file with mode 0600. Neither goes in the repo or the round's folder.
 
-The watcher refuses to start if `wg` (wireguard-tools) is missing, or if the arm's `wg0` isn't kernel WireGuard.
+The watcher refuses to start if `wg` (wireguard-tools) is missing, or if the arm's `wg0` isn't kernel WireGuard. Only one `drill` or `watch` runs per arm at a time (a lock in the stack's `secrets/`). Run `watch` under a supervisor that restarts it on a crash, for example `systemd-run --unit=tunnel-watch-a -p Restart=on-failure …`.
 
 Run the tests with `infra/fleet/run_tests.sh` (CI's infra job runs it). Nothing here calls a network in a test. Every change here gets a fresh Opus review and a `/security-review` (plan §3).

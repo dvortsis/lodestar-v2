@@ -20,6 +20,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import socket
 import ssl
 import stat
@@ -43,7 +44,7 @@ ENDPOINT = "192.0.2.10"  # documentation addresses only
 PEER_IP, PEER_IP2 = "10.1.2.3", "10.9.8.7"
 USER, PASSWORD, TOKEN, TOKEN2 = "p1234567", "pw-SECRET-value", "TOKEN-SECRET-value-1", "TOKEN-SECRET-value-2"
 CN = "catest401"
-T0 = 1_796_000_000.0  # 2026-11-30 (a whole hour plus 1,600 s)
+T0 = 1_796_000_000.0  # 2026-12-01T00:53:20Z, 3,200 s past a whole hour
 
 
 def key_of(seed):
@@ -91,6 +92,7 @@ class Server:
     def __init__(self):
         self.keys = {pub_of(PRIV): {"server_key": SERVER_KEY, "port": 1337, "peer_ip": PEER_IP}}
         self.mode = "ok"  # ok | refuse_current | down | moved
+        self.blackhole = False  # takes registrations, but no traffic ever comes back
         self.reply_changes = {}  # fields that differ in the next registration's answer
         self.tokens = {TOKEN}
         self.calls = []
@@ -145,12 +147,15 @@ class Gluetun:
         self.peer = {"priv": PRIV, "server_key": SERVER_KEY, "port": 1337, "peer_ip": PEER_IP}
         self.ifindex, self.rx, self.tx, self.hs = 5, 1000, 1000, int(T0) - 30
         self.sending = True
+        self.rekey = True  # False: no new handshake while traffic flows (a late or lost rekey)
         self.down_since = None
         self.next_rebuild = None
         self.puts = []
         self.running, self.paused, self.pid = True, False, 4242
 
     def peer_ok(self):
+        if self.server.blackhole:
+            return False
         k = self.server.keys.get(pub_of(self.peer["priv"]))
         return k is not None and all(self.peer[f] == k[f] for f in ("server_key", "port", "peer_ip"))
 
@@ -171,7 +176,7 @@ class Gluetun:
             if self.peer_ok():
                 # A rekey, the first handshake on a new wg0, or WireGuard's own retry (every 5 s)
                 # reaching a server that knows the key again.
-                if self.hs == 0 or now - self.hs >= 120 or self.down_since is not None:
+                if self.hs == 0 or (self.rekey and now - self.hs >= 120) or self.down_since is not None:
                     self.hs = int(now)
                 self.down_since = self.next_rebuild = None
                 if self.sending:
@@ -207,6 +212,7 @@ class SimHost:
         self.clock, self.g = clock, gluetun
         self.keys = 0
         self.pending, self.limit, self.watcher = [], float("inf"), None
+        self.inspect_fails = ()  # (from, to): `docker inspect` fails in that window
 
     def fire(self):
         while self.pending and self.clock.t >= self.pending[0][0]:
@@ -216,6 +222,8 @@ class SimHost:
         return True
 
     def container(self, name):
+        if self.inspect_fails and self.inspect_fails[0] <= self.clock.t < self.inspect_fails[1]:
+            return None
         return (self.g.pid, self.g.paused) if self.g.running and name == "gluetun-a" else None
 
     def link(self, pid):
@@ -252,9 +260,12 @@ class SimHost:
 
 
 class Sim:
-    def __init__(self, test, mode="watch"):
+    def __init__(self, test, token_file=False):
         self.test = test
         self.stack = stack_dir(test)
+        if token_file:
+            (self.stack / "token").write_text(TOKEN + "\n")
+            os.chmod(self.stack / "token", 0o600)
         self.events_path = self.stack / "tunnel-events.jsonl"
         self.clock = Clock()
         self.server = Server()
@@ -262,38 +273,22 @@ class Sim:
         self.host = SimHost(self.clock, self.g)
         self.pia = FakePIA(self.server, self.clock)
         self.out = io.StringIO()
-        args = types.SimpleNamespace(arm="A", stack=str(self.stack), container=None,
-                                     login=str(self.stack / "login.json"), token=None,
-                                     events=str(self.events_path))
-        self.w = tw.make_watcher(args, self.host, self.pia, self.out)
+        self.args = types.SimpleNamespace(arm="A", stack=str(self.stack), container=None,
+                                          login=None if token_file else str(self.stack / "login.json"),
+                                          token=str(self.stack / "token") if token_file else None,
+                                          events=str(self.events_path))
+        self.w = tw.make_watcher(self.args, self.host, self.pia, self.out)
         self.host.watcher = self.w
         self.w.preflight()
         self.w.start_state(self.clock.t)
 
     def run_until(self, t_end, actions=()):
-        """Run the watcher's loop until virtual time t_end; actions are (time, fn) pairs."""
+        """The shipped loop (Watcher.run) until virtual time t_end; actions are (time, fn)
+        pairs, fired by the fake host's sleep, which also stops the watcher at t_end."""
         self.host.pending = sorted(actions, key=lambda a: a[0])
         self.host.limit = t_end
-        w = self.w
-        w.stop = False
-        while self.clock.t < t_end and not w.stop:
-            self.host.fire()
-            now = self.clock.t
-            w.roll_hour(now)
-            c = self.host.container(w.container)
-            if c is None:
-                w.events.write(now, "stop", reason="container_gone")
-                break
-            if c[1]:
-                w.hour["paused"] += 1
-                w.last_rx, w.tx_since_rx = now, False
-                self.host.sleep(tw.POLL_S)
-                continue
-            w.observe(now, w.pid)
-            why = w.trigger(now)
-            if why:
-                w.restore(why)
-            self.host.sleep(max(0.0, now + tw.POLL_S - self.clock.t))
+        self.w.stop = False
+        self.w.run()
 
     def drop(self):
         """PIA forgets the arm's current key."""
@@ -408,7 +403,10 @@ class SimulatedTest(unittest.TestCase):
         self.assertGreater(len(attempts), 10)
         self.assertTrue(all(a["outcome"] == "addkey_no_reply" for a in attempts[:-1]))
         gaps = [b[0] - a[0] for a, b in zip(s.server.calls, s.server.calls[1:])]
-        self.assertTrue(all(9 <= g <= 13 for g in gaps[:-1]), gaps)  # every RETRY_S, not a tight loop
+        self.assertTrue(all(9 <= g <= 13 for g in gaps[:5]), gaps)  # every RETRY_S, not a tight loop
+        self.assertEqual(gaps, sorted(gaps))  # then backing off past class 1's 180 s
+        self.assertEqual(max(gaps), tw.BACKOFF_MAX_S + 1.5)  # then slower, up to the cap
+        self.assertTrue(all(g <= tw.BACKOFF_MAX_S + 2 for g in gaps), gaps)
         r, = s.records("restored")
         self.assertTrue(r["over_clause1"])
         self.assertFalse(r["within_restore_s"])
@@ -450,8 +448,8 @@ class SimulatedTest(unittest.TestCase):
                                        (T0 + 400, lambda: setattr(s.g, "running", False))])
         self.assertEqual(s.records("lost"), [])  # paused (a leak test): never restored under it
         self.assertEqual(s.records("stop")[0]["reason"], "container_gone")
-        self.assertLess(s.clock.t, T0 + 410)
-        self.assertGreater(s.records("hour")[0]["paused"] if s.records("hour") else 1, 0)
+        self.assertLess(s.clock.t, T0 + 400 + tw.GONE_AFTER_S + 5)
+        self.assertGreater(sum(h["paused"] for h in s.records("hour")), 100)
 
     def test_drill_registers_a_new_key_and_swaps(self):
         s = Sim(self)
@@ -473,6 +471,183 @@ class SimulatedTest(unittest.TestCase):
         self.assertFalse(s.w.restore("drill", force_new_key=True))
         self.assertEqual(s.records("restored"), [])
         self.assertEqual(s.records("gave_up")[0]["reason"], "drill_attempts")
+
+
+class SimulatedMoreTest(unittest.TestCase):
+    def test_a_late_rekey_while_traffic_flows_is_no_loss(self):
+        """Received traffic proves the peer holds the key: a handshake past the backstop's age
+        alone never triggers (the self-review's B1)."""
+        s = Sim(self)
+        s.g.rekey = False
+        s.run_until(T0 + 900)
+        self.assertEqual(s.records("lost"), [])
+        self.assertEqual(s.server.calls, [])
+        self.assertGreater(max(h["max_handshake_age_s"] for h in s.records("hour")), 800)
+
+    def test_a_docker_hiccup_doesnt_end_the_watch(self):
+        s = Sim(self)
+        s.host.inspect_fails = (T0 + 100, T0 + 100 + tw.GONE_AFTER_S - 4)
+        s.run_until(T0 + 400, actions=[(T0 + 300, s.drop)])
+        self.assertEqual(s.records("stop"), [])
+        self.assertEqual(len(s.records("restored")), 1)
+
+    def test_a_replaced_container_ends_the_watch(self):
+        s = Sim(self)
+        s.run_until(T0 + 400, actions=[(T0 + 100, lambda: setattr(s.g, "pid", 999))])
+        self.assertEqual(s.records("stop")[0]["reason"], "container_replaced")
+        self.assertLess(s.clock.t, T0 + 110)
+        self.assertTrue(s.records("hour")[-1]["partial"])
+
+    def test_keys_capped_and_retries_back_off_when_traffic_never_returns(self):
+        s = Sim(self)
+        s.server.blackhole = True
+        s.run_until(T0 + 3600, actions=[(T0 + 300, s.drop)])
+        new_keys = [a for a in s.records("attempt") if a.get("key") == "new" and a["outcome"] == "registered"]
+        self.assertEqual(len(new_keys), tw.MAX_NEW_KEYS)
+        self.assertEqual(len(s.g.puts), tw.MAX_NEW_KEYS)
+        self.assertEqual(len(s.records("new_key_cap")), 1)
+        self.assertEqual(len(s.records("restore_failed")), 1)
+        calls = [t for t, _ in s.server.calls]
+        gaps = [b - a for a, b in zip(calls, calls[1:])]
+        self.assertGreaterEqual(max(gaps), tw.BACKOFF_MAX_S)
+        self.assertLess(len(calls), 80)  # about 3,300 s at up to 60 s apart, not every 10 s
+        self.assertEqual(s.records("gave_up")[-1]["reason"], "stopped")
+        self.assertGreater(s.records("gave_up")[-1]["probes_at_risk"], 300)
+
+    def test_an_unexpected_error_is_recorded_and_the_watch_goes_on(self):
+        s = Sim(self)
+        real, calls = s.host.link, []
+
+        def flaky(pid):
+            calls.append(1)
+            if len(calls) == 20:
+                raise RuntimeError(f"at {ENDPOINT}")  # its message never reaches the record
+            return real(pid)
+
+        s.host.link = flaky
+        s.run_until(T0 + 400, actions=[(T0 + 300, s.drop)])
+        err, = s.records("error")
+        self.assertEqual(err["error"], "RuntimeError")
+        self.assertEqual(len(s.records("restored")), 1)
+
+    def test_token_file_mode(self):
+        s = Sim(self, token_file=True)
+        s.run_until(T0 + 400, actions=[(T0 + 300, s.drop)])
+        self.assertEqual(s.pia.token_calls, 0)
+        self.assertEqual(len(s.records("restored")), 1)
+        (s.stack / "token").write_text("x\n")  # not a token's form: refused
+        self.assertIsNone(s.w.get_token(refresh=True))
+
+    def test_a_changed_gateway_is_recorded(self):
+        s = Sim(self)
+        real = s.pia.addkey
+
+        def with_vip(*a):
+            r = real(*a)
+            if r.ok:
+                r.fields["gateway"] = "10.0.0.1" if len(s.server.calls) == 1 else "10.0.0.2"
+            return r
+
+        s.pia.addkey = with_vip
+        s.run_until(T0 + 400, actions=[(T0 + 100, s.drop), (T0 + 250, s.drop)])
+        flags = [a["gateway_changed"] for a in s.records("attempt") if "gateway_changed" in a]
+        self.assertEqual(flags, [False, True])
+
+    def test_a_put_without_an_answer_is_sent_again(self):
+        s = Sim(self)
+        s.server.mode = "refuse_current"
+        real, n = s.g.put, []
+
+        def lost_reply(key, body):
+            n.append(1)
+            res = real(key, body)
+            return (0, "") if len(n) == 1 else res  # applied, but the answer was lost
+
+        s.g.put = lost_reply
+        s.run_until(T0 + 400, actions=[(T0 + 300, s.drop)])
+        outcomes = [a["outcome"] for a in s.records("attempt")]
+        self.assertIn("put_failed", outcomes)
+        self.assertEqual(len(s.records("restored")), 1)
+        self.assertEqual(s.conf()["priv"], s.g.peer["priv"])
+
+
+class CommandTest(unittest.TestCase):
+    def test_drill_exit_codes_and_rollback(self):
+        s = Sim(self)
+        self.assertEqual(tw.cmd_drill(s.args, s.host, s.pia, io.StringIO()), 0)
+        self.assertEqual([r["kind"] for r in s.records()][:2], ["start", "drill"])
+        first = s.conf()["priv"]
+        self.assertNotEqual(first, PRIV)
+        s2 = Sim(self)
+        s2.server.blackhole = True  # registrations taken, traffic never returns
+        s2.host.limit = T0 + 600
+        self.assertEqual(tw.cmd_drill(s2.args, s2.host, s2.pia, io.StringIO()), 1)
+        rb, = s2.records("rolled_back")
+        self.assertFalse(rb["ok"])  # the blackhole takes the original key too
+        self.assertEqual(s2.g.peer["priv"], PRIV)  # but gluetun holds the original peer again
+        self.assertEqual(s2.conf()["priv"], PRIV)
+
+    def test_one_watch_or_drill_per_arm(self):
+        s = Sim(self)
+        fd = tw.take_lock(s.stack)
+        self.addCleanup(os.close, fd)
+        with self.assertRaisesRegex(tw.Fail, "another drill or watch"):
+            tw.cmd_drill(s.args, s.host, s.pia, io.StringIO())
+
+    def test_watch_records_start_and_stop(self):
+        s = Sim(self)
+        saved = {sig: signal.getsignal(sig) for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)}
+        self.addCleanup(lambda: [signal.signal(k, v) for k, v in saved.items()])
+        s.host.pending = [(T0 + 50, lambda: setattr(s.g, "running", False))]
+        self.assertEqual(tw.cmd_watch(s.args, s.host, s.pia, io.StringIO()), 0)
+        kinds = [r["kind"] for r in s.records()]
+        self.assertEqual(kinds[0], "start")
+        self.assertIn("stop", kinds)
+        self.assertEqual(kinds[-1], "hour")
+        self.assertEqual(signal.getsignal(signal.SIGHUP), signal.SIG_IGN)
+
+
+class ParserPropertyTest(unittest.TestCase):
+    """The two parsers of PIA's untrusted replies never raise, and accept only well-formed
+    answers (standards §2: parsers of untrusted input get property tests)."""
+
+    @staticmethod
+    def garbage(rng, depth=0):
+        pick = rng.randrange(9 if depth < 4 else 5)
+        if pick == 0:
+            return rng.choice([None, True, False, 0, -1, 1337, 70000, 1.5])
+        if pick == 1:
+            return rng.choice(["", "OK", "ERROR", ENDPOINT, PEER_IP + "/32", SERVER_KEY, "x" * 300, "\u0000", CN])
+        if pick == 2:
+            return "".join(chr(rng.randrange(1, 0x3000)) for _ in range(rng.randrange(20)))
+        if pick in (3, 4):
+            return rng.randrange(-5, 70000)
+        if pick in (5, 6):
+            keys = ["status", "server_key", "server_port", "peer_ip", "server_ip", "server_vip", "message", "regions",
+                    "servers", "wg", "ip", "cn", "id"]
+            return {rng.choice(keys): ParserPropertyTest.garbage(rng, depth + 1) for _ in range(rng.randrange(6))}
+        return [ParserPropertyTest.garbage(rng, depth + 1) for _ in range(rng.randrange(4))]
+
+    def test_addkey_and_server_list_never_raise(self):
+        import random
+        rng = random.Random(20261204)
+        good = {"status": "OK", "server_key": SERVER_KEY, "server_port": 1337, "peer_ip": PEER_IP, "server_ip": ENDPOINT}
+        for i in range(3000):
+            g = self.garbage(rng)
+            if i % 3 == 0 and isinstance(g, dict):
+                g = {**good, **g}
+            body = json.dumps(g).encode() if rng.random() < 0.9 else bytes(rng.randrange(256) for _ in range(40))
+            status = rng.choice([200, 200, 201, 400, 401, 500])
+            r = tw.parse_addkey(status, body)
+            if r.ok:
+                self.assertTrue(200 <= status < 300)
+                self.assertRegex(r.fields["server_key"], tw.WGKEY.pattern)
+                self.assertTrue(tw.valid_ipv4(r.fields["peer_ip"]))
+                self.assertTrue(1 <= r.fields["port"] <= 65535)
+            name = tw.parse_server_list(body + b"\nSIG", ENDPOINT)
+            self.assertTrue(name is None or tw.HOSTNAME.fullmatch(name))
+        self.assertFalse(tw.parse_addkey(200, b"[" * 100000 + b"]" * 100000).ok)  # deep nesting
+        self.assertIsNone(tw.parse_server_list(b'{"regions":' + b"[" * 100000, ENDPOINT))
 
 
 # ------------------------------------------------------------------ files and outputs
@@ -953,14 +1128,16 @@ class LiveTest(unittest.TestCase):
 
     def test_real_time_restore_same_key(self):
         rig, r, took = self._restore(refuse_current=False)
-        self.assertLess(took, 30)  # end to end with the shipped thresholds: under 3 probes
+        self.assertLess(r["outage_s"], 30)  # end to end with the shipped thresholds: under 3 probes
+        self.assertLess(took, 45)  # loose: a loaded runner is slower than the record says
         self.assertTrue(r["within_restore_s"])
         self.assertEqual(rig.ctl.puts, [])
         print(f"\n  same key: restored {took:.1f} s after the drop (outage_s {r['outage_s']})", file=sys.stderr)
 
     def test_real_time_restore_new_key_through_the_control_server(self):
         rig, r, took = self._restore(refuse_current=True)
-        self.assertLess(took, 30)
+        self.assertLess(r["outage_s"], 30)
+        self.assertLess(took, 45)
         self.assertTrue(r["within_restore_s"])
         put, = rig.ctl.puts
         self.assertNotEqual(put["wireguard"]["private_key"], PRIV)

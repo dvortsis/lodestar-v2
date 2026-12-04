@@ -24,14 +24,19 @@ Round 1 day 1 (2026-12-01, lodestar-host) lost two arms' tunnels mid-day. PIA's 
 - **Detection (runner's numbers):**
   - It reads `wg0` every 2 s (`POLL_S`): `ip -d -o link show dev wg0` for the interface and its kind, then `wg show wg0 latest-handshakes` and `wg show wg0 transfer`. Neither prints a private key.
   - It triggers when nothing has been received for 10 s while bytes go out (`RX_STALL_S`). Lodestar's traffic never stops, so a dead peer shows within seconds.
-  - A backstop triggers on a handshake 130 s old (`HANDSHAKE_BACKSTOP_S`).
+  - A backstop triggers on a handshake 130 s old (`HANDSHAKE_BACKSTOP_S`), but only when nothing has been received for 10 s either. Received traffic proves the peer still holds the key, so a late rekey alone is no loss (self-review B1: without this, a held handshake re-triggered every read).
   - Both are tracked across gluetun's rebuilds of `wg0`: a new ifindex resets its counters, so any received byte on it counts as traffic back.
+  - **When `docker inspect` fails** (a daemon hiccup), `wg0` is still read but nothing is restored. The watcher stops only after 15 s of failures (`GONE_AFTER_S`), or at once when the container's PID changes (`container_replaced`).
 - **Restore, current key first (runner):**
   - addKey for the current key, then a fresh key at once if PIA refuses it.
   - When PIA's answer matches what gluetun holds, nothing is sent to gluetun: its own retries handshake again.
   - When it differs, the PUT sends the new private key, peer address, server key and port, with the same endpoint address.
   - Then `wg0.conf` is rewritten atomically (root 0600). The `after` leak test recreates gluetun from that file, so it must hold the live key.
-  - Failures retry every 10 s, keep reading `wg0`, and count traffic that comes back on its own.
+  - **What gluetun holds is tracked in memory, not read back from the file.** A PUT that got no answer (gluetun applies, then answers, so a timeout may hide a change that took effect) is sent again by the next attempt. If traffic comes back first, the peer it carried is taken as live and written to the file.
+  - **Between attempts the watcher keeps reading `wg0`.** Traffic that comes back by itself, with a new handshake, ends the restore.
+  - **Retries come every 10 s.** Past class 1's 180 s the day is void anyway, so they slow down, doubling up to 60 s (`BACKOFF_MAX_S`).
+  - **At most 3 fresh keys per outage** (`MAX_NEW_KEYS`). After that the last key is registered again, and `new_key_cap` is recorded. All three arms share one login, so churning keys could get it throttled (self-review I2).
+  - **After an attempt, traffic has 12 s to come back** (`HANDSHAKE_WAIT_S`). WireGuard retries its handshake every 5 s.
 - **The exit stays the same (R3, runner):**
   - The watcher never changes the server, the endpoint address, the firewall, routes or a container.
   - A reply naming another `server_ip` is refused and never applied (`server_moved`).
@@ -41,13 +46,23 @@ Round 1 day 1 (2026-12-01, lodestar-host) lost two arms' tunnels mid-day. PIA's 
   - A lost key was restored 12.0 s after the drop with the same key, and 12.2 s with a fresh key.
   - The outage was 10.1 s and 10.3 s, about one lost probe, against the runner's ~30 s target.
   - addKey's real latency and gluetun's real loop restart are not in those numbers.
-- **A drill (R4, runner):** `drill` registers a fresh key and swaps it in, then waits for the new handshake. It is a deliberate restore, one per arm at day start before the `before` leak tests, and it leaves each day with a freshly registered key. A drill counts only its own registration, never the old key's traffic, and gives up after 3 attempts.
+- **A drill (R4, runner):** `drill` registers a fresh key and swaps it in, then waits for the new handshake. It is a deliberate restore, one per arm at day start before the `before` leak tests, and it leaves each day with a freshly registered key.
+  - Its records are `drill`, not `lost`, so a classifier never reads one as a loss.
+  - A drill counts only its own registration, never the old key's traffic, and gives up after 3 attempts.
+  - **A failed drill rolls back** (self-review I6): it registers the original key again, puts it back in gluetun and in `wg0.conf`, and records `rolled_back` with whether traffic returned. If it didn't, the arm needs a fresh `wg0.conf` from `pia-wireguard.sh` before its `before` leak test, which recreates gluetun from that file.
+- **One watcher or drill per arm.** Both take an `flock` on `<stack>/secrets/.tunnel-watch.lock`. Two would register keys and swap the peer against each other (self-review I5).
+- **The watch outlives failures** (self-review I3):
+  - An exception inside one read or restore is recorded as `error` with its class only (never its message, which could carry a value), and the watch goes on after 10 s.
+  - Untrusted JSON from PIA is parsed without raising, deep nesting included, and a property test covers both parsers (standards §2).
+  - SIGHUP is ignored, so a dropped SSH session doesn't end the watch, and output to a closed terminal is dropped.
+  - The run sheet should still start `watch` under a supervisor (`systemd-run --unit=tunnel-watch-<arm> -p Restart=on-failure …`), so a crash restarts it (Q2b).
 
 ## Leak guarantees and secrets
 - **The arm's traffic never leaves its tunnel.**
   - The only packets the watcher sends from the arm's namespace go to 127.0.0.1:8000, gluetun's control server, from a child it starts there with `nsenter --net`.
   - addKey goes from the host's own namespace to the server's address on port 1337, as `pia-wireguard.sh` did at setup. Inside the arm's namespace, gluetun's firewall would block it anyway.
-  - gluetun's firewall and our post-rules are untouched. A paused gluetun (a leak test holds it) is never restored under the pause.
+  - gluetun's firewall and our post-rules are untouched.
+  - A paused gluetun is neither read nor restored: a restore under way gives up (`container_paused`). In the planned flow the watcher has already stopped by then: the `after` leak tests run after the coordinator stops the stacks, and the watcher ends when its gluetun goes.
 - **TLS to addKey.**
   - It is pinned to the listed address and to PIA's CA (`vm/pia-ca.rsa.4096.crt`), and the server's name comes from PIA's server list by address when the watcher starts.
   - The name check works as curl's does: a subjectAltName DNS entry, or the subject's CN when there's none.
@@ -59,7 +74,7 @@ Round 1 day 1 (2026-12-01, lodestar-host) lost two arms' tunnels mid-day. PIA's 
   - A PUT's error body can echo settings, so it's never read out.
 - **The login and token (Q3, put to the owner by the runner):**
   - The login source is a path: `--login` (the kept-login file, `{username, password}`) or `--token` (a token file written at day start).
-  - Each must be a root-owned regular file with mode 0600, never a link. The login is read only when a token is needed and dropped after the call. The token stays in memory and is refreshed after 12 h or after an auth refusal.
+  - Each must be a root-owned regular file with mode 0600, never a link (checked on the open descriptor). The login is read only when a token is needed and dropped after the call. A token file's contents must look like a token. The token stays in memory and is refreshed after 12 h or after an auth refusal.
   - Neither ever goes in the repo, the round's folder or a log.
   - Whether the login may stay on lodestar-host for the round is the owner's answer. The watcher works either way. The token-only fallback depends on an unpublished lifetime.
 - **The control-server key:**
@@ -97,7 +112,9 @@ Round 1 day 1 (2026-12-01, lodestar-host) lost two arms' tunnels mid-day. PIA's 
   - **If not:** clause 2 reads as written, and the watcher still saves a day where only one tunnel is hit.
 
 ## Left for after X-cr-round1-day1-fixes merges (Q2, runner's grant then)
-- **(a)** `round1-coordinator.py` `stack_env`: `LODESTAR_GLUETUN_AUTH` = `<stack>/secrets/gluetun-auth.toml`.
+- **(a)** Every compose path for an arm carries `LODESTAR_GLUETUN_AUTH` = `<stack>/secrets/gluetun-auth.toml`: `round1-coordinator.py`'s `stack_env` and the leak test's own environment (`round1-coordinator.py`, the `leak_test` step) alike.
+  - Otherwise the leak test recreates gluetun with the `/dev/null` mount, and `up -d lodestar` then recreates it again, because gluetun's configuration differs. The window would then run on a gluetun no leak test checked (self-review I4).
+  - A test there checks both paths carry the same value.
 - **(b)** The run sheet:
   - write each arm's auth file once;
   - place the login source;
@@ -109,4 +126,8 @@ Round 1 day 1 (2026-12-01, lodestar-host) lost two arms' tunnels mid-day. PIA's 
 - **No live run against PIA or gluetun from here.** gluetun's PUT semantics are checked against its own code. The drill on lodestar-host at the next day's start is the first live run, and it happens outside any window.
 - **A restore can still fail:** a server that was removed or is down, or PIA refusing every key. The watcher records `restore_failed` once past 180 s and keeps trying. The day is then judged as it would have been without the watcher.
 - **A `wg0.conf` rewrite that fails** (a full disk) is recorded as `conf_written: false`. The live tunnel is restored, but the `after` leak test would then use the old key.
-- **The gateway (`tunnel_target`)** is PIA's `server_vip`. Nothing public says whether it changes with a new key. The collector's tunnel probes would show it.
+- **The gateway (`tunnel_target`)** is PIA's `server_vip`. Nothing public says whether it changes with a new key.
+  - Each attempt records `gateway_changed` against the previous answer this run (never the address).
+  - The collector's tunnel probes would show a change too.
+- **The endpoint-port guards go stale on a port change.** The leak test and `block-lib.sh`'s host guard key on the endpoint port read at block start. If PIA moved the port, they'd keep the old one. PIA uses 1337 in practice.
+- **Unfinished restores carry what they cost so far.** `restore_failed` and `gave_up` carry `outage_s` and `probes_at_risk`.
