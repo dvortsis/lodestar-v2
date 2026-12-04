@@ -1,6 +1,6 @@
 {
   "runner_session": "session_01EYhgh4JX3AmHzKXPjYCoUg",
-  "updated_at": "2026-12-04T12:39:00Z",
+  "updated_at": "2026-12-04T12:50:51Z",
   "launches": {
     "date": "2026-10-22",
     "count": 45
@@ -11357,7 +11357,7 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-04T12:39:00Z",
+    "updated": "2026-12-04T12:50:51Z",
     "items": [
       {
         "slot": 1,
@@ -11397,11 +11397,11 @@
       },
       {
         "slot": 5,
-        "slice": "X-filter03-leftovers",
+        "slice": "X-flake-lease-ttl",
         "role": "build",
         "agent": "claude",
-        "doing": "#1269 part 2 checked by runner; one Windows lib re-run; then X-flake-lease-ttl",
-        "since": "2026-12-04T08:37Z",
+        "doing": "lease snapshot test without a 1.5 s window: building",
+        "since": "2026-12-04T12:50Z",
         "session": "session_01MMjhnCn2xHZeCPV6ZmU3tD"
       },
       {
@@ -11798,6 +11798,18 @@
       "sha": "bbd89ca5",
       "at": "2026-11-20T06:18Z",
       "note": "r5/r5.1 plan; fresh Opus MERGE; follow-ups in records PR"
+    },
+    {
+      "pr": 1269,
+      "slice": "X-filter03-leftovers",
+      "merge": "d7f438b4a",
+      "at": "2026-12-04T12:50:51Z"
+    },
+    {
+      "pr": 1272,
+      "slice": "runner-records-r33",
+      "merge": "073004014",
+      "at": "2026-12-04T12:50:51Z"
     }
   ],
   "cloud_tester": {
