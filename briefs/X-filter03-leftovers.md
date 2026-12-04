@@ -1,25 +1,21 @@
 # X-filter03-leftovers: Track Q: FILTER-03 follow-up (child-safety core; detail held)
 
-Runner brief, 2026-11-29. Opus, core. It fixes the FILTER-03 follow-up (child-safety core). The detail comes to the session from the runner by message only (`docs/security/v1/README.md` §5). Nothing in this brief, the PR, commits, commit messages, comments, test names or the decisions file describes a flaw or how it could be used. They say only what the code does.
+Runner brief, 2026-12-04. Opus, core work: the content filter's re-judge and restore paths. Slot 5. Held work; its detail comes by message from the runner only. Track Q lane F3 (runner records r32, #1259).
 
-- **Branch:** `slice/X-filter03-leftovers` from current main. **PR title:** `X-filter03-leftovers: Track Q: FILTER-03 follow-up (child-safety core; detail held)`.
-- **Owns:** the files listed for it in `runner/slices.yaml` (`crates/filter/**`, `crates/store/src/**`, `crates/search/src/**`, `crates/pipeline/**`, `crates/api/**`, `web/src/lib/features/filters/**`, the OpenAPI files) and `docs/decisions/*-X-filter03-leftovers.md`. The runner may widen this by message. Ask the runner, naming the file, before touching anything else. Never run beside another slice that owns the same files.
-- **Deps:** X-filter03-fix-c (#1226), merged. Waits for X-sec-S8-29-31 and X-sec-S5-01 to merge, which share its files.
+- **Branch:** `slice/X-filter03-leftovers` from current main. **PR titles:** `X-filter03-leftovers: Track Q: FILTER-03 follow-up (child-safety core; detail held)`; a second PR, if you split, adds ` (part 2)`.
+- **Owns (component level, README §5):** `crates/filter/**`, `crates/store/**`, `crates/search/src/**`, `crates/pipeline/**`, `crates/api/src/**`, `crates/api/tests/**`, `crates/update/**`, `crates/lodestar/src/**`, `web/e2e/**` (fixture specs only), and `docs/decisions/*-X-filter03-leftovers*.md`. The runner narrows these by message: X-sec-S4-15-17-18 is running in `crates/filter/**` at the same time. Don't edit `runner/slices.yaml` or `runner/dashboard.yaml`.
+- **Spec:** architecture §20 (§20.3, §20.5, §20.11), `docs/security/v1/README.md` §5, `runner/standards.md`.
 
-## How the detail arrives
-1. Duet launches the session from this brief and records its `session` id on the coordination issue.
-2. The runner sends the held detail to that session by message.
-3. Questions about the detail go back to the runner by message. Never put them on the PR or the issue.
+## Order
+1. **Part 1, first and on its own:** the item the runner marks urgent. It blocks three open UI PRs and another held fix, so keep it small and fast.
+2. **Part 2:** the remaining items, except any the runner says wait on the owner.
 
 ## Step 0
-Once the detail has arrived, send the runner (by message) the plan: what changes and where, the tests, and the estimate. Wait for the go.
+Read the detail the runner sends. Reply with your plan for part 1 (cause, change, tests, the fixture e2e specs it turns green) and a short outline of part 2. Wait for the go.
 
-## Rules
-- **Commit locally and push once,** only after your self-review and a fresh, independent reviewer find no held detail in any commit, commit message, comment, doc, test name or PR body draft. A Stop hook asking you to push doesn't override this. The repo merges with merge commits, so every pushed commit lands in `main`'s history.
-- **Clean history from the first push:** commits with an imperative subject and a body that says why. No WIP commits, and no amend or force-push after the first push.
-- **No "still open", "not in this slice", follow-up or later-work list** in any public file, commit or PR body. Follow-ups go to the runner by message only.
-- **Tests** assert invariants in general terms. No reproducer input in tests or seeds.
-- **Windows code** must build and test on CI's Windows job.
-- **No fixed sleeps.** Wait for a condition with a deadline of at least 10 s.
-- **Disk:** if the full workspace build fills the disk, build with `CARGO_PROFILE_DEV_DEBUG=0`.
-- **Finish:** follow `.claude/skills/steward/SKILL.md` and run `/security-review` before ready. Then message the runner `ready <PR> <full sha>`. The runner merges.
+## Rules for held work
+- Public text (code comments, test names, commit messages, the PR body, the decisions file) says only what the code now does. It never names the flaw, the trigger or the fix list, and never gives a finding's class. Held ids appear only in the PR title.
+- Exact-input regression tests wait until after the release (README §5). Tests here assert the property generically.
+- Synthetic examples only.
+- /security-review before you mark ready. No fixed sleeps. No CPU load tests 06:00Z–15:00Z.
+- Follow `.claude/skills/steward/SKILL.md`. Message the runner `ready <PR> <full sha>`; the runner merges.
