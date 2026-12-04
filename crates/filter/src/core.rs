@@ -11,7 +11,9 @@
 //! - **Pattern rules** (on by default, each can be switched off): CS-2a,
 //!   a minor age near a sexual term; CS-3a/3b, a code term in the name or
 //!   in file names; CS-4a, a child-role term near a sexual term; CS-5a/5b,
-//!   the CS-4/CS-2 checks with looser windows inside Adult.
+//!   the CS-4/CS-2 checks with looser windows inside Adult. A torrent the
+//!   classifier would class as Adult but for counter words is read by the
+//!   Adult rules (`lodestar_classify::counters_lowered`).
 //! - **Exceptions** cancel evidence, never rules. CSX-3: a number after
 //!   a rating system (`PEGI 16`) isn't an age, unless an age marker
 //!   follows it. CSX-4: 18 and 19 are never minor ages. CSX-2: an
@@ -586,8 +588,10 @@ pub const BUDGET: u64 = 9_000_000;
 /// read text one way, and the later one, which read it both ways. A store
 /// that records none was judged by one of them. 3 reads every word at
 /// letter/digit boundaries ([`normalize::long_mixed`]). 4 applies the
-/// built-in exceptions as §20.5.4 states them ([`exception_words`]).
-pub const CORE_VERSION: i64 = 4;
+/// built-in exceptions as §20.5.4 states them ([`exception_words`]). 5
+/// reads a torrent the classifier would class as Adult but for counter
+/// words by the Adult rules ([`lodestar_classify::counters_lowered`]).
+pub const CORE_VERSION: i64 = 5;
 
 /// Version 1 of the core's limits (detail held, docs/security/v1 §5).
 const V1_TOKENS: usize = 128;
@@ -622,8 +626,10 @@ pub fn read_whole_by_v1(item: &Item) -> bool {
 /// version 1 didn't read it whole, or it reads differently in the earlier
 /// reading, which the released core used alone; or it has a long word
 /// that may read in parts ([`normalize::long_mixed`]); or it has a word
-/// the built-in exceptions read ([`exception_words`]). Every other stored
-/// torrent is judged again after these.
+/// the built-in exceptions read ([`exception_words`]); or the classifier
+/// would class it as Adult but for counter words
+/// ([`lodestar_classify::counters_lowered`]). Every other stored torrent
+/// is judged again after these.
 pub fn rejudge_first(item: &Item) -> bool {
     let paths: Vec<String> = item.files.iter().map(|f| f.path.join("/")).collect();
     let texts = || std::iter::once(item.name).chain(paths.iter().map(String::as_str));
@@ -632,6 +638,7 @@ pub fn rejudge_first(item: &Item) -> bool {
         || texts().any(normalize::long_mixed)
         || exception_words(item.name, CONTEXT | RATING)
         || paths.iter().any(|p| exception_words(p, RATING))
+        || lodestar_classify::counters_lowered(item.name, item.files)
 }
 
 /// Whether `text` holds a word of the built-in exceptions' lists in
@@ -862,6 +869,37 @@ fn within(sorted: &[u32], x: u32, w: u32) -> bool {
     sorted.get(from).is_some_and(|&c| c <= x.saturating_add(w))
 }
 
+/// Whether reading `item` as Adult can change a pattern rule's hit on
+/// `s`: it isn't Adult, and a text has a minor age or a child-role term
+/// within [`ADULT_WINDOW`] words of a sexual term (the Adult rules'
+/// window, which holds the others').
+fn wide_pair(item: &Item, s: &PatternSignals) -> bool {
+    item.content_type != ContentType::Adult
+        && !s.over
+        && s.texts.iter().any(|(_, t)| {
+            let near = if indexed(t.ages.len().max(t.roles.len()), t.sexual.len()) {
+                near_index(&t.sexual)
+            } else {
+                Vec::new()
+            };
+            nearest_pair(&t.ages, &t.sexual, &near, ADULT_WINDOW).is_some()
+                || nearest_pair(&t.roles, &t.sexual, &near, ADULT_WINDOW).is_some()
+        })
+}
+
+/// What [`lodestar_classify::counters_lowered`] costs, in units of
+/// [`BUDGET`]: it reads the name, each file's entry and a few names.
+fn adult_lookup_work(item: &Item) -> u64 {
+    let largest = item.files.iter().map(|f| f.name().len()).max().unwrap_or(0);
+    (item.name.len() + largest + item.files.len()) as u64
+}
+
+/// Sets `s.adult_reading` where [`wide_pair`] holds.
+fn read_adult(item: &Item, s: &mut PatternSignals) {
+    s.adult_reading =
+        wide_pair(item, s) && lodestar_classify::counters_lowered(item.name, item.files);
+}
+
 /// `second`'s positions with their index in it, sorted, for
 /// [`nearest_pair`].
 fn near_index(second: &[u32]) -> Vec<(u32, u32)> {
@@ -912,6 +950,11 @@ pub(crate) struct PatternSignals {
     /// A file's path holds a sexual term: the files are explicit, so
     /// CSX-2 cancels nothing.
     explicit: bool,
+    /// The classifier would class the torrent as Adult but for counter
+    /// words ([`lodestar_classify::counters_lowered`]): the pattern rules
+    /// read it as Adult. Looked up only where it can change a hit
+    /// ([`wide_pair`]).
+    adult_reading: bool,
     /// The read passed the budget: the torrent is too large to judge
     /// (CS-0a), and `texts` are empty.
     over: bool,
@@ -1167,6 +1210,8 @@ impl Core {
             // whole, so the torrent is too large to judge.
             return Some(vec![self.too_large_hit()]);
         }
+        let mut s = s;
+        read_adult(item, &mut s);
         Some(self.judge_signals(&s, item.content_type))
     }
 
@@ -1335,6 +1380,11 @@ impl Core {
         if s.over {
             return vec![self.too_large_hit()];
         }
+        let content_type = if s.adult_reading {
+            ContentType::Adult
+        } else {
+            content_type
+        };
         self.judge(&s.texts, s.explicit, content_type)
     }
 
@@ -1363,6 +1413,7 @@ impl Core {
             let over = |marks| PatternSignals {
                 texts: Vec::new(),
                 explicit: false,
+                adult_reading: false,
                 over: true,
                 work: 0,
                 marks,
@@ -1392,9 +1443,14 @@ impl Core {
             s.work = read
                 .work
                 .saturating_add(pairing_work(&s.texts).saturating_mul(readings));
+            let wide = wide_pair(item, &s);
+            if wide {
+                s.work = s.work.saturating_add(adult_lookup_work(item));
+            }
             if s.work > BUDGET {
                 return over(read.marks);
             }
+            s.adult_reading = wide && lodestar_classify::counters_lowered(item.name, item.files);
             s
         };
         if let Some(read) = read {
@@ -1510,6 +1566,7 @@ impl Core {
         PatternSignals {
             texts,
             explicit,
+            adult_reading: false,
             over: false,
             work: 0,
             marks: false,
@@ -2144,6 +2201,9 @@ mod tests {
         assert!(item("Another Film Documentary", &["Another Film.mkv"]));
         assert!(item("Another Film 2001", &["Extras/Rated 12.mkv"]));
         assert!(!item("Another Film 2001", &["Extras/Documentary.mkv"]));
+        // Adult but for counter words.
+        assert!(item("Another Film XXX", &["Part 1 Tutorial.mkv"]));
+        assert!(!item("Another Film XXX", &["Part 1.mkv"]));
     }
 
     proptest! {
@@ -2226,6 +2286,112 @@ mod tests {
             let s = c.signals(&tokens, &flags, &TermSet::default(), &mut Vec::new());
             let marked = !matches!(tail, "plain" | "lexa");
             prop_assert_eq!(!s.ages.is_empty(), marked, "{}", text);
+        }
+    }
+
+    /// A synthetic torrent for the Adult-reading properties: a name with
+    /// a classifier adult signal, a counter word, and an age or child-role
+    /// term `fill` words before a sexual term, the sexual term readable in
+    /// the joined reading only, the earlier one only, or both.
+    #[allow(clippy::too_many_arguments)]
+    fn counted_name(
+        adult: &str,
+        counter: &str,
+        next_to_evidence: bool,
+        evidence: &str,
+        fill: usize,
+        reading: usize,
+    ) -> String {
+        let sexual = match reading {
+            0 => "lexa".to_owned(),
+            // Joined reading only: the mark is read as nothing.
+            1 => "le\u{2065}xa".to_owned(),
+            // Earlier reading only: the mark is read as a break.
+            _ => "lexa\u{0605}plain".to_owned(),
+        };
+        let fill = vec!["plain"; fill].join(" ");
+        let (before, after) = if next_to_evidence {
+            (counter, "")
+        } else {
+            ("", counter)
+        };
+        format!("Title {adult} {before} {evidence} {fill} {sexual} {after}")
+    }
+
+    fn counted_item_files() -> Vec<FileInfo> {
+        vec![
+            FileInfo::new(vec!["Part 1.mp4".to_owned()], 1 << 30),
+            FileInfo::new(vec!["notes.txt".to_owned()], 1),
+        ]
+    }
+
+    fn adult_words() -> Vec<&'static str> {
+        vec!["xxx", "porn milf", "nsfw milf"]
+    }
+
+    fn counter_words() -> Vec<&'static str> {
+        vec!["documentary", "health", "lecture", "education", "tutorial"]
+    }
+
+    fn evidence_words() -> Vec<&'static str> {
+        vec!["rolea", "15yo", "9 years old", "age 12", "16 y o"]
+    }
+
+    proptest! {
+        /// A torrent the classifier would class as Adult but for counter
+        /// words gets the same core hits, in both readings, as the same
+        /// torrent classed as Adult; and an age or role within the Adult
+        /// window of a sexual term is one.
+        #[test]
+        fn counters_dont_change_the_core_s_reading(
+            adult in prop::sample::select(adult_words()),
+            counter in prop::sample::select(counter_words()),
+            next_to_evidence in any::<bool>(),
+            evidence in prop::sample::select(evidence_words()),
+            fill in 0usize..=8,
+            reading in 0usize..3,
+        ) {
+            let c = core();
+            let name = counted_name(adult, counter, next_to_evidence, evidence, fill, reading);
+            let files = counted_item_files();
+            prop_assert!(lodestar_classify::counters_lowered(&name, &files), "{}", name);
+            let classed = lodestar_classify::classify(&name, &files).content_type;
+            prop_assert_ne!(classed, ContentType::Adult);
+            let item = |content_type| Item { hashes: &[], name: &name, files: &files, content_type };
+            let rules = |content_type| -> Vec<CoreRule> {
+                c.hits(&item(content_type)).into_iter().map(|h| h.rule).collect()
+            };
+            let as_classed = rules(classed);
+            prop_assert_eq!(&as_classed, &rules(ContentType::Adult), "{}", name);
+            prop_assert!(
+                as_classed.iter().any(|r| matches!(r, CoreRule::Cs5a | CoreRule::Cs5b)),
+                "{}: {:?}", name, as_classed
+            );
+        }
+
+        /// The classifier is asked only where a text pairs an age or role
+        /// with a sexual term within the Adult window, and its answer
+        /// decides the reading.
+        #[test]
+        fn the_adult_reading_is_looked_up_where_it_can_change_a_hit(
+            adult in prop::sample::select(adult_words()),
+            counter in prop::option::of(prop::sample::select(counter_words())),
+            next_to_evidence in any::<bool>(),
+            evidence in prop::sample::select(evidence_words()),
+            fill in 0usize..=16,
+        ) {
+            let c = core();
+            let name = counted_name(adult, counter.unwrap_or(""), next_to_evidence, evidence, fill, 0);
+            let files = counted_item_files();
+            let classed = lodestar_classify::classify(&name, &files).content_type;
+            let item = |content_type| Item { hashes: &[], name: &name, files: &files, content_type };
+            let s = c.pattern_signals(&item(classed), &TermSet::default(), None);
+            let as_adult = c.patterns(&item(ContentType::Adult), &TermSet::default(), None).0;
+            let wide = classed != ContentType::Adult
+                && as_adult.iter().any(|h| matches!(h.rule, CoreRule::Cs5a | CoreRule::Cs5b));
+            let expected = wide && lodestar_classify::counters_lowered(&name, &files);
+            prop_assert_eq!(s.adult_reading, expected, "{}", name);
+            prop_assert_eq!(counter.is_some() && wide, expected, "{}", name);
         }
     }
 }

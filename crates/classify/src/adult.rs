@@ -349,6 +349,42 @@ fn detect_from(s: &Signals, release: &Release, base: ContentType) -> Option<(Adu
     Some((kind, score))
 }
 
+/// Whether counter words alone keep the torrent from Adult: its name and
+/// largest file score at least [`ADULT_THRESHOLD`] with the counter words
+/// read as plain words, and less with them counted. The same signals,
+/// release parse and threshold as [`crate::classify`]; a match or a
+/// correction isn't read.
+pub fn counters_lowered(name: &str, files: &[FileInfo]) -> bool {
+    let mut composition = crate::Composition::default();
+    let mut largest: Option<usize> = None;
+    for (i, f) in files.iter().enumerate() {
+        if f.padding {
+            composition.add_padding(f.size);
+            continue;
+        }
+        let e = crate::ext::extension(f.name());
+        composition.add(
+            e.as_ref().map_or(crate::Category::Other, |e| {
+                crate::ext::category_of(e.as_str())
+            }),
+            f.size,
+        );
+        if largest.is_none_or(|l| f.size > files[l].size) {
+            largest = Some(i);
+        }
+    }
+    let mut s = signals(name, largest.map(|i| &files[i]));
+    if !s.counter {
+        return false;
+    }
+    let title = crate::effective::resolve(name, files, &composition);
+    if s.score(&title.release) >= ADULT_THRESHOLD {
+        return false;
+    }
+    s.counter = false;
+    s.score(&title.release) >= ADULT_THRESHOLD
+}
+
 /// The adult kind for a torrent of type `base`, the nearest one where no
 /// kind fits exactly: Ebook as Comics, Other as Scene.
 pub(crate) fn forced_kind(base: ContentType) -> AdultKind {
@@ -601,5 +637,26 @@ mod tests {
         assert!(!scene_date(&w("Site.2024.01.15.Name")));
         assert!(!scene_date(&w("10.24.01.15")));
         assert!(!scene_date(&w("Site.24")));
+    }
+
+    /// True only where counter words alone keep a torrent from Adult.
+    #[test]
+    fn counters_lowered_only_where_counters_decide() {
+        let files = |name: &str| vec![FileInfo::new(vec![name.to_owned()], 1 << 30)];
+        let f = files("Part 1.mp4");
+        assert!(counters_lowered("Some.Title.XXX.Documentary.1080p", &f));
+        assert!(counters_lowered("Porn.Milf.Documentary.2019", &f));
+        // No counter, or nothing adult without it.
+        assert!(!counters_lowered("Some.Title.XXX.1080p", &f));
+        assert!(!counters_lowered("Nature.Documentary.2019", &f));
+        // Season numbers lower the supporting score, not the counters.
+        assert!(!counters_lowered("Show.Porn.Milf.Documentary.S01E02", &f));
+        // The largest file is read, as detection reads it.
+        let big = vec![
+            FileInfo::new(vec!["Part 1 XXX.mp4".to_owned()], 1 << 30),
+            FileInfo::new(vec!["notes.txt".to_owned()], 1),
+        ];
+        assert!(counters_lowered("Some Documentary", &big));
+        assert!(!counters_lowered("Some Title", &big));
     }
 }

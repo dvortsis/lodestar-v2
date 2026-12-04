@@ -32,7 +32,9 @@ mod structure;
 
 use std::collections::HashSet;
 
-pub use adult::{ADULT_THRESHOLD, AdultKind, EnrichmentMatch, MATCH_CONFIDENCE, MatchKind};
+pub use adult::{
+    ADULT_THRESHOLD, AdultKind, EnrichmentMatch, MATCH_CONFIDENCE, MatchKind, counters_lowered,
+};
 pub use composition::{COMP_VERSION, CategoryStat, Composition, DecodeError};
 pub use content::ContentType;
 pub use effective::{Effective, MAX_PLUGIN_CONFIDENCE, PluginTitle, ResolvedVia, via_plugin};
