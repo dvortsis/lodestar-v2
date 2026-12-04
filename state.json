@@ -9354,6 +9354,11 @@
       "id": "X-log-url-scrub-prop",
       "added": "2026-12-04T06:47Z",
       "what": "lodestar-log url::tests::magnets_keep_no_secret random-case failure (tracker host survives scrub after a :// prefix before a percent-encoded magnet); slot 2 session builds it as its own slice after its search PR; needs slices.yaml entry in next records PR"
+    },
+    {
+      "id": "search02-polish",
+      "added": "2026-12-04T07:10Z",
+      "what": "#1266 polish if not carried: compile.rs payload_refs walk exhaustive over Node (shared with mentions_same_payload); decisions CheckQuery wording; sorted.rs module doc names sig: key part"
     }
   ],
   "main_health": {
@@ -11302,7 +11307,7 @@
         "slice": "X-crfix-search02",
         "role": "build",
         "agent": "claude",
-        "doing": "X-crfix-search02 building after step-0 go",
+        "doing": "#1266 review CLEAN, waits CI; #1267 (X-log-url-scrub-prop) in review",
         "session": "session_01MMjhn8WMXD1fYjTTcwWFcc",
         "since": "2026-12-04T05:29Z",
         "agent_session": "session_01MMjhnBJYSUyjcyWSQrPYwS"
