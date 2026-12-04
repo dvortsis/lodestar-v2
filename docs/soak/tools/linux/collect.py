@@ -1457,6 +1457,17 @@ RUN_ID = re.compile(r"^[A-Za-z0-9_.:-]{1,80}$")  # analyze_cr.py's RUN_ID
 PRESET_OUTSTANDING = {"low": 256, "balanced": 1024, "aggressive": 4096}
 PRESET_SLOTS = {"low": 32, "balanced": 80, "aggressive": 256}
 BASE_SLOTS = 32  # dht_lookup_slots_capacity with dht.preset_slots off
+# dht_sample_frontier is Sampler::frontier_len(): the frontier plus, with
+# dht.sample_backoff_escalate on, the held queue (X-escalate-full-table), each at most
+# MAX_FRONTIER (crates/dht/src/node/sampler.rs). Off, the held queue stays empty.
+MAX_FRONTIER = 20_000
+
+
+def frontier_bound(gauge):
+    """dht_sample_frontier's bound: 2 x MAX_FRONTIER with the escalation switch on, MAX_FRONTIER
+    off. Without the gauge the higher one, so an unknown switch never stops a run on a bound it
+    may not have (X-cr-round1-day1-fixes)."""
+    return MAX_FRONTIER if gauge is not None and gauge.get("sample_backoff_escalate") is False else 2 * MAX_FRONTIER
 SALT_MIN_BYTES = 16
 # CR-0w (2512c5dc): with dht.safe_restart off no restart check runs and sampling starts at
 # once, so a zero beside `off` is the steady state; this long settles the DHT's start.
@@ -2320,10 +2331,10 @@ class Collector:
                         self.write(self.root / "baseline-start.prom", snapshot)
                         self.note(f"baseline started; collecting {a.baseline_hours:g} hours")
                     limit = self.round1_bounds(self.gauge) if self.round1 is not None else {
-                        "peer_requests": BASE_SLOTS, "outstanding": 1024}
+                        "peer_requests": BASE_SLOTS, "outstanding": 1024, "frontier": frontier_bound(None)}
                     over = (values["dht_peer_active"] + values["dht_peer_queued"] > limit["peer_requests"]
                             or values["dht_sample_cooling"] + values["dht_sample_inflight"] > SAMPLER_TABLE
-                            or values["dht_sample_frontier"] > 20000 or values["dht_outstanding"] > limit["outstanding"]
+                            or values["dht_sample_frontier"] > limit["frontier"] or values["dht_outstanding"] > limit["outstanding"]
                             or values["fetch_lookups"] > 256)
                     bad_bounds = bad_bounds + 1 if over else 0
                     if values["dht_lookups_completed_total"] != last_completed or values["dht_peer_active"] == 0:
@@ -2516,12 +2527,14 @@ class Collector:
         return out
 
     def round1_bounds(self, gauge):
-        """The bad bounds a round-1 arm is held to: its declared preset's outstanding cap, and
-        its lookup slots (the preset's with dht.preset_slots on, else 32). Without the gauge,
-        the preset's slots, so an unknown switch never stops a run on a bound it may not have."""
+        """The bad bounds a round-1 arm is held to: its declared preset's outstanding cap, its
+        lookup slots (the preset's with dht.preset_slots on, else 32) and its sample queue
+        (`frontier_bound`). Without the gauge, the preset's slots and the higher queue bound, so
+        an unknown switch never stops a run on a bound it may not have."""
         preset = self.args.intensity
         slots = BASE_SLOTS if gauge is not None and gauge.get("preset_slots") is False else PRESET_SLOTS[preset]
-        return {"peer_requests": max(BASE_SLOTS, slots), "outstanding": PRESET_OUTSTANDING[preset]}
+        return {"peer_requests": max(BASE_SLOTS, slots), "outstanding": PRESET_OUTSTANDING[preset],
+                "frontier": frontier_bound(gauge)}
 
     def read_gauge(self, text, elapsed):
         """§5.1's gauge, once: the effective switches, beside the environment's values."""
