@@ -127,6 +127,7 @@ pub(crate) fn slow(index: &SearchIndex, delay: Duration) -> Compiled {
         reads_hot: false,
         hot: None,
         regex: false,
+        refs: Vec::new(),
     }
 }
 
@@ -152,6 +153,7 @@ pub(crate) fn tripwire(at: usize, token: &CancelToken) -> (Compiled, Arc<AtomicU
         reads_hot: false,
         hot: None,
         regex: false,
+        refs: Vec::new(),
     };
     (compiled, visits)
 }
