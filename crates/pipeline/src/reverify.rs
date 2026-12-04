@@ -638,3 +638,45 @@ fn hashes_to(raw: &[u8], key: &InfoHash) -> bool {
     let v1: [u8; 20] = sha1::Sha1::digest(raw).into();
     v1 == key.0 || sha2::Sha256::digest(raw)[..20] == key.0
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::parse::tests::dict;
+
+    /// A refetched dict the coordinator can't read within its own limits
+    /// or room is unverifiable, never the worker's fault; one that isn't
+    /// metainfo is.
+    #[test]
+    fn the_coordinators_own_limits_never_fail_a_worker() {
+        let store = Store::open_in_memory(lodestar_store::StoreConfig::default()).unwrap();
+        let mut preparer = store.preparer();
+        let sampler = Sampler::new([7; 16], 1);
+        let judged = |raw: &[u8], parses: &Parses, preparer: &mut Preparer| {
+            let key = InfoHash({
+                use sha1::Digest as _;
+                sha1::Sha1::digest(raw).into()
+            });
+            let info = lodestar_metainfo::Info::parse(&dict(1, 1, 1, 4, 20)).unwrap();
+            let own = preparer.prepare(&info, None).unwrap();
+            let theirs = Facts::of(&own, &[], &sampler);
+            judge(preparer, parses, &sampler, &key, raw, &theirs)
+        };
+        let many = dict(20_000, 4, 1, 8, 20);
+        let small = Parses::within(16 << 20, 4 << 20);
+        assert!(matches!(judged(&many, &small, &mut preparer), Found::Skip));
+        let busy = Parses::main(16 << 20).with_wait(Duration::from_millis(20));
+        let _whole = busy
+            .pool()
+            .take(busy.pool().capacity(), std::time::Instant::now())
+            .unwrap();
+        assert!(matches!(
+            judged(&dict(1, 1, 1, 4, 20), &busy, &mut preparer),
+            Found::Skip
+        ));
+        assert!(matches!(
+            judged(b"d4:name1:ne", &Parses::main(16 << 20), &mut preparer),
+            Found::Differs(Mismatch::Invalid)
+        ));
+    }
+}
