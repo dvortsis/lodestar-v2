@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex};
 
 use clap::{Args, Subcommand};
 use lodestar_companions::catalogue::Sha256;
-use lodestar_companions::compose::{self, DataFolders, Paths, Route, ServiceInput};
+use lodestar_companions::compose::{self, DataFolder, DataFolders, Paths, Route, ServiceInput};
 use lodestar_companions::inputs::{ContainerName, HostPath, NetworkName, Pgid, Puid};
 use lodestar_companions::manager::{InstallToken, Manager, ManagerError, Refusal};
 use lodestar_companions::{Catalogue, CompanionId};
@@ -65,6 +65,12 @@ pub struct ComposeArgs {
     /// The host folder it saves downloads in
     #[arg(long, value_name = "PATH")]
     pub downloads: Option<String>,
+    /// Lodestar's own data folder on the host, which no companion folder
+    /// may overlap: the folder mapped to /data (on Unraid, the Data path,
+    /// /mnt/cache/appdata/lodestar by default). Required when Lodestar
+    /// runs in a container
+    #[arg(long, value_name = "PATH")]
+    pub data_dir: Option<String>,
     /// The Docker network Lodestar is on
     #[arg(long, default_value = "lodestar")]
     pub network: String,
@@ -112,6 +118,13 @@ fn refused(e: ManagerError) -> Failure {
         ManagerError::Step {
             code: "not_wired", ..
         } => "this version can't start companions yet, so nothing was installed",
+        ManagerError::Step {
+            step: "release", ..
+        } => {
+            "qBittorrent (Lodestar) couldn't be taken out of Integrations, so the companion \
+             wasn't removed. Companions an earlier run left running may already have been \
+             stopped"
+        }
         _ => "",
     };
     let msg = if why.is_empty() {
@@ -125,20 +138,28 @@ fn refused(e: ManagerError) -> Failure {
     }
 }
 
-/// The manager over the store, with the server stopped.
-fn open(config: &Config) -> Outcome<(Manager, tokio::runtime::Runtime)> {
+/// The manager over the store, with the server stopped. `releasing`: a
+/// removal takes the managed download client out of Integrations first, as
+/// serve's does (CMP-04), so the settings are loaded; only `remove` needs
+/// them.
+fn open(config: &Config, releasing: bool) -> Outcome<(Manager, tokio::runtime::Runtime)> {
     refuse_during_update_rollback(&config.data_dir)?;
     let db = config.db_path();
     // The store must be free (the server stopped); the companion lock
     // the manager takes then keeps serve's recovery out until we're done.
     StoreLock::acquire(&db)?.release()?;
-    let store = Store::open(&db, config.store_config()).map_err(failed("opening the store"))?;
-    let m = crate::companions::manager(
-        config.data_dir.clone(),
-        Arc::new(Mutex::new(store)),
-        catalogue()?,
-    )
-    .map_err(|e| Failure::Failed(e.message))?;
+    let store = Arc::new(Mutex::new(
+        Store::open(&db, config.store_config()).map_err(failed("opening the store"))?,
+    ));
+    let settings = match releasing {
+        true => Some(Arc::new(
+            crate::settings::Registry::load(config, store.clone())
+                .map_err(failed("loading the settings"))?,
+        )),
+        false => None,
+    };
+    let m = crate::companions::cli_manager(config.data_dir.clone(), store, catalogue()?, settings)
+        .map_err(|e| Failure::Failed(e.message))?;
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -162,14 +183,16 @@ pub fn run(config: &Config, args: CompanionArgs) -> Outcome {
         CompanionCommand::Install { id: i, sha256 } => install(config, &id(&i)?, sha256.as_deref()),
         CompanionCommand::Remove { id: i, yes } => remove(config, &id(&i)?, yes),
         CompanionCommand::Compose(a) => {
-            print!("{}", compose_text(&a)?);
+            let running = (!cfg!(windows)).then_some(config.data_dir.as_path());
+            let in_container = crate::companions::host().in_container;
+            print!("{}", compose_text(catalogue()?, &a, running, in_container)?);
             Ok(())
         }
     }
 }
 
 fn list(config: &Config) -> Outcome {
-    let (m, _rt) = open(config)?;
+    let (m, _rt) = open(config, false)?;
     let installed = m.snapshot().borrow().companions.clone();
     for e in catalogue()?.entries() {
         let have = installed
@@ -188,7 +211,7 @@ fn list(config: &Config) -> Outcome {
 }
 
 fn install(config: &Config, id: &CompanionId, sha256: Option<&str>) -> Outcome {
-    let (m, rt) = open(config)?;
+    let (m, rt) = open(config, false)?;
     let offer = m.offer(id).map_err(refused)?;
     let Some(typed) = sha256 else {
         println!(
@@ -222,13 +245,18 @@ fn install(config: &Config, id: &CompanionId, sha256: Option<&str>) -> Outcome {
 }
 
 fn remove(config: &Config, id: &CompanionId, yes: bool) -> Outcome {
-    let (m, rt) = open(config)?;
+    let (m, rt) = open(config, true)?;
     let plan = m.removal(id).map_err(refused)?;
     let list = || {
         let mut s = format!(
             "  the folder {} and everything in it\n",
             plan.folder.display()
         );
+        if id.as_str() == lodestar_companions::configure::qbittorrent::ID {
+            s.push_str(
+                "  the download client qBittorrent (Lodestar) in Integrations, if it's there\n",
+            );
+        }
         for r in &plan.rows {
             s.push_str(&format!("  the setting {r}, if it's there\n"));
         }
@@ -243,12 +271,28 @@ fn remove(config: &Config, id: &CompanionId, yes: bool) -> Outcome {
             "not confirmed: nothing was removed".into(),
         ));
     }
+    // A companion an earlier run left running is stopped before its
+    // folder goes. Only once this process holds the companion lock
+    // (`open`): serve supervises only while it holds it, so no companion
+    // here has a live supervisor.
+    if let Err(e) = lodestar_companions::supervise::pidfile::kill_orphans(&config.data_dir) {
+        eprintln!("couldn't check for companions left running: {e}");
+    }
     rt.block_on(m.remove(id)).map_err(refused)?;
     println!("Removed {id}. Deleted:\n{}", list());
     Ok(())
 }
 
-fn compose_text(a: &ComposeArgs) -> Outcome<String> {
+/// The compose service for `a`. `running` is this instance's own data
+/// folder, which no folder may overlap (none on Windows, where it's a
+/// drive path no host folder can name); in a container it's the
+/// container's path, so `--data-dir` is required there (CMP-03).
+fn compose_text(
+    catalogue: &Catalogue,
+    a: &ComposeArgs,
+    running: Option<&std::path::Path>,
+    in_container: bool,
+) -> Outcome<String> {
     fn bad(what: &'static str) -> impl Fn(lodestar_companions::inputs::InputError) -> Failure {
         move |e| Failure::Refused(format!("{what}: it is {e}"))
     }
@@ -275,16 +319,148 @@ fn compose_text(a: &ComposeArgs) -> Outcome<String> {
             downloads: path(&a.downloads, "--downloads")?,
         },
         publish: Vec::new(),
-        data: DataFolders::none(),
+        data: data_folders(a, running, in_container)?,
+        // Other companions' folders are kept by the server's own
+        // templates; the command line sees none of them.
         taken: Vec::new(),
+        files: Vec::new(),
         gluetun_paths: None,
     };
-    compose::compose(catalogue()?, &id(&a.id)?, &input).map_err(|e| Failure::Refused(e.to_string()))
+    compose::compose(catalogue, &id(&a.id)?, &input).map_err(|e| Failure::Refused(e.to_string()))
+}
+
+/// Lodestar's data folders on the host, which no companion folder may
+/// overlap: its own when it runs natively, and `--data-dir`.
+fn data_folders(
+    a: &ComposeArgs,
+    running: Option<&std::path::Path>,
+    in_container: bool,
+) -> Outcome<DataFolders> {
+    let mut data = DataFolders::none();
+    if !in_container && let Some(r) = running {
+        data = data.with(DataFolder::from_running(r).map_err(|e| {
+            Failure::Failed(format!("Lodestar's data folder couldn't be read: {e}"))
+        })?);
+    }
+    match a.data_dir.as_deref().filter(|d| !d.is_empty()) {
+        Some(d) => Ok(data.with(
+            DataFolder::parse(d).map_err(|e| Failure::Refused(format!("--data-dir: it is {e}")))?,
+        )),
+        None if in_container => Err(Failure::Refused(
+            "Lodestar runs in a container, so it can't see where its data is on the host. Add \
+             --data-dir with the host folder mapped to /data (on Unraid, the Data path in \
+             Lodestar's template, /mnt/cache/appdata/lodestar by default), so no companion \
+             folder can overlap it."
+                .into(),
+        )),
+        None => Ok(data),
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use crate::settings::integrations::Integrations;
+    use lodestar_api::settings::SettingsApi;
+
+    fn config(dir: &std::path::Path) -> Config {
+        let data = dir.to_string_lossy().into_owned();
+        let mut c =
+            Config::load(None, |k| (k == "LODESTAR_DATA_DIR").then(|| data.clone())).unwrap();
+        c.data_dir = dir.to_path_buf();
+        c
+    }
+
+    fn registry(c: &Config) -> (Arc<Mutex<Store>>, crate::settings::Registry) {
+        let store = Arc::new(Mutex::new(
+            Store::open(c.db_path(), c.store_config()).unwrap(),
+        ));
+        let r = crate::settings::Registry::load(c, store.clone()).unwrap();
+        (store, r)
+    }
+
+    /// A qBittorrent serve installed and handed over: its journal says
+    /// it's installed, and Integrations holds the managed client next to
+    /// one of yours.
+    fn handed_over(c: &Config) -> CompanionId {
+        let home = c.data_dir.join("companions/qbittorrent");
+        std::fs::create_dir_all(&home).unwrap();
+        lodestar_companions::state::save(
+            &home,
+            &lodestar_companions::state::Record {
+                installed: Some(lodestar_companions::Version::parse("5.1.2").unwrap()),
+                op: None,
+            },
+        )
+        .unwrap();
+        let (_store, r) = registry(c);
+        let mine = serde_json::json!({"id": "home", "name": "Home", "kind": "qbittorrent",
+            "url": "http://10.0.0.2:8080/", "password": "hunter2hunter2"});
+        r.save(
+            serde_json::from_value(serde_json::json!({"integrations": {"clients": [mine]}}))
+                .unwrap(),
+        )
+        .unwrap();
+        crate::companion_wiring::save_managed_client(&r, 8080);
+        assert_eq!(r.subscribe::<Integrations>().borrow().clients.len(), 2);
+        CompanionId::parse("qbittorrent").unwrap()
+    }
+
+    /// CMP-04: `remove --yes` takes the managed download client out of
+    /// Integrations, as serve's removal does, and keeps yours. Before, the
+    /// CLI's manager released nothing, so the entry and its sealed
+    /// password stayed and a new install was refused
+    /// `managed_client_in_use`.
+    #[test]
+    fn remove_takes_the_managed_client_out_of_integrations() {
+        let dir = tempfile::tempdir().unwrap();
+        let c = config(dir.path());
+        let qbt = handed_over(&c);
+        remove(&c, &qbt, true).unwrap();
+        assert!(!c.data_dir.join("companions/qbittorrent").exists());
+        let (_store, r) = registry(&c);
+        let now = r.subscribe::<Integrations>().borrow().clone();
+        assert!(
+            now.client(crate::companion_wiring::MANAGED_CLIENT)
+                .is_none()
+        );
+        assert!(now.client("home").is_some());
+    }
+
+    /// CMP-04: while another process holds the companions (serve, which
+    /// supervises them only while it holds that lock), the CLI changes
+    /// nothing: no companion is killed (a run record would be removed),
+    /// nothing is deleted, and the managed client stays.
+    #[test]
+    fn remove_refuses_while_serve_holds_the_companions() {
+        let dir = tempfile::tempdir().unwrap();
+        let c = config(dir.path());
+        let qbt = handed_over(&c);
+        // Only the companion lock is held, over a store of its own: the
+        // CLI's store lock is free, so the refusal is the companion lock's.
+        let other = tempfile::tempdir().unwrap();
+        let store = Arc::new(Mutex::new(
+            Store::open(other.path().join("db"), Default::default()).unwrap(),
+        ));
+        let held =
+            crate::companions::manager(c.data_dir.clone(), store, catalogue().unwrap()).unwrap();
+        let run = lodestar_companions::supervise::pidfile::run_dir(&c.data_dir);
+        std::fs::create_dir_all(&run).unwrap();
+        let record = run.join("qbittorrent.json");
+        std::fs::write(&record, "{}").unwrap();
+        assert!(remove(&c, &qbt, true).is_err());
+        assert!(record.exists());
+        assert!(c.data_dir.join("companions/qbittorrent").exists());
+        drop(held);
+        let (_store, r) = registry(&c);
+        assert!(
+            r.subscribe::<Integrations>()
+                .borrow()
+                .client(crate::companion_wiring::MANAGED_CLIENT)
+                .is_some()
+        );
+    }
 
     fn args(id: &str) -> ComposeArgs {
         ComposeArgs {
@@ -296,16 +472,55 @@ mod tests {
             pgid: "1000".into(),
             gluetun: false,
             gluetun_container: None,
+            data_dir: None,
         }
+    }
+
+    /// CMP-03: `compose` keeps every folder out of Lodestar's data folder:
+    /// its own when it runs natively (before, the command line checked
+    /// none), and `--data-dir`, which a container requires. (The overlap
+    /// rule is the generator's own: `lodestar-companions`' tests.)
+    #[cfg(unix)]
+    #[test]
+    fn compose_keeps_out_of_lodestars_data_folder() {
+        let data = tempfile::Builder::new().prefix("t").tempdir().unwrap();
+        let real = std::fs::canonicalize(data.path()).unwrap();
+        let folders = |a: &ComposeArgs, running, in_container| {
+            format!("{:?}", data_folders(a, running, in_container).unwrap())
+        };
+        let own = DataFolders::none().with(DataFolder::from_running(&real).unwrap());
+        let mut a = args("qbittorrent");
+        assert_eq!(folders(&a, Some(&real), false), format!("{own:?}"));
+        a.data_dir = Some("/srv/lodestar".into());
+        let given = DataFolder::parse("/srv/lodestar").unwrap();
+        assert_eq!(
+            folders(&a, Some(&real), false),
+            format!("{:?}", own.with(given.clone()))
+        );
+        // In a container its own path is the container's: only yours.
+        assert_eq!(
+            folders(&a, Some(&real), true),
+            format!("{:?}", DataFolders::none().with(given))
+        );
+        // Required there, before anything is built.
+        let none = args("qbittorrent");
+        let r = compose_text(catalogue().unwrap(), &none, Some(&real), true);
+        assert!(
+            matches!(&r, Err(Failure::Refused(m)) if m.contains("--data-dir")),
+            "{r:?}"
+        );
     }
 
     #[test]
     fn compose_refuses_bad_input_and_unknown_companions() {
         let mut a = args("qbittorrent");
         a.puid = "x".into();
-        assert!(matches!(compose_text(&a), Err(Failure::Refused(_))));
         assert!(matches!(
-            compose_text(&args("Nope!")),
+            compose_text(catalogue().unwrap(), &a, None, false),
+            Err(Failure::Refused(_))
+        ));
+        assert!(matches!(
+            compose_text(catalogue().unwrap(), &args("Nope!"), None, false),
             Err(Failure::Refused(_))
         ));
         // The catalogue's images aren't pinned in this release, so nothing
@@ -318,7 +533,7 @@ mod tests {
             .is_err()
         {
             assert!(matches!(
-                compose_text(&args("qbittorrent")),
+                compose_text(catalogue().unwrap(), &args("qbittorrent"), None, false),
                 Err(Failure::Refused(_))
             ));
         }

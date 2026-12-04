@@ -119,6 +119,7 @@ fn worker(
     let (tx, rx) = mpsc::channel(1024);
     let (stop, shutdown) = Shutdown::new();
     let running = WorkerStages {
+        parses: lodestar_pipeline::parse::Parses::main(16 << 20),
         worker: WORKER,
         pool,
         fetcher,

@@ -15,7 +15,10 @@
 //!    `-shm` and `-journal`, rename the snapshot over `lodestar.db`, fsync
 //!    the folder. On a repeat, a missing snapshot whose SHA-256 matches the
 //!    store counts as done;
-//! 5. remove the `index/` entries not in `pending.index_before`;
+//! 5. with a restored snapshot, rename the whole index root aside to
+//!    `index.before-rollback-<stamp>` (the search crate deletes it at the
+//!    next open and the index is rebuilt from the store); without one,
+//!    remove the `index/` entries not in `pending.index_before`;
 //! 6. repoint `active` at the previous version (remove it for the image),
 //!    add the failed version to `skipped` (`failed`, or `manual`; an
 //!    unreadable `skipped` stops here), and write `pending` for the
@@ -376,6 +379,11 @@ fn step(ctx: &Ctx, journal: &mut Journal) -> Result<(), Unfinished> {
         )
         .map_err(|e| failed("recording the rollback in history.json", &e))?,
         4 => restore(&ctx.db, journal.snapshot.as_ref()).map_err(Unfinished::Failed)?,
+        // A restored store is older than every index entry: the whole root
+        // goes aside and is rebuilt (UPDATE-03). Without a snapshot only the
+        // failed version's own entries go.
+        5 if journal.snapshot.is_some() => move_index_aside(&ctx.index_root, journal.at)
+            .map_err(|e| failed("moving the search index aside", &e))?,
         5 => {
             for name in &journal.remove_index {
                 remove_index_entry(&ctx.index_root, name)
@@ -543,6 +551,25 @@ pub fn list_index(root: &Path) -> Vec<String> {
     out
 }
 
+/// Renames the index root to [`layout::index_aside`] beside it, stamped
+/// with the journal's time so a repeated step 5 names the same folder.
+/// Done already when the root is gone; a link in its place is renamed
+/// itself, never followed.
+fn move_index_aside(root: &Path, at: u64) -> io::Result<()> {
+    let (Some(parent), Some(name)) = (root.parent(), root.file_name().and_then(|n| n.to_str()))
+    else {
+        return Ok(());
+    };
+    match fs::symlink_metadata(root) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e),
+        Ok(_) => {}
+    }
+    layout::rename_retrying(root, &parent.join(layout::index_aside(name, at)))?;
+    layout::sync_dir(parent);
+    Ok(())
+}
+
 fn remove_index_entry(root: &Path, name: &str) -> io::Result<()> {
     if name.is_empty() || name.contains('/') || name == "." || name == ".." {
         return Ok(());
@@ -698,7 +725,18 @@ mod tests {
         let h: history::History = c.bin.read(history::FILE).unwrap().unwrap();
         assert_eq!(h.entries.len(), 1);
         assert_eq!(h.entries[0].lost_torrents, Some(12));
-        assert_eq!(list_index(&c.index_root), ["v1-t1"]);
+        assert_index_aside(c, 77);
+    }
+
+    /// A restored store is older than every index entry, the previous
+    /// version's own included: the whole root is moved aside, whole, under
+    /// the name the search crate deletes at the next open (UPDATE-03).
+    fn assert_index_aside(c: &Ctx, at: u64) {
+        assert!(!c.index_root.exists(), "the index root moved aside");
+        let aside = c
+            .index_root
+            .with_file_name(layout::index_aside("index", at));
+        assert_eq!(list_index(&aside), ["v1-t1", "v2-t1"]);
     }
 
     #[test]
@@ -995,6 +1033,64 @@ mod tests {
         assert!(j.snapshot.is_none());
         finish(&s.ctx, j).unwrap();
         assert_eq!(marker(&s.ctx.db), "second", "the store is left alone");
+        // So is the index, but for the failed version's own entries.
+        assert_eq!(list_index(&s.ctx.index_root), ["v1-t1"]);
+    }
+
+    /// A manual Roll back outside probation (no `index_before`) that
+    /// restores the store moves the index aside too (UPDATE-03), and a
+    /// repeated step 5 is done already.
+    #[test]
+    fn a_restoring_rollback_outside_probation_moves_the_index_aside() {
+        let s = setup();
+        let mut j = begin(
+            &s.ctx,
+            "0.9.0",
+            "image",
+            "manual",
+            None,
+            None,
+            1_764_000_000,
+        )
+        .unwrap();
+        assert!(j.snapshot.is_some());
+        assert!(
+            j.remove_index.is_empty(),
+            "nothing listed outside probation"
+        );
+        while j.steps_done < 5 {
+            step(&s.ctx, &mut j).unwrap();
+        }
+        assert_index_aside(&s.ctx, 1_764_000_000);
+        // The crash before step 5 was recorded: it runs again.
+        j.steps_done = 4;
+        step(&s.ctx, &mut j).unwrap();
+        assert_index_aside(&s.ctx, 1_764_000_000);
+        finish(&s.ctx, j).unwrap();
+        assert_index_aside(&s.ctx, 1_764_000_000);
+    }
+
+    /// A link in place of the index root is moved aside itself; what it
+    /// points at is never touched.
+    #[test]
+    fn a_linked_index_root_is_moved_not_followed() {
+        let s = setup();
+        let elsewhere = s._dir.path().join("elsewhere");
+        fs::rename(&s.ctx.index_root, &elsewhere).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, &s.ctx.index_root).unwrap();
+        let j = begin_it(&s);
+        finish(&s.ctx, j).unwrap();
+        let aside = s
+            .ctx
+            .index_root
+            .with_file_name(layout::index_aside("index", 77));
+        assert!(
+            fs::symlink_metadata(&aside)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        assert_eq!(list_index(&elsewhere), ["v1-t1", "v2-t1"]);
     }
 
     fn write_marker(s: &Setup, from: i64) {

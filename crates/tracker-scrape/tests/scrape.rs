@@ -214,16 +214,12 @@ async fn blocklisted_trackers_are_never_contacted() {
         assert!(matches!(e, Error::Denied), "udp={udp}: {e}");
         assert_eq!(reached(&fake), before, "udp={udp}");
 
-        // By name: the listed addresses are never connected to. Over HTTP
-        // a name reaches public addresses only, so one that resolves to
-        // loopback is refused as that, listed or not.
+        // By name: the listed addresses are never connected to. A name
+        // never reaches loopback, over UDP or HTTP, so one that resolves
+        // to it is refused as that, listed or not.
         let by_name = fake.url(udp).replace("127.0.0.1", "localhost");
         let e = denying(&by_name, &deny).scrape(&[LIVE]).await.unwrap_err();
-        if udp {
-            assert!(matches!(e, Error::Denied), "by name, udp={udp}: {e}");
-        } else {
-            assert!(matches!(e, Error::NotPublic), "by name, udp={udp}: {e}");
-        }
+        assert!(matches!(e, Error::NotPublic), "by name, udp={udp}: {e}");
         assert_eq!(reached(&fake), before, "by name, udp={udp}");
     }
 }

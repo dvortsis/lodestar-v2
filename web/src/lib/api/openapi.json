@@ -8471,7 +8471,7 @@
             }
           },
           "413": {
-            "description": "`body_too_large`: over 8 MiB.",
+            "description": "`body_too_large`: over 8 MiB; or `torrent_too_large`: a `.torrent` too large to read within the limits.",
             "content": {
               "application/json": {
                 "schema": {
@@ -26617,7 +26617,7 @@
       },
       "TemplateRequest": {
         "type": "object",
-        "description": "`POST /companions/{id}/template`: what the template is built from,\neach value checked as `lodestar companion compose` checks it. Nothing\nhere is stored.",
+        "description": "`POST /companions/{id}/template`: what the template is built from,\neach value checked as `lodestar companion compose` checks it. Of a\ntemplate that's built, its settings and downloads folders are kept, so\nno other companion's template is given them (CMP-03); nothing else is\nstored.",
         "required": [
           "kind"
         ],
@@ -26635,6 +26635,13 @@
               "null"
             ],
             "description": "The host folder for its settings."
+          },
+          "data_dir": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Lodestar's own data folder on the host: the folder mapped to\n`/data` (Unraid's Data path, `/mnt/cache/appdata/lodestar` by\ndefault). No template folder may overlap it. Required when\nLodestar runs in a container, which can't see it\n(`data_dir_required`, CMP-03); natively Lodestar knows its own and\nchecks this one too."
           },
           "downloads": {
             "type": [

@@ -483,6 +483,11 @@ async fn each_outcome_names_its_cause_and_nothing_from_the_file() {
             "malformed_torrent",
         ),
         (
+            Ok(Outcome::TooLarge),
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "torrent_too_large",
+        ),
+        (
             Ok(Outcome::Refused),
             StatusCode::UNPROCESSABLE_ENTITY,
             "refused",

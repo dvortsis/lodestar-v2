@@ -86,6 +86,8 @@ pub enum Outcome {
     Accepted { info_hash: [u8; 20], private: bool },
     /// Not a `.torrent` within the limits.
     Malformed,
+    /// A `.torrent` too large to read within the limits.
+    TooLarge,
     /// On the floor's hash list.
     Refused,
     /// The filter holds it: never stored.
@@ -100,6 +102,7 @@ impl fmt::Debug for Outcome {
                 .field("private", private)
                 .finish_non_exhaustive(),
             Outcome::Malformed => f.write_str("Malformed"),
+            Outcome::TooLarge => f.write_str("TooLarge"),
             Outcome::Refused => f.write_str("Refused"),
             Outcome::Held => f.write_str("Held"),
         }
@@ -180,7 +183,7 @@ pub fn routes() -> Router<ApiState> {
         (status = 400, body = ErrorEnvelope, description = "`malformed_torrent`: not a `.torrent` within the limits; or `bad_body`: the body couldn't be read."),
         (status = 408, body = ErrorEnvelope, description = "`body_timeout`: the body didn't arrive within 60 s."),
         (status = 403, body = ErrorEnvelope, description = "`cross_origin`: sent from another site."),
-        (status = 413, body = ErrorEnvelope, description = "`body_too_large`: over 8 MiB."),
+        (status = 413, body = ErrorEnvelope, description = "`body_too_large`: over 8 MiB; or `torrent_too_large`: a `.torrent` too large to read within the limits."),
         (status = 415, body = ErrorEnvelope, description = "`unsupported_media_type`: the body isn't sent as `application/x-bittorrent`."),
         (status = 422, body = ErrorEnvelope, description = "`refused`: on the safety floor's list; or `held`: the filter holds it. Neither is stored."),
         (status = 429, body = ErrorEnvelope, description = "`rate_limited`: too many uploads; wait for `Retry-After`."),
@@ -263,6 +266,12 @@ async fn take(
         Outcome::Malformed => ApiError::bad_request(
             "malformed_torrent",
             "That file isn't a .torrent Lodestar can read.",
+        )
+        .into_response(),
+        Outcome::TooLarge => ApiError::new(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "torrent_too_large",
+            "That torrent is too large for Lodestar to read.",
         )
         .into_response(),
         Outcome::Refused => ApiError::new(

@@ -121,13 +121,11 @@ fn input(companion: &str, route: Route) -> ServiceInput {
         route,
         paths: Paths { config, downloads },
         publish,
-        data: DataFolders::new(
-            "/mnt/cache/appdata/lodestar",
-            Some("/mnt/nvme/lodestar-hot"),
-            None,
-        )
-        .expect("data folders"),
+        data: DataFolders::new("/mnt/cache/appdata/lodestar")
+            .expect("data folders")
+            .with(DataFolder::parse("/mnt/nvme/lodestar-hot").expect("second folder")),
         taken: Vec::new(),
+        files: Vec::new(),
         gluetun_paths: None,
     }
 }
@@ -278,7 +276,7 @@ fn packaging_snippets_match() {
             let mut compose_in = input(companion, route.clone());
             compose_in.puid = Puid::new(1000).expect("puid");
             compose_in.pgid = Pgid::new(1000).expect("pgid");
-            compose_in.data = DataFolders::new("/srv/lodestar", None, None).expect("data");
+            compose_in.data = DataFolders::new("/srv/lodestar").expect("data");
             if let Some(c) = &mut compose_in.paths.config {
                 *c = path(&format!("/srv/companions/{companion}"));
             }
@@ -428,7 +426,7 @@ fn refuses_bad_host_paths_and_ports() {
     assert_eq!(DataFolder::parse("data"), Err(InputError::NotAbsolute));
     assert_eq!(DataFolder::parse("/srv/../x"), Err(InputError::Component));
     assert!(matches!(
-        DataFolders::new("relative", None, None),
+        DataFolders::new("relative"),
         Err(TemplateError::BadDataFolder(InputError::NotAbsolute))
     ));
 }
@@ -443,7 +441,7 @@ fn refuses_overlaps_with_lodestar_data() {
     );
     refuse(
         "prowlarr",
-        |i| i.data = DataFolders::new("/mnt/user/appdata/prowlarr/db", None, None).expect("data"),
+        |i| i.data = DataFolders::new("/mnt/user/appdata/prowlarr/db").expect("data"),
         TemplateError::DataFolder,
     );
     // Case doesn't hide it.
@@ -480,7 +478,7 @@ fn refuses_overlaps_with_lodestar_data() {
         refuse(
             "prowlarr",
             move |i| {
-                i.data = DataFolders::new("/mnt/cache/lodestar", Some(""), Some("")).expect("data");
+                i.data = DataFolders::new("/mnt/cache/lodestar").expect("data");
                 i.paths.config = Some(path(alias));
             },
             TemplateError::DataFolder,
@@ -1036,13 +1034,36 @@ fn unraid_gluetun_mounts_the_post_rules_lodestar_saved() {
     }
 }
 
+/// X-crfix-companions CMP-03: a companion-files folder a gluetun template
+/// already mounts (`files`), whose post-rules gluetun runs as root, is no
+/// companion's folder: a mount inside it, or holding it, is refused. A
+/// gluetun template may mount it again: every gluetun template shares it.
+#[test]
+fn a_companion_files_folder_in_use_is_no_companions_folder() {
+    let cat = golden_catalogue();
+    let mut inp = input("qbittorrent", Route::Direct);
+    inp.files = vec![path("/srv/lodestar-companions")];
+    for folder in ["/srv/lodestar-companions/qbit", "/srv"] {
+        inp.paths.config = Some(path(folder));
+        assert_eq!(
+            compose(&cat, &id("qbittorrent"), &inp).err(),
+            Some(TemplateError::OtherCompanion),
+            "{folder}"
+        );
+    }
+    let mut gluetun = input("gluetun", Route::Direct);
+    gluetun.files = vec![path("/srv/lodestar-companions")];
+    gluetun.gluetun_paths = Some(saved("/srv/lodestar-companions"));
+    assert!(unraid(&cat, &id("gluetun"), &gluetun).is_ok());
+}
+
 /// gluetun mounts a file from the companion-files folder, so the folder
 /// can't hold anything of Lodestar's or another companion's.
 #[test]
 fn the_companion_files_folder_holds_nothing_of_lodestars() {
     let cat = golden_catalogue();
     let mut inp = input("gluetun", Route::Direct);
-    inp.data = DataFolders::new("/srv/lodestar", None, None).expect("data");
+    inp.data = DataFolders::new("/srv/lodestar").expect("data");
     inp.taken = vec![path("/srv/qbittorrent")];
     for (folder, err) in [
         ("/srv/lodestar", TemplateError::DataFolder),

@@ -221,6 +221,7 @@ async fn drops_stay_on_the_worker_and_quarantine_goes_sealed() {
     let (out, mut wire) = byte_queue::<SealedRecord>(OUTBOUND_BYTES, 64);
     let defaults = StoreConfig::default();
     let running = WorkerStages {
+        parses: lodestar_pipeline::parse::Parses::main(16 << 20),
         worker: WORKER,
         pool: PoolConfig::default(),
         fetcher,

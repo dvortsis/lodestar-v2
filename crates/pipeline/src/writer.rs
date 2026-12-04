@@ -231,6 +231,8 @@ pub(crate) struct Writer {
     pub rollups: Arc<Rollups>,
     pub filter: Arc<Handle>,
     pub sealer: Option<Arc<Sealer>>,
+    /// The node's parse pool, for judging a held cache file again.
+    pub parses: crate::parse::Parses,
     /// Tombstoned and quarantined keys, which intake refuses.
     pub held: Arc<HeldSet>,
     pub last_purge: i64,
@@ -1568,6 +1570,7 @@ impl Writer {
             .fetch_add(n as u64, Ordering::Relaxed);
         let store = self.store.take().expect("store");
         let sealer = self.sealer.clone();
+        let parses = self.parses.clone();
         let (store, batch, failed) = tokio::task::spawn_blocking(move || {
             let mut preparer = store.preparer();
             let mut failed = 0u64;
@@ -1579,6 +1582,7 @@ impl Writer {
                         crate::torrent_cache::judge_sealed(
                             &engine,
                             &mut preparer,
+                            &parses,
                             sealer.as_deref(),
                             t.key,
                             &t.info_raw,
@@ -1586,7 +1590,7 @@ impl Writer {
                         )
                     }));
                     match judged {
-                        Ok(j) => t.judged = j,
+                        Ok(j) => crate::torrent_cache::rejudge(&mut t.judged, j, engine.version),
                         Err(_) => {
                             failed += 1;
                             if let Judged::Held { version, .. } = &mut t.judged {
@@ -3541,6 +3545,7 @@ mod tests {
             rollups: Arc::default(),
             filter: Arc::new(Handle::new(engine())),
             sealer: None,
+            parses: crate::parse::Parses::main(16 << 20),
             held: Arc::default(),
             last_purge: 0,
             coordinator,

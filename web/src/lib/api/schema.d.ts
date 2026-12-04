@@ -10923,8 +10923,10 @@ export interface components {
         };
         /**
          * @description `POST /companions/{id}/template`: what the template is built from,
-         *     each value checked as `lodestar companion compose` checks it. Nothing
-         *     here is stored.
+         *     each value checked as `lodestar companion compose` checks it. Of a
+         *     template that's built, its settings and downloads folders are kept, so
+         *     no other companion's template is given them (CMP-03); nothing else is
+         *     stored.
          */
         TemplateRequest: {
             /**
@@ -10940,6 +10942,15 @@ export interface components {
             companions_dir?: string | null;
             /** @description The host folder for its settings. */
             config_dir?: string | null;
+            /**
+             * @description Lodestar's own data folder on the host: the folder mapped to
+             *     `/data` (Unraid's Data path, `/mnt/cache/appdata/lodestar` by
+             *     default). No template folder may overlap it. Required when
+             *     Lodestar runs in a container, which can't see it
+             *     (`data_dir_required`, CMP-03); natively Lodestar knows its own and
+             *     checks this one too.
+             */
+            data_dir?: string | null;
             /** @description The host folder it saves downloads in. */
             downloads?: string | null;
             /** @description The gluetun container's name, with `route: existing_gluetun`. */
@@ -17552,7 +17563,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description `body_too_large`: over 8 MiB. */
+            /** @description `body_too_large`: over 8 MiB; or `torrent_too_large`: a `.torrent` too large to read within the limits. */
             413: {
                 headers: {
                     [name: string]: unknown;

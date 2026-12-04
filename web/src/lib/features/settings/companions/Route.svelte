@@ -129,7 +129,7 @@
 <form class="flex flex-col gap-3" data-route-editor={c.id} onsubmit={save}>
 	{#if c.egress}
 		<p class="text-small" data-route={c.egress.from}>
-			{routeText(c.egress.setting)}
+			{routeText(c.egress.setting, c.interface)}
 			{#if c.egress.setting}
 				<span class="text-muted-text"
 					>{c.egress.from === 'saved'
@@ -148,7 +148,15 @@
 			</select>
 		{/snippet}
 	</Field>
-	{#if route === 'direct'}
+	{#if route === 'direct' && c.interface === 'follows'}
+		<div data-direct-follows>
+			<Banner kind="info">{m.settings_companions_route_direct_follows()}</Banner>
+		</div>
+	{:else if route === 'direct' && c.interface === 'cant_follow'}
+		<div data-direct-warning>
+			<Banner kind="warning">{m.settings_companions_route_direct_cant_follow()}</Banner>
+		</div>
+	{:else if route === 'direct'}
 		<div data-direct-warning>
 			<Banner kind="warning">{m.settings_companions_route_direct_warning()}</Banner>
 		</div>

@@ -15,12 +15,14 @@
 //! codes and the request file in [`control`]; probation's accounting in
 //! [`pending`]; the rollback steps in [`journal`].
 //!
-//! **Windows** (PK-win-upd-1): [`windows::check`] checks and notifies
-//! with the same [`window`], [`policy`], [`check`] request and
-//! [`trust_file`] (over a Windows [`layout`]); installing waits for
-//! PK-win-upd-2 and PK-win-portable-upd, so Install and Roll back answer
-//! `not_built_yet`. Off Unix only those, [`log_events`] and
-//! [`unavailable`] (a fixture) compile.
+//! **Windows** ([`windows`]): the same [`window`], [`policy`], [`check`]
+//! request and [`trust_file`] (over a Windows [`layout`]) drive the check
+//! and notification; Install installs the MSI through the update helper
+//! or the portable zip itself, and a failed probation rolls back. Two
+//! things still answer `not_built_yet` there: installing automatically
+//! (X-win-auto-install) and a manual Roll back (X-win-manual-rollback).
+//! Off Unix only those, [`log_events`] and [`unavailable`] (a fixture)
+//! compile.
 
 pub mod check;
 #[cfg(unix)]

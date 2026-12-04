@@ -282,8 +282,10 @@ fn default_id() -> String {
 }
 
 /// `POST /companions/{id}/template`: what the template is built from,
-/// each value checked as `lodestar companion compose` checks it. Nothing
-/// here is stored.
+/// each value checked as `lodestar companion compose` checks it. Of a
+/// template that's built, its settings and downloads folders are kept, so
+/// no other companion's template is given them (CMP-03); nothing else is
+/// stored.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct TemplateRequest {
@@ -300,6 +302,14 @@ pub struct TemplateRequest {
     /// The host folder for its settings.
     #[serde(default)]
     pub config_dir: Option<String>,
+    /// Lodestar's own data folder on the host: the folder mapped to
+    /// `/data` (Unraid's Data path, `/mnt/cache/appdata/lodestar` by
+    /// default). No template folder may overlap it. Required when
+    /// Lodestar runs in a container, which can't see it
+    /// (`data_dir_required`, CMP-03); natively Lodestar knows its own and
+    /// checks this one too.
+    #[serde(default)]
+    pub data_dir: Option<String>,
     /// The host folder it saves downloads in.
     #[serde(default)]
     pub downloads: Option<String>,

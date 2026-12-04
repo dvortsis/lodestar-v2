@@ -23,13 +23,14 @@ use lodestar_classify::{Classification, FileInfo};
 use crate::source_adult::AdultSources;
 use lodestar_cluster::{Token, WorkerId};
 use lodestar_filter::{Engine, Facts, Handle, Item, Trail, Verdict};
-use lodestar_metainfo::{Info, InfoHash};
+use lodestar_metainfo::InfoHash;
 use lodestar_peer_wire::FailureKind;
 use lodestar_sources::{FetchedKey, Funnel, FunnelCounts, Loss, Stage};
 use lodestar_store::{Prepared, Preparer, SourceId};
 use tokio::time::{Instant, timeout_at};
 
 use crate::gate::{Excluded, GateStats};
+use crate::parse::{Parses, Refused};
 use crate::stages::{Inbox, Outbox, Reports};
 use crate::unix_now;
 use crate::writer::WriterStats;
@@ -476,6 +477,8 @@ pub(crate) struct PrepareStage {
     pub gate: Arc<GateStats>,
     /// The sources whose every find is adult.
     pub adult: AdultSources,
+    /// How fetched dicts are parsed: this node's limits and parse pool.
+    pub parses: Parses,
     pub batch_max: usize,
     pub batch_wait: Duration,
 }
@@ -495,6 +498,7 @@ impl PrepareStage {
             let preparer = self.preparer;
             let engine = self.filter.current();
             let adult = self.adult;
+            let parses = self.parses.clone();
             let (preparer, done) = tokio::task::spawn_blocking(move || {
                 let mut preparer = preparer;
                 let done: Vec<_> = batch
@@ -502,7 +506,7 @@ impl PrepareStage {
                     .map(|item| {
                         let fk: &FetchedKey = item.borrow();
                         let source_adult = adult.any(fk.sources);
-                        let r = prepare_one(&mut preparer, &engine, fk, source_adult);
+                        let r = prepare_one(&mut preparer, &engine, &parses, fk, source_adult);
                         (item, r)
                     })
                     .collect();
@@ -556,6 +560,12 @@ impl PrepareStage {
                             return;
                         }
                     }
+                    // Too large to read here: a funnel loss as a fetch's
+                    // oversize is, which a remote worker's coordinator hands
+                    // back to the main node.
+                    Err(Loss::Oversize) => {
+                        self.reports.lost(&fk.key, token, Loss::Oversize);
+                    }
                     Err(loss) => {
                         let (counter, excluded) = match loss {
                             Loss::Blocked => (&self.stats.blocked, Excluded::Filtered),
@@ -592,14 +602,29 @@ struct Done {
 fn prepare_one(
     preparer: &mut Preparer,
     engine: &Engine,
+    parses: &Parses,
     fk: &FetchedKey,
     source_adult: bool,
 ) -> Result<Done, Loss> {
     if engine.blocked_hash(&[fk.key.0]).is_some() {
         return Err(Loss::Blocked);
     }
-    // Hashes to the key but isn't usable metainfo: invalid.
-    let info = Info::parse(&fk.fetched.info).map_err(|_| Loss::Invalid)?;
+    // Hashes to the key but isn't usable metainfo: invalid. Too large to
+    // read within this node's limits and pool: oversize. The reserve is
+    // held until the torrent is prepared and judged.
+    let (info, _held) = parses.info(&fk.fetched.info).map_err(|r| {
+        if r == Refused::Busy {
+            lodestar_log::log_event!(
+                crate::log_events::PREPARE_FAILED,
+                key = lodestar_log::Torrent(&fk.key.0),
+                error = lodestar_log::Error::kind(r.reason())
+            );
+        }
+        match r {
+            Refused::Invalid => Loss::Invalid,
+            Refused::Oversize | Refused::Busy => Loss::Oversize,
+        }
+    })?;
     let mut prepared = preparer
         .prepare(&info, Some(&fk.fetched.info))
         .map_err(|e| {
@@ -1052,6 +1077,96 @@ mod tests {
         ))
     }
 
+    /// A fetched dict is parsed under this node's limits: one over the
+    /// default 16 MiB but within the node's own bound prepares, and one
+    /// too large to read (by bytes, or by a decode that needs more room
+    /// than the node's pool) is lost as oversize, never as invalid, and
+    /// isn't counted at the gate.
+    #[tokio::test]
+    async fn too_large_to_read_is_oversize_and_the_nodes_bound_applies() {
+        use crate::parse::tests::dict;
+        let big = dict(2, 1, 4, 8, 20 * (1 << 20));
+        assert!(big.len() > lodestar_metainfo::Limits::DEFAULT.max_info_bytes);
+        let fk = |raw: Vec<u8>| FetchedKey {
+            key: InfoHash(lodestar_peer_wire::testing::Seed::v1(raw.clone()).info_hash),
+            fetched: Fetched {
+                info: raw,
+                v2: false,
+                encrypted: false,
+                pex: Vec::new(),
+                client: None,
+            },
+            source: SourceId::new(1).unwrap(),
+            sources: 2,
+            cohort: 0,
+            strategy: 0,
+            discovered_at: 0,
+            private_source: false,
+        };
+        let engine = crate::default_filter().current();
+        let store = Store::open_in_memory(StoreConfig::default()).unwrap();
+        let mut preparer = store.preparer();
+        let at_32 = Parses::main(32 << 20);
+        let big = fk(big);
+        assert!(prepare_one(&mut preparer, &engine, &at_32, &big, false).is_ok());
+        let at_16 = Parses::main(16 << 20);
+        assert!(matches!(
+            prepare_one(&mut preparer, &engine, &at_16, &big, false),
+            Err(Loss::Oversize)
+        ));
+        assert_eq!(at_32.pool().used() + at_16.pool().used(), 0);
+
+        // A small pool: piece hashes fit it, a long file list doesn't.
+        let funnel = Arc::new(FunnelCounts::default());
+        let coordinator = Arc::new(Coordinator::new(1, 600, funnel.clone()));
+        let leases = Arc::new(WorkerLeases::default());
+        let gate = Arc::new(GateStats::new(0));
+        let stats = Arc::new(WriterStats::default());
+        let keys = [
+            fk(dict(2, 1, 4, 8, 20 * 100_000)),
+            fk(dict(20_000, 4, 1, 8, 20)),
+        ];
+        for k in &keys {
+            let claim = Claim {
+                key: k.key,
+                source: k.source,
+                strategy: 0,
+                at: 0,
+            };
+            let Claimed::Granted(token) = coordinator.claim(WorkerId::LOCAL, claim, 0) else {
+                panic!("granted")
+            };
+            leases.insert(k.key, token);
+        }
+        let stage = PrepareStage {
+            parses: Parses::within(16 << 20, 4 << 20),
+            worker: WorkerId::LOCAL,
+            preparer: store.preparer(),
+            filter: Arc::new(crate::default_filter()),
+            reports: coordinator.clone(),
+            leases,
+            stats: stats.clone(),
+            gate: gate.clone(),
+            adult: AdultSources::default(),
+            batch_max: 8,
+            batch_wait: Duration::from_millis(1),
+        };
+        let (in_tx, in_rx) = mpsc::channel(8);
+        let (out_tx, mut out_rx) = mpsc::channel(8);
+        let first = keys[0].key;
+        for k in keys {
+            in_tx.send(k).await.unwrap();
+        }
+        drop(in_tx);
+        stage.run(in_rx, out_tx).await;
+        assert_eq!(out_rx.recv().await.expect("the one that fits").key, first);
+        assert!(out_rx.recv().await.is_none());
+        assert_eq!(funnel.total(Stage::Lost, Some(Loss::Oversize)), 1);
+        assert_eq!(funnel.total(Stage::Lost, Some(Loss::Invalid)), 0);
+        assert_eq!(stats.invalid.load(Ordering::Relaxed), 0);
+        assert_eq!(gate.excluded(Excluded::InvalidMetainfo), 0);
+    }
+
     /// The prepare stage's terminal losses reach the gate once each: the
     /// floor's hash list as filtered, unusable metainfo as invalid, and a
     /// usable one goes on to the writer uncounted.
@@ -1087,6 +1202,7 @@ mod tests {
         }
         let store = Store::open_in_memory(StoreConfig::default()).unwrap();
         let stage = PrepareStage {
+            parses: Parses::main(16 << 20),
             worker: WorkerId::LOCAL,
             preparer: store.preparer(),
             filter,
@@ -1164,11 +1280,13 @@ mod tests {
             let r = Record::decode(&e.data).unwrap();
             (ContentType::from_code(e.content_type), r.content_type)
         };
-        let plain = prepare_one(&mut preparer, &engine, &fk, false).unwrap();
+        let plain =
+            prepare_one(&mut preparer, &engine, &Parses::main(16 << 20), &fk, false).unwrap();
         assert_ne!(plain.class.content_type, ContentType::Adult);
         assert_ne!(stored(&plain).0, Some(ContentType::Adult));
         assert!(!plain.source_adult && plain.fix.is_none());
-        let adult = prepare_one(&mut preparer, &engine, &fk, true).unwrap();
+        let adult =
+            prepare_one(&mut preparer, &engine, &Parses::main(16 << 20), &fk, true).unwrap();
         assert_eq!(
             stored(&adult),
             (Some(ContentType::Adult), ContentType::Adult)

@@ -77,23 +77,29 @@ The generated service joins an **existing** Docker network that Lodestar must be
 
 To use another network, name it with `--network <name>` instead.
 
+Lodestar can't see its own data folder on the host from inside its container, so you give it with `--data-dir`. It then refuses any companion folder inside that folder, or one that holds it, so no companion can reach Lodestar's secrets.
+
 To print qBittorrent's service:
 
-1. Run the command in the Lodestar container. Replace the two folders with folders on your server, one for qBittorrent's settings and one for its downloads. Both are required for qBittorrent. Prowlarr takes `--config-dir` only, and gluetun takes neither:
+1. Find **Lodestar's data folder on the host**, mapped to `/data`. In Compose it's the left side of the `:/data` line, such as `/srv/lodestar`. For a named volume such as the default `lodestar-data`, use `/var/lib/docker/volumes`.
+   For a relative path such as `./data:/data`, give the full path: the folder that holds your Compose file, plus `/data`, such as `/home/you/lodestar/data`. A relative path is refused.
+2. Run the command in the Lodestar container. Replace the two folders with folders on your server, one for qBittorrent's settings and one for its downloads. Both are required for qBittorrent. Prowlarr takes `--config-dir` only, and gluetun takes neither:
 
    ```bash
-   docker exec lodestar /lodestar companion compose qbittorrent --config-dir /srv/qbittorrent --downloads /srv/downloads
+   docker exec lodestar /lodestar companion compose qbittorrent --data-dir /srv/lodestar --config-dir /srv/qbittorrent --downloads /srv/downloads
    ```
 
    **Result:** The command prints a Compose service named `qbittorrent`. It runs the pinned image, on the network you named, with those two folders, `Etc/UTC` as its time zone and no published ports.
-2. Copy the printed service into your Compose file under `services:`, and copy its `networks:` block to the top level of the file. Compose rejects the service without that block.
-3. Start it with `docker compose up -d`.
+3. Copy the printed service into your Compose file under `services:`, and copy its `networks:` block to the top level of the file. Compose rejects the service without that block.
+4. Start it with `docker compose up -d`.
    **Result:** The container starts and keeps running. Add it to Lodestar with section 8.7. Only qBittorrent can be added there today.
 
 A container that already has the same name stops the new one from starting, so remove or rename the old one first.
 
-The command never starts anything. Keep Lodestar's own data folder out of every folder you give it: run this way, the command can't see where that folder is. It refuses some input:
+The command never starts anything. It refuses some input:
 
+- **without `--data-dir`, when Lodestar runs in a container:** **Lodestar runs in a container, so it can't see where its data is on the host. Add --data-dir …**;
+- a folder inside Lodestar's data folder, or one that holds it. That's `--data-dir`. On Linux outside a container, it's also Lodestar's own data folder;
 - a folder that sits inside another companion's appdata folder;
 - a folder with a part starting with a dot, such as `.ssh`;
 - any value with a `$` in it.
@@ -104,6 +110,7 @@ Useful options:
 
 | Flag | What it does |
 |---|---|
+| `--data-dir <path>` | Lodestar's data folder on the host, which no companion folder may overlap. Required when Lodestar runs in a container. |
 | `--puid` and `--pgid` | The user and group the companion runs as. Both default to `1000`. Lodestar refuses `0`, which is root. |
 | `--gluetun` | Prints a gluetun service too, and puts the companion on its network. |
 | `--gluetun-container <name>` | Routes through a gluetun container you already run, by its container name. |
@@ -147,14 +154,16 @@ To add qBittorrent:
    - **Directly (no VPN)**;
    - **Through a new gluetun container**;
    - **Through a gluetun container I already run**, then type **gluetun container name**.
-4. Set **Settings folder on the host** and **Downloads folder on the host**. For qBittorrent, both are required, although the screen says they are optional. Put them on the [cache pool](glossary.md#cache-pool), such as `/mnt/cache/appdata/qbittorrent`, as [section 2.2](02-install-lodestar-on-unraid-and-docker.md#22-settings-in-the-unraid-template) does.
-   Never use Lodestar's own appdata folder, such as `/mnt/cache/appdata/lodestar`, or a folder inside it. It holds its secrets, and Lodestar can't check this from inside its container.
-5. Select **Unraid template**.
+4. Set **Lodestar's data folder on the host** to the **Data** path in Lodestar's own template: open **Docker**, select Lodestar's icon, then **Edit**, and copy **Data**. By default it's `/mnt/cache/appdata/lodestar`.
+   Lodestar can't see this folder from inside its container, so it asks. It then refuses any companion folder inside it, or one that holds it, because it holds Lodestar's secrets. Without it, the template is refused with **Enter Lodestar's data folder on the host first**.
+5. Set **Settings folder on the host** and **Downloads folder on the host**. For qBittorrent, both are required, although the screen says they are optional. Put them on the [cache pool](glossary.md#cache-pool), such as `/mnt/cache/appdata/qbittorrent`, as [section 2.2](02-install-lodestar-on-unraid-and-docker.md#22-settings-in-the-unraid-template) does.
+   Lodestar also remembers the folders of each template it builds, and refuses to give them to another companion.
+6. Select **Unraid template**.
    **Result:** Lodestar shows the template file, such as `my-qbittorrent.xml`, with **Copy**, and a line **In Unraid, open:** with a path.
-6. Save the file in `/boot/config/plugins/dockerMan/templates-user/` on the Unraid server. The easiest way is the `flash` share from another computer: `\\<server>\flash\config\plugins\dockerMan\templates-user`. Use the exact file name Lodestar showed.
-7. In your browser, put your Unraid server's address in front of the path from step 5, such as `http://tower` followed by the path. Or open **Docker → Add Container** and pick the template under **Template**.
+7. Save the file in `/boot/config/plugins/dockerMan/templates-user/` on the Unraid server. The easiest way is the `flash` share from another computer: `\\<server>\flash\config\plugins\dockerMan\templates-user`. Use the exact file name Lodestar showed.
+8. In your browser, put your Unraid server's address in front of the path from step 6, such as `http://tower` followed by the path. Or open **Docker → Add Container** and pick the template under **Template**.
    **Result:** Add Container opens with the form filled in.
-8. Review the form, then select **Apply**.
+9. Review the form, then select **Apply**.
    **Result:** Unraid creates the container. Add it to Lodestar with section 8.7. Only qBittorrent can be added there today.
 
 To open the companion's own web page, add a **Port** for its web port in the template form, on your LAN only. Never forward it on your router. Remove it afterwards if you don't need it.
@@ -238,7 +247,7 @@ On the qBittorrent row, the message says **This one is set up through the guided
 2. Select **Remove** in the dialog.
    **Result:** The companion stops, and its folder and those rows are deleted. The download client Lodestar set up for it in **Settings → Integrations** goes too. Nothing else changes.
 
-The terminal `remove` command doesn't remove that download client. Use the app, or remove it by hand in **Settings → Integrations**.
+The terminal `remove` command does the same, with Lodestar stopped: it lists **the download client qBittorrent (Lodestar) in Integrations, if it's there** among what it deletes. If that entry can't be taken out, nothing is removed. It refuses while Lodestar is running. Before it deletes anything, it stops any companion an earlier run left running, not only the one you remove.
 
 A companion folder lives under `companions/<name>` in Lodestar's data folder.
 

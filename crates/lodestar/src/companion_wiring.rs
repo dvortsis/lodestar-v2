@@ -549,14 +549,28 @@ fn save_client(
 }
 
 /// Takes [`MANAGED_CLIENT`] out of `integrations.clients`, keeping every
-/// other one. Nothing to save when it isn't there. Blocking.
-fn forget_client(settings: &crate::settings::Registry) -> Result<(), SinkError> {
+/// other one. Nothing to save when it isn't there. Blocking. The CLI's
+/// removal uses it too ([`crate::companions::Releasing`], CMP-04).
+pub(crate) fn forget_client(settings: &crate::settings::Registry) -> Result<(), SinkError> {
     save_clients(settings, |current| {
         if current.client(MANAGED_CLIENT).is_none() {
             return Ok(None);
         }
         other_clients(current).map(Some)
     })
+}
+
+/// Saves a managed client on loopback `port`, as an install's hand-over
+/// would: for other modules' tests (the CLI's removal, CMP-04).
+#[cfg(test)]
+pub(crate) fn save_managed_client(settings: &crate::settings::Registry, port: u16) {
+    let managed = ManagedClient {
+        target: Target::Loopback(lodestar_companions::inputs::PortNumber::new(port).unwrap()),
+        username: "admin".into(),
+        password: Secret::new(String::from("generated-by-lodestar")),
+        category: String::new(),
+    };
+    save_client(settings, &managed).unwrap();
 }
 
 /// Whether a [`MANAGED_CLIENT`] entry is saved.
