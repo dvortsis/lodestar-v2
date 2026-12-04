@@ -11357,7 +11357,7 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-04T22:23Z",
+    "updated": "2026-12-04T23:31Z",
     "items": [
       {
         "slot": 1,
@@ -11379,12 +11379,12 @@
       },
       {
         "slot": 3,
-        "slice": "X-crfix-update",
+        "slice": "X-win-upd-first-rollback",
         "role": "build",
         "agent": "claude",
-        "doing": "#1280 X-crfix-update review FIX (1B/2I) rulings sent; fix round; then X-win-upd-first-rollback",
+        "doing": "step 0: plan in the PR body",
         "session": "session_01MMjhn8X1DEaR2Tmzu2bqJn",
-        "since": "2026-12-04T16:31Z"
+        "since": "2026-12-04T23:31Z"
       },
       {
         "slot": 4,
