@@ -169,7 +169,7 @@ If you already uninstalled and want the data gone now, install the same MSI agai
 The portable ZIP installs nothing: no service, no firewall rules, no changes to Windows. Delete the folder to remove it.
 
 1. Verify the ZIP, then extract it into a private folder inside your own user folder, such as **Documents**. Use a local SSD. Don't use the top of a drive, a shared drive, or a synced folder such as OneDrive.
-2. Open **Start Lodestar.cmd**. A console window opens and then your browser opens `http://localhost:8090/`. If Windows asks about the firewall, allow private networks only.
+2. Open **Start Lodestar.cmd**. A console window opens and then your browser opens `http://localhost:8090/`. **(Newer than v0.5.1)** It opens `http://127.0.0.1:8090/`. If Windows asks about the firewall, tick **Private networks** only and clear **Public networks**.
 3. Copy the setup token from the console and complete setup in the browser.
    **Result:** Lodestar keeps its database and settings in the `data` folder beside `lodestar.exe`.
 4. To stop, press **Ctrl+C** in the console and wait for shutdown to finish. Windows may ask "Terminate batch job (Y/N)?"; answer **N**. The window then prints "Lodestar stopped." and waits for a key; press any key to close it.
@@ -181,11 +181,27 @@ How it differs from the service:
 |---|---|---|
 | Starts with Windows | Yes | No: run **Start Lodestar.cmd** each time |
 | Runs as | Its own account, `NT SERVICE\Lodestar` | You |
-| Data | `C:\ProgramData\Lodestar`, readable by Administrators only | `data` folder beside `lodestar.exe`, readable by anyone who can read that folder |
-| Firewall rules | Added for you | Windows asks the first time |
+| Data | `C:\ProgramData\Lodestar`, readable by Administrators only | `data` folder beside `lodestar.exe`. **(Newer than v0.5.1)** Readable by you, SYSTEM and Administrators only, as Lodestar sets at each start |
+| Web page | This PC, and other PCs on private networks if you ticked that option | **(Newer than v0.5.1)** This PC only, unless you change **Web address** |
+| Firewall rules | Added for you | Windows asks the first time: allow private networks only |
 | Remove | Uninstall, as above | Delete the folder |
 
 **Recommended:** use the MSI for a PC that stays on. Use the ZIP to try Lodestar.
+
+#### The portable data folder and web page (newer than v0.5.1)
+
+At each start, the portable copy sets the `data` folder so that only you, SYSTEM and Administrators can open it. Everything inside inherits that. If the folder belongs to another account, holds other files or is the top of a drive, Lodestar logs a warning and leaves it. Keep the folder inside your own user folder, as step 1 says.
+
+The web page answers on this PC only. To open it from another trusted computer on your home network:
+
+1. In Lodestar, open **Settings**, then **Network**. Set **Web address** to `0.0.0.0:8090`, which means every network this PC is on, and save. Windows Firewall then decides which networks can reach it.
+2. Stop Lodestar with **Ctrl+C** and open **Start Lodestar.cmd** again.
+3. If Windows asks about the firewall, tick **Private networks** only and clear **Public networks**.
+4. Within 5 minutes, open the page and select **Keep this address**. Otherwise Lodestar goes back to this PC only.
+5. Open **Windows Security**, then **Firewall & network protection**, then **Allow an app through firewall**. Find **lodestar**: **Private** is ticked and **Public** is cleared. If **Public** is ticked, select **Change settings** and clear it.
+   **Result:** Computers on your home network open `http://<this-pc-address>:8090/`, and this PC still opens `http://127.0.0.1:8090/`. Networks Windows treats as public, such as a café's, can't reach the page.
+
+**Recommended:** leave the web page on this PC unless another trusted computer needs it. Never forward port `8090` on your router.
 
 ## 4.5 Install on Linux
 <!-- index: Linux; systemd; service; tarball; journalctl -->
