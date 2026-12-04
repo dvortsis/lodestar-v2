@@ -11361,11 +11361,11 @@
     "items": [
       {
         "slot": 1,
-        "slice": "X-sec-cr-wire",
+        "slice": "X-sec-cr-wire-b",
         "role": "build",
         "agent": "claude",
-        "doing": "#1277 open: review fixes pushed, CI running",
-        "since": "2026-12-04T13:34Z",
+        "doing": "#1277 merged; wire-b step 0 (read-only) while #1281 holds pipeline",
+        "since": "2026-12-04T17:47Z",
         "session": "session_01MMjhnCvVgprJF1scFW2JGT"
       },
       {
