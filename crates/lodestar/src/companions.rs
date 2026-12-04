@@ -172,6 +172,58 @@ pub fn manager(
     manager_on(data, store, catalogue, host())
 }
 
+/// [`manager`], whose removal takes qBittorrent's managed download
+/// client out of Integrations first, as serve's does (CMP-04).
+pub fn releasing_manager(
+    data: PathBuf,
+    store: Arc<Mutex<Store>>,
+    catalogue: &'static Catalogue,
+    settings: Arc<crate::settings::Registry>,
+) -> Result<Manager, OpenError> {
+    manager_with(
+        data,
+        store,
+        catalogue,
+        host(),
+        Arc::new(Unwired),
+        Arc::new(Releasing(settings)),
+    )
+    .map(|(m, _)| m)
+}
+
+/// The CLI's companion settings: nothing is started or configured (as
+/// [`Unwired`]), but a removal first takes qBittorrent's managed download
+/// client out of `integrations.clients`, as serve's [`Wiring::release`]
+/// does. Without it `lodestar companion remove --yes` left the entry and
+/// its sealed password behind (CMP-04). A failed save refuses the
+/// removal before anything is deleted.
+pub(crate) struct Releasing(Arc<crate::settings::Registry>);
+
+impl ApiConfigure for Releasing {
+    fn configure<'a>(
+        &'a self,
+        _id: &'a CompanionId,
+        _target: &'a Target,
+        _receipt: InstallReceipt,
+        _credentials: &'a dyn Credentials,
+    ) -> BoxFuture<'a, Result<(), AdapterError>> {
+        Box::pin(async { Err(AdapterError::Refused("not_wired")) })
+    }
+
+    fn release<'a>(&'a self, id: &'a CompanionId) -> BoxFuture<'a, Result<(), AdapterError>> {
+        Box::pin(async move {
+            if id.as_str() != configure::qbittorrent::ID {
+                return Ok(());
+            }
+            let settings = self.0.clone();
+            tokio::task::spawn_blocking(move || crate::companion_wiring::forget_client(&settings))
+                .await
+                .map_err(|_| AdapterError::Refused(configure::SINK_REFUSED))?
+                .map_err(|_| AdapterError::Refused(configure::SINK_REFUSED))
+        })
+    }
+}
+
 fn manager_on(
     data: PathBuf,
     store: Arc<Mutex<Store>>,

@@ -112,6 +112,12 @@ fn refused(e: ManagerError) -> Failure {
         ManagerError::Step {
             code: "not_wired", ..
         } => "this version can't start companions yet, so nothing was installed",
+        ManagerError::Step {
+            step: "release", ..
+        } => {
+            "qBittorrent (Lodestar) couldn't be taken out of Integrations, so nothing was \
+             removed"
+        }
         _ => "",
     };
     let msg = if why.is_empty() {
@@ -132,11 +138,20 @@ fn open(config: &Config) -> Outcome<(Manager, tokio::runtime::Runtime)> {
     // The store must be free (the server stopped); the companion lock
     // the manager takes then keeps serve's recovery out until we're done.
     StoreLock::acquire(&db)?.release()?;
-    let store = Store::open(&db, config.store_config()).map_err(failed("opening the store"))?;
-    let m = crate::companions::manager(
+    let store = Arc::new(Mutex::new(
+        Store::open(&db, config.store_config()).map_err(failed("opening the store"))?,
+    ));
+    // A removal takes the managed download client out of Integrations
+    // first, as serve's does (CMP-04).
+    let settings = Arc::new(
+        crate::settings::Registry::load(config, store.clone())
+            .map_err(failed("loading the settings"))?,
+    );
+    let m = crate::companions::releasing_manager(
         config.data_dir.clone(),
-        Arc::new(Mutex::new(store)),
+        store,
         catalogue()?,
+        settings,
     )
     .map_err(|e| Failure::Failed(e.message))?;
     let rt = tokio::runtime::Builder::new_current_thread()
@@ -229,6 +244,11 @@ fn remove(config: &Config, id: &CompanionId, yes: bool) -> Outcome {
             "  the folder {} and everything in it\n",
             plan.folder.display()
         );
+        if id.as_str() == lodestar_companions::configure::qbittorrent::ID {
+            s.push_str(
+                "  the download client qBittorrent (Lodestar) in Integrations, if it's there\n",
+            );
+        }
         for r in &plan.rows {
             s.push_str(&format!("  the setting {r}, if it's there\n"));
         }
@@ -242,6 +262,13 @@ fn remove(config: &Config, id: &CompanionId, yes: bool) -> Outcome {
         return Err(Failure::Refused(
             "not confirmed: nothing was removed".into(),
         ));
+    }
+    // A companion an earlier run left running is stopped before its
+    // folder goes. Only once this process holds the companion lock
+    // (`open`): serve supervises only while it holds it, so no companion
+    // here has a live supervisor.
+    if let Err(e) = lodestar_companions::supervise::pidfile::kill_orphans(&config.data_dir) {
+        eprintln!("couldn't check for companions left running: {e}");
     }
     rt.block_on(m.remove(id)).map_err(refused)?;
     println!("Removed {id}. Deleted:\n{}", list());
@@ -285,6 +312,102 @@ fn compose_text(a: &ComposeArgs) -> Outcome<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use crate::settings::integrations::Integrations;
+    use lodestar_api::settings::SettingsApi;
+
+    fn config(dir: &std::path::Path) -> Config {
+        let data = dir.to_string_lossy().into_owned();
+        let mut c =
+            Config::load(None, |k| (k == "LODESTAR_DATA_DIR").then(|| data.clone())).unwrap();
+        c.data_dir = dir.to_path_buf();
+        c
+    }
+
+    fn registry(c: &Config) -> (Arc<Mutex<Store>>, crate::settings::Registry) {
+        let store = Arc::new(Mutex::new(
+            Store::open(c.db_path(), c.store_config()).unwrap(),
+        ));
+        let r = crate::settings::Registry::load(c, store.clone()).unwrap();
+        (store, r)
+    }
+
+    /// A qBittorrent serve installed and handed over: its journal says
+    /// it's installed, and Integrations holds the managed client next to
+    /// one of yours.
+    fn handed_over(c: &Config) -> CompanionId {
+        let home = c.data_dir.join("companions/qbittorrent");
+        std::fs::create_dir_all(&home).unwrap();
+        lodestar_companions::state::save(
+            &home,
+            &lodestar_companions::state::Record {
+                installed: Some(lodestar_companions::Version::parse("5.1.2").unwrap()),
+                op: None,
+            },
+        )
+        .unwrap();
+        let (_store, r) = registry(c);
+        let mine = serde_json::json!({"id": "home", "name": "Home", "kind": "qbittorrent",
+            "url": "http://10.0.0.2:8080/", "password": "hunter2hunter2"});
+        r.save(
+            serde_json::from_value(serde_json::json!({"integrations": {"clients": [mine]}}))
+                .unwrap(),
+        )
+        .unwrap();
+        crate::companion_wiring::save_managed_client(&r, 8080);
+        assert_eq!(r.subscribe::<Integrations>().borrow().clients.len(), 2);
+        CompanionId::parse("qbittorrent").unwrap()
+    }
+
+    /// CMP-04: `remove --yes` takes the managed download client out of
+    /// Integrations, as serve's removal does, and keeps yours. Before, the
+    /// CLI's manager released nothing, so the entry and its sealed
+    /// password stayed and a new install was refused
+    /// `managed_client_in_use`.
+    #[test]
+    fn remove_takes_the_managed_client_out_of_integrations() {
+        let dir = tempfile::tempdir().unwrap();
+        let c = config(dir.path());
+        let qbt = handed_over(&c);
+        remove(&c, &qbt, true).unwrap();
+        assert!(!c.data_dir.join("companions/qbittorrent").exists());
+        let (_store, r) = registry(&c);
+        let now = r.subscribe::<Integrations>().borrow().clone();
+        assert!(
+            now.client(crate::companion_wiring::MANAGED_CLIENT)
+                .is_none()
+        );
+        assert!(now.client("home").is_some());
+    }
+
+    /// CMP-04: while another process holds the companions (serve, which
+    /// supervises them only while it holds that lock), the CLI changes
+    /// nothing: no companion is killed (a run record would be removed),
+    /// nothing is deleted, and the managed client stays.
+    #[test]
+    fn remove_refuses_while_serve_holds_the_companions() {
+        let dir = tempfile::tempdir().unwrap();
+        let c = config(dir.path());
+        let qbt = handed_over(&c);
+        let (store, _r) = registry(&c);
+        let held =
+            crate::companions::manager(c.data_dir.clone(), store, catalogue().unwrap()).unwrap();
+        let run = lodestar_companions::supervise::pidfile::run_dir(&c.data_dir);
+        std::fs::create_dir_all(&run).unwrap();
+        let record = run.join("qbittorrent.json");
+        std::fs::write(&record, "{}").unwrap();
+        assert!(remove(&c, &qbt, true).is_err());
+        assert!(record.exists());
+        assert!(c.data_dir.join("companions/qbittorrent").exists());
+        drop(held);
+        let (_store, r) = registry(&c);
+        assert!(
+            r.subscribe::<Integrations>()
+                .borrow()
+                .client(crate::companion_wiring::MANAGED_CLIENT)
+                .is_some()
+        );
+    }
 
     fn args(id: &str) -> ComposeArgs {
         ComposeArgs {
