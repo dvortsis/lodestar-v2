@@ -2069,20 +2069,20 @@ mod wide {
                 m = in_span.from(text, pos + span.max(at + 1)).map(|m| m - pos);
             }
             // In the strict reading, whether a credential's value starts where
-            // this URL does: a name the last span or the text since it ended
-            // on (`?token: ://h/`, whose query went with the last span). Read
-            // over the carry and the text since the last span only, each read
-            // once, so a line of URLs stays linear. Then the whole URL is that
-            // value.
-            let value_here = strict() && {
+            // this URL does: a name and separator that the last span or the
+            // text since it ended on, a query that went with the last span
+            // included. Read over the carry and the text since the last span
+            // only, each read once, so a line of URLs stays linear. Then the
+            // whole URL is that value.
+            let value_here = url && strict() && {
                 let carried = carry.as_deref().unwrap_or("");
                 let lead_text = &rest[..i];
                 let glue = match (carried.bytes().last(), lead_text.bytes().next()) {
                     (Some(a), Some(b)) if name_char(a) && name_char(b) => " ",
                     _ => "",
                 };
-                // The URL's own `://` too: its `:` may be the separator
-                // (`key\n://h/` reads `key: //h/`).
+                // The URL's own `://` too: its `:` may be the name's
+                // separator.
                 let probe = format!("{carried}{glue}{lead_text}://x");
                 let at = probe.len() - 1;
                 secret_cuts(&probe).iter().any(|&(a, b)| a <= at && at < b)
@@ -2966,9 +2966,8 @@ mod wide {
     /// The byte ranges [`redact_secrets`] replaces, in order and apart: the
     /// text's own, and in the strict reading ([`strictly`]) those of the same
     /// text with each percent escape before a name's character blanked
-    /// ([`escapes_blanked`]) too, so a name glued to one (`%3Duser:`,
-    /// `%26Bearer `, `%2526uid=`) is a word of its own as well. Their union:
-    /// the second reading only adds cuts.
+    /// ([`escapes_blanked`]) too, so a name glued to an escape is a word of
+    /// its own as well. Their union: the second reading only adds cuts.
     fn secret_cuts(text: &str) -> Vec<(usize, usize)> {
         let mut cuts = secret_cuts_of(text);
         if let Some(blanked) = escapes_blanked(text).filter(|_| strict()) {
@@ -3030,17 +3029,33 @@ mod wide {
         let mut out = b.to_vec();
         let mut any = false;
         let mut k = 0;
+        // Where the run of a name's characters before `k` starts.
+        let mut run = 0;
         while k < b.len() {
             let len = match b[k] {
                 b'%' if b[k..].starts_with(b"%25") && hex(k + 3) && hex(k + 4) => 5,
                 b'%' if hex(k + 1) && hex(k + 2) => 3,
                 _ => 0,
             };
-            if len > 0 && b.get(k + len).is_some_and(|&c| name_char(c)) {
+            if len == 0 {
+                if !name_char(b[k]) {
+                    run = k + 1;
+                }
+                k += 1;
+                continue;
+            }
+            // An encoded `=` or `:` right after a credential's name is its
+            // separator, and stays.
+            let code = &b[k + len - 2..k + len];
+            let separator = (code.eq_ignore_ascii_case(b"3D") || code.eq_ignore_ascii_case(b"3A"))
+                && run < k
+                && credential(&text[run..k]);
+            if !separator && b.get(k + len).is_some_and(|&c| name_char(c)) {
                 out[k..k + len].fill(b' ');
                 any = true;
             }
-            k += len.max(1);
+            k += len;
+            run = k;
         }
         // Only ASCII bytes were replaced, by ASCII.
         any.then(|| String::from_utf8(out).expect("ASCII replaced by ASCII"))
@@ -3101,9 +3116,8 @@ mod wide {
                         .unwrap_or(b.len())
                 };
                 let mut end = token_end(start);
-                // In the strict reading, a URL's IPv6 host doesn't end it
-                // (`Bearer http://[::1]/…`).
-                while strict() && b[..end].ends_with(b"://") && past_ipv6(text, end) > end {
+                // In the strict reading, an IPv6 literal doesn't end it.
+                while strict() && past_ipv6(text, end) > end {
                     end = token_end(past_ipv6(text, end));
                 }
                 if end > start {
@@ -4840,19 +4854,6 @@ pass:"S3CRET"#,
         assert_eq!(hide_hidden_schemes(text), text);
     }
 
-    /// A `Bearer` token that is a URL runs on past an IPv6 host, whatever
-    /// space stands before it.
-    #[test]
-    fn a_bearer_url_runs_past_an_ipv6_host() {
-        for sep in [" ", "\t", "\u{a0}", "\u{2028}", "\u{3000}"] {
-            for before in ["", "x ", "http://h/"] {
-                let line = format!("{before}Bearer{sep}http://[::1]:80/ZqPath9 ok");
-                let s = scrub_text(&line);
-                assert!(zq_words(&s).is_empty(), "{line:?} -> {s:?}");
-            }
-        }
-    }
-
     /// Malformed percent escapes before a name: no panic, and a well-formed
     /// one still marks the name.
     #[test]
@@ -4918,6 +4919,21 @@ pass:"S3CRET"#,
             );
         }
 
+        /// A `Bearer` token runs on past an IPv6 host, whatever stands before
+        /// it and whatever space follows the word.
+        #[test]
+        fn a_bearer_token_runs_past_an_ipv6_host(
+            before in proptest::collection::vec(proptest::sample::select(vec![
+                "x ", "a/", "h/", "://", "?", "&", "=", " ",
+            ]), 0..4),
+            space in proptest::sample::select(vec![" ", "\t", "\u{a0}", "\u{2028}", "\u{3000}", "\u{2003}"]),
+            lead in proptest::sample::select(vec!["http://", "https:/", "//", "x/", "", "http:%2F%2F"]),
+        ) {
+            let line = format!("{}Bearer{space}{lead}[::1]:80/ZqPath9 ok", before.concat());
+            let s = scrub_text(&line);
+            proptest::prop_assert!(zq_words(&s).is_empty(), "{:?} -> {:?}", line, s);
+        }
+
         /// A credential's name right after percent escapes is read as the
         /// name, its value hidden as it would be alone.
         #[test]
@@ -4928,7 +4944,7 @@ pass:"S3CRET"#,
             name in proptest::sample::select(
                 [CREDENTIAL_NAMES, CREDENTIAL_PARTS, &["bearer", "Bearer"]].concat(),
             ),
-            sep in proptest::sample::select(vec![": ", "=", "=\"", " "]),
+            sep in proptest::sample::select(vec![": ", "=", "=\"", " ", "%3D", "%3A", "%3d", "%253D"]),
             value in proptest::sample::select(vec![
                 "ZqSecret9", "https://ZqHost9.example/ZqPath9", "://ZqHost9/ZqPath9",
             ]),
