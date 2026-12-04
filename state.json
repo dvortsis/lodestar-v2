@@ -9331,6 +9331,11 @@
       "id": "logging-over-cap-help",
       "added": "2026-12-04T05:38Z",
       "what": "web help text for logging.over_cap still says old files are removed; align with the strict cap from X-crfix-settings-logging (#1263)"
+    },
+    {
+      "id": "worker-unreadable-since",
+      "added": "2026-12-04T05:53Z",
+      "what": "worker engine stamps its own unreadable-list since at snapshot decode; decide whether it should carry the coordinator value (test race fixed test-side in #1260)"
     }
   ],
   "main_health": {
@@ -11263,7 +11268,7 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-04T05:38Z",
+    "updated": "2026-12-04T05:53Z",
     "items": [
       {
         "slot": 1,
@@ -11315,7 +11320,7 @@
         "slice": "X-sec-S4-15-17-18",
         "role": "build",
         "agent": "claude",
-        "doing": "#1260 round 1 fixed (a2749263); runner delta review running; merge after #1261",
+        "doing": "#1260 review clean; waits for #1261, then main merge + since-race test fix, one push",
         "since": "2026-12-04T02:47Z",
         "session": "session_01MMjhnA2w4ZrSCeCropX8fJ"
       }
