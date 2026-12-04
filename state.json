@@ -3783,7 +3783,8 @@
       "pr": 1267
     },
     "X-logscrub-fix": {
-      "state": "step 0",
+      "state": "in review",
+      "pr": 1268,
       "held": true
     }
   },
@@ -9385,6 +9386,16 @@
       "status": "fix slice X-logscrub-fix after #1267 (slot 2 session)",
       "track": "held: id/severity/surface only",
       "at": "2026-12-04T07:20Z"
+    },
+    {
+      "id": "LOGSCRUB-03",
+      "note": "important, log redaction; detail held. Slice X-logscrub-fix-2 after #1268.",
+      "at": "2026-12-04T09:22Z"
+    },
+    {
+      "id": "LOGSCRUB-04",
+      "note": "important, log redaction; detail held. Slice X-logscrub-fix-2 after #1268.",
+      "at": "2026-12-04T09:22Z"
     }
   ],
   "main_health": {
@@ -11317,7 +11328,7 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-04T08:54:00Z",
+    "updated": "2026-12-04T09:22:00Z",
     "items": [
       {
         "slot": 1,
@@ -11333,7 +11344,7 @@
         "slice": "X-logscrub-fix",
         "role": "build",
         "agent": "claude",
-        "doing": "LOGSCRUB-01/02 fix (important, log redaction; detail held): step-0 plan",
+        "doing": "#1268 in review (fresh + security); next X-logscrub-fix-2",
         "session": "session_01MMjhnBJYSUyjcyWSQrPYwS",
         "since": "2026-12-04T08:54Z"
       },
