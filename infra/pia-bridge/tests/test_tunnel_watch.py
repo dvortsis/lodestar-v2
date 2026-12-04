@@ -808,7 +808,8 @@ def tls_server(certs, name, handler=PIAHandler):
     srv.handle_error = lambda *a: None  # a client that stops reading (the size cap) is expected
     srv.seen, srv.queries, srv.status = [], [], 200
     srv.addkey_reply = lambda q: json.dumps({"status": "OK", "server_key": SERVER_KEY, "server_port": 1337,
-                                             "server_ip": ENDPOINT, "peer_ip": PEER_IP + "/32", "peer_pubkey": q["pubkey"]})
+                                             "server_ip": ENDPOINT, "server_vip": "10.0.0.1", "peer_ip": PEER_IP + "/32",
+                                             "peer_pubkey": q["pubkey"]})
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     return srv
 
@@ -839,7 +840,8 @@ class PIAClientTest(unittest.TestCase):
         srv = self.serve("cn")
         r = self.pia(srv).addkey("127.0.0.1", CN, TOKEN, pub_of(PRIV))
         self.assertTrue(r.ok, r.code)
-        self.assertEqual(r.fields, {"server_key": SERVER_KEY, "port": 1337, "peer_ip": PEER_IP, "server_ip": ENDPOINT})
+        self.assertEqual(r.fields, {"server_key": SERVER_KEY, "port": 1337, "peer_ip": PEER_IP, "server_ip": ENDPOINT,
+                                    "gateway": "10.0.0.1"})
         q, = srv.queries
         self.assertEqual(q["pubkey"].replace("%2B", "+").replace("%2F", "/").replace("%3D", "="), pub_of(PRIV))
 
