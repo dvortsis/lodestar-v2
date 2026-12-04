@@ -585,10 +585,8 @@ pub const BUDGET: u64 = 9_000_000;
 /// 1 is every core before X-filter01-fix (#843): the released one, which
 /// read text one way, and the later one, which read it both ways. A store
 /// that records none was judged by one of them. 3 reads every word at
-/// letter/digit boundaries ([`normalize::long_mixed`]). 4 reads a number
-/// with an age marker after it as an age after a rating system too, and
-/// lets context cancel only child-role terms near it, in a torrent whose
-/// files hold no sexual term ([`exception_words`]).
+/// letter/digit boundaries ([`normalize::long_mixed`]). 4 applies the
+/// built-in exceptions as §20.5.4 states them ([`exception_words`]).
 pub const CORE_VERSION: i64 = 4;
 
 /// Version 1 of the core's limits (detail held, docs/security/v1 §5).
