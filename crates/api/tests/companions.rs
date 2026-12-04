@@ -115,9 +115,11 @@ impl CompanionsApi for Fake {
         id: String,
         version: String,
         sha256: String,
+        downloads: Option<String>,
     ) -> BoxFuture<'_, Result<Companion, CompanionsError>> {
         Box::pin(async move {
-            self.call(format!("install {id} {version} {sha256}"));
+            let to = downloads.map_or(String::new(), |d| format!(" to {d}"));
+            self.call(format!("install {id} {version} {sha256}{to}"));
             Err(CompanionsError::Refused("not_wired"))
         })
     }

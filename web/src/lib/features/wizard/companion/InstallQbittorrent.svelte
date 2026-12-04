@@ -7,7 +7,9 @@
 	import { formatBytes } from '$lib/format';
 	import Button from '$lib/ui/controls/Button.svelte';
 	import Banner from '$lib/ui/feedback/Banner.svelte';
-	import { createInstall, type Failure } from './install.svelte';
+	import Field from '$lib/ui/fields/Field.svelte';
+	import Input from '$lib/ui/fields/Input.svelte';
+	import { createInstall, type DownloadsCode, type Failure } from './install.svelte';
 
 	interface Props {
 		/** The client was installed and added to Integrations: reload the step's field. */
@@ -58,6 +60,18 @@
 			install.failure === 'other'
 	);
 	const offer = $derived(install.offer);
+	let downloads = $state('');
+	const downloadsWords: Record<DownloadsCode, () => string> = {
+		downloads_required: () => m.settings_companions_downloads_required(),
+		bad_downloads: () => m.settings_companions_downloads_bad(),
+		downloads_not_found: () => m.settings_companions_downloads_not_found(),
+		downloads_overlap_data: () => m.settings_companions_downloads_overlap_data(),
+		downloads_inside_companion: () => m.settings_companions_downloads_inside_companion(),
+		takes_no_downloads: () => m.settings_companions_downloads_takes_none()
+	};
+	const downloadsError = $derived(
+		install.downloadsRefusal ? downloadsWords[install.downloadsRefusal]() : ''
+	);
 </script>
 
 {#if install.phase !== 'hidden' && install.phase !== 'checking'}
@@ -107,8 +121,27 @@
 					<dd>{m.wizard_cmp_where_value()}</dd>
 				</div>
 			</dl>
+			<Field
+				label={m.settings_companions_downloads_label()}
+				help={offer.replaces
+					? m.settings_companions_downloads_help_update()
+					: m.settings_companions_downloads_help()}
+				error={downloadsError}
+			>
+				{#snippet children(props)}
+					<Input
+						{...props}
+						bind:value={downloads}
+						autocomplete="off"
+						spellcheck="false"
+						placeholder="/srv/downloads"
+					/>
+				{/snippet}
+			</Field>
 			<div class="flex flex-wrap gap-2">
-				<Button variant="primary" onclick={() => void install.confirm()}
+				<Button
+					variant="primary"
+					onclick={() => void install.confirm(downloads.trim() || undefined)}
 					>{m.wizard_cmp_confirm()}</Button
 				>
 				<Button variant="quiet" onclick={() => install.decline()}>{m.wizard_cmp_decline()}</Button>

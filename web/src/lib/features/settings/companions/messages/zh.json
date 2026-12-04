@@ -188,5 +188,15 @@
 	"settings_companions_eg_invalid_other": "请检查线路。未保存任何内容。",
 	"settings_companions_eg_bad_body": "Lodestar 无法读取该更改。未保存任何内容。",
 	"settings_companions_socks_title_draft": "如果你为 Prowlarr 保存 SOCKS5 代理",
-	"settings_companions_eg_not_wired": "此 Lodestar 副本无法启动配套组件。未保存任何内容。"
+	"settings_companions_eg_not_wired": "此 Lodestar 副本无法启动配套组件。未保存任何内容。",
+	"settings_companions_downloads_label": "下载文件夹",
+	"settings_companions_downloads_help": "qBittorrent 保存下载内容的位置：Lodestar 数据文件夹之外的现有文件夹，例如 /srv/downloads。移除 qBittorrent 时会保留它。",
+	"settings_companions_downloads_help_update": "qBittorrent 保存下载内容的位置。留空则保留当前文件夹。移除 qBittorrent 时会保留它。",
+	"settings_companions_downloads_required": "请输入下载文件夹。",
+	"settings_companions_downloads_bad": "请输入文件夹的完整路径，例如 /srv/downloads。",
+	"settings_companions_downloads_not_found": "该文件夹不存在。请先创建它，然后重试。",
+	"settings_companions_downloads_overlap_data": "该文件夹位于 Lodestar 数据文件夹内，或包含该文件夹。请选择其他文件夹。",
+	"settings_companions_downloads_inside_companion": "该文件夹位于 qBittorrent 自己的文件夹内，移除时会被删除。请选择其他文件夹。",
+	"settings_companions_downloads_takes_none": "此程序不需要下载文件夹。",
+	"settings_companions_remove_kept": "保留：下载文件夹 {name} 及其中的所有内容。"
 }

@@ -46,6 +46,7 @@ use lodestar_companions::manager::{
 };
 use lodestar_companions::supervise::bind::Bindings;
 use lodestar_companions::supervise::egress::Follows;
+use lodestar_companions::supervise::limits::{LimitsError, check_downloads};
 use lodestar_companions::supervise::logs::Redactor;
 use lodestar_companions::supervise::{Launcher, Limits, Sandbox, Status, Supervisor, Timings};
 use lodestar_companions::{Catalogue, CompanionId, Entry, Version, guided, unraid};
@@ -89,9 +90,10 @@ impl Rows for StoreRows {
         let keys: Vec<String> = Field::ALL
             .iter()
             .map(|f| CredentialKey::new(id.clone(), *f).row_key())
-            .chain(std::iter::once(lodestar_companions::guided::folders_key(
-                id,
-            )))
+            .chain([
+                lodestar_companions::guided::folders_key(id),
+                lodestar_companions::guided::downloads_key(id),
+            ])
             .collect();
         let keys: Vec<&str> = keys.iter().map(String::as_str).collect();
         let mut s = self.0.lock().map_err(|_| RowError)?;
@@ -574,6 +576,11 @@ async fn supervise(
             let routes = routes.clone();
             move |id: &CompanionId| routes.configured(id)
         }),
+        // Its save path, set at every configuration (CMP-02).
+        downloads: Arc::new({
+            let store = routes.store.clone();
+            move |id: &CompanionId| configured_downloads(&store, id)
+        }),
     };
     let supervised = Supervised::new(data.to_path_buf(), supervisor, sandbox, http, routes, None)
         .with_bindings(bindings);
@@ -734,6 +741,26 @@ impl ApiConfigure for Wiring {
                 .map_err(|_| AdapterError::Refused(configure::SINK_REFUSED))
         })
     }
+}
+
+/// The saved downloads folder of `id` ([`guided::downloads_key`]).
+/// Blocking.
+pub(crate) fn downloads_row(store: &Mutex<Store>, id: &CompanionId) -> Option<PathBuf> {
+    store
+        .lock()
+        .ok()?
+        .setting_text(&guided::downloads_key(id))
+        .ok()?
+        .filter(|p| !p.is_empty())
+        .map(PathBuf::from)
+}
+
+/// The saved downloads folder of `id` as its save path, for its
+/// configuration. A row that no longer reads as one sets none. Blocking.
+fn configured_downloads(store: &Mutex<Store>, id: &CompanionId) -> Option<configure::Downloads> {
+    let path = downloads_row(store, id)?;
+    let host = HostPath::parse(path.to_str()?).ok()?;
+    configure::Downloads::new(host, Vec::new()).ok()
 }
 
 /// The `settings` row of a companion's route (Q18): the same text as a
@@ -948,10 +975,19 @@ impl Routes for CompanionRoutes {
                 monitored(Arc::new(egress), lodestar_pipeline::EGRESS_PROBE_EVERY);
             // Launched on the same proxy it's configured for
             // (X-cmp-egress-prelaunch).
+            // The folder granted to it at this start (CMP-02).
+            let downloads = {
+                let (store, cid) = (self.store.clone(), id.clone());
+                tokio::task::spawn_blocking(move || downloads_row(&store, &cid))
+                    .await
+                    .ok()
+                    .flatten()
+            };
             Some(Prelaunch {
                 route,
                 proxy,
                 interface,
+                downloads,
             })
         })
     }
@@ -1759,6 +1795,113 @@ impl Service {
     }
 }
 
+impl Service {
+    /// The downloads folder an install of `id` saves to (CMP-02), as the
+    /// row's new value: for a native qBittorrent, `given`, checked as every
+    /// start checks it; required at its first install, and an update
+    /// keeps the saved one when none is given. `None`: nothing to save.
+    /// A companion that downloads nothing refuses one. Blocking.
+    fn downloads_for(
+        &self,
+        id: &CompanionId,
+        given: Option<&str>,
+    ) -> Result<Option<String>, CompanionsError> {
+        // One that can't be installed here (a container, Windows' guided
+        // install, no pin) is asked for no folder: the manager refuses it
+        // for its own reason, as before.
+        self.downloads_check(id, given, self.manager.offer(id).is_ok())
+    }
+
+    /// [`Service::downloads_for`]'s rule ([`downloads_rule`]). Blocking.
+    fn downloads_check(
+        &self,
+        id: &CompanionId,
+        given: Option<&str>,
+        installable: bool,
+    ) -> Result<Option<String>, CompanionsError> {
+        downloads_rule(&self.rows.0, &self.data, id, given, installable).map_err(|code| {
+            CompanionsError::BadInput {
+                field: Some("downloads"),
+                code,
+            }
+        })
+    }
+
+    /// [`save_downloads`] over this service's store. Blocking.
+    fn save_downloads(
+        &self,
+        id: &CompanionId,
+        folder: Option<&str>,
+    ) -> Result<Option<String>, CompanionsError> {
+        save_downloads(&self.rows.0, id, folder).map_err(|()| CompanionsError::Internal("store"))
+    }
+}
+
+/// The downloads folder an install of `id` saves (CMP-02), or the code
+/// it's refused with (`field: downloads`). Only a native qBittorrent
+/// takes one: an existing folder outside Lodestar's data folder `data`
+/// and outside its own folder, which a removal deletes, checked as each
+/// start checks it ([`check_downloads`]) and returned as its real path.
+/// A first install needs one; an update keeps the saved one unless
+/// another is given. One that can't be installed here (`!installable`:
+/// a container, Windows' guided install, no pin) is asked for none, so
+/// the manager refuses it for its own reason. Blocking.
+pub(crate) fn downloads_rule(
+    store: &Mutex<Store>,
+    data: &Path,
+    id: &CompanionId,
+    given: Option<&str>,
+    installable: bool,
+) -> Result<Option<String>, &'static str> {
+    let given = given.map(str::trim).filter(|d| !d.is_empty());
+    if id.as_str() != configure::qbittorrent::ID {
+        return match given {
+            Some(_) => Err("takes_no_downloads"),
+            None => Ok(None),
+        };
+    }
+    if !installable {
+        return Ok(None);
+    }
+    let Some(folder) = given else {
+        return match downloads_row(store, id) {
+            Some(_) => Ok(None),
+            None => Err("downloads_required"),
+        };
+    };
+    HostPath::parse(folder).map_err(|_| "bad_downloads")?;
+    let real = check_downloads(data, id, Path::new(folder)).map_err(|e| match e {
+        LimitsError::DownloadsOverlapData => "downloads_overlap_data",
+        LimitsError::DownloadsInsideCompanion => "downloads_inside_companion",
+        _ => "downloads_not_found",
+    })?;
+    // Saved as the start will grant it, through any link; still a path
+    // qBittorrent's save path takes.
+    let real = real
+        .to_str()
+        .filter(|r| HostPath::parse(r).is_ok())
+        .ok_or("bad_downloads")?;
+    Ok(Some(real.to_owned()))
+}
+
+/// Saves `folder` as `id`'s downloads folder (`None` clears it), and
+/// returns what was there. Blocking.
+pub(crate) fn save_downloads(
+    store: &Mutex<Store>,
+    id: &CompanionId,
+    folder: Option<&str>,
+) -> Result<Option<String>, ()> {
+    let key = guided::downloads_key(id);
+    let mut s = store.lock().map_err(|_| ())?;
+    let before = s.setting_text(&key).map_err(|_| ())?;
+    match folder {
+        Some(f) => s.update_settings_text(&[(&key, f)], &[]),
+        None => s.update_settings_text(&[], &[&key]),
+    }
+    .map_err(|_| ())?;
+    Ok(before)
+}
+
 /// A template asked for in a container without Lodestar's host data
 /// folder (CMP-03).
 pub const DATA_DIR_REQUIRED: &str = "data_dir_required";
@@ -1804,6 +1947,7 @@ impl CompanionsApi for Service {
         id: String,
         version: String,
         sha256: String,
+        downloads: Option<String>,
     ) -> lodestar_api::ops::BoxFuture<'_, Result<Companion, CompanionsError>> {
         Box::pin(async move {
             let e = self.entry(&id)?;
@@ -1834,6 +1978,17 @@ impl CompanionsApi for Service {
             if self.off(move |s| s.added(&e.id)).await? {
                 return Err(CompanionsError::Refused("already_added"));
             }
+            // Its downloads folder, saved before it's installed so its first
+            // start and configuration use it, and put back if the install
+            // fails (CMP-02).
+            let before = self
+                .off(
+                    move |s| match s.downloads_for(&e.id, downloads.as_deref())? {
+                        Some(folder) => s.save_downloads(&e.id, Some(&folder)).map(Some),
+                        None => Ok(None),
+                    },
+                )
+                .await?;
             let manager = self.manager.clone();
             #[cfg(test)]
             let park = self.park.clone();
@@ -1848,7 +2003,13 @@ impl CompanionsApi for Service {
             })
             .await
             .map_err(|_| CompanionsError::Internal("panicked"))?;
-            installed.map_err(refused)?;
+            if let Err(err) = installed {
+                if let Some(previous) = before {
+                    self.off(move |s| s.save_downloads(&e.id, previous.as_deref()))
+                        .await?;
+                }
+                return Err(refused(err));
+            }
             self.off(move |s| s.row(e)).await
         })
     }
@@ -1859,10 +2020,13 @@ impl CompanionsApi for Service {
     ) -> lodestar_api::ops::BoxFuture<'_, Result<RemovalPlan, CompanionsError>> {
         Box::pin(async move {
             let e = self.entry(&id)?;
-            let r = self
-                .off(move |s| s.manager.removal(&e.id).map_err(refused))
+            let (r, kept) = self
+                .off(move |s| {
+                    let r = s.manager.removal(&e.id).map_err(refused)?;
+                    Ok((r, downloads_row(&s.rows.0, &e.id)))
+                })
                 .await?;
-            Ok(plan(e, &r.rows, false))
+            Ok(plan(e, &r.rows, false, kept.as_deref()))
         })
     }
 
@@ -1872,8 +2036,12 @@ impl CompanionsApi for Service {
     ) -> lodestar_api::ops::BoxFuture<'_, Result<RemovalPlan, CompanionsError>> {
         Box::pin(async move {
             let e = self.entry(&id)?;
+            // Read first: the removal clears the row (the folder stays).
+            let kept = self
+                .off(move |s| Ok(downloads_row(&s.rows.0, &e.id)))
+                .await?;
             let r = self.manager.remove(&e.id).await.map_err(refused)?;
-            Ok(plan(e, &r.rows, true))
+            Ok(plan(e, &r.rows, true, kept.as_deref()))
         })
     }
 
@@ -2112,7 +2280,7 @@ impl CompanionsApi for Service {
 
 /// What a removal deletes: the folder, relative to the data folder, and
 /// each credential row.
-fn plan(e: &Entry, rows: &[String], removed: bool) -> RemovalPlan {
+fn plan(e: &Entry, rows: &[String], removed: bool, kept: Option<&Path>) -> RemovalPlan {
     let mut deletes = vec![RemovalItem {
         kind: RemovalItemKind::Folder,
         name: format!("companions/{}", e.id),
@@ -2120,6 +2288,12 @@ fn plan(e: &Entry, rows: &[String], removed: bool) -> RemovalPlan {
     deletes.extend(rows.iter().map(|r| RemovalItem {
         kind: RemovalItemKind::Setting,
         name: r.clone(),
+    }));
+    // Its downloads folder lies outside the companion's folder (CMP-02):
+    // named so you know it stays.
+    deletes.extend(kept.map(|k| RemovalItem {
+        kind: RemovalItemKind::Kept,
+        name: k.display().to_string(),
     }));
     RemovalPlan {
         deletes,
@@ -3120,7 +3294,7 @@ mod tests {
             Err(CompanionsError::Refused("awaiting_pin"))
         );
         let got = s
-            .install("qbittorrent".into(), "5.1.2".into(), "ab".repeat(32))
+            .install("qbittorrent".into(), "5.1.2".into(), "ab".repeat(32), None)
             .await;
         assert_eq!(got, Err(CompanionsError::Refused("awaiting_pin")));
         assert!(!dir.path().join("companions/qbittorrent").exists());
@@ -3129,12 +3303,13 @@ mod tests {
             ("not a version!", "ab".repeat(32)),
         ] {
             assert_eq!(
-                s.install("qbittorrent".into(), v.into(), sha).await,
+                s.install("qbittorrent".into(), v.into(), sha, None).await,
                 Err(CompanionsError::Mismatch)
             );
         }
         assert_eq!(
-            s.install("nope".into(), "1".into(), "ab".repeat(32)).await,
+            s.install("nope".into(), "1".into(), "ab".repeat(32), None)
+                .await,
             Err(CompanionsError::Unknown)
         );
     }
@@ -3473,6 +3648,7 @@ mod tests {
             e,
             &["companions.qbittorrent.secret.webui_password".into()],
             false,
+            None,
         );
         assert_eq!(
             p.deletes,
@@ -4178,7 +4354,7 @@ mod tests {
     async fn an_added_companion_is_not_installed_over() {
         let dir = tempfile::tempdir().unwrap();
         let s = service(dir.path(), pinned(), NATIVE, Arc::new(Unwired));
-        let install = || s.install("qbittorrent".into(), "5.1.2".into(), "ab".repeat(32));
+        let install = || s.install("qbittorrent".into(), "5.1.2".into(), "ab".repeat(32), None);
         assert_eq!(
             install().await,
             Err(CompanionsError::Refused("awaiting_pin"))
@@ -4902,6 +5078,105 @@ mod tests {
                     .any(|t| t.as_str() == "/srv/lodestar-companions")
             );
         }
+    }
+
+    /// CMP-02: a native qBittorrent's first install takes a downloads
+    /// folder, checked as every start checks it: an existing folder outside
+    /// Lodestar's data folder and its own folder, which a removal deletes.
+    /// An update keeps the saved one; a companion that downloads nothing
+    /// takes none; one that can't be installed here is asked for none.
+    #[test]
+    fn a_first_native_qbittorrent_install_takes_a_downloads_folder() {
+        let (_t, dir) = plain_tmp();
+        let s = native_in(&dir);
+        let (qbt, prowlarr) = (
+            CompanionId::parse("qbittorrent").unwrap(),
+            CompanionId::parse("prowlarr").unwrap(),
+        );
+        let outside = dir.join("downloads");
+        let inside = s.data.join("companions/qbittorrent/downloads");
+        for d in [&outside, &inside, &s.data.join("library")] {
+            md(d).unwrap();
+        }
+        let check = |id: &CompanionId, given: Option<&Path>| {
+            s.downloads_check(id, given.map(|p| p.to_str().unwrap()), true)
+        };
+        let refused = |code| {
+            Err(CompanionsError::BadInput {
+                field: Some("downloads"),
+                code,
+            })
+        };
+        assert_eq!(check(&qbt, None), refused("downloads_required"));
+        let real = std::fs::canonicalize(&outside).unwrap();
+        assert_eq!(
+            check(&qbt, Some(&outside)),
+            Ok(Some(real.to_str().unwrap().to_owned()))
+        );
+        assert_eq!(
+            check(&qbt, Some(&inside)),
+            refused("downloads_inside_companion")
+        );
+        assert_eq!(
+            check(&qbt, Some(&s.data.join("library"))),
+            refused("downloads_overlap_data")
+        );
+        assert_eq!(check(&qbt, Some(&dir)), refused("downloads_overlap_data"));
+        assert_eq!(
+            check(&qbt, Some(&dir.join("missing"))),
+            refused("downloads_not_found")
+        );
+        assert_eq!(
+            s.downloads_check(&qbt, Some("relative/dl"), true),
+            refused("bad_downloads")
+        );
+        assert_eq!(
+            check(&prowlarr, Some(&outside)),
+            refused("takes_no_downloads")
+        );
+        assert_eq!(check(&prowlarr, None), Ok(None));
+        // Not installable here: the manager refuses it for its own reason.
+        assert_eq!(s.downloads_check(&qbt, None, false), Ok(None));
+        // An update keeps the saved one.
+        s.save_downloads(&qbt, Some(real.to_str().unwrap()))
+            .unwrap();
+        assert_eq!(check(&qbt, None), Ok(None));
+    }
+
+    /// CMP-02: the saved folder reaches each start (its grant) and each
+    /// configuration (qBittorrent's save path); removing it names the
+    /// folder as kept, clears the row, and leaves the folder.
+    #[tokio::test]
+    async fn the_downloads_folder_reaches_each_start_and_survives_removal() {
+        let (_t, dir) = plain_tmp();
+        let s = service(&dir, pinned(), NATIVE, Arc::new(Unwired));
+        let qbt = CompanionId::parse("qbittorrent").unwrap();
+        let (_d, outside) = plain_tmp();
+        let folder = outside.to_str().unwrap();
+        s.save_downloads(&qbt, Some(folder)).unwrap();
+        let routes = CompanionRoutes::new(s.rows.0.clone());
+        assert_eq!(
+            routes.route(&qbt).await.unwrap().downloads,
+            Some(outside.clone())
+        );
+        let configured = configured_downloads(&s.rows.0, &qbt).unwrap();
+        assert_eq!(configured.save_path().as_str(), folder);
+        // Prowlarr saves nothing.
+        let prowlarr = CompanionId::parse("prowlarr").unwrap();
+        assert_eq!(routes.route(&prowlarr).await.unwrap().downloads, None);
+        installed(&s, &dir, "qbittorrent").await;
+        let plan = s.removal("qbittorrent".into()).await.unwrap();
+        assert!(
+            plan.deletes.contains(&RemovalItem {
+                kind: RemovalItemKind::Kept,
+                name: folder.to_owned(),
+            }),
+            "{plan:?}"
+        );
+        let done = s.remove("qbittorrent".into()).await.unwrap();
+        assert!(done.deletes.iter().any(|d| d.kind == RemovalItemKind::Kept));
+        assert_eq!(egress_row(&s.rows.0, &guided::downloads_key(&qbt)), None);
+        assert!(outside.is_dir());
     }
 
     /// CMP-03: removing a companion clears the folders its template

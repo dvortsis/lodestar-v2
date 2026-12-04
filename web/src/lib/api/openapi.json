@@ -1740,6 +1740,16 @@
               }
             }
           },
+          "400": {
+            "description": "The downloads folder (`field: downloads`, X-crfix-companions CMP-02): `downloads_required`, `bad_downloads`, `downloads_not_found`, `downloads_overlap_data`, `downloads_inside_companion` or `takes_no_downloads`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
           "403": {
             "description": "`cross_origin`.",
             "content": {
@@ -13990,6 +14000,13 @@
           "version"
         ],
         "properties": {
+          "downloads": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Where a native qBittorrent saves what it downloads: an existing\nfolder outside Lodestar's data folder, an absolute path on this\ncomputer (X-crfix-companions CMP-02). Required for its first\ninstall (`downloads_required`); an update keeps the saved one unless\nanother is given. A companion that downloads nothing refuses it\n(`takes_no_downloads`)."
+          },
           "sha256": {
             "type": "string"
           },
@@ -22365,12 +22382,13 @@
             "description": "What a removal deletes.",
             "enum": [
               "folder",
-              "setting"
+              "setting",
+              "kept"
             ]
           },
           "name": {
             "type": "string",
-            "description": "`companions/<id>` for the folder; the row key for a setting."
+            "description": "`companions/<id>` for the folder; the row key for a setting; the\nfull path for a kept folder."
           }
         }
       },

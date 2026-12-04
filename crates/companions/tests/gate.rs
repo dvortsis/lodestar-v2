@@ -716,6 +716,7 @@ async fn run_installed(
         route: route.clone(),
         proxy,
         interface: None,
+        downloads: None,
     };
     let mut env: Vec<(String, OsString)> = launch_env(&pre)
         .unwrap_or_else(|| panic!("the route has no launch form"))
@@ -1226,6 +1227,7 @@ fn a_companion_follows_its_route_and_no_other() {
         },
         proxy,
         interface: None,
+        downloads: None,
     };
     let names = |p: &Prelaunch| {
         launch_env(p).map(|e| {
@@ -1468,6 +1470,7 @@ async fn a_missing_or_unset_companion_needs_setup_and_is_not_started() {
                 },
                 proxy: None,
                 interface: None,
+                downloads: None,
             })),
             "route_not_expressible",
         ),

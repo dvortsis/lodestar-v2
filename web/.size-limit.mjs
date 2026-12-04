@@ -1662,7 +1662,10 @@ export default [
 	// 29.72 kB (+590 B): the template form's field for Lodestar's host data folder, its help and its
 	// refusal in en and zh, which name Unraid's and Compose's places for it (CMP-03). The route editor measured 5.57 kB (+270 B: following the VPN
 	// interface), inside its 6 KB.
-	entry('Settings companions parts (on demand)', settingsCompanionsPartsLazy, '29.75 KB'),
+	// X-crfix-companions part 2 (runner §2.26, lazily loaded): 29.75 → 31.25 KB, measured 31.11 kB
+	// (+1.39 kB): the install dialog's downloads folder (CMP-02), with the field and input it now
+	// imports, its help and six refusal sentences in en and zh, and the remove dialog's kept folder.
+	entry('Settings companions parts (on demand)', settingsCompanionsPartsLazy, '31.25 KB'),
 	entry('Settings companions route editor (on demand)', settingsCompanionsRouteLazy, '6 KB'),
 	entry('Settings companions icon and purpose (on demand)', settingsCompanionsModulesLazy, '1 KB'),
 	// WK-16: Workers' icon and purpose line, measured 687 B; limit = measured + ~8%.
@@ -1821,7 +1824,9 @@ export default [
 	// measured 45,010 B; limit = measured + ~1%.
 	entry('Workers drawer and dialogs (on demand)', workersLaterLazy, '45.46 KB'),
 	// X-cmp-egress-ui (runner, §2.26): 27 → 27.5 KB for the install dialog's "where it runs".
-	entry('Sources companion chip and setup (on demand)', sourcesCompanionLazy, '27.5 KB'),
+	// X-crfix-companions part 2 (runner §2.26): 27.5 → 28.75 KB, measured 28.69 kB (+1.28 kB): the
+	// same install dialog's downloads folder (CMP-02).
+	entry('Sources companion chip and setup (on demand)', sourcesCompanionLazy, '28.75 KB'),
 	// S-filters-2c: the flows' one door, `flows-door.ts`: the root's preload list (~0.5 KB), fetched
 	// before the flows on the first change from Filters, a result's menu, the drawer or /t, as Save
 	// search's loader is. Measured 0.53 KB; limit = measured + 10%.
@@ -2164,7 +2169,9 @@ export default [
 	// UX-start: 54.4 -> 55.488 KB, measured 55,446 B: the live counts (LiveCounts and the events client they
 	// read) load with the steps after "How it works".
 	// X-vpn-bind-ui (runner §2.26): 55.488 → 55.55 KB, measured 55,542 B: the shared SettingField's set note.
-	entry('Wizard steps (on demand)', wizardLazy, '55.55 KB'),
+	// X-crfix-companions part 2 (runner §2.26): 55.55 → 56.75 KB, measured 56.69 kB (+1.18 kB): the
+	// qBittorrent step's downloads folder (CMP-02), its sentences and the field it imports.
+	entry('Wizard steps (on demand)', wizardLazy, '56.75 KB'),
 	// S-blocklists: the wizard's blocklist step, measured separately so the limit above stays.
 	entry('Blocklist wizard step (on demand)', blocklistStepLazy, '8.3 KB')
 	// Placeholders for later slices. Fill `path` from the manifest when the chunk exists:

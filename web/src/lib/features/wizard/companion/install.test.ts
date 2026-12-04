@@ -164,6 +164,46 @@ describe('Install qBittorrent for me', () => {
 		expect(screen.queryByRole('button', { name: 'Confirm and install' })).toBeNull();
 	});
 
+	it('sends downloads only when one is typed, trimmed', async () => {
+		await open();
+		await fireEvent.click(await askButton());
+		await fireEvent.input(await screen.findByLabelText('Downloads folder'), {
+			target: { value: ' /srv/downloads ' }
+		});
+		await fireEvent.click(screen.getByRole('button', { name: 'Confirm and install' }));
+		await screen.findByText('qBittorrent is installed');
+		expect(installs()[0]!.body).toEqual({
+			version: '5.0.4',
+			sha256: OFFER.sha256,
+			downloads: '/srv/downloads'
+		});
+	});
+
+	it('a downloads refusal shows its sentence on the field and lets the user fix it and retry', async () => {
+		post = (body) =>
+			(body as { downloads?: string }).downloads === '/srv/ok'
+				? ok(row({ installed: '5.0.4' }))
+				: refuse(400, 'downloads_not_found');
+		await open();
+		await fireEvent.click(await askButton());
+		const field = await screen.findByLabelText('Downloads folder');
+		await fireEvent.input(field, { target: { value: '/nope' } });
+		await fireEvent.click(screen.getByRole('button', { name: 'Confirm and install' }));
+		const words = await screen.findByText(/That folder doesn't exist/);
+		expect(screen.getByLabelText('Downloads folder').getAttribute('aria-invalid')).toBe('true');
+		expect(screen.getByLabelText('Downloads folder').getAttribute('aria-describedby')).toContain(
+			words.closest('[id]')!.id
+		);
+		// The offer stays; the typed value is kept.
+		expect((screen.getByLabelText('Downloads folder') as HTMLInputElement).value).toBe('/nope');
+		await fireEvent.input(screen.getByLabelText('Downloads folder'), {
+			target: { value: '/srv/ok' }
+		});
+		await fireEvent.click(screen.getByRole('button', { name: 'Confirm and install' }));
+		await screen.findByText('qBittorrent is installed');
+		expect(installs()).toHaveLength(2);
+	});
+
 	it('shows progress while installing, with no cancel, (the banner announces it)', async () => {
 		let release!: () => void;
 		post = () =>

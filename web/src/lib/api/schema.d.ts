@@ -4327,6 +4327,15 @@ export interface components {
          *     echoed. Anything else is `409 confirmation_mismatch`.
          */
         CompanionInstallRequest: {
+            /**
+             * @description Where a native qBittorrent saves what it downloads: an existing
+             *     folder outside Lodestar's data folder, an absolute path on this
+             *     computer (X-crfix-companions CMP-02). Required for its first
+             *     install (`downloads_required`); an update keeps the saved one unless
+             *     another is given. A companion that downloads nothing refuses it
+             *     (`takes_no_downloads`).
+             */
+            downloads?: string | null;
             sha256: string;
             version: string;
         };
@@ -8493,8 +8502,11 @@ export interface components {
              * @description What a removal deletes.
              * @enum {string}
              */
-            kind: "folder" | "setting";
-            /** @description `companions/<id>` for the folder; the row key for a setting. */
+            kind: "folder" | "setting" | "kept";
+            /**
+             * @description `companions/<id>` for the folder; the row key for a setting; the
+             *     full path for a kept folder.
+             */
             name: string;
         };
         /**
@@ -13249,6 +13261,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Companion"];
+                };
+            };
+            /** @description The downloads folder (`field: downloads`, X-crfix-companions CMP-02): `downloads_required`, `bad_downloads`, `downloads_not_found`, `downloads_overlap_data`, `downloads_inside_companion` or `takes_no_downloads`. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
             /** @description `cross_origin`. */

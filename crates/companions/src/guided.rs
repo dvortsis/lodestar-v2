@@ -171,6 +171,14 @@ pub fn folders_key(id: &CompanionId) -> String {
     format!("{ROW_PREFIX}{id}.folders")
 }
 
+/// `companions.<id>.downloads`: where a companion Lodestar installed
+/// saves what it downloads, chosen at its install (X-crfix-companions
+/// CMP-02): an absolute path outside the data folder. Cleared with the
+/// companion's other rows on removal; the folder itself is kept.
+pub fn downloads_key(id: &CompanionId) -> String {
+    format!("{ROW_PREFIX}{id}.downloads")
+}
+
 /// The companion-files folders gluetun templates mount, one per line
 /// (CMP-03): Lodestar's own, shared by every gluetun template, so not any
 /// one companion's and never cleared with one.

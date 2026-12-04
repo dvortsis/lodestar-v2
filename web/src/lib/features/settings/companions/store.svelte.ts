@@ -87,12 +87,15 @@ export class CompanionsStore {
 	offer = (id: string): Promise<InstallOffer> =>
 		api.get('/companions/{id}/install', { path: { id } });
 
-	/** Installs what `offer` said, echoing its version and SHA-256 and nothing else. */
-	async install(offer: InstallOffer) {
+	/**
+	 * Installs what `offer` said, echoing its version and SHA-256, plus the downloads folder when
+	 * one was typed (`undefined` isn't sent: an update keeps the saved one).
+	 */
+	async install(offer: InstallOffer, downloads?: string) {
 		this.take(
 			await api.post('/companions/{id}/install', {
 				path: { id: offer.id },
-				body: { version: offer.version, sha256: offer.sha256 }
+				body: { version: offer.version, sha256: offer.sha256, downloads }
 			})
 		);
 	}

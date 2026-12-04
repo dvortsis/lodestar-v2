@@ -25,7 +25,8 @@
 	let offer = $state<InstallOffer | null>(null);
 	let busy = $state(false);
 	let error = $state('');
-	let dialogError = $state('');
+	/** The install's failure, worded by the install dialog. */
+	let dialogError = $state<unknown>();
 	/** The dialog was closed (Esc, Cancel) while its request was still running. */
 	let closedWhileBusy = false;
 	let timer: ReturnType<typeof setTimeout> | undefined;
@@ -40,21 +41,21 @@
 		onworking(false);
 	});
 
-	async function confirm() {
+	async function confirm(downloads?: string) {
 		if (!offer || busy) return;
 		busy = true;
 		onworking(true);
-		dialogError = '';
+		dialogError = undefined;
 		closedWhileBusy = false;
 		let installed = false;
 		try {
-			await store.install(offer);
+			await store.install(offer, downloads);
 			installed = true;
 		} catch (e) {
-			dialogError = failureWords(e);
+			dialogError = e;
 			// A closed dialog shows nothing: this says it instead, and stays until the next attempt.
 			if (closedWhileBusy) {
-				error = dialogError;
+				error = failureWords(e);
 				offer = null;
 			}
 		} finally {
@@ -76,7 +77,7 @@
 			{offer}
 			{busy}
 			error={dialogError}
-			onconfirm={() => void confirm()}
+			onconfirm={(downloads) => void confirm(downloads)}
 			onclose={() => {
 				closedWhileBusy = busy;
 				// An install that is running keeps this mounted: its answer (or refusal) still has to

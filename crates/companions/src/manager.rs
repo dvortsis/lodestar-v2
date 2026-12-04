@@ -859,7 +859,10 @@ impl Inner {
             rows: Field::ALL
                 .iter()
                 .map(|f| CredentialKey::new(id.clone(), *f).row_key())
-                .chain(std::iter::once(crate::guided::folders_key(id)))
+                .chain([
+                    crate::guided::folders_key(id),
+                    crate::guided::downloads_key(id),
+                ])
                 .collect(),
         })
     }
@@ -2265,12 +2268,17 @@ fn field_name(id: &CompanionId) -> &'static str {
 /// A companion's egress route in CMP-8b's closed form, if it has one.
 pub type ConfigRoute = dyn Fn(&CompanionId) -> Option<configure::Route> + Send + Sync;
 
+/// Where a companion saves downloads, as its configuration sets it
+/// (X-crfix-companions CMP-02); `None` leaves its own setting.
+pub type ConfigDownloads = dyn Fn(&CompanionId) -> Option<configure::Downloads> + Send + Sync;
+
 /// The real [`ApiConfigure`]: CMP-8b's adapter for the companion, through
 /// the guarded client. `route` is the companion's own egress route, as
 /// CMP-8b's closed type (CMP-5g supplies it from Q18's setting).
 pub struct Api {
     pub http: Arc<dyn GuardedHttp>,
     pub route: Arc<ConfigRoute>,
+    pub downloads: Arc<ConfigDownloads>,
 }
 
 impl ApiConfigure for Api {
@@ -2290,6 +2298,9 @@ impl ApiConfigure for Api {
                 .webui(configure::WebUiBind::Loopback);
             if let Some(r) = (self.route)(id) {
                 input = input.route(r);
+            }
+            if let Some(d) = (self.downloads)(id) {
+                input = input.downloads(d);
             }
             let plan = c.plan(&*self.http, target, &input).await?;
             c.apply(&*self.http, target, &input, &plan).await
@@ -2320,6 +2331,10 @@ pub struct Prelaunch {
     /// interface), written into the companion's own config before it
     /// starts.
     pub interface: Option<configure::InterfaceName>,
+    /// Where it saves downloads, chosen at its install (X-crfix-companions
+    /// CMP-02): granted to it, checked at every start. `None`: it saves
+    /// nothing, or none was chosen.
+    pub downloads: Option<PathBuf>,
 }
 
 /// Why a companion on an interface route wasn't started: its own config
@@ -2512,7 +2527,8 @@ pub struct Supervised {
     pub http: Arc<dyn GuardedHttp>,
     /// Each companion's route (Q18).
     pub routes: Arc<dyn Routes>,
-    /// Where qBittorrent saves, if set.
+    /// Where a companion saves when its start names no folder
+    /// ([`Prelaunch::downloads`]): tests only.
     pub downloads: Option<PathBuf>,
     /// The ports of the companions it runs, shared with the client that
     /// sends to them ([`crate::detect::CompanionHttp::with_bindings`]):
@@ -2670,7 +2686,7 @@ impl Run for Supervised {
             };
             let conf = Confinement {
                 install: l.install,
-                downloads: self.downloads.clone(),
+                downloads: pre.downloads.clone().or_else(|| self.downloads.clone()),
             };
             let (spec, _report) = self.sandbox.prepare(spec, &conf).map_err(|e| e.code())?;
             // What it's really launched with, as the sandbox passes it on.
