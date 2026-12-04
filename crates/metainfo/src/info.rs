@@ -334,7 +334,9 @@ impl Info {
             .ok()
             .flatten()
             .filter(|n| std::str::from_utf8(n).is_ok());
-        if name_utf8.unwrap_or(name_raw).len() > limits.max_name_bytes {
+        // Both forms: the legacy one is still read (as a single file's
+        // legacy path, and as encoding evidence) when the labelled one wins.
+        if name_raw.len().max(name_utf8.map_or(0, <[u8]>::len)) > limits.max_name_bytes {
             return Err(Error::LimitExceeded {
                 what: "name length",
                 limit: limits.max_name_bytes,
@@ -415,7 +417,7 @@ impl Info {
             }
         }
         let hint = opts.encoding_hint.filter(TextEncoding::is_name_encoding);
-        let detected = legacy_encoding(&unlabelled, &drafts, hint);
+        let detected = legacy_encoding(&unlabelled, &drafts, hint, limits.max_path_bytes);
         let name = match name_utf8 {
             Some(n) => Text {
                 raw: n.to_vec(),
@@ -508,13 +510,17 @@ fn legacy_encoding(
     unlabelled: &[&[u8]],
     drafts: &[Draft<'_>],
     hint: Option<TextEncoding>,
+    max_pair_bytes: usize,
 ) -> TextEncoding {
     if unlabelled.iter().all(|s| std::str::from_utf8(s).is_ok()) {
         return TextEncoding::UTF8;
     }
+    // A pair is decoded once per candidate encoding: only pairs whose
+    // legacy side fits a path's byte limit are compared.
     let pairs: Vec<(&[&[u8]], &RawPath<'_>)> = drafts
         .iter()
         .filter_map(|d| Some((&d.path[..], d.path_utf8.as_ref()?)))
+        .filter(|(raw, _)| raw.iter().map(|s| s.len()).sum::<usize>() <= max_pair_bytes)
         .filter(|(raw, _)| raw.iter().any(|s| std::str::from_utf8(s).is_err()))
         .take(MAX_ENCODING_PAIRS)
         .collect();
