@@ -60,6 +60,10 @@ struct QState {
     banned: bool,
     /// Every settings write is refused.
     refuse_writes: bool,
+    /// Its preferences, when not [`PREFS`].
+    prefs: Option<String>,
+    /// Every settings write it took, as sent.
+    writes: Vec<serde_json::Map<String, serde_json::Value>>,
 }
 
 type Qbit = Arc<Mutex<QState>>;
@@ -132,7 +136,9 @@ fn answer(
     }
     match (method, path) {
         ("GET", "/api/v2/app/version") => (200, None, "v5.0.3".into()),
-        ("GET", "/api/v2/app/preferences") => (200, None, PREFS.into()),
+        ("GET", "/api/v2/app/preferences") => {
+            (200, None, s.prefs.clone().unwrap_or_else(|| PREFS.into()))
+        }
         ("GET", "/api/v2/torrents/categories") => (200, None, "{}".into()),
         ("POST", "/api/v2/app/setPreferences") if s.refuse_writes => (400, None, String::new()),
         ("POST", "/api/v2/app/setPreferences") => {
@@ -142,6 +148,7 @@ fn answer(
             if let Some(p) = m.get("web_ui_password").and_then(|v| v.as_str()) {
                 s.password = p.to_owned();
             }
+            s.writes.push(m);
             (200, None, String::new())
         }
         _ => (404, None, "Not Found".into()),
@@ -206,6 +213,8 @@ async fn qbittorrent(password: &str) -> (SocketAddr, Qbit) {
         failed: 0,
         banned: false,
         refuse_writes: false,
+        prefs: None,
+        writes: Vec::new(),
     }));
     let s = state.clone();
     tokio::spawn(async move {
@@ -629,6 +638,34 @@ async fn the_guided_flow_hands_qbittorrent_over() {
     }
     assert!(texts(&f.store).unwrap().is_empty());
     assert!(f.added.borrow().is_empty());
+}
+
+/// X-vpn-companions (runner, 2026-12-04Z): Lodestar never changes the
+/// network binding of a companion it doesn't run. A qBittorrent you
+/// already bound to a VPN interface and address is confirmed as before,
+/// and nothing written to it touches its binding.
+#[tokio::test]
+async fn confirming_your_bound_qbittorrent_leaves_its_binding() {
+    let (addr, q) = qbittorrent(TEMPORARY).await;
+    q.lock().unwrap().prefs = Some(
+        r#"{"save_path":"/downloads/","web_ui_address":"*","current_network_interface":"wg0","current_interface_address":"10.2.0.2","bypass_local_auth":false}"#
+            .into(),
+    );
+    let f = fixture();
+    let g = &f.guided;
+    let id = || "qbittorrent".to_owned();
+    g.set_target(id(), url(addr)).await.unwrap();
+    g.paste(id(), TEMPORARY.into()).await.unwrap();
+    let plan = g.plan(id()).await.unwrap();
+    assert_eq!(plan, ["webui.password"]);
+    g.confirm(id(), plan).await.unwrap();
+    let writes = q.lock().unwrap().writes.clone();
+    assert!(!writes.is_empty(), "the password was written");
+    for w in &writes {
+        for k in ["current_network_interface", "current_interface_address"] {
+            assert!(!w.contains_key(k), "{k} written: {w:?}");
+        }
+    }
 }
 
 /// A confirmation that doesn't echo the plan is refused before qBittorrent

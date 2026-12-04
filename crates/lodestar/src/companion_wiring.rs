@@ -766,22 +766,15 @@ const GUIDED_USERNAME: &str = "admin";
 /// in with that; without, it's a companion you confirmed, signing in with
 /// the stored generated password: a retry after a failed apply or
 /// hand-over (#653's review, B1).
-/// With `route`, the companion is also bound to it (X-vpn-companions: the
-/// crawl interface, [`crate::companions::Service::follows_crawl`]).
 fn input_for<'a>(
     holding: &'a Holding,
     target: &Target,
     temporary: Option<Secret>,
-    route: Option<lodestar_companions::configure::Route>,
 ) -> Result<lodestar_companions::adapter::ConfigureInput<'a>, CompanionsError> {
     let username = lodestar_companions::config_files::Username::parse(GUIDED_USERNAME)
         .map_err(|_| CompanionsError::Internal("username"))?;
     let confirmation = lodestar_companions::configure::Confirmation::of(target.clone());
     let input = lodestar_companions::adapter::ConfigureInput::new(holding).username(username);
-    let input = match route {
-        Some(r) => input.route(r),
-        None => input,
-    };
     Ok(match temporary {
         Some(t) => input.guided(confirmation, t),
         None => input.confirmed(confirmation),
@@ -1201,12 +1194,7 @@ impl Guided {
         let configure = lodestar_companions::configure::configurator(&e.id)
             .ok_or(CompanionsError::Refused("handover_later"))?;
         let holding = Holding(Field::WebUiPassword, stored);
-        let input = input_for(
-            &holding,
-            target,
-            temporary,
-            self.service.follows_crawl(target),
-        )?;
+        let input = input_for(&holding, target, temporary)?;
         self.counted(
             configure
                 .plan(self.http.as_ref(), target, &input)
@@ -1236,8 +1224,7 @@ impl Guided {
             .ok_or(CompanionsError::Refused("handover_later"))?;
         {
             let holding = Holding(Field::WebUiPassword, stored.clone());
-            let route = self.service.follows_crawl(target);
-            let input = input_for(&holding, target, temporary.clone(), route)?;
+            let input = input_for(&holding, target, temporary.clone())?;
             // CMP-8b logs a failed step itself.
             configure
                 .apply(self.http.as_ref(), target, &input, plan)
@@ -1247,9 +1234,6 @@ impl Guided {
         let (service, sink, store) = (self.service.clone(), self.sink.clone(), self.store.clone());
         let (added, cat, rt) = (self.added.clone(), self.catalogue, self.runtime);
         let target = target.clone();
-        // Bound to the crawl interface at the hand-over too, as the apply
-        // just was.
-        let route = service.follows_crawl(&target);
         let tail = tokio::spawn(async move {
             let _one = one;
             // Under the guided lock, before its own hand-over: anything a
@@ -1263,7 +1247,7 @@ impl Guided {
                 .await
                 .map_err(|_| CompanionsError::Internal("panicked"))?;
             let holding = Holding(Field::WebUiPassword, stored);
-            let input = input_for(&holding, &target, temporary, route)?;
+            let input = input_for(&holding, &target, temporary)?;
             lodestar_companions::configure::hand_over(sink.as_ref(), &e.id, &target, &input)
                 .await
                 .map_err(|err| CompanionsError::Refused(adapter_code(err)))?;
@@ -1753,22 +1737,6 @@ mod tests {
         > {
             Box::pin(async { Err(lodestar_companions::adapter::AdapterError::Refused("test")) })
         }
-    }
-
-    /// X-vpn-companions: a guided or confirmed qBittorrent is configured
-    /// for the route it's given (the crawl interface), and left as it is
-    /// without one.
-    #[test]
-    fn a_guided_input_carries_the_crawl_interface() {
-        let holding = Holding(Field::WebUiPassword, Secret::new("x"));
-        let target = Target::Loopback(lodestar_companions::inputs::PortNumber::new(8080).unwrap());
-        let wg0 = lodestar_companions::configure::Route::Interface(
-            lodestar_companions::configure::InterfaceName::parse("wg0").unwrap(),
-        );
-        let bound = input_for(&holding, &target, None, Some(wg0.clone())).unwrap();
-        assert_eq!(bound.route, Some(wg0));
-        let left = input_for(&holding, &target, None, None).unwrap();
-        assert_eq!(left.route, None);
     }
 
     /// The gate leaves `Unknown` once the feed runs, and follows a

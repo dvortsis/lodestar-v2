@@ -327,7 +327,6 @@ async fn start_with(
     let rows = StoreRows(store.clone());
     let folder = data.clone();
     let wiring = Arc::new(Wiring::default());
-    let routes_interface = crawl_interface.clone().filter(|n| !n.is_empty());
     let routes = Arc::new(CompanionRoutes::new(store.clone()).following(crawl_interface));
     let (run, api) = (wiring.clone(), wiring.clone());
     let bindings = Arc::new(Bindings::new());
@@ -436,7 +435,6 @@ async fn start_with(
         live,
         changing: Arc::default(),
         routing: Arc::default(),
-        crawl_interface: routes_interface,
         #[cfg(test)]
         park: None,
     });
@@ -989,9 +987,6 @@ pub struct Service {
     /// restart and is refused `busy` before it saves, so the route a
     /// started restart reads is the one its answer reports.
     routing: Arc<tokio::sync::Mutex<()>>,
-    /// The crawl interface (X-vpn-companions), for a companion Lodestar
-    /// doesn't run: see [`Service::follows_crawl`].
-    crawl_interface: Option<String>,
     /// A test's pause inside a native install, once it holds the lock:
     /// says so on the first, waits for the second.
     #[cfg(test)]
@@ -1140,7 +1135,6 @@ impl Service {
             live: self.live.clone(),
             changing: self.changing.clone(),
             routing: self.routing.clone(),
-            crawl_interface: self.crawl_interface.clone(),
             #[cfg(test)]
             park: self.park.clone(),
         }
@@ -1364,27 +1358,6 @@ impl Service {
     /// The host's container detection, for detection's runtime.
     pub(crate) fn in_container(&self) -> bool {
         self.host.in_container
-    }
-
-    /// The route a qBittorrent Lodestar doesn't run is configured for
-    /// (X-vpn-companions, owner §1.7.2): the crawl interface, when one is
-    /// set and the companion is on this machine, so the name means the
-    /// same interface to it. Only on Linux, outside a container: there an
-    /// interface's name is what qBittorrent binds to. On Windows its
-    /// interface setting takes an adapter id, not the name the crawl
-    /// setting holds, and in a container the companion's own network
-    /// namespace has other interfaces; both are left to their own route.
-    pub(crate) fn follows_crawl(
-        &self,
-        target: &lodestar_companions::adapter::Target,
-    ) -> Option<configure::Route> {
-        let name = self.crawl_interface.as_deref()?;
-        let here = cfg!(target_os = "linux")
-            && !self.host.in_container
-            && matches!(target, lodestar_companions::adapter::Target::Loopback(_));
-        here.then(|| configure::InterfaceName::parse(name).ok())
-            .flatten()
-            .map(configure::Route::Interface)
     }
 
     /// The catalogue it serves.
@@ -2655,7 +2628,6 @@ pub(crate) fn test_service(
         live: Arc::new(Unwired),
         changing: Arc::default(),
         routing: Arc::default(),
-        crawl_interface: None,
         park: None,
     })
 }
@@ -2911,7 +2883,6 @@ mod tests {
             live,
             changing: Arc::default(),
             routing: Arc::default(),
-            crawl_interface: None,
             park: None,
         }
     }
@@ -3653,33 +3624,6 @@ mod tests {
         let pre = routes.route(&qbt).await.unwrap();
         assert_eq!(pre.route.kind, RouteKind::Direct);
         assert_eq!(pre.interface, None);
-    }
-
-    /// A qBittorrent Lodestar doesn't run is bound to the crawl interface
-    /// only where the name means the same interface to it: on this Linux
-    /// machine, outside a container, at a loopback address.
-    #[test]
-    fn a_companion_you_run_follows_only_on_this_machine() {
-        use lodestar_companions::adapter::Target;
-        use lodestar_companions::inputs::{ContainerName, PortNumber};
-        let cat = lodestar_companions::builtin().unwrap();
-        let dir = tempfile::tempdir().unwrap();
-        let local = Target::Loopback(PortNumber::new(8080).unwrap());
-        let mut s = service(dir.path(), cat, NATIVE, Arc::new(Unwired));
-        assert_eq!(s.follows_crawl(&local), None, "no interface set");
-        s.crawl_interface = Some("wg0".into());
-        let wg0 = configure::Route::Interface(configure::InterfaceName::parse("wg0").unwrap());
-        let expected = cfg!(target_os = "linux").then_some(wg0);
-        assert_eq!(s.follows_crawl(&local), expected);
-        let other = Target::Container(
-            ContainerName::parse("qbittorrent").unwrap(),
-            PortNumber::new(8080).unwrap(),
-        );
-        assert_eq!(s.follows_crawl(&other), None);
-        let dir = tempfile::tempdir().unwrap();
-        let mut c = service(dir.path(), cat, CONTAINER, Arc::new(Unwired));
-        c.crawl_interface = Some("wg0".into());
-        assert_eq!(c.follows_crawl(&local), None);
     }
 
     /// Each start's route follows the saved setting: its kind, its live
