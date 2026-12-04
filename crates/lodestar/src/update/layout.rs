@@ -861,6 +861,92 @@ impl Pin {
         }
     }
 
+    /// Renames the folder `from` in this folder to `to`, also in this
+    /// folder; `NotFound` when `from` isn't there. On Windows it's opened
+    /// beneath the pin's handle, as itself, with `DELETE` access, and
+    /// renamed by that handle, the open and the rename each retried as
+    /// [`rename_retrying`] is: no path is resolved, and a link or junction
+    /// under `from` is refused rather than renamed or followed. On Unix
+    /// it's a rename by name, refused for anything but a real folder (a
+    /// link is never renamed in its place). Either way, anything but a
+    /// folder of its own under `from` is refused with
+    /// [`io::ErrorKind::InvalidData`] ([`not_a_folder`]). `to` is refused
+    /// with `AlreadyExists` when it's there before the rename; the rename
+    /// itself would replace an entry that appears in between (Windows'
+    /// rename by handle replaces), which can only be one written there in
+    /// that moment by whoever can already write this folder.
+    pub fn rename_dir(&self, from: &str, to: &str) -> io::Result<()> {
+        #[cfg(windows)]
+        {
+            lodestar_winfs::check_name(to)?;
+            if self.exists(to) {
+                return Err(io::Error::new(
+                    io::ErrorKind::AlreadyExists,
+                    format!("{} already exists", self.path.join(to).display()),
+                ));
+            }
+            let shown = self.path.join(from);
+            // Each is retried as `rename_retrying` is: `retry` tells a
+            // sharing conflict or a denied access by its OS code, so the
+            // open's error is worded only once it's final.
+            let mut opened = None;
+            retry(win::sharing_conflict, || {
+                opened = Some(lodestar_winfs::open_deletable(
+                    &self.file,
+                    from,
+                    &lodestar_winfs::Beneath::dir(),
+                )?);
+                Ok(())
+            })
+            .map_err(|e| match e.kind() {
+                io::ErrorKind::NotFound => e,
+                // The open refuses a reparse point (`Links::Refuse`) with
+                // `InvalidData`, and a file with `ERROR_DIRECTORY` (267).
+                _ if matches!(
+                    e.kind(),
+                    io::ErrorKind::InvalidData | io::ErrorKind::NotADirectory
+                ) || e.raw_os_error() == Some(267) =>
+                {
+                    io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        format!(
+                            "{} isn't a folder of its own (a link or junction isn't accepted): {e}",
+                            shown.display()
+                        ),
+                    )
+                }
+                kind => io::Error::new(kind, format!("{} can't be opened: {e}", shown.display())),
+            })?;
+            let dir = opened.ok_or_else(|| io::Error::other("no folder opened"))?;
+            retry(win::sharing_conflict, || {
+                lodestar_winfs::rename(&dir, &self.file, to)
+            })
+        }
+        #[cfg(unix)]
+        {
+            let (from_path, to_path) = (self.path.join(from), self.path.join(to));
+            let meta = fs::symlink_metadata(&from_path)?;
+            if !meta.is_dir() {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!(
+                        "{} isn't a folder of its own (a link isn't accepted)",
+                        from_path.display()
+                    ),
+                ));
+            }
+            if fs::symlink_metadata(&to_path).is_ok() {
+                return Err(io::Error::new(
+                    io::ErrorKind::AlreadyExists,
+                    format!("{} already exists", to_path.display()),
+                ));
+            }
+            fs::rename(&from_path, &to_path)?;
+            sync_dir(&self.path);
+            Ok(())
+        }
+    }
+
     /// Removes the file `name` from this folder; `NotFound` when it's
     /// already gone. On Windows by its handle, beneath the pin's: a link
     /// is removed itself.
@@ -936,6 +1022,29 @@ pub fn pin_dir(path: &Path) -> io::Result<Pin> {
             file: File::from(fd),
         })
     }
+}
+
+/// The search index root's name beside the store (`<data>/index`).
+pub const INDEX: &str = "index";
+
+/// The name a rollback that restored the store gives the index root
+/// `root_name` when it moves it aside: `<root>.before-rollback-<YYYYMMDD>-
+/// <HHMMSS>` (UTC), as `lodestar rollback` names it. `lodestar_search`
+/// deletes a folder of that name at the next index open, and the index is
+/// rebuilt from the restored store (UPDATE-03).
+pub fn index_aside(root_name: &str, secs: u64) -> String {
+    let secs = i64::try_from(secs).unwrap_or(i64::MAX);
+    format!(
+        "{root_name}.before-rollback-{}",
+        crate::cli::util::file_stamp(secs)
+    )
+}
+
+/// Whether [`Pin::rename_dir`] refused its `from` for not being a folder
+/// of its own (a link, a junction, a file): a fault in the data folder no
+/// retry mends, unlike a sharing violation or a denied access.
+pub fn not_a_folder(e: &io::Error) -> bool {
+    e.kind() == io::ErrorKind::InvalidData
 }
 
 /// Renames `from` to `to`. On Windows a rename refused with a sharing
@@ -1067,6 +1176,49 @@ pub(crate) mod win {
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
+
+    /// `Pin::rename_dir` renames a real folder beside itself, says
+    /// `NotFound` when it's gone, never replaces an existing name, and
+    /// refuses a link in the folder's place without touching its target.
+    #[test]
+    fn a_pinned_folder_is_renamed_and_a_link_refused() {
+        let data = tempfile::tempdir().unwrap();
+        fs::create_dir_all(data.path().join("index").join("v1-t1")).unwrap();
+        let pin = pin_dir(data.path()).unwrap();
+        pin.rename_dir("index", "index.aside").unwrap();
+        assert!(!data.path().join("index").exists());
+        assert!(data.path().join("index.aside").join("v1-t1").is_dir());
+        let e = pin.rename_dir("index", "index.aside2").unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::NotFound);
+
+        fs::create_dir(data.path().join("index")).unwrap();
+        let e = pin.rename_dir("index", "index.aside").unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::AlreadyExists);
+        assert!(data.path().join("index").is_dir(), "nothing moved");
+        fs::remove_dir(data.path().join("index")).unwrap();
+
+        let elsewhere = tempfile::tempdir().unwrap();
+        std::os::unix::fs::symlink(elsewhere.path(), data.path().join("index")).unwrap();
+        let e = pin.rename_dir("index", "index.linked").unwrap_err();
+        assert!(not_a_folder(&e), "{e}");
+        assert!(!data.path().join("index.linked").exists());
+        assert!(elsewhere.path().is_dir());
+        fs::remove_file(data.path().join("index")).unwrap();
+
+        fs::write(data.path().join("index"), b"x").unwrap();
+        let e = pin.rename_dir("index", "index.file").unwrap_err();
+        assert!(not_a_folder(&e), "{e}");
+        assert!(!data.path().join("index.file").exists());
+    }
+
+    #[test]
+    fn the_index_aside_name_is_the_one_the_search_crate_purges() {
+        // 2026-11-12 10:10:10 UTC, as `lodestar rollback` would stamp it.
+        assert_eq!(
+            index_aside("index", 1_794_478_210),
+            "index.before-rollback-20261112-101010"
+        );
+    }
 
     #[test]
     fn creates_a_private_folder_and_refuses_a_symlink() {
@@ -1240,6 +1392,41 @@ mod windows_tests {
             "mklink /J failed: {}",
             String::from_utf8_lossy(&out.stderr)
         );
+    }
+
+    /// `Pin::rename_dir` renames a real folder by its handle, and refuses
+    /// a junction in its place: the junction stays, and nothing beneath
+    /// its target moves.
+    #[test]
+    fn a_pinned_folder_is_renamed_and_a_junction_refused() {
+        let data = tempfile::tempdir().unwrap();
+        fs::create_dir_all(data.path().join("index").join("v1-t1")).unwrap();
+        let pin = pin_dir(data.path()).unwrap();
+        pin.rename_dir("index", "index.aside").unwrap();
+        assert!(data.path().join("index.aside").join("v1-t1").is_dir());
+        let e = pin.rename_dir("index", "index.aside2").unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::NotFound);
+
+        fs::create_dir(data.path().join("index")).unwrap();
+        let e = pin.rename_dir("index", "index.aside").unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::AlreadyExists);
+        fs::remove_dir(data.path().join("index")).unwrap();
+
+        let elsewhere = tempfile::tempdir().unwrap();
+        fs::create_dir(elsewhere.path().join("v9-t9")).unwrap();
+        junction(&data.path().join("index"), elsewhere.path());
+        let e = pin.rename_dir("index", "index.linked").unwrap_err();
+        assert!(not_a_folder(&e), "{e}");
+        assert!(!data.path().join("index.linked").exists());
+        assert!(fs::symlink_metadata(data.path().join("index")).is_ok());
+        assert!(elsewhere.path().join("v9-t9").is_dir());
+        fs::remove_dir(data.path().join("index")).unwrap();
+
+        // A file isn't a folder of its own either.
+        fs::write(data.path().join("index"), b"x").unwrap();
+        let e = pin.rename_dir("index", "index.file").unwrap_err();
+        assert!(not_a_folder(&e), "{e}");
+        assert!(!data.path().join("index.file").exists());
     }
 
     #[test]

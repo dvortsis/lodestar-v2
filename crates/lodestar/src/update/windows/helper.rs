@@ -4954,7 +4954,11 @@ mod tests {
         let staging = env.ctx.staging.dir.display().to_string();
         let why = r"restoring C:\Users\alice\AppData\x: access denied";
         for done in [0, 1, 3, 5] {
-            for cause in [rollback::Cause::Step, rollback::Cause::Journal] {
+            for cause in [
+                rollback::Cause::Step,
+                rollback::Cause::Journal,
+                rollback::Cause::Index,
+            ] {
                 let text = rollback::recovery_event(&j, done, cause);
                 assert!(text.contains("0.7.0") && text.contains("0.6.0"), "{text}");
                 assert!(!text.contains(&data) && !text.contains(&staging), "{text}");

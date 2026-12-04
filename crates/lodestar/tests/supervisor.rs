@@ -778,6 +778,36 @@ fn stops_and_restarts_in_probation_use_no_attempt() {
     assert_eq!(r.stop(), 0);
 }
 
+/// A probation attempt that can't be recorded starts nothing: the
+/// supervisor says why and exits, so a `pending` it can't write never
+/// leaves probation running with no count (UPDATE-04). Once it can be
+/// written, the next start charges the attempt.
+#[test]
+fn an_attempt_that_cant_be_recorded_starts_nothing() {
+    let env = Env::new();
+    env.stage(NEW, None, now() + 86_400);
+    env.activate(NEW, true);
+    // A folder at the name `pending`'s atomic write creates first.
+    std::fs::create_dir(env.bin(".pending.tmp")).unwrap();
+    let (code, log) = env.run_to_exit(&env.overrides(json!({"probation_ms": 60_000})), LONG);
+    assert_ne!(code, 0, "{log}");
+    assert!(
+        log.contains("Nothing will start until it can be written"),
+        "{log}"
+    );
+    assert!(!env.healthy());
+    assert_eq!(attempts(&env), 0, "nothing recorded");
+    assert!(!env.bin("rollback.json").exists(), "no rollback began");
+
+    // A child that stays in probation, so the charged attempt can be seen.
+    std::fs::remove_dir(env.bin(".pending.tmp")).unwrap();
+    let mut r = env.start(
+        &env.overrides(json!({"fault": format!("child:hang@{NEW}"), "probation_ms": 60_000})),
+    );
+    r.wait_until("no attempt charged", LONG, || attempts(&env) == 1);
+    assert_eq!(r.stop(), 128 + 15);
+}
+
 /// A migration that stops beating fails; so does one past the cap; one
 /// longer than the probation deadline that keeps beating passes.
 #[test]
