@@ -559,7 +559,9 @@ const eventNamesLimits = {
 	// runner §2.26, X-sec-S8-29-31: measured 2303 B with the file-list event, + 10%, rounded up to 64 B.
 	search: '2560 B',
 	// runner §2.26, UP-1: measured 704 B, the watch labels.
-	sources: '768 B',
+	// runner §2.26, X-filter03-leftovers-3: measured 926 B with the two watch-folder events, + 300 B,
+	// rounded up to 64 B.
+	sources: '1280 B',
 	// runner §2.26, X-worker-service-log: measured 5785 B with the 18 worker progress events, + 10%.
 	workers: '6370 B',
 	api: '650 B',
