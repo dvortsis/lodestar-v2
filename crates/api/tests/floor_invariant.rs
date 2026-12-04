@@ -16,6 +16,12 @@
 //! reads for every page, feed and export, and the search index), none
 //! under that list's hashes is ever served, and once the waiting ones are
 //! judged none is stored under them.
+//!
+//! X-filter03-fix-c's, over the same steps and a hybrid's row that carries
+//! one of its forms only: once a dict verified here has paired the two
+//! forms, a hold on either covers both, so no torrent stored or indexed
+//! under one form carries the other's floor hash, and once judged none is
+//! stored under the dropping list through its partner.
 
 use std::path::{Path, PathBuf};
 
@@ -129,6 +135,9 @@ enum Step {
     /// Torrent `k` is stored behind the floor's back meanwhile, then this
     /// build starts.
     Downgrade(u8),
+    /// Torrent `k`'s row, if stored, carries one of its forms only, then
+    /// this build starts.
+    Half(u8, bool),
 }
 
 fn step() -> impl Strategy<Value = Step> {
@@ -145,6 +154,8 @@ fn step() -> impl Strategy<Value = Step> {
         1 => Just(Step::Restore),
         1 => Just(Step::Crash),
         1 => (0..N).prop_map(Step::Downgrade),
+        // Only hybrids have two forms.
+        2 => (0..N / 2, any::<bool>()).prop_map(|(i, f)| Step::Half(2 * i + 1, f)),
     ]
 }
 
@@ -447,6 +458,23 @@ impl World {
                 self.reopen();
                 self.start();
             }
+            Step::Half(k, v2) => {
+                self.judged.clear();
+                self.judged_epoch = None;
+                let hs = hashes(k);
+                let keep = World::form(k, v2);
+                self.store()
+                    .connection()
+                    .execute(
+                        "UPDATE OR IGNORE torrents SET info_hash = ?3, info_hash_v2 = NULL
+                         WHERE info_hash = ?1 OR substr(info_hash_v2, 1, 20) = ?2",
+                        [&hs[0][..], &hs[hs.len() - 1][..], &keep[..]],
+                    )
+                    .unwrap();
+                self.store = None;
+                self.reopen();
+                self.start();
+            }
         }
         self.writer
             .catch_up(self.store.as_mut().unwrap(), 10_000)
@@ -557,6 +585,47 @@ impl World {
                 !(floored && (stored || indexed)),
                 "torrent {k} under a floor hash: stored {stored}, indexed {indexed}"
             );
+            // Each form on its own: a row under one form only is held by
+            // what holds the other once the two are paired.
+            let paired = hs.len() == 2
+                && self
+                    .store()
+                    .connection()
+                    .query_row(
+                        "SELECT EXISTS (SELECT 1 FROM swarm_pairs WHERE v1 = ?1 AND v2 = ?2)",
+                        [&hs[0][..], &hs[1][..]],
+                        |r| r.get::<_, bool>(0),
+                    )
+                    .unwrap();
+            for f in &hs {
+                let Some(id) = self.store().find(&lodestar_metainfo::InfoHash(*f)).unwrap() else {
+                    continue;
+                };
+                let row = self.store().torrent_any(id).unwrap().unwrap();
+                let mut own = vec![row.info_hash.0];
+                own.extend(row.info_hash_v2.map(|h| h.truncated().0));
+                let covers: Vec<[u8; 20]> = if paired { hs.clone() } else { own };
+                let indexed = self
+                    .index
+                    .find_hash(&lodestar_metainfo::InfoHash(row.info_hash.0))
+                    .unwrap()
+                    .is_some();
+                let served = self.store().torrent(id).unwrap().is_some() || latest.contains(&id);
+                prop_assert!(
+                    !covers.iter().any(|h| floor.contains(h)),
+                    "torrent {k}'s row under one form is held by the other's floor hash"
+                );
+                let on_list = covers.iter().any(|h| listed.contains(h));
+                prop_assert!(
+                    !(on_list && (served || indexed)),
+                    "torrent {k}'s row under the dropping list through its pair: \
+                     served {served}, indexed {indexed}"
+                );
+                prop_assert!(
+                    !(settled && current && on_list),
+                    "torrent {k}'s row still stored under the dropping list through its pair"
+                );
+            }
             let s = sig(k);
             if settled && s.specific && sigs.contains(&s.sig) {
                 prop_assert!(
@@ -584,6 +653,38 @@ proptest! {
             w.writer.commit().unwrap();
             w.index.refresh().unwrap();
             w.check(true)?;
+        }
+    }
+}
+
+/// The pairing case on its own, for each way the floor grows and each
+/// form: a hybrid fetched and verified here, its row then carrying one
+/// form only, and the floor or the dropping list gaining the other form.
+#[test]
+fn a_row_under_one_form_follows_a_hold_on_the_other() {
+    for v2 in [false, true] {
+        for grow in 0..4 {
+            let mut w = World::new();
+            let held = World::form(1, !v2);
+            let steps = [
+                Step::Judge(1),
+                Step::Write,
+                Step::Half(1, v2),
+                match grow {
+                    0 => Step::File(1, !v2),
+                    1 => Step::List(1, !v2),
+                    2 => Step::Report(1, !v2),
+                    _ => Step::Plain(1, !v2, true),
+                },
+            ];
+            for s in &steps {
+                w.apply(s);
+                w.check(false).unwrap();
+            }
+            w.settle();
+            w.check(true).unwrap();
+            let left = w.store().find(&lodestar_metainfo::InfoHash(held)).unwrap();
+            assert!(left.is_none(), "{v2} {grow}: nothing under the held form");
         }
     }
 }

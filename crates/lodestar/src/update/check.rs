@@ -6,7 +6,9 @@
 //!   `no_release_source`. The rolling `update-manifest` release is a
 //!   contract with E-M6's `release.yml`.
 //! - **How:** `GuardedClient` with the notification policy (public
-//!   addresses only). Each hop goes through `send`; redirects (301, 302,
+//!   addresses only), through the update route ([`super::route`]): the
+//!   crawl interface when one is set, and nothing goes out while it's
+//!   down. Each hop goes through `send`; redirects (301, 302,
 //!   303, 307, 308) are followed here, at most 5, `https` only, to
 //!   [`DOWNLOAD_HOSTS`] only: GitHub's release downloads answer 302,
 //!   which `send_following` doesn't follow. Bodies are read through
@@ -22,9 +24,13 @@ use std::future::Future;
 use std::pin::Pin;
 use std::time::Duration;
 
-use lodestar_integrations::net::{GuardedClient, NetError, NetPolicy, read_limited};
+use lodestar_integrations::net::{NetError, read_limited};
+use lodestar_log::log_event;
 use lodestar_update::doc::{DOWNLOAD_HOSTS, MAX_ENVELOPE};
 use reqwest::Url;
+
+use super::log_events::UPDATE_CHECK_FAILED;
+use super::route::UpdateRoute;
 
 /// The one user agent the updater sends.
 pub const USER_AGENT: &str = "Lodestar-Updater";
@@ -54,6 +60,9 @@ pub enum CheckError {
     Network,
     /// The address is one the policy refuses.
     Blocked,
+    /// The configured route ([`super::route`]) can't be used now, so the
+    /// request didn't go out. Shown as `network`.
+    RouteDown,
     /// Any other status.
     Status(u16),
 }
@@ -65,7 +74,7 @@ impl CheckError {
             CheckError::Redirect => "redirect_refused",
             CheckError::TooLarge => "too_large",
             CheckError::Timeout => "timeout",
-            CheckError::Network => "network",
+            CheckError::Network | CheckError::RouteDown => "network",
             CheckError::Blocked => "blocked",
             CheckError::Status(_) => "http_status",
         }
@@ -173,16 +182,21 @@ async fn hops(f: &dyn Fetch, url: Url) -> Result<Option<Vec<u8>>, CheckError> {
     Err(CheckError::Redirect)
 }
 
-/// The real source: `GuardedClient`, public addresses only.
+/// The real source: `GuardedClient`, public addresses only, a client per
+/// request through the update route ([`UpdateRoute`]), read then.
 pub struct Guarded {
-    client: GuardedClient,
+    route: UpdateRoute,
 }
 
 impl Guarded {
-    pub fn new() -> Result<Guarded, CheckError> {
-        let client = GuardedClient::new(NetPolicy::notification(false), Duration::from_secs(60))
-            .map_err(CheckError::from)?;
-        Ok(Guarded { client })
+    pub fn new(route: UpdateRoute) -> Guarded {
+        Guarded { route }
+    }
+
+    /// The route its requests take (tests of the wiring).
+    #[cfg(test)]
+    pub fn route(&self) -> &UpdateRoute {
+        &self.route
     }
 }
 
@@ -202,7 +216,15 @@ impl Fetch for Guarded {
         url: &'a Url,
     ) -> Pin<Box<dyn Future<Output = Result<Hop, CheckError>> + Send + 'a>> {
         Box::pin(async move {
-            let resp = self.client.send(request(url)).await?;
+            let resp = self
+                .route
+                .send(OVERALL, request(url))
+                .await
+                .inspect_err(|e| {
+                    if *e == CheckError::RouteDown {
+                        log_event!(UPDATE_CHECK_FAILED, error = "route_down");
+                    }
+                })?;
             let status = resp.status().as_u16();
             let location = resp
                 .headers()
@@ -229,6 +251,19 @@ pub mod tests {
     use std::sync::Mutex;
 
     use super::*;
+
+    /// With the update route down, a check's request doesn't go out:
+    /// it's refused before any client exists, and reads as `network`.
+    #[tokio::test]
+    async fn a_down_route_refuses_the_check() {
+        let iface = lodestar_network_policy::iface::Interface::parse("wg0").unwrap();
+        let route =
+            UpdateRoute::interface(iface, |_| Err(lodestar_network_policy::iface::Down::Down));
+        let url = source("https://github.com/o/r", lodestar_update::Channel::Stable).unwrap();
+        let got = fetch(&Guarded::new(route), url).await;
+        assert_eq!(got, Err(CheckError::RouteDown));
+        assert_eq!(CheckError::RouteDown.code(), "network");
+    }
 
     /// An in-memory release source: URL → response; every request is
     /// recorded.

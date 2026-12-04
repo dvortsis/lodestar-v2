@@ -7,12 +7,20 @@ import type { components } from '$lib/api/schema';
 export type IndexState = components['schemas']['SearchIndexState'];
 type Rebuild = Omit<components['schemas']['IndexRebuild'], 'started_at'>;
 
-export type Banner = { kind: 'rebuild'; rebuild: Rebuild } | { kind: 'growing' } | null;
+type CatchUp = components['schemas']['IndexCatchUp'];
 
-/** A rebuild in progress (done and failed are over) beats the growing banner. */
+export type Banner =
+	| { kind: 'rebuild'; rebuild: Rebuild }
+	| { kind: 'loading'; catchUp: CatchUp }
+	| { kind: 'growing' }
+	| null;
+
+/** A rebuild in progress (done and failed are over) beats the index still loading
+ *  (X-index-ready-partial), which beats the growing banner. */
 export function bannerFor(state: IndexState | null, live: Rebuild | null | undefined): Banner {
 	const rebuild = live ?? state?.rebuild;
 	if (rebuild && rebuild.phase !== 'done' && rebuild.phase !== 'failed')
 		return { kind: 'rebuild', rebuild };
+	if (state?.catching_up) return { kind: 'loading', catchUp: state.catching_up };
 	return state?.growing ? { kind: 'growing' } : null;
 }

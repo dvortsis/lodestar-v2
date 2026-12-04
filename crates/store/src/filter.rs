@@ -407,16 +407,19 @@ impl Store {
         id: i64,
         bound: &FilesBound,
     ) -> Result<Option<crate::FileTree>> {
-        // Its size first, so a blob past the bound is never read.
-        let size: Option<i64> = self
+        // Its type and size first, so a blob past the bound is never read.
+        let size: Option<(bool, i64)> = self
             .conn
-            .prepare_cached("SELECT length(data) FROM torrent_files WHERE torrent_id = ?1")?
-            .query_row([id], |r| r.get(0))
+            .prepare_cached(
+                "SELECT typeof(data) = 'blob', length(data) FROM torrent_files
+                 WHERE torrent_id = ?1",
+            )?
+            .query_row([id], |r| Ok((r.get(0)?, r.get(1)?)))
             .optional()?;
-        let Some(size) = size else {
+        let Some((blob, size)) = size else {
             return Ok(None);
         };
-        if usize::try_from(size).map_or(true, |n| n > bound.raw_bytes) {
+        if !blob || usize::try_from(size).map_or(true, |n| n > bound.raw_bytes) {
             return Err(Error::Corrupt("file list over the bound"));
         }
         let (codec, dict_id, data): (i64, Option<i64>, Vec<u8>) = self
@@ -709,12 +712,23 @@ impl Store {
     /// Confirms a quarantined hash as abuse material (§20.5.2): it joins
     /// the floor as your confirmation, its quarantine row (and the sealed
     /// name) goes, and every stored torrent under it is deleted, all in
-    /// one transaction. Returns the deleted ids.
+    /// one transaction. Returns the deleted ids. The copy of its hold a
+    /// hash paired with it was given goes too, sealed name and all: the
+    /// floor entry holds the pair ([`crate::pairs`]).
     pub fn confirm_cs_hash(&mut self, hash: &[u8; 20], origin: u8, at: i64) -> Result<Vec<i64>> {
         let tx = crate::begin_write(&mut self.conn)?;
         add_cs(&tx, std::slice::from_ref(hash), origin, at)?;
+        let tomb = crate::pairs::rows_of(
+            &tx,
+            "tombstones",
+            hash,
+            &format!("NOT {}", worker_floor_sql("rule")),
+        )?;
+        let quar = crate::pairs::rows_of(&tx, "quarantine", hash, "true")?;
         tx.execute(&release_tombstone_sql(), [&hash[..]])?;
         tx.execute("DELETE FROM quarantine WHERE hash = ?1", [&hash[..]])?;
+        crate::pairs::release_copies(&tx, "tombstones", hash, &tomb)?;
+        crate::pairs::release_copies(&tx, "quarantine", hash, &quar)?;
         let deleted = crate::delete_stored_under(&tx, std::slice::from_ref(hash))?;
         tx.commit()?;
         self.scrub_wal();
@@ -828,8 +842,9 @@ impl Store {
     }
 
     /// [`tombstone_from_worker`](Self::tombstone_from_worker), only for
-    /// hashes the store has nothing under: no stored torrent, no item
-    /// awaiting verification and no import candidate. A row under a hold
+    /// hashes the store has nothing under, nor under a hash paired with
+    /// them: no stored torrent, no item awaiting verification and no
+    /// import candidate. A row under a hold
     /// is something the main node judges itself; a worker's report never
     /// removes one. The checks and the writes are one write transaction,
     /// so no commit lands between them, and a failure part way writes
@@ -865,8 +880,17 @@ impl Store {
                  ON CONFLICT (hash) DO NOTHING",
             )?;
             for h in hashes {
-                let awaiting: bool = pending.query_row([&h[..]], |r| r.get(0))?;
-                if awaiting || crate::find_any(&tx, std::iter::once(InfoHash(*h)))?.is_some() {
+                // The hash and those paired with it: a hold on the hash
+                // covers what's under them too ([`crate::pairs`]).
+                let mut under = false;
+                for p in crate::pairs::with_partners(&tx, std::slice::from_ref(h))? {
+                    let awaiting: bool = pending.query_row([&p[..]], |r| r.get(0))?;
+                    if awaiting || crate::find_any(&tx, std::iter::once(InfoHash(p)))?.is_some() {
+                        under = true;
+                        break;
+                    }
+                }
+                if under {
                     stored.push(*h);
                     continue;
                 }
@@ -963,10 +987,22 @@ impl Store {
     /// worker's floor report is never removed, so a hash with one stays
     /// held even when its quarantine row goes and this returns `true`
     /// ([`Store::held_among`] tells).
+    ///
+    /// The copy of the hold a hash paired with it was given
+    /// ([`crate::pairs`]) goes with it, in the same transaction.
     pub fn release(&mut self, hash: &[u8; 20]) -> Result<bool> {
         let tx = self.conn.transaction()?;
+        let tomb = crate::pairs::rows_of(
+            &tx,
+            "tombstones",
+            hash,
+            &format!("NOT {}", worker_floor_sql("rule")),
+        )?;
+        let quar = crate::pairs::rows_of(&tx, "quarantine", hash, "true")?;
         let n = tx.execute(&release_tombstone_sql(), [&hash[..]])?
             + tx.execute("DELETE FROM quarantine WHERE hash = ?1", [&hash[..]])?;
+        crate::pairs::release_copies(&tx, "tombstones", hash, &tomb)?;
+        crate::pairs::release_copies(&tx, "quarantine", hash, &quar)?;
         tx.commit()?;
         if n > 0 {
             self.scrub_wal();
@@ -982,8 +1018,9 @@ impl Store {
     pub fn delete_torrents(&mut self, hashes: &[[u8; 20]]) -> Result<Vec<i64>> {
         let tx = crate::begin_write(&mut self.conn)?;
         let mut ids = Vec::new();
-        // Every stored torrent under each hash, as either of its own.
-        for h in hashes {
+        // Every stored torrent under each hash or a hash paired with it,
+        // as either of its own.
+        for h in &crate::pairs::with_partners(&tx, hashes)? {
             for id in crate::all_by_hash(&tx, h)? {
                 if !ids.contains(&id) {
                     ids.push(id);
@@ -1143,15 +1180,10 @@ impl Store {
                         }
                     }
                     let mut free = Vec::with_capacity(deleted.len());
-                    {
-                        let mut held = tx.prepare_cached(
-                            "SELECT 1 FROM quarantine WHERE hash = ?1
-                             UNION ALL SELECT 1 FROM tombstones WHERE hash = ?1",
-                        )?;
-                        for h in &deleted {
-                            if !held.exists([&h[..]])? {
-                                free.push(*h);
-                            }
+                    for h in &deleted {
+                        // Free only once no hold covers it or its partner.
+                        if !crate::pairs::row_held(&tx, h)? {
+                            free.push(*h);
                         }
                     }
                     tx.commit()?;
@@ -1211,6 +1243,7 @@ impl Store {
         for chunk in hashes.chunks(crate::MARK_CHUNK) {
             let tx = self.conn.transaction()?;
             let mut free = Vec::new();
+            let mut seen = std::collections::HashSet::new();
             {
                 let mut del = [
                     tx.prepare_cached(
@@ -1220,19 +1253,30 @@ impl Store {
                         "DELETE FROM tombstones WHERE hash = ?1 AND rule IN (?2, ?3)",
                     )?,
                 ];
-                let mut held = tx.prepare_cached(
-                    "SELECT 1 FROM quarantine WHERE hash = ?1
-                     UNION ALL SELECT 1 FROM tombstones WHERE hash = ?1",
-                )?;
                 for h in chunk {
+                    // The rule's rows under `h`, whose copies under its
+                    // partners go with them.
+                    let mine = |table| -> Result<Vec<crate::pairs::RowKey>> {
+                        Ok(crate::pairs::rows_of(&tx, table, h, "true")?
+                            .into_iter()
+                            .filter(|(r, _)| r == rule || *r == adult)
+                            .collect())
+                    };
+                    let (quar, tomb) = (mine("quarantine")?, mine("tombstones")?);
                     let mut n = 0;
                     for d in &mut del {
                         n += d.execute(params![&h[..], rule, adult])?;
                     }
                     if n > 0 {
                         deleted_any = true;
-                        if !held.exists([&h[..]])? {
-                            free.push(*h);
+                        let mut gone = vec![*h];
+                        gone.extend(crate::pairs::release_copies(&tx, "quarantine", h, &quar)?);
+                        gone.extend(crate::pairs::release_copies(&tx, "tombstones", h, &tomb)?);
+                        for g in gone {
+                            if !seen.contains(&g) && !crate::pairs::row_held(&tx, &g)? {
+                                seen.insert(g);
+                                free.push(g);
+                            }
                         }
                     }
                 }
@@ -1298,8 +1342,17 @@ impl Store {
                 "DELETE FROM quarantine WHERE hash = ?1 AND NOT {}",
                 kept_hold_sql("rule")
             ))?;
+            let keep = format!("NOT {}", kept_hold_sql("rule"));
+            let not_worker = format!("NOT {}", worker_floor_sql("rule"));
             for h in hashes {
+                let rows = (
+                    crate::pairs::rows_of(&tx, "tombstones", h, &not_worker)?,
+                    crate::pairs::rows_of(&tx, "quarantine", h, &keep)?,
+                );
                 had.push(tomb.execute([&h[..]])? + quar.execute([&h[..]])? > 0);
+                // The copies its partners were given go with it.
+                crate::pairs::release_copies(&tx, "tombstones", h, &rows.0)?;
+                crate::pairs::release_copies(&tx, "quarantine", h, &rows.1)?;
             }
         }
         tx.commit()?;
@@ -1309,18 +1362,73 @@ impl Store {
         Ok(had)
     }
 
-    /// Per hash, whether a tombstone or quarantine row holds it now: what
-    /// the writer and the releases ask under `HeldSet`'s lock, so intake's
-    /// set follows the store exactly (`2026-10-31-B-held-exact.md`).
+    /// Per hash, whether a tombstone or quarantine row holds it, or
+    /// any hold holds a hash paired with it ([`crate::pairs`]): what the
+    /// writer and the releases ask under `HeldSet`'s lock, so intake's set
+    /// follows the store exactly (`2026-10-31-B-held-exact.md`). Read in
+    /// one transaction (the caller's, when one is open).
     pub fn held_among(&self, hashes: &[[u8; 20]]) -> Result<Vec<bool>> {
-        let mut stmt = self.conn.prepare_cached(
-            "SELECT EXISTS (SELECT 1 FROM tombstones WHERE hash = ?1)
-                 OR EXISTS (SELECT 1 FROM quarantine WHERE hash = ?1)",
-        )?;
-        hashes
-            .iter()
-            .map(|h| Ok(stmt.query_row([&h[..]], |r| r.get::<_, bool>(0))?))
-            .collect()
+        let tx = self
+            .conn
+            .is_autocommit()
+            .then(|| self.conn.unchecked_transaction())
+            .transpose()?;
+        let mut synced = false;
+        let mut out = Vec::with_capacity(hashes.len());
+        {
+            let mut own = self.conn.prepare_cached(
+                "SELECT EXISTS (SELECT 1 FROM tombstones WHERE hash = ?1)
+                     OR EXISTS (SELECT 1 FROM quarantine WHERE hash = ?1)",
+            )?;
+            for h in hashes {
+                let mut held = own.query_row([&h[..]], |r| r.get::<_, bool>(0))?;
+                if !held {
+                    for p in crate::pairs::partners(&self.conn, h)? {
+                        // The floor-marked lists' copy, only once a partner
+                        // needs it.
+                        if !synced {
+                            crate::floor::sync_lists(&self.conn)?;
+                            synced = true;
+                        }
+                        if crate::pairs::hold_of(&self.conn, &p)?.is_some() {
+                            held = true;
+                            break;
+                        }
+                    }
+                }
+                out.push(held);
+            }
+        }
+        if let Some(tx) = tx {
+            tx.commit()?;
+        }
+        Ok(out)
+    }
+
+    /// Every hash paired with a held one (a floor entry, what floor-marked
+    /// lists hold, a tombstone or quarantine) that isn't held itself: what
+    /// intake refuses besides the holds, from a start.
+    pub fn held_partners(&self) -> Result<Vec<[u8; 20]>> {
+        let tx = self.conn.unchecked_transaction()?;
+        crate::floor::sync_lists(&tx)?;
+        // From the held hashes, through the pairs' indexes on either side.
+        let out = tx
+            .prepare(
+                "WITH held (h) AS MATERIALIZED (
+                     SELECT hash FROM tombstones UNION SELECT hash FROM quarantine
+                     UNION SELECT hash FROM cs_hashes UNION SELECT hash FROM temp.floor_lists
+                 )
+                 SELECT p.v2 FROM held CROSS JOIN swarm_pairs p ON p.v1 = held.h
+                 WHERE p.v2 NOT IN held
+                 UNION
+                 SELECT p.v1 FROM held CROSS JOIN swarm_pairs p ON p.v2 = held.h
+                 WHERE p.v1 NOT IN held",
+            )?
+            .query_map([], |r| r.get::<_, Vec<u8>>(0))?
+            .filter_map(|h| h.map(|h| <[u8; 20]>::try_from(h).ok()).transpose())
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        tx.commit()?;
+        Ok(out)
     }
 
     /// How many hashes each rule holds: `(rule, quarantined, tombstoned)`.
@@ -1512,17 +1620,28 @@ impl Store {
         }
         let tx = crate::begin_write(&mut self.conn)?;
         let mut free = Vec::new();
+        let mut seen = std::collections::HashSet::new();
         {
             let mut del = tx.prepare_cached(&format!(
                 "DELETE FROM quarantine WHERE hash = ?1 AND rule = ?2 AND at = ?3 AND NOT {}",
                 kept_hold_sql("rule")
             ))?;
-            let mut held = tx.prepare_cached("SELECT 1 FROM tombstones WHERE hash = ?1")?;
             for r in rows {
-                if del.execute(params![&r.hash[..], r.rule, r.at])? > 0
-                    && !held.exists([&r.hash[..]])?
-                {
-                    free.push(r.hash);
+                if del.execute(params![&r.hash[..], r.rule, r.at])? > 0 {
+                    // Its copies under the hashes paired with it go too.
+                    let mut gone = vec![r.hash];
+                    gone.extend(crate::pairs::release_copies(
+                        &tx,
+                        "quarantine",
+                        &r.hash,
+                        &[(r.rule.clone(), r.at)],
+                    )?);
+                    for g in gone {
+                        if !seen.contains(&g) && !crate::pairs::row_held(&tx, &g)? {
+                            seen.insert(g);
+                            free.push(g);
+                        }
+                    }
                 }
             }
         }
@@ -1987,6 +2106,16 @@ mod tests {
             )
             .is_err()
         );
+        // The store's own read refuses a list stored past what the largest
+        // allowed list needs.
+        s.conn
+            .execute(
+                "UPDATE torrent_files SET codec = 1, dict_id = NULL, data = zeroblob(?2)
+                 WHERE torrent_id = ?1",
+                params![id, crate::compress::MAX_STORED as i64 + 1],
+            )
+            .unwrap();
+        assert!(matches!(s.files(id), Err(Error::FileListRefused)));
     }
 
     #[test]

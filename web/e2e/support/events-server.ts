@@ -185,11 +185,15 @@ export async function liveEvents(
 				new Response(body, { status: 200, headers: { 'content-type': 'text/event-stream' } })
 			);
 		};
-		// Keep nudging until the chrome has mounted and taken it: until the stream is asked for, or
-		// for 30 s (the shell's own fallback), however late the page hydrates.
+		// Keep nudging until the chrome has mounted and taken it, however late the page hydrates:
+		// until the shell's own stream is asked for, or for 30 s (the shell's own fallback). The
+		// shell's stream is the one with `rebuild` (only `shell/status.svelte.ts` subscribes to it);
+		// a page that opens a stream of its own first (Insights, alerts, settings, the wizard) does
+		// not count. The stream is shared, so once the shell joins, the reconnect has `rebuild`.
 		let tries = 0;
 		const nudge = setInterval(() => {
-			if (state.requests.length || ++tries > 300) return clearInterval(nudge);
+			const shell = state.streams.some((s) => s.topics.includes('rebuild'));
+			if (shell || ++tries > 300) return clearInterval(nudge);
 			dispatchEvent(new Event('focusin'));
 		}, 100);
 	}, initial);

@@ -68,6 +68,9 @@ pub struct Fleet {
     pub online: u32,
     /// Connected, taking no new work until resumed.
     pub paused: u32,
+    /// Quarantined (§19.4), connected or not: no work, and what they send
+    /// is refused until released.
+    pub quarantined: u32,
     /// Torrents the whole fleet (the coordinator's own crawler included)
     /// newly stored in the last full UTC hour, as the overview's
     /// `ingest_per_hour`; `null` when that hour wasn't measured.
@@ -87,7 +90,7 @@ pub(crate) fn summarize(list: &WorkerList, stored: Option<u64>) -> FleetSummary 
     if list.workers.is_empty() {
         return FleetSummary { fleet: None };
     }
-    let mut n = [0u32; 4];
+    let mut n = [0u32; 5];
     for w in &list.workers {
         // Every state is counted somewhere: a new one must be placed here.
         let i = match w.status {
@@ -95,16 +98,18 @@ pub(crate) fn summarize(list: &WorkerList, stored: Option<u64>) -> FleetSummary 
             WorkerStatus::Draining => 1,
             WorkerStatus::Paused => 2,
             WorkerStatus::Offline => 3,
+            WorkerStatus::Quarantined => 4,
         };
         n[i] = n[i].saturating_add(1);
     }
-    let [online, draining, paused, offline] = n;
+    let [online, draining, paused, offline, quarantined] = n;
     FleetSummary {
         fleet: Some(Fleet {
             draining,
             offline,
             online,
             paused,
+            quarantined,
             stored_per_hour: stored,
             workers: online.saturating_add(draining),
         }),
@@ -181,6 +186,9 @@ mod tests {
             },
             claimed: None,
             clock_offset_ms: None,
+            connected_since: None,
+            display_name: None,
+            version: None,
             clock_skewed: false,
             cpu_permille: None,
             dht: DhtPin::Auto,
@@ -195,6 +203,7 @@ mod tests {
             pool_cap: 1,
             processed: None,
             rss_mb: None,
+            quarantine: None,
             spool_bytes: None,
             status,
         }
@@ -210,8 +219,8 @@ mod tests {
         assert_eq!(summarize(&list, Some(5)), FleetSummary { fleet: None });
     }
 
-    /// Online and draining workers work; paused and offline ones are
-    /// counted apart and not in `workers`.
+    /// Online and draining workers work; paused, offline and quarantined
+    /// ones are counted apart and not in `workers`.
     #[test]
     fn workers_are_counted_by_state() {
         let list = WorkerList {
@@ -224,6 +233,7 @@ mod tests {
                 worker(4, WorkerStatus::Paused),
                 worker(5, WorkerStatus::Offline),
                 worker(6, WorkerStatus::Offline),
+                worker(7, WorkerStatus::Quarantined),
             ],
         };
         let f = summarize(&list, None).fleet.unwrap();
@@ -234,6 +244,7 @@ mod tests {
                 offline: 2,
                 online: 2,
                 paused: 1,
+                quarantined: 1,
                 stored_per_hour: None,
                 workers: 3,
             }

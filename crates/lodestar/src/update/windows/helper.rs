@@ -71,7 +71,7 @@ use crate::update::trust_file;
 // The shared bounded run (X-svc-eventcreate-bounded), used by the
 // Windows-only `System`.
 #[cfg_attr(not(windows), allow(unused_imports))]
-use crate::windows::process::{EVENT_LOG_WAIT, run_bounded, supervise};
+use crate::windows::process::{EVENT_LOG_WAIT, output_bounded, run_bounded, supervise};
 
 /// The one argument the copy is started with, after `update-helper`.
 pub const COPY_FLAG: &str = "--run-msi";
@@ -90,6 +90,12 @@ pub const IMAGE_WAIT: Duration = Duration::from_secs(30);
 /// idle before it lets go of its lock, so no run judges the program on
 /// disk while the Installer may still be finishing.
 pub const INSTALLER_IDLE_WAIT: Duration = Duration::from_secs(30 * 60);
+
+/// The longest one PowerShell check may run (the process owners, the boot
+/// time, the installer, the package signature): past it, it's killed and
+/// the check fails, so what waits on it refuses. It bounds a check that
+/// hangs, not one that's slow on a busy machine.
+pub const POWERSHELL_WAIT: Duration = Duration::from_secs(5 * 60);
 
 /// How long the service may take to stop.
 pub const STOP_WAIT: Duration = Duration::from_secs(120);
@@ -112,6 +118,9 @@ pub struct Context {
     pub target: Option<Target>,
     pub now: u64,
     pub embedded: Embedded,
+    /// This build's channel (`LODESTAR_BUILD_CHANNEL`): its build time
+    /// counts only on the channels that list it (`floor_for_build`).
+    pub build_channel: String,
     pub lock_wait: Duration,
 }
 
@@ -144,6 +153,7 @@ impl Context {
             target,
             now,
             embedded,
+            build_channel: env!("LODESTAR_BUILD_CHANNEL").to_string(),
             lock_wait: LOCK_WAIT,
         })
     }
@@ -622,9 +632,11 @@ fn attempt(
         return Err(Refusal::Manifest("trust_damaged"));
     }
     let floor = trust_floor(ctx, loaded.state());
-    let checked =
-        lodestar_update::check(&envelope, request.channel, ctx.now, &ctx.embedded, &floor)
-            .map_err(|e| Refusal::Manifest(e.code()))?;
+    // The build's own time counts where this channel lists the build.
+    let embedded =
+        crate::update::floor_for_build(&ctx.build_channel, ctx.embedded.clone(), request.channel);
+    let checked = lodestar_update::check(&envelope, request.channel, ctx.now, &embedded, &floor)
+        .map_err(|e| Refusal::Manifest(e.code()))?;
     // Forward only: an older manifest is refused from now on.
     trust_file::save(&staging.dir, &loaded, checked.next.clone())
         .map_err(io_refusal("trust.json"))?;
@@ -1327,10 +1339,15 @@ impl Windows {
         Ok(cmd)
     }
 
-    /// Runs a fixed PowerShell `script` (no input), its standard output.
+    /// Runs a fixed PowerShell `script` (no input), its standard output,
+    /// for at most [`POWERSHELL_WAIT`].
     fn powershell(script: &str) -> io::Result<String> {
-        let out = Self::powershell_command(script)?.output()?;
-        if !out.status.success() {
+        let out = output_bounded(
+            Self::powershell_command(script)?,
+            "powershell",
+            POWERSHELL_WAIT,
+        )?;
+        if out.code != 0 {
             return Err(io::Error::other("powershell failed"));
         }
         Ok(String::from_utf8_lossy(&out.stdout).into_owned())
@@ -1612,10 +1629,9 @@ impl System for Windows {
     }
 
     fn authenticode(&self, msi: &Path) -> Result<(), String> {
-        let out = Self::powershell_command(AUTHENTICODE_SCRIPT)
-            .map_err(|e| e.to_string())?
-            .env("LODESTAR_HELPER_MSI", msi)
-            .output()
+        let mut cmd = Self::powershell_command(AUTHENTICODE_SCRIPT).map_err(|e| e.to_string())?;
+        cmd.env("LODESTAR_HELPER_MSI", msi);
+        let out = output_bounded(cmd, "the signature check", POWERSHELL_WAIT)
             .map_err(|e| e.to_string())?;
         authenticode_verdict(&String::from_utf8_lossy(&out.stdout))
     }
@@ -2218,6 +2234,7 @@ mod tests {
                 target: Some(Target::X86_64WindowsMsvc),
                 now: NOW,
                 embedded: trust.embedded(vec![]),
+                build_channel: "dev".into(),
                 lock_wait: Duration::from_millis(300),
             };
             std::fs::create_dir_all(ctx.updates()).unwrap();
@@ -2412,6 +2429,45 @@ mod tests {
         let fake = Fake::default();
         assert_eq!(refused(env.run(&fake)), "older_than_mark");
         assert!(fake.ran.lock().unwrap().is_none());
+    }
+
+    /// The helper holds the high-water mark at least at this build's own
+    /// time less a day, above a lower stored mark, on a channel that lists
+    /// this build (`floor_for_build`): a manifest dated between the two is
+    /// refused there; elsewhere the stored mark alone judges it.
+    #[test]
+    fn the_helper_holds_the_mark_at_the_build_time() {
+        for (build, refuses) in [("stable", true), ("beta", false), ("dev", false)] {
+            let mut env = Env::new("0.6.0");
+            // Its floor (a day before the build's time) falls after the manifest.
+            env.ctx.embedded = env
+                .ctx
+                .embedded
+                .clone()
+                .built_at(NOW - 60 + lodestar_update::DAY);
+            env.ctx.build_channel = build.into();
+            // The helper's own stored mark, below the manifest.
+            let mut stored = lodestar_update::TrustState::default();
+            let m = stored.channels.entry(Channel::Stable).or_default();
+            m.hwm_ts = NOW - 7_200;
+            m.hwm_sha256 = Some(lodestar_update::Sha256::of(b"an earlier manifest"));
+            std::fs::create_dir_all(&env.ctx.staging.dir).unwrap();
+            std::fs::write(
+                env.ctx.staging.dir.join(trust_file::FILE),
+                stored.to_bytes().unwrap(),
+            )
+            .unwrap();
+            let older = env.envelope(Channel::Stable, NOW - 3600, "0.7.0", MSI);
+            env.leave("0.7.0", Channel::Stable, &older, MSI);
+            let fake = Fake::default();
+            let result = env.run(&fake);
+            if refuses {
+                assert_eq!(refused(result), "older_than_mark", "{build}");
+                assert!(fake.ran.lock().unwrap().is_none());
+            } else {
+                assert_eq!(result.unwrap().code(), "installed", "{build}");
+            }
+        }
     }
 
     #[test]

@@ -19,7 +19,9 @@ request gets:
   and nightly);
 - a benchmark gate, the importer test or a fuzz target only if it touches a
   crate that job builds, following the workspace's path dependencies (the
-  logging bench: `lodestar-log` or the binary's `logging/` runtime);
+  logging bench: `lodestar-log` or the binary's `logging/` runtime). The
+  selected fuzz targets are listed in `fuzz` and packed into at most
+  FUZZ_SHARDS jobs in `fuzz_shards` (X-ci-fuzz-pack);
 - the soak tools' Python tests only if it touches `docs/soak/tools/`;
 - the Unraid template checks only if it touches `packaging/unraid/` (UNRAID below);
 - the companion pin tool's tests only if it touches `tools/companion-pins/`, its
@@ -55,6 +57,20 @@ ROOT = Path(__file__).resolve().parents[2]
 # Each fuzz target: the workspace packages it builds directly (fuzz/fuzz_targets/*.rs).
 FUZZ = sorted(p.stem for p in (ROOT / "fuzz/fuzz_targets").glob("*.rs"))
 
+# The fuzz job's matrix (X-ci-fuzz-pack): at most this many jobs, each running
+# its targets in turn for 60 s apiece. One job per target spent about 3 minutes
+# of setup per minute of fuzzing and filled the account's runners.
+FUZZ_SHARDS = 6
+
+
+def fuzz_shards(targets: list[str], shards: int = FUZZ_SHARDS) -> list[dict]:
+    """`targets` split round-robin into at most `shards` groups, keeping their
+    order, as the fuzz job's `matrix.include`: `[{"shard": "1", "targets": [...]}, ...]`.
+    Every target is in exactly one group; no targets give no groups."""
+    count = min(shards, len(targets))
+    return [{"shard": str(i + 1), "targets": targets[i::count]} for i in range(count)]
+
+
 # Paths that change how every Rust job builds: run all of them.
 # Outside the crates but checked by a Rust job: the drift job regenerates these.
 # The logging check runs in the lint job.
@@ -62,6 +78,13 @@ RUST_ALSO = re.compile(
     r"^web/src/lib/api/openapi\.json$|^web/licenses/"
     r"|^\.github/scripts/(test_)?licenses\.py$|^\.github/scripts/fixtures/licenses/"
     r"|^\.github/scripts/(test_)?log_lint\.py$"
+    # The unsafe-code check, also in the lint job: it reads every .rs file, so a
+    # .rs file outside the crates (a new crate, loose evidence) runs it too.
+    r"|^\.github/scripts/(test_)?unsafe_policy\.py$|^.*\.rs$"
+    # It also reads Cargo configs, toolchain files and Cargo's own files in
+    # any letter case, and its test reads the guard workflow that runs it.
+    r"|(?i:^(.*/)?\.cargo/|^(.*/)?rust-toolchain(\.toml)?$|^(.*/)?cargo\.(toml|lock)$)"
+    r"|^\.github/workflows/unsafe-policy-guard\.yml$"
     # The test job's shard split (X-ci-test-shard): its tests run on the lib shard.
     r"|^\.github/scripts/(test_)?test_shards\.py$"
     # rust.json embeds these notices; licenses.py --check runs with the Rust job.
@@ -246,6 +269,7 @@ def main() -> None:
             e2e="true",
         )
         out["fuzz"] = json.dumps(FUZZ)
+        out["fuzz_shards"] = json.dumps(fuzz_shards(FUZZ))
         out["test_os"] = json.dumps(["ubuntu-latest", "windows-latest", "macos-latest"])
         emit(out)
         return
@@ -304,7 +328,9 @@ def main() -> None:
     out["mmap_retention"] = str(needs({"lodestar-bench"}, tested=True)).lower()
     # A change under fuzz/ (a target, the harness, its lockfile) runs them all.
     fuzz_all = "lodestar-fuzz" in touched
-    out["fuzz"] = json.dumps([t for t in FUZZ if fuzz_all or needs(fuzz_roots(t))])
+    fuzz = [t for t in FUZZ if fuzz_all or needs(fuzz_roots(t))]
+    out["fuzz"] = json.dumps(fuzz)
+    out["fuzz_shards"] = json.dumps(fuzz_shards(fuzz))
     emit(out)
 
 

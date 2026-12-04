@@ -135,6 +135,18 @@ pub trait SourcePlugin: Send + Sync {
         false
     }
 
+    /// Whether everything it saves at a stop has landed. A plugin that
+    /// overruns its stop is aborted, and the stop still counts as clean
+    /// only if this reads `true`: the abort lost nothing. Writes through
+    /// its kit's state land one by one, so a plugin with no other save at
+    /// the stop needn't say. **A plugin that saves state of its own at the
+    /// stop (the DHT's routing table, say) must override this,** reading
+    /// `false` from when that state can change until its last save has
+    /// landed.
+    fn saved_at_stop(&self) -> bool {
+        true
+    }
+
     fn run(&self, ctx: SourceCtx) -> BoxFuture<'_, Result<(), PluginError>>;
 }
 

@@ -44,7 +44,7 @@ use std::io::{BufRead, BufReader, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, PoisonError, RwLock, Weak};
+use std::sync::{Arc, Condvar, Mutex, PoisonError, RwLock, Weak};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use lodestar_classify::{ContentType, Record};
@@ -969,12 +969,20 @@ impl BigBuilder {
 pub struct Titles {
     current: RwLock<Option<Arc<TitleSet>>>,
     state: Mutex<State>,
+    /// Signalled when a build ends ([`Titles::close`] waits on it).
+    idle: Condvar,
     /// Where its sets are built ([`TITLES_DIR`] beside a directory
     /// index); `None` builds them in memory (a RAM index).
     dir: Option<PathBuf>,
     /// Tests only: background builds that failed.
     #[cfg(test)]
     failures: AtomicU64,
+    /// Tests only: holds each background build at its start until a
+    /// message (or the sender's drop), and says when one is held.
+    #[cfg(test)]
+    hold: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
+    #[cfg(test)]
+    held: std::sync::atomic::AtomicBool,
 }
 
 struct State {
@@ -988,6 +996,11 @@ struct State {
     /// A builder thread is running (building or waiting out the
     /// interval).
     running: bool,
+    /// A background build is under way: it may be writing in the
+    /// titles folder.
+    building: bool,
+    /// [`Titles::close`] was called: no build starts again.
+    closed: bool,
     interval: Duration,
 }
 
@@ -1000,11 +1013,18 @@ impl Default for Titles {
                 dirty: false,
                 behind: false,
                 running: false,
+                building: false,
+                closed: false,
                 interval: MIN_INTERVAL,
             }),
+            idle: Condvar::new(),
             dir: None,
             #[cfg(test)]
             failures: AtomicU64::new(0),
+            #[cfg(test)]
+            hold: Mutex::new(None),
+            #[cfg(test)]
+            held: std::sync::atomic::AtomicBool::new(false),
         }
     }
 }
@@ -1095,6 +1115,38 @@ impl Titles {
         self.lock().source = None;
     }
 
+    /// Ends background builds for good, for a caller about to remove the
+    /// index's folder (X-bench-scratch-race): none starts again, and this
+    /// waits up to `timeout` for one under way, which may still be
+    /// writing in [`TITLES_DIR`]. Returns whether none is under way. A
+    /// builder waiting out its interval writes nothing more and exits
+    /// when it wakes. Once none is under way, the current set is let go
+    /// here, so its file goes now (unless a lookup still holds the set)
+    /// rather than whenever the last holder of these titles drops them,
+    /// which may be the builder's thread. The server doesn't call this:
+    /// its builds end with the process, and the next start sweeps what
+    /// they left.
+    pub fn close(&self, timeout: Duration) -> bool {
+        let mut s = self.lock();
+        s.closed = true;
+        s.source = None;
+        let (s, _) = self
+            .idle
+            .wait_timeout_while(s, timeout, |s| s.building)
+            .unwrap_or_else(PoisonError::into_inner);
+        let ended = !s.building;
+        drop(s);
+        if ended {
+            let set = self
+                .current
+                .write()
+                .unwrap_or_else(PoisonError::into_inner)
+                .take();
+            drop(set);
+        }
+        ended
+    }
+
     /// A commit happened: rebuild when the interval allows.
     pub(crate) fn committed(self: &Arc<Self>) {
         self.lock().dirty = true;
@@ -1127,10 +1179,20 @@ impl Titles {
         self.lock().running
     }
 
+    /// Tests only: holds a build that's starting while a hold is set.
+    #[cfg(test)]
+    fn wait_for_release(&self) {
+        let hold = self.hold.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(rx) = hold.as_ref() {
+            self.held.store(true, Ordering::SeqCst);
+            let _ = rx.recv();
+        }
+    }
+
     fn kick(self: &Arc<Self>) {
         {
             let mut s = self.lock();
-            if s.running || s.source.is_none() || !s.dirty || s.behind {
+            if s.running || s.closed || s.source.is_none() || !s.dirty || s.behind {
                 return;
             }
             s.running = true;
@@ -1168,7 +1230,11 @@ fn builder(titles: Weak<Titles>) {
             if std::thread::panicking()
                 && let Some(t) = self.0.upgrade()
             {
-                t.lock().running = false;
+                let mut s = t.lock();
+                s.running = false;
+                s.building = false;
+                drop(s);
+                t.idle.notify_all();
             }
         }
     }
@@ -1180,17 +1246,20 @@ fn builder(titles: Weak<Titles>) {
         let (path, interval) = {
             let mut s = t.lock();
             // Behind: the dirty flag stays, for `set_behind` to act on.
-            if !s.dirty || s.behind {
+            if s.closed || !s.dirty || s.behind {
                 s.running = false;
                 return;
             }
+            let Some(path) = s.source.clone() else {
+                s.running = false;
+                return;
+            };
             s.dirty = false;
-            (s.source.clone(), s.interval)
+            s.building = true;
+            (path, s.interval)
         };
-        let Some(path) = path else {
-            t.lock().running = false;
-            return;
-        };
+        #[cfg(test)]
+        t.wait_for_release();
         let started = Instant::now();
         let built = Store::open_reader(&path, builder_config())
             .map_err(Error::from)
@@ -1214,6 +1283,8 @@ fn builder(titles: Weak<Titles>) {
                 t.failures.fetch_add(1, Ordering::Relaxed);
             }
         }
+        t.lock().building = false;
+        t.idle.notify_all();
         drop(t);
         // Rebuilds take at most a tenth of the time.
         std::thread::sleep(interval.max(started.elapsed() * 10));
@@ -2118,6 +2189,52 @@ mod tests {
             assert!(start.elapsed() < Duration::from_secs(10), "{what}");
             std::thread::sleep(Duration::from_millis(5));
         }
+    }
+
+    /// X-bench-scratch-race: `close` waits for the build under way, which
+    /// may be writing in the titles folder, and no build starts after it.
+    #[test]
+    fn close_waits_for_the_build_under_way_and_starts_no_other() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("s.db");
+        let mut store = Store::open(&db, StoreConfig::default()).unwrap();
+        fill(&mut store, &["Alpha.2001.1080p.mkv"]);
+        let t = Arc::new(Titles::at(dir.path().join(TITLES_DIR)));
+        t.set_interval(Duration::from_millis(1));
+        let (release, rx) = std::sync::mpsc::channel();
+        *t.hold.lock().unwrap() = Some(rx);
+        t.follow(db);
+        wait_for("a build to start", || t.held.load(Ordering::SeqCst));
+        // Held mid-build: `close` gives up at its timeout and says so.
+        assert!(!t.close(Duration::from_millis(50)), "a build is under way");
+        // Released, the build finishes and `close` sees it end.
+        let closing = {
+            let t = Arc::clone(&t);
+            std::thread::spawn(move || t.close(Duration::from_secs(10)))
+        };
+        release.send(()).unwrap();
+        assert!(
+            closing.join().unwrap(),
+            "the build ended within the timeout"
+        );
+        assert!(!t.lock().building);
+        wait_for("the builder to stop", || !t.is_running());
+        // Closed: a commit, or following again, starts nothing.
+        *t.hold.lock().unwrap() = None;
+        fill(&mut store, &["Bravo.2002.1080p.mkv"]);
+        t.committed();
+        t.follow(dir.path().join("s.db"));
+        assert!(!t.is_running(), "no builder starts once closed");
+        assert!(t.current().is_none(), "close let the set go");
+        assert!(
+            std::fs::read_dir(dir.path().join(TITLES_DIR))
+                .unwrap()
+                .next()
+                .is_none(),
+            "its file went with it, and nothing rebuilt it"
+        );
+        // Nothing is building, so `close` returns at once.
+        assert!(t.close(Duration::ZERO));
     }
 
     #[test]

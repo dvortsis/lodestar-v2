@@ -285,6 +285,18 @@ impl HotColumns {
         self.len() == 0
     }
 
+    /// How many torrents the columns hold: the ids with a last-seen value,
+    /// which every stored torrent gets (from SQLite on a rebuild, on insert
+    /// as it runs). Not [`HotColumns::len`], which is an id bound: ids
+    /// start at 1, and unverified items and deleted torrents leave gaps
+    /// (X-hot-columns-count). A scan up to that bound, for startup and
+    /// reports.
+    pub fn torrents(&self) -> u64 {
+        let mut n = 0;
+        self.for_each(Col::LastSeen, |_, _| n += 1);
+        n
+    }
+
     /// Bytes held by allocated chunks.
     pub fn memory_bytes(&self) -> usize {
         self.chunks.iter().filter(|c| c.get().is_some()).count() * COLS * CHUNK * 4
@@ -454,6 +466,31 @@ mod tests {
         hot.set_swarm(MAX_ID, swarm(1));
         assert_eq!(hot.get(Col::Seeders, MAX_ID), NEVER);
         assert_eq!(hot.len(), 200_001);
+    }
+
+    /// X-hot-columns-count: the torrents counted are the ids with a
+    /// last-seen value, not one past the highest id, across a gap and a
+    /// snapshot round trip.
+    #[test]
+    fn torrents_counts_ids_seen_not_the_id_bound() {
+        let hot = HotColumns::new();
+        assert_eq!(hot.torrents(), 0);
+        for id in [1, 2, 3, 5] {
+            hot.set(Col::LastSeen, id, 100);
+        }
+        // Swarm values alone don't make a torrent stored.
+        hot.set_swarm(7, swarm(1));
+        assert_eq!(hot.len(), 8);
+        assert_eq!(hot.torrents(), 4);
+        // A torrent in a later chunk.
+        hot.set(Col::LastSeen, CHUNK as u64 + 1, 0);
+        assert_eq!(hot.torrents(), 5);
+
+        let dir = tempfile::tempdir().unwrap();
+        hot.save(dir.path(), 9).unwrap();
+        let back = HotColumns::load(dir.path(), 9).unwrap().unwrap();
+        assert_eq!(back.torrents(), 5);
+        assert_eq!(back.len(), hot.len());
     }
 
     #[test]

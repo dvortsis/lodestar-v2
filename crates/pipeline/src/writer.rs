@@ -9,7 +9,7 @@
 //! that waits on it.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::time::Duration;
 
 use lodestar_cluster::{Lease, WorkerId};
@@ -34,9 +34,9 @@ use crate::have::{Bloom, Have, capacity_for};
 use crate::health::HealthHandle;
 use crate::rollups::{Rollups, metric};
 use crate::source_adult::AdultSources;
+use crate::unix_now;
 use crate::unverified::{self, UnverifiedStats};
 use crate::worker::{Results, collect};
-use crate::{event, unix_now};
 
 #[derive(Debug, Clone)]
 pub(crate) struct WriterConfig {
@@ -55,6 +55,41 @@ pub(crate) struct WriterConfig {
 
 /// Expired quarantine and old filter hits are purged this often.
 const PURGE_EVERY: i64 = 3600;
+
+/// The names of the saves a stop can fail, as `app.stop_saves_failed`
+/// lists them (X-stop-clean-on-save-fail): every one, in one place. The
+/// writer fails the first five; the app's stop (`Handles::shutdown`) the
+/// last two. A source plugin whose stop failed is named by its id.
+pub mod stop_save {
+    /// A batch the stop committed (the last claims and swarm rounds).
+    pub const COMMIT: &str = "commit";
+    /// The fetch queue.
+    pub const QUEUE: &str = "queue";
+    /// Filter holds still waiting to be written.
+    pub const HOLDS: &str = "holds";
+    /// The core re-judge's mark.
+    pub const JUDGED: &str = "judged";
+    /// The WAL checkpoint.
+    pub const CHECKPOINT: &str = "checkpoint";
+    /// The hot-column snapshot, after the pipeline stops.
+    pub const HOT: &str = "hot";
+    /// The stop event itself, written last.
+    pub const STOP_EVENT: &str = "stop_event";
+}
+
+/// What the writer's stop handed back: the store, and what it couldn't
+/// save. The stop event isn't written yet: a stop is recorded as clean
+/// only by the caller, once every later save has worked too.
+#[derive(Debug)]
+pub struct Stopped {
+    pub store: Store,
+    /// The saves that failed, by name, in the order they ran: the writer's
+    /// [`stop_save`] names, after any plugin's id whose stop failed. The
+    /// caller adds its own ([`stop_save::HOT`], [`stop_save::STOP_EVENT`]).
+    pub failed: Vec<&'static str>,
+    /// Keys in the saved fetch queue, for the stop event's detail.
+    pub queued: usize,
+}
 
 /// Counters for metrics and the status page.
 #[derive(Debug, Default)]
@@ -89,6 +124,67 @@ pub struct WriterStats {
     /// ([`crate::core_rejudge::Stall`]): gauges, as of its last batch.
     pub core_stalled_ranges: AtomicU64,
     pub core_stalled_rows: AtomicU64,
+    /// The writer's store writes failing in a row, for `/healthz`
+    /// (`2026-11-30-X-healthz-store-writes.md`).
+    pub write_failures: WriteFailures,
+}
+
+/// Store writes that keep failing, a full disk say: the writer's own
+/// writes that log `pipeline.store_write_failed` mark a failure, and a
+/// batch of torrents it commits ends the run. `/healthz` reports it once it has lasted
+/// [`WriteFailures::FAILING_AFTER`], while failures are still coming
+/// ([`WriteFailures::RECENT`]), so it recovers by itself either way
+/// (`docs/decisions/2026-11-30-X-healthz-store-writes.md`).
+#[derive(Debug, Default)]
+pub struct WriteFailures {
+    /// Unix seconds of the first failure since the last commit; 0 when
+    /// not failing.
+    since: AtomicI64,
+    /// Unix seconds of the latest failure.
+    last: AtomicI64,
+}
+
+impl WriteFailures {
+    /// How long writes must keep failing before `/healthz` says so
+    /// (seconds): a passing error, `SQLITE_BUSY` past the busy timeout
+    /// say, never trips it.
+    pub const FAILING_AFTER: i64 = 60;
+    /// How recent the latest failure must be (seconds): with nothing
+    /// written since, an old failure says nothing about the store now.
+    /// The commit runs every flush (5 s) while there is work, so a
+    /// full disk fails far more often than this.
+    pub const RECENT: i64 = 120;
+
+    /// A store write failed at `now` (Unix seconds). It starts a run
+    /// unless one is going, and one whose latest failure is older than
+    /// [`Self::RECENT`] is over. Only the writer's task calls it.
+    pub fn failed(&self, now: i64) {
+        let now = now.max(1);
+        let since = self.since.load(Ordering::Relaxed);
+        let last = self.last.load(Ordering::Relaxed);
+        if since == 0 || now.saturating_sub(last) > Self::RECENT {
+            self.since.store(now, Ordering::Relaxed);
+        }
+        self.last.fetch_max(now, Ordering::Relaxed);
+    }
+
+    /// A batch of torrents committed: the run of failures, if any, is
+    /// over.
+    pub fn succeeded(&self) {
+        self.since.store(0, Ordering::Relaxed);
+    }
+
+    /// When the current run of failures began, if writes have been
+    /// failing for at least [`Self::FAILING_AFTER`] and the latest
+    /// failure is within [`Self::RECENT`] of `now`.
+    pub fn failing_since(&self, now: i64) -> Option<i64> {
+        let since = self.since.load(Ordering::Relaxed);
+        let last = self.last.load(Ordering::Relaxed);
+        (since != 0
+            && now.saturating_sub(since) >= Self::FAILING_AFTER
+            && now.saturating_sub(last) <= Self::RECENT)
+            .then_some(since)
+    }
 }
 
 pub(crate) struct WriterIo {
@@ -185,6 +281,8 @@ pub(crate) type MarkedHook = fn(&Store, &HeldSet, &Handle, &[[u8; 20]]);
 /// `2026-10-31-B-held-precommit.md`). On a store error every hash goes in.
 fn hold_committed(store: &Store, pending: Option<Pending<'_>>, ingest: bool) {
     let Some(pending) = pending else { return };
+    // Before intake's lock: the hold checks under it find the copy current.
+    let _ = store.sync_floor_lists();
     if let Err(e) = pending.settle(|hs| store.held_among(hs)) {
         let error = crate::log_events::store_error(&e);
         if ingest {
@@ -473,8 +571,10 @@ struct Outcome {
 
 impl Writer {
     /// Runs until the pool has stopped (its output closes), then persists
-    /// the final queue and returns the store.
-    pub async fn run(mut self, mut io: WriterIo) -> Store {
+    /// the final queue and returns the store, with what its stop couldn't
+    /// save. It records no stop event: the caller does, last, once every
+    /// save has worked (X-stop-clean-on-save-fail).
+    pub async fn run(mut self, mut io: WriterIo) -> Stopped {
         self.arm_adult_mark();
         let start = Instant::now() + self.cfg.flush_every;
         let mut flush = interval_at(start, self.cfg.flush_every);
@@ -529,7 +629,9 @@ impl Writer {
                     }
                     self.commit_cache(batch, &io.retry).await;
                 }
-                Some(queue) = io.queues.recv() => self.save_queue(queue).await,
+                Some(queue) = io.queues.recv() => {
+                    self.save_queue(queue).await;
+                }
                 // Always ready until done; the unbiased select gives it a
                 // fair share between ingest batches.
                 () = std::future::ready(()), if self.backfill_ready() => self.backfill().await,
@@ -562,6 +664,10 @@ impl Writer {
                 }
             }
         }
+        // A batch from here on that fails to commit bumps `errors`: the
+        // stop's commits then didn't all land.
+        let errors = self.stats.errors.load(Ordering::Relaxed);
+        let mut failed = Vec::new();
         // Claims already handed over are judged and kept: intake stopped
         // before the writer, so this is bounded by its channel.
         let mut batch = Vec::new();
@@ -581,31 +687,46 @@ impl Writer {
             swarm.extend(batch);
         }
         let queue = io.finish.await.unwrap_or_default();
-        let stop = Event {
-            at: unix_now(),
-            kind: event::STOP,
-            detail: format!("{} keys queued", queue.len()),
-        };
-        self.commit(Vec::new(), Vec::new(), swarm, vec![stop], &io.retry)
+        let queued = queue.len();
+        self.commit(Vec::new(), Vec::new(), swarm, Vec::new(), &io.retry)
             .await;
-        self.save_queue(queue).await;
+        if self.stats.errors.load(Ordering::Relaxed) != errors {
+            failed.push(stop_save::COMMIT);
+        }
+        if !self.save_queue(queue).await {
+            failed.push(stop_save::QUEUE);
+        }
         // One more try for holds still waiting, whatever their backoff.
         if !self.hold_retry.holds.is_empty() {
             self.retry_holds().await;
+            if !self.hold_retry.holds.is_empty() {
+                failed.push(stop_save::HOLDS);
+            }
         }
-        self.note_judged().await;
+        if !self.note_judged().await {
+            failed.push(stop_save::JUDGED);
+        }
         let store = self.store.take().expect("store");
-        tokio::task::spawn_blocking(move || {
-            if let Err(e) = store.checkpoint() {
+        let (store, checkpointed) = tokio::task::spawn_blocking(move || {
+            let checkpointed = store.checkpoint();
+            if let Err(e) = &checkpointed {
                 lodestar_log::log_event!(
                     crate::log_events::CHECKPOINT_FAILED,
-                    error = crate::log_events::store_error(&e)
+                    error = crate::log_events::store_error(e)
                 );
             }
-            store
+            (store, checkpointed.is_ok())
         })
         .await
-        .expect("checkpoint task")
+        .expect("checkpoint task");
+        if !checkpointed {
+            failed.push(stop_save::CHECKPOINT);
+        }
+        Stopped {
+            store,
+            failed,
+            queued,
+        }
     }
 
     /// Rows an always-adult source finds are marked for the backfill in the
@@ -767,6 +888,7 @@ impl Writer {
             let r = store.purge_filter(now, hits_before);
             // Only what nothing holds again since: a batch on another
             // connection may have held an expired hash anew.
+            let _ = store.sync_floor_lists();
             if let Ok((expired, _)) = &r
                 && let Err(e) = held.remove_released(expired, |hs| store.held_among(hs))
             {
@@ -1023,6 +1145,7 @@ impl Writer {
                     // not a promotion's, written in its own transaction.
                     self.hold_retry.queue(commit_holds(&committing, &o.blocked));
                     self.stats.errors.fetch_add(1, Ordering::Relaxed);
+                    self.stats.write_failures.failed(unix_now());
                     let lost = |leased: bool| {
                         (0..committing.len())
                             .filter(|i| committing[*i].leased == leased)
@@ -1039,6 +1162,12 @@ impl Writer {
                         crate::log_events::STORE_WRITE_FAILED,
                         error = crate::log_events::store_error(&e)
                     );
+                } else if !committing.is_empty() {
+                    // A batch of torrents went through. A transaction of
+                    // touches, swarm updates or counters alone doesn't end
+                    // the run: on a nearly full disk it can fit where a
+                    // batch won't.
+                    self.stats.write_failures.succeeded();
                 }
                 o
             }
@@ -1048,6 +1177,7 @@ impl Writer {
                 // this run. Its holds are written again until they are.
                 self.hold_retry.queue(commit_holds(&committing, &[]));
                 self.stats.errors.fetch_add(1, Ordering::Relaxed);
+                self.stats.write_failures.failed(unix_now());
                 let cache = committing.iter().filter(|c| !c.leased).count() as u64;
                 self.gate
                     .exclude(Excluded::StoreFailed, committing.len() as u64 - cache);
@@ -1193,6 +1323,20 @@ impl Writer {
             }
             self.gate.exclude(Excluded::SourceStopped, 1);
             self.end_lease(c, Some(Loss::Evicted));
+        }
+        // Held by the store in the write (a hold on its hashes or a hash
+        // paired with them): intake refuses those hashes from then on.
+        if let Some(store) = self.store.as_ref().filter(|_| !outcome.blocked.is_empty()) {
+            let _ = store.sync_floor_lists();
+            let hashes: Vec<[u8; 20]> = outcome
+                .blocked
+                .iter()
+                .flat_map(|&i| committing[i].results.torrent.swarm_hashes().map(|h| h.0))
+                .collect();
+            if let Err(e) = self.held.insert_held(&hashes, |hs| store.held_among(hs)) {
+                let error = crate::log_events::store_error(&e);
+                lodestar_log::log_event!(crate::log_events::STORE_WRITE_FAILED, error = error);
+            }
         }
         for i in outcome.blocked {
             let c = &committing[i];
@@ -1521,6 +1665,7 @@ impl Writer {
                 self.hold_retry
                     .queue(holds.into_iter().skip(written as usize));
                 self.stats.errors.fetch_add(1, Ordering::Relaxed);
+                self.stats.write_failures.failed(unix_now());
                 cs.errors.fetch_add(n - written, Ordering::Relaxed);
                 lodestar_log::log_event!(
                     crate::log_events::STORE_WRITE_FAILED,
@@ -1572,6 +1717,7 @@ impl Writer {
             Some(e) => {
                 self.hold_retry.backoff.failed(unix_now());
                 self.stats.errors.fetch_add(1, Ordering::Relaxed);
+                self.stats.write_failures.failed(unix_now());
                 lodestar_log::log_event!(
                     crate::log_events::STORE_WRITE_FAILED,
                     error = crate::log_events::store_error(&e)
@@ -1791,6 +1937,7 @@ impl Writer {
                 // The batch is lost; its sources send their items again.
                 // The error carries no claim text.
                 self.stats.errors.fetch_add(1, Ordering::Relaxed);
+                self.stats.write_failures.failed(unix_now());
                 lodestar_log::log_event!(
                     crate::log_events::STORE_WRITE_FAILED,
                     error = crate::log_events::store_error(&e)
@@ -1933,6 +2080,7 @@ impl Writer {
             }
             Err(e) => {
                 self.stats.errors.fetch_add(1, Ordering::Relaxed);
+                self.stats.write_failures.failed(unix_now());
                 lodestar_log::log_event!(
                     crate::log_events::STORE_WRITE_FAILED,
                     error = crate::log_events::store_error(&e)
@@ -2230,9 +2378,10 @@ impl Writer {
     /// ([`crate::core_rejudge::note_judged`]), once the re-judge is done:
     /// a torrent stored above it later came from a build that doesn't
     /// keep the marker. On the flush tick and at a clean stop.
-    async fn note_judged(&mut self) {
+    /// Whether the mark is written (or not yet due).
+    async fn note_judged(&mut self) -> bool {
         if !self.core_rejudge.done {
-            return;
+            return true;
         }
         let mut store = self.store.take().expect("store");
         let (store, result) = tokio::task::spawn_blocking(move || {
@@ -2246,11 +2395,14 @@ impl Writer {
             // The next tick tries again; a torrent above the old mark is
             // only judged once more.
             self.stats.errors.fetch_add(1, Ordering::Relaxed);
+            self.stats.write_failures.failed(unix_now());
             lodestar_log::log_event!(
                 crate::log_events::STORE_WRITE_FAILED,
                 error = crate::log_events::store_error(&e)
             );
+            return false;
         }
+        true
     }
 
     /// Rebuilds the have-filter at twice the size from the store.
@@ -2279,7 +2431,8 @@ impl Writer {
         }
     }
 
-    async fn save_queue(&mut self, queue: Vec<QueuedKey>) {
+    /// Whether the queue is saved.
+    async fn save_queue(&mut self, queue: Vec<QueuedKey>) -> bool {
         let mut store = self.store.take().expect("store");
         let (store, result) = tokio::task::spawn_blocking(move || {
             let result = store.save_fetch_queue(&queue);
@@ -2294,7 +2447,9 @@ impl Writer {
                 crate::log_events::QUEUE_SAVE_FAILED,
                 error = crate::log_events::store_error(&e)
             );
+            return false;
         }
+        true
     }
 }
 
@@ -3509,6 +3664,142 @@ mod tests {
         assert_eq!(w.stats.stored.load(Ordering::Relaxed), 1);
     }
 
+    /// A failed commit starts a run of write failures, which `/healthz`
+    /// reports once it has lasted long enough; a commit that goes through
+    /// ends it (X-healthz-store-writes).
+    #[tokio::test]
+    async fn a_failed_commit_marks_store_writes_failing_until_one_commits() {
+        let funnel = Arc::new(FunnelCounts::default());
+        let coordinator = Arc::new(Coordinator::new(1, 600, funnel));
+        let gate = Arc::new(GateStats::new(0));
+        let store = Store::open_in_memory(StoreConfig::default()).unwrap();
+        let mut w = writer(store, coordinator.clone(), gate);
+        let (retry, _retry_rx) = mpsc::channel(4);
+        // Well past the wait, but within the latest failure's reach.
+        let later = || unix_now() + WriteFailures::FAILING_AFTER + 1;
+        let query_only = |w: &Writer, on: bool| {
+            w.store
+                .as_ref()
+                .unwrap()
+                .connection()
+                .execute_batch(if on {
+                    "PRAGMA query_only = ON"
+                } else {
+                    "PRAGMA query_only = OFF"
+                })
+                .unwrap();
+        };
+
+        w.commit(
+            vec![leased(&coordinator, results())],
+            vec![],
+            vec![],
+            vec![],
+            &retry,
+        )
+        .await;
+        assert_eq!(w.stats.write_failures.failing_since(later()), None);
+
+        query_only(&w, true);
+        let mut r = results();
+        r.key = lodestar_metainfo::InfoHash([9; 20]);
+        w.commit(
+            vec![leased(&coordinator, r)],
+            vec![],
+            vec![],
+            vec![],
+            &retry,
+        )
+        .await;
+        assert_eq!(w.stats.errors.load(Ordering::Relaxed), 1);
+        let since = w
+            .stats
+            .write_failures
+            .failing_since(later())
+            .expect("a failed commit is a write failure");
+        assert!(since <= unix_now());
+        assert_eq!(
+            w.stats.write_failures.failing_since(since),
+            None,
+            "too soon"
+        );
+
+        query_only(&w, false);
+        // A transaction of touches alone isn't a batch that went through.
+        let transactions = w.stats.transactions.load(Ordering::Relaxed);
+        w.commit(
+            vec![],
+            vec![sighting(SourceId::new(1).unwrap(), results().key)],
+            vec![],
+            vec![],
+            &retry,
+        )
+        .await;
+        assert_eq!(
+            w.stats.transactions.load(Ordering::Relaxed),
+            transactions + 1,
+            "it committed"
+        );
+        assert_eq!(
+            w.stats.write_failures.failing_since(later()),
+            Some(since),
+            "still failing"
+        );
+        w.commit(
+            vec![leased(&coordinator, results_named("another"))],
+            vec![],
+            vec![],
+            vec![],
+            &retry,
+        )
+        .await;
+        assert_eq!(w.stats.stored.load(Ordering::Relaxed), 2);
+        assert_eq!(w.stats.write_failures.failing_since(later()), None);
+    }
+
+    /// Writes failing for [`WriteFailures::FAILING_AFTER`] are reported
+    /// while failures keep coming, and stop being reported once a write
+    /// goes through or none has failed for [`WriteFailures::RECENT`].
+    #[test]
+    fn write_failures_are_reported_only_while_they_last() {
+        let f = WriteFailures::default();
+        let t = 1_000;
+        assert_eq!(f.failing_since(t), None, "never failed");
+        f.failed(t);
+        assert_eq!(f.failing_since(t + WriteFailures::FAILING_AFTER - 1), None);
+        // A failure that hasn't come again isn't a run that lasted.
+        assert_eq!(f.failing_since(t + WriteFailures::RECENT + 1), None);
+        for at in (t..=t + WriteFailures::FAILING_AFTER).step_by(10) {
+            f.failed(at);
+        }
+        let reported = t + WriteFailures::FAILING_AFTER;
+        assert_eq!(f.failing_since(reported), Some(t), "the run's start");
+        assert_eq!(
+            f.failing_since(reported + WriteFailures::RECENT),
+            Some(t),
+            "the latest failure is still recent"
+        );
+        assert_eq!(
+            f.failing_since(reported + WriteFailures::RECENT + 1),
+            None,
+            "no failure since: it recovers by itself"
+        );
+        // A failure after that quiet spell starts a new run.
+        let again = reported + WriteFailures::RECENT + 10;
+        f.failed(again);
+        assert_eq!(f.failing_since(again), None, "a new run");
+        f.failed(again + WriteFailures::FAILING_AFTER);
+        assert_eq!(
+            f.failing_since(again + WriteFailures::FAILING_AFTER),
+            Some(again)
+        );
+        // A write that goes through ends the run.
+        f.succeeded();
+        assert_eq!(f.failing_since(again + WriteFailures::FAILING_AFTER), None);
+        f.failed(again + 100);
+        assert_eq!(f.failing_since(again + 100), None, "a new run");
+    }
+
     /// A commit that finds its row already stored (a partial import's
     /// upgrade rewrites it) marks the row's enrichment match for the
     /// backfill and starts the pass (ENR-1b).
@@ -3946,6 +4237,7 @@ mod tests {
                 decision: Pass {
                     hits: &[],
                     marks: 0,
+                    matched: None,
                 },
             })
         };
@@ -4113,6 +4405,7 @@ mod tests {
                     decision: Pass {
                         hits: &[],
                         marks: 0,
+                        matched: None,
                     },
                 })],
             })
@@ -4607,6 +4900,103 @@ mod tests {
             .unwrap();
     }
 
+    /// The writer's stop runs on to the end and records no stop event: the
+    /// caller writes it last, and only when nothing failed. A queue save
+    /// that fails is named, so the stop is left unclean
+    /// (X-stop-clean-on-save-fail).
+    #[tokio::test]
+    async fn a_stop_names_its_failed_saves_and_records_no_stop_event() {
+        use lodestar_store::QueuedKey;
+        async fn stop(w: Writer, queue: Vec<QueuedKey>) -> Stopped {
+            let (results_tx, results) = mpsc::channel(1);
+            let (touches_tx, touches) = mpsc::channel(1);
+            let (queues_tx, queues) = mpsc::channel(1);
+            let (swarm_tx, swarm) = mpsc::channel(1);
+            let (retry, _retry_rx) = mpsc::channel(1);
+            let (finish_tx, finish) = oneshot::channel();
+            let (claims_tx, claims) = mpsc::channel(1);
+            // Closed before the run, so its loop ends at once.
+            drop((results_tx, touches_tx, queues_tx, swarm_tx, claims_tx));
+            let run = tokio::spawn(w.run(WriterIo {
+                results,
+                touches,
+                queues,
+                retry,
+                finish,
+                swarm,
+                claims,
+                cache: mpsc::channel(1).1,
+            }));
+            finish_tx.send(queue).unwrap();
+            tokio::time::timeout(Duration::from_secs(10), run)
+                .await
+                .expect("the stop ends")
+                .unwrap()
+        }
+        let queue = || {
+            vec![QueuedKey {
+                info_hash: InfoHash([0x41; 20]),
+                source: SourceId::new(1).unwrap(),
+                cohort: 0,
+                strategy: 0,
+                priority: 0,
+                attempts: 0,
+                private_source: false,
+            }]
+        };
+        let stop_events = |s: &Store| {
+            s.events(i64::MIN, i64::MAX)
+                .unwrap()
+                .iter()
+                .filter(|e| e.kind == crate::event::STOP)
+                .count()
+        };
+
+        let (w, _) = arms_writer();
+        let stopped = stop(w, queue()).await;
+        assert!(stopped.failed.is_empty(), "{:?}", stopped.failed);
+        assert_eq!(stopped.queued, 1);
+        assert_eq!(stopped.store.load_fetch_queue().unwrap().len(), 1);
+        assert_eq!(stop_events(&stopped.store), 0, "left to the caller");
+
+        // A temporary table shadows `fetch_queue` without its columns:
+        // the queue save fails, and the stop still ends.
+        let (w, _) = arms_writer();
+        w.store
+            .as_ref()
+            .unwrap()
+            .connection()
+            .execute_batch("CREATE TEMP TABLE fetch_queue (x INTEGER);")
+            .unwrap();
+        let stopped = stop(w, queue()).await;
+        assert_eq!(stopped.failed, [stop_save::QUEUE]);
+        assert_eq!(stopped.queued, 1);
+        assert_eq!(stop_events(&stopped.store), 0);
+
+        // The stop's last commit (here, counters the run left unflushed)
+        // failing is named; the writer's errors from before the stop
+        // aren't. The test writer flushes every 60 s, so the counters
+        // reach no commit but the stop's.
+        let (w, _) = arms_writer();
+        w.stats.errors.fetch_add(1, Ordering::Relaxed);
+        w.rollups
+            .add_dim(3_600, crate::rollups::metric::STORED, 0, 0, 1);
+        let stopped = stop(w, queue()).await;
+        assert!(stopped.failed.is_empty(), "{:?}", stopped.failed);
+        let (w, _) = arms_writer();
+        w.store
+            .as_ref()
+            .unwrap()
+            .connection()
+            .execute_batch("CREATE TEMP TABLE rollup_hour (x INTEGER);")
+            .unwrap();
+        w.rollups
+            .add_dim(3_600, crate::rollups::metric::STORED, 0, 0, 1);
+        let stopped = stop(w, queue()).await;
+        assert_eq!(stopped.failed, [stop_save::COMMIT]);
+        assert_eq!(stop_events(&stopped.store), 0);
+    }
+
     /// Every log event this test binary emits, rendered with every field
     /// shown (no mask), so a name that reached one would be seen.
     mod capture {
@@ -5003,7 +5393,8 @@ mod tests {
             let store = tokio::time::timeout(Duration::from_secs(10), run)
                 .await
                 .unwrap()
-                .unwrap();
+                .unwrap()
+                .store;
             assert!(
                 store
                     .unverified(Network::Bt, &[0x22; 20])
@@ -5274,7 +5665,8 @@ mod tests {
             )
             .await
             .unwrap()
-            .unwrap();
+            .unwrap()
+            .store;
             for k in 0x50..0x54u8 {
                 assert!(store.unverified(Network::Bt, &[k; 20]).unwrap().is_some());
             }
@@ -6998,6 +7390,32 @@ mod tests {
             assert_eq!(find(&w, key), None);
             assert_eq!(w.stats.stored.load(Ordering::Relaxed), 0);
             assert_eq!(w.stats.blocked.load(Ordering::Relaxed), 1);
+        }
+
+        /// A result whose hash is paired with a held one is blocked at
+        /// commit, and intake's set refuses its hash from then on.
+        #[tokio::test]
+        async fn a_result_paired_with_a_held_hash_is_refused_after() {
+            let (mut w, c, retry) = parts();
+            let r = results_named("Big Buck Bunny");
+            let key = r.key;
+            let partner = [0x7e; 20];
+            let conn = w.store.as_ref().unwrap().connection();
+            conn.execute(
+                "INSERT INTO swarm_pairs (v1, v2) VALUES (?1, ?2)",
+                [&key.0[..], &partner[..]],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO tombstones (hash, rule, at) VALUES (?1, 'U-1', 1)",
+                [&partner[..]],
+            )
+            .unwrap();
+            assert!(!w.held.contains(&key.0));
+            commit(&mut w, &c, r, &retry).await;
+            assert_eq!(find(&w, key), None);
+            assert_eq!(w.stats.blocked.load(Ordering::Relaxed), 1);
+            assert!(w.held.contains(&key.0), "intake's set holds its hash");
         }
 
         /// One batch with two results for the same key, one held at commit:

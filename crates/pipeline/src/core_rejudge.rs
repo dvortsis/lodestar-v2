@@ -26,7 +26,7 @@
 use std::time::{Duration, Instant};
 
 use lodestar_classify::{ContentType, FileInfo, file_infos};
-use lodestar_filter::reclassify::{Refiling, rejudge_core};
+use lodestar_filter::reclassify::{Refiling, Stored, rejudge_core};
 use lodestar_filter::{CORE_VERSION, Decision, Engine, Handle, Item, MAX_FILES, rejudge_first};
 use lodestar_store::{CorePass, Error, FilesBound, Store, TorrentRow};
 
@@ -147,7 +147,7 @@ enum Row {
 
 /// Today's core on one stored torrent, as ingest judges it.
 pub(crate) type Judge<'a> =
-    dyn Fn(&TorrentRow, &[FileInfo], bool, &Engine, i64) -> Option<(Decision, bool)> + 'a;
+    dyn Fn(&TorrentRow, &[FileInfo], &Stored<'_>, &Engine, i64) -> Option<(Decision, bool)> + 'a;
 
 /// Judges again, by today's core, the stored torrents after where the
 /// re-judge to [`CORE_VERSION`] stopped, in its phase: up to `limit`, or
@@ -1014,8 +1014,18 @@ fn judge_row(
     // Your Is adult correction, or an always-adult source: read as Adult
     // too. A Not adult one changes nothing the core sees.
     let own = crate::source_adult::correction(own, row.sources, ctx.adult);
-    let also_adult = own.adult == Some(true);
-    let refiling = judge(&row, &files, also_adult, engine, now).map(|(d, adult_hold)| Refiling {
+    // The hashes paired with its own: what's held or listed under a
+    // hybrid's other form holds it too.
+    let own_hashes: Vec<[u8; 20]> = std::iter::once(row.info_hash.0)
+        .chain(row.info_hash_v2.map(|h| h.truncated().0))
+        .collect();
+    let partners = store.swarm_partners(&own_hashes)?;
+    let stored = Stored {
+        also_adult: own.adult == Some(true),
+        not_junk: own.not_junk,
+        partners: &partners,
+    };
+    let refiling = judge(&row, &files, &stored, engine, now).map(|(d, adult_hold)| Refiling {
         adult_hold,
         ..Refiling::new(&row, &d, ctx.sealer)
     });
@@ -1032,6 +1042,7 @@ mod tests {
     /// test `tests/core_rejudge.rs`).
     mod pending;
     mod stored;
+    mod toggle;
 
     fn add(store: &mut Store, name: &str) -> (i64, [u8; 20]) {
         use lodestar_bencode::{OwnedValue, to_vec};
@@ -1246,9 +1257,9 @@ mod tests {
             quarantine_secs: 86_400,
             adult: Default::default(),
         };
-        let judge = |row: &TorrentRow, files: &[FileInfo], adult, e: &Engine, now| {
+        let judge = |row: &TorrentRow, files: &[FileInfo], stored: &Stored<'_>, e: &Engine, now| {
             assert!(!row.name.contains("panics"), "judging failed");
-            rejudge_core(row, files, adult, e, now)
+            rejudge_core(row, files, stored, e, now)
         };
         // A batch time it can't reach: the panic's backtrace (with
         // `RUST_BACKTRACE` set, slow in a debug build) mustn't end the batch
@@ -1298,14 +1309,14 @@ mod tests {
         };
         // Takes the whole batch time on the first torrent: waits on the
         // condition the batch checks, not for a fixed time.
-        let slow = |row: &TorrentRow, files: &[FileInfo], adult, e: &Engine, now| {
+        let slow = |row: &TorrentRow, files: &[FileInfo], stored: &Stored<'_>, e: &Engine, now| {
             if row.name.starts_with("first") {
                 let started = Instant::now();
                 while started.elapsed() < BATCH_TIME {
                     std::hint::spin_loop();
                 }
             }
-            rejudge_core(row, files, adult, e, now)
+            rejudge_core(row, files, stored, e, now)
         };
         let b = rejudge_with(&mut store, &filter, 10, &ctx, &|_, _| {}, &slow, BATCH_TIME)
             .unwrap()

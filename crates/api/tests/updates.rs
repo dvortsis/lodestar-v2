@@ -35,6 +35,8 @@ struct FakeEngine {
     installing: Mutex<Option<Installing>>,
     /// A rollback was asked for: a second one is `busy`.
     rolling_back: Mutex<bool>,
+    /// How many times the route asked the engine for a rollback.
+    rollback_calls: Mutex<u32>,
 }
 
 fn status(e: &FakeEngine) -> UpdatesStatus {
@@ -224,6 +226,7 @@ impl UpdatesApi for FakeEngine {
 
     fn rollback(&self) -> BoxFuture<'_, Result<UpdatesStatus, UpdatesError>> {
         Box::pin(async move {
+            *self.rollback_calls.lock().unwrap() += 1;
             let mut busy = self.rolling_back.lock().unwrap();
             if *busy {
                 return Err(UpdatesError::RollbackUnavailable("busy"));
@@ -323,11 +326,14 @@ async fn golden(f: &Fixture, name: &str, req: Request<Body>) -> Value {
     serde_json::from_str(&body).unwrap_or(Value::Null)
 }
 
+/// The admin password `session` sets up.
+const PASSWORD: &str = "correct horse battery";
+
 fn session(f: &Fixture) -> String {
     let token = f.auth.setup_token().unwrap();
     let set = f
         .auth
-        .setup([127, 0, 0, 1].into(), &token, "correct horse battery")
+        .setup([127, 0, 0, 1].into(), &token, PASSWORD)
         .unwrap();
     set.split(';').next().unwrap().to_string()
 }
@@ -348,7 +354,7 @@ fn body_for(path: &str) -> Value {
         Some("skip") => json!({"version": "0.6.0"}),
         Some("install") => json!({"version": "0.6.0", "when": "now"}),
         Some("pause") => json!({"days": 1}),
-        Some("rollback") => json!({"confirm": true}),
+        Some("rollback") => json!({"confirm": true, "password": PASSWORD}),
         _ => json!({}),
     }
 }
@@ -529,24 +535,86 @@ async fn updates_golden() {
     );
 }
 
-/// Roll back needs `confirm: true` (`428`), answers `202` with the
-/// status, and a second one is `409 rollback_unavailable` with its
-/// reason as a field.
+/// Roll back needs `confirm: true` (`428`) and the password, answers
+/// `202` with the status, and a second one is `409 rollback_unavailable`
+/// with its reason as a field.
 #[tokio::test]
 async fn rollback_is_confirmed_then_accepted_once() {
     let f = fixture_with(true);
     let c = session(&f);
     let rollback = |body| req("POST", "/api/v1/updates/rollback", Some(&c), Some(body));
+    let confirmed = json!({"confirm": true, "password": PASSWORD});
     let unconfirmed = golden(&f, "rollback_unconfirmed", rollback(json!({}))).await;
     assert_eq!(unconfirmed["error"]["code"], "confirmation_required");
     assert!(!*f.engine.as_ref().unwrap().rolling_back.lock().unwrap());
-    let started = golden(&f, "rollback", rollback(json!({"confirm": true}))).await;
+    let started = golden(&f, "rollback", rollback(confirmed.clone())).await;
     assert_eq!(started["rollback"]["reason"], "busy");
-    let busy = golden(&f, "rollback_busy", rollback(json!({"confirm": true}))).await;
+    let busy = golden(&f, "rollback_busy", rollback(confirmed)).await;
     assert_eq!(busy["error"]["code"], "rollback_unavailable");
     assert_eq!(busy["error"]["reason"], "busy");
-    let (status, _, _) = send(&f, rollback(json!({"confirm": true, "to": "0.1.0"}))).await;
+    let (status, _, _) = send(
+        &f,
+        rollback(json!({"confirm": true, "password": PASSWORD, "to": "0.1.0"})),
+    )
+    .await;
     assert_eq!(status, 422);
+}
+
+/// Roll back asks for the admin password every time: without it, with an
+/// empty one, with a wrong one, or without `confirm`, the call is refused
+/// and the engine is never asked, so nothing starts. With both, it
+/// proceeds.
+#[tokio::test]
+async fn rollback_asks_the_engine_nothing_until_the_password_passes() {
+    let f = fixture_with(true);
+    let c = session(&f);
+    let engine = f.engine.clone().unwrap();
+    let rollback = |body| req("POST", "/api/v1/updates/rollback", Some(&c), Some(body));
+    let missing = golden(
+        &f,
+        "rollback_no_password",
+        rollback(json!({"confirm": true})),
+    )
+    .await;
+    assert_eq!(missing["error"]["code"], "confirm_required");
+    assert_eq!(missing["error"]["field"], "password");
+    for (body, want) in [
+        (
+            json!({"confirm": true, "password": ""}),
+            (428, "confirm_required"),
+        ),
+        (
+            json!({"confirm": true, "password": null}),
+            (428, "confirm_required"),
+        ),
+        (
+            json!({"confirm": true, "password": "not the password at all"}),
+            (401, "bad_password"),
+        ),
+        (
+            json!({"confirm": false, "password": PASSWORD}),
+            (428, "confirmation_required"),
+        ),
+    ] {
+        let (status, _, text) = send(&f, rollback(body.clone())).await;
+        let v: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(
+            (status, v["error"]["code"].as_str().unwrap()),
+            want,
+            "{body}: {text}"
+        );
+    }
+    assert_eq!(*engine.rollback_calls.lock().unwrap(), 0);
+    assert!(!*engine.rolling_back.lock().unwrap());
+    let s = send(&f, req("GET", "/api/v1/updates", Some(&c), None)).await;
+    let v: Value = serde_json::from_str(&s.2).unwrap();
+    assert_eq!(v["rollback"]["available"], true, "{v}");
+
+    let (status, _, body) =
+        send(&f, rollback(json!({"confirm": true, "password": PASSWORD}))).await;
+    assert_eq!(status, 202, "{body}");
+    assert_eq!(*engine.rollback_calls.lock().unwrap(), 1);
+    assert!(*engine.rolling_back.lock().unwrap());
 }
 
 /// DUR-26: a pause that couldn't be saved is `500 updates_not_saved`

@@ -25,7 +25,7 @@ use crate::{Result, Store};
 const MANIFEST: &str = "floor.file:";
 const PENDING: &str = "floor.pending:";
 /// `cs_hashes.origin` of an imported entry.
-const IMPORTED: u8 = 2;
+pub(crate) const IMPORTED: u8 = 2;
 
 type Set = BTreeSet<[u8; 20]>;
 
@@ -171,13 +171,43 @@ pub(crate) fn forget_list(c: &Connection, id: i64) -> Result<()> {
 pub const LISTS_GEN_KEY: &str = "floor.lists.gen";
 
 /// Records, in `c`'s transaction, that what floor-marked lists hold
-/// changed.
-pub(crate) fn bump_lists(c: &Connection) -> Result<()> {
-    c.execute(
+/// changed: a copy one or more changes behind is rebuilt whole.
+pub(crate) fn bump_lists(c: &Connection) -> Result<i64> {
+    Ok(c.query_row(
         "INSERT INTO settings (key, value) VALUES (?1, 1)
-         ON CONFLICT (key) DO UPDATE SET value = value + 1",
+         ON CONFLICT (key) DO UPDATE SET value = value + 1
+         RETURNING value",
         [LISTS_GEN_KEY],
-    )?;
+        |r| r.get(0),
+    )?)
+}
+
+/// How many of the latest changes that only add to what floor-marked
+/// lists hold keep their added hashes (`floor_lists_delta`), for a copy
+/// that many changes behind to catch up by them alone.
+pub(crate) const LIST_DELTAS: i64 = 8;
+
+/// The most hashes one kept change records ([`bump_lists_adding`]).
+pub(crate) const DELTA_MAX: usize = 1 << 16;
+
+/// Records, in `c`'s transaction, a change that only adds `added` to what
+/// floor-marked lists hold: [`bump_lists`], with the hashes it added kept
+/// under the new generation, so a copy behind by up to [`LIST_DELTAS`]
+/// such changes adds them without a rebuild ([`sync_lists`]).
+///
+/// An addition of more than [`DELTA_MAX`] hashes keeps none: adding them
+/// costs about what a rebuild does.
+pub(crate) fn bump_lists_adding(c: &Connection, added: &[[u8; 20]]) -> Result<()> {
+    if added.len() > DELTA_MAX {
+        bump_lists(c)?;
+        return Ok(());
+    }
+    let generation = bump_lists(c)?;
+    let data: Vec<u8> = added.iter().flatten().copied().collect();
+    c.prepare_cached("INSERT OR REPLACE INTO floor_lists_delta (gen, data) VALUES (?1, ?2)")?
+        .execute(params![generation, data])?;
+    c.prepare_cached("DELETE FROM floor_lists_delta WHERE gen <= ?1")?
+        .execute([generation - LIST_DELTAS])?;
     Ok(())
 }
 
@@ -221,29 +251,54 @@ pub(crate) fn list_hashes(c: &Connection) -> Result<Set> {
 /// Brings this connection's copy of what the floor-marked lists hold
 /// (`temp.floor_lists`) up to date, in `c`'s transaction: a write reads it
 /// to refuse a torrent under a hash the floor gained since it was judged.
-/// Rebuilt only when [`LISTS_GEN_KEY`] moved. The copy and its generation
+/// Touched only when [`LISTS_GEN_KEY`] moved: a copy behind by changes
+/// that each only added, all still kept in `floor_lists_delta`, adds what
+/// they added; any other is rebuilt whole. The copy and its generation
 /// live in the connection's temporary schema, so a transaction that rolls
-/// back rolls the copy back with it, and nothing is ever written to the
+/// back rolls the copy back with it, and nothing is written to the
 /// database file.
 pub(crate) fn sync_lists(c: &Connection) -> Result<()> {
-    c.execute_batch(
-        "CREATE TEMP TABLE IF NOT EXISTS floor_lists (hash BLOB PRIMARY KEY) WITHOUT ROWID;
-         CREATE TEMP TABLE IF NOT EXISTS floor_lists_gen (gen INTEGER NOT NULL);",
-    )?;
+    // Cached: every write path's hold check calls this, and a current
+    // copy costs only these reads.
+    for sql in [
+        "CREATE TEMP TABLE IF NOT EXISTS floor_lists (hash BLOB PRIMARY KEY) WITHOUT ROWID",
+        "CREATE TEMP TABLE IF NOT EXISTS floor_lists_gen (gen INTEGER NOT NULL)",
+    ] {
+        c.prepare_cached(sql)?.execute([])?;
+    }
     let want: i64 = c
-        .query_row(
-            "SELECT value FROM main.settings WHERE key = ?1",
-            [LISTS_GEN_KEY],
-            |r| r.get(0),
-        )
+        .prepare_cached("SELECT value FROM main.settings WHERE key = ?1")?
+        .query_row([LISTS_GEN_KEY], |r| r.get(0))
         .optional()?
         .unwrap_or(0);
     let have: Option<i64> = c
-        .query_row("SELECT gen FROM temp.floor_lists_gen", [], |r| r.get(0))
+        .prepare_cached("SELECT gen FROM temp.floor_lists_gen")?
+        .query_row([], |r| r.get(0))
         .optional()?;
     if have == Some(want) {
         return Ok(());
     }
+    if let Some(have) = have.filter(|h| (1..=LIST_DELTAS).contains(&(want - h))) {
+        let deltas: Vec<Vec<u8>> = c
+            .prepare_cached(
+                "SELECT data FROM main.floor_lists_delta WHERE gen > ?1 AND gen <= ?2 ORDER BY gen",
+            )?
+            .query_map([have, want], |r| r.get(0))?
+            .collect::<std::result::Result<_, _>>()?;
+        if deltas.len() as i64 == want - have {
+            let mut add =
+                c.prepare_cached("INSERT OR IGNORE INTO temp.floor_lists (hash) VALUES (?1)")?;
+            for d in &deltas {
+                for h in d.chunks_exact(20) {
+                    add.execute([h])?;
+                }
+            }
+            c.execute("UPDATE temp.floor_lists_gen SET gen = ?1", [want])?;
+            return Ok(());
+        }
+    }
+    #[cfg(test)]
+    REBUILDS.with(|n| n.set(n.get() + 1));
     c.execute("DELETE FROM temp.floor_lists", [])?;
     {
         let mut add =
@@ -255,6 +310,12 @@ pub(crate) fn sync_lists(c: &Connection) -> Result<()> {
     c.execute("DELETE FROM temp.floor_lists_gen", [])?;
     c.execute("INSERT INTO temp.floor_lists_gen (gen) VALUES (?1)", [want])?;
     Ok(())
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many times [`sync_lists`] rebuilt a copy whole, on this thread.
+    pub(crate) static REBUILDS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 /// Deletes, in `c`'s transaction, every stored torrent under a hash list
@@ -284,12 +345,16 @@ pub(crate) fn list_added(
     if added.is_empty() {
         return Ok(Vec::new());
     }
-    bump_lists(c)?;
     if !applies_to_floor(c, id)? {
+        // Off: the floor holds none of it.
+        bump_lists_adding(c, &[])?;
         return Ok(Vec::new());
     }
-    clear_unstored_under(c, &added)?;
-    crate::delete_stored_under(c, &added)
+    bump_lists_adding(c, &added)?;
+    // The added hashes and those paired with them, read once.
+    let covered = crate::pairs::with_partners(c, &added)?;
+    clear_unstored_exact(c, &covered)?;
+    crate::delete_stored_exact(c, &covered)
 }
 
 /// Extends a hold to every swarm hash of one torrent, in `c`'s
@@ -305,22 +370,7 @@ pub(crate) fn list_added(
 /// delete what's stored under them.
 pub(crate) fn hold_pair(c: &Connection, hashes: &[[u8; 20]]) -> Result<Vec<[u8; 20]>> {
     sync_lists(c)?;
-    let held = |h: &[u8; 20]| -> Result<Option<&'static str>> {
-        for (table, sql) in [
-            (
-                "floor",
-                "SELECT 1 FROM cs_hashes WHERE hash = ?1
-                 UNION ALL SELECT 1 FROM temp.floor_lists WHERE hash = ?1",
-            ),
-            ("tombstones", "SELECT 1 FROM tombstones WHERE hash = ?1"),
-            ("quarantine", "SELECT 1 FROM quarantine WHERE hash = ?1"),
-        ] {
-            if c.prepare_cached(sql)?.exists([&h[..]])? {
-                return Ok(Some(table));
-            }
-        }
-        Ok(None)
-    };
+    let held = |h: &[u8; 20]| crate::pairs::hold_of(c, h);
     let mut from = None;
     for h in hashes {
         if let Some(t) = held(h)? {
@@ -338,21 +388,21 @@ pub(crate) fn hold_pair(c: &Connection, hashes: &[[u8; 20]]) -> Result<Vec<[u8; 
         }
         extended.push(*h);
         match table {
-            "tombstones" => {
+            crate::pairs::Hold::Tombstone => {
                 c.execute(
                     "INSERT OR IGNORE INTO tombstones (hash, rule, at)
                      SELECT ?1, rule, at FROM tombstones WHERE hash = ?2",
                     params![&h[..], &src[..]],
                 )?;
             }
-            "quarantine" => {
+            crate::pairs::Hold::Quarantine => {
                 c.execute(
                     "INSERT OR IGNORE INTO quarantine (hash, rule, sealed, at, expires_at)
                      SELECT ?1, rule, sealed, at, expires_at FROM quarantine WHERE hash = ?2",
                     params![&h[..], &src[..]],
                 )?;
             }
-            _ => {
+            crate::pairs::Hold::Floor => {
                 clear_unstored_under(c, std::slice::from_ref(h))?;
             }
         }
@@ -361,10 +411,17 @@ pub(crate) fn hold_pair(c: &Connection, hashes: &[[u8; 20]]) -> Result<Vec<[u8; 
 }
 
 /// Deletes, in `c`'s transaction, the unverified items (BitTorrent's) and
-/// import candidates under any of `hashes`, journalled for the snapshot
-/// purge: what a `cs_hashes` row's own triggers do, for a floor entry
-/// that isn't one (a floor-marked list's). Returns how many went.
+/// import candidates under any of `hashes` or a hash paired with one of
+/// them, journalled for the snapshot purge: what a `cs_hashes` row's own
+/// triggers do, for a floor entry that isn't one (a floor-marked list's).
+/// Returns how many went.
 pub(crate) fn clear_unstored_under(c: &Connection, hashes: &[[u8; 20]]) -> Result<usize> {
+    clear_unstored_exact(c, &crate::pairs::with_partners(c, hashes)?)
+}
+
+/// [`clear_unstored_under`] for `hashes` as given, their partners already
+/// among them.
+fn clear_unstored_exact(c: &Connection, hashes: &[[u8; 20]]) -> Result<usize> {
     let mut journal_item = c.prepare_cached(
         "INSERT INTO snapshot_deletions (hash, at)
          SELECT key, unixepoch() FROM unverified_items WHERE network = 0 AND key = ?1
@@ -862,7 +919,7 @@ mod cost {
         );
         let lists = super::list_hashes(&store.conn).unwrap();
         let t = Instant::now();
-        let by_torrent = store.sweep_by_torrent(&lists).unwrap();
+        let by_torrent = store.sweep_by_torrent(&lists, &Default::default()).unwrap();
         println!(
             "by torrent: {:.2} s, deleted {}",
             t.elapsed().as_secs_f64(),

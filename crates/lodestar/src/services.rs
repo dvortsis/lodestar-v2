@@ -96,14 +96,37 @@ pub struct Handles {
     companion_wiring: Option<crate::companion_wiring::Wired>,
 }
 
+/// The data folder couldn't be created. The OS error stays its source,
+/// so a full disk is told apart from other failures
+/// (X-diskfull-folder-create); the text is unchanged.
+#[derive(Debug)]
+pub(crate) struct CreateDataDir {
+    pub(crate) path: std::path::PathBuf,
+    pub(crate) source: std::io::Error,
+}
+
+impl std::fmt::Display for CreateDataDir {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "creating {}: {}", self.path.display(), self.source)
+    }
+}
+
+impl std::error::Error for CreateDataDir {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.source)
+    }
+}
+
 impl Services {
     /// Opens the data directory and starts every service. The HTTP
     /// listener is bound but serves nothing until [`Services::run`].
     pub async fn start(config: &Config) -> Result<Services, BoxError> {
         // Owner-only: created so, or tightened when Lodestar's user owns
         // it; one it doesn't own is warned about, never changed (S8-01).
-        crate::data_dir::ensure(&config.data_dir)
-            .map_err(|e| format!("creating {}: {e}", config.data_dir.display()))?;
+        crate::data_dir::ensure(&config.data_dir).map_err(|source| CreateDataDir {
+            path: config.data_dir.clone(),
+            source,
+        })?;
         crate::data_dir::secure(&config.data_dir);
         // `/system`'s start time, whichever entry point runs this (B2c).
         system::Restart::global().started();
@@ -226,7 +249,7 @@ impl Services {
                 let (hot, from_snapshot) = lodestar_pipeline::open_hot(&mut store, &hot_dir2)?;
                 lodestar_log::log_event!(
                     crate::logging::events::APP_HOT_COLUMNS,
-                    torrents = hot.len(),
+                    torrents = hot.torrents(),
                     ms = started.elapsed().as_millis() as u64,
                     from = if from_snapshot { "snapshot" } else { "store" }
                 );
@@ -930,12 +953,14 @@ impl Services {
         events.close();
         let stopped = handles.shutdown().await;
         // Required, and last: pending fold summaries are written first.
+        // Unclean too when a save failed, though the stop itself carried
+        // on and the exit stays 0 (X-stop-clean-on-save-fail).
         lodestar_log::log_event!(
             crate::logging::events::APP_STOP,
-            clean = stopped.is_ok() && served.is_ok()
+            clean = matches!(stopped, Ok(Stop::Clean)) && served.is_ok()
         );
         served?;
-        stopped
+        stopped.map(|_| ())
     }
 }
 
@@ -1075,11 +1100,25 @@ async fn forced_after(mut stopping: watch::Receiver<bool>, grace: Duration) {
     tokio::time::sleep(grace).await;
 }
 
+/// How a stop that ran to its end went.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Stop {
+    /// Every save worked, and the stop event was written last.
+    Clean,
+    /// These saves failed (`app.stop_saves_failed`, by their
+    /// [`lodestar_pipeline::stop_save`] names): no stop event was
+    /// written, so the next start runs the unclean-stop repair.
+    SavesFailed(Vec<&'static str>),
+}
+
 impl Handles {
     /// Stops every service in order: the blocklist refresher, the
     /// pipeline (which saves the queue and DHT state and commits the last
-    /// batch), then the indexer, then the percolator.
-    pub async fn shutdown(self) -> Result<(), BoxError> {
+    /// batch), then the indexer, then the percolator. The stop event is
+    /// the last write, and only when every save before it worked: a failed
+    /// save never stops the rest, but leaves the stop unclean, so the next
+    /// start runs the repair (X-stop-clean-on-save-fail).
+    pub async fn shutdown(self) -> Result<Stop, BoxError> {
         lodestar_log::log_event!(crate::logging::events::APP_STOPPING);
         // First, and never waits on a sample under way.
         let (stop, sampler) = self.storage;
@@ -1098,49 +1137,135 @@ impl Handles {
         }
         // No remote session outlives the pipeline's save.
         self.cluster.shutdown().await;
-        let pipeline = self.pipeline.shutdown().await;
+        let pipeline = self.pipeline.stop().await;
         // After the plugins that use them, even if the pipeline's stop
         // failed; each companion's stop is bounded.
         if let Some(c) = self.companions {
             c.shutdown().await;
         }
-        let mut store = pipeline?;
-        // A failed snapshot only costs a rebuild from SQLite at the next
-        // start; the indexer still gets to stop cleanly.
-        let (hot, hot_dir) = (self.hot, self.hot_dir);
-        match tokio::task::spawn_blocking(move || {
-            lodestar_pipeline::save_hot(&mut store, &hot, &hot_dir)
-        })
-        .await
-        {
-            Ok(Ok(())) => {}
-            Ok(Err(e)) => lodestar_log::log_event!(
-                crate::logging::events::APP_HOT_SAVE_FAILED,
-                error = lodestar_log::Error::new(&e)
-            ),
-            Err(e) => lodestar_log::log_event!(
-                crate::logging::events::APP_HOT_SAVE_FAILED,
-                error = lodestar_log::Error::new(&e)
-            ),
-        }
-        if let Some(search) = self.search {
-            // After the writer, so the last batch gets indexed too. Other
-            // handles (requests still finishing) may hold it: stopping
-            // works through a shared one.
-            tokio::task::spawn_blocking(move || search.stop()).await??;
-        }
-        // After the indexer's last commit, which it then records.
-        let (stop, recorder) = self.insights;
-        let _ = stop.send(true);
-        let _ = recorder.await;
-        if let Some((stop, task)) = self.percolator {
-            // After the indexer, whose last commit it may still record.
-            let _ = stop.send(true);
-            let _ = task.await;
-        }
-        lodestar_log::log_event!(crate::logging::events::APP_STOPPED_CLEANLY);
-        Ok(())
+        let tail = StopTail {
+            hot: self.hot,
+            hot_dir: self.hot_dir,
+            search: self.search,
+            insights: self.insights,
+            percolator: self.percolator,
+        };
+        stop_after_pipeline(pipeline?, tail).await
     }
+}
+
+/// What stops after the pipeline, in [`stop_after_pipeline`]'s order.
+struct StopTail {
+    hot: Arc<HotColumns>,
+    hot_dir: std::path::PathBuf,
+    search: Option<Arc<Serving>>,
+    insights: (watch::Sender<bool>, JoinHandle<()>),
+    percolator: Option<(watch::Sender<bool>, JoinHandle<()>)>,
+}
+
+/// The end of [`Handles::shutdown`], once the pipeline has stopped: the
+/// hot-column snapshot, the indexer, the insights recorder and the
+/// percolator, then the stop event, last ([`finish_stop`]). The stop
+/// tests run this same tail.
+async fn stop_after_pipeline(
+    stopped: lodestar_pipeline::Stopped,
+    tail: StopTail,
+) -> Result<Stop, BoxError> {
+    let lodestar_pipeline::Stopped {
+        store,
+        mut failed,
+        queued,
+    } = stopped;
+    // A failed snapshot only costs a rebuild from SQLite at the next
+    // start; the indexer still gets to stop cleanly.
+    let store = save_hot_at_stop(store, tail.hot, tail.hot_dir, &mut failed).await;
+    if let Some(search) = tail.search {
+        // After the writer, so the last batch gets indexed too. Other
+        // handles (requests still finishing) may hold it: stopping
+        // works through a shared one.
+        tokio::task::spawn_blocking(move || search.stop()).await??;
+    }
+    // After the indexer's last commit, which it then records.
+    let (stop, recorder) = tail.insights;
+    let _ = stop.send(true);
+    let _ = recorder.await;
+    if let Some((stop, task)) = tail.percolator {
+        // After the indexer, whose last commit it may still record.
+        let _ = stop.send(true);
+        let _ = task.await;
+    }
+    Ok(finish_stop(store, failed, queued).await)
+}
+
+/// Snapshots the hot columns through the writer's store, after the
+/// pipeline stopped; a failure is added to `failed`. The store, or `None`
+/// if it went with a task that panicked.
+async fn save_hot_at_stop(
+    store: Store,
+    hot: Arc<HotColumns>,
+    hot_dir: std::path::PathBuf,
+    failed: &mut Vec<&'static str>,
+) -> Option<Store> {
+    let saved = tokio::task::spawn_blocking(move || {
+        let mut store = store;
+        let saved = lodestar_pipeline::save_hot(&mut store, &hot, &hot_dir);
+        (store, saved)
+    })
+    .await;
+    let (store, error) = match saved {
+        Ok((store, Ok(()))) => return Some(store),
+        Ok((store, Err(e))) => (Some(store), lodestar_log::Error::new(&e)),
+        Err(e) => (None, lodestar_log::Error::new(&e)),
+    };
+    failed.push(lodestar_pipeline::stop_save::HOT);
+    lodestar_log::log_event!(crate::logging::events::APP_HOT_SAVE_FAILED, error = error);
+    store
+}
+
+/// The end of a stop, once every service has stopped: the stop event is
+/// written last, and only when no save failed. The next start trusts it
+/// and skips the repair; a write that fails here (a full disk) leaves the
+/// stop unclean, which is then the truth. Logs the outcome.
+async fn finish_stop(store: Option<Store>, mut failed: Vec<&'static str>, queued: usize) -> Stop {
+    if let (true, Some(store)) = (failed.is_empty(), store)
+        && !record_stop(store, queued).await
+    {
+        failed.push(lodestar_pipeline::stop_save::STOP_EVENT);
+    }
+    stop_outcome(failed)
+}
+
+/// Writes the stop event through `store`; whether it landed.
+async fn record_stop(mut store: Store, queued: usize) -> bool {
+    let written =
+        tokio::task::spawn_blocking(move || lodestar_pipeline::record_stop(&mut store, queued))
+            .await;
+    let error = match written {
+        Ok(Ok(())) => return true,
+        Ok(Err(e)) => lodestar_pipeline::log_events::store_error(&e),
+        Err(_) => lodestar_log::Error::kind("join"),
+    };
+    lodestar_log::log_event!(
+        lodestar_pipeline::log_events::STORE_WRITE_FAILED,
+        error = error
+    );
+    false
+}
+
+/// The stop's outcome from the saves that failed, logged.
+fn stop_outcome(failed: Vec<&'static str>) -> Stop {
+    if failed.is_empty() {
+        lodestar_log::log_event!(crate::logging::events::APP_STOPPED_CLEANLY);
+        return Stop::Clean;
+    }
+    // One line per save: a label is a fixed string, never a joined one.
+    for save in &failed {
+        lodestar_log::log_event!(
+            crate::logging::events::APP_STOP_SAVES_FAILED,
+            failed = *save
+        );
+    }
+    Stop::SavesFailed(failed)
 }
 
 /// The webhook route's sink: the `arr_webhooks` plugin's inbox, which
@@ -1485,6 +1610,37 @@ mod tests {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
 
+    /// X-diskfull-folder-create: a data folder that can't be created fails
+    /// the start with `CreateDataDir`, the OS error kept as its source, so
+    /// `disk_full` can see a full disk; the text is as before. Here the
+    /// folder's parent is a file, so the create fails before anything
+    /// else starts.
+    #[tokio::test]
+    async fn a_data_folder_that_cant_be_created_keeps_its_os_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("a-file");
+        std::fs::write(&file, b"").unwrap();
+        let data_dir = file.join("data");
+        let config = Config {
+            data_dir: data_dir.clone(),
+            ..Config::default()
+        };
+        let Err(e) = Services::start(&config).await else {
+            panic!("a data folder under a file can't be created");
+        };
+        let create = e
+            .downcast_ref::<CreateDataDir>()
+            .expect("the error is CreateDataDir");
+        assert_eq!(create.path, data_dir);
+        let source = std::error::Error::source(create).expect("the OS error is kept");
+        assert!(source.downcast_ref::<std::io::Error>().is_some());
+        let text = e.to_string();
+        assert!(
+            text.starts_with(&format!("creating {}: ", data_dir.display())),
+            "{text}"
+        );
+    }
+
     /// Every reason the VPN guard gives reaches the status pill as itself,
     /// never the "down" fallback. The match is exhaustive, so a new
     /// `iface::Down` variant fails to compile here until it's mapped.
@@ -1665,5 +1821,213 @@ mod tests {
         });
         stop_updates(stop, task, Duration::from_secs(20)).await;
         assert!(done.load(Ordering::SeqCst));
+    }
+}
+
+/// A stop whose saves fail is recorded as unclean (X-stop-clean-on-save-fail):
+/// the end of [`Handles::shutdown`] over a real pipeline's stop, and the
+/// start's repair check ([`insights::repair_after_unclean_stop`]) after it.
+#[cfg(test)]
+mod stop_tests {
+    use lodestar_metainfo::InfoHash;
+    use lodestar_peer_wire::{FailureKind, Fetched};
+    use lodestar_pipeline::{PipelineConfig, event};
+    use lodestar_sources::{BoxFuture, Fetcher};
+    use lodestar_store::{Event, StoreConfig, WriteBatch};
+
+    use super::*;
+
+    /// No peer ever answers: nothing is fetched.
+    struct NoFetch;
+
+    impl Fetcher for NoFetch {
+        fn fetch(
+            &self,
+            _peer: SocketAddr,
+            _key: InfoHash,
+        ) -> BoxFuture<'static, Result<Fetched, FailureKind>> {
+            Box::pin(async { Err(FailureKind::Unreachable) })
+        }
+    }
+
+    /// Starts a pipeline over the store at `db` (which records a start) and
+    /// stops it as `Handles::shutdown` does: the pipeline, then the same
+    /// tail ([`stop_after_pipeline`]), with the hot columns saved in
+    /// `hot_dir`. The insights recorder and the percolator are stand-ins
+    /// that check, as they stop, that the stop event isn't written yet;
+    /// there is no indexer.
+    async fn run_and_stop(db: &Path, hot_dir: std::path::PathBuf) -> Stop {
+        let store = Store::open(db, StoreConfig::default()).unwrap();
+        let pipeline =
+            Pipeline::start_with(PipelineConfig::default(), store, vec![], Arc::new(NoFetch))
+                .await
+                .unwrap();
+        let stopped = pipeline.stop().await.unwrap();
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let tail = StopTail {
+            hot: Arc::new(HotColumns::new()),
+            hot_dir,
+            search: None,
+            insights: notes_the_newest_event(db, &seen),
+            percolator: Some(notes_the_newest_event(db, &seen)),
+        };
+        let stop = stop_after_pipeline(stopped, tail).await.unwrap();
+        // Both stopped before the stop event was written.
+        let start = Some(event::START);
+        assert_eq!(*seen.lock().unwrap(), [start, start]);
+        stop
+    }
+
+    /// A service that, once told to stop, notes the kind of the store's
+    /// newest start/stop event in `seen`.
+    fn notes_the_newest_event(
+        db: &Path,
+        seen: &Arc<std::sync::Mutex<Vec<Option<u32>>>>,
+    ) -> (watch::Sender<bool>, JoinHandle<()>) {
+        let (stop, mut stopping) = watch::channel(false);
+        let (db, seen) = (db.to_path_buf(), Arc::clone(seen));
+        let task = tokio::spawn(async move {
+            let _ = stopping.changed().await;
+            let store = Store::open_reader(&db, StoreConfig::default()).unwrap();
+            let newest = store.last_event(&[event::START, event::STOP]).unwrap();
+            seen.lock().unwrap().push(newest.map(|e| e.kind));
+        });
+        (stop, task)
+    }
+
+    fn events(db: &Path) -> Vec<u32> {
+        let store = Store::open(db, StoreConfig::default()).unwrap();
+        let events = store.events(i64::MIN, i64::MAX).unwrap();
+        events.iter().map(|e| e.kind).collect()
+    }
+
+    /// Whether the next start runs the unclean-stop repair, as `start`
+    /// asks before anything else writes.
+    fn repairs(db: &Path) -> bool {
+        let mut store = Store::open(db, StoreConfig::default()).unwrap();
+        insights::repair_after_unclean_stop(&mut store)
+            .unwrap()
+            .is_some()
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_clean_stop_writes_the_stop_event_last_and_skips_the_repair() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("t.db");
+        let stop = run_and_stop(&db, dir.path().join("hot")).await;
+        assert_eq!(stop, Stop::Clean);
+        assert_eq!(events(&db).last(), Some(&event::STOP), "{:?}", events(&db));
+        assert!(!repairs(&db));
+        // The snapshot it saved is the one the next start loads.
+        let mut store = Store::open(&db, StoreConfig::default()).unwrap();
+        let (_, from_snapshot) =
+            lodestar_pipeline::open_hot(&mut store, &dir.path().join("hot")).unwrap();
+        assert!(from_snapshot);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_stop_whose_save_fails_is_unclean_and_the_next_start_repairs() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("t.db");
+        // The snapshot's folder can't be made: its parent is a file.
+        let blocker = dir.path().join("blocker");
+        std::fs::write(&blocker, b"").unwrap();
+        let stop = run_and_stop(&db, blocker.join("hot")).await;
+        assert_eq!(
+            stop,
+            Stop::SavesFailed(vec![lodestar_pipeline::stop_save::HOT])
+        );
+        // No stop event: the Insights timeline shows no "stopped" for it.
+        let kinds = events(&db);
+        assert_eq!(kinds.last(), Some(&event::START), "{kinds:?}");
+        assert!(!kinds.contains(&event::STOP), "{kinds:?}");
+        assert!(repairs(&db));
+        // The repair's start, then a clean stop: clean again.
+        assert_eq!(run_and_stop(&db, dir.path().join("hot")).await, Stop::Clean);
+        assert!(!repairs(&db));
+    }
+
+    /// A stop event that couldn't be written leaves the stop unclean too.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_stop_event_that_fails_to_write_leaves_the_stop_unclean() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("t.db");
+        let store = Store::open(&db, StoreConfig::default()).unwrap();
+        let pipeline =
+            Pipeline::start_with(PipelineConfig::default(), store, vec![], Arc::new(NoFetch))
+                .await
+                .unwrap();
+        let lodestar_pipeline::Stopped {
+            store,
+            failed,
+            queued,
+        } = pipeline.stop().await.unwrap();
+        assert!(failed.is_empty(), "{failed:?}");
+        // A temporary table shadows `events` without its columns, on
+        // this connection only: the stop event's write fails.
+        store
+            .connection()
+            .execute_batch("CREATE TEMP TABLE events (x INTEGER);")
+            .unwrap();
+        let stop = finish_stop(Some(store), failed, queued).await;
+        assert_eq!(
+            stop,
+            Stop::SavesFailed(vec![lodestar_pipeline::stop_save::STOP_EVENT])
+        );
+        assert_eq!(events(&db).last(), Some(&event::START));
+        assert!(repairs(&db));
+    }
+
+    /// Across an upgrade, a stop event an older build's writer wrote
+    /// still reads as clean, and a start with no stop after it as
+    /// unclean.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_older_builds_stop_event_reads_the_same() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("t.db");
+        let write = |events: &[Event]| {
+            let mut store = Store::open(&db, StoreConfig::default()).unwrap();
+            store
+                .write(&WriteBatch {
+                    events,
+                    ..WriteBatch::default()
+                })
+                .unwrap();
+        };
+        let event = |at, kind, detail: &str| Event {
+            at,
+            kind,
+            detail: detail.into(),
+        };
+        // As the old writer recorded them: the stop in its final commit.
+        write(&[
+            event(1_000, event::START, "v0.9.0"),
+            event(2_000, event::STOP, "3 keys queued"),
+        ]);
+        assert!(!repairs(&db), "an older build's clean stop");
+        write(&[event(3_000, event::START, "v0.9.0")]);
+        assert!(repairs(&db), "an older build's crash");
+        // This build's clean stop over that store.
+        assert_eq!(run_and_stop(&db, dir.path().join("hot")).await, Stop::Clean);
+        assert!(!repairs(&db));
+    }
+
+    /// A stop with failed saves logs one `app.stop_saves_failed` warning
+    /// per save, by name, and isn't clean (the names are spelled so no
+    /// other test logs them).
+    #[test]
+    fn each_failed_save_is_logged_by_name() {
+        crate::test_log::install();
+        let warned = |name: &str| {
+            crate::test_log::text()
+                .lines()
+                .filter(|l| l.contains(r#"event="app.stop_saves_failed""#) && l.contains(name))
+                .filter(|l| l.contains("WARN"))
+                .count()
+        };
+        let stop = stop_outcome(vec!["zq7_save_a", "zq7_save_b"]);
+        assert_eq!(stop, Stop::SavesFailed(vec!["zq7_save_a", "zq7_save_b"]));
+        assert_eq!((warned("zq7_save_a"), warned("zq7_save_b")), (1, 1));
+        assert_eq!(stop_outcome(Vec::new()), Stop::Clean);
     }
 }

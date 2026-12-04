@@ -440,7 +440,7 @@ fn discover(
 /// rather than read bucket by bucket as [`read_metric`] does: a year of
 /// compacted days would otherwise bring back every day's rows (the 50 ms
 /// budget). Sealed days come from the cache, as there.
-fn worker_leases(c: &Ctx<'_>) -> lodestar_store::Result<BTreeMap<u32, [u64; 6]>> {
+fn worker_leases(c: &Ctx<'_>) -> lodestar_store::Result<BTreeMap<u32, [u64; 7]>> {
     const M: u32 = codes::metric::WORKER_LEASES;
     let (store, w) = (c.store, &c.w);
     let (cb, split) = spans(c);
@@ -466,9 +466,9 @@ fn worker_leases(c: &Ctx<'_>) -> lodestar_store::Result<BTreeMap<u32, [u64; 6]>>
             }
         }
     }
-    let mut out: BTreeMap<u32, [u64; 6]> = BTreeMap::new();
+    let mut out: BTreeMap<u32, [u64; 7]> = BTreeMap::new();
     for ((dim, key), v) in sums {
-        if let Some(slot) = usize::try_from(key).ok().filter(|&k| k < 6) {
+        if let Some(slot) = usize::try_from(key).ok().filter(|&k| k < 7) {
             // Every key only ever adds; a negative sum would be a bad row.
             out.entry(dim).or_default()[slot] = v.max(0) as u64;
         }
@@ -534,6 +534,7 @@ fn fetch_workers(c: &Ctx<'_>) -> lodestar_store::Result<Vec<FetchWorker>> {
         // A worker that only sent counters ended no lease here.
         .filter(|(_, l)| l[committed] + l[lost] > 0)
         .map(|(worker, l)| FetchWorker {
+            claimed_private: l[codes::WORKER_CLAIMED_PRIVATE as usize],
             committed: l[committed],
             lost: l[lost],
             worker,

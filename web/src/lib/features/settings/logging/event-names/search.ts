@@ -115,6 +115,10 @@ export const NAMES: Record<string, [name: () => string, help: () => string]> = {
 		m.settings_logging_ev_search_indexer_retry_n,
 		m.settings_logging_ev_search_indexer_retry_h
 	],
+	'search.index_collect_failed': [
+		m.settings_logging_ev_search_index_collect_failed_n,
+		m.settings_logging_ev_search_index_collect_failed_h
+	],
 	'search.indexer_count_failed': [
 		m.settings_logging_ev_search_indexer_count_failed_n,
 		m.settings_logging_ev_search_indexer_count_failed_h
@@ -126,6 +130,10 @@ export const NAMES: Record<string, [name: () => string, help: () => string]> = {
 	'search.enrichment_unreadable': [
 		m.settings_logging_ev_search_enrichment_unreadable_n,
 		m.settings_logging_ev_search_enrichment_unreadable_h
+	],
+	'search.file_list_refused': [
+		m.settings_logging_ev_search_file_list_refused_n,
+		m.settings_logging_ev_search_file_list_refused_h
 	],
 	'search.saved_verified_rewritten': [
 		m.settings_logging_ev_search_saved_verified_rewritten_n,

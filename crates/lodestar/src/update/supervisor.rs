@@ -11,7 +11,14 @@
 //!
 //! At every start it first finishes a rollback journal, honours
 //! `halted.json`, then chooses what to run: the active overlay when it's
-//! newer than this build and verifies, else its own code. Outside
+//! newer than this build and verifies, else its own code. An overlay in a
+//! manifest format newer than this build reads is kept in place:
+//! this build's own code runs only while the store is at a schema it
+//! reads, and otherwise nothing starts until the install is updated (no
+//! attempt is charged, nothing is rolled back or restored). An overlay that
+//! fails verification is set aside and this build's own code runs, on the
+//! same condition: with the store at a schema it doesn't read, nothing
+//! starts and the overlay stays. Outside
 //! probation, when the child exits, it exits with the child's status
 //! (128 + n for a signal), so Docker's or systemd's restart policy decides.
 
@@ -225,7 +232,11 @@ impl Supervisor {
             if let Some(code) = self.repair_pending() {
                 return code;
             }
-            let plan = self.plan(std::mem::take(&mut notices));
+            let plan = match self.plan(std::mem::take(&mut notices)) {
+                Ok(plan) => plan,
+                // Before any attempt is charged or rolled back.
+                Err(code) => return code,
+            };
             // Out of attempts but not yet rolled back (a hard kill landed
             // in between): roll back now rather than start it a 4th time.
             if let Some(next) = self.out_of_attempts(&plan.version) {
@@ -537,8 +548,8 @@ impl Supervisor {
 
     /// What to run: the active overlay when it's newer than this build
     /// (and than the version it replaced) and verifies, else this build's
-    /// own code. Versions only go up.
-    fn plan(&self, mut notices: Vec<String>) -> Plan {
+    /// own code. Versions only go up. `Err` to start nothing and exit.
+    fn plan(&self, mut notices: Vec<String>) -> Result<Plan, ExitCode> {
         pending::prune_skipped(&self.bin, &self.image);
         let own = |notices| Plan {
             program: self.own.clone(),
@@ -553,7 +564,7 @@ impl Supervisor {
             .filter(|v| *v > self.image);
         let Some(version) = target else {
             self.newer_image_wins();
-            return own(notices);
+            return Ok(own(notices));
         };
         let replaced = active
             .as_ref()
@@ -565,11 +576,11 @@ impl Supervisor {
                 self.image
             );
             notices.push("bad_overlay".into());
-            return own(notices);
+            return Ok(own(notices));
         }
-        match overlay::verify(&self.bin, &version) {
+        Ok(match overlay::verify(&self.bin, &version) {
             Ok(v) => {
-                if v.overlay.revoked_later {
+                if overlay::signer_revoked(&self.bin, &v.overlay) {
                     notices.push("revoked_key".into());
                 }
                 if let Some(why) = &v.unsealed {
@@ -590,12 +601,39 @@ impl Supervisor {
                 notices.push("revoked_overlay".into());
                 own(notices)
             }
+            Err(Refusal::Newer) => {
+                let image = &self.image;
+                match store_readable(&self.db) {
+                    Ok(()) => {
+                        say!(
+                            "{version} needs a newer build than {image}; running {image} this \
+                             time and keeping {version}. To run {version}, {}.",
+                            get_current(crate::system::info::deployment_here().kind)
+                        );
+                        notices.push("overlay_unavailable".into());
+                        own(notices)
+                    }
+                    Err(why) => {
+                        say!(
+                            "{version} needs a newer build than {image}, and {image} can't \
+                             open the store ({why}); starting nothing. To start again, {}.",
+                            get_current(crate::system::info::deployment_here().kind)
+                        );
+                        return Err(ExitCode::FAILURE);
+                    }
+                }
+            }
             Err(Refusal::Bad(why)) => {
-                say!(
-                    "{version} failed verification ({why}); running {} instead. If the store was \
-                     upgraded past what this version reads, pull the current image.",
-                    self.image
-                );
+                let image = &self.image;
+                if let Err(store) = store_readable(&self.db) {
+                    say!(
+                        "{version} failed verification ({why}), and {image} can't open the \
+                         store ({store}); starting nothing. To start again, {}.",
+                        get_current(crate::system::info::deployment_here().kind)
+                    );
+                    return Err(ExitCode::FAILURE);
+                }
+                say!("{version} failed verification ({why}); running {image} instead");
                 let dir = self.bin.overlay(&version);
                 let _ = std::fs::rename(&dir, self.bin.path(&format!("{version}.bad")));
                 notices.push("bad_overlay".into());
@@ -610,7 +648,7 @@ impl Supervisor {
                 notices.push("overlay_unavailable".into());
                 own(notices)
             }
-        }
+        })
     }
 
     /// With no newer active overlay, and nothing in flight, `active` and
@@ -674,7 +712,11 @@ impl Supervisor {
         command
             .arg0("lodestar")
             .args(&self.args)
-            .env(control::ENV, hint.encode());
+            .env(control::ENV, hint.encode())
+            .env(
+                control::SCHEMA_ENV,
+                control::schema_value(run_id, lodestar_store::latest_schema_version()),
+            );
         // mimalloc reads its options as it starts (X-thp-off).
         if let Some((key, value)) = crate::thp::child_env(crate::thp::from_env()) {
             command.env(key, value);
@@ -964,10 +1006,23 @@ impl Supervisor {
 
     /// `EXIT_SWITCH`: only to a newer version that isn't skipped (an
     /// unreadable `skipped` refuses), verified; then `pending`, then
-    /// `active`. If `pending` can't be written, nothing switches.
+    /// `active`. If `pending` can't be written, nothing switches. "Newer"
+    /// is from [`overlay::compared_from`]: a running overlay whose signer
+    /// is revoked is compared from the image when the store is at a schema
+    /// this build opens, and the image is then what a rollback returns to.
     fn switch(&self, running: &Version, to: &Version, notices: &mut Vec<String>) {
-        if to <= running {
-            say!("{to} isn't newer than {running}; versions only go up");
+        let revoked = *running != self.image
+            && overlay::verify(&self.bin, running)
+                .is_ok_and(|v| overlay::signer_revoked(&self.bin, &v.overlay));
+        let from = overlay::compared_from(
+            &self.db,
+            running,
+            &self.image,
+            revoked,
+            Some(lodestar_store::latest_schema_version()),
+        );
+        if to <= &from || to == running {
+            say!("{to} isn't newer than {from}; versions only go up");
             return;
         }
         match pending::is_skipped(&self.bin, &to.to_string()) {
@@ -983,15 +1038,23 @@ impl Supervisor {
                 return;
             }
         }
-        if overlay::verify(&self.bin, to).is_err() {
-            say!("{to} failed verification; staying on {running}");
-            notices.push("bad_overlay".into());
-            return;
+        match overlay::verify(&self.bin, to) {
+            Err(_) => {
+                say!("{to} failed verification; staying on {running}");
+                notices.push("bad_overlay".into());
+                return;
+            }
+            // The target's own signer must be current.
+            Ok(v) if overlay::signer_revoked(&self.bin, &v.overlay) => {
+                say!("{to} is signed by a key the trust state revokes; staying on {running}");
+                return;
+            }
+            Ok(_) => {}
         }
-        let previous = if *running == self.image {
+        let previous = if from == self.image {
             pending::IMAGE.to_string()
         } else {
-            running.to_string()
+            from.to_string()
         };
         let p = Pending {
             format: pending::PENDING_FORMAT,
@@ -1166,6 +1229,29 @@ fn reap(ours: Pid) -> Option<i32> {
     found
 }
 
+/// `Ok` when this build's own code may open the store at `db`: there's
+/// none yet, or its schema is one this build reads. Read-only.
+fn store_readable(db: &Path) -> Result<(), String> {
+    let latest = lodestar_store::latest_schema_version();
+    match journal::store_schema(db)? {
+        Some(schema) if schema > latest => Err(format!(
+            "it's at schema {schema}, and this build reads up to {latest}"
+        )),
+        _ => Ok(()),
+    }
+}
+
+/// What brings an install up to the current release, for `kind`.
+fn get_current(kind: lodestar_api::system::DeploymentKind) -> &'static str {
+    use lodestar_api::system::DeploymentKind::*;
+    match kind {
+        Docker | Unraid => "pull the current image",
+        WindowsService | WindowsPortable | Systemd | Tarball | Unknown => {
+            "install the current release"
+        }
+    }
+}
+
 fn exit_code(status: i32) -> ExitCode {
     ExitCode::from(u8::try_from(status).unwrap_or(1))
 }
@@ -1194,5 +1280,44 @@ mod tests {
         let mode = std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o700, "{mode:o}");
         assert!(dir.join("bin").is_dir());
+    }
+
+    /// The store may be opened by this build's code when there's none, or
+    /// at a schema it reads; past that, or unreadable, it may not.
+    #[test]
+    fn the_store_is_opened_only_at_a_schema_this_build_reads() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("lodestar.db");
+        assert_eq!(store_readable(&db), Ok(()));
+
+        let store =
+            lodestar_store::Store::open(&db, lodestar_store::StoreConfig::default()).unwrap();
+        drop(store);
+        assert_eq!(store_readable(&db), Ok(()));
+
+        let latest = lodestar_store::latest_schema_version();
+        let conn = lodestar_store::rusqlite::Connection::open(&db).unwrap();
+        conn.execute(
+            "INSERT INTO schema_migrations (version, applied_at) VALUES (?1, 0)",
+            [latest + 1],
+        )
+        .unwrap();
+        drop(conn);
+        assert!(store_readable(&db).is_err());
+
+        std::fs::write(&db, b"not a database").unwrap();
+        assert!(store_readable(&db).is_err());
+    }
+
+    /// The way to the current release fits each kind of install.
+    #[test]
+    fn the_way_to_the_current_release_fits_the_install() {
+        use lodestar_api::system::DeploymentKind::*;
+        for kind in [Docker, Unraid] {
+            assert_eq!(get_current(kind), "pull the current image");
+        }
+        for kind in [WindowsService, WindowsPortable, Systemd, Tarball, Unknown] {
+            assert_eq!(get_current(kind), "install the current release");
+        }
     }
 }

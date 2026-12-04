@@ -17,10 +17,14 @@ use lodestar_cluster::{
 use lodestar_metainfo::{Info, InfoHash};
 use lodestar_pipeline::metric;
 use lodestar_pipeline::remote::{Clocks, RemoteIntake, SinkParts, Standing};
+use lodestar_pipeline::reverify::{Mismatch, Sampler, Verdicts};
 use lodestar_pipeline::wire::filter_snapshot::{SealedRecord, WireKey, WireKeys};
 use lodestar_pipeline::wire::{ResultRecord, ResultsBatch};
 use lodestar_pipeline::{Pipeline, PipelineConfig};
-use lodestar_sources::{PoolConfig, Stage};
+use lodestar_sources::{
+    BoxFuture, Consent, Kind, Manifest, Network, PluginError, PoolConfig, Priority, Risk,
+    SourceCtx, SourcePlugin, Stage,
+};
 use lodestar_store::{Enriched, Prepared, QueuedKey, SourceId, Store, StoreConfig};
 
 const WAIT: Duration = Duration::from_secs(15);
@@ -212,11 +216,21 @@ struct Rig {
 
 impl Rig {
     async fn new(queue: &[QueuedKey], offset_ms: i64) -> Rig {
+        Rig::start(queue, offset_ms, config(), vec![]).await
+    }
+
+    /// [`Rig::new`] with `config` and `plugins`.
+    async fn start(
+        queue: &[QueuedKey],
+        offset_ms: i64,
+        config: PipelineConfig,
+        plugins: Vec<Arc<dyn SourcePlugin>>,
+    ) -> Rig {
         let dir = tempfile::tempdir().unwrap();
         let db = dir.path().join("lodestar.db");
         let mut store = Store::open(&db, StoreConfig::default()).unwrap();
         store.save_fetch_queue(queue).unwrap();
-        let pipeline = Pipeline::start(config(), store, vec![]).await.unwrap();
+        let pipeline = Pipeline::start(config, store, plugins).await.unwrap();
         let standing = Arc::new(Fake::default());
         let sink = sink_for(&pipeline, &db, standing.clone(), offset_ms);
         let worker_store =
@@ -2506,4 +2520,188 @@ async fn every_remote_record_is_stored_unverified_whatever_archive_raw_says() {
         assert_eq!(row.flags & lodestar_store::flags::IMPORTED, 0);
         assert!(row.info_size > 0, "an info dict's size, never hashed here");
     }
+}
+
+/// WK-13b (runner Q2): results a worker delivers marked private are never
+/// re-verified, so each is counted as the worker's `CLAIMED_PRIVATE`, at
+/// the hour it was taken; its other results add nothing there.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn results_marked_private_are_counted_for_their_worker() {
+    use lodestar_pipeline::marginal::key;
+    let rig = Rig::new(&[], 0).await;
+    let private = format!(
+        "d6:lengthi{GIB}e4:name{}12:piece lengthi1048576e6:pieces20:{}7:privatei1ee",
+        bytes("Private.Find.2010.1080p"),
+        "\0".repeat(20)
+    )
+    .into_bytes();
+    let hidden = prepared(&rig.worker_store, &private);
+    assert_ne!(hidden.flags & lodestar_store::flags::PRIVATE, 0);
+    let public = prepared(&rig.worker_store, &info("Public.Find.2010.1080p", GIB));
+    let keys = [hidden.info_hash, public.info_hash];
+    let tokens = [rig.lease(W, keys[0], 4), rig.lease(W, keys[1], 4)];
+    let hour = now().div_euclid(3600);
+    assert!(rig.sink.results(
+        W,
+        payload(
+            40,
+            vec![record(hidden, tokens[0]), record(public, tokens[1])]
+        )
+    ));
+    for k in &keys {
+        rig.wait_stored(k).await;
+    }
+    let db = rig.db.clone();
+    let claimed = move || {
+        reader(&db)
+            .rollup(metric::WORKER_LEASES, 0, i64::MAX)
+            .unwrap()
+            .into_iter()
+            .filter(|c| c.key == key::CLAIMED_PRIVATE)
+            .map(|c| (c.hour, c.dim, c.value))
+            .collect::<Vec<_>>()
+    };
+    until("the count is flushed", || !claimed().is_empty()).await;
+    let rows = claimed();
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    let (h, dim, value) = rows[0];
+    assert!((hour..=now().div_euclid(3600)).contains(&h));
+    assert_eq!((dim, value), (W.0, 1));
+    rig.pipeline.shutdown().await.unwrap();
+}
+
+/// A public peer finder that answers every request with one peer.
+struct PeerAt {
+    manifest: Manifest,
+    peer: std::net::SocketAddr,
+}
+
+impl PeerAt {
+    fn new(peer: std::net::SocketAddr) -> PeerAt {
+        PeerAt {
+            manifest: Manifest {
+                id: "finder",
+                name: "finder",
+                version: "1",
+                kinds: &[Kind::PeerFinder],
+                networks: &[Network::Bt],
+                endpoints: &[],
+                risk: Risk::Low,
+                consent: Consent::None,
+                default_priority: Priority::Normal,
+                enabled_by_default: true,
+                always_adult: false,
+                finds_private: false,
+            },
+            peer,
+        }
+    }
+}
+
+impl SourcePlugin for PeerAt {
+    fn manifest(&self) -> &Manifest {
+        &self.manifest
+    }
+
+    fn run(&self, mut ctx: SourceCtx) -> BoxFuture<'_, Result<(), PluginError>> {
+        Box::pin(async move {
+            let mut requests = ctx.peer_requests.take().expect("a peer finder");
+            loop {
+                tokio::select! {
+                    _ = ctx.shutdown.requested() => return Ok(()),
+                    Some(request) = requests.recv() => {
+                        let (done, rx) = tokio::sync::oneshot::channel();
+                        let _ = request.admit.send(Some(rx));
+                        let _ = done.send(vec![self.peer]);
+                    }
+                }
+            }
+        })
+    }
+}
+
+#[derive(Default)]
+struct Failed(Mutex<Vec<(WorkerId, Mismatch)>>);
+
+impl Verdicts for Failed {
+    fn failed(&self, w: WorkerId, m: Mismatch) -> BoxFuture<'static, ()> {
+        self.0.lock().unwrap().push((w, m));
+        Box::pin(async {})
+    }
+}
+
+/// WK-13b end to end: an honest record taken through the intake is
+/// offered as the intake rebuilt it (flags, file list from the blob), not
+/// as the worker prepared it, then re-fetched from a peer by the
+/// coordinator's own fetcher and judged. It passes: the row loses
+/// `REMOTE_UNVERIFIED` and no verdict is given. A disagreement between the
+/// rebuild and the coordinator's own preparation would quarantine every
+/// honest worker; this is where it would show.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_honest_result_from_the_intake_passes_its_check() {
+    use lodestar_peer_wire::testing::{Accept, Behavior, FakePeer, Seed};
+    use lodestar_store::flags;
+    // Several files, nested paths, a non-ASCII name.
+    let raw = format!(
+        "d5:filesld6:lengthi100e4:pathl6:Extras9:Intro.mkveed6:lengthi{GIB}e4:pathl{}eee\
+         4:name{}12:piece lengthi1048576e6:pieces20:{}e",
+        bytes("Film.2010.1080p.mkv"),
+        bytes("Film \u{e9}t\u{e9} 2010"),
+        "\0".repeat(20)
+    )
+    .into_bytes();
+    let info = Info::parse(&raw).unwrap();
+    let key = info.primary_hash();
+    let peer = FakePeer::spawn(
+        vec![Seed::v1(raw.clone())],
+        Accept::Both,
+        Behavior::Honest,
+        vec![],
+    )
+    .await;
+    let config = PipelineConfig {
+        // The fake peer is on 127.0.0.1.
+        fetch: lodestar_peer_wire::FetchOptions {
+            allow_private: true,
+            ..Default::default()
+        },
+        ..config()
+    };
+    let rig = Rig::start(&[], 0, config, vec![Arc::new(PeerAt::new(peer.addr()))]).await;
+    let remote = rig.remote();
+    let stats = remote.reverify_stats.clone();
+    let verdicts = Arc::new(Failed::default());
+    let checker = Store::open(&rig.db, StoreConfig::default()).unwrap();
+    // Every result picked. The check waits `WAIT` after the offer: as long
+    // as `wait_stored` may take to see the commit, so the row is there.
+    assert!(remote.start_reverify(checker, Sampler::new([5; 16], 1), verdicts.clone(), WAIT,));
+    let token = rig.lease(W, key, 4);
+    let honest = prepared(&rig.worker_store, &raw);
+    assert!(
+        rig.sink
+            .results(W, payload(50, vec![record(honest, token)]))
+    );
+    let id = rig.wait_stored(&key).await;
+    let ended = || {
+        let n = |c: &std::sync::atomic::AtomicU64| c.load(Ordering::Relaxed);
+        n(&stats.passed)
+            + n(&stats.failed)
+            + n(&stats.unverifiable)
+            + n(&stats.gone)
+            + n(&stats.skipped_private)
+            + n(&stats.store_errors)
+    };
+    tokio::time::timeout(WAIT * 3, async {
+        while ended() == 0 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the check ends");
+    assert_eq!(stats.passed.load(Ordering::Relaxed), 1, "{stats:?}");
+    assert!(verdicts.0.lock().unwrap().is_empty());
+    let row = reader(&rig.db).torrent(id).unwrap().unwrap();
+    assert_eq!(row.flags & flags::REMOTE_UNVERIFIED, 0, "{:#x}", row.flags);
+    remote.stop_reverify();
+    rig.pipeline.shutdown().await.unwrap();
 }

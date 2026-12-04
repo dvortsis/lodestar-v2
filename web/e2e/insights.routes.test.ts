@@ -8,7 +8,7 @@ import {
 	overviewFixture
 } from '../src/lib/features/insights/overview/fixtures';
 import { expect, test } from './support/test';
-import { crawlerEvent, liveEvents } from './support/events-server';
+import { crawlerEvent, engage, liveEvents } from './support/events-server';
 
 type Mock = Parameters<Parameters<typeof test>[2]>[0]['mock'];
 
@@ -208,6 +208,10 @@ test.describe('states', () => {
 		});
 		const events = await liveEvents(page, crawlerEvent({ paused: true, vpn_down: 'missing' }));
 		await go('/insights');
+		// Overview opens a stream of its own. `liveEvents` keeps nudging until the shell's own
+		// stream starts (X-e2e-events-nudge), so this explicit nudge only starts the top bar and its
+		// status pill sooner (X-flake-insights-vpn-pill).
+		await engage(page);
 		await expect(page.getByTestId('insights-vpn-down')).toHaveText(
 			"VPN down: wg0 isn't there. Crawling stopped to keep your traffic on the VPN, and resumes on its own."
 		);
@@ -221,6 +225,9 @@ test.describe('states', () => {
 		await expectNoA11yViolations(page);
 		// Held frames don't refetch; the VPN coming back does, and the line goes.
 		const fetched = mock.calls('getCrawler').length;
+		// The shell's own stream has opened (its first frame shows in the pill), so the held frames
+		// below go on it and aren't lost to the connection it replaces.
+		await expect(page.getByTestId('status-pill-count')).toHaveText('· 1.2M searchable');
 		// Each frame is applied (the status pill shows its searchable count), so the count is
 		// checked after the held frame landed, not before.
 		await events.send(

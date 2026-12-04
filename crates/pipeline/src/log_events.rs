@@ -73,6 +73,16 @@ lodestar_log::catalogue! {
         message: "Ignoring a saved source priority that isn't one",
         fields: { plugin: Label },
     }
+    /// A torrent's stored file list was refused by the store's read, so a
+    /// pipeline reader that walks many torrents (enrich, identify, adult
+    /// enrich) skips that torrent and carries on. Named by its id only.
+    FILE_LIST_REFUSED {
+        id: "pipeline.file_list_refused",
+        component: Pipeline,
+        level: Warn,
+        message: "A torrent's file list was refused, so it was skipped",
+        fields: { torrent_id: Size },
+    }
     /// The crawler was paused or resumed (`state`).
     CRAWLER_TOGGLED {
         id: "pipeline.crawler_toggled",
@@ -279,13 +289,15 @@ lodestar_log::catalogue! {
         message: "Source stopped with an error at shutdown",
         fields: { plugin: Label, error: Error },
     }
-    /// At shutdown, a source didn't stop in time and was aborted.
+    /// A source didn't stop in time and was aborted. `saved`: at the
+    /// pipeline's stop, whether its saves had all landed (if not, the stop
+    /// is unclean); a purge's or a pause's doesn't say.
     SOURCE_STOP_TIMEOUT {
         id: "pipeline.source_stop_timeout",
         component: Pipeline,
         level: Warn,
         message: "Source didn't stop in time; aborting it",
-        fields: { plugin: Label },
+        fields: { plugin: Label, saved: Label },
     }
     /// A key reached the worker without its lease (a bug; the funnel
     /// isn't counted for it). `stage`: `lost` or `fetched`.

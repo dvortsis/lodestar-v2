@@ -8,7 +8,9 @@
 //! - **After it,** `starting`, with `baseline_max_id`; then the self-test:
 //!   the store opened with its migrations complete, the search index
 //!   answers a query, the HTTP port is bound (and the DHT's unless it's
-//!   off), and `/healthz` is green. Then `pending` and `probation.json` go.
+//!   off), and `/healthz` is green, or names only the store's writes
+//!   failing (a full disk isn't a bad update, X-healthz-store-writes).
+//!   Then `pending` and `probation.json` go.
 //! - **Lost torrents:** `stored_since` (torrents stored after the
 //!   baseline) is updated every 60 s and at shutdown, so a rollback can
 //!   report what a restore loses; the supervisor never opens the store.
@@ -456,7 +458,7 @@ async fn check_once(probe: &Probe) -> Result<(), &'static str> {
         return Err("the DHT port");
     }
     let addr = probe.http;
-    tokio::task::spawn_blocking(move || crate::healthcheck(addr))
+    tokio::task::spawn_blocking(move || crate::healthcheck_for_update(addr))
         .await
         .map_err(|_| "/healthz")?
         .map_err(|_| "/healthz")

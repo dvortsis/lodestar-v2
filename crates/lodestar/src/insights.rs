@@ -1153,7 +1153,8 @@ mod tests {
                     codes::WORKER_COMMITTED,
                     codes::WORKER_LOST,
                     codes::WORKER_REDISCOVERED,
-                    codes::WORKER_DROPPED
+                    codes::WORKER_DROPPED,
+                    codes::WORKER_CLAIMED_PRIVATE
                 ],
                 [
                     key::GRANTED,
@@ -1161,7 +1162,8 @@ mod tests {
                     key::COMMITTED,
                     key::LOST,
                     key::REDISCOVERED,
-                    key::DROPPED
+                    key::DROPPED,
+                    key::CLAIMED_PRIVATE
                 ]
             );
         }

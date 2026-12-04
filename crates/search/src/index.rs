@@ -43,6 +43,9 @@ pub enum Error {
     Tantivy(tantivy::TantivyError),
     Store(lodestar_store::Error),
     Io(std::io::Error),
+    /// A file a cut-short commit left couldn't be cleared when a writer
+    /// opened (X-index-enospc-recover). The live indexer retries the open.
+    Unfinished(std::io::Error),
     /// The index's commit payload isn't ours.
     Corrupt(&'static str),
     /// Another process (or handle) is serving the index root.
@@ -69,6 +72,7 @@ impl std::fmt::Display for Error {
             Error::Tantivy(e) => write!(f, "index: {e}"),
             Error::Store(e) => e.fmt(f),
             Error::Io(e) => write!(f, "index directory: {e}"),
+            Error::Unfinished(e) => write!(f, "index directory: clearing a cut-short commit: {e}"),
             Error::Corrupt(what) => write!(f, "corrupt index: {what}"),
             Error::Locked(root) => write!(f, "{} is in use by another instance", root.display()),
             Error::LockFailed { root, error } => write!(
@@ -164,6 +168,9 @@ pub struct SearchIndex {
     /// tracked fields, brought up to `generations`; the writer updates it
     /// at each commit ([`SearchIndex::availability`]).
     population: Arc<RwLock<PopView>>,
+    /// The `/…/` verify permits (X-regex-permit): the process's pool,
+    /// unless [`SearchIndex::with_regex_permits`] gave this index its own.
+    regex_permits: Arc<crate::regex_permit::Permits>,
 }
 
 /// Tantivy's `MmapDirectory` (0.27) caches a weak entry for every file it
@@ -177,6 +184,8 @@ pub struct SearchIndex {
 struct MmapCaches {
     /// The torrent and file indexes' directories; none for a RAM index.
     dirs: Arc<[MmapDirectory]>,
+    /// Their roots, in the same order.
+    roots: Arc<[PathBuf]>,
     /// Live mappings each cache kept at its latest prune.
     entries: Arc<[AtomicU64; 2]>,
     /// Off only for the regression test's and M1-exp's control.
@@ -184,9 +193,10 @@ struct MmapCaches {
 }
 
 impl MmapCaches {
-    fn new(dirs: Vec<MmapDirectory>) -> MmapCaches {
+    fn new(dirs: Vec<MmapDirectory>, roots: Vec<PathBuf>) -> MmapCaches {
         MmapCaches {
             dirs: dirs.into(),
+            roots: roots.into(),
             entries: Arc::default(),
             on: Arc::new(AtomicBool::new(true)),
         }
@@ -531,6 +541,10 @@ pub struct Compiled {
     /// It has a `/…/` clause, which may stop partway: its per-segment
     /// tops aren't kept in the segment cache (`sorted`).
     pub(crate) regex: bool,
+    /// Its `sig:<info hash>` references, which resolve against the whole
+    /// snapshot searched: the segment cache keys on what each resolves to
+    /// there (`sorted::cache_key`, SEARCH-02).
+    pub(crate) refs: Vec<compile::SamePayload>,
 }
 
 impl std::fmt::Debug for Compiled {
@@ -696,11 +710,26 @@ impl SearchIndex {
     #[cfg(test)]
     pub(crate) fn open_with_delete_fault(
         dir: &Path,
-        fault: crate::retry_dir::DeleteFault,
+        fault: crate::retry_dir::PathFault,
     ) -> Result<SearchIndex> {
         SearchIndex::open_wrapped(dir, |d, root| {
             let (f, root) = (fault.clone(), root.to_path_buf());
-            Retrying::new(d).with_delete_fault(crate::retry_dir::DeleteFault(Arc::new(move |p| {
+            Retrying::new(d).with_delete_fault(crate::retry_dir::PathFault(Arc::new(move |p| {
+                (f.0)(&root.join(p))
+            })))
+        })
+    }
+
+    /// [`SearchIndex::open`], each new file `fault` returns true for (given
+    /// its whole path) created and then failing as on a full disk.
+    #[cfg(test)]
+    pub(crate) fn open_with_write_fault(
+        dir: &Path,
+        fault: crate::retry_dir::PathFault,
+    ) -> Result<SearchIndex> {
+        SearchIndex::open_wrapped(dir, |d, root| {
+            let (f, root) = (fault.clone(), root.to_path_buf());
+            Retrying::new(d).with_write_fault(crate::retry_dir::PathFault(Arc::new(move |p| {
                 (f.0)(&root.join(p))
             })))
         })
@@ -723,7 +752,15 @@ impl SearchIndex {
             .schema(file_schema)
             .settings(files::settings())
             .open_or_create(wrap(file.clone(), &files_dir))?;
-        let mut s = SearchIndex::wrap(index, fields, file_index, file_fields, vec![main, file])?;
+        let roots = vec![dir.to_path_buf(), files_dir];
+        let mut s = SearchIndex::wrap(
+            index,
+            fields,
+            file_index,
+            file_fields,
+            vec![main, file],
+            roots,
+        )?;
         s.titles = Arc::new(crate::suggest::Titles::at(
             dir.join(crate::suggest::titles::TITLES_DIR),
         ));
@@ -770,7 +807,15 @@ impl SearchIndex {
         {
             return Ok(None);
         }
-        let mut s = SearchIndex::wrap(index, fields, file_index, file_fields, vec![main, file])?;
+        let roots = vec![dir.to_path_buf(), dir.join("files")];
+        let mut s = SearchIndex::wrap(
+            index,
+            fields,
+            file_index,
+            file_fields,
+            vec![main, file],
+            roots,
+        )?;
         s.titles = Arc::new(crate::suggest::Titles::at(
             dir.join(crate::suggest::titles::TITLES_DIR),
         ));
@@ -821,6 +866,7 @@ impl SearchIndex {
                 .create_in_ram()?,
             file_fields,
             Vec::new(),
+            Vec::new(),
         )
     }
 
@@ -830,10 +876,11 @@ impl SearchIndex {
         mut file_index: Index,
         file_fields: FileFields,
         mmaps: Vec<MmapDirectory>,
+        roots: Vec<PathBuf>,
     ) -> Result<SearchIndex> {
         let reader = prepare(&mut index)?;
         let file_reader = prepare(&mut file_index)?;
-        let mmaps = MmapCaches::new(mmaps);
+        let mmaps = MmapCaches::new(mmaps, roots);
         // Opening read every live segment's files: start from them.
         mmaps.prune();
         let generations = Arc::new(Generations::current());
@@ -863,6 +910,7 @@ impl SearchIndex {
             mmaps,
             generations,
             population,
+            regex_permits: crate::regex_permit::shared(),
         })
     }
 
@@ -892,6 +940,16 @@ impl SearchIndex {
     #[doc(hidden)]
     pub fn set_mmap_cache_pruning(&self, on: bool) {
         self.mmaps.on.store(on, Ordering::Relaxed);
+    }
+
+    /// Gives this index a pool of its own of `permits` `/…/` verifies at
+    /// once ([`crate::regex_permit`]), instead of the process's (half the
+    /// cores, 1 to 4). With 0, every regex verify stops at once, as one
+    /// out of time does. Set it before cloning the index for other
+    /// threads.
+    pub fn with_regex_permits(mut self, permits: usize) -> SearchIndex {
+        self.regex_permits = crate::regex_permit::Permits::new(permits);
+        self
     }
 
     /// Searches with these hot columns (§7). Set it before cloning the
@@ -1253,6 +1311,12 @@ impl SearchIndex {
             population::Side::Torrents,
         )?;
         let files = Side::new(&self.files.index, file_heap, gens, population::Side::Files)?;
+        // X-index-enospc-recover: before this writer's first commit. Its
+        // errors are `Error::Unfinished`, which the live indexer retries
+        // at startup.
+        let root = |i: usize| self.mmaps.roots.get(i).map(PathBuf::as_path);
+        crate::unfinished::clear(&self.index, &torrents.writer, root(0))?;
+        crate::unfinished::clear(&self.files.index, &files.writer, root(1))?;
         Ok(Indexer {
             index: self.clone(),
             torrents,
@@ -1533,11 +1597,13 @@ impl SearchIndex {
             utc_offset,
             buckets,
             visible: &[],
+            refs: &[],
             // Only a query with a `/…/` clause reads it.
             trigrams: regexes > 0
                 && self.availability_at("name_trigram", snapshot) == Availability::Ready,
             regex_deadline,
             regex_shared,
+            regex_permits: &self.regex_permits,
         };
         // The parser refuses more than `MAX_REGEX_CLAUSES`; a stored node
         // over it isn't trusted, and matches nothing, verifying nothing
@@ -1546,17 +1612,21 @@ impl SearchIndex {
             query,
             filters,
             boosts,
+            refs,
         } = if regexes > crate::query::MAX_REGEX_CLAUSES {
             compile::Parts {
                 query: Box::new(tantivy::query::EmptyQuery),
                 filters: Vec::new(),
                 boosts: None,
+                refs: Vec::new(),
             }
         } else {
             compile::compile(node, &cx, now)
         };
         // Relative dates resolve against `now`, so they're part of the key,
-        // and file clauses against the file index's generation.
+        // and file clauses against the file index's generation. What a
+        // `sig:<info hash>` reference resolves to depends on the snapshot
+        // searched, so the segment cache adds it there (`refs`, SEARCH-02).
         let mut key = format!("{node:?}");
         if stems {
             key.push_str("@stems");
@@ -1588,6 +1658,7 @@ impl SearchIndex {
             reads_hot: compile::reads_hot(node),
             hot: self.hot.clone(),
             regex: regexes > 0,
+            refs,
         })
     }
 
@@ -1633,8 +1704,27 @@ impl SearchIndex {
             reads_hot: false,
             hot: None,
             regex: false,
+            refs: Vec::new(),
         };
         Ok(self.search(&q, 1)?.hits.first().map(|h| h.id))
+    }
+
+    /// Verifies `compiled`'s `/…/` clauses on every segment of
+    /// `searcher` here, on the caller's thread, before a pass searches
+    /// it (X-regex-permit): a pass otherwise verifies inside its
+    /// scorers, on the index's few search threads that every search
+    /// shares, where a verify waiting for a permit or holding one would
+    /// hold up plain searches. Under the clauses' deadline only, as a
+    /// pass that doesn't seal verifies.
+    fn seal_regex(&self, compiled: &Compiled, searcher: &tantivy::Searcher) -> Result<()> {
+        if compiled.regex {
+            crate::regex_verify::seal(
+                compiled.query.as_ref(),
+                searcher,
+                &crate::CancelToken::new(),
+            )?;
+        }
+        Ok(())
     }
 
     pub fn search(&self, query: &Compiled, limit: usize) -> Result<Results> {
@@ -1673,6 +1763,7 @@ impl SearchIndex {
         explain: bool,
     ) -> Result<Results> {
         let searcher = self.reader.searcher();
+        self.seal_regex(compiled, &searcher)?;
         let query = compiled.query.as_ref();
         let ranges = &compiled.filters;
         let hot = self.hot.as_ref();
@@ -1781,6 +1872,7 @@ impl SearchIndex {
     /// `true` with them when more matched than `limit`.
     pub fn matching_ids(&self, compiled: &Compiled, limit: usize) -> Result<(Vec<u64>, bool)> {
         let searcher = self.reader.searcher();
+        self.seal_regex(compiled, &searcher)?;
         let left = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(limit));
         let over = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let collector = PostFilter {
@@ -2047,7 +2139,16 @@ struct Loaded {
 }
 
 fn load(store: &mut Store, id: i64) -> Result<Option<Loaded>> {
-    Ok(match (store.torrent(id)?, store.files(id)?) {
+    // A file list the store refuses is skipped with one warning; the build
+    // carries on.
+    let files = match store.files(id) {
+        Err(lodestar_store::Error::FileListRefused) => {
+            lodestar_log::log_event!(crate::log_events::FILE_LIST_REFUSED, torrent_id = id as u64);
+            None
+        }
+        files => files?,
+    };
+    Ok(match (store.torrent(id)?, files) {
         (Some(row), Some(tree)) => Some(Loaded { row, tree }),
         _ => None,
     })

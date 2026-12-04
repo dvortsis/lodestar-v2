@@ -53,6 +53,7 @@ jobs:
       log_bench: ${{ steps.c.outputs.log_bench }}
       mmap_retention: ${{ steps.c.outputs.mmap_retention }}
       fuzz: ${{ steps.c.outputs.fuzz }}
+      fuzz_shards: ${{ steps.c.outputs.fuzz_shards }}
       soak_tools: ${{ steps.c.outputs.soak_tools }}
       unraid: ${{ steps.c.outputs.unraid }}
       companion_pins: ${{ steps.c.outputs.companion_pins }}
@@ -107,6 +108,17 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      # The workspace's unsafe-code policy: every crate's lints, fuzz/'s, and
+      # each reviewed site with its SAFETY comment
+      # (docs/decisions/2026-11-30-X-sec-S8-42.md). It runs before anything
+      # is built, and writes a marker (the target and build directories, and the sha256
+      # of each file it scanned) that dates the build for the after-build
+      # check. unsafe-policy-guard.yml runs main's copy of the check on the
+      # pull request's files.
+      - name: unsafe-code check
+        run: |
+          python3 -I .github/scripts/test_unsafe_policy.py
+          python3 -I .github/scripts/unsafe_policy.py --record "$RUNNER_TEMP/unsafe-policy-start"
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
@@ -116,6 +128,10 @@ jobs:
       # Workspace builds unify the dev-only `testing` feature (CR-SIM's
       # simulator seams) into dht and sources; lint their production build.
       - run: cargo clippy -p lodestar-dht -p lodestar-sources --lib -- -D warnings
+      # The files rustc read for the workspace's crates, checked against what
+      # the check above scanned.
+      - name: unsafe-code check (built sources)
+        run: python3 -I .github/scripts/unsafe_policy.py --built "$RUNNER_TEMP/unsafe-policy-start"
       - name: testing seams stay out of the binary
         run: |
           if cargo tree -e features -p lodestar \
@@ -430,6 +446,8 @@ jobs:
       # NDCG@10 on the judgment set against bench/relevance/baseline.txt
       # (tolerance 0.001), plus no hidden or negated torrent in any result.
       - run: cargo run --release -p lodestar-bench --bin relevance -- --gate
+      # The real-name set (M8-REL-2) against bench/relevance/real/baseline.txt.
+      - run: cargo run --release -p lodestar-bench --bin relevance -- --dir bench/relevance/real --gate
 
   filter-budget:
     name: filter budget (§20.8)
@@ -523,14 +541,25 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo test -p lodestar-sources-importers --no-fail-fast
 
+  # The selected fuzz targets, packed into at most six shards (X-ci-fuzz-pack):
+  # one job per target spent about 3 minutes of setup per minute of fuzzing and
+  # filled the account's runners. Each target still runs for exactly 60 s with
+  # its own seeds and corpus. A failing target doesn't stop the others; the
+  # failed targets' crash folders upload together as fuzz-artifacts-shard-<n>,
+  # and the job summary names them.
   fuzz:
-    name: fuzz (${{ matrix.target }})
+    name: fuzz (shard ${{ matrix.shard }})
     needs: changes
     if: needs.changes.outputs.fuzz != '[]'
+    # A shard of 10 targets takes about 18 minutes. 60 leaves room for one
+    # input that hangs until libFuzzer's default 1200 s per-input timeout, so
+    # it is still reported with its timeout file, while a target hung for good
+    # fails its shard instead of holding ci-ok for six hours.
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
-        target: ${{ fromJSON(needs.changes.outputs.fuzz) }}
+        include: ${{ fromJSON(needs.changes.outputs.fuzz_shards) }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -543,12 +572,78 @@ jobs:
           workspaces: fuzz
       # The prebuilt cargo-fuzz is a musl binary and would default to its
       # own target triple; build for the runner's glibc target instead.
-      - run: cargo +nightly fuzz run --target x86_64-unknown-linux-gnu ${{ matrix.target }} $(test -d fuzz/seeds/${{ matrix.target }} && mkdir -p fuzz/corpus/${{ matrix.target }} && echo fuzz/corpus/${{ matrix.target }} fuzz/seeds/${{ matrix.target }}) -- -max_total_time=60
-      - if: failure()
+      # Every target once, so each run below starts from a built binary.
+      - run: cargo +nightly fuzz build --target x86_64-unknown-linux-gnu
+      - id: run
+        env:
+          TARGETS: ${{ toJSON(matrix.targets) }}
+          SHARD: ${{ matrix.shard }}
+        shell: bash
+        run: |
+          mapfile -t targets < <(jq -r '.[]' <<<"$TARGETS")
+          if [ "${#targets[@]}" -eq 0 ] || [ "${#targets[@]}" -ne "$(jq length <<<"$TARGETS")" ]; then
+            echo "::error::The shard's target list is empty or unreadable."; exit 1
+          fi
+          {
+            echo "### Fuzz targets"
+            echo
+            echo "| Target | Result | Seconds |"
+            echo "| --- | --- | --- |"
+          } >> "$GITHUB_STEP_SUMMARY"
+          failed=()
+          for t in "${targets[@]}"; do
+            # Target names are fuzz/fuzz_targets/*.rs file stems.
+            if ! [[ "$t" =~ ^[a-z0-9_]+$ ]]; then
+              echo "::error::Unexpected fuzz target name."; exit 1
+            fi
+            corpus=()
+            if test -d "fuzz/seeds/$t"; then
+              mkdir -p "fuzz/corpus/$t"
+              corpus=("fuzz/corpus/$t" "fuzz/seeds/$t")
+            fi
+            start=$SECONDS
+            echo "::group::$t"
+            if cargo +nightly fuzz run --target x86_64-unknown-linux-gnu "$t" "${corpus[@]}" -- -max_total_time=60; then
+              result=passed
+            else
+              result=failed
+              failed+=("$t")
+              echo "::error::fuzz target $t failed"
+            fi
+            echo "::endgroup::"
+            echo "| \`$t\` | $result | $((SECONDS - start)) |" >> "$GITHUB_STEP_SUMMARY"
+          done
+          if [ "${#failed[@]}" -eq 0 ]; then
+            echo "any_failed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # Only the failed targets' folders, as before, each under its target's
+          # name: upload-artifact roots a single folder at itself, so they are
+          # copied into one staging folder rather than listed.
+          stage="$RUNNER_TEMP/fuzz-artifacts"
+          mkdir -p "$stage"
+          for t in "${failed[@]}"; do
+            if test -d "fuzz/artifacts/$t"; then cp -R "fuzz/artifacts/$t" "$stage/$t"; fi
+          done
+          {
+            echo
+            echo "Failed: ${failed[*]}. Their crash folders, where libFuzzer wrote one, are in the fuzz-artifacts-shard-$SHARD artifact."
+          } >> "$GITHUB_STEP_SUMMARY"
+          {
+            echo "any_failed=true"
+            echo "failed=${failed[*]}"
+          } >> "$GITHUB_OUTPUT"
+      - if: always() && steps.run.outputs.any_failed == 'true'
         uses: actions/upload-artifact@v4
         with:
-          name: fuzz-artifacts-${{ matrix.target }}
-          path: fuzz/artifacts/${{ matrix.target }}
+          name: fuzz-artifacts-shard-${{ matrix.shard }}
+          path: ${{ runner.temp }}/fuzz-artifacts
+      - if: always() && steps.run.outputs.any_failed == 'true'
+        env:
+          FAILED: ${{ steps.run.outputs.failed }}
+        run: |
+          echo "::error::Fuzz targets failed: $FAILED"
+          exit 1
 
   # The one check branch protection requires. It covers the correctness jobs;
   # a skipped job counts as passing. The timing budgets (search latency,

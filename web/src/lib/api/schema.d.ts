@@ -2630,6 +2630,10 @@ export interface paths {
          *     supervisor rolls back (restoring the store when the update migrated
          *     it) and starts the previous version, which never installs the
          *     rolled-back one automatically again. Revocations are kept.
+         * @description It needs `confirm: true` (`428 confirmation_required` without it) and
+         *     the admin `password`, every time (`428 confirm_required` without the
+         *     password, `401 bad_password` for a wrong one). Nothing is asked of the
+         *     update engine until both are given.
          */
         post: operations["rollbackUpdate"];
         delete?: never;
@@ -2921,6 +2925,105 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/workers/{id}/purge": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * **Danger zone** (§10.10.7): purges a worker. Before anything is
+         *     deleted, everything it sends is refused for good (results it held or
+         *     spooled included), its certificate is revoked, its leases go back and
+         *     its floor reports and settings are deleted. Then every torrent its
+         *     records stored is deleted (your imports it completed too), and its
+         *     Insights rows. With `"unattributed": true`, the remote torrents no
+         *     worker is recorded for go too. It runs as a job (`/jobs`), with
+         *     progress, pause and cancel, and needs the admin `"password"` every
+         *     time (`428 confirm_required`, `401`): it can't be undone.
+         * @description A purge that stops partway (cancelled, failed, or cut short by a
+         *     restart) keeps what it did, and the worker stays refused and revoked;
+         *     purging it again finishes it. One worker purge runs at a time
+         *     (`409 purge_running`). Purged torrents stay in the have-filter, so
+         *     they return only if rediscovered and fetched by another worker.
+         */
+        post: operations["purgeWorker"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/workers/{id}/purge/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * What purging a worker would delete if it ran now, for the dialog to
+         *     show before you commit (§10.10.7). It changes nothing and needs no
+         *     password: the password is asked once, by `POST /workers/{id}/purge`.
+         */
+        get: operations["previewWorkerPurge"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/workers/{id}/quarantine": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Quarantines a worker (§19.4), connected or not. It gets no work, its
+         *     leases go back to other workers, and everything it sends from now on
+         *     is refused, including results it held and spooled. It stays connected,
+         *     so it can be released, and stays quarantined across reconnects and
+         *     restarts until it is. Purge it to delete what it stored.
+         */
+        post: operations["quarantineWorker"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/workers/{id}/release": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Releases a quarantined worker: it takes work again, unless you paused
+         *     or drained it. What it sends is accepted again, but nothing it sent
+         *     while quarantined is. It needs the admin `"password"` every time
+         *     (`428 confirm_required`, `401 bad_password`): it undoes a protective
+         *     action.
+         */
+        post: operations["releaseWorker"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/workers/{id}/resume": {
         parameters: {
             query?: never;
@@ -2930,7 +3033,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Ends a drain or a pause: the worker takes work again. */
+        /**
+         * Ends a drain or a pause: the worker takes work again. A quarantined
+         *     worker is refused (`409 worker_quarantined`): release it first.
+         */
         post: operations["resumeWorker"];
         delete?: never;
         options?: never;
@@ -3477,14 +3583,17 @@ export interface components {
             total: number | null;
             /** @description `total` is an estimate (a query with more than 100,000 matches). */
             total_approx: boolean;
+            /** @description A worker purge's own details. */
+            worker_purge?: components["schemas"]["WorkerPurgeJob"];
         };
         /**
          * @description What a job does. `import` is reserved for the importer framework
          *     (§18.8): nothing starts one yet, but the Jobs view can render it.
-         *     `purge` removes a source's data (`POST /sources/{id}/purge`).
+         *     `purge` removes a source's data (`POST /sources/{id}/purge`);
+         *     `worker_purge` a remote worker's (`POST /workers/{id}/purge`).
          * @enum {string}
          */
-        BackgroundJobKind: "export" | "import" | "purge";
+        BackgroundJobKind: "export" | "import" | "purge" | "worker_purge";
         /**
          * @description Where a job is. `running` and `paused` hold one of the running
          *     slots; the rest are finished and kept for 10 minutes.
@@ -5699,6 +5808,13 @@ export interface components {
         FetchWorker: {
             /**
              * Format: int64
+             * @description Results it delivered marked private (BEP 27): this server never
+             *     looks those up to re-verify them, so a worker that marks most of
+             *     its results private stands out here. Event time.
+             */
+            claimed_private: number;
+            /**
+             * Format: int64
              * @description Results it fetched that were committed. Event time.
              */
             committed: number;
@@ -5832,6 +5948,12 @@ export interface components {
              * @description Connected, taking no new work until resumed.
              */
             paused: number;
+            /**
+             * Format: int32
+             * @description Quarantined (§19.4), connected or not: no work, and what they send
+             *     is refused until released.
+             */
+            quarantined: number;
             /**
              * Format: int64
              * @description Torrents the whole fleet (the coordinator's own crawler included)
@@ -6253,6 +6375,27 @@ export interface components {
              */
             reason: string;
         };
+        /**
+         * @description How far the index has caught up with the store
+         *     (`/search/state`'s `catching_up`): after a reindex or on a new install
+         *     it starts empty and fills, and a backlog stored while the server was
+         *     stopped (an import) is indexed after the start.
+         */
+        IndexCatchUp: {
+            /**
+             * Format: int64
+             * @description Torrents searchable so far, as `searchable_torrents`.
+             */
+            searchable: number;
+            /**
+             * Format: int64
+             * @description Torrents in the store: the count the process keeps, or, before
+             *     that count lands after a start, an upper bound read from the ids.
+             */
+            total: number;
+            /** @description `total` is that upper bound: shown with "≈". */
+            total_approx: boolean;
+        };
         IndexKpi: {
             /**
              * Format: int64
@@ -6651,8 +6794,9 @@ export interface components {
              */
             cli: string;
             /**
-             * @description The same, reading the token from a hidden prompt (`read -rs`):
-             *     paste the token when asked. Nothing secret is in the line.
+             * @description The same as a bash line, reading the token from a hidden prompt
+             *     (`read -rs`) in a subshell: paste the token when asked. Nothing
+             *     secret is in the line, and the token leaves with the subshell.
              */
             cli_read: string;
             /** @description A compose service. */
@@ -8215,6 +8359,21 @@ export interface components {
          * @enum {string}
          */
         PurgeStage: "stopping" | "removing" | "finishing" | "purged";
+        /** @description Stored torrents counted for a purge. */
+        PurgeTorrents: {
+            /**
+             * Format: int64
+             * @description Torrents deleted.
+             */
+            torrents: number;
+            /**
+             * Format: int64
+             * @description Of those, ones that also hold a source's claims, deleted with them
+             *     (the source stores the key again as an unverified item if it
+             *     reports it again).
+             */
+            with_claims: number;
+        };
         QuarantineEntry: {
             /**
              * @description Held only because you relabelled it adult (a correction or a
@@ -8239,6 +8398,11 @@ export interface components {
             /** @description A sealed name is kept (see `reveal_name`). */
             sealed: boolean;
         };
+        /**
+         * @description Why a worker is quarantined.
+         * @enum {string}
+         */
+        QuarantineReason: "admin" | "unreadable" | "reverify_failed";
         /** @description A logged query and how often it ran (Serve, when query logging is on). */
         QueryRow: {
             /** Format: int64 */
@@ -8448,9 +8612,11 @@ export interface components {
             to_version: string | null;
         };
         /**
-         * @description `POST /updates/rollback`.
+         * @description `POST /updates/rollback`: the confirmation, and the admin password
+         *     entered again.
          * @example {
-         *       "confirm": true
+         *       "confirm": true,
+         *       "password": "correct horse battery"
          *     }
          */
         RollbackRequest: {
@@ -8459,6 +8625,12 @@ export interface components {
              *     confirmed (§10.10.7, a destructive action).
              */
             confirm?: boolean;
+            /**
+             * @description The admin password, checked fresh every time: a rollback can
+             *     restore the store from its snapshot. Without it the answer is 428
+             *     `confirm_required`.
+             */
+            password?: string;
         };
         /** @description One of your rules. */
         RuleEntry: {
@@ -8900,6 +9072,7 @@ export interface components {
          * @description `GET /search/state`: the index's size, growth and rebuild, for the
          *     search page's "Cold start" and "Index rebuilding" states (§10.4).
          * @example {
+         *       "catching_up": null,
          *       "cold_start": false,
          *       "growing": true,
          *       "growth_hours": 24,
@@ -8919,14 +9092,15 @@ export interface components {
          *     }
          */
         SearchIndexState: {
+            catching_up?: null | components["schemas"]["IndexCatchUp"];
             /**
-             * @description Fewer than 1,000 searchable torrents: the full-page "The index is
-             *     still growing" state (§10.19).
+             * @description Fewer than 1,000 searchable torrents, and not `catching_up`: the
+             *     full-page "The index is still growing" state (§10.19).
              */
             cold_start: boolean;
             /**
-             * @description Fewer than 1,000,000 searchable torrents: the "still growing"
-             *     banner (decision S-search-2a).
+             * @description Fewer than 1,000,000 searchable torrents, and not `catching_up`:
+             *     the "still growing" banner (decision S-search-2a).
              */
             growing: boolean;
             /**
@@ -11545,11 +11719,22 @@ export interface components {
             /** @description More than 60 s off (§19.3): fix NTP on the worker. */
             clock_skewed: boolean;
             /**
+             * Format: int64
+             * @description Unix seconds when its current session started; null while it
+             *     isn't connected.
+             */
+            connected_since: number | null;
+            /**
              * Format: int32
              * @description CPU use in ‰, as last reported.
              */
             cpu_permille: number | null;
             dht: components["schemas"]["DhtPin"];
+            /**
+             * @description The name the admin gave it here (`PATCH`), shown in place of
+             *     `name`; null when none is set. `name` and `id` don't change.
+             */
+            display_name: string | null;
             /**
              * @description The public addresses the worker reported for itself (its egress),
              *     at most 8. Never a peer's.
@@ -11597,6 +11782,7 @@ export interface components {
              * @description Torrents processed, as the worker last reported.
              */
             processed: number | null;
+            quarantine: null | components["schemas"]["WorkerQuarantine"];
             /**
              * Format: int32
              * @description Resident memory in MB, as last reported.
@@ -11608,6 +11794,12 @@ export interface components {
              */
             spool_bytes: number | null;
             status: components["schemas"]["WorkerStatus"];
+            /**
+             * @description The app version the worker reported when it connected, kept while
+             *     it's offline; its own word. Null for a worker that hasn't reported
+             *     one (a build older than 0.5.0's protocol minor 2).
+             */
+            version: string | null;
         };
         /** @description A worker's resource budget. 0 means no cap beyond the defaults. */
         WorkerBudget: {
@@ -11652,12 +11844,108 @@ export interface components {
         WorkerPatch: {
             budget?: components["schemas"]["WorkerBudget"];
             dht?: components["schemas"]["DhtPin"];
+            /**
+             * @description The name shown for it here, trimmed: 1–64 characters on one line,
+             *     with no control or invisible formatting characters. `null` or `""`
+             *     removes it.
+             */
+            display_name?: string | null;
             intensity?: components["schemas"]["WorkerIntensity"];
             /**
              * Format: int32
              * @description 1–1,000,000 keys.
              */
             pool_cap?: number;
+        };
+        /**
+         * @description What a worker purge job reports besides its progress. Every count is
+         *     of changes already saved. The worker is revoked and refused before the
+         *     first step, so a purge that stopped (cancelled, failed, or cut short by
+         *     a restart) refuses it still; purging it again finishes the job.
+         */
+        WorkerPurgeJob: {
+            /**
+             * Format: int64
+             * @description Insights rows of the worker, deleted.
+             */
+            insights_rows_deleted: number;
+            /** @description Its certificate's name; null when none is on record. */
+            name: string | null;
+            stage: components["schemas"]["WorkerPurgeStage"];
+            /**
+             * Format: int64
+             * @description Torrents its records stored, deleted.
+             */
+            torrents_deleted: number;
+            /**
+             * Format: int64
+             * @description Remote torrents no worker is recorded for, deleted.
+             */
+            unattributed_deleted: number;
+            /** Format: int32 */
+            worker: number;
+        };
+        /**
+         * @description `GET /workers/{id}/purge/preview`: what purging the worker would do if
+         *     it ran now (§10.10.7: shown before you commit). Nothing is changed.
+         *
+         *     A purge revokes the worker (it can't reconnect), refuses anything it
+         *     sends from then on, and deletes every torrent its records stored, its
+         *     floor reports and its Insights rows. It can't be undone. Torrents it
+         *     stored stay in the have-filter: they come back only if rediscovered,
+         *     fetched and judged again by another worker.
+         */
+        WorkerPurgePreview: {
+            /** Format: int32 */
+            id: number;
+            /** @description Its certificate's name; null when none is on record. */
+            name: string | null;
+            /** @description Still holding a certificate that stands: the purge revokes it. */
+            revokes: boolean;
+            /** @description What its records stored, deleted. */
+            stored: components["schemas"]["PurgeTorrents"];
+            unattributed: null | components["schemas"]["PurgeTorrents"];
+            /**
+             * Format: int64
+             * @description Of `stored`, your own imports the worker completed (it fetched the
+             *     metadata a partial import lacked): purging the worker deletes those
+             *     imports too.
+             */
+            upgraded: number;
+        };
+        /** @description `POST /workers/{id}/purge`. `Debug` redacts the password. */
+        WorkerPurgeRequest: {
+            /** @description The admin password, checked fresh: a purge can't be undone. */
+            password?: string;
+            /**
+             * @description Also delete the remote torrents no worker is recorded for (written
+             *     by v0.5.2 with workers on, before Lodestar recorded which worker
+             *     stored what). See `unattributed` in the preview.
+             */
+            unattributed?: boolean;
+        };
+        /**
+         * @description Where a worker purge is.
+         * @enum {string}
+         */
+        WorkerPurgeStage: "removing" | "unattributed" | "finishing" | "purged";
+        /** @description A worker's quarantine. */
+        WorkerQuarantine: {
+            reason: components["schemas"]["QuarantineReason"];
+            /**
+             * Format: int64
+             * @description Unix seconds; null when its saved standing couldn't be read.
+             */
+            since: number | null;
+        };
+        /** @description `POST /workers/{id}/release`. `Debug` redacts the password. */
+        WorkerRelease: {
+            /**
+             * @description The admin password: a release undoes a protective action, so it's
+             *     confirmed fresh (428 `confirm_required` without it, 401
+             *     `bad_password` when wrong).
+             */
+            password?: string;
         };
         /** @description `POST /workers/{id}/revoke`: what revoking did. */
         WorkerRevoked: {
@@ -11682,10 +11970,9 @@ export interface components {
         };
         /**
          * @description A worker's state as Settings → Workers shows it (icon + text).
-         *     `quarantined` arrives with WK-13.
          * @enum {string}
          */
-        WorkerStatus: "online" | "draining" | "paused" | "offline";
+        WorkerStatus: "online" | "draining" | "paused" | "offline" | "quarantined";
         /**
          * @description The one response that carries a join token. It can't be read back:
          *     only its hash is kept. `Debug` redacts the token and the commands.
@@ -17646,6 +17933,15 @@ export interface operations {
                     "application/json": components["schemas"]["UpdatesStatus"];
                 };
             };
+            /** @description `bad_password`: the password is wrong. Nothing was started. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
             /** @description `rollback_unavailable`, with `error.reason` (`not_supervised`, `image_mode`, `busy`, `no_previous_version`, `snapshot_missing`, `not_built_yet` on Windows); or `updates_unavailable` (a fixture, or an update client that couldn't be built). */
             409: {
                 headers: {
@@ -17655,8 +17951,17 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description `confirmation_required`: `confirm` wasn't true. */
+            /** @description `confirmation_required`: `confirm` wasn't true; or `confirm_required` (with `error.field` `password`): no password. Nothing was started. */
             428: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `rate_limited`: too many password attempts. Nothing was started. */
+            429: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -18409,6 +18714,211 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
+            /** @description `workers_off` or `too_many_workers`. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `unsupported_media_type`: not JSON. */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    purgeWorker: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The worker's id. */
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WorkerPurgeRequest"];
+            };
+        };
+        responses: {
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BackgroundJob"];
+                };
+            };
+            /** @description `bad_password`. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `cross_origin`. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `unknown_worker`. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `workers_off` or `purge_running`. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `unsupported_media_type`: not JSON. */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `confirm_required`: no password. */
+            428: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `rate_limited` (password attempts) or `too_many_jobs`. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    previewWorkerPurge: {
+        parameters: {
+            query?: {
+                /**
+                 * @description Also count the remote torrents no worker is recorded for: a read of
+                 *     the whole store, so asked for only when wanted.
+                 */
+                unattributed?: boolean;
+            };
+            header?: never;
+            path: {
+                /** @description The worker's id. */
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkerPurgePreview"];
+                };
+            };
+            /** @description `repeated_parameter` (a parameter sent more than once) or `bad_parameter` (`unattributed` isn't a boolean). Each names the parameter at fault in `field`. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `unknown_worker`. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `workers_off`. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    quarantineWorker: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The worker's id. */
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Worker"];
+                };
+            };
+            /** @description `cross_origin`. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `unknown_worker`. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
             /** @description `workers_off`. */
             409: {
                 headers: {
@@ -18420,6 +18930,96 @@ export interface operations {
             };
             /** @description `unsupported_media_type`: not JSON. */
             415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    releaseWorker: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The worker's id. */
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WorkerRelease"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Worker"];
+                };
+            };
+            /** @description `bad_password`. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `cross_origin`. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `unknown_worker`. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `workers_off`. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `unsupported_media_type`: not JSON. */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `confirm_required`: no password. */
+            428: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `rate_limited`: too many password attempts. */
+            429: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -18468,7 +19068,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description `workers_off`. */
+            /** @description `workers_off`, `too_many_workers` or `worker_quarantined`. */
             409: {
                 headers: {
                     [name: string]: unknown;

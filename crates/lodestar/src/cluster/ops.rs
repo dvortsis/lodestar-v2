@@ -25,8 +25,14 @@
 //!   can't rejoin it with the defaults (#560's delta review).
 //! - **No token is kept or logged.** `create_token` hands the one copy to
 //!   the API, which returns it once.
-//!
-//! WK-13 adds quarantine, release and purge beside `revoke`.
+//! - **Quarantine, release and purge** (WK-13, §19.4) go through the
+//!   shared [`Standing`](super::quarantine::Standing): the row is saved
+//!   and in force (the intake refuses the worker) before the cluster
+//!   server pauses it and takes its leases back. A quarantine pause is the
+//!   standing's, not the saved `paused` flag, so a release lifts it
+//!   without ending a pause the admin set. A purge refuses the worker for
+//!   good first, then revokes it as `revoke` does, then deletes what it
+//!   stored step by step.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -34,11 +40,15 @@ use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::Duration;
 
 use lodestar_api::dto::workers::{
-    DhtPin as PinDto, Worker, WorkerBudget, WorkerIntensity, WorkerList, WorkerPatch,
-    WorkerRevoked, WorkerStatus as StatusDto,
+    DhtPin as PinDto, PurgeTorrents, QuarantineReason, Worker, WorkerBudget, WorkerIntensity,
+    WorkerList, WorkerPatch, WorkerPurgePreview, WorkerQuarantine, WorkerRevoked,
+    WorkerStatus as StatusDto,
 };
 use lodestar_api::ops::BoxFuture;
-use lodestar_api::workers::{NewToken, WorkersApi, WorkersError};
+use lodestar_api::workers::{
+    NewToken, PurgeBegun, PurgeFinished, PurgeStep, UnattributedStep, WorkersApi, WorkersError,
+    display_name_valid,
+};
 use lodestar_cluster::assign::{Budget, Intensity};
 use lodestar_cluster::placement::{DhtPin, WorkerSettings};
 use lodestar_cluster::{
@@ -48,6 +58,7 @@ use lodestar_store::{Store, StoreConfig};
 use serde::{Deserialize, Serialize};
 
 use super::placement::{Placement, PrefsFull};
+use super::quarantine::{Reason, Standing};
 use super::serve::ClusterHandle;
 use crate::logging::events;
 
@@ -58,11 +69,28 @@ const FOLLOW_EVERY: Duration = Duration::from_millis(100);
 /// failed.
 const RETRY_EVERY: Duration = Duration::from_secs(5);
 
+/// How long after a purge revokes the worker its finish waits for what the
+/// worker sent before to settle: the writer commits a batch within its
+/// `batch_wait` (250 ms) and flushes held counts every `flush_every`
+/// (5 s), so three flushes' worth with room for a busy writer. Measured
+/// on the monotonic clock from the revoke, so a wall-clock step can't
+/// stretch or skip it.
+pub const PURGE_SETTLE: Duration = Duration::from_secs(15);
+
 /// Each worker's saved settings: `workers.prefs.<id>`.
 pub const PREFS_PREFIX: &str = "workers.prefs.";
 
 fn prefs_key(worker: WorkerId) -> String {
     format!("{PREFS_PREFIX}{}", worker.0)
+}
+
+/// Each worker's display name, as plain text: `workers.label.<id>`. A row
+/// of its own, so the prefs row's format (v1, which refuses unknown
+/// fields) stays readable by older builds.
+pub const LABEL_PREFIX: &str = "workers.label.";
+
+fn label_key(worker: WorkerId) -> String {
+    format!("{LABEL_PREFIX}{}", worker.0)
 }
 
 /// One worker's saved settings, as its row holds them (JSON, version 1).
@@ -193,9 +221,25 @@ impl Saved {
 pub struct Workers {
     cluster: ClusterHandle,
     placement: Arc<Placement>,
-    /// A read-write connection for the settings rows.
+    /// A read-write connection for the settings rows and a purge's steps.
     store: Arc<Mutex<Store>>,
+    /// Every worker's quarantine and purge (WK-13), shared with the
+    /// intake and the pause source.
+    standing: Arc<Standing>,
+    /// A connection of its own for the remote torrents no worker is
+    /// recorded for, whose reads scan `torrents` (WK-12's note): opened
+    /// when first needed, so the settings rows never wait on one.
+    unattributed: Arc<Mutex<Option<Store>>>,
+    /// [`PURGE_SETTLE`], in milliseconds; tests shorten it.
+    settle: std::sync::atomic::AtomicU64,
+    /// When each purge begun in this process revoked its worker, on the
+    /// monotonic clock: its finish settles from there. Every finish
+    /// follows a begin in the same process (a purge cut short is begun
+    /// again), so a missing entry only settles from now.
+    revoked: Mutex<BTreeMap<WorkerId, std::time::Instant>>,
     saved: Mutex<BTreeMap<WorkerId, Saved>>,
+    /// Display names, as their rows hold them.
+    labels: Mutex<BTreeMap<WorkerId, String>>,
     /// Floor-budget pauses whose save failed: applied like saved ones, and
     /// saved again by the follower (at most every [`RETRY_EVERY`]) until
     /// they land. An admin's resume or revoke ends them.
@@ -209,6 +253,9 @@ pub struct Workers {
     retried: Mutex<Option<std::time::Instant>>,
     /// The server saved pauses were last applied to.
     applied_to: Mutex<Weak<ClusterServer>>,
+    /// Itself, for work a request starts that must finish whether or not
+    /// the request is dropped (a purge's start).
+    me: Weak<Workers>,
     /// Held across every change to a worker's settings, from reading them
     /// to the row being written, so concurrent PATCH, pause, resume and
     /// revoke calls can't lose each other's changes or land out of order.
@@ -281,11 +328,28 @@ impl Workers {
                 held.insert(w);
             }
         }
-        let workers = Arc::new(Workers {
+        // A row that isn't a valid name (edited by hand, say) is left
+        // alone and not shown.
+        let labels = store
+            .settings_with_prefix(LABEL_PREFIX)?
+            .into_iter()
+            .filter_map(|(key, text)| {
+                let id = key.strip_prefix(LABEL_PREFIX)?.parse::<u32>().ok()?;
+                (id != 0 && display_name_valid(&text)).then_some((WorkerId(id), text))
+            })
+            .collect();
+        let standing = cluster.standing().clone();
+        let workers = Arc::new_cyclic(|me| Workers {
+            me: me.clone(),
             cluster,
             placement,
             store: Arc::new(Mutex::new(store)),
+            standing,
+            unattributed: Arc::new(Mutex::new(None)),
+            settle: std::sync::atomic::AtomicU64::new(PURGE_SETTLE.as_millis() as u64),
+            revoked: Mutex::new(BTreeMap::new()),
             saved: Mutex::new(saved),
+            labels: Mutex::new(labels),
             unsaved: Mutex::new(BTreeSet::new()),
             held: Mutex::new(held),
             retried: Mutex::new(None),
@@ -305,6 +369,10 @@ impl Workers {
                 workers.save_floor_pause(w).await;
             });
         }));
+        // A failed re-verification quarantines its worker (WK-13b).
+        workers
+            .cluster
+            .on_reverify_failed(Arc::new(ReverifyVerdicts(Arc::downgrade(&workers))));
         // Every session start asks it, on this server and on every server
         // started later (before it serves), so a pause stands whatever a
         // server forgot.
@@ -340,6 +408,9 @@ impl Workers {
             for w in lock(&self.unsaved).iter().chain(lock(&self.held).iter()) {
                 server.pause(*w);
             }
+            for w in self.standing.refused_workers() {
+                server.pause(w);
+            }
             // Again here, in case the server started while the source
             // was being set.
             if let Some(source) = self.cluster.pause_source() {
@@ -350,8 +421,15 @@ impl Workers {
         Some(server)
     }
 
-    /// Whether `w`'s pause is in force: saved, or held unsaved.
+    /// Whether `w`'s pause is in force: saved, held unsaved, or a
+    /// quarantine's or purge's.
     fn is_paused(&self, w: WorkerId) -> bool {
+        self.admin_paused(w) || self.standing.get(w).refused()
+    }
+
+    /// Whether a pause the admin (or the floor budget) set is in force:
+    /// saved, or held unsaved. A release leaves these standing.
+    fn admin_paused(&self, w: WorkerId) -> bool {
         lock(&self.saved).get(&w).is_some_and(|s| s.paused)
             || lock(&self.unsaved).contains(&w)
             || lock(&self.held).contains(&w)
@@ -431,14 +509,35 @@ impl Workers {
 
     /// Writes (or with `None`, deletes) a worker's row.
     async fn persist(&self, w: WorkerId, s: Option<Saved>) -> Result<(), WorkersError> {
+        self.persist_with(w, s, None).await
+    }
+
+    /// Writes a worker's row and, with `label`, its display name's row
+    /// (`Some(None)` deletes it), in one transaction. Deleting the row
+    /// (`None`, a revoke or purge) deletes the display name's too.
+    async fn persist_with(
+        &self,
+        w: WorkerId,
+        s: Option<Saved>,
+        label: Option<Option<String>>,
+    ) -> Result<(), WorkersError> {
         let store = self.store.clone();
-        let key = prefs_key(w);
+        let (key, label_key) = (prefs_key(w), label_key(w));
         tokio::task::spawn_blocking(move || {
             let mut store = lock(&store);
-            match s {
-                Some(s) => store.update_settings_text(&[(&key, &s.text())], &[]),
-                None => store.update_settings_text(&[], &[&key]),
+            let text = s.map(|s| s.text());
+            let mut set: Vec<(&str, &str)> = Vec::new();
+            let mut remove: Vec<&str> = Vec::new();
+            match &text {
+                Some(text) => set.push((&key, text)),
+                None => remove.extend([key.as_str(), label_key.as_str()]),
             }
+            match (&text, &label) {
+                (Some(_), Some(Some(name))) => set.push((&label_key, name)),
+                (Some(_), Some(None)) => remove.push(&label_key),
+                _ => {}
+            }
+            store.update_settings_text(&set, &remove)
         })
         .await
         .map_err(failed)?
@@ -479,6 +578,21 @@ impl Workers {
     fn dto(&self, w: WorkerId, k: &Known) -> Worker {
         let s = self.saved(w);
         let st = k.status.as_ref();
+        let record = self.standing.get(w);
+        let quarantine = record.quarantined().then_some(match record.quarantined {
+            Some((since, Reason::Admin)) => WorkerQuarantine {
+                since: Some(since),
+                reason: QuarantineReason::Admin,
+            },
+            Some((since, Reason::ReverifyFailed)) => WorkerQuarantine {
+                since: Some(since),
+                reason: QuarantineReason::ReverifyFailed,
+            },
+            None => WorkerQuarantine {
+                since: None,
+                reason: QuarantineReason::Unreadable,
+            },
+        });
         let live = st.filter(|s| s.last_seen_ms > 0);
         Worker {
             budget: WorkerBudget {
@@ -489,12 +603,16 @@ impl Workers {
             },
             claimed: live.map(|s| s.stats.claimed),
             clock_offset_ms: live.map(|s| s.offset_ms),
+            connected_since: st
+                .and_then(|s| s.connected_since_ms)
+                .map(|ms| ms.div_euclid(1000)),
             clock_skewed: st.is_some_and(|s| s.skewed),
             cpu_permille: live.map(|s| s.stats.cpu_permille),
             dht: match s.pin() {
                 DhtPin::Auto => PinDto::Auto,
                 DhtPin::Off => PinDto::Off,
             },
+            display_name: lock(&self.labels).get(&w).cloned(),
             external_ips: st
                 .map(|s| s.external_ips.iter().map(ToString::to_string).collect())
                 .unwrap_or_default(),
@@ -508,18 +626,24 @@ impl Workers {
             last_seen_at: live.map(|s| s.last_seen_ms.div_euclid(1000)),
             leases: st.map_or(0, |s| s.leases as u64),
             name: k.name.clone(),
-            paused: s.paused || st.is_some_and(|s| s.paused),
+            // The admin's pause (or the floor budget's): a quarantine's
+            // shows as `quarantine`.
+            paused: self.admin_paused(w) || (quarantine.is_none() && st.is_some_and(|s| s.paused)),
             pool_cap: s.pool_cap,
             processed: live.map(|s| s.stats.processed),
+            quarantine,
             rss_mb: live.map(|s| s.stats.rss_mb),
             spool_bytes: live.map(|s| s.stats.spool_bytes),
+            // Quarantined wins, connected or not: nothing it sends counts.
             // Draining wins over paused: it's the one that ends the session.
             status: match st {
+                _ if quarantine.is_some() => StatusDto::Quarantined,
                 Some(s) if s.connected && s.draining => StatusDto::Draining,
                 Some(s) if s.connected && s.paused => StatusDto::Paused,
                 Some(s) if s.connected => StatusDto::Online,
                 _ => StatusDto::Offline,
             },
+            version: st.and_then(|s| s.version.clone()),
         }
     }
 
@@ -592,11 +716,15 @@ impl Workers {
         self.one(&server, w).await
     }
 
-    /// Ends a drain and a pause, and saves it.
+    /// Ends a drain and a pause, and saves it. A quarantined (or purged)
+    /// worker is refused: only a release lifts a quarantine.
     async fn resume_now(&self, w: WorkerId) -> Result<Worker, WorkersError> {
         let _edit = self.edits.lock().await;
         let server = self.server()?;
         self.check(&server, w).await?;
+        if self.standing.get(w).refused() {
+            return Err(WorkersError::Quarantined);
+        }
         if lock(&self.held).contains(&w) {
             self.release_held(w).await?;
         }
@@ -685,6 +813,7 @@ impl Workers {
         let _ = tokio::task::spawn_blocking(move || cluster.revoke_floor_reports(w)).await;
         self.placement.forget(w);
         lock(&self.saved).remove(&w);
+        lock(&self.labels).remove(&w);
         lock(&self.unsaved).remove(&w);
         lock(&self.held).remove(&w);
         // The revocation stands either way. A row left behind only gives
@@ -721,11 +850,304 @@ impl Workers {
         // The row first, as `set_paused` does. The planner was changed
         // above (it says whether there's room); a failed write is a 500
         // and the plan is corrected by the next PATCH or restart.
-        self.persist(w, Some(s)).await?;
+        self.persist_with(w, Some(s), patch.display_name.clone())
+            .await?;
         lock(&self.saved).insert(w, s);
+        match patch.display_name {
+            Some(Some(name)) => {
+                lock(&self.labels).insert(w, name);
+            }
+            Some(None) => {
+                lock(&self.labels).remove(&w);
+            }
+            None => {}
+        }
         lock(&self.held).remove(&w);
         lock(&self.unsaved).remove(&w);
         self.one(&server, w).await
+    }
+
+    /// Runs `f` on the settings connection, off the async runtime.
+    async fn blocking<T: Send + 'static>(
+        &self,
+        f: impl FnOnce(&mut Store, &Standing) -> Result<T, lodestar_store::Error> + Send + 'static,
+    ) -> Result<T, WorkersError> {
+        let (store, standing) = (self.store.clone(), self.standing.clone());
+        tokio::task::spawn_blocking(move || f(&mut lock(&store), &standing))
+            .await
+            .map_err(failed)?
+            .map_err(failed)
+    }
+
+    /// Runs `f` on the connection kept for unattributed torrents, opening
+    /// it first if needed.
+    async fn unattributed<T: Send + 'static>(
+        &self,
+        f: impl FnOnce(&mut Store) -> Result<T, lodestar_store::Error> + Send + 'static,
+    ) -> Result<T, WorkersError> {
+        let conn = self.unattributed.clone();
+        let (db, config) = self.cluster.store_at();
+        tokio::task::spawn_blocking(move || {
+            let mut conn = lock(&conn);
+            if conn.is_none() {
+                *conn = Some(Store::open(&db, config)?);
+            }
+            match conn.as_mut() {
+                Some(store) => f(store),
+                None => unreachable!("opened above"),
+            }
+        })
+        .await
+        .map_err(failed)?
+        .map_err(failed)
+    }
+
+    /// Quarantines a known worker, connected or not: saved and in force
+    /// (the intake refuses it) first, then paused on the server serving
+    /// now, with its leases taken back.
+    async fn quarantine_now(&self, w: WorkerId) -> Result<Worker, WorkersError> {
+        let _edit = self.edits.lock().await;
+        let server = self.server()?;
+        self.check(&server, w).await?;
+        self.quarantine_for(w, Reason::Admin).await?;
+        let server = self.server()?;
+        self.one(&server, w).await
+    }
+
+    /// Quarantines `w` for `reason`: saved and in force first, then paused
+    /// on the server serving now (if one is), with its leases taken back.
+    /// The caller holds the edit lock.
+    async fn quarantine_for(&self, w: WorkerId, reason: Reason) -> Result<(), WorkersError> {
+        let fresh = !self.standing.get(w).quarantined();
+        let now = unix_now();
+        self.blocking(move |store, standing| standing.quarantine(store, w, reason, now))
+            .await?;
+        let leases = self.follow().map_or(0, |server| {
+            server.pause(w);
+            server.authority().evict(w)
+        });
+        if fresh {
+            lodestar_log::log_event!(
+                events::WORKERS_QUARANTINED,
+                worker = lodestar_log::Count(u64::from(w.0)),
+                reason = match reason {
+                    Reason::Admin => "admin",
+                    Reason::ReverifyFailed => "reverify_failed",
+                },
+                leases = lodestar_log::Count(leases as u64)
+            );
+        }
+        Ok(())
+    }
+
+    /// A failed re-verification (WK-13b): `w` is quarantined, and only
+    /// `w`. When the standing can't be saved, it's still paused on the
+    /// server serving now, with its leases taken back, for this run; the
+    /// next failed check tries the save again.
+    async fn reverify_failed(&self, w: WorkerId) {
+        let _edit = self.edits.lock().await;
+        if self
+            .quarantine_for(w, Reason::ReverifyFailed)
+            .await
+            .is_err()
+            && let Some(server) = self.follow()
+        {
+            server.pause(w);
+            server.authority().evict(w);
+        }
+    }
+
+    /// Ends a known worker's quarantine. Its pause lifts unless the admin
+    /// (or the floor budget) paused it too; a drain stands either way.
+    async fn release_now(&self, w: WorkerId) -> Result<Worker, WorkersError> {
+        let _edit = self.edits.lock().await;
+        let server = self.server()?;
+        self.check(&server, w).await?;
+        let released = self
+            .blocking(move |store, standing| standing.release(store, w, unix_now()))
+            .await?;
+        if released {
+            let server = self.server()?;
+            if !self.is_paused(w) {
+                server.unpause(w);
+            }
+            lodestar_log::log_event!(
+                events::WORKERS_RELEASED,
+                worker = lodestar_log::Count(u64::from(w.0))
+            );
+        }
+        self.one(&server, w).await
+    }
+
+    /// A worker a purge may target: any with a certificate on record,
+    /// revoked or not, or a standing (a purge cut short after its
+    /// certificate was gone). With its newest name and whether a
+    /// certificate of it still stands.
+    async fn purge_target(
+        &self,
+        server: &ClusterServer,
+        w: WorkerId,
+    ) -> Result<(Option<String>, bool), WorkersError> {
+        let certs = server
+            .try_certificates()
+            .await
+            .ok_or_else(|| failed("the certificate lookup failed"))?;
+        let now = unix_now();
+        let mine: Vec<&IssuedCert> = certs.iter().filter(|c| c.worker == w).collect();
+        if mine.is_empty() && self.standing.get(w).is_empty() {
+            return Err(WorkersError::UnknownWorker);
+        }
+        // Sorted by expiry: the last is the newest.
+        let name = mine.last().map(|c| c.name.clone());
+        let stands = mine.iter().any(|c| !c.revoked && now <= c.not_after);
+        Ok((name, stands))
+    }
+
+    async fn purge_preview_now(
+        &self,
+        w: WorkerId,
+        unattributed: bool,
+    ) -> Result<WorkerPurgePreview, WorkersError> {
+        let server = self.server()?;
+        let (name, revokes) = self.purge_target(&server, w).await?;
+        let stored = self
+            .blocking(move |store, _| store.worker_torrents(w.0))
+            .await?;
+        let unattributed = if unattributed {
+            let t = self
+                .unattributed(|store| store.unattributed_remote_torrents())
+                .await?;
+            Some(PurgeTorrents {
+                torrents: t.torrents,
+                with_claims: t.with_claims,
+            })
+        } else {
+            None
+        };
+        Ok(WorkerPurgePreview {
+            id: w.0,
+            name,
+            revokes,
+            stored: PurgeTorrents {
+                torrents: stored.torrents,
+                with_claims: stored.with_claims,
+            },
+            upgraded: stored.upgraded,
+            unattributed,
+        })
+    }
+
+    /// Starts (or starts over) a purge: the worker is refused for good,
+    /// saved and in force before anything else; then it's paused, revoked
+    /// (its session stopped and its leases taken back) and forgotten, as
+    /// [`revoke_now`](Self::revoke_now) does.
+    async fn begin_purge_now(&self, w: WorkerId) -> Result<PurgeBegun, WorkersError> {
+        let _edit = self.edits.lock().await;
+        let server = self.server()?;
+        let (name, _) = self.purge_target(&server, w).await?;
+        let now = unix_now();
+        self.blocking(move |store, standing| standing.purge(store, w, now))
+            .await?;
+        let server = self.server()?;
+        server.pause(w);
+        let (_, leases) = server.revoke_worker(w).await.map_err(failed)?;
+        lock(&self.revoked).insert(w, std::time::Instant::now());
+        // Logged before anything else can fail: it's refused and revoked,
+        // so an admin can see a purge that never finished.
+        lodestar_log::log_event!(
+            events::WORKERS_PURGE_STARTED,
+            worker = lodestar_log::Count(u64::from(w.0)),
+            leases = lodestar_log::Count(leases as u64)
+        );
+        let cluster = self.cluster.clone();
+        let _ = tokio::task::spawn_blocking(move || cluster.revoke_floor_reports(w)).await;
+        self.placement.forget(w);
+        lock(&self.saved).remove(&w);
+        lock(&self.labels).remove(&w);
+        lock(&self.unsaved).remove(&w);
+        lock(&self.held).remove(&w);
+        // Its settings and display name go as a revoke's do; its standing
+        // stays, refusing it.
+        let _ = self.persist(w, None).await;
+        let torrents = self
+            .blocking(move |store, _| store.worker_torrents(w.0))
+            .await?
+            .torrents;
+        Ok(PurgeBegun { name, torrents })
+    }
+
+    /// One step of a purge begun: only for a worker the standing records
+    /// as purged, so no call can delete a worker's torrents unrefused.
+    async fn purge_step_now(&self, w: WorkerId) -> Result<PurgeStep, WorkersError> {
+        if self.standing.get(w).purged_at.is_none() {
+            return Err(WorkersError::UnknownWorker);
+        }
+        let step = self
+            .blocking(move |store, _| {
+                store.purge_worker_step(w.0, lodestar_store::workers::MAX_WORKER_PURGE_STEP)
+            })
+            .await?;
+        Ok(PurgeStep {
+            deleted: step.deleted.len() as u64,
+            done: step.done,
+        })
+    }
+
+    async fn purge_unattributed_now(&self, after: i64) -> Result<UnattributedStep, WorkersError> {
+        let step = self
+            .unattributed(move |store| {
+                store.purge_unattributed_remote_step(
+                    after,
+                    lodestar_store::workers::MAX_WORKER_PURGE_STEP,
+                )
+            })
+            .await?;
+        Ok(UnattributedStep {
+            deleted: step.deleted.len() as u64,
+            next: step.next,
+        })
+    }
+
+    /// Ends a purge. What the intake took from the worker before its
+    /// purge was saved can still reach the store: results already past
+    /// the writer's lease check, and counts held in memory until the
+    /// writer's next flush. So it waits until [`PURGE_SETTLE`] after the
+    /// purge revoked the worker (never longer than that from now), then
+    /// deletes any of its torrents committed since the steps, then its
+    /// Insights rows, and logs it.
+    async fn finish_purge_now(
+        &self,
+        w: WorkerId,
+        deleted: u64,
+    ) -> Result<PurgeFinished, WorkersError> {
+        if self.standing.get(w).purged_at.is_none() {
+            return Err(WorkersError::UnknownWorker);
+        }
+        let settle = Duration::from_millis(self.settle.load(std::sync::atomic::Ordering::Relaxed));
+        let revoked = lock(&self.revoked).get(&w).copied();
+        let settled = revoked.unwrap_or_else(std::time::Instant::now) + settle;
+        tokio::time::sleep_until(settled.into()).await;
+        let mut torrents = 0;
+        loop {
+            let step = self.purge_step_now(w).await?;
+            torrents += step.deleted;
+            if step.done {
+                break;
+            }
+        }
+        let insights_rows = self
+            .blocking(move |store, _| store.purge_worker_rollups(w.0))
+            .await?;
+        lock(&self.revoked).remove(&w);
+        lodestar_log::log_event!(
+            events::WORKERS_PURGED,
+            worker = lodestar_log::Count(u64::from(w.0)),
+            torrents = lodestar_log::Count(deleted + torrents)
+        );
+        Ok(PurgeFinished {
+            torrents,
+            insights_rows,
+        })
     }
 
     /// Whether `w` is known to be gone: not connected, and a certificate
@@ -817,6 +1239,78 @@ impl WorkersApi for Workers {
     fn update(&self, w: u32, patch: WorkerPatch) -> BoxFuture<'_, Result<Worker, WorkersError>> {
         Box::pin(self.update_now(id(w), patch))
     }
+
+    fn quarantine(&self, w: u32) -> BoxFuture<'_, Result<Worker, WorkersError>> {
+        Box::pin(self.quarantine_now(id(w)))
+    }
+
+    fn release(&self, w: u32) -> BoxFuture<'_, Result<Worker, WorkersError>> {
+        Box::pin(self.release_now(id(w)))
+    }
+
+    fn purge_preview(
+        &self,
+        w: u32,
+        unattributed: bool,
+    ) -> BoxFuture<'_, Result<WorkerPurgePreview, WorkersError>> {
+        Box::pin(self.purge_preview_now(id(w), unattributed))
+    }
+
+    /// Runs in a task of its own that the request awaits: a request
+    /// dropped once the purge is saved can't leave the worker connected
+    /// and unrevoked.
+    fn begin_purge(&self, w: u32) -> BoxFuture<'_, Result<PurgeBegun, WorkersError>> {
+        let me = self.me.upgrade();
+        Box::pin(async move {
+            let me = me.ok_or_else(|| failed("the workers service stopped"))?;
+            tokio::spawn(async move { me.begin_purge_now(id(w)).await })
+                .await
+                .map_err(failed)?
+        })
+    }
+
+    fn purge_step(&self, w: u32) -> BoxFuture<'_, Result<PurgeStep, WorkersError>> {
+        Box::pin(self.purge_step_now(id(w)))
+    }
+
+    fn purge_unattributed_step(
+        &self,
+        after: i64,
+    ) -> BoxFuture<'_, Result<UnattributedStep, WorkersError>> {
+        Box::pin(self.purge_unattributed_now(after))
+    }
+
+    fn finish_purge(
+        &self,
+        w: u32,
+        deleted: u64,
+    ) -> BoxFuture<'_, Result<PurgeFinished, WorkersError>> {
+        Box::pin(self.finish_purge_now(id(w), deleted))
+    }
+}
+
+/// Re-verification's verdicts (WK-13b): a failed check is logged, and
+/// quarantines that worker through [`Workers`].
+struct ReverifyVerdicts(Weak<Workers>);
+
+impl lodestar_pipeline::reverify::Verdicts for ReverifyVerdicts {
+    fn failed(
+        &self,
+        w: WorkerId,
+        mismatch: lodestar_pipeline::reverify::Mismatch,
+    ) -> BoxFuture<'static, ()> {
+        lodestar_log::log_event!(
+            events::WORKERS_REVERIFY_FAILED,
+            worker = lodestar_log::Count(u64::from(w.0)),
+            mismatch = mismatch.as_str()
+        );
+        let workers = self.0.upgrade();
+        Box::pin(async move {
+            if let Some(workers) = workers {
+                workers.reverify_failed(w).await;
+            }
+        })
+    }
 }
 
 #[cfg(test)]
@@ -837,6 +1331,8 @@ mod tests {
     use crate::config;
 
     const DEADLINE: Duration = Duration::from_secs(20);
+    /// The app version the test workers report.
+    const TEST_VERSION: &str = "1.2.3-test.4";
 
     /// Polls `what` until it holds; fails with what it last saw.
     async fn until<T: std::fmt::Debug, F: std::future::Future<Output = (bool, T)>>(
@@ -860,14 +1356,26 @@ mod tests {
     }
 
     async fn coordinator(dir: &Path, enabled: bool) -> Coord {
+        let authority = Arc::new(LeaseAuthority::new(1, 600, Arc::new(NoEvents)));
+        coordinator_wired(dir, enabled, authority, None).await
+    }
+
+    /// A coordinator on `authority`, with `remote`'s intake when given (a
+    /// pipeline's, as `serve` wires it).
+    async fn coordinator_wired(
+        dir: &Path,
+        enabled: bool,
+        authority: Arc<LeaseAuthority>,
+        remote: Option<Arc<lodestar_pipeline::remote::RemoteIntake>>,
+    ) -> Coord {
         crate::test_log::install();
         let placement = Arc::new(Placement::new(true));
         let cluster = Cluster::start(Wiring {
             db: dir.join("lodestar.db"),
             store: StoreConfig::default(),
             data_dir: dir.to_path_buf(),
-            authority: Arc::new(LeaseAuthority::new(1, 600, Arc::new(NoEvents))),
-            remote: None,
+            authority,
+            remote,
             settings: config::Cluster {
                 enabled,
                 listen: SocketAddr::from(([127, 0, 0, 1], 0)),
@@ -897,6 +1405,10 @@ mod tests {
             StoreConfig::default(),
         )
         .unwrap();
+        // A purge's finish needn't wait for a writer here.
+        workers
+            .settle
+            .store(0, std::sync::atomic::Ordering::Relaxed);
         Coord { cluster, workers }
     }
 
@@ -927,6 +1439,7 @@ mod tests {
             };
             let config = WorkerConfig {
                 auto_heartbeat: false,
+                version: Some(TEST_VERSION.to_string()),
                 ..WorkerConfig::default()
             };
             let hello = Hello::new(creds.worker().0, caps);
@@ -1392,6 +1905,7 @@ mod tests {
             dht: Some(PinDto::Off),
             intensity: Some(WorkerIntensity::Low),
             pool_cap: Some(1234),
+            display_name: None,
         };
         let after = c.workers.update(w.0, patch.clone()).await.unwrap();
         assert_eq!((after.pool_cap, after.dht), (1234, PinDto::Off));
@@ -1427,6 +1941,84 @@ mod tests {
         let a = c.workers.placement().assignment(w).expect("planned");
         assert_eq!((a.pool_cap, a.dht), (1234, None));
         assert_eq!(a.budget.up_kbps, 1000);
+        c.stop().await;
+    }
+
+    /// A display name has its own row: saved, shown beside the joined
+    /// name, kept by a `PATCH` that leaves it out, removed by `null`, read
+    /// back after a restart (a row that isn't a valid name is not shown),
+    /// and deleted with the prefs row by a revoke.
+    #[tokio::test]
+    async fn a_display_name_is_saved_shown_cleared_and_revoked() {
+        let dir = tempfile::tempdir().unwrap();
+        let rows = |prefix: &str| {
+            Store::open(dir.path().join("lodestar.db"), StoreConfig::default())
+                .unwrap()
+                .settings_with_prefix(prefix)
+                .unwrap()
+        };
+        let c = coordinator(dir.path(), true).await;
+        let (creds, _) = c.join("w1").await;
+        let w = creds.worker();
+        let s = c.connect(&creds).await;
+        let online = c.wait_status(w, StatusDto::Online).await;
+        assert!(online.connected_since.is_some());
+        assert_eq!(online.display_name, None);
+        let named = |name: Option<&str>| WorkerPatch {
+            display_name: Some(name.map(str::to_string)),
+            ..WorkerPatch::default()
+        };
+        let after = c
+            .workers
+            .update(w.0, named(Some("Garage NAS")))
+            .await
+            .unwrap();
+        assert_eq!(after.display_name.as_deref(), Some("Garage NAS"));
+        assert_eq!(after.name.as_deref(), Some("w1"), "the joined name stays");
+        assert_eq!(after.id, w.0);
+        let after = c.workers.update(w.0, WorkerPatch::default()).await.unwrap();
+        assert_eq!(after.display_name.as_deref(), Some("Garage NAS"), "kept");
+        assert_eq!(
+            rows(LABEL_PREFIX),
+            vec![(label_key(w), "Garage NAS".to_string())]
+        );
+        // The version the worker reports stays while it's offline, and
+        // `connected_since` goes.
+        let version = Some(TEST_VERSION.to_string());
+        until("the worker's version", || {
+            let (c, version) = (&c, &version);
+            async move {
+                let s = c.status(w).await;
+                (s.as_ref().is_some_and(|s| &s.version == version), s)
+            }
+        })
+        .await;
+        drop(s);
+        let offline = c.wait_status(w, StatusDto::Offline).await;
+        assert_eq!(offline.connected_since, None);
+        assert_eq!(offline.version, version);
+        c.stop().await;
+
+        let c = coordinator(dir.path(), true).await;
+        let back = c.status(w).await.expect("known by its certificate");
+        assert_eq!(back.display_name.as_deref(), Some("Garage NAS"));
+        let after = c.workers.update(w.0, named(None)).await.unwrap();
+        assert_eq!(after.display_name, None);
+        assert!(rows(LABEL_PREFIX).is_empty());
+        c.stop().await;
+
+        // A row edited by hand into something that isn't a name.
+        Store::open(dir.path().join("lodestar.db"), StoreConfig::default())
+            .unwrap()
+            .update_settings_text(&[(&label_key(w), "two\nlines")], &[])
+            .unwrap();
+        let c = coordinator(dir.path(), true).await;
+        assert_eq!(c.status(w).await.unwrap().display_name, None);
+        c.workers.update(w.0, named(Some("Attic"))).await.unwrap();
+        assert_eq!(rows(PREFS_PREFIX).len(), 1);
+        c.workers.revoke(w.0).await.unwrap();
+        assert!(rows(PREFS_PREFIX).is_empty());
+        assert!(rows(LABEL_PREFIX).is_empty());
         c.stop().await;
     }
 
@@ -1573,6 +2165,7 @@ mod tests {
             dht: None,
             intensity: Some(WorkerIntensity::Low),
             pool_cap: None,
+            display_name: None,
         };
         c.workers.update(w.0, patch).await.unwrap();
         assert!(c.workers.saved(w).paused);
@@ -1734,5 +2327,515 @@ mod tests {
         assert_eq!(s.pin(), DhtPin::Off);
         assert_eq!(s.settings().pool_cap, 7);
         assert_eq!(Saved::parse(r#"{"v":2}"#), None);
+    }
+
+    fn denied(items: &[GrantItem]) -> bool {
+        matches!(items, [GrantItem::Denied { .. }])
+    }
+
+    /// WK-13: a quarantine pauses the worker and takes its leases back,
+    /// resume refuses it, and a release lifts only the quarantine's pause,
+    /// never the admin's.
+    #[tokio::test]
+    async fn a_quarantine_pauses_and_a_release_keeps_an_admin_pause() {
+        let dir = tempfile::tempdir().unwrap();
+        let c = coordinator(dir.path(), true).await;
+        let (creds, _) = c.join("w1").await;
+        let w = creds.worker();
+        let s = c.connect(&creds).await;
+        c.wait_status(w, StatusDto::Online).await;
+        assert!(granted(&s.claim(claim(1)).await.unwrap()));
+
+        let q = c.workers.quarantine(w.0).await.unwrap();
+        assert_eq!(q.status, StatusDto::Quarantined);
+        let since = q.quarantine.as_ref().unwrap();
+        assert_eq!(since.reason, QuarantineReason::Admin);
+        assert!(since.since.is_some_and(|t| t > 0));
+        assert_eq!(q.leases, 0, "its leases were taken back");
+        assert!(!q.paused, "the admin didn't pause it");
+        assert!(denied(&s.claim(claim(2)).await.unwrap()));
+        assert_eq!(
+            c.workers.resume(w.0).await.unwrap_err(),
+            WorkersError::Quarantined
+        );
+        // Again: nothing changes, nothing breaks.
+        assert_eq!(
+            c.workers.quarantine(w.0).await.unwrap().quarantine,
+            q.quarantine
+        );
+
+        let r = c.workers.release(w.0).await.unwrap();
+        assert_eq!((r.status, r.quarantine), (StatusDto::Online, None));
+        assert!(granted(&s.claim(claim(3)).await.unwrap()));
+
+        // Paused by the admin, then quarantined and released: still paused.
+        c.workers.pause(w.0).await.unwrap();
+        c.workers.quarantine(w.0).await.unwrap();
+        let r = c.workers.release(w.0).await.unwrap();
+        assert_eq!(r.status, StatusDto::Paused);
+        assert!(r.paused);
+        assert!(denied(&s.claim(claim(4)).await.unwrap()));
+        assert_eq!(
+            c.workers.resume(w.0).await.unwrap().status,
+            StatusDto::Online
+        );
+        assert!(granted(&s.claim(claim(5)).await.unwrap()));
+        assert_eq!(
+            c.workers.quarantine(99).await.unwrap_err(),
+            WorkersError::UnknownWorker
+        );
+        drop(s);
+        c.stop().await;
+    }
+
+    /// The quarantine is saved: a restarted coordinator refuses the worker
+    /// before it serves, until a release.
+    #[tokio::test]
+    async fn a_quarantine_outlives_a_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let c = coordinator(dir.path(), true).await;
+        let (creds, _) = c.join("w1").await;
+        let w = creds.worker();
+        c.workers.quarantine(w.0).await.unwrap();
+        c.stop().await;
+
+        let c = coordinator(dir.path(), true).await;
+        let s = c.connect(&creds).await;
+        let q = c.wait_status(w, StatusDto::Quarantined).await;
+        assert_eq!(q.quarantine.unwrap().reason, QuarantineReason::Admin);
+        assert!(denied(&s.claim(claim(1)).await.unwrap()));
+        c.workers.release(w.0).await.unwrap();
+        assert!(granted(&s.claim(claim(2)).await.unwrap()));
+        drop(s);
+        c.stop().await;
+    }
+
+    /// Commits what a worker's late batch leaves: one torrent it's recorded
+    /// for, and one of its Insights rows.
+    fn late_commit(store: &mut Store, w: WorkerId) {
+        use lodestar_store::{Counter, PreparedTorrent, WriteBatch};
+        let name = "Late.Result";
+        let mut raw = b"d6:lengthi5e4:name".to_vec();
+        raw.extend(format!("{}:{name}", name.len()).bytes());
+        raw.extend(b"12:piece lengthi16384e6:pieces20:");
+        raw.extend([0u8; 20]);
+        raw.push(b'e');
+        let info = lodestar_metainfo::Info::parse(&raw).unwrap();
+        let prepared = store.preparer().prepare(&info, None).unwrap();
+        let now = unix_now();
+        let source = store.register_source("dht", "1", now).unwrap();
+        let torrent = PreparedTorrent {
+            torrent: &prepared,
+            discovered_at: now,
+            metadata_at: now,
+            extra_flags: lodestar_store::flags::REMOTE_UNVERIFIED,
+            source,
+            verified: true,
+        };
+        let counter = Counter {
+            hour: now.div_euclid(3600),
+            metric: lodestar_pipeline::metric::BY_WORKER,
+            dim: w.0,
+            key: 0,
+            value: 1,
+        };
+        store
+            .write(&WriteBatch {
+                prepared: &[torrent],
+                prepared_by: &[w.0],
+                counters: &[counter],
+                ..WriteBatch::default()
+            })
+            .unwrap();
+        assert_eq!(store.worker_torrents(w.0).unwrap().torrents, 1);
+    }
+
+    /// The purge gate's binary half: a purge refuses the worker for good
+    /// (saved before anything else), revokes it, and a restarted
+    /// coordinator still refuses its late results, so a spooled batch
+    /// replayed after the restart commits nothing. The pipeline's half,
+    /// that the sink commits nothing for a worker its standing refuses,
+    /// is `a_refused_workers_replay_is_refused_whatever_the_epoch`.
+    #[tokio::test]
+    async fn a_purge_revokes_and_its_refusal_outlives_a_restart() {
+        use lodestar_pipeline::remote::Standing as _;
+
+        let dir = tempfile::tempdir().unwrap();
+        let c = coordinator(dir.path(), true).await;
+        let (creds, _) = c.join("w1").await;
+        let w = creds.worker();
+        let (other, _) = c.join("w2").await;
+        let s = c.connect(&creds).await;
+        c.wait_status(w, StatusDto::Online).await;
+        assert!(granted(&s.claim(claim(1)).await.unwrap()));
+        let patch = WorkerPatch {
+            pool_cap: Some(9),
+            ..WorkerPatch::default()
+        };
+        c.workers.update(w.0, patch).await.unwrap();
+        assert_eq!(c.workers.saved(w).settings().pool_cap, 9, "a prefs row");
+        c.workers.quarantine(w.0).await.unwrap();
+
+        // Steps need a purge begun: no torrent goes from a worker unrefused.
+        assert_eq!(
+            c.workers.purge_step(other.worker().0).await.unwrap_err(),
+            WorkersError::UnknownWorker
+        );
+        assert_eq!(
+            c.workers
+                .finish_purge(other.worker().0, 0)
+                .await
+                .unwrap_err(),
+            WorkersError::UnknownWorker
+        );
+        let preview = c.workers.purge_preview(w.0, true).await.unwrap();
+        assert_eq!(preview.name.as_deref(), Some("w1"));
+        assert!(preview.revokes);
+        assert_eq!(preview.stored.torrents, 0);
+        assert_eq!(preview.unattributed.unwrap().torrents, 0);
+        assert_eq!(
+            c.workers.purge_preview(99, false).await.unwrap_err(),
+            WorkersError::UnknownWorker
+        );
+
+        let begun = c.workers.begin_purge(w.0).await.unwrap();
+        assert_eq!((begun.name.as_deref(), begun.torrents), (Some("w1"), 0));
+        let standing = c.cluster.handle().standing().clone();
+        assert!(standing.refuses_late(w) && standing.last_purge(w).is_some());
+        let step = c.workers.purge_step(w.0).await.unwrap();
+        assert_eq!((step.deleted, step.done), (0, true));
+        // What it sent before can still land after the steps: a result
+        // already past the writer's lease check, and its held counts.
+        let mut store =
+            Store::open(dir.path().join("lodestar.db"), StoreConfig::default()).unwrap();
+        late_commit(&mut store, w);
+        drop(store);
+        // The finish settles from the revoke, then sweeps and deletes them.
+        let settle = Duration::from_millis(1500);
+        c.workers.settle.store(
+            settle.as_millis() as u64,
+            std::sync::atomic::Ordering::Relaxed,
+        );
+        let revoked = lock(&c.workers.revoked)[&w];
+        assert_eq!(
+            c.workers.finish_purge(w.0, 0).await.unwrap(),
+            PurgeFinished {
+                torrents: 1,
+                insights_rows: 1
+            }
+        );
+        assert!(revoked.elapsed() >= settle, "it settled");
+        assert!(lock(&c.workers.revoked).get(&w).is_none());
+        // Its settings row went as a revoke's does; its standing row stays.
+        let store = Store::open(dir.path().join("lodestar.db"), StoreConfig::default()).unwrap();
+        assert_eq!(store.worker_torrents(w.0).unwrap().torrents, 0);
+        let rollups: i64 = store
+            .connection()
+            .query_row(
+                "SELECT count(*) FROM rollup_hour WHERE dim = ?1",
+                [i64::from(w.0)],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(rollups, 0, "its Insights rows went");
+        assert!(
+            store
+                .settings_with_prefix(PREFS_PREFIX)
+                .unwrap()
+                .iter()
+                .all(|(k, _)| *k != prefs_key(w))
+        );
+        let standing_rows = store
+            .settings_with_prefix(super::super::quarantine::STANDING_PREFIX)
+            .unwrap();
+        assert_eq!(standing_rows.len(), 1, "{standing_rows:?}");
+        drop(store);
+        // Revoked: gone from the list, and it can't connect again.
+        drop(s);
+        let workers = &c.workers;
+        until("gone from the list", || async move {
+            let list = workers.list().await.unwrap();
+            (list.workers.iter().all(|x| x.id != w.0), list)
+        })
+        .await;
+        let again =
+            lodestar_cluster::connect(&c.addr(), &creds, Arc::new(SystemClock), DEADLINE).await;
+        assert!(again.is_err(), "a revoked worker can't reconnect");
+        // A purge cut short can be finished: the standing still targets it.
+        assert_eq!(c.workers.begin_purge(w.0).await.unwrap().torrents, 0);
+        c.stop().await;
+
+        let c = coordinator(dir.path(), true).await;
+        let standing = c.cluster.handle().standing().clone();
+        assert!(standing.refuses_late(w), "refused after the restart");
+        assert!(standing.last_purge(w).is_some());
+        assert!(!standing.refuses_late(other.worker()));
+        assert_eq!(c.workers.purge_step(w.0).await.unwrap().deleted, 0);
+        c.stop().await;
+    }
+
+    /// A purge's start runs to its end though the request is dropped
+    /// (WK-13's review, F3): once the purge is saved, the worker is still
+    /// revoked, not left connected.
+    #[tokio::test]
+    async fn a_dropped_purge_request_still_revokes_the_worker() {
+        let dir = tempfile::tempdir().unwrap();
+        let c = coordinator(dir.path(), true).await;
+        let (creds, _) = c.join("w1").await;
+        let w = creds.worker();
+        let s = c.connect(&creds).await;
+        c.wait_status(w, StatusDto::Online).await;
+        // Polled once (the task starts), then dropped.
+        let request = c.workers.begin_purge(w.0);
+        assert!(
+            tokio::time::timeout(Duration::ZERO, request).await.is_err(),
+            "it can't finish within one poll"
+        );
+        let workers = &c.workers;
+        until("revoked and gone from the list", || async move {
+            let list = workers.list().await.unwrap();
+            let gone = list.workers.iter().all(|x| x.id != w.0);
+            (gone && lock(&workers.revoked).contains_key(&w), list)
+        })
+        .await;
+        assert!(c.workers.standing.get(w).purged_at.is_some());
+        drop(s);
+        let again =
+            lodestar_cluster::connect(&c.addr(), &creds, Arc::new(SystemClock), DEADLINE).await;
+        assert!(again.is_err(), "a revoked worker can't reconnect");
+        c.stop().await;
+    }
+
+    /// A failed re-verification (WK-13b) quarantines its worker for that
+    /// reason, takes its leases back, and is logged with the mismatch.
+    #[tokio::test]
+    async fn a_failed_reverification_quarantines_that_worker_only() {
+        use lodestar_pipeline::reverify::{Mismatch, Verdicts};
+        let dir = tempfile::tempdir().unwrap();
+        let c = coordinator(dir.path(), true).await;
+        let (liar, _) = c.join("liar").await;
+        let (honest, _) = c.join("honest").await;
+        let (w, h) = (liar.worker(), honest.worker());
+        let s = c.connect(&liar).await;
+        let t = c.connect(&honest).await;
+        c.wait_status(w, StatusDto::Online).await;
+        c.wait_status(h, StatusDto::Online).await;
+        assert!(granted(&s.claim(claim(1)).await.unwrap()));
+        let verdicts = ReverifyVerdicts(Arc::downgrade(&c.workers));
+        verdicts.failed(w, Mismatch::Name).await;
+        let log = crate::test_log::text();
+        let line = format!("worker={}", w.0);
+        assert!(
+            log.lines().any(|l| l.contains("workers.reverify_failed")
+                && l.contains(&line)
+                && l.contains("mismatch=")
+                && l.contains("name")),
+            "{log}"
+        );
+        let q = c.wait_status(w, StatusDto::Quarantined).await;
+        assert_eq!(
+            q.quarantine.unwrap().reason,
+            QuarantineReason::ReverifyFailed
+        );
+        assert_eq!(q.leases, 0, "its leases were taken back");
+        assert!(denied(&s.claim(claim(2)).await.unwrap()));
+        assert_eq!(c.status(h).await.unwrap().status, StatusDto::Online);
+        assert!(granted(&t.claim(claim(3)).await.unwrap()));
+        // Saved: a restarted coordinator still refuses it, for that reason.
+        drop((s, t));
+        c.stop().await;
+        let c = coordinator(dir.path(), true).await;
+        let q = c.status(w).await.unwrap();
+        assert_eq!(q.status, StatusDto::Quarantined);
+        assert_eq!(
+            q.quarantine.unwrap().reason,
+            QuarantineReason::ReverifyFailed
+        );
+        c.stop().await;
+    }
+
+    /// Re-verification starts on the server serving when `Workers` opens
+    /// (it opens after the cluster), and its sampler's key, made per open,
+    /// is never saved: no settings row names it, so neither the settings
+    /// API nor an export can return it (runner's condition 1).
+    #[tokio::test]
+    async fn reverification_starts_and_saves_no_key() {
+        use lodestar_pipeline::{Pipeline, PipelineConfig};
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path().join("lodestar.db"), StoreConfig::default()).unwrap();
+        let config = PipelineConfig {
+            remote_workers: true,
+            ..PipelineConfig::default()
+        };
+        let pipeline = Pipeline::start(config, store, vec![]).await.unwrap();
+        let monitor = pipeline.monitor();
+        let remote = monitor.remote().clone();
+        assert!(!remote.reverifying());
+        let c = coordinator_wired(
+            dir.path(),
+            true,
+            monitor.lease_authority().clone(),
+            Some(remote.clone()),
+        )
+        .await;
+        let r = remote.clone();
+        until("re-verifying", || {
+            let r = r.clone();
+            async move { (r.reverifying(), ()) }
+        })
+        .await;
+        let store = Store::open(dir.path().join("lodestar.db"), StoreConfig::default()).unwrap();
+        let rows = store.settings_with_prefix_raw("").unwrap();
+        assert!(!rows.is_empty(), "the cluster saved its own rows");
+        for (key, _) in &rows {
+            let key = key.to_ascii_lowercase();
+            assert!(
+                !["reverif", "sampl", "verif"]
+                    .iter()
+                    .any(|w| key.contains(w)),
+                "{key}"
+            );
+        }
+        drop(store);
+        // Closing the port stops the checks, and a server opened with the
+        // verdicts already set starts them again (#1243's follow-ups).
+        let h = c.cluster.handle();
+        h.set_allowed(false);
+        let r = remote.clone();
+        until("stopped with the port", || {
+            let r = r.clone();
+            async move { (!r.reverifying(), ()) }
+        })
+        .await;
+        h.set_allowed(true);
+        let r = remote.clone();
+        until("re-verifying on the new server", || {
+            let r = r.clone();
+            async move { (r.reverifying(), ()) }
+        })
+        .await;
+        c.stop().await;
+        assert!(!remote.reverifying(), "no checks outlive the cluster");
+        pipeline.shutdown().await.unwrap();
+    }
+
+    /// The intake `serve` attaches asks the cluster's own standing: a
+    /// quarantined worker's counts are refused (they'd read in Insights
+    /// again), and taken once it's released.
+    #[tokio::test]
+    async fn the_intake_refuses_a_quarantined_workers_counters() {
+        use lodestar_cluster::proto::{Payload, ToCoordinator};
+        use lodestar_pipeline::wire::CountersBatch;
+        use lodestar_pipeline::{Pipeline, PipelineConfig, metric};
+        use lodestar_store::Counter;
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path().join("lodestar.db"), StoreConfig::default()).unwrap();
+        let config = PipelineConfig {
+            remote_workers: true,
+            flush_every: Duration::from_millis(100),
+            batch_wait: Duration::from_millis(20),
+            ..PipelineConfig::default()
+        };
+        let pipeline = Pipeline::start(config, store, vec![]).await.unwrap();
+        let monitor = pipeline.monitor();
+        let remote = monitor.remote().clone();
+        let c = coordinator_wired(
+            dir.path(),
+            true,
+            monitor.lease_authority().clone(),
+            Some(remote.clone()),
+        )
+        .await;
+        let (creds, _) = c.join("w1").await;
+        let w = creds.worker();
+        let s = c.connect(&creds).await;
+        c.wait_status(w, StatusDto::Online).await;
+        let counts = |batch: u64| {
+            let counters = vec![Counter {
+                hour: unix_now().div_euclid(3600),
+                metric: metric::REDISCOVERED,
+                dim: 3,
+                key: 2,
+                value: 40,
+            }];
+            let bytes = CountersBatch { batch, counters }.encode().unwrap();
+            ToCoordinator::Counters(Payload { batch, bytes })
+        };
+        let stats = remote.stats.clone();
+        let seen = || {
+            (
+                stats.counters.load(std::sync::atomic::Ordering::Acquire),
+                stats
+                    .counters_refused
+                    .load(std::sync::atomic::Ordering::Acquire),
+            )
+        };
+
+        c.workers.quarantine(w.0).await.unwrap();
+        s.send(counts(1)).await.unwrap();
+        until("refused", || async { (seen().1 >= 1, seen()) }).await;
+        assert_eq!(seen(), (0, 1), "nothing taken");
+
+        c.workers.release(w.0).await.unwrap();
+        s.send(counts(2)).await.unwrap();
+        until("taken", || async { (seen().0 >= 1, seen()) }).await;
+        assert_eq!(seen(), (1, 1));
+        drop(s);
+        c.stop().await;
+        drop(pipeline.shutdown().await.unwrap());
+    }
+
+    /// A release keeps a drain, and a row that doesn't read back shows as
+    /// quarantined, `unreadable`, with no time.
+    #[tokio::test]
+    async fn a_release_keeps_a_drain_and_an_unreadable_row_is_quarantined() {
+        let dir = tempfile::tempdir().unwrap();
+        let c = coordinator(dir.path(), true).await;
+        let (creds, _) = c.join("w1").await;
+        let w = creds.worker();
+        let s = c.connect(&creds).await;
+        c.wait_status(w, StatusDto::Online).await;
+        c.workers.drain(w.0).await.unwrap();
+        c.workers.quarantine(w.0).await.unwrap();
+        let r = c.workers.release(w.0).await.unwrap();
+        assert_eq!(r.status, StatusDto::Draining);
+        drop(s);
+        c.stop().await;
+
+        let mut store =
+            Store::open(dir.path().join("lodestar.db"), StoreConfig::default()).unwrap();
+        let key = format!("{}{}", super::super::quarantine::STANDING_PREFIX, w.0);
+        store
+            .set_settings_text(&[(key.as_str(), r#"{"v":9}"#)])
+            .unwrap();
+        drop(store);
+        let c = coordinator(dir.path(), true).await;
+        let q = c.status(w).await.unwrap();
+        assert_eq!(q.status, StatusDto::Quarantined);
+        assert_eq!(
+            q.quarantine,
+            Some(WorkerQuarantine {
+                since: None,
+                reason: QuarantineReason::Unreadable
+            })
+        );
+        // The row may have held a purge: released, the worker stays
+        // refused for good (paused, its results refused), across a restart.
+        let r = c.workers.release(w.0).await.unwrap();
+        assert_eq!(r.quarantine, None);
+        assert!(c.workers.standing.get(w).purged_at.is_some());
+        c.stop().await;
+        let c = coordinator(dir.path(), true).await;
+        let s = c.connect(&creds).await;
+        c.wait_status(w, StatusDto::Paused).await;
+        assert!(lodestar_pipeline::remote::Standing::refuses_late(
+            &*c.workers.standing,
+            w
+        ));
+        assert!(denied(&s.claim(claim(1)).await.unwrap()));
+        drop(s);
+        c.stop().await;
     }
 }

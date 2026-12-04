@@ -49,6 +49,11 @@ const INSTALL_ANSWERS: Record<string, Failure> = {
 
 const SECTION = { path: { section: 'updates' } };
 
+/** The refusals the password dialog answers itself (wrong, missing, too many tries, signed out). */
+const passwordRefusal = (e: unknown): e is ApiError =>
+	e instanceof ApiError &&
+	(e.status === 401 || e.code === 'confirm_required' || e.code === 'rate_limited');
+
 export class UpdatesStore {
 	status = $state<Status>();
 	settings = $state<Settings>();
@@ -222,11 +227,25 @@ export class UpdatesStore {
 			})
 		);
 	};
-	/** Rolls back to the previous version. Only the confirmed dialog calls it; 202 means the restart follows. */
-	rollback = () =>
-		this.run('rollback', 'rollback', () =>
-			api.post('/updates/rollback', { body: { confirm: true } })
-		);
+	/**
+	 * Rolls back to the previous version with the admin password; only the password dialog calls
+	 * it. A refusal about the password (wrong, missing, too many tries, signed out) is thrown for
+	 * the dialog to show; any other answer settles here like every request. 202 means the restart
+	 * follows.
+	 */
+	rollback = async (password: string) => {
+		let refused: ApiError | undefined;
+		const ok = await this.run('rollback', 'rollback', async () => {
+			try {
+				return await api.post('/updates/rollback', { body: { confirm: true, password } });
+			} catch (e) {
+				if (!passwordRefusal(e)) throw e;
+				refused = e;
+			}
+		});
+		if (refused) throw refused;
+		return ok;
+	};
 	clearHistory = () =>
 		this.run('clear', 'clear', async () => {
 			await api.post('/updates/history/clear', {});

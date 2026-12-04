@@ -56,6 +56,7 @@ use lodestar_filter::Handle;
 use lodestar_integrations::SecretStore;
 use lodestar_metainfo::InfoHash;
 use lodestar_pipeline::remote::{RemoteIntake, RemoteSink};
+use lodestar_pipeline::reverify::{self, Sampler, Verdicts};
 use lodestar_pipeline::wire::filter_snapshot::{DictSnapshot, WireKey, WireKeys};
 use lodestar_pipeline::{Have, HaveObserver, Monitor};
 use lodestar_store::{Store, StoreConfig};
@@ -2053,6 +2054,12 @@ struct Inner {
     /// `Workers`' pause source, installed on each new server before it
     /// serves anyone.
     pause_source: Mutex<Option<PauseSource>>,
+    /// Quarantined and purged workers (WK-13), seeded before the first
+    /// server serves.
+    standing: Arc<super::quarantine::Standing>,
+    /// `Workers`' verdicts for failed re-verifications (WK-13b): each new
+    /// server's intake re-verifies only once they're set.
+    reverify: Mutex<Option<Arc<dyn Verdicts>>>,
 }
 
 /// The workers saved as paused (WK-14's rows), for a new server. A row
@@ -2096,6 +2103,41 @@ struct Running {
 }
 
 impl Inner {
+    /// Starts re-verifying this server's workers' results (WK-13b), on a
+    /// store connection of its own, under a sampler key from the system's
+    /// random source that's kept nowhere else. Without `Workers`' verdicts,
+    /// a store or a random source, nothing starts: the rows stay
+    /// unverified, which every privacy gate already treats as private.
+    /// Only for `server` while it's the one serving: a close that came
+    /// while the store opened wins.
+    async fn start_reverify(&self, remote: &Arc<RemoteIntake>, server: &Arc<ClusterServer>) {
+        let Some(verdicts) = lock(&self.reverify).clone() else {
+            return;
+        };
+        let mut key = [0u8; 16];
+        if getrandom::fill(&mut key).is_err() {
+            return;
+        }
+        let (db, config) = (self.wiring.db.clone(), self.wiring.store.clone());
+        let Ok(Ok(store)) = tokio::task::spawn_blocking(move || Store::open(&db, config)).await
+        else {
+            self.store_errors.fetch_add(1, Ordering::Relaxed);
+            return;
+        };
+        let sampler = Sampler::new(key, reverify::ONE_IN);
+        // Under the state lock: `close` clears `current` under it and
+        // stops the checks after, so a start either sees the server gone
+        // or is stopped.
+        let state = self.state();
+        if state
+            .current
+            .as_ref()
+            .is_some_and(|(s, _)| Arc::ptr_eq(s, server))
+        {
+            remote.start_reverify(store, sampler, verdicts, reverify::SETTLE);
+        }
+    }
+
     fn state(&self) -> std::sync::MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -2115,10 +2157,16 @@ impl Inner {
             .await
             .map_err(|_| StartError::task())??;
         let (db, store) = (self.wiring.db.clone(), self.wiring.store.clone());
-        let paused = tokio::task::spawn_blocking(move || saved_pauses(&db, store))
-            .await
-            .map_err(|_| StartError::task())?
-            .map_err(|e| StartError::pki(StartStep::Pauses, &ClusterError::Store(e)))?;
+        let standing = self.standing.clone();
+        let paused = tokio::task::spawn_blocking(move || {
+            // Quarantined and purged workers too (WK-13), read before any
+            // result can arrive: a store that can't be read doesn't serve.
+            standing.seed(&db, store.clone())?;
+            saved_pauses(&db, store)
+        })
+        .await
+        .map_err(|_| StartError::task())?
+        .map_err(|e| StartError::pki(StartStep::Pauses, &ClusterError::Store(e)))?;
         let preparer = check
             .reader
             .lock()
@@ -2127,10 +2175,15 @@ impl Inner {
         let check: Arc<dyn StoredKeys> = Arc::new(check);
         let config = server_config(&self.wiring.settings);
         // The intake (WK-9); the writer's backpressure is WK-9b's.
-        let attached =
-            self.wiring.remote.as_ref().map(|r| {
-                super::intake::attach(r, preparer, check.clone(), config.hints_allow_private)
-            });
+        let attached = self.wiring.remote.as_ref().map(|r| {
+            super::intake::attach(
+                r,
+                preparer,
+                check.clone(),
+                self.standing.clone(),
+                config.hints_allow_private,
+            )
+        });
         let (acks, ack_rx) = mpsc::channel(ACK_QUEUE);
         let sink = Arc::new(Sink {
             remote: attached.as_ref().map(|a| a.sink.clone()),
@@ -2167,7 +2220,7 @@ impl Inner {
         // The saved pauses are in before the first connection is served:
         // a paused worker that reconnects at once is never granted a key
         // (WK-14's window; `Workers` re-applies them too, later).
-        for w in paused {
+        for w in paused.into_iter().chain(self.standing.refused_workers()) {
             server.pause(w);
         }
         // And every session asks `Workers` (unsaved pauses included).
@@ -2187,6 +2240,12 @@ impl Inner {
             tick.await;
         })));
         self.state().current = Some((server.clone(), addr));
+        // After `current` is set, so `Workers` registering its verdicts at
+        // any moment starts the checks: here, in `on_reverify_failed`, or
+        // in both (the second start replaces the first).
+        if let Some(r) = &self.wiring.remote {
+            self.start_reverify(r, &server).await;
+        }
         lodestar_log::log_event!(
             events::CLUSTER_LISTENING,
             address = lodestar_log::Listen(addr)
@@ -2202,6 +2261,8 @@ impl Inner {
     async fn close(&self, running: Running, reason: &'static str) {
         if let Some(r) = &self.wiring.remote {
             r.serving(None, false);
+            // No checks outlive the server that started them (WK-13b).
+            r.stop_reverify();
         }
         running.ticker.abort();
         let _ = running.ticker.await;
@@ -2219,6 +2280,11 @@ impl Inner {
             let mut state = self.state();
             state.base = state.base.plus(Totals::of(&running.server.snapshot()));
             state.current = None;
+        }
+        // Again once `current` is cleared: a start that was opening its
+        // store finds the server gone, or started before this and stops.
+        if let Some(r) = &self.wiring.remote {
+            r.stop_reverify();
         }
         lodestar_log::log_event!(events::CLUSTER_CLOSED, reason = reason);
     }
@@ -2299,6 +2365,34 @@ impl ClusterHandle {
     /// The pause source `Workers` set, if any.
     pub(crate) fn pause_source(&self) -> Option<PauseSource> {
         lock(&self.0.pause_source).clone()
+    }
+
+    /// Quarantined and purged workers (WK-13): the intake refuses what
+    /// they send, and `Workers` changes it.
+    pub(crate) fn standing(&self) -> &Arc<super::quarantine::Standing> {
+        &self.0.standing
+    }
+
+    /// Where `lodestar.db` is, and how to open it (for a purge's own
+    /// connection).
+    pub(crate) fn store_at(&self) -> (PathBuf, StoreConfig) {
+        (self.0.wiring.db.clone(), self.0.wiring.store.clone())
+    }
+
+    /// Where failed re-verifications go (WK-13b): set once by `Workers`,
+    /// which opens after the cluster starts. A server opened from now on
+    /// re-verifies its workers' results, and so does one serving already.
+    pub(crate) fn on_reverify_failed(&self, verdicts: Arc<dyn Verdicts>) {
+        *lock(&self.0.reverify) = Some(verdicts);
+        let Some(remote) = self.0.wiring.remote.clone() else {
+            return;
+        };
+        if let Some(server) = self.server()
+            && !remote.reverifying()
+        {
+            let inner = self.0.clone();
+            tokio::spawn(async move { inner.start_reverify(&remote, &server).await });
+        }
     }
 
     /// Registers what to do when a worker first goes over its floor
@@ -2749,6 +2843,8 @@ impl Cluster {
             floor: Arc::new(FloorReports::new(wiring_held)),
             over_budget: HookSlot::default(),
             pause_source: Mutex::new(None),
+            standing: Arc::default(),
+            reverify: Mutex::new(None),
         });
         let running = if enabled {
             match inner.open().await {
@@ -5425,6 +5521,8 @@ mod tests {
             skewed: false,
             leases: 0,
             last_seen_ms: 0,
+            connected_since_ms: None,
+            version: None,
             stats: Default::default(),
             external_ips: Vec::new(),
         }];

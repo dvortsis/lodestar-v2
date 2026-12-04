@@ -2,6 +2,7 @@
 //! discovers keys (BEP 51 sampling, passive capture) and finds peers for
 //! keys the fetch pool asks about (`get_peers` lookups).
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -61,6 +62,9 @@ pub struct DhtSource {
     node: Arc<Mutex<Option<NodeHandle>>>,
     /// The crawler's pause, handed to the node whenever it runs.
     paused: watch::Sender<bool>,
+    /// [`SourcePlugin::saved_at_stop`]: `false` from a node's start until
+    /// its shutdown saved the state, and after a save that failed.
+    saved: Arc<AtomicBool>,
 }
 
 impl DhtSource {
@@ -71,6 +75,7 @@ impl DhtSource {
             config,
             stats: Arc::default(),
             node: Arc::default(),
+            saved: Arc::new(AtomicBool::new(true)),
         }
     }
 
@@ -198,6 +203,10 @@ impl SourcePlugin for DhtSource {
         &MANIFEST
     }
 
+    fn saved_at_stop(&self) -> bool {
+        self.saved.load(Ordering::Acquire)
+    }
+
     fn run(&self, mut ctx: SourceCtx) -> BoxFuture<'_, Result<(), PluginError>> {
         Box::pin(async move {
             let (tx, mut harvests) = mpsc::channel(4096);
@@ -301,6 +310,8 @@ impl SourcePlugin for DhtSource {
                     sockets = node.local_addrs().len()
                 );
                 retry = PIN_RETRY_FIRST;
+                // Its state, saved at its shutdown, changes from now on.
+                self.saved.store(false, Ordering::Release);
                 *self.node.lock().expect("dht handle lock") = Some(node.handle());
                 let mut tick = tokio::time::interval(Duration::from_secs(1));
                 let stopping = loop {
@@ -334,6 +345,8 @@ impl SourcePlugin for DhtSource {
                     .shutdown()
                     .await
                     .map_err(|e| PluginError(format!("saving DHT state failed: {e}")));
+                // A failed save leaves it unsaved until a later node's works.
+                self.saved.store(saved.is_ok(), Ordering::Release);
                 if stopping {
                     return saved;
                 }

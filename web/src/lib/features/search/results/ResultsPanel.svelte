@@ -184,8 +184,14 @@
 		figures ? figures.growing : figuresKnown && !stateFailed && (memory?.growing ?? false)
 	);
 	let growingShown = $state(false);
+	// The index still loading (X-index-ready-partial) is live like a rebuild: it shows with the first
+	// answer, which the rows wait for, and its figures follow the index as it fills.
 	const banner = $derived<Kind>(
-		live?.kind === 'rebuild' ? live : growingShown ? { kind: 'growing' } : null
+		live?.kind === 'rebuild' || live?.kind === 'loading'
+			? live
+			: growingShown
+				? { kind: 'growing' }
+				: null
 	);
 	const fullCold = $derived(figures?.cold_start && results.status === 'empty');
 	const suggested = $derived(results.recovery?.clauses.some((c) => c.total));
@@ -600,6 +606,7 @@
 
 	{#if Index && (banner || fullCold)}<Index
 			{banner}
+			refresh={loadState}
 			state={figures?.growing || !memory ? figures : memory}
 			hold={rowsUp}
 			full={fullCold}

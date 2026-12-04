@@ -35,6 +35,7 @@ use utoipa::OpenApi;
 use crate::dto::error::ErrorEnvelope;
 use crate::dto::jobs::{
     BackgroundJob, BackgroundJobKind, BackgroundJobState, BackgroundJobs, ExportJob, PurgeJob,
+    WorkerPurgeJob,
 };
 use crate::error::{ApiError, ApiResult, internal};
 use crate::extract::{Path, same_origin_json};
@@ -66,7 +67,8 @@ pub fn routes() -> Router<ApiState> {
             .route("/jobs/{id}/resume", post(resume_job))
             .route("/jobs/{id}/cancel", post(cancel_job))
             .merge(export::routes())
-            .merge(crate::ops::purge_routes()),
+            .merge(crate::ops::purge_routes())
+            .merge(crate::workers::purge_routes()),
     )
     .layer(middleware::from_fn(move |mut req: Request, next: Next| {
         // The server's registry if it gave one, else this router's own.
@@ -124,6 +126,7 @@ pub(crate) struct Job {
     clock: Mutex<Clock>,
     export: Mutex<Option<ExportJob>>,
     purge: Mutex<Option<PurgeJob>>,
+    worker_purge: Mutex<Option<WorkerPurgeJob>>,
     /// The outcome, the instant it was reached and its Unix time.
     finished: Mutex<Option<(Outcome, Instant, i64)>>,
 }
@@ -149,6 +152,7 @@ impl Job {
             }),
             export: Mutex::new(None),
             purge: Mutex::new(None),
+            worker_purge: Mutex::new(None),
             finished: Mutex::new(None),
         }
     }
@@ -176,6 +180,16 @@ impl Job {
     /// Sets or updates a purge's details.
     pub(crate) fn update_purge(&self, f: impl FnOnce(&mut Option<PurgeJob>)) {
         f(&mut lock(&self.purge));
+    }
+
+    /// Sets or updates a worker purge's details.
+    pub(crate) fn update_worker_purge(&self, f: impl FnOnce(&mut Option<WorkerPurgeJob>)) {
+        f(&mut lock(&self.worker_purge));
+    }
+
+    /// Whether this is a worker purge that hasn't finished.
+    fn purging_worker(&self) -> bool {
+        self.finished_at().is_none() && lock(&self.worker_purge).is_some()
     }
 
     /// The source a purge job is purging, while it hasn't finished.
@@ -332,6 +346,7 @@ impl Job {
             error,
             export: lock(&self.export).clone(),
             purge: lock(&self.purge).clone(),
+            worker_purge: lock(&self.worker_purge).clone(),
             finished_at,
             id: self.id,
             kind: self.kind,
@@ -361,8 +376,8 @@ impl Drop for Finisher {
 /// The jobs of this server.
 #[derive(Debug, Default)]
 pub struct Jobs {
-    /// Serializes purge starts, so the one-per-source check and the start
-    /// can't interleave.
+    /// Serializes purge starts, so the one-per-source (or one worker
+    /// purge) check and the start can't interleave.
     purge_start: Mutex<()>,
     next: AtomicU64,
     jobs: Mutex<HashMap<u64, Arc<Job>>>,
@@ -485,6 +500,23 @@ impl Jobs {
         }
         let job = self.start(BackgroundJobKind::Purge)?;
         job.update_purge(|p| *p = Some(details));
+        Ok(job)
+    }
+
+    /// Starts a worker purge job with `details`, unless a worker purge is
+    /// running (`409 purge_running`): one at a time, since each holds the
+    /// writer for its steps and may walk every remote torrent.
+    pub(crate) fn start_worker_purge(&self, details: WorkerPurgeJob) -> ApiResult<Arc<Job>> {
+        let _one = lock(&self.purge_start);
+        if self.jobs().values().any(|j| j.purging_worker()) {
+            return Err(ApiError::new(
+                StatusCode::CONFLICT,
+                "purge_running",
+                "A worker is being purged already: follow it in Jobs.",
+            ));
+        }
+        let job = self.start(BackgroundJobKind::WorkerPurge)?;
+        job.update_worker_purge(|p| *p = Some(details));
         Ok(job)
     }
 

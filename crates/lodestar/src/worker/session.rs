@@ -270,7 +270,11 @@ impl Default for Settings {
             stop_deadline: STOP_DEADLINE,
             renew_retry_secs: 600,
             stable_after: Duration::from_secs(60),
-            session: WorkerConfig::default(),
+            // Reported to the coordinator (`About`), for its Workers list.
+            session: WorkerConfig {
+                version: Some(env!("LODESTAR_BUILD_VERSION").to_string()),
+                ..WorkerConfig::default()
+            },
         }
     }
 }

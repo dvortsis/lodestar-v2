@@ -124,16 +124,25 @@ pub(crate) fn search(
     )
 }
 
-/// The cache key of `query` in `order`: hot values change under an
-/// unchanged segment, so a query or order that reads them carries the
-/// hot columns' epoch, which keeps cached tops honest.
-fn cache_key(query: &Compiled, order: Order) -> String {
-    match &query.hot {
+/// The cache key of `query` in `order` on `searcher`: hot values change
+/// under an unchanged segment, so a query or order that reads them
+/// carries the hot columns' epoch, which keeps cached tops honest.
+///
+/// A `sig:<info hash>` reference resolves against the whole snapshot, so
+/// one segment's matches also depend on what it resolves to: the key
+/// carries that, read from the resolution the query's weight shares
+/// (SEARCH-02). A query without one keeps its key.
+fn cache_key(query: &Compiled, order: Order, searcher: &Searcher) -> Result<String> {
+    let mut key = match &query.hot {
         Some(h) if query.reads_hot || matches!(order.by, By::Hot(_)) => {
             format!("{}@hot{}", query.key, h.epoch())
         }
         _ => query.key.clone(),
+    };
+    for r in &query.refs {
+        key.push_str(&r.key_part(searcher)?);
     }
+    Ok(key)
 }
 
 /// [`search`], stopping between pieces and every few thousand documents
@@ -148,7 +157,7 @@ pub(crate) fn search_cancellable(
     cancel: &CancelToken,
 ) -> Result<(Vec<DocAddress>, usize)> {
     let piece_docs = piece_docs.max(1);
-    let key = cache_key(query, order);
+    let key = cache_key(query, order, searcher)?;
     let (offset, k) = (page.start, page.end);
     let limit = k.saturating_sub(offset);
     let weight = query
@@ -399,5 +408,172 @@ mod usage_tests {
         assert!(bytes >= list, "{bytes} < {list}");
         cache.clear();
         assert_eq!(cache.usage().0, 0);
+    }
+}
+
+/// SEARCH-02: a `sig:<info hash>` search's per-segment tops depend on
+/// what the reference resolves to on the whole snapshot.
+#[cfg(test)]
+mod payload_ref_tests {
+    use tantivy::TantivyDocument;
+    use tantivy::indexer::NoMergePolicy;
+
+    use super::*;
+    use crate::SearchIndex;
+    use crate::query::parse;
+
+    const SIG: u64 = 0x0123_4567_89ab_cdef;
+    const REFERENCE: [u8; 20] = [0xab; 20];
+
+    /// Adds documents `ids`, each with its own hash and payload `SIG`,
+    /// in one new segment, and makes them visible. `reference` makes the
+    /// first one carry [`REFERENCE`].
+    fn append(index: &SearchIndex, ids: std::ops::Range<u64>, reference: bool) {
+        let f = *index.fields();
+        let (raw, reader) = index.raw();
+        let mut w: tantivy::IndexWriter = raw.writer_with_num_threads(1, 15 << 20).unwrap();
+        w.set_merge_policy(Box::new(NoMergePolicy));
+        let first = ids.start;
+        for id in ids {
+            let mut hash = [0u8; 20];
+            hash[..8].copy_from_slice(&id.to_be_bytes());
+            if reference && id == first {
+                hash = REFERENCE;
+            }
+            let mut d = TantivyDocument::new();
+            d.add_u64(f.id, id);
+            d.add_bytes(f.hash, &hash);
+            d.add_u64(f.payload_sig, SIG);
+            d.add_u64(f.size, 1000 + id);
+            d.add_i64(f.discovered, 1_700_000_000 + id as i64);
+            w.add_document(d).unwrap();
+        }
+        w.commit().unwrap();
+        reader.reload().unwrap();
+    }
+
+    fn by_size() -> Order {
+        Order {
+            by: By::Fast {
+                field: "size",
+                signed: false,
+            },
+            desc: true,
+        }
+    }
+
+    fn sorted(index: &SearchIndex, q: &Compiled) -> (usize, usize) {
+        let s = index.searcher();
+        let (page, n) =
+            search(&s, index.segment_cache(), q, by_size(), 0..100, PIECE_DOCS).unwrap();
+        (page.len(), n)
+    }
+
+    #[test]
+    fn an_ordinary_query_keeps_its_key() {
+        let (index, _) = crate::testing::index_with(50, 2);
+        let s = index.searcher();
+        let q = index.query(&parse("common half").unwrap(), 0);
+        assert!(q.refs.is_empty());
+        for order in [
+            by_size(),
+            Order {
+                by: By::Hot(Col::Seeders),
+                desc: false,
+            },
+        ] {
+            assert_eq!(cache_key(&q, order, &s).unwrap(), q.key);
+        }
+        // With hot columns, a hot order keeps the epoch part and nothing else.
+        let (hot_index, hot) = crate::testing::hot_index(10);
+        let q = hot_index.query(&parse("common").unwrap(), 0);
+        let order = Order {
+            by: By::Hot(Col::Seeders),
+            desc: true,
+        };
+        assert_eq!(
+            cache_key(&q, order, &hot_index.searcher()).unwrap(),
+            format!("{}@hot{}", q.key, hot.epoch())
+        );
+    }
+
+    #[test]
+    fn a_reference_indexed_later_reaches_the_cached_segments() {
+        let index = SearchIndex::in_memory().unwrap();
+        append(&index, 1..11, false);
+        let hex: String = REFERENCE.iter().map(|b| format!("{b:02x}")).collect();
+        let q = index.query(&parse(&format!("sig:{hex}")).unwrap(), 0);
+        assert_eq!(q.refs.len(), 1);
+        assert!(
+            cache_key(&q, by_size(), &index.searcher())
+                .unwrap()
+                .ends_with("=none")
+        );
+        assert_eq!(
+            sorted(&index, &q),
+            (0, 0),
+            "unknown: nothing cached as matching"
+        );
+        append(&index, 11..13, true);
+        let key = cache_key(&q, by_size(), &index.searcher()).unwrap();
+        assert!(key.ends_with(&format!("={SIG:016x}")), "{key}");
+        assert_eq!(
+            sorted(&index, &q),
+            (12, 12),
+            "the clones in the old segment too"
+        );
+        // The reverse: the reference deleted, its clones go with it.
+        crate::testing::delete(&index, [11]);
+        assert_eq!(sorted(&index, &q), (0, 0));
+    }
+
+    /// The key and the weight of one search read one resolution (the
+    /// runner's condition on SEARCH-02): a cached search resolves once,
+    /// a new snapshot once more. "Once" holds on one thread; concurrent
+    /// searches on other snapshots sharing a `Compiled` may resolve again,
+    /// to the same answer for the same snapshot.
+    #[test]
+    fn a_reference_resolves_once_per_snapshot() {
+        let index = SearchIndex::in_memory().unwrap();
+        append(&index, 1..6, true);
+        let hex: String = REFERENCE.iter().map(|b| format!("{b:02x}")).collect();
+        let q = index.query(&parse(&format!("sig:{hex}")).unwrap(), 0);
+        assert_eq!(sorted(&index, &q), (5, 5));
+        assert_eq!(q.refs[0].resolves(), 1, "key and weight share it");
+        assert_eq!(sorted(&index, &q), (5, 5));
+        assert_eq!(q.refs[0].resolves(), 1, "same snapshot: no second resolve");
+        append(&index, 6..8, false);
+        assert_eq!(sorted(&index, &q), (7, 7));
+        assert_eq!(q.refs[0].resolves(), 2);
+        // A relevance search on the same snapshot reads the same answer.
+        assert_eq!(index.search(&q, 100).unwrap().total, 7);
+        assert_eq!(q.refs[0].resolves(), 2);
+    }
+
+    /// Every `sig:<info hash>` the compiled query holds is one of its
+    /// refs, wherever it sits, and each distinct one adds a key part: a
+    /// clause outside them would have no key part (SEARCH-02 again).
+    #[test]
+    fn every_reference_in_the_tree_is_a_ref() {
+        let index = SearchIndex::in_memory().unwrap();
+        append(&index, 1..4, true);
+        let s = index.searcher();
+        let h1: String = REFERENCE.iter().map(|b| format!("{b:02x}")).collect();
+        let h2 = "cd".repeat(20);
+        for (q, refs) in [
+            (format!("sig:{h1}"), 1),
+            (format!("sig:{h1} | sig:{h2}"), 2),
+            (format!("-sig:{h1}"), 1),
+            (format!("sig:{h1} sig:{h1}"), 1),
+            (format!("x | (y -sig:{h2})"), 1),
+            (format!("sig:{h1} | (x sig:{h2})"), 2),
+        ] {
+            let c = index.query(&parse(&q).unwrap(), 0);
+            assert_eq!(c.refs.len(), refs, "{q}");
+            let key = cache_key(&c, by_size(), &s).unwrap();
+            assert_eq!(key.matches("@sig").count(), refs, "{q}: {key}");
+            // Runs without the compile-time check (`compile_opt`) firing.
+            search(&s, index.segment_cache(), &c, by_size(), 0..10, PIECE_DOCS).unwrap();
+        }
     }
 }
