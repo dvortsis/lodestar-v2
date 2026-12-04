@@ -178,6 +178,7 @@ enum Note {
     Unavailable(std::path::PathBuf, std::io::Error),
     StartupDropped(u64),
     OverCap,
+    LinesDropped(u64, file::Dropped),
     Shared(std::path::PathBuf),
 }
 
@@ -434,11 +435,15 @@ impl Runtime {
                                 Ok(rotation) => {
                                     lodestar_log::note_written(Output::File, line.len() + 1);
                                     notes.extend(rotation.map(Note::RotationFailed));
+                                    notes.extend(
+                                        sink.take_dropped()
+                                            .map(|(n, why)| Note::LinesDropped(n, why)),
+                                    );
                                 }
                                 Err(e) => {
-                                    let note = write_note(e);
-                                    stopped = matches!(note, Some(Note::DiskFull));
-                                    notes.extend(note);
+                                    let noted = write_notes(e);
+                                    stopped = noted.iter().any(|n| matches!(n, Note::DiskFull));
+                                    notes.extend(noted);
                                     if stopped {
                                         break;
                                     }
@@ -510,13 +515,17 @@ impl Runtime {
                     self.last_file_line
                         .store(Stamp::now().millis, Ordering::Relaxed);
                     notes.extend(rotation.map(Note::RotationFailed));
+                    notes.extend(
+                        sink.take_dropped()
+                            .map(|(n, why)| Note::LinesDropped(n, why)),
+                    );
                 }
                 Err(e) => {
-                    let note = write_note(e);
-                    if matches!(note, Some(Note::DiskFull)) {
+                    let noted = write_notes(e);
+                    if noted.iter().any(|n| matches!(n, Note::DiskFull)) {
                         *file = FileState::Stopped;
                     }
-                    notes.extend(note);
+                    notes.extend(noted);
                 }
             },
             FileState::Off | FileState::Stopped => {}
@@ -559,6 +568,11 @@ impl Runtime {
                     count = lodestar_log::Count(n)
                 ),
                 Note::OverCap => lodestar_log::log_event!(events::LOGGING_OVER_CAP),
+                Note::LinesDropped(n, why) => lodestar_log::log_event!(
+                    events::LOGGING_LINES_DROPPED,
+                    count = lodestar_log::Count(n),
+                    reason = why.name()
+                ),
                 Note::Shared(dir) => lodestar_log::log_event!(
                     events::LOGGING_FOLDER_SHARED,
                     path = lodestar_log::Path::new(&dir)
@@ -843,11 +857,15 @@ fn flags_of(a: &Applied) -> Flags {
     }
 }
 
-fn write_note(e: WriteError) -> Option<Note> {
+fn write_notes(e: WriteError) -> Vec<Note> {
     match e {
-        WriteError::DiskFull => Some(Note::DiskFull),
-        WriteError::OverCap { first } => first.then_some(Note::OverCap),
-        WriteError::Other(e) => Some(Note::FileError(e)),
+        WriteError::DiskFull => vec![Note::DiskFull],
+        WriteError::OverCap { first, rotation } => rotation
+            .map(Note::RotationFailed)
+            .into_iter()
+            .chain(first.then_some(Note::OverCap))
+            .collect(),
+        WriteError::Other(e) => vec![Note::FileError(e)],
     }
 }
 

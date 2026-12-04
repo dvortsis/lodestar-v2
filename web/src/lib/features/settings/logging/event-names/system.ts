@@ -44,6 +44,10 @@ export const NAMES: Record<string, [name: () => string, help: () => string]> = {
 		m.settings_logging_ev_logging_over_cap_n,
 		m.settings_logging_ev_logging_over_cap_h
 	],
+	'logging.lines_dropped': [
+		m.settings_logging_ev_logging_lines_dropped_n,
+		m.settings_logging_ev_logging_lines_dropped_h
+	],
 	'logging.folder_shared': [
 		m.settings_logging_ev_logging_folder_shared_n,
 		m.settings_logging_ev_logging_folder_shared_h

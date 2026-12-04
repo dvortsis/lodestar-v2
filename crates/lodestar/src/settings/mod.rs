@@ -885,38 +885,39 @@ impl<T: Section> Entry<T> {
                 }
                 None => value,
             };
-            let mut trial = entry.effective_map(&saved);
+            // Pass 1: the row alone over the base, its type and bounds only.
+            // A check that compares fields waits for pass 2, which sees the
+            // whole section: here it would judge a field against the
+            // defaults of the fields the store returns after it.
+            let mut trial = entry.base.clone();
             trial.insert(field.name.to_string(), value.clone());
-            match validate::<T>(&trial, field) {
+            match typed::<T>(&trial, field) {
                 Ok(_) => {
-                    // Never the value: say only that the file's is shadowed.
-                    if entry.base_source[field.name] == SettingSource::File
-                        && entry.base.get(field.name) != Some(&value)
-                    {
-                        log_event!(
-                            events::SETTINGS_OVERRIDES_FILE,
-                            section = T::SECTION,
-                            field = field.name
-                        );
-                    }
                     saved.insert(field.name.to_string(), value);
                 }
                 // The message can quote the value: never logged.
                 Err(_) => match field.fail_closed {
                     None => ignored("invalid"),
-                    // Kept: the start then fails on it, never running
-                    // without it. Typed, so the section still builds; one
-                    // that isn't is replaced by the poison, which fails the
-                    // start the same way.
+                    // Kept as the poison, which fails the start: never
+                    // running without it.
                     Some(poison) => {
-                        let kept = if typed::<T>(&trial, field).is_ok() {
-                            value
-                        } else {
-                            Value::from(poison)
-                        };
-                        saved.insert(field.name.to_string(), kept);
+                        saved.insert(field.name.to_string(), Value::from(poison));
                     }
                 },
+            }
+        }
+        entry.check_saved(&mut saved);
+        for f in T::FIELDS {
+            // Never the value: say only that the file's is shadowed.
+            if let Some(value) = saved.get(f.name)
+                && entry.base_source[f.name] == SettingSource::File
+                && entry.base.get(f.name) != Some(value)
+            {
+                log_event!(
+                    events::SETTINGS_OVERRIDES_FILE,
+                    section = T::SECTION,
+                    field = f.name
+                );
             }
         }
         let effective = entry.effective_map(&saved);
@@ -924,6 +925,58 @@ impl<T: Section> Entry<T> {
         entry.tx = watch::Sender::new(from_object(&effective).expect("checked above"));
         *entry.state.get_mut().expect("settings lock") = State { saved, revision };
         entry
+    }
+
+    /// Pass 2 of the load: each saved field's own check on the section
+    /// all the saved values make, as [`Entry::plan`] checks a patch, so a
+    /// check that compares fields (`data` with `data_until`) sees every
+    /// saved value whatever order the store returned them in. A field that
+    /// fails is dropped, and the rest are checked again: a dropped field
+    /// returns to its base value, which can fail its partner. The set only
+    /// shrinks, so this ends. A fail-closed field is never dropped: the
+    /// start then fails on it. A field the environment sets is skipped:
+    /// its saved value isn't used while the environment's is.
+    fn check_saved(&self, saved: &mut Map<String, Value>) {
+        let ignored = |field: &'static str| {
+            log_event!(
+                events::SETTINGS_SAVED_IGNORED,
+                section = T::SECTION,
+                field = field,
+                reason = "invalid"
+            )
+        };
+        let droppable = |f: &Field, saved: &Map<String, Value>| {
+            saved.contains_key(f.name) && f.fail_closed.is_none()
+        };
+        loop {
+            let section: T = match from_object(&self.effective_map(saved)) {
+                Ok(section) => section,
+                // Each row deserialized alone over the base, so the whole
+                // should too; should it not, the last in display order
+                // goes until it does.
+                Err(_) => match T::FIELDS.iter().rev().find(|f| droppable(f, saved)) {
+                    Some(f) => {
+                        saved.remove(f.name);
+                        ignored(f.name);
+                        continue;
+                    }
+                    None => return,
+                },
+            };
+            let failing: Vec<&Field> = T::FIELDS
+                .iter()
+                .filter(|f| droppable(f, saved) && !self.env_set(f))
+                .filter(|f| section.check(f.name).is_err())
+                .collect();
+            if failing.is_empty() {
+                return;
+            }
+            for f in failing {
+                // The message can quote the value: never logged.
+                saved.remove(f.name);
+                ignored(f.name);
+            }
+        }
     }
 
     fn lock(&self) -> MutexGuard<'_, State> {
@@ -1110,14 +1163,6 @@ fn apply_changes(saved: &mut Map<String, Value>, changes: &Changes) {
             None => saved.remove(name),
         };
     }
-}
-
-/// Checks `field` of the section `m` makes: its type, its bounds and the
-/// section's own check.
-fn validate<T: Section>(m: &Map<String, Value>, field: &Field) -> Result<T, String> {
-    let section = typed::<T>(m, field)?;
-    section.check(field.name)?;
-    Ok(section)
 }
 
 /// Checks `field` of the section `m` makes: its type and bounds.
@@ -1824,6 +1869,8 @@ impl SettingsApi for Registry {
 mod api_tests;
 #[cfg(test)]
 mod logging_tests;
+#[cfg(test)]
+mod reload_tests;
 #[cfg(test)]
 mod repair_tests;
 #[cfg(test)]
