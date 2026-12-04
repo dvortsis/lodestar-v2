@@ -1178,7 +1178,7 @@ pub(crate) struct SamePayload {
     /// The last resolution and the snapshot it was made on, shared by
     /// every clone: the segment cache's key and the weight of one search
     /// resolve once, to the same answer.
-    memo: Arc<Mutex<Option<(Snapshot, Option<u64>)>>>,
+    memo: Arc<Mutex<Option<Resolved>>>,
     /// Resolutions made, for tests.
     #[cfg(test)]
     resolves: Arc<std::sync::atomic::AtomicUsize>,
@@ -1187,6 +1187,8 @@ pub(crate) struct SamePayload {
 /// A searcher's segments and their deletions: what a resolution depends
 /// on (the segment cache keys segments the same way).
 type Snapshot = Vec<(tantivy::index::SegmentId, u32)>;
+/// A resolution: the snapshot it was made on and the signature found.
+type Resolved = (Snapshot, Option<u64>);
 
 fn snapshot(searcher: &Searcher) -> Snapshot {
     searcher
