@@ -11357,14 +11357,14 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-04T15:38:42Z",
+    "updated": "2026-12-04T16:21:34Z",
     "items": [
       {
         "slot": 1,
         "slice": "X-sec-cr-wire",
         "role": "build",
         "agent": "claude",
-        "doing": "part A: WIRE-02 to WIRE-04 fix (blocking, wire parsers; detail held): final checks, then PR",
+        "doing": "part A open (#1277): review fixes in progress",
         "since": "2026-12-04T13:34Z",
         "session": "session_01MMjhnCvVgprJF1scFW2JGT"
       },
@@ -11406,11 +11406,11 @@
       },
       {
         "slot": 6,
-        "slice": "X-filter05-fix",
+        "slice": "X-adultctx-fix",
         "role": "build",
         "agent": "claude",
-        "doing": "#1275 open: review fixes in progress",
-        "since": "2026-12-04T10:24Z",
+        "doing": "ADULTCTX-01 fix (blocking, child-safety core; detail held): step 0",
+        "since": "2026-12-04T16:21Z",
         "session": "session_01MMjhnA2w4ZrSCeCropX8fJ"
       }
     ],
