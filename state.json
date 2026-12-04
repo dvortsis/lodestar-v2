@@ -1,6 +1,6 @@
 {
   "runner_session": "session_01EYhgh4JX3AmHzKXPjYCoUg",
-  "updated_at": "2026-12-04T12:50:51Z",
+  "updated_at": "2026-12-04T13:15:15Z",
   "launches": {
     "date": "2026-10-22",
     "count": 45
@@ -11357,7 +11357,7 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-04T12:50:51Z",
+    "updated": "2026-12-04T13:15:15Z",
     "items": [
       {
         "slot": 1,
@@ -11391,7 +11391,7 @@
         "slice": "X-vpn-companions",
         "role": "build",
         "agent": "claude",
-        "doing": "#1271 part 1 (managed companions follow the crawl interface) reviewed MERGE; waits on CI; part 2 next",
+        "doing": "part 1 merged (#1271); part 2 building (status line for unmanaged companions, stated limits)",
         "since": "2026-12-04T10:52Z",
         "session": "session_01MMjhnCoxXpUzgMYt83PFGb"
       },
@@ -11810,6 +11810,12 @@
       "slice": "runner-records-r33",
       "merge": "073004014",
       "at": "2026-12-04T12:50:51Z"
+    },
+    {
+      "pr": 1271,
+      "slice": "X-vpn-companions",
+      "merge": "22e0c5e87",
+      "at": "2026-12-04T13:15:15Z"
     }
   ],
   "cloud_tester": {
