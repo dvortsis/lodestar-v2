@@ -103,15 +103,24 @@ fn public() -> IpAddr {
     PUBLIC.parse().unwrap()
 }
 
-/// Five votes from five networks of `ip`'s family: enough for a quorum.
+/// Five votes from five networks of `ip`'s family: enough for a quorum;
+/// for a change of address, five more once the hold has passed.
 fn vote_for(a: &mut Actor, ip: IpAddr) {
-    for n in 1..=5u8 {
-        let reporter = if ip.is_ipv4() {
+    let reporter = |n: u8| {
+        if ip.is_ipv4() {
             IpAddr::from([n, n, n, n])
         } else {
             IpAddr::from([0x2400, u16::from(n), 0, 0, 0, 0, 0, 1])
-        };
-        a.on_external_ip(reporter, SocketAddr::new(ip, 6881));
+        }
+    };
+    for n in 1..=5u8 {
+        a.on_external_ip(reporter(n), SocketAddr::new(ip, 6881));
+    }
+    if a.external.current != Some(ip) {
+        a.external.age(ExternalIp::HOLD);
+        for n in 6..=10u8 {
+            a.on_external_ip(reporter(n), SocketAddr::new(ip, 6881));
+        }
     }
     assert_eq!(a.external.current, Some(ip), "the vote reached a quorum");
 }

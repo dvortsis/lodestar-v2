@@ -11,15 +11,19 @@
 //!
 //! Sybil and hijack resistance: only nodes that have answered us enter the
 //! main buckets (nodes that merely queried us wait in a replacement
-//! cache); each public IP holds at most one entry; and an existing id can't be
+//! cache); each public network prefix ([`prefix_key`]: an IPv4 address,
+//! an IPv6 /64) holds at most one entry; and an existing id can't be
 //! moved to a new address, because that's exactly what a spoofed packet
-//! would try.
+//! would try. BEP 42-valid ids are preferred ([`secure_id::prefers`]): a
+//! full bucket asks to ping its invalid-id entries first, the replacement
+//! cache evicts invalid ids first, and a bad entry's slot goes to the
+//! newest verified valid replacement first.
 //!
 //! Time is passed in as monotonic seconds so the logic is deterministic
 //! and testable.
 
 use std::collections::{HashMap, VecDeque};
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv6Addr};
 
 use crate::compact::{NodeId, NodeInfo};
 use crate::secure_id;
@@ -126,7 +130,8 @@ pub struct RoutingTable {
     own: NodeId,
     ipv6: bool,
     buckets: Vec<Bucket>,
-    /// Which id occupies each IP, across entries and replacements.
+    /// Which id occupies each network prefix ([`prefix_key`]), across
+    /// entries and replacements.
     ips: HashMap<IpAddr, NodeId>,
 }
 
@@ -180,21 +185,27 @@ impl RoutingTable {
         b.entries.iter().find(|e| e.info.id == *id)
     }
 
-    /// Which id holds this IP. Private, loopback and link-local addresses
-    /// (BEP 42's exempt set) are never limited: Sybil resistance means
-    /// nothing on a LAN, and test networks run many nodes on one address.
-    fn holder(&self, ip: &IpAddr) -> Option<NodeId> {
-        self.ips.get(ip).copied()
+    /// Which id holds this IP's network prefix. Private, loopback and
+    /// link-local addresses (BEP 42's exempt set) are never limited: Sybil
+    /// resistance means nothing on a LAN, and test networks run many nodes
+    /// on one address.
+    fn holder(&self, ip: IpAddr) -> Option<NodeId> {
+        prefix_key(ip).and_then(|k| self.ips.get(&k).copied())
     }
 
     fn index(&mut self, ip: IpAddr, id: NodeId) {
-        if !secure_id::is_exempt(&ip) {
-            self.ips.insert(ip, id);
+        if let Some(k) = prefix_key(ip) {
+            self.ips.insert(k, id);
         }
     }
 
-    fn unindex(&mut self, ip: IpAddr) {
-        self.ips.remove(&ip);
+    /// Frees `ip`'s prefix if `id` is the one holding it.
+    fn unindex(&mut self, ip: IpAddr, id: NodeId) {
+        if let Some(k) = prefix_key(ip)
+            && self.ips.get(&k) == Some(&id)
+        {
+            self.ips.remove(&k);
+        }
     }
 
     /// Shared prefix length with our id, capped to the last bucket.
@@ -261,8 +272,9 @@ impl RoutingTable {
                 return Inserted::Rejected(Reject::AddressMismatch);
             }
         }
-        // One entry per IP, unless the previous holder has gone bad.
-        if let Some(holder) = self.holder(&info.addr.ip()) {
+        // One entry per network prefix, unless the previous holder has
+        // gone bad.
+        if let Some(holder) = self.holder(info.addr.ip()) {
             if self
                 .get(&holder)
                 .is_some_and(|e| e.status(now) == Status::Bad)
@@ -300,16 +312,18 @@ impl RoutingTable {
             {
                 let old = std::mem::replace(&mut bucket.entries[pos], entry);
                 bucket.last_changed = now;
-                self.unindex(old.info.addr.ip());
+                self.unindex(old.info.addr.ip(), old.info.id);
                 self.index(info.addr.ip(), info.id);
                 return Inserted::Replaced(old.info);
             }
-            let questionable: Vec<NodeInfo> = bucket
+            // Invalid BEP 42 ids first, so they're the ones pinged.
+            let mut questionable: Vec<NodeInfo> = bucket
                 .entries
                 .iter()
                 .filter(|e| e.status(now) == Status::Questionable)
                 .map(|e| e.info)
                 .collect();
+            questionable.sort_by_key(|n| secure_id::prefers(&n.id, &n.addr.ip()));
             self.cache(entry);
             return if questionable.is_empty() {
                 Inserted::Cached
@@ -319,8 +333,9 @@ impl RoutingTable {
         }
     }
 
-    /// Adds to the bucket's replacement cache (newest kept, at most K).
-    /// Caching doesn't count as a bucket change for refresh purposes.
+    /// Adds to the bucket's replacement cache (at most K). A full cache
+    /// evicts its oldest invalid BEP 42 id, else its oldest entry. Caching
+    /// doesn't count as a bucket change for refresh purposes.
     fn cache(&mut self, entry: Entry) {
         let idx = self.bucket_index(&entry.info.id);
         let bucket = &mut self.buckets[idx];
@@ -333,11 +348,16 @@ impl RoutingTable {
             freed.extend(bucket.replacements.remove(pos));
         }
         if bucket.replacements.len() == K {
-            freed.extend(bucket.replacements.pop_front());
+            let evict = bucket
+                .replacements
+                .iter()
+                .position(|r| !secure_id::prefers(&r.info.id, &r.info.addr.ip()))
+                .unwrap_or(0);
+            freed.extend(bucket.replacements.remove(evict));
         }
         bucket.replacements.push_back(entry.clone());
         for old in freed {
-            self.unindex(old.info.addr.ip());
+            self.unindex(old.info.addr.ip(), old.info.id);
         }
         self.index(entry.info.addr.ip(), entry.info.id);
     }
@@ -350,7 +370,7 @@ impl RoutingTable {
         let Some(pos) = bucket.entries.iter().position(|e| e.info.id == *id) else {
             if let Some(r) = bucket.replacements.iter().position(|r| r.info.id == *id) {
                 let gone = bucket.replacements.remove(r).expect("position is valid");
-                self.unindex(gone.info.addr.ip());
+                self.unindex(gone.info.addr.ip(), gone.info.id);
             }
             return;
         };
@@ -358,15 +378,18 @@ impl RoutingTable {
         if bucket.entries[pos].status(now) != Status::Bad {
             return;
         }
-        let verified = bucket
+        // The newest verified replacement, a valid BEP 42 id first.
+        let verified = |r: &Entry| r.last_response.is_some();
+        let pick = bucket
             .replacements
             .iter()
-            .rposition(|r| r.last_response.is_some());
-        if let Some(r) = verified {
+            .rposition(|r| verified(r) && secure_id::prefers(&r.info.id, &r.info.addr.ip()))
+            .or_else(|| bucket.replacements.iter().rposition(verified));
+        if let Some(r) = pick {
             let replacement = bucket.replacements.remove(r).expect("position is valid");
             let old = std::mem::replace(&mut bucket.entries[pos], replacement);
             bucket.last_changed = now;
-            self.unindex(old.info.addr.ip());
+            self.unindex(old.info.addr.ip(), old.info.id);
         }
     }
 
@@ -381,7 +404,7 @@ impl RoutingTable {
             None
         };
         if let Some(e) = &removed {
-            self.unindex(e.info.addr.ip());
+            self.unindex(e.info.addr.ip(), e.info.id);
         }
         removed
     }
@@ -464,6 +487,24 @@ impl RoutingTable {
     }
 }
 
+/// The network prefix one routing entry, or one lookup candidate, stands
+/// for: an IPv4 address (a v4-mapped IPv6 address is its IPv4 address) or
+/// an IPv6 /64, one subscriber's usual allocation. `None` for BEP 42's
+/// exempt addresses, which are never limited.
+pub fn prefix_key(ip: IpAddr) -> Option<IpAddr> {
+    let ip = ip.to_canonical();
+    if secure_id::is_exempt(&ip) {
+        return None;
+    }
+    Some(match ip {
+        IpAddr::V4(_) => ip,
+        IpAddr::V6(v6) => {
+            let bits = u128::from(v6) & !((1u128 << 64) - 1);
+            IpAddr::V6(Ipv6Addr::from(bits))
+        }
+    })
+}
+
 /// Number of leading bits `a` and `b` share (160 when equal).
 pub fn prefix_len(a: &NodeId, b: &NodeId) -> usize {
     let d = a.distance(b);
@@ -502,7 +543,7 @@ mod tests {
     fn node(id: [u8; 20], ip: &str) -> NodeInfo {
         NodeInfo {
             id: NodeId(id),
-            addr: format!("{ip}:6881").parse::<SocketAddr>().unwrap(),
+            addr: SocketAddr::new(ip.parse().unwrap(), 6881),
         }
     }
 
@@ -511,6 +552,139 @@ mod tests {
         let mut x = [rest; 20];
         x[0] = b;
         x
+    }
+
+    /// `n` far-bucket nodes (top bit set, own id 0) on distinct public
+    /// IPv4 addresses: valid BEP 42 ids when `valid`, else ids BEP 42
+    /// rejects. `base` keeps different calls' addresses apart.
+    fn far_nodes(n: usize, valid: bool, base: u8) -> Vec<NodeInfo> {
+        use rand::SeedableRng;
+        let mut rng = rand::rngs::StdRng::seed_from_u64(u64::from(base));
+        let mut out = Vec::new();
+        for i in 0..=255u8 {
+            if out.len() == n {
+                break;
+            }
+            let ip = IpAddr::from([9, base, i, 1]);
+            let mut nid = secure_id::generate(&ip, i, &mut rng);
+            if !valid {
+                nid.0[0] ^= 0x01;
+            }
+            if nid.0[0] & 0x80 != 0 {
+                assert_eq!(secure_id::prefers(&nid, &ip), valid);
+                out.push(NodeInfo {
+                    id: nid,
+                    addr: SocketAddr::new(ip, 6881),
+                });
+            }
+        }
+        assert_eq!(out.len(), n);
+        out
+    }
+
+    #[test]
+    fn one_entry_per_ipv6_64_and_v4_mapped_is_ipv4() {
+        let mut t = RoutingTable::new(NodeId([0; 20]), true);
+        let a = node(id(0x80, 1), "2001:db8:1:2::1");
+        let same_64 = node(id(0x81, 1), "2001:db8:1:2:ffff::9");
+        let other_64 = node(id(0x82, 1), "2001:db8:1:3::1");
+        assert_eq!(t.insert(a, Contact::Response, 0), Inserted::Added);
+        assert_eq!(
+            t.insert(same_64, Contact::Response, 0),
+            Inserted::Rejected(Reject::IpTaken)
+        );
+        assert_eq!(t.insert(other_64, Contact::Response, 0), Inserted::Added);
+        // A v4-mapped address is its IPv4 address: one prefix.
+        let mapped = node(id(0x83, 1), "::ffff:7.1.2.3");
+        let mapped_again = node(id(0x84, 1), "::ffff:7.1.2.3");
+        assert_eq!(t.insert(mapped, Contact::Response, 0), Inserted::Added);
+        assert_eq!(
+            t.insert(mapped_again, Contact::Response, 0),
+            Inserted::Rejected(Reject::IpTaken)
+        );
+        // Exempt (link-local) addresses are never limited.
+        for i in 0..3u8 {
+            let ll = node(id(0x90 + i, 1), &format!("fe80::{i}"));
+            assert_eq!(t.insert(ll, Contact::Response, 0), Inserted::Added);
+        }
+        assert_eq!(
+            prefix_key("2001:db8::1".parse().unwrap()),
+            prefix_key("2001:db8::ffff:2".parse().unwrap())
+        );
+        assert_eq!(prefix_key("10.0.0.1".parse().unwrap()), None);
+    }
+
+    #[test]
+    fn a_full_bucket_pings_invalid_bep42_ids_first() {
+        let mut t = RoutingTable::new(NodeId([0; 20]), false);
+        let valid = far_nodes(5, true, 1);
+        let invalid = far_nodes(4, false, 2);
+        // Alternate, so insertion order can't explain the result.
+        for (v, i) in valid.iter().zip(&invalid) {
+            t.insert(*v, Contact::Response, 0);
+            t.insert(*i, Contact::Response, 0);
+        }
+        let now = GOOD_FOR_SECS + 1;
+        let Inserted::Pending(to_ping) = t.insert(valid[4], Contact::Response, now) else {
+            panic!("a full bucket of questionable nodes asks for pings");
+        };
+        assert_eq!(to_ping.len(), K);
+        let first: Vec<bool> = to_ping
+            .iter()
+            .map(|n| secure_id::prefers(&n.id, &n.addr.ip()))
+            .collect();
+        assert_eq!(first, [false, false, false, false, true, true, true, true]);
+    }
+
+    #[test]
+    fn the_replacement_cache_keeps_valid_bep42_ids() {
+        let mut t = RoutingTable::new(NodeId([0; 20]), false);
+        for n in far_nodes(K, true, 3) {
+            t.insert(n, Contact::Response, 0);
+        }
+        // A full cache: the invalid id is neither oldest nor newest.
+        let mut cached = far_nodes(K - 1, true, 4);
+        let bad = far_nodes(1, false, 5)[0];
+        cached.insert(2, bad);
+        for n in &cached {
+            assert_eq!(t.insert(*n, Contact::Response, 1), Inserted::Cached);
+        }
+        let newer = far_nodes(1, true, 6)[0];
+        assert_eq!(t.insert(newer, Contact::Response, 1), Inserted::Cached);
+        let held: Vec<NodeId> = t.buckets[0]
+            .replacements
+            .iter()
+            .map(|r| r.info.id)
+            .collect();
+        assert!(!held.contains(&bad.id), "the invalid id went first");
+        assert!(held.contains(&cached[0].id), "the oldest valid one stayed");
+        // Its prefix is free again.
+        assert_eq!(t.holder(bad.addr.ip()), None);
+    }
+
+    #[test]
+    fn a_bad_entry_goes_to_a_valid_replacement_first() {
+        let mut t = RoutingTable::new(NodeId([0; 20]), false);
+        let main = far_nodes(K, true, 7);
+        for n in &main {
+            t.insert(*n, Contact::Response, 0);
+        }
+        let valid = far_nodes(1, true, 8)[0];
+        let invalid = far_nodes(1, false, 9)[0];
+        // Both verified; the invalid one is newer.
+        t.insert(valid, Contact::Response, 1);
+        t.insert(invalid, Contact::Response, 1);
+        t.failed(&main[0].id, 2);
+        t.failed(&main[0].id, 3);
+        assert!(
+            t.get(&valid.id).is_some(),
+            "the valid replacement took the slot"
+        );
+        assert!(t.get(&invalid.id).is_none());
+        // With only invalid ones left, the slot still fills.
+        t.failed(&main[1].id, 4);
+        t.failed(&main[1].id, 5);
+        assert!(t.get(&invalid.id).is_some());
     }
 
     #[test]
@@ -820,10 +994,9 @@ mod tests {
                     assert!(p >= i, "entry in the wrong bucket");
                 }
                 assert!(ids.insert(e.info.id), "duplicate id");
-                assert!(
-                    ips.insert(e.info.addr.ip(), e.info.id).is_none(),
-                    "duplicate ip"
-                );
+                if let Some(k) = prefix_key(e.info.addr.ip()) {
+                    assert!(ips.insert(k, e.info.id).is_none(), "duplicate prefix");
+                }
                 assert_ne!(e.info.id, t.own);
             }
         }
@@ -850,12 +1023,29 @@ mod tests {
     fn op() -> impl proptest::strategy::Strategy<Value = Op> {
         use proptest::prelude::*;
         prop_oneof![
-            6 => (any::<u8>(), 0u8..40, 1u16..4, any::<bool>())
+            6 => (any::<u8>(), 0u8..60, 1u16..4, any::<bool>())
                 .prop_map(|(id, ip, port, response)| Op::Insert { id, ip, port, response }),
             2 => any::<u8>().prop_map(|id| Op::Fail { id }),
             1 => any::<u8>().prop_map(|id| Op::Remove { id }),
             1 => any::<u16>().prop_map(Op::Tick),
         ]
+    }
+
+    /// A test address from a small seed. IPv4: one address per seed.
+    /// IPv6: a few hosts in each of a few /64s, a v4-mapped address for
+    /// one seed in four, and a link-local (exempt) one for seeds past 50.
+    fn addr(ipv6: bool, ip: u8, port: u16) -> SocketAddr {
+        if !ipv6 {
+            return SocketAddr::from(([7, 0, 0, ip], port));
+        }
+        let v6 = if ip >= 50 {
+            Ipv6Addr::new(0xfe80, 0, 0, 0, 0, 0, 0, u16::from(ip))
+        } else if ip.is_multiple_of(4) {
+            std::net::Ipv4Addr::new(7, 0, 0, ip / 8).to_ipv6_mapped()
+        } else {
+            Ipv6Addr::new(0x2001, 0xdb8, 0, u16::from(ip % 5), 0, 0, 0, u16::from(ip))
+        };
+        SocketAddr::from((v6, port))
     }
 
     /// Spreads a small id seed over the keyspace, with some ids close to
@@ -870,16 +1060,19 @@ mod tests {
         #![proptest_config(proptest::prelude::ProptestConfig::with_cases(512))]
 
         #[test]
-        fn invariants_hold_under_random_operations(ops in proptest::collection::vec(op(), 1..300)) {
-            let mut t = RoutingTable::new(NodeId([0; 20]), false);
+        /// Also: at most one entry per [`prefix_key`] (IPv4 address, IPv6
+    /// /64, a v4-mapped address as its IPv4 one) across entries and
+    /// replacements, exempt addresses unlimited.
+    fn invariants_hold_under_random_operations(
+            ipv6 in proptest::prelude::any::<bool>(),
+            ops in proptest::collection::vec(op(), 1..300),
+        ) {
+            let mut t = RoutingTable::new(NodeId([0; 20]), ipv6);
             let mut now = 0u64;
             for op in ops {
                 match op {
                     Op::Insert { id, ip, port, response } => {
-                        let info = NodeInfo {
-                            id: spread(id),
-                            addr: SocketAddr::from(([7, 0, 0, ip], port)),
-                        };
+                        let info = NodeInfo { id: spread(id), addr: addr(ipv6, ip, port) };
                         let contact = if response { Contact::Response } else { Contact::Query };
                         t.insert(info, contact, now);
                     }

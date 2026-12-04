@@ -279,19 +279,43 @@ fn voter(ip: IpAddr) -> Network {
 /// dilutes the other's majority. A report counts only when it reaches us
 /// over the family it reports: an IPv4 address is voted for by IPv4
 /// reporters only, an IPv6 one by IPv6 reporters only.
+///
+/// The first majority is adopted at once. After that, a new address must
+/// lead for [`ExternalIp::HOLD`] and win [`ExternalIp::QUORUM`] more
+/// reports meanwhile before it replaces the current one, and only a
+/// majority of the current address's family, or of IPv4 (the preferred
+/// family) when the current one is IPv6, can replace it.
 #[derive(Default)]
 struct ExternalIp {
     v4: VecDeque<(Network, SocketAddr)>,
     v6: VecDeque<(Network, SocketAddr)>,
     current: Option<IpAddr>,
+    /// The address leading against `current`, since when, and the reports
+    /// for it since then.
+    challenger: Option<(IpAddr, Instant, usize)>,
 }
 
 impl ExternalIp {
     const WINDOW: usize = 32;
     const QUORUM: usize = 5;
+    const HOLD: Duration = Duration::from_secs(5 * 60);
 
-    /// Records a report; returns the new address when the majority changes.
+    #[cfg(test)]
     fn vote(&mut self, reporter: IpAddr, reported: SocketAddr) -> Option<IpAddr> {
+        self.vote_at(reporter, reported, Instant::now())
+    }
+
+    /// Tests: as if the challenger had led for `by` longer.
+    #[cfg(test)]
+    fn age(&mut self, by: Duration) {
+        if let Some((_, since, _)) = &mut self.challenger {
+            *since = since.checked_sub(by).expect("the clock reaches back");
+        }
+    }
+
+    /// Records a report at `now`; returns the new address when the one we
+    /// use changes.
+    fn vote_at(&mut self, reporter: IpAddr, reported: SocketAddr, now: Instant) -> Option<IpAddr> {
         // `::ffff:a.b.c.d` is `a.b.c.d`: one address, one count, and a
         // v4-mapped reporter is an IPv4 one.
         let reported = SocketAddr::new(reported.ip().to_canonical(), reported.port());
@@ -312,14 +336,29 @@ impl ExternalIp {
         if votes.len() > Self::WINDOW {
             votes.pop_front();
         }
-        let t = self.tally();
-        match t.ip {
-            Some(best) if self.current != Some(best) => {
-                self.current = Some(best);
-                Some(best)
+        let leader = match self.current {
+            Some(IpAddr::V4(_)) => Self::tally_of(&self.v4).ip,
+            None | Some(IpAddr::V6(_)) => self.tally().ip,
+        };
+        let Some(best) = leader.filter(|b| self.current != Some(*b)) else {
+            self.challenger = None;
+            return None;
+        };
+        if self.current.is_some() {
+            let (_, since, reports) = match &mut self.challenger {
+                Some(c) if c.0 == best => c,
+                c => c.insert((best, now, 0)),
+            };
+            if reported.ip() == best {
+                *reports += 1;
             }
-            _ => None,
+            if now.duration_since(*since) < Self::HOLD || *reports < Self::QUORUM {
+                return None;
+            }
         }
+        self.challenger = None;
+        self.current = Some(best);
+        Some(best)
     }
 
     /// The IPv4 majority if there is one, else the IPv6 one, else the
@@ -1250,6 +1289,11 @@ impl Actor {
         self.last_summary = (now_i, now);
     }
 
+    /// Whether the content filter holds `hash` ([`Config::held`]).
+    fn held(&self, hash: &InfoHash) -> bool {
+        self.cfg.held.as_ref().is_some_and(|f| f.holds(hash))
+    }
+
     /// Hands a hash to the pipeline. Sightings without peers are
     /// deduplicated; announces and lookup results always pass. Returns
     /// whether a new sighting reached the pipeline.
@@ -1271,7 +1315,7 @@ impl Actor {
             return false;
         }
         let new = self.seen.insert(&hash);
-        if new {
+        if new && !self.held(&hash) {
             if self.recent.len() == RECENT_SAMPLES {
                 self.recent.pop_front();
             }
@@ -1825,7 +1869,7 @@ impl Actor {
         let values = match &q.method {
             Method::GetPeers {
                 info_hash, noseed, ..
-            } => {
+            } if !self.held(info_hash) => {
                 let mut v =
                     self.peer_store
                         .peers(info_hash, self.families[family].ipv6, *noseed, now_i);
@@ -1843,11 +1887,16 @@ impl Actor {
                 info_hash,
                 scrape: true,
                 ..
-            } if proven => self.peer_store.blooms(info_hash, now_i),
+            } if proven && !self.held(info_hash) => self.peer_store.blooms(info_hash, now_i),
             _ => None,
         };
         let samples: Vec<u8> = match &q.method {
-            Method::SampleInfohashes { .. } => self.recent.iter().flat_map(|h| h.0).collect(),
+            Method::SampleInfohashes { .. } => self
+                .recent
+                .iter()
+                .filter(|h| !self.held(h))
+                .flat_map(|h| h.0)
+                .collect(),
             _ => Vec::new(),
         };
         let body = match &q.method {
@@ -1892,7 +1941,7 @@ impl Actor {
                 nodes: CompactNodes::v4(&v4).unwrap_or_default(),
                 nodes6: CompactNodes::v6(&v6).unwrap_or_default(),
                 interval: Some(SAMPLE_INTERVAL),
-                num: Some(self.recent.len() as u32),
+                num: Some((samples.len() / 20) as u32),
                 samples: Some(krpc::Samples::new(&samples).unwrap_or_default()),
                 ..Response::default()
             }),
@@ -1943,7 +1992,9 @@ impl Actor {
                 let port = if *implied_port { from.port() } else { *port };
                 if port != 0 && self.passive_sources.try_take_from(from.ip(), now_i) {
                     let peer = SocketAddr::new(from.ip(), port);
-                    self.peer_store.announce(*info_hash, peer, *seed, now_i);
+                    if !self.held(info_hash) {
+                        self.peer_store.announce(*info_hash, peer, *seed, now_i);
+                    }
                     if self.cfg.harvest.passive && self.passive_rate.try_take(now_i) {
                         self.harvest_hash(*info_hash, Source::Announce, vec![peer]);
                     }
@@ -2320,7 +2371,7 @@ impl Actor {
     }
 
     fn on_external_ip(&mut self, reporter: IpAddr, reported: SocketAddr) {
-        let Some(ip) = self.external.vote(reporter, reported) else {
+        let Some(ip) = self.external.vote_at(reporter, reported, Instant::now()) else {
             return;
         };
         // A shard's ids also take one slot each, as at start
@@ -2563,6 +2614,7 @@ impl Actor {
         }
         if let Some(l) = self.lookups.get_mut(&lid) {
             l.extra_in_flight += 1;
+            l.sent += 1;
         }
         if let Some(r) = self.peer_requests.get_mut(&owner) {
             r.inflight += 1;
@@ -2698,12 +2750,14 @@ impl Actor {
             v4: !ipv6,
             v6: ipv6,
         };
-        for addr in seeds {
+        let budget = self.lookups.get(&lid).map_or(0, Lookup::queries_left);
+        for addr in seeds.iter().take(budget) {
             let method = Method::FindNode { target, want };
             match self.query_seed(sockets, family, *addr, method, lid) {
                 Sent::Yes => {
                     if let Some(l) = self.lookups.get_mut(&lid) {
                         l.extra_in_flight += 1;
+                        l.sent += 1;
                     }
                 }
                 Sent::Throttled => self.seed_throttled += 1,
@@ -2795,6 +2849,9 @@ impl Actor {
             lookup.scrape,
         );
         let owner = lookup.owner;
+        // Every lookup sends at most MAX_LOOKUP_QUERIES; a request's legs
+        // also share its MAX_PEER_QUERIES.
+        let left = lookup.queries_left();
         let slots = owner
             .and_then(|o| self.peer_requests.get(&o))
             .map_or(3, |r| {
@@ -2805,7 +2862,8 @@ impl Actor {
                         .saturating_sub(r.inflight)
                         .min(MAX_PEER_QUERIES.saturating_sub(r.sent))
                 }
-            });
+            })
+            .min(left);
         let next = lookup.next_limit(slots);
         let mut throttled = false;
         for n in next {
@@ -2854,6 +2912,7 @@ impl Actor {
             };
             match sent {
                 Sent::Yes => {
+                    l.sent += 1;
                     // CR-1b: an exploration lookup's first send uses its prefix.
                     let prefix_used = std::mem::take(&mut l.prefix_pending);
                     if let Some(r) = owner.and_then(|o| self.peer_requests.get_mut(&o)) {
@@ -2878,7 +2937,11 @@ impl Actor {
         }
         let exhausted = owner
             .and_then(|o| self.peer_requests.get(&o))
-            .is_some_and(|r| r.sent >= MAX_PEER_QUERIES && r.inflight == 0);
+            .is_some_and(|r| r.sent >= MAX_PEER_QUERIES && r.inflight == 0)
+            || self
+                .lookups
+                .get(&lid)
+                .is_some_and(|l| l.queries_left() == 0 && l.idle());
         let lookup_end = self.cfg.lookup_end && owner.is_some();
         let done = self.lookups.get(&lid).is_some_and(|l| {
             l.is_done() || (lookup_end && !l.scrape && l.closest_answered(VALUE_RESPONDERS))
@@ -4911,10 +4974,17 @@ mod tests {
         }
     }
 
-    /// Five distinct reporters agree on `ip`, the quorum.
+    /// Five distinct reporters agree on `ip`, the quorum; for a change of
+    /// address, five more once the hold has passed.
     fn vote_rejoin(a: &mut Actor, ip: IpAddr) {
         for n in 1..=5u8 {
             a.on_external_ip(IpAddr::from([n, n, n, n]), SocketAddr::new(ip, 6881));
+        }
+        if a.external.current != Some(ip) {
+            a.external.age(ExternalIp::HOLD);
+            for n in 6..=10u8 {
+                a.on_external_ip(IpAddr::from([n, n, n, n]), SocketAddr::new(ip, 6881));
+            }
         }
         assert_eq!(a.external.current, Some(ip), "the vote reached a quorum");
     }
@@ -5276,8 +5346,51 @@ mod tests {
         for i in 1..=ExternalIp::QUORUM as u8 {
             changed.extend(e.vote(IpAddr::from([100, i, 0, 1]), me4));
         }
+        assert_eq!(changed, vec![me6.ip()], "a change waits out the hold");
+        e.age(ExternalIp::HOLD);
+        for i in 1..=ExternalIp::QUORUM as u8 {
+            changed.extend(e.vote(IpAddr::from([101, i, 0, 1]), me4));
+        }
         // The IPv4 consensus is preferred once it exists.
         assert_eq!(changed, vec![me6.ip(), me4.ip()]);
+    }
+
+    #[test]
+    fn a_new_address_is_adopted_once_the_hold_has_passed() {
+        let old: SocketAddr = "203.0.113.9:6881".parse().unwrap();
+        let new: SocketAddr = "198.51.100.7:6881".parse().unwrap();
+        let t0 = Instant::now();
+        let mut e = ExternalIp::default();
+        for i in 1..=ExternalIp::QUORUM as u8 {
+            e.vote_at(IpAddr::from([1, i, 0, 1]), old, t0);
+        }
+        assert_eq!(
+            e.current,
+            Some(old.ip()),
+            "the first majority is adopted at once"
+        );
+        // The address really changes: every reporter now sees `new`.
+        let mut at = t0;
+        let mut adopted = None;
+        for n in 0..200u32 {
+            at += Duration::from_secs(10);
+            let reporter = IpAddr::from([2, (n % 250) as u8, (n / 250) as u8, 1]);
+            if e.vote_at(reporter, new, at).is_some() {
+                adopted = Some(at);
+                break;
+            }
+        }
+        let adopted = adopted.expect("the new address is adopted");
+        let waited = adopted - t0;
+        assert!(
+            waited >= ExternalIp::HOLD,
+            "not before the hold: {waited:?}"
+        );
+        assert!(
+            waited <= ExternalIp::HOLD + Duration::from_secs(4 * 60),
+            "soon after it: {waited:?}"
+        );
+        assert_eq!(e.current, Some(new.ip()));
     }
 
     /// A reporter drawn from up to 48 /24s and 48 /48s (with many hosts
@@ -5345,6 +5458,30 @@ mod tests {
                     let agree = window.iter().filter(|(_, ip)| *ip == new).count();
                     prop_assert!(agree >= ExternalIp::QUORUM, "{new}: {agree}");
                     prop_assert!(agree * 2 > window.len(), "{new}: {agree}/{}", window.len());
+                }
+            }
+        }
+    }
+
+    proptest! {
+        /// Whatever arrives, and however fast: after the first address is
+        /// adopted, changes are at least HOLD apart, and an IPv4 address
+        /// is never replaced by an IPv6 one.
+        #[test]
+        fn changes_are_held_apart_and_never_leave_ipv4(
+            events in proptest::collection::vec((arb_reporter(), arb_reported(), 0u64..120), 1..800)
+        ) {
+            let mut e = ExternalIp::default();
+            let mut at = Instant::now();
+            let mut last: Option<(IpAddr, Instant)> = None;
+            for (reporter, reported, secs) in events {
+                at += Duration::from_secs(secs);
+                if let Some(new) = e.vote_at(reporter, reported, at) {
+                    if let Some((old, when)) = last {
+                        prop_assert!(at - when >= ExternalIp::HOLD, "{old} -> {new} too soon");
+                        prop_assert!(!(old.is_ipv4() && new.is_ipv6()), "{old} -> {new}");
+                    }
+                    last = Some((new, at));
                 }
             }
         }
@@ -5702,6 +5839,14 @@ mod soft_timeout_tests;
 #[cfg(test)]
 #[path = "preset_slots_tests.rs"]
 mod preset_slots_tests;
+
+#[cfg(test)]
+#[path = "budget_tests.rs"]
+mod budget_tests;
+
+#[cfg(test)]
+#[path = "held_tests.rs"]
+mod held_tests;
 
 /// X-stop-source-timeout: a stop while the bootstrap names are looked up,
 /// the lookups themselves, and the nodes an offline run keeps.

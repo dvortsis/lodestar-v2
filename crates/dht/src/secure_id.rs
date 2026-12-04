@@ -1,7 +1,10 @@
 //! BEP 42 secure node ids: the first 21 bits of a node id are derived from
 //! its external IP, which makes it expensive to place many Sybil nodes
-//! next to a target. The crawler uses this both to generate its own
-//! (virtual) ids and to judge other nodes' ids.
+//! next to a target. The crawler uses this to generate its own (virtual)
+//! ids, and prefers BEP 42-valid ids among other nodes ([`prefers`]): a
+//! full routing bucket pings its invalid-id entries first, keeps valid
+//! replacements over invalid ones, and a lookup asks valid ids first
+//! among its closest candidates. An invalid id is never refused.
 
 use std::net::IpAddr;
 
@@ -92,6 +95,13 @@ pub fn is_valid(id: &NodeId, ip: &IpAddr) -> bool {
     id.0[0] == (crc >> 24) as u8
         && id.0[1] == (crc >> 16) as u8
         && (id.0[2] & 0xf8) == ((crc >> 8) as u8 & 0xf8)
+}
+
+/// Whether the node prefers `id` for a node at `ip`: a valid BEP 42 id
+/// for `ip` (a v4-mapped address taken as its IPv4 address), or an
+/// exempt address.
+pub fn prefers(id: &NodeId, ip: &IpAddr) -> bool {
+    is_valid(id, &ip.to_canonical())
 }
 
 /// `count` secure ids for one external IP, spread over the distinct

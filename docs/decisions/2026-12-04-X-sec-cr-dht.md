@@ -1,0 +1,22 @@
+# X-sec-cr-dht decisions
+
+Fixes for DHT-05, DHT-09, DHT-10 and S4-09 (important, network). Each finding's detail is held until a release carries the fix (`docs/security/v1/README.md` §5). This file says only what the DHT node does now. Architecture §5 (DHT) and §3 (budgets) are affected; the crawl rate is unchanged (crawler-sim below).
+
+## Routing table and lookups
+- **One entry per network prefix.** The routing table holds at most one node per public IPv4 address or IPv6 /64, across its buckets and replacement caches (`routing::prefix_key`). A v4-mapped IPv6 address counts as its IPv4 address. BEP 42's exempt addresses (private, loopback, link-local) stay unlimited, as before. Why /64: it's one subscriber's usual IPv6 allocation, the same cut the node's other IPv6 limits use.
+- **One candidate per network prefix per lookup.** A lookup keeps the first candidate it hears of for each prefix (`Lookup::add`), with the same key and exemptions.
+- **A query budget per lookup.** Every lookup sends at most `MAX_LOOKUP_QUERIES` = 64 queries, to candidates and outside the list (routers, hints) together, then ends once its queries are answered or time out. An owned request's legs still share its own `MAX_PEER_QUERIES`. 64 is the existing per-request cap, and about twice the most any lookup sends in crawler-sim (35; histogram in the PR).
+
+## BEP 42 for other nodes' ids (soft)
+- **The node prefers BEP 42-valid ids and never refuses an invalid one** (`secure_id::prefers`; the module doc now says so). A full bucket asks to ping its invalid-id entries first. A full replacement cache evicts its oldest invalid id before any valid one. A bad entry's slot goes to the newest verified valid replacement first. A lookup asks valid ids first among its K closest live candidates, closest first within each kind, and trims invalid ids first when it holds too many. Why soft: much of the network still runs ids that aren't BEP 42-valid, and refusing them would shrink the tables and slow lookups.
+
+## The external-address vote
+- **The first majority is adopted at once; a change waits.** Once an address is in use, a new majority must lead for `ExternalIp::HOLD` (5 minutes) and win 5 more reports meanwhile before the node takes BEP 42 ids for it and rebuilds its tables. A genuine address change is adopted within a few minutes of the hold (test `a_new_address_is_adopted_once_the_hold_has_passed`).
+- **Only the same family, or IPv4, replaces the address in use.** An IPv4 address is replaced only by an IPv4 majority; an IPv6 one by either family's, IPv4 preferred, as the tally already preferred it. Reports still count only from the family they report (unchanged).
+
+## Held hashes
+- **The node doesn't serve hashes the content filter holds** (§20.3). `dht::Config::held` takes a `HeldFilter`, a check the binary supplies; `None` holds nothing. With one, held hashes are left out of `sample_infohashes` answers (`num` counts what is served) and never enter the sample window. `get_peers` for a held hash gets nodes and a token but no peers or BEP 33 filters, as from a node that stores nothing for it. An announce for one gets the usual reply and isn't stored. The check runs per query, so a hash held later is covered at once. Harvesting is unchanged: intake already refuses held hashes.
+- **Wiring outside `crates/dht`** (approved by the runner, 2026-12-04Z): `crates/lodestar/src/services.rs` gives the node a filter over the pipeline's `HeldSet` (`contains`, which also covers hashes a batch is about to hold).
+
+## Crawl rate
+crawler-sim's four baselines (`healthy`, `high-latency`, `admission-pressure`, `live-lookup`) give byte-identical reports before and after, so their goldens are unchanged. The per-lookup query counts are in the PR description.

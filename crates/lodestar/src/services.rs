@@ -308,6 +308,10 @@ impl Services {
         if config.dht.enabled {
             let mut dht_config = config.dht_config();
             dht_config.deny = Some(lodestar_dht::node::Deny(denied.clone()));
+            // The node doesn't serve hashes the content filter holds.
+            let held = pipeline_config.held.clone();
+            let holds = move |h: &lodestar_metainfo::InfoHash| held.contains(&h.0);
+            dht_config.held = Some(lodestar_dht::node::HeldFilter::new(holds));
             dht_config.paused = crawl_settings.paused;
             dht_config.guard = vpn.clone();
             // CR-4 (`dht.utp`): fetches try uTP first over a socket that

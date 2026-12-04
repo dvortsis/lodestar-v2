@@ -12,7 +12,8 @@ use lodestar_metainfo::InfoHash;
 
 use crate::bep33::Bloom;
 use crate::compact::{NodeId, NodeInfo};
-use crate::routing::K;
+use crate::routing::{K, prefix_key};
+use crate::secure_id;
 
 mod values;
 pub(crate) use values::{MAX_VALUES, SentBy, Values};
@@ -20,6 +21,10 @@ pub(crate) use values::{MAX_VALUES, SentBy, Values};
 pub(crate) const ALPHA: usize = 3;
 /// Candidates kept per lookup; the far tail is never queried anyway.
 const CAP: usize = 64;
+/// The most queries one lookup sends, to candidates and outside the list
+/// together. A lookup in crawler-sim sends at most 35 (2026-12-04), so
+/// an ordinary lookup never reaches it.
+pub(crate) const MAX_LOOKUP_QUERIES: usize = 64;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum State {
@@ -42,6 +47,13 @@ struct Candidate {
     state: State,
     /// BEP 33 `(BFsd, BFpe)` from a scrape answer.
     blooms: Option<Box<(Bloom, Bloom)>>,
+}
+
+impl Candidate {
+    /// A valid BEP 42 id for its address (or an exempt address).
+    fn preferred(&self) -> bool {
+        secure_id::prefers(&self.info.id, &self.info.addr.ip())
+    }
 }
 
 #[derive(Debug)]
@@ -75,6 +87,8 @@ pub(crate) struct Lookup {
     /// the join refresh. Marked explicitly, since BEP 42 can change our
     /// id, and so the target, while it runs.
     pub bootstrap: bool,
+    /// Queries sent for this lookup, to candidates and outside the list.
+    pub sent: usize,
     pub started: Instant,
 }
 
@@ -94,13 +108,21 @@ impl Lookup {
             explore: false,
             prefix_pending: false,
             bootstrap: false,
+            sent: 0,
             started: Instant::now(),
         }
     }
 
     /// Adds a candidate (from a routing table or a response's `nodes`).
+    /// One candidate per network prefix ([`prefix_key`]: an IPv4 address,
+    /// an IPv6 /64), the first one heard of; exempt addresses unlimited.
     pub fn add(&mut self, info: NodeInfo) {
-        if self.candidates.iter().any(|c| c.info.id == info.id) {
+        let key = prefix_key(info.addr.ip());
+        if self
+            .candidates
+            .iter()
+            .any(|c| c.info.id == info.id || (key.is_some() && prefix_key(c.info.addr.ip()) == key))
+        {
             return;
         }
         let distance = info.id.distance(&self.target);
@@ -118,13 +140,15 @@ impl Lookup {
             },
         );
         // Drop the farthest candidates whose queries aren't out, so a
-        // late answer still finds its candidate.
+        // late answer still finds its candidate: invalid BEP 42 ids first.
         while self.candidates.len() > CAP {
-            match self
+            let idle = |c: &Candidate| !matches!(c.state, State::InFlight | State::Slow);
+            let drop = self
                 .candidates
                 .iter()
-                .rposition(|c| !matches!(c.state, State::InFlight | State::Slow))
-            {
+                .rposition(|c| idle(c) && !c.preferred())
+                .or_else(|| self.candidates.iter().rposition(idle));
+            match drop {
                 Some(i) => {
                     self.candidates.remove(i);
                 }
@@ -160,23 +184,28 @@ impl Lookup {
         self.next_limit(ALPHA)
     }
 
+    /// Up to `limit` fresh candidates among the [`K`] closest live ones,
+    /// marked in flight, within [`ALPHA`] queries out. Valid BEP 42 ids
+    /// are asked first, closest first within each kind.
     pub fn next_limit(&mut self, limit: usize) -> Vec<NodeInfo> {
-        let mut out = Vec::new();
-        let mut live = 0;
         let mut counts = Lookup::slot_filter(self.scrape);
-        for c in &mut self.candidates {
-            if self.in_flight >= ALPHA || out.len() >= limit || live >= K {
+        let window: Vec<usize> = (0..self.candidates.len())
+            .filter(|&i| counts(&self.candidates[i]))
+            .take(K)
+            .filter(|&i| self.candidates[i].state == State::Fresh)
+            .collect();
+        let (valid, invalid): (Vec<usize>, Vec<usize>) = window
+            .into_iter()
+            .partition(|&i| self.candidates[i].preferred());
+        let mut out = Vec::new();
+        for i in valid.into_iter().chain(invalid) {
+            if self.in_flight >= ALPHA || out.len() >= limit {
                 break;
             }
-            if !counts(c) {
-                continue;
-            }
-            live += 1;
-            if c.state == State::Fresh {
-                c.state = State::InFlight;
-                self.in_flight += 1;
-                out.push(c.info);
-            }
+            let c = &mut self.candidates[i];
+            c.state = State::InFlight;
+            self.in_flight += 1;
+            out.push(c.info);
         }
         out
     }
@@ -273,6 +302,16 @@ impl Lookup {
         for peer in peers {
             self.peers.insert(net, *peer);
         }
+    }
+
+    /// Queries the lookup may still send ([`MAX_LOOKUP_QUERIES`]).
+    pub fn queries_left(&self) -> usize {
+        MAX_LOOKUP_QUERIES.saturating_sub(self.sent)
+    }
+
+    /// No query of the lookup's is out, to a candidate or outside the list.
+    pub fn idle(&self) -> bool {
+        self.in_flight == 0 && self.extra_in_flight == 0
     }
 
     pub fn on_failure(&mut self, id: &NodeId) {
@@ -740,6 +779,99 @@ mod tests {
                 proptest::prop_assert_eq!(l.slow, count(State::Slow));
                 proptest::prop_assert!(l.in_flight <= ALPHA);
                 proptest::prop_assert!(l.candidates.len() <= CAP + ALPHA);
+            }
+        }
+    }
+
+    /// A node from small pools, so prefixes collide often: a few public
+    /// IPv4 addresses, a few IPv6 /64s, v4-mapped forms of the same IPv4
+    /// addresses, and private (exempt) ones; many ports on each. Its id
+    /// is valid BEP 42 for its address when `valid`.
+    fn pooled(kind: u8, host: u8, port: u16, valid: bool, salt: u8) -> NodeInfo {
+        use rand::SeedableRng;
+        use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+        let v4 = Ipv4Addr::new(9, 9, 0, host % 4);
+        let ip: IpAddr = match kind % 4 {
+            0 => v4.into(),
+            1 => v4.to_ipv6_mapped().into(),
+            2 => Ipv6Addr::new(0x2001, 0xdb8, 0, u16::from(host % 3), 0, 0, 0, port).into(),
+            _ => Ipv4Addr::new(10, 0, 0, host % 4).into(),
+        };
+        let mut rng = rand::rngs::StdRng::seed_from_u64(u64::from(port) << 8 | u64::from(salt));
+        let mut id = secure_id::generate(&ip.to_canonical(), salt, &mut rng);
+        if !valid {
+            id.0[1] ^= 0x01;
+        }
+        NodeInfo {
+            id,
+            addr: SocketAddr::new(ip, port),
+        }
+    }
+
+    proptest::proptest! {
+        /// Whatever is added, no two candidates share a network prefix
+        /// (an IPv4 address, an IPv6 /64, a v4-mapped address counted as
+        /// its IPv4 one); exempt addresses are unlimited.
+        #[test]
+        fn one_candidate_per_network_prefix(
+            adds in proptest::collection::vec(
+                (proptest::prelude::any::<u8>(), proptest::prelude::any::<u8>(), 1u16..40, proptest::prelude::any::<bool>(), proptest::prelude::any::<u8>()), 1..150),
+        ) {
+            use proptest::prop_assert;
+            let mut l = Lookup::new(NodeId([0x42; 20]), 0);
+            for (kind, host, port, valid, salt) in adds {
+                l.add(pooled(kind, host, port, valid, salt));
+                let mut keys = std::collections::HashSet::new();
+                for c in &l.candidates {
+                    if let Some(k) = prefix_key(c.info.addr.ip()) {
+                        prop_assert!(keys.insert(k), "two candidates share {k}");
+                    }
+                }
+            }
+        }
+
+        /// Among the K closest live candidates, a fresh valid BEP 42 id is
+        /// always asked before a fresh invalid one, and nothing outside
+        /// that window is asked.
+        #[test]
+        fn valid_ids_are_asked_first_within_the_closest(
+            adds in proptest::collection::vec(
+                (proptest::prelude::any::<u8>(), proptest::prelude::any::<u8>(), 1u16..400, proptest::prelude::any::<bool>(), proptest::prelude::any::<u8>()), 1..80),
+            rounds in proptest::collection::vec((0usize..4, proptest::prelude::any::<bool>()), 1..20),
+        ) {
+            use proptest::prop_assert;
+            let mut l = Lookup::new(NodeId([0x42; 20]), 0);
+            for (kind, host, port, valid, salt) in adds {
+                l.add(pooled(kind, host, port, valid, salt));
+            }
+            for (limit, answer) in rounds {
+                let mut counts = Lookup::slot_filter(l.scrape);
+                let window: Vec<(NodeId, bool)> = l
+                    .candidates
+                    .iter()
+                    .filter(|c| counts(c))
+                    .take(K)
+                    .filter(|c| c.state == State::Fresh)
+                    .map(|c| (c.info.id, c.preferred()))
+                    .collect();
+                let asked = l.next_limit(limit);
+                for n in &asked {
+                    prop_assert!(window.iter().any(|(id, _)| *id == n.id), "asked outside the window");
+                }
+                if asked.iter().any(|n| !secure_id::prefers(&n.id, &n.addr.ip())) {
+                    for (id, valid) in &window {
+                        if *valid {
+                            prop_assert!(asked.iter().any(|n| n.id == *id), "an invalid id went first");
+                        }
+                    }
+                }
+                for n in asked {
+                    if answer {
+                        l.on_response(&n.id, FROM, std::iter::empty(), &[]);
+                    } else {
+                        l.on_failure(&n.id);
+                    }
+                }
             }
         }
     }

@@ -198,6 +198,12 @@ pub struct Config {
     /// Addresses never contacted or answered: subscribed IP blocklists
     /// (§20.13). Checked on every packet, so it must be cheap.
     pub deny: Option<Deny>,
+    /// Infohashes the content filter holds (§20.3). The node doesn't serve
+    /// them: they're left out of `sample_infohashes` answers, `get_peers`
+    /// for one gets nodes and a token but no peers or BEP 33 filters, and
+    /// an announce for one isn't stored. Checked per query, so it must be
+    /// cheap. `None` holds nothing.
+    pub held: Option<HeldFilter>,
     /// Explicit local/fixture opt-in; production public discovery leaves false.
     pub allow_private: bool,
     /// Start paused (the crawler's pause, which persists): see
@@ -327,6 +333,27 @@ impl std::fmt::Debug for Deny {
     }
 }
 
+/// A live check of the content filter's held set ([`Config::held`]),
+/// shared with whoever keeps it current.
+#[derive(Clone)]
+pub struct HeldFilter(Arc<dyn Fn(&InfoHash) -> bool + Send + Sync>);
+
+impl HeldFilter {
+    pub fn new(holds: impl Fn(&InfoHash) -> bool + Send + Sync + 'static) -> HeldFilter {
+        HeldFilter(Arc::new(holds))
+    }
+
+    pub fn holds(&self, hash: &InfoHash) -> bool {
+        (self.0)(hash)
+    }
+}
+
+impl std::fmt::Debug for HeldFilter {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("HeldFilter")
+    }
+}
+
 impl Config {
     /// The owned peer requests the actor runs or queues at once: the start
     /// preset's [`Intensity::peer_slots`] with `preset_slots` on, else
@@ -373,6 +400,7 @@ impl Default for Config {
             guard: None,
             sampler_cooldown_split: false,
             sample_backoff_escalate: false,
+            held: None,
         }
     }
 }
