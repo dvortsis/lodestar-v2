@@ -109,11 +109,11 @@ impl Fake {
 impl WorkersApi for Fake {
     fn list(&self) -> BoxFuture<'_, Result<WorkerList, WorkersError>> {
         Box::pin(async move {
-            Ok(WorkerList {
-                allowed: true,
-                start_failure: None,
-                workers: self.workers.lock().unwrap().values().cloned().collect(),
-            })
+            Ok(WorkerList::new(
+                true,
+                None,
+                self.workers.lock().unwrap().values().cloned().collect(),
+            ))
         })
     }
 
@@ -559,7 +559,7 @@ async fn ids_are_checked_and_unknown_ones_are_404() {
         (r.status, r.body.clone()),
         (
             200,
-            json!({ "allowed": false, "start_failure": null, "workers": [] })
+            json!({ "allowed": false, "start_failure": null, "offline": 0, "skewed": 0, "workers": [] })
         )
     );
     let r = send(
@@ -820,26 +820,51 @@ fn start_failure_labels_match_the_log_and_are_null_when_fine() {
             serde_json::json!(k.as_str())
         );
     }
-    let fine = WorkerList {
-        allowed: true,
-        start_failure: None,
-        workers: vec![],
-    };
+    let fine = WorkerList::new(true, None, vec![]);
     assert_eq!(
         serde_json::to_value(&fine).unwrap(),
-        serde_json::json!({"allowed": true, "start_failure": null, "workers": []})
+        serde_json::json!({
+            "allowed": true, "start_failure": null, "offline": 0, "skewed": 0, "workers": []
+        })
     );
-    let failing = WorkerList {
-        allowed: true,
-        start_failure: Some(ClusterStartFailure {
+    let failing = WorkerList::new(
+        true,
+        Some(ClusterStartFailure {
             step: S::Bind,
             kind: K::AddrInUse,
             next_retry_at: 1_700_000_000,
         }),
-        workers: vec![],
-    };
+        vec![],
+    );
     assert_eq!(
         serde_json::to_value(&failing).unwrap()["start_failure"],
         serde_json::json!({"step": "bind", "kind": "addr_in_use", "next_retry_at": 1_700_000_000})
     );
+}
+
+/// The list counts offline workers and connected ones whose clock is off
+/// itself, so no screen adds them up (`docs/metrics.md`). An offline
+/// worker's last clock reading doesn't count as skewed.
+#[test]
+fn the_list_counts_offline_and_skewed_workers() {
+    let with = |id, status, clock_skewed| Worker {
+        status,
+        clock_skewed,
+        ..worker(id)
+    };
+    let list = WorkerList::new(
+        true,
+        None,
+        vec![
+            with(1, WorkerStatus::Online, false),
+            with(2, WorkerStatus::Online, true),
+            with(3, WorkerStatus::Paused, true),
+            with(4, WorkerStatus::Offline, false),
+            with(5, WorkerStatus::Offline, true),
+            with(6, WorkerStatus::Quarantined, false),
+        ],
+    );
+    assert_eq!((list.offline, list.skewed), (2, 2));
+    let json = serde_json::to_value(&list).unwrap();
+    assert_eq!((&json["offline"], &json["skewed"]), (&json!(2), &json!(2)));
 }

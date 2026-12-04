@@ -369,11 +369,7 @@ fn worker_id(id: u32) -> Result<u32, WorkersError> {
 )]
 pub(crate) async fn list_workers(handle: Handle) -> ApiResult<Json<WorkerList>> {
     let Some(Extension(api)) = handle else {
-        return Ok(Json(WorkerList {
-            allowed: false,
-            start_failure: None,
-            workers: Vec::new(),
-        }));
+        return Ok(Json(WorkerList::new(false, None, Vec::new())));
     };
     Ok(Json(api.list().await?))
 }
@@ -789,6 +785,7 @@ pub(crate) async fn purge_worker(
         stage: WorkerPurgeStage::Removing,
         torrents_deleted: 0,
         unattributed_deleted: 0,
+        torrents_deleted_total: 0,
         worker: id,
     })?;
     let setup = Setup {
@@ -897,8 +894,7 @@ async fn run_worker_purge(
             let step = api.purge_step(id).await?;
             job.add(step.deleted, 0);
             job.update_worker_purge(|p| {
-                p.iter_mut()
-                    .for_each(|p| p.torrents_deleted += step.deleted);
+                p.iter_mut().for_each(|p| p.add_deleted(step.deleted));
             });
             if step.done {
                 break;
@@ -916,7 +912,7 @@ async fn run_worker_purge(
                 job.add(step.deleted, 0);
                 job.update_worker_purge(|p| {
                     p.iter_mut()
-                        .for_each(|p| p.unattributed_deleted += step.deleted);
+                        .for_each(|p| p.add_unattributed_deleted(step.deleted));
                 });
             }
         }
@@ -924,7 +920,7 @@ async fn run_worker_purge(
         let deleted = job
             .status()
             .worker_purge
-            .map_or(0, |p| p.torrents_deleted + p.unattributed_deleted);
+            .map_or(0, |p| p.torrents_deleted_total);
         let finished = api.finish_purge(id, deleted).await?;
         // Insights caches sealed days' sums, the worker's among them.
         if let Some(i) = &insights {
@@ -933,7 +929,7 @@ async fn run_worker_purge(
         job.add(finished.torrents, 0);
         job.update_worker_purge(|p| {
             if let Some(p) = p {
-                p.torrents_deleted += finished.torrents;
+                p.add_deleted(finished.torrents);
                 p.insights_rows_deleted = finished.insights_rows;
                 p.stage = WorkerPurgeStage::Purged;
             }

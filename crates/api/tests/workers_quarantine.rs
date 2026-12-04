@@ -129,11 +129,11 @@ impl Fake {
 impl WorkersApi for Fake {
     fn list(&self) -> BoxFuture<'_, Result<WorkerList, WorkersError>> {
         Box::pin(async move {
-            Ok(WorkerList {
-                allowed: true,
-                start_failure: None,
-                workers: self.worker.lock().unwrap().iter().cloned().collect(),
-            })
+            Ok(WorkerList::new(
+                true,
+                None,
+                self.worker.lock().unwrap().iter().cloned().collect(),
+            ))
         })
     }
     fn create_token(&self, _: String) -> BoxFuture<'_, Result<NewToken, WorkersError>> {
@@ -197,20 +197,20 @@ impl WorkersApi for Fake {
         Box::pin(async move {
             self.call(format!("preview {id} {unattributed}"));
             let w = self.known(id)?;
-            Ok(WorkerPurgePreview {
+            Ok(WorkerPurgePreview::new(
                 id,
-                name: w.name,
-                revokes: true,
-                stored: PurgeTorrents {
+                w.name,
+                true,
+                PurgeTorrents {
                     torrents: *self.left.lock().unwrap(),
                     with_claims: 1,
                 },
-                upgraded: 1,
-                unattributed: unattributed.then_some(PurgeTorrents {
+                1,
+                unattributed.then_some(PurgeTorrents {
                     torrents: 3,
                     with_claims: 0,
                 }),
-            })
+            ))
         })
     }
 
@@ -536,7 +536,8 @@ async fn the_preview_changes_nothing_and_counts_unattributed_rows_only_when_aske
         json!({
             "id": 3, "name": "nas", "revokes": true,
             "stored": { "torrents": 5, "with_claims": 1 },
-            "upgraded": 1, "unattributed": null
+            "upgraded": 1, "unattributed": null,
+            "total": 5, "total_with_unattributed": null
         })
     );
     let r = send(
@@ -554,6 +555,9 @@ async fn the_preview_changes_nothing_and_counts_unattributed_rows_only_when_aske
         r.body["unattributed"],
         json!({ "torrents": 3, "with_claims": 0 })
     );
+    // The totals are the server's: the dialog shows one, never a sum of its own.
+    assert_eq!(r.body["total"], 5);
+    assert_eq!(r.body["total_with_unattributed"], 8);
     for (query, code) in [
         ("unattributed=maybe", "bad_parameter"),
         ("unattributed=true&unattributed=false", "repeated_parameter"),
@@ -596,7 +600,8 @@ async fn a_purge_takes_the_password_then_runs_as_a_job() {
         done["worker_purge"],
         json!({
             "insights_rows_deleted": 4, "name": "nas", "stage": "purged",
-            "torrents_deleted": 6, "unattributed_deleted": 3, "worker": 3
+            "torrents_deleted": 6, "unattributed_deleted": 3,
+            "torrents_deleted_total": 9, "worker": 3
         })
     );
     assert_eq!(done["done"], 9, "the finish's late torrent counted too");
@@ -682,6 +687,10 @@ async fn a_purge_can_be_cancelled_between_steps_and_runs_one_at_a_time() {
     let j = job_until(&f, &cookie, id, |j| j["finished_at"] != Value::Null).await;
     assert_eq!(j["state"], "done", "{j}");
     assert_eq!(j["worker_purge"]["unattributed_deleted"], 0, "not asked");
+    assert_eq!(
+        j["worker_purge"]["torrents_deleted_total"], j["worker_purge"]["torrents_deleted"],
+        "without unattributed the total is the worker's own"
+    );
 }
 
 #[tokio::test]

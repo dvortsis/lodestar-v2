@@ -211,11 +211,7 @@ mod tests {
 
     #[test]
     fn an_empty_fleet_is_null() {
-        let list = WorkerList {
-            allowed: true,
-            start_failure: None,
-            workers: Vec::new(),
-        };
+        let list = WorkerList::new(true, None, Vec::new());
         assert_eq!(summarize(&list, Some(5)), FleetSummary { fleet: None });
     }
 
@@ -223,10 +219,10 @@ mod tests {
     /// ones are counted apart and not in `workers`.
     #[test]
     fn workers_are_counted_by_state() {
-        let list = WorkerList {
-            allowed: true,
-            start_failure: None,
-            workers: vec![
+        let list = WorkerList::new(
+            true,
+            None,
+            vec![
                 worker(1, WorkerStatus::Online),
                 worker(2, WorkerStatus::Online),
                 worker(3, WorkerStatus::Draining),
@@ -235,7 +231,7 @@ mod tests {
                 worker(6, WorkerStatus::Offline),
                 worker(7, WorkerStatus::Quarantined),
             ],
-        };
+        );
         let f = summarize(&list, None).fleet.unwrap();
         assert_eq!(
             f,
