@@ -977,15 +977,20 @@ fn scrub_text_slow(text: &str) -> String {
 }
 
 /// [`scrub_text_slow`], with `hide` for [`hide_hidden_schemes`] (tests
-/// compare it with the identity): the usual reading, with what the strict
-/// one ([`wide::strictly`]) hides hidden in it too.
+/// compare it with the identity): the usual reading, with what each level
+/// of the strict one ([`wide::strictly`]) hides hidden in it too.
 fn scrub_text_slow_with(text: &str, hide: fn(&str) -> String) -> String {
-    let usual = scrub_text_slow_once(text, hide);
-    if !wide::needs_strict(text) {
-        return usual;
+    let mut out = scrub_text_slow_once(text, hide);
+    // Each level of the strict reading is merged in on its own: a wider one
+    // may read past what a narrower one hid, so neither stands in for the
+    // other.
+    for level in [1, 2] {
+        if wide::needs_strict(text, level) {
+            let strict = wide::strictly(level, || scrub_text_slow_once(text, hide));
+            out = only_more(&out, &strict);
+        }
     }
-    let strict = wide::strictly(|| scrub_text_slow_once(text, hide));
-    only_more(&usual, &strict)
+    out
 }
 
 /// One reading of [`scrub_text_slow_with`].
@@ -2999,37 +3004,59 @@ mod wide {
     }
 
     thread_local! {
-        /// Whether the reading under way is the strict one ([`strictly`]).
-        static STRICT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+        /// The level of the strict reading under way ([`strictly`]); 0 for
+        /// the usual reading.
+        static STRICT: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
     }
 
+    /// Whether the strict reading is under way, at any level.
     fn strict() -> bool {
-        STRICT.with(|s| s.get())
+        STRICT.with(|s| s.get()) >= 1
     }
 
-    /// Whether the strict reading ([`strictly`]) can hide anything the
-    /// usual one doesn't in `text`: each of its rules needs an escape (`%` or
-    /// `\`), a `Bearer`, or a URL after another `://` (a span that a name may
-    /// end).
-    pub(super) fn needs_strict(text: &str) -> bool {
+    /// Whether the strict reading's second level is under way.
+    fn stricter() -> bool {
+        STRICT.with(|s| s.get()) >= 2
+    }
+
+    /// Whether the strict reading's `level` ([`strictly`]) can hide anything
+    /// the usual one doesn't in `text`. Each rule of the first needs an
+    /// escape (`%` or `\`), a `Bearer`, or a URL after another `://` (a span
+    /// that a name may end); each rule the second adds needs a control
+    /// sequence, a character reference, or a `Bearer`.
+    pub(super) fn needs_strict(text: &str, level: u8) -> bool {
         let b = text.as_bytes();
-        b.contains(&b'%')
-            || b.contains(&b'\\')
-            || find_ci_bytes(b, b"bearer").is_some()
-            || text.match_indices("://").nth(1).is_some()
+        match level {
+            1 => {
+                b.contains(&b'%')
+                    || b.contains(&b'\\')
+                    || find_ci_bytes(b, b"bearer").is_some()
+                    || text.match_indices("://").nth(1).is_some()
+            }
+            _ => {
+                b.contains(&0x1b)
+                    || find_ci_bytes(b, b"bearer").is_some()
+                    || strictly(2, || {
+                        b.iter()
+                            .enumerate()
+                            .any(|(k, &c)| c == b'&' && escape_at(b, k).0 > 0)
+                    })
+            }
+        }
     }
 
-    /// `f` run as the strict reading: the credential and URL rules that
-    /// check [`strict`] read more widely. Its output is merged into the usual
-    /// reading's, so it only hides more.
-    pub(super) fn strictly<R>(f: impl FnOnce() -> R) -> R {
-        struct Reset(bool);
+    /// `f` run as the strict reading at `level`: the credential and URL
+    /// rules that check [`strict`] (and at level 2 [`stricter`]) read more
+    /// widely. Its output is merged into the usual reading's, so it only
+    /// hides more.
+    pub(super) fn strictly<R>(level: u8, f: impl FnOnce() -> R) -> R {
+        struct Reset(u8);
         impl Drop for Reset {
             fn drop(&mut self) {
                 STRICT.with(|s| s.set(self.0));
             }
         }
-        let _reset = Reset(STRICT.with(|s| s.replace(true)));
+        let _reset = Reset(STRICT.with(|s| s.replace(level)));
         f()
     }
 
@@ -3044,6 +3071,15 @@ mod wide {
         // Where the run of a name's characters before `k` starts.
         let mut run = 0;
         while k < b.len() {
+            // At level 2, a control sequence is never content: it goes
+            // wherever it is.
+            let csi = if stricter() { csi_len(b, k) } else { 0 };
+            if csi > 0 {
+                out[k..k + csi].fill(b' ');
+                any = true;
+                k += csi;
+                continue;
+            }
             let (len, byte) = escape_at(b, k);
             if len == 0 {
                 if !name_char(b[k]) {
@@ -3069,10 +3105,52 @@ mod wide {
         any.then(|| String::from_utf8(out).expect("ASCII replaced by ASCII"))
     }
 
+    /// Named HTML character references the escapes read (case matters, as in
+    /// HTML): whitespace, which stands for a non-ASCII byte unless it's
+    /// ASCII, and the characters escapes and quotes are made of.
+    const NAMED_REFERENCES: &[(&[u8], u8)] = &[
+        (b"Tab;", b'\t'),
+        (b"NewLine;", b'\n'),
+        (b"nbsp;", 0xa0),
+        (b"ensp;", 0xa0),
+        (b"emsp;", 0xa0),
+        (b"thinsp;", 0xa0),
+        (b"hairsp;", 0xa0),
+        (b"numsp;", 0xa0),
+        (b"puncsp;", 0xa0),
+        (b"MediumSpace;", 0xa0),
+        (b"ZeroWidthSpace;", 0xa0),
+        (b"NoBreak;", 0xa0),
+        (b"bsol;", b'\\'),
+        (b"percnt;", b'%'),
+        (b"amp;", b'&'),
+        (b"quot;", b'"'),
+    ];
+
+    /// The length of the ANSI control sequence (CSI: ESC, `[`, parameters,
+    /// intermediates, a final byte) at `k` in `b`, or 0.
+    fn csi_len(b: &[u8], k: usize) -> usize {
+        if b.get(k) != Some(&0x1b) || b.get(k + 1) != Some(&b'[') {
+            return 0;
+        }
+        let mut j = k + 2;
+        while b.get(j).is_some_and(|c| (0x30..=0x3f).contains(c)) {
+            j += 1;
+        }
+        while b.get(j).is_some_and(|c| (0x20..=0x2f).contains(c)) {
+            j += 1;
+        }
+        match b.get(j) {
+            Some(c) if (0x40..=0x7e).contains(c) => j + 1 - k,
+            _ => 0,
+        }
+    }
+
     /// The escape at `k` in `b`, if one starts there: its length and the
-    /// byte it stands for; `(0, 0)` if none. A `%` or `\` starts one, and an
-    /// escape that stands for `%` or `\` goes on with what follows it, at any
-    /// depth, so an escape encoded over and over reads as the one it encodes.
+    /// byte it stands for; `(0, 0)` if none. A `%`, `\` or `&` starts one, and
+    /// an escape that stands for one of them goes on with what follows it, at
+    /// any depth, so an escape encoded over and over reads as the one it
+    /// encodes.
     fn escape_at(b: &[u8], k: usize) -> (usize, u8) {
         let hex = |at: usize, n: usize| {
             b.get(at..at + n)
@@ -3122,9 +3200,36 @@ mod wide {
             Some(&c) if c.is_ascii() => Some((at + 1, c)),
             _ => None,
         };
+        // What follows a `&`: an HTML character reference, numeric (its `;`
+        // optional, as browsers read it) or named.
+        let entity = |at: usize| match b.get(at) {
+            Some(b'#') => {
+                let (radix, from) = match b.get(at + 1) {
+                    Some(b'x' | b'X') => (16, at + 2),
+                    _ => (10, at + 1),
+                };
+                let digits = b.get(from..).unwrap_or(&[]);
+                let n = digits
+                    .iter()
+                    .take(7)
+                    .take_while(|c| match radix {
+                        16 => c.is_ascii_hexdigit(),
+                        _ => c.is_ascii_digit(),
+                    })
+                    .count();
+                let v = u32::from_str_radix(std::str::from_utf8(&digits[..n]).ok()?, radix).ok()?;
+                let end = from + n + usize::from(b.get(from + n) == Some(&b';'));
+                Some((end, if v < 0x80 { v as u8 } else { 0x80 }))
+            }
+            _ => NAMED_REFERENCES
+                .iter()
+                .find(|(name, _)| b.get(at..).is_some_and(|r| r.starts_with(name)))
+                .map(|&(name, v)| (at + name.len(), v)),
+        };
         let first = match b.get(k) {
             Some(b'%') => percent(k + 1),
             Some(b'\\') => backslash(k + 1),
+            Some(b'&') if stricter() => entity(k + 1),
             _ => None,
         };
         let Some((mut end, mut byte)) = first else {
@@ -3134,6 +3239,7 @@ mod wide {
             let next = match byte {
                 b'%' => percent(end),
                 b'\\' => backslash(end),
+                b'&' if stricter() => entity(end),
                 _ => None,
             };
             match next {
@@ -3144,12 +3250,17 @@ mod wide {
     }
 
     /// Where a run of separators from `from` in `text` ends: whitespace of
-    /// any kind, `+`, and escapes that stand for either or for a byte of a
-    /// non-ASCII character.
+    /// any kind, `+`, control sequences, and escapes that stand for either or
+    /// for a byte of a non-ASCII character.
     fn past_separators(text: &str, from: usize) -> usize {
         let b = text.as_bytes();
         let mut k = from;
         while k < b.len() {
+            let csi = if stricter() { csi_len(b, k) } else { 0 };
+            if csi > 0 {
+                k += csi;
+                continue;
+            }
             let (len, byte) = escape_at(b, k);
             if len > 0
                 && (byte.is_ascii_whitespace() || matches!(byte, b'+' | 0x0b) || byte >= 0x80)
@@ -3163,6 +3274,16 @@ mod wide {
             }
         }
         k
+    }
+
+    /// `at`, or the end of `text` if it's past it, moved back to the start
+    /// of the character it falls in.
+    fn char_floor(text: &str, at: usize) -> usize {
+        let mut at = at.min(text.len());
+        while !text.is_char_boundary(at) {
+            at -= 1;
+        }
+        at
     }
 
     /// One reading of [`secret_cuts`].
@@ -3236,14 +3357,55 @@ mod wide {
                 let end = match last_start <= start && start <= last_end {
                     true => last_end,
                     false => {
-                        let mut end = token_end(start);
+                        // In the strict reading, a quoted token, its quote raw
+                        // or escaped, runs to the same quote or the next space.
+                        let quote = match stricter() {
+                            true => match b.get(start).copied().unwrap_or(0) {
+                                0 if start >= b.len() => None,
+                                q @ (b'"' | b'\'') => Some((1, q)),
+                                _ => Some(escape_at(b, start))
+                                    .filter(|&(n, q)| n > 0 && matches!(q, b'"' | b'\'')),
+                            },
+                            false => None,
+                        };
+                        let mut end = match quote {
+                            Some((n, q)) => {
+                                let mut k = start + n;
+                                while k < b.len() && !b[k].is_ascii_whitespace() && b[k] != q {
+                                    // A bracketed group inside it, as below.
+                                    if b[k] == b'[' {
+                                        let bound = char_floor(text, k + 65);
+                                        k = (k + 1..bound)
+                                            .find(|&j| matches!(b[j], b']' | b'\n' | b'\r'))
+                                            .map_or(bound, |j| j + usize::from(b[j] == b']'));
+                                        continue;
+                                    }
+                                    match escape_at(b, k) {
+                                        (0, _) => k += 1,
+                                        (_, v) if v == q => break,
+                                        (n, _) => k += n,
+                                    }
+                                }
+                                k
+                            }
+                            None => token_end(start),
+                        };
                         // In the strict reading, a bracketed group doesn't end
-                        // it: it runs to the group's `]`, or to the next space
-                        // with none.
+                        // it: it runs to the group's `]`, or with none to the
+                        // next space; at level 2, spaces and all, within 64
+                        // bytes and the line, and with none to that bound.
                         while strict() && b.get(end) == Some(&b'[') {
-                            let close = (end + 1..b.len())
-                                .find(|&j| b[j] == b']' || b[j].is_ascii_whitespace())
-                                .unwrap_or(b.len());
+                            let close = match stricter() {
+                                true => {
+                                    let bound = char_floor(text, end + 65);
+                                    (end + 1..bound)
+                                        .find(|&j| matches!(b[j], b']' | b'\n' | b'\r'))
+                                        .unwrap_or(bound)
+                                }
+                                false => (end + 1..b.len())
+                                    .find(|&j| b[j] == b']' || b[j].is_ascii_whitespace())
+                                    .unwrap_or(b.len()),
+                            };
                             if b.get(close) != Some(&b']') {
                                 end = close;
                                 break;
@@ -3813,6 +3975,12 @@ mod tests {
             "Bearer %20%20%20%20%20%20%20%20 + + + +\u{a0}\u{a0}[",
             "Bearer+a+",
             "Bearer+[a+",
+            "&#32;",
+            "\u{1b}[0m",
+            "Bearer \"a",
+            "Bearer x[ ",
+            "&amp;",
+            "Bearer&quot;a",
         ] {
             assert_linear(unit, 16 << 10, 32);
         }
@@ -5110,6 +5278,40 @@ pass:"S3CRET"#,
             proptest::prop_assert!(zq_words(&s).is_empty(), "{:?} -> {:?}", line, s);
         }
 
+        /// A `Bearer` token shows nothing, whatever references, control
+        /// sequences or quotes stand around it.
+        #[test]
+        fn a_bearer_token_shows_through_no_decoration(
+            seps in proptest::collection::vec(proptest::sample::select(vec![
+                " ", "&#32;", "&#x20;", "&#160;", "&#32", "&nbsp;", "&Tab;", "&emsp;", "&ZeroWidthSpace;",
+                "&NoBreak;", "&amp;#32;", "\u{1b}[0m", "\u{1b}[1;31m", "%20",
+            ]), 1..4),
+            quote in proptest::sample::select(vec!["", "\"", "'", "&quot;", "&#34;"]),
+            token in proptest::sample::select(vec!["ZqTok9", "a.ZqTok9-x", "http://[ ::1 ]/ZqP9", "//[::1 ]:80/ZqP9"]),
+        ) {
+            let line = format!("x Bearer{}{quote}{token}{quote} ok", seps.concat());
+            let s = scrub_text(&line);
+            proptest::prop_assert!(zq_words(&s).is_empty(), "{:?} -> {:?}", line, s);
+        }
+
+        /// A credential's name between control sequences is read as the name,
+        /// its value hidden as it would be alone.
+        #[test]
+        fn a_name_between_control_sequences_hides_its_value(
+            before in proptest::sample::select(vec!["", "x ", "\u{1b}[0m", "\u{1b}[1;31m", "\u{1b}[38;5;208m"]),
+            after in proptest::sample::select(vec!["", "\u{1b}[0m", "\u{1b}[22m", "\u{1b}[39;49m"]),
+            name in proptest::sample::select([CREDENTIAL_NAMES, CREDENTIAL_PARTS].concat()),
+            sep in proptest::sample::select(vec![": ", "=", "=\"", " "]),
+        ) {
+            let line = format!("{before}{name}{after}{sep}ZqSecret9 ok");
+            let s = scrub_text(&line);
+            let alone = scrub_text(&format!("{name}{sep}ZqSecret9 ok"));
+            proptest::prop_assert!(
+                zq_words(&s).is_subset(&zq_words(&alone)),
+                "{:?} -> {:?} (alone {:?})", line, s, alone
+            );
+        }
+
         /// A credential's name right after percent escapes is read as the
         /// name, its value hidden as it would be alone.
         #[test]
@@ -5118,6 +5320,7 @@ pass:"S3CRET"#,
                 "x=", "%3D", "%26", "%2F", "%20", "%3A", "%3F", "%0A", "%2526", "\\u0026",
                 "\\u003d", "%u0026", "\\U002F", "%252526", "%25252526", "%5Cu0026", "\\x26", "\\046",
                 "%2525252526", "\\\\u0026", "%5C%5Cu0026", "%5Cx26", "\\n", "\\t", "\\/", "\\46",
+                "&#38;", "&#x26;", "&amp;", "&#92;n", "&bsol;t", "&percnt;26", "&amp;#38;", "&#38",
             ]), 1..4),
             name in proptest::sample::select(
                 [CREDENTIAL_NAMES, CREDENTIAL_PARTS, &["bearer", "Bearer"]].concat(),
@@ -5143,7 +5346,8 @@ pass:"S3CRET"#,
             parts in proptest::collection::vec(proptest::sample::select(vec![
                 "://", "a://", "h/", "?", "&", "#", "=", ":", "\"", " ", "\n", "\u{3000}", "%3D", "%26",
                 "%25", "%5C", "\\", "u0026", "x26", "magnet:?", "magnet%3A", "[::1]", "%20", "+",
-                "Bearer", "token", "sid", "user", "key", "Zq0", "ZqA9",
+                "Bearer", "token", "sid", "user", "key", "Zq0", "ZqA9", "&#32;", "&nbsp;", "&quot;",
+                "&amp;", "&#92;", "&#", ";", "\u{1b}[0m", "\u{1b}[", "'", "[ ", " ]",
             ]), 0..30),
         ) {
             let text = parts.concat();
@@ -5156,6 +5360,15 @@ pass:"S3CRET"#,
             let merged = scrub_text_slow(&text);
             let usual = scrub_text_slow_once(&text, hide_hidden_schemes);
             proptest::prop_assert!(words(&merged).is_subset(&words(&usual)), "{:?}: {:?} vs {:?}", text, merged, usual);
+            // Nor more than the first level's merge alone.
+            let first = match wide::needs_strict(&text, 1) {
+                true => only_more(
+                    &usual,
+                    &wide::strictly(1, || scrub_text_slow_once(&text, hide_hidden_schemes)),
+                ),
+                false => usual,
+            };
+            proptest::prop_assert!(words(&merged).is_subset(&words(&first)), "{:?}: {:?} vs {:?}", text, merged, first);
         }
 
         /// The pass that hides the rest of a URL whose start is hidden only
