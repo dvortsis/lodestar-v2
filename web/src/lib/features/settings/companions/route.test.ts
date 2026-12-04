@@ -27,6 +27,7 @@ const row = (o: Record<string, unknown>) => ({
 	refusal: null,
 	runs: 'lodestar',
 	egress: { from: 'saved', setting: { route: 'direct' } },
+	interface: null as string | null,
 	templates: [],
 	...o
 });
@@ -233,6 +234,28 @@ describe('saving a route', () => {
 		await confirm();
 		await until(() => expect(puts).toHaveLength(1));
 		expect(puts[0]!.body).toEqual({ egress: { route: 'direct' }, password: 'pw' });
+	});
+	it('says a direct route follows the VPN interface when the row does, with no outside-VPN warning', async () => {
+		companions[0] = row({ interface: 'follows' });
+		await open();
+		const form = await editor();
+		expect(form.querySelector('[data-route]')?.textContent).toContain(
+			'your VPN interface, which it follows'
+		);
+		expect(form.textContent).not.toContain('outside any VPN');
+		expect(kind(form).value).toBe('direct');
+		expect(form.querySelector('[data-direct-follows]')).toBeTruthy();
+		expect(form.querySelector('[data-direct-warning]')).toBeNull();
+	});
+	it("says a direct route isn't started when the row can't follow the VPN interface", async () => {
+		companions[0] = row({ interface: 'cant_follow' });
+		await open();
+		const form = await editor();
+		expect(form.querySelector('[data-route]')?.textContent).toContain("isn't started");
+		expect(form.textContent).not.toContain('outside any VPN');
+		expect(form.querySelector('[data-direct-warning]')?.textContent).toContain(
+			"can't follow the interface"
+		);
 	});
 	it('always has the proxy look up names: a companion has no other choice', async () => {
 		companions[0] = row({
