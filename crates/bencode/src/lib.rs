@@ -24,8 +24,8 @@ mod encode;
 mod value;
 
 pub use decode::{
-    DecodeError, DecodeOptions, ErrorKind, Limits, decode, decode_prefix, decode_strict,
-    decode_with,
+    DecodeError, DecodeOptions, ErrorKind, Limits, decode, decode_prefix, decode_sized,
+    decode_strict, decode_with,
 };
 pub use encode::{DictEncoder, Encode, Encoder, ListEncoder, to_vec};
 pub use value::{Dict, List, OwnedValue, Value};

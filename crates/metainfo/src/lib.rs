@@ -23,7 +23,8 @@ pub use display::{format_char, hidden_char};
 pub use error::{Error, Warning};
 pub use hash::{InfoHash, InfoHashV2, ParseHashError};
 pub use info::{
-    File, FileAttrs, FileHashes, Info, Limits, MetaVersion, ParseOptions, info_without_pieces,
+    DECODED_PER_BYTE, DECODED_SLACK, File, FileAttrs, FileHashes, Info, Limits, MAX_DECODED,
+    MetaVersion, ParseOptions, info_without_pieces,
 };
 pub use text::{Text, TextEncoding};
 pub use torrent::TorrentFile;

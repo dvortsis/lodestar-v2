@@ -1,4 +1,4 @@
-use lodestar_bencode::{self as bencode, DecodeOptions, Dict, Value};
+use lodestar_bencode::{self as bencode, Dict, Value};
 
 use crate::error::Error;
 use crate::info::{Info, Limits, ParseOptions};
@@ -36,10 +36,13 @@ impl TorrentFile {
                 limit: limits.max_torrent_bytes,
             });
         }
-        let value = bencode::decode_with(
-            bytes,
-            &DecodeOptions::lenient().with_limits(limits.bencode()),
-        )?;
+        if bytes.first() != Some(&b'd') {
+            return Err(Error::WrongType {
+                field: "torrent",
+                expected: "dictionary",
+            });
+        }
+        let value = bencode::decode_with(bytes, &limits.decode_options(bytes.len()))?;
         let top = value.as_dict().ok_or(Error::WrongType {
             field: "torrent",
             expected: "dictionary",
@@ -62,10 +65,13 @@ impl TorrentFile {
                 limit: limits.max_torrent_bytes,
             });
         }
-        let value = bencode::decode_with(
-            bytes,
-            &DecodeOptions::lenient().with_limits(limits.bencode()),
-        )?;
+        if bytes.first() != Some(&b'd') {
+            return Err(Error::WrongType {
+                field: "torrent",
+                expected: "dictionary",
+            });
+        }
+        let value = bencode::decode_with(bytes, &limits.decode_options(bytes.len()))?;
         let top = value.as_dict().ok_or(Error::WrongType {
             field: "torrent",
             expected: "dictionary",
@@ -83,13 +89,6 @@ impl TorrentFile {
             .get(b"encoding")
             .and_then(Value::as_bytes)
             .and_then(TextEncoding::for_label);
-        let info = Info::parse_with(
-            info_raw,
-            &ParseOptions {
-                limits: *limits,
-                encoding_hint: hint,
-            },
-        )?;
 
         let text = |v: &Value<'_>| v.as_bytes().map(|b| decode_text(b, hint));
         let mut announce: Vec<Vec<String>> = top
@@ -116,12 +115,25 @@ impl TorrentFile {
             None => Vec::new(),
         };
 
+        let creation_date = top.get(b"creation date").and_then(Value::as_int);
+        let created_by = utf8_or(top, "created by", hint);
+        let comment = utf8_or(top, "comment", hint);
+        // The info dict is decoded again on its own: the whole file's tree
+        // goes first, so the two are never held at once.
+        drop(value);
+        let info = Info::parse_with(
+            info_raw,
+            &ParseOptions {
+                limits: *limits,
+                encoding_hint: hint,
+            },
+        )?;
         Ok(TorrentFile {
             info,
             announce,
-            creation_date: top.get(b"creation date").and_then(Value::as_int),
-            created_by: utf8_or(top, "created by", hint),
-            comment: utf8_or(top, "comment", hint),
+            creation_date,
+            created_by,
+            comment,
             url_list,
         })
     }

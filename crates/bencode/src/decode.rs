@@ -151,6 +151,29 @@ pub fn decode_with<'a>(input: &'a [u8], opts: &DecodeOptions) -> Result<Value<'a
     Ok(value)
 }
 
+/// [`decode_with`], with the slot memory the value took, as
+/// [`DecodeOptions::max_bytes`] counts it.
+pub fn decode_sized<'a>(
+    input: &'a [u8],
+    opts: &DecodeOptions,
+) -> Result<(Value<'a>, usize), DecodeError> {
+    let mut parser = Parser {
+        input,
+        pos: 0,
+        opts: *opts,
+        items: 0,
+        bytes: 0,
+    };
+    let value = parser.parse()?;
+    if parser.pos != input.len() {
+        return Err(DecodeError {
+            kind: ErrorKind::TrailingData,
+            offset: parser.pos,
+        });
+    }
+    Ok((value, parser.bytes))
+}
+
 /// Decodes one value from the start of `input` and returns it with the
 /// number of bytes consumed. Used where a bencoded header is followed by a
 /// raw payload (BEP 9 `ut_metadata` data messages).

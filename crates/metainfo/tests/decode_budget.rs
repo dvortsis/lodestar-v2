@@ -1,9 +1,9 @@
-//! What a legitimate info dict's decode takes in slot memory, against its
-//! encoded size: the budget the parser gives the decoder
-//! (`Limits::decode_budget`) must hold every shape metainfo accepts. Each
-//! shape is generated, at sizes up to the default limits.
+//! A parse's decode has a slot-memory budget: a multiple of its input with
+//! a fixed ceiling. Legitimate shapes fit the multiple, and the ceiling
+//! holds at both edges. Every shape is generated.
 
-use lodestar_bencode::{DecodeOptions, OwnedValue, decode_with, to_vec};
+use lodestar_bencode::{DecodeOptions, ErrorKind, OwnedValue, to_vec};
+use lodestar_metainfo::{DECODED_PER_BYTE, Error, Info, MAX_DECODED};
 
 fn d(entries: Vec<(Vec<u8>, OwnedValue)>) -> OwnedValue {
     OwnedValue::Dict(entries.into_iter().collect())
@@ -17,26 +17,25 @@ fn k(s: &str) -> Vec<u8> {
     s.as_bytes().to_vec()
 }
 
-/// The least budget `raw` decodes within.
+/// The slot memory `raw` decodes into.
 fn needed(raw: &[u8]) -> usize {
-    let ok = |max| decode_with(raw, &DecodeOptions::lenient().with_max_bytes(max)).is_ok();
-    let (mut lo, mut hi) = (0usize, 1usize);
-    while !ok(hi) {
-        hi *= 2;
-    }
-    while lo + 1 < hi {
-        let mid = lo + (hi - lo) / 2;
-        if ok(mid) { hi = mid } else { lo = mid }
-    }
-    hi
+    let limits = lodestar_bencode::Limits {
+        max_depth: 72,
+        max_items: lodestar_metainfo::Limits::DEFAULT.max_items,
+    };
+    lodestar_bencode::decode_sized(raw, &DecodeOptions::lenient().with_limits(limits))
+        .expect("decodes")
+        .1
 }
 
-/// A v1 multi-file dict: `n` files of `segs` path segments of `seg` bytes.
-pub fn v1(n: usize, segs: usize, seg: usize) -> Vec<u8> {
+/// A v1 multi-file dict: `n` files of `segs` path segments, the first
+/// unique and the rest of `seg` bytes.
+fn v1(n: usize, segs: usize, seg: usize) -> Vec<u8> {
     let files = (0..n)
         .map(|i| {
-            let path = (0..segs)
-                .map(|j| b(format!("{:0w$}", i * segs + j, w = seg)))
+            // A unique first segment, then `seg`-byte ones.
+            let path = std::iter::once(b(format!("{i}")))
+                .chain((1..segs).map(|_| b(vec![b'a'; seg])))
                 .collect();
             d(vec![
                 (k("length"), OwnedValue::Int(1)),
@@ -53,7 +52,7 @@ pub fn v1(n: usize, segs: usize, seg: usize) -> Vec<u8> {
 }
 
 /// A v2 file tree: `n` files of one segment of `seg` bytes.
-pub fn v2(n: usize, seg: usize) -> Vec<u8> {
+fn v2(n: usize, seg: usize) -> Vec<u8> {
     let tree = (0..n)
         .map(|i| {
             (
@@ -73,24 +72,61 @@ pub fn v2(n: usize, seg: usize) -> Vec<u8> {
     ]))
 }
 
+/// Every legitimate shape decodes in fewer slot bytes than the budget
+/// gives per byte of input.
+#[test]
+fn legitimate_shapes_fit_the_per_byte_budget() {
+    for (what, raw) in [
+        ("many one-segment files", v1(20_000, 1, 6)),
+        ("many two-segment files", v1(20_000, 2, 8)),
+        ("many one-byte segments", v1(10_000, 10, 1)),
+        ("paths of 33 one-byte segments", v1(3_000, 33, 1)),
+        ("paths of 64 one-byte segments", v1(2_000, 64, 1)),
+        ("a v2 file tree", v2(20_000, 6)),
+        ("longer names", v1(5_000, 3, 20)),
+    ] {
+        let n = needed(&raw);
+        assert!(
+            n <= raw.len() * DECODED_PER_BYTE,
+            "{what}: {n} slot bytes for {} input bytes",
+            raw.len()
+        );
+        Info::parse(&raw).unwrap_or_else(|e| panic!("{what}: {e}"));
+    }
+}
+
+/// The ceiling: an info dict whose decode takes just under it parses, and
+/// one just over it is refused as too large, whatever its input size.
+#[test]
+fn the_fixed_ceiling_holds_at_both_edges() {
+    // One-byte segments: about 980 slot bytes a file.
+    let files = |n| v1(n, 10, 1);
+    let (mut under, mut over) = (1usize, 200_000usize);
+    while under + 1 < over {
+        let mid = (under + over) / 2;
+        if needed(&files(mid)) <= MAX_DECODED {
+            under = mid
+        } else {
+            over = mid
+        }
+    }
+    let (fits, past) = (files(under), files(over));
+    assert!(needed(&fits) <= MAX_DECODED && needed(&past) > MAX_DECODED);
+    Info::parse(&fits).expect("just under the ceiling parses");
+    match Info::parse(&past) {
+        Err(Error::Bencode(e)) => assert_eq!(e.kind, ErrorKind::MemoryLimit),
+        other => panic!("just over the ceiling: {other:?}"),
+    }
+}
+
 #[test]
 #[ignore]
 fn measure() {
-    for (what, raw) in [
-        ("v1 200k files, 1 seg of 6", v1(200_000, 1, 6)),
-        ("v1 200k files, 2 segs of 8", v1(200_000, 2, 8)),
-        ("v1 200k files, 10 segs of 1", v1(200_000, 10, 1)),
-        ("v1 50k files, 40 segs of 1", v1(50_000, 40, 1)),
-        ("v2 200k files, 6 bytes", v2(200_000, 6)),
-        ("v1 20k files, 3 segs of 20", v1(20_000, 3, 20)),
-    ] {
-        let n = needed(&raw);
+    for segs in [1, 2, 3, 5, 9, 17, 33, 40, 63, 64] {
+        let raw = v1(3_000, segs, 1);
         println!(
-            "{what}: {} bytes, needs {} ({:.1} MiB), ratio {:.2}",
-            raw.len(),
-            n,
-            n as f64 / (1 << 20) as f64,
-            n as f64 / raw.len() as f64
+            "{segs} segs: ratio {:.1}",
+            needed(&raw) as f64 / raw.len() as f64
         );
     }
 }

@@ -35,6 +35,17 @@ pub struct Limits {
     pub max_extra_bytes: usize,
 }
 
+/// Slot memory a decode may take per byte of input. Every info dict within
+/// the default limits decodes in under 9.5 times its size (generated shapes
+/// in `tests/decode_budget.rs`); a value can't take more than this however
+/// it's shaped.
+pub const DECODED_PER_BYTE: usize = 10;
+/// Slot memory every decode may take whatever its size.
+pub const DECODED_SLACK: usize = 64 << 10;
+/// The most slot memory one decode may take, whatever its size: a file
+/// list past it is refused as too large to read.
+pub const MAX_DECODED: usize = 64 << 20;
+
 impl Limits {
     pub const DEFAULT: Limits = Limits {
         max_info_bytes: 16 << 20,
@@ -50,6 +61,19 @@ impl Limits {
         max_total_path_bytes: 32 << 20,
         max_extra_bytes: 64 << 10,
     };
+
+    /// The decoder's options for `len` bytes of input: these limits, and
+    /// slot memory of at most [`DECODED_PER_BYTE`] times the input (plus
+    /// [`DECODED_SLACK`]), never more than [`MAX_DECODED`].
+    pub(crate) fn decode_options(&self, len: usize) -> DecodeOptions {
+        DecodeOptions::lenient()
+            .with_limits(self.bencode())
+            .with_max_bytes(
+                len.saturating_mul(DECODED_PER_BYTE)
+                    .saturating_add(DECODED_SLACK)
+                    .min(MAX_DECODED),
+            )
+    }
 
     pub(crate) fn bencode(&self) -> bencode::Limits {
         // A v2 file tree nests one dictionary per path segment plus a few
@@ -298,8 +322,11 @@ impl Info {
                 limit: limits.max_info_bytes,
             });
         }
-        let value =
-            bencode::decode_with(raw, &DecodeOptions::lenient().with_limits(limits.bencode()))?;
+        // Anything but a dictionary is refused before it's decoded.
+        if raw.first() != Some(&b'd') {
+            return Err(wrong_type("info", "dictionary"));
+        }
+        let value = bencode::decode_with(raw, &limits.decode_options(raw.len()))?;
         let dict = value.as_dict().ok_or(wrong_type("info", "dictionary"))?;
         let mut warnings = Warnings::default();
 
@@ -655,10 +682,10 @@ fn map_paths(
 /// The info dictionary re-encoded without `pieces`, for the optional raw
 /// archive (architecture §3: `pieces` is never stored).
 pub fn info_without_pieces(raw: &[u8]) -> Result<Vec<u8>, Error> {
-    let value = bencode::decode_with(
-        raw,
-        &DecodeOptions::lenient().with_limits(Limits::DEFAULT.bencode()),
-    )?;
+    if raw.first() != Some(&b'd') {
+        return Err(wrong_type("info", "dictionary"));
+    }
+    let value = bencode::decode_with(raw, &Limits::DEFAULT.decode_options(raw.len()))?;
     let dict = value.as_dict().ok_or(wrong_type("info", "dictionary"))?;
     Ok(encode_sorted(dict.iter().filter(|(k, _)| *k != b"pieces")))
 }
