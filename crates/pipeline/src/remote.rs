@@ -69,6 +69,7 @@ use lodestar_sources::{Discovery, Found, Loss};
 use lodestar_store::{Preparer, QueuedKey, SourceId, flags};
 use tokio::sync::mpsc;
 
+use crate::parse::Parses;
 use crate::reverify::{Offers, Refetch, Reverifier, ReverifyStats, Sampler, Verdicts};
 use crate::rollups::{Admit, Rollups, metric};
 use crate::wire::filter_snapshot::WireKeys;
@@ -378,7 +379,7 @@ pub struct RemoteIntake {
     pub stats: Arc<RemoteStats>,
     /// The coordinator's own fetcher for re-verification (WK-13b), once
     /// the pipeline sets it.
-    refetch: OnceLock<Arc<dyn Refetch>>,
+    refetch: OnceLock<(Arc<dyn Refetch>, Parses)>,
     /// Where picked results go for their check, while a cluster server
     /// runs re-verification ([`RemoteIntake::start_reverify`]).
     reverify: RwLock<Option<Arc<Offers>>>,
@@ -467,11 +468,11 @@ impl RemoteIntake {
         }
     }
 
-    /// The coordinator's own fetcher for re-verification. Set once, by the
-    /// pipeline; unset, [`start_reverify`](Self::start_reverify) starts
-    /// nothing.
-    pub fn set_refetch(&self, refetch: Arc<dyn Refetch>) {
-        let _ = self.refetch.set(refetch);
+    /// The coordinator's own fetcher for re-verification, and the node's
+    /// parse pool it parses within. Set once, by the pipeline; unset,
+    /// [`start_reverify`](Self::start_reverify) starts nothing.
+    pub fn set_refetch(&self, refetch: Arc<dyn Refetch>, parses: Parses) {
+        let _ = self.refetch.set((refetch, parses));
     }
 
     /// Whether results are being offered for re-verification.
@@ -495,7 +496,7 @@ impl RemoteIntake {
         verdicts: Arc<dyn Verdicts>,
         settle: std::time::Duration,
     ) -> bool {
-        let Some(refetch) = self.refetch.get().cloned() else {
+        let Some((refetch, parses)) = self.refetch.get().cloned() else {
             return false;
         };
         // No floor to ask, no checks: a key is never fetched unchecked.
@@ -510,6 +511,7 @@ impl RemoteIntake {
         let sampler = Arc::new(sampler);
         let (offers, rx) = Offers::channel(sampler.clone(), self.reverify_stats.clone());
         let task = Reverifier {
+            parses,
             sampler,
             refetch,
             verdicts,

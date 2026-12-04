@@ -116,6 +116,7 @@ fn error_kind(e: &Error) -> &'static str {
         Error::Timeout => "timeout",
         Error::Resolve => "resolve",
         Error::Denied => "denied",
+        Error::NotPublic => "not_public",
         Error::Io(_) => "io",
         Error::Refused(_) => "refused",
         Error::Status(_) => "http_status",
@@ -316,6 +317,14 @@ impl ClientTask {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Each refusal before anything is sent logs as its own kind.
+    #[test]
+    fn refused_targets_log_their_own_kind() {
+        assert_eq!(error_kind(&Error::NotPublic), "not_public");
+        assert_eq!(error_kind(&Error::Denied), "denied");
+        assert_eq!(error_kind(&Error::Resolve), "resolve");
+    }
 
     /// A UDP tracker task with `guard`, aimed at a port nothing answers.
     fn task(guard: Arc<lodestar_network_policy::iface::Guard>) -> ClientTask {

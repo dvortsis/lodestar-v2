@@ -510,6 +510,7 @@ impl Watcher {
             let cause = match outcome {
                 Outcome::Accepted { .. } => None,
                 Outcome::Malformed => Some(Cause::Malformed),
+                Outcome::TooLarge => Some(Cause::TooLarge),
                 Outcome::Refused => Some(Cause::Refused),
                 Outcome::Held => Some(Cause::Held),
                 Outcome::Failed => Some(Cause::Failed),

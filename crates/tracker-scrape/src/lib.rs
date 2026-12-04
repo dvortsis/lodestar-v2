@@ -70,6 +70,66 @@ pub(crate) fn denied(deny: Option<&Deny>, ip: IpAddr) -> bool {
     deny.is_some_and(|d| d.denies(ip))
 }
 
+/// Suffixes public DNS never answers for: names under them are on the
+/// user's own network.
+const LAN_SUFFIXES: [&str; 5] = [".lan", ".local", ".home.arpa", ".internal", ".localdomain"];
+
+/// Whether `host` names a machine on the user's own network: a single
+/// label, or a name under a suffix public DNS doesn't serve. An address is
+/// never a name.
+pub(crate) fn lan_name(host: &str) -> bool {
+    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    if host.is_empty() || host.trim_matches(['[', ']']).parse::<IpAddr>().is_ok() {
+        return false;
+    }
+    !host.contains('.') || LAN_SUFFIXES.iter().any(|s| host.ends_with(s))
+}
+
+/// Whether `ip` is a public address (any special range refused).
+pub(crate) fn public(ip: IpAddr) -> bool {
+    lodestar_network_policy::allows(std::net::SocketAddr::new(ip, 1), false)
+}
+
+/// Whether `ip` is on a private network: RFC 1918, or IPv6 unique-local
+/// (`fc00::/7`). Loopback, link-local, unspecified and every other special
+/// range are not.
+pub(crate) fn private_network(ip: IpAddr) -> bool {
+    match lodestar_network_policy::normalize(std::net::SocketAddr::new(ip, 1)).ip() {
+        IpAddr::V4(v4) => v4.is_private(),
+        IpAddr::V6(v6) => (v6.segments()[0] & 0xfe00) == 0xfc00,
+    }
+}
+
+/// The answers a tracker's name may be reached at, over UDP or HTTP: its
+/// public addresses, and for a name on the user's own network
+/// ([`lan_name`]) its private-network ones too, less blocklisted ones.
+/// Loopback, link-local and every other special range never are. None
+/// left from a non-empty answer is an error naming why.
+pub(crate) fn reachable(
+    host: &str,
+    all: Vec<std::net::SocketAddr>,
+    deny: Option<&Deny>,
+) -> Result<Vec<std::net::SocketAddr>> {
+    let lan = lan_name(host);
+    let open: Vec<std::net::SocketAddr> = all
+        .iter()
+        .copied()
+        .filter(|a| public(a.ip()) || lan && private_network(a.ip()))
+        .collect();
+    if open.is_empty() && !all.is_empty() {
+        return Err(Error::NotPublic);
+    }
+    let allowed: Vec<std::net::SocketAddr> = open
+        .iter()
+        .copied()
+        .filter(|a| !denied(deny, a.ip()))
+        .collect();
+    if allowed.is_empty() && !open.is_empty() {
+        return Err(Error::Denied);
+    }
+    Ok(allowed)
+}
+
 /// One hash's counts as a tracker reported them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Counts {

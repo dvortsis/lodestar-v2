@@ -421,6 +421,10 @@ const _: () = assert!(
     MAX_METADATA_MIB << 20
         <= lodestar_sources::pool::largest_dict(lodestar_sources::pool::MAX_HELD_BYTES)
 );
+// Whatever a node fetches is stored, and read again later under the
+// stored limits.
+const _: () =
+    assert!(MAX_METADATA_MIB << 20 <= lodestar_pipeline::parse::STORED_LIMITS.max_info_bytes);
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default, deny_unknown_fields)]

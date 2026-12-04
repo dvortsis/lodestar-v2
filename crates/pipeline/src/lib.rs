@@ -32,6 +32,7 @@ pub mod identify;
 pub mod local_torrent;
 pub mod log_events;
 pub mod marginal;
+pub mod parse;
 mod presend;
 pub mod remote;
 pub mod requires;
@@ -689,6 +690,8 @@ pub struct Pipeline {
     uploads: (local_torrent::Uploads, JoinHandle<()>),
     /// The registered always-adult sources ([`Pipeline::adult_sources`]).
     adult: source_adult::AdultSources,
+    /// The node's parse pool ([`Pipeline::parses`]).
+    parses: parse::Parses,
 }
 
 impl std::fmt::Debug for Pipeline {
@@ -849,6 +852,8 @@ impl Pipeline {
         }
         queue.retain(|q| !refused.contains(&q.info_hash));
         let preparer = store.preparer();
+        // One parse pool for every untrusted dict this node parses.
+        let parses = parse::Parses::main(config.fetch.max_metadata);
         // The torrent-cache plugin's source, while it runs (SRC-13b).
         let cache_source = config.torrent_cache.and_then(|plugin| {
             registered
@@ -1098,6 +1103,7 @@ impl Pipeline {
             }) as Arc<dyn reverify::Refetch>
         });
         let stages = WorkerStages {
+            parses: parses.clone(),
             worker: WorkerId::LOCAL,
             pool: pool_config,
             fetcher,
@@ -1136,7 +1142,7 @@ impl Pipeline {
         }));
         remote.wait_for_fill(&have);
         if let Some(r) = refetch {
-            remote.set_refetch(r);
+            remote.set_refetch(r, parses.clone());
         }
         let (pool, pool_task, prepare) = (stages.pool, stages.pool_task, stages.prepare);
 
@@ -1247,6 +1253,7 @@ impl Pipeline {
                 fetched,
                 cache_tx.clone(),
                 preparer,
+                parses.clone(),
                 config.filter.clone(),
                 config.sealer.clone(),
                 source,
@@ -1262,6 +1269,7 @@ impl Pipeline {
                 uploads,
                 cache_tx.clone(),
                 upload_preparer,
+                parses.clone(),
                 config.filter.clone(),
                 config.sealer.clone(),
                 upload_source,
@@ -1295,6 +1303,7 @@ impl Pipeline {
             rollups,
             filter: config.filter.clone(),
             sealer: config.sealer.clone(),
+            parses: parses.clone(),
             held: held.clone(),
             last_purge: 0,
             coordinator,
@@ -1368,6 +1377,7 @@ impl Pipeline {
             torrent_cache,
             uploads,
             adult,
+            parses,
         })
     }
 
@@ -1386,6 +1396,12 @@ impl Pipeline {
 
     pub fn monitor(&self) -> Monitor {
         self.monitor.clone()
+    }
+
+    /// How this node parses the dicts it fetches: its limits and its
+    /// parse pool, shared by every stage that parses one.
+    pub fn parses(&self) -> &parse::Parses {
+        &self.parses
     }
 
     /// The registered sources whose every find is classified adult

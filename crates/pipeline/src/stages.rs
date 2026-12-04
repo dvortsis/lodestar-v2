@@ -404,6 +404,8 @@ pub struct WorkerStages {
     /// The prepare stage's `blocked` and `invalid` counters.
     pub stats: Arc<WriterStats>,
     pub adult: AdultSources,
+    /// How fetched dicts are parsed: this node's limits and parse pool.
+    pub parses: crate::parse::Parses,
     pub queues: Queues,
 }
 
@@ -475,6 +477,7 @@ impl WorkerStages {
             stats: self.stats,
             gate: self.gate,
             adult: self.adult,
+            parses: self.parses,
             batch_max: q.batch_max.max(1),
             batch_wait: q.batch_wait,
         };

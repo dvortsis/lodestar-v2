@@ -32,6 +32,7 @@ fn outcome(o: local_torrent::Outcome) -> Outcome {
             private,
         },
         local_torrent::Outcome::Malformed => Outcome::Malformed,
+        local_torrent::Outcome::TooLarge => Outcome::TooLarge,
         local_torrent::Outcome::Refused => Outcome::Refused,
         local_torrent::Outcome::Held => Outcome::Held,
         // Judging it panicked (rv-753 N3): nothing stored. The route's
@@ -65,6 +66,7 @@ mod tests {
             outcome(local_torrent::Outcome::Malformed),
             Outcome::Malformed
         );
+        assert_eq!(outcome(local_torrent::Outcome::TooLarge), Outcome::TooLarge);
         assert_eq!(outcome(local_torrent::Outcome::Refused), Outcome::Refused);
         assert_eq!(outcome(local_torrent::Outcome::Held), Outcome::Held);
         assert_eq!(outcome(local_torrent::Outcome::Failed), Outcome::Malformed);

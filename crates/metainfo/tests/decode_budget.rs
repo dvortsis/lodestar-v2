@@ -3,7 +3,7 @@
 //! holds at both edges. Every shape is generated.
 
 use lodestar_bencode::{DecodeOptions, ErrorKind, OwnedValue, to_vec};
-use lodestar_metainfo::{DECODED_PER_BYTE, DECODED_SLACK, Error, Info, Limits};
+use lodestar_metainfo::{DECODED_PER_BYTE, DECODED_SLACK, Error, Info, Limits, ParseOptions};
 use proptest::prelude::*;
 
 fn d(entries: Vec<(Vec<u8>, OwnedValue)>) -> OwnedValue {
@@ -223,4 +223,38 @@ fn the_per_byte_term_refuses_under_the_ceiling() {
         other => panic!("{other:?}"),
     }
     assert!(Info::parse(&stream(&vec![vec![1; 33]; 3000])).is_ok());
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(48))]
+
+    /// An explicit cap decides exactly as well: a decode whose need fits it
+    /// parses, one that needs a byte more is refused, and the budget a
+    /// parse is given is the least of the per-byte term, the ceiling and
+    /// the cap.
+    #[test]
+    fn an_explicit_decode_cap_decides_exactly(
+        files in prop::collection::vec(
+            prop::collection::vec(1usize..8, 0..16),
+            1..2000,
+        ),
+        under in 0usize..2,
+    ) {
+        let raw = stream(&files);
+        let need = needed(&raw);
+        let cap = need - under;
+        let limits = Limits { max_decoded_bytes: cap, ..Limits::DEFAULT };
+        prop_assert_eq!(
+            limits.decode_budget(raw.len()),
+            Limits::DEFAULT.decode_budget(raw.len()).min(cap)
+        );
+        let opts = ParseOptions { limits, ..ParseOptions::default() };
+        match Info::parse_with(&raw, &opts) {
+            Ok(_) => prop_assert_eq!(under, 0),
+            Err(Error::Bencode(e)) if e.kind == ErrorKind::MemoryLimit => {
+                prop_assert_eq!(under, 1)
+            }
+            Err(e) => prop_assert!(false, "{e:?}"),
+        }
+    }
 }

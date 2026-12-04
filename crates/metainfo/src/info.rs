@@ -33,6 +33,10 @@ pub struct Limits {
     pub max_total_path_bytes: usize,
     /// Unknown info keys are kept as a bencode blob up to this size.
     pub max_extra_bytes: usize,
+    /// A cap on one decode's slot memory below [`Limits::decode_budget`]'s
+    /// own, for a caller with less room; `usize::MAX` sets none. A torrent
+    /// that needs more is refused as too large to read.
+    pub max_decoded_bytes: usize,
 }
 
 /// Slot memory a decode may take per byte of input: enough for every info
@@ -65,6 +69,7 @@ impl Limits {
         max_total_path_segments: 2_000_000,
         max_total_path_bytes: 32 << 20,
         max_extra_bytes: 64 << 10,
+        max_decoded_bytes: usize::MAX,
     };
 
     /// The most slot memory one decode may take, whatever its input: room
@@ -96,17 +101,22 @@ impl Limits {
             .saturating_mul(MIB)
     }
 
+    /// The slot memory a decode of `len` bytes of input may take: at most
+    /// [`DECODED_PER_BYTE`] times the input (plus [`DECODED_SLACK`]), never
+    /// more than [`Limits::decode_ceiling`] or [`Limits::max_decoded_bytes`].
+    pub fn decode_budget(&self, len: usize) -> usize {
+        len.saturating_mul(DECODED_PER_BYTE)
+            .saturating_add(DECODED_SLACK)
+            .min(self.decode_ceiling())
+            .min(self.max_decoded_bytes)
+    }
+
     /// The decoder's options for `len` bytes of input: these limits, and
-    /// slot memory of at most [`DECODED_PER_BYTE`] times the input (plus
-    /// [`DECODED_SLACK`]), never more than [`Limits::decode_ceiling`].
+    /// slot memory of at most [`Limits::decode_budget`].
     pub(crate) fn decode_options(&self, len: usize) -> DecodeOptions {
         DecodeOptions::lenient()
             .with_limits(self.bencode())
-            .with_max_bytes(
-                len.saturating_mul(DECODED_PER_BYTE)
-                    .saturating_add(DECODED_SLACK)
-                    .min(self.decode_ceiling()),
-            )
+            .with_max_bytes(self.decode_budget(len))
     }
 
     pub(crate) fn bencode(&self) -> bencode::Limits {
