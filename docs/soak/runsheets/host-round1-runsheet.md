@@ -285,7 +285,7 @@ Day folder: `<round>/<attempt>/day<1|2>`. A repeated day gets a new folder `day<
    $C leak $D --arm C --phase before
    ```
 
-   **Then drill each arm's tunnel watcher.** Each leak test leaves its arm's gluetun running. The drill checks the watcher has everything it needs, registers a fresh key for the arm on the same server, and swaps it in. So the day starts on a new key, and the swap has worked once before any window opens:
+   **Then drill each arm's tunnel watcher**, after the leak tests and not before them: no gluetun runs before a day's first leak test, and each leak test ends by starting its arm's gluetun again. The drill runs inside the container the leak test just checked, without recreating it (runner's call, X-cr-round1-tunnel). The drill checks the watcher has everything it needs, registers a fresh key for the arm on the same server, and swaps it in. So the day starts on a new key, and the swap has worked once before any window opens:
 
    ```bash
    TW="python3 infra/pia-bridge/vm/tunnel-watch.py"; L="--login /root/.lodestar-pia/login.json"
