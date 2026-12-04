@@ -190,6 +190,23 @@ fn exceptions_cover_one_rule_only() {
     );
 }
 
+/// An exception releases only its own rule: where it releases the rule
+/// that holds a torrent the classifier would class as Adult but for
+/// counter words, the Adult rules still read it.
+#[test]
+fn an_exception_leaves_the_adult_reading() {
+    let mut e = engine();
+    // The counter word is far enough from the pair that CSX-2 leaves it.
+    let name = "Series xxx documentary w w w w w w w w rolea lexa";
+    assert_eq!(rule(&e, name, VIDEO), Some(RuleRef::Core(CoreRule::Cs4a)));
+    e.exceptions.push(Exception {
+        id: 1,
+        rule: RuleRef::Core(CoreRule::Cs4a),
+        what: Match::Hashes(vec![H]),
+    });
+    assert_eq!(rule(&e, name, VIDEO), Some(RuleRef::Core(CoreRule::Cs5a)));
+}
+
 #[test]
 fn your_rules_with_unless_and_shadow() {
     let mut e = engine();
