@@ -15,7 +15,7 @@ Measured with `npm run size:ci` on `origin/main` 692481bf, gzipped, before → a
 | Entry                     | Before | After  | Change |
 | ------------------------- | ------ | ------ | ------ |
 | Search route JS (initial) | 45,048 | 45,048 | 0      |
-| Search home (lazy)        | 2,717  | 2,842  | +125   |
+| Search home (lazy)        | 2,717  | 2,849  | +132   |
 
 The shorter wording was chosen for size: the first draft ("New to Lodestar? Help explains each screen and the words it uses.") measured +155 B, since the chunk carries both the en and the zh text; the shorter one +125 B, and the `target` class 7 B more.
 
