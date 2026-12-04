@@ -1,6 +1,6 @@
 {
   "runner_session": "session_01EYhgh4JX3AmHzKXPjYCoUg",
-  "updated_at": "2026-12-04T15:38:42Z",
+  "updated_at": "2026-12-04T18:38:55Z",
   "launches": {
     "date": "2026-10-22",
     "count": 45
@@ -4191,7 +4191,7 @@
   },
   "blocked_on_owner": [],
   "launches_today": 34,
-  "last_heartbeat": "2026-12-04T15:38:42Z",
+  "last_heartbeat": "2026-12-04T18:38:55Z",
   "owner_questions": [],
   "last_owner_push": "2026-10-22T14:19Z F1b sign-off reminder (blocks W6, X-email)",
   "runner_prs_open": [
@@ -11357,14 +11357,14 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-04T18:35Z",
+    "updated": "2026-12-04T18:38Z",
     "items": [
       {
         "slot": 1,
         "slice": "X-sec-cr-wire-b",
         "role": "build",
         "agent": "claude",
-        "doing": "wire-b step 0 go (17:5xZ); branches after #1281 merges",
+        "doing": "wire-b step 0 go; branches after #1281 merges",
         "since": "2026-12-04T17:47Z",
         "session": "session_01MMjhnCvVgprJF1scFW2JGT"
       },
@@ -11382,7 +11382,7 @@
         "slice": "X-crfix-update",
         "role": "build",
         "agent": "claude",
-        "doing": "#1280 step 0 go (17:47Z): building UPDATE-03/04/06",
+        "doing": "#1280 X-crfix-update building (UPDATE-03/04/06); then X-win-upd-first-rollback",
         "session": "session_01MMjhn8X1DEaR2Tmzu2bqJn",
         "since": "2026-12-04T16:31Z"
       },
@@ -11391,7 +11391,7 @@
         "slice": "X-crfix-companions",
         "role": "build",
         "agent": "claude",
-        "doing": "part 1 of 3 (CMP-03, CMP-04, route editor): building",
+        "doing": "X-crfix-companions part 1 of 3: building, mutation checks",
         "since": "2026-12-04T17:12Z",
         "session": "session_01MMjhnCoxXpUzgMYt83PFGb"
       },
@@ -11400,7 +11400,7 @@
         "slice": "X-flake-suggest-close",
         "role": "build",
         "agent": "claude",
-        "doing": "#1278 merged; root-causing the suggest close timeout",
+        "doing": "X-flake-suggest-close: root-causing",
         "since": "2026-12-04T18:35Z",
         "session": "session_01MMjhnB4pgtQfq5LQe99uYg"
       },
@@ -11409,7 +11409,7 @@
         "slice": "X-adultctx-fix",
         "role": "build",
         "agent": "claude",
-        "doing": "#1281 fix round 98ef63cf pushed; runner delta review running",
+        "doing": "#1281 fix round 98ef63cf green; runner delta review running",
         "since": "2026-12-04T16:21Z",
         "session": "session_01MMjhnA2w4ZrSCeCropX8fJ"
       }
@@ -11581,7 +11581,7 @@
       "effect": "AWS stop = 90% of the lower of $130.56 and $133.72 = $117.50 of new AWS spend from 2026-11-23T00:31Z (r15 rule; conservative: spend since 00:31Z already counts against it). Replaces the interim $100 stop."
     }
   ],
-  "heartbeat": "2026-12-04T15:38:42Z",
+  "heartbeat": "2026-12-04T18:38:55Z",
   "updated": "2026-12-04T02:47Z",
   "pause": {
     "active": false,
