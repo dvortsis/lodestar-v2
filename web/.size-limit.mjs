@@ -1583,7 +1583,9 @@ export default [
 	// entry and the watch section's group heading.
 	// X-vpn-bind-ui (runner §2.26): 32.55 → 33.14 KB, measured 33,132 B: the VPN interface field's
 	// label, help, set note and keywords (en and zh) and the shared SettingField's set note.
-	routeEntry('Settings section (own JS + CSS)', settingsSectionView, '33.19 KB'),
+	// X-vpn-companions part 2 (runner §2.26): 33.19 → 33.5 KB, measured 33.47 KB: the VPN interface's
+	// set note now says which companions follow it and states qBittorrent's limits (en and zh).
+	routeEntry('Settings section (own JS + CSS)', settingsSectionView, '33.5 KB'),
 	// The engine's on-demand code on a Settings screen, still gated: 34.34 KB with S-settings-1's
 	// screen (limit = measured + 10%). The production screen now uses it: missing chunks fail.
 	entry('Settings controls (on demand)', settingsLazy, '38 KB'),
@@ -1598,7 +1600,8 @@ export default [
 	// UP-2 (runner §2.26): 4.26 → 4.8 KB, measured 4,798 B, for the watch section's labels and group
 	// heading in en and zh.
 	// X-vpn-bind-ui (runner §2.26): 4.8 → 5.3 KB, measured 5,299 B: the VPN interface field's strings.
-	entry('Settings messages (on demand)', settingsMessagesLazy, '5.3 KB'),
+	// X-vpn-companions part 2 (runner §2.26): 5.3 → 5.6 KB, measured 5.56 KB: the same set note.
+	entry('Settings messages (on demand)', settingsMessagesLazy, '5.6 KB'),
 	entry('Settings connection messages (on demand)', settingsConnectionMaps, '4.3 KB'),
 	entry('Settings connection screens (on demand)', settingsConnectionsLazy, '14.2 KB'),
 	// Security's password dialog, lock-out banner and navigation icon: measured + 10%.
@@ -1709,6 +1712,8 @@ export default [
 	// and rounded up to the next 0.01 KB: Notifications 45.87 → 45.99 (45,982 B), Insights 45.67 →
 	// 45.78 (45,775 B), Language 45.43 → 45.54 (45,539 B), Logging 45.06 → 45.17 (45,169 B),
 	// Integrations 45.04 → 45.15 (45,150 B).
+	// X-vpn-companions part 2 (runner §2.26): Companions 33.16 → 33.4 KB, measured 33.38 KB: each
+	// row's line on whether it follows the VPN interface (three sentences, en and zh).
 	...settingsHandBuilt.map(({ name, files }) =>
 		entry(
 			`Settings ${name} (first view)`,
@@ -1720,7 +1725,7 @@ export default [
 					: name === 'BlocklistsScreen'
 						? '30.4 KB'
 						: name === 'CompanionsScreen'
-							? '33.16 KB'
+							? '33.4 KB'
 							: name === 'SourcesScreen'
 								? '34.3 KB'
 								: name === 'NotificationsScreen'

@@ -35,3 +35,14 @@ These refine §1.7.2; the runner flags them to the owner.
   - only a companion Lodestar runs is bound;
   - one that can't be bound doesn't start;
   - one you run yourself isn't changed, and its row says so.
+
+## Size budgets raised (runner §2.26)
+`main` had 10 to 40 B of room in the three budgets this touches, so any visible text needed more. The runner chose to raise them and keep the stated privacy limits in the app, where people set the interface. The wording was trimmed first, and the fuller text is in the user guide (`docs/user/08-add-companions.md`, section 8.6). Measured with `npm run size:ci`:
+
+| Budget | Before | Measured | New limit | What grew |
+|---|---|---|---|---|
+| Settings section (own JS + CSS) | 33.19 KB | 33.47 KB | 33.5 KB | The VPN interface's set note (en and zh). |
+| Settings messages (on demand) | 5.3 KB | 5.56 KB | 5.6 KB | The same set note. |
+| Settings CompanionsScreen (first view) | 33.16 KB | 33.38 KB | 33.4 KB | The row's three sentences (en and zh) and their lookup. |
+
+The runner flags these to the owner.
