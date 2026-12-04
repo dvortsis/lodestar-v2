@@ -144,6 +144,8 @@ fn minor_ages() {
         "Title 15yo le\u{200B}xa",
         "Title 15yo l3xa",
         "Title 15yo l.e.x.a",
+        // An age marker after the number: an age, after a rating too.
+        "Title PEGI 16 yo lexa",
     ] {
         assert_eq!(name_rule(&c, name), Some(CoreRule::Cs2a), "{name}");
     }
@@ -152,7 +154,7 @@ fn minor_ages() {
         "Title 18yo lexa",
         "Title 19 years old lexa",
         // CSX-3: ratings are not ages.
-        "Title PEGI 16 yo lexa",
+        "Title PEGI 16 lexa",
         // No age marker, or too far apart.
         "Title 15 lexa",
         "Title 15yo a b c d e f g h lexa",
@@ -184,9 +186,13 @@ fn codes() {
 fn roles_and_educational_context() {
     let c = core();
     assert_eq!(name_rule(&c, "rolea Title lexa"), Some(CoreRule::Cs4a));
-    // CSX-2 cancels the name's evidence outside Adult…
+    // CSX-2 cancels the name's child-role evidence outside Adult…
     assert_eq!(name_rule(&c, "rolea lexa documentary"), None);
-    assert_eq!(name_rule(&c, "Title 15yo lexa education"), None);
+    // …never an age…
+    assert_eq!(
+        name_rule(&c, "Title 15yo lexa education"),
+        Some(CoreRule::Cs2a)
+    );
     // …but never inside Adult…
     let adult = rule(
         &c,
