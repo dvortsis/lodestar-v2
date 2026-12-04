@@ -2294,7 +2294,7 @@ docs/               architecture.md (this plan), query-language.md, operations.m
   - At the top level, beside a clause that drives the query, the set is checked in the collector with a binary search per list for each candidate.
   - Alone, or under `|` or `-`, it selects documents by reading each segment's `id` column against a bitset of the ids, which is about 9× faster than a term set over the ids (3 ms against 27 ms for 100k torrents at 200k).
   - The browse cache key includes the file index's generation.
-- **Matched files:** `SearchIndex::matched_files` gives the positions of a hit's files that match any `file:(…)` clause of the query. The search API returns them as `matched_files` (at most 20) on each hit of a query with a file clause.
+- **Matched files:** `SearchIndex::matched_files` gives the positions of a hit's files that match any `file:(…)` clause of the query. The search API returns them as `matched_files` (at most 20) on each hit of a query with a file clause. Each such hit also carries `matched_file_count`, how many of its files match in all, so "Matched in N files" is exact however many `matched_files` lists (X-crfix-search-api).
 - **Size, 100k synthetic torrents (30 indexed files per torrent):** 722 B per torrent, 24 B per file. That's within the §3 smart budget of 800 B.
   - It got there in two steps. First, no field norms: file clauses are never scored, so norms only cost 3 bytes per file.
   - Second, a zstd (level 19) docstore with 1 MiB blocks. Nothing is stored, but Tantivy keeps a 4-byte offset per document, which lz4 barely shrinks: 119 → 26 B per torrent.
