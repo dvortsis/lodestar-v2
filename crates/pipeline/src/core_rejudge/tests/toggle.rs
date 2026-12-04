@@ -45,7 +45,7 @@ const RULES: &[(&str, Action)] = &[
 
 /// The filter as a server loads it from `store`: the stand-in core's
 /// terms, then the store's switches, packs and rules.
-fn served(store: &Store) -> Handle {
+pub(super) fn served(store: &Store) -> Handle {
     let lists = Lists {
         sexual: TermSet::of(&["lexa"]),
         child_roles: TermSet::of(&["rolea"]),
@@ -95,7 +95,7 @@ fn add(store: &mut Store, name: &str, n: usize) -> i64 {
 
 /// Runs the re-judge of stored torrents to its end with the filter the
 /// store now records, and returns how many torrents it judged.
-fn judge_all(store: &mut Store) -> usize {
+pub(super) fn judge_all(store: &mut Store) -> usize {
     let filter = served(store);
     let ctx = Backfill {
         filter: Some(&filter),
@@ -120,7 +120,7 @@ fn judge_all(store: &mut Store) -> usize {
 }
 
 /// Every stored torrent's id and flags, and the hashes held back.
-fn snapshot(store: &Store) -> (Vec<(i64, i64)>, usize) {
+pub(super) fn snapshot(store: &Store) -> (Vec<(i64, i64)>, usize) {
     let rows = store
         .ids_after(0, usize::MAX)
         .unwrap()
@@ -140,7 +140,7 @@ fn snapshot(store: &Store) -> (Vec<(i64, i64)>, usize) {
 
 /// How a generated store is set up before its first judgment.
 #[derive(Debug, Clone)]
-struct Setup {
+pub(super) struct Setup {
     names: Vec<usize>,
     rules: Vec<bool>,
     /// The store is new (its packs seeded on), or an earlier build's
@@ -153,7 +153,7 @@ struct Setup {
     corrections: Vec<Option<ClassCorrection>>,
 }
 
-fn setup() -> impl Strategy<Value = Setup> {
+pub(super) fn setup() -> impl Strategy<Value = Setup> {
     (1usize..10)
         .prop_flat_map(|n| {
             (
@@ -188,7 +188,7 @@ fn setup() -> impl Strategy<Value = Setup> {
         })
 }
 
-fn build(s: &Setup) -> Store {
+pub(super) fn build(s: &Setup) -> Store {
     let mut store = Store::open_in_memory(StoreConfig::default()).unwrap();
     let manifest = served(&store).current().manifest.clone();
     match s.packs {
