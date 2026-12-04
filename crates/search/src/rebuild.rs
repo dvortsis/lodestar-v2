@@ -632,6 +632,17 @@ impl Serving {
             rename(&building, &final_dir)?;
         }
         let open_reader = || Store::open_reader(store_path, config.store.clone());
+        // The folders a rollback moved the index aside to go first, on a
+        // thread of their own: whatever this start opens or builds, and
+        // without holding it up.
+        let aside = root.to_path_buf();
+        if std::thread::Builder::new()
+            .name("index-aside".into())
+            .spawn(move || purge_moved_aside(&aside))
+            .is_err()
+        {
+            purge_moved_aside(root);
+        }
 
         let mut from = None;
         let (serving, writable) = if final_dir.exists() {
@@ -1226,27 +1237,6 @@ const CLEAN_ATTEMPTS: u32 = 20;
 fn clean_once(root: &Path, want: IndexVersion) -> Result<bool> {
     let complete = root.join(want.dir_name()).exists();
     let mut clean = true;
-    // Its own failure doesn't hold up the root's clean-up below.
-    match moved_aside(root) {
-        Ok(paths) => {
-            for path in paths {
-                if let Err(e) = discard_aside(&path) {
-                    lodestar_log::log_event!(
-                        crate::log_events::CLEANUP_RETRY,
-                        error = lodestar_log::Error::io(&e)
-                    );
-                    clean = false;
-                }
-            }
-        }
-        Err(e) => {
-            lodestar_log::log_event!(
-                crate::log_events::CLEANUP_RETRY,
-                error = crate::log_events::error(&e)
-            );
-            clean = false;
-        }
-    }
     for (path, entry) in scan(root)? {
         let obsolete = match entry {
             Entry::Trash => true,
@@ -1301,6 +1291,36 @@ fn moved_aside(root: &Path) -> Result<Vec<PathBuf>> {
     Ok(out)
 }
 
+/// Removes, once, what [`moved_aside`] lists beside `root`. Each failure
+/// is logged and left for the next start. Returns whether nothing was
+/// left.
+fn purge_moved_aside(root: &Path) -> bool {
+    let paths = match moved_aside(root) {
+        Ok(paths) => paths,
+        Err(e) => {
+            lodestar_log::log_event!(
+                crate::log_events::CLEANUP_RETRY,
+                error = crate::log_events::error(&e)
+            );
+            return false;
+        }
+    };
+    let mut clean = true;
+    for path in paths {
+        if let Err(e) = discard_aside(&path) {
+            lodestar_log::log_event!(
+                crate::log_events::CLEANUP_RETRY,
+                error = lodestar_log::Error::io(&e)
+            );
+            clean = false;
+        }
+    }
+    if !clean {
+        lodestar_log::log_event!(crate::log_events::CLEANUP_LEFT);
+    }
+    clean
+}
+
 /// `YYYYMMDD-HHMMSS`, digits only.
 fn is_stamp(s: &str) -> bool {
     let b = s.as_bytes();
@@ -1315,7 +1335,12 @@ fn is_stamp(s: &str) -> bool {
 /// junction on Windows) is removed itself, never what it points to; a
 /// folder goes through trash, as [`discard`] does; anything else is left.
 fn discard_aside(path: &Path) -> std::io::Result<()> {
-    let kind = std::fs::symlink_metadata(path)?.file_type();
+    let kind = match std::fs::symlink_metadata(path) {
+        Ok(m) => m.file_type(),
+        // Gone already: an earlier entry's removal took it.
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e),
+    };
     if kind.is_symlink() {
         // A link to a folder is a directory entry on Windows.
         return std::fs::remove_file(path).or_else(|_| std::fs::remove_dir(path));
@@ -1334,8 +1359,11 @@ fn discard(path: &Path) -> std::io::Result<()> {
         let mut name = path.file_name().unwrap_or_default().to_os_string();
         name.push(TRASH);
         let trash = path.with_file_name(name);
-        if trash.exists() {
-            std::fs::remove_dir_all(&trash)?;
+        match std::fs::symlink_metadata(&trash) {
+            Ok(m) if m.is_dir() => std::fs::remove_dir_all(&trash)?,
+            // A file or a link in the way: removed itself.
+            Ok(_) => std::fs::remove_file(&trash).or_else(|_| std::fs::remove_dir(&trash))?,
+            Err(_) => {}
         }
         std::fs::rename(path, &trash)?;
         trash
@@ -1406,11 +1434,55 @@ mod tests {
         let file = dir.path().join("index.before-rollback-20261114-101010");
         std::fs::write(&file, b"a file").unwrap();
 
-        assert!(clean_once(&root, want).unwrap());
+        assert!(purge_moved_aside(&root));
         assert!(!aside.exists() && !trash.exists());
         assert!(kept.iter().all(|k| k.exists()), "{kept:?}");
         assert!(file.exists(), "only folders and links are removed");
         assert!(root.join(want.dir_name()).join("meta.json").exists());
+    }
+
+    /// A file where a moved-aside folder's trash would go is removed with
+    /// it, so the folder's removal doesn't fail on it; a file of that name
+    /// alone is left.
+    #[test]
+    fn a_file_in_the_trash_name_does_not_stop_the_removal() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("index");
+        std::fs::create_dir_all(&root).unwrap();
+        let aside = dir.path().join("index.before-rollback-20261112-101010");
+        std::fs::create_dir_all(&aside).unwrap();
+        std::fs::write(aside.join("x"), b"x").unwrap();
+        let in_the_way = dir
+            .path()
+            .join("index.before-rollback-20261112-101010.trash");
+        std::fs::write(&in_the_way, b"a file").unwrap();
+        let lone = dir
+            .path()
+            .join("index.before-rollback-20261113-101010.trash");
+        std::fs::write(&lone, b"a file").unwrap();
+
+        assert!(purge_moved_aside(&root));
+        assert!(!aside.exists() && !in_the_way.exists());
+        assert!(lone.exists(), "a file alone is left");
+    }
+
+    /// Opening the index removes the moved-aside folders whatever it
+    /// opens, a version rebuild still to come included.
+    #[test]
+    fn opening_removes_the_moved_aside_folders() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("index");
+        let aside = dir.path().join("index.before-rollback-20261112-101010");
+        std::fs::create_dir_all(aside.join("v1")).unwrap();
+        let store = dir.path().join("l.db");
+        drop(Store::open(&store, lodestar_store::StoreConfig::default()).unwrap());
+        let serving = Serving::open_or_rebuild(&root, &store, ServingConfig::default()).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while aside.exists() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(!aside.exists(), "still there after 20 s");
+        serving.shutdown().unwrap();
     }
 
     /// A link of that name is removed itself, never the folder it points
@@ -1427,7 +1499,7 @@ mod tests {
         let link = dir.path().join("index.before-rollback-20261112-101010");
         std::os::unix::fs::symlink(&target, &link).unwrap();
 
-        assert!(clean_once(&root, IndexVersion::CURRENT).unwrap());
+        assert!(purge_moved_aside(&root));
         assert!(
             std::fs::symlink_metadata(&link).is_err(),
             "the link is gone"
@@ -1455,7 +1527,7 @@ mod tests {
             .unwrap();
         assert!(made.status.success(), "{made:?}");
 
-        assert!(clean_once(&root, IndexVersion::CURRENT).unwrap());
+        assert!(purge_moved_aside(&root));
         assert!(
             std::fs::symlink_metadata(&link).is_err(),
             "the junction is gone"
