@@ -1,6 +1,6 @@
 {
   "runner_session": "session_01EYhgh4JX3AmHzKXPjYCoUg",
-  "updated_at": "2026-12-04T13:35:15Z",
+  "updated_at": "2026-12-04T13:59:15Z",
   "launches": {
     "date": "2026-10-22",
     "count": 45
@@ -11357,7 +11357,7 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-04T13:35:15Z",
+    "updated": "2026-12-04T13:59:15Z",
     "items": [
       {
         "slot": 1,
@@ -11370,12 +11370,12 @@
       },
       {
         "slot": 2,
-        "slice": "X-logscrub-fix-2",
+        "slice": "X-logscrub-fix-3",
         "role": "build",
         "agent": "claude",
-        "doing": "#1270 LOGSCRUB-03 to -06 fix (important, log redaction; detail held): final round checked by runner; waits on CI, then merge",
+        "doing": "LOGSCRUB-07 fix (important, log redaction; detail held): step 0",
         "session": "session_01MMjhnBJYSUyjcyWSQrPYwS",
-        "since": "2026-12-04T11:02Z"
+        "since": "2026-12-04T13:59Z"
       },
       {
         "slot": 3,
@@ -11828,6 +11828,12 @@
       "slice": "X-hidden-count-drawer-wrap",
       "merge": "f9ebb1a2b",
       "at": "2026-12-04T13:35:15Z"
+    },
+    {
+      "pr": 1270,
+      "slice": "X-logscrub-fix-2",
+      "merge": "e0fb350ca",
+      "at": "2026-12-04T13:59:15Z"
     }
   ],
   "cloud_tester": {
