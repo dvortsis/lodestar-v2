@@ -100,8 +100,15 @@ impl Index {
             return Ok(());
         }
         let tmp = self.path.with_extension("tmp");
+        // Created afresh: whatever was left by that name (a link, say) is
+        // removed, never written through.
+        match std::fs::remove_file(&tmp) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
+        }
         let mut opts = std::fs::OpenOptions::new();
-        opts.write(true).create(true).truncate(true);
+        opts.write(true).create_new(true);
         #[cfg(unix)]
         {
             use std::os::unix::fs::OpenOptionsExt;
