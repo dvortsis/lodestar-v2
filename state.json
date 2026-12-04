@@ -1,6 +1,6 @@
 {
   "runner_session": "session_01EYhgh4JX3AmHzKXPjYCoUg",
-  "updated_at": "2026-12-04T18:38:55Z",
+  "updated_at": "2026-12-04T21:42Z",
   "launches": {
     "date": "2026-10-22",
     "count": 45
@@ -4191,7 +4191,7 @@
   },
   "blocked_on_owner": [],
   "launches_today": 34,
-  "last_heartbeat": "2026-12-04T18:38:55Z",
+  "last_heartbeat": "2026-12-04T21:42Z",
   "owner_questions": [],
   "last_owner_push": "2026-10-22T14:19Z F1b sign-off reminder (blocks W6, X-email)",
   "runner_prs_open": [
@@ -11357,14 +11357,14 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-04T21:55Z",
+    "updated": "2026-12-04T21:42Z",
     "items": [
       {
         "slot": 1,
         "slice": "X-sec-cr-wire-b",
         "role": "build",
         "agent": "claude",
-        "doing": "X-sec-cr-wire-b: building (pipeline owns released from #1281)",
+        "doing": "#1289 X-sec-cr-wire-b ready f6312287; runner fresh+security review running",
         "since": "2026-12-04T17:47Z",
         "session": "session_01MMjhnCvVgprJF1scFW2JGT"
       },
@@ -11373,7 +11373,7 @@
         "slice": "X-logscrub-fix-3",
         "role": "build",
         "agent": "claude",
-        "doing": "#1290 X-logscrub-fix-3 r2: re-review FIX (1 important, 1 nit) folding; then merge; fix-4 queued",
+        "doing": "#1290 X-logscrub-fix-3 r2 at 955000d1 (re-review fixes folded, runner delta OK); CI, then merge; fix-4 queued",
         "session": "session_01MMjhnBJYSUyjcyWSQrPYwS",
         "since": "2026-12-04T21:05Z"
       },
@@ -11382,25 +11382,25 @@
         "slice": "X-crfix-update",
         "role": "build",
         "agent": "claude",
-        "doing": "#1280 X-crfix-update building (UPDATE-03/04/06); then X-win-upd-first-rollback",
+        "doing": "#1280 X-crfix-update ready f266d0e1; runner fresh+security review running; then X-win-upd-first-rollback",
         "session": "session_01MMjhn8X1DEaR2Tmzu2bqJn",
         "since": "2026-12-04T16:31Z"
       },
       {
         "slot": 4,
-        "slice": "X-sec-S8-41",
+        "slice": "X-crfix-companions",
         "role": "build",
         "agent": "claude",
-        "doing": "#1286 merged 738000e4; X-sec-S8-41 step 0 (held detail by message)",
-        "since": "2026-12-04T21:55Z",
-        "session": "session_01MMjhnAbPveBQR5UQjpr5m5"
+        "doing": "#1286 part 1 merged 738000e4; part 2 (CMP-02) building",
+        "since": "2026-12-04T21:42Z",
+        "session": "session_01MMjhnCoxXpUzgMYt83PFGb"
       },
       {
         "slot": 5,
         "slice": "X-crfix-search-api",
         "role": "build",
         "agent": "claude",
-        "doing": "X-crfix-search-api building (A/B/C rulings given)",
+        "doing": "#1291 X-crfix-search-api part 1: review fixes pushed; contract-doc lines granted; ready next",
         "since": "2026-12-04T19:34Z",
         "session": "session_01MMjhnB4pgtQfq5LQe99uYg"
       },
@@ -11409,7 +11409,7 @@
         "slice": "X-filter03-leftovers-3",
         "role": "build",
         "agent": "claude",
-        "doing": "X-filter03-leftovers-3: design ruled (index cap, check slices); security review, PR next",
+        "doing": "X-filter03-leftovers-3: design ruled; security review, PR next",
         "since": "2026-12-04T21:00Z",
         "session": "session_01MMjhnA2w4ZrSCeCropX8fJ"
       }
@@ -11581,7 +11581,7 @@
       "effect": "AWS stop = 90% of the lower of $130.56 and $133.72 = $117.50 of new AWS spend from 2026-11-23T00:31Z (r15 rule; conservative: spend since 00:31Z already counts against it). Replaces the interim $100 stop."
     }
   ],
-  "heartbeat": "2026-12-04T18:38:55Z",
+  "heartbeat": "2026-12-04T21:42Z",
   "updated": "2026-12-04T02:47Z",
   "pause": {
     "active": false,
