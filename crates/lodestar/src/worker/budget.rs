@@ -9,8 +9,9 @@
 //!
 //! - **`ram_mb`** caps the fetch pool's keys, the one part of a worker's
 //!   memory that grows with its settings (plan Q5: at most about 0.95 KB a
-//!   key), after [`FIXED_MIB`] for everything else. It never goes below
-//!   [`MIN_POOL`] keys, so a budget too small to work in still fetches.
+//!   key), after [`FIXED_MIB`] for everything else and [`PARSE_MIB`] for
+//!   its parse pool. It never goes below [`MIN_POOL`] keys, so a budget too
+//!   small to work in still fetches.
 //! - **`cpu_permille`** lowers the intensity: at most `Balanced` at half
 //!   the machine or less, `Low` at a quarter or less. The DHT and the
 //!   fetches are what a worker spends its CPU on.
@@ -25,6 +26,10 @@ const SOCKETS: usize = super::runtime::MAX_SOCKETS;
 /// the measured worst case, about 212 MiB during a have-filter swap,
 /// less the pool's 44 (`docs/decisions/2026-11-08-WK-10c.md`).
 pub const FIXED_MIB: u64 = 168;
+/// MiB a worker's parse pool holds ([`lodestar_pipeline::parse::WORKER_ROOM`]):
+/// with [`FIXED_MIB`] and the pool's 44 at defaults, 252 of §3's 256 MB.
+pub const PARSE_MIB: u64 = (lodestar_pipeline::parse::WORKER_ROOM >> 20) as u64;
+const _: () = assert!(FIXED_MIB + 44 + PARSE_MIB <= 256);
 /// Bytes the pool takes per key (plan Q5, the observed upper bound).
 const BYTES_PER_KEY: u64 = 973;
 pub const MIN_POOL: u32 = 1_000;
@@ -56,7 +61,7 @@ impl Limits {
             0 => a.pool_cap,
             mb => {
                 // `ram_mb` is in MiB, as `Hello` and the heartbeat report.
-                let room = (u64::from(mb) << 20).saturating_sub(FIXED_MIB << 20);
+                let room = (u64::from(mb) << 20).saturating_sub((FIXED_MIB + PARSE_MIB) << 20);
                 let keys = u32::try_from(room / BYTES_PER_KEY).unwrap_or(u32::MAX);
                 a.pool_cap.min(keys.max(MIN_POOL))
             }
@@ -235,16 +240,17 @@ mod tests {
             };
             Limits::of(&assignment(Intensity::Balanced, b, cap)).pool_cap
         };
-        // 256 MiB: 88 MiB for the pool, about 94k keys, so 50k stands,
-        // and an operator's 1M is cut to what fits.
+        // 256 MiB: 48 MiB for the pool beside the parse pool, about 51k
+        // keys, so 50k stands, and an operator's 1M is cut to what fits.
         assert_eq!(at(256, 50_000), 50_000);
-        let fits = ((256 - FIXED_MIB) << 20) / BYTES_PER_KEY;
+        let fits = ((256 - FIXED_MIB - PARSE_MIB) << 20) / BYTES_PER_KEY;
         assert_eq!(u64::from(at(256, 1_000_000)), fits);
-        assert!(fits * BYTES_PER_KEY + (FIXED_MIB << 20) <= 256 << 20);
-        // 200 MiB: 32 MiB, about 34k keys.
-        let fits = ((200 - FIXED_MIB) << 20) / BYTES_PER_KEY;
-        assert_eq!(u64::from(at(200, 50_000)), fits);
-        // Less than the fixed part: the floor.
+        assert!(fits * BYTES_PER_KEY + ((FIXED_MIB + PARSE_MIB) << 20) <= 256 << 20);
+        // 240 MiB: 32 MiB, about 34k keys.
+        let fits = ((240 - FIXED_MIB - PARSE_MIB) << 20) / BYTES_PER_KEY;
+        assert_eq!(u64::from(at(240, 50_000)), fits);
+        // Less than the fixed part and the parse pool: the floor.
+        assert_eq!(at(200, 50_000), MIN_POOL);
         assert_eq!(at(100, 50_000), MIN_POOL);
         // Never raised above what the coordinator set.
         assert_eq!(at(4096, 500), 500);

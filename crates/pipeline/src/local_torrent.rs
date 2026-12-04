@@ -48,6 +48,7 @@ use lodestar_sources::claims::{self, Claims, Confidence, Provenance};
 use lodestar_store::{Preparer, SourceId};
 use tokio::sync::{mpsc, oneshot};
 
+use crate::parse::{Parses, Refused};
 use crate::torrent_cache::{Judged, Refusal, ToCommit, judge_sealed};
 
 /// The built-in source uploads are stored under: what a torrent's
@@ -116,6 +117,19 @@ pub fn read(body: &[u8]) -> Result<Local, Malformed> {
         return Err(Malformed);
     }
     let torrent = TorrentFile::parse_with(body, &LIMITS).map_err(|_| Malformed)?;
+    // BEP 27's mark is a number, the same however the text is read.
+    let private = torrent.info.private;
+    let claims = claims_of(&torrent, private);
+    let provenance = Provenance {
+        external_ref: None,
+        published_at: torrent
+            .creation_date
+            .filter(|d| (MIN_CREATED..=MAX_CREATED).contains(d)),
+        // The fields outside the info dict aren't covered by the hash.
+        confidence: Confidence::Medium,
+    };
+    // One parse held at a time: the file's is done with.
+    drop(torrent);
     let info_raw = TorrentFile::raw_info(body, &LIMITS)
         .map_err(|_| Malformed)?
         .to_vec();
@@ -128,19 +142,11 @@ pub fn read(body: &[u8]) -> Result<Local, Malformed> {
         },
     )
     .map_err(|_| Malformed)?;
-    let private = info.private;
     Ok(Local {
         key: info.primary_hash(),
         info_raw,
-        claims: claims_of(&torrent, private),
-        provenance: Provenance {
-            external_ref: None,
-            published_at: torrent
-                .creation_date
-                .filter(|d| (MIN_CREATED..=MAX_CREATED).contains(d)),
-            // The fields outside the info dict aren't covered by the hash.
-            confidence: Confidence::Medium,
-        },
+        claims,
+        provenance,
         private,
     })
 }
@@ -323,18 +329,33 @@ pub fn channel() -> (Uploads, mpsc::Receiver<Upload>) {
 fn judge_one(
     engine: &lodestar_filter::Engine,
     preparer: &mut Preparer,
+    parses: &Parses,
     sealer: Option<&Sealer>,
     source: SourceId,
     body: Vec<u8>,
     now: i64,
 ) -> (Outcome, Option<ToCommit>) {
-    let read = read(&body);
+    // Read within the node's parse pool; the judge reserves again for its
+    // own parse once this one's room is back.
+    let read = match parses.reserve_for(&LIMITS, body.len()) {
+        Ok(_held) => read(&body),
+        Err(Refused::Busy) => return (Outcome::Failed, None),
+        Err(_) => return (Outcome::Malformed, None),
+    };
     // Only the info dict goes on: the rest of the file is dropped here.
     drop(body);
     let Ok(local) = read else {
         return (Outcome::Malformed, None);
     };
-    let judged = judge_sealed(engine, preparer, sealer, local.key, &local.info_raw, now);
+    let judged = judge_sealed(
+        engine,
+        preparer,
+        parses,
+        sealer,
+        local.key,
+        &local.info_raw,
+        now,
+    );
     let outcome = match &judged {
         Judged::Store(_) => Outcome::Accepted {
             key: local.key,
@@ -344,9 +365,10 @@ fn judge_one(
         Judged::Refused(Refusal::Blocked) => return (Outcome::Refused, None),
         // `read` derived the key from this dict, so a mismatch can't
         // happen; it and a dict that won't prepare are malformed.
-        Judged::Refused(Refusal::Mismatch | Refusal::Invalid) => {
+        Judged::Refused(Refusal::Mismatch | Refusal::Invalid | Refusal::Oversize) => {
             return (Outcome::Malformed, None);
         }
+        Judged::Refused(Refusal::Busy) => return (Outcome::Failed, None),
     };
     let held = matches!(judged, Judged::Held { .. });
     let commit = ToCommit {
@@ -369,6 +391,7 @@ fn judge_one(
 pub(crate) type Judge = fn(
     &lodestar_filter::Engine,
     &mut Preparer,
+    &Parses,
     Option<&Sealer>,
     SourceId,
     Vec<u8>,
@@ -391,17 +414,24 @@ pub(crate) async fn task(
     uploads: mpsc::Receiver<Upload>,
     out: mpsc::Sender<ToCommit>,
     preparer: Preparer,
+    parses: Parses,
     filter: Arc<lodestar_filter::Handle>,
     sealer: Option<Arc<Sealer>>,
     source: SourceId,
 ) {
-    task_with(uploads, out, preparer, filter, sealer, source, judge_one).await;
+    task_with(
+        uploads, out, preparer, parses, filter, sealer, source, judge_one,
+    )
+    .await;
 }
 
+// Each is one of the task's own parts, passed once at its start.
+#[allow(clippy::too_many_arguments)]
 async fn task_with(
     mut uploads: mpsc::Receiver<Upload>,
     out: mpsc::Sender<ToCommit>,
     mut preparer: Preparer,
+    parses: Parses,
     filter: Arc<lodestar_filter::Handle>,
     sealer: Option<Arc<Sealer>>,
     source: SourceId,
@@ -410,10 +440,19 @@ async fn task_with(
     while let Some(Upload { body, reply }) = uploads.recv().await {
         let engine = filter.current();
         let sealer = sealer.clone();
+        let parses = parses.clone();
         let now = crate::unix_now();
         let Ok((p, outcome, commit)) = tokio::task::spawn_blocking(move || {
             let judged = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                judge(&engine, &mut preparer, sealer.as_deref(), source, body, now)
+                judge(
+                    &engine,
+                    &mut preparer,
+                    &parses,
+                    sealer.as_deref(),
+                    source,
+                    body,
+                    now,
+                )
             }));
             let (outcome, commit) = judged.unwrap_or((Outcome::Failed, None));
             (preparer, outcome, commit)
@@ -475,13 +514,14 @@ mod tests {
     fn panics_on_boom(
         engine: &lodestar_filter::Engine,
         preparer: &mut Preparer,
+        parses: &Parses,
         sealer: Option<&Sealer>,
         source: SourceId,
         body: Vec<u8>,
         now: i64,
     ) -> (Outcome, Option<ToCommit>) {
         assert!(body != b"boom", "a bug in judging");
-        judge_one(engine, preparer, sealer, source, body, now)
+        judge_one(engine, preparer, parses, sealer, source, body, now)
     }
 
     /// rv-753 N3: one panicking judgment fails that upload alone; nothing
@@ -498,6 +538,7 @@ mod tests {
             rx,
             out,
             store.preparer(),
+            Parses::main(16 << 20),
             filter,
             None,
             source,

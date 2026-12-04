@@ -16,7 +16,9 @@ use ::url::Url;
 use lodestar_bencode::{self as bencode, DecodeOptions, Dict, Value};
 use lodestar_metainfo::InfoHash;
 
-use crate::{Counts, Error, Reply, Result, check_batch, message};
+use crate::{
+    Counts, Error, Reply, Result, check_batch, lan_name, message, private_network, public,
+};
 
 /// Most hashes one HTTP request may carry. Many trackers cap multi-hash
 /// scrapes well below this; [`HttpConfig::max_hashes`] sets the batch.
@@ -153,21 +155,6 @@ fn builder(
         .redirect(redirects(deny.cloned())))
 }
 
-/// Whether `ip` is a public address (any special range refused).
-fn public(ip: IpAddr) -> bool {
-    lodestar_network_policy::allows(SocketAddr::new(ip, 1), false)
-}
-
-/// Whether `ip` is on a private network: RFC 1918, or IPv6 unique-local
-/// (`fc00::/7`). Loopback, link-local, unspecified and every other special
-/// range are not.
-fn private_network(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(v4) => v4.is_private(),
-        IpAddr::V6(v6) => (v6.segments()[0] & 0xfe00) == 0xfc00,
-    }
-}
-
 /// `ip` with an IPv4-mapped IPv6 address read as the IPv4 one.
 fn plain(ip: IpAddr) -> IpAddr {
     lodestar_network_policy::normalize(SocketAddr::new(ip, 1)).ip()
@@ -184,15 +171,19 @@ fn redirect_refusal(
     if last.scheme() == "https" && to.scheme() != "https" {
         return Some("redirect from https to http");
     }
-    // The user's tracker on their own network, named by address.
-    let lan = literal_ip(from).map(plain).filter(|ip| !public(*ip));
+    // The user's tracker on their own network, named by address (then
+    // whether that's loopback), or by a name only their network serves.
+    let lan = match literal_ip(from).map(plain) {
+        Some(ip) => (!public(ip)).then(|| ip.is_loopback()),
+        None => from.host_str().filter(|h| lan_name(h)).map(|_| false),
+    };
     match (literal_ip(to).map(plain), lan) {
         (Some(ip), _) if deny.is_some_and(|d| d.denies(ip)) => {
             Some("redirect to a blocklisted address")
         }
         (Some(ip), None) if !public(ip) => Some("redirect to an address that isn't public"),
-        (Some(ip), Some(origin)) => {
-            if ip.is_loopback() && origin.is_loopback() || private_network(ip) {
+        (Some(ip), Some(origin_loopback)) => {
+            if ip.is_loopback() && origin_loopback || private_network(ip) {
                 None
             } else {
                 Some("redirect off the tracker's own network")
@@ -268,27 +259,9 @@ impl reqwest::dns::Resolve for NoLookups {
     }
 }
 
-/// The system resolver, kept to public addresses that aren't blocklisted.
+/// The system resolver, kept to the addresses a tracker's name may be
+/// reached at ([`crate::reachable`]).
 struct PublicResolver(Option<crate::Deny>);
-
-/// The answers a name may be reached at ([`PublicResolver`]): its public
-/// addresses, less blocklisted ones. None left from a non-empty answer is
-/// an error naming why.
-fn reachable(all: Vec<SocketAddr>, deny: Option<&crate::Deny>) -> Result<Vec<SocketAddr>> {
-    let public: Vec<SocketAddr> = all.iter().copied().filter(|a| public(a.ip())).collect();
-    if public.is_empty() && !all.is_empty() {
-        return Err(Error::NotPublic);
-    }
-    let allowed: Vec<SocketAddr> = public
-        .iter()
-        .copied()
-        .filter(|a| !deny.is_some_and(|d| d.denies(a.ip())))
-        .collect();
-    if allowed.is_empty() && !public.is_empty() {
-        return Err(Error::Denied);
-    }
-    Ok(allowed)
-}
 
 impl reqwest::dns::Resolve for PublicResolver {
     fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
@@ -296,7 +269,7 @@ impl reqwest::dns::Resolve for PublicResolver {
         Box::pin(async move {
             crate::looked_up();
             let all: Vec<SocketAddr> = tokio::net::lookup_host((host.as_str(), 0)).await?.collect();
-            let allowed = reachable(all, deny.as_ref())?;
+            let allowed = crate::reachable(&host, all, deny.as_ref())?;
             Ok(Box::new(allowed.into_iter()) as reqwest::dns::Addrs)
         })
     }
@@ -598,32 +571,48 @@ mod tests {
         // Never from https down to http.
         assert!(refused("https://1.1.1.1/announce", "http://1.0.0.1/x"));
         assert!(!refused("https://1.1.1.1/announce", "https://1.0.0.1/x"));
-        // A tracker on the user's network stays on it, and reaches loopback
-        // only from loopback.
-        let lan = "http://192.168.1.2/announce";
-        assert!(!refused(lan, "http://192.168.1.3/x"));
-        assert!(!refused(lan, "http://10.1.2.3/x"));
-        assert!(!refused(lan, "http://[fd00::5]/x"));
-        for to in [
-            "http://127.0.0.1/x",
-            "http://[::1]/x",
-            "http://1.0.0.1/x",
-            "http://tracker.example/x",
-            "http://0.0.0.0/x",
-            "http://0.1.2.3/x",
-            "http://[::]/x",
-            "http://169.254.169.254/x",
-            "http://[fe80::1]/x",
-            "http://100.64.0.1/x",
-            "http://[::127.0.0.1]/x",
-            "http://[64:ff9b::7f00:1]/x",
-            "http://[2002:7f00:1::]/x",
-            "http://255.255.255.255/x",
-            "http://224.0.0.1/x",
-            "http://192.0.2.1/x",
+        // A tracker on the user's network, named by address or by a name
+        // only that network serves, stays on it, and reaches loopback only
+        // from loopback.
+        for lan in [
+            "http://192.168.1.2/announce",
+            "http://tracker.lan/announce",
+            "http://nas:6969/announce",
         ] {
-            assert!(refused(lan, to), "{to}");
+            assert!(!refused(lan, "http://192.168.1.3/x"));
+            assert!(!refused(lan, "http://10.1.2.3/x"));
+            assert!(!refused(lan, "http://[fd00::5]/x"));
+            for to in [
+                "http://127.0.0.1/x",
+                "http://[::1]/x",
+                "http://1.0.0.1/x",
+                "http://tracker.example/x",
+                "http://other.lan/x",
+                "http://0.0.0.0/x",
+                "http://0.1.2.3/x",
+                "http://[::]/x",
+                "http://169.254.169.254/x",
+                "http://[fe80::1]/x",
+                "http://100.64.0.1/x",
+                "http://[::127.0.0.1]/x",
+                "http://[64:ff9b::7f00:1]/x",
+                "http://[2002:7f00:1::]/x",
+                "http://255.255.255.255/x",
+                "http://224.0.0.1/x",
+                "http://192.0.2.1/x",
+            ] {
+                assert!(refused(lan, to), "{to}");
+            }
         }
+        // A tracker named by a public name is a public one.
+        assert!(refused(
+            "http://tracker.example/announce",
+            "http://192.168.1.3/x"
+        ));
+        assert!(!refused(
+            "http://tracker.example/announce",
+            "http://1.0.0.1/x"
+        ));
         // From loopback, loopback but nothing unspecified.
         let local = "http://127.0.0.1:7000/announce";
         assert!(refused(local, "http://0.0.0.0:7001/x"));
@@ -636,27 +625,84 @@ mod tests {
 
     #[test]
     fn a_name_is_reached_at_its_public_addresses_only() {
+        use crate::reachable;
         let a = |s: &str| -> SocketAddr { s.parse().unwrap() };
         let deny = crate::Deny(std::sync::Arc::new(|ip: IpAddr| {
             ip == IpAddr::from([9, 9, 9, 9])
         }));
+        let host = "tracker.example.org";
         // Private answers are dropped; a name with only those fails.
         assert_eq!(
-            reachable(vec![a("10.0.0.1:0"), a("1.1.1.1:0")], None).unwrap(),
+            reachable(host, vec![a("10.0.0.1:0"), a("1.1.1.1:0")], None).unwrap(),
             [a("1.1.1.1:0")]
         );
         for private in ["127.0.0.1:0", "192.168.0.1:0", "[::1]:0", "[fc00::1]:0"] {
             assert!(matches!(
-                reachable(vec![a(private)], None),
+                reachable(host, vec![a(private)], None),
                 Err(Error::NotPublic)
             ));
         }
         // Blocklisted public ones go too.
         assert!(matches!(
-            reachable(vec![a("9.9.9.9:0")], Some(&deny)),
+            reachable(host, vec![a("9.9.9.9:0")], Some(&deny)),
             Err(Error::Denied)
         ));
-        assert!(reachable(Vec::new(), None).unwrap().is_empty());
+        assert!(reachable(host, Vec::new(), None).unwrap().is_empty());
+    }
+
+    /// A name only the user's network serves may also be reached at its
+    /// private-network addresses; never at loopback, link-local, metadata
+    /// or any other special range, and never at a blocklisted one.
+    #[test]
+    fn a_lan_name_is_reached_on_its_network_too() {
+        use crate::{lan_name, reachable};
+        let a = |s: &str| -> SocketAddr { s.parse().unwrap() };
+        for name in [
+            "nas",
+            "NAS.",
+            "tracker.lan",
+            "box.local",
+            "t.home.arpa",
+            "svc.internal",
+            "host.localdomain",
+        ] {
+            assert!(lan_name(name), "{name}");
+            for lan in ["192.168.1.5:0", "10.1.2.3:0", "172.16.0.9:0", "[fd00::5]:0"] {
+                assert_eq!(reachable(name, vec![a(lan)], None).unwrap(), [a(lan)]);
+            }
+            for special in [
+                "127.0.0.1:0",
+                "[::1]:0",
+                "169.254.169.254:0",
+                "[fe80::1]:0",
+                "0.0.0.0:0",
+                "100.64.0.1:0",
+                "[::ffff:127.0.0.1]:0",
+            ] {
+                assert!(
+                    matches!(
+                        reachable(name, vec![a(special)], None),
+                        Err(Error::NotPublic)
+                    ),
+                    "{name} {special}"
+                );
+            }
+            let deny = crate::Deny(std::sync::Arc::new(|ip: IpAddr| ip.is_ipv4()));
+            assert!(matches!(
+                reachable(name, vec![a("192.168.1.5:0")], Some(&deny)),
+                Err(Error::Denied)
+            ));
+        }
+        for not in [
+            "tracker.example.org",
+            "lan.example.org",
+            "example.local.org",
+            "192.168.1.5",
+            "[fd00::5]",
+            "",
+        ] {
+            assert!(!lan_name(not), "{not}");
+        }
     }
 
     /// A server on 127.0.0.1 answering every request with a redirect to

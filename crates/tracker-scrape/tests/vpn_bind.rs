@@ -136,6 +136,14 @@ async fn trackers_named_by_host_are_not_looked_up() {
     let mut t = Tracker::new(&url, UdpConfig::default(), HttpConfig::default(), &client).unwrap();
     assert!(t.scrape(&[LIVE]).await.is_err());
     assert_eq!(fake.state.scrapes.load(Ordering::Relaxed), 0);
+
+    // A name only the user's network serves is no exception.
+    let guard = Guard::new(Interface::parse("lo").unwrap());
+    let mut t = udp("udp://tracker.lan:6969", guard);
+    assert!(matches!(t.scrape(&[LIVE]).await, Err(Error::Resolve)));
+    let url = TrackerUrl::parse("http://tracker.lan:6969/announce").unwrap();
+    let mut t = Tracker::new(&url, UdpConfig::default(), HttpConfig::default(), &client).unwrap();
+    assert!(t.scrape(&[LIVE]).await.is_err());
     assert_eq!(
         lodestar_tracker_scrape::lookups(),
         before,

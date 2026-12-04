@@ -29,11 +29,12 @@
 
 use lodestar_classify::{Classification, FileInfo};
 use lodestar_filter::{Action, Engine, Facts, Item, Sealer, Verdict};
-use lodestar_metainfo::{Info, InfoHash};
+use lodestar_metainfo::{InfoHash, Limits};
 use lodestar_store::unverified::{MAX_PAGE, Network};
 use lodestar_store::{Prepared, Preparer, SourceId, SourceState, Store};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use crate::parse::{Parses, Refused};
 use crate::unverified::VERIFY_ROUND_SECS;
 
 /// What provenance records for metadata from a cache (Q8).
@@ -278,6 +279,10 @@ pub enum Refusal {
     /// Doesn't parse as an info dict, or hashes to the key but the store
     /// can't prepare it.
     Invalid,
+    /// Too large to read within the limits ([`crate::parse`]).
+    Oversize,
+    /// No room came free in the parse pool in time; it may be tried again.
+    Busy,
 }
 
 /// A cached torrent that may be stored, with what the filter made of it:
@@ -324,7 +329,9 @@ pub enum Judged {
 ///
 /// `raw_info` is the info dict's bytes exactly as the file holds them
 /// (the plugin's `Verified::info_raw`). They're parsed here with no
-/// encoding hint and kept for the store as a BEP 9 fetch's are.
+/// encoding hint and kept for the store as a BEP 9 fetch's are, within a
+/// parse pool of its own: a node's judges share the node's
+/// ([`judge_sealed`]).
 pub fn judge(
     engine: &Engine,
     preparer: &mut Preparer,
@@ -332,7 +339,8 @@ pub fn judge(
     raw_info: &[u8],
     now: i64,
 ) -> Judged {
-    judge_sealed(engine, preparer, None, key, raw_info, now)
+    let parses = Parses::main(Limits::DEFAULT.max_info_bytes);
+    judge_sealed(engine, preparer, &parses, None, key, raw_info, now)
 }
 
 /// [`judge`], sealing a quarantined name with `sealer` for its review, as
@@ -340,14 +348,24 @@ pub fn judge(
 pub fn judge_sealed(
     engine: &Engine,
     preparer: &mut Preparer,
+    parses: &Parses,
     sealer: Option<&Sealer>,
     key: InfoHash,
     raw_info: &[u8],
     now: i64,
 ) -> Judged {
-    // Hint-free, as `worker::prepare_one` parses a fetched dict.
-    let Ok(info) = Info::parse(raw_info) else {
-        return Judged::Refused(Refusal::Invalid);
+    // Hint-free, as `worker::prepare_one` parses a fetched dict, under the
+    // default limits and within the node's parse pool. The reserve is held
+    // until it's prepared and judged.
+    let (info, _held) = match parses.info_with(raw_info, &Limits::DEFAULT) {
+        Ok(parsed) => parsed,
+        Err(r) => {
+            return Judged::Refused(match r {
+                Refused::Invalid => Refusal::Invalid,
+                Refused::Oversize => Refusal::Oversize,
+                Refused::Busy => Refusal::Busy,
+            });
+        }
     };
     let info = &info;
     let v2 = info.v2.map(|h| h.truncated());
@@ -573,10 +591,13 @@ pub fn feed() -> (Feed, tokio::sync::mpsc::Receiver<Fetched>) {
 /// pool, under the filter's current rules) and passes what may be stored
 /// or held on to the writer. A refusal is counted and dropped here. Ends
 /// when the feed or the writer closes.
+// Each is one of the task's own parts, passed once at its start.
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn judge_task(
     mut fetched: tokio::sync::mpsc::Receiver<Fetched>,
     out: tokio::sync::mpsc::Sender<ToCommit>,
     mut preparer: Preparer,
+    parses: Parses,
     filter: std::sync::Arc<lodestar_filter::Handle>,
     sealer: Option<std::sync::Arc<Sealer>>,
     source: SourceId,
@@ -586,11 +607,13 @@ pub(crate) async fn judge_task(
         stats.torrent_cache.received.fetch_add(1, Ordering::Relaxed);
         let engine = filter.current();
         let sealer = sealer.clone();
+        let parses = parses.clone();
         let now = crate::unix_now();
         let Ok((p, judged, f)) = tokio::task::spawn_blocking(move || {
             let j = judge_sealed(
                 &engine,
                 &mut preparer,
+                &parses,
                 sealer.as_deref(),
                 f.key,
                 &f.info_raw,
