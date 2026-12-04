@@ -6,7 +6,7 @@
   - Level 2 adds wider rules for the escapes, separators and tokens the credential rules read.
   - Named HTML character references are read from a fixed list (`wide::NAMED_REFERENCES`), case-sensitive as in HTML: whitespace, the characters escapes and quotes are made of, and HTML's legacy forms without `;` for the five that have one. Any other name with its `;` reads as a character above ASCII. Numeric references take leading zeros and any number of digits.
   - `url::scrub_text_slow_with` merges the usual reading with each level in turn (`only_more`), each level gated by `wide::needs_strict`. A wider level may read past what a narrower one hid, so neither stands in for the other.
-- **Checked against `main`:** across 2,921,912 generated and random lines, the output hides less in none and more in 108,506. The comparison was run outside the repository.
+- **Checked against `main`:** across 2,921,912 generated and random lines, the output hides less in none and more in 113,166. The comparison was run outside the repository.
 - **Tests:**
   - `the_strict_reading_hides_only_more`, which now also checks against the first level's merge
   - `a_bearer_token_shows_through_no_decoration`

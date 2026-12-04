@@ -3118,12 +3118,12 @@ mod wide {
             // At level 2, an escape that ends in a hex reference without its
             // `;` stays: the reference's digits may have taken the first
             // letters of a name, which `secret_cuts_of` reads from inside it.
-            let open_hex = stricter()
-                && len > 0
-                && b[k + len - 1] != b';'
-                && b[k..k + len]
-                    .windows(2)
-                    .any(|w| w[0] == b'#' && matches!(w[1], b'x' | b'X'));
+            let open_hex = stricter() && len > 0 && {
+                let s = &b[k..k + len];
+                s.windows(2)
+                    .rposition(|w| w[0] == b'#' && matches!(w[1], b'x' | b'X'))
+                    .is_some_and(|p| s[p + 2..].iter().all(u8::is_ascii_hexdigit))
+            };
             if len == 0 {
                 if !name_char(b[k]) {
                     run = k + 1;
@@ -3385,6 +3385,11 @@ mod wide {
         let b = text.as_bytes();
         let mut k = from;
         while k < b.len() {
+            let csi = if stricter() { control_len(b, k) } else { 0 };
+            if csi > 0 {
+                k += csi;
+                continue;
+            }
             let (len, byte) = escape_at(b, k);
             if len > 0
                 && (byte.is_ascii_whitespace() || matches!(byte, b'+' | 0x0b) || byte >= 0x80)
@@ -5551,8 +5556,9 @@ pass:"S3CRET"#,
             ]), 1..4),
             quote in proptest::sample::select(vec!["", "\"", "'", "&quot;", "&#34;"]),
             token in proptest::sample::select(vec!["ZqTok9", "a.ZqTok9-x", "http://[ ::1 ]/ZqP9", "//[::1 ]:80/ZqP9"]),
+            tail in proptest::sample::select(vec!["", "ZqTail9", ".ZqTail9"]),
         ) {
-            let line = format!("x Bearer{}{quote}{token}{quote} ok", seps.concat());
+            let line = format!("x Bearer{}{quote}{token}{quote}{tail} ok", seps.concat());
             let s = scrub_text(&line);
             proptest::prop_assert!(zq_words(&s).is_empty(), "{:?} -> {:?}", line, s);
         }
@@ -5643,7 +5649,7 @@ pass:"S3CRET"#,
                 "%2525252526", "\\\\u0026", "%5C%5Cu0026", "%5Cx26", "\\n", "\\t", "\\/", "\\46",
                 "&#38;", "&#x26;", "&amp;", "&#92;n", "&bsol;t", "&percnt;26", "&amp;#38;", "&#38",
                 "%26#92;n", "%2526#92;n", "\\x26#92;n", "%26bsol;n", "&#00000038", "&#x00026;",
-                "&#x00026", "&#x26", "&#X2F", "%26#x26", "&#x0",
+                "&#x00026", "&#x26", "&#X2F", "%26#x26", "&#x0", "&#x5c;n", "&#x26;#92;n",
                 "&amp", "&AMP;", "&apos;", "&ThinSpace;", "&nbsp",
             ]), 1..4),
             name in proptest::sample::select(
