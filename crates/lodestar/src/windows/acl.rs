@@ -740,8 +740,16 @@ pub fn process_sid() -> Option<&'static str> {
 /// folder whose descriptor can't be read isn't private: fail closed.
 #[cfg(windows)]
 pub fn log_folder(dir: &Path) -> Result<(), String> {
-    let own = process_sid();
-    let ops = Windows { own_sid: own };
+    log_folder_private(&folder_sddl(dir)?, process_sid())
+}
+
+/// The folder's own security descriptor in SDDL ([`FOLDER_SCRIPT`]). A
+/// link or junction, or one that can't be read, is an error.
+#[cfg(windows)]
+pub fn folder_sddl(dir: &Path) -> Result<String, String> {
+    let ops = Windows {
+        own_sid: process_sid(),
+    };
     let sddl = ops
         .powershell(FOLDER_SCRIPT, dir)
         .map_err(|e| format!("its permissions couldn't be read ({e})"))?;
@@ -749,7 +757,7 @@ pub fn log_folder(dir: &Path) -> Result<(), String> {
     if sddl.is_empty() {
         return Err("it's a link or junction".into());
     }
-    log_folder_private(sddl, own)
+    Ok(sddl.to_string())
 }
 
 /// The SID of service `name` (`NT SERVICE\<name>`), from `sc showsid`.

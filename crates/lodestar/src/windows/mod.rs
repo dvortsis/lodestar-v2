@@ -14,6 +14,7 @@
 #![cfg_attr(not(windows), allow(dead_code))]
 
 pub mod acl;
+pub mod data_folder;
 pub mod launch;
 pub mod logfile;
 pub mod ports;
