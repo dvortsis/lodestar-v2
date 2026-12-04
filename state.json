@@ -3743,6 +3743,17 @@
       "state": "done_elsewhere",
       "pr": 895,
       "notes": "2026-12-04T02:53:27Z: fixed by #895 (slice/X-filter-budget-fix-2); confirmed in the 2026-12-04 recovery."
+    },
+    "X-filter03-leftovers": {
+      "state": "running",
+      "brief": "briefs/X-filter03-leftovers.md",
+      "since": "2026-12-04T03:24Z",
+      "session": "session_01MMjhnCn2xHZeCPV6ZmU3tD"
+    },
+    "X-cr-round1-tunnel": {
+      "state": "merged",
+      "pr": 1257,
+      "merge": "1dc6a512ab918cd8723c4ff18fa3f4b1171b90ed"
     }
   },
   "heartbeat_trigger": "trig_01U8KNWyDovQ9omwvZi8cuLW",
@@ -10906,6 +10917,12 @@
       "at": "2026-12-04T03:13Z",
       "merge": "bdc1ae23bf5da26b2bdb2673a17df5243e87dcce",
       "what": "runner-records-r32"
+    },
+    {
+      "pr": 1257,
+      "at": "2026-12-04T03:24Z",
+      "merge": "1dc6a512ab918cd8723c4ff18fa3f4b1171b90ed",
+      "what": "X-cr-round1-tunnel"
     }
   ],
   "active_sessions": {
@@ -11226,7 +11243,7 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-04T03:09Z",
+    "updated": "2026-12-04T03:24Z",
     "items": [
       {
         "slot": 1,
@@ -11266,12 +11283,12 @@
       },
       {
         "slot": 5,
-        "slice": "X-cr-round1-tunnel",
+        "slice": "X-filter03-leftovers",
         "role": "build",
         "agent": "claude",
-        "doing": "#1257 infra re-run (flake in untouched test); then X-filter03-leftovers",
-        "since": "2026-12-04T00:35:27Z",
-        "session": "session_01MMjhn9qxG31HfP1BLXDa3Y"
+        "doing": "step 0: held detail sent; part 1 (re-judge regression) urgent",
+        "since": "2026-12-04T03:24Z",
+        "session": "session_01MMjhnCn2xHZeCPV6ZmU3tD"
       },
       {
         "slot": 6,
