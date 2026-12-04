@@ -186,7 +186,7 @@
 	"settings_logging_ev_logging_over_cap_n": "Logs over their size cap",
 	"settings_logging_ev_logging_over_cap_h": "The log files are larger than the cap, so old ones are removed.",
 	"settings_logging_ev_logging_lines_dropped_n": "Log lines skipped to stay under the size cap",
-	"settings_logging_ev_logging_lines_dropped_h": "The log file was full and a new one couldn't start yet (a new file failed, or the last one was still being compressed), so this many lines weren't saved, to keep the logs folder under its size cap.",
+	"settings_logging_ev_logging_lines_dropped_h": "The log file was full and a new one couldn't start yet (a new file failed, or the last one was still being compressed), so some lines weren't saved, to keep the logs folder under its size cap. The line says how many.",
 	"settings_logging_ev_logging_folder_shared_n": "Log folder is shared",
 	"settings_logging_ev_logging_folder_shared_h": "The log folder can be read by other users on this computer.",
 	"settings_logging_ev_logging_cleanup_failed_n": "Log cleanup failed",

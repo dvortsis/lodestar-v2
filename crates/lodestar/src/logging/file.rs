@@ -204,7 +204,9 @@ pub fn disk_full(e: &io::Error) -> bool {
 }
 
 pub(super) enum Job {
-    Compress(String, FileConfig),
+    /// Counted in the writer's busy count until the job value is dropped:
+    /// run, failed, panicked, or never received.
+    Compress(String, FileConfig, Counted),
     Prune(FileConfig),
     /// Deletes these files (and each one's `.gz`, should a compression
     /// have finished meanwhile), the `.part` leftovers, and their index
@@ -233,11 +235,20 @@ struct Worker {
     compressing: Arc<AtomicUsize>,
 }
 
-/// Counts a compression as finished when dropped: on success, an error,
-/// an early return or a panic alike, so the count never sticks.
-struct Finished<'a>(&'a AtomicUsize);
+/// One compression in the busy count, counted as finished when dropped:
+/// when its job ran, failed or panicked, and when it was never received
+/// (the worker gone), so the count never sticks.
+#[derive(Debug)]
+pub(super) struct Counted(Arc<AtomicUsize>);
 
-impl Drop for Finished<'_> {
+impl Counted {
+    fn new(count: &Arc<AtomicUsize>) -> Counted {
+        count.fetch_add(1, Ordering::AcqRel);
+        Counted(count.clone())
+    }
+}
+
+impl Drop for Counted {
     fn drop(&mut self) {
         self.0.fetch_sub(1, Ordering::AcqRel);
     }
@@ -247,7 +258,6 @@ impl Worker {
     fn start(index: Arc<Mutex<Index>>) -> Worker {
         let (tx, rx) = mpsc::channel::<Job>();
         let compressing = Arc::new(AtomicUsize::new(0));
-        let count = compressing.clone();
         let spawned = std::thread::Builder::new()
             .name("log-rotate".into())
             .spawn(move || {
@@ -257,14 +267,23 @@ impl Worker {
                     let run = std::panic::AssertUnwindSafe(|| match job {
                         // Pruned even when compressing failed: the cap holds
                         // either way.
-                        Job::Compress(name, cfg) => {
-                            let _finished = Finished(&count);
-                            #[cfg(test)]
-                            if cfg.dir.join(PANIC_ON_COMPRESS).exists() {
-                                panic!("compression refused by the test");
-                            }
-                            let compressed = compress_within(&cfg, &name, &index);
+                        // A compression that panics is a failed one: the
+                        // prune after it still runs, before the writer may
+                        // rotate again.
+                        Job::Compress(name, cfg, counted) => {
+                            let compressed =
+                                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                                    #[cfg(test)]
+                                    if cfg.dir.join(PANIC_ON_COMPRESS).exists() {
+                                        panic!("compression refused by the test");
+                                    }
+                                    compress_within(&cfg, &name, &index)
+                                }))
+                                .unwrap_or_else(|_| {
+                                    Err(io::Error::other("a log compression panicked"))
+                                });
                             let pruned = prune(&cfg, &index, SystemTime::now()).map(drop);
+                            drop(counted);
                             compressed.and(pruned)
                         }
                         Job::Prune(cfg) => prune(&cfg, &index, SystemTime::now()).map(drop),
@@ -313,10 +332,10 @@ impl Worker {
 
     /// Sends a compression, counted until it finishes (or isn't sent).
     fn compress(&self, name: String, cfg: FileConfig) {
-        self.compressing.fetch_add(1, Ordering::AcqRel);
-        if self.tx.send(Job::Compress(name, cfg)).is_err() {
-            self.compressing.fetch_sub(1, Ordering::AcqRel);
-        }
+        // Unsent, the job (and its count) is dropped at once.
+        let _ = self
+            .tx
+            .send(Job::Compress(name, cfg, Counted::new(&self.compressing)));
     }
 
     fn compressing(&self) -> bool {
@@ -466,6 +485,10 @@ pub struct FileSink {
     /// The size of the file this sink last rotated, which takes room in
     /// the folder until its compression ends.
     rotated_len: u64,
+    /// The current file set aside for a deletion, and its size, until
+    /// the deletion takes it: it holds room the cap kept for the current
+    /// file.
+    aside: Option<(String, u64)>,
     #[cfg(test)]
     pub fail_rotation: bool,
     /// Every write fails as with a full disk.
@@ -646,6 +669,7 @@ impl FileSink {
             dropped_why: Dropped::RotationFailed,
             resumed: None,
             rotated_len: 0,
+            aside: None,
             cfg,
             #[cfg(test)]
             fail_rotation: false,
@@ -713,15 +737,22 @@ impl FileSink {
     pub fn write(&mut self, line: &str, flags: Flags) -> Result<Option<io::Error>, WriteError> {
         let len = line.len() as u64 + 1;
         let mut rotation = None;
-        let mut why = Dropped::RotationFailed;
-        if self.due(len) {
-            if self.worker.compressing() {
-                // Not yet: the folder holds room for one `.part`.
-                why = Dropped::Compressing;
-            } else if let Err(e) = self.rotate() {
-                self.retry_at = Some(Instant::now() + ROTATION_RETRY);
-                rotation = Some(e);
-            }
+        if self
+            .aside
+            .as_ref()
+            .is_some_and(|(name, _)| !self.cfg.dir.join(name).exists())
+        {
+            self.aside = None;
+        }
+        // Not while a compression or a deletion is pending: the folder
+        // holds room for one more file, not two.
+        let busy = self.worker.compressing() || self.aside.is_some();
+        if self.due(len)
+            && !busy
+            && let Err(e) = self.rotate()
+        {
+            self.retry_at = Some(Instant::now() + ROTATION_RETRY);
+            rotation = Some(e);
         }
         // The current file never passes its limit, which is what a prune
         // holds room for (LOGSET-02): lines that can't go in a new file yet
@@ -730,7 +761,10 @@ impl FileSink {
         if self.size > 0 && self.size + len > self.limit() {
             let first = self.dropped == 0;
             self.dropped += 1;
-            self.dropped_why = why;
+            self.dropped_why = match busy {
+                true => Dropped::Compressing,
+                false => Dropped::RotationFailed,
+            };
             return Err(WriteError::OverCap { first, rotation });
         }
         #[cfg(test)]
@@ -758,17 +792,20 @@ impl FileSink {
         }
     }
 
-    /// The current file's limit: its size, or less while the file rotated
-    /// last is still compressing and the cap has no room for both (a
-    /// total under two files' size).
+    /// The current file's limit: its size, or less while a compression
+    /// is pending and the cap has no room for the rest. A prune before a
+    /// compression holds room for one current file: a file set aside for
+    /// a deletion meanwhile takes part of it, and under a total of two
+    /// files' size the file being compressed takes part of the total.
     fn limit(&self) -> u64 {
-        match self.worker.compressing() {
-            true => self
-                .cfg
-                .size
-                .min(self.cfg.total.saturating_sub(self.rotated_len)),
-            false => self.cfg.size,
+        if !self.worker.compressing() {
+            return self.cfg.size;
         }
+        let aside = self.aside.as_ref().map_or(0, |(_, n)| *n);
+        self.cfg
+            .size
+            .saturating_sub(aside)
+            .min(self.cfg.total.saturating_sub(self.rotated_len))
     }
 
     fn due(&self, len: u64) -> bool {
@@ -828,7 +865,11 @@ impl FileSink {
                 return Err(e);
             }
         }
-        self.rotated_len = std::mem::take(&mut self.size);
+        let len = std::mem::take(&mut self.size);
+        match compress {
+            true => self.rotated_len = len,
+            false => self.aside = Some((name.clone(), len)),
+        }
         self.opened = SystemTime::now();
         self.flags = Flags::default();
         let _ = lock(&self.index).remove(CURRENT);
@@ -837,6 +878,12 @@ impl FileSink {
             self.worker.compress(name.clone(), self.cfg.clone());
         }
         Ok(name)
+    }
+
+    /// Makes the next write try a rotation again at once.
+    #[cfg(test)]
+    pub fn retry_now(&mut self) {
+        self.retry_at = None;
     }
 
     /// Waits for the background thread to finish what it was given.
@@ -1085,8 +1132,10 @@ fn prune(cfg: &FileConfig, index: &Mutex<Index>, now: SystemTime) -> io::Result<
 ///   doesn't rotate again until that compression ends).
 ///
 /// So a total under two files' size keeps no rotated file. The index, a
-/// few hundred bytes of badges, isn't a log file and isn't counted. `pending` is the newest, so it goes last, and
-/// only when it doesn't fit even without its `.part`.
+/// few hundred bytes of badges, isn't a log file and isn't counted.
+/// `pending` usually is the newest, so it goes last, and only when it
+/// doesn't fit even without its `.part`; a leftover from an earlier run
+/// may not be, and older files go first all the same.
 fn prune_for(
     cfg: &FileConfig,
     index: &Mutex<Index>,
@@ -1124,15 +1173,20 @@ fn prune_for(
         None => len(CURRENT).max(cfg.size).saturating_add(cfg.size),
     };
     let mut used = current + kept.iter().map(|(_, n)| n).sum::<u64>();
-    let reserve = pending.map_or(0, |(_, n)| n);
+    let mut reserve = pending.map_or(0, |(_, n)| n);
     while used + reserve > cfg.total {
         let Some((name, n)) = kept.last() else { break };
-        if pending.is_some_and(|(p, _)| p == name) && used <= cfg.total {
+        let is_pending = pending.is_some_and(|(p, _)| p == name);
+        if is_pending && used <= cfg.total {
             break;
         }
         remove(dir, name, index)?;
         used -= n;
         kept.pop();
+        // Gone: no `.part` to hold room for.
+        if is_pending {
+            reserve = 0;
+        }
     }
     Ok(cfg.total.saturating_sub(used))
 }
@@ -1596,12 +1650,14 @@ mod tests {
 
     /// The bytes of the log files in `dir`: the current file, rotated
     /// files and any `.part` (not the index).
-    fn folder(dir: &Path) -> u64 {
+    fn log_bytes(dir: &Path) -> u64 {
         fs::read_dir(dir)
             .unwrap()
             .filter_map(Result::ok)
             .filter(|e| e.file_name().to_string_lossy().starts_with("lodestar"))
-            .map(|e| e.metadata().unwrap().len())
+            // A file renamed or removed meanwhile: not there any more.
+            .filter_map(|e| e.metadata().ok())
+            .map(|m| m.len())
             .sum()
     }
 
@@ -1637,7 +1693,7 @@ mod tests {
             let _ = sink.write(&format!("line {i:05} {tail}"), Flags::default());
             sink.settle();
             assert!(!sink.worker.compressing(), "the flag never sticks");
-            most = most.max(folder(&sink.cfg.dir));
+            most = most.max(log_bytes(&sink.cfg.dir));
         }
         most
     }
@@ -1691,7 +1747,7 @@ mod tests {
                 Err(e) => panic!("{e:?}"),
             }
             // Measured at every write, with the compression not done.
-            let now = folder(dir.path());
+            let now = log_bytes(dir.path());
             assert!(now <= c.total, "{now} > {}", c.total);
         }
         assert!(written > 40 && refused > 0, "{written} {refused}");
@@ -1700,7 +1756,7 @@ mod tests {
         sink.settle();
         sink.write(&line, Flags::default()).unwrap();
         assert_eq!(sink.take_dropped(), Some((refused, Dropped::Compressing)));
-        assert!(folder(dir.path()) <= c.total);
+        assert!(log_bytes(dir.path()) <= c.total);
     }
 
     #[test]
@@ -1708,26 +1764,93 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let d = dir.path();
         let mut c = cfg(d, 2048);
-        c.total = 2048 * 8;
-        let mut sink = FileSink::open(c).unwrap();
-        // The next compression panics on the worker thread.
+        c.total = 2048 * 3;
+        let mut sink = FileSink::open(c.clone()).unwrap();
+        // The next compressions panic on the worker thread.
         fs::write(d.join(PANIC_ON_COMPRESS), b"").unwrap();
         let line = "z".repeat(99);
-        for _ in 0..25 {
-            sink.write(&line, Flags::default()).unwrap();
+        let write = |sink: &mut FileSink| {
+            // Refused while a compression is pending; measured at every
+            // write, the worker running beside it.
+            let _ = sink.write(&line, Flags::default());
+            let now = log_bytes(d);
+            assert!(now <= c.total, "{now} > {}", c.total);
+        };
+        for _ in 0..100 {
+            write(&mut sink);
         }
         sink.settle();
-        assert!(!sink.worker.compressing(), "the panic cleared the flag");
+        assert!(!sink.worker.compressing(), "the panic cleared the count");
+        assert!(!rotated(d).unwrap().is_empty());
         fs::remove_file(d.join(PANIC_ON_COMPRESS)).unwrap();
         // And rotation goes on, the worker thread still alive.
-        for _ in 0..50 {
-            sink.write(&line, Flags::default()).unwrap();
+        for _ in 0..100 {
+            write(&mut sink);
             sink.settle();
         }
-        assert_eq!(sink.take_dropped(), None);
         let names = rotated(d).unwrap();
-        assert!(names.len() >= 2, "{names:?}");
         assert!(names[0].ends_with(".gz"), "compressing again: {names:?}");
+    }
+
+    #[test]
+    fn an_unsent_compression_is_not_counted() {
+        let count = Arc::new(AtomicUsize::new(0));
+        let (tx, rx) = mpsc::channel();
+        tx.send(Job::Compress(
+            "x".into(),
+            cfg(Path::new("."), 1),
+            Counted::new(&count),
+        ))
+        .unwrap();
+        assert_eq!(count.load(Ordering::Acquire), 1);
+        // The worker gone with the job still queued.
+        drop(rx);
+        assert_eq!(count.load(Ordering::Acquire), 0);
+    }
+
+    #[test]
+    fn a_file_set_aside_during_a_compression_takes_the_current_files_room() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        let mut c = cfg(d, 4096);
+        c.total = 4096 * 3;
+        let mut sink = FileSink::open(c.clone()).unwrap();
+        let release = sink.hold();
+        let line = "w".repeat(99);
+        // A rotation, its compression held; then half a file set aside.
+        while rotated(d).unwrap().is_empty() {
+            sink.write(&line, Flags::default()).unwrap();
+        }
+        for _ in 0..20 {
+            sink.write(&line, Flags::default()).unwrap();
+        }
+        let aside = sink.rotate_to_delete().unwrap();
+        let aside_len = fs::metadata(d.join(&aside)).unwrap().len();
+        let mut written = 0u64;
+        for _ in 0..100 {
+            if sink.write(&line, Flags::default()).is_ok() {
+                written += line.len() as u64 + 1;
+            }
+            let now = log_bytes(d);
+            assert!(now <= c.total, "{now} > {}", c.total);
+        }
+        assert!(written <= 4096 - aside_len, "{written} {aside_len}");
+        drop(release);
+        sink.settle();
+        // Until the deletion takes it, no rotation; then rotation resumes.
+        let before = rotated(d).unwrap();
+        for _ in 0..60 {
+            let _ = sink.write(&line, Flags::default());
+        }
+        sink.settle();
+        assert_eq!(rotated(d).unwrap(), before);
+        fs::remove_file(d.join(&aside)).unwrap();
+        for _ in 0..60 {
+            let _ = sink.write(&line, Flags::default());
+            sink.settle();
+        }
+        let after = rotated(d).unwrap();
+        assert!(after.iter().any(|n| !before.contains(n)), "{after:?}");
     }
 
     #[test]
@@ -1757,7 +1880,7 @@ mod tests {
             *h.borrow_mut() = Some(Box::new(move |dir: &Path| {
                 // The current file at its limit, as it may be by now.
                 let current = fs::metadata(dir.join(CURRENT)).unwrap().len();
-                at.set(folder(dir) - current + 8192);
+                at.set(log_bytes(dir) - current + 8192);
             }))
         });
         compress_within(&c, name, &index).unwrap();
@@ -1790,7 +1913,7 @@ mod tests {
         assert!(d.join(name).exists());
         assert!(!d.join(format!("{name}.gz")).exists());
         assert!(!d.join(format!("{name}.gz.part")).exists());
-        assert!(folder(&d) + 8192 <= c.total);
+        assert!(log_bytes(&d) + 8192 <= c.total);
         // And with no room even for the source, it goes.
         c.total = 8192;
         compress_within(&c, name, &index).unwrap();

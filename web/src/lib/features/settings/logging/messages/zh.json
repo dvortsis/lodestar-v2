@@ -186,7 +186,7 @@
 	"settings_logging_ev_logging_over_cap_n": "日志超出大小上限",
 	"settings_logging_ev_logging_over_cap_h": "日志文件超过上限，将删除旧文件。",
 	"settings_logging_ev_logging_lines_dropped_n": "为不超出大小上限而跳过的日志行",
-	"settings_logging_ev_logging_lines_dropped_h": "日志文件已满且暂时无法开始新文件（新文件创建失败，或上一个文件仍在压缩），为使日志文件夹不超出大小上限，这些行未被保存。",
+	"settings_logging_ev_logging_lines_dropped_h": "日志文件已满且暂时无法开始新文件（新文件创建失败，或上一个文件仍在压缩），为使日志文件夹不超出大小上限，部分行未被保存。该条日志会注明数量。",
 	"settings_logging_ev_logging_folder_shared_n": "日志文件夹已共享",
 	"settings_logging_ev_logging_folder_shared_h": "此电脑上的其他用户可以读取日志文件夹。",
 	"settings_logging_ev_logging_cleanup_failed_n": "日志清理失败",

@@ -153,8 +153,8 @@ fn a_saved_pair_that_fails_together_is_dropped_together_without_its_values() {
         .set_settings_text(&[
             ("settings.logging.data", "\"full\""),
             ("settings.logging.data_until", "0"),
-            ("settings.logging.file_size_mib", "48"),
-            ("settings.logging.file_total_mib", "32"),
+            ("settings.logging.file_size_mib", "487"),
+            ("settings.logging.file_total_mib", "321"),
             ("settings.logging.file_count", "7"),
         ])
         .unwrap();
@@ -179,7 +179,8 @@ fn a_saved_pair_that_fails_together_is_dropped_together_without_its_values() {
         );
     }
     assert!(!out.contains("field=file_count"), "{out}");
-    assert!(!out.contains("48") && !out.contains("full"), "{out}");
+    assert!(!out.contains("487") && !out.contains("321"), "{out}");
+    assert!(!out.contains("\"full\"") && !out.contains("=full"), "{out}");
 }
 
 #[test]
@@ -222,7 +223,7 @@ fn a_secret_dropped_at_load_is_never_logged() {
 }
 
 #[test]
-fn a_fail_closed_field_is_kept_whatever_its_partners() {
+fn a_fail_closed_field_that_fails_its_check_is_kept() {
     let dir = tempfile::tempdir().unwrap();
     open(dir.path())
         .lock()

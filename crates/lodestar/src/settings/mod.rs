@@ -922,6 +922,8 @@ impl<T: Section> Entry<T> {
         }
         let effective = entry.effective_map(&saved);
         entry.running = effective.clone();
+        // Every row kept deserialized over the base, and pass 2 dropped
+        // fields until the whole did.
         entry.tx = watch::Sender::new(from_object(&effective).expect("checked above"));
         *entry.state.get_mut().expect("settings lock") = State { saved, revision };
         entry
@@ -952,9 +954,14 @@ impl<T: Section> Entry<T> {
             let section: T = match from_object(&self.effective_map(saved)) {
                 Ok(section) => section,
                 // Each row deserialized alone over the base, so the whole
-                // should too; should it not, the last in display order
-                // goes until it does.
-                Err(_) => match T::FIELDS.iter().rev().find(|f| droppable(f, saved)) {
+                // should too; should it not, the last saved field in
+                // display order that's in use (not fail-closed, not set by
+                // the environment) goes until it does.
+                Err(_) => match T::FIELDS
+                    .iter()
+                    .rev()
+                    .find(|f| droppable(f, saved) && !self.env_set(f))
+                {
                     Some(f) => {
                         saved.remove(f.name);
                         ignored(f.name);

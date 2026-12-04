@@ -33,7 +33,9 @@ Code-review findings LOGSET-01 and LOGSET-02 (2026-11-13 review, re-checked 2026
 - **How many rotated files are kept:**
   - `total == size` keeps none.
   - Any total under two files' size keeps none.
-  - Otherwise one to two files' size less history than before, as the price of the strict cap. At the defaults (16 MiB files, 1024 MiB total) that's about 3 %.
-- **The compression's busy count can't stick.** A guard clears it on every exit, including errors and early returns. Each job on the cleanup thread runs inside a panic catch, so a panicking job fails alone and the thread goes on. Tests cover a panicking compression and a byte limit being hit.
+  - Otherwise up to one to two files' size less history than before, as the price of the strict cap. At the defaults (16 MiB files, 256 MiB total, 7 files) the count of 7 binds first, so nothing changes.
+- **The compression's busy count can't stick.** Each compression job carries its own count, released when the job value is dropped: when it ran, failed, panicked or was never received. A compression that panics counts as a failed one, and the prune after it still runs before the writer may rotate again. Each job on the cleanup thread also runs inside a panic catch, so the thread goes on. Tests cover a panicking compression under a tight total, a byte limit being hit, and a job never received.
+- **Deleting logs during a compression:** setting the current file aside for a deletion while a compression runs takes part of the room the cap held for the current file. The new current file's limit shrinks by the set-aside file's size, and the file doesn't rotate until the deletion has taken it.
+- **Follow-up, outside this slice's paths:** the web help for `logging.over_cap` still says old files are removed; it should say file logging pauses until it can rotate.
 - **The cap holds from the first prune after a start or a change to the limits.** A folder an earlier run or a lower total left larger is trimmed by that prune.
 - **Web:** the event's name and help, in en and zh, are in the logging event list (runner granted those three files).
