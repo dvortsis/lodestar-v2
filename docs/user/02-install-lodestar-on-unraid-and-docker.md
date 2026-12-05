@@ -160,7 +160,7 @@ To undo it, set **PUID** back to `99` and apply. Lodestar makes **Data** belong 
 
 #### A worker
 
-A worker doesn't take over its **State path** on its own when the number changes, so you hand it over first. On a worker on another server, choose a number that server doesn't use.
+A [worker](glossary.md#worker) doesn't take over its **State path** on its own when the number changes, so you hand it over first. On a worker on another server, choose a number that server doesn't use.
 
 > [!CAUTION]
 > Type the worker's **State path** exactly, such as `/mnt/cache/appdata/lodestar-worker`. Never run the command on `/mnt/user`, `/mnt/cache/appdata` or a whole share: it changes the owner of everything inside. Run it only on the worker's own folder instead.

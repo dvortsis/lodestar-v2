@@ -2,7 +2,8 @@
 // Run with `npm run docs:shots`: the opt-in `docs` project, over the mock fixture data, Riverstone,
 // 1366 wide, the clock frozen. Each shot lands in `docs/user/images/<page>-<step>.png`, optimised by
 // `./capture.ts`. Excluded from the default run and from CI.
-import { readFileSync } from 'node:fs';
+import { mkdirSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import type { Page } from '@playwright/test';
 import type { components } from '../../src/lib/api/schema';
 import { discoverResponse, showAdultSettings } from '../../src/lib/features/discover/testing';
@@ -16,11 +17,12 @@ import {
 	SettingsBackend,
 	type MockLike
 } from '../../src/lib/features/settings/form/testing/e2e-backend';
+import { list as workerList, worker } from '../../src/lib/features/workers/fixtures';
 import { body, expect, hits, server } from '../search-results.fixtures';
 import { crawlerEvent, engage, liveEvents } from '../support/events-server';
 import { NOTICE_VERSION } from '../support/notice';
 import { test } from '../support/test';
-import { capture, freeze } from './capture';
+import { OUT, capture, freeze } from './capture';
 
 type Facets = components['schemas']['FacetsResponse'];
 type Term = components['schemas']['TermFacet'];
@@ -323,5 +325,95 @@ test.describe('vpn', () => {
 		await page.setViewportSize({ width: 1366, height: 300 });
 		await ready(page);
 		await capture(page, 'insights-vpn-down', line, { fullPage: false });
+	});
+});
+
+// Chapter 9 (WK-19): Settings → Workers, a worker's details, and Add worker with its one-time token.
+// The token on screen is an obvious example, never a real one. Images go in `images/workers/`.
+test.describe('workers', () => {
+	test.use({ themeId: 'riverstone-light', colorMode: 'light' });
+	test.beforeEach(async ({ page, mock }) => {
+		mkdirSync(join(OUT, 'workers'), { recursive: true });
+		await freeze(page);
+		new SettingsBackend().attach(mock as unknown as MockLike);
+		const on = mock.on.bind(mock) as (id: string, f: unknown) => unknown;
+		on('listWorkers', () => ({
+			status: 200,
+			body: workerList([
+				worker(1, {
+					name: 'garage',
+					last_seen_at: NOW - 3,
+					external_ips: ['198.51.100.24'],
+					clock_skewed: true,
+					clock_offset_ms: 95_000
+				}),
+				worker(2, { name: 'office', last_seen_at: NOW - 2, external_ips: ['203.0.113.7'] }),
+				worker(3, {
+					name: 'cabin',
+					status: 'offline',
+					last_seen_at: NOW - 2 * 3600,
+					external_ips: ['192.0.2.55'],
+					spool_bytes: 41_000_000
+				})
+			])
+		}));
+		// The commands copy the strings in crates/api/src/workers.rs (`join_commands`); keep them in step.
+		on('createWorkerToken', () => ({
+			status: 201,
+			body: {
+				address: 'https://192.168.1.10:8091',
+				name: 'cabin-2',
+				expires_at: NOW + 900,
+				token: 'lsj1-EXAMPLE-not-a-real-token',
+				commands: {
+					cli: "printf '%s\\n' 'lsj1-EXAMPLE-not-a-real-token' | lodestar worker --join 'https://192.168.1.10:8091' --token-file -",
+					cli_read:
+						"( read -rs -p 'Join token: ' LODESTAR_JOIN_TOKEN && echo && printf '%s\\n' \"$LODESTAR_JOIN_TOKEN\" | lodestar worker --join 'https://192.168.1.10:8091' --token-file - )",
+					compose: 'services:\n  lodestar-cabin-2:\n    command: worker',
+					docker_run:
+						"docker run -d --name lodestar-cabin-2 --restart unless-stopped -p 6882:6881/udp -e LODESTAR_JOIN='https://192.168.1.10:8091' -e LODESTAR_TOKEN='lsj1-EXAMPLE-not-a-real-token' -v lodestar-cabin-2:/data ghcr.io/dvortsis/lodestar-v2:latest worker",
+					unraid:
+						'In the Lodestar Worker template, set Join address to https://192.168.1.10:8091 and Join token to the token above. After it joins, clear the Join token field.',
+					windows:
+						'In the Lodestar installer, choose "Join an existing Lodestar", then enter https://192.168.1.10:8091 and paste the token above.'
+				}
+			}
+		}));
+	});
+
+	test('workers-list', async ({ page, go }) => {
+		await go('/settings/workers');
+		await expect(page.getByRole('button', { name: 'cabin', exact: true })).toBeVisible();
+		await ready(page);
+		await capture(page, 'workers/workers-list', page.getByTestId('workers-table'), {
+			fullPage: false
+		});
+	});
+
+	test('workers-drawer', async ({ page, go }) => {
+		await go('/settings/workers');
+		await page.getByRole('button', { name: 'garage', exact: true }).click();
+		const drawer = page.getByRole('dialog', { name: 'garage' });
+		await expect(drawer.getByTestId('worker-drawer')).toBeVisible();
+		await ready(page);
+		await capture(page, 'workers/workers-drawer', drawer.getByTestId('worker-drawer'), {
+			fullPage: false
+		});
+	});
+
+	test('workers-add', async ({ page, go }) => {
+		await go('/settings/workers');
+		await page.getByTestId('workers-add').click();
+		const dialog = page.getByRole('dialog', { name: 'Add a worker' });
+		await dialog.getByLabel('Worker name').fill('cabin-2');
+		await dialog.getByLabel('Your admin password').fill('docs-example-password');
+		await dialog.getByTestId('add-create').click();
+		await expect(dialog.getByTestId('add-token')).toBeVisible();
+		await dialog.getByText('Docker', { exact: true }).click();
+		await expect(dialog.getByTestId('add-command')).toHaveValue(/docker run/);
+		await ready(page);
+		await capture(page, 'workers/workers-add', dialog.getByTestId('add-token'), {
+			fullPage: false
+		});
 	});
 });
