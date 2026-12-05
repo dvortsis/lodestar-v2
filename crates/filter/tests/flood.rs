@@ -288,21 +288,36 @@ fn the_switches_stop_it() {
 }
 
 #[test]
-fn your_deciding_rule_comes_first_and_the_strongest_pack_action_wins() {
-    let mut e = engine();
-    e.rules.push(UserRule {
-        id: 9,
-        query: parse("example").unwrap(),
-        action: Action::Flag,
-        enabled: true,
-        shadow_until: None,
-        unless: None,
-    });
-    assert_eq!(
-        decided(&flood_of(&e, 150, PUB)),
-        Some((RuleRef::User(9), Action::Flag)),
-        "your rule decides before the packs"
-    );
+fn the_stronger_of_your_rule_and_the_packs_applies() {
+    let packs = decided(&flood_of(&engine(), 150, PUB)).expect("the packs decide");
+    let with = |action| {
+        let mut e = engine();
+        e.rules.push(UserRule {
+            id: 9,
+            query: parse("example").unwrap(),
+            action,
+            enabled: true,
+            shadow_until: None,
+            unless: None,
+        });
+        decided(&flood_of(&e, 150, PUB))
+    };
+    // Your rule's action applies where it is the stronger, and is shown
+    // on a tie; the packs' applies where theirs is.
+    for action in [
+        Action::Flag,
+        Action::Demote,
+        Action::Hide,
+        Action::Quarantine,
+        Action::Drop,
+    ] {
+        let want = if action >= packs.1 {
+            (RuleRef::User(9), action)
+        } else {
+            packs
+        };
+        assert_eq!(with(action), Some(want), "{action:?}");
+    }
     // SP-1 (a site advert, demote) and SP-3 at the flag level: SP-1's
     // heavier action wins.
     let e = engine();

@@ -15,6 +15,10 @@
 //!    rule's action or adds an `unless`, never what it matches
 //!    ([`packs::overrides`], RP-2).
 //!
+//! The first of your rules that matches (5) is combined with the pack
+//! layer's decision (6): the stronger action applies, and your rule's is
+//! the one shown on a tie.
+//!
 //! Prepare stamps its verdict with the version it used; commit trusts a
 //! verdict from the built-in worker at the current version and judges
 //! again otherwise.
@@ -151,11 +155,13 @@ impl Clock {
 /// Where the layers above the pack layer left a reading.
 #[derive(Debug, Clone)]
 enum Above {
-    /// Decided there (an Override entry, a core hit, *Always allow* or one
-    /// of your rules): the pack layer isn't reached.
+    /// Decided there (an Override entry, a core hit or *Always allow*):
+    /// the pack layer isn't reached.
     Settled(Option<Decision>),
-    /// On to the pack layer, with what your stand-in rules hold.
-    Packs(Option<Decision>),
+    /// On to the pack layer, with what your rules hold (the first that
+    /// matched, or the strongest stand-in before it), and whether one of
+    /// your readable rules matched ([`Engine::pack_needed`]).
+    Packs { held: Option<Decision>, mine: bool },
 }
 
 impl Default for Above {
@@ -889,7 +895,8 @@ impl Engine {
     /// set among the pack layer's other decisions, which stand as they
     /// were. Everything above the pack layer (CSX-5, *Always allow*, the
     /// core and your rules) decided as it did; where it settled the
-    /// reading, the pack layer isn't reached, as before.
+    /// reading, the pack layer isn't reached, as before, and what your
+    /// rules hold is combined with the pack layer's as in the first.
     ///
     /// The trail is used only for the engine that made it (the same
     /// generation and version: no rule, pack, switch, override or version
@@ -1282,6 +1289,7 @@ impl Engine {
             return settle(rec, None, shadow);
         }
         let mut held: Option<Decision> = None;
+        let mut mine = false;
         let candidates: std::borrow::Cow<[u32]> = match (
             seen.and_then(|s| s.candidates.as_ref()),
             paired.as_deref_mut(),
@@ -1343,18 +1351,28 @@ impl Engine {
             if let Some(p) = paired.as_deref_mut() {
                 p.checked_to = Some(i);
             }
-            return settle(rec, stronger_of(held, Some(d)), shadow);
+            // The first of your rules that matches is the one that
+            // counts, and it's combined with the pack and list layer
+            // below: the stronger applies.
+            held = stronger_of(held, Some(d));
+            mine = true;
+            break;
         }
         let trail = rec.as_ref().is_some_and(|r| r.trail);
         if trail && let Some(r) = rec.as_deref_mut() {
-            r.above = Above::Packs(held.clone());
+            r.above = Above::Packs {
+                held: held.clone(),
+                mine,
+            };
             r.shadow = shadow.clone();
         }
         let at = self.follows_original(at, item, doc, reading);
         // The Adult reading's context, from what the reading as found read
         // from the name and files.
         let text = seen.and_then(|s| s.pack_text.borrow_mut().take());
-        let ctx = facts.map(|f| {
+        let needed = |r: PackRule| self.pack_needed(r, held.as_ref(), mine);
+        let any = PackRule::ALL.into_iter().any(needed);
+        let ctx = facts.filter(|_| any).map(|f| {
             match text {
                 Some(t) => packs::Ctx::with_text(item, f, neutral_words, t),
                 None => packs::Ctx::new(item, f, neutral_words),
@@ -1365,11 +1383,13 @@ impl Engine {
         let mut packs: Vec<(usize, Decision)> = Vec::new();
         if let Some(ctx) = &ctx {
             for (o, r) in PackRule::ALL.into_iter().enumerate() {
-                if !self.packs.is_on(r) {
+                if !needed(r) {
                     continue;
                 }
                 let logged = shadow.len();
-                if let Some(d) = self.pack_rule(r, ctx, at, item, doc, reading, shadow, pack_shadow)
+                let logs = !mine;
+                if let Some(d) =
+                    self.pack_rule(r, ctx, at, item, doc, reading, logs, shadow, pack_shadow)
                 {
                     packs.push((o, d));
                 }
@@ -1396,9 +1416,59 @@ impl Engine {
             Some(r) => {
                 let best = strongest(packs.iter().map(|p| &p.1)).cloned();
                 r.packs = packs;
-                stronger_of(held, best)
+                self.over_packs(held, best)
             }
-            None => stronger_of(held, strongest(packs.into_iter().map(|p| p.1))),
+            None => self.over_packs(held, strongest(packs.into_iter().map(|p| p.1))),
+        }
+    }
+
+    /// Whether `d` is one of your readable rules' decisions (not a
+    /// stand-in's).
+    fn yours(&self, d: &Decision) -> bool {
+        matches!(d.rule, RuleRef::User(id) if !self.stand_ins.contains(&id))
+    }
+
+    /// Whether a pack rule is judged for this reading. Where one of your
+    /// readable rules matched (`mine`), only the pack rules that could
+    /// change the verdict are: those whose strongest possible action
+    /// ([`Engine::pack_top`]) is above what your rules hold, or equal to
+    /// it where that is a stand-in's, which yields ties. The others can't
+    /// change the verdict, so the result is the same as judging them all.
+    fn pack_needed(&self, r: PackRule, held: Option<&Decision>, mine: bool) -> bool {
+        if !self.packs.is_on(r) {
+            return false;
+        }
+        match held.filter(|_| mine) {
+            None => true,
+            Some(h) => {
+                let top = self.pack_top(r);
+                top > h.action || (top == h.action && !self.yours(h))
+            }
+        }
+    }
+
+    /// The strongest action a pack rule can give: the strongest of its
+    /// versions' actions and your override's. SP-3's and SP-4's caps
+    /// ([`packs::sp4::cap`]) and an unaccepted version's only lower it.
+    fn pack_top(&self, r: PackRule) -> Action {
+        let versions = self.manifest.entry(r).versions().iter().map(|v| v.action);
+        let top = versions.max().unwrap_or(Action::Drop);
+        match self.pack_overrides.effect(r) {
+            Some(overrides::Effect::Replace(a, _) | overrides::Effect::AtLeast(a)) => top.max(*a),
+            _ => top,
+        }
+    }
+
+    /// What your rules hold, combined with the pack and list layer's
+    /// decision: the stronger action applies. On a tie your rule's
+    /// decision is the one shown, and a stand-in's yields to the pack or
+    /// list, as it never pre-empts them.
+    fn over_packs(&self, held: Option<Decision>, packs: Option<Decision>) -> Option<Decision> {
+        let yours = held.as_ref().is_some_and(|d| self.yours(d));
+        if yours {
+            stronger_of(packs, held)
+        } else {
+            stronger_of(held, packs)
         }
     }
 
@@ -1415,8 +1485,10 @@ impl Engine {
     }
 
     /// One pack rule's decision, before exceptions: the applied versions'
-    /// action with your override over it. A pending version's result is
-    /// logged in `shadow` and `pack_shadow` where the rule isn't excepted.
+    /// action with your override over it. With `logs`, a pending
+    /// version's result is logged in `shadow` and `pack_shadow` where the
+    /// rule isn't excepted. Where one of your readable rules matched,
+    /// pending versions don't run in shadow.
     #[allow(clippy::too_many_arguments)]
     fn pack_rule(
         &self,
@@ -1426,6 +1498,7 @@ impl Engine {
         item: &Item,
         doc: &Doc,
         reading: Reading,
+        logs: bool,
         shadow: &mut Vec<Decision>,
         pack_shadow: &mut Vec<PackShadow>,
     ) -> Option<Decision> {
@@ -1436,7 +1509,8 @@ impl Engine {
         let applied = cap(pv.applied_action(&self.manifest, r, ctx));
         // A pending version runs in shadow where the rule isn't excepted:
         // nothing it holds is applied.
-        if pv.state(r).pending()
+        if logs
+            && pv.state(r).pending()
             && let Some(mut s) = pv.shadow(&self.manifest, r, ctx, applied)
             && !self.excepted(RuleRef::Pack(r), item, doc, reading)
         {
@@ -1475,7 +1549,9 @@ impl Engine {
                     decision: d.clone(),
                     shadow: r.shadow.clone(),
                 },
-                Above::Packs(held) => self.replay_packs(r, held.clone(), item, facts, &doc, at),
+                Above::Packs { held, mine } => {
+                    self.replay_packs(r, held.clone(), *mine, item, facts, &doc, at)
+                }
             };
             (v, r.released.clone())
         };
@@ -1486,10 +1562,12 @@ impl Engine {
     /// (in the first judgment, without `at`, neither matched, so neither
     /// is among what it kept), and set in their places among the other
     /// rules' and lists' decisions, which `at` doesn't change.
+    #[allow(clippy::too_many_arguments)]
     fn replay_packs(
         &self,
         r: &ReadingRec,
         held: Option<Decision>,
+        mine: bool,
         item: &Item,
         facts: &Facts,
         doc: &Doc,
@@ -1503,7 +1581,9 @@ impl Engine {
                 .with_flood(at.flood)
                 .with_clone(at.clone_of);
             for (o, rule) in PackRule::ALL.into_iter().enumerate() {
-                if !matches!(rule, PackRule::Sp3 | PackRule::Sp4) || !self.packs.is_on(rule) {
+                if !matches!(rule, PackRule::Sp3 | PackRule::Sp4)
+                    || !self.pack_needed(rule, held.as_ref(), mine)
+                {
                     continue;
                 }
                 let (mut shadow, mut pack_shadow) = (Vec::new(), Vec::new());
@@ -1514,6 +1594,7 @@ impl Engine {
                     item,
                     doc,
                     r.reading,
+                    !mine,
                     &mut shadow,
                     &mut pack_shadow,
                 );
@@ -1524,8 +1605,9 @@ impl Engine {
                         .with_flood(at.flood)
                         .with_clone(at.clone_of);
                     let (mut s2, mut p2) = (Vec::new(), Vec::new());
-                    let d2 =
-                        self.pack_rule(rule, &full, at, item, doc, r.reading, &mut s2, &mut p2);
+                    let d2 = self.pack_rule(
+                        rule, &full, at, item, doc, r.reading, !mine, &mut s2, &mut p2,
+                    );
                     assert_eq!(
                         (&d, &shadow, &pack_shadow),
                         (&d2, &s2, &p2),
@@ -1565,7 +1647,7 @@ impl Engine {
             shadow.extend(all.into_iter().map(|p| p.1.clone()));
         }
         Verdict {
-            decision: stronger_of(held, best.cloned()),
+            decision: self.over_packs(held, best.cloned()),
             shadow,
         }
     }

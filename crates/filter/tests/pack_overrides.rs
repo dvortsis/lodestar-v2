@@ -226,8 +226,8 @@ fn the_layers_above_the_packs_still_decide_first() {
         ..base.clone()
     };
     assert_eq!(decide(&engine(&m, &set).0, A), None);
-    // Your rules decide before the pack layer: MW-2 lowered to flag under
-    // a rule of yours that hides keeps yours.
+    // Your rule is combined with the pack layer: MW-2 lowered to flag
+    // under a rule of yours that hides keeps yours.
     let set = RuleSet {
         rules: vec![lodestar_store::RuleRow {
             id: 1,
@@ -243,6 +243,43 @@ fn the_layers_above_the_packs_still_decide_first() {
     assert_eq!(
         decide(&engine(&m, &set).0, A),
         Some((RuleRef::User(1), Action::Hide))
+    );
+}
+
+/// Your rule is set against the pack rule's action with your override
+/// over it: an override that raises the rule above your rule's action
+/// applies, even where the rule's own versions can't reach it, and one
+/// that lowers it leaves yours.
+#[test]
+fn your_rule_is_combined_with_the_overridden_pack_action() {
+    let m = at_v1();
+    let s = store(&builtin_record());
+    let base = s.rule_set().unwrap();
+    let with = |action: Action| RuleSet {
+        rules: vec![lodestar_store::RuleRow {
+            id: 1,
+            query: "some".into(),
+            action: Action::Quarantine.code(),
+            enabled: true,
+            shadow_until: None,
+            unless_query: None,
+        }],
+        pack_overrides: vec![("MW-2".into(), Ok(row(1, action, None)))],
+        ..base.clone()
+    };
+    assert!(
+        m.entry(PackRule::Mw2)
+            .versions()
+            .iter()
+            .all(|v| v.action < Action::Drop)
+    );
+    assert_eq!(
+        decide(&engine(&m, &with(Action::Drop)).0, A),
+        Some((MW2, Action::Drop))
+    );
+    assert_eq!(
+        decide(&engine(&m, &with(Action::Flag)).0, A),
+        Some((RuleRef::User(1), Action::Quarantine))
     );
 }
 
