@@ -11428,7 +11428,7 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-05T15:20Z",
+    "updated": "2026-12-05T15:25Z",
     "items": [
       {
         "slot": 1,
@@ -11463,7 +11463,7 @@
         "slice": "D-vpn-guide",
         "role": "build",
         "agent": "claude",
-        "doing": "D-vpn-guide step 0",
+        "doing": "D-vpn-guide building",
         "since": "2026-12-05T15:20Z",
         "session": "session_01MMjhnCoxXpUzgMYt83PFGb",
         "msg_session": "session_01MMjhnAvjX4NgKXoaHvDzyu"
