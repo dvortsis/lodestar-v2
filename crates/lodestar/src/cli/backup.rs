@@ -82,9 +82,14 @@ pub fn backup(
     })?;
     let parent = std::fs::canonicalize(&parent)
         .map_err(failed(format!("resolving {}", parent.display())))?;
+    // Windows' own tools that set and read the folder's permissions take
+    // the path as Windows writes it.
+    #[cfg(windows)]
+    let parent = without_verbatim(&parent);
     let dir = parent.join(format!("lodestar-backup-{}", file_stamp(now)));
     // A new folder every time: an existing one is never written into.
-    create_private_dir(&dir).map_err(|e| match e.kind() {
+    // Held until the last write and sync below.
+    let held = create_private_dir(&dir).map_err(|e| match e.kind() {
         std::io::ErrorKind::AlreadyExists => {
             Failure::Refused(format!("{} exists already", dir.display()))
         }
@@ -126,6 +131,7 @@ pub fn backup(
     write_readme(&dir, &files, now)?;
     sync_dir(&dir);
     sync_dir(&parent);
+    drop(held);
     Ok(Report {
         dir,
         files,
@@ -134,34 +140,85 @@ pub fn backup(
     })
 }
 
-/// Creates the backup folder, private to this account before anything is
-/// written into it: 0700 on Unix. On Windows its ACL is replaced with full
-/// control for its owner, `SYSTEM` and `Administrators` (inherited by every
-/// file made in it), then it must read back as private and still be
-/// empty; otherwise the backup fails and an empty folder is removed.
-fn create_private_dir(dir: &Path) -> std::io::Result<()> {
-    #[cfg(unix)]
-    let builder = {
-        let mut builder = std::fs::DirBuilder::new();
-        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-        builder
+/// `\\?\C:\…` as `C:\…` and `\\?\UNC\server\…` as `\\server\…`; any other
+/// path as it is.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn without_verbatim(p: &Path) -> PathBuf {
+    let Some(s) = p.to_str() else {
+        return p.to_path_buf();
     };
-    #[cfg(not(unix))]
-    let builder = std::fs::DirBuilder::new();
-    builder.create(dir)?;
-    #[cfg(windows)]
-    if let Err(e) = restrict_new_dir(dir) {
-        // Only an empty folder goes; anything in it stays to be looked at.
-        let _ = std::fs::remove_dir(dir);
-        return Err(e);
+    match s.strip_prefix(r"\\?\") {
+        Some(rest) => match rest.strip_prefix(r"UNC\") {
+            Some(unc) => PathBuf::from(format!(r"\\{unc}")),
+            None if rest.as_bytes().get(1) == Some(&b':') => PathBuf::from(rest),
+            None => p.to_path_buf(),
+        },
+        None => p.to_path_buf(),
     }
-    Ok(())
 }
 
+/// Kept for as long as the backup writes into its folder: on Windows a
+/// handle to it that doesn't share delete, so it can't be renamed away or
+/// replaced meanwhile.
+type Held = Option<std::fs::File>;
+
+/// Creates the backup folder, private to this account before anything is
+/// written into it: 0700 on Unix. On Windows it's created with full
+/// control for its owner, `SYSTEM` and `Administrators` alone, inherited by
+/// every file made in it, in one call; it's then held open, and must read
+/// back as private and empty. Otherwise the backup fails, and an empty
+/// folder is removed.
+fn create_private_dir(dir: &Path) -> std::io::Result<Held> {
+    #[cfg(unix)]
+    {
+        let mut builder = std::fs::DirBuilder::new();
+        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+        builder.create(dir)?;
+        Ok(None)
+    }
+    #[cfg(windows)]
+    {
+        if std::fs::symlink_metadata(dir).is_ok() {
+            return Err(std::io::ErrorKind::AlreadyExists.into());
+        }
+        crate::windows::acl::create_owner_only(dir)?;
+        match hold_private(dir) {
+            Ok(held) => Ok(Some(held)),
+            Err(e) => {
+                // Only an empty folder goes; anything in it stays to be
+                // looked at.
+                let _ = std::fs::remove_dir(dir);
+                Err(e)
+            }
+        }
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        std::fs::create_dir(dir)?;
+        Ok(None)
+    }
+}
+
+/// Opens `dir` without sharing delete, then checks that it's a real folder
+/// that reads back as private for this account and is empty.
 #[cfg(windows)]
-fn restrict_new_dir(dir: &Path) -> std::io::Result<()> {
+fn hold_private(dir: &Path) -> std::io::Result<std::fs::File> {
     use std::io::{Error, ErrorKind};
-    lodestar_integrations::secret::restrict_dir_acl(dir)?;
+    use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+    const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+    // FILE_SHARE_READ | FILE_SHARE_WRITE, never FILE_SHARE_DELETE.
+    const SHARE: u32 = 0x1 | 0x2;
+    const REPARSE_POINT: u32 = 0x400;
+    let held = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(SHARE)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(dir)?;
+    let meta = held.metadata()?;
+    if !meta.is_dir() || meta.file_attributes() & REPARSE_POINT != 0 {
+        return Err(Error::other("the new folder isn't a real folder"));
+    }
     crate::windows::acl::log_folder(dir).map_err(|why| {
         Error::new(
             ErrorKind::PermissionDenied,
@@ -169,11 +226,9 @@ fn restrict_new_dir(dir: &Path) -> std::io::Result<()> {
         )
     })?;
     if std::fs::read_dir(dir)?.next().is_some() {
-        return Err(Error::other(
-            "something appeared in the new folder before it was made private",
-        ));
+        return Err(Error::other("something appeared in the new folder"));
     }
-    Ok(())
+    Ok(held)
 }
 
 /// The store copy holds sealed names and settings: owner-only, like the
@@ -222,6 +277,28 @@ fn write_readme(dir: &Path, files: &[(String, u64)], now: i64) -> Outcome {
         .map_err(failed(format!("writing {}", path.display())))
 }
 
+#[cfg(test)]
+mod path_tests {
+    use super::*;
+
+    #[test]
+    fn a_verbatim_path_is_written_plainly() {
+        for (from, to) in [
+            (r"\\?\C:\Backups", r"C:\Backups"),
+            (r"\\?\UNC\nas\share\b", r"\\nas\share\b"),
+            (r"C:\Backups", r"C:\Backups"),
+            (r"\\?\Volume{1}\b", r"\\?\Volume{1}\b"),
+            ("/var/backups", "/var/backups"),
+        ] {
+            assert_eq!(
+                without_verbatim(Path::new(from)),
+                PathBuf::from(to),
+                "{from}"
+            );
+        }
+    }
+}
+
 #[cfg(all(test, windows))]
 mod tests {
     use super::*;
@@ -251,8 +328,13 @@ mod tests {
             &parent,
             &["/grant", "*S-1-5-32-545:(OI)(CI)M", "*S-1-1-0:(OI)(CI)RX"],
         );
+        // As the backup names it: canonical, then written plainly.
+        let parent = without_verbatim(&std::fs::canonicalize(&parent).unwrap());
         let dir = parent.join("lodestar-backup-test");
-        create_private_dir(&dir).unwrap();
+        let held = create_private_dir(&dir).unwrap();
+        assert!(held.is_some());
+        // Held: it can't be renamed away while the backup writes.
+        assert!(std::fs::rename(&dir, parent.join("moved")).is_err());
         let source = tmp.path().join("seal.key");
         std::fs::write(&source, "k").unwrap();
         copy_new_private(&source, &dir.join("seal.key")).unwrap();
@@ -270,6 +352,7 @@ mod tests {
                 assert!(!sddl.contains(open), "{} {sddl}", path.display());
             }
         }
+        drop(held);
         // A new folder every time: an existing one is refused.
         assert_eq!(
             create_private_dir(&dir).unwrap_err().kind(),

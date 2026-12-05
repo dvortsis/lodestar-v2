@@ -13,8 +13,8 @@
 //! - nothing directly inside it is owned by anyone else, and nothing
 //!   anywhere inside it is a link, junction or other reparse point: such an
 //!   entry could have been planted before the folder was private;
-//! - everything directly inside it, and the few files below that hold a
-//!   secret ([`NAMED`]), lets in only those accounts, `OWNER RIGHTS` and
+//! - everything directly inside it, and the files below that hold a
+//!   secret (the logs and [`NAMED`]), lets in only those accounts, `OWNER RIGHTS` and
 //!   `CREATOR OWNER`, with no deny entry ([`entry_dacl`]): a file keeps its
 //!   own ACL when it's moved in, and anyone may traverse to it.
 //!
@@ -280,8 +280,8 @@ pub struct Item {
 }
 
 /// Parses the inspection script's output: one tab-separated line per item,
-/// `F` for the folder, `E` per entry directly in it, `N` per [`NAMED`]
-/// file that exists (judged as an entry), `L` per reparse point anywhere
+/// `F` for the folder, `E` per entry directly in it, `N` per file in
+/// [`LOGS`] or [`NAMED`] file that exists (judged as an entry), `L` per reparse point anywhere
 /// beneath it, each `kind, attributes, SDDL, name`.
 pub fn parse_inspection(text: &str) -> Result<Inspection, String> {
     let mut folder = None;
@@ -603,16 +603,17 @@ pub fn parse_service_sid(text: &str) -> Option<String> {
 }
 
 /// The files below the folder's top level that hold a secret, relative to
-/// it: the log (with the setup token) and a worker's credentials. Checked
-/// as entries are. Other files deeper down aren't checked at start; the
-/// installer checks everything inside.
-pub const NAMED: [&str; 3] = [
-    r"logs\lodestar.log",
-    r"logs\lodestar.log.1",
-    r"cluster\credentials",
-];
+/// it, checked as entries are: every file directly in [`LOGS`] (the logs
+/// hold the first-run setup token; their number is bounded by rotation)
+/// and these, a worker's credentials. Other files deeper down aren't
+/// checked at start; the installer checks everything inside.
+pub const NAMED: [&str; 1] = [r"cluster\credentials"];
 
-/// Lists the folder, what's directly in it and the [`NAMED`] files for
+/// The logs folder, relative to the data folder.
+pub const LOGS: &str = "logs";
+
+/// Lists the folder, what's directly in it, the files directly in [`LOGS`]
+/// and the [`NAMED`] files for
 /// [`parse_inspection`].
 /// The path arrives in an environment variable, so it's never parsed as
 /// script. Only cmdlets and property reads, which Constrained Language
@@ -627,7 +628,12 @@ foreach ($c in Get-ChildItem -LiteralPath $p -Force) {
   $s = if (\"$($c.Attributes)\" -match 'ReparsePoint') { '' } else { (Get-Acl -LiteralPath $c.FullName).Sddl }
   \"E`t$($c.Attributes)`t$s`t$($c.Name)\"
 }
-foreach ($r in @('logs\\lodestar.log', 'logs\\lodestar.log.1', 'cluster\\credentials')) {
+$named = @('cluster\\credentials')
+$g = Join-Path $p 'logs'
+if (Test-Path -LiteralPath $g -PathType Container) {
+  foreach ($c in Get-ChildItem -LiteralPath $g -Force -File) { $named += \"logs\\$($c.Name)\" }
+}
+foreach ($r in $named) {
   $q = Join-Path $p $r
   if (Test-Path -LiteralPath $q) {
     $c = Get-Item -LiteralPath $q -Force
@@ -658,6 +664,10 @@ pub struct Windows<'a> {
 #[cfg(windows)]
 impl Windows<'_> {
     fn powershell(&self, script: &str, dir: &Path) -> io::Result<String> {
+        self.powershell_with(script, dir, &private_sddl(self.own_sid))
+    }
+
+    fn powershell_with(&self, script: &str, dir: &Path, sddl: &str) -> io::Result<String> {
         let mut cmd = super::powershell_command()
             .ok_or_else(|| io::Error::other("the Windows folder can't be found"))?;
         let out = cmd
@@ -669,7 +679,7 @@ impl Windows<'_> {
                 script,
             ])
             .env("LODESTAR_ACL_PATH", dir)
-            .env("LODESTAR_ACL_SDDL", private_sddl(self.own_sid))
+            .env("LODESTAR_ACL_SDDL", sddl)
             .output()?;
         if out.status.success() {
             Ok(String::from_utf8_lossy(&out.stdout).into_owned())
@@ -771,6 +781,22 @@ $p = $env:LODESTAR_ACL_PATH
 $f = Get-Item -LiteralPath $p -Force
 if ($f.LinkType -eq 'SymbolicLink' -or $f.LinkType -eq 'Junction') { exit 0 }
 (Get-Acl -LiteralPath $p).Sddl";
+
+/// A backup folder's DACL: full control for its owner (`OWNER RIGHTS`),
+/// `SYSTEM` and `Administrators`, inherited by everything made in it.
+pub const OWNER_ONLY_SDDL: &str = "D:PAI(A;OICI;FA;;;OW)(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)";
+
+/// Creates `dir` with [`OWNER_ONLY_SDDL`] in one call ([`CREATE_SCRIPT`]),
+/// so it is never open to anyone else. Needs Full Language Mode. On a path
+/// that exists by then, it changes nothing: the caller checks what's there.
+#[cfg(windows)]
+pub fn create_owner_only(dir: &Path) -> io::Result<()> {
+    let ops = Windows {
+        own_sid: process_sid(),
+    };
+    ops.powershell_with(CREATE_SCRIPT, dir, OWNER_ONLY_SDDL)
+        .map(drop)
+}
 
 /// The account this process runs as, from `whoami` (the workspace forbids
 /// `unsafe`, so no token call): read once.
@@ -1082,7 +1108,7 @@ mod tests {
                 format!("(A;ID;FA;;;{other})"),
             ] {
                 let sddl = format!("O:BAD:AI(A;ID;FA;;;SY){ace}");
-                for name in ["lodestar.db", NAMED[0]] {
+                for name in ["lodestar.db", NAMED[0], r"logs\lodestar.jsonl"] {
                     let err = v(&seen(PRIVATE, &[item(name, &sddl)])).unwrap_err();
                     assert!(err.contains(name), "{err}");
                     assert!(err.contains(&format!("grants access to {other}")), "{err}");
@@ -1110,19 +1136,19 @@ mod tests {
     /// entry, and the script names exactly those.
     #[test]
     fn named_files_are_listed_and_judged() {
-        for name in NAMED {
+        for name in NAMED.iter().chain(&[LOGS]) {
             let line = format!("'{name}'");
             assert!(INSPECT_SCRIPT.contains(&line), "{name} not in the script");
         }
         let text = format!(
             "F\tDirectory\t{PRIVATE}\tLodestar\r\n\
              N\tArchive\tO:BAD:AI(A;ID;FA;;;SY)(A;;FR;;;BU)\t{}\r\n",
-            NAMED[2]
+            NAMED[0]
         );
         let s = parse_inspection(&text).unwrap();
         assert_eq!(s.entries.len(), 1);
         let err = verdict(&s, Some(OWN)).unwrap_err();
-        assert!(err.contains(NAMED[2]) && err.contains("BU"), "{err}");
+        assert!(err.contains(NAMED[0]) && err.contains("BU"), "{err}");
     }
 
     #[test]
