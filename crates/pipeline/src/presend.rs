@@ -133,6 +133,7 @@ where
     let kit = Kit {
         state: base.state.clone(),
         http: base.http.checked(sticky(outcome.clone(), ok)),
+        parses: base.parses.clone(),
     };
     (kit, outcome)
 }

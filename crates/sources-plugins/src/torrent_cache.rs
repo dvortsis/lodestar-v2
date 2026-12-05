@@ -76,6 +76,7 @@ use lodestar_integrations::net::{self, NetPolicy};
 use lodestar_metainfo::{Info, InfoHash, Limits, ParseOptions, TorrentFile};
 use lodestar_sources::claims::{self, Claims, Confidence, Provenance};
 use lodestar_sources::http::{HostState, StreamLimits, host_key};
+use lodestar_sources::parse::{Parses, Refused};
 use lodestar_sources::{
     Backoff, BoxFuture, Caps, Client, ConfigRefusal, Consent, Distribution, Endpoint, Endpoints,
     HostRate, HttpError, Kind, Manifest, Network, PluginError, Policy, Priority, Request, Risk,
@@ -797,7 +798,12 @@ impl TorrentCache {
 
     /// Asks each cache in turn until one gives a file that hashes to the
     /// key. `Err` carries the last cache's miss.
-    pub async fn lookup(&self, http: &Client, lookup: &Lookup) -> Result<Verified, Miss> {
+    pub async fn lookup(
+        &self,
+        http: &Client,
+        parses: &Parses,
+        lookup: &Lookup,
+    ) -> Result<Verified, Miss> {
         let mut last = Miss::NotFound;
         for cache in &self.config.caches {
             // A cache backing off or blocked is passed over, not waited
@@ -812,7 +818,7 @@ impl TorrentCache {
                 last = Miss::Failed;
                 continue;
             }
-            match self.ask(http, cache, lookup).await {
+            match self.ask(http, parses, cache, lookup).await {
                 Ok(v) => return Ok(v),
                 Err(m @ (Miss::EgressDown | Miss::Withheld)) => return Err(m),
                 Err(m) => last = m,
@@ -821,7 +827,13 @@ impl TorrentCache {
         Err(last)
     }
 
-    async fn ask(&self, http: &Client, cache: &Cache, lookup: &Lookup) -> Result<Verified, Miss> {
+    async fn ask(
+        &self,
+        http: &Client,
+        parses: &Parses,
+        cache: &Cache,
+        lookup: &Lookup,
+    ) -> Result<Verified, Miss> {
         // The cache's poll interval, waited out here rather than in the
         // kit's poll gate, so the check below is the last thing before
         // the request.
@@ -884,6 +896,13 @@ impl TorrentCache {
                 Err(_) => return Err(fail(Miss::Failed)),
             }
         }
+        // Read within the node's parse pool, held while the file is parsed.
+        let _held = parses
+            .reserve_for(&LIMITS, body.len())
+            .map_err(|r| match r {
+                Refused::Busy => fail(Miss::Failed),
+                Refused::Oversize | Refused::Invalid => Miss::Invalid,
+            })?;
         verify_body(body, lookup, &cache.host).map_err(fail)
     }
 }
@@ -1040,7 +1059,7 @@ impl TorrentCache {
             self.stats.lookups.fetch_add(1, Ordering::Relaxed);
             let found = tokio::select! {
                 _ = shutdown.requested() => return Ok(()),
-                r = self.lookup(&kit.http, &lookup) => r,
+                r = self.lookup(&kit.http, &kit.parses, &lookup) => r,
             };
             match found {
                 Ok(v) => {

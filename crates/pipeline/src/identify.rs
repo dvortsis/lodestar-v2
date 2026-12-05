@@ -699,6 +699,7 @@ impl IdentifySource {
         let kit = Kit {
             state: Arc::new(Guarded(state.clone())),
             http: ctx.kit.http.clone(),
+            parses: ctx.kit.parses.clone(),
         };
         // The backfill's `stored_title` has no list of the plugins: it reads
         // the terms here, where the plugin can't write. Best effort: a
