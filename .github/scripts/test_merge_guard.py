@@ -114,6 +114,16 @@ TAG_OR_RELEASE = [
     "gh api -X POST repos/o/r/actions/workflows/release.yml/dispatches -f ref=main",
     "gh secret set NIGHTLY_SIGNING_KEY --env nightly < key.txt",
     "gh variable set X -e release --body y",
+    # A comment ends only its own line, and only where `#` starts a word.
+    "git status # check first\ngit push origin v1.0.0",
+    "# push the tag\ngit push origin HEAD:refs/tags/v1.0.0",
+    "git fetch origin main # sync\ngh release create v1.0.0",
+    "echo \"step 1\" # first\ngit push origin 'refs/*:refs/*'",
+    "git commit -m \"Fix\" # issue 12\ngit push origin HEAD:release/v1.3",
+    "echo a#b; git push origin tags/v1.0.0",
+    "git commit -q -F - <<'EOF'\nFixes #123\nEOF\ngit push origin v1.0.0",
+    "git commit -q -F - <<'EOF'\nIt's the owner's call\nEOF\ngit push origin v1.0.0",
+    "gh api graphql -F query=@q.graphql",
 ]
 
 # Let through for every session.
@@ -147,6 +157,9 @@ ALLOWED = [
     "gh api repos/o/r/actions/runs/1/pending_deployments",
     "gh run list --branch slice/x",
     "git push origin slice/x # it's ready",
+    "git push origin slice/fix-issue#12",
+    "git commit -q -F - <<'EOF'\nFixes #123, the owner's report\nEOF\ngit push -u origin slice/x",
+    "gh api repos/o/r/pulls/12/merge",
     "git ls-files | xargs grep -n push",
     "git commit -F - <<'EOF'\nIt's the owner's call\nEOF",
     "gh release list -R o/r",

@@ -32,6 +32,41 @@ OPS = ";&|()<>"
 WORD_OR_OP = re.compile(r"[;&|()<>]+|[^\s;&|()<>]+")
 
 
+def scan(text):
+    """The text with comments removed (a `#` that starts a word, outside
+    quotes, to the end of its line) and each unquoted newline made `;`."""
+    out, quote, prev, i = [], None, "\n", 0
+    while i < len(text):
+        c = text[i]
+        if quote:
+            if c == quote:
+                quote = None
+            elif c == "\\" and quote == '"' and i + 1 < len(text):
+                out.append(c)
+                i += 1
+                c = text[i]
+            out.append(c)
+        elif c in "'\"":
+            quote = c
+            out.append(c)
+        elif c == "\\" and i + 1 < len(text):
+            out.append(c + text[i + 1])
+            i += 1
+            c = text[i]
+        elif c == "#" and (prev.isspace() or prev in OPS):
+            end = text.find("\n", i)
+            i = len(text) if end < 0 else end
+            prev = "\n"
+            continue
+        elif c == "\n":
+            out.append(" ; ")
+        else:
+            out.append(c)
+        prev = c
+        i += 1
+    return "".join(out)
+
+
 def words(text, depth=0):
     """Shell words, with each operator its own word. A word holding spaces
     (the script of `sh -c "..."`) is read again, two levels deep. Text shlex
@@ -39,7 +74,7 @@ def words(text, depth=0):
     try:
         lex = shlex.shlex(text, posix=True, punctuation_chars=OPS)
         lex.whitespace_split = True
-        lex.commenters = "#"
+        lex.commenters = ""
         toks = list(lex)
     except ValueError:
         toks = [t.strip("'\"") for t in WORD_OR_OP.findall(text)]
@@ -211,7 +246,7 @@ def check_gh(args, whole):
     method = (method or ("POST" if fields or input_src is not None else "GET")).upper()
     path = re.sub(r"^[a-z]+://[^/]+", "", endpoint.split("?", 1)[0].lower()).strip("/")
     if re.search(r"(^|/)graphql$", path):
-        if input_src is not None and input_src != "-":
+        if (input_src is not None and input_src != "-") or any(re.match(r"[^=]*=@", f) for f in fields):
             return "this session may not send a GraphQL request from a file; pass the query with -f."
         text = (" ".join(fields) + (" " + whole if input_src == "-" else "")).lower()
         if "mutation" in text and GQL_BAD.search(text):
@@ -242,9 +277,13 @@ def check_gh(args, whole):
 
 def main():
     whole = re.sub(r"\\\n", " ", sys.stdin.read())
-    text = whole.replace("\n", " ; ")
+    # Read twice: as a whole, with quotes running across lines, and line by
+    # line, so an apostrophe in a heredoc can't hide the lines after it.
+    cmds = commands(scan(whole))
+    for line in whole.split("\n"):
+        cmds += commands(scan(line))
     merge = None
-    for cmd in commands(text):
+    for cmd in cmds:
         for w in cmd:
             if w.startswith("GIT_CONFIG") and re.search(r"push\.followtags|remote\.[^=\s]+\.(push|mirror)", w.lower()):
                 print(CONFIG)
@@ -273,13 +312,15 @@ PY
 )
 
 merge_reason=
+parsed=
 if [ "$tool" = Bash ]; then
   # Continuation lines joined, so a command split with a backslash is read whole.
   cmd=$(printf '%s' "$input" | jq -r '.tool_input.command // empty' 2>/dev/null | sed -e ':a' -e '/\\$/N; s/\\\n/ /; ta')
   reason=$(printf '%s' "$cmd" | python3 -I -c "$TAG_CHECK" 2>/dev/null)
   case $? in
+    0) parsed=1 ;;
     2) refuse_tag "$reason" ;;
-    3) merge_reason=$reason ;;
+    3) parsed=1; merge_reason=$reason ;;
   esac
   # The push itself (including `git -C <dir> push`), for the main check below.
   segs=$(printf '%s\n' "$cmd" | sed -E 's/(&&|\|\||[;|&()])/\n/g' |
@@ -308,8 +349,8 @@ case "$tool" in
        grep -Eq -e '--(all|mirror)([[:space:]=]|$)' -e "([[:space:]:+'\"]|^)(refs/heads/)?main(['\"]|[[:space:]<>]|$)"; then
       refuse "this session may not push to main."
     fi
-    # The same merge check without the parser (no python3).
-    if printf '%s\n' "$cmd" | grep -Eq '(^|[[:space:];&|(])gh[[:space:]]+(pr[[:space:]]+merge|api[[:space:]].*/merge)'; then
+    # The same merge check when the parser didn't run (no python3).
+    if [ -z "$parsed" ] && printf '%s\n' "$cmd" | grep -Eq '(^|[[:space:];&|(])gh[[:space:]]+(pr[[:space:]]+merge|api[[:space:]].*/merge)'; then
       refuse "this session may not merge pull requests."
     fi ;;
 esac
