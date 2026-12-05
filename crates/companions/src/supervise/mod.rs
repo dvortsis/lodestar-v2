@@ -34,6 +34,7 @@
 
 pub mod bind;
 pub mod egress;
+pub mod kinds;
 pub mod limits;
 #[cfg(target_os = "linux")]
 pub mod limits_linux;

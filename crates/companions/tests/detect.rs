@@ -976,6 +976,43 @@ async fn entered_link_local_and_metadata_are_refused_before_connecting() {
 }
 
 #[tokio::test]
+async fn a_key_over_plain_http_goes_only_to_a_local_address() {
+    let live = Server::start(|_| reply(200, b"v5.0.3")).await;
+    let http = CompanionHttp::with_resolver(Arc::new(Table(vec![
+        ("far.example", "93.184.215.14".parse().unwrap()),
+        ("near.lan", "127.0.0.1".parse().unwrap()),
+    ])))
+    .unwrap();
+    let send = |url: String| {
+        let target = Target::Entered(EnteredUrl::parse(&url).unwrap());
+        let http = &http;
+        async move {
+            let path = RequestPath::parse("/x").unwrap();
+            let key = (
+                HeaderName::new("X-Api-Key").unwrap(),
+                HeaderValue::plain("v").unwrap(),
+            );
+            http.send(ProbeRequest::new(&target, path, Limits::PROBE).header(key.0, key.1))
+                .await
+                .map(|r| r.status())
+        }
+    };
+    // Refused before any connection: the guard checks the answer first.
+    assert_eq!(
+        send("http://far.example:9696".into()).await,
+        Err(AdapterError::Blocked)
+    );
+    assert_eq!(
+        send("http://93.184.215.14:9696".into()).await,
+        Err(AdapterError::Blocked)
+    );
+    // A local address still gets it.
+    let near = format!("http://near.lan:{}", live.addr.port());
+    assert_eq!(send(near).await, Ok(200));
+    assert_eq!(live.paths().len(), 1);
+}
+
+#[tokio::test]
 async fn container_names_resolve_only_to_local_addresses() {
     let server = Server::start(|_| reply(200, b"v5.0.3")).await;
     let port = server.port();
