@@ -520,9 +520,11 @@
 		min-height: calc(var(--row-height-comfortable) * 8);
 	}
 	@media (width < 40rem) {
-		/* The list never gets less than eight rows: the page scrolls instead (DR-a-03). */
+		/* A definite height of eight rows, so the virtual list keeps its own scroller and renders
+		   only what shows; the page scrolls instead of squeezing it (DR-a-03). */
 		.logs-list {
-			min-height: calc(var(--row-height-comfortable) * 8);
+			flex: none;
+			height: calc(var(--row-height-comfortable) * 8);
 		}
 		.logs {
 			height: auto;
@@ -535,7 +537,7 @@
 		}
 	}
 	@media (width >= 40rem) {
-		:global(.logs-filters-btn) {
+		.logs-toolbar :global(.logs-filters-btn) {
 			display: none;
 		}
 		.logs-toolbar > .logs-more {

@@ -37,10 +37,10 @@ test('DR-a-01: the tracker table scroller takes keyboard focus at 320 px', async
 	expect(await region.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
 });
 
-async function mockLogs(page: Page, mock: OpenApiMock) {
+async function mockLogs(page: Page, mock: OpenApiMock, count = 30) {
 	await liveLogs(page);
 	mock.on('getLogHistory', {
-		lines: Array.from({ length: 30 }, (_, i) => logLine(30 - i)),
+		lines: Array.from({ length: count }, (_, i) => logLine(count - i)),
 		more: false,
 		next_cursor: null,
 		unreadable: 0
@@ -74,7 +74,10 @@ for (const width of [320, 390, 600]) {
 		const chip = page.getByRole('button', { name: 'dht', exact: true });
 		await expect(chip).toBeHidden();
 		const filters = page.getByRole('button', { name: 'Filters', exact: true });
-		await filters.focus();
+		// Tab from the filter field reaches it, so the tab order is proven too.
+		await page.getByLabel('Filter text').focus();
+		await page.keyboard.press('Tab');
+		await expect(filters).toBeFocused();
 		await page.keyboard.press('Enter');
 		await expect(filters).toHaveAttribute('aria-expanded', 'true');
 		await expect(chip).toBeVisible();
@@ -82,6 +85,31 @@ for (const width of [320, 390, 600]) {
 		await page.keyboard.press('Space');
 		await expect(chip).toHaveAttribute('aria-pressed', 'true');
 		await expect(page.getByRole('button', { name: 'Filters, 1 active' })).toBeVisible();
+	});
+}
+
+// The list stays virtualised on a phone: with thousands of lines it scrolls inside its own box,
+// renders a bounded number of rows and follows the newest line.
+for (const width of [320, 390, 600]) {
+	test(`DR-a-03: a long log scrolls inside a bounded list at ${width} px`, async ({
+		page,
+		go,
+		mock
+	}) => {
+		await page.setViewportSize({ width, height: 800 });
+		await mockLogs(page, mock, 2000);
+		await go('/logs');
+		const list = page.getByRole('listbox');
+		await expect(list).toBeVisible();
+		await expect
+			.poll(() => list.evaluate((el) => el.scrollHeight > el.clientHeight), { timeout: 10_000 })
+			.toBe(true);
+		expect(await page.getByRole('option').count()).toBeLessThan(100);
+		await expect
+			.poll(() => list.evaluate((el) => el.scrollHeight - el.scrollTop - el.clientHeight < 8), {
+				timeout: 10_000
+			})
+			.toBe(true);
 	});
 }
 
