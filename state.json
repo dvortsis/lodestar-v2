@@ -3805,6 +3805,14 @@
     "X-logscrub-fix-2": {
       "state": "step 0",
       "held": true
+    },
+    "X-sec-cr-sources": {
+      "status": "merged",
+      "pr": 1300
+    },
+    "X-crfix-search-api-r2": {
+      "status": "merged",
+      "pr": 1301
     }
   },
   "heartbeat_trigger": "trig_01U8KNWyDovQ9omwvZi8cuLW",
@@ -11357,23 +11365,23 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-05T05:09Z",
+    "updated": "2026-12-05T06:16Z",
     "items": [
       {
         "slot": 1,
         "slice": "X-sec-cr-sources-r2",
         "role": "build",
         "agent": "claude",
-        "doing": "#1300 (part 1) merged; #1298 (part 2) merging main, then merge; part 3 (SRC-07) after #1292",
+        "doing": "#1298 part 2 waiting for ready; part 3 after #1292",
         "since": "2026-12-05T05:09Z",
         "session": "session_01MMjhnCvVgprJF1scFW2JGT"
       },
       {
         "slot": 2,
-        "slice": "X-logscrub-fix-4-r2",
+        "slice": "X-logscrub-fix-4",
         "role": "build",
         "agent": "claude",
-        "doing": "#1303 (clean rebuild; #1299 superseded) CI; focused re-review on ready",
+        "doing": "#1303 (clean rebuild) in re-review and security review",
         "session": "session_01MMjhnAbPveBQR5UQjpr5m5",
         "since": "2026-12-05T03:51Z"
       },
@@ -11397,11 +11405,11 @@
       },
       {
         "slot": 5,
-        "slice": "X-crfix-search-api-r2",
+        "slice": "X-flake-purge-queued",
         "role": "build",
         "agent": "claude",
-        "doing": "#1301 review fix pushed, CI; runner delta check passed",
-        "since": "2026-12-05T00:51Z",
+        "doing": "building, after #1301 merged",
+        "since": "2026-12-05T06:15Z",
         "session": "session_01MMjhnB4pgtQfq5LQe99uYg"
       },
       {
