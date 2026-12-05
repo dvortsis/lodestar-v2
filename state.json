@@ -3851,7 +3851,8 @@
       "session": "session_01MMjhnB4pgtQfq5LQe99uYg"
     },
     "X-crfix-web": {
-      "status": "launching"
+      "status": "running",
+      "session": "session_01MMjhnBTQF4xpAZpUQrrqBi"
     }
   },
   "heartbeat_trigger": "trig_01U8KNWyDovQ9omwvZi8cuLW",
@@ -11446,8 +11447,8 @@
         "slot": 5,
         "slice": "X-crfix-web",
         "role": "slice",
-        "agent": "pending",
-        "doing": "launching",
+        "agent": "session_01MMjhnBTQF4xpAZpUQrrqBi",
+        "doing": "step 0",
         "since": "2026-12-05T10:09Z",
         "session": "session_01MMjhnB4pgtQfq5LQe99uYg"
       },
