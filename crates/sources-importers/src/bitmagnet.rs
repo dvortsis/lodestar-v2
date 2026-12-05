@@ -88,6 +88,9 @@ pub enum Refusal {
     BadPosition,
     /// An `info_hash` over [`MAX_KEY`] bytes: the keyset can't step past it.
     BadKey,
+    /// The connection's role is a superuser: the importer reads as a
+    /// role that can only read.
+    Superuser,
 }
 
 impl Refusal {
@@ -104,6 +107,7 @@ impl Refusal {
             Refusal::SourceChanged => "source_changed",
             Refusal::BadPosition => "bad_position",
             Refusal::BadKey => "bad_key",
+            Refusal::Superuser => "superuser_role",
         }
     }
 
@@ -122,6 +126,7 @@ impl Refusal {
             | Refusal::UnsupportedSchema(_)
             | Refusal::BadPosition
             | Refusal::BadKey
+            | Refusal::Superuser
             | Refusal::Cancelled => None,
         }
     }
@@ -153,6 +158,10 @@ impl fmt::Display for Refusal {
             Refusal::SourceChanged => f.write_str("the database changed since the import began"),
             Refusal::BadPosition => f.write_str("the resume position isn't this adapter's"),
             Refusal::BadKey => f.write_str("an info_hash is too long to page past"),
+            Refusal::Superuser => f.write_str(
+                "the connection's role is a superuser: connect as the read-only role in step 6 \
+                 of the Bitmagnet restore guide (docs/operations/imports/bitmagnet-restore.md)",
+            ),
         }
     }
 }
@@ -876,7 +885,11 @@ FROM pg_catalog.pg_database d WHERE d.datname = pg_catalog.current_database()";
 /// transaction's `pid` is NULL, hence `IS DISTINCT FROM`), the tables'
 /// cumulative write counters, whether this is a standby, whether the
 /// counters are kept at all, the cluster's whole snapshot (`xmin:xmax:xip`),
-/// and how many casts the source's enum has. Our reads assign no
+/// how many casts the source's enum has, and how many inheritance links,
+/// row-security flags, and uses of functions or operators outside
+/// `pg_catalog` by the read tables' indexes, constraints, defaults,
+/// policies and statistics there are. It runs before any statement that
+/// plans a read of those tables, and at every batch. Our reads assign no
 /// transaction id, so the snapshot moves when any writer starts or ends,
 /// including an older one committing late, where the counters can lag by
 /// seconds; `xmax` alone misses a commit that finishes out of order.
@@ -894,7 +907,36 @@ SELECT (SELECT count(*) FROM pg_catalog.pg_locks l \
        pg_catalog.current_setting('track_counts') = 'on', \
        pg_catalog.pg_current_snapshot()::text, \
        (SELECT count(*) FROM pg_catalog.pg_cast c \
-        WHERE c.castsource = ANY($3) OR c.casttarget = ANY($3))";
+        WHERE c.castsource = ANY($3) OR c.casttarget = ANY($3)), \
+       (SELECT count(*) FROM pg_catalog.pg_inherits h \
+        WHERE h.inhrelid = ANY($2) OR h.inhparent = ANY($2)) \
+     + (SELECT count(*) FROM pg_catalog.pg_class c WHERE c.oid = ANY($2) AND c.relrowsecurity) \
+     + (SELECT count(*) FROM pg_catalog.pg_depend d \
+        WHERE ((d.classid = 'pg_catalog.pg_class'::pg_catalog.regclass \
+                AND d.objid IN (SELECT i.indexrelid FROM pg_catalog.pg_index i \
+                                WHERE i.indrelid = ANY($2))) \
+            OR (d.classid = 'pg_catalog.pg_constraint'::pg_catalog.regclass \
+                AND d.objid IN (SELECT k.oid FROM pg_catalog.pg_constraint k \
+                                WHERE k.conrelid = ANY($2))) \
+            OR (d.classid = 'pg_catalog.pg_attrdef'::pg_catalog.regclass \
+                AND d.objid IN (SELECT a.oid FROM pg_catalog.pg_attrdef a \
+                                WHERE a.adrelid = ANY($2))) \
+            OR (d.classid = 'pg_catalog.pg_policy'::pg_catalog.regclass \
+                AND d.objid IN (SELECT p.oid FROM pg_catalog.pg_policy p \
+                                WHERE p.polrelid = ANY($2))) \
+            OR (d.classid = 'pg_catalog.pg_statistic_ext'::pg_catalog.regclass \
+                AND d.objid IN (SELECT x.oid FROM pg_catalog.pg_statistic_ext x \
+                                WHERE x.stxrelid = ANY($2)))) \
+          AND ((d.refclassid = 'pg_catalog.pg_proc'::pg_catalog.regclass \
+                AND EXISTS (SELECT 1 FROM pg_catalog.pg_proc f WHERE f.oid = d.refobjid \
+                            AND f.pronamespace <> 'pg_catalog'::pg_catalog.regnamespace)) \
+            OR (d.refclassid = 'pg_catalog.pg_operator'::pg_catalog.regclass \
+                AND EXISTS (SELECT 1 FROM pg_catalog.pg_operator o WHERE o.oid = d.refobjid \
+                            AND o.oprnamespace <> 'pg_catalog'::pg_catalog.regnamespace))))";
+
+/// Whether the connection's role is a superuser.
+const SUPERUSER_SQL: &str = "\
+SELECT r.rolsuper FROM pg_catalog.pg_roles r WHERE r.rolname = CURRENT_USER";
 
 /// The keyset's ends, hashed so a long key is never transferred.
 const ENDS_SQL: &str = "\
@@ -1182,6 +1224,13 @@ fn cast_refusal() -> Refusal {
     Refusal::UnsupportedSchema(vec!["a cast on torrents.files_status (refused)"])
 }
 
+fn own_code_refusal() -> Refusal {
+    Refusal::UnsupportedSchema(vec![
+        "a read table with inheritance, row security, or an index, constraint, default, \
+         policy or statistic that uses the source's own functions (refused)",
+    ])
+}
+
 /// Maps a PostgreSQL error to a fixed refusal. The server's text is never
 /// kept: it can quote the source's own bytes.
 fn map_err(e: tokio_postgres::Error) -> Refusal {
@@ -1267,6 +1316,10 @@ impl Source {
             .start()
             .await
             .map_err(map_err)?;
+        let su = tx.query_one(SUPERUSER_SQL, &[]).await.map_err(map_err)?;
+        if su.try_get::<_, bool>(0).map_err(map_err)? {
+            return Err(Refusal::Superuser);
+        }
         let schema = schema(&tx).await?;
         let db = tx.query_one(DATABASE_SQL, &[]).await.map_err(map_err)?;
         let db_oid: u32 = db.try_get(0).map_err(map_err)?;
@@ -1601,7 +1654,8 @@ async fn current_rels(
         .collect()
 }
 
-/// Refuses a source that may be changing, or whose enum gained a cast;
+/// Refuses a source that may be changing, whose enum gained a cast, or
+/// whose read tables use code of the source's own ([`QUIET_SQL`]);
 /// returns the write counters and the snapshot. With `expect`, neither may
 /// have moved since the open.
 async fn quiet(
@@ -1621,8 +1675,12 @@ async fn quiet(
     let counted: bool = r.try_get(3).map_err(map_err)?;
     let snapshot: String = r.try_get(4).map_err(map_err)?;
     let casts: i64 = r.try_get(5).map_err(map_err)?;
+    let own: i64 = r.try_get(6).map_err(map_err)?;
     if casts > 0 {
         return Err(cast_refusal());
+    }
+    if own > 0 {
+        return Err(own_code_refusal());
     }
     if locks > 0
         || standby

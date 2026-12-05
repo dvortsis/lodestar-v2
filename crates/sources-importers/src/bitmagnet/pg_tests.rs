@@ -17,6 +17,8 @@ use tokio_postgres::{Client, NoTls};
 use super::*;
 
 const NOW: i64 = 1_700_000_000;
+/// The role the importer connects as: it can log in and read, nothing more.
+const READER: &str = "lodestar_test_reader";
 const PASS: Decision<'static> = Decision {
     hits: &[],
     marks: 0,
@@ -150,7 +152,23 @@ impl Fixture {
         a.batch_execute("ANALYZE pg_catalog.pg_database")
             .await
             .unwrap();
+        // The importer reads as a role that can only read, never as the
+        // superuser the fixture writes as.
+        a.batch_execute(&format!(
+            "DO $$ BEGIN \
+               IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '{READER}') THEN \
+                 CREATE ROLE {READER} LOGIN NOSUPERUSER; \
+               END IF; \
+             END $$"
+        ))
+        .await
+        .unwrap();
         let db = admin(base, Some(&name)).await;
+        db.batch_execute(&format!(
+            "ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT ON TABLES TO {READER}"
+        ))
+        .await
+        .unwrap();
         if let Some(l) = layout {
             db.batch_execute(&ddl(l)).await.unwrap();
         }
@@ -168,7 +186,7 @@ impl Fixture {
             #[cfg(unix)]
             tokio_postgres::config::Host::Unix(p) => p.to_string_lossy().into_owned(),
         };
-        let mut s = Settings::new(&host, &self.name, cfg.get_user().unwrap_or("postgres"));
+        let mut s = Settings::new(&host, &self.name, READER);
         s.port = cfg.get_ports().first().copied().unwrap_or(5432);
         s.tls = Tls::PlaintextLoopback;
         s
@@ -1053,5 +1071,105 @@ async fn the_driver_imports_through_the_filter() {
         store.import_job(id).unwrap().unwrap().phase,
         Phase::Indexing
     );
+    fx.drop_db().await;
+}
+
+/// Functions of the source's own, which fail if they ever run as the
+/// importer's role: a refusal that names the rule, not a server error,
+/// shows they never did.
+const OWN_FUNCTIONS: &str = "\
+    CREATE FUNCTION public.f(int8) RETURNS boolean IMMUTABLE LANGUAGE plpgsql AS $$ \
+    BEGIN IF current_user = 'lodestar_test_reader' THEN RAISE EXCEPTION 'ran'; END IF; \
+    RETURN true; END $$; \
+    CREATE FUNCTION public.eq(int8, int8) RETURNS boolean IMMUTABLE LANGUAGE plpgsql AS $$ \
+    BEGIN IF current_user = 'lodestar_test_reader' THEN RAISE EXCEPTION 'ran'; END IF; \
+    RETURN $1 = $2; END $$; \
+    CREATE OPERATOR public.=== (LEFTARG = int8, RIGHTARG = int8, FUNCTION = public.eq)";
+
+/// A read table using code of the source's own, or inheriting, or under
+/// row security, is refused before any statement plans a read of it, and
+/// at the next batch when it starts after the open.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_read_table_using_the_sources_own_code_is_refused() {
+    let Some((base, _serial)) = base().await else {
+        return;
+    };
+    for (tag, sql) in [
+        (
+            "partial",
+            "CREATE INDEX ON torrents (size) WHERE public.f(1)",
+        ),
+        ("expression", "CREATE INDEX ON torrents ((public.f(size)))"),
+        (
+            "operator",
+            "CREATE INDEX ON torrents (size) WHERE size === 1",
+        ),
+        ("check", "ALTER TABLE torrent_files ADD CHECK (public.f(1))"),
+        (
+            "default",
+            "ALTER TABLE torrents ADD COLUMN x boolean DEFAULT public.f(1)",
+        ),
+        ("child", "CREATE TABLE public.more () INHERITS (torrents)"),
+        ("policy", "CREATE POLICY p ON torrents USING (public.f(1))"),
+        (
+            "rowsecurity",
+            "ALTER TABLE torrents ENABLE ROW LEVEL SECURITY",
+        ),
+        (
+            "statistic",
+            "CREATE STATISTICS s ON (public.f(size)), size FROM torrents",
+        ),
+    ] {
+        let fx = Fixture::new(&base, tag, Some(Layout::V0_10)).await;
+        many(&fx.db, 3).await;
+        fx.db.batch_execute(OWN_FUNCTIONS).await.unwrap();
+        fx.db.batch_execute(sql).await.unwrap();
+        fx.settle().await;
+        assert_eq!(
+            Source::open(&fx.settings()).await.unwrap_err(),
+            own_code_refusal(),
+            "{tag}"
+        );
+        fx.drop_db().await;
+    }
+
+    // Added after the open, by a transaction older than the open's
+    // snapshot: the next batch refuses it before it plans a read.
+    let fx = Fixture::new(&base, "lateindex", Some(Layout::V0_10)).await;
+    many(&fx.db, 3).await;
+    fx.db.batch_execute(OWN_FUNCTIONS).await.unwrap();
+    let mut older = admin(&base, Some(&fx.name)).await;
+    let late = older.transaction().await.unwrap();
+    late.batch_execute("SELECT txid_current()").await.unwrap();
+    let mut src = fx.open().await;
+    late.batch_execute("CREATE INDEX ON torrents (size) WHERE public.f(1)")
+        .await
+        .unwrap();
+    late.commit().await.unwrap();
+    assert_eq!(
+        src.read_batch(&[], NOW).await.unwrap_err(),
+        own_code_refusal()
+    );
+    drop(src);
+    drop(older);
+    fx.drop_db().await;
+}
+
+/// A connection as a superuser is refused before the schema is read.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_superuser_connection_is_refused() {
+    let Some((base, _serial)) = base().await else {
+        return;
+    };
+    let fx = Fixture::new(&base, "superuser", Some(Layout::V0_10)).await;
+    let mut s = fx.settings();
+    s.user = tokio_postgres::Config::from_str(&base)
+        .unwrap()
+        .get_user()
+        .unwrap_or("postgres")
+        .into();
+    assert_eq!(Source::open(&s).await.unwrap_err(), Refusal::Superuser);
+    assert_eq!(Refusal::Superuser.label(), "superuser_role");
+    assert_eq!(Refusal::Superuser.job_reason(), None);
     fx.drop_db().await;
 }
