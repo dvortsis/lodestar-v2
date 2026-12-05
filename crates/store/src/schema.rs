@@ -31,7 +31,51 @@ pub(crate) const MIGRATIONS: &[(i64, &str)] = &[
     (18, V18),
     (19, V19),
     (20, V20),
+    (21, V21),
 ];
+
+/// X-sec-cr-sources-r3 (`docs/decisions/2026-12-05-X-sec-cr-sources-r3.md`):
+/// each source's unverified items counted, and the indexes the caps and the
+/// age-out read through. Additive only.
+///
+/// - `unverified_source_counts` keeps each network's items per `source_id`.
+///   Its triggers keep it in the same transaction as every insert, delete
+///   (the content-safety triggers' and the snapshot purge's included) and
+///   change of network or source, as V16's do for the network counts. No
+///   CHECK on `n`: a bookkeeping check must never fail a content-safety
+///   delete.
+/// - `unverified_items_source` reads a source's lowest ids in order;
+///   `unverified_items_last` a network's least recently seen.
+/// - The backfill counts the rows already stored.
+const V21: &str = "
+CREATE INDEX unverified_items_source ON unverified_items (network, source_id, id);
+CREATE INDEX unverified_items_last ON unverified_items (network, last_at);
+CREATE TABLE unverified_source_counts (
+    network   INTEGER NOT NULL CHECK (network BETWEEN 0 AND 15),
+    source_id INTEGER NOT NULL,
+    n         INTEGER NOT NULL,
+    PRIMARY KEY (network, source_id)
+) STRICT, WITHOUT ROWID;
+INSERT INTO unverified_source_counts (network, source_id, n)
+    SELECT network, source_id, count(*) FROM unverified_items GROUP BY network, source_id;
+CREATE TRIGGER unverified_source_counted AFTER INSERT ON unverified_items BEGIN
+    INSERT INTO unverified_source_counts (network, source_id, n)
+        VALUES (new.network, new.source_id, 1)
+        ON CONFLICT (network, source_id) DO UPDATE SET n = n + 1;
+END;
+CREATE TRIGGER unverified_source_uncounted AFTER DELETE ON unverified_items BEGIN
+    UPDATE unverified_source_counts SET n = n - 1
+        WHERE network = old.network AND source_id = old.source_id;
+END;
+CREATE TRIGGER unverified_source_recounted AFTER UPDATE OF network, source_id ON unverified_items
+    WHEN old.network != new.network OR old.source_id != new.source_id BEGIN
+    UPDATE unverified_source_counts SET n = n - 1
+        WHERE network = old.network AND source_id = old.source_id;
+    INSERT INTO unverified_source_counts (network, source_id, n)
+        VALUES (new.network, new.source_id, 1)
+        ON CONFLICT (network, source_id) DO UPDATE SET n = n + 1;
+END;
+";
 
 /// X-filter02-fix (`docs/decisions/2026-12-04-X-filter02-fix.md`): a
 /// quarantine row keeps its torrent's payload signature (`sig`, CS-8a's
@@ -1933,12 +1977,12 @@ mod tests {
 
     /// Older builds opening this build's store refuse it as newer and
     /// change nothing: no migration, no snapshot, the file as it was. The
-    /// v0.5.1 code path (migrations through V12) and V13–V19 builds all
-    /// refuse a V20 store, and so do their read-only connections.
+    /// v0.5.1 code path (migrations through V12) and V13–V20 builds all
+    /// refuse a V21 store, and so do their read-only connections.
     #[test]
     fn older_builds_refuse_a_newer_store_untouched() {
         let latest = latest_schema_version();
-        assert_eq!(latest, 20);
+        assert_eq!(latest, 21);
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("lodestar.db");
         drop(crate::Store::open(&path, crate::StoreConfig::default()).unwrap());
@@ -2088,6 +2132,127 @@ mod tests {
         assert!(dir.path().join("lodestar.pre-v16.1.db").exists());
         assert_eq!(counts(&conn), vec![(0, 2), (4, 3)]);
         assert_eq!(count_check(&conn), 0);
+    }
+
+    /// V21 on a V20 store with items from two sources on two networks,
+    /// then down and up again:
+    /// - up: it keeps every row and backfills each source's count; its
+    ///   triggers count from then on (an insert, a content-safety hold's
+    ///   delete, a change of source and of network);
+    /// - down: the update rollback restores the snapshot, a V20 store with
+    ///   no V21 object, which a V20 build writes without the triggers;
+    /// - up again: V21 counts what that left.
+    #[test]
+    fn v21_counts_each_source_and_comes_back_after_a_rollback() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("lodestar.db");
+        let mut conn = Connection::open(&path).unwrap();
+        configure(&conn, 0).unwrap();
+        migrate_with(&mut conn, Some(&path), &MIGRATIONS[..20]).unwrap();
+        conn.execute_batch(
+            "INSERT INTO sources (id, plugin, version, state, added_at) VALUES
+                 (1, 'feed', '1', 0, 0), (2, 'prowlarr', '1', 0, 0);
+             UPDATE id_seq SET next = 100;",
+        )
+        .unwrap();
+        let insert = |conn: &Connection, id: i64, network: i64, source: i64, key: &[u8]| {
+            conn.execute(
+                "INSERT INTO unverified_items (id, network, key, source_id, sources, flags,
+                     claims, first_at, last_at)
+                 VALUES (?1, ?2, ?3, ?4, 1 << ?4, 3, x'01000000000000', 0, 0)",
+                rusqlite::params![id, network, key, source],
+            )
+            .unwrap();
+        };
+        for (id, network, source, key) in [
+            (1, 0, 1, vec![0x11; 20]),
+            (2, 0, 1, vec![0x22; 20]),
+            (3, 0, 2, vec![0x33; 20]),
+            (4, 4, 2, vec![0x44; 32]),
+        ] {
+            insert(&conn, id, network, source, &key);
+        }
+        let counts = |conn: &Connection| -> Vec<(i64, i64, i64)> {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT network, source_id, n FROM unverified_source_counts
+                     WHERE n != 0 ORDER BY network, source_id",
+                )
+                .unwrap();
+            stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+                .unwrap()
+                .collect::<rusqlite::Result<_>>()
+                .unwrap()
+        };
+
+        // Up.
+        migrate_with(&mut conn, Some(&path), &MIGRATIONS[..21]).unwrap();
+        assert_eq!(version(&conn), 21);
+        let snapshot = dir.path().join("lodestar.pre-v21.db");
+        assert!(snapshot.exists(), "pre-V21 snapshot");
+        assert_eq!(counts(&conn), vec![(0, 1, 2), (0, 2, 1), (4, 2, 1)]);
+        insert(&conn, 5, 0, 2, &[0x55; 20]);
+        conn.execute(
+            "INSERT INTO tombstones (hash, rule, at) VALUES (?1, 'CS-2', 0)",
+            [&[0x11u8; 20][..]],
+        )
+        .unwrap();
+        conn.execute(
+            "UPDATE unverified_items SET source_id = 2, sources = sources | 4 WHERE id = 2",
+            [],
+        )
+        .unwrap();
+        conn.execute("UPDATE unverified_items SET network = 4 WHERE id = 3", [])
+            .unwrap();
+        assert_eq!(counts(&conn), vec![(0, 2, 2), (4, 2, 2)]);
+        assert_eq!(source_count_check(&conn), 0);
+        drop(conn);
+
+        // Down.
+        for side in ["lodestar.db-wal", "lodestar.db-shm"] {
+            let _ = std::fs::remove_file(dir.path().join(side));
+        }
+        std::fs::copy(&snapshot, &path).unwrap();
+        let mut conn = Connection::open(&path).unwrap();
+        configure(&conn, 0).unwrap();
+        migrate_with(&mut conn, Some(&path), &MIGRATIONS[..20]).unwrap();
+        assert_eq!(version(&conn), 20);
+        let objects: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM sqlite_schema WHERE name IN ('unverified_source_counts',
+                     'unverified_items_source', 'unverified_items_last',
+                     'unverified_source_counted')",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(objects, 0, "no V21 object in a V20 store");
+        conn.execute("DELETE FROM unverified_items WHERE id = 3", [])
+            .unwrap();
+        insert(&conn, 6, 0, 1, &[0x66; 20]);
+
+        // Up again.
+        migrate_with(&mut conn, Some(&path), &MIGRATIONS[..21]).unwrap();
+        assert_eq!(version(&conn), 21);
+        assert_eq!(counts(&conn), vec![(0, 1, 3), (4, 2, 1)]);
+        assert_eq!(source_count_check(&conn), 0);
+    }
+
+    /// Sources whose kept count isn't their `count(*)`, either way round.
+    fn source_count_check(conn: &Connection) -> i64 {
+        conn.query_row(
+            "SELECT (SELECT count(*) FROM unverified_source_counts c WHERE n != (
+                         SELECT count(*) FROM unverified_items u
+                         WHERE u.network = c.network AND u.source_id = c.source_id))
+                  + (SELECT count(*) FROM (
+                         SELECT network, source_id FROM unverified_items
+                         GROUP BY network, source_id) g
+                     WHERE NOT EXISTS (SELECT 1 FROM unverified_source_counts c
+                         WHERE c.network = g.network AND c.source_id = g.source_id))",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap()
     }
 
     /// Networks whose kept count isn't their `count(*)`.
@@ -2469,7 +2634,7 @@ mod tests {
 
         // Up: every row kept; a hold from before has no signature, and a
         // signature from before no CS-1 entry.
-        migrate_with(&mut conn, Some(&path), MIGRATIONS).unwrap();
+        migrate_with(&mut conn, Some(&path), &MIGRATIONS[..20]).unwrap();
         assert_eq!(version(&conn), 20);
         let snapshot = dir.path().join("lodestar.pre-v20.db");
         assert!(snapshot.exists(), "pre-V20 snapshot");
@@ -2484,9 +2649,9 @@ mod tests {
         assert_eq!(count(&conn, "SELECT count(*) FROM cs_sigs"), 1);
         assert_eq!(count(&conn, "SELECT count(*) FROM cs_sig_hashes"), 0);
         let mut fresh = Connection::open_in_memory().unwrap();
-        migrate_with(&mut fresh, None, MIGRATIONS).unwrap();
+        migrate_with(&mut fresh, None, &MIGRATIONS[..20]).unwrap();
         assert_eq!(schema_of(&fresh), schema_of(&conn));
-        migrate_with(&mut conn, Some(&path), MIGRATIONS).unwrap();
+        migrate_with(&mut conn, Some(&path), &MIGRATIONS[..20]).unwrap();
         assert!(!dir.path().join("lodestar.pre-v20.1.db").exists());
         drop(conn);
 
@@ -2518,8 +2683,8 @@ mod tests {
         drop(crate::Store::open(&path, crate::StoreConfig::default()).unwrap());
         let conn = Connection::open(&path).unwrap();
 
-        // Up again: on that open.
-        assert_eq!(version(&conn), 20);
+        // Up again: on that open, through the latest.
+        assert_eq!(version(&conn), latest_schema_version());
         assert!(dir.path().join("lodestar.pre-v20.1.db").exists());
         assert_eq!(
             count(&conn, "SELECT count(*) FROM quarantine WHERE sig IS NULL"),
@@ -2726,6 +2891,12 @@ mod tests {
             "unverified_counted",
             "unverified_uncounted",
             "unverified_recounted",
+            "unverified_source_counts",
+            "unverified_items_source",
+            "unverified_items_last",
+            "unverified_source_counted",
+            "unverified_source_uncounted",
+            "unverified_source_recounted",
         ] {
             assert!(schema(&fresh).iter().any(|(n, _)| n == want), "{want}");
         }
