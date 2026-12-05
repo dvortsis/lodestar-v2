@@ -9,7 +9,8 @@ use std::time::{Duration, Instant};
 use lodestar_bencode::{OwnedValue, to_vec};
 use lodestar_metainfo::Info;
 use lodestar_search::{
-    Error, IndexVersion, LiveConfig, Rebuild, RebuildPhase, SearchIndex, Serving, ServingConfig,
+    Error, FreeSpace, IndexVersion, LiveConfig, Rebuild, RebuildPhase, SearchIndex, Serving,
+    ServingConfig,
 };
 use lodestar_store::{NewTorrent, SourceId, Store, StoreConfig};
 
@@ -99,6 +100,8 @@ fn config(version: IndexVersion) -> ServingConfig {
         },
         rebuild_commit_docs: 200,
         version,
+        // The test volume's own free space never decides a test.
+        free_space: FreeSpace::new(|_| None),
         ..ServingConfig::default()
     }
 }
@@ -1071,3 +1074,124 @@ fn a_build_resumed_with_other_generations_still_completes_its_walk() {
     assert_eq!(serving.index().num_files(), n as u64);
     serving.shutdown().unwrap();
 }
+
+/// Whether a failed rebuild says it stopped for want of disk space.
+fn for_space(serving: &Serving) -> bool {
+    serving.progress().is_some_and(|p| {
+        p.phase == RebuildPhase::Failed
+            && p.error
+                .as_deref()
+                .is_some_and(|e| e.contains("not enough free disk space"))
+    })
+}
+
+/// SEARCH-07: a volume without room for the new index beside the old
+/// one never starts the build. Nothing is written, the old index serves
+/// and follows the store, and once there's room the next start builds
+/// and swaps as usual.
+#[test]
+fn a_rebuild_without_the_space_it_needs_never_starts() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("index");
+    let n = 300;
+    let mut writer = store(dir.path(), n);
+    build_complete(&root, OLD, &mut writer);
+    let db = dir.path().join("s.db");
+    let asked = Arc::new(AtomicUsize::new(0));
+    let short = ServingConfig {
+        free_space: {
+            let asked = asked.clone();
+            FreeSpace::new(move |_| {
+                asked.fetch_add(1, Ordering::Relaxed);
+                Some(1_000_000)
+            })
+        },
+        ..config(NEW)
+    };
+    let serving = Serving::open_or_rebuild(&root, &db, short).unwrap();
+    wait("the rebuild refuses to start", || for_space(&serving));
+    let p = serving.progress().unwrap();
+    assert_eq!(p.done, 0, "{p:?}");
+    // The error says what it needs and what's free, for the banner.
+    let error = p.error.unwrap();
+    assert!(error.contains("1 MB is free"), "{error}");
+    // Once to check, once more for the error, after any `.building` went.
+    assert_eq!(asked.load(Ordering::Relaxed), 2);
+    assert_eq!(names_in(&root), vec![OLD.dir_name()]);
+    assert_eq!(total(&serving.index(), "common movie"), n);
+    add(&mut writer, ["Still.Followed.2013".to_string()]);
+    wait("the old index takes new torrents", || {
+        total(&serving.index(), "still followed") == 1
+    });
+    serving.shutdown().unwrap();
+
+    let serving = Serving::open_or_rebuild(&root, &db, config(NEW)).unwrap();
+    finished(&serving);
+    assert_eq!(
+        total(&serving.index(), "common movie | still followed"),
+        n + 1
+    );
+    serving.shutdown().unwrap();
+}
+
+/// SEARCH-07: free space that falls under the floor while the build runs
+/// stops it after that step, and its folder goes, giving the space back.
+#[test]
+fn a_rebuild_that_runs_short_of_space_stops_and_gives_it_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("index");
+    let n = 300;
+    let mut writer = store(dir.path(), n);
+    build_complete(&root, OLD, &mut writer);
+    let db = dir.path().join("s.db");
+    // Room at the start, then none from the first step on.
+    let asked = Arc::new(AtomicUsize::new(0));
+    let short = ServingConfig {
+        free_space: {
+            let asked = asked.clone();
+            FreeSpace::new(move |_| {
+                let first = asked.fetch_add(1, Ordering::Relaxed) == 0;
+                Some(if first { u64::MAX } else { 0 })
+            })
+        },
+        ..config(NEW)
+    };
+    let serving = Serving::open_or_rebuild(&root, &db, short).unwrap();
+    wait("the rebuild stops for space", || for_space(&serving));
+    let p = serving.progress().unwrap();
+    assert!(
+        p.done > 0 && p.done < n as u64,
+        "it stopped mid-build: {p:?}"
+    );
+    // The folder went; what the build needs now is recorded beside it.
+    assert_eq!(names_in(&root), vec![NEED.to_string(), OLD.dir_name()]);
+    assert_eq!(total(&serving.index(), "common movie"), n);
+    serving.shutdown().unwrap();
+
+    // The estimate alone (the tiny serving index and 1 GiB) would pass:
+    // the record asks for more than the stopped build had, so it isn't
+    // begun again only to stop in the same place.
+    let estimate_only = ServingConfig {
+        free_space: FreeSpace::new(|_| Some(3 << 29)),
+        ..config(NEW)
+    };
+    let serving = Serving::open_or_rebuild(&root, &db, estimate_only).unwrap();
+    wait("the rebuild refuses to start again", || for_space(&serving));
+    assert_eq!(serving.progress().unwrap().done, 0);
+    assert_eq!(names_in(&root), vec![NEED.to_string(), OLD.dir_name()]);
+    serving.shutdown().unwrap();
+
+    // With room, it builds and swaps, and the record goes.
+    let roomy = ServingConfig {
+        free_space: FreeSpace::new(|_| Some(u64::MAX)),
+        ..config(NEW)
+    };
+    let serving = Serving::open_or_rebuild(&root, &db, roomy).unwrap();
+    finished(&serving);
+    assert_eq!(total(&serving.index(), "common movie"), n);
+    serving.shutdown().unwrap();
+    assert!(!root.join(NEED).exists());
+}
+
+/// What a build that stopped for space records beside the index.
+const NEED: &str = "rebuild-space-needed";

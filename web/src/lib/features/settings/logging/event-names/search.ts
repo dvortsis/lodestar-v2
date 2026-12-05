@@ -79,6 +79,10 @@ export const NAMES: Record<string, [name: () => string, help: () => string]> = {
 		m.settings_logging_ev_search_rebuild_retry_n,
 		m.settings_logging_ev_search_rebuild_retry_h
 	],
+	'search.rebuild_no_space': [
+		m.settings_logging_ev_search_rebuild_no_space_n,
+		m.settings_logging_ev_search_rebuild_no_space_h
+	],
 	'search.swapped': [
 		m.settings_logging_ev_search_swapped_n,
 		m.settings_logging_ev_search_swapped_h
@@ -131,9 +135,9 @@ export const NAMES: Record<string, [name: () => string, help: () => string]> = {
 		m.settings_logging_ev_search_enrichment_unreadable_n,
 		m.settings_logging_ev_search_enrichment_unreadable_h
 	],
-	'search.file_list_refused': [
-		m.settings_logging_ev_search_file_list_refused_n,
-		m.settings_logging_ev_search_file_list_refused_h
+	'search.torrent_unreadable': [
+		m.settings_logging_ev_search_torrent_unreadable_n,
+		m.settings_logging_ev_search_torrent_unreadable_h
 	],
 	'search.saved_verified_rewritten': [
 		m.settings_logging_ev_search_saved_verified_rewritten_n,

@@ -1127,3 +1127,43 @@ fn a_write_marks_rows_an_always_adult_source_found() {
         .unwrap();
     assert!(!store.unenriched(0, 7, 10).unwrap().contains(&corrected));
 }
+
+/// SEARCH-03: a value in one row that this build can't decode is a row
+/// fault, which a reader walking many rows passes by; a busy store or an
+/// I/O failure isn't.
+#[test]
+fn a_value_that_does_not_decode_is_a_row_fault() {
+    use lodestar_store::Error;
+    use lodestar_store::rusqlite::{self, ffi};
+    let mut store = mem();
+    let raw = season("Fault.Show", 2);
+    let info = Info::parse(&raw).unwrap();
+    let [Inserted::New(id)] = store.insert(&[new(&info, &raw)]).unwrap()[..] else {
+        panic!("expected one new row");
+    };
+    let c = store.connection();
+    c.execute(
+        "UPDATE torrent_files SET codec = 99 WHERE torrent_id = ?1",
+        [id],
+    )
+    .unwrap();
+    c.execute(
+        "UPDATE torrents SET name_raw = NULL, name_enc = 3 WHERE id = ?1",
+        [id],
+    )
+    .unwrap();
+    let files = store.files(id).unwrap_err();
+    assert!(files.is_row_fault(), "{files}");
+    let row = store.torrent(id).unwrap_err();
+    assert!(row.is_row_fault(), "{row}");
+
+    let sqlite = |code| Error::Sqlite(rusqlite::Error::SqliteFailure(ffi::Error::new(code), None));
+    assert!(!sqlite(ffi::SQLITE_BUSY).is_row_fault());
+    assert!(!sqlite(ffi::SQLITE_IOERR).is_row_fault());
+    assert!(!sqlite(ffi::SQLITE_CORRUPT).is_row_fault());
+    let conversion = Error::Sqlite(rusqlite::Error::IntegralValueOutOfRange(0, -1));
+    assert!(conversion.is_row_fault());
+    // The store maps any I/O error to `Compression`: not a row fault.
+    let io = Error::Compression(std::io::Error::from(std::io::ErrorKind::Other));
+    assert!(!io.is_row_fault());
+}

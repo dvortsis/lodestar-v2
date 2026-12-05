@@ -23,6 +23,9 @@ tantivy-fst = "0.5.0"
 # tantivy already uses.
 crc32fast = "=1.5.3"
 unicode-normalization = "0.1.24"
+# Free space on the index's volume before and during a rebuild
+# (SEARCH-07), at the version and features the lock already has.
+fs4 = { version = "=0.13.1", default-features = false, features = ["sync"] }
 
 [lints]
 workspace = true

@@ -31,6 +31,7 @@ use crate::index::{Compat, Error, Indexer, Result, SearchIndex};
 use crate::lease::{LeaseConfig, Leases};
 use crate::live::{CommitHook, Committed, IndexStats, LiveConfig, LiveIndexer};
 use crate::schema::{SCHEMA_VERSION, TOKENIZER_VERSION};
+use crate::space::{self, FreeSpace};
 
 const BUILDING: &str = ".building";
 const TRASH: &str = ".trash";
@@ -226,12 +227,16 @@ pub struct Step {
     /// following the store, so [`Step::is_empty`] leaves it out, and what
     /// the swap leaves of it the new live indexer finishes.
     pub backfilled: usize,
+    /// Ids passed by without adding a torrent (deleted, not served, or
+    /// unreadable): still progress through the store.
+    pub passed: usize,
 }
 
 impl Step {
-    /// Nothing new from the store: caught up with it.
+    /// Nothing new from the store: caught up with it. A step that only
+    /// passed ids by hasn't (a run of unreadable rows, SEARCH-03).
     pub fn is_empty(&self) -> bool {
-        self.added == 0 && self.replayed == 0
+        self.added == 0 && self.replayed == 0 && self.passed == 0
     }
 }
 
@@ -258,8 +263,28 @@ impl Rebuild {
     /// Opens `version`'s `.building` directory under `root`, creating it
     /// or resuming from its watermarks.
     pub fn open(root: &Path, version: IndexVersion, heap_bytes: usize) -> Result<Rebuild> {
+        Rebuild::open_in(root, version, heap_bytes, SearchIndex::open)
+    }
+
+    /// [`Rebuild::open`] as `config` sets it up: with its test faults.
+    fn open_for(root: &Path, config: &ServingConfig) -> Result<Rebuild> {
+        #[cfg(test)]
+        if let Some(fault) = &config.build_write_fault {
+            return Rebuild::open_in(root, config.version, config.live.heap_bytes, |d| {
+                SearchIndex::open_with_write_fault(d, fault.clone())
+            });
+        }
+        Rebuild::open(root, config.version, config.live.heap_bytes)
+    }
+
+    fn open_in(
+        root: &Path,
+        version: IndexVersion,
+        heap_bytes: usize,
+        open: impl FnOnce(&Path) -> Result<SearchIndex>,
+    ) -> Result<Rebuild> {
         let dir = root.join(format!("{}{BUILDING}", version.dir_name()));
-        let index = SearchIndex::open(&dir)?;
+        let index = open(&dir)?;
         let indexer = index.writer(heap_bytes)?;
         Ok(Rebuild {
             index,
@@ -277,6 +302,7 @@ impl Rebuild {
             added: c.added,
             replayed: c.replayed,
             backfilled: c.backfilled,
+            passed: c.passed,
         })
     }
 
@@ -318,6 +344,25 @@ impl Rebuild {
         mark_complete(&dir)?;
         rename(&dir, &final_dir)?;
         Ok(final_dir)
+    }
+}
+
+impl Rebuild {
+    /// Closes the build without committing and returns its folder. Its
+    /// merges are waited for first (their errors don't matter: on a full
+    /// disk they fail fast), so no file in the folder is still open or
+    /// mapped, as Windows needs before the folder is removed or the build
+    /// reopened.
+    fn abandon(self) -> PathBuf {
+        let Rebuild {
+            index,
+            indexer,
+            dir,
+            ..
+        } = self;
+        let _ = indexer.finish();
+        drop(index);
+        dir
     }
 }
 
@@ -411,6 +456,11 @@ pub struct ServingConfig {
     pub ranking: Ranking,
     /// The result cache's bounds ([`Serving::cache`]).
     pub cache: CacheConfig,
+    /// Free space on the index's volume, checked before and during a
+    /// rebuild (SEARCH-07): the volume's own figure. Only tests set
+    /// another.
+    #[doc(hidden)]
+    pub free_space: FreeSpace,
     /// Tests only: while set, a rebuild that has caught up waits before
     /// finishing, so a test can act at that point.
     #[doc(hidden)]
@@ -423,6 +473,17 @@ pub struct ServingConfig {
     /// swap.
     #[cfg(test)]
     pub(crate) fail_live_at_swap: bool,
+    /// Tests only: each new file in the build's folder that this returns
+    /// true for fails as on a full disk.
+    #[cfg(test)]
+    pub(crate) build_write_fault: Option<crate::retry_dir::PathFault>,
+    /// Tests only: this many rebuild steps fail after their writes.
+    #[cfg(test)]
+    pub(crate) fail_steps: Option<Arc<std::sync::atomic::AtomicUsize>>,
+    /// Tests only: after a failed step, sets the first flag and waits
+    /// while the second is set, before the back-off.
+    #[cfg(test)]
+    pub(crate) hold_in_backoff: Option<(Arc<AtomicBool>, Arc<AtomicBool>)>,
     /// Tests only: at the swap, once the old live indexer has stopped,
     /// sets the first flag and waits while the second is set, so torrents
     /// stored then reach readers only through the swap's own report.
@@ -440,10 +501,17 @@ impl Default for ServingConfig {
             leases: LeaseConfig::default(),
             ranking: Ranking::default(),
             cache: CacheConfig::default(),
+            free_space: FreeSpace::default(),
             hold_before_finish: None,
             hold_before_start: None,
             #[cfg(test)]
             fail_live_at_swap: false,
+            #[cfg(test)]
+            build_write_fault: None,
+            #[cfg(test)]
+            fail_steps: None,
+            #[cfg(test)]
+            hold_in_backoff: None,
             #[cfg(test)]
             hold_at_swap: None,
         }
@@ -662,26 +730,63 @@ impl Serving {
 
         // Opened before any thread starts, so a broken store or directory
         // fails the start cleanly.
+        // A build refused for want of space: its progress, `Failed`.
+        let mut refused = None;
         let build = match from {
             Some(from) => {
                 let store = open_reader()?;
-                let builder = Rebuild::open(root, want, config.live.heap_bytes)?;
-                // What the build covers before it finishes; later
-                // torrents and log entries are added at the swap.
-                let snapshot = (max_id(&store)?, store.reindex_head()?);
-                let progress = RebuildProgress {
-                    phase: RebuildPhase::Building,
-                    done: builder.indexed(),
-                    total: store.count()?,
-                    replayed: 0,
-                    errors: 0,
-                    started_at: unix_now(),
-                    from,
-                    to: want,
-                    unavailable: serving.missing_fields().to_vec(),
-                    error: None,
+                let progress = |done, error: Option<String>| -> Result<RebuildProgress> {
+                    Ok(RebuildProgress {
+                        phase: if error.is_some() {
+                            RebuildPhase::Failed
+                        } else {
+                            RebuildPhase::Building
+                        },
+                        done,
+                        total: store.count()?,
+                        replayed: 0,
+                        errors: 0,
+                        started_at: unix_now(),
+                        from,
+                        to: want,
+                        unavailable: serving.missing_fields().to_vec(),
+                        error,
+                    })
                 };
-                Some((store, builder, snapshot, progress))
+                // SEARCH-07: room for the new index beside the serving one,
+                // checked before anything is written. Short of it, nothing
+                // is built and a build left from before goes; the serving
+                // index carries on, and the next start checks again.
+                // A build that stopped for space before needs more than it
+                // had then (`SPACE_NEEDED`), so it isn't started again only
+                // to stop at the same place.
+                let serving_bytes = dir_bytes(&root.join(from.dir_name()));
+                let held = dir_bytes(&building);
+                let need = space::needed(serving_bytes, held)
+                    .max(recorded_need(root, want).saturating_sub(held));
+                match config.free_space.of(root).filter(|&free| free < need) {
+                    Some(_) => {
+                        let e = out_of_space(
+                            Short::AtStart,
+                            root,
+                            want,
+                            building.clone(),
+                            None,
+                            serving_bytes,
+                            &config.free_space,
+                        );
+                        refused = Some(progress(0, Some(e.to_string()))?);
+                        None
+                    }
+                    None => {
+                        let builder = Rebuild::open_for(root, &config)?;
+                        // What the build covers before it finishes; later
+                        // torrents and log entries are added at the swap.
+                        let snapshot = (max_id(&store)?, store.reindex_head()?);
+                        let progress = progress(builder.indexed(), None)?;
+                        Some((store, builder, snapshot, progress))
+                    }
+                }
             }
             None => None,
         };
@@ -709,6 +814,9 @@ impl Serving {
             stop: AtomicBool::new(false),
             disk_high_water: AtomicU64::new(0),
         });
+        if let Some(p) = refused {
+            *lock(&shared.progress) = Some(p);
+        }
 
         let every = sweep_every(&config.leases);
         let thread = std::thread::Builder::new().name("index-rebuild".into());
@@ -735,12 +843,15 @@ impl Serving {
                         }
                         Ok(None) => {}
                         Err(e) => {
-                            lodestar_log::log_event!(
-                                crate::log_events::REBUILD_FAILED,
-                                schema = lodestar_log::Count(u64::from(want.schema)),
-                                tokenizer = lodestar_log::Count(u64::from(want.tokenizer)),
-                                error = crate::log_events::error(&e)
-                            );
+                            // A stop for space logged its own line.
+                            if !matches!(e, Error::NoSpace { .. }) {
+                                lodestar_log::log_event!(
+                                    crate::log_events::REBUILD_FAILED,
+                                    schema = lodestar_log::Count(u64::from(want.schema)),
+                                    tokenizer = lodestar_log::Count(u64::from(want.tokenizer)),
+                                    error = crate::log_events::error(&e)
+                                );
+                            }
                             sh.update(|p| {
                                 p.phase = RebuildPhase::Failed;
                                 p.error = Some(e.to_string());
@@ -973,14 +1084,58 @@ fn rebuild_and_swap(
         .map(Path::to_path_buf)
         .unwrap_or_default();
     shared.note_disk(&root);
+    // SEARCH-07: the start checked there was room for the build
+    // (`open_or_rebuild`). Below the floor while it runs, or on a write the
+    // full disk refuses, it stops, and its folder goes, so the space it
+    // took comes back to the serving index and the store.
+    let from = lock(&shared.progress).as_ref().map(|p| p.from);
+    let serving_bytes = from.map_or(0, |v| dir_bytes(&root.join(v.dir_name())));
+    let floor = space::floor(serving_bytes);
+    // A write the full disk refused, or any failure once the volume is
+    // below the floor (a full disk can also surface as tantivy's writer
+    // dying): retrying would only wait for space.
+    let full = |e: Option<&Error>| {
+        e.is_some_and(space::is_disk_full) || config.free_space.of(&root).is_some_and(|f| f < floor)
+    };
+    let stop_for_space = |dir: PathBuf, builder: Option<Rebuild>| {
+        out_of_space(
+            Short::WhileBuilding { floor },
+            &root,
+            config.version,
+            dir,
+            builder,
+            serving_bytes,
+            &config.free_space,
+        )
+    };
     let mut wait = config.live.poll;
     while !builder.reached(max_id, reindex_head) {
         if shared.stopping() {
             builder.commit()?;
             return Ok(None);
         }
-        match builder.step(&mut store, config.live.batch) {
-            // Torrents at the end deleted since the snapshot.
+        let stepped = builder
+            .step(&mut store, config.live.batch)
+            .and_then(|step| {
+                if !step.is_empty() && builder.pending() >= config.rebuild_commit_docs {
+                    builder.commit()?;
+                    shared.note_disk(&root);
+                }
+                Ok(step)
+            });
+        // Tests: the step fails after its writes, as a writer error can.
+        #[cfg(test)]
+        let stepped = stepped.and_then(|step| {
+            let failing = config.fail_steps.as_ref().is_some_and(|n| {
+                n.load(Ordering::SeqCst) > 0 && n.fetch_sub(1, Ordering::SeqCst) > 0
+            });
+            if failing {
+                return Err(Error::Corrupt("test: the step failed after its writes"));
+            }
+            Ok(step)
+        });
+        match stepped {
+            // Caught up: torrents at the end deleted since the snapshot.
             Ok(step) if step.is_empty() => break,
             Ok(step) => {
                 wait = config.live.poll;
@@ -990,10 +1145,12 @@ fn rebuild_and_swap(
                     // The last step can run past the snapshot.
                     p.total = p.total.max(p.done);
                 });
-                if builder.pending() >= config.rebuild_commit_docs {
-                    builder.commit()?;
-                    shared.note_disk(&root);
+                if full(None) {
+                    return Err(stop_for_space(builder.dir.clone(), Some(builder)));
                 }
+            }
+            Err(e) if full(Some(&e)) => {
+                return Err(stop_for_space(builder.dir.clone(), Some(builder)));
             }
             Err(e) => {
                 // A busy database; anything else repeats and is logged
@@ -1003,8 +1160,38 @@ fn rebuild_and_swap(
                     crate::log_events::REBUILD_RETRY,
                     error = crate::log_events::error(&e)
                 );
-                shared.pause(wait);
-                wait = (wait * 2).min(Duration::from_secs(30));
+                // What the failed step did since the last commit is
+                // dropped with its writer, and the build resumes from that
+                // commit, as the live indexer does: nothing half-applied
+                // is skipped on the retry (SEARCH-06).
+                let dir = builder.abandon();
+                builder = loop {
+                    #[cfg(test)]
+                    if let Some((reached, hold)) = &config.hold_in_backoff {
+                        reached.store(true, Ordering::SeqCst);
+                        while hold.load(Ordering::SeqCst) && shared.pause(Duration::from_millis(5))
+                        {
+                        }
+                    }
+                    if !shared.pause(wait) {
+                        // Stopping: what's committed is resumed next time.
+                        return Ok(None);
+                    }
+                    wait = (wait * 2).min(Duration::from_secs(30));
+                    match Rebuild::open_for(&root, config) {
+                        Ok(b) => break b,
+                        Err(e) if full(Some(&e)) => return Err(stop_for_space(dir, None)),
+                        Err(e) => {
+                            shared.update(|p| p.errors += 1);
+                            lodestar_log::log_event!(
+                                crate::log_events::REBUILD_RETRY,
+                                error = crate::log_events::error(&e)
+                            );
+                        }
+                    }
+                };
+                let indexed = builder.indexed();
+                shared.update(|p| p.done = indexed);
             }
         }
     }
@@ -1016,7 +1203,17 @@ fn rebuild_and_swap(
         return Ok(None);
     }
     shared.set_phase(RebuildPhase::Finishing);
-    let final_dir = builder.finish()?;
+    let building = builder.dir.clone();
+    let final_dir = match builder.finish() {
+        Ok(dir) => dir,
+        // Not renamed yet: the folder is still the build's to remove.
+        Err(e) if building.exists() && full(Some(&e)) => {
+            return Err(stop_for_space(building, None));
+        }
+        Err(e) => return Err(e),
+    };
+    // Built: what a build that stopped for space needed no longer applies.
+    clear_need(&root);
     shared.note_disk(&root);
     if shared.stopping() {
         // Complete on disk: the next start serves it.
@@ -1108,6 +1305,111 @@ fn rebuild_and_swap(
     Ok(Some(old.holders()))
 }
 
+/// Where a build ran short of space (SEARCH-07).
+#[derive(Clone, Copy)]
+enum Short {
+    /// The start found less free than the build needs; nothing was built.
+    AtStart,
+    /// The build dropped below `floor` (or a write was refused) while it
+    /// ran.
+    WhileBuilding { floor: u64 },
+}
+
+/// Ends a build for want of space (SEARCH-07): closes it, removes its
+/// `.building` folder so the space it took comes back, and logs it. The
+/// error gives the free space the build needs from nothing and the free
+/// space measured once the folder is gone, so the two compare. A build
+/// that ran short while it ran records that it needs more than it had
+/// (`SPACE_NEEDED`): the next start won't begin it with less.
+fn out_of_space(
+    short: Short,
+    root: &Path,
+    want: IndexVersion,
+    dir: PathBuf,
+    builder: Option<Rebuild>,
+    serving: u64,
+    free_space: &FreeSpace,
+) -> Error {
+    if let Some(builder) = builder {
+        builder.abandon();
+    }
+    // What a running build had: its folder and what was still free.
+    let had = match short {
+        Short::WhileBuilding { .. } => {
+            dir_bytes(&dir).saturating_add(free_space.of(root).unwrap_or(0))
+        }
+        Short::AtStart => 0,
+    };
+    // A file something still held (a reader's map, the antivirus) can
+    // refuse the removal for a moment on Windows: tried again briefly.
+    let mut pause = Duration::from_millis(100);
+    for attempt in 1..=5 {
+        match discard(&dir) {
+            Ok(()) => break,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => break,
+            Err(e) if attempt == 5 => lodestar_log::log_event!(
+                crate::log_events::STOP_FAILED,
+                what = "remove_building",
+                error = lodestar_log::Error::io(&e)
+            ),
+            Err(_) => {
+                std::thread::sleep(pause);
+                pause *= 2;
+            }
+        }
+    }
+    let mut need = space::needed(serving, 0).max(recorded_need(root, want));
+    if let Short::WhileBuilding { floor } = short {
+        // It had at least the estimate and still ran short.
+        need = need.max(had).saturating_add(floor);
+        record_need(root, want, need);
+    }
+    let free = free_space.of(root).unwrap_or(0);
+    lodestar_log::log_event!(
+        crate::log_events::REBUILD_NO_SPACE,
+        need_bytes = lodestar_log::Count(need),
+        free_bytes = lodestar_log::Count(free)
+    );
+    Error::NoSpace { need, free }
+}
+
+/// A file beside the index's versioned folders, never inside one: the
+/// version a build that stopped for space was building and the free
+/// space it needs from nothing, as `<folder name> <bytes>`. The next
+/// start asks for that much before it writes anything; a build that
+/// finishes removes it. The folder scan ignores files, so nothing else
+/// reads it.
+const SPACE_NEEDED: &str = "rebuild-space-needed";
+
+/// What [`SPACE_NEEDED`] records for building `want`: 0 when it's missing,
+/// unreadable or for another version.
+fn recorded_need(root: &Path, want: IndexVersion) -> u64 {
+    std::fs::read_to_string(root.join(SPACE_NEEDED))
+        .ok()
+        .and_then(|t| {
+            let (name, bytes) = t.trim().split_once(' ')?;
+            (name == want.dir_name()).then(|| bytes.parse().ok())?
+        })
+        .unwrap_or(0)
+}
+
+/// Records `need` for building `want` in [`SPACE_NEEDED`]. A failure only
+/// loses the record: the next start checks the estimate as before.
+fn record_need(root: &Path, want: IndexVersion, need: u64) {
+    if std::fs::write(
+        root.join(SPACE_NEEDED),
+        format!("{} {need}\n", want.dir_name()),
+    )
+    .is_ok()
+    {
+        sync_dir(root);
+    }
+}
+
+fn clear_need(root: &Path) {
+    let _ = std::fs::remove_file(root.join(SPACE_NEEDED));
+}
+
 /// Bytes in the files under `dir`, at any depth; what can't be read
 /// counts as nothing.
 fn dir_bytes(dir: &Path) -> u64 {
@@ -1133,7 +1435,7 @@ fn dir_bytes(dir: &Path) -> u64 {
 fn swap_catch_up(w: &mut Indexer, store: &mut Store, batch: usize) -> Result<()> {
     loop {
         let c = w.catch_up_counted(store, batch)?;
-        if c.added + c.replayed == 0 {
+        if c.added + c.replayed + c.passed == 0 {
             return Ok(());
         }
     }
@@ -1951,6 +2253,8 @@ mod tests {
             },
             rebuild_commit_docs: 100,
             version,
+            // The test volume's own free space never decides a test.
+            free_space: FreeSpace::new(|_| None),
             ..ServingConfig::default()
         }
     }
@@ -2153,5 +2457,220 @@ mod tests {
             found(&serving.index(), "fresh thing") == 1
         });
         serving.shutdown().unwrap();
+    }
+
+    /// SEARCH-06: a replayed `reindex_log` entry whose document read fails
+    /// is applied in full when the same build steps again, as the serving
+    /// handle's rebuild once did after an error: the torrent stays in the
+    /// new index.
+    #[test]
+    fn a_rebuild_step_that_fails_mid_replay_keeps_the_torrent() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (root, db) = (tmp.path().join("index"), tmp.path().join("s.db"));
+        let mut writer = Store::open(&db, StoreConfig::default()).unwrap();
+        for i in 0..30 {
+            add(&mut writer, &format!("Replay.Show.{i}.mkv"));
+        }
+        let mut store = Store::open_reader(&db, StoreConfig::default()).unwrap();
+        let version = IndexVersion {
+            tokenizer: IndexVersion::CURRENT.tokenizer + 1,
+            ..IndexVersion::CURRENT
+        };
+        let mut build = Rebuild::open(&root, version, HEAP).unwrap();
+        while !build.reached(30, 0) {
+            build.step(&mut store, 50).unwrap();
+        }
+        build.commit().unwrap();
+        // Torrent 7 changes once the build has passed it, and reading its
+        // document fails the first time it's replayed.
+        writer
+            .connection()
+            .execute("INSERT INTO reindex_log (torrent_id) VALUES (7)", [])
+            .unwrap();
+        build.indexer.fail_doc = Some(7);
+        assert!(build.step(&mut store, 50).is_err());
+        let head = store.reindex_head().unwrap();
+        while !build.reached(30, head) {
+            build.step(&mut store, 50).unwrap();
+        }
+        let index = SearchIndex::open(&build.finish().unwrap()).unwrap();
+        assert_eq!(found(&index, "replay show"), 30);
+        assert_eq!(found(&index, "\"replay show 6\""), 1);
+    }
+
+    /// SEARCH-07: the disk fills during a build. The write it refuses
+    /// stops the build for space, with no retrying, and its folder goes;
+    /// the old index keeps serving and following the store.
+    #[test]
+    fn a_build_on_a_full_disk_stops_and_removes_its_folder() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (root, db) = (tmp.path().join("index"), tmp.path().join("s.db"));
+        let mut writer = Store::open(&db, StoreConfig::default()).unwrap();
+        for i in 0..300 {
+            add(&mut writer, &format!("Old.Show.{i}.mkv"));
+        }
+        let (_, new) = exact_old(&root, &mut writer);
+        let (full, hit) = (
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicBool::new(false)),
+        );
+        let hold = Arc::new(AtomicBool::new(true));
+        let fault = {
+            let (full, hit) = (full.clone(), hit.clone());
+            crate::retry_dir::PathFault(Arc::new(move |_: &Path| {
+                let refused = full.load(Ordering::SeqCst);
+                hit.fetch_or(refused, Ordering::SeqCst);
+                refused
+            }))
+        };
+        // The volume reads as full once a write has been refused, as a
+        // real one does. tantivy can report the refused write as its
+        // writer dying, with the I/O error's kind lost, so the floor, not
+        // only `is_disk_full` (tested on each wrapping in `space`), must
+        // stop the build on the first error.
+        let free = {
+            let hit = hit.clone();
+            FreeSpace::new(move |_| {
+                Some(if hit.load(Ordering::SeqCst) {
+                    0
+                } else {
+                    u64::MAX
+                })
+            })
+        };
+        let config = ServingConfig {
+            hold_before_start: Some(hold.clone()),
+            build_write_fault: Some(fault),
+            free_space: free,
+            ..quick(new)
+        };
+        let serving = Serving::open_or_rebuild(&root, &db, config).unwrap();
+        full.store(true, Ordering::SeqCst);
+        hold.store(false, Ordering::Relaxed);
+        wait_for("the build to stop for space", || {
+            serving
+                .progress()
+                .is_some_and(|p| p.phase == RebuildPhase::Failed)
+        });
+        assert!(hit.load(Ordering::SeqCst), "a write was refused");
+        let p = serving.progress().unwrap();
+        assert_eq!(p.errors, 0, "stopped at once, not retried: {p:?}");
+        assert!(
+            p.error
+                .as_deref()
+                .is_some_and(|e| e.contains("not enough free disk space")),
+            "{p:?}"
+        );
+        let building = root.join(format!("{}{BUILDING}", new.dir_name()));
+        wait_for("the build's folder to go", || !building.exists());
+        assert_eq!(found(&serving.index(), "old show"), 300);
+        add(&mut writer, "Still.Followed.mkv");
+        wait_for("the old index to follow the store", || {
+            found(&serving.index(), "still followed") == 1
+        });
+        serving.shutdown().unwrap();
+    }
+
+    /// SEARCH-06: a step that fails after its writes drops them with the
+    /// writer and the build resumes from its last commit: the swap holds
+    /// every torrent exactly once.
+    #[test]
+    fn a_failed_step_reopens_the_build_from_its_last_commit() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (root, db) = (tmp.path().join("index"), tmp.path().join("s.db"));
+        let mut writer = Store::open(&db, StoreConfig::default()).unwrap();
+        for i in 0..300 {
+            add(&mut writer, &format!("Old.Show.{i}.mkv"));
+        }
+        let (_, new) = exact_old(&root, &mut writer);
+        let hold = Arc::new(AtomicBool::new(true));
+        let config = ServingConfig {
+            fail_steps: Some(Arc::new(std::sync::atomic::AtomicUsize::new(2))),
+            hold_before_finish: Some(hold.clone()),
+            ..quick(new)
+        };
+        let serving = Serving::open_or_rebuild(&root, &db, config).unwrap();
+        wait_for("the build to catch up", || {
+            serving.progress().is_some_and(|p| p.done == 300)
+        });
+        let p = serving.progress().unwrap();
+        assert_eq!(p.errors, 2, "{p:?}");
+        hold.store(false, Ordering::Relaxed);
+        wait_for("the swap", || !serving.rebuilding());
+        assert_eq!(found(&serving.index(), "old show"), 300);
+        assert_eq!(serving.index().num_docs(), 300);
+        serving.shutdown().unwrap();
+    }
+
+    /// SEARCH-06: a stop while a failed step backs off ends the build with
+    /// what's committed, and the next start resumes and swaps it.
+    #[test]
+    fn a_stop_during_the_back_off_resumes_at_the_next_start() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (root, db) = (tmp.path().join("index"), tmp.path().join("s.db"));
+        let mut writer = Store::open(&db, StoreConfig::default()).unwrap();
+        for i in 0..300 {
+            add(&mut writer, &format!("Old.Show.{i}.mkv"));
+        }
+        let (_, new) = exact_old(&root, &mut writer);
+        let (reached, hold) = (
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicBool::new(true)),
+        );
+        let config = ServingConfig {
+            fail_steps: Some(Arc::new(std::sync::atomic::AtomicUsize::new(1))),
+            hold_in_backoff: Some((reached.clone(), hold.clone())),
+            ..quick(new)
+        };
+        let serving = Serving::open_or_rebuild(&root, &db, config).unwrap();
+        wait_for("the back-off", || reached.load(Ordering::SeqCst));
+        serving.shutdown().unwrap();
+        let building = root.join(format!("{}{BUILDING}", new.dir_name()));
+        assert!(building.exists(), "the build is kept to resume");
+
+        let serving = Serving::open_or_rebuild(&root, &db, quick(new)).unwrap();
+        wait_for("the swap", || !serving.rebuilding());
+        assert!(root.join(new.dir_name()).exists());
+        assert_eq!(found(&serving.index(), "old show"), 300);
+        assert_eq!(serving.index().num_docs(), 300);
+        serving.shutdown().unwrap();
+    }
+
+    /// SEARCH-03: a run of unreadable rows longer than a step passes ids by
+    /// without adding any. Such a step isn't "caught up", for the build or
+    /// for the swap's last catch-up, so neither stops at the run.
+    #[test]
+    fn a_run_of_unreadable_rows_is_progress_not_the_end() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = tmp.path().join("s.db");
+        let mut writer = Store::open(&db, StoreConfig::default()).unwrap();
+        for i in 0..200 {
+            add(&mut writer, &format!("Run.{i}.mkv"));
+        }
+        writer
+            .connection()
+            .execute(
+                "UPDATE torrents SET name_raw = NULL, name_enc = 3 WHERE id BETWEEN 51 AND 150",
+                [],
+            )
+            .unwrap();
+        let mut store = Store::open_reader(&db, StoreConfig::default()).unwrap();
+        let version = IndexVersion {
+            tokenizer: IndexVersion::CURRENT.tokenizer + 1,
+            ..IndexVersion::CURRENT
+        };
+        let mut build = Rebuild::open(&tmp.path().join("index"), version, HEAP).unwrap();
+        assert_eq!(build.step(&mut store, 50).unwrap().added, 50);
+        let run = build.step(&mut store, 50).unwrap();
+        assert_eq!((run.added, run.passed), (0, 50));
+        assert!(!run.is_empty(), "{run:?}");
+        drop(build);
+
+        let index = SearchIndex::open(&tmp.path().join("swap")).unwrap();
+        let mut w = index.writer(HEAP).unwrap();
+        swap_catch_up(&mut w, &mut store, 50).unwrap();
+        assert_eq!(w.last_id(), 200);
+        w.commit().unwrap();
+        assert_eq!(found(&index, "run"), 100);
     }
 }

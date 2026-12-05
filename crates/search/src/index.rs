@@ -64,6 +64,13 @@ pub enum Error {
     OutOfTime,
     /// The searcher lease a cursor names expired or never existed.
     LeaseExpired,
+    /// A rebuild stopped, or didn't start, because the index's volume
+    /// lacks the free space it needs (SEARCH-07): about `need` bytes,
+    /// with `free` free.
+    NoSpace {
+        need: u64,
+        free: u64,
+    },
 }
 
 impl std::fmt::Display for Error {
@@ -84,6 +91,15 @@ impl std::fmt::Display for Error {
             Error::Cancelled => write!(f, "the search was cancelled"),
             Error::OutOfTime => write!(f, "the search ran out of time"),
             Error::LeaseExpired => write!(f, "the searcher lease expired"),
+            Error::NoSpace { need, free } => write!(
+                f,
+                "not enough free disk space to rebuild the search index: it needs about {} free \
+                 and {} is free. Searching keeps working on the current index, but torrents found \
+                 from now on may not be searchable until the rebuild finishes. Free some space on \
+                 the disk that holds the index, then restart Lodestar to try again",
+                crate::space::bytes_text(*need),
+                crate::space::bytes_text(*free)
+            ),
         }
     }
 }
@@ -1327,6 +1343,8 @@ impl SearchIndex {
             // begin with rewrites.
             last_purge: std::time::Instant::now(),
             purged: false,
+            #[cfg(test)]
+            fail_doc: None,
         })
     }
 
@@ -2196,41 +2214,115 @@ impl SearchIndex {
     }
 }
 
-/// A stored torrent: its row and file tree, or `None` if it was deleted.
+/// A stored torrent: its row, file tree and enrichment, or `None` if it
+/// was deleted.
 struct Loaded {
     row: lodestar_store::TorrentRow,
     tree: lodestar_store::FileTree,
+    enriched: DocEnrichment,
 }
 
 fn load(store: &mut Store, id: i64) -> Result<Option<Loaded>> {
-    // A file list the store refuses is skipped with one warning; the build
-    // carries on.
-    let files = match store.files(id) {
-        Err(lodestar_store::Error::FileListRefused) => {
-            lodestar_log::log_event!(crate::log_events::FILE_LIST_REFUSED, torrent_id = id as u64);
-            None
+    // A row this build can't read is passed by, never retried: the same
+    // read fails the same way every time, and retrying it would stall
+    // every torrent after it (SEARCH-03).
+    let row = match store.torrent(id) {
+        Err(e) if e.is_row_fault() => {
+            unreadable(id, "row");
+            return Ok(None);
+        }
+        row => row?,
+    };
+    let Some(row) = row else { return Ok(None) };
+    // The enrichment carries the `type:` tag that hides adult content, so
+    // a torrent whose enrichment can't be read is never indexed without
+    // it: it's left out (fail closed).
+    let Some((enriched, recorded)) = stored_enrichment(store, id)? else {
+        return Ok(None);
+    };
+    // A file list the store refuses only loses the torrent its files,
+    // and its name stays searchable, but only once it has a readable
+    // enrichment record. Enrichment never gets to a torrent without its
+    // files, so without one it would stay untagged for good.
+    let tree = match store.files(id) {
+        Err(e) if e.is_row_fault() => {
+            unreadable(id, "files");
+            if !recorded {
+                return Ok(None);
+            }
+            Some(lodestar_store::FileTree {
+                encoding: lodestar_metainfo::TextEncoding::UTF8,
+                files: Vec::new(),
+            })
         }
         files => files?,
     };
-    Ok(match (store.torrent(id)?, files) {
-        (Some(row), Some(tree)) => Some(Loaded { row, tree }),
-        _ => None,
-    })
+    Ok(tree.map(|tree| Loaded {
+        row,
+        tree,
+        enriched,
+    }))
+}
+
+/// Logs that part of torrent `id` couldn't be read, so it was indexed
+/// without it, or (its row) not at all.
+/// At most this many are logged per process: a downgrade can leave every
+/// row of a large store unreadable, and a rebuild would log each.
+const UNREADABLE_LOGGED: u64 = 1_000;
+
+fn unreadable(id: i64, part: &'static str) {
+    static LOGGED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    if LOGGED.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < UNREADABLE_LOGGED {
+        lodestar_log::log_event!(
+            crate::log_events::TORRENT_UNREADABLE,
+            torrent_id = id as u64,
+            part = part
+        );
+    }
+}
+
+/// `read`'s value, or `T::default()` when it failed on a row fault in the
+/// part named `part` of torrent `id`.
+fn or_unreadable<T: Default>(
+    read: lodestar_store::Result<T>,
+    id: i64,
+    part: &'static str,
+) -> Result<T> {
+    match read {
+        Err(e) if e.is_row_fault() => {
+            unreadable(id, part);
+            Ok(T::default())
+        }
+        r => Ok(r?),
+    }
 }
 
 /// The torrent's document, with its enrichment when it has a readable
 /// one. A record the codec rejects is left out: the writer's backfill
-/// derives it again and logs the torrent for reindexing.
+/// derives it again and logs the torrent for reindexing. Any other part
+/// that fails on a row fault is left out too, and logged.
 fn torrent_doc(store: &mut Store, t: &Loaded, sources: &mut SourceNames) -> Result<TorrentDoc> {
+    let id = t.row.id;
     let mut doc = TorrentDoc::new(&t.row, &t.tree);
-    doc.enriched = doc_enrichment(store, t.row.id)?;
-    doc.enriched
-        .identify(&store.served_identifications(t.row.id)?);
+    doc.enriched = t.enriched.clone();
+    doc.enriched.identify(&or_unreadable(
+        store.served_identifications(id),
+        id,
+        "identifications",
+    )?);
     doc.provenance.sources = sources.of(store, t.row.sources)?;
     // An imported row's verification is its import record's (IMP-1), read
     // only for imports: the crawler's rows cost nothing extra.
     if t.row.flags & lodestar_store::flags::IMPORTED != 0 {
-        let record = store.import_quality(t.row.id)?.map(|q| q.verification);
+        // An unreadable record is unknown, which reads as `imported`:
+        // never the `yes` a missing record of a full import gets.
+        let record = match store.import_quality(id) {
+            Err(e) if e.is_row_fault() => {
+                unreadable(id, "import");
+                Some(lodestar_store::import::Verification::Unknown)
+            }
+            r => r?.map(|q| q.verification),
+        };
         doc.provenance.verified = crate::doc::stored_verified(t.row.flags, t.row.info_size, record);
     }
     Ok(doc)
@@ -2270,14 +2362,24 @@ impl SourceNames {
     }
 }
 
-/// The enrichment half of torrent `id`'s document.
-fn doc_enrichment(store: &mut Store, id: i64) -> Result<DocEnrichment> {
-    if let Some(e) = store.enrichment(id)? {
+/// The enrichment half of torrent `id`'s document, and whether it came
+/// from a record that decoded. `None` when the record's row can't be
+/// read (logged): the torrent is then left out, never indexed without
+/// its `type:` tag.
+fn stored_enrichment(store: &mut Store, id: i64) -> Result<Option<(DocEnrichment, bool)>> {
+    let e = match store.enrichment(id) {
+        Err(e) if e.is_row_fault() => {
+            unreadable(id, "enrichment");
+            return Ok(None);
+        }
+        e => e?,
+    };
+    if let Some(e) = e {
         match Record::decode(&e.data) {
             Ok(record) => {
                 // An empty or unreadable `comp` only loses the shares.
                 let comp = Composition::decode(&e.comp).ok();
-                return Ok(DocEnrichment::new(&record, comp.as_ref()));
+                return Ok(Some((DocEnrichment::new(&record, comp.as_ref()), true)));
             }
             Err(_) => lodestar_log::log_event!(
                 crate::log_events::ENRICHMENT_UNREADABLE,
@@ -2285,7 +2387,13 @@ fn doc_enrichment(store: &mut Store, id: i64) -> Result<DocEnrichment> {
             ),
         }
     }
-    Ok(DocEnrichment::default())
+    Ok(Some((DocEnrichment::default(), false)))
+}
+
+/// The enrichment half of torrent `id`'s document.
+#[cfg(test)]
+fn doc_enrichment(store: &mut Store, id: i64) -> Result<DocEnrichment> {
+    Ok(stored_enrichment(store, id)?.unwrap_or_default().0)
 }
 
 /// The term an Adult document is indexed with, its effective class
@@ -2301,12 +2409,6 @@ fn adult_tag() -> String {
 /// Whether a document with this enrichment is indexed with `type:adult`.
 fn is_adult(e: &DocEnrichment) -> bool {
     e.tags.contains(&adult_tag())
-}
-
-/// Whether torrent `id`, indexed from the store as it is now, would be
-/// `type:adult`.
-fn stored_adult(store: &mut Store, id: i64) -> Result<bool> {
-    Ok(is_adult(&doc_enrichment(store, id)?))
 }
 
 /// The tracked fields' population as the latest commits record it, and
@@ -2589,6 +2691,10 @@ pub struct CatchUp {
     /// Torrents re-indexed by a population backfill
     /// ([`crate::population`]), counted once whichever index needed it.
     pub backfilled: usize,
+    /// Ids the watermarks moved past without adding a torrent: deleted,
+    /// not served, or unreadable (SEARCH-03). Still progress: a step of
+    /// nothing else hasn't caught up with the store.
+    pub passed: usize,
 }
 
 /// Adds torrents to both indexes in id order and commits each with its
@@ -2603,6 +2709,10 @@ pub struct Indexer {
     last_purge: std::time::Instant,
     /// A purge pass has run since the writer opened.
     purged: bool,
+    /// Tests only: the next replay of this torrent fails reading its
+    /// document, once, as a store read can (a busy database).
+    #[cfg(test)]
+    pub(crate) fail_doc: Option<i64>,
 }
 
 /// The first purge pass waits this long after the writer opens (or the
@@ -2645,10 +2755,13 @@ impl Indexer {
     /// Indexes up to `limit` torrents stored after the watermarks, then
     /// re-indexes torrents changed since (upgraded partial imports, new
     /// enrichment) and those a population backfill still has to visit.
-    /// Returns how many torrents it added or replaced: 0 once caught up.
+    /// Returns how many ids it moved past (torrents added or replaced,
+    /// and ids passed by: deleted, not served or unreadable): 0 once
+    /// caught up, so `while catch_up(..)? > 0` never stops at a run of
+    /// passed ids.
     pub fn catch_up(&mut self, store: &mut Store, limit: usize) -> Result<usize> {
         let c = self.catch_up_counted(store, limit)?;
-        Ok(c.added + c.replayed + c.backfilled)
+        Ok(c.added + c.replayed + c.backfilled + c.passed)
     }
 
     /// [`Indexer::catch_up`], counting the torrents added and the
@@ -2664,36 +2777,63 @@ impl Indexer {
         let mut counted = self.catch_up_new(store, limit)?;
         let after = self.torrents.reindex_seq.min(self.files.reindex_seq);
         for (seq, id) in store.reindex_after(after, limit)? {
-            let t = load(store, id)?;
             let fields = &self.index.fields;
-            let torrents = &mut self.torrents;
             // Ids past a watermark get their current data when reached.
+            let torrents_due = seq > self.torrents.reindex_seq && id <= self.torrents.last_id;
+            let files_due = seq > self.files.reindex_seq && id <= self.files.last_id;
+            // Read only for an index that takes it, so an unreadable row
+            // is reported once per index pass, not for every entry.
+            let t = if torrents_due || files_due {
+                load(store, id)?
+            } else {
+                None
+            };
+            // Every read that can fail comes first, before an index moves
+            // its `reindex_seq` past the entry or queues the old
+            // document's delete: a step that fails partway leaves nothing
+            // half-applied that a retry on the same writer would skip
+            // (SEARCH-06).
+            let doc = match &t {
+                Some(t) if torrents_due => {
+                    #[cfg(test)]
+                    if self.fail_doc == Some(id) {
+                        self.fail_doc = None;
+                        return Err(Error::Corrupt("test: a store read failed"));
+                    }
+                    Some(torrent_doc(store, t, &mut self.sources)?)
+                }
+                _ => None,
+            };
+            let term = Term::from_field_u64(fields.id, id as u64);
+            let ff = &self.index.files.fields;
+            let file_term = Term::from_field_u64(ff.torrent, id as u64);
+            // No longer stored: its segments are queued for the purge
+            // pass, whatever their deleted share.
+            if t.is_none() {
+                if torrents_due {
+                    self.torrents
+                        .queue_removed(&self.index.reader, term.clone())?;
+                }
+                if files_due {
+                    self.files
+                        .queue_removed(&self.index.files.reader, file_term.clone())?;
+                }
+            }
+            let torrents = &mut self.torrents;
             if seq > torrents.reindex_seq {
                 torrents.reindex_seq = seq;
-                if id <= torrents.last_id {
-                    let term = Term::from_field_u64(fields.id, id as u64);
-                    // No longer stored: its segments are queued for the
-                    // purge pass, whatever their deleted share.
-                    if t.is_none() {
-                        torrents.queue_removed(&self.index.reader, term.clone())?;
-                    }
+                if torrents_due {
                     torrents.writer.delete_term(term);
-                    if let Some(t) = &t {
-                        let doc = torrent_doc(store, t, &mut self.sources)?;
+                    if let Some(doc) = doc {
                         torrents.writer.add_document(doc.to_document(fields))?;
                     }
                 }
             }
-            let ff = &self.index.files.fields;
             let files = &mut self.files;
             if seq > files.reindex_seq {
                 files.reindex_seq = seq;
-                if id <= files.last_id {
-                    let term = Term::from_field_u64(ff.torrent, id as u64);
-                    if t.is_none() {
-                        files.queue_removed(&self.index.files.reader, term.clone())?;
-                    }
-                    files.writer.delete_term(term);
+                if files_due {
+                    files.writer.delete_term(file_term);
                     if let Some(t) = &t {
                         for d in files::file_docs(id as u64, &t.tree) {
                             files.writer.add_document(d.to_document(ff))?;
@@ -2826,14 +2966,14 @@ impl Indexer {
                 }
                 self.files.last_id = id;
             }
-            if t.is_some() {
+            if t.is_none() {
+                c.passed += 1;
+            } else {
                 self.pending += 1;
                 c.added += 1;
-                let adult = match class {
-                    Some(a) => a,
-                    // Only the file index was behind.
-                    None => stored_adult(store, id)?,
-                };
+                // Only the file index was behind: the class it would have.
+                let adult =
+                    class.unwrap_or_else(|| t.as_ref().is_some_and(|t| is_adult(&t.enriched)));
                 c.adult_added += usize::from(adult);
             }
         }
@@ -3004,6 +3144,38 @@ impl tantivy::collector::SegmentCollector for IdsSegment {
 
     fn harvest(self) -> Vec<u64> {
         self.ids
+    }
+}
+
+#[cfg(test)]
+mod unreadable_tests {
+    use super::*;
+    use lodestar_store::rusqlite::{self, ffi};
+
+    /// SEARCH-03: a side read (enrichment, identifications) that fails on a
+    /// row fault leaves that part out; any other failure still fails the
+    /// step, to be retried.
+    #[test]
+    fn a_row_fault_in_a_side_read_is_left_out_and_anything_else_fails() {
+        let left_out: Option<u8> = or_unreadable(
+            Err(lodestar_store::Error::Corrupt("enrichment")),
+            1,
+            "enrichment",
+        )
+        .unwrap();
+        assert_eq!(left_out, None);
+        let conversion =
+            lodestar_store::Error::Sqlite(rusqlite::Error::IntegralValueOutOfRange(0, 9));
+        assert_eq!(
+            or_unreadable::<Vec<u8>>(Err(conversion), 1, "identifications").unwrap(),
+            Vec::<u8>::new()
+        );
+        let busy = lodestar_store::Error::Sqlite(rusqlite::Error::SqliteFailure(
+            ffi::Error::new(ffi::SQLITE_BUSY),
+            None,
+        ));
+        assert!(or_unreadable::<u8>(Err(busy), 1, "enrichment").is_err());
+        assert_eq!(or_unreadable(Ok(7u8), 1, "enrichment").unwrap(), 7);
     }
 }
 
