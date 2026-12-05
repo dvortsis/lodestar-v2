@@ -38,7 +38,7 @@ async function blockRow(
 	shown: number[],
 	after: number[],
 	blocked: number,
-	totals: { before?: Partial<Page>; after?: Partial<Page> | Error } = {}
+	totals: { before?: Partial<Page>; after?: Partial<Page> | Error | Promise<Page> } = {}
 ) {
 	post.mockReset();
 	post.mockResolvedValueOnce(page(shown, totals.before));
@@ -56,6 +56,7 @@ async function blockRow(
 		row.innerHTML = `<div data-hash="${h.hash}"></div>`;
 	}
 	if (totals.after instanceof Error) post.mockRejectedValueOnce(totals.after);
+	else if (totals.after instanceof Promise) post.mockReturnValueOnce(totals.after);
 	else post.mockResolvedValueOnce(page(after, totals.after));
 	// Each test's note is its own: the store is shared by the whole file.
 	results.note = '';
@@ -134,5 +135,21 @@ it('leaves the note alone when the reload fails', async () => {
 	await vi.waitFor(() => expect(results.error).not.toBeNull(), { timeout: 10_000 });
 	// Settled: focus moved after the failed reload (no row of the old list is on screen).
 	await vi.waitFor(() => expect(document.activeElement).toBe(heading), { timeout: 10_000 });
+	expect(results.note).toBe('');
+});
+
+it('leaves the note alone when a newer search overtakes the reload', async () => {
+	let finish: (v: Page) => void = () => {};
+	const reload = new Promise<Page>((resolve) => (finish = resolve));
+	await blockRow([1, 2, 3], [1, 3], 2, { before: { total: 40 }, after: reload });
+	// A new query while the reload is out: it stays in flight, so the list refines.
+	post.mockReturnValueOnce(new Promise(() => {}));
+	void results.load({ ...query, ast: { op: 'term', value: `x${++searches}` } as never });
+	await vi.waitFor(() => expect(post).toHaveBeenCalledTimes(3), { timeout: 10_000 });
+	finish(page([1, 3], { total: 39 }));
+	// Settled: focus moved after the overtaken reload.
+	await vi.waitFor(() => expect(document.activeElement).not.toBe(document.body), {
+		timeout: 10_000
+	});
 	expect(results.note).toBe('');
 });

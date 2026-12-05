@@ -30,7 +30,7 @@ use tantivy::index::SegmentId;
 use tantivy::postings::SegmentPostings;
 use tantivy::query::{
     AllQuery, BitSetDocSet, BooleanQuery, ConstScorer, EmptyQuery, EnableScoring, Explanation,
-    FuzzyTermQuery, Occur, Query, RangeQuery, RegexQuery, Scorer, TermQuery, TermSetQuery, Weight,
+    FuzzyTermQuery, Occur, Query, RangeQuery, Scorer, TermQuery, TermSetQuery, Weight,
 };
 use tantivy::schema::{
     BytesOptions, FAST, Field, IndexRecordOption, NumericOptions, Schema, TextFieldIndexing,
@@ -42,8 +42,9 @@ use tantivy::{
     TERMINATED, TantivyDocument, Term,
 };
 
-use crate::compile::{ABSENT, folded_word, parts_query, regex_escape, units, word_query};
+use crate::compile::{ABSENT, folded_word, parts_query, units, word_query};
 use crate::doc::extension;
+use crate::prefix::PrefixQuery;
 use crate::query::{Node, NumField, TextField};
 use crate::tokenizer::{self, NAME_TOKENIZER};
 
@@ -555,14 +556,10 @@ fn compile_node(node: &Node, f: &FileFields) -> Option<Q> {
             })
         }
         Node::Prefix { field, prefix } => {
-            let pattern = format!("{}.*", regex_escape(&folded_word(prefix)?));
-            any_of(
-                targets(*field, f, false),
-                |fld, _| match RegexQuery::from_pattern(&pattern, fld) {
-                    Ok(q) => Box::new(q),
-                    Err(_) => Box::new(EmptyQuery),
-                },
-            )
+            let folded = folded_word(prefix)?;
+            any_of(targets(*field, f, false), |fld, _| {
+                Box::new(PrefixQuery::new(fld, folded.clone()))
+            })
         }
         Node::Fuzzy {
             field,
@@ -1900,6 +1897,8 @@ fn scan_segment(
         }
     };
     stopped()?;
+    // A prefix in the source stops building its scorer with `cancel`.
+    let _stop = crate::prefix::Stop::on_this_thread(cancel);
     let alive = seg.alive_bitset();
     let span = column.max_value().saturating_sub(column.min_value()) / 64 + 1;
     // `hint` is the scorer's estimate of matching files. Tantivy 0.27's
@@ -2569,8 +2568,8 @@ fn undecided_in(
     let column = seg.fast_fields().u64("torrent")?;
     let alive = |d: DocId| seg.alive_bitset().is_none_or(|a| a.is_alive(d));
     let torrent = |d: DocId| column.first(d);
-    let mut sus = suspects.scorer(seg, 1.0)?;
-    let mut res = rescue.scorer(seg, 1.0)?;
+    let mut sus = crate::prefix::scorer(suspects, seg, cancel)?;
+    let mut res = crate::prefix::scorer(rescue, seg, cancel)?;
     let mut out = Vec::new();
     // The first document not yet checked against `rescue`.
     let mut next = 0;
@@ -2650,7 +2649,7 @@ fn exact_torrents(
     for seg in searcher.segment_readers() {
         cancel.check()?;
         let column = seg.fast_fields().u64("torrent")?;
-        let mut scorer = weight.scorer(seg, 1.0)?;
+        let mut scorer = crate::prefix::scorer(weight.as_ref(), seg, cancel)?;
         let mut doc = scorer.doc();
         let mut n = 0u32;
         while doc != TERMINATED {

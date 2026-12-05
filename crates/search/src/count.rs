@@ -250,7 +250,7 @@ impl<'a> Matcher<'a> {
         cancel: &'a CancelToken,
     ) -> tantivy::Result<Matcher<'a>> {
         Ok(Matcher {
-            docs: weight.scorer(reader, 1.0)?,
+            docs: crate::prefix::scorer(weight, reader, cancel)?,
             checks: filter::checks(&compiled.filters, reader, compiled.hot.as_ref())?,
             alive: reader.alive_bitset(),
             cancel,

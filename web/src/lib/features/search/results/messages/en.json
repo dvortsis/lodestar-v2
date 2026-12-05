@@ -43,6 +43,7 @@
 	"search_results_error_busy": "Lodestar is busy. Try again in {seconds} s.",
 	"search_results_error_busy_now": "Lodestar is busy. Try again in a moment.",
 	"search_results_error_query": "Lodestar couldn't run this search. Change the query, then try again.",
+	"search_results_error_timeout": "This search took too long. Narrow it, then try again.",
 	"search_results_announce_one": "1 torrent",
 	"search_results_announce_other": "{count} torrents",
 	"search_results_announce_about": "About {count} torrents",

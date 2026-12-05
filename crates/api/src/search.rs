@@ -56,6 +56,139 @@ pub const MAX_LIMIT: usize = 200;
 pub const MAX_WINDOW: usize = 10_000;
 /// Matched files listed per hit for a query with `file:(…)`.
 pub const MATCHED_FILES: usize = 20;
+/// The most time one search request runs once it has a slot, first page
+/// or cursor page, `/search` and Torznab alike (SEARCH-05; the runner's
+/// call, records r40). Far past every §3 target (the slowest, a regex
+/// search, is 500 ms at p95), so only a runaway query meets it; it
+/// answers `503 search_timeout`.
+pub const SEARCH_BUDGET: Duration = Duration::from_secs(10);
+/// Searches that run at once (SEARCH-05, records r40): twice the threads
+/// one search's segments run on, so they stay busy while other requests
+/// read the store and serialize.
+pub const SEARCH_SLOTS: usize = 2 * lodestar_search::SEARCH_THREADS;
+/// How long a search waits for a slot before it answers
+/// `503 search_busy`, with `Retry-After`.
+pub const SEARCH_SLOT_WAIT: Duration = Duration::from_secs(2);
+/// The `Retry-After` of `search_busy`, in seconds.
+const BUSY_RETRY: &str = "2";
+
+/// The search requests' slots and budget ([`SEARCH_SLOTS`],
+/// [`SEARCH_SLOT_WAIT`], [`SEARCH_BUDGET`]), shared by every request:
+/// `Extension(SearchGate::new(..))` replaces the default, so a test can
+/// make them small.
+#[derive(Clone, Debug)]
+pub struct SearchGate {
+    budget: Duration,
+    wait: Duration,
+    slots: Arc<tokio::sync::Semaphore>,
+}
+
+impl SearchGate {
+    pub fn new(budget: Duration, wait: Duration, slots: usize) -> SearchGate {
+        SearchGate {
+            budget,
+            wait,
+            slots: Arc::new(tokio::sync::Semaphore::new(slots)),
+        }
+    }
+
+    /// The slots free now.
+    pub fn free(&self) -> usize {
+        self.slots.available_permits()
+    }
+
+    /// A slot, as a test holds one.
+    pub async fn hold(&self) -> tokio::sync::OwnedSemaphorePermit {
+        Arc::clone(&self.slots)
+            .acquire_owned()
+            .await
+            .expect("the gate is never closed")
+    }
+}
+
+impl Default for SearchGate {
+    /// The process's one gate: every request shares its slots.
+    fn default() -> Self {
+        static GATE: OnceLock<SearchGate> = OnceLock::new();
+        GATE.get_or_init(|| SearchGate::new(SEARCH_BUDGET, SEARCH_SLOT_WAIT, SEARCH_SLOTS))
+            .clone()
+    }
+}
+
+/// Why [`guarded`] didn't give `f`'s answer.
+#[derive(Debug)]
+pub(crate) enum Unguarded {
+    /// No slot came free within the gate's wait.
+    Busy,
+    /// `f` panicked (already reported by the runtime).
+    Panicked(tokio::task::JoinError),
+}
+
+/// Runs `f` on the blocking pool once the gate has a slot for it,
+/// waiting at most the gate's wait, with `cancel` given the gate's
+/// budget from then. The slot moves into the blocking task, so it is
+/// held until `f` returns: a client that goes away cancels `f`, but its
+/// slot frees only once `f` has stopped.
+pub(crate) async fn guarded<T: Send + 'static>(
+    gate: &SearchGate,
+    cancel: &CancelToken,
+    f: impl FnOnce(CancelToken) -> T + Send + 'static,
+) -> Result<T, Unguarded> {
+    let slot = tokio::time::timeout(gate.wait, Arc::clone(&gate.slots).acquire_owned())
+        .await
+        .map_err(|_| Unguarded::Busy)?
+        .map_err(|_| Unguarded::Busy)?;
+    let cancel = cancel.with_budget(gate.budget);
+    tokio::task::spawn_blocking(move || {
+        let _slot = slot;
+        f(cancel)
+    })
+    .await
+    .map_err(Unguarded::Panicked)
+}
+
+/// `503 search_timeout`: the search ran out of [`SEARCH_BUDGET`].
+pub(crate) fn search_timeout() -> ApiError {
+    ApiError::new(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "search_timeout",
+        "The search took too long. Narrow it, then try again.",
+    )
+    .field("q")
+}
+
+/// `503 search_busy`: no slot came free within [`SEARCH_SLOT_WAIT`].
+pub(crate) fn search_busy() -> ApiError {
+    ApiError::new(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "search_busy",
+        "Lodestar is running too many searches. Try again in a moment.",
+    )
+}
+
+/// A search route's error: `search_busy` carries its `Retry-After`.
+#[derive(Debug)]
+pub(crate) struct SearchFailure(pub ApiError);
+
+impl From<ApiError> for SearchFailure {
+    fn from(e: ApiError) -> Self {
+        SearchFailure(e)
+    }
+}
+
+impl axum::response::IntoResponse for SearchFailure {
+    fn into_response(self) -> axum::response::Response {
+        let busy = self.0.code() == "search_busy";
+        let mut res = self.0.into_response();
+        if busy {
+            res.headers_mut().insert(
+                header::RETRY_AFTER,
+                header::HeaderValue::from_static(BUSY_RETRY),
+            );
+        }
+        res
+    }
+}
 
 /// Whether "Show adult content" is on (§20.9), read live: the server
 /// hands in a reader over the settings registry's `content` channel, so
@@ -445,16 +578,19 @@ pub(crate) fn sort_param(s: Option<&str>) -> ApiResult<Sort> {
     responses(
         (status = 200, body = SearchResponse),
         (status = 400, body = crate::dto::error::ErrorEnvelope, description = "`repeated_parameter` (a parameter sent more than once), `bad_parameter` (a value of the wrong type), `ast_needs_post` (any `ast`; POST it), `query_syntax`, `unknown_sort`, `bad_tz`, `unknown_collapse`, `explain_collapse`, `explain_first_page`, `cursor_and_offset`, `window_too_deep` or `bad_cursor`. Each names the parameter at fault in `field` where there is one; `query_syntax` also gives `start` and `end`."),
+        (status = 503, body = crate::dto::error::ErrorEnvelope, description = "`search_timeout` (the search ran past its 10 s budget: narrow it), `search_busy` (too many searches are running; with `Retry-After`), `search_cancelled` or `search_disabled`.", headers(("Retry-After" = u32, description = "Seconds to wait, on `search_busy`."))),
     )
 )]
 pub(crate) async fn search_route(
     State(s): State<ApiState>,
     access: Option<Extension<Access>>,
+    gate: Option<Extension<SearchGate>>,
     client: LeaseClient,
     Query(p): Query<SearchRequest>,
-) -> ApiResult<axum::Json<SearchResponse>> {
+) -> Result<axum::Json<SearchResponse>, SearchFailure> {
     let viewer = Viewer::of(access.as_ref().map(|a| &a.0));
-    get_search(s, Some(viewer), client, p).await
+    let gate = gate.map(|Extension(g)| g).unwrap_or_default();
+    Ok(get_search(s, Some(viewer), gate, client, p).await?)
 }
 
 /// `GET /search` for another handler's page (Discover's Newest), whose
@@ -465,19 +601,20 @@ pub(crate) async fn search_get(
     client: LeaseClient,
     Query(p): Query<SearchRequest>,
 ) -> ApiResult<axum::Json<SearchResponse>> {
-    get_search(s, None, client, p).await
+    get_search(s, None, SearchGate::default(), client, p).await
 }
 
 async fn get_search(
     s: ApiState,
     viewer: Option<Viewer>,
+    gate: SearchGate,
     client: LeaseClient,
     p: SearchRequest,
 ) -> ApiResult<axum::Json<SearchResponse>> {
     if p.ast.is_some() {
         return Err(ast_on_get());
     }
-    run_search(s, viewer, client, p).await
+    run_search(s, viewer, gate, client, p).await
 }
 
 /// Searches with query text or a query AST. The body also takes
@@ -491,23 +628,26 @@ async fn get_search(
     responses(
         (status = 200, body = SearchResponse),
         (status = 400, body = crate::dto::error::ErrorEnvelope, description = "`bad_json` (not JSON), `bad_body` (the body couldn't be read), `query_syntax`, `q_and_ast`, `invalid_ast`, `unknown_sort`, `bad_tz`, `unknown_collapse`, `explain_collapse`, `explain_first_page`, `cursor_and_offset`, `window_too_deep` or `bad_cursor`. Each names the parameter at fault in `field` where there is one; `query_syntax` also gives `start` and `end`."),
+        (status = 503, body = crate::dto::error::ErrorEnvelope, description = "`search_timeout` (the search ran past its 10 s budget: narrow it), `search_busy` (too many searches are running; with `Retry-After`), `search_cancelled` or `search_disabled`.", headers(("Retry-After" = u32, description = "Seconds to wait, on `search_busy`."))),
     )
 )]
 pub(crate) async fn search_post(
     State(s): State<ApiState>,
     access: Option<Extension<Access>>,
+    gate: Option<Extension<SearchGate>>,
     client: LeaseClient,
     headers: HeaderMap,
     Json(p): Json<SearchRequest>,
-) -> ApiResult<axum::Json<SearchResponse>> {
+) -> Result<axum::Json<SearchResponse>, SearchFailure> {
     same_origin_json(&headers)?;
-    run_search(
+    Ok(run_search(
         s,
         Some(Viewer::of(access.as_ref().map(|a| &a.0))),
+        gate.map(|Extension(g)| g).unwrap_or_default(),
         client,
         p,
     )
-    .await
+    .await?)
 }
 
 /// `viewer` is who the hits' provenance (`source`, `verified`) is for;
@@ -515,6 +655,7 @@ pub(crate) async fn search_post(
 async fn run_search(
     s: ApiState,
     viewer: Option<Viewer>,
+    gate: SearchGate,
     LeaseClient(client): LeaseClient,
     p: SearchRequest,
 ) -> ApiResult<axum::Json<SearchResponse>> {
@@ -588,10 +729,11 @@ async fn run_search(
         None => None,
     };
     // Axum drops this future when the client disconnects; the guard then
-    // cancels the search running on the blocking pool.
+    // cancels the search running on the blocking pool. The gate gives it
+    // a slot and its budget (SEARCH-05).
     let cancel = CancelToken::new();
     let _guard = cancel.cancel_on_drop();
-    tokio::task::spawn_blocking(move || {
+    guarded(&gate, &cancel, move |cancel| {
         let started = Instant::now();
         // A search that fails while running counts in the Serve rollups as
         // failed. A bad or expired cursor isn't a failed search.
@@ -809,7 +951,10 @@ async fn run_search(
         }))
     })
     .await
-    .map_err(internal)?
+    .map_err(|e| match e {
+        Unguarded::Busy => search_busy(),
+        Unguarded::Panicked(e) => internal(e),
+    })?
 }
 
 /// The fields `ast`'s clauses name that `index` can't fully answer for
@@ -1432,6 +1577,8 @@ pub(crate) fn search_error(e: SearchError) -> ApiError {
             "These results changed or expired; reload the search.",
         )
         .field("cursor"),
+        // Past the search's budget (SEARCH-05).
+        SearchError::OutOfTime => search_timeout(),
         // Only a client that's gone sees it.
         SearchError::Cancelled => ApiError::new(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -1733,6 +1880,43 @@ pub(crate) fn unix_now() -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The slot is the blocking search's: a request that goes away
+    /// cancels it, but the slot frees only once the search returns.
+    #[tokio::test]
+    async fn a_slot_is_held_until_its_search_returns() {
+        let gate = SearchGate::new(Duration::from_secs(10), Duration::from_millis(10), 1);
+        let (finish, finished) = std::sync::mpsc::channel::<()>();
+        let (started, running) = tokio::sync::oneshot::channel::<()>();
+        let (g, cancel) = (gate.clone(), CancelToken::new());
+        let request = tokio::spawn(async move {
+            guarded(&g, &cancel, move |_| {
+                started.send(()).unwrap();
+                // Parked until the test lets it go (a deadline, never a sleep).
+                let _ = finished.recv_timeout(Duration::from_secs(10));
+            })
+            .await
+        });
+        tokio::time::timeout(Duration::from_secs(10), running)
+            .await
+            .expect("the search started")
+            .unwrap();
+        // The client goes away: its future is dropped.
+        request.abort();
+        let _ = request.await;
+        assert_eq!(gate.free(), 0, "the search still running holds its slot");
+        let next = guarded(&gate, &CancelToken::new(), |_| ()).await;
+        assert!(matches!(next, Err(Unguarded::Busy)), "{next:?}");
+        finish.send(()).unwrap();
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while gate.free() == 0 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("the slot frees once the search returns");
+        assert!(guarded(&gate, &CancelToken::new(), |_| ()).await.is_ok());
+    }
     use crate::extract::{field_names, repeated_param};
 
     /// A fifth `/…/` clause is a `query_syntax` error at its span, with
