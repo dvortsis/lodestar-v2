@@ -309,7 +309,7 @@
 	"settings_screen_channel_webhook": "Webhook",
 	"settings_screen_channel_rss": "RSS feed",
 	"settings_screen_privacy_title": "Record searches?",
-	"settings_screen_privacy_what": "Lodestar will save the text of each search and when it happened, so Insights can show your top queries.",
+	"settings_screen_privacy_what": "Once recording is active, Lodestar will save the text of each search and when it happened, so Insights can show your top queries.",
 	"settings_screen_privacy_where": "It stays on this computer, in Lodestar’s own database. Nothing is sent anywhere.",
 	"settings_screen_privacy_days": "Each search is deleted after {days} days. You can clear them at any time.",
 	"settings_screen_privacy_confirm": "Record searches",

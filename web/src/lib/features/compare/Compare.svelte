@@ -16,6 +16,7 @@
 	import Button from '$lib/ui/controls/Button.svelte';
 	import { FOCUS_RING, TARGET_MIN } from '$lib/ui/classes';
 	import ErrorPanel from './ErrorPanel.svelte';
+	import { isMagnet } from '$lib/util/magnet';
 	import { copyShortcut, copyText } from './copy-magnet';
 	import { compareHref, parseHashes } from './href';
 	import type { CompareResponse, LayoutProps } from './model';
@@ -169,6 +170,12 @@
 			magnet = await magnetFor(hash);
 		} catch {
 			toast.push({ kind: 'error', text: m.compare_copy_failed() });
+			return;
+		}
+		// No link resolves (a v2-only torrent with no v2 hash stored): the server sends "", which is
+		// never copied, as detail's Copy refuses it.
+		if (!isMagnet(magnet)) {
+			toast.push({ kind: 'error', text: m.detail_magnet_unavailable() });
 			return;
 		}
 		if (await copyText(magnet)) {

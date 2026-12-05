@@ -348,6 +348,11 @@ async fn only_visible_torrents_are_sent_each_with_its_result() {
         assert_eq!(sent[0].matches(&f.hashes[i]).count(), 1, "torrent {i}");
     }
     assert!(sent[0].contains(&format!("urn:btmh:1220{}", f.v2_full)));
+    // The hybrid goes by its v1 topic alone, as before (X-crfix-integrations):
+    // no part of its v2 hash reaches the client, so its truncated prefix
+    // can't either, and the v2-only torrent's is the only `btmh`.
+    assert!(!sent[0].contains(&f.hybrid_v2), "{}", sent[0]);
+    assert_eq!(sent[0].matches("urn:btmh:").count(), 1, "{}", sent[0]);
     assert!(!sent[0].contains(&format!("btih:{}", f.hashes[7])));
     for i in [1, 2, 4, 5] {
         assert!(!sent[0].contains(&f.hashes[i]), "torrent {i} was sent");

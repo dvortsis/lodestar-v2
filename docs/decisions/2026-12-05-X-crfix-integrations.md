@@ -7,7 +7,8 @@ Fixes for INTEG-01 to INTEG-04 and LOGSET-03 from the 2026-11-13 code review. Th
 - **This PR labels them; it doesn't build delivery** (runner: option B).
   - Each of these fields reads "(not active yet)" in English and "（尚未生效）" in Chinese, with the same help sentence as Transport's uTP fields: nothing is sent (or recorded) until a later release, so a change only changes what is saved.
   - Fields: Notifications' three routes; Updates' "Notify me" group; Insights' digest, digest day, digest hour, digest channels, "Record searches" and "Keep searches for".
-  - The Notifications screen and section say that only "Send test" sends now. "Send test" stays live.
+  - The Notifications screen's purpose text says that only "Send test" sends now; the section's own help is unchanged. "Send test" stays live.
+  - The "Record searches?" consent text says searches are saved "once recording is active".
   - The saved-search dialog's channel badges need no label: they show only "In the app" and RSS, which both work.
 - **The privacy summary never says searches are saved while nothing saves them.** `settings::privacy::summary` reports `query_logging: false` whatever `insights.query_logging` holds, behind a `QUERY_LOG_WRITTEN` constant, so the Overview banner stays quiet. The slice that adds the query-log writer sets the constant.
 - **Delivery is a new slice, `X-notify-dispatch` (Opus, 1.0).** It covers the dispatcher from alert matches and from update and health events to the routed channels through `notify::deliver`, with:
@@ -28,7 +29,7 @@ Fixes for INTEG-01 to INTEG-04 and LOGSET-03 from the 2026-11-13 code review. Th
   - **"Send to client" keeps a hybrid's v1 topic alone, as before** (a refinement of the runner's ruling, flagged to it). A client that refuses an unknown `xt` would otherwise start failing sends that work today. It's passed no v2 hash for a hybrid, so the builder writes `btih` only.
   - v2-only: `xt=urn:btmh:1220<v2>` alone. **This changes detail, export and the RSS feed** for v2-only torrents.
   - Then `&dn=`, the name cut to a byte limit on a character boundary and percent-encoded: 256 bytes for Torznab, 1,024 for "Send to client" and the RSS feed, none for detail and export.
-- **A v2-only torrent with no v2 hash stored** has no link that would resolve. "Send to client" refuses it `invalid` (as before). Detail returns an empty `magnet`, which the UI already treats as none. Export's magnets format writes no line for it and counts it as skipped, as it does any row it leaves out; its CSV and JSON carry an empty `magnet`. (The DTO's docs don't say yet that `magnet` can be empty; note it next time the generated API files change.) Torznab leaves it off the page. The RSS feed gives the item no enclosure.
+- **A v2-only torrent with no v2 hash stored** has no link that would resolve. "Send to client" refuses it `invalid` (as before). Detail returns an empty `magnet`. Detail's actions already treat that as no magnet (`isMagnet`), and Compare's Copy now does too: it copies nothing and says it couldn't get the magnet link, where before it copied an empty string and reported success. Export's magnets format writes no line for it and counts it as skipped, as it does any row it leaves out; its CSV and JSON carry an empty `magnet`. (The DTO's docs don't say yet that `magnet` can be empty; note it next time the generated API files change.) Torznab leaves it off the page. The RSS feed gives the item no enclosure.
 
 ## INTEG-03: "Send selected files" is deferred
 - `ClientSend` can't carry a file selection, and nothing sends a cached `.torrent`, though every torrent adapter implements both.
@@ -42,6 +43,6 @@ Fixes for INTEG-01 to INTEG-04 and LOGSET-03 from the 2026-11-13 code review. Th
 - `clients::magnet`: `links_name_v1_hybrid_and_v2_only_torrents`, `link_names_are_cut_on_a_character_and_encoded`, and the property `every_link_parses`.
 - `notify::rss`: `enclosures_name_v1_hybrid_and_v2_only_torrents` and `enclosure_names_are_cut_to_fit`. The golden and the hostile-name property still hold.
 - `torrents::tests::magnets_name_v1_hybrid_and_v2_only_torrents`, including the v1 link byte for byte; `settings::send`'s `magnets_name_v1_hybrid_and_v2_only_torrents_or_none` (a hybrid by btih alone); Torznab's `magnets_name_v2_hashes`.
-- `tests/alerts.rs`: `the_feed_names_a_v2_only_torrent_by_its_v2_hash`. `tests/export.rs`: `v2_only_magnets_name_the_v2_hash` (export and detail alike, and the skipped count). `tests/torznab.rs`: `v2_only_items_name_the_v2_hash_or_drop_out`.
+- `tests/alerts.rs`: `the_feed_names_a_v2_only_torrent_by_its_v2_hash`. `tests/export.rs`: `v2_only_magnets_name_the_v2_hash` (export and detail alike, and the skipped count). `tests/torznab.rs`: `v2_only_items_name_the_v2_hash_or_drop_out`. `tests/send.rs`: the hybrid's v2 hash never reaches the client.
 - `settings::privacy`: `searches_are_never_reported_saved_while_nothing_saves_them`.
-- Web: `notActive.test.ts` (every label, en and zh), and the Notifications, Insights and Updates "not active yet" cases in `Connections.test.ts` and `advanced.test.ts`.
+- Web: Compare's `copies nothing when the torrent has no magnet, and says so`; `notActive.test.ts` (every label, en and zh), and the Notifications, Insights and Updates "not active yet" cases in `Connections.test.ts` and `advanced.test.ts`.

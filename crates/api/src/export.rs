@@ -901,7 +901,8 @@ fn read_chunk(
             // A magnets export has no line for a v2-only torrent with no v2
             // hash stored (no link would resolve): skipped, not a row.
             let unlinkable = shape.format == ExportFormat::Magnets
-                && torrents::magnet(&row, usize::MAX).is_none();
+                && torrents::v2_only(&row)
+                && row.info_hash_v2.is_none();
             if unlinkable || excluded(&row, e.as_ref(), rule) {
                 skipped += 1;
             } else {

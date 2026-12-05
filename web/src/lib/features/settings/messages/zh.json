@@ -223,7 +223,7 @@
 	"settings_screen_channel_webhook": "Webhook",
 	"settings_screen_channel_rss": "RSS 订阅",
 	"settings_screen_privacy_title": "记录搜索？",
-	"settings_screen_privacy_what": "Lodestar 会保存每次搜索的文本和时间，以便“洞察”显示热门查询。",
+	"settings_screen_privacy_what": "记录生效后，Lodestar 会保存每次搜索的文本和时间，以便“洞察”显示热门查询。",
 	"settings_screen_privacy_where": "它只保存在这台电脑上 Lodestar 自己的数据库中，不会发送到别处。",
 	"settings_screen_privacy_days": "每条搜索会在 {days} 天后删除。你可以随时清除。",
 	"settings_screen_privacy_confirm": "记录搜索",

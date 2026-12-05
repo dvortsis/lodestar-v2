@@ -457,6 +457,20 @@ describe('Copy magnet', () => {
 		expect(screen.getByText(/Press (Ctrl\+C|⌘C) to copy/)).toBeTruthy();
 	});
 
+	it('copies nothing when the torrent has no magnet, and says so', async () => {
+		// A v2-only torrent with no v2 hash stored: the server's magnet is "".
+		mocks.get.mockResolvedValue({ magnet: '' });
+		const writeText = vi.fn().mockResolvedValue(undefined);
+		clipboard(writeText);
+		await press();
+		await waitFor(() =>
+			expect(toasts.items.map((t) => t.text)).toContain("Couldn't get the magnet link.")
+		);
+		expect(writeText).not.toHaveBeenCalled();
+		expect(toasts.items.map((t) => t.text)).not.toContain('Magnet copied.');
+		expect(screen.queryByTestId('compare-manual-magnet')).toBeNull();
+	});
+
 	it('toasts an error when the magnet cannot be fetched', async () => {
 		mocks.get.mockRejectedValue(new ApiError(0, 'network', 'x'));
 		await press();
