@@ -46,7 +46,7 @@ The first half of the 1.0 design review: the screens the runner named as final o
 From the repository root:
 
 ```sh
-# FIX1, FIX2, FIX3: three new, empty folders the server's user can enter (chmod 777)
+# FIX1, FIX2, FIX3: three new, empty folders the server's user can enter (chmod 0755, owned by the server's user)
 # BIND1, BIND2, BIND3: three loopback address:port pairs; BASE1 = http://$BIND1, and so on
 (cd web && npm ci && npm run build)
 cargo build --release -p lodestar
@@ -63,7 +63,7 @@ BASE=$BASE2 TOKEN=<setup token from the second server's log> node flow-wizard-wi
 BASE=$BASE1 FIXDIR=$FIX1 node measure.mjs   # likewise check-zoom-and-text-spacing.mjs, flow-touch-targets.mjs
 ```
 
-The server refuses a data folder its user can't enter, so a folder inside a private home or scratch folder won't work. The scripts have no built-in server address, fixture folder or output folder: `BASE`, `FIXDIR` (where a script reads `fixture.json`) and `OUT` must be set, and a script stops if one is missing.
+The server refuses a data folder its user can't enter, so a folder inside a private home or scratch folder won't work. The scripts have no built-in server address, fixture folder or output folder: `BASE`, `FIXDIR` (where a script reads `fixture.json`), `OUT` and `PW_CHROMIUM_PATH` must be set, and a script stops if one is missing.
 
 `sweep.mjs` takes the same variables as the original (`BASE`, `PASSWORD`, `FIXDIR`, `OUT`, `CELLS`, `ONLY`, `FORCE`; the first, third and fourth now required), plus these:
 
@@ -76,7 +76,7 @@ The server refuses a data folder its user can't enter, so a folder inside a priv
 
 Changes from the 2026-11-13 scripts:
 
-- **Waits:** every wait is a condition with a deadline of at least 10 s: no API request in flight (the live event stream aside), fonts loaded and no DOM change for 300 ms (`lib.mjs` `settle`), or `until()` for a named condition. A page that doesn't settle is logged with the condition that failed, and `sweep.mjs` records it per capture. There are no fixed sleeps. In the final run every capture settled except `/logs` at 1024 px and up, where the live log keeps changing the page; those captures were taken at the 10 s deadline.
+- **Waits:** every wait is a condition with a deadline of at least 10 s: no API request in flight (the live event stream aside), fonts loaded and no DOM change for 300 ms (`lib.mjs` `settle`), or `until()` for a named condition. A page that doesn't settle is logged with the condition that failed, and `sweep.mjs` records it per capture. There are no fixed sleeps. In the final run every capture settled except `/logs` (at 320 px and from 1024 px up; a later spot check also missed it at 390 px), where the live log keeps changing the page: those captures were taken at the 10 s deadline.
 - **Themes:** `context()` takes a theme id. It writes the cache the pre-paint script reads (`{mode, light|dark: {id, vars}}`). Signed in, the server's preferences choose the family, so a theme cell also answers the browser's read of `/api/v1/settings/preferences` with that family, as if the user had picked it in Appearance. Nothing on the server changes.
 - **Routes:** the settings sections and help pages are read from the app, so the list follows `main`. Workers is left out.
 - **Fixture data:** torrent hashes are read from `fixture.json`.

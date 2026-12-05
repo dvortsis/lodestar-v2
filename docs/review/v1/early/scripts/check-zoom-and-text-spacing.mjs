@@ -5,11 +5,11 @@ if (!process.env.FIXDIR) throw new Error('set FIXDIR to the fixture folder (see 
 import { readFileSync as __rf } from 'node:fs';
 const __man = JSON.parse(__rf(process.env.FIXDIR + '/fixture.json', 'utf8'));
 const [H1, H2] = __man.torrents.filter((t) => t.name.includes('Lantern')).map((t) => t.hash);
-import { launch, signIn, settle, wake, probe, shot, BASE } from './lib.mjs';
+import { launch, signIn, settle, wake, probe, shot, BASE, track } from './lib.mjs';
 const ROUTES = [['search', '/search?q=lantern'], ['browse', '/search?browse=1'], ['detail', `/t/${H1}`], ['compare', `/compare?h=${H1},${H2}`], ['discover', '/discover'], ['alerts', '/alerts'], ['insights', '/insights'], ['ins-fetch', '/insights/fetch'], ['settings', '/settings'], ['s-crawler', '/settings/crawler'], ['s-filters', '/settings/filters'], ['s-security', '/settings/security'], ['s-sources', '/settings/sources'], ['s-logging', '/settings/logging'], ['logs', '/logs'], ['help', '/help'], ['login', '/login']];
 const browser = await launch();
 for (const [mode, vp, dpr, css] of [['textspacing', { width: 1366, height: 900 }, 1, '* { line-height: 1.5 !important; letter-spacing: 0.12em !important; word-spacing: 0.16em !important; } p { margin-bottom: 2em !important; }']]) {
-  const ctx = await browser.newContext({ baseURL: BASE, viewport: vp, deviceScaleFactor: dpr, bypassCSP: !!css });
+  const ctx = await browser.newContext({ baseURL: BASE, viewport: vp, deviceScaleFactor: dpr, bypassCSP: !!css }); ctx.on('page', (p) => track(p));
   await ctx.addCookies(await signIn(browser)); await ctx.addInitScript(() => { try { localStorage.setItem('lodestar.theme', JSON.stringify({ mode: 'light' })); } catch {} });
   const page = await ctx.newPage();
   for (const [n, p] of ROUTES) { try { await page.goto(p); await settle(page); await wake(page); if (css) { await page.addStyleTag({ content: css }); await settle(page); } const r = await probe(page); await shot(page, `f9-${mode}-${n}`, false);

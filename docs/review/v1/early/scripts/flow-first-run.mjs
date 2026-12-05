@@ -1,9 +1,9 @@
 // Copy of docs/review/2026-11-13-ui-ux/scripts/flow-first-run.mjs for M8-DR-a (docs/review/v1/early).
 // Changes: the unclaimed server is BASE (no fixed address); condition waits (lib.mjs settle) instead of fixed sleeps.
-import { launch, context, watch, settle, shot, axe, probe, BASE } from './lib.mjs';
+import { launch, context, watch, settle, shot, axe, probe, BASE, track } from './lib.mjs';
 const TOKEN = process.env.TOKEN;
 const browser = await launch();
-const ctx = await browser.newContext({ baseURL: BASE, viewport: { width: 1366, height: 900 }, deviceScaleFactor: 1 });
+const ctx = await browser.newContext({ baseURL: BASE, viewport: { width: 1366, height: 900 }, deviceScaleFactor: 1 }); ctx.on('page', (p) => track(p));
 const page = await ctx.newPage(); const log = watch(page);
 let i = 0;
 const snap = async (label) => { await settle(page); const n = `f5-${String(++i).padStart(2, '0')}-${label}`; await shot(page, n, true); const a = await axe(page).catch(() => []); const p = await probe(page); console.log(n, page.url().replace(BASE, ''), '| h:', JSON.stringify(p.headings.slice(0, 4)), '| axe:', JSON.stringify(a.map(v => v.id + ':' + v.n)), '| buttons:', JSON.stringify(await page.evaluate(() => [...document.querySelectorAll('main button, main a.btn')].filter(b => b.getBoundingClientRect().width > 0).map(b => (b.textContent || b.getAttribute('aria-label') || '').trim().slice(0, 28) + (b.disabled ? '(off)' : '')).slice(0, 14)))); };

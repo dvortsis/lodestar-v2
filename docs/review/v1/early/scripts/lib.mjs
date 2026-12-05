@@ -20,7 +20,7 @@ export const FIXDIR = () => need('FIXDIR');
 mkdirSync(OUT, { recursive: true });
 
 export async function launch() {
-	return chromium.launch({ executablePath: process.env.PW_CHROMIUM_PATH ?? '/opt/pw-browsers/chromium', args: ['--no-sandbox'] });
+	return chromium.launch({ executablePath: need('PW_CHROMIUM_PATH'), args: ['--no-sandbox'] });
 }
 
 let cookies;
@@ -55,6 +55,8 @@ export async function context(browser, { width, height = 900, mode = 'light', co
 		reducedMotion: reducedMotion ?? 'no-preference',
 		locale: locale ?? 'en-US'
 	});
+	// Count API requests from a page's first load, so settle() sees them too.
+	ctx.on('page', (page) => track(page));
 	if (signedIn) await ctx.addCookies(await signIn(browser));
 	// `theme` is a theme id such as 'nord-dark'; its mode wins over `mode`.
 	const stored = { mode };
@@ -104,7 +106,7 @@ export function watch(page) {
 
 // API requests in flight per page, not counting the live event stream, which stays open.
 const inflight = new WeakMap();
-function track(page) {
+export function track(page) {
 	if (inflight.has(page)) return inflight.get(page);
 	const set = new Set();
 	const api = (r) => /\/api\//.test(r.url()) && !/\/api\/v1\/events/.test(r.url());
