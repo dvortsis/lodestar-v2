@@ -37,7 +37,7 @@ This is in **Settings → Crawler**, under **VPN**. v0.5.1 doesn't have it.
 
 | Setting (key) | Label | Default | Recommended | Notes |
 |---|---|---|---|---|
-| `crawler.interface` (`dht.interface` in `config.toml`) | VPN interface | Empty: any connection | Empty, unless you use a system-wide VPN, or want an extra check inside gluetun ([section 3.3](03-keep-lodestar-safe.md#33-use-a-vpn-optional)) | Limits crawling to one network interface, such as `wg0`, `tun0` or a Windows adapter's name. If it goes down, crawling stops (**VPN down**) and resumes when it's back. Applies after restart. No container variable. Linux 5.7 or later, or Windows. A remote worker with it refuses to start. |
+| `crawler.interface` (`dht.interface` in `config.toml`) | VPN interface | Empty: any connection | Empty, unless you use a system-wide VPN, or want an extra check inside gluetun ([section 3.3](03-keep-lodestar-safe.md#33-use-a-vpn-optional)) | Limits crawling to one network interface, such as `wg0`, `tun0` or a Windows adapter's name. If it goes down, crawling stops (**VPN down**) and resumes when it's back. Applies after restart. No container variable. Windows, or Linux 5.7 or later; Lodestar's Linux service can't use it yet. A remote worker with it refuses to start. |
 
 ## Release scope
 

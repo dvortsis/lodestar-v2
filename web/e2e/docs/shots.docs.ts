@@ -288,9 +288,10 @@ test.describe('vpn', () => {
 		const input = page.getByRole('textbox', { name: 'VPN interface', exact: true });
 		await input.fill('wg0');
 		await expect(page.getByText(/each has its own network setting in Sources/)).toBeVisible();
-		// The save bar sits at the foot of the window: keep the field above it.
+		// A window tall enough for the whole section, so the Crawler heading shows and the save
+		// bar sits below the field rather than over it.
+		await page.setViewportSize({ width: 1366, height: 1250 });
 		const region = page.getByRole('region', { name: 'VPN', exact: true });
-		await region.evaluate((el) => el.scrollIntoView({ block: 'center' }));
 		await ready(page);
 		await capture(page, 'settings-vpn-interface', region, { fullPage: false });
 	});
@@ -318,6 +319,8 @@ test.describe('vpn', () => {
 		const line = page.getByTestId('insights-vpn-down');
 		await expect(line).toContainText('VPN down: wg0 is down.');
 		await expect(page.getByTestId('status-pill-text')).toHaveText('VPN down', { timeout: 15_000 });
+		// Only the top bar and the context bar: the status pill and the VPN down line.
+		await page.setViewportSize({ width: 1366, height: 300 });
 		await ready(page);
 		await capture(page, 'insights-vpn-down', line, { fullPage: false });
 	});

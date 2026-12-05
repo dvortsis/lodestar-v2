@@ -85,7 +85,7 @@ You have three routes:
 | Route | Where it fits | What peers see |
 |---|---|---|
 | **A. A VPN container, such as gluetun (recommended on Docker and Unraid)** | Docker and Unraid | The VPN's address. Companions and name lookups can share the same VPN. |
-| **B. A system-wide VPN (recommended on Windows and Linux without Docker)** | Windows, Linux, or a container on host networking | The VPN's address, for crawl traffic. |
+| **B. A system-wide VPN (recommended on Windows)** | Windows, Lodestar run by hand on Linux, or a container on host networking | The VPN's address, for crawl traffic. |
 | C. No VPN | Anywhere | Your home IP address. |
 
 Each route below has its steps, a leak check and what Lodestar shows when the VPN drops. A *leak* is traffic that leaves outside the VPN, with your home IP address.
@@ -355,7 +355,7 @@ gluetun's kill switch already keeps Lodestar inside the VPN. You can add a secon
 
 The cost: with **VPN interface** set, Lodestar skips trackers named by a host name. It also joins the DHT through addresses only ([What the VPN interface doesn't cover](#what-the-vpn-interface-doesnt-cover)). Without it, route A gets name lookups through gluetun.
 
-1. Open **Settings → Crawler** (not **Network & VPN**). Under **VPN**, set **VPN interface** to `wg0`, gluetun's tunnel with WireGuard. With OpenVPN, use `tun0`.
+1. Open **Settings → Crawler** (not **Network & VPN**). Under **VPN**, set **VPN interface** to gluetun's tunnel: the name in its `VPN_INTERFACE` variable (`wg0` in Lodestar's templates). With OpenVPN and no `VPN_INTERFACE`, use `tun0`.
 2. Select **Save changes**, then restart Lodestar. The setting **Applies after restart**.
 
    **Result:** The status pill at the top of the page doesn't say **VPN down** while the tunnel is up. If it does, check the name: it must match the `ip link show` line in the [post-rules check](#close-gluetuns-gap-when-the-vpn-drops).
@@ -372,7 +372,7 @@ If you also set **VPN interface**, watch for the brief **VPN down** when gluetun
 ### Route B: Use a system-wide VPN (newer than v0.5.1)
 <!-- index: system-wide VPN; VPN interface; WireGuard; Unraid WireGuard; host networking -->
 
-Use this route on Windows, and on Linux when Lodestar runs without Docker. Here the VPN runs on the computer itself, such as the WireGuard app or your VPN provider's app. You tell Lodestar the VPN's network interface, and Lodestar sends its crawl traffic only through it.
+Use this route on Windows. Here the VPN runs on the computer itself, such as the WireGuard app or your VPN provider's app. You tell Lodestar the VPN's network interface, and Lodestar sends its crawl traffic only through it.
 
 If the VPN drops, Lodestar stops crawling instead of using your normal connection, and starts again by itself when the VPN is back. Its crawl never falls back to your home IP address.
 
@@ -383,7 +383,10 @@ v0.5.1 doesn't have **VPN interface**. There, only the VPN app's own kill switch
 
 Unraid's built-in WireGuard is a system-wide VPN. It also offers a mode that gives containers their own VPN network ("VPN tunneled access"). That mode works like route A, through a network Unraid makes, and hasn't been tested with Lodestar. On Unraid, use route A.
 
-Lodestar can limit crawling to one interface on Linux 5.7 or later and on Windows. On other systems, such as macOS, it holds crawling stopped instead.
+Lodestar can limit crawling to one interface on Windows and on Linux 5.7 or later. On other systems, such as macOS, it holds crawling stopped instead.
+
+> [!IMPORTANT]
+> **Lodestar's Linux service can't use VPN interface yet.** It shows the interface as missing, and crawling stays stopped. On Linux, use route A, or a system-wide VPN without **VPN interface**. Without it, only the VPN's own kill switch keeps crawling on the VPN, so turn that on in the VPN app. Lodestar run by hand (`lodestar serve`) can use **VPN interface**.
 
 #### Set the VPN interface
 
@@ -400,11 +403,13 @@ Lodestar can limit crawling to one interface on Linux 5.7 or later and on Window
 
    **Result:** Lodestar crawls, and the status pill doesn't say **VPN down**. If it says **VPN down**, the reason after it tells you why (table below).
 
-If Lodestar won't start after this, its log names the setting and why. This happens when `dht.bind` in `config.toml` is a specific address, or when the data moved to another kind of computer. Clear the setting, then start Lodestar again:
+If Lodestar won't start after this, its log names the setting and why. This happens when `dht.bind` in `config.toml` is a specific address, or when the data moved to another kind of computer. Stop Lodestar, clear the setting, then start Lodestar again:
 
-- **Unraid and Docker:** `docker run --rm -v /mnt/cache/appdata/lodestar:/data -e PUID=99 -e PGID=100 ghcr.io/dvortsis/lodestar-v2:<your-tag> settings reset crawler.interface`, with your **Data** path, PUID, PGID and the image tag you run.
+- **Unraid:** `docker run --rm -v /mnt/cache/appdata/lodestar:/data -e PUID=99 -e PGID=100 ghcr.io/dvortsis/lodestar-v2:<your-tag> settings reset crawler.interface`, with your **Data** path, PUID, PGID and the image tag you run.
+- **Docker Compose:** `docker compose run --rm lodestar settings reset crawler.interface`, in the folder with `docker-compose.yml`.
 - **Windows (the MSI):** in **PowerShell** opened with **Run as administrator**, run `& 'C:\Program Files\Lodestar\lodestar.exe' settings reset crawler.interface`.
-- **Linux:** run `lodestar settings reset crawler.interface` as the user Lodestar runs as.
+- **Linux, run by hand:** run `lodestar settings reset crawler.interface` as the same user.
+- **Linux service:** if `dht.bind` caused it, set `bind` back to `0.0.0.0` (or `[::]`) under `[dht]` in `/var/lib/lodestar/config.toml`, then restart the service. A reset run as the service is planned ([operations guide](../operations.md#10-the-command-line)).
 
 > [!NOTE]
 > With **VPN interface** set, `dht.bind` in `config.toml` must stay `0.0.0.0` or `[::]` (any address). Lodestar refuses a specific address with it.
@@ -427,6 +432,7 @@ Lodestar checks the interface every 2 seconds, and at once when a send fails. Wh
 | `<name>` has no address yet | Wait for the VPN to finish connecting. |
 | Lodestar can't attach to `<name>` | Linux: the computer (on Docker or Unraid, the host) needs Linux 5.7 or later, such as Unraid 6.12 or later. Windows: reconnect the VPN and check the name. |
 | This system can't limit crawling to one interface | Use route A, or clear **VPN interface**. |
+| `<name>` can't be used | Check the name, reconnect the VPN, and look in Lodestar's log for the reason. |
 
 When the interface is back, crawling resumes by itself. If you paused Lodestar yourself, it stays paused.
 
@@ -446,20 +452,20 @@ This check uses `tcpdump`, a packet capture tool, and needs root. Skip it if you
 
 1. Find your normal interface's name with `ip -brief link`, such as `eth0`. Here it's written `<normal-interface>`.
 2. Disconnect the VPN, and wait until Lodestar shows **VPN down**.
-3. Run `sudo tcpdump -n -i <normal-interface> udp port 6881` for a minute, then press **Ctrl + C**.
+3. Run `sudo tcpdump -n -i <normal-interface> udp src port 6881` for a minute, then press **Ctrl + C**.
 
-   **Result:** It captures no packets from Lodestar's DHT port. Use the port in **DHT port** if you changed it. This watches the DHT port only, not Lodestar's other connections or other programs.
+   **Result:** It captures nothing: nothing was sent from Lodestar's DHT port. Use the port in **DHT port** if you changed it. This watches the DHT port only, not Lodestar's other connections or other programs.
 
 </details>
 
 #### What the VPN interface doesn't cover
 
 - **Name lookups:** with **VPN interface** set, crawling never asks your computer's [DNS server](glossary.md#dns-server) for a name, because that server may answer from outside the VPN. So trackers named by a host name are skipped, and tracker health is mostly gone. Swarm counts still come from the DHT.
-- **Starting the DHT:** Lodestar joins the DHT through built-in addresses of the usual routers. If it never connects, add bootstrap nodes written as an IP address and port to `dht.bootstrap` in `config.toml`.
+- **Starting the DHT:** with the default bootstrap list, Lodestar joins the DHT through built-in addresses of the usual routers. With a list of your own, it uses only its entries written as an address. If it never connects, add bootstrap nodes written as an IP address and port to `dht.bootstrap` in `config.toml`.
 - **Windows:** trackers reached over HTTP are off while **VPN interface** is set.
 - **Sources and the torrent cache:** each has its own network setting in **Sources**.
-- **Remote workers:** a worker with this setting refuses to start, in this release. A worker without it uses its normal connection, so its traffic isn't on the VPN.
-- **Companions:** on Linux, a qBittorrent that Lodestar runs follows it, except for its name lookups and its own requests ([GeoIP](glossary.md#geoip), RSS, search plugins). Prowlarr and FlareSolverr that Lodestar runs aren't started; give Prowlarr its own SOCKS5 route through the VPN to run it. Companions you run yourself, or in their own container, don't follow it. See [section 8.6](08-add-companions.md#86-see-what-lodestar-finds-and-sets-up).
+- **Remote workers:** a worker with this setting refuses to start, in this release. A worker without it uses its normal connection, so its traffic isn't held to the VPN.
+- **Companions:** on Linux, a qBittorrent that Lodestar runs on its direct route follows it, and a SOCKS5 route you chose is kept. Its name lookups and its own requests ([GeoIP](glossary.md#geoip), RSS, search plugins) don't follow it. Prowlarr and FlareSolverr that Lodestar runs aren't started; give Prowlarr its own SOCKS5 route through the VPN to run it. Companions you run yourself, or in their own container, don't follow it. See [section 8.6](08-add-companions.md#86-see-what-lodestar-finds-and-sets-up).
 
 To undo route B, clear **VPN interface**, select **Save changes** and restart Lodestar.
 
