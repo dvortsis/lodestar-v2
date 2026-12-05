@@ -1,0 +1,15 @@
+# X-sec-cr-windows decisions (PR pending)
+
+A held follow-up (important, Windows host). Its detail is held until a release ships it (the security README, §5), so this file says only what the code now does. Owns the Windows host code, the command-line tools, the Windows packaging and this file (runner, 2026-12-05).
+
+## The data folder at start (§11, §12)
+- **Everything directly inside the data folder passes the installer's rule for what's inside it:** allow entries, inherited or its own, only for `SYSTEM`, `Administrators`, the service's own SID, `OWNER RIGHTS` and `CREATOR OWNER`, and no deny entry. This is on top of the existing checks on each entry's owner and on links. The service and the installer now judge an entry's permissions the same way.
+- **The rule is shared with the logs folder's check,** which still takes a deny entry, as before. The data folder's own DACL keeps its stricter check (protected, nothing inherited).
+- **The files below the top level that hold a secret are checked the same way, by name:** the log and its previous file (they hold the first-run setup token) and a worker's credentials. It's a fixed short list, so a start costs the same however much the folder holds.
+- **Known limit:** deeper files that hold no secret aren't checked at start; the installer checks everything inside. A folder directly inside has its own permissions checked, so a folder others can open is caught.
+- **A start refuses on a bad entry and never repairs it,** as for the folder itself: a file whose permissions let others in may already have been read or replaced. The refusal names the entry and what it lets in, with the usual advice. When the only problem everywhere is one administrator's own entry, the one Windows Explorer adds to the folder and everything in it, the refusal still gives the installer's Repair and the `icacls` command.
+- **The update helper's check of the data folder applies the same rule,** since it uses the same check.
+
+## Backups on Windows (§11)
+- **`lodestar backup` makes its new folder private before anything is written into it:** full control for its owner, `SYSTEM` and `Administrators`, inherited by every file made in it, as the logs folder gets. The folder must then read back as private and still be empty. Otherwise the backup fails, and an empty folder is removed. On Unix the folder stays 0700 and the files 0600.
+- **The copies take the folder's permissions:** the store copy, `config.toml`, `seal.key`, `auth.json` and the README are all created inside it.

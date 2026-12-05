@@ -12,7 +12,11 @@
 //!   such as LocalService isn't enough: many other services run as it;
 //! - nothing directly inside it is owned by anyone else, and nothing
 //!   anywhere inside it is a link, junction or other reparse point: such an
-//!   entry could have been planted before the folder was private.
+//!   entry could have been planted before the folder was private;
+//! - everything directly inside it, and the few files below that hold a
+//!   secret ([`NAMED`]), lets in only those accounts, `OWNER RIGHTS` and
+//!   `CREATOR OWNER`, with no deny entry ([`entry_dacl`]): a file keeps its
+//!   own ACL when it's moved in, and anyone may traverse to it.
 //!
 //! These are the installer's rules too (`packaging/windows/
 //! secure-datadir.ps1`, `docs/decisions/2026-10-22-P-release.md`); the two
@@ -90,7 +94,7 @@ pub fn trusted(sid: &str, own_sid: Option<&str>) -> bool {
 /// DACL (`NO_ACCESS_CONTROL`), object or conditional entries, and
 /// anything unparsed are refused.
 pub fn check_dacl(dacl: &str, own_sid: Option<&str>) -> Result<(), String> {
-    check_entries(dacl, true, &|sid| trusted(sid, own_sid))
+    check_entries(dacl, true, true, &|sid| trusted(sid, own_sid))
 }
 
 /// The accounts a DACL lets in beyond [trusted] ones, when that is all
@@ -111,7 +115,7 @@ pub fn extra_accounts(dacl: &str, own_sid: Option<&str>) -> Option<Vec<String>> 
         }
         true
     };
-    check_entries(dacl, true, &allowed).ok()?;
+    check_entries(dacl, true, true, &allowed).ok()?;
     // A deny entry is someone's deliberate change: not Explorer's, so not
     // the one case Repair re-secures.
     if dacl.contains("(D;") {
@@ -122,10 +126,12 @@ pub fn extra_accounts(dacl: &str, own_sid: Option<&str>) -> Option<Vec<String>> 
 }
 
 /// [`check_dacl`]'s rules, with `allowed` deciding who an allow entry may
-/// name, and `protected` whether the DACL must not inherit.
+/// name, `protected` whether the DACL must not inherit, and `deny` whether
+/// a deny entry may stand.
 fn check_entries(
     dacl: &str,
     protected: bool,
+    deny: bool,
     allowed: &dyn Fn(&str) -> bool,
 ) -> Result<(), String> {
     let mut rest = dacl;
@@ -154,7 +160,7 @@ fn check_entries(
         match kind {
             "A" if allowed(sid) => {}
             "A" => return Err(format!("it grants access to {sid}")),
-            "D" => {}
+            "D" if deny => {}
             _ => return Err(format!("it has an entry of type {kind}")),
         }
         rest = &body[end + 1..];
@@ -180,18 +186,30 @@ fn check_entries(
 ///   folder inherits the private data folder's (`windows::logfile`).
 pub fn log_folder_private(sddl: &str, own: Option<&str>) -> Result<(), String> {
     let d = parse_sddl(sddl)?;
-    let ok = |sid: &str| {
-        let sid = full_sid(sid, own);
-        matches!(
-            sid.as_str(),
-            "S-1-5-18" | "S-1-5-32-544" | "S-1-3-4" | "S-1-3-0"
-        ) || Some(sid.as_str()) == own
-    };
     let owner = full_sid(&d.owner, own);
     if !matches!(owner.as_str(), "S-1-5-18" | "S-1-5-32-544") && Some(owner.as_str()) != own {
         return Err(format!("it belongs to {}", d.owner));
     }
-    check_entries(&d.dacl, false, &ok)
+    check_entries(&d.dacl, false, true, &|sid| private_sid(sid, own))
+}
+
+/// Who a private item's allow entries may name: `SYSTEM`,
+/// `Administrators`, `own`, `OWNER RIGHTS` and `CREATOR OWNER`.
+fn private_sid(sid: &str, own: Option<&str>) -> bool {
+    let sid = full_sid(sid, own);
+    matches!(
+        sid.as_str(),
+        "S-1-5-18" | "S-1-5-32-544" | "S-1-3-4" | "S-1-3-0"
+    ) || Some(sid.as_str()) == own
+}
+
+/// Checks the DACL of an item inside the data folder: the installer's rule
+/// for everything inside it. Allow entries only for [`log_folder_private`]'s
+/// accounts (and `also`), inherited or not; no deny entry.
+pub fn entry_dacl(dacl: &str, own: Option<&str>, also: &[String]) -> Result<(), String> {
+    check_entries(dacl, false, false, &|sid| {
+        private_sid(sid, own) || also.iter().any(|a| a == sid)
+    })
 }
 
 /// A SID as SDDL writes it, spelled out. SDDL abbreviates well-known
@@ -262,8 +280,9 @@ pub struct Item {
 }
 
 /// Parses the inspection script's output: one tab-separated line per item,
-/// `F` for the folder, `E` per entry directly in it, `L` per reparse point
-/// anywhere beneath it, each `kind, attributes, SDDL, name`.
+/// `F` for the folder, `E` per entry directly in it, `N` per [`NAMED`]
+/// file that exists (judged as an entry), `L` per reparse point anywhere
+/// beneath it, each `kind, attributes, SDDL, name`.
 pub fn parse_inspection(text: &str) -> Result<Inspection, String> {
     let mut folder = None;
     let mut entries = Vec::new();
@@ -282,7 +301,7 @@ pub fn parse_inspection(text: &str) -> Result<Inspection, String> {
         };
         match kind {
             "F" if folder.is_none() => folder = Some(item),
-            "E" => entries.push(item),
+            "E" | "N" => entries.push(item),
             "L" => links.push(item.name),
             _ => return Err(format!("unexpected inspection line {line:?}")),
         }
@@ -313,6 +332,7 @@ pub fn verdict(seen: &Inspection, own_sid: Option<&str>) -> Result<(), String> {
                 e.name, d.owner
             ));
         }
+        entry_dacl(&d.dacl, own_sid, &[]).map_err(|why| format!("{} in it: {why}", e.name))?;
     }
     let d = parse_sddl(&seen.folder.sddl)?;
     if !trusted(&d.owner, own_sid) {
@@ -491,16 +511,20 @@ pub fn refusal(
     account: &dyn Fn(&str) -> Option<Account>,
 ) -> String {
     let dir = printable(&dir.display().to_string());
-    let clean = !seen.folder.link
-        && seen.links.is_empty()
-        && seen
-            .entries
-            .iter()
-            .all(|e| !e.link && parse_sddl(&e.sddl).is_ok_and(|d| trusted(&d.owner, own_sid)));
     let folder = parse_sddl(&seen.folder.sddl)
         .ok()
-        .filter(|d| clean && trusted(&d.owner, own_sid));
+        .filter(|d| !seen.folder.link && seen.links.is_empty() && trusted(&d.owner, own_sid));
     let extra = folder.and_then(|d| extra_accounts(&d.dacl, own_sid));
+    // What's inside may let in the folder's extra accounts too (the
+    // folder's entries are inherited), and nothing else.
+    let also = extra.clone().unwrap_or_default();
+    let clean = seen.entries.iter().all(|e| {
+        !e.link
+            && parse_sddl(&e.sddl).is_ok_and(|d| {
+                trusted(&d.owner, own_sid) && entry_dacl(&d.dacl, own_sid, &also).is_ok()
+            })
+    });
+    let extra = extra.filter(|_| clean);
     // The one extra account, spelled out: a SID as written, or the
     // built-in Administrator or Guest (`LA`, `LG`) as Windows expands it.
     let one = match extra.as_deref() {
@@ -578,7 +602,18 @@ pub fn parse_service_sid(text: &str) -> Option<String> {
         .map(String::from)
 }
 
-/// Lists the folder and what's directly in it for [`parse_inspection`].
+/// The files below the folder's top level that hold a secret, relative to
+/// it: the log (with the setup token) and a worker's credentials. Checked
+/// as entries are. Other files deeper down aren't checked at start; the
+/// installer checks everything inside.
+pub const NAMED: [&str; 3] = [
+    r"logs\lodestar.log",
+    r"logs\lodestar.log.1",
+    r"cluster\credentials",
+];
+
+/// Lists the folder, what's directly in it and the [`NAMED`] files for
+/// [`parse_inspection`].
 /// The path arrives in an environment variable, so it's never parsed as
 /// script. Only cmdlets and property reads, which Constrained Language
 /// Mode allows.
@@ -591,6 +626,14 @@ if (\"$($f.Attributes)\" -match 'ReparsePoint') { exit 0 }
 foreach ($c in Get-ChildItem -LiteralPath $p -Force) {
   $s = if (\"$($c.Attributes)\" -match 'ReparsePoint') { '' } else { (Get-Acl -LiteralPath $c.FullName).Sddl }
   \"E`t$($c.Attributes)`t$s`t$($c.Name)\"
+}
+foreach ($r in @('logs\\lodestar.log', 'logs\\lodestar.log.1', 'cluster\\credentials')) {
+  $q = Join-Path $p $r
+  if (Test-Path -LiteralPath $q) {
+    $c = Get-Item -LiteralPath $q -Force
+    $s = if (\"$($c.Attributes)\" -match 'ReparsePoint') { '' } else { (Get-Acl -LiteralPath $q).Sddl }
+    \"N`t$($c.Attributes)`t$s`t$r\"
+  }
 }
 foreach ($l in Get-ChildItem -LiteralPath $p -Force -Recurse -Attributes ReparsePoint) {
   \"L`t$($l.Attributes)`t`t$($l.FullName)\"
@@ -1014,6 +1057,74 @@ mod tests {
         refused(&linked, "link or junction");
     }
 
+    /// Everything inside the folder passes the installer's rule: allow
+    /// entries, inherited or its own, only for the trusted accounts, `OWNER
+    /// RIGHTS` and `CREATOR OWNER`, and no deny entry.
+    #[test]
+    fn every_entry_passes_the_installers_rule() {
+        let v = |s: &Inspection| verdict(s, Some(OWN));
+        let ok = [
+            "O:BAD:AI(A;ID;FA;;;SY)(A;ID;FA;;;BA)",
+            &format!("O:{OWN}D:AI(A;ID;FA;;;{OWN})(A;ID;FA;;;S-1-5-32-544)"),
+            "O:SYD:PAI(A;;FA;;;OW)(A;;FA;;;S-1-5-18)(A;OICIIO;FA;;;CO)",
+            "O:BAD:AI",
+        ];
+        for sddl in ok {
+            assert_eq!(
+                v(&seen(PRIVATE, &[item("auth.json", sddl)])),
+                Ok(()),
+                "{sddl}"
+            );
+        }
+        for other in ["BU", "WD", "AU", "S-1-5-32-545", "S-1-5-80-9-9-9-9-9", ALEX] {
+            for ace in [
+                format!("(A;;0x1200a9;;;{other})"),
+                format!("(A;ID;FA;;;{other})"),
+            ] {
+                let sddl = format!("O:BAD:AI(A;ID;FA;;;SY){ace}");
+                for name in ["lodestar.db", NAMED[0]] {
+                    let err = v(&seen(PRIVATE, &[item(name, &sddl)])).unwrap_err();
+                    assert!(err.contains(name), "{err}");
+                    assert!(err.contains(&format!("grants access to {other}")), "{err}");
+                }
+            }
+        }
+        for bad in [
+            "O:BAD:AI(A;ID;FA;;;SY)(D;;FA;;;BG)",
+            "O:BAD:NO_ACCESS_CONTROL",
+            "O:BAD:AI(OA;;FA;;;SY)",
+        ] {
+            assert!(
+                v(&seen(PRIVATE, &[item("seal.key", bad)])).is_err(),
+                "{bad}"
+            );
+        }
+        // The logs folder's own check still takes a deny entry.
+        assert_eq!(
+            log_folder_private("O:BAD:AI(A;ID;FA;;;SY)(D;;FA;;;BG)", Some(OWN)),
+            Ok(())
+        );
+    }
+
+    /// The inspection lists each named file, which is then judged as an
+    /// entry, and the script names exactly those.
+    #[test]
+    fn named_files_are_listed_and_judged() {
+        for name in NAMED {
+            let line = format!("'{name}'");
+            assert!(INSPECT_SCRIPT.contains(&line), "{name} not in the script");
+        }
+        let text = format!(
+            "F\tDirectory\t{PRIVATE}\tLodestar\r\n\
+             N\tArchive\tO:BAD:AI(A;ID;FA;;;SY)(A;;FR;;;BU)\t{}\r\n",
+            NAMED[2]
+        );
+        let s = parse_inspection(&text).unwrap();
+        assert_eq!(s.entries.len(), 1);
+        let err = verdict(&s, Some(OWN)).unwrap_err();
+        assert!(err.contains(NAMED[2]) && err.contains("BU"), "{err}");
+    }
+
     #[test]
     fn parses_the_inspection() {
         let text = format!(
@@ -1256,6 +1367,28 @@ mod tests {
         format!("{PRIVATE}(A;OICI;FA;;;{ALEX})")
     }
 
+    /// The administrator's entry that Explorer adds is inherited by
+    /// everything inside: that alone still gets Repair's message.
+    #[test]
+    fn an_admins_inherited_entry_inside_still_names_repair() {
+        let dir = Path::new(r"C:\ProgramData\Lodestar");
+        let inside = format!("O:BAD:AI(A;ID;FA;;;SY)(A;OICIID;FA;;;{ALEX})");
+        let seen = seen(&with_alex(), &[item("auth.json", &inside)]);
+        let why = verdict(&seen, Some(OWN)).unwrap_err();
+        let msg = refusal(dir, &seen, Some(OWN), &why, &|_| None);
+        assert!(msg.contains("when you click Continue"), "{msg}");
+        assert!(
+            msg.contains("/remove:g *S-1-5-21-9-9-9-1001 /T /C"),
+            "{msg}"
+        );
+        // Anyone else inside as well, and it's not that case.
+        let more = format!("{inside}(A;;FR;;;BU)");
+        let seen = self::seen(&with_alex(), &[item("auth.json", &more)]);
+        let why = verdict(&seen, Some(OWN)).unwrap_err();
+        let msg = refusal(dir, &seen, Some(OWN), &why, &|_| None);
+        assert!(msg.ends_with(&format!("{why}. {MOVE_AWAY}.")), "{msg}");
+    }
+
     #[test]
     fn finds_the_extra_accounts_only_when_theyre_the_only_problem() {
         let dacl = |sddl: &str| parse_sddl(sddl).unwrap().dacl;
@@ -1471,6 +1604,27 @@ mod tests {
             own_sid: Some(&other),
         };
         assert!(secure_dir(&dir, Some(&other), &other_ops).is_err());
+
+        // Every entry's own ACL passes the installer's rule, and so does
+        // each named file below: one that lets anyone else in is refused.
+        let logs = dir.join("logs");
+        std::fs::create_dir(&logs).unwrap();
+        for file in [dir.join("config.toml"), logs.join("lodestar.log")] {
+            std::fs::write(&file, "").unwrap();
+            secure_dir(&dir, Some(&sid), &ops).unwrap();
+            run(
+                "icacls.exe",
+                &[
+                    file.as_os_str(),
+                    "/grant".as_ref(),
+                    "*S-1-5-32-545:R".as_ref(),
+                ],
+            );
+            let err = secure_dir(&dir, Some(&sid), &ops).unwrap_err();
+            assert!(err.contains("grants access to BU"), "{err}");
+            std::fs::remove_file(&file).unwrap();
+        }
+        secure_dir(&dir, Some(&sid), &ops).unwrap();
 
         // An inherited, empty folder is refused, and left as it was.
         let open = tmp.path().join("open");

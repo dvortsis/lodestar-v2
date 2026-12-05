@@ -134,6 +134,11 @@ pub fn backup(
     })
 }
 
+/// Creates the backup folder, private to this account before anything is
+/// written into it: 0700 on Unix. On Windows its ACL is replaced with full
+/// control for its owner, `SYSTEM` and `Administrators` (inherited by every
+/// file made in it), then it must read back as private and still be
+/// empty; otherwise the backup fails and an empty folder is removed.
 fn create_private_dir(dir: &Path) -> std::io::Result<()> {
     #[cfg(unix)]
     let builder = {
@@ -143,7 +148,32 @@ fn create_private_dir(dir: &Path) -> std::io::Result<()> {
     };
     #[cfg(not(unix))]
     let builder = std::fs::DirBuilder::new();
-    builder.create(dir)
+    builder.create(dir)?;
+    #[cfg(windows)]
+    if let Err(e) = restrict_new_dir(dir) {
+        // Only an empty folder goes; anything in it stays to be looked at.
+        let _ = std::fs::remove_dir(dir);
+        return Err(e);
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn restrict_new_dir(dir: &Path) -> std::io::Result<()> {
+    use std::io::{Error, ErrorKind};
+    lodestar_integrations::secret::restrict_dir_acl(dir)?;
+    crate::windows::acl::log_folder(dir).map_err(|why| {
+        Error::new(
+            ErrorKind::PermissionDenied,
+            format!("the new folder isn't private: {why}"),
+        )
+    })?;
+    if std::fs::read_dir(dir)?.next().is_some() {
+        return Err(Error::other(
+            "something appeared in the new folder before it was made private",
+        ));
+    }
+    Ok(())
 }
 
 /// The store copy holds sealed names and settings: owner-only, like the
@@ -190,4 +220,60 @@ fn write_readme(dir: &Path, files: &[(String, u64)], now: i64) -> Outcome {
     f.write_all(text.as_bytes())
         .and_then(|()| f.sync_all())
         .map_err(failed(format!("writing {}", path.display())))
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+
+    fn icacls(path: &Path, args: &[&str]) {
+        let root = std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into());
+        let out = std::process::Command::new(Path::new(&root).join("System32").join("icacls.exe"))
+            .arg(path)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stdout)
+        );
+    }
+
+    /// A backup folder, and every file made in it, lets in only its owner,
+    /// `SYSTEM` and `Administrators`, whatever its parent folder allows.
+    #[test]
+    fn a_backup_folder_grants_only_the_trusted_accounts() {
+        let tmp = tempfile::tempdir().unwrap();
+        let parent = tmp.path().join("shared");
+        std::fs::create_dir(&parent).unwrap();
+        icacls(
+            &parent,
+            &["/grant", "*S-1-5-32-545:(OI)(CI)M", "*S-1-1-0:(OI)(CI)RX"],
+        );
+        let dir = parent.join("lodestar-backup-test");
+        create_private_dir(&dir).unwrap();
+        let source = tmp.path().join("seal.key");
+        std::fs::write(&source, "k").unwrap();
+        copy_new_private(&source, &dir.join("seal.key")).unwrap();
+        drop(create_new_private(&dir.join("README.txt")).unwrap());
+        let own = crate::windows::acl::process_sid();
+        for path in [dir.clone(), dir.join("seal.key"), dir.join("README.txt")] {
+            let sddl = crate::windows::acl::folder_sddl(&path).unwrap();
+            assert_eq!(
+                crate::windows::acl::log_folder_private(&sddl, own),
+                Ok(()),
+                "{} {sddl}",
+                path.display()
+            );
+            for open in [";BU)", ";WD)", ";AU)", ";S-1-5-32-545)", ";S-1-1-0)"] {
+                assert!(!sddl.contains(open), "{} {sddl}", path.display());
+            }
+        }
+        // A new folder every time: an existing one is refused.
+        assert_eq!(
+            create_private_dir(&dir).unwrap_err().kind(),
+            std::io::ErrorKind::AlreadyExists
+        );
+    }
 }

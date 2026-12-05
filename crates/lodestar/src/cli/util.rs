@@ -236,7 +236,9 @@ pub fn sync_dir(dir: &Path) {
 }
 
 /// Creates `path` exclusively (never overwriting), readable by the owner
-/// only on Unix since backups hold secrets.
+/// only on Unix since backups hold secrets. On Windows it takes its
+/// folder's ACL: call it only inside a private folder (the backup's, made
+/// private before anything is written into it).
 pub fn create_new_private(path: &Path) -> io::Result<File> {
     let mut options = OpenOptions::new();
     options.write(true).create_new(true);
@@ -245,7 +247,9 @@ pub fn create_new_private(path: &Path) -> io::Result<File> {
     options.open(path)
 }
 
-/// Copies `from` to a new file `to` (never overwriting) and fsyncs it.
+/// Copies `from` to a new file `to` (never overwriting) and fsyncs it,
+/// created as [`create_new_private`] creates it: on Windows, only inside a
+/// private folder.
 pub fn copy_new_private(from: &Path, to: &Path) -> io::Result<u64> {
     let mut src = File::open(from)?;
     let mut dst = create_new_private(to)?;
