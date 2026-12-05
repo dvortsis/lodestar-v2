@@ -760,5 +760,9 @@
 	"settings_logging_ev_watch_took_n": "已从监视文件夹取得文件",
 	"settings_logging_ev_watch_took_h": "从监视文件夹添加了多少个文件，又有多少个移入 failed/。",
 	"settings_logging_ev_watch_stuck_n": "监视文件夹中的文件未能移动",
-	"settings_logging_ev_watch_stuck_h": "一个文件无法移出监视文件夹，它不会被再次读取。"
+	"settings_logging_ev_watch_stuck_h": "一个文件无法移出监视文件夹，它不会被再次读取。",
+	"settings_logging_ev_watch_removed_n": "已移除监视文件夹中的副本",
+	"settings_logging_ev_watch_removed_h": "Lodestar 从监视文件夹中删除了它不保留的种子的文件。仅含数量。",
+	"settings_logging_ev_watch_index_full_n": "监视文件夹列表已满",
+	"settings_logging_ev_watch_index_full_h": "监视文件夹中已保留文件的列表已满，新文件在导入后会被删除。仅含数量。"
 }

@@ -296,7 +296,7 @@ For an exact image that a moved tag cannot change, use `ghcr.io/dvortsis/lodesta
 
 ### Add a watch folder (optional) **(newer than v0.5.1)**
 
-A watch folder is a folder where you drop `.torrent` files. Lodestar checks it every 10 seconds, adds each file the same way as an upload, then moves it into `added/` or `failed/` inside that folder. The variable `LODESTAR_WATCH_DIR` tells Lodestar which folder to watch. It works in Docker Compose and on Unraid.
+A watch folder is a folder where you drop `.torrent` files. Lodestar checks it every 10 seconds, adds each file the same way as an upload, then moves it into `added/` or `failed/` inside that folder. Past 100,000 kept files, new ones are deleted after import. The variable `LODESTAR_WATCH_DIR` tells Lodestar which folder to watch. It works in Docker Compose and on Unraid.
 
 The path in the variable is the path *inside* the container. Docker only shows Lodestar the folders you map. So map the host folder to a container path first, then put that container path in the variable.
 

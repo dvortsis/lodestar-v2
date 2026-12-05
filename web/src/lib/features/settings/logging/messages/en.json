@@ -760,5 +760,9 @@
 	"settings_logging_ev_watch_took_n": "Watch folder files taken",
 	"settings_logging_ev_watch_took_h": "How many files from the watch folder were added, and how many went to failed/.",
 	"settings_logging_ev_watch_stuck_n": "Watch folder file not moved",
-	"settings_logging_ev_watch_stuck_h": "A file couldn't be moved out of the watch folder. It won't be read again."
+	"settings_logging_ev_watch_stuck_h": "A file couldn't be moved out of the watch folder. It won't be read again.",
+	"settings_logging_ev_watch_removed_n": "Watch folder copies removed",
+	"settings_logging_ev_watch_removed_h": "Lodestar deleted files from the watch folder for torrents it doesn't keep. Counts only.",
+	"settings_logging_ev_watch_index_full_n": "Watch folder list full",
+	"settings_logging_ev_watch_index_full_h": "The watch folder's list of kept files is full. New files are deleted after import. Counts only."
 }
