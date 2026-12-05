@@ -26,7 +26,7 @@
 	let { label, build, success, missing, disabled = false, ...rest }: Props = $props();
 
 	let busy = $state(false);
-	let result = $state<{ ok: boolean; text: string }>();
+	let result = $state<{ ok: boolean; text: string; warn?: boolean }>();
 	let run = 0;
 
 	async function test() {
@@ -38,12 +38,16 @@
 		const mine = ++run;
 		busy = true;
 		result = undefined;
-		let next: { ok: boolean; text: string };
+		let next: { ok: boolean; text: string; warn?: boolean };
 		try {
 			const r = await api.post('/settings/test', { body });
 			next = r.ok
 				? { ok: true, text: success(r.version ?? null) }
 				: { ok: false, text: r.error?.message ?? m.settings_screen_test_failed() };
+			// A client saved before Lodestar asked about plain http: the test went through, but
+			// sent its password unencrypted to a public address.
+			if (r.warning === 'plain_http_public')
+				next = { ...next, warn: true, text: `${next.text} ${m.settings_screen_test_plain_http()}` };
 		} catch (e) {
 			next = {
 				ok: false,
@@ -61,7 +65,7 @@
 	<!-- Always in the page, so a result is announced when it arrives. -->
 	<p
 		role="status"
-		class="text-small {result?.ok ? 'text-success' : 'text-error'}"
+		class="text-small {!result?.ok ? 'text-error' : result.warn ? 'text-warning' : 'text-success'}"
 		data-testid="test-result"
 	>
 		{result?.text ?? ''}

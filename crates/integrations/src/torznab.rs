@@ -4,7 +4,9 @@
 //!
 //! - The policy is the download clients': an indexer manager is usually
 //!   on this machine or the LAN (a companion, §18.10), never on
-//!   link-local, metadata or reserved addresses.
+//!   link-local, metadata or reserved addresses. With an API key and an
+//!   address that isn't `https`, only the user's own network
+//!   ([`policy`]).
 //! - Nothing the server answered is repeated: the result is a version at
 //!   most, or a [`ClientError`] whose text is this module's own.
 
@@ -13,7 +15,7 @@ use std::time::Duration;
 use reqwest::{Method, Request, Url};
 
 use crate::clients::{AuthFailure, ClientError};
-use crate::net::{GuardedClient, parse_url, read_limited};
+use crate::net::{GuardedClient, NetPolicy, parse_url, read_limited};
 use crate::secret::Secret;
 
 /// The longest the test waits for the answer.
@@ -29,12 +31,29 @@ pub struct TorznabInfo {
     pub version: Option<String>,
 }
 
-/// Asks `url` for its capabilities with `api_key`.
+/// The policy a test of `url` takes: the download clients', limited to
+/// the user's own network ([`NetPolicy::local_only`]) when an API key
+/// would go to an address that isn't plainly `https`.
+pub fn policy(url: &str, api_key: Option<&Secret>) -> NetPolicy {
+    let base = NetPolicy::download_client();
+    let https = Url::parse(url.trim()).is_ok_and(|u| u.scheme() == "https");
+    if api_key.is_some_and(|k| !k.is_empty()) && !https {
+        base.local_only()
+    } else {
+        base
+    }
+}
+
+/// Asks `url` for its capabilities with `api_key`. `http` must take
+/// [`policy`]'s limit, or a key that needs it is refused unsent.
 pub async fn caps(
     http: &GuardedClient,
     url: &str,
     api_key: Option<&Secret>,
 ) -> Result<TorznabInfo, ClientError> {
+    if !policy(url, api_key).allows_public() && http.policy().allows_public() {
+        return Err(ClientError::PlainHttpPublic);
+    }
     let mut u: Url = parse_url(url, http.policy())?;
     if !u.username().is_empty() || u.password().is_some() {
         return Err(ClientError::InvalidRequest(
@@ -109,6 +128,31 @@ fn attr<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_key_without_https_reaches_only_the_users_own_network() {
+        let key = Secret::new("k");
+        assert!(!policy("http://indexer.example/api", Some(&key)).allows_public());
+        assert!(!policy(" http://indexer.example/api", Some(&key)).allows_public());
+        assert!(policy("https://indexer.example/api", Some(&key)).allows_public());
+        assert!(policy("http://indexer.example/api", None).allows_public());
+        assert!(policy("http://indexer.example/api", Some(&Secret::new(""))).allows_public());
+    }
+
+    #[tokio::test]
+    async fn a_key_is_never_sent_over_a_client_that_could_reach_a_public_address() {
+        let http = GuardedClient::new(NetPolicy::download_client(), TORZNAB_TIMEOUT).unwrap();
+        let key = Secret::new("k");
+        assert_eq!(
+            caps(&http, "http://192.168.1.5:9696/api", Some(&key)).await,
+            Err(ClientError::PlainHttpPublic)
+        );
+        let local = http.local_only().unwrap();
+        assert_eq!(
+            caps(&local, "http://93.184.215.14:9696/api", Some(&key)).await,
+            Err(ClientError::PlainHttpPublic)
+        );
+    }
 
     #[test]
     fn caps_answers_are_read_without_quoting_them() {

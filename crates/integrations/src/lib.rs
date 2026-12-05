@@ -30,7 +30,8 @@ use std::pin::Pin;
 
 pub use clients::{
     AddOptions, AddOutcome, AuthFailure, Capabilities, Category, ClientConfig, ClientError,
-    ClientInfo, ClientKind, DownloadClient, Feature, Magnet, MagnetError, Selection, TorrentFile,
+    ClientInfo, ClientKind, DownloadClient, Feature, Magnet, MagnetError, PlainHttp, Selection,
+    TorrentFile,
 };
 pub use metrics::{IntegrationMetrics, MetricsSnapshot};
 pub use net::{

@@ -40,10 +40,10 @@ use tokio::time::Instant;
 
 use super::{
     AddOptions, AddOutcome, AuthFailure, CLIENT_TIMEOUT, Capabilities, Category, ClientError,
-    ClientInfo, ClientKind, DownloadClient, GuardedWire, Listed, Lister, Listing, MAX_LIST_BYTES,
-    MAX_TORRENT_FILE, Magnet, RawEntry, Selection, TorrentFile, TorrentState, Wire, WireMethod,
-    WireRequest, WireResponse, category_name, check_hash, check_request, client_reason,
-    form_encode, listed, state_text,
+    ClientInfo, ClientKind, DownloadClient, FileCount, GuardedWire, Listed, Lister, Listing,
+    MAX_LIST_BYTES, MAX_TORRENT_FILE, Magnet, RawEntry, Selection, TorrentFile, TorrentState, Wire,
+    WireMethod, WireRequest, WireResponse, category_name, check_hash, check_request, form_encode,
+    listed, skipped_files, state_text,
 };
 use super::{Bounded, Fields};
 use crate::BoxFuture;
@@ -109,7 +109,8 @@ impl QBittorrent {
     /// An adapter for the WebUI at `url` (for example
     /// `http://localhost:8080/`, or a reverse-proxy path).
     pub fn new(url: &str, username: String, password: Secret) -> Result<QBittorrent, ClientError> {
-        let http = GuardedClient::new(NetPolicy::download_client(), CLIENT_TIMEOUT)?;
+        let credentials = !username.is_empty() || !password.is_empty();
+        let http = GuardedClient::new(super::credential_policy(url, credentials), CLIENT_TIMEOUT)?;
         QBittorrent::with_client(url, username, password, http)
     }
 
@@ -336,7 +337,7 @@ impl QBittorrent {
         match status {
             200 => short_text(&body).map(Some),
             404 => Ok(None),
-            _ => Err(rejected(status, &body)),
+            _ => Err(rejected(status)),
         }
     }
 
@@ -368,7 +369,7 @@ impl QBittorrent {
             .await?;
         match status {
             200 => add_answer(&body),
-            _ => Err(rejected(status, &body)),
+            _ => Err(rejected(status)),
         }
     }
 
@@ -392,15 +393,17 @@ impl QBittorrent {
                 .await?;
             match status {
                 200 => {
-                    let files: Vec<serde::de::IgnoredAny> = serde_json::from_slice(&body)
+                    // Counted without storing, and refused past the shared
+                    // cap: the count sizes the skipped list below.
+                    let FileCount(files) = serde_json::from_slice(&body)
                         .map_err(|_| ClientError::Protocol("the file list"))?;
-                    if !files.is_empty() {
-                        break files.len();
+                    if files > 0 {
+                        break files;
                     }
                 }
                 // Not registered yet: the add is processed asynchronously.
                 404 => {}
-                _ => return Err(rejected(status, &body)),
+                _ => return Err(rejected(status)),
             }
             if Instant::now() + self.poll_interval > deadline {
                 lodestar_log::log_event!(
@@ -411,13 +414,8 @@ impl QBittorrent {
             }
             tokio::time::sleep(self.poll_interval).await;
         };
-        if selected.last().is_some_and(|&last| last as usize >= count) {
-            return Err(ClientError::InvalidRequest(
-                "a selected file isn't in the torrent; it was added paused",
-            ));
-        }
-        let skipped: Vec<String> = (0..count as u32)
-            .filter(|i| selected.binary_search(i).is_err())
+        let skipped: Vec<String> = skipped_files(selected, count)?
+            .into_iter()
             .map(|i| i.to_string())
             .collect();
         for batch in skipped.chunks(PRIORITY_BATCH) {
@@ -426,7 +424,7 @@ impl QBittorrent {
                 ("id", batch.join("|")),
                 ("priority", "0".to_owned()),
             ];
-            let (status, body) = self
+            let (status, _) = self
                 .api(
                     Method::POST,
                     "torrents/filePrio",
@@ -436,7 +434,7 @@ impl QBittorrent {
                 )
                 .await?;
             if status != 200 {
-                return Err(rejected(status, &body));
+                return Err(rejected(status));
             }
         }
         if start {
@@ -448,13 +446,13 @@ impl QBittorrent {
     async fn start(&self, id: &str) -> Result<(), ClientError> {
         for endpoint in ["torrents/start", "torrents/resume"] {
             let form = vec![("hashes", id.to_owned())];
-            let (status, body) = self
+            let (status, _) = self
                 .api(Method::POST, endpoint, &[], Body::Form(form), MAX_RESPONSE)
                 .await?;
             match status {
                 200 => return Ok(()),
                 404 => continue,
-                _ => return Err(rejected(status, &body)),
+                _ => return Err(rejected(status)),
             }
         }
         Err(ClientError::Protocol(
@@ -552,7 +550,7 @@ impl DownloadClient for QBittorrent {
                 )
                 .await?;
             if status != 200 {
-                return Err(rejected(status, &body));
+                return Err(rejected(status));
             }
             let map: BTreeMap<String, CategoryEntry> = serde_json::from_slice(&body)
                 .map_err(|_| ClientError::Protocol("the category list"))?;
@@ -661,8 +659,8 @@ fn add_answer(body: &[u8]) -> Result<(), ClientError> {
     }
 }
 
-fn rejected(status: u16, body: &[u8]) -> ClientError {
-    ClientError::Rejected(format!("HTTP {status}: {}", client_reason(body)))
+fn rejected(status: u16) -> ClientError {
+    ClientError::Rejected(format!("HTTP {status}"))
 }
 
 /// The WebUI's base URL: checked against `policy`, no query or fragment,
@@ -838,7 +836,7 @@ impl Lister for QbitLister {
                 let req = self.request(WireMethod::Get, &endpoint, MAX_LIST_BYTES);
                 let res = self.api(req).await?;
                 if res.status != 200 {
-                    return Err(rejected(res.status, &res.body));
+                    return Err(rejected(res.status));
                 }
                 let got = parse_list(&res.body)?;
                 let entries = got.torrents.len() + got.malformed + got.over_cap;
@@ -881,7 +879,7 @@ impl Lister for QbitLister {
                         .into(),
                 )),
                 // 409: the client doesn't have the metadata yet.
-                _ => Err(rejected(res.status, &res.body)),
+                _ => Err(rejected(res.status)),
             }
         })
     }

@@ -234,6 +234,10 @@ pub enum ClientError {
     Timeout,
     /// The URL reaches an address class download clients may not use.
     Blocked(AddrClass),
+    /// The credentials would have gone over plain `http` to a public
+    /// address, which this client isn't allowed ([`PlainHttp::Refuse`]).
+    /// Nothing was sent.
+    PlainHttpPublic,
     /// The request itself is wrong (nothing to add, bad index, bad URL).
     InvalidRequest(&'static str),
     /// The client answered with something this adapter doesn't understand.
@@ -300,6 +304,9 @@ impl fmt::Display for ClientError {
                 "{}",
                 NetError::Blocked(*class)
             ),
+            ClientError::PlainHttpPublic => f.write_str(
+                "over http, the password goes only to an address on your own network: use https, or allow plain http for this client",
+            ),
             ClientError::InvalidRequest(why) => write!(f, "invalid request: {why}"),
             ClientError::Protocol(why) => write!(f, "unexpected answer from the client: {why}"),
             ClientError::Partial { sent, cause } => {
@@ -314,6 +321,10 @@ impl std::error::Error for ClientError {}
 impl From<NetError> for ClientError {
     fn from(e: NetError) -> ClientError {
         match e {
+            // The download-client policy allows public addresses; only a
+            // client limited for plain http ([`PlainHttp::Refuse`]) refuses
+            // one.
+            NetError::Blocked(AddrClass::Public) => ClientError::PlainHttpPublic,
             NetError::Blocked(class) => ClientError::Blocked(class),
             NetError::Timeout => ClientError::Timeout,
             NetError::InvalidUrl(why) => ClientError::InvalidRequest(why),
@@ -495,7 +506,7 @@ pub trait Lister: Send + Sync + fmt::Debug {
 /// The [`Lister`] for a configured client over `wire`. rTorrent and Aria2
 /// have none: `Unsupported(List)`.
 pub fn lister(config: &ClientConfig, wire: Arc<dyn Wire>) -> Result<Box<dyn Lister>, ClientError> {
-    let policy = NetPolicy::download_client();
+    let policy = config.policy(PlainHttp::Refuse);
     match config {
         ClientConfig::QBittorrent {
             url,
@@ -1021,25 +1032,113 @@ impl fmt::Debug for ClientConfig {
 /// The default timeout for one client request.
 pub const CLIENT_TIMEOUT: Duration = Duration::from_secs(15);
 
-/// Builds the adapter for a configuration. The URL is checked against the
-/// download-client policy here, so a bad address fails when it's saved.
+/// Whether a client's credentials may cross plain `http` to a public
+/// address.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PlainHttp {
+    /// Only to a private or loopback address, as resolved and connected:
+    /// otherwise [`ClientError::PlainHttpPublic`], before anything is sent.
+    Refuse,
+    /// The user confirmed it for this client.
+    Allow,
+}
+
+impl ClientConfig {
+    /// The address the configuration names.
+    pub fn url(&self) -> &str {
+        match self {
+            ClientConfig::QBittorrent { url, .. }
+            | ClientConfig::Transmission { url, .. }
+            | ClientConfig::Deluge { url, .. }
+            | ClientConfig::RTorrent { url, .. }
+            | ClientConfig::Aria2 { url, .. } => url,
+        }
+    }
+
+    /// Whether requests carry a credential: a password, an RPC secret, or
+    /// a user name with Basic authentication.
+    pub fn has_credentials(&self) -> bool {
+        let set = |s: &Secret| !s.expose().is_empty();
+        match self {
+            ClientConfig::QBittorrent {
+                username, password, ..
+            } => !username.is_empty() || set(password),
+            ClientConfig::Deluge { password, .. } => set(password),
+            ClientConfig::Transmission { auth, .. } | ClientConfig::RTorrent { auth, .. } => auth
+                .as_ref()
+                .is_some_and(|a| !a.username.is_empty() || set(&a.password)),
+            ClientConfig::Aria2 { secret, .. } => secret.as_ref().is_some_and(set),
+        }
+    }
+
+    /// The download-client policy for this configuration: limited to
+    /// private and loopback addresses when credentials would go without
+    /// TLS and `plain` refuses that ([`credential_policy`]).
+    pub fn policy(&self, plain: PlainHttp) -> NetPolicy {
+        match plain {
+            PlainHttp::Refuse => credential_policy(self.url(), self.has_credentials()),
+            PlainHttp::Allow => NetPolicy::download_client(),
+        }
+    }
+}
+
+/// The download-client policy for credentials sent to `url`: limited to
+/// the user's own network ([`NetPolicy::local_only`]) unless the address
+/// is plainly `https` (read as the adapters read it), or nothing secret
+/// is sent.
+pub(crate) fn credential_policy(url: &str, credentials: bool) -> NetPolicy {
+    let base = NetPolicy::download_client();
+    let https = reqwest::Url::parse(url.trim()).is_ok_and(|u| u.scheme() == "https");
+    if credentials && !https {
+        base.local_only()
+    } else {
+        base
+    }
+}
+
+/// Builds the adapter for a configuration, refusing plain `http` with
+/// credentials to a public address ([`PlainHttp::Refuse`]).
 pub fn connect(config: ClientConfig) -> Result<Box<dyn DownloadClient>, ClientError> {
+    connect_with(config, PlainHttp::Refuse)
+}
+
+/// Builds the adapter for a configuration. The URL is checked against the
+/// download-client policy ([`ClientConfig::policy`]) here, so a bad
+/// address fails when it's saved.
+pub fn connect_with(
+    config: ClientConfig,
+    plain: PlainHttp,
+) -> Result<Box<dyn DownloadClient>, ClientError> {
+    let http = GuardedClient::new(config.policy(plain), CLIENT_TIMEOUT)?;
+    connect_over(config, http)
+}
+
+/// [`connect_with`], over a given client (tests inject a resolver this
+/// way).
+pub fn connect_over(
+    config: ClientConfig,
+    http: GuardedClient,
+) -> Result<Box<dyn DownloadClient>, ClientError> {
     match config {
         ClientConfig::QBittorrent {
             url,
             username,
             password,
-        } => Ok(Box::new(qbittorrent::QBittorrent::new(
-            &url, username, password,
+        } => Ok(Box::new(qbittorrent::QBittorrent::with_client(
+            &url, username, password, http,
         )?)),
-        ClientConfig::Transmission { url, auth } => {
-            Ok(Box::new(transmission::Transmission::new(&url, auth)?))
-        }
+        ClientConfig::Transmission { url, auth } => Ok(Box::new(
+            transmission::Transmission::with_client(&url, auth, http)?,
+        )),
         ClientConfig::Deluge { url, password } => {
-            Ok(Box::new(deluge::Deluge::new(&url, password)?))
+            Ok(Box::new(deluge::Deluge::with_client(&url, password, http)?))
         }
-        ClientConfig::RTorrent { url, auth } => Ok(Box::new(rtorrent::RTorrent::new(&url, auth)?)),
-        ClientConfig::Aria2 { url, secret } => Ok(Box::new(aria2::Aria2::new(&url, secret)?)),
+        ClientConfig::RTorrent { url, auth } => {
+            Ok(Box::new(rtorrent::RTorrent::with_client(&url, auth, http)?))
+        }
+        ClientConfig::Aria2 { url, secret } => {
+            Ok(Box::new(aria2::Aria2::with_client(&url, secret, http)?))
+        }
     }
 }
 
@@ -1226,13 +1325,106 @@ pub fn is_already_there(e: &ClientError) -> bool {
 }
 
 /// The error for an HTTP status an adapter has no meaning for.
-pub(crate) fn rejected_status(status: u16, body: &[u8]) -> ClientError {
-    ClientError::Rejected(format!("HTTP {status}: {}", client_reason(body)))
+pub(crate) fn rejected_status(status: u16) -> ClientError {
+    ClientError::Rejected(format!("HTTP {status}"))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn qbit(url: &str, password: &str) -> ClientConfig {
+        ClientConfig::QBittorrent {
+            url: url.into(),
+            username: String::new(),
+            password: Secret::new(password),
+        }
+    }
+
+    #[test]
+    fn credentials_over_http_get_a_local_only_policy_unless_allowed() {
+        let public = |c: &ClientConfig, p| c.policy(p).allows_public();
+        let http = qbit("http://seedbox.example:8080/", "pw");
+        assert!(!public(&http, PlainHttp::Refuse));
+        assert!(public(&http, PlainHttp::Allow));
+        // https, or no credentials at all, never needs the limit.
+        assert!(public(
+            &qbit("https://seedbox.example/", "pw"),
+            PlainHttp::Refuse
+        ));
+        assert!(public(
+            &qbit("http://seedbox.example/", ""),
+            PlainHttp::Refuse
+        ));
+        let aria = ClientConfig::Aria2 {
+            url: "http://seedbox.example:6800/jsonrpc".into(),
+            secret: None,
+        };
+        assert!(public(&aria, PlainHttp::Refuse));
+        let aria = ClientConfig::Aria2 {
+            url: "http://seedbox.example:6800/jsonrpc".into(),
+            secret: Some(Secret::new("s")),
+        };
+        assert!(!public(&aria, PlainHttp::Refuse));
+        let transmission = ClientConfig::Transmission {
+            url: "http://seedbox.example:9091/".into(),
+            auth: Some(BasicAuth {
+                username: "u".into(),
+                password: Secret::new(""),
+            }),
+        };
+        assert!(!public(&transmission, PlainHttp::Refuse));
+    }
+
+    #[test]
+    fn a_public_literal_is_refused_when_the_adapter_is_built() {
+        let refused = connect(qbit("http://93.184.215.14:8080/", "pw"));
+        assert!(matches!(refused, Err(ClientError::PlainHttpPublic)));
+        assert!(connect_with(qbit("http://93.184.215.14:8080/", "pw"), PlainHttp::Allow).is_ok());
+        assert!(connect(qbit("http://192.168.1.5:8080/", "pw")).is_ok());
+    }
+
+    #[tokio::test]
+    async fn a_name_resolving_public_gets_no_credentials_over_http() {
+        let configs = [
+            qbit("http://box.example:8080/", "pw"),
+            ClientConfig::Transmission {
+                url: "http://box.example:9091/".into(),
+                auth: Some(BasicAuth {
+                    username: "u".into(),
+                    password: Secret::new("pw"),
+                }),
+            },
+            ClientConfig::Deluge {
+                url: "http://box.example:8112/".into(),
+                password: Secret::new("pw"),
+            },
+            ClientConfig::RTorrent {
+                url: "http://box.example/RPC2".into(),
+                auth: Some(BasicAuth {
+                    username: "u".into(),
+                    password: Secret::new("pw"),
+                }),
+            },
+            ClientConfig::Aria2 {
+                url: "http://box.example:6800/jsonrpc".into(),
+                secret: Some(Secret::new("pw")),
+            },
+        ];
+        for config in configs {
+            let r =
+                crate::net::tests::ScriptedResolver::new(&[("box.example", &[&["93.184.215.14"]])]);
+            let http =
+                GuardedClient::with_resolver(config.policy(PlainHttp::Refuse), CLIENT_TIMEOUT, r)
+                    .unwrap();
+            let client = connect_over(config.clone(), http).unwrap();
+            assert_eq!(
+                client.test().await.unwrap_err(),
+                ClientError::PlainHttpPublic,
+                "{config:?}"
+            );
+        }
+    }
 
     #[test]
     fn an_all_duplicate_add_is_recognised_by_its_kind_not_its_wording() {

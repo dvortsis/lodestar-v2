@@ -45,7 +45,7 @@ use super::usenet::{
     Access, JobId, Nzb, NzbOptions, NzbPriority, UsenetClient, UsenetInfo, UsenetKind,
     parse_guarded, redirected, version_text,
 };
-use super::{AuthFailure, CLIENT_TIMEOUT, Category, ClientError, category_name, client_reason};
+use super::{AuthFailure, CLIENT_TIMEOUT, Category, ClientError, category_name};
 use crate::BoxFuture;
 use crate::clients::rejected_status;
 use crate::net::{GuardedClient, NetPolicy, parse_url, read_limited, redact};
@@ -83,7 +83,7 @@ impl Sabnzbd {
     /// reverse-proxy path such as `http://host/sabnzbd/`, or the full
     /// `…/api` URL). A query string is dropped.
     pub fn new(url: &str, api_key: Secret) -> Result<Sabnzbd, ClientError> {
-        let http = GuardedClient::new(NetPolicy::download_client(), CLIENT_TIMEOUT)?;
+        let http = GuardedClient::new(super::credential_policy(url, true), CLIENT_TIMEOUT)?;
         Sabnzbd::with_client(url, api_key, http)
     }
 
@@ -285,7 +285,7 @@ fn reply(status: u16, body: &[u8]) -> Result<Reply, ClientError> {
         300..=399 => return Err(redirected()),
         401 => return Err(ClientError::Auth(AuthFailure::BadCredentials)),
         403 => return Err(forbidden(body)),
-        _ => return Err(rejected_status(status, body)),
+        _ => return Err(rejected_status(status)),
     }
     let reply: Reply = serde_json::from_slice(body)
         .map_err(|_| ClientError::Protocol("the answer isn't SABnzbd's JSON"))?;
@@ -306,7 +306,7 @@ fn forbidden(body: &[u8]) -> ClientError {
     } else if text.starts_with("Access denied - Hostname verification failed") {
         ClientError::Auth(AuthFailure::OriginRefused)
     } else {
-        rejected_status(403, body)
+        rejected_status(403)
     }
 }
 
@@ -314,7 +314,7 @@ fn refusal(error: &str) -> ClientError {
     if error.starts_with("API Key") {
         ClientError::Auth(AuthFailure::BadCredentials)
     } else {
-        ClientError::Rejected(client_reason(error.as_bytes()))
+        ClientError::Rejected("SABnzbd refused the request".into())
     }
 }
 
@@ -451,7 +451,7 @@ mod tests {
                 200,
                 br#"{"status": false, "error": "expects one parameter"}"#
             ),
-            Err(ClientError::Rejected("expects one parameter".into()))
+            Err(ClientError::Rejected("SABnzbd refused the request".into()))
         );
         assert_eq!(
             parse_add(

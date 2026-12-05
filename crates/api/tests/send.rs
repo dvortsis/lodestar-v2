@@ -252,6 +252,7 @@ fn saved(addr: SocketAddr) -> SavedClient {
         category: "tv".into(),
         save_path: String::new(),
         paused: false,
+        allow_plain_http: Some(false),
     }
 }
 

@@ -166,6 +166,11 @@ pub struct Field {
     /// (not JSON, or not a string) is replaced by this value instead, which
     /// the config's check always refuses, so it fails the start too.
     pub fail_closed: Option<&'static str>,
+    /// For a list of objects with an `id` key: keys that an item new to the
+    /// list (an `id` the saved list doesn't have) gets as `false` when a
+    /// patch leaves them out. A saved item that lacks one keeps lacking it,
+    /// and an import never adds one ([`stamp_new_items`]).
+    pub new_items_false: &'static [&'static str],
 }
 
 impl Field {
@@ -188,6 +193,7 @@ impl Field {
             danger: None,
             secret: false,
             secret_keys: &[],
+            new_items_false: &[],
             fail_closed: None,
         }
     }
@@ -313,6 +319,13 @@ impl Field {
     pub const fn secret_keys(self, keys: &'static [&'static str]) -> Field {
         Field {
             secret_keys: keys,
+            ..self
+        }
+    }
+
+    pub const fn new_items_false(self, keys: &'static [&'static str]) -> Field {
+        Field {
+            new_items_false: keys,
             ..self
         }
     }
@@ -468,6 +481,54 @@ fn keep_secrets(field: &Field, old: Option<&Value>, new: &mut Value) {
                     item.remove(*k);
                 }
                 Some(_) => {}
+            }
+        }
+    }
+}
+
+/// For each of the field's [`Field::new_items_false`] keys a patched item
+/// leaves out (or sends as `null`): an item saved under the same `id`, at
+/// the same `kind` and `url` origin, keeps its saved value, or keeps
+/// lacking one (a setting added after it was saved stays "not chosen" for
+/// it); any other item (new, or moved to another kind or server) gets
+/// `false`.
+fn stamp_new_items(field: &Field, old: Option<&Value>, new: &mut Value) {
+    if field.new_items_false.is_empty() {
+        return;
+    }
+    let old_items: Vec<&Map<String, Value>> = match old {
+        Some(Value::Array(a)) => a.iter().filter_map(Value::as_object).collect(),
+        _ => Vec::new(),
+    };
+    let Value::Array(items) = new else { return };
+    for item in items.iter_mut().filter_map(Value::as_object_mut) {
+        let same = item.get("id").and_then(Value::as_str).and_then(|id| {
+            old_items
+                .iter()
+                .find(|o| o.get("id").and_then(Value::as_str) == Some(id))
+                .filter(|p| {
+                    Endpoint::Value("kind").key(p.get("kind"))
+                        == Endpoint::Value("kind").key(item.get("kind"))
+                        && Endpoint::Url("url").key(p.get("url"))
+                            == Endpoint::Url("url").key(item.get("url"))
+                })
+        });
+        for k in field.new_items_false {
+            if !item.get(*k).is_none_or(Value::is_null) {
+                continue;
+            }
+            match same {
+                Some(p) => match p.get(*k).filter(|v| !v.is_null()) {
+                    Some(v) => {
+                        item.insert(k.to_string(), v.clone());
+                    }
+                    None => {
+                        item.remove(*k);
+                    }
+                },
+                None => {
+                    item.insert(k.to_string(), Value::Bool(false));
+                }
             }
         }
     }
@@ -1085,6 +1146,7 @@ impl<T: Section> Entry<T> {
             // List items keep the secrets they don't send again.
             let mut value = value.clone();
             keep_secrets(field, self.effective_map(saved).get(name), &mut value);
+            stamp_new_items(field, self.effective_map(saved).get(name), &mut value);
             // Each field's type and bounds alone first, so an error names
             // the field at fault.
             let mut trial = self.effective_map(saved);
@@ -1868,6 +1930,7 @@ impl SettingsApi for Registry {
             category: c.category.clone(),
             save_path: c.save_path.clone(),
             paused: c.paused,
+            allow_plain_http: c.allow_plain_http,
         })
     }
 }

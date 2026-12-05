@@ -217,7 +217,7 @@ async fn refused_adds_are_rejections_with_the_clients_reason() {
             .add_torrent_file(&file, &AddOptions::default())
             .await
             .unwrap_err(),
-        ClientError::Rejected("HTTP 415: Error: 'x.torrent' is not a valid torrent file.".into())
+        ClientError::Rejected("HTTP 415".into())
     );
     server.finish();
 }

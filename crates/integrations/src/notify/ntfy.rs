@@ -32,7 +32,9 @@ use super::text::{MAX_LISTED_ITEMS, format_bytes};
 use super::text::{clean_line, compose, truncate_bytes, truncate_chars, web_link};
 use super::{AttemptError, Channel, DeliveryError, Notification, Notifier, check_status};
 use crate::BoxFuture;
-use crate::net::{GuardedClient, NetPolicy, is_local_host, parse_url, read_limited, redact};
+use crate::net::{
+    AddrClass, GuardedClient, NetError, NetPolicy, is_local_host, parse_url, read_limited, redact,
+};
 use crate::secret::Secret;
 
 /// The timeout for one attempt.
@@ -165,6 +167,13 @@ impl Ntfy {
             }
             HeaderValue::from_str(&config.tags.join(",")).ok()
         };
+        // A credential sent unencrypted goes only to an address that is
+        // private as resolved and connected.
+        let http = if !matches!(config.auth, NtfyAuth::None) && url.scheme() == "http" {
+            http.local_only().map_err(|e| AttemptError::from(e).error)?
+        } else {
+            http
+        };
         Ok(Ntfy {
             url,
             http,
@@ -240,7 +249,14 @@ impl Notifier for Ntfy {
             let req = req.build().map_err(|_| {
                 AttemptError::fatal(DeliveryError::Failed("couldn't build the request"))
             })?;
-            let resp = self.http.send_following(req).await?;
+            let resp = self.http.send_following(req).await.map_err(|e| match e {
+                // Only a local-only client (credentials over http) refuses
+                // a public address: say why in the channel's terms.
+                NetError::Blocked(AddrClass::Public) => AttemptError::fatal(DeliveryError::Failed(
+                    "credentials over http need the server on a private-network address",
+                )),
+                e => AttemptError::from(e),
+            })?;
             let status = resp.status();
             let checked = check_status(status, resp.headers());
             // Always drain a little, so the connection can be reused; only a
@@ -520,6 +536,28 @@ mod tests {
             seen[1].header("authorization"),
             Some("Basic YWxpY2U6cGE1NQ==")
         );
+    }
+
+    #[test]
+    fn credentials_over_http_reach_only_private_addresses() {
+        let sender = |url: &str, auth: NtfyAuth| {
+            let mut cfg = NtfyConfig::new(Secret::new(url));
+            cfg.allow_private = true;
+            cfg.auth = auth;
+            let http = GuardedClient::with_resolver(
+                NetPolicy::notification(true),
+                NTFY_TIMEOUT,
+                ScriptedResolver::new(&[]),
+            )
+            .unwrap();
+            Ntfy::with_client(&cfg, http).unwrap().http.policy()
+        };
+        let token = || NtfyAuth::Bearer(Secret::new("tk_abc123"));
+        let limited = sender("http://192.168.1.5/t", token());
+        assert!(!limited.allows_public());
+        assert!(limited.check("192.168.1.5".parse().unwrap()).is_ok());
+        assert!(sender("https://ntfy.example/t", token()).allows_public());
+        assert!(sender("http://192.168.1.5/t", NtfyAuth::None).allows_public());
     }
 
     #[test]

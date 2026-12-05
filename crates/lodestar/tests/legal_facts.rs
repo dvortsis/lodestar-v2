@@ -249,18 +249,33 @@ fn registered_sources_and_consent_classes_match_section_2() {
         );
     }
     // Configured, it reaches the address you give it alone, under the
-    // download-client policy (the endpoints are built only from it).
+    // download-client policy or the narrower one `policy_for` picks (the
+    // endpoints are built only from it). The whole body is pinned, so
+    // another origin can't be added unnoticed.
     let prowlarr = read("crates/sources-plugins/src/prowlarr.rs");
     let endpoints = item(&prowlarr, "    pub fn endpoints(&self)");
     let end = endpoints
         .find("\n    }")
         .expect("Prowlarr::endpoints' body; update tests/legal_facts.rs");
-    let endpoints = &endpoints[..end];
-    assert!(
-        endpoints.contains(
-            "Some(Endpoints::user_entered(NetPolicy::download_client()).only_origins(&[&c.base]))"
-        ),
+    assert_eq!(
+        &endpoints[..end],
+        "    pub fn endpoints(&self) -> Option<Endpoints> {
+        let c = self.config.as_ref()?;
+        let policy = url::Url::parse(&c.base)
+            .map(|u| policy_for(&u))
+            .unwrap_or(NetPolicy::download_client().local_only());
+        Some(Endpoints::user_entered(policy).only_origins(&[&c.base]))",
         "Legal Notice section 2: Prowlarr no longer contacts only the address you give it"
+    );
+    assert_eq!(
+        item(&prowlarr, "pub fn policy_for("),
+        "pub fn policy_for(url: &url::Url) -> NetPolicy {
+    if url.scheme() == \"https\" {
+        NetPolicy::download_client()
+    } else {
+        NetPolicy::download_client().local_only()
+    }",
+        "Legal Notice section 2: Prowlarr's policy is no longer the download clients' or narrower"
     );
     require(
         &n,

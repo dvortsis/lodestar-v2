@@ -65,6 +65,12 @@ pub struct DownloadClient {
     /// Add torrents paused.
     #[serde(default)]
     pub paused: bool,
+    /// Whether the password may go over plain `http` to a public address.
+    /// `false` (what a new client gets) refuses it; `true` is the user's
+    /// confirmation. Absent on a client saved before the setting existed:
+    /// it keeps working, with a warning, until the user chooses.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allow_plain_http: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, ToSchema)]
@@ -173,6 +179,7 @@ impl Section for Integrations {
         Field::new("clients")
             .group("download_clients")
             .secret_keys(&["password"])
+            .new_items_false(&["allow_plain_http"])
             .keywords(),
         Field::new("default_client").group("download_clients"),
         Field::new("torznab_url").group("torznab"),
@@ -250,6 +257,7 @@ mod tests {
             category: String::new(),
             save_path: String::new(),
             paused: false,
+            allow_plain_http: Some(false),
         }
     }
 

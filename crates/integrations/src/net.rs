@@ -190,6 +190,9 @@ fn embedded_v4(ip: Ipv6Addr) -> Option<Ipv4Addr> {
 pub struct NetPolicy {
     private: bool,
     loopback: bool,
+    /// Public addresses; only [`local_only`](NetPolicy::local_only) turns
+    /// this off.
+    public: bool,
 }
 
 impl NetPolicy {
@@ -199,6 +202,7 @@ impl NetPolicy {
         NetPolicy {
             private: allow_private,
             loopback: false,
+            public: true,
         }
     }
 
@@ -208,7 +212,27 @@ impl NetPolicy {
         NetPolicy {
             private: true,
             loopback: true,
+            public: true,
         }
+    }
+
+    /// The same policy without public addresses: only the private and
+    /// loopback ranges it already allows. For a request that would put a
+    /// credential on the wire unencrypted, so that only an address that is
+    /// local, as resolved and connected, can receive it. A
+    /// name a SOCKS5 proxy resolves can't be checked, so such a client
+    /// refuses every name on that route.
+    pub const fn local_only(self) -> NetPolicy {
+        NetPolicy {
+            public: false,
+            ..self
+        }
+    }
+
+    /// Whether public addresses are allowed (false after
+    /// [`local_only`](NetPolicy::local_only)).
+    pub const fn allows_public(self) -> bool {
+        self.public
     }
 
     /// Loopback and public only, so unit tests can reach a local mock server
@@ -218,18 +242,46 @@ impl NetPolicy {
         NetPolicy {
             private: false,
             loopback: true,
+            public: true,
         }
     }
 
-    /// Whether this policy lets a connection reach `ip`.
+    /// Whether this policy lets a connection reach `ip`. A
+    /// [`local_only`](NetPolicy::local_only) policy counts as the user's own
+    /// network only IPv4 private and loopback addresses (plain or
+    /// IPv4-mapped), `::1` and IPv6 unique-local `fc00::/7`: any other
+    /// address is treated as public.
     pub fn check(self, ip: IpAddr) -> Result<(), NetError> {
-        self.check_class(classify(ip))
+        if self.public {
+            return self.check_class(classify(ip));
+        }
+        let class = match ip {
+            IpAddr::V4(v4) => classify_v4(v4),
+            IpAddr::V6(v6) => match (v6.to_ipv4_mapped(), classify_v6(v6)) {
+                (Some(v4), _) => classify_v4(v4),
+                (None, _) if v6.is_loopback() => AddrClass::Loopback,
+                (None, AddrClass::Private) if v6.segments()[0] & 0xfe00 == 0xfc00 => {
+                    AddrClass::Private
+                }
+                // An address that only carries a local one, or a range
+                // that isn't the user's own network, counts as public.
+                (None, AddrClass::Private | AddrClass::Loopback | AddrClass::Public) => {
+                    AddrClass::Public
+                }
+                (None, other) => other,
+            },
+        };
+        match class {
+            AddrClass::Private | AddrClass::Loopback => self.check_class(class),
+            AddrClass::Public => Err(NetError::Blocked(AddrClass::Public)),
+            other => self.check_class(other),
+        }
     }
 
     /// Whether this policy lets a connection reach an address of `class`.
     pub fn check_class(self, class: AddrClass) -> Result<(), NetError> {
         let ok = match class {
-            AddrClass::Public => true,
+            AddrClass::Public => self.public,
             AddrClass::Private => self.private,
             AddrClass::Loopback => self.loopback,
             AddrClass::LinkLocal | AddrClass::Metadata | AddrClass::Reserved => false,
@@ -603,6 +655,15 @@ pub fn check_interface_name(name: &str) -> Result<(), RouteError> {
     }
 }
 
+/// Under [`NetPolicy::local_only`], a SOCKS5 proxy is a hop the request
+/// takes in the clear: it must itself be a private or loopback address.
+fn local_proxy(policy: NetPolicy, route: &Socks5Route) -> Result<(), NetError> {
+    if policy.allows_public() {
+        return Ok(());
+    }
+    policy.check(route.proxy.ip())
+}
+
 /// Why [`Route::Interface`] fails off Linux.
 pub const INTERFACE_UNSUPPORTED: &str = "choosing a network interface by name works only on Linux; \
      choose the interface's address instead";
@@ -659,6 +720,11 @@ pub struct GuardedClient {
     /// Whether the loopback gate applies; only
     /// [`without_loopback_gate`](Self::without_loopback_gate) turns it off.
     gated: bool,
+    /// What [`local_only`](Self::local_only) needs to build the same client
+    /// again under a narrower policy.
+    timeout: Duration,
+    route: Route,
+    roots: Option<Arc<rustls::RootCertStore>>,
 }
 
 impl fmt::Debug for GuardedClient {
@@ -769,8 +835,8 @@ impl GuardedClient {
         // handed to reqwest whole; on it, reqwest's own (the OS verifier).
         let verification = crate::tls::verification_for(route);
         if verification == crate::tls::Verification::SelfContained {
-            let config = match roots {
-                Some(roots) => crate::tls::http_client_config_over(route, roots),
+            let config = match &roots {
+                Some(roots) => crate::tls::http_client_config_over(route, Arc::clone(roots)),
                 None => crate::tls::http_client_config(route),
             }
             .map_err(|_| RouteError::Build)?;
@@ -786,7 +852,27 @@ impl GuardedClient {
             resolver,
             pending,
             gated: true,
+            timeout,
+            route: route.clone(),
+            roots,
         })
+    }
+
+    /// The same client (route, resolver, timeout, loopback gate) under
+    /// [`NetPolicy::local_only`]: it can connect only to the private and
+    /// loopback addresses this client's policy allows, as resolved and
+    /// connected. For a request that would send a credential unencrypted.
+    pub fn local_only(&self) -> Result<GuardedClient, NetError> {
+        let mut client = GuardedClient::with_route_trusting(
+            self.policy.local_only(),
+            self.timeout,
+            Arc::clone(&self.resolver),
+            &self.route,
+            self.roots.clone(),
+        )
+        .map_err(|_| NetError::Http)?;
+        client.gated = self.gated;
+        Ok(client)
     }
 
     /// The same client without the loopback gate. Only the companions
@@ -886,6 +972,9 @@ impl GuardedClient {
     /// on a bind-address route would connect unbound, and a name a proxy
     /// resolves is checked by its form.
     fn check_route(&self, url: &Url) -> Result<(), NetError> {
+        if let Route::Socks5(socks) = &self.route {
+            local_proxy(self.policy, socks)?;
+        }
         match literal_ip(url) {
             Some(ip) => {
                 if self.family.is_some_and(|f| f != Family::of(ip)) {
@@ -896,6 +985,11 @@ impl GuardedClient {
             }
             None if self.remote_dns => {
                 let host = url.host_str().unwrap_or_default();
+                // The proxy picks the address, out of sight: a local-only
+                // policy can't be held for any name there.
+                if !self.policy.public {
+                    return Err(NetError::Blocked(AddrClass::Public));
+                }
                 if let Some(class) = local_name_class(host) {
                     self.policy.check_class(class)?;
                 }
@@ -1540,6 +1634,7 @@ async fn via_socks(
     policy: NetPolicy,
     route: &Socks5Route,
 ) -> Result<tokio::net::TcpStream, TcpRouteError> {
+    local_proxy(policy, route)?;
     use socks::Target;
     let targets: Vec<Target> = match route.dns {
         SocksDns::Local => resolve_tcp(resolver, host, port, policy)
@@ -1555,6 +1650,9 @@ async fn via_socks(
                     let name = url
                         .host_str()
                         .ok_or(NetError::InvalidUrl("it has no host"))?;
+                    if !policy.allows_public() {
+                        return Err(NetError::Blocked(AddrClass::Public).into());
+                    }
                     if let Some(class) = local_name_class(name) {
                         policy.check_class(class)?;
                     }
@@ -1912,6 +2010,150 @@ pub(crate) mod tests {
             resolve_checked(&*r, "missing.example", NetPolicy::notification(false)).await,
             Err(NetError::Resolve)
         );
+    }
+
+    #[tokio::test]
+    async fn a_local_only_policy_refuses_public_answers_and_keeps_local_ones() {
+        let r = ScriptedResolver::new(&[
+            ("far.example", &[&["93.184.215.14"]]),
+            ("near.example", &[&["192.168.1.5"]]),
+            ("home.example", &[&["127.0.0.1"]]),
+        ]);
+        let local = NetPolicy::download_client().local_only();
+        assert!(!local.allows_public());
+        // The addresses a local-only policy counts as the user's own network.
+        for (ip, ok) in [
+            ("192.168.1.5", true),
+            ("10.1.2.3", true),
+            ("172.16.0.1", true),
+            ("100.64.1.1", true),
+            ("127.0.0.1", true),
+            ("::ffff:192.168.1.5", true),
+            ("::1", true),
+            ("fd12:3456::1", true),
+            ("93.184.215.14", false),
+            ("2606:2800:220:1::1", false),
+            ("2002:c0a8:0105::1", false),
+            ("64:ff9b::c0a8:105", false),
+            ("::c0a8:105", false),
+            ("fec0::1", false),
+            ("fe80::1", false),
+            ("169.254.169.254", false),
+            ("fd00:ec2::254", false),
+        ] {
+            let got = local.check(ip.parse().unwrap()).is_ok();
+            assert_eq!(got, ok, "{ip}");
+        }
+        assert!(NetPolicy::download_client().allows_public());
+        assert_eq!(
+            resolve_checked(&*r, "far.example", local).await,
+            Err(NetError::Blocked(AddrClass::Public))
+        );
+        assert!(resolve_checked(&*r, "near.example", local).await.is_ok());
+        assert!(resolve_checked(&*r, "home.example", local).await.is_ok());
+        // What the base policy refused stays refused.
+        let notify = NetPolicy::notification(true).local_only();
+        assert_eq!(
+            resolve_checked(&*r, "home.example", notify).await,
+            Err(NetError::Blocked(AddrClass::Loopback))
+        );
+        assert_eq!(
+            local.check("169.254.169.254".parse().unwrap()),
+            Err(NetError::Blocked(AddrClass::Metadata))
+        );
+    }
+
+    #[tokio::test]
+    async fn a_local_only_client_never_connects_to_a_public_address() {
+        let r = ScriptedResolver::new(&[("far.example", &[&["93.184.215.14"]])]);
+        let client = GuardedClient::with_resolver(
+            NetPolicy::download_client().local_only(),
+            Duration::from_secs(5),
+            r.clone(),
+        )
+        .unwrap();
+        for url in ["http://far.example:8080/x", "http://93.184.215.14:8080/x"] {
+            let req = client
+                .request(Method::POST, Url::parse(url).unwrap())
+                .build()
+                .unwrap();
+            assert_eq!(
+                client.send(req).await.unwrap_err(),
+                NetError::Blocked(AddrClass::Public),
+                "{url}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_local_only_client_reaches_a_local_address() {
+        let (addr, hits) = serve(|_| axum::response::Response::new("ok".into())).await;
+        let r = ScriptedResolver::new(&[("box.example", &[&["127.0.0.1"]])]);
+        let client = GuardedClient::with_resolver(
+            NetPolicy::download_client().local_only(),
+            Duration::from_secs(10),
+            r,
+        )
+        .unwrap();
+        let url = format!("http://box.example:{}/x", addr.port());
+        let req = client
+            .request(Method::GET, Url::parse(&url).unwrap())
+            .build()
+            .unwrap();
+        assert_eq!(client.send(req).await.unwrap().status(), 200);
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn a_local_only_client_takes_no_public_proxy() {
+        let route = Route::Socks5(Socks5Route {
+            proxy: "93.184.215.14:1080".parse().unwrap(),
+            dns: SocksDns::Local,
+            auth: None,
+        });
+        let client = GuardedClient::with_route(
+            NetPolicy::download_client().local_only(),
+            Duration::from_secs(5),
+            Arc::new(SystemResolver),
+            &route,
+        )
+        .unwrap();
+        let req = client
+            .request(Method::GET, Url::parse("http://192.168.1.5:8080/").unwrap())
+            .build()
+            .unwrap();
+        assert_eq!(
+            client.send(req).await.unwrap_err(),
+            NetError::Blocked(AddrClass::Public)
+        );
+    }
+
+    #[tokio::test]
+    async fn a_local_only_client_refuses_names_a_proxy_resolves() {
+        let route = Route::Socks5(Socks5Route {
+            proxy: "127.0.0.1:9".parse().unwrap(),
+            dns: SocksDns::Proxy,
+            auth: None,
+        });
+        let client = GuardedClient::with_route(
+            NetPolicy::download_client().local_only(),
+            Duration::from_secs(5),
+            Arc::new(SystemResolver),
+            &route,
+        )
+        .unwrap();
+        // The proxy picks the address for any name.
+        for url in ["http://box.lan:8080/", "http://far.example/"] {
+            let req = client
+                .request(Method::GET, Url::parse(url).unwrap())
+                .build()
+                .unwrap();
+            assert_eq!(
+                client.send(req).await.unwrap_err(),
+                NetError::Blocked(AddrClass::Public),
+                "{url}"
+            );
+        }
     }
 
     /// A local server that counts requests and answers each with `respond`.

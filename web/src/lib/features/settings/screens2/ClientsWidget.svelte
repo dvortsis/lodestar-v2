@@ -10,7 +10,7 @@
 	import { getSection, patchBatch } from '../form/requests';
 	import type { WidgetProps } from '../form/widgets';
 	import ClientCard from './ClientCard.svelte';
-	import { blankClient, MAX_CLIENTS, move, toClients, type Client } from './clients';
+	import { blankClient, MAX_CLIENTS, move, toClients, withChange, type Client } from './clients';
 
 	let { form, key, controlProps }: WidgetProps = $props();
 
@@ -36,7 +36,17 @@
 
 	const set = (next: Client[]) => form.set(key, next);
 	const patch = (i: number, change: Partial<Client>) =>
-		set(list.map((c, j) => (j === i ? { ...c, ...change } : c)));
+		set(
+			list.map((c, j) =>
+				j === i
+					? withChange(
+							c,
+							change,
+							saved.find((x) => x.id === c.id)
+						)
+					: c
+			)
+		);
 	// The server has a client with this id: a test can use its saved password and a password can be
 	// saved for it (the server only keeps one for a saved client).
 	const isSaved = (c: Client) => saved.some((x) => x.id === c.id);

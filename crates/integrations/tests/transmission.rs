@@ -282,7 +282,7 @@ async fn refusals_carry_the_daemons_reason() {
             .add_torrent_file(&file, &AddOptions::default())
             .await
             .unwrap_err(),
-        ClientError::Rejected("unrecognized info".into())
+        ClientError::Rejected("Transmission refused the request".into())
     );
     let reqs = server.finish();
     assert_eq!(body(&reqs[1])["arguments"]["metainfo"], "Z2FyYmFnZQ==");
@@ -290,7 +290,7 @@ async fn refusals_carry_the_daemons_reason() {
     let server = ReplayServer::start(vec![f("session_conflict"), f("unknown_method")]).await;
     assert_eq!(
         client(&server).test().await.unwrap_err(),
-        ClientError::Rejected("method name not recognized".into())
+        ClientError::Rejected("Transmission refused the request".into())
     );
     server.finish();
 }
@@ -524,7 +524,9 @@ async fn a_bulk_send_that_fails_part_way_says_how_many_went_in() {
             .unwrap_err(),
         ClientError::Partial {
             sent: 1,
-            cause: Box::new(ClientError::Rejected("unrecognized info".into())),
+            cause: Box::new(ClientError::Rejected(
+                "Transmission refused the request".into()
+            )),
         }
     );
     server.finish();

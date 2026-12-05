@@ -45,7 +45,7 @@ use super::{
     AddOptions, AddOutcome, AuthFailure, BasicAuth, CLIENT_TIMEOUT, Capabilities, Category,
     ClientError, ClientInfo, ClientKind, DownloadClient, Feature, FileCount, METADATA_WAIT, Magnet,
     POLL_INTERVAL, Selection, TorrentFile, already_there, base64, category_name, check_file_count,
-    check_magnets, check_request, client_reason, partial, poll, rejected_status, skipped_files,
+    check_magnets, check_request, partial, poll, rejected_status, skipped_files,
 };
 use super::{
     Bounded, Fields, GuardedWire, Listed, Lister, Listing, MAX_LIST_BYTES, RawEntry, TorrentState,
@@ -162,7 +162,10 @@ impl Transmission {
     /// (`http://localhost:9091/`, `/transmission/rpc` is added) or the full
     /// RPC URL (any path ending in `/rpc`, for a reverse proxy).
     pub fn new(url: &str, auth: Option<BasicAuth>) -> Result<Transmission, ClientError> {
-        let http = GuardedClient::new(NetPolicy::download_client(), CLIENT_TIMEOUT)?;
+        let credentials = auth
+            .as_ref()
+            .is_some_and(|a| !a.username.is_empty() || !a.password.is_empty());
+        let http = GuardedClient::new(super::credential_policy(url, credentials), CLIENT_TIMEOUT)?;
         Transmission::with_client(url, auth, http)
     }
 
@@ -279,14 +282,12 @@ impl Transmission {
             }
             let bytes = read_limited(resp, limit).await?;
             if status != 200 {
-                return Err(rejected_status(status, &bytes));
+                return Err(rejected_status(status));
             }
             let status: Status = serde_json::from_slice(&bytes)
                 .map_err(|_| ClientError::Protocol("the answer isn't Transmission's JSON"))?;
             if status.result != "success" {
-                return Err(ClientError::Rejected(client_reason(
-                    status.result.as_bytes(),
-                )));
+                return Err(ClientError::Rejected(TRANSMISSION_REFUSED.into()));
             }
             let answer: Answer<T> = serde_json::from_slice(&bytes)
                 .map_err(|_| ClientError::Protocol("the answer's arguments"))?;
@@ -588,6 +589,10 @@ fn version_text(v: &str) -> Result<String, ClientError> {
     Ok(v.to_owned())
 }
 
+/// The reason for any `result` but `success`: Transmission's own text is
+/// never kept.
+const TRANSMISSION_REFUSED: &str = "Transmission refused the request";
+
 /// Lists torrents (`torrent-get`) over a [`Wire`], with the session-id
 /// and basic-auth handling [`Transmission`] uses. Transmission's RPC has
 /// no way to read a torrent's `.torrent` bytes (`torrentFile` is a path on
@@ -671,7 +676,7 @@ impl TransmissionLister {
                 403 => return Err(ClientError::Auth(AuthFailure::AddressRefused)),
                 421 => return Err(ClientError::Auth(AuthFailure::OriginRefused)),
                 200 => return Ok(res.body),
-                status => return Err(rejected_status(status, &res.body)),
+                status => return Err(rejected_status(status)),
             }
         }
         Err(ClientError::Auth(AuthFailure::SessionRefused))
@@ -753,9 +758,7 @@ pub(super) fn parse_list(body: &[u8]) -> Result<Listing, ClientError> {
     let answer: Envelope = serde_json::from_slice(body)
         .map_err(|_| ClientError::Protocol("the answer isn't Transmission's JSON"))?;
     if answer.result != "success" {
-        return Err(ClientError::Rejected(client_reason(
-            answer.result.as_bytes(),
-        )));
+        return Err(ClientError::Rejected(TRANSMISSION_REFUSED.into()));
     }
     answer
         .arguments

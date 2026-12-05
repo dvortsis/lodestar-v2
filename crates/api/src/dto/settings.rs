@@ -289,6 +289,12 @@ pub enum DownloadClientKind {
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct DownloadClientDraft {
+    /// Whether the password may go over plain `http` to a public address,
+    /// as the form has it. Left out: the saved client's choice when `id`
+    /// names one, and otherwise refused.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub allow_plain_http: Option<bool>,
     pub client: DownloadClientKind,
     /// The saved client the form edits. Without `password`, its saved
     /// password is used, as long as `client` and the address's server are
@@ -496,6 +502,12 @@ pub struct ClientSendResult {
     pub results: Vec<ClientSendItem>,
     /// How many went in (sent or already there).
     pub sent: usize,
+    /// `plain_http_public`: the client's password went over plain `http`
+    /// to a public address, because the client was saved before that
+    /// needed a choice. Absent otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub warning: Option<String>,
 }
 
 /// `GET /usage`: the usage data Lodestar keeps.
@@ -549,6 +561,12 @@ pub struct SettingsTestResult {
     /// The client's version, as it reports it; null unless `ok`.
     #[schema(required = true)]
     pub version: Option<String>,
+    /// `plain_http_public`: the test sent the client's password over plain
+    /// `http` to a public address, because the client was saved before
+    /// that needed a choice. Absent otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub warning: Option<String>,
 }
 
 /// `GET /settings/export` parameters.

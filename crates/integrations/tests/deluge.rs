@@ -297,7 +297,7 @@ async fn a_refused_label_adds_nothing() {
             .add_magnet(&magnet(), &opts)
             .await
             .unwrap_err(),
-        ClientError::Rejected("Invalid label, valid characters:[a-z0-9_-]".into())
+        ClientError::Rejected("Deluge refused the request".into())
     );
     server.finish();
 }
@@ -333,7 +333,7 @@ async fn a_duplicate_is_rejected_and_bulk_adds_one_at_a_time() {
 }
 
 #[tokio::test]
-async fn refusals_carry_the_daemons_reason() {
+async fn refusals_carry_a_fixed_reason_not_the_daemons_text() {
     let server = ReplayServer::start(with_login(&["add_file_invalid"])).await;
     let file = TorrentFile::new(b"garbage".to_vec(), FIXTURE_HASH).unwrap();
     assert_eq!(
@@ -341,10 +341,7 @@ async fn refusals_carry_the_daemons_reason() {
             .add_torrent_file(&file, &AddOptions::default())
             .await
             .unwrap_err(),
-        ClientError::Rejected(
-            "Unable to add torrent, decoding filedump failed: expected value (list, dict, int or string) in bencoded string [bdecode:4]"
-                .into()
-        )
+        ClientError::Rejected("Deluge refused the request".into())
     );
     let reqs = server.finish();
     assert_eq!(
