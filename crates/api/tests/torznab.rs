@@ -974,6 +974,54 @@ async fn each_mode_finds_its_kind() {
     );
 }
 
+/// A v2-only torrent's magnet names its v2 multihash, never its truncated
+/// hash as a v1 one; with no v2 hash stored no link resolves, so it drops
+/// out of the page and the rest still fill it.
+#[tokio::test]
+async fn v2_only_items_name_the_v2_hash_or_drop_out() {
+    let f = fixture(&library(), Opts::default());
+    let key = f.torznab_key();
+    let hash = f.hashes[2].clone();
+    let set = |v2: &str| {
+        f.users
+            .lock()
+            .unwrap()
+            .connection()
+            .execute(
+                &format!(
+                    "UPDATE torrents SET flags = ?1, info_hash_v2 = {v2} \
+                     WHERE info_hash = X'{hash}'"
+                ),
+                [flags::V2],
+            )
+            .unwrap();
+    };
+    let before = f.feed(&key, "t=search").await.all("item").count();
+    set(&format!("X'{}'", "cd".repeat(32)));
+    let channel = f.feed(&key, "t=search&q=great+movie").await;
+    let item = channel.child("item").unwrap();
+    let link = format!(
+        "magnet:?xt=urn:btmh:1220{}&dn=Great.Movie.2019.2160p.BluRay.x265-GRP.mkv",
+        "cd".repeat(32)
+    );
+    assert_eq!(item.child("link").unwrap().text, link);
+    assert_eq!(item.tz("magneturl"), [link.as_str()]);
+    set("NULL");
+    let page = f.feed(&key, "t=search").await;
+    let guids: Vec<&str> = page
+        .all("item")
+        .map(|i| i.child("guid").unwrap().text.as_str())
+        .collect();
+    assert_eq!(guids.len(), before - 1);
+    assert!(!guids.contains(&hash.as_str()));
+    assert!(page.all("item").all(|i| {
+        i.child("link")
+            .unwrap()
+            .text
+            .starts_with("magnet:?xt=urn:btih:")
+    }));
+}
+
 #[tokio::test]
 async fn items_carry_magnets_categories_and_attributes() {
     let f = fixture(&library(), Opts::default());

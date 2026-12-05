@@ -909,6 +909,45 @@ async fn the_feed_leaves_out_bep27_private_and_unverified_remote_rows() {
     }
 }
 
+/// A v2-only torrent's enclosure names its v2 multihash: its stored hash is
+/// the truncated v2 hash, which no client can use as a v1 hash. With no v2
+/// hash stored, no link would resolve, so the item has no enclosure.
+#[tokio::test]
+async fn the_feed_names_a_v2_only_torrent_by_its_v2_hash() {
+    let f = fixture();
+    let c = session(&f);
+    let h = &f.hashes;
+    let set = |v2: Option<&str>| {
+        let v2 = v2.map(|x| format!("X'{x}'")).unwrap_or("NULL".into());
+        f.store
+            .lock()
+            .unwrap()
+            .connection()
+            .execute(
+                &format!(
+                    "UPDATE torrents SET flags = ?1, info_hash_v2 = {v2} \
+                     WHERE id = (SELECT MIN(id) FROM torrents)"
+                ),
+                [flags::V2],
+            )
+            .unwrap();
+    };
+    set(Some(&"cd".repeat(32)));
+    let r = send(&f.app, get(&feed_uri(f.nature, None), Some(&c))).await;
+    assert_eq!(r.status, StatusCode::OK);
+    assert!(r.text.contains(&format!(
+        "<enclosure url=\"magnet:?xt=urn:btmh:1220{}&amp;dn=Planet.Earth.III.2160p.WEB\" type=\"application/x-bittorrent\" length=\"1073741824\"/>",
+        "cd".repeat(32)
+    )), "{}", r.text);
+    assert!(!r.text.contains(&format!("urn:btih:{}", h[0])));
+    set(None);
+    let r = send(&f.app, get(&feed_uri(f.nature, None), Some(&c))).await;
+    assert_eq!(guids(&r.text), [h[5].clone(), h[1].clone(), h[0].clone()]);
+    assert!(r.text.contains("Planet.Earth"));
+    assert!(!r.text.contains(&format!("urn:btih:{}", h[0])));
+    assert_eq!(r.text.matches("<enclosure").count(), 2);
+}
+
 #[tokio::test]
 async fn etags_are_strong_and_304_when_unchanged() {
     let f = fixture();

@@ -1644,7 +1644,9 @@ export default [
 	// X-vpn-bind-ui (runner §2.26): 4.8 → 5.3 KB, measured 5,299 B: the VPN interface field's strings.
 	// X-vpn-companions part 2 (runner §2.26): 5.3 → 5.6 KB, measured 5.58 KB: the same set note.
 	entry('Settings messages (on demand)', settingsMessagesLazy, '5.6 KB'),
-	entry('Settings connection messages (on demand)', settingsConnectionMaps, '4.3 KB'),
+	// X-crfix-integrations (runner grant, measured + ≤ 32 B): 4.3 → 4.51 KB, measured 4,480 B: the
+	// "(not active yet)" labels and help on notification routing and the digest (en and zh).
+	entry('Settings connection messages (on demand)', settingsConnectionMaps, '4.51 KB'),
 	entry('Settings connection screens (on demand)', settingsConnectionsLazy, '14.2 KB'),
 	// Security's password dialog, lock-out banner and navigation icon: measured + 10%.
 	entry('Settings security parts (on demand)', settingsSecurityLazy, '26 KB'),
@@ -1780,6 +1782,10 @@ export default [
 	// X-crfix-web (runner §2.26, 2026-12-05): the slow retry of a rejected /events stream
 	// (WEBCORE-03) in the shared events chunk, measured: Notifications +122 B, Insights +123 B,
 	// Language +117 B, Logging +126 B, Integrations +118 B.
+	// X-crfix-integrations (runner grant, measured + ≤ 32 B): the "(not active yet)" labels and help
+	// on notification routing, the digest and the search log (en and zh), trimmed to one help
+	// sentence per group first: Notifications 46.24 → 46.51 KB (46,487 B), Insights 46.03 → 46.24 KB
+	// (46,217 B).
 	...settingsHandBuilt.map(({ name, files }) =>
 		entry(
 			`Settings ${name} (first view)`,
@@ -1795,9 +1801,9 @@ export default [
 							: name === 'SourcesScreen'
 								? '34.39 KB'
 								: name === 'NotificationsScreen'
-									? '46.24 KB'
+									? '46.51 KB'
 									: name === 'InsightsScreen'
-										? '46.03 KB'
+										? '46.24 KB'
 										: name === 'LanguageScreen'
 											? '45.79 KB'
 											: name === 'LoggingScreen'

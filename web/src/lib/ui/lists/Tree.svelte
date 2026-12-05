@@ -1,7 +1,8 @@
 <script lang="ts">
 	// WAI-ARIA tree over a flat, pre-ordered node array, virtualised through VirtualList. Only the
 	// visible rows exist as an array (the flattened row model), so 100k nodes stay cheap.
-	// Checkboxes are tri-state on directories ("Send selected files"); sizes arrive formatted.
+	// Checkboxes are tri-state on directories; sizes arrive formatted. No send carries a file
+	// selection yet: "Send selected files" is the X-send-files slice's (X-crfix-integrations).
 	import IconCaretRight from '~icons/ph/caret-right-bold';
 	import IconFolder from '~icons/ph/folder-bold';
 	import IconFile from '~icons/ph/file-bold';

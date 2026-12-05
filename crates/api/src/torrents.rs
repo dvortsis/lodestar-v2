@@ -761,11 +761,9 @@ fn detail_of(
         last_scrape_at: swarm.last_scrape_at,
         last_seen_at: swarm.last_seen_at,
         leechers: swarm.leechers,
-        magnet: format!(
-            "magnet:?xt=urn:btih:{}&dn={}",
-            hex(&row.info_hash.0),
-            percent_encode(&row.name)
-        ),
+        // Empty for a v2-only torrent with no v2 hash stored: no link
+        // would resolve, and the UI shows no magnet for one.
+        magnet: magnet(row, usize::MAX).unwrap_or_default(),
         metadata_at: row.metadata_at,
         name: row.name.clone(),
         piece_len: row.piece_len,
@@ -1480,16 +1478,25 @@ impl DrawerInterest {
     }
 }
 
-pub(crate) fn percent_encode(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for b in s.bytes() {
-        if b.is_ascii_alphanumeric() || b"-._~".contains(&b) {
-            out.push(b as char);
-        } else {
-            out.push_str(&format!("%{b:02X}"));
-        }
-    }
-    out
+/// A pure v2 torrent: its stored hash is its truncated v2 hash, so a
+/// magnet names it by its v2 multihash alone.
+pub(crate) fn v2_only(row: &TorrentRow) -> bool {
+    row.flags & store_flags::V2 != 0 && row.flags & store_flags::HYBRID == 0
+}
+
+/// A stored torrent's magnet link, its name cut to `max_name` bytes: the
+/// one builder every magnet the API hands out goes through
+/// ([`lodestar_integrations::clients::magnet::link`]), so a v2-only
+/// torrent is named by its v2 multihash and a hybrid by both hashes.
+/// `None` for a v2-only torrent with no v2 hash stored.
+pub(crate) fn magnet(row: &TorrentRow, max_name: usize) -> Option<String> {
+    lodestar_integrations::clients::magnet::link(
+        &row.info_hash.0,
+        row.info_hash_v2.as_ref().map(|h| &h.0),
+        v2_only(row),
+        &row.name,
+        max_name,
+    )
 }
 
 #[cfg(test)]
@@ -1617,6 +1624,48 @@ pub(crate) mod tests {
                 proptest::prop_assert!(v.len() <= 2 * lodestar_release_parser::MAX_INPUT_BYTES);
             }
         }
+    }
+
+    /// A stored torrent for magnet tests: v1 hash `aa…`, the given flags,
+    /// v2 hash and name.
+    pub(crate) fn magnet_row(flags: i64, v2: Option<[u8; 32]>, name: &str) -> TorrentRow {
+        TorrentRow {
+            info_hash: InfoHash([0xaa; 20]),
+            info_hash_v2: v2.map(lodestar_metainfo::InfoHashV2),
+            name: name.into(),
+            ..row(1, None, flags)
+        }
+    }
+
+    #[test]
+    fn magnets_name_v1_hybrid_and_v2_only_torrents() {
+        let v2 = Some([0xbb; 32]);
+        // v1 only: the long-standing link, byte for byte.
+        assert_eq!(
+            magnet(&magnet_row(0, None, "A.B 2020"), usize::MAX).unwrap(),
+            format!("magnet:?xt=urn:btih:{}&dn=A.B%202020", "aa".repeat(20))
+        );
+        assert_eq!(
+            magnet(
+                &magnet_row(store_flags::V2 | store_flags::HYBRID, v2, "n"),
+                usize::MAX
+            )
+            .unwrap(),
+            format!(
+                "magnet:?xt=urn:btih:{}&xt=urn:btmh:1220{}&dn=n",
+                "aa".repeat(20),
+                "bb".repeat(32)
+            )
+        );
+        // v2-only: never the truncated hash as a v1 one (INTEG-02).
+        assert_eq!(
+            magnet(&magnet_row(store_flags::V2, v2, "n"), usize::MAX).unwrap(),
+            format!("magnet:?xt=urn:btmh:1220{}&dn=n", "bb".repeat(32))
+        );
+        assert_eq!(
+            magnet(&magnet_row(store_flags::V2, None, "n"), usize::MAX),
+            None
+        );
     }
 
     fn row(sources: u64, first: Option<u8>, flags: i64) -> TorrentRow {

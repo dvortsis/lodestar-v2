@@ -10,10 +10,11 @@
 //!   source, §18.7): `private`. A magnet with no trackers would make the
 //!   client look the hash up on the public DHT, leaking it.
 //! - **The magnet is built from the stored torrent,** never from the
-//!   request: `btih` with its v1 hash, or `btmh` for a v2-only torrent,
-//!   and its name cut to [`MAX_NAME`] bytes so the link always fits. A
-//!   hash naming a torrent already in the send (a repeat, or a v1 hash and
-//!   the same torrent's truncated v2 hash) is `same_torrent`.
+//!   request, by the shared builder (`clients::magnet::link`): `btih` with
+//!   its v1 hash (a hybrid's too), or `btmh` for a v2-only torrent, and its
+//!   name cut to [`MAX_NAME`] bytes so the link always fits. A hash naming
+//!   a torrent already in the send (a repeat, or a v1 hash and the same
+//!   torrent's truncated v2 hash) is `same_torrent`.
 //! - **Duplicates and partial sends** follow the adapters (§9): when the
 //!   client already has every torrent of the send, each is `duplicate`
 //!   (counted in `sent`: they're where you want them); when it has only
@@ -47,7 +48,6 @@ use crate::dto::error::ErrorEnvelope;
 use crate::dto::settings::{ClientSend, ClientSendItem, ClientSendOutcome, ClientSendResult};
 use crate::error::{ApiError, ApiResult, internal};
 use crate::extract::{Json as JsonBody, same_origin_json};
-use crate::torrents::percent_encode;
 
 /// The most torrents one send carries.
 pub const MAX_HASHES: usize = 100;
@@ -239,54 +239,36 @@ fn visible(
     if row.flags & flags::PRIVACY != 0 {
         return Ok(Err("private"));
     }
-    let Some(xt) = topic(row.flags, &row.info_hash.0, row.info_hash_v2.map(|h| h.0)) else {
+    // A v2-only torrent with no v2 hash stored has no link that would
+    // resolve: `invalid`, never a `btih` link made of the truncated hash.
+    let Some(magnet) = sendable_magnet(&row) else {
         return Ok(Err("invalid"));
     };
-    Ok(Ok(Sendable {
-        id,
-        xt,
-        name: row.name,
-    }))
+    Ok(Ok(Sendable { id, magnet }))
 }
 
-/// A magnet's exact topic for a stored torrent: `btih:<v1 hash>`, or
-/// `btmh:1220<v2 hash>` for a v2-only torrent (its stored hash is the
-/// truncated v2 hash, which no client can use as a v1 hash). `None` for a
-/// v2-only torrent with no v2 hash stored: no link would resolve.
-fn topic(flags: i64, v1: &[u8; 20], v2: Option<[u8; 32]>) -> Option<String> {
-    let v2_only = flags & flags::V2 != 0 && flags & flags::HYBRID == 0;
-    match (v2_only, v2) {
-        (true, Some(v2)) => Some(format!("btmh:1220{}", crate::torrents::hex(&v2))),
-        (true, None) => None,
-        (false, _) => Some(format!("btih:{}", crate::torrents::hex(v1))),
-    }
+/// A stored torrent's magnet from the shared builder, its name cut to
+/// [`MAX_NAME`] bytes, checked as a client will take it. A hybrid goes by
+/// its v1 topic alone, as it always has here: a client that refuses an
+/// unknown `xt` must not start failing sends (X-crfix-integrations).
+fn sendable_magnet(row: &lodestar_store::TorrentRow) -> Option<Magnet> {
+    let v2_only = crate::torrents::v2_only(row);
+    let v2 = row.info_hash_v2.as_ref().map(|h| &h.0).filter(|_| v2_only);
+    let link = lodestar_integrations::clients::magnet::link(
+        &row.info_hash.0,
+        v2,
+        v2_only,
+        &row.name,
+        MAX_NAME,
+    )?;
+    Magnet::parse(&link).ok()
 }
 
 /// A torrent that may be sent, as stored.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Sendable {
     id: i64,
-    /// The magnet's exact topic: `btih:<v1 hex>`, or `btmh:1220<v2 hex>`
-    /// for a v2-only torrent.
-    xt: String,
-    name: String,
-}
-
-impl Sendable {
-    /// Its magnet: the stored topic and the name, cut to [`MAX_NAME`]
-    /// bytes on a character boundary.
-    fn magnet(&self) -> Option<Magnet> {
-        let mut end = self.name.len().min(MAX_NAME);
-        while !self.name.is_char_boundary(end) {
-            end -= 1;
-        }
-        let uri = format!(
-            "magnet:?xt=urn:{}&dn={}",
-            self.xt,
-            percent_encode(&self.name[..end])
-        );
-        Magnet::parse(&uri).ok()
-    }
+    magnet: Magnet,
 }
 
 fn item(
@@ -350,11 +332,11 @@ async fn deliver(
         paused: client.paused,
         selected_files: None,
     };
-    // Each sendable torrent's magnet, or `invalid` in its place, so the
+    // Each sendable torrent's magnet, or its refusal in its place, so the
     // results stay aligned with what the client was sent.
     let checked: Vec<(String, Result<Magnet, &'static str>)> = checked
         .into_iter()
-        .map(|(h, v)| (h, v.and_then(|t| t.magnet().ok_or("invalid"))))
+        .map(|(h, v)| (h, v.map(|t| t.magnet)))
         .collect();
     let magnets: Vec<Magnet> = checked
         .iter()
@@ -531,44 +513,37 @@ mod tests {
         assert!(r[0].message.as_ref().unwrap().contains("Check the client"));
     }
 
+    use crate::torrents::tests::magnet_row as stored;
+
     #[test]
-    fn a_topic_is_v1_v2_or_none() {
-        let (v1, v2) = ([0xaa; 20], [0xbb; 32]);
+    fn magnets_name_v1_hybrid_and_v2_only_torrents_or_none() {
+        let v2 = [0xbb; 32];
+        let link =
+            |flags, v2| sendable_magnet(&stored(flags, v2, "n")).map(|m| m.as_str().to_owned());
         assert_eq!(
-            topic(0, &v1, None),
-            Some(format!("btih:{}", "aa".repeat(20)))
+            link(0, None),
+            Some(format!("magnet:?xt=urn:btih:{}&dn=n", "aa".repeat(20)))
         );
-        let hybrid = flags::V2 | flags::HYBRID;
+        // A hybrid by its v1 topic alone, as before.
         assert_eq!(
-            topic(hybrid, &v1, Some(v2)),
-            Some(format!("btih:{}", "aa".repeat(20)))
+            link(flags::V2 | flags::HYBRID, Some(v2)),
+            Some(format!("magnet:?xt=urn:btih:{}&dn=n", "aa".repeat(20)))
         );
         assert_eq!(
-            topic(flags::V2, &v1, Some(v2)),
-            Some(format!("btmh:1220{}", "bb".repeat(32)))
+            link(flags::V2, Some(v2)),
+            Some(format!("magnet:?xt=urn:btmh:1220{}&dn=n", "bb".repeat(32)))
         );
         // v2-only with no v2 hash stored: refused as `invalid`, never a
         // `btih` link made of the truncated hash.
-        assert_eq!(topic(flags::V2, &v1, None), None);
+        assert_eq!(link(flags::V2, None), None);
     }
 
     #[test]
-    fn magnets_fit_whatever_the_name_and_name_v2_only_torrents_by_btmh() {
+    fn magnets_fit_whatever_the_name() {
         // A long name of characters that encode to three bytes each, then
         // three again when percent-encoded: cut, never dropped.
-        let t = Sendable {
-            id: 1,
-            xt: format!("btih:{}", "a".repeat(40)),
-            name: "é".repeat(4096),
-        };
-        let m = t.magnet().expect("it fits");
+        let m = sendable_magnet(&stored(0, None, &"é".repeat(4096))).expect("it fits");
         assert!(m.as_str().len() <= Magnet::MAX_LEN);
-        let v2 = Sendable {
-            id: 2,
-            xt: format!("btmh:1220{}", "b".repeat(64)),
-            name: "x".into(),
-        };
-        assert!(v2.magnet().unwrap().as_str().contains("urn:btmh:1220"));
     }
 
     #[test]

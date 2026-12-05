@@ -103,6 +103,14 @@ describe('Advanced', () => {
 		);
 	});
 
+	it('says the Notify me switches aren’t active yet', async () => {
+		await open();
+		// Nothing sends update messages yet (X-notify-dispatch): the group says so, as Transport's
+		// fields do, rather than presenting the switches as working.
+		expect(screen.getByRole('group', { name: 'Notify me (not active yet)' })).toBeTruthy();
+		expect(screen.getByText(/update messages aren.t sent until a later release/)).toBeTruthy();
+	});
+
 	it('Cancel on the channel dialog sends nothing and keeps the channel', async () => {
 		await open();
 		await fireEvent.click(radio('nightly'));

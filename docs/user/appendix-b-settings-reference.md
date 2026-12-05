@@ -27,9 +27,9 @@ These are in **Settings → Updates**. Each can also be set in `config.toml` or 
 | `updates.wait_days` (`LODESTAR_UPDATES_WAIT_DAYS`) | Days to wait after a release | 3 | 3 | 0 to 14. **Install now** ignores it. | A whole number, `0` to `14` |
 | `updates.window` (`LODESTAR_UPDATES_WINDOW`) | Install window | `03:00-05:00` | Leave as it is | Local time. Automatic installs only; **Install now** ignores it. | A range like `03:00-05:00` |
 | `updates.allow_reindex` (`LODESTAR_UPDATES_ALLOW_REINDEX`) | Allow search index rebuilds | On | On | Applies to automatic installs. | `true` or `false` |
-| `updates.notify_before` (`LODESTAR_UPDATES_NOTIFY_BEFORE`) | Notify me: Before an automatic install | Off | Leave as it is | Saved now. Messages are sent once notification channels are set up. | `true` or `false` |
-| `updates.notify_after` (`LODESTAR_UPDATES_NOTIFY_AFTER`) | Notify me: After an update | On | Leave as it is | Same as above. | `true` or `false` |
-| `updates.notify_failure` (`LODESTAR_UPDATES_NOTIFY_FAILURE`) | Notify me: When an update fails or is rolled back | On | Leave as it is | Same as above. | `true` or `false` |
+| `updates.notify_before` (`LODESTAR_UPDATES_NOTIFY_BEFORE`) | Notify me (not active yet): Before an automatic install | Off | Leave as it is | Not active yet: Lodestar doesn't send update messages, even to channels you set up in **Settings → Notifications**. Changing it only changes what is saved. | `true` or `false` |
+| `updates.notify_after` (`LODESTAR_UPDATES_NOTIFY_AFTER`) | Notify me (not active yet): After an update | On | Leave as it is | Same as above. | `true` or `false` |
+| `updates.notify_failure` (`LODESTAR_UPDATES_NOTIFY_FAILURE`) | Notify me (not active yet): When an update fails or is rolled back | On | Leave as it is | Same as above. | `true` or `false` |
 
 ## Crawler settings (newer than v0.5.1)
 

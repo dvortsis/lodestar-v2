@@ -1,6 +1,8 @@
 //! Notifications (§10.10.8): one of each channel (ntfy, Discord, email,
-//! webhook) and which events go where. Stored and shown; delivery reads
-//! them, and `POST /settings/test` sends a test with the values on screen.
+//! webhook) and which events go where. Stored and shown, and `POST
+//! /settings/test` sends a test with the values on screen. Nothing reads
+//! the routes yet: delivery is the X-notify-dispatch slice's, and until it
+//! lands Settings labels them "not active yet" (X-crfix-integrations).
 //!
 //! - **Secrets:** the ntfy topic URL (the only thing keeping a public
 //!   topic private) and its token, the Discord webhook URL, the SMTP
