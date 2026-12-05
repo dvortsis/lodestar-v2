@@ -3861,6 +3861,12 @@
     "M8-SEC-7": {
       "status": "running",
       "session": "session_01MMjhn9c65qEX53n9o7xd6F"
+    },
+    "X-sec-cr-sources-r3": {
+      "status": "merged"
+    },
+    "X-crfix-search-index": {
+      "status": "launching"
     }
   },
   "heartbeat_trigger": "trig_01U8KNWyDovQ9omwvZi8cuLW",
@@ -11413,15 +11419,15 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-05T11:15Z",
+    "updated": "2026-12-05T11:32Z",
     "items": [
       {
         "slot": 1,
-        "slice": "X-sec-cr-sources-r3",
-        "role": "build",
-        "agent": "claude",
-        "doing": "#1308 FIX round",
-        "since": "2026-12-05T06:31Z",
+        "slice": "X-crfix-search-index",
+        "role": "slice",
+        "agent": "pending",
+        "doing": "launching",
+        "since": "2026-12-05T11:32Z",
         "session": "session_01MMjhnCvVgprJF1scFW2JGT"
       },
       {
