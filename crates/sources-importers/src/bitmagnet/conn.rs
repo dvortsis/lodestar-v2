@@ -213,8 +213,10 @@ pub(crate) fn session_sql(statement_timeout: Duration) -> String {
     // function it put in `public` would otherwise win overload resolution
     // (IMP-0). Every table is named `public.<table>`. row_security=off: a
     // policy would otherwise hide rows silently; with it off, such a read
-    // is an error. Seqscan and sort are discouraged so a keyset read uses
-    // its index even when the planner's statistics are stale.
+    // is an error. constraint_exclusion=partition, its default: no check
+    // constraint of a plain table is ever planned. Seqscan and sort are
+    // discouraged so a keyset read uses its index even when the planner's
+    // statistics are stale.
     format!(
         "SET default_transaction_read_only = on; \
          SET statement_timeout = {ms}; \
@@ -222,6 +224,7 @@ pub(crate) fn session_sql(statement_timeout: Duration) -> String {
          SET idle_in_transaction_session_timeout = {}; \
          SET search_path = pg_catalog; \
          SET row_security = off; \
+         SET constraint_exclusion = partition; \
          SET enable_seqscan = off; \
          SET enable_sort = off",
         ms + 60_000

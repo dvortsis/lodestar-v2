@@ -88,8 +88,8 @@ pub enum Refusal {
     BadPosition,
     /// An `info_hash` over [`MAX_KEY`] bytes: the keyset can't step past it.
     BadKey,
-    /// The connection's role is a superuser: the importer reads as a
-    /// role that can only read.
+    /// The connection's role is a superuser, or may do more than read:
+    /// the importer reads as a role that can only read.
     Superuser,
 }
 
@@ -159,8 +159,9 @@ impl fmt::Display for Refusal {
             Refusal::BadPosition => f.write_str("the resume position isn't this adapter's"),
             Refusal::BadKey => f.write_str("an info_hash is too long to page past"),
             Refusal::Superuser => f.write_str(
-                "the connection's role is a superuser: connect as the read-only role in step 6 \
-                 of the Bitmagnet restore guide (docs/operations/imports/bitmagnet-restore.md)",
+                "the connection's role is a superuser or may do more than read: connect as the \
+                 read-only role in step 6 of the Bitmagnet restore guide \
+                 (docs/operations/imports/bitmagnet-restore.md)",
             ),
         }
     }
@@ -885,11 +886,13 @@ FROM pg_catalog.pg_database d WHERE d.datname = pg_catalog.current_database()";
 /// transaction's `pid` is NULL, hence `IS DISTINCT FROM`), the tables'
 /// cumulative write counters, whether this is a standby, whether the
 /// counters are kept at all, the cluster's whole snapshot (`xmin:xmax:xip`),
-/// how many casts the source's enum has, and how many inheritance links,
-/// row-security flags, and uses of functions or operators outside
-/// `pg_catalog` by the read tables' indexes, constraints, defaults,
-/// policies and statistics there are. It runs before any statement that
-/// plans a read of those tables, and at every batch. Our reads assign no
+/// how many casts the source's enum has, and what of the source's own the
+/// read tables carry: inheritance, row security, an index with an
+/// expression or a predicate, a statistic with an expression, or an index,
+/// constraint, default, policy or statistic using a function or operator
+/// that isn't built in (an OID of 16384, `FirstNormalObjectId`, or more,
+/// whatever its schema). It runs before any statement that plans a read
+/// of those tables, and at every batch. Our reads assign no
 /// transaction id, so the snapshot moves when any writer starts or ends,
 /// including an older one committing late, where the counters can lag by
 /// seconds; `xmax` alone misses a commit that finishes out of order.
@@ -911,6 +914,10 @@ SELECT (SELECT count(*) FROM pg_catalog.pg_locks l \
        (SELECT count(*) FROM pg_catalog.pg_inherits h \
         WHERE h.inhrelid = ANY($2) OR h.inhparent = ANY($2)) \
      + (SELECT count(*) FROM pg_catalog.pg_class c WHERE c.oid = ANY($2) AND c.relrowsecurity) \
+     + (SELECT count(*) FROM pg_catalog.pg_index i \
+        WHERE i.indrelid = ANY($2) AND (i.indexprs IS NOT NULL OR i.indpred IS NOT NULL)) \
+     + (SELECT count(*) FROM pg_catalog.pg_statistic_ext x \
+        WHERE x.stxrelid = ANY($2) AND x.stxexprs IS NOT NULL) \
      + (SELECT count(*) FROM pg_catalog.pg_depend d \
         WHERE ((d.classid = 'pg_catalog.pg_class'::pg_catalog.regclass \
                 AND d.objid IN (SELECT i.indexrelid FROM pg_catalog.pg_index i \
@@ -928,15 +935,19 @@ SELECT (SELECT count(*) FROM pg_catalog.pg_locks l \
                 AND d.objid IN (SELECT x.oid FROM pg_catalog.pg_statistic_ext x \
                                 WHERE x.stxrelid = ANY($2)))) \
           AND ((d.refclassid = 'pg_catalog.pg_proc'::pg_catalog.regclass \
-                AND EXISTS (SELECT 1 FROM pg_catalog.pg_proc f WHERE f.oid = d.refobjid \
-                            AND f.pronamespace <> 'pg_catalog'::pg_catalog.regnamespace)) \
+                AND d.refobjid >= 16384) \
             OR (d.refclassid = 'pg_catalog.pg_operator'::pg_catalog.regclass \
-                AND EXISTS (SELECT 1 FROM pg_catalog.pg_operator o WHERE o.oid = d.refobjid \
-                            AND o.oprnamespace <> 'pg_catalog'::pg_catalog.regnamespace))))";
+                AND d.refobjid >= 16384)))";
 
-/// Whether the connection's role is a superuser.
+/// Whether the session's role, or the role it acts as, is a superuser,
+/// bypasses row security, or may run programs or read or write the
+/// server's files.
 const SUPERUSER_SQL: &str = "\
-SELECT r.rolsuper FROM pg_catalog.pg_roles r WHERE r.rolname = CURRENT_USER";
+SELECT coalesce(bool_or(r.rolsuper OR r.rolbypassrls \
+         OR pg_catalog.pg_has_role(r.oid, 'pg_execute_server_program', 'MEMBER') \
+         OR pg_catalog.pg_has_role(r.oid, 'pg_read_server_files', 'MEMBER') \
+         OR pg_catalog.pg_has_role(r.oid, 'pg_write_server_files', 'MEMBER')), true) \
+FROM pg_catalog.pg_roles r WHERE r.rolname IN (SESSION_USER, CURRENT_USER)";
 
 /// The keyset's ends, hashed so a long key is never transferred.
 const ENDS_SQL: &str = "\
@@ -1226,8 +1237,8 @@ fn cast_refusal() -> Refusal {
 
 fn own_code_refusal() -> Refusal {
     Refusal::UnsupportedSchema(vec![
-        "a read table with inheritance, row security, or an index, constraint, default, \
-         policy or statistic that uses the source's own functions (refused)",
+        "a read table with inheritance, row security, an index with an expression or a \
+         predicate, a statistic with an expression, or code of the source's own (refused)",
     ])
 }
 

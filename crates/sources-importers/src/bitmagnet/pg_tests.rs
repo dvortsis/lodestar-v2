@@ -1084,7 +1084,11 @@ const OWN_FUNCTIONS: &str = "\
     CREATE FUNCTION public.eq(int8, int8) RETURNS boolean IMMUTABLE LANGUAGE plpgsql AS $$ \
     BEGIN IF current_user = 'lodestar_test_reader' THEN RAISE EXCEPTION 'ran'; END IF; \
     RETURN $1 = $2; END $$; \
-    CREATE OPERATOR public.=== (LEFTARG = int8, RIGHTARG = int8, FUNCTION = public.eq)";
+    CREATE OPERATOR public.=== (LEFTARG = int8, RIGHTARG = int8, FUNCTION = public.eq); \
+    CREATE FUNCTION pg_catalog.lodestar_test_f() RETURNS boolean IMMUTABLE LANGUAGE plpgsql AS $$ \
+    BEGIN IF current_user = 'lodestar_test_reader' THEN RAISE EXCEPTION 'ran'; END IF; \
+    RETURN true; END $$; \
+    CREATE OPERATOR pg_catalog.#=# (LEFTARG = int8, RIGHTARG = int8, FUNCTION = public.eq)";
 
 /// A read table using code of the source's own, or inheriting, or under
 /// row security, is refused before any statement plans a read of it, and
@@ -1098,6 +1102,22 @@ async fn a_read_table_using_the_sources_own_code_is_refused() {
         (
             "partial",
             "CREATE INDEX ON torrents (size) WHERE public.f(1)",
+        ),
+        (
+            "catalog",
+            "CREATE INDEX ON torrents (size) WHERE pg_catalog.lodestar_test_f()",
+        ),
+        (
+            "catalogop",
+            "ALTER TABLE torrent_files ADD CHECK (size #=# 1)",
+        ),
+        (
+            "plainpartial",
+            "CREATE INDEX ON torrents (size) WHERE size > 0",
+        ),
+        (
+            "plainstatistic",
+            "CREATE STATISTICS s ON (size + 1), size FROM torrents",
         ),
         ("expression", "CREATE INDEX ON torrents ((public.f(size)))"),
         (
@@ -1132,6 +1152,26 @@ async fn a_read_table_using_the_sources_own_code_is_refused() {
         );
         fx.drop_db().await;
     }
+
+    // A check constraint, even one whose dependency records are gone, is
+    // never planned on a plain table: it reads, and its function never ran.
+    let fx = Fixture::new(&base, "nodeps", Some(Layout::V0_10)).await;
+    many(&fx.db, 3).await;
+    fx.db.batch_execute(OWN_FUNCTIONS).await.unwrap();
+    fx.db
+        .batch_execute(&format!(
+            "ALTER DATABASE {} SET constraint_exclusion = on; \
+             ALTER TABLE torrents ADD CONSTRAINT own CHECK (public.f(1)); \
+             DELETE FROM pg_depend WHERE classid = 'pg_constraint'::regclass \
+               AND objid = (SELECT oid FROM pg_constraint WHERE conname = 'own')",
+            fx.name
+        ))
+        .await
+        .unwrap();
+    let mut src = fx.open().await;
+    assert_eq!(torrents(&all(&mut src).await).len(), 3);
+    drop(src);
+    fx.drop_db().await;
 
     // Added after the open, by a transaction older than the open's
     // snapshot: the next batch refuses it before it plans a read.
@@ -1168,6 +1208,30 @@ async fn a_superuser_connection_is_refused() {
         .get_user()
         .unwrap_or("postgres")
         .into();
+    assert_eq!(Source::open(&s).await.unwrap_err(), Refusal::Superuser);
+    // Logged in as the superuser but acting as the reader: still refused.
+    fx.db
+        .batch_execute(&format!(
+            "ALTER ROLE {} IN DATABASE {} SET role = {READER}",
+            s.user, fx.name
+        ))
+        .await
+        .unwrap();
+    assert_eq!(Source::open(&s).await.unwrap_err(), Refusal::Superuser);
+    // A role that may read the server's files is refused too.
+    let files = "lodestar_test_files";
+    fx.db
+        .batch_execute(&format!(
+            "DO $$ BEGIN \
+               IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '{files}') THEN \
+                 CREATE ROLE {files} LOGIN NOSUPERUSER; \
+               END IF; \
+             END $$; \
+             GRANT pg_read_server_files TO {files}"
+        ))
+        .await
+        .unwrap();
+    s.user = files.into();
     assert_eq!(Source::open(&s).await.unwrap_err(), Refusal::Superuser);
     assert_eq!(Refusal::Superuser.label(), "superuser_role");
     assert_eq!(Refusal::Superuser.job_reason(), None);
