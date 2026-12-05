@@ -197,11 +197,14 @@ fn refusal_message(code: &str) -> &'static str {
         "managed_client_in_use" => {
             "The download client Lodestar manages is already set up in Integrations. Remove it there first, then install again."
         }
+        "managed_source_in_use" => {
+            "The Prowlarr source uses your own Prowlarr, so Lodestar won't install, update or hand over its own. Keep using yours."
+        }
         "already_added" => {
             "You added this companion yourself. Forget it on its screen first, then install it here."
         }
         "sink_refused" => {
-            "Lodestar couldn't update its download client in Integrations. Check Integrations, then try again."
+            "Lodestar couldn't update its settings for this companion in Integrations or Sources. Check them, then try again."
         }
         "cant_follow_route" => {
             "This companion can't follow that route, so it would never start on it. Choose another route."
@@ -760,6 +763,7 @@ mod tests {
         let general = refusal_message("no_such_code");
         for code in [
             "managed_client_in_use",
+            "managed_source_in_use",
             "already_added",
             "sink_refused",
             "timed_out",
@@ -767,6 +771,7 @@ mod tests {
             assert_ne!(refusal_message(code), general, "{code}");
         }
         assert!(refusal_message("managed_client_in_use").contains("Integrations"));
+        assert!(refusal_message("managed_source_in_use").contains("your own Prowlarr"));
     }
 
     #[test]

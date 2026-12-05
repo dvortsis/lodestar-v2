@@ -282,7 +282,12 @@ It never scans a range or a subnet. A probe never sends a password.
 | **Prowlarr** | Its proxy: on to follow a SOCKS5 VPN route, off for a direct route. Nothing else. |
 | **gluetun** | Nothing. Lodestar only checks that it answers. |
 
-Lodestar also makes the qBittorrent it installed your managed download client, in **Settings → Integrations**.
+Lodestar also makes the qBittorrent it installed your managed download client, in **Settings → Integrations**. It hands the Prowlarr it installed to the Prowlarr source **(newer than v0.5.1)**. The source's address and API key, under **Settings → Sources → Prowlarr**, become the companion's.
+
+- The source doesn't turn on by itself, and this version can't turn it on yet **(planned)**. It's an account source, and its consent step isn't in the app yet.
+- Lodestar never replaces your own Prowlarr. If the source is set to your own Prowlarr, Lodestar's Prowlarr can't be installed, updated or restarted into it. The app says **The Prowlarr source uses your own Prowlarr**. Keep using your own Prowlarr.
+- Removing Lodestar's Prowlarr takes its API key out of the source, which turns the source off. Your own address and key are never taken out. To use the source again, enter your own Prowlarr's address and key once the source can be turned on **(planned)**.
+- The terminal `remove` command can't change sources, so it refuses to remove a Prowlarr the source still uses. Remove it in the app instead, with Lodestar running.
 
 For a companion you run yourself, the app today records its address and checks its health. Configuring it for you (replacing its password, setting its categories and making it your download client) is not in the app yet **(planned)**. Set those in the companion, and add it as a download client by hand in **Settings → Integrations**.
 
@@ -404,6 +409,7 @@ A source that needs a companion that isn't there shows **Needs qBittorrent** wit
 | **Lodestar is running in a container, so it can't install this program itself.** | Run the companion as its own container (section 8.3 or 8.4). |
 | **This program isn't available for this computer.** | There's no build for your system. Install it yourself and use section 8.7. |
 | **Something else is changing this companion. Try again in a minute.** | An install or restart is running. Wait for it to finish. |
+| **The Prowlarr source uses your own Prowlarr.** | Keep using your own Prowlarr. Lodestar never replaces it with its own. |
 | **Enter a downloads folder.** | qBittorrent needs one the first time Lodestar installs it. Type the full path of an existing folder, such as `/srv/downloads`. |
 | **Enter a full path like /srv/downloads, …** | Use only letters, digits, spaces, `-`, `_` and `.`. A system folder such as `/etc`, or a home folder itself such as `/home/alex`, can't be used; a folder inside it, such as `/home/alex/Downloads`, can. |
 | **Lodestar can't write to that folder.** | Give Lodestar write access to the folder. With the Linux service, see the note in section 8.5. |
@@ -411,7 +417,7 @@ A source that needs a companion that isn't there shows **Needs qBittorrent** wit
 | **That folder is inside Lodestar's data folder or contains it.** | Choose a folder that has nothing to do with Lodestar's data folder, such as `/srv/downloads`. Downloads there could fill the disk Lodestar's database is on. |
 | **That folder is inside qBittorrent's own folder, which removing it deletes.** | Choose a folder outside `companions/qbittorrent`, so removing qBittorrent can't delete your downloads. |
 | **What you confirmed no longer matches what's on offer.** | Nothing was changed. Open the install dialog again to see the new details. |
-| **The download client refused that.** | Check qBittorrent's settings and try again. |
+| **Lodestar couldn't save this companion's settings in Integrations or Sources.** | Check **Settings → Integrations** (qBittorrent) or **Settings → Sources → Prowlarr** (Prowlarr), then try again. |
 
 > [!TIP]
 > If a companion keeps stopping, select **Logs** on its row. If you share the output, check it first: the log shows only what the companion printed, with passwords removed.
