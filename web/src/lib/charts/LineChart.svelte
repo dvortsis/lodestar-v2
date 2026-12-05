@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { onMount } from 'svelte';
+	import { onMount, untrack } from 'svelte';
 	import type uPlot from 'uplot';
 	import {
 		formatCompact,
@@ -100,7 +100,7 @@
 	// reduced motion needs no special case.
 	$effect(() => {
 		void [shape, fmt];
-		create?.();
+		untrack(() => create?.());
 	});
 	$effect(() => {
 		const data = buildData(times, series);
