@@ -41,7 +41,7 @@ To install from the template:
 Then check the user in [section 2.3](#23-check-the-user-the-container-runs-as) and finish with [section 2.5](#25-create-the-admin-password).
 
 > [!WARNING]
-> Don't choose the **Lodestar-gluetun** template unless a gluetun [VPN](glossary.md#vpn) container already runs. It has no network of its own. [Chapter 3](03-keep-lodestar-safe.md#33-decide-about-the-dht-port-and-a-vpn) explains it.
+> Don't choose the **Lodestar-gluetun** template unless a gluetun [VPN](glossary.md#vpn) container already runs. It has no network of its own. [Chapter 3](03-keep-lodestar-safe.md#33-use-a-vpn-optional) explains it.
 
 ## 2.2 Settings in the Unraid template
 <!-- index: template fields; appdata; Intensity -->
@@ -62,7 +62,7 @@ The port your browser uses to open Lodestar. The template maps host port `8090` 
 
 The port Lodestar uses to talk to the [DHT](glossary.md#dht). It is [UDP](glossary.md#udp), not TCP.
 
-**Recommended:** `6881` on the Unraid side. The template says to forward this port on your router for the best reach. This guide recommends against forwarding by default, because it shows your IP address to DHT peers. Forwarding is optional ([section 3.3](03-keep-lodestar-safe.md#33-decide-about-the-dht-port-and-a-vpn)).
+**Recommended:** `6881` on the Unraid side. The template says to forward this port on your router for the best reach. This guide recommends against forwarding by default, because it shows your IP address to DHT peers. Forwarding is optional ([section 3.3](03-keep-lodestar-safe.md#33-use-a-vpn-optional)).
 
 **Safe to change later:** Yes.
 
@@ -195,7 +195,7 @@ Docker Compose runs Lodestar from one file, `docker-compose.yml`. The file maps 
 | Bind mount | You want the data in a folder you pick, such as `./data`. |
 
 > [!IMPORTANT]
-> **Using a VPN? Do [section 3.3](03-keep-lodestar-safe.md#33-decide-about-the-dht-port-and-a-vpn) first.** Lodestar starts crawling as soon as the container starts, and the steps below give it your normal network. To keep your home IP away from DHT peers, use the [gluetun Compose file](03-keep-lodestar-safe.md#run-lodestar-through-gluetun-with-docker-compose) in place of these steps.
+> **Using a VPN? Do [section 3.3](03-keep-lodestar-safe.md#33-use-a-vpn-optional) first.** Lodestar starts crawling as soon as the container starts, and the steps below give it your normal network. To keep your home IP away from DHT peers, use the [gluetun Compose file](03-keep-lodestar-safe.md#run-lodestar-through-gluetun-with-docker-compose) in place of these steps.
 
 To install with the named volume:
 

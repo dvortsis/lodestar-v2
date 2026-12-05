@@ -31,6 +31,14 @@ These are in **Settings → Updates**. Each can also be set in `config.toml` or 
 | `updates.notify_after` (`LODESTAR_UPDATES_NOTIFY_AFTER`) | Notify me: After an update | On | Leave as it is | Same as above. | `true` or `false` |
 | `updates.notify_failure` (`LODESTAR_UPDATES_NOTIFY_FAILURE`) | Notify me: When an update fails or is rolled back | On | Leave as it is | Same as above. | `true` or `false` |
 
+## Crawler settings (newer than v0.5.1)
+
+This is in **Settings → Crawler**, under **VPN**. v0.5.1 doesn't have it.
+
+| Setting (key) | Label | Default | Recommended | Notes |
+|---|---|---|---|---|
+| `crawler.interface` (`dht.interface` in `config.toml`) | VPN interface | Empty: any connection | Empty, unless you use a system-wide VPN, or want an extra check inside gluetun ([section 3.3](03-keep-lodestar-safe.md#33-use-a-vpn-optional)) | Limits crawling to one network interface, such as `wg0`, `tun0` or a Windows adapter's name. If it goes down, crawling stops (**VPN down**) and resumes when it's back. Applies after restart. No container variable. Linux 5.7 or later, or Windows. A remote worker with it refuses to start. |
+
 ## Release scope
 
 This reference covers v0.5.1. The Sources screen, pack-version controls and safe-restart switch described in development notes are not available in this release.
@@ -50,7 +58,7 @@ Transparent huge pages are a Linux feature that hands out memory in 2 MB pieces.
 A custom container variable with key `LODESTAR_THP` and value `allow` turns them back on; removing the variable turns them off again. A change takes effect when the container restarts.
 **Recommended:** leave it unset unless you are asked to set it while tracking down a problem.
 
-Blocklist downloads ignore the `HTTPS_PROXY` variable, a setting that sends web requests through a proxy server. They use the container's own route, so a VPN that covers the whole container still applies. **Recommended:** to send them through a VPN, use the gluetun template ([section 3.3](03-keep-lodestar-safe.md#33-decide-about-the-dht-port-and-a-vpn)), not a proxy variable.
+Blocklist downloads ignore the `HTTPS_PROXY` variable, a setting that sends web requests through a proxy server. They use the container's own route, so a VPN that covers the whole container still applies. **Recommended:** to send them through a VPN, use the gluetun template ([section 3.3](03-keep-lodestar-safe.md#33-use-a-vpn-optional)), not a proxy variable.
 
 <!-- nav:start -->
 ---

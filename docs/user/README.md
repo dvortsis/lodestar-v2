@@ -27,7 +27,7 @@ Read chapters 1 to 3 in order the first time. Come back to a chapter by task. An
 | Install Lodestar with Docker Compose | [Chapter 2](02-install-lodestar-on-unraid-and-docker.md#24-install-with-docker-compose) |
 | Create the admin password | [Chapter 2](02-install-lodestar-on-unraid-and-docker.md#25-create-the-admin-password) |
 | Reach Lodestar from outside my home | [Chapter 3](03-keep-lodestar-safe.md#31-keep-the-web-ui-off-the-internet) |
-| Run Lodestar through a VPN | [Chapter 3](03-keep-lodestar-safe.md#33-decide-about-the-dht-port-and-a-vpn) |
+| Run Lodestar through a VPN | [Chapter 3](03-keep-lodestar-safe.md#33-use-a-vpn-optional) |
 | Back up and restore Lodestar | [Chapter 3](03-keep-lodestar-safe.md#37-back-up-and-restore) |
 | Install on Windows or Linux | [Chapter 4](04-install-on-windows-and-linux.md) |
 | Search, browse and check crawler health | [Chapter 5](05-use-lodestar.md) |
@@ -57,7 +57,7 @@ Read chapters 1 to 3 in order the first time. Come back to a chapter by task. An
 - [Chapter 3: Keep Lodestar safe](03-keep-lodestar-safe.md)
   - [3.1 Keep the web UI off the internet](03-keep-lodestar-safe.md#31-keep-the-web-ui-off-the-internet)
   - [3.2 Protect the setup token and the password](03-keep-lodestar-safe.md#32-protect-the-setup-token-and-the-password)
-  - [3.3 Decide about the DHT port and a VPN](03-keep-lodestar-safe.md#33-decide-about-the-dht-port-and-a-vpn)
+  - [3.3 Use a VPN (optional)](03-keep-lodestar-safe.md#33-use-a-vpn-optional)
   - [3.4 Keep logs private](03-keep-lodestar-safe.md#34-keep-logs-private)
   - [3.5 Choose how updates work](03-keep-lodestar-safe.md#35-choose-how-updates-work)
   - [3.6 Know what protects the content filters and API keys](03-keep-lodestar-safe.md#36-know-what-protects-the-content-filters-and-api-keys)

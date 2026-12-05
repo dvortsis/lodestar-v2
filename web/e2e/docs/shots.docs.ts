@@ -6,13 +6,18 @@ import { readFileSync } from 'node:fs';
 import type { Page } from '@playwright/test';
 import type { components } from '../../src/lib/api/schema';
 import { discoverResponse, showAdultSettings } from '../../src/lib/features/discover/testing';
-import { crawlerFixture, overviewFixture } from '../../src/lib/features/insights/overview/fixtures';
+import {
+	NOW as OVERVIEW_NOW,
+	crawlerFixture,
+	overviewFixture
+} from '../../src/lib/features/insights/overview/fixtures';
 import { dht, nyaa, prowlarr } from '../../src/lib/features/sources/fixtures';
 import {
 	SettingsBackend,
 	type MockLike
 } from '../../src/lib/features/settings/form/testing/e2e-backend';
 import { body, expect, hits, server } from '../search-results.fixtures';
+import { crawlerEvent, engage, liveEvents } from '../support/events-server';
 import { NOTICE_VERSION } from '../support/notice';
 import { test } from '../support/test';
 import { capture, freeze } from './capture';
@@ -239,5 +244,81 @@ test.describe('setup', () => {
 		await expect(page.getByLabel(/setup token/i).first()).toBeFocused();
 		await ready(page);
 		await capture(page, 'setup-screen', page.getByLabel(/setup token/i).first());
+	});
+});
+
+// Section 3.3, route B (D-vpn-guide): the VPN interface field with a name typed in, so its note
+// about sources and companions shows; and VPN down in the status pill and on Insights.
+test.describe('vpn', () => {
+	test.beforeEach(({ page }) => freeze(page));
+
+	test('settings-vpn-interface', async ({ page, go, mock }) => {
+		// The settings index as the server builds it (its golden), with the crawler's values.
+		const raw = readFileSync(
+			new URL('../../../crates/lodestar/src/settings/golden/settings_index.txt', import.meta.url),
+			'utf8'
+		);
+		const value = (v: unknown) => ({
+			value: v,
+			source: 'default' as const,
+			read_only: false,
+			restart_required: false,
+			env: null
+		});
+		mock.on('listSettings', JSON.parse(raw.slice(raw.indexOf('\n') + 1)));
+		mock.on('getSettings', (request) => {
+			const section = new URL(request.url()).pathname.split('/').at(-1)!;
+			const fields =
+				section === 'crawler'
+					? {
+							intensity: value('balanced'),
+							encryption: value('prefer'),
+							max_sockets: value(100),
+							timeout_secs: value(12),
+							max_metadata_mib: value(4),
+							paused: value(false),
+							interface: value('')
+						}
+					: {};
+			return { status: 200, body: { section, revision: 3, fields, restart_required: [] } };
+		});
+		mock.on('previewSettings', { sections: {} });
+		await go('/settings/crawler');
+		await expect(page.getByRole('heading', { name: 'VPN', exact: true })).toBeVisible();
+		const input = page.getByRole('textbox', { name: 'VPN interface', exact: true });
+		await input.fill('wg0');
+		await expect(page.getByText(/each has its own network setting in Sources/)).toBeVisible();
+		// The save bar sits at the foot of the window: keep the field above it.
+		const region = page.getByRole('region', { name: 'VPN', exact: true });
+		await region.evaluate((el) => el.scrollIntoView({ block: 'center' }));
+		await ready(page);
+		await capture(page, 'settings-vpn-interface', region, { fullPage: false });
+	});
+
+	test('insights-vpn-down', async ({ page, go, mock }) => {
+		const overview = overviewFixture();
+		mock.on('getInsightsOverview', {
+			...overview,
+			kpi: { ...overview.kpi, health: { state: 'paused' as const, reason: 'paused' } }
+		});
+		mock.on(
+			'getCrawler',
+			crawlerFixture({
+				state: 'vpn_down',
+				interface: { interface: 'wg0', state: 'down', reason: 'down' }
+			})
+		);
+		// The overview fixture's own time, so its times read as a minute ago, not months ahead.
+		await page.clock.pauseAt(new Date((OVERVIEW_NOW + 60) * 1000));
+		await liveEvents(page, crawlerEvent({ paused: true, vpn_down: 'down' }));
+		await go('/insights');
+		await engage(page);
+		// The clock is paused for stable captions: let the top bar's own timers run so it mounts.
+		await page.clock.runFor(31_000);
+		const line = page.getByTestId('insights-vpn-down');
+		await expect(line).toContainText('VPN down: wg0 is down.');
+		await expect(page.getByTestId('status-pill-text')).toHaveText('VPN down', { timeout: 15_000 });
+		await ready(page);
+		await capture(page, 'insights-vpn-down', line, { fullPage: false });
 	});
 });
