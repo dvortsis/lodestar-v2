@@ -243,10 +243,9 @@ pub(crate) fn status_field(body: &[u8]) -> Option<String> {
 
 /// A resolver for the fixed container targets: a container name must
 /// resolve to Docker's network (a private address) or loopback, never to a
-/// public address a DNS search domain might hand back, nor to an address
-/// that only carries a local one. "Local" is the guard's local-only
-/// policy's ([`NetPolicy::local_only`]), which the fixed client also
-/// enforces at connect time.
+/// public address a DNS search domain might hand back: only to addresses
+/// the guard's local-only policy allows ([`NetPolicy::local_only`]), which
+/// the fixed client also enforces at connect time.
 struct LocalOnly(Arc<dyn Resolve>);
 
 impl Resolve for LocalOnly {
@@ -694,36 +693,71 @@ mod tests {
         assert!(!in_the_clear(&https, &new().post(b"x".to_vec())));
     }
 
-    /// A container name resolves only to what the local-only policy
-    /// counts as the user's own network.
-    #[tokio::test]
-    async fn container_names_resolve_only_to_local_only_addresses() {
-        struct One(IpAddr);
-        impl Resolve for One {
-            fn resolve<'a>(&'a self, _: &'a str) -> NetFuture<'a, io::Result<Vec<IpAddr>>> {
-                let ip = self.0;
-                Box::pin(async move { Ok(vec![ip]) })
-            }
+    /// A resolver that answers every name with one address.
+    struct One(IpAddr);
+    impl Resolve for One {
+        fn resolve<'a>(&'a self, _: &'a str) -> NetFuture<'a, io::Result<Vec<IpAddr>>> {
+            let ip = self.0;
+            Box::pin(async move { Ok(vec![ip]) })
         }
-        for (ip, ok) in [
-            ("127.0.0.1", true),
-            ("172.17.0.2", true),
-            ("10.0.0.2", true),
-            ("192.168.1.2", true),
-            ("100.64.0.2", true),
-            ("::ffff:172.17.0.2", true),
-            ("::1", true),
-            ("fd00::2", true),
-            ("8.8.8.8", false),
-            ("2002:ac11:2::1", false),
-            ("64:ff9b::ac11:2", false),
-            ("::ac11:2", false),
-            ("fec0::2", false),
-            ("fe80::2", false),
-            ("169.254.169.254", false),
-        ] {
-            let r = LocalOnly(Arc::new(One(ip.parse().unwrap())));
-            assert_eq!(r.resolve("qbittorrent").await.is_ok(), ok, "{ip}");
+    }
+
+    /// Whether a container name that resolves to `ip` is accepted.
+    fn accepted(ip: IpAddr) -> bool {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        rt.block_on(LocalOnly(Arc::new(One(ip))).resolve("qbittorrent"))
+            .is_ok()
+    }
+
+    #[test]
+    fn container_names_resolve_to_loopback_and_private_addresses() {
+        for ip in ["127.0.0.1", "172.17.0.2", "10.0.0.2", "::1"] {
+            assert!(accepted(ip.parse().unwrap()), "{ip}");
+        }
+        assert!(!accepted("8.8.8.8".parse().unwrap()));
+    }
+
+    /// The top 32 bits of IPv6 ranges from the IANA special-purpose and
+    /// well-known lists, and common unicast ones.
+    const SPECIAL_V6: [u32; 12] = [
+        0x0000_0000,
+        0x0000_ffff,
+        0x0064_ff9b,
+        0x0100_0000,
+        0x2001_0000,
+        0x2001_0db8,
+        0x2002_0a00,
+        0x2606_2800,
+        0xfc00_0000,
+        0xfd12_3456,
+        0xfe80_0000,
+        0xfec0_0000,
+    ];
+
+    proptest::proptest! {
+        /// A container name resolves only to what the local-only policy
+        /// allows, whatever the address.
+        #[test]
+        fn container_names_resolve_only_as_the_local_only_policy_allows(
+            v4 in proptest::prelude::any::<[u8; 4]>(),
+            v6 in proptest::prelude::any::<u128>(),
+            prefix in proptest::sample::select(SPECIAL_V6.to_vec()),
+            form in 0usize..4,
+        ) {
+            let ip = match form {
+                0 => IpAddr::from(v4),
+                1 => IpAddr::from(std::net::Ipv4Addr::from(v4).to_ipv6_mapped()),
+                2 => IpAddr::from(std::net::Ipv6Addr::from(v6)),
+                // The top 32 bits from a special-purpose or well-known
+                // range, the rest random.
+                _ => IpAddr::from(std::net::Ipv6Addr::from(
+                    (u128::from(prefix) << 96) | (v6 & ((1u128 << 96) - 1)),
+                )),
+            };
+            let policy = NetPolicy::download_client().local_only();
+            proptest::prop_assert_eq!(accepted(ip), policy.check(ip).is_ok(), "{}", ip);
         }
     }
 

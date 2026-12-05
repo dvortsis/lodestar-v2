@@ -709,9 +709,12 @@ async fn run_installed(
     extra: &[(&str, OsString)],
 ) -> (Supervisor, Sandbox, Result<egress::Gated, GateError>) {
     let sb = sandbox();
+    // The tests read the companion's lines back whole, paths and URLs
+    // included.
     let mut sup = Supervisor::new(data.to_owned(), sb.hook(), Timings::default())
         .await
-        .unwrap_or_else(|e| panic!("{e}"));
+        .unwrap_or_else(|e| panic!("{e}"))
+        .with_shows(Arc::new(|| true));
     let pre = Prelaunch {
         route: route.clone(),
         proxy,

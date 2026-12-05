@@ -269,7 +269,9 @@ async fn the_companion_gets_a_minimal_env_its_folder_and_no_stdin() {
     let data = data_dir();
     let mut sup = Supervisor::new(data.path().to_owned(), Arc::new(NoHook), fast())
         .await
-        .unwrap_or_else(|e| panic!("{e}"));
+        .unwrap_or_else(|e| panic!("{e}"))
+        // Its folder is read back whole.
+        .with_shows(Arc::new(|| true));
     sup.add(companion(
         data.path(),
         "prowlarr",

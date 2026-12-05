@@ -318,11 +318,22 @@ pub struct Supervisor {
     hook: Arc<dyn AfterSpawn>,
     timings: Timings,
     running: Vec<Supervised>,
+    /// Whether its rings show the data kinds; `None` is the live log's
+    /// switches ([`kinds::live_shows_all`]).
+    shows: Option<logs::Shows>,
     /// What the orphan cleanup did at start.
     pub orphans: pidfile::Cleanup,
 }
 
 impl Supervisor {
+    /// With rings that ask `shows` whether the data kinds show, rather
+    /// than the live log's switches: tests that read a line back whole.
+    #[cfg(any(test, feature = "testing"))]
+    pub fn with_shows(mut self, shows: logs::Shows) -> Supervisor {
+        self.shows = Some(shows);
+        self
+    }
+
     /// Kills orphans recorded by an earlier run (pidfile), before anything
     /// starts. One supervisor per data folder: a second one would kill the
     /// first one's companions as orphans.
@@ -342,6 +353,7 @@ impl Supervisor {
             hook,
             timings,
             running: Vec::new(),
+            shows: None,
             orphans,
         })
     }
@@ -381,7 +393,10 @@ impl Supervisor {
             pid: None,
         });
         let (control, control_rx) = mpsc::unbounded_channel();
-        let logs = LogRing::default();
+        let logs = match &self.shows {
+            Some(shows) => LogRing::with_shows(logs::RING_BYTES, shows.clone()),
+            None => LogRing::default(),
+        };
         let task = tokio::spawn(supervise(
             c,
             self.hook.clone(),
@@ -903,15 +918,27 @@ async fn read_into(
     ring: LogRing,
     redactor: Arc<logs::Redactor>,
 ) {
+    // Redacting and scrubbing are CPU work: each read's goes to the
+    // blocking pool, never a runtime worker.
     let mut lines = logs::Lines::new(ring, redactor);
     let mut buf = vec![0u8; 8 * 1024];
     loop {
         match stream.read(&mut buf).await {
             Ok(0) | Err(_) => break,
-            Ok(n) => lines.feed(&buf[..n]),
+            Ok(n) => {
+                let read = buf[..n].to_vec();
+                let fed = tokio::task::spawn_blocking(move || {
+                    lines.feed(&read);
+                    lines
+                });
+                match fed.await {
+                    Ok(l) => lines = l,
+                    Err(_) => return,
+                }
+            }
         }
     }
-    lines.finish();
+    let _ = tokio::task::spawn_blocking(move || lines.finish()).await;
 }
 
 #[cfg(test)]

@@ -3027,10 +3027,9 @@ mod tests {
         assert_eq!(attempts, 1);
     }
 
-    /// FlareSolverr's own default level logs each request it's sent, so
-    /// the compose and Unraid templates set `warning`. It has no native
-    /// profile: one added later must set the same level in its launch, and
-    /// this test changes with it.
+    /// The compose and Unraid templates run FlareSolverr at `warning`. It
+    /// has no native profile: one added later must set the same level in
+    /// its launch, and this test changes with it.
     #[test]
     fn flaresolverr_has_no_native_profile_yet() {
         let id = CompanionId::parse("flaresolverr").unwrap();
