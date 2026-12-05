@@ -984,20 +984,23 @@ fn scrub_text_slow_with(text: &str, hide: fn(&str) -> String) -> String {
     // Each level of the strict reading is merged in on its own: a wider one
     // may read past what a narrower one hid, so neither stands in for the
     // other.
-    for level in [1, 2, 3, 4] {
+    for level in [1, 2, 3, 4, 5] {
         if wide::needs_strict(text, level) {
             let strict = wide::strictly(level, || scrub_text_slow_once(text, hide));
             out = only_more(&out, &strict);
         }
     }
-    // At level 4, once more with each OSC blanked out, so a URL inside one
-    // isn't read as running on past it. The OSCs' own words are kept.
-    if let Some((blanked, taken)) = wide::needs_strict(text, 4)
-        .then(|| wide::strictly(4, || wide::osc_blanked(text)))
-        .flatten()
-    {
-        let strict = wide::strictly(4, || scrub_text_slow_once(&blanked, hide));
-        out = only_more(&out, &format!("{strict} {taken}"));
+    // At levels 4 and 5, once more with each OSC blanked out, so a URL
+    // inside one isn't read as running on past it. The OSCs' own words are
+    // kept.
+    for level in [4, 5] {
+        if let Some((blanked, taken)) = wide::needs_strict(text, level)
+            .then(|| wide::strictly(level, || wide::osc_blanked(text)))
+            .flatten()
+        {
+            let strict = wide::strictly(level, || scrub_text_slow_once(&blanked, hide));
+            out = only_more(&out, &format!("{strict} {taken}"));
+        }
     }
     out
 }
@@ -1212,8 +1215,14 @@ fn plain_line(text: &str) -> bool {
     {
         return false;
     }
-    // The 8-bit CSI opens a control sequence the readings take out.
-    if text.contains('\u{9b}') {
+    // The 8-bit CSI opens a control sequence the readings take out. Arrows
+    // and dashes that aren't ASCII read as `->` at the fourth level.
+    if text.contains('\u{9b}')
+        || (!text.is_ascii()
+            && text
+                .chars()
+                .any(|c| wide::arrow_like(c) || (wide::dash_like(c) && c != '-')))
+    {
         return false;
     }
     let b = text.as_bytes();
@@ -1235,8 +1244,12 @@ fn plain_line(text: &str) -> bool {
         b'&' | b'\\' => wide::reads_an_escape(b, k),
         b'b' | b'B' => keyword(k, b"bearer"),
         b'l' | b'L' => keyword(k, b"lsk_") || keyword(k, b"lsf_"),
-        // `->`, a separator at the fourth level.
-        b'-' => b.get(k + 1) == Some(&b'>'),
+        // An arrow (dashes, any space, `>`), a separator at the fourth level.
+        b'-' => b[k + 1..]
+            .iter()
+            .take(16)
+            .find(|&&n| !matches!(n, b'-' | b' ' | b'\t' | 0x80..))
+            .is_some_and(|&n| n == b'>'),
         _ => false,
     })
 }
@@ -3081,6 +3094,11 @@ mod wide {
         STRICT.with(|s| s.get()) >= 4
     }
 
+    /// Whether the strict reading's fifth level is under way.
+    fn fifth() -> bool {
+        STRICT.with(|s| s.get()) >= 5
+    }
+
     /// Whether the strict reading's `level` ([`strictly`]) can hide anything
     /// the usual one doesn't in `text`. Each rule of the first needs an
     /// escape (`%` or `\`), a `Bearer`, or a URL after another `://` (a span
@@ -3094,6 +3112,7 @@ mod wide {
         match level {
             3 => needs_strict(text, 2) || needs_strictest(text),
             4 => needs_fourth(text),
+            5 => needs_fifth(text),
             1 => {
                 b.contains(&b'%')
                     || b.contains(&b'\\')
@@ -3211,6 +3230,100 @@ mod wide {
             b'-' => b.get(k + 1) == Some(&b'>'),
             _ => false,
         })
+    }
+
+    /// The fifth level's gate: the fourth's, or a form only the fifth reads
+    /// ([`fifth_forms`]) in the line, with look-alike separators read as the
+    /// ASCII ones, or in its viewer's reading; or, on a line that isn't
+    /// ASCII, an arrow, a look-alike dash or the 8-bit CSI.
+    fn needs_fifth(text: &str) -> bool {
+        needs_fourth(text)
+            || fifth_forms(text.as_bytes())
+            || (!text.is_ascii()
+                && (fifth_forms(super::ascii_separators(text, true).as_bytes())
+                    || text
+                        .chars()
+                        .any(|c| arrow_like(c) || (dash_like(c) && c != '-') || c == '\u{9b}')))
+            || (needs_strictest(text)
+                && strictly(5, || normalised(text))
+                    .is_some_and(|(seen, _, _)| fifth_forms(seen.as_bytes())))
+    }
+
+    /// The forms only the fifth level reads: two or more of a name's
+    /// decorations before a separator, an arrow (dashes, any space, `>`), an
+    /// OSC's body straight after a separator, and the end of an ESC's escape
+    /// straight before one.
+    fn fifth_forms(b: &[u8]) -> bool {
+        (0..b.len()).any(|k| {
+            let c = b[k];
+            let decorated = matches!(c, b'"' | b'\'' | b']' | b'>' | b')' | b'}' | b'+' | b'/')
+                && decorations_before_a_separator(b, k);
+            // After a separator, an OSC's body, or what level 5 passes over
+            // before a value that the levels below don't: `+`, an ESC or an
+            // 8-bit CSI.
+            let after_separator = matches!(c, b':' | b'=' | b'>') && {
+                let at = skip_space(b, k + 1);
+                match b.get(at) {
+                    Some(b']') => b.get(at + 1).is_some_and(u8::is_ascii_digit),
+                    Some(b'+' | 0x1b | 0xc2) => true,
+                    _ => false,
+                }
+            };
+            // An ESC, raw or escaped, opening a CSI with a reference in it.
+            let csi_reference = c == b'[' && b.get(k + 1) == Some(&b'&') && after_esc(b, k);
+            let arrow = c == b'-'
+                && b[k + 1..]
+                    .iter()
+                    .take(16)
+                    .find(|&&n| !matches!(n, b'-' | b' ' | b'\t' | 0x80..))
+                    .is_some_and(|&n| n == b'>');
+            decorated || after_separator || csi_reference || arrow
+        }) || esc_before_separator(b)
+    }
+
+    /// Whether two or more of a name's decorations (quotes, closing brackets,
+    /// `/>`, indexes, `+`), with any space among them, start at `k` in `b`,
+    /// within 64 bytes, and a separator follows them.
+    fn decorations_before_a_separator(b: &[u8], k: usize) -> bool {
+        let bound = (k + 64).min(b.len());
+        let (mut j, mut items) = (k, 0);
+        while j < bound {
+            j += match b[j] {
+                b'"' | b'\'' | b']' | b'>' | b')' | b'}' | b'+' => 1,
+                b' ' | b'\t' => {
+                    j += 1;
+                    continue;
+                }
+                b'/' if b.get(j + 1) == Some(&b'>') => 2,
+                b'[' => match (j + 1..bound).find(|&c| b[c] == b']') {
+                    Some(close) => close + 1 - j,
+                    None => return false,
+                },
+                _ => break,
+            };
+            items += 1;
+        }
+        items >= 2
+            && (matches!(b.get(j), Some(b':' | b'=' | b'-'))
+                || b[j.min(b.len())..].starts_with(b"%3"))
+    }
+
+    /// Whether a separator's start in `b` follows what an ESC, raw or
+    /// escaped, ends with: a reference's `27;` or `1b;`, a hex `1b` or
+    /// `1b}`, an octal `033`, or `\e`. Only a few bytes before each, so the
+    /// check stays linear however long the escape.
+    fn esc_before_separator(b: &[u8]) -> bool {
+        (1..b.len()).any(|k| matches!(b[k], b':' | b'=' | b'-' | b'%') && after_esc(b, k))
+    }
+
+    /// Whether what stands before `k` in `b` is how an ESC, raw or escaped,
+    /// ends ([`esc_before_separator`]).
+    fn after_esc(b: &[u8], k: usize) -> bool {
+        const ENDS: [&[u8]; 7] = [b"27;", b"1b;", b"1b", b"1b}", b"033", b"\\e", b"27"];
+        (k >= 1 && b[k - 1] == 0x1b)
+            || ENDS
+                .iter()
+                .any(|e| k >= e.len() && b[k - e.len()..k].eq_ignore_ascii_case(e))
     }
 
     /// `text` with each OSC (an operating-system command: ESC `]` to its
@@ -3752,6 +3865,11 @@ mod wide {
                     j += 1;
                 }
                 while b.get(j).is_some_and(|c| (0x20..=0x2f).contains(c)) {
+                    // At level 5, a reference isn't taken as its intermediates
+                    // and final byte.
+                    if fifth() && b[j] == b'&' && escape_at(b, j).0 > 0 {
+                        return 0;
+                    }
                     j += 1;
                 }
                 match b.get(j) {
@@ -3786,19 +3904,27 @@ mod wide {
                                 // (`\\U` and eight hex digits).
                                 let reference = near.get(at) == Some(&b'&');
                                 // An ESC escaped more than once (`\\\\u001b`, JSON
-                                // in JSON) has its `\\` escaped as deep: each
-                                // level doubles the backslashes, and the `\\`
-                                // has twice as many as the ESC (or, read as
-                                // levels, two to the depth); the longer that
-                                // the text holds.
+                                // in JSON) has its `\\` escaped as deep: as many
+                                // backslashes as the ESC, twice as many, or two
+                                // to that many (up to 16), the longest that the
+                                // run after it holds.
                                 let depth = near[j..].iter().take_while(|&&c| c == b'\\').count();
+                                let run = near[at..]
+                                    .iter()
+                                    .take(16)
+                                    .take_while(|&&c| c == b'\\')
+                                    .count();
                                 let deep = match depth {
-                                    2..=8 => [2 * depth, 1 << depth.min(5)]
-                                        .into_iter()
-                                        .filter(|&l| {
-                                            l <= 16 && near[at..].starts_with(&[b'\\'; 16][..l])
-                                        })
-                                        .max(),
+                                    // At level 4, twice as many or two to that
+                                    // many; at level 5, as many too.
+                                    2..=8 => [
+                                        if fifth() { depth } else { 2 * depth },
+                                        2 * depth,
+                                        1 << depth.min(5),
+                                    ]
+                                    .into_iter()
+                                    .filter(|&l| l <= run)
+                                    .max(),
                                     _ => None,
                                 };
                                 let after = match fourth() {
@@ -4017,6 +4143,19 @@ mod wide {
                 k += csi;
                 continue;
             }
+            // At level 5, an 8-bit CSI, or an ESC (raw, or escaped within 16
+            // bytes) and its `[`, that opens no sequence.
+            if fifth() {
+                if b[k..].starts_with(&[0xc2, 0x9b]) {
+                    k += 2;
+                    continue;
+                }
+                let n = esc_len(&b[..(k + 16).min(b.len())], k);
+                if n > 0 {
+                    k += n + usize::from(b.get(k + n) == Some(&b'['));
+                    continue;
+                }
+            }
             let (len, byte) = escape_at(b, k);
             if len > 0
                 && (byte.is_ascii_whitespace() || matches!(byte, b'+' | 0x0b) || byte >= 0x80)
@@ -4030,6 +4169,127 @@ mod wide {
             }
         }
         k
+    }
+
+    /// Whether `c` is a dash a viewer shows like `-`.
+    pub(super) fn dash_like(c: char) -> bool {
+        matches!(
+            c,
+            '-' | '\u{2010}'..='\u{2015}' | '\u{2212}' | '\u{fe63}' | '\u{ff0d}'
+        )
+    }
+
+    /// Whether `c` is an arrow that reads as `->`.
+    pub(super) fn arrow_like(c: char) -> bool {
+        matches!(
+            c,
+            '\u{2192}'
+                | '\u{21d2}'
+                | '\u{2794}'
+                | '\u{279c}'
+                | '\u{27a1}'
+                | '\u{27f6}'
+                | '\u{27f9}'
+                | '\u{ffeb}'
+        )
+    }
+
+    /// The length of an arrow at `k` in `text`, or 0: one to three dashes
+    /// ([`dash_like`]), any space, and `>`; or one arrow character.
+    fn arrow_len(text: &str, k: usize) -> usize {
+        let Some(rest) = text.get(k..) else {
+            return 0;
+        };
+        let mut chars = rest.char_indices();
+        match chars.next() {
+            Some((_, c)) if arrow_like(c) => return c.len_utf8(),
+            Some((_, c)) if dash_like(c) => {}
+            _ => return 0,
+        }
+        let mut dashes = 1;
+        for (at, c) in chars {
+            // Within 16 bytes: three dashes and a little space.
+            if at > 16 {
+                return 0;
+            }
+            match c {
+                _ if dash_like(c) && dashes < 3 => dashes += 1,
+                ' ' | '\t' => {}
+                '>' => return at + 1,
+                _ => return 0,
+            }
+        }
+        0
+    }
+
+    /// The length of an ESC at `k` in `b`, raw or escaped, or 0.
+    fn esc_len(b: &[u8], k: usize) -> usize {
+        match escape_at(b, k) {
+            _ if b.get(k) == Some(&0x1b) => 1,
+            (n, 0x1b) if n > 0 => n,
+            _ => 0,
+        }
+    }
+
+    /// The length of a separator at `k` in `text`, or 0: `=`, `:`, a
+    /// URL-encoded `%3D` or `%3A`, or an arrow ([`arrow_len`]).
+    fn joint_len(text: &str, k: usize) -> usize {
+        let b = text.as_bytes();
+        match b.get(k) {
+            Some(b'=' | b':') => 1,
+            Some(b'%')
+                if b.get(k + 1) == Some(&b'3')
+                    && matches!(b.get(k + 2), Some(b'D' | b'd' | b'A' | b'a')) =>
+            {
+                3
+            }
+            _ => arrow_len(text, k),
+        }
+    }
+
+    /// At level 5, where the separator after a credential's name ending at
+    /// `from` starts and its length, or `(from, 0)`. Between the two, within
+    /// 64 bytes, may stand in any order the name's closing quote, closing
+    /// brackets or an element's `/>`, indexes (`[…]`), `+`, space, and an
+    /// ESC, raw or escaped, or a control sequence.
+    fn decorated_separator(text: &str, from: usize) -> (usize, usize) {
+        let b = text.as_bytes();
+        let bound = char_floor(text, from + 65);
+        let mut k = from;
+        while k < bound {
+            let len = joint_len(text, k);
+            if len > 0 {
+                return (k, len);
+            }
+            k += match b[k] {
+                b'"' | b'\'' | b']' | b'>' | b')' | b'}' | b'+' | b' ' | b'\t' => 1,
+                b'/' if b.get(k + 1) == Some(&b'>') => 2,
+                b'[' => match (k + 1..bound)
+                    .find(|&j| matches!(b[j], b']' | b'\n' | b'\r'))
+                    .filter(|&j| b[j] == b']')
+                {
+                    Some(close) => close + 1 - k,
+                    None => break,
+                },
+                // An escape is read within the bound.
+                _ => match esc_len(&b[..bound], k) {
+                    // An escape for space.
+                    0 => match escape_at(&b[..bound], k) {
+                        (n, v) if n > 0 && (v.is_ascii_whitespace() || v == 0xa0) => n,
+                        _ => break,
+                    },
+                    // An ESC before a separator is one on its own; before
+                    // anything else, it may open a control sequence, or with
+                    // its `[` open none.
+                    n if joint_len(text, k + n) > 0 => n,
+                    n => match control_len(b, k) {
+                        0 => n + usize::from(b.get(k + n) == Some(&b'[')),
+                        c => c,
+                    },
+                },
+            };
+        }
+        (from, 0)
     }
 
     /// `at`, or the end of `text` if it's past it, moved back to the start
@@ -4128,6 +4388,14 @@ mod wide {
                 false => (i..b.len()).find(|&j| !name_char(b[j])).unwrap_or(b.len()),
             };
             run = (i, name_end);
+            // At level 5, a name glued to an arrow ([`arrow_len`]) leaves
+            // its dashes to it.
+            let name_end = match fifth() {
+                true => (name_end.saturating_sub(3).max(i + 1)..name_end)
+                    .find(|&p| b[p..name_end].iter().all(|&c| c == b'-') && arrow_len(text, p) > 0)
+                    .unwrap_or(name_end),
+                false => name_end,
+            };
             // At level 3, a word that ends in `bearer` is read from there, as
             // `Bearer` and its token.
             if strictest()
@@ -4151,6 +4419,7 @@ mod wide {
             }
             // At level 4, a name glued to `->` leaves its `-` to the arrow.
             let name_end = match fourth()
+                && !fifth()
                 && name_end > i + 1
                 && b[name_end - 1] == b'-'
                 && b.get(name_end) == Some(&b'>')
@@ -4171,6 +4440,10 @@ mod wide {
                 _ if glued => Some(i + 6),
                 true => {
                     let mut k = past_separators(text, name_end);
+                    // At level 5, an arrow may stand among them.
+                    if fifth() && arrow_len(text, k) > 0 {
+                        k = past_separators(text, k + arrow_len(text, k));
+                    }
                     // At level 3, a `:` or `=` may stand among them too, and
                     // a quote or bracket may follow the word straight on.
                     if strictest() {
@@ -4354,62 +4627,79 @@ mod wide {
                 i = start.max(i + 1);
                 continue;
             }
-            // The name's closing quote (`"x-api-key": …`), then the separator,
-            // with any space around it.
-            let mut sep = name_end;
-            // At level 4, indexes after the name (`token[0]`, `token[a][b]`),
-            // within 64 bytes of it, are part of it.
-            if fourth() {
-                let bound = char_floor(text, sep + 65);
-                while b.get(sep) == Some(&b'[') {
-                    match (sep + 1..bound)
-                        .find(|&j| matches!(b[j], b']' | b'\n' | b'\r'))
-                        .filter(|&j| b[j] == b']')
-                    {
-                        Some(close) => sep = close + 1,
-                        None => break,
+            // At level 5, a credential's name may be decorated before its
+            // separator ([`decorated_separator`]).
+            let (sep, sep_len) = match fifth() {
+                true if credential(&text[i..name_end]) => decorated_separator(text, name_end),
+                true => (name_end, 0),
+                false => {
+                    // The name's closing quote (`"x-api-key": …`), then the separator,
+                    // with any space around it.
+                    let mut sep = name_end;
+                    // At level 4, indexes after the name (`token[0]`, `token[a][b]`),
+                    // within 64 bytes of it, are part of it.
+                    if fourth() {
+                        let bound = char_floor(text, sep + 65);
+                        while b.get(sep) == Some(&b'[') {
+                            match (sep + 1..bound)
+                                .find(|&j| matches!(b[j], b']' | b'\n' | b'\r'))
+                                .filter(|&j| b[j] == b']')
+                            {
+                                Some(close) => sep = close + 1,
+                                None => break,
+                            }
+                        }
                     }
+                    // At level 2, with space before it (`"token ": …`); at level 4,
+                    // `+` too, as a query writes a space.
+                    if stricter() {
+                        sep = skip_space(b, sep);
+                    }
+                    while fourth() && b.get(sep) == Some(&b'+') {
+                        sep = skip_space(b, sep + 1);
+                    }
+                    // At level 4, closing brackets in its place (`[token]: …`), or
+                    // an element's `/>`.
+                    if matches!(b.get(sep), Some(b'"' | b'\'')) {
+                        sep += 1;
+                    } else if fourth() {
+                        if b.get(sep) == Some(&b'/') && b.get(sep + 1) == Some(&b'>') {
+                            sep += 1;
+                        }
+                        while matches!(b.get(sep), Some(b']' | b'>' | b')' | b'}')) {
+                            sep += 1;
+                        }
+                    }
+                    sep = skip_space(b, sep);
+                    // `=`, `:`, or a URL-encoded `%3D` / `%3A`; at level 4, `->` too.
+                    let sep_len = match b.get(sep) {
+                        Some(b'=' | b':') => 1,
+                        Some(b'-') if fourth() && b.get(sep + 1) == Some(&b'>') => 2,
+                        Some(b'%')
+                            if b.get(sep + 1) == Some(&b'3')
+                                && matches!(b.get(sep + 2), Some(b'D' | b'd' | b'A' | b'a')) =>
+                        {
+                            3
+                        }
+                        _ => 0,
+                    };
+                    (sep, sep_len)
                 }
-            }
-            // At level 2, with space before it (`"token ": …`); at level 4,
-            // `+` too, as a query writes a space.
-            if stricter() {
-                sep = skip_space(b, sep);
-            }
-            while fourth() && b.get(sep) == Some(&b'+') {
-                sep = skip_space(b, sep + 1);
-            }
-            // At level 4, closing brackets in its place (`[token]: …`), or
-            // an element's `/>`.
-            if matches!(b.get(sep), Some(b'"' | b'\'')) {
-                sep += 1;
-            } else if fourth() {
-                if b.get(sep) == Some(&b'/') && b.get(sep + 1) == Some(&b'>') {
-                    sep += 1;
-                }
-                while matches!(b.get(sep), Some(b']' | b'>' | b')' | b'}')) {
-                    sep += 1;
-                }
-            }
-            sep = skip_space(b, sep);
-            // `=`, `:`, or a URL-encoded `%3D` / `%3A`; at level 4, `->` too.
-            let sep_len = match b.get(sep) {
-                Some(b'=' | b':') => 1,
-                Some(b'-') if fourth() && b.get(sep + 1) == Some(&b'>') => 2,
-                Some(b'%')
-                    if b.get(sep + 1) == Some(&b'3')
-                        && matches!(b.get(sep + 2), Some(b'D' | b'd' | b'A' | b'a')) =>
-                {
-                    3
-                }
-                _ => 0,
             };
             if sep_len > 0 && credential(&text[i..name_end]) {
-                let mut j = skip_space(b, sep + sep_len);
+                // At level 5, control sequences and escapes for space may
+                // stand before the value too.
+                let mut j = match fifth() {
+                    true => past_separators(text, sep + sep_len),
+                    false => skip_space(b, sep + sep_len),
+                };
                 if fourth() {
                     // `=>` is one separator.
                     if b[sep] == b'=' && b.get(j) == Some(&b'>') && j == sep + 1 {
-                        j = skip_space(b, j + 1);
+                        j = match fifth() {
+                            true => past_separators(text, j + 1),
+                            false => skip_space(b, j + 1),
+                        };
                     }
                     // The name's own closing quote, then a separator, or a
                     // second separator, after the first: the value follows.
@@ -4421,7 +4711,10 @@ mod wide {
                     }
                     if matches!(b.get(at), Some(b':' | b'=')) {
                         let arrow = b[at] == b'=' && b.get(at + 1) == Some(&b'>');
-                        j = skip_space(b, at + 1 + usize::from(arrow));
+                        j = match fifth() {
+                            true => past_separators(text, at + 1 + usize::from(arrow)),
+                            false => skip_space(b, at + 1 + usize::from(arrow)),
+                        };
                     }
                 }
                 // A `Debug` form's `Some("…")`: the quoted value inside.
@@ -4450,6 +4743,18 @@ mod wide {
                     }
                     _ => {
                         let mut end = stop(j);
+                        // At level 5, an OSC's body with its ESC missing runs
+                        // on, with the value after its terminator, to the next
+                        // space within 256 bytes.
+                        if fifth()
+                            && b.get(j) == Some(&b']')
+                            && b.get(j + 1).is_some_and(u8::is_ascii_digit)
+                        {
+                            let bound = char_floor(text, j + 256);
+                            end = (j..bound)
+                                .find(|&t| b[t].is_ascii_whitespace())
+                                .unwrap_or(bound);
+                        }
                         // `Authorization: <scheme> <credentials>`, whatever
                         // the scheme (`Bearer`, `Basic`, `token`): both go.
                         let scheme = &b[j..end];
@@ -4485,8 +4790,8 @@ mod wide {
                 // After `%3D` or `%3A`, from its `3`: that's where a word starts
                 // when the value isn't read again (`Bearer pass%3Authorization:`
                 // has `3Authorization`).
-                i = match sep_len {
-                    3 => sep + 1,
+                i = match b[sep] {
+                    b'%' => sep + 1,
                     _ => j,
                 }
                 .max(i + 1);
@@ -5049,6 +5354,29 @@ mod tests {
             "%E2%80%8B",
         ] {
             assert_linear(&format!("k{joint}"), 16 << 10, 32);
+        }
+        // A credential's name, then decoration, an arrow, an ESC or a
+        // control sequence before or after its separator.
+        for joint in [
+            "\"][0] ",
+            "-->",
+            "- >",
+            "\u{2192}",
+            "\u{2212}>",
+            "\u{1b}=",
+            "&#27;=",
+            "%25251B=",
+            "=\u{9b}&nbsp;",
+            "=]8;;",
+            "=]8;;\u{7}",
+            "=+",
+            "=%20",
+            "=\u{1b}[&#32;",
+            "&#0027=",
+        ] {
+            for name in ["k", "token"] {
+                assert_linear(&format!("{name}{joint}"), 16 << 10, 32);
+            }
         }
     }
 
@@ -5975,6 +6303,12 @@ pass:"S3CRET"#,
     fn the_fast_path_matches_both_stages() {
         const TOKENS: &[&str] = &[
             "->",
+            "-",
+            ">",
+            "\u{2192}",
+            "\u{2212}",
+            "\u{ff0d}",
+            "\u{1b}=",
             "-\u{1b}[0m>",
             "-\u{200b}>",
             "\u{61c}",
@@ -6383,15 +6717,17 @@ pass:"S3CRET"#,
     /// reference, zero-padded or nested, or a percent escape, nested.
     fn escaped_osc(body: &'static str) -> proptest::strategy::BoxedStrategy<String> {
         let json = (
-            proptest::sample::select(vec![1usize, 2, 3, 4, 8]),
-            proptest::bool::ANY,
+            proptest::sample::select(vec![1usize, 2, 3, 4, 5, 8]),
+            0usize..3,
             body,
         )
-            .prop_map(|(depth, power, body)| {
+            .prop_map(|(depth, form, body)| {
                 let e = "\\".repeat(depth);
-                let st = match power && depth <= 4 {
-                    true => 1 << depth,
-                    false => 2 * depth,
+                // As many as the ESC only when nested: one alone is a raw ST.
+                let st = match form {
+                    0 if depth > 1 => depth,
+                    2 if depth <= 4 => 1 << depth,
+                    _ => 2 * depth,
                 };
                 format!("{e}u001b]{body}{e}u001b{}", "\\".repeat(st))
             });
@@ -6713,17 +7049,21 @@ pass:"S3CRET"#,
             );
         }
 
-        /// A credential's name glued to its separator hides its value as the
-        /// plain form does.
+        /// A credential's name glued to its separator, or with stray quotes
+        /// or space before it, hides its value as the plain form does.
         #[test]
         fn a_glued_name_hides_its_value_as_the_plain_one(
             before in "([a-z]{1,5} )?",
             name in proptest::sample::select([CREDENTIAL_NAMES, CREDENTIAL_PARTS].concat()),
-            sep in proptest::sample::select(vec!["=", ":", "=>", "->"]),
+            sep in proptest::sample::select(vec![
+                "=", ":", "=>", "->", "-->", "--->", "- >", " -> ", "\u{2192}", "\u{21d2}", "\u{2212}>", "\u{2010}>",
+            ]),
             value in proptest::sample::select(vec!["ZqSecret9", "\"ZqSecret9\"", "'ZqSecret9'"]),
             tail in proptest::sample::select(vec!["", " ok"]),
+            quotes in proptest::collection::vec(proptest::sample::select(vec!["\"", "'", " "]), 0..3),
         ) {
-            let line = format!("{before}{name}{sep}{value}{tail}");
+            // With stray quotes, or space, between the name and its separator.
+            let line = format!("{before}{name}{}{sep}{value}{tail}", quotes.concat());
             let s = scrub_text(&line);
             let plain = scrub_text(&format!("x \"{name}\": \"ZqSecret9\" ok"));
             proptest::prop_assert!(
@@ -6731,6 +7071,68 @@ pass:"S3CRET"#,
                 "{:?} -> {:?} (plain {:?})", line, s, plain
             );
         }
+
+        /// A credential's name followed, in any order, by its closing
+        /// quote, closing brackets, indexes, padding and space, then
+        /// perhaps an ESC in any spelling, then a separator in any form,
+        /// hides its value as the plain form does, however the value starts.
+        #[test]
+        fn a_name_decorated_in_any_order_hides_its_value(
+            before in "([a-z]{1,5} )?[\\[\"'({<]{0,2}",
+            name in proptest::sample::select([CREDENTIAL_NAMES, CREDENTIAL_PARTS].concat()),
+            decoration in proptest::collection::vec(proptest::sample::select(vec![
+                "\"", "'", "]", ">", ")", "}", "/>", "[0]", "[a]", "[]", " ", "+",
+            ]), 0..5),
+            esc in proptest::sample::select(vec![
+                "", "\u{1b}", "&#27;", "\\u001b", "\\x1b", "\\e", "\\033", "\u{1b}[&#32;", "\u{1b}[&nbsp;",
+            ]),
+            reference in (0usize..4, 0usize..6, proptest::bool::ANY, proptest::bool::ANY)
+                .prop_map(|(nest, zeros, hex, semicolon)| {
+                    let end = if semicolon { ";" } else { "" };
+                    match hex {
+                        true => format!("&{}#x{}1b{end}", "amp;".repeat(nest), "0".repeat(zeros)),
+                        false => format!("&{}#{}27{end}", "amp;".repeat(nest), "0".repeat(zeros)),
+                    }
+                }),
+            percent in (0usize..4).prop_map(|nest| format!("%{}1B", "25".repeat(nest))),
+            pick in 0usize..3,
+            sep in proptest::sample::select(vec![
+                "=", ": ", " = ", "=>", "->", "-->", "- >", "\u{2192}", "\u{2212}>", "\u{ff1a}", "\u{ff1d}",
+            ]),
+            lead in proptest::sample::select(vec![
+                "", " ", "+", "%20", "+ ", "\u{9b}&nbsp;", "&nbsp;", "\u{1b}[0m", "\u{1b}[&#32;", "\u{1b}[&nbsp;",
+            ]),
+            value in proptest::prop_oneof![
+                proptest::sample::select(vec!["ZqSecret9", "\"ZqSecret9\"", "'ZqSecret9'"]).prop_map(String::from),
+                // An OSC's body with its ESC missing, then the value.
+                (URL_OSC, proptest::sample::select(vec!["\u{7}", "\\x07", "\\a", "\\u0007", "\u{1b}\\", "%1B%5C"]))
+                    .prop_map(|(body, end)| format!("]{body}{end}ZqSecret9")),
+            ],
+            bare in proptest::bool::ANY,
+        ) {
+            // The ESC stands straight before the separator, in one spelling.
+            let esc = match pick {
+                _ if esc.is_empty() => String::new(),
+                0 => esc.to_string(),
+                1 => reference,
+                _ => percent,
+            };
+            let sep = if esc.is_empty() { sep } else { sep.trim_start() };
+            let (x, ok) = if bare { ("", "") } else { ("x ", " ok") };
+            let line = format!("{x}{before}{name}{}{esc}{sep}{lead}{value}{ok}", decoration.concat());
+            let s = scrub_text(&line);
+            let plain = scrub_text(&format!("x \"{name}\": \"ZqSecret9\" ok"));
+            proptest::prop_assert!(
+                zq_words(&s).is_subset(&zq_words(&plain)),
+                "{:?} -> {:?} (plain {:?})", line, s, plain
+            );
+        }
+
+    }
+
+    proptest::proptest! {
+        // More cases: its joiners and frames come in many forms.
+        #![proptest_config(proptest::prelude::ProptestConfig::with_cases(4096))]
 
         /// A `Bearer` token shows nothing, however it's framed, glued on or
         /// set off.
@@ -6745,11 +7147,14 @@ pass:"S3CRET"#,
             word in proptest::sample::select(vec!["Bearer", "bearer", "BEARER"]),
             inner in proptest::sample::select(vec!["", "\u{1b}[0m", "\\x1b[1m"]),
             at in 0usize..7,
+            // Escaped OSCs weighted up: their forms are many.
             joiner in proptest::prop_oneof![
-                proptest::sample::select(vec![
+                1 => proptest::sample::select(vec![
                     "", " ", ": ", "=", "&#32;", "\u{a0}", "\\t", "\u{1b}[0m", "\\x1b[0m", "\\E[0m",
-                    "\\U0000001b[0m", "&a;", "&#;", "&#x;", "\"\" "]).prop_map(String::from),
-                escaped_osc(URL_OSC),
+                    "\\U0000001b[0m", "&a;", "&#;", "&#x;", "\"\" ", "->", "-->", " - > ", "\u{2192}",
+                    "\u{1b}[&nbsp;", "\u{1b}[&#32;",
+                ]).prop_map(String::from),
+                3 => escaped_osc(URL_OSC),
             ],
             frame in proptest::sample::select(vec![
                 ("", ""), ("\"", "\""), ("'", "'"), ("(", ")"), ("<", ">"), ("{", "}"), ("[", "]"),
@@ -6771,6 +7176,11 @@ pass:"S3CRET"#,
             let s = scrub_text(&line);
             proptest::prop_assert!(zq_words(&s).is_empty(), "{:?} -> {:?}", line, s);
         }
+
+    }
+
+    proptest::proptest! {
+        #![proptest_config(proptest::prelude::ProptestConfig::with_cases(1024))]
 
         /// A `Bearer` token in brackets whose closer is out of reach is still
         /// hidden whole, and what follows its next space shows.
