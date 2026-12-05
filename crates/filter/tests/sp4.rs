@@ -341,22 +341,36 @@ fn the_switches_stop_it() {
 }
 
 #[test]
-fn your_deciding_rule_comes_first_and_the_strongest_pack_action_wins() {
-    let mut e = engine();
+fn the_stronger_of_your_rule_and_the_packs_applies() {
+    let e = engine();
     commit(&e, &original());
-    e.rules.push(UserRule {
-        id: 9,
-        query: parse("holiday").unwrap(),
-        action: Action::Flag,
-        enabled: true,
-        shadow_until: None,
-        unless: None,
-    });
-    assert_eq!(
-        decided(&commit(&e, &clone())),
-        Some((RuleRef::User(9), Action::Flag)),
-        "your rule decides before the packs"
-    );
+    let packs = decided(&commit(&e, &clone())).expect("the packs decide");
+    for action in [
+        Action::Flag,
+        Action::Demote,
+        Action::Hide,
+        Action::Quarantine,
+        Action::Drop,
+    ] {
+        let mut e = engine();
+        commit(&e, &original());
+        e.rules.push(UserRule {
+            id: 9,
+            query: parse("holiday").unwrap(),
+            action,
+            enabled: true,
+            shadow_until: None,
+            unless: None,
+        });
+        // Your rule's action applies where it is the stronger, and is
+        // shown on a tie; the packs' applies where theirs is.
+        let want = if action >= packs.1 {
+            (RuleRef::User(9), action)
+        } else {
+            packs
+        };
+        assert_eq!(decided(&commit(&e, &clone())), Some(want), "{action:?}");
+    }
     // A site advert (SP-1, demote) on a clone of a hidden original:
     // SP-4's heavier hide wins.
     let e = engine();

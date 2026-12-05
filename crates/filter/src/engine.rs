@@ -15,6 +15,10 @@
 //!    rule's action or adds an `unless`, never what it matches
 //!    ([`packs::overrides`], RP-2).
 //!
+//! The first of your rules that matches (5) is combined with the pack
+//! layer's decision (6): the stronger action applies, and your rule's is
+//! the one shown on a tie.
+//!
 //! Prepare stamps its verdict with the version it used; commit trusts a
 //! verdict from the built-in worker at the current version and judges
 //! again otherwise.
@@ -151,10 +155,11 @@ impl Clock {
 /// Where the layers above the pack layer left a reading.
 #[derive(Debug, Clone)]
 enum Above {
-    /// Decided there (an Override entry, a core hit, *Always allow* or one
-    /// of your rules): the pack layer isn't reached.
+    /// Decided there (an Override entry, a core hit or *Always allow*):
+    /// the pack layer isn't reached.
     Settled(Option<Decision>),
-    /// On to the pack layer, with what your stand-in rules hold.
+    /// On to the pack layer, with what your rules hold: the first that
+    /// matched, or the strongest stand-in before it.
     Packs(Option<Decision>),
 }
 
@@ -889,7 +894,8 @@ impl Engine {
     /// set among the pack layer's other decisions, which stand as they
     /// were. Everything above the pack layer (CSX-5, *Always allow*, the
     /// core and your rules) decided as it did; where it settled the
-    /// reading, the pack layer isn't reached, as before.
+    /// reading, the pack layer isn't reached, as before, and what your
+    /// rules hold is combined with the pack layer's as in the first.
     ///
     /// The trail is used only for the engine that made it (the same
     /// generation and version: no rule, pack, switch, override or version
@@ -1343,7 +1349,11 @@ impl Engine {
             if let Some(p) = paired.as_deref_mut() {
                 p.checked_to = Some(i);
             }
-            return settle(rec, stronger_of(held, Some(d)), shadow);
+            // The first of your rules that matches is the one that
+            // counts, and it's combined with the pack and list layer
+            // below: the stronger applies.
+            held = stronger_of(held, Some(d));
+            break;
         }
         let trail = rec.as_ref().is_some_and(|r| r.trail);
         if trail && let Some(r) = rec.as_deref_mut() {
@@ -1396,9 +1406,24 @@ impl Engine {
             Some(r) => {
                 let best = strongest(packs.iter().map(|p| &p.1)).cloned();
                 r.packs = packs;
-                stronger_of(held, best)
+                self.over_packs(held, best)
             }
-            None => stronger_of(held, strongest(packs.into_iter().map(|p| p.1))),
+            None => self.over_packs(held, strongest(packs.into_iter().map(|p| p.1))),
+        }
+    }
+
+    /// What your rules hold, combined with the pack and list layer's
+    /// decision: the stronger action applies. On a tie your rule's
+    /// decision is the one shown, and a stand-in's yields to the pack or
+    /// list, as it never pre-empts them.
+    fn over_packs(&self, held: Option<Decision>, packs: Option<Decision>) -> Option<Decision> {
+        let yours = held
+            .as_ref()
+            .is_some_and(|d| matches!(d.rule, RuleRef::User(id) if !self.stand_ins.contains(&id)));
+        if yours {
+            stronger_of(packs, held)
+        } else {
+            stronger_of(held, packs)
         }
     }
 
@@ -1565,7 +1590,7 @@ impl Engine {
             shadow.extend(all.into_iter().map(|p| p.1.clone()));
         }
         Verdict {
-            decision: stronger_of(held, best.cloned()),
+            decision: self.over_packs(held, best.cloned()),
             shadow,
         }
     }
