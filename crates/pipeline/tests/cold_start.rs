@@ -545,3 +545,47 @@ async fn plain_keys_dont_hold_back_finds_with_claims() {
     flood.join().unwrap();
     pipeline.shutdown().await.unwrap();
 }
+
+/// The writer's flush runs the unverified tier's age-out: an item no
+/// source has reported for the age goes, and the drop is counted.
+#[tokio::test]
+async fn the_flush_ages_out_unverified_items() {
+    use lodestar_store::unverified::{BT_MAX_AGE, Network as Tier, NewUnverified};
+    let mut store = Store::open_in_memory(StoreConfig::default()).unwrap();
+    let feed = store.register_source("feed", "1", 1).unwrap();
+    let claims = lodestar_store::claims::Claims {
+        name: Some("x".into()),
+        ..Default::default()
+    };
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
+    store
+        .put_unverified(&[NewUnverified {
+            network: Tier::Bt,
+            key: &[0xa9; 20],
+            source: feed,
+            private_source: false,
+            claims: Some(&claims),
+            at: now - BT_MAX_AGE - 60,
+        }])
+        .unwrap();
+    let config = PipelineConfig {
+        flush_every: Duration::from_millis(50),
+        ..PipelineConfig::default()
+    };
+    let pipeline = Pipeline::start_with(config, store, Vec::new(), Arc::new(Fetch(Arc::default())))
+        .await
+        .unwrap();
+    until("the flush to age the item out", || {
+        pipeline
+            .writer_stats()
+            .unverified
+            .evicted_aged
+            .load(Ordering::Relaxed)
+            == 1
+    })
+    .await;
+    pipeline.shutdown().await.unwrap();
+}

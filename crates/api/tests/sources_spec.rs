@@ -140,6 +140,7 @@ impl StoreOps {
                 last_run: None,
                 running: false,
                 stored_24h: 0,
+                unverified: 0,
             },
             id,
             kinds: vec![SourceKind::Discovery],

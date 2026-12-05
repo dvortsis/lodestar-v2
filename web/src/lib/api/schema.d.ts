@@ -10249,6 +10249,11 @@ export interface components {
              * @description Of `harvested_24h`, the ones stored.
              */
             stored_24h: number;
+            /**
+             * Format: int64
+             * @description BitTorrent keys it found with claims and no metadata yet, held now.
+             */
+            unverified: number;
         };
         /** @enum {string} */
         SourceKind: "discovery" | "importer" | "peer_finder" | "enrichment" | "network" | "output";

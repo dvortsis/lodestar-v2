@@ -25463,7 +25463,8 @@
           "last_error",
           "last_run",
           "running",
-          "stored_24h"
+          "stored_24h",
+          "unverified"
         ],
         "properties": {
           "harvested_24h": {
@@ -25493,6 +25494,11 @@
             "type": "integer",
             "format": "int64",
             "description": "Of `harvested_24h`, the ones stored."
+          },
+          "unverified": {
+            "type": "integer",
+            "format": "int64",
+            "description": "BitTorrent keys it found with claims and no metadata yet, held now."
           }
         }
       },

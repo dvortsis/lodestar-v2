@@ -66,7 +66,7 @@ fn source(id: u8, plugin: &str, name: &str, consent: &str) -> Source {
         "endpoints": [],
         "finds_private": false,
         "health": { "harvested_24h": 0, "last_error": null, "last_run": null,
-            "running": true, "stored_24h": 0 },
+            "running": true, "stored_24h": 0, "unverified": 0 },
         "id": id,
         "kinds": ["discovery"],
         "name": name,
