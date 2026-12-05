@@ -3829,6 +3829,14 @@
     "X-crfix-dht": {
       "status": "running",
       "session": "session_01MMjhnBj2LyiUHdfU1SGLMN"
+    },
+    "X-filter03-leftovers-3": {
+      "status": "merged",
+      "pr": 1292
+    },
+    "X-sec-cr-windows": {
+      "status": "running",
+      "session": "session_01MMjhnA2w4ZrSCeCropX8fJ"
     }
   },
   "heartbeat_trigger": "trig_01U8KNWyDovQ9omwvZi8cuLW",
@@ -11381,14 +11389,14 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-05T07:29Z",
+    "updated": "2026-12-05T07:53Z",
     "items": [
       {
         "slot": 1,
         "slice": "X-sec-cr-sources-r3",
         "role": "build",
         "agent": "claude",
-        "doing": "part 3: step 0 approved, building locally; pushes after #1292 merges",
+        "doing": "bringing main in, then the PR",
         "since": "2026-12-05T06:31Z",
         "session": "session_01MMjhnCvVgprJF1scFW2JGT"
       },
@@ -11430,11 +11438,11 @@
       },
       {
         "slot": 6,
-        "slice": "X-filter03-leftovers-3",
+        "slice": "X-sec-cr-windows",
         "role": "build",
         "agent": "claude",
-        "doing": "#1292 delta check passed; one more fix round, then merge",
-        "since": "2026-12-04T21:00Z",
+        "doing": "step 0",
+        "since": "2026-12-05T07:53Z",
         "session": "session_01MMjhnA2w4ZrSCeCropX8fJ"
       }
     ],
