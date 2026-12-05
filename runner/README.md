@@ -109,6 +109,15 @@ The list lives in `state.json` under `watched_sessions`.
     - Keep `state.json` small: status fields plus a one-line latest note per slice.
     - The history goes in `log/<id>.md` on the same branch, which the runner reads only when it needs the detail.
 
+## Standing reviews
+The runner keeps two scheduled reviews in its own session. Their rules live on `runner-state`, beside their logs:
+- **Throughput review** (`docs/owner-decisions.md` §2.92), every 6 h: `reviews/throughput.md`. It measures speed, keeps the plan on the critical path and refreshes the dashboard's estimates.
+- **Blocker review** (§2.105), every 6 h, about 3 h off the throughput review: `reviews/blockers.md`. It also runs at once when a wake shows main red, a check that can't start, a merge conflict or a stuck slot.
+  - **Find:** `tools/blockers.py` sweeps CI on main and across pull requests, flakes, the CI queue, stale or conflicted pull requests and the slots. The runner adds hand checks: refusals, repeat review findings, and slices that can't launch.
+  - **Root-cause:** every new blocker is confirmed in primary data (logs, the pull request, the session's events), and the runner asks why until it reaches a cause the project controls. "Flake" isn't a cause.
+  - **Fix:** the smallest fix that removes the cause, plus a guard for anything that recurs (a test, a check, a brief line). It's routed to the runner, a slice, the pull request's session, or the owner, and verified on the next sweep. Never by lowering a gate, skipping a test or loosening an owner or security decision.
+  - **Record:** `reviews/blockers-register.md`, which is public, so held findings are named by id, severity and surface only. Process changes and new slices go in the runner's next records PR.
+
 ## Launching a slice session
 Use `create_session` with these settings:
 - **source:** `https://github.com/dvortsis/lodestar-v2` at `main`
