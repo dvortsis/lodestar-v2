@@ -11428,7 +11428,7 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-05T11:53Z",
+    "updated": "2026-12-05T12:05Z",
     "items": [
       {
         "slot": 1,
@@ -11480,7 +11480,7 @@
         "slice": "M8-SEC-7",
         "role": "review",
         "agent": "session_01MMjhn9c65qEX53n9o7xd6F",
-        "doing": "#1313 FIX round",
+        "doing": "#1313 waiting on CI, then X-sec-S7-01-04",
         "since": "2026-12-05T11:15Z",
         "session": "session_01MMjhnA2w4ZrSCeCropX8fJ"
       }
