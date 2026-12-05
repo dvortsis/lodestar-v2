@@ -4082,9 +4082,11 @@ mod population_tests {
         while w.catch_up(&mut store, 100).unwrap() > 0 {}
         w.commit().unwrap();
         // Gone without a log entry: nothing tells the index.
+        let hash = store.torrent(5).unwrap().unwrap().info_hash.0;
+        store.delete_torrents(&[hash]).unwrap();
         store
             .connection()
-            .execute("DELETE FROM torrents WHERE id = 5", [])
+            .execute("DELETE FROM reindex_log WHERE torrent_id = 5", [])
             .unwrap();
         let docs = |index: &SearchIndex, id: u64| {
             let q = |f| TermQuery::new(Term::from_field_u64(f, id), IndexRecordOption::Basic);
