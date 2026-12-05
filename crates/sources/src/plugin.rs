@@ -10,7 +10,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use lodestar_metainfo::InfoHash;
 use lodestar_store::SourceId;
-use tokio::sync::{mpsc, oneshot, watch};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot, watch};
 
 use crate::claims::{Claims, Provenance};
 use crate::egress::Endpoints;
@@ -362,11 +362,37 @@ pub struct Discovery {
     pub reply: bool,
 }
 
+/// A discovery with claims, holding its share of the host's claims budget
+/// until the host has stored or dropped it.
+pub type Charged = (Discovery, OwnedSemaphorePermit);
+
+/// Where an emitter sends discoveries with claims: their own channel, each
+/// charged its weight against the host's byte budget before it's sent, so
+/// what waits for the host is bounded in bytes, not only in count.
+#[derive(Debug, Clone)]
+pub struct ClaimsLane {
+    pub tx: mpsc::Sender<Charged>,
+    /// The budget, in KiB.
+    pub budget: Arc<Semaphore>,
+    /// The budget's whole size: no one discovery is charged more.
+    pub max_kib: u32,
+    /// A discovery's weight in KiB, at least 1.
+    pub weigh: fn(&Discovery) -> u32,
+}
+
+impl ClaimsLane {
+    fn kib(&self, d: &Discovery) -> u32 {
+        (self.weigh)(d).clamp(1, self.max_kib.max(1))
+    }
+}
+
 /// Sends discoveries to the pipeline.
 #[derive(Debug, Clone)]
 pub struct Emitter {
     source: SourceId,
     tx: mpsc::Sender<Discovery>,
+    /// Discoveries with claims, when the host gives a lane for them.
+    claims: Option<ClaimsLane>,
     dropped: Arc<AtomicU64>,
     replies: bool,
 }
@@ -380,9 +406,16 @@ impl Emitter {
         Emitter {
             source,
             tx,
+            claims: None,
             dropped: Arc::default(),
             replies: false,
         }
+    }
+
+    /// The same emitter, sending discoveries with claims through `lane`.
+    pub fn with_claims(mut self, lane: ClaimsLane) -> Emitter {
+        self.claims = Some(lane);
+        self
     }
 
     /// An emitter for peer replies (see [`SourceCtx::peer_replies`]).
@@ -397,22 +430,47 @@ impl Emitter {
         self.source
     }
 
-    /// Waits for room. Importers use this, so a flood backs up into the
-    /// importer rather than into memory.
+    /// Waits for room: in the channel, and for a discovery with claims in
+    /// the host's claims budget too. Importers use this, so a flood backs
+    /// up into the importer rather than into memory.
     pub async fn emit(&self, found: Found) -> Result<(), Closed> {
-        self.tx.send(self.stamp(found)).await.map_err(|_| Closed)
+        let d = self.stamp(found);
+        match self.lane_for(&d) {
+            Some(lane) => {
+                let permit = lane
+                    .budget
+                    .clone()
+                    .acquire_many_owned(lane.kib(&d))
+                    .await
+                    .map_err(|_| Closed)?;
+                lane.tx.send((d, permit)).await.map_err(|_| Closed)
+            }
+            None => self.tx.send(d).await.map_err(|_| Closed),
+        }
     }
 
     /// Never waits: live sources use this, and a key that finds the
-    /// pipeline full is dropped and counted.
+    /// pipeline full, or the claims budget spent, is dropped and counted.
     pub fn try_emit(&self, found: Found) -> bool {
-        match self.tx.try_send(self.stamp(found)) {
-            Ok(()) => true,
-            Err(_) => {
-                self.dropped.fetch_add(1, Ordering::Relaxed);
-                false
-            }
+        let d = self.stamp(found);
+        let sent = match self.lane_for(&d) {
+            Some(lane) => lane
+                .budget
+                .clone()
+                .try_acquire_many_owned(lane.kib(&d))
+                .is_ok_and(|permit| lane.tx.try_send((d, permit)).is_ok()),
+            None => self.tx.try_send(d).is_ok(),
+        };
+        if !sent {
+            self.dropped.fetch_add(1, Ordering::Relaxed);
         }
+        sent
+    }
+
+    /// The lane a discovery goes through: the claims lane for one with
+    /// claims, when there is one.
+    fn lane_for(&self, d: &Discovery) -> Option<&ClaimsLane> {
+        self.claims.as_ref().filter(|_| d.found.claims.is_some())
     }
 
     /// Keys dropped by [`try_emit`](Emitter::try_emit) so far.
@@ -476,5 +534,114 @@ mod usenet_tests {
         // An empty or over-long part makes no find.
         assert!(Found::usenet("", "g", 1).is_err());
         assert!(Found::usenet("7", &"g".repeat(1025), 1).is_err());
+    }
+}
+
+#[cfg(test)]
+mod lane_tests {
+    use proptest::prelude::*;
+
+    use super::*;
+    use crate::claims::Claims;
+
+    fn source() -> SourceId {
+        SourceId::new(3).unwrap()
+    }
+
+    /// A find whose claims weigh `kib` (by its name's length).
+    fn claimed(n: u8, kib: u32) -> Found {
+        Found::key(InfoHash([n; 20]), 0).with_claims(Claims {
+            name: Some("n".repeat(kib as usize)),
+            ..Claims::default()
+        })
+    }
+
+    fn weigh(d: &Discovery) -> u32 {
+        d.found
+            .claims
+            .as_ref()
+            .and_then(|c| c.name.as_ref())
+            .map_or(1, |n| n.len() as u32)
+    }
+
+    fn lane(budget: u32) -> (ClaimsLane, mpsc::Receiver<Charged>) {
+        let (tx, rx) = mpsc::channel(1024);
+        let lane = ClaimsLane {
+            tx,
+            budget: Arc::new(Semaphore::new(budget as usize)),
+            max_kib: budget,
+            weigh,
+        };
+        (lane, rx)
+    }
+
+    #[test]
+    fn a_full_budget_drops_and_counts_and_frees_as_the_host_takes() {
+        let (plain, mut plain_rx) = mpsc::channel(8);
+        let (lane, mut rx) = lane(10);
+        let e = Emitter::new(source(), plain).with_claims(lane.clone());
+        assert!(e.try_emit(claimed(1, 4)));
+        assert!(e.try_emit(claimed(2, 4)));
+        assert!(!e.try_emit(claimed(3, 4)), "only 2 KiB left");
+        assert_eq!(e.dropped(), 1);
+        // A find without claims takes the plain channel, whatever is left.
+        assert!(e.try_emit(Found::key(InfoHash([4; 20]), 0)));
+        assert!(plain_rx.try_recv().is_ok());
+        // The host storing one gives its share back.
+        let (first, permit) = rx.try_recv().unwrap();
+        assert_eq!(first.found.key, InfoHash([1; 20]));
+        assert_eq!(permit.num_permits(), 4);
+        drop(permit);
+        assert!(e.try_emit(claimed(5, 4)));
+        // A weight past the whole budget is charged the whole budget.
+        drop(rx.try_recv().unwrap());
+        drop(rx.try_recv().unwrap());
+        assert!(e.try_emit(claimed(6, 50)));
+        assert_eq!(rx.try_recv().unwrap().1.num_permits(), 10);
+        assert_eq!(lane.budget.available_permits(), 10);
+    }
+
+    #[tokio::test]
+    async fn emit_waits_for_the_budget_then_sends() {
+        use futures_util::FutureExt as _;
+        let (plain, _plain_rx) = mpsc::channel(8);
+        let (lane, mut rx) = lane(6);
+        let e = Emitter::new(source(), plain).with_claims(lane);
+        e.emit(claimed(1, 5)).await.unwrap();
+        let mut waiting = Box::pin(e.emit(claimed(2, 5)));
+        assert!((&mut waiting).now_or_never().is_none(), "no room yet");
+        drop(rx.recv().await.unwrap());
+        tokio::time::timeout(std::time::Duration::from_secs(10), waiting)
+            .await
+            .expect("room came free")
+            .unwrap();
+        assert_eq!(rx.recv().await.unwrap().0.found.key, InfoHash([2; 20]));
+    }
+
+    proptest! {
+        /// However finds of any weight are offered, what the host holds
+        /// never passes the budget, and each refused one is counted.
+        #[test]
+        fn what_waits_for_the_host_stays_within_the_budget(
+            weights in prop::collection::vec(1u32..40, 1..200),
+            budget in 1u32..100,
+        ) {
+            let (plain, _plain_rx) = mpsc::channel(8);
+            let (lane, mut rx) = lane(budget);
+            let e = Emitter::new(source(), plain).with_claims(lane);
+            let mut held = Vec::new();
+            let mut sent = 0u64;
+            for (i, w) in weights.iter().enumerate() {
+                if e.try_emit(claimed(i as u8, *w)) {
+                    sent += 1;
+                }
+                while let Ok((_, p)) = rx.try_recv() {
+                    held.push(p);
+                }
+                let total: usize = held.iter().map(|p| p.num_permits()).sum();
+                prop_assert!(total <= budget as usize);
+            }
+            prop_assert_eq!(sent + e.dropped(), weights.len() as u64);
+        }
     }
 }

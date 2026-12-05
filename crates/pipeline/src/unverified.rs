@@ -92,7 +92,7 @@ pub const CLAIMS_STEP_KIB: u32 = 8 * 1024;
 
 /// A discovery with claims on its way to the writer, holding its share
 /// of [`CLAIMS_BUDGET_KIB`] until the writer has stored or dropped it.
-pub type Claimed = (Discovery, tokio::sync::OwnedSemaphorePermit);
+pub type Claimed = lodestar_sources::Charged;
 
 /// The longest verified name a details section is joined with at ingest,
 /// for [`claims_kib`]'s charge: names are capped at 4,096 raw bytes, but a

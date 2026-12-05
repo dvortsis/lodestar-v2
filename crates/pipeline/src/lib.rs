@@ -903,6 +903,16 @@ impl Pipeline {
         let claims_budget = Arc::new(tokio::sync::Semaphore::new(
             unverified::CLAIMS_BUDGET_KIB as usize,
         ));
+        // Discoveries with claims come from the emitters on a lane of their
+        // own, already charged against the same budget, so what waits for
+        // intake is bounded in bytes as what follows it is.
+        let (charged_tx, charged_rx) = mpsc::channel(config.intake_capacity);
+        let lane = lodestar_sources::ClaimsLane {
+            tx: charged_tx,
+            budget: claims_budget.clone(),
+            max_kib: unverified::CLAIMS_BUDGET_KIB,
+            weigh: unverified::claims_kib,
+        };
         // Small: each entry holds a whole prepared row.
         let (results_tx, results_rx) = mpsc::channel(64);
         let (queue_tx, queue_rx) = mpsc::channel(1);
@@ -945,7 +955,7 @@ impl Pipeline {
             // Only an enabled source runs (§18.1); the rest are listed,
             // stopped, and a disabled peer finder isn't asked for peers.
             let enabled = state == SourceState::Enabled;
-            let emitter = Emitter::new(id, emit_tx.clone());
+            let emitter = Emitter::new(id, emit_tx.clone()).with_claims(lane.clone());
             let error = Arc::default();
             if !enabled {
                 lodestar_log::log_event!(
@@ -1079,6 +1089,7 @@ impl Pipeline {
             });
         }
         drop(emit_tx);
+        drop(lane);
         egress::warn_proxy_env(&sources_egress_routes(&sources));
 
         // Held until setup, the pool starts paused; `Control` lifts it.
@@ -1150,6 +1161,7 @@ impl Pipeline {
         let intake = tokio::spawn(intake(
             Intake {
                 emitted: emit_rx,
+                charged: charged_rx,
                 retry: retry_rx,
                 have: have.clone(),
                 coordinator: coordinator.clone(),
@@ -2077,6 +2089,9 @@ fn fill_once(
 
 struct Intake {
     emitted: mpsc::Receiver<Discovery>,
+    /// Discoveries with claims, each already holding its share of
+    /// `claims_budget` (the emitters charge it).
+    charged: mpsc::Receiver<lodestar_sources::Charged>,
     /// Have-filter false positives from the writer, to claim.
     retry: mpsc::Receiver<Discovery>,
     have: Arc<Have>,
@@ -2120,14 +2135,15 @@ async fn intake(mut io: Intake, mut shutdown: Shutdown) {
         _ = io.have.filled() => {}
     }
     loop {
-        let (mut d, retried) = tokio::select! {
+        let (mut d, retried, mut charged) = tokio::select! {
             biased;
             _ = shutdown.requested() => break,
             d = io.emitted.recv() => match d {
-                Some(d) => (d, false),
+                Some(d) => (d, false, None),
                 None => break,
             },
-            Some(d) = io.retry.recv() => (d, true),
+            Some((d, permit)) = io.charged.recv() => (d, false, Some(permit)),
+            Some(d) = io.retry.recv() => (d, true, None),
         };
         if !retried {
             io.stats.received.fetch_add(1, Ordering::Relaxed);
@@ -2174,14 +2190,21 @@ async fn intake(mut io: Intake, mut shutdown: Shutdown) {
                 io.stats.claims.fetch_add(1, Ordering::Relaxed);
                 // Waiting for budget or room backs up into the emitters,
                 // as for the pool.
-                let kib = unverified::claims_kib(&d);
-                let permit = tokio::select! {
-                    biased;
-                    _ = shutdown.requested() => break,
-                    p = io.claims_budget.clone().acquire_many_owned(kib) => match p {
-                        Ok(p) => p,
-                        Err(_) => break,
-                    },
+                // Charged by its emitter, or here for one that came another
+                // way.
+                let permit = match charged.take() {
+                    Some(p) => p,
+                    None => {
+                        let kib = unverified::claims_kib(&d);
+                        tokio::select! {
+                            biased;
+                            _ = shutdown.requested() => break,
+                            p = io.claims_budget.clone().acquire_many_owned(kib) => match p {
+                                Ok(p) => p,
+                                Err(_) => break,
+                            },
+                        }
+                    }
                 };
                 tokio::select! {
                     biased;
