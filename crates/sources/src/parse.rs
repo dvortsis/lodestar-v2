@@ -36,6 +36,9 @@ pub const RESERVE_FACTOR: f64 = RESERVE_EIGHTHS as f64 / 8.0;
 /// The most a parse waits for room in the main node's pool.
 pub const WAIT: Duration = Duration::from_secs(30);
 
+/// How often [`Pool::take_while`] reads whether to go on waiting.
+pub const POLL: Duration = Duration::from_millis(50);
+
 /// A worker's parse pool: what its budget leaves beside the rest of the
 /// process and its fetch pool (`lodestar` worker budget).
 pub const WORKER_ROOM: usize = 32 << 20;
@@ -155,6 +158,29 @@ impl Pool {
     /// blocking is allowed. More than the whole pool is refused at once as
     /// [`Refused::Oversize`].
     pub fn take(self: &Arc<Pool>, bytes: usize, deadline: Instant) -> Result<Reserved, Refused> {
+        self.wait_for(bytes, deadline, None)
+    }
+
+    /// [`Pool::take`], giving up as [`Refused::Busy`] once `go_on` reads
+    /// `false`, so a caller that has gone away doesn't keep its place in
+    /// line. `go_on` is polled, not woken: it's read at least every
+    /// [`POLL`] while the reserve waits, and its place in line is kept
+    /// between reads.
+    pub fn take_while(
+        self: &Arc<Pool>,
+        bytes: usize,
+        deadline: Instant,
+        go_on: &dyn Fn() -> bool,
+    ) -> Result<Reserved, Refused> {
+        self.wait_for(bytes, deadline, Some(go_on))
+    }
+
+    fn wait_for(
+        self: &Arc<Pool>,
+        bytes: usize,
+        deadline: Instant,
+        go_on: Option<&dyn Fn() -> bool>,
+    ) -> Result<Reserved, Refused> {
         if bytes > self.capacity {
             return Err(Refused::Oversize);
         }
@@ -164,16 +190,21 @@ impl Pool {
         s.waiting.push_back(ticket);
         while s.waiting.front() != Some(&ticket) || self.capacity - s.used < bytes {
             let left = deadline.saturating_duration_since(Instant::now());
-            if left.is_zero() {
+            if left.is_zero() || go_on.is_some_and(|f| !f()) {
                 s.waiting.retain(|t| *t != ticket);
                 drop(s);
                 // The next in line may fit now that this one has gone.
                 self.freed.notify_all();
                 return Err(Refused::Busy);
             }
+            let slice = if go_on.is_some() {
+                left.min(POLL)
+            } else {
+                left
+            };
             s = self
                 .freed
-                .wait_timeout(s, left)
+                .wait_timeout(s, slice)
                 .unwrap_or_else(PoisonError::into_inner)
                 .0;
         }
@@ -283,6 +314,22 @@ impl Parses {
         }
         let bytes = reserve(limits, len);
         self.pool.take(bytes, Instant::now() + self.wait)
+    }
+
+    /// [`Parses::reserve_for`], giving up as [`Refused::Busy`] once
+    /// `go_on` reads `false` ([`Pool::take_while`]: polled, not woken).
+    pub fn reserve_for_while(
+        &self,
+        limits: &Limits,
+        len: usize,
+        go_on: &dyn Fn() -> bool,
+    ) -> Result<Reserved, Refused> {
+        if len > limits.max_info_bytes.max(limits.max_torrent_bytes) {
+            return Err(Refused::Oversize);
+        }
+        let bytes = reserve(limits, len);
+        self.pool
+            .take_while(bytes, Instant::now() + self.wait, go_on)
     }
 
     /// Parses a fetched info dict under these limits with no encoding hint,

@@ -308,7 +308,8 @@ async fn a_verified_file_comes_from_the_second_cache() {
     assert_eq!(v.why(), Why::Unverified);
     assert!(!v.is_v2());
     assert_eq!(v.host(), "second.example");
-    assert_eq!(v.torrent().info.name.decode(), "Sintel.2010.1080p.mkv");
+    let info = lodestar_metainfo::Info::parse(v.info_raw()).unwrap();
+    assert_eq!(info.name.decode(), "Sintel.2010.1080p.mkv");
 
     // Out-of-info fields become claims: the public tracker only (the
     // passkey-shaped path and the query are dropped), and the comment.
@@ -725,10 +726,6 @@ async fn the_files_encoding_key_doesnt_decide_the_name() {
     let mut run = start(&["https://c.example/{hash}"], fake, &[unverified(key)]);
     let v = run.verified.recv().await.unwrap();
     assert_eq!(v.info_raw(), &raw[..]);
-    assert_eq!(
-        v.torrent().info,
-        lodestar_metainfo::Info::parse(&raw).unwrap()
-    );
     run.running.stop_within().await.unwrap();
 }
 
@@ -1077,7 +1074,6 @@ async fn the_async_lookup_and_verify_body_agree_on_the_fuzz_seeds() {
                 assert_eq!(got.why(), want.why(), "{name}");
                 assert_eq!(got.is_v2(), want.is_v2(), "{name}");
                 assert_eq!(got.host(), want.host(), "{name}");
-                assert_eq!(got.torrent(), want.torrent(), "{name}");
                 assert_eq!(got.info_raw(), want.info_raw(), "{name}");
                 assert_eq!(got.claims(), want.claims(), "{name}");
                 assert_eq!(got.provenance(), want.provenance(), "{name}");
@@ -1202,8 +1198,8 @@ async fn the_check_runs_after_the_poll_interval_not_before() {
 // ---- the parse pool ----
 
 /// A fetched file is read within the kit's parse pool: with no room for
-/// it, at all or in time, it's a failure to try again; a parsed file holds
-/// its room until it's dropped.
+/// it, at all or in time, it's a failure to try again; the room comes back
+/// once it's parsed, as the verified file holds no parsed file.
 #[tokio::test]
 async fn a_fetched_file_is_read_within_the_kits_parse_pool() {
     use lodestar_sources::parse::Parses;
@@ -1233,16 +1229,13 @@ async fn a_fetched_file_is_read_within_the_kits_parse_pool() {
     assert_eq!(lookup_with(busy.clone()).await.unwrap_err(), Miss::Failed);
     drop(whole);
 
-    // The parsed file holds its room until it's dropped.
+    // The verified file holds no room: it was given back with the parsed
+    // file, before the lookup returned (X-torrent-cache-reserve).
     let room = Parses::main(16 << 20);
     let found = lookup_with(room.clone()).await.unwrap();
     assert_eq!(found.key(), key);
-    assert!(room.pool().used() > 0);
-    let copy = found.clone();
-    drop(found);
-    assert!(room.pool().used() > 0);
-    drop(copy);
-    assert_eq!(room.pool().used(), 0);
+    assert!(room.pool().peak() > 0, "it was parsed within the pool");
+    assert_eq!((room.pool().used(), room.pool().waiting()), (0, 0));
 
     // A file waiting for room waits off the runtime: on one thread, the
     // test still runs while the lookup waits, and the lookup ends once
@@ -1261,4 +1254,88 @@ async fn a_fetched_file_is_read_within_the_kits_parse_pool() {
         .unwrap();
     assert_eq!(got.unwrap().key(), key);
     assert_eq!(full.pool().used(), 0);
+}
+
+/// The plugin running on a context with `before` queued and the recorded
+/// hit at the second cache, with the kit's parse pool, the plugin's task
+/// and the context that stops it.
+struct OnPool {
+    plugin: Arc<TorrentCache>,
+    verified: mpsc::Receiver<Verified>,
+    parses: lodestar_sources::parse::Parses,
+    task: tokio::task::JoinHandle<Result<(), lodestar_sources::PluginError>>,
+    ctx: FakeCtx,
+}
+
+fn start_on_pool(before: &[Lookup], hold: impl FnOnce(&lodestar_sources::parse::Parses)) -> OnPool {
+    let (plugin, queue, verified) = checked(
+        Config::new(&[
+            "https://first.example/torrent/{hash}.torrent",
+            "https://second.example/get?h={HASH}",
+        ])
+        .unwrap(),
+    );
+    for l in before {
+        assert!(queue.push(*l));
+    }
+    drop(queue);
+    let plugin = Arc::new(plugin);
+    let mut ctx = FakeCtx::with_fetch(&*plugin, SourceId::new(9).unwrap(), fixture("hit"));
+    let sctx = ctx.take();
+    let parses = sctx.kit.parses.clone();
+    hold(&parses);
+    let p = plugin.clone();
+    let task = tokio::spawn(async move { p.run(sctx).await });
+    OnPool {
+        plugin,
+        verified,
+        parses,
+        task,
+        ctx,
+    }
+}
+
+/// A verified file waiting for the judge holds no room in the node's
+/// parse pool: the crawler's and the uploads' parses aren't held up by
+/// files sitting in a queue (X-torrent-cache-reserve).
+#[tokio::test]
+async fn a_queued_verified_file_holds_no_parse_room() {
+    let mut on = start_on_pool(&[unverified(key_of(FIXTURE_KEY))], |_| {});
+    let stats = on.plugin.stats_handle();
+    wait_for("the file to be verified", || n(&stats.verified) == 1).await;
+    // Unread, the file waits in the plugin's channel.
+    assert!(on.parses.pool().peak() > 0, "it was parsed within the pool");
+    wait_for("the parse's room to come back", || {
+        on.parses.pool().used() == 0
+    })
+    .await;
+    let v = on.verified.recv().await.unwrap();
+    assert_eq!(v.key(), key_of(FIXTURE_KEY));
+    assert_eq!(on.parses.pool().used(), 0);
+    on.ctx.shutdown();
+    on.task.await.unwrap().unwrap();
+}
+
+/// A lookup waiting for room when the plugin stops gives up its place in
+/// the pool's line at once, rather than holding up every parse behind it
+/// for the pool's whole wait (30 s).
+#[tokio::test]
+async fn a_lookup_waiting_for_room_leaves_the_line_at_shutdown() {
+    let whole = std::sync::Mutex::new(None);
+    let on = start_on_pool(&[unverified(key_of(FIXTURE_KEY))], |p| {
+        let r = p
+            .pool()
+            .take(p.pool().capacity(), std::time::Instant::now())
+            .unwrap();
+        *whole.lock().unwrap() = Some(r);
+    });
+    let pool = on.parses.pool().clone();
+    wait_for("the lookup to wait for room", || pool.waiting() == 1).await;
+    on.ctx.shutdown();
+    on.task.await.unwrap().unwrap();
+    // Well inside the pool's 30 s wait: `wait_for` gives up after 10 s.
+    wait_for("the wait to give up its place", || pool.waiting() == 0).await;
+    assert_eq!(n(&on.plugin.stats().verified), 0);
+    drop(whole);
+    assert_eq!((pool.used(), pool.waiting()), (0, 0));
 }

@@ -320,3 +320,92 @@ fn a_small_fetch_bound_still_holds_a_default_sized_dict() {
             .is_ok()
     );
 }
+
+/// A reserve whose caller has gone leaves the line within a few polls,
+/// long before its deadline, and the count comes back to where it was.
+#[test]
+fn a_reserve_gives_up_its_place_once_told_to() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let pool = Pool::new(100);
+    let held = pool.take(100, far()).unwrap();
+    let go = Arc::new(AtomicBool::new(true));
+    let (p, g) = (pool.clone(), go.clone());
+    let started = Instant::now();
+    let waiter = thread::spawn(move || {
+        p.take_while(50, Instant::now() + Duration::from_secs(60), &|| {
+            g.load(Ordering::Relaxed)
+        })
+        .map(|r| r.bytes())
+    });
+    assert!(eventually(|| pool.waiting() == 1), "the reserve waits");
+    go.store(false, Ordering::Relaxed);
+    assert_eq!(waiter.join().unwrap(), Err(Refused::Busy));
+    assert!(started.elapsed() < Duration::from_secs(30), "gave up early");
+    assert_eq!((pool.waiting(), pool.used()), (0, 100));
+    drop(held);
+    assert_eq!((pool.waiting(), pool.used()), (0, 0));
+}
+
+/// A reserve that may give up keeps its place in line while it waits:
+/// a smaller one asking after it isn't served first, and once it has its
+/// room the count is exact.
+#[test]
+fn a_reserve_that_may_give_up_keeps_its_place() {
+    let pool = Pool::new(100);
+    let held = pool.take(60, far()).unwrap();
+    let p = pool.clone();
+    let first = thread::spawn(move || p.take_while(80, far(), &|| true).map(|r| r.bytes()));
+    assert!(eventually(|| pool.waiting() == 1), "the first waits");
+    let p = pool.clone();
+    let (tx, rx) = mpsc::channel();
+    let second = thread::spawn(move || {
+        let r = p.take(30, far());
+        tx.send(()).unwrap();
+        r.map(|r| r.bytes())
+    });
+    assert!(eventually(|| pool.waiting() == 2), "the second waits");
+    // 30 fits beside the 60 held, but the first is ahead of it.
+    assert!(rx.recv_timeout(Duration::from_millis(200)).is_err());
+    assert_eq!(pool.used(), 60);
+    drop(held);
+    assert_eq!(first.join().unwrap(), Ok(80));
+    assert_eq!(second.join().unwrap(), Ok(30));
+    assert_eq!((pool.waiting(), pool.used()), (0, 0));
+}
+
+/// When the head of the line gives up, the reserve behind it that fits
+/// gets its room at once, not at its own deadline.
+#[test]
+fn a_reserve_behind_one_that_gives_up_is_served_promptly() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let pool = Pool::new(100);
+    let held = pool.take(60, far()).unwrap();
+    let go = Arc::new(AtomicBool::new(true));
+    let (p, g) = (pool.clone(), go.clone());
+    let head = thread::spawn(move || {
+        p.take_while(80, far(), &|| g.load(Ordering::Relaxed))
+            .map(|r| r.bytes())
+    });
+    assert!(eventually(|| pool.waiting() == 1), "the head waits");
+    let p = pool.clone();
+    let behind = thread::spawn(move || {
+        // A plain take: it's woken only by the pool, never polled.
+        let deadline = Instant::now() + Duration::from_secs(60);
+        let r = p.take(30, deadline);
+        (r.map(|r| r.bytes()), Instant::now())
+    });
+    assert!(eventually(|| pool.waiting() == 2), "the second waits");
+    let gave_up = Instant::now();
+    go.store(false, Ordering::Relaxed);
+    assert_eq!(head.join().unwrap(), Err(Refused::Busy));
+    let (got, at) = behind.join().unwrap();
+    assert_eq!(got, Ok(30));
+    assert!(
+        at.duration_since(gave_up) < Duration::from_secs(10),
+        "served {:?} after the head gave up",
+        at.duration_since(gave_up)
+    );
+    assert_eq!((pool.waiting(), pool.used()), (0, 60));
+    drop(held);
+    assert_eq!(pool.used(), 0);
+}

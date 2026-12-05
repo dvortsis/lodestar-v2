@@ -15,9 +15,7 @@
 
 use libfuzzer_sys::fuzz_target;
 use lodestar_metainfo::{Info, InfoHash, ParseOptions, TorrentFile};
-use lodestar_sources_plugins::torrent_cache::{
-    LIMITS, Lookup, Miss, STREAM, Why, verify, verify_body,
-};
+use lodestar_sources_plugins::torrent_cache::{LIMITS, Lookup, Miss, STREAM, Why, verify_body};
 
 // The stream cap is the file cap: nothing larger reaches the parser.
 const _: () = assert!(LIMITS.max_torrent_bytes == STREAM.max_bytes as usize);
@@ -84,13 +82,6 @@ fuzz_target!(|data: &[u8]| {
             assert_eq!(v.key(), key);
             assert_eq!(v.why(), why);
             assert_eq!(v.host(), "cache.example");
-            assert_eq!(verify(v.torrent(), &key), Some(v.is_v2()));
-            if v.is_v2() {
-                assert_eq!(v2, Some(key));
-                assert_ne!(v1, Some(key), "a v1 match is reported as v1");
-            } else {
-                assert_eq!(v1, Some(key));
-            }
             // The kept dict is the one the key names, parsed with no hint.
             let info = Info::parse_with(
                 v.info_raw(),
@@ -100,7 +91,14 @@ fuzz_target!(|data: &[u8]| {
                 },
             )
             .expect("the kept dict parses");
-            assert_eq!(&info, &v.torrent().info);
+            if v.is_v2() {
+                assert_eq!(info.v2.map(|h| h.truncated()), Some(key));
+                assert_eq!(v2, Some(key));
+                assert_ne!(v1, Some(key), "a v1 match is reported as v1");
+            } else {
+                assert_eq!(info.v1, Some(key));
+                assert_eq!(v1, Some(key));
+            }
         }
         Err(m) => {
             assert_eq!(m, Miss::Mismatch, "a parsed body is only ever a mismatch");
