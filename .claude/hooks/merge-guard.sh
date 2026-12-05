@@ -8,37 +8,41 @@
 # would exit 2 and block every call; CI runs `bash -n` on this file and
 # .github/scripts/test_merge_guard.py.)
 #
-# Tags, releases, release lines, environments and rulesets are refused for
-# every session, the runner included: only the owner tags and cuts release
-# lines, by hand (X-sec-S5-05-07). That check runs before the runner's
-# exemption. It reads the command as shell words (TAG_CHECK, Python's shlex,
-# including the commands inside `sh -c "..."`); without python3 it lets the
-# call through, like any other failure here.
+# Tags, releases, release lines, environments, rulesets and the release
+# workflow are refused for every session, the runner included: only the owner
+# tags, releases and cuts release lines, by hand (X-sec-S5-05-07). That check
+# runs before the runner's exemption. It reads the command as shell words
+# (TAG_CHECK, Python's shlex, including the commands inside `sh -c "..."`);
+# without python3 it lets the call through, like any other failure here.
 
 input=$(cat)
 tool=$(printf '%s' "$input" | jq -r '.tool_name // empty' 2>/dev/null) || exit 0
 
 refuse_tag() {
-  echo "Blocked by .claude/hooks/merge-guard.sh: $1 No session pushes tags or release lines, creates releases, or changes environments or rulesets; the owner does. (A commit message or heredoc that only mentions such a command: write it to a file first. A ref in a variable: write it out.)" >&2
+  echo "Blocked by .claude/hooks/merge-guard.sh: $1 No session pushes tags or release lines, creates releases, runs the release workflow, or changes environments or rulesets; the owner does. (A commit message or heredoc that only mentions such a command: write it to a file first. A ref in a variable or a substitution: write it out.)" >&2
   exit 2
 }
 
+# Exit 2: refused for every session. Exit 3: a merge, refused for every
+# session but the runner. The reason is printed.
 TAG_CHECK=$(cat <<'PY'
 import os, re, shlex, sys
 
-SEP = {";", ";;", "&", "&&", "|", "||", "|&", "(", ")", "<", ">", ">>", "<<", "<<<"}
+OPS = ";&|()<>"
+WORD_OR_OP = re.compile(r"[;&|()<>]+|[^\s;&|()<>]+")
 
 
 def words(text, depth=0):
     """Shell words, with each operator its own word. A word holding spaces
-    (the script of `sh -c "..."`) is read again, two levels deep."""
+    (the script of `sh -c "..."`) is read again, two levels deep. Text shlex
+    can't read (an apostrophe in a heredoc) is split on spaces and operators."""
     try:
-        lex = shlex.shlex(text, posix=True, punctuation_chars=";&|()<>")
+        lex = shlex.shlex(text, posix=True, punctuation_chars=OPS)
         lex.whitespace_split = True
-        lex.commenters = ""
+        lex.commenters = "#"
         toks = list(lex)
     except ValueError:
-        toks = text.split()
+        toks = [t.strip("'\"") for t in WORD_OR_OP.findall(text)]
     out = []
     for t in toks:
         out.append(t)
@@ -50,40 +54,69 @@ def words(text, depth=0):
 def commands(text):
     cmd, out = [], []
     for w in words(text):
-        if w in SEP or set(w) <= set(";&|()<>"):
+        if w and set(w) <= set(OPS):
             if cmd:
                 out.append(cmd)
             cmd = []
-        else:
+        elif w:
             cmd.append(w)
     if cmd:
         out.append(cmd)
     return out
 
 
+BAD_KEY = re.compile(r"push\.followtags|remote\..+\.(push|mirror)")
+
+
 def bad_config(key):
-    k = key.split("=", 1)[0].lower()
-    return k == "push.followtags" or re.fullmatch(r"remote\..+\.push", k) is not None
+    return BAD_KEY.fullmatch(key.split("=", 1)[0].lower()) is not None
+
+
+def unreadable(word):
+    """A variable, a command substitution or a pattern: the hook can't tell what it names."""
+    return any(c in word for c in "$`*")
 
 
 def bad_ref(part):
-    part = part.lstrip("+")
-    return (part.startswith("$") or part.startswith("refs/tags/") or re.match(r"v[0-9]", part) is not None
-            or re.match(r"(refs/heads/)?release/v[0-9]", part) is not None)
+    p = part.lstrip("+")
+    if unreadable(p):
+        return True
+    p = re.sub(r"^refs/", "", p)
+    return (p.startswith("tags/") or re.match(r"v[0-9]", p) is not None
+            or re.match(r"(heads/)?release/v[0-9]", p) is not None)
 
 
-def check_git(args):
+def positionals(args, value_opts):
+    out, i = [], 0
+    while i < len(args):
+        a = args[i]
+        if a in value_opts:
+            i += 2
+            continue
+        if not a.startswith("-"):
+            out.append(a)
+        i += 1
+    return out
+
+
+CONFIG = "this session may not set push.followTags, a remote's push refspecs or a mirror."
+
+
+def check_git(args, fed):
     i = 0
     while i < len(args):
         a = args[i]
         if a == "-c" and i + 1 < len(args):
             if bad_config(args[i + 1]):
-                return "this session may not set push.followTags or a remote's push refspecs."
+                return CONFIG
             i += 2
             continue
-        if a.startswith("-c") and len(a) > 2 and bad_config(a[2:]):
-            return "this session may not set push.followTags or a remote's push refspecs."
-        if a in ("-C", "--git-dir", "--work-tree", "--namespace", "--exec-path") and i + 1 < len(args):
+        if (a.startswith("-c") and len(a) > 2 and bad_config(a[2:])) or (
+                a.startswith("--config-env=") and bad_config(a[len("--config-env="):])):
+            return CONFIG
+        if a in ("-C", "--git-dir", "--work-tree", "--namespace", "--exec-path", "--config-env") and i + 1 < len(args):
+            if a == "--config-env" and bad_config(args[i + 1]):
+                return CONFIG
             i += 2
             continue
         if a.startswith("-"):
@@ -94,59 +127,73 @@ def check_git(args):
         return None
     sub, rest = args[i], args[i + 1:]
     if sub == "config" and any(bad_config(r) for r in rest if not r.startswith("-")):
-        return "this session may not set push.followTags or a remote's push refspecs."
+        return CONFIG
+    if sub == "remote" and any(r.startswith("--mirror") for r in rest):
+        return CONFIG
     if sub != "push":
         return None
-    positional, j = [], 0
-    while j < len(rest):
-        a = rest[j]
-        if a in ("-o", "--push-option", "--repo", "--receive-pack", "--exec"):
-            j += 2
-            continue
+    if fed:
+        return "this session may not push refs that xargs or parallel supply."
+    for a in rest:
         if re.match(r"--(tags|follow-tags|mirror|all)(=|$)", a):
             return "this session may not push tags, all branches or a mirror."
         if a == "tag":
             return "this session may not push a tag."
-        if not a.startswith("-"):
-            positional.append(a)
-        j += 1
-    for k, ref in enumerate(positional):
-        if ref.startswith("$"):
-            return "this session may not push a ref named by a variable."
+    refs = positionals(rest, {"-o", "--push-option", "--repo", "--receive-pack", "--exec"})
+    for k, ref in enumerate(refs):
         if k == 0:
+            if unreadable(ref):
+                return "this session may not push to a remote named by a variable or a substitution."
             continue
         for part in ref.split(":"):
             if bad_ref(part):
-                return "this session may not push a tag or a release line."
+                return "this session may not push a tag, a release line, a pattern or a ref it can't read."
     return None
 
 
-GH_VALUE_OPTS = {"-X", "--method", "-f", "-F", "--field", "--raw-field", "--input", "-H", "--header",
+GH_GLOBAL = {"-R", "--repo", "--hostname"}
+GH_API_VALUES = {"-X", "--method", "-f", "-F", "--field", "--raw-field", "--input", "-H", "--header",
                  "-q", "--jq", "-t", "--template", "--hostname", "--cache", "-p", "--preview"}
+GQL_BAD = re.compile(r"(create|update|delete)refs?\b|release|ruleset|deployment|environment|refs/tags|"
+                     r"workflowdispatch|(merge|automerge)pullrequest|enablepullrequestautomerge")
+GQL_MERGE = re.compile(r"(merge|automerge)pullrequest|enablepullrequestautomerge")
 
 
-def check_gh(args):
-    sub = next((a for a in args if not a.startswith("-")), None)
+def check_gh(args, whole):
+    pos = positionals(args, GH_GLOBAL)
+    if not pos:
+        return None
+    sub = pos[0]
+    after = args[args.index(sub) + 1:]
+    action = (positionals(after, GH_GLOBAL) or [""])[0]
     if sub == "release":
-        rest = args[args.index("release") + 1:]
-        action = next((a for a in rest if not a.startswith("-")), "")
-        if action in ("create", "upload", "edit", "delete", "delete-asset"):
+        if action in ("create", "new", "upload", "edit", "delete", "delete-asset"):
             return "this session may not create or change a release."
         return None
+    if sub in ("secret", "variable") and action in ("set", "delete", "remove") and any(
+            a in ("-e", "--env") or a.startswith("--env=") or (a.startswith("-e") and len(a) > 2) for a in after):
+        return "this session may not change an environment's secrets or variables."
+    if sub == "workflow" and action == "run":
+        target = (positionals(after, GH_GLOBAL | {"--ref", "-r", "-f", "-F", "--field", "--raw-field"})[1:] or [""])[0]
+        if re.fullmatch(r"(\.github/workflows/)?release(\.ya?ml)?", target.lower()):
+            return "this session may not run the release workflow."
+        return None
+    if sub == "pr" and action == "merge":
+        return ("merge", "this session may not merge pull requests.")
     if sub != "api":
         return None
-    rest = args[args.index("api") + 1:]
-    method, fields, has_input, endpoint, i = None, [], False, None, 0
+    rest = after
+    method, fields, input_src, endpoint, i = None, [], None, None, 0
     while i < len(rest):
         a = rest[i]
         val = rest[i + 1] if i + 1 < len(rest) else ""
-        if a in GH_VALUE_OPTS:
+        if a in GH_API_VALUES:
             if a in ("-X", "--method"):
                 method = val
             elif a in ("-f", "-F", "--field", "--raw-field"):
                 fields.append(val)
             elif a == "--input":
-                has_input = True
+                input_src = val
             i += 2
             continue
         m = re.match(r"(-X|--method=)(.+)", a)
@@ -155,45 +202,69 @@ def check_gh(args):
         elif re.match(r"(-[fF]|--field=|--raw-field=).", a):
             fields.append(re.sub(r"^(-[fF]|--field=|--raw-field=)", "", a))
         elif a.startswith("--input="):
-            has_input = True
+            input_src = a[len("--input="):]
         elif not a.startswith("-") and endpoint is None:
             endpoint = a
         i += 1
     if endpoint is None:
         return None
-    method = (method or ("POST" if fields or has_input else "GET")).upper()
-    path = endpoint.split("?", 1)[0].strip("/").lower()
-    if path == "graphql":
-        text = " ".join(fields).lower()
-        if "mutation" in text and re.search(
-                r"(create|update|delete)refs?\b|release|ruleset|deployment|environment|refs/tags", text):
-            return "this session may not change a ref, release, ruleset, deployment or environment."
+    method = (method or ("POST" if fields or input_src is not None else "GET")).upper()
+    path = re.sub(r"^[a-z]+://[^/]+", "", endpoint.split("?", 1)[0].lower()).strip("/")
+    if re.search(r"(^|/)graphql$", path):
+        if input_src is not None and input_src != "-":
+            return "this session may not send a GraphQL request from a file; pass the query with -f."
+        text = (" ".join(fields) + (" " + whole if input_src == "-" else "")).lower()
+        if "mutation" in text and GQL_BAD.search(text):
+            if GQL_MERGE.search(text):
+                return ("merge", "this session may not merge pull requests.")
+            return "this session may not change a ref, release, ruleset, deployment, environment or workflow run."
         return None
     if method == "GET":
         return None
-    if path.startswith("$"):
-        return "this session may not write to an API path named by a variable."
+    if unreadable(path):
+        return "this session may not write to an API path named by a variable or a substitution."
     if (re.search(r"(^|/)(releases|rulesets|environments|pending_deployments)(/|$)", path)
             or re.search(r"(^|/)git/tags(/|$)", path)
-            or re.search(r"(^|/)git/refs/(?!heads/)", path)):
-        return "this session may not change a tag, release, ruleset, environment or deployment."
+            or re.search(r"(^|/)git/refs/(?!heads/)", path)
+            or re.search(r"(^|/)actions/workflows/(release\.ya?ml|\d+)/dispatches$", path)):
+        return "this session may not change a tag, release, ruleset, environment, deployment or workflow run."
+    m = re.search(r"(^|/)git/refs/heads/(.+)$", path)
+    if m and bad_ref(m.group(2)):
+        return "this session may not change a release line."
     if re.search(r"(^|/)git/refs$", path):
         refs = [f.split("=", 1)[1] for f in fields if f.startswith("ref=")]
-        if has_input or not refs or not all(r.startswith("refs/heads/") and not bad_ref(r[11:]) for r in refs):
+        if input_src is not None or not refs or not all(r.startswith("refs/heads/") and not bad_ref(r) for r in refs):
             return "this session may create only branch refs."
+    if re.search(r"(^|/)pulls/[^/]+/merge$", path) or re.search(r"(^|/)merges$", path):
+        return ("merge", "this session may not merge pull requests.")
     return None
 
 
 def main():
-    text = re.sub(r"\\\n", " ", sys.stdin.read())
-    text = text.replace("\n", " ; ")
+    whole = re.sub(r"\\\n", " ", sys.stdin.read())
+    text = whole.replace("\n", " ; ")
+    merge = None
     for cmd in commands(text):
+        for w in cmd:
+            if w.startswith("GIT_CONFIG") and re.search(r"push\.followtags|remote\.[^=\s]+\.(push|mirror)", w.lower()):
+                print(CONFIG)
+                return 2
         for i, w in enumerate(cmd):
             name = os.path.basename(w)
-            reason = check_git(cmd[i + 1:]) if name == "git" else check_gh(cmd[i + 1:]) if name == "gh" else None
-            if reason:
+            if name == "git":
+                reason = check_git(cmd[i + 1:], any(os.path.basename(x) in ("xargs", "parallel") for x in cmd[:i]))
+            elif name == "gh":
+                reason = check_gh(cmd[i + 1:], whole)
+            else:
+                continue
+            if isinstance(reason, tuple):
+                merge = merge or reason[1]
+            elif reason:
                 print(reason)
                 return 2
+    if merge:
+        print(merge)
+        return 3
     return 0
 
 
@@ -201,12 +272,17 @@ sys.exit(main())
 PY
 )
 
+merge_reason=
 if [ "$tool" = Bash ]; then
-  cmd=$(printf '%s' "$input" | jq -r '.tool_input.command // empty' 2>/dev/null)
+  # Continuation lines joined, so a command split with a backslash is read whole.
+  cmd=$(printf '%s' "$input" | jq -r '.tool_input.command // empty' 2>/dev/null | sed -e ':a' -e '/\\$/N; s/\\\n/ /; ta')
   reason=$(printf '%s' "$cmd" | python3 -I -c "$TAG_CHECK" 2>/dev/null)
-  [ $? -eq 2 ] && refuse_tag "$reason"
+  case $? in
+    2) refuse_tag "$reason" ;;
+    3) merge_reason=$reason ;;
+  esac
   # The push itself (including `git -C <dir> push`), for the main check below.
-  segs=$(printf '%s\n' "$cmd" | sed -e ':a' -e '/\\$/N; s/\\\n/ /; ta' | sed -E 's/(&&|\|\||[;|&()])/\n/g' |
+  segs=$(printf '%s\n' "$cmd" | sed -E 's/(&&|\|\||[;|&()])/\n/g' |
     grep -E '(^|[[:space:]])git([[:space:]]+-[^[:space:]]+([[:space:]]+[^-[:space:]][^[:space:]]*)?)*[[:space:]]+push([[:space:]]|$)')
 fi
 
@@ -224,6 +300,7 @@ case "$tool" in
     branch=$(printf '%s' "$input" | jq -r '.tool_input.branch // empty' 2>/dev/null)
     case "$branch" in main | refs/heads/main) refuse "this session may not write to main." ;; esac ;;
   Bash)
+    [ -n "$merge_reason" ] && refuse "$merge_reason"
     # $segs (above) holds only the push itself, not other commands chained
     # with it. A bare `git push` while on main, and raw API calls, get
     # through; branch protection on main backs those.
@@ -231,6 +308,7 @@ case "$tool" in
        grep -Eq -e '--(all|mirror)([[:space:]=]|$)' -e "([[:space:]:+'\"]|^)(refs/heads/)?main(['\"]|[[:space:]<>]|$)"; then
       refuse "this session may not push to main."
     fi
+    # The same merge check without the parser (no python3).
     if printf '%s\n' "$cmd" | grep -Eq '(^|[[:space:];&|(])gh[[:space:]]+(pr[[:space:]]+merge|api[[:space:]].*/merge)'; then
       refuse "this session may not merge pull requests."
     fi ;;
