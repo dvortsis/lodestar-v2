@@ -998,7 +998,8 @@ impl Pipeline {
                     &lodestar_sources::UserLimits::default(),
                 ),
                 None => lodestar_sources::Kit::default(),
-            };
+            }
+            .with_parses(parses.clone());
             if trusted_for_hints(m.id) {
                 hint_sources.push(id);
             }

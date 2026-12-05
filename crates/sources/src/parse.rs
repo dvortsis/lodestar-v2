@@ -90,12 +90,11 @@ pub fn reserve(limits: &Limits, len: usize) -> usize {
 }
 
 /// The least the main node's pool holds, whatever its fetch bound: the
-/// largest upload's reserve and the largest cached file's, which don't
-/// follow that bound.
+/// reserve of the largest dict a source may hand over under the default
+/// limits, which doesn't follow that bound. The pipeline holds its upload
+/// limits under it too.
 pub fn main_floor() -> usize {
-    let upload = &crate::local_torrent::LIMITS;
-    reserve(upload, crate::local_torrent::MAX_BYTES)
-        .max(reserve(&Limits::DEFAULT, Limits::DEFAULT.max_info_bytes))
+    reserve(&Limits::DEFAULT, Limits::DEFAULT.max_info_bytes)
 }
 
 /// One node's parse pool.
@@ -133,6 +132,11 @@ impl Pool {
     /// What's held now.
     pub fn used(&self) -> usize {
         self.lock().used
+    }
+
+    /// Reserves waiting for room now.
+    pub fn waiting(&self) -> usize {
+        self.lock().waiting.len()
     }
 
     /// The most held at once since the pool was made.

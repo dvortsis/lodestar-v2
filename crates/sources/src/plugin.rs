@@ -197,6 +197,10 @@ pub struct Kit {
     /// The only way the plugin sends HTTP. Its limiter also holds the
     /// poll and full-scrape gates.
     pub http: Client,
+    /// Where the plugin parses a `.torrent` it fetched: the node's parse
+    /// pool once the host sets it ([`Kit::with_parses`]), a pool of its
+    /// own until then.
+    pub parses: crate::parse::Parses,
 }
 
 impl Kit {
@@ -229,7 +233,14 @@ impl Kit {
         Kit {
             state,
             http: Client::new(fetch, limiter),
+            parses: crate::parse::Parses::main(lodestar_metainfo::Limits::DEFAULT.max_info_bytes),
         }
+    }
+
+    /// The same kit, parsing within `parses`: the host's node pool.
+    pub fn with_parses(mut self, parses: crate::parse::Parses) -> Kit {
+        self.parses = parses;
+        self
     }
 
     pub fn limiter(&self) -> &HostLimiter {

@@ -14,6 +14,7 @@ mod funnel;
 pub mod http;
 pub mod identify;
 mod manifest;
+pub mod parse;
 mod plugin;
 pub mod pool;
 pub mod state;
