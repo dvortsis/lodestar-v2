@@ -32,16 +32,18 @@ const MAX_FOLDER: usize = 64 * 1_024;
 /// The largest index file read: anything larger reads as empty.
 const MAX_BYTES: u64 = (4 + 4 + MAX_FOLDER + 4 + MAX_ENTRIES * (20 + 24 + 2 + MAX_NAME)) as u64;
 
+/// The characters refused in a name besides control characters: a
+/// separator, and on Windows also those it refuses in a file name.
+const REFUSED: &[u8] = if cfg!(windows) { b"/\\<>:\"|?*" } else { b"/" };
+
 /// Whether `name` is a plain `.torrent` file name the index may hold: one
-/// normal path component, with no separator, drive or stream mark, and
-/// none of the characters Windows refuses in a name or any control
-/// character, whatever the platform.
+/// plain name, with no control character and none of [`REFUSED`].
 pub fn plain_name(name: &OsStr) -> bool {
     let b = name.as_encoded_bytes();
     if b.is_empty()
         || b.len() > MAX_NAME
         || b.iter()
-            .any(|&c| c < 0x20 || c == 0x7f || b"/\\<>:\"|?*".contains(&c))
+            .any(|&c| c < 0x20 || c == 0x7f || REFUSED.contains(&c))
     {
         return false;
     }
@@ -121,10 +123,21 @@ impl Index {
         self.names.contains(name)
     }
 
-    /// Records a copy, unless the index is full, it has the name already,
-    /// or the name isn't one it holds. Whether it was recorded.
+    /// Records a copy, unless the name isn't one it holds or the index is
+    /// full. A copy under a name it holds already replaces that entry where
+    /// it stands. Whether it was recorded.
     pub fn add(&mut self, copy: Copy) -> bool {
-        if self.full() || self.names.contains(&copy.name) || !plain_name(&copy.name) {
+        if !plain_name(&copy.name) {
+            return false;
+        }
+        if self.names.contains(&copy.name)
+            && let Some(e) = self.entries.iter_mut().find(|e| e.name == copy.name)
+        {
+            *e = copy;
+            self.dirty = true;
+            return true;
+        }
+        if self.full() {
             return false;
         }
         self.names.insert(copy.name.clone());
@@ -144,7 +157,9 @@ impl Index {
             .filter(|e| gone.contains(&e.name))
             .count();
         self.entries.retain(|e| !gone.contains(&e.name));
-        self.names.retain(|n| !gone.contains(n));
+        for g in gone {
+            self.names.remove(g);
+        }
         self.next = match self.entries.len() {
             0 => 0,
             n => (self.next - before) % n,
@@ -252,7 +267,10 @@ fn read_capped(path: &Path) -> Option<Vec<u8>> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        opts.custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32);
+        // Never waits on something that isn't a file, either.
+        opts.custom_flags(
+            (rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK).bits() as i32,
+        );
     }
     #[cfg(windows)]
     {
@@ -367,18 +385,7 @@ mod tests {
         let mut extra = good.clone();
         extra.push(0);
         assert_eq!(decode(&extra, &folder), None);
-        for bad in [
-            "",
-            ".",
-            "..",
-            "a/b.torrent",
-            "a\\b.torrent",
-            "C:x.torrent",
-            "a:b.torrent",
-            "a?.torrent",
-            "a\u{1}.torrent",
-            "plain",
-        ] {
+        for bad in ["", ".", "..", "a/b.torrent", "a\u{1}.torrent", "plain"] {
             let mut c = copy(1);
             c.name = OsString::from(bad);
             assert_eq!(decode(&encode(&folder, &[c]), &folder), None, "{bad:?}");
@@ -395,20 +402,46 @@ mod tests {
             "a.txt",
             "../a.torrent",
             "a/b.torrent",
+            "a\nb.torrent",
+            "a\u{7f}b.torrent",
+        ] {
+            assert!(!plain_name(OsStr::new(bad)), "{bad:?}");
+        }
+        // Characters Windows refuses in a name are refused there only.
+        for name in [
             "a\\b.torrent",
             "C:a.torrent",
             "a<b.torrent",
             "a|b.torrent",
             "a\"b.torrent",
             "a*b.torrent",
-            "a\nb.torrent",
+            "a?.torrent",
         ] {
-            assert!(!plain_name(OsStr::new(bad)), "{bad:?}");
+            assert_eq!(plain_name(OsStr::new(name)), !cfg!(windows), "{name:?}");
         }
         let mut i = Index::load(tempfile::tempdir().unwrap().path(), Path::new("/w"));
         let mut c = copy(1);
-        c.name = OsString::from("C:evil.torrent");
+        c.name = OsString::from("a/b.torrent");
         assert!(!i.add(c));
+        assert!(i.entries().is_empty());
+    }
+
+    /// A copy under a name the index holds replaces that entry where it
+    /// stands, even when the index is full, and the check's place stays.
+    #[test]
+    fn a_reused_name_replaces_its_entry() {
+        let data = tempfile::tempdir().unwrap();
+        let mut i = Index::load(data.path(), Path::new("/w"));
+        for n in 0..MAX_ENTRIES as u8 {
+            assert!(i.add(copy(n)));
+        }
+        i.next = 3;
+        let mut c = copy(7);
+        c.hash = [0xee; 20];
+        c.ident.time += 1;
+        assert!(i.add(c.clone()));
+        assert_eq!(i.entries()[7], c);
+        assert_eq!((i.entries().len(), i.next), (MAX_ENTRIES, 3));
     }
 
     /// Dropping entries keeps the bounded check's place: what follows it is

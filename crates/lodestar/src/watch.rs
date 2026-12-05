@@ -472,6 +472,8 @@ pub struct Watcher {
     record_after: Option<OsString>,
     /// Where the walk of `failed/` goes on from.
     clear_after: Option<OsString>,
+    /// Deletes in `failed/` that failed in this walk of it so far.
+    clear_errors: u64,
     /// `watch.index_full` was logged, and the index hasn't had room since.
     full_shown: bool,
     /// How far tests have moved [`Watcher::now`] forward.
@@ -501,6 +503,7 @@ impl Watcher {
             recorded: false,
             record_after: None,
             clear_after: None,
+            clear_errors: 0,
             full_shown: false,
             #[cfg(test)]
             skew: Duration::ZERO,
@@ -538,6 +541,7 @@ impl Watcher {
             self.recorded = before.recorded;
             self.record_after = before.record_after;
             self.clear_after = before.clear_after;
+            self.clear_errors = before.clear_errors;
             self.full_shown = before.full_shown;
             #[cfg(test)]
             {
@@ -862,9 +866,9 @@ impl Watcher {
         } else if !full {
             self.full_shown = false;
         }
-        // A name the index can't hold (one with a character Windows
-        // refuses, say) can't be recorded, so its copy isn't kept either.
-        let unrecordable = self.index.is_some() && !index::plain_name(name);
+        // A copy is given a plain name (see `target_name`); one the index
+        // still can't hold can't be recorded, so it isn't kept either.
+        let unrecordable = self.index.is_some() && !index::plain_name(&target_name(name, None, 0));
         let delete = matches!(cause, Some(Cause::Refused | Cause::Held))
             || (cause.is_none() && (self.after == After::Delete || full || unrecordable));
         let f = folder.clone();
@@ -888,6 +892,17 @@ impl Watcher {
             idx.add(index::Copy { hash, name, ident });
         }
         Ok(())
+    }
+
+    /// Notes one batch of the walk of `failed/`: `failed/` is cleared once
+    /// a whole pass had no delete fail; otherwise a new pass follows.
+    fn cleared_batch(&mut self, errors: u64, next: Option<OsString>, last: bool) {
+        self.clear_after = next;
+        self.clear_errors += errors;
+        if last {
+            self.cleared = self.clear_errors == 0;
+            self.clear_errors = 0;
+        }
     }
 
     /// Whether a hold covers `hash` now. A store that can't be read
@@ -926,9 +941,7 @@ impl Watcher {
             let (removed, errors, next, last) = blocking(move || f.clear_failed(after)).await;
             out.removed += removed;
             out.remove_errors += errors;
-            self.clear_after = next;
-            // A whole pass with nothing left behind; otherwise a new one.
-            self.cleared = last && errors == 0;
+            self.cleared_batch(errors, next, last);
         }
         if !self.recorded && !idx.full() {
             let (f, after) = (folder.clone(), self.record_after.take());
@@ -1148,10 +1161,14 @@ fn is_torrent_name(name: &OsStr) -> bool {
 
 /// `name` in `failed/` with its cause, or as it is in `added/`, numbered
 /// on a clash: `<stem>.<cause>.torrent`, then `<stem>.<cause>-1.torrent`.
+/// A control character in the stem becomes `_`, so the name is a plain one.
 fn target_name(name: &OsStr, cause: Option<Cause>, n: u32) -> OsString {
     let b = name.as_encoded_bytes();
     let stem = &b[..b.len() - ".torrent".len()];
-    let mut out = stem.to_vec();
+    let mut out: Vec<u8> = stem
+        .iter()
+        .map(|&c| if c < 0x20 || c == 0x7f { b'_' } else { c })
+        .collect();
     if let Some(c) = cause {
         out.push(b'.');
         out.extend_from_slice(c.code().as_bytes());
@@ -1855,10 +1872,11 @@ impl Folder {
     }
 
     /// The next `.torrent` names in `sub` after `after`, in name order, at
-    /// most [`MAX_SCAN`] of them, among at most [`MAX_LIST`] entries read,
-    /// with whether they're the last ones: the listing was whole and no
-    /// name after them was left out. Walked a batch at a time, so a folder
-    /// of any size is gone through whole.
+    /// most [`MAX_SCAN`] of them, among the first [`MAX_LIST`] entries
+    /// read, with whether they're the last ones: every entry read was read
+    /// whole and no name after them was left out. Walked a batch at a time,
+    /// so the names among those entries are gone through whole; entries
+    /// past the first [`MAX_LIST`] are not reached.
     fn list_after(&self, sub: &str, after: Option<&OsStr>) -> Option<(Vec<OsString>, bool)> {
         let mut keep: std::collections::BinaryHeap<OsString> = std::collections::BinaryHeap::new();
         let mut whole = true;
@@ -1879,7 +1897,6 @@ impl Folder {
             .map(|e| e.map(|e| e.file_name()));
         for (read, entry) in entries.enumerate() {
             if read == MAX_LIST {
-                whole = false;
                 break;
             }
             let Ok(name) = entry else {
@@ -3104,6 +3121,22 @@ mod tests {
         assert_eq!((names.len(), whole), (MAX_SCAN - 1, true));
     }
 
+    /// A walk of a subfolder with more than [`MAX_LIST`] entries ends with
+    /// the names among the first ones read, so a pass always ends.
+    #[test]
+    fn a_walk_past_max_list_entries_ends() {
+        let t = T::new();
+        let failed = t.dir().join(FAILED);
+        std::fs::create_dir(&failed).unwrap();
+        for i in 0..MAX_LIST + 5 {
+            std::fs::write(failed.join(format!("{i:03}.txt")), b"x").unwrap();
+        }
+        let f = Folder::open(t.dir(), t.data.path()).unwrap();
+        assert_eq!(f.list_after(FAILED, None), Some((Vec::new(), true)));
+        let (_, _, next, last) = f.clear_failed(None);
+        assert_eq!((next, last), (None, true));
+    }
+
     #[test]
     fn resume_order_wraps_after_the_cursor() {
         let names = |v: &[&str]| v.iter().map(OsString::from).collect::<Vec<_>>();
@@ -4260,22 +4293,122 @@ mod tests {
         }
     }
 
-    /// A file whose name the index can't hold is deleted after import, as
-    /// past the index's cap, so no copy is kept that a hold couldn't
-    /// remove.
+    /// A copy is given a plain name in `added/` and recorded under it, so
+    /// a hold removes it too.
     #[cfg(unix)]
     #[tokio::test]
-    async fn a_copy_the_index_cant_record_is_not_kept() {
+    async fn a_copy_is_kept_under_a_plain_name_and_recorded() {
         let t = T::new();
         t.put("Some Title: Part 1.torrent", &keyed(60));
-        t.put("plain.torrent", &keyed(61));
+        t.put("What\u{1}If.torrent", &keyed(61));
         let f = Fake::default();
         let h = std::sync::Arc::new(Holding::default());
         let mut w = t.holding(&h);
         let p = settle(&mut w, &f).await;
         assert_eq!(p.added, 2);
-        assert_eq!(t.names(ADDED), ["plain.torrent"]);
-        assert_eq!(indexed(&w), ["plain.torrent"]);
+        let want = ["Some Title: Part 1.torrent", "What_If.torrent"];
+        assert_eq!(t.names(ADDED), want);
+        assert_eq!(indexed(&w), want);
         assert!(t.top().is_empty());
+        h.hold(60);
+        h.hold(61);
+        let p = w.poll(&f).await;
+        assert_eq!(p.removed, 2);
+        assert!(t.names(ADDED).is_empty());
+    }
+
+    /// A file put in `added/` under the name of a copy that has since gone
+    /// takes that copy's place in the index, so a hold removes the new one.
+    #[tokio::test]
+    async fn a_reused_name_in_added_is_recorded_again() {
+        let t = T::new();
+        for k in 0..20u8 {
+            t.put(&format!("f{k:02}.torrent"), &keyed(k));
+        }
+        let f = Fake::default();
+        let h = std::sync::Arc::new(Holding::default());
+        h.quiet.store(true, Ordering::SeqCst);
+        let mut w = t.holding(&h);
+        settle(&mut w, &f).await;
+        assert_eq!(indexed(&w).len(), 20);
+        let at = w
+            .index
+            .as_ref()
+            .unwrap()
+            .entries()
+            .iter()
+            .position(|e| e.name == "f15.torrent")
+            .unwrap();
+        w.index.as_mut().unwrap().next = (at + 20 - 10) % 20;
+        std::fs::remove_file(t.dir().join(ADDED).join("f15.torrent")).unwrap();
+        t.put("f15.torrent", &keyed(99));
+        polls_until(&mut w, &f, 4, |_| t.top().is_empty()).await;
+        assert!(t.names(ADDED).contains(&"f15.torrent".to_string()));
+        h.hold(99);
+        polls_until(&mut w, &f, 20, |_| {
+            !t.names(ADDED).contains(&"f15.torrent".to_string())
+        })
+        .await;
+        assert_eq!(t.names(ADDED).len(), 19);
+    }
+
+    /// A file an earlier build kept in `failed/` goes under any name the
+    /// platform allows.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_leftover_named_with_any_allowed_character_goes() {
+        let t = T::new();
+        std::fs::create_dir(t.dir().join(FAILED)).unwrap();
+        for n in ["Part: One.held.torrent", "What? <Two>.refused.torrent"] {
+            std::fs::write(t.dir().join(FAILED).join(n), b"x").unwrap();
+        }
+        let f = Fake::default();
+        let h = std::sync::Arc::new(Holding::default());
+        let mut w = t.holding(&h);
+        let p = w.poll(&f).await;
+        assert_eq!(p.removed, 2);
+        assert!(t.names(FAILED).is_empty());
+        assert!(w.cleared);
+    }
+
+    /// `failed/` counts as cleared only after a whole pass in which no
+    /// delete failed, in whichever batch; a pass with one is walked again.
+    #[test]
+    fn failed_is_cleared_only_by_a_pass_without_errors() {
+        let t = T::new();
+        let mut w = t.watcher(After::Move);
+        let at = |s: &str| Some(OsString::from(s));
+        for (pass, want) in [
+            (vec![(1, at("m"), false), (0, None, true)], false),
+            (vec![(0, at("m"), false), (2, None, true)], false),
+            (vec![(0, at("m"), false), (0, None, true)], true),
+        ] {
+            w.cleared = false;
+            for (errors, next, last) in pass {
+                assert!(!w.cleared);
+                w.cleared_batch(errors, next, last);
+            }
+            assert_eq!(w.cleared, want);
+            assert_eq!(w.clear_after, None);
+        }
+    }
+
+    /// A delete is asked only for one plain name: a path reaching into a
+    /// folder below is left alone, though the file there matches.
+    #[test]
+    fn a_copy_is_removed_only_by_a_plain_name() {
+        let t = T::new();
+        let below = t.dir().join(FAILED).join("a");
+        std::fs::create_dir_all(&below).unwrap();
+        std::fs::write(below.join("b.held.torrent"), b"x").unwrap();
+        let name = Path::new("a").join("b.held.torrent").into_os_string();
+        assert!(!index::plain_name(&name));
+        let f = Folder::open(t.dir(), t.data.path()).unwrap();
+        let (ident, _) = f.ident_in(FAILED, &name).unwrap();
+        assert!(matches!(
+            f.remove_copy(FAILED, &name, ident),
+            Removal::Other
+        ));
+        assert!(below.join("b.held.torrent").is_file());
     }
 }
