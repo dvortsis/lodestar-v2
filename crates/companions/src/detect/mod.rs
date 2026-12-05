@@ -32,7 +32,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use lodestar_integrations::BoxFuture as NetFuture;
 use lodestar_integrations::net::{
-    AddrClass, GuardedClient, NetError, NetPolicy, Resolve, SystemResolver, classify, read_limited,
+    GuardedClient, NetError, NetPolicy, Resolve, SystemResolver, read_limited,
 };
 use lodestar_integrations::secret::Secret;
 use lodestar_sources_feeds::json::{self, Walk};
@@ -243,18 +243,17 @@ pub(crate) fn status_field(body: &[u8]) -> Option<String> {
 
 /// A resolver for the fixed container targets: a container name must
 /// resolve to Docker's network (a private address) or loopback, never to a
-/// public address a DNS search domain might hand back. The guard still
-/// checks every answer against its policy after this.
+/// public address a DNS search domain might hand back: only to addresses
+/// the guard's local-only policy allows ([`NetPolicy::local_only`]), which
+/// the fixed client also enforces at connect time.
 struct LocalOnly(Arc<dyn Resolve>);
 
 impl Resolve for LocalOnly {
     fn resolve<'a>(&'a self, host: &'a str) -> NetFuture<'a, io::Result<Vec<IpAddr>>> {
         Box::pin(async move {
             let addrs = self.0.resolve(host).await?;
-            if addrs
-                .iter()
-                .all(|ip| matches!(classify(*ip), AddrClass::Private | AddrClass::Loopback))
-            {
+            let local = NetPolicy::download_client().local_only();
+            if addrs.iter().all(|ip| local.check(*ip).is_ok()) {
                 Ok(addrs)
             } else {
                 Err(io::Error::other("not a local address"))
@@ -280,6 +279,32 @@ impl Resolve for LocalhostIsV4 {
     }
 }
 
+/// The resolver for what an entered URL sends under the local-only rule:
+/// a name's local addresses only, so a companion on a network where its
+/// name also has a public address is still reached at the local one. An
+/// answer with an address the download-client policy refuses outright, or
+/// with no local address, is passed on whole for the guard to refuse.
+struct KeepLocal(Arc<dyn Resolve>);
+
+impl Resolve for KeepLocal {
+    fn resolve<'a>(&'a self, host: &'a str) -> NetFuture<'a, io::Result<Vec<IpAddr>>> {
+        Box::pin(async move {
+            let addrs = self.0.resolve(host).await?;
+            let base = NetPolicy::download_client();
+            if addrs.iter().any(|ip| base.check(*ip).is_err()) {
+                return Ok(addrs);
+            }
+            let local = base.local_only();
+            let kept: Vec<IpAddr> = addrs
+                .iter()
+                .copied()
+                .filter(|ip| local.check(*ip).is_ok())
+                .collect();
+            Ok(if kept.is_empty() { addrs } else { kept })
+        })
+    }
+}
+
 /// `localhost`, in any case, with or without the root's trailing dot.
 fn is_localhost(host: &str) -> bool {
     host.strip_suffix('.')
@@ -294,8 +319,15 @@ fn is_localhost(host: &str) -> bool {
 ///   URL you enter may name a companion on this machine
 ///   (`http://localhost:8080`, CMP-11's Windows qBittorrent). Loopback and
 ///   container targets are fixed by this crate; a container name must also
-///   resolve to a private or loopback address. A URL you entered is checked
-///   by the guard at connect time, its literal before any connection.
+///   resolve to a private or loopback address, as the guard's local-only
+///   policy counts them, at resolution and at connect time. A URL you
+///   entered is checked by the guard at connect time, its literal before
+///   any connection.
+/// - **Entered URLs follow the local-only rule** (X-sec-S7-01-04): a
+///   request that carries anything (a header, a body or a query) without
+///   TLS goes only to the addresses of its name that are local, as
+///   resolved and connected, and is refused when there are none. With
+///   TLS, or a bare probe, any address the policy allows.
 /// - **No redirects:** a 3xx comes back as its status, and its `Location`
 ///   is never read.
 /// - **Bounds:** the request's [`Limits`] cover the whole exchange, from
@@ -334,6 +366,9 @@ fn is_localhost(host: &str) -> bool {
 pub struct CompanionHttp {
     fixed: GuardedClient,
     entered: GuardedClient,
+    /// `entered` under the local-only policy, keeping only a name's local
+    /// addresses: for what carries something without TLS.
+    entered_local: GuardedClient,
     /// The ports of companions Lodestar runs, when this client serves the
     /// supervisor too.
     bindings: Option<Arc<Bindings>>,
@@ -363,13 +398,20 @@ impl CompanionHttp {
             GuardedClient::with_resolver(policy, TIMEOUT_MAX, r)
                 .map_err(|_| AdapterError::Protocol("HTTP client"))
         };
+        let local = |c: &GuardedClient| {
+            c.local_only()
+                .map_err(|_| AdapterError::Protocol("HTTP client"))
+        };
+        let entered = build(Arc::new(LocalhostIsV4(resolver.clone())))?;
+        let keep_local = KeepLocal(Arc::new(LocalhostIsV4(resolver.clone())));
         Ok(CompanionHttp {
             // The loopback and container targets: this client applies the
             // managed-port rule itself (bare probes before a companion is
             // ready included), so the process's loopback gate is off for
             // it alone (X-cmp09-fix-2). Entered URLs keep the gate.
-            fixed: build(Arc::new(LocalOnly(Arc::clone(&resolver))))?.without_loopback_gate(),
-            entered: build(Arc::new(LocalhostIsV4(resolver)))?,
+            fixed: local(&build(Arc::new(LocalOnly(resolver)))?)?.without_loopback_gate(),
+            entered_local: local(&build(Arc::new(keep_local))?)?,
+            entered,
             bindings: None,
             loopback: Mutex::new(HashMap::new()),
         })
@@ -495,8 +537,12 @@ impl CompanionHttp {
                 self.once(&self.fixed, url, request).await
             }
             Target::Entered(base) => {
-                self.once(&self.entered, join(base, &request.path)?, request)
-                    .await
+                let url = join(base, &request.path)?;
+                let client = match stays_local(&url, request) {
+                    true => &self.entered_local,
+                    false => &self.entered,
+                };
+                self.once(client, url, request).await
             }
         }
     }
@@ -550,6 +596,12 @@ fn bare(request: &ProbeRequest<'_>) -> bool {
         && request.headers.is_empty()
         && request.body.is_none()
         && !request.path.as_str().contains('?')
+}
+
+/// Whether `request` to `url` follows the local-only rule: it carries
+/// something, and not over TLS.
+fn stays_local(url: &Url, request: &ProbeRequest<'_>) -> bool {
+    url.scheme() != "https" && !bare(request)
 }
 
 /// Why a managed port that isn't ready is refused: still starting while a
@@ -646,6 +698,141 @@ fn net_error(e: NetError) -> AdapterError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use lodestar_integrations::net::AddrClass;
+
+    /// Which entered requests follow the local-only rule.
+    #[test]
+    fn entered_requests_that_carry_something_follow_the_local_only_rule() {
+        let t = Target::Loopback(crate::inputs::PortNumber::new(8080).unwrap());
+        let new = || ProbeRequest::new(&t, RequestPath::parse("/x").unwrap(), Limits::PROBE);
+        let http = Url::parse("http://h.example/x").unwrap();
+        let https = Url::parse("https://h.example/x").unwrap();
+        let carrying = || {
+            new().header(
+                crate::adapter::HeaderName::new("X-Api-Key").unwrap(),
+                crate::adapter::HeaderValue::plain("v").unwrap(),
+            )
+        };
+        assert!(stays_local(&http, &carrying()));
+        assert!(stays_local(&http, &new().post(b"x".to_vec())));
+        assert!(!stays_local(&http, &new()));
+        assert!(!stays_local(&https, &carrying()));
+        assert!(!stays_local(&https, &new().post(b"x".to_vec())));
+    }
+
+    /// A resolver that answers every name with one address.
+    struct One(IpAddr);
+    impl Resolve for One {
+        fn resolve<'a>(&'a self, _: &'a str) -> NetFuture<'a, io::Result<Vec<IpAddr>>> {
+            let ip = self.0;
+            Box::pin(async move { Ok(vec![ip]) })
+        }
+    }
+
+    /// Whether a container name that resolves to `ip` is accepted.
+    fn accepted(ip: IpAddr) -> bool {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        rt.block_on(LocalOnly(Arc::new(One(ip))).resolve("qbittorrent"))
+            .is_ok()
+    }
+
+    #[test]
+    fn container_names_resolve_to_loopback_and_private_addresses() {
+        for ip in ["127.0.0.1", "172.17.0.2", "10.0.0.2", "::1"] {
+            assert!(accepted(ip.parse().unwrap()), "{ip}");
+        }
+        assert!(!accepted("8.8.8.8".parse().unwrap()));
+    }
+
+    /// The IANA IPv6 special-purpose address registry's blocks, with the
+    /// address architecture's other ranges (global unicast, site-local,
+    /// multicast), as (prefix, length).
+    const V6_BLOCKS: [(u128, u32); 28] = [
+        (0, 128),
+        (1, 128),
+        (0xffff_0000_0000, 96),
+        (0x0064_ff9b << 96, 96),
+        ((0x0064_ff9b_0001u128) << 80, 48),
+        (0x0100 << 112, 64),
+        ((0x0100_0000_0000_0001u128) << 64, 64),
+        (0x2001 << 112, 23),
+        (0x2001 << 112, 32),
+        (((0x2001_0001u128) << 96) | 1, 128),
+        (((0x2001_0001u128) << 96) | 2, 128),
+        (((0x2001_0001u128) << 96) | 3, 128),
+        ((0x2001_0002u128) << 96, 48),
+        ((0x2001_0003u128) << 96, 32),
+        ((0x2001_0004_0112u128) << 80, 48),
+        ((0x2001_0010u128) << 96, 28),
+        ((0x2001_0020u128) << 96, 28),
+        ((0x2001_0030u128) << 96, 28),
+        ((0x2001_0db8u128) << 96, 32),
+        (0x2002 << 112, 16),
+        ((0x2620_004f_8000u128) << 80, 48),
+        (0x3fff << 112, 20),
+        (0x5f00 << 112, 16),
+        (0xfc00 << 112, 7),
+        (0xfe80 << 112, 10),
+        (0xfec0 << 112, 10),
+        (0xff00 << 112, 8),
+        (0x2000 << 112, 3),
+    ];
+
+    /// An IPv4 address: any, or one the local-only policy counts as local.
+    fn any_v4() -> impl proptest::strategy::Strategy<Value = [u8; 4]> {
+        use proptest::prelude::*;
+        prop_oneof![
+            any::<[u8; 4]>(),
+            any::<[u8; 3]>().prop_map(|[a, b, c]| [10, a, b, c]),
+            (16u8..32, any::<[u8; 2]>()).prop_map(|(b, [c, d])| [172, b, c, d]),
+            any::<[u8; 2]>().prop_map(|[c, d]| [192, 168, c, d]),
+            any::<[u8; 3]>().prop_map(|[a, b, c]| [127, a, b, c]),
+        ]
+    }
+
+    /// An IPv6 address in one of [`V6_BLOCKS`]: the rest of its bits
+    /// random or zero, with an IPv4 address at any 16-bit boundary or none.
+    fn any_v6() -> impl proptest::strategy::Strategy<Value = std::net::Ipv6Addr> {
+        use proptest::prelude::*;
+        (
+            0..V6_BLOCKS.len(),
+            any::<u128>(),
+            any::<bool>(),
+            proptest::option::of((any_v4(), 0u32..7)),
+        )
+            .prop_map(|(block, bits, zero, v4)| {
+                let (prefix, len) = V6_BLOCKS[block];
+                let mut addr = if zero { 0 } else { bits };
+                if let Some((v4, at)) = v4 {
+                    let shift = at * 16;
+                    addr &= !(u128::from(u32::MAX) << shift);
+                    addr |= u128::from(u32::from_be_bytes(v4)) << shift;
+                }
+                let mask = u128::MAX.checked_shl(128 - len).unwrap_or(0);
+                std::net::Ipv6Addr::from((addr & !mask) | (prefix & mask))
+            })
+    }
+
+    proptest::proptest! {
+        /// A container name resolves only to what the local-only policy
+        /// allows, whatever the address.
+        #[test]
+        fn container_names_resolve_only_as_the_local_only_policy_allows(
+            v4 in any_v4(),
+            v6 in any_v6(),
+            form in 0usize..3,
+        ) {
+            let ip = match form {
+                0 => IpAddr::from(v4),
+                1 => IpAddr::from(std::net::Ipv4Addr::from(v4).to_ipv6_mapped()),
+                _ => IpAddr::from(v6),
+            };
+            let policy = NetPolicy::download_client().local_only();
+            proptest::prop_assert_eq!(accepted(ip), policy.check(ip).is_ok(), "{}", ip);
+        }
+    }
 
     /// Only [`ProbeRequest::new`]'s request is bare: anything that could
     /// carry a key, a cookie or a password isn't, whatever its values.
