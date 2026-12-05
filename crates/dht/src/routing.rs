@@ -123,6 +123,17 @@ struct Bucket {
     entries: Vec<Entry>,
     replacements: VecDeque<Entry>,
     last_changed: u64,
+    /// When a refresh lookup for this bucket last started (DHT-08): a
+    /// bucket in a region with no live node never changes, so without
+    /// this it would be stale, and refreshed, on every tick.
+    last_refreshed: u64,
+}
+
+impl Bucket {
+    /// Untouched, by a change or a refresh, for [`REFRESH_AFTER_SECS`].
+    fn stale(&self, now: u64) -> bool {
+        now.saturating_sub(self.last_changed.max(self.last_refreshed)) >= REFRESH_AFTER_SECS
+    }
 }
 
 #[derive(Debug)]
@@ -301,10 +312,9 @@ impl RoutingTable {
                 self.index(info.addr.ip(), info.id);
                 return Inserted::Added;
             }
-            if idx == count - 1 && count < 160 {
-                self.split();
-                continue;
-            }
+            // A bad entry's slot first, even in the last bucket (DHT-08):
+            // splitting instead would keep the dead entry and deepen the
+            // table into prefixes too long to hold live nodes.
             if let Some(pos) = bucket
                 .entries
                 .iter()
@@ -315,6 +325,10 @@ impl RoutingTable {
                 self.unindex(old.info.addr.ip(), old.info.id);
                 self.index(info.addr.ip(), info.id);
                 return Inserted::Replaced(old.info);
+            }
+            if idx == count - 1 && count < 160 {
+                self.split();
+                continue;
             }
             // Invalid BEP 42 ids first, so they're the ones pinged.
             let mut questionable: Vec<NodeInfo> = bucket
@@ -433,9 +447,17 @@ impl RoutingTable {
         self.buckets
             .iter()
             .enumerate()
-            .filter(|(_, b)| now.saturating_sub(b.last_changed) >= REFRESH_AFTER_SECS)
+            .filter(|(_, b)| b.stale(now))
             .map(|(i, _)| id_in_bucket(&self.own, i, fill()))
             .collect()
+    }
+
+    /// Records that a refresh lookup for `target`'s bucket started at
+    /// `now`, so [`refresh_targets`](Self::refresh_targets) skips the
+    /// bucket for [`REFRESH_AFTER_SECS`] whatever the lookup finds.
+    pub fn refreshed(&mut self, target: &NodeId, now: u64) {
+        let idx = self.bucket_index(target);
+        self.buckets[idx].last_refreshed = now;
     }
 
     /// The refresh a node runs once it has joined (Kademlia: "refresh all
@@ -462,10 +484,12 @@ impl RoutingTable {
         let old = std::mem::take(&mut self.buckets[last]);
         let mut near = Bucket {
             last_changed: old.last_changed,
+            last_refreshed: old.last_refreshed,
             ..Bucket::default()
         };
         let mut far = Bucket {
             last_changed: old.last_changed,
+            last_refreshed: old.last_refreshed,
             ..Bucket::default()
         };
         for e in old.entries {
@@ -978,6 +1002,86 @@ mod tests {
             t.refresh_targets(REFRESH_AFTER_SECS - 1, || [0; 20])
                 .is_empty()
         );
+    }
+
+    /// DHT-08: a bucket whose refresh lookup started isn't stale again
+    /// until [`REFRESH_AFTER_SECS`] later, even if the lookup changed
+    /// nothing (a region with no live node); the others stay stale. The
+    /// stamp survives a split, in both halves.
+    #[test]
+    fn a_refreshed_bucket_waits_its_interval_whatever_the_lookup_found() {
+        let own = NodeId([0; 20]);
+        let mut t = RoutingTable::new(own, false);
+        // One near node and K far ones: two buckets after one split.
+        t.insert(node(id(0x01, 1), "9.9.9.9"), Contact::Response, 0);
+        for i in 0..K as u8 {
+            t.insert(
+                node(id(0x80 | i, 7), &format!("1.0.0.{i}")),
+                Contact::Response,
+                0,
+            );
+        }
+        t.insert(node(id(0x02, 1), "9.9.9.8"), Contact::Response, 0);
+        let count = t.bucket_count();
+        assert!(count >= 2);
+        let stale = REFRESH_AFTER_SECS;
+        let targets = t.refresh_targets(stale, || [0x33; 20]);
+        assert_eq!(targets.len(), count, "every bucket is stale");
+        // The far bucket's refresh starts; nothing answers.
+        t.refreshed(&targets[0], stale);
+        let next = t.refresh_targets(stale + 1, || [0x33; 20]);
+        assert_eq!(next.len(), count - 1, "the refreshed bucket waits");
+        assert!(next.iter().all(|x| prefix_len(&own, x) != 0));
+        assert_eq!(
+            t.refresh_targets(2 * stale - 1, || [0x33; 20]).len(),
+            count - 1
+        );
+        assert_eq!(t.refresh_targets(2 * stale, || [0x33; 20]).len(), count);
+
+        // A refreshed last bucket that splits passes its stamp on.
+        let mut t = RoutingTable::new(own, false);
+        for i in 0..K as u8 {
+            t.insert(
+                node(id(0x80 | i, 7), &format!("1.0.0.{i}")),
+                Contact::Response,
+                0,
+            );
+        }
+        assert_eq!(t.bucket_count(), 1);
+        t.refreshed(&NodeId(id(0x01, 0)), stale);
+        t.insert(node(id(0x01, 1), "9.9.9.9"), Contact::Response, 0);
+        assert!(t.bucket_count() > 1);
+        assert!(t.refresh_targets(stale + 1, || [0x33; 20]).is_empty());
+    }
+
+    /// DHT-08: a full last bucket with a bad entry gives the newcomer
+    /// that slot instead of splitting, so dead entries can't deepen the
+    /// table.
+    #[test]
+    fn a_full_last_bucket_replaces_a_bad_entry_before_splitting() {
+        let own = NodeId([0; 20]);
+        let mut t = RoutingTable::new(own, false);
+        let far: Vec<NodeInfo> = (0..K as u8)
+            .map(|i| node(id(0x80 | i, 7), &format!("1.0.0.{i}")))
+            .collect();
+        for n in &far {
+            t.insert(*n, Contact::Response, 0);
+        }
+        assert_eq!(t.bucket_count(), 1);
+        t.failed(&far[3].id, 1);
+        t.failed(&far[3].id, 2);
+        assert_eq!(t.get(&far[3].id).map(|e| e.status(2)), Some(Status::Bad));
+        let near = node(id(0x01, 1), "9.9.9.9");
+        assert_eq!(
+            t.insert(near, Contact::Response, 3),
+            Inserted::Replaced(far[3])
+        );
+        assert_eq!(t.bucket_count(), 1, "no split while a bad slot is free");
+        assert!(t.get(&far[3].id).is_none());
+        // With no bad entry left, the next newcomer splits as before.
+        t.insert(node(id(0x02, 1), "9.9.9.8"), Contact::Response, 4);
+        assert!(t.bucket_count() > 1);
+        assert_invariants(&t);
     }
 
     /// Checks every structural invariant of the table.

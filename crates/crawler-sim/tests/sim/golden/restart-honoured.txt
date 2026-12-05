@@ -153,7 +153,7 @@ discoveries_dropped=0 pool_queue_at_end=15958
 # (the network's tallies cover both legs; `sample` leaves out the samples sent while stopping)
 
 # restart: leg 2 against leg 1's restrictions
-reason=resumed restart_obligations_restored=2000 restart_obligations_pending=1046 restart_obligations_refused=639648 restart_obligations_honoured=954
+reason=resumed restart_obligations_restored=2000 restart_obligations_pending=1046 restart_obligations_refused=639599 restart_obligations_honoured=954
 leg1_nodes_sampled=2000 restricted_at_restart=2000 expired_at_restart=0 expired_resampled=0
 expiring_in_leg2=954 resampled_after_expiry=954 delay_after_expiry_s median=13 max=226
 sampled_before_expiry=0 fresh_nodes_sampled=0 first_sample_after_start=59s
