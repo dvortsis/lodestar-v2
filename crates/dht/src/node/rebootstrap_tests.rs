@@ -218,7 +218,9 @@ async fn a_thin_family_whose_size_oscillates_still_backs_off() {
         None => extra = Some(add_node(a, 0, 1, 251)),
     })
     .await;
-    assert_gaps(&gaps(&times), &[30, 60, 120, 240, 480, 900]);
+    // The first rise (to 2) passes the high-water mark once; after that
+    // the size never passes 2 again.
+    assert_gaps(&gaps(&times), &[30, 60, 30, 60, 120, 240, 480, 900]);
 }
 
 /// A table flapping around [`HEALTHY_NODES`] (healthy a tick, thin
@@ -241,17 +243,23 @@ async fn a_family_flapping_around_healthy_still_backs_off() {
     let (mut out, mut healthy) = (true, false);
     for t in 1..=2500u64 {
         tokio::time::advance(Duration::from_secs(1)).await;
+        a.maintain(&sockets);
         if healthy {
-            // One tick healthy, then thin again.
+            // One tick seen healthy, then thin again.
+            assert!(!a.rebootstrap[0].thin);
             a.families[0].table.remove(&last.id);
             healthy = false;
         }
-        a.maintain(&sockets);
         let now_out = a.pending_addrs.contains_key(&r4);
         if now_out && !out {
             times.push(t);
+            // Everyone answers, so no bad entry gives up its slot to
+            // `last` instead of the table growing.
             let now = a.now_secs();
-            a.families[0].table.insert(last, Contact::Response, now);
+            let known: Vec<NodeInfo> = a.families[0].table.entries().map(|e| e.info).collect();
+            for n in known.into_iter().chain([last]) {
+                a.families[0].table.insert(n, Contact::Response, now);
+            }
             assert!(a.families[0].table.len() >= HEALTHY_NODES);
             healthy = true;
         }
@@ -294,8 +302,11 @@ async fn a_growing_thin_family_keeps_the_shortest_wait_and_a_new_thin_spell_star
     );
     a.families[0].table = RoutingTable::new(a.ids[0], false);
     make_healthy(&mut a, 0, 400);
-    tokio::time::advance(Duration::from_secs(1)).await;
-    a.maintain(&sockets);
+    // Healthy for good (15 min), not a flap.
+    for _ in 0..=MAX_REBOOTSTRAP_TICKS {
+        tokio::time::advance(Duration::from_secs(1)).await;
+        a.maintain(&sockets);
+    }
     let ids: Vec<NodeId> = a.families[0].table.entries().map(|e| e.info.id).collect();
     for id in ids.iter().skip(4) {
         a.families[0].table.remove(id);
