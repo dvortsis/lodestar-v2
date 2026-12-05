@@ -920,7 +920,8 @@ async fn an_added_rule_and_the_packs_the_stronger_applies() {
         let pack = json!({ "op": "pack_switch", "id": "malware", "on": true });
         let (status, body) = apply(&f, &c, pack, Some(PASSWORD)).await;
         assert_eq!(status, StatusCode::OK, "{body}");
-        let samples = json!([{ "name": "Some.Movie.2020", "files": ["Some.Movie.2020.mp4.exe"] }]);
+        let samples =
+            json!([{ "name": "Holiday.Album.2021", "files": ["Holiday.Album.2021.jpg.exe"] }]);
         let judged = || async {
             let (status, _, body) = call(
                 &f.app,
@@ -943,7 +944,7 @@ async fn an_added_rule_and_the_packs_the_stronger_applies() {
         let (status, body) = apply(
             &f,
             &c,
-            json!({ "op": "add_rule", "query": "movie", "action": action }),
+            json!({ "op": "add_rule", "query": "holiday", "action": action }),
             None,
         )
         .await;
