@@ -272,7 +272,11 @@ It never scans a range or a subnet. A probe never sends a password.
 | **Prowlarr** | Its proxy: on to follow a SOCKS5 VPN route, off for a direct route. Nothing else. |
 | **gluetun** | Nothing. Lodestar only checks that it answers. |
 
-Lodestar also makes the qBittorrent it installed your managed download client, in **Settings → Integrations**.
+Lodestar also makes the qBittorrent it installed your managed download client, in **Settings → Integrations**. It hands the Prowlarr it installed to the Prowlarr source **(newer than v0.5.1)**. The source's address and API key, under **Settings → Sources → Prowlarr**, become the companion's.
+
+- The source may already have your own Prowlarr's address. Then a first install is refused, saying **The Prowlarr source already has your own Prowlarr's address**. Clear the address in **Sources → Prowlarr**, or keep your own Prowlarr and don't install one.
+- Removing that Prowlarr takes its API key out of the source, which turns the source off. Your own address and key are never taken out. To use the source again, enter your own Prowlarr's address and key.
+- The terminal `remove` command can't change sources, so it refuses to remove a Prowlarr the source still uses. Remove it in the app instead, with Lodestar running.
 
 For a companion you run yourself, the app today records its address and checks its health. Configuring it for you (replacing its password, setting its categories and making it your download client) is not in the app yet **(planned)**. Set those in the companion, and add it as a download client by hand in **Settings → Integrations**.
 
@@ -394,6 +398,7 @@ A source that needs a companion that isn't there shows **Needs qBittorrent** wit
 | **Lodestar is running in a container, so it can't install this program itself.** | Run the companion as its own container (section 8.3 or 8.4). |
 | **This program isn't available for this computer.** | There's no build for your system. Install it yourself and use section 8.7. |
 | **Something else is changing this companion. Try again in a minute.** | An install or restart is running. Wait for it to finish. |
+| **The Prowlarr source already has your own Prowlarr's address.** | Clear the address in **Settings → Sources → Prowlarr**, then install again. Or keep using your own Prowlarr. |
 | **What you confirmed no longer matches what's on offer.** | Nothing was changed. Open the install dialog again to see the new details. |
 | **The download client refused that.** | Check qBittorrent's settings and try again. |
 

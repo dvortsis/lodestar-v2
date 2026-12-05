@@ -136,6 +136,7 @@
 	"settings_companions_paste_label_named": "Temporary password for {name}",
 	"settings_companions_unknown_name": "this companion",
 	"settings_companions_code_managed_client_in_use": "Lodestar is using a download client you set up yourself. Remove it in Integrations first, then try again.",
+	"settings_companions_code_managed_source_in_use": "The Prowlarr source already has your own Prowlarr's address. Clear it in Sources → Prowlarr first, then try again.",
 	"settings_companions_code_sink_refused": "The download client refused that. Check its settings and try again.",
 	"settings_companions_code_timed_out": "That took too long. Try again in a minute.",
 	"settings_companions_detect_found_version": "Found {id} {version}",

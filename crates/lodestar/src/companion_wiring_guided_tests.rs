@@ -447,8 +447,9 @@ async fn a_refused_address_writes_nothing() {
     assert_eq!(f.row(&guided::target_key(&qbt())), None);
 }
 
-/// Prowlarr's hand-over waits for `X-prowlarr-settings`, and Gluetun has
-/// none; an unknown id is unknown.
+/// Your own Prowlarr is entered under Sources, not handed over by the
+/// guided steps (X-crfix-companions CMP-05), and Gluetun has none; an
+/// unknown id is unknown.
 #[tokio::test]
 async fn only_qbittorrent_is_handed_over_in_this_version() {
     let f = fixture();

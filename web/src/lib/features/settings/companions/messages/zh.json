@@ -136,6 +136,7 @@
 	"settings_companions_paste_label_named": "{name} 的临时密码",
 	"settings_companions_unknown_name": "此配套组件",
 	"settings_companions_code_managed_client_in_use": "Lodestar 正在使用你自己设置的下载客户端。请先在“集成”中移除它，然后再试。",
+	"settings_companions_code_managed_source_in_use": "Prowlarr 来源已填写你自己的 Prowlarr 地址。请先在“来源 → Prowlarr”中清除它，然后重试。",
 	"settings_companions_code_sink_refused": "下载客户端拒绝了该操作。请检查它的设置后重试。",
 	"settings_companions_code_timed_out": "耗时过长。请稍后再试。",
 	"settings_companions_detect_found_version": "找到 {id} {version}",

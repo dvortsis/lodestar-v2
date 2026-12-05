@@ -1898,8 +1898,9 @@ impl CompanionsApi for Service {
                 version: Version::parse(&version).map_err(|_| CompanionsError::Mismatch)?,
                 sha256: Sha256::parse_hex(&sha256).map_err(|_| CompanionsError::Mismatch)?,
             };
-            // qBittorrent's only (the one a guided step hands over): held
-            // through the install, its hand-over and any undo, so no guided
+            // A companion that hands over to settings (qBittorrent, and
+            // Prowlarr since CMP-05): held through the install, its
+            // hand-over and any undo, so no guided
             // step runs meanwhile, and the check below is made under it
             // (#679's review, Important 1). It's held by the task that runs
             // the install, which a dropped request doesn't stop, so it's

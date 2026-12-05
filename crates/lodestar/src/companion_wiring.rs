@@ -608,7 +608,7 @@ impl crate::companions::ManagedSink for Sink {
                 .source()
                 .await
                 .ok_or(SinkError::Unavailable)?;
-            Ok(saved_url(self.store.clone()).await?)
+            saved_url(self.store.clone()).await
         })
     }
 
@@ -851,8 +851,11 @@ pub const DETECT_CAP: Duration = Duration::from_secs(15);
 /// The least time between two plans: each costs qBittorrent a failed
 /// sign-in (CMP-8b), and it bans after five by default.
 pub const PLAN_EVERY: Duration = Duration::from_secs(60);
-/// The one companion whose hand-over this version makes (runner: Prowlarr
-/// waits for `X-prowlarr-settings`).
+/// The one companion the guided steps hand over. A Prowlarr Lodestar
+/// installs is handed to the Prowlarr source (X-crfix-companions CMP-05);
+/// your own Prowlarr's address and key are entered under Sources, so its
+/// guided steps answer `handover_later` (recorded in that slice's
+/// decisions file).
 const HANDED_OVER: &str = "qbittorrent";
 /// The WebUI account qBittorrent's temporary password is for: its own
 /// built-in one (Q19). The hand-over keeps it; only the password changes.
