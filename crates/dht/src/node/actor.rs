@@ -5970,6 +5970,55 @@ mod restart_wire {
             .collect()
     }
 
+    /// [`samples_received`], read until each peer has received at least
+    /// `want[i]`: loopback delivery isn't instant, so a single read can
+    /// miss a datagram that was sent. Spins on real time (the test's clock
+    /// is paused) and panics after 10 s with what it saw.
+    fn wait_for_samples(
+        peers: &[std::net::UdpSocket],
+        from: SocketAddr,
+        want: &[usize],
+    ) -> Vec<usize> {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let mut got = vec![0; peers.len()];
+        loop {
+            for (g, n) in got.iter_mut().zip(samples_received(peers, from)) {
+                *g += n;
+            }
+            if got.iter().zip(want).all(|(g, w)| g >= w) {
+                return got;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "samples still missing after 10 s: got {got:?}, want {want:?}"
+            );
+            std::thread::yield_now();
+        }
+    }
+
+    /// The `sample_infohashes` queries to each of `peers` that `a` has
+    /// pending and `before` doesn't hold: what this turn sent them.
+    fn sent_since(a: &Actor, before: &Set<u64>, peers: &[SocketAddr]) -> Vec<usize> {
+        let mut sent = vec![0; peers.len()];
+        for (tid, p) in &a.pending {
+            if matches!(p.purpose, Purpose::Sample)
+                && !before.contains(tid)
+                && let Some(i) = peers.iter().position(|q| *q == p.to)
+            {
+                sent[i] += 1;
+            }
+        }
+        sent
+    }
+
+    fn sample_tids(a: &Actor) -> Set<u64> {
+        a.pending
+            .iter()
+            .filter(|(_, p)| matches!(p.purpose, Purpose::Sample))
+            .map(|(t, _)| *t)
+            .collect()
+    }
+
     /// One maintenance turn with every peer offered as a candidate.
     fn turn(a: &mut Actor, sockets: &[SendSocket], peers: &[SocketAddr]) {
         for p in peers {
@@ -6013,12 +6062,14 @@ mod restart_wire {
             turn(&mut a, &sockets, &peers);
             advance(a.cfg.tick).await;
         }
-        assert!(
-            samples_received(&peer_sockets, from)
-                .iter()
-                .all(|&n| n == 1),
-            "each sampled once"
-        );
+        let got = wait_for_samples(&peer_sockets, from, &vec![1; peers.len()]);
+        // Anything sent twice has had the time the others took to arrive.
+        let got: Vec<usize> = got
+            .iter()
+            .zip(samples_received(&peer_sockets, from))
+            .map(|(g, n)| g + n)
+            .collect();
+        assert!(got.iter().all(|&n| n == 1), "each sampled once: {got:?}");
         let tids: Vec<(u64, SocketAddr)> = a
             .pending
             .iter()
@@ -6072,6 +6123,7 @@ mod restart_wire {
         let end = sealed + Duration::from_secs(120);
         let everyone: Vec<SocketAddr> = peers.iter().chain(&synthetic).copied().collect();
         while Instant::now() < end {
+            let before = sample_tids(&b);
             turn(&mut b, &sockets, &everyone);
             for p in b.pending.values() {
                 if matches!(p.purpose, Purpose::Sample) && synthetic.contains(&p.to) {
@@ -6080,7 +6132,10 @@ mod restart_wire {
             }
             // Answer nothing: timed-out samples back off, which only
             // delays later ones.
-            for (i, n) in samples_received(&peer_sockets, from)
+            // Every datagram this turn sent is read before the clock moves,
+            // so each is seen at the step that sent it.
+            let sent = sent_since(&b, &before, &peers);
+            for (i, n) in wait_for_samples(&peer_sockets, from, &sent)
                 .into_iter()
                 .enumerate()
             {
