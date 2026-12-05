@@ -199,4 +199,3 @@ A second computer that crawls for your Lodestar and sends what it finds back. It
 
 [← Appendix B: Settings reference](appendix-b-settings-reference.md) · [Contents](README.md#contents) · [Revisions →](revisions.md)
 <!-- nav:end -->
-

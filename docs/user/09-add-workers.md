@@ -27,13 +27,19 @@ A worker has no web page, no database and no search index. It runs the same `lod
 
 The returns also shrink: after a handful of addresses, new ones add less. **Insights** shows what each worker adds (section 9.7), so you can tell when another one stops paying off.
 
+**What a worker shows to others.** A worker crawls from its own network's public address, so [DHT](glossary.md#dht) peers see that address. Get the agreement of whoever owns that network.
+
+The main Lodestar's VPN doesn't cover a worker. In this release a worker with **VPN interface** set refuses to start, so [that setting](03-keep-lodestar-safe.md#route-b-use-a-system-wide-vpn-newer-than-v051) can't hide it. To hide a worker's address, put that computer behind a VPN of its own, as [section 3.3](03-keep-lodestar-safe.md#33-use-a-vpn-optional) describes for the main Lodestar.
+
 ## 9.2 Keep the cluster port private
-<!-- index: cluster port; 8091; overlay network; Tailscale; WireGuard; join token; mutual TLS -->
+<!-- index: cluster port; 8091; overlay network; Tailscale; WireGuard; join token -->
 
 Workers connect to one port on the main Lodestar: the **cluster port**, `8091/tcp`. Everything else about workers depends on keeping that port private.
 
 > [!WARNING]
-> **Never forward `8091` on your router, and never publish it without an address.** The cluster port is for your own workers only. Open to the internet, it lets anyone try to join your cluster. If you already did, remove the forward. Set `enabled = false` under `[cluster]`, restart, and check **Settings → Workers** for any worker you don't recognise.
+> **Never forward `8091` on your router.** With Docker or Compose, never publish it without an address either. Unraid's template can't take an address, so section 9.3 gives its safe use. The cluster port is for your own workers only. Open to the internet, it lets anyone try to join your cluster.
+>
+> If you already did, act in this order. First remove the forward. Then open **Settings → Workers** and revoke any worker you don't recognise: workers that are turned off can't be revoked. Last, if you want workers off, set `enabled = false` under `[cluster]` and restart.
 
 **Recommended: connect over a private overlay network.** An [overlay network](glossary.md#overlay-network) is a private network that runs over the internet and links only your own computers. Tailscale and WireGuard are two common ones.
 
@@ -78,6 +84,14 @@ Workers are off until you turn them on. The main Lodestar then opens the cluster
 
 The file may not exist yet. Create it. Lodestar must be able to read it.
 
+**On Unraid,** open the terminal (the **>_** icon) and add the lines in one step. Change the path if your **Data** path differs:
+
+```bash
+printf '\n[cluster]\nenabled = true\n' >> /mnt/cache/appdata/lodestar/config.toml
+```
+
+If `config.toml` already has a `[cluster]` section, edit it instead. **On Windows,** save the file as `config.toml`, not `config.toml.txt`. Notepad adds `.txt` unless you set **Save as type** to **All files**.
+
 **With Docker Compose,** the data is in a Docker volume, and the image has no shell or editor. Use a small throwaway container to add the lines. In a terminal on the main Lodestar's computer, find the volume's name, then add the lines to it:
 
 ```bash
@@ -106,7 +120,13 @@ The port is `8091` unless you set another one. To change it, add `listen = "0.0.
 
 **On Unraid,** edit the main Lodestar container and set **Cluster (TCP)** (an advanced field) to `8091`. Then restart it. The template's port field takes no address, so Unraid opens the port on all of the server's networks. That is safe only if nothing forwards it: check that your router has no rule for `8091`.
 
-**On Linux without Docker,** the port is open on the computer's addresses as soon as workers are on. Use your firewall to allow `8091/tcp` from your private network only.
+**On Linux without Docker,** the port is open on the computer's addresses as soon as workers are on. Use your firewall to allow `8091/tcp` from your private network only. With `ufw`, run this in a terminal on the main Lodestar's computer. Replace `192.168.1.0/24` with your network (Tailscale uses `100.64.0.0/10`):
+
+```bash
+sudo ufw allow from 192.168.1.0/24 to any port 8091 proto tcp
+```
+
+This assumes `ufw` denies other incoming traffic, which is its default. To undo it, run `sudo ufw delete allow from 192.168.1.0/24 to any port 8091 proto tcp`.
 
 **On Windows,** the installer adds no firewall rule for `8091`, so Windows Firewall blocks it until you add one. In an [elevated PowerShell](glossary.md#elevated-powershell) on the main Lodestar's PC, run this to allow it on private networks only:
 
@@ -114,7 +134,7 @@ The port is `8091` unless you set another one. To change it, add `listen = "0.0.
 New-NetFirewallRule -DisplayName "Lodestar cluster (8091/tcp)" -Direction Inbound -Protocol TCP -LocalPort 8091 -Profile Private -Action Allow
 ```
 
-**Result:** the command prints the new rule. To undo it, run `Remove-NetFirewallRule -DisplayName "Lodestar cluster (8091/tcp)"`.
+**Result:** the command prints the new rule. Windows may count a WireGuard or Tailscale tunnel as a **Public** network, which `-Profile Private` blocks. If workers can't connect over the tunnel, replace `-Profile Private` with `-Profile Any` and add `-RemoteAddress 100.64.0.0/10` (Tailscale) or your tunnel's range, so only the tunnel can reach the port. To undo it, run `Remove-NetFirewallRule -DisplayName "Lodestar cluster (8091/tcp)"`.
 
 <details>
 <summary>Why edit a file when the Unraid template mentions a switch?</summary>
@@ -124,7 +144,7 @@ The Unraid template and the example Compose file say to turn on **Allow workers*
 </details>
 
 ## 9.4 Add a worker with Docker or Unraid
-<!-- index: Lodestar Worker template; compose.worker.yml; LODESTAR_JOIN; LODESTAR_TOKEN; docker run; State path -->
+<!-- index: Lodestar-worker template; compose.worker.yml; LODESTAR_JOIN; LODESTAR_TOKEN; docker run; State path -->
 
 The worker runs from the same image as Lodestar, started with `worker`. It joins the first time it starts, then keeps its own certificate in `/data`.
 
@@ -141,7 +161,7 @@ First make the token:
 *Figure 9.2: The Add a worker dialog with Docker selected. The token is an example, not a real one.*
 
 > [!IMPORTANT]
-> **Use a version with workers.** The install steps in chapters 2 and 4 name v0.5.1, which has no workers. For a worker, use the template or image the steps below name, which is `:latest` unless a release says otherwise. The Unraid template says **Requires Lodestar v0.6+**.
+> **Use a version with workers.** The install steps in chapters 2 and 4 name v0.5.1, which has no workers. For a worker, use the template or image the steps below name, which is `:latest`. Both the main Lodestar and the worker need v0.6 or newer, as the Unraid template says (**Requires Lodestar v0.6+**). Until a release with workers is published, `:latest` can still be v0.5.1. Check the version in **Settings → About** on both computers, and use a tag for a v0.6 or newer release instead of `:latest` if `:latest` is older.
 
 > [!TIP]
 > **Recommended:** copy the address and token into the settings below. With Compose, use the file below and ignore the token line in the dialog's **Compose** box, so the token isn't written in a file.
@@ -171,7 +191,13 @@ docker rm -f lodestar-cabin
 
 ### Add a worker with Docker Compose
 
-1. On the worker computer, download `packaging/docker/compose.worker.yml` from the Lodestar repository (the `main` branch). Open it in a text editor.
+1. On the worker computer, download `packaging/docker/compose.worker.yml` from the Lodestar repository (the `main` branch), in a terminal on the worker computer:
+
+   ```bash
+   curl -fsSLO https://raw.githubusercontent.com/dvortsis/lodestar-v2/main/packaging/docker/compose.worker.yml
+   ```
+
+   Then open it in a text editor.
 2. Set `LODESTAR_JOIN` to the **Server address**. In a terminal in the same folder, start the worker with the token in your shell, not in the file:
 
    ```bash
@@ -239,7 +265,7 @@ Give `--data` every time. Without it, the worker uses `$LODESTAR_DATA_DIR`, or a
 To stop the worker cleanly, press `Ctrl+C`. It hands its current work back to the main Lodestar first.
 
 ## 9.6 Add a worker on Windows
-<!-- index: Join an existing Lodestar as a worker; installer wizard; JOIN_TOKEN; Windows worker -->
+<!-- index: Join an existing Lodestar as a worker; installer wizard; Windows worker -->
 
 The Windows installer has a worker mode. Choose it on the computer that will crawl.
 
@@ -358,7 +384,7 @@ A worker prints its messages to its own log. With `docker run`, run `docker logs
 
 **Clock skew.** A worker stamps what it finds with its own clock. The main Lodestar measures the difference and corrects for it. Over a minute apart, the Workers screen shows **Clock off** and the log says so. Turn on automatic time (NTP) on that computer.
 
-**Version skew.** The main Lodestar and a worker must speak the same cluster protocol. After you update the main Lodestar, update each worker too. A worker with an older protocol stops. Its log names the coordinator's protocol number.
+**Version skew.** The main Lodestar and a worker must speak the same cluster protocol. Update the main Lodestar first, then each worker. A worker on a different protocol is refused, whether it is older or newer, and it stops. Its log names the coordinator's protocol number. Make both the same version.
 
 > [!TIP]
 > If a worker keeps stopping, read its log first. Check the log before you share it: Lodestar logs no torrent details by default, but your own settings may differ ([section 3.4](03-keep-lodestar-safe.md#34-keep-logs-private)).

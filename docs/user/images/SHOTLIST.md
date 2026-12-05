@@ -31,11 +31,11 @@ The setup illustration uses labels from `web/src/lib/features/auth/messages/en.j
 | 8.5 | Settings → Companions with qBittorrent, its health and the Install dialog (newer than v0.5.1) | Fixture capture | Pending; `companions.routes.test.ts` has no docs shots yet, so add a test to `web/e2e/docs/shots.docs.ts`; until then `images/companions/companions-screen-illustration.svg` (labels from `web/src/lib/features/settings/companions/messages/en.json`) |
 | 8.4 | Unraid `flash` share showing `config/plugins/dockerMan/templates-user` | Owner | Pending host capture |
 | 8.5 | qBittorrent Tools → Options → Web UI with IP address `127.0.0.1` (Windows) | Owner | Pending capture from qBittorrent, with the version in the caption |
-
-`setup-notice.png`, `setup-screen.png` and `sources-{light,dark}.png` remain development assets. They are not used as v0.5.1 setup or Sources instructions. Sources, webhook setup and safe restart are outside this release guide.
 | 9.4 | Add a worker dialog with Docker selected and an example token | Fixture capture | Present (`workers/workers-add.png`, from `npm run docs:shots`); newer than v0.5.1. The token is an example, not a real one |
 | 9.4 | Unraid Add Container for Lodestar-worker with Join address, Join token and State path | Owner | Pending host capture, with the join token empty or hidden and the Unraid version in the caption |
 | 9.6 | The Windows installer's mode page and Join an existing Lodestar page | Owner | Pending host capture, with the token field empty and the Windows version in the caption |
 | 9.7 | Settings → Workers with three example workers | Fixture capture | Present (`workers/workers-list.png`, from `npm run docs:shots`); newer than v0.5.1 |
 | 9.7 | A worker's details with its actions and budget | Fixture capture | Present (`workers/workers-drawer.png`, from `npm run docs:shots`); newer than v0.5.1 |
 | 9.7 | Status pill with the fleet ("· 3 workers · 4.2k/h") and Insights By worker with Marginal gain | Fixture capture | Pending; needs a fleet and a per-worker stage fixture in `web/e2e/docs/shots.docs.ts` |
+
+`setup-notice.png`, `setup-screen.png` and `sources-{light,dark}.png` remain development assets. They are not used as v0.5.1 setup or Sources instructions. Sources, webhook setup and safe restart are outside this release guide.
