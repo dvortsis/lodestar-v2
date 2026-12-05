@@ -18,6 +18,10 @@
 // 35 s of silence (2 x the 15 s heartbeat + slack) or 15 s without response headers reconnects.
 // 401 stops until a request succeeds (see `onSessionOk`: a login resumes the stream); 429 waits
 // `Retry-After` (at least 1 s) and shows `busy`; 503 honours its `Retry-After` too.
+// Any other 4xx (an unknown topic after a rollback, a proxy's 403/404 during a restart) is
+// `rejected`: no fast retries. It retries at once when the topic set changes, otherwise after
+// REJECTED_RETRY_MS, doubled per consecutive rejection with jitter and capped at REJECTED_CAP_MS,
+// or when the tab is shown again if at least REJECTED_RETRY_MS has passed since the last attempt.
 // A tab opened hidden takes no stream; a tab hidden for 10 s closes its stream (the server allows
 // 4 per session) and both open (reopen) with `Last-Event-ID` when visible.
 import {
@@ -41,6 +45,8 @@ export const BACKOFF_CAP_MS = 30_000;
 const DEFAULT_RETRY_MS = 5_000;
 const MIN_RETRY_MS = 1_000;
 export const CONNECT_TIMEOUT_MS = 15_000;
+export const REJECTED_RETRY_MS = 60_000;
+export const REJECTED_CAP_MS = 600_000;
 const URL_PATH = '/api/v1/events';
 
 type Handler = (data: never) => void;
@@ -74,7 +80,9 @@ export function createEvents(deps: Partial<EventsDeps> = {}) {
 	let hiddenTimer: ReturnType<typeof setTimeout> | undefined;
 	let suspended = false; // closed because the tab was hidden
 	let unauthorized = false; // 401: stays down until a request succeeds (a login, say)
-	let rejected = false; // a request the server will never accept (unknown topic): no retry
+	let rejected = false; // a 4xx the server may keep giving (unknown topic): slow retries only
+	let rejections = 0; // consecutive rejected attempts, for the slow retry's backoff
+	let rejectedAt = 0; // when the last rejected attempt was answered
 	let refreshQueued = false;
 	let listening = false;
 	let offSession: (() => void) | undefined;
@@ -148,6 +156,21 @@ export function createEvents(deps: Partial<EventsDeps> = {}) {
 		}, wait);
 	}
 
+	function reject() {
+		rejected = true;
+		status = 'stopped';
+		const exp = Math.min(REJECTED_CAP_MS, REJECTED_RETRY_MS * 2 ** Math.min(rejections++, 16));
+		rejectedAt = Date.now();
+		// connect() refuses while rejected, so the timer lifts the flag first.
+		retryTimer = setTimeout(retryRejected, Math.round(exp * (0.5 + random() / 2)));
+	}
+
+	function retryRejected() {
+		rejected = false; // connect() clears a pending slow retry, so an early retry replaces it
+		failures = 0;
+		void connect();
+	}
+
 	function backoff() {
 		const exp = Math.min(BACKOFF_CAP_MS, retryMs * 2 ** Math.min(failures, 16));
 		failures++;
@@ -191,8 +214,7 @@ export function createEvents(deps: Partial<EventsDeps> = {}) {
 						'busy'
 					);
 				} else if (e.status >= 400 && e.status < 500 && e.status !== 408) {
-					rejected = true; // e.g. unknown_topic: retrying can't help
-					status = 'stopped';
+					reject(); // e.g. unknown_topic: retry slowly, or when the topics change
 				} else if (e.status === 503 && e.retryAfter !== undefined) {
 					scheduleReconnect(Math.max(MIN_RETRY_MS, e.retryAfter * 1000), 'offline');
 				} else {
@@ -244,6 +266,7 @@ export function createEvents(deps: Partial<EventsDeps> = {}) {
 				if (!gotBytes) {
 					gotBytes = true;
 					failures = 0;
+					rejections = 0;
 				}
 				for (const item of parser.push(decoder.decode(value, { stream: true }))) {
 					if (item.type === 'retry') {
@@ -278,8 +301,14 @@ export function createEvents(deps: Partial<EventsDeps> = {}) {
 				lastId = undefined;
 				unauthorized = false;
 				rejected = false;
+				rejections = 0;
 				suspended = false;
 				status = 'stopped';
+				return;
+			}
+			if (rejected && !suspended && topicsParam() !== connectedTopics) {
+				// The topic set changed (the consumer with the bad topic left, say): try it now.
+				retryRejected();
 				return;
 			}
 			if (suspended || unauthorized || rejected) return;
@@ -305,9 +334,17 @@ export function createEvents(deps: Partial<EventsDeps> = {}) {
 				hiddenTimer = undefined;
 				if (!isHidden() || !consumers.size) return;
 				suspended = true;
-				close();
+				// A rejected stream has no connection, and keeps its slow retry: it reconnects on show.
+				if (!rejected) close();
 				status = 'stopped';
 			}, HIDDEN_CLOSE_MS);
+		} else if (rejected) {
+			// Shown again: retry a rejected stream early if the topics changed or the base wait has
+			// passed (not once per tab switch); else its scheduled retry stands.
+			suspended = false;
+			if (Date.now() - rejectedAt >= REJECTED_RETRY_MS || topicsParam() !== connectedTopics) {
+				retryRejected();
+			}
 		} else if (suspended) {
 			suspended = false;
 			failures = 0;

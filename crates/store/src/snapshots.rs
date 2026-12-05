@@ -314,7 +314,7 @@ pub(crate) struct Plan {
 impl Plan {
     /// The newest schema version this table knows. A new migration must
     /// say here what its schema means for the purge.
-    pub(crate) const KNOWN_THROUGH: i64 = 20;
+    pub(crate) const KNOWN_THROUGH: i64 = 21;
 
     /// Per schema version (see the PR's table and `docs/decisions`):
     ///
@@ -422,6 +422,9 @@ impl Plan {
             // signature, which the purge clears with its sealed name, and
             // `cs_sig_hashes`, hashes and signatures of the floor's own
             // entries, which nothing purges (as `cs_hashes`).
+            // V21 (X-sec-cr-sources-r3) adds each source's unverified
+            // count, kept by triggers through the purge's deletes, and two
+            // indexes: nothing more to purge.
             15..=Self::KNOWN_THROUGH => Some(Plan {
                 torrents: true,
                 filter: true,

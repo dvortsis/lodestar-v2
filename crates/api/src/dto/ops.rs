@@ -278,6 +278,8 @@ pub struct SourceHealth {
     pub running: bool,
     /// Of `harvested_24h`, the ones stored.
     pub stored_24h: i64,
+    /// BitTorrent keys it found with claims and no metadata yet, held now.
+    pub unverified: i64,
 }
 
 /// What enabling a source still needs (§18.7).

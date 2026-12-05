@@ -196,6 +196,15 @@ pub struct UnverifiedStats {
     pub refiled: AtomicU64,
     /// Refile sweeps finished.
     pub sweeps: AtomicU64,
+    /// BitTorrent items dropped past a source's cap
+    /// ([`lodestar_store::unverified::BT_SOURCE_CAP`]).
+    pub evicted_cap_source: AtomicU64,
+    /// BitTorrent items dropped past the network's cap
+    /// ([`lodestar_store::unverified::BT_CAP`]).
+    pub evicted_cap_total: AtomicU64,
+    /// BitTorrent items aged out
+    /// ([`lodestar_store::unverified::BT_MAX_AGE`]).
+    pub evicted_aged: AtomicU64,
     /// Keys the verification cursor handed to intake.
     pub verify_sent: AtomicU64,
     /// Store failures while classifying enrichment matches again or marking
@@ -209,6 +218,15 @@ pub struct UnverifiedStats {
 impl UnverifiedStats {
     fn add(counter: &AtomicU64, n: usize) {
         counter.fetch_add(n as u64, Ordering::Relaxed);
+    }
+
+    /// Counts what a write's caps or the age-out dropped.
+    pub fn count_evicted(&self, e: lodestar_store::unverified::Evicted) {
+        self.evicted_cap_source
+            .fetch_add(e.cap_source, Ordering::Relaxed);
+        self.evicted_cap_total
+            .fetch_add(e.cap_total, Ordering::Relaxed);
+        self.evicted_aged.fetch_add(e.aged, Ordering::Relaxed);
     }
 }
 
@@ -1094,8 +1112,11 @@ pub fn ingest(
                 at: d.at,
             })
             .collect();
-        let put = match store.put_unverified(&items) {
-            Ok(put) => put,
+        let put = match store.put_unverified_counted(&items) {
+            Ok((put, evicted)) => {
+                stats.count_evicted(evicted);
+                put
+            }
             // Disabled or purged meanwhile: what it found is dropped, so a
             // purge can't be undone by a poll in flight (SRC-1).
             Err(lodestar_store::Error::Invalid(_)) => {

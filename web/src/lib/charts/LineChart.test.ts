@@ -76,6 +76,13 @@ describe('LineChart', () => {
 		expect(ctor).toHaveBeenCalledTimes(1);
 		await rerender({ ...props, unit: 'peers' });
 		await waitFor(() => expect(ctor).toHaveBeenCalledTimes(2));
+		// After a rebuild, new samples still go through setData, not a third build.
+		setData.mockClear();
+		await rerender({ ...props, unit: 'peers', series: [{ label: 'Seeders', values: [5, 6, 7] }] });
+		await waitFor(() => expect(setData).toHaveBeenCalled());
+		expect(setData.mock.calls.at(-1)![0][1]).toEqual([5, 6, 7]);
+		expect(ctor).toHaveBeenCalledTimes(2);
+		expect(destroy).toHaveBeenCalledTimes(1);
 	});
 	it('uses the full date in the tooltip header and the date for day ticks', async () => {
 		const { default: LineChart } = await import('./LineChart.svelte');

@@ -362,6 +362,7 @@ the `hot/` folder is a subfolder of it, not a separate place.
 - **`lodestar backup`** makes a consistent copy of the store, `config.toml`,
   `seal.key` and `auth.json` in a new `backups/lodestar-backup-<time>` folder
   inside the data folder (or `--to <folder>`). It's safe while Lodestar runs.
+  On Windows, a `--to` folder must be on an NTFS drive.
   The search index isn't copied: Lodestar rebuilds it from the store.
 - **Update checks** are off until you turn them on (see above). When on, Lodestar checks the project's signed release page every 6 hours, and when you ask (on Windows, **(newer than v0.5.1)**). Lodestar sends no telemetry.
 

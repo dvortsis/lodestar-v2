@@ -160,7 +160,7 @@ function Get-FileId($folder) {
 # SYSTEM, Administrators or the service, with Allow entries only for those three, OWNER RIGHTS
 # (how the service locks its logs folder, granting only that trusted owner) and CREATOR OWNER
 # (which names only whoever creates an item there, and only those three can). No Deny.
-# Same rule as the service's log-folder check (windows/acl.rs, log_folder_private).
+# Same rule as the service's check of what is inside the data folder (windows/acl.rs, entry_dacl).
 $ownerSids = @(
   (New-Object Security.Principal.SecurityIdentifier 'S-1-3-4'),   # OWNER RIGHTS
   (New-Object Security.Principal.SecurityIdentifier 'S-1-3-0'))   # CREATOR OWNER
