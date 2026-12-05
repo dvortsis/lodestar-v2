@@ -1115,7 +1115,8 @@ fn a_rebuild_without_the_space_it_needs_never_starts() {
     // The error says what it needs and what's free, for the banner.
     let error = p.error.unwrap();
     assert!(error.contains("1 MB is free"), "{error}");
-    assert_eq!(asked.load(Ordering::Relaxed), 1);
+    // Once to check, once more for the error, after any `.building` went.
+    assert_eq!(asked.load(Ordering::Relaxed), 2);
     assert_eq!(names_in(&root), vec![OLD.dir_name()]);
     assert_eq!(total(&serving.index(), "common movie"), n);
     add(&mut writer, ["Still.Followed.2013".to_string()]);
@@ -1162,7 +1163,35 @@ fn a_rebuild_that_runs_short_of_space_stops_and_gives_it_back() {
         p.done > 0 && p.done < n as u64,
         "it stopped mid-build: {p:?}"
     );
-    assert_eq!(names_in(&root), vec![OLD.dir_name()]);
+    // The folder went; what the build needs now is recorded beside it.
+    assert_eq!(names_in(&root), vec![NEED.to_string(), OLD.dir_name()]);
     assert_eq!(total(&serving.index(), "common movie"), n);
     serving.shutdown().unwrap();
+
+    // The estimate alone (the tiny serving index and 1 GiB) would pass:
+    // the record asks for more than the stopped build had, so it isn't
+    // begun again only to stop in the same place.
+    let estimate_only = ServingConfig {
+        free_space: FreeSpace::new(|_| Some(3 << 29)),
+        ..config(NEW)
+    };
+    let serving = Serving::open_or_rebuild(&root, &db, estimate_only).unwrap();
+    wait("the rebuild refuses to start again", || for_space(&serving));
+    assert_eq!(serving.progress().unwrap().done, 0);
+    assert_eq!(names_in(&root), vec![NEED.to_string(), OLD.dir_name()]);
+    serving.shutdown().unwrap();
+
+    // With room, it builds and swaps, and the record goes.
+    let roomy = ServingConfig {
+        free_space: FreeSpace::new(|_| Some(u64::MAX)),
+        ..config(NEW)
+    };
+    let serving = Serving::open_or_rebuild(&root, &db, roomy).unwrap();
+    finished(&serving);
+    assert_eq!(total(&serving.index(), "common movie"), n);
+    serving.shutdown().unwrap();
+    assert!(!root.join(NEED).exists());
 }
+
+/// What a build that stopped for space records beside the index.
+const NEED: &str = "rebuild-space-needed";

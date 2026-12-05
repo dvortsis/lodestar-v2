@@ -1173,6 +1173,11 @@ fn an_unreadable_torrent_never_stalls_the_index() {
             torrent("delta", &["d.bin"]),
         ],
     );
+    // Enriched first: a torrent whose file list is refused is indexed by
+    // name only once it has an enrichment record.
+    lodestar_pipeline::enrich::enrich_stored(&mut writer, 0, 100)
+        .unwrap()
+        .unwrap();
     let c = writer.connection();
     // Bravo's file list in a codec this build doesn't know (one a newer
     // build wrote before a downgrade).
@@ -1254,4 +1259,48 @@ fn an_unreadable_torrent_never_stalls_the_index() {
     live.stop().unwrap();
     assert_eq!(stats.errors.load(std::sync::atomic::Ordering::Relaxed), 0);
     expect(&live_index);
+}
+
+/// SEARCH-03 fails closed on the `type:` tag that hides adult content
+/// (B17's `-type:adult`): a torrent whose file list is refused is
+/// indexed by name only with a readable enrichment record, and one whose
+/// enrichment can't be read isn't indexed at all.
+#[test]
+fn an_unreadable_torrent_is_never_indexed_without_its_type_tag() {
+    let adult = |n: &str| torrent(&format!("{n}.XXX.1080p"), &["scene.mp4"]);
+    let mut store = store_with(&[
+        torrent("Big.Movie.2019.1080p", &["movie.mkv"]),
+        adult("Studio.Scene"),
+        adult("Other.Clip"),
+    ]);
+    lodestar_pipeline::enrich::enrich_stored(&mut store, 0, 100)
+        .unwrap()
+        .unwrap();
+    // Found after the enrichment pass: never enriched.
+    add(&mut store, &[adult("Fresh.Clip")]);
+    let c = store.connection();
+    // Studio.Scene (enriched) and Fresh.Clip (not) lose their file lists.
+    c.execute(
+        "UPDATE torrent_files SET codec = 99 WHERE torrent_id IN (2, 4)",
+        [],
+    )
+    .unwrap();
+    // Other.Clip's enrichment doesn't decode.
+    c.execute("UPDATE torrents SET junk_score = 999 WHERE id = 3", [])
+        .unwrap();
+    let index = SearchIndex::in_memory().unwrap();
+    let mut w = index.writer(15 << 20).unwrap();
+    while w.catch_up(&mut store, 1).unwrap() > 0 {}
+    w.commit().unwrap();
+    assert_eq!(w.last_id(), 4, "every id is passed");
+    assert_eq!(
+        names(&index, "type:adult"),
+        vec!["Studio.Scene.XXX.1080p".to_string()],
+        "indexed by name, with its tag"
+    );
+    assert_eq!(
+        names(&index, "-type:adult"),
+        vec!["Big.Movie.2019.1080p".to_string()],
+        "nothing untagged slips past the adult filter"
+    );
 }

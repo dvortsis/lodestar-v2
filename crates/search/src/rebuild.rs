@@ -757,11 +757,24 @@ impl Serving {
                 // checked before anything is written. Short of it, nothing
                 // is built and a build left from before goes; the serving
                 // index carries on, and the next start checks again.
-                let need =
-                    space::needed(dir_bytes(&root.join(from.dir_name())), dir_bytes(&building));
+                // A build that stopped for space before needs more than it
+                // had then (`SPACE_NEEDED`), so it isn't started again only
+                // to stop at the same place.
+                let serving_bytes = dir_bytes(&root.join(from.dir_name()));
+                let held = dir_bytes(&building);
+                let need = space::needed(serving_bytes, held)
+                    .max(recorded_need(root, want).saturating_sub(held));
                 match config.free_space.of(root).filter(|&free| free < need) {
-                    Some(free) => {
-                        let e = out_of_space(building.clone(), None, need, free);
+                    Some(_) => {
+                        let e = out_of_space(
+                            Short::AtStart,
+                            root,
+                            want,
+                            building.clone(),
+                            None,
+                            serving_bytes,
+                            &config.free_space,
+                        );
                         refused = Some(progress(0, Some(e.to_string()))?);
                         None
                     }
@@ -1085,9 +1098,15 @@ fn rebuild_and_swap(
         e.is_some_and(space::is_disk_full) || config.free_space.of(&root).is_some_and(|f| f < floor)
     };
     let stop_for_space = |dir: PathBuf, builder: Option<Rebuild>| {
-        let free = config.free_space.of(&root).unwrap_or(0);
-        let need = space::needed(serving_bytes, dir_bytes(&dir)).max(floor);
-        out_of_space(dir, builder, need, free)
+        out_of_space(
+            Short::WhileBuilding { floor },
+            &root,
+            config.version,
+            dir,
+            builder,
+            serving_bytes,
+            &config.free_space,
+        )
     };
     let mut wait = config.live.poll;
     while !builder.reached(max_id, reindex_head) {
@@ -1193,6 +1212,8 @@ fn rebuild_and_swap(
         }
         Err(e) => return Err(e),
     };
+    // Built: what a build that stopped for space needed no longer applies.
+    clear_need(&root);
     shared.note_disk(&root);
     if shared.stopping() {
         // Complete on disk: the next start serves it.
@@ -1284,14 +1305,41 @@ fn rebuild_and_swap(
     Ok(Some(old.holders()))
 }
 
+/// Where a build ran short of space (SEARCH-07).
+#[derive(Clone, Copy)]
+enum Short {
+    /// The start found less free than the build needs; nothing was built.
+    AtStart,
+    /// The build dropped below `floor` (or a write was refused) while it
+    /// ran.
+    WhileBuilding { floor: u64 },
+}
+
 /// Ends a build for want of space (SEARCH-07): closes it, removes its
 /// `.building` folder so the space it took comes back, and logs it. The
-/// error says how much it needs; the current index keeps serving, and
-/// the next start checks again.
-fn out_of_space(dir: PathBuf, builder: Option<Rebuild>, need: u64, free: u64) -> Error {
+/// error gives the free space the build needs from nothing and the free
+/// space measured once the folder is gone, so the two compare. A build
+/// that ran short while it ran records that it needs more than it had
+/// (`SPACE_NEEDED`): the next start won't begin it with less.
+fn out_of_space(
+    short: Short,
+    root: &Path,
+    want: IndexVersion,
+    dir: PathBuf,
+    builder: Option<Rebuild>,
+    serving: u64,
+    free_space: &FreeSpace,
+) -> Error {
     if let Some(builder) = builder {
         builder.abandon();
     }
+    // What a running build had: its folder and what was still free.
+    let had = match short {
+        Short::WhileBuilding { .. } => {
+            dir_bytes(&dir).saturating_add(free_space.of(root).unwrap_or(0))
+        }
+        Short::AtStart => 0,
+    };
     // A file something still held (a reader's map, the antivirus) can
     // refuse the removal for a moment on Windows: tried again briefly.
     let mut pause = Duration::from_millis(100);
@@ -1310,12 +1358,56 @@ fn out_of_space(dir: PathBuf, builder: Option<Rebuild>, need: u64, free: u64) ->
             }
         }
     }
+    let mut need = space::needed(serving, 0).max(recorded_need(root, want));
+    if let Short::WhileBuilding { floor } = short {
+        // It had at least the estimate and still ran short.
+        need = need.max(had).saturating_add(floor);
+        record_need(root, want, need);
+    }
+    let free = free_space.of(root).unwrap_or(0);
     lodestar_log::log_event!(
         crate::log_events::REBUILD_NO_SPACE,
         need_bytes = lodestar_log::Count(need),
         free_bytes = lodestar_log::Count(free)
     );
     Error::NoSpace { need, free }
+}
+
+/// A file beside the index's versioned folders, never inside one: the
+/// version a build that stopped for space was building and the free
+/// space it needs from nothing, as `<folder name> <bytes>`. The next
+/// start asks for that much before it writes anything; a build that
+/// finishes removes it. The folder scan ignores files, so nothing else
+/// reads it.
+const SPACE_NEEDED: &str = "rebuild-space-needed";
+
+/// What [`SPACE_NEEDED`] records for building `want`: 0 when it's missing,
+/// unreadable or for another version.
+fn recorded_need(root: &Path, want: IndexVersion) -> u64 {
+    std::fs::read_to_string(root.join(SPACE_NEEDED))
+        .ok()
+        .and_then(|t| {
+            let (name, bytes) = t.trim().split_once(' ')?;
+            (name == want.dir_name()).then(|| bytes.parse().ok())?
+        })
+        .unwrap_or(0)
+}
+
+/// Records `need` for building `want` in [`SPACE_NEEDED`]. A failure only
+/// loses the record: the next start checks the estimate as before.
+fn record_need(root: &Path, want: IndexVersion, need: u64) {
+    if std::fs::write(
+        root.join(SPACE_NEEDED),
+        format!("{} {need}\n", want.dir_name()),
+    )
+    .is_ok()
+    {
+        sync_dir(root);
+    }
+}
+
+fn clear_need(root: &Path) {
+    let _ = std::fs::remove_file(root.join(SPACE_NEEDED));
 }
 
 /// Bytes in the files under `dir`, at any depth; what can't be read
