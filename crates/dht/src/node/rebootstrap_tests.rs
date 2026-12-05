@@ -151,8 +151,15 @@ fn routers() -> (SocketAddr, SocketAddr) {
 }
 
 #[tokio::test(start_paused = true)]
+// The lock is held across ticks on purpose: see [`ROUTER_WARNING`].
+#[allow(clippy::await_holding_lock)]
 async fn only_the_thin_family_rebootstraps_and_it_backs_off() {
+    // Its rounds can warn `dht.bootstrap_unreachable`: see [`ROUTER_WARNING`].
+    let _lock = ROUTER_WARNING.lock().unwrap_or_else(|e| e.into_inner());
+    let warnings = || crate::log_events::BOOTSTRAP_UNREACHABLE::EVENT.count();
     let (mut a, mut sockets) = fixture();
+    a.cfg.bootstrap = vec!["router.invalid:6881".into()];
+    let warned = warnings();
     let v6 = add_v6(&mut a, &mut sockets);
     let (r4, r6) = routers();
     a.bootstrap = vec![r4, r6];
@@ -168,6 +175,9 @@ async fn only_the_thin_family_rebootstraps_and_it_backs_off() {
     // round of its own come again. The v6 rounds back off to 15 minutes.
     let times = watch_rounds(&mut a, &sockets, v6, r4, 3000).await;
     assert_eq!(a.rebootstrap[0].last, start, "no IPv4 round");
+    // IPv4 joined: IPv6's silent routers don't make the bootstrap
+    // unreachable.
+    assert_eq!(warnings(), warned, "no dht.bootstrap_unreachable");
     assert_gaps(&gaps(&times), &[30, 60, 120, 240, 480, 900, 900]);
 }
 
@@ -188,6 +198,68 @@ async fn churn_doesnt_hold_a_thin_family_at_the_shortest_wait() {
     })
     .await;
     assert_gaps(&gaps(&times), &[30, 60, 120, 240, 480, 900]);
+}
+
+/// The size goes up one round and back down the next (n, n+1, n, …):
+/// only passing its high-water mark, not growth since the last round,
+/// resets the wait, so it still backs off.
+#[tokio::test(start_paused = true)]
+async fn a_thin_family_whose_size_oscillates_still_backs_off() {
+    let (mut a, sockets) = fixture();
+    let (r4, _) = routers();
+    a.bootstrap = vec![r4];
+    add_node(&mut a, 0, 0, 250);
+    a.start_bootstrap(&sockets, Vec::new());
+    let mut extra: Option<NodeInfo> = None;
+    let times = watch_queries(&mut a, &sockets, r4, None, 2500, |a| match extra.take() {
+        Some(n) => {
+            a.families[0].table.remove(&n.id);
+        }
+        None => extra = Some(add_node(a, 0, 1, 251)),
+    })
+    .await;
+    assert_gaps(&gaps(&times), &[30, 60, 120, 240, 480, 900]);
+}
+
+/// A table flapping around [`HEALTHY_NODES`] (healthy a tick, thin
+/// again) still backs off: a short healthy spell doesn't start its
+/// schedule over.
+#[tokio::test(start_paused = true)]
+async fn a_family_flapping_around_healthy_still_backs_off() {
+    let (mut a, sockets) = fixture();
+    let (r4, _) = routers();
+    a.bootstrap = vec![r4];
+    for level in 0..HEALTHY_NODES - 1 {
+        add_node(&mut a, 0, level, 800 + level as u16);
+    }
+    let last = NodeInfo {
+        id: at_level(a.ids[0], HEALTHY_NODES - 1, 0xee),
+        addr: unbound(false, 900),
+    };
+    a.start_bootstrap(&sockets, Vec::new());
+    let mut times = Vec::new();
+    let (mut out, mut healthy) = (true, false);
+    for t in 1..=2500u64 {
+        tokio::time::advance(Duration::from_secs(1)).await;
+        if healthy {
+            // One tick healthy, then thin again.
+            a.families[0].table.remove(&last.id);
+            healthy = false;
+        }
+        a.maintain(&sockets);
+        let now_out = a.pending_addrs.contains_key(&r4);
+        if now_out && !out {
+            times.push(t);
+            let now = a.now_secs();
+            a.families[0].table.insert(last, Contact::Response, now);
+            assert!(a.families[0].table.len() >= HEALTHY_NODES);
+            healthy = true;
+        }
+        out = now_out;
+    }
+    let g = gaps(&times);
+    assert!(g.len() >= 6, "rounds at {times:?}");
+    assert!(g.iter().any(|g| *g >= 480), "backed off: gaps {g:?}");
 }
 
 #[tokio::test(start_paused = true)]
@@ -309,7 +381,11 @@ async fn a_bucket_with_no_live_node_is_refreshed_once_per_interval() {
 /// while no router is known; an empty answer keeps the list, a new one
 /// replaces it and starts a round at once.
 #[tokio::test(start_paused = true)]
+// The lock is held across ticks on purpose: see [`ROUTER_WARNING`].
+#[allow(clippy::await_holding_lock)]
 async fn router_names_are_looked_up_again_with_backoff() {
+    // Its rounds can warn `dht.bootstrap_unreachable`: see [`ROUTER_WARNING`].
+    let _lock = ROUTER_WARNING.lock().unwrap_or_else(|e| e.into_inner());
     let (mut a, sockets) = fixture();
     a.cfg.bootstrap = vec!["router.invalid:6881".into()];
     a.start_bootstrap(&sockets, Vec::new());
@@ -343,10 +419,57 @@ async fn router_names_are_looked_up_again_with_backoff() {
     tokio::time::advance(Duration::from_secs(1)).await;
     a.maintain(&sockets);
     assert!(a.pending_addrs.contains_key(&router));
+
+    // The router answers (an error reply proves it's there): the name
+    // lookups' backoff starts over.
+    assert!(a.resolve.step > 1);
+    let tid = super::tests::pretend_seed_sent(&mut a, router);
+    let bytes = tid.to_be_bytes();
+    let msg = Message {
+        transaction_id: &bytes,
+        version: None,
+        ip: None,
+        read_only: false,
+        body: Body::Error(ErrorBody {
+            code: error_code::GENERIC,
+            message: b"busy",
+        }),
+    };
+    a.on_response(&sockets, 0, &msg, None, router);
+    assert_eq!(a.resolve.step, 0);
+}
+
+/// A DNS answer in another order, or missing a name that timed out,
+/// isn't a new router list: no extra round, no re-armed warning.
+#[test]
+fn a_reordered_or_partial_answer_is_not_a_new_router_list() {
+    let (mut a, _sockets) = fixture();
+    let (r1, r2) = (unbound(false, 13), unbound(false, 14));
+    a.bootstrap = vec![r1, r2];
+    a.rebootstrap = vec![Rebootstrap {
+        last: Some(Instant::now()),
+        thin: true,
+        ..Rebootstrap::default()
+    }];
+    a.seed_warned = true;
+    for answer in [vec![r2, r1], vec![r1], vec![r2, r2]] {
+        a.on_resolved(answer);
+        assert_eq!(a.bootstrap, [r1, r2]);
+        assert!(a.seed_warned && a.rebootstrap[0].last.is_some());
+    }
+    // A router it didn't have is new.
+    let r3 = unbound(false, 15);
+    a.on_resolved(vec![r1, r3]);
+    assert_eq!(a.bootstrap, [r1, r3]);
+    assert!(!a.seed_warned && a.rebootstrap[0].last.is_none());
 }
 
 #[tokio::test(start_paused = true)]
+// The lock is held across ticks on purpose: see [`ROUTER_WARNING`].
+#[allow(clippy::await_holding_lock)]
 async fn addresses_alone_or_a_guard_never_look_names_up() {
+    // Its rounds can warn `dht.bootstrap_unreachable`: see [`ROUTER_WARNING`].
+    let _lock = ROUTER_WARNING.lock().unwrap_or_else(|e| e.into_inner());
     let guard = lodestar_network_policy::iface::Guard::new(
         lodestar_network_policy::iface::Interface::parse("lo").unwrap(),
     );
@@ -400,6 +523,7 @@ async fn a_start_without_dns_joins_once_the_names_resolve() {
         ..Config::default()
     };
     let (recv, send) = super::super::bind(cfg.bind[0], None).unwrap();
+    let node = recv.local_addr().unwrap();
     let sockets = vec![(RecvSocket::Udp(recv), SendSocket::Udp(send))];
     let (_commands, command_rx) = mpsc::channel(8);
     let (stop, stop_rx) = watch::channel(false);
@@ -418,7 +542,10 @@ async fn a_start_without_dns_joins_once_the_names_resolve() {
     let deadline = std::time::Instant::now() + Duration::from_secs(20);
     let mut buf = [0u8; 1500];
     let query = loop {
-        if let Ok((n, _)) = router.recv_from(&mut buf) {
+        // Only this node's packets: another test's node may send here.
+        if let Ok((n, from)) = router.recv_from(&mut buf)
+            && from == node
+        {
             break buf[..n].to_vec();
         }
         assert!(

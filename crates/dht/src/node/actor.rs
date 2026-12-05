@@ -1104,6 +1104,10 @@ struct Rebootstrap {
     /// It turned thin since its last round: the next round starts its
     /// schedule over instead of counting as one more without growth.
     restart: bool,
+    /// When its table last turned healthy. A healthy spell shorter than
+    /// [`MAX_REBOOTSTRAP_TICKS`] doesn't start the schedule over, so a
+    /// table flapping around [`HEALTHY_NODES`] still backs off.
+    healthy_since: Option<Instant>,
 }
 
 /// DHT-06: router-name lookups after the start's.
@@ -3352,16 +3356,25 @@ impl Actor {
                 if rb.thin {
                     // Healthy again: its saved nodes have done their part.
                     self.seed_nodes.retain(|n| n.addr.is_ipv6() != ipv6);
+                    rb.healthy_since = Some(now);
                 }
                 rb.thin = false;
                 continue;
             }
             if !rb.thin {
-                // Turned thin: its schedule starts over.
                 rb.thin = true;
-                rb.restart = true;
-                rb.step = 0;
-                rb.high_water = len;
+                let settled = rb
+                    .healthy_since
+                    .is_none_or(|t| now.duration_since(t) >= self.cfg.tick * MAX_REBOOTSTRAP_TICKS);
+                if settled {
+                    // Turned thin after a lasting healthy spell: its
+                    // schedule starts over.
+                    rb.restart = true;
+                    rb.step = 0;
+                    rb.high_water = len;
+                }
+                // Else it flapped: it goes on from where it was, and only
+                // growth past its high-water mark shortens the wait.
             }
             let due = rb
                 .last
@@ -3425,24 +3438,56 @@ impl Actor {
             .into_iter()
             .map(lodestar_network_policy::normalize)
             .collect();
-        if found.is_empty() || found == self.bootstrap {
+        if found.is_empty() {
             return;
         }
-        self.bootstrap = found;
-        self.seed_warned = false;
-        for rb in &mut self.rebootstrap {
-            if rb.thin {
-                rb.last = None;
+        // As sets, per family: DNS answers come in any order, and a name
+        // past its timeout leaves its addresses out.
+        let set = |list: &[SocketAddr], ipv6: bool| {
+            let mut v: Vec<SocketAddr> = list
+                .iter()
+                .filter(|a| a.is_ipv6() == ipv6)
+                .copied()
+                .collect();
+            v.sort_unstable();
+            v.dedup();
+            v
+        };
+        let mut changed = false;
+        let mut routers = Vec::new();
+        for f in 0..self.families.len() {
+            let ipv6 = self.families[f].ipv6;
+            let (old, new) = (set(&self.bootstrap, ipv6), set(&found, ipv6));
+            // New routers for the family: more, or other, than it had.
+            if !new.is_empty() && new.iter().any(|a| !old.contains(a)) {
+                changed = true;
+                if let Some(rb) = self.rebootstrap.get_mut(f)
+                    && rb.thin
+                {
+                    rb.last = None;
+                }
+                routers.extend(new);
+            } else {
+                // Nothing new, or nothing at all (timed out): keep its own.
+                routers.extend(old);
             }
+        }
+        if changed {
+            self.bootstrap = routers;
+            self.seed_warned = false;
         }
     }
 
     /// Warns once when a round ends with no bootstrap router answering.
     fn end_seed_round_if_done(&mut self) {
+        // A healthy family has joined: a silent round of another family
+        // (IPv6 that doesn't reach the DHT) isn't an unreachable bootstrap.
+        let joined = self.families.iter().any(|f| f.table.len() >= HEALTHY_NODES);
         if self.cfg.bootstrap.is_empty()
             || !self.seed_tids.is_empty()
             || self.seed_answered
             || self.seed_warned
+            || joined
         {
             return;
         }
@@ -3570,6 +3615,10 @@ impl Actor {
                 self.families[f].table.refresh_targets(now, || rng.random())
             };
             for target in targets.into_iter().take(2) {
+                if self.maintenance_lookups() >= MAX_LOOKUPS {
+                    // Refused: the bucket stays due for the next tick.
+                    break;
+                }
                 // DHT-08: stamped whatever the lookup finds, so a bucket
                 // with no live node is refreshed once per interval, not
                 // on every tick.
@@ -4541,7 +4590,7 @@ mod tests {
 
     /// Stands in for a seed query the socket sent, so a test can deliver
     /// the answer from an address it can't bind.
-    fn pretend_seed_sent(a: &mut Actor, to: SocketAddr) -> u64 {
+    pub(super) fn pretend_seed_sent(a: &mut Actor, to: SocketAddr) -> u64 {
         let lid = a.next_lookup;
         a.next_lookup += 1;
         let mut lookup = Lookup::new(a.ids[0], 0);
