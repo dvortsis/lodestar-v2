@@ -1,309 +1,52 @@
-//! Parsing an untrusted info dict within the node's memory (architecture
-//! §3): each parse reserves what it may hold from one pool per node before
-//! it decodes, and gives it back when it ends, however it ends.
-//!
-//! - **The reserve** for `len` bytes is [`RESERVE_FACTOR`] times the slot
-//!   memory the decode may take ([`Limits::decode_budget`]): the decoded
-//!   tree, the file list built from it once the tree is dropped, and the
-//!   store's preparing of it, the raw archive's own decode included
-//!   (`tests/parse_reserve.rs` measures it).
-//! - **The main node's pool** holds the largest reserve its limits allow,
-//!   so any torrent it fetches fits alone. A reserve that has to wait for
-//!   room waits at most [`WAIT`]; past it the torrent counts as oversize
-//!   and is never parsed unreserved.
-//! - **A worker's pool** is [`WORKER_ROOM`], and its decodes are capped to
-//!   fit it ([`Limits::max_decoded_bytes`]). A dict that needs more than
-//!   that is refused as oversize, which hands it back to the main node.
-//!
-//! A refusal for size (bytes, decode memory, files or items) is oversize;
-//! any other parse failure is invalid.
+//! The node's parse pool ([`lodestar_sources::parse`]), re-exported where
+//! the pipeline's stages and tests have always found it.
 
-use std::collections::VecDeque;
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
-use std::time::{Duration, Instant};
-
-use lodestar_metainfo::{Error, Info, Limits, ParseOptions};
-
-/// A parse's reserve, in eighths of its decode budget: 2.75 times. Measured
-/// 2026-12-04 (peak resident set over one prepare, one process per shape):
-/// the largest legal file lists peaked at 2.51 times their budget at most,
-/// above the parse alone ([`Limits::parse_reserve`]'s 1.6) by what the
-/// store's preparing holds beside the parsed list.
-const RESERVE_EIGHTHS: usize = 22;
-/// [`RESERVE_EIGHTHS`] as a factor, for the docs.
-pub const RESERVE_FACTOR: f64 = RESERVE_EIGHTHS as f64 / 8.0;
-
-/// The most a parse waits for room in the main node's pool.
-pub const WAIT: Duration = Duration::from_secs(30);
-
-/// A worker's parse pool: what its budget leaves beside the rest of the
-/// process and its fetch pool (`lodestar` worker budget).
-pub const WORKER_ROOM: usize = 32 << 20;
-
-/// The largest info dict any node admits (`fetch.max_metadata_mib`'s
-/// ceiling): every later parse of a stored dict uses these limits, so it
-/// reads whatever was admitted.
-pub const STORED_LIMITS: Limits = Limits {
-    max_info_bytes: 64 << 20,
-    ..Limits::DEFAULT
-};
-
-/// Why a dict wasn't parsed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Refused {
-    /// Too large to read: its bytes, its decode, its files or its items.
-    Oversize,
-    /// No room came free within [`WAIT`].
-    Busy,
-    /// Not a usable info dict.
-    Invalid,
-}
-
-impl Refused {
-    /// The reason a log line gives.
-    pub fn reason(self) -> &'static str {
-        match self {
-            Refused::Oversize => "oversize",
-            Refused::Busy => "parse_busy",
-            Refused::Invalid => "invalid",
-        }
-    }
-}
-
-/// Whether a parse error is the dict's size ([`Error::is_oversize`]):
-/// oversize rather than invalid.
-pub fn refusal(e: &Error) -> Refused {
-    if e.is_oversize() {
-        Refused::Oversize
-    } else {
-        Refused::Invalid
-    }
-}
-
-/// What a parse of `len` bytes under `limits` reserves, to prepare it:
-/// [`RESERVE_FACTOR`] times its decode budget.
-pub fn reserve(limits: &Limits, len: usize) -> usize {
-    limits
-        .decode_budget(len)
-        .saturating_mul(RESERVE_EIGHTHS)
-        .div_ceil(8)
-}
-
-/// The least the main node's pool holds, whatever its fetch bound: the
-/// largest upload's reserve and the largest cached file's, which don't
-/// follow that bound.
-pub fn main_floor() -> usize {
-    let upload = &crate::local_torrent::LIMITS;
-    reserve(upload, crate::local_torrent::MAX_BYTES)
-        .max(reserve(&Limits::DEFAULT, Limits::DEFAULT.max_info_bytes))
-}
-
-/// One node's parse pool.
-#[derive(Debug)]
-pub struct Pool {
-    capacity: usize,
-    state: Mutex<State>,
-    freed: Condvar,
-}
-
-#[derive(Debug, Default)]
-struct State {
-    used: usize,
-    /// The most ever held at once.
-    peak: usize,
-    /// Reserves waiting for room, by ticket, in the order they asked: each
-    /// waits for the ones before it, so a large one isn't overtaken.
-    waiting: VecDeque<u64>,
-    next: u64,
-}
-
-impl Pool {
-    pub fn new(capacity: usize) -> Arc<Pool> {
-        Arc::new(Pool {
-            capacity,
-            state: Mutex::new(State::default()),
-            freed: Condvar::new(),
-        })
-    }
-
-    pub fn capacity(&self) -> usize {
-        self.capacity
-    }
-
-    /// What's held now.
-    pub fn used(&self) -> usize {
-        self.lock().used
-    }
-
-    /// The most held at once since the pool was made.
-    pub fn peak(&self) -> usize {
-        self.lock().peak
-    }
-
-    fn lock(&self) -> MutexGuard<'_, State> {
-        // Nothing is left half-done under the lock: a panic elsewhere
-        // doesn't make the count wrong.
-        self.state.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    /// Reserves `bytes`, waiting for room until `deadline`, behind every
-    /// reserve that asked before it. Blocks the thread: call it where
-    /// blocking is allowed. More than the whole pool is refused at once as
-    /// [`Refused::Oversize`].
-    pub fn take(self: &Arc<Pool>, bytes: usize, deadline: Instant) -> Result<Reserved, Refused> {
-        if bytes > self.capacity {
-            return Err(Refused::Oversize);
-        }
-        let mut s = self.lock();
-        let ticket = s.next;
-        s.next += 1;
-        s.waiting.push_back(ticket);
-        while s.waiting.front() != Some(&ticket) || self.capacity - s.used < bytes {
-            let left = deadline.saturating_duration_since(Instant::now());
-            if left.is_zero() {
-                s.waiting.retain(|t| *t != ticket);
-                drop(s);
-                // The next in line may fit now that this one has gone.
-                self.freed.notify_all();
-                return Err(Refused::Busy);
-            }
-            s = self
-                .freed
-                .wait_timeout(s, left)
-                .unwrap_or_else(PoisonError::into_inner)
-                .0;
-        }
-        s.waiting.pop_front();
-        s.used += bytes;
-        s.peak = s.peak.max(s.used);
-        drop(s);
-        // The next in line may fit beside this one.
-        self.freed.notify_all();
-        Ok(Reserved {
-            pool: self.clone(),
-            bytes,
-        })
-    }
-}
-
-/// Room held in a [`Pool`], given back when dropped: on success, on an
-/// error, in a panic's unwinding, and when the task that waited on the
-/// parse was cancelled (the parse's own thread holds it until it ends).
-#[derive(Debug)]
-#[must_use]
-pub struct Reserved {
-    pool: Arc<Pool>,
-    bytes: usize,
-}
-
-impl Reserved {
-    pub fn bytes(&self) -> usize {
-        self.bytes
-    }
-}
-
-impl Drop for Reserved {
-    fn drop(&mut self) {
-        let mut s = self.pool.lock();
-        s.used -= self.bytes;
-        drop(s);
-        self.pool.freed.notify_all();
-    }
-}
-
-/// How one node parses fetched dicts: its pool, its limits and how long a
-/// parse may wait. Cheap to clone; clones share the pool.
-#[derive(Debug, Clone)]
-pub struct Parses {
-    pool: Arc<Pool>,
-    limits: Limits,
-    wait: Duration,
-}
-
-impl Parses {
-    /// The main node's: dicts up to `max_info_bytes`, a pool that holds
-    /// the largest one's reserve and never less than [`main_floor`], and
-    /// [`WAIT`].
-    pub fn main(max_info_bytes: usize) -> Parses {
-        let limits = Limits {
-            max_info_bytes,
-            ..Limits::DEFAULT
-        };
-        Parses {
-            pool: Pool::new(reserve(&limits, max_info_bytes).max(main_floor())),
-            limits,
-            wait: WAIT,
-        }
-    }
-
-    /// A worker's: dicts up to `max_info_bytes`, decoded within what
-    /// [`WORKER_ROOM`] holds, so a parse never waits for more than the
-    /// one before it.
-    pub fn worker(max_info_bytes: usize) -> Parses {
-        Parses::within(max_info_bytes, WORKER_ROOM)
-    }
-
-    /// Dicts up to `max_info_bytes`, decoded within what `room` holds.
-    pub fn within(max_info_bytes: usize, room: usize) -> Parses {
-        let limits = Limits {
-            max_info_bytes,
-            max_decoded_bytes: room.saturating_mul(8) / RESERVE_EIGHTHS,
-            ..Limits::DEFAULT
-        };
-        Parses {
-            pool: Pool::new(room),
-            limits,
-            wait: WAIT,
-        }
-    }
-
-    /// The same pool and limits, waiting at most `wait` for room.
-    pub fn with_wait(mut self, wait: Duration) -> Parses {
-        self.wait = wait;
-        self
-    }
-
-    pub fn limits(&self) -> &Limits {
-        &self.limits
-    }
-
-    pub fn pool(&self) -> &Arc<Pool> {
-        &self.pool
-    }
-
-    /// Reserves room for parsing `len` bytes under `limits` (these or a
-    /// caller's own, never more lenient than the pool was sized for).
-    pub fn reserve_for(&self, limits: &Limits, len: usize) -> Result<Reserved, Refused> {
-        if len > limits.max_info_bytes.max(limits.max_torrent_bytes) {
-            return Err(Refused::Oversize);
-        }
-        let bytes = reserve(limits, len);
-        self.pool.take(bytes, Instant::now() + self.wait)
-    }
-
-    /// Parses a fetched info dict under these limits with no encoding hint,
-    /// as BEP 9 delivers it. The reserve is returned with it: hold it until
-    /// the parse's results are dropped or stored.
-    pub fn info(&self, raw: &[u8]) -> Result<(Info, Reserved), Refused> {
-        self.info_with(raw, &self.limits)
-    }
-
-    /// [`Parses::info`] under `limits`.
-    pub fn info_with(&self, raw: &[u8], limits: &Limits) -> Result<(Info, Reserved), Refused> {
-        if raw.len() > limits.max_info_bytes {
-            return Err(Refused::Oversize);
-        }
-        let held = self.reserve_for(limits, raw.len())?;
-        let opts = ParseOptions {
-            limits: *limits,
-            encoding_hint: None,
-        };
-        match Info::parse_with(raw, &opts) {
-            Ok(info) => Ok((info, held)),
-            Err(e) => Err(refusal(&e)),
-        }
-    }
-}
+pub use lodestar_sources::parse::*;
 
 #[cfg(test)]
-pub(crate) mod tests;
+pub(crate) mod tests {
+    use super::*;
+
+    /// A v1 info dict written straight to bytes: `files` files of `segs`
+    /// path segments of `seg` bytes each (after a unique first one), a
+    /// name of `name` bytes and `pieces` bytes of piece hashes.
+    pub(crate) fn dict(
+        files: usize,
+        segs: usize,
+        seg: usize,
+        name: usize,
+        pieces: usize,
+    ) -> Vec<u8> {
+        let mut out = b"d5:filesl".to_vec();
+        for i in 0..files {
+            out.extend_from_slice(b"d6:lengthi1e4:pathl");
+            let id = i.to_string();
+            out.extend_from_slice(format!("{}:{id}", id.len()).as_bytes());
+            for _ in 0..segs {
+                out.extend_from_slice(format!("{seg}:").as_bytes());
+                out.extend(std::iter::repeat_n(b'a', seg));
+            }
+            out.extend_from_slice(b"ee");
+        }
+        out.extend_from_slice(format!("e4:name{name}:").as_bytes());
+        out.extend(std::iter::repeat_n(b'n', name));
+        out.extend_from_slice(b"12:piece lengthi16384e6:pieces");
+        out.extend_from_slice(format!("{pieces}:").as_bytes());
+        out.extend(std::iter::repeat_n(0u8, pieces));
+        out.push(b'e');
+        out
+    }
+
+    /// The main pool's floor holds the largest upload, whatever the fetch
+    /// bound.
+    #[test]
+    fn the_floor_holds_the_largest_upload() {
+        let upload = &crate::local_torrent::LIMITS;
+        assert!(reserve(upload, crate::local_torrent::MAX_BYTES) <= main_floor());
+        assert!(
+            Parses::main(1 << 20)
+                .reserve_for(upload, crate::local_torrent::MAX_BYTES)
+                .is_ok()
+        );
+    }
+}
