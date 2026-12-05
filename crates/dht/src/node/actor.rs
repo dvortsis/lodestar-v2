@@ -5970,6 +5970,59 @@ mod restart_wire {
             .collect()
     }
 
+    /// [`samples_received`], read until each peer has received at least
+    /// `want[i]`: loopback delivery isn't instant, so a single read can
+    /// miss a datagram that was sent. Panics after 10 s with what it saw.
+    ///
+    /// The deadline is `std::time::Instant`: the test's tokio clock is
+    /// paused, so its time doesn't pass while we wait. Between reads it
+    /// calls `yield_now`, not a tokio sleep, which would auto-advance the
+    /// paused clock while the datagrams arrive.
+    fn wait_for_samples(
+        peers: &[std::net::UdpSocket],
+        from: SocketAddr,
+        want: &[usize],
+    ) -> Vec<usize> {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let mut got = vec![0; peers.len()];
+        loop {
+            for (g, n) in got.iter_mut().zip(samples_received(peers, from)) {
+                *g += n;
+            }
+            if got.iter().zip(want).all(|(g, w)| g >= w) {
+                return got;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "samples still missing after 10 s: got {got:?}, want {want:?}"
+            );
+            std::thread::yield_now();
+        }
+    }
+
+    /// The `sample_infohashes` queries to each of `peers` that `a` has
+    /// pending and `before` doesn't hold: what this turn sent them.
+    fn sent_since(a: &Actor, before: &Set<u64>, peers: &[SocketAddr]) -> Vec<usize> {
+        let mut sent = vec![0; peers.len()];
+        for (tid, p) in &a.pending {
+            if matches!(p.purpose, Purpose::Sample)
+                && !before.contains(tid)
+                && let Some(i) = peers.iter().position(|q| *q == p.to)
+            {
+                sent[i] += 1;
+            }
+        }
+        sent
+    }
+
+    fn sample_tids(a: &Actor) -> Set<u64> {
+        a.pending
+            .iter()
+            .filter(|(_, p)| matches!(p.purpose, Purpose::Sample))
+            .map(|(t, _)| *t)
+            .collect()
+    }
+
     /// One maintenance turn with every peer offered as a candidate.
     fn turn(a: &mut Actor, sockets: &[SendSocket], peers: &[SocketAddr]) {
         for p in peers {
@@ -6009,16 +6062,23 @@ mod restart_wire {
         // once and give each a different interval, 1 min to 6 h.
         let (mut a, sockets) = node(&root, &clock);
         let from = a.cfg.bind[0];
+        // What the actor sent, from its own pending queries, then read off
+        // the wire once all of it has arrived.
+        let mut sent = vec![0; peers.len()];
         for _ in 0..20 {
+            let before = sample_tids(&a);
             turn(&mut a, &sockets, &peers);
+            for (s, n) in sent.iter_mut().zip(sent_since(&a, &before, &peers)) {
+                *s += n;
+            }
             advance(a.cfg.tick).await;
         }
         assert!(
-            samples_received(&peer_sockets, from)
-                .iter()
-                .all(|&n| n == 1),
-            "each sampled once"
+            sent.iter().all(|&n| n == 1),
+            "each sampled once: sent {sent:?}"
         );
+        let got = wait_for_samples(&peer_sockets, from, &sent);
+        assert_eq!(got, sent, "each sample sent arrived once");
         let tids: Vec<(u64, SocketAddr)> = a
             .pending
             .iter()
@@ -6068,19 +6128,32 @@ mod restart_wire {
         let sealed = stop + sampler::MAX_INTERVAL + b.cfg.query_timeout;
         let deadline = |p: &SocketAddr| truth[p];
         let mut first_seen: Map<SocketAddr, Instant> = Map::default();
+        // What the resume's own turn sent, read before the clock moves.
+        let resumed = sent_since(&b, &Set::default(), &peers);
+        for (i, n) in wait_for_samples(&peer_sockets, from, &resumed)
+            .into_iter()
+            .enumerate()
+        {
+            if n > 0 {
+                first_seen.entry(peers[i]).or_insert(Instant::now());
+            }
+        }
         let step = Duration::from_secs(30);
         let end = sealed + Duration::from_secs(120);
         let everyone: Vec<SocketAddr> = peers.iter().chain(&synthetic).copied().collect();
         while Instant::now() < end {
+            let before = sample_tids(&b);
             turn(&mut b, &sockets, &everyone);
             for p in b.pending.values() {
                 if matches!(p.purpose, Purpose::Sample) && synthetic.contains(&p.to) {
                     first_seen.entry(p.to).or_insert(Instant::now());
                 }
             }
-            // Answer nothing: timed-out samples back off, which only
-            // delays later ones.
-            for (i, n) in samples_received(&peer_sockets, from)
+            // Answer nothing: timed-out samples back off, which only delays
+            // later ones. Every datagram this turn sent is read before the
+            // clock moves, so each is seen at the step that sent it.
+            let sent = sent_since(&b, &before, &peers);
+            for (i, n) in wait_for_samples(&peer_sockets, from, &sent)
                 .into_iter()
                 .enumerate()
             {
