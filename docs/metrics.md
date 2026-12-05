@@ -985,7 +985,7 @@ See [the decision](decisions/2026-12-05-X-sec-cr-sources-r3.md). BitTorrent keys
 
 | Series | Type | Meaning |
 | --- | --- | --- |
-| `unverified_evicted_total{reason}` | counter | BitTorrent unverified items dropped, by `reason`: `cap_source` (past the source's cap), `cap_total` (past the total cap) or `aged` (no source reported it for 30 days). Each drop is journalled, so snapshots lose the key too. A steadily climbing `cap_source` means one source finds far more keys than are ever fetched. |
+| `unverified_evicted_total{reason}` | counter | BitTorrent unverified items dropped, by `reason`: `cap_source` (past the source's cap), `cap_total` (past the total cap) or `aged` (no source reported it for 30 days). A dropped item may stay in an existing snapshot until that snapshot expires. A steadily climbing `cap_source` means one source finds far more keys than are ever fetched. |
 
 ## Source egress and kill switch (SRC-5, 2026-11-02)
 

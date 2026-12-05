@@ -19,7 +19,8 @@
 //!
 //! **BitTorrent items** are kept to [`BT_SOURCE_CAP`] per source and
 //! [`BT_CAP`] in all, oldest first, and age out [`BT_MAX_AGE`] after a
-//! source last reported them ([`Store::age_out_unverified`]).
+//! source last reported them ([`Store::age_out_unverified`]). Neither is
+//! journalled for the snapshot purge.
 //!
 //! **Content safety.** Nothing here writes under a hash in `tombstones`,
 //! `quarantine` or `cs_hashes`, and the schema's triggers delete the item
@@ -478,11 +479,13 @@ impl Store {
     /// in one call is `Error::Invalid`. A call that adds usenet items drops
     /// the oldest past [`USENET_CAP`] in its transaction.
     ///
-    /// A call that adds BitTorrent items brings each adding source back to
-    /// [`BT_SOURCE_CAP`] and the network back to [`BT_CAP`] in its
-    /// transaction, oldest first and journalled. Each eviction removes up
-    /// to [`MAX_PURGE_STEP`] more than the call added, so a store over a cap
-    /// comes back under it however fast a source adds.
+    /// A call brings each source that put BitTorrent items (new or seen
+    /// again) back to [`BT_SOURCE_CAP`], and, when it added any, the network
+    /// back to [`BT_CAP`], in its transaction, oldest first.
+    /// Each eviction removes up to [`MAX_PURGE_STEP`] more than the call
+    /// put, so a store over a cap comes back under it however fast a
+    /// source writes, and a source handed items by a purge is trimmed by
+    /// its next write.
     pub fn put_unverified(&mut self, items: &[NewUnverified<'_>]) -> Result<Vec<Put>> {
         Ok(self.put_unverified_counted(items)?.0)
     }
@@ -549,15 +552,20 @@ impl Store {
         }
         let mut out = Vec::with_capacity(items.len());
         let mut added = false;
-        // New BitTorrent items per adding source, by source id.
-        let mut bt_added = [0u64; 64];
+        // BitTorrent items each source put on the tier (new or seen
+        // again), by source id, and how many were new.
+        let mut bt_put = [0u64; 64];
+        let mut bt_new = 0u64;
         for (item, blob) in items.iter().zip(&blobs) {
             let put = put_one(&tx, item, blob.as_deref(), self.adult_mark)?;
-            if matches!(put, Put::New(_)) {
-                match item.network {
-                    Network::Usenet => added = true,
-                    Network::Bt => bt_added[usize::from(item.source.get())] += 1,
+            match (item.network, put) {
+                (Network::Usenet, Put::New(_)) => added = true,
+                (Network::Bt, Put::New(_)) => {
+                    bt_put[usize::from(item.source.get())] += 1;
+                    bt_new += 1;
                 }
+                (Network::Bt, Put::Existing(_)) => bt_put[usize::from(item.source.get())] += 1,
+                _ => {}
             }
             out.push(put);
         }
@@ -565,14 +573,13 @@ impl Store {
             cap_network(&tx, Network::Usenet, caps.usenet)?;
         }
         let mut evicted = Evicted::default();
-        for (source, &n) in bt_added.iter().enumerate() {
+        for (source, &n) in bt_put.iter().enumerate() {
             if n > 0 {
                 evicted.cap_source += cap_bt_source(&tx, source as i64, caps.bt_source, n)?;
             }
         }
-        let total: u64 = bt_added.iter().sum();
-        if total > 0 {
-            evicted.cap_total = cap_bt(&tx, caps.bt, total)?;
+        if bt_new > 0 {
+            evicted.cap_total = cap_bt(&tx, caps.bt, bt_new)?;
         }
         tx.commit()?;
         Ok((out, evicted))
@@ -580,8 +587,7 @@ impl Store {
 
     /// Drops BitTorrent unverified items a source last reported more than
     /// [`BT_MAX_AGE`] before `now`, least recently reported first, at most
-    /// `limit` (and [`MAX_PURGE_STEP`]) in one transaction, journalling
-    /// each hash. Returns how many it dropped: fewer than `limit` once none
+    /// `limit` (and [`MAX_PURGE_STEP`]) in one transaction. Returns how many it dropped: fewer than `limit` once none
     /// is left past the age.
     pub fn age_out_unverified(&mut self, now: i64, limit: usize) -> Result<usize> {
         let limit = limit.clamp(1, MAX_PURGE_STEP);
@@ -599,7 +605,7 @@ impl Store {
             .query_map(params![before, limit as i64], |r| r.get(0))?
             .collect::<rusqlite::Result<_>>()?;
         for &id in &ids {
-            delete_item(&tx, id, true)?;
+            delete_item(&tx, id, false)?;
         }
         tx.commit()?;
         Ok(ids.len())
@@ -1930,8 +1936,8 @@ fn cap_network(tx: &Transaction<'_>, network: Network, cap: u64) -> Result<usize
         .execute(params![network as i64, excess as i64])?)
 }
 
-/// Drops `source`'s oldest BitTorrent items past `cap`, journalled: at
-/// most [`MAX_PURGE_STEP`] more than the `added` this write gave it, so
+/// Drops `source`'s oldest BitTorrent items past `cap`: at
+/// most [`MAX_PURGE_STEP`] more than the `added` items this write put, so
 /// the source ends at or under `cap` whenever it started there, and comes
 /// closer by a step each write when it didn't.
 fn cap_bt_source(tx: &Transaction<'_>, source: i64, cap: u64, added: u64) -> Result<u64> {
@@ -1953,7 +1959,7 @@ fn cap_bt_source(tx: &Transaction<'_>, source: i64, cap: u64, added: u64) -> Res
     )
 }
 
-/// Drops the network's oldest BitTorrent items past `cap`, journalled, at
+/// Drops the network's oldest BitTorrent items past `cap`, at
 /// most [`MAX_PURGE_STEP`] more than the `added` this write gave it.
 fn cap_bt(tx: &Transaction<'_>, cap: u64, added: u64) -> Result<u64> {
     let excess = stored_count(tx, Network::Bt)?
@@ -1962,7 +1968,9 @@ fn cap_bt(tx: &Transaction<'_>, cap: u64, added: u64) -> Result<u64> {
     evict(tx, EVICT_BT_OLDEST, params![excess as i64], excess)
 }
 
-/// Deletes, journalled, the ids `page` selects, when `excess` is above 0.
+/// Deletes the ids `page` selects, when `excess` is above 0. Not
+/// journalled: an item a cap drops may stay in a snapshot until that
+/// snapshot expires, as a usenet item the usenet cap drops does.
 fn evict(
     tx: &Transaction<'_>,
     page: &str,
@@ -1977,7 +1985,7 @@ fn evict(
         .query_map(args, |r| r.get(0))?
         .collect::<rusqlite::Result<_>>()?;
     for &id in &ids {
-        delete_item(tx, id, true)?;
+        delete_item(tx, id, false)?;
     }
     Ok(ids.len() as u64)
 }
@@ -2511,6 +2519,10 @@ mod tests {
             .unwrap()
     }
 
+    fn held(store: &Store, k: &[u8; 20]) -> bool {
+        store.unverified(Network::Bt, k).unwrap().is_some()
+    }
+
     fn journalled(store: &Store, k: &[u8; 20]) -> bool {
         store
             .conn
@@ -2549,7 +2561,7 @@ mod tests {
         }
     }
 
-    /// Past its own cap, a source loses its oldest items, journalled, and
+    /// Past its own cap, a source loses its oldest items, unjournalled, and
     /// no other source's; past the network's cap, the network loses its
     /// oldest, whoever's; a usenet item counts for neither.
     #[test]
@@ -2571,8 +2583,9 @@ mod tests {
         assert_eq!(e.cap_source, 1);
         assert_eq!(e.cap_total, 0);
         assert_eq!(bt_ids(&store, a).len(), 3);
-        assert!(journalled(&store, &keys[1]), "a's oldest went");
-        assert!(!journalled(&store, &keys[0]));
+        assert!(!held(&store, &keys[1]), "a's oldest went");
+        assert!(held(&store, &keys[0]));
+        assert!(!journalled(&store, &keys[1]));
         assert_eq!(bt_ids(&store, b).len(), 1);
         // Two more of b's: six in all, one past the network's cap. The
         // network's oldest is b's first.
@@ -2586,7 +2599,8 @@ mod tests {
                 aged: 0
             }
         );
-        assert!(journalled(&store, &keys[0]));
+        assert!(!held(&store, &keys[0]));
+        assert!(!journalled(&store, &keys[0]));
         assert_eq!(store.unverified_count(Network::Bt).unwrap(), 5);
         assert_eq!(store.unverified_count(Network::Usenet).unwrap(), 1);
         assert_eq!(
@@ -2597,11 +2611,21 @@ mod tests {
             store.unverified_source_counts(Network::Usenet).unwrap(),
             vec![(p, 1)]
         );
-        // Seen again, nothing new: no cap runs.
+        // Seen again, nothing new: the source's cap runs, the network's
+        // doesn't.
         let (_, e) = store
             .put_unverified_with(&[bt(&keys[6], b, &c, T)], caps(1, 1))
             .unwrap();
-        assert_eq!(e, Evicted::default());
+        assert_eq!(
+            e,
+            Evicted {
+                cap_source: 1,
+                cap_total: 0,
+                aged: 0
+            }
+        );
+        assert_eq!(bt_ids(&store, b).len(), 1);
+        assert_eq!(store.unverified_count(Network::Bt).unwrap(), 4);
         assert_eq!(source_count_drift(&store), 0);
     }
 
@@ -2659,8 +2683,50 @@ mod tests {
         assert_eq!(source_count_drift(&store), 0);
     }
 
+    /// A source a purge hands items past its cap is trimmed back to it by
+    /// its next write, even one of a key it already holds.
+    #[test]
+    fn a_source_handed_items_past_its_cap_is_trimmed_by_its_next_write() {
+        let mut store = Store::open_in_memory(StoreConfig::default()).unwrap();
+        let a = store.register_source("feed", "1", T).unwrap();
+        let b = store.register_source("rss", "1", T).unwrap();
+        let c = claims();
+        let keys: Vec<[u8; 20]> = (0..6).map(key).collect();
+        let items: Vec<_> = keys[..3].iter().map(|k| bt(k, b, &c, T)).collect();
+        store
+            .put_unverified_with(&items, caps(u64::MAX, 3))
+            .unwrap();
+        let items: Vec<_> = keys[3..].iter().map(|k| bt(k, a, &c, T)).collect();
+        store
+            .put_unverified_with(&items, caps(u64::MAX, 3))
+            .unwrap();
+        // b sees a's keys too, with no claims of its own: they stay a's.
+        let bare: Vec<_> = keys[3..]
+            .iter()
+            .map(|k| NewUnverified {
+                claims: None,
+                ..bt(k, b, &c, T)
+            })
+            .collect();
+        store.put_unverified_with(&bare, caps(u64::MAX, 3)).unwrap();
+        store
+            .set_source_state(a, crate::sources::SourceState::Disabled)
+            .unwrap();
+        let mut cursor = PurgeCursor::START;
+        while let Some(next) = store.purge_source(a, cursor, 16).unwrap().next {
+            cursor = next;
+        }
+        assert_eq!(bt_ids(&store, b).len(), 6, "handed a's three");
+        let (_, e) = store
+            .put_unverified_with(&[bt(&keys[5], b, &c, T + 1)], caps(u64::MAX, 3))
+            .unwrap();
+        assert_eq!(e.cap_source, 3);
+        assert_eq!(bt_ids(&store, b).len(), 3);
+        assert_eq!(source_count_drift(&store), 0);
+    }
+
     /// Items a source last reported more than `BT_MAX_AGE` ago go, least
-    /// recently reported first, a bounded step at a time, journalled; a
+    /// recently reported first, a bounded step at a time, unjournalled; a
     /// usenet item never ages out here.
     #[test]
     fn old_bt_items_age_out_oldest_first() {
@@ -2683,15 +2749,30 @@ mod tests {
         store.put_unverified(&[bt(&keys[0], a, &c, T + 3)]).unwrap();
         let now = T + BT_MAX_AGE + 3;
         assert_eq!(store.age_out_unverified(now, 1).unwrap(), 1);
-        assert!(journalled(&store, &keys[1]));
-        assert!(!journalled(&store, &keys[0]));
+        assert!(!held(&store, &keys[1]));
+        assert!(held(&store, &keys[0]));
         assert_eq!(store.age_out_unverified(now, 10).unwrap(), 1);
-        assert!(journalled(&store, &keys[2]));
+        assert!(!held(&store, &keys[2]));
         assert_eq!(store.age_out_unverified(now, 10).unwrap(), 0);
         assert_eq!(store.unverified_count(Network::Bt).unwrap(), 2);
         assert_eq!(store.unverified_count(Network::Usenet).unwrap(), 1);
         assert_eq!(store.age_out_unverified(now + 1, 10).unwrap(), 1);
-        assert!(journalled(&store, &keys[0]));
+        assert!(!held(&store, &keys[0]));
+        assert!(
+            keys.iter().all(|k| !journalled(&store, k)),
+            "an age-out isn't journalled"
+        );
+        // A content-safety delete of an unverified item still is.
+        store.put_unverified(&[bt(&keys[1], a, &c, now)]).unwrap();
+        store
+            .conn
+            .execute(
+                "INSERT INTO tombstones (hash, rule, at) VALUES (?1, 'CS-2', 0)",
+                [&keys[1][..]],
+            )
+            .unwrap();
+        assert!(!held(&store, &keys[1]));
+        assert!(journalled(&store, &keys[1]));
         assert_eq!(source_count_drift(&store), 0);
     }
 

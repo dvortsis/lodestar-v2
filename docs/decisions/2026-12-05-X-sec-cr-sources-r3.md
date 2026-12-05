@@ -5,10 +5,10 @@ SRC-07 (important, sources). The detail stays held under the security README's ย
 ## Calls
 - **A bounded unverified backlog.**
   - BitTorrent keys found with claims and no metadata yet are kept to 500,000 per source and 2,000,000 in all.
-  - A write that adds items brings each adding source back to its cap, then the network back to the total cap, in the write's own transaction. Each drops the oldest first (lowest id: first found).
-  - Each eviction drops up to 4,096 more than the write added, so a store over a cap comes back under it however fast a source adds.
+  - A write brings each source that put items (new or seen again) back to its cap and, when it added any, the network back to the total cap, in the write's own transaction. Each drops the oldest first (lowest id: first found).
+  - Each eviction drops up to 4,096 more than the write put, so a store over a cap comes back under it however fast a source writes. A source a purge hands items past its cap is trimmed by its next write.
   - An item is dropped 30 days after a source last reported it. The writer runs one bounded step (up to 4,096 items, least recently reported first) at each flush. A step with nothing due takes no write lock.
-  - Every drop is journalled, so snapshots lose the key too, as they do for a hold.
+  - Cap and age-out drops aren't journalled for the snapshot purge, so a dropped item may stay in an existing snapshot until that snapshot expires. That's acceptable: a drop isn't a content-safety delete, and leaving the journal out keeps the backlog bounded end to end, as the usenet cap does. Content-safety deletes, holds and tombstones journal as before.
   - Usenet items keep their own cap and aren't touched by these.
   - The numbers are the runner's calls (owner decisions ยง2.19, ยง2.26), flagged to the owner.
 - **Counted by the item's source.**
@@ -22,6 +22,6 @@ SRC-07 (important, sources). The detail stays held under the security README's ย
   - `unverified_evicted_total{reason}` counts drops by `cap_source`, `cap_total` and `aged`, with no source label.
 - **Memory and disk.**
   - The counts table holds one row per network and source, at most 64 sources.
-  - An eviction or age-out step holds at most about 4,096 ids beyond what its write added (about 32 KiB).
+  - An eviction or age-out step holds at most about 4,096 ids beyond what its write put (about 32 KiB).
   - At the total cap the two new indexes take about 30โ€“40 MB on disk.
   - The caps bound rows, not bytes: each item's claims stay bounded on their own.

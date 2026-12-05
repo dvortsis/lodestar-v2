@@ -878,9 +878,6 @@ impl Writer {
         }
     }
 
-    /// Removes expired quarantine (its keys become fetchable again, except
-    /// adult holds, which stay refused as tombstones) and filter hits past
-    /// their retention.
     /// One bounded step of the unverified tier's age-out: BitTorrent items
     /// no source has reported for
     /// [`BT_MAX_AGE`](lodestar_store::unverified::BT_MAX_AGE), least
@@ -914,6 +911,9 @@ impl Writer {
         }
     }
 
+    /// Removes expired quarantine (its keys become fetchable again, except
+    /// adult holds, which stay refused as tombstones) and filter hits past
+    /// their retention.
     async fn purge(&mut self) {
         let now = unix_now();
         self.last_purge = now;
