@@ -107,6 +107,15 @@ export function tokenize(text: string): Token[] {
 		if (star) push('operator', to - 1, to);
 	};
 
+	/** The end of a pattern starting at `at` (`/…/` or `name:/…/`), else -1. Each scan stops at the
+	 *  next `/` or `"`, so the scans stay linear together. */
+	const patternAt = (at: number) =>
+		text.charAt(at) === '/'
+			? regexEnd(text, at)
+			: text.startsWith(REGEX_FIELD + '/', at)
+				? regexEnd(text, at + REGEX_FIELD.length)
+				: -1;
+	let pattern: number;
 	let i = 0;
 	const n = text.length;
 	while (i < n) {
@@ -127,15 +136,11 @@ export function tokenize(text: string): Token[] {
 		} else if ((c === '-' || c === '!') && i + 1 < n && !/[\t\n\f\r )|]/.test(text.charAt(i + 1))) {
 			push('operator', i, i + 1); // negation only when a term follows
 			i++;
-		} else if (c === '/' && regexEnd(text, i) > 0) {
-			const end = regexEnd(text, i); // `/…/` (RX-2), where the server reads a pattern
-			push('regex', i, end);
-			i = end;
-		} else if (text.startsWith(REGEX_FIELD + '/', i) && regexEnd(text, i + 5) > 0) {
-			const end = regexEnd(text, i + 5); // `name:/…/`
-			push('field', i, i + 5);
-			push('regex', i + 5, end);
-			i = end;
+		} else if ((pattern = patternAt(i)) > 0) {
+			// `/…/` or `name:/…/` (RX-2), where the server reads a pattern.
+			if (c === 'n') push('field', i, i + REGEX_FIELD.length);
+			push('regex', c === 'n' ? i + REGEX_FIELD.length : i, pattern);
+			i = pattern;
 		} else {
 			let end = i + 1;
 			while (end < n && !STOP.test(text.charAt(end))) end++;

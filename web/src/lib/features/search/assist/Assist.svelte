@@ -106,10 +106,11 @@
 		}
 	}
 
-	// Reported only while the list is on screen: no list, no "unfinished token".
+	// Reported only while the list is on screen, or while the caret is in a pattern (RX-2, P10: its
+	// list stays empty, but its parse errors are the pattern being typed): else no "unfinished token".
 	let caretAt = $state<number | null>(null);
 	$effect(() => {
-		const at = shown ? caretAt : null;
+		const at = shown || (caretAt !== null && caretInPattern(current, caretAt)) ? caretAt : null;
 		untrack(() => onsuggest?.(at));
 	});
 

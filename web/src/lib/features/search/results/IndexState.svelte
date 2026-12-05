@@ -1,6 +1,8 @@
 <script lang="ts">
 	// The index-state banners and the cold-start page (§10.4 States, §10.19), loaded when the index
-	// state or a rebuild needs them, and the regex time-budget banner (RX-2), when a search stopped. `full` is the full-page "still growing" state (< 1,000 torrents).
+	// state or a rebuild needs them, and the regex time-budget banner (RX-2), when a search stopped.
+	// It renders only what applies, so the panel keeps it mounted once loaded. `full` is the
+	// full-page "still growing" state (< 1,000 torrents).
 	import { untrack } from 'svelte';
 	import { formatCount, formatRate } from '$lib/format';
 	import { currentLocale } from '$lib/i18n/locale.svelte';
@@ -67,13 +69,13 @@
 	});
 </script>
 
-<!-- RX-2: a `/…/` term ran out of its time budget; the count beside the rows shows "≈". -->
-{#if results.stoppedAfter}
-	<Banner
-		kind="warning"
-		class="rp-banner"
-		title={m.search_results_regex_stopped_title({ seconds: results.stoppedAfter })}
-	>
+<!-- RX-2: a `/…/` term ran out of its time budget; the count beside the rows shows "≈". Only over
+     the answer it belongs to: a new query's loading or failure never shows the old one's. -->
+{#if results.stoppedAfter && results.status === 'ready'}
+	<Banner kind="warning" class="rp-banner">
+		<p class="font-medium" data-testid="results-regex-stopped-after">
+			{m.search_results_regex_stopped_title({ seconds: formatCount(results.stoppedAfter, locale) })}
+		</p>
 		<span data-testid="results-regex-stopped">{m.search_results_regex_stopped_body()}</span>
 	</Banner>
 {/if}

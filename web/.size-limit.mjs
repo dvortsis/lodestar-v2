@@ -1967,9 +1967,10 @@ export default [
 	// seconds, and the banners chunk loading with a query that holds a `/`. Limit at the 45.0 kB ceiling.
 	entry('Search results (lazy)', resultsFirst, '45000 B'),
 	// RX-2 (runner §2.26): the query bar's lazy part (Live, the editor and the tokenizer, and what only
-	// they load), gated from now on at measured + 32 B: 22,517 B on main, 22,662 B with the pattern token
-	// and the caret guard (+145 B). A URL with a query engages it at once.
-	entry('Search query bar (lazy)', engagedSearch, '22694 B'),
+	// they load), gated from now on at measured + 32 B: 22,517 B on main, 22,875 B with the pattern token,
+	// the caret-in-a-pattern check autocomplete and the error line share, and the held error (+358 B).
+	// A URL with a query engages it at once.
+	entry('Search query bar (lazy)', engagedSearch, '22907 B'),
 	// X-shell-home (runner r14): measured 2.704 KB (the chunk, with the modules only it reaches), rounded up to 0.01 KB. The home loads on the results path too (the page's Promise.all), so every entry that loads after the results counts it as already loaded.
 	// runner §2.26 (X-hidden-count): 2.71 → 2.72 KB, measured 2,717 B: "Search {count} searchable
 	// torrents" (en, zh).
@@ -1988,9 +1989,9 @@ export default [
 	// Alerts -1.58 KB, drawer -0.23 KB).
 	// X-index-ready-partial (runner §2.26, 2026-11-30): 4.1 → 4.16 KB, measured 4,100 B: the loading banner
 	// and its crawler follow, with headroom.
-	// RX-2 (runner §2.26): 4,116 → 4,358 B measured (+242 B): the "Stopped after {seconds} s" banner
-	// and its two messages (en, zh). Limit at measured + 32 B.
-	entry('Search index-state banners (on demand)', indexStateLazy, '4390 B'),
+	// RX-2 (runner §2.26): 4,116 → 4,395 B measured (+279 B): the "Stopped after {seconds} s" banner,
+	// its formatted seconds and its two messages (en, zh). Limit at measured + 32 B.
+	entry('Search index-state banners (on demand)', indexStateLazy, '4427 B'),
 	entry('Search Block settle (on demand)', settleLazy, '0.6 KB'),
 	// X-zero-rescue: measured 2,162 B (the chunk with the modules only it reaches), rounded up to 0.01 KB.
 	entry('Search zero-result rescue (on demand)', rescueLazy, '2.17 KB'),

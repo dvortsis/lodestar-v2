@@ -57,15 +57,18 @@ afterEach(() => {
 	el.remove();
 });
 
-it('asks for nothing while the caret is inside a pattern', async () => {
+it('asks for nothing while the caret is inside a pattern, closed or still being typed', async () => {
 	await type('lantern /res/', 11); // between `/re` and `s/`
 	await type('name:/(720|1080)p/', 8);
+	await type('/S0[1-9', 7); // no closing `/` yet
+	await type('name:/s0', 8);
 	expect(calls).toHaveLength(0);
 });
 
 it('still suggests outside one: after it, before it, and in text that is no pattern', async () => {
 	await type('/res/ ', 6);
 	await type('res /x/', 3);
-	await type('/usr', 4); // unclosed: plain words
-	expect(calls.map((u) => u.searchParams.get('pos'))).toEqual(['6', '3', '4']);
+	await type('/usr/bin', 8); // its second `/` closes nothing: plain words
+	await type('tv / mov', 8); // a `/` before a space opens nothing
+	expect(calls.map((u) => u.searchParams.get('pos'))).toEqual(['6', '3', '8', '8']);
 });
