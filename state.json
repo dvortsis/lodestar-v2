@@ -11428,7 +11428,7 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-05T12:30Z",
+    "updated": "2026-12-05T12:40Z",
     "items": [
       {
         "slot": 1,
@@ -11453,7 +11453,7 @@
         "slice": "X-win-upd-first-rollback",
         "role": "build",
         "agent": "claude",
-        "doing": "#1295 bring main in, then ready",
+        "doing": "#1295 in review",
         "session": "session_01MMjhn8X1DEaR2Tmzu2bqJn",
         "since": "2026-12-04T23:31Z"
       },
@@ -11471,7 +11471,7 @@
         "slice": "X-win-settings-bind-local",
         "role": "slice",
         "agent": "session_01MMjhnAW6SY3zV8XsH6g8Ls",
-        "doing": "step 0, then X-docker-build-date",
+        "doing": "#1316 in review; X-docker-build-date building",
         "since": "2026-12-05T11:53Z",
         "session": "session_01MMjhnB4pgtQfq5LQe99uYg"
       },
