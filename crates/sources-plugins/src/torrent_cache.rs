@@ -726,7 +726,9 @@ impl TorrentCache {
     pub fn new(config: Config) -> (TorrentCache, Queue, mpsc::Receiver<Verified>) {
         let (interest_tx, interest) = mpsc::channel(QUEUE);
         let (unverified_tx, unverified) = mpsc::channel(QUEUE);
-        let (out, verified) = mpsc::channel(16);
+        // Two: the host's feed to the judge already holds 16, and each
+        // file waiting here holds its raw dict outside the parse pool.
+        let (out, verified) = mpsc::channel(2);
         let stats = Arc::new(Stats::default());
         let queue = Queue {
             interest: interest_tx,

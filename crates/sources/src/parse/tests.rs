@@ -418,7 +418,7 @@ fn a_reserve_that_may_give_up_is_busy_at_its_deadline() {
     let held = pool.take(60, far()).unwrap();
     let p = pool.clone();
     // Long enough for the second to queue behind it on a slow runner.
-    let soon = Instant::now() + Duration::from_secs(3);
+    let soon = Instant::now() + Duration::from_secs(10);
     let head = thread::spawn(move || p.take_while(80, soon, &|| true).map(|r| r.bytes()));
     assert!(eventually(|| pool.waiting() == 1), "the head waits");
     let p = pool.clone();

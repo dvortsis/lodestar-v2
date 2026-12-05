@@ -350,11 +350,8 @@ impl Parses {
     /// Reserves room for parsing `len` bytes under `limits` (these or a
     /// caller's own, never more lenient than the pool was sized for).
     pub fn reserve_for(&self, limits: &Limits, len: usize) -> Result<Reserved, Refused> {
-        if len > limits.max_info_bytes.max(limits.max_torrent_bytes) {
-            return Err(Refused::Oversize);
-        }
-        let bytes = reserve(limits, len);
-        self.pool.take(bytes, Instant::now() + self.wait)
+        self.pool
+            .take(Parses::bytes_for(limits, len)?, Instant::now() + self.wait)
     }
 
     /// [`Parses::reserve_for`], giving up as [`Refused::Busy`] once
@@ -365,12 +362,18 @@ impl Parses {
         len: usize,
         go_on: &dyn Fn() -> bool,
     ) -> Result<Reserved, Refused> {
+        let bytes = Parses::bytes_for(limits, len)?;
+        self.pool
+            .take_while(bytes, Instant::now() + self.wait, go_on)
+    }
+
+    /// What a parse of `len` bytes under `limits` reserves, or
+    /// [`Refused::Oversize`] past both of its byte caps.
+    fn bytes_for(limits: &Limits, len: usize) -> Result<usize, Refused> {
         if len > limits.max_info_bytes.max(limits.max_torrent_bytes) {
             return Err(Refused::Oversize);
         }
-        let bytes = reserve(limits, len);
-        self.pool
-            .take_while(bytes, Instant::now() + self.wait, go_on)
+        Ok(reserve(limits, len))
     }
 
     /// Parses a fetched info dict under these limits with no encoding hint,
