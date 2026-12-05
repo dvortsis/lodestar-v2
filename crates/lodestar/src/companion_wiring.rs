@@ -2471,14 +2471,9 @@ mod tests {
     const MARK: &str = "http://127.0.0.1:9696";
 
     /// A release that records whether it cleared the marker.
-    fn unmark(
-        flag: &std::sync::atomic::AtomicBool,
-        ok: bool,
-    ) -> impl std::future::Future<Output = bool> + '_ {
-        async move {
-            flag.store(true, std::sync::atomic::Ordering::SeqCst);
-            ok
-        }
+    async fn unmark(flag: &std::sync::atomic::AtomicBool, ok: bool) -> bool {
+        flag.store(true, std::sync::atomic::Ordering::SeqCst);
+        ok
     }
 
     /// CMP-05: a release takes the companion's key out only while the
