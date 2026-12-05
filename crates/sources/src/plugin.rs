@@ -467,6 +467,11 @@ impl Emitter {
         sent
     }
 
+    /// The lane discoveries with claims go through, when the host gave one.
+    pub fn claims_lane(&self) -> Option<&ClaimsLane> {
+        self.claims.as_ref()
+    }
+
     /// The lane a discovery goes through: the claims lane for one with
     /// claims, when there is one.
     fn lane_for(&self, d: &Discovery) -> Option<&ClaimsLane> {

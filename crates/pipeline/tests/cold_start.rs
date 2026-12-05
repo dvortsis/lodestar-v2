@@ -386,3 +386,57 @@ async fn the_node_parses_under_its_fetch_bound() {
         pipeline.shutdown().await.unwrap();
     }
 }
+
+/// Keeps the emitter it was given.
+struct KeepsEmitter {
+    manifest: Manifest,
+    emitter: Mutex<Option<lodestar_sources::Emitter>>,
+}
+
+impl SourcePlugin for KeepsEmitter {
+    fn manifest(&self) -> &Manifest {
+        &self.manifest
+    }
+
+    fn run(&self, mut ctx: SourceCtx) -> BoxFuture<'_, Result<(), PluginError>> {
+        *self.emitter.lock().unwrap() = Some(ctx.emitter.clone());
+        Box::pin(async move {
+            ctx.shutdown.requested().await;
+            Ok(())
+        })
+    }
+}
+
+/// Every plugin's discoveries with claims are charged against the
+/// pipeline's claims budget as they're emitted.
+#[tokio::test]
+async fn plugins_charge_claims_as_they_emit() {
+    let (s, _tx) = scripted();
+    let plugin = Arc::new(KeepsEmitter {
+        manifest: s.manifest.clone(),
+        emitter: Mutex::new(None),
+    });
+    let pipeline = Pipeline::start_with(
+        PipelineConfig::default(),
+        Store::open_in_memory(StoreConfig::default()).unwrap(),
+        vec![plugin.clone() as Arc<dyn SourcePlugin>],
+        Arc::new(Fetch(Arc::default())),
+    )
+    .await
+    .unwrap();
+    until("the plugin to start", || {
+        plugin.emitter.lock().unwrap().is_some()
+    })
+    .await;
+    let emitter = plugin.emitter.lock().unwrap().clone().unwrap();
+    let lane = emitter.claims_lane().expect("a claims lane");
+    assert_eq!(
+        lane.max_kib,
+        lodestar_pipeline::unverified::CLAIMS_BUDGET_KIB
+    );
+    assert_eq!(
+        lane.budget.available_permits(),
+        lodestar_pipeline::unverified::CLAIMS_BUDGET_KIB as usize
+    );
+    pipeline.shutdown().await.unwrap();
+}
