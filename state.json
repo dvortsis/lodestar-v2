@@ -11357,15 +11357,15 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-05T02:07Z",
+    "updated": "2026-12-05T02:24Z",
     "items": [
       {
         "slot": 1,
-        "slice": "X-sec-cr-sources",
+        "slice": "X-sec-cr-sources-b",
         "role": "build",
         "agent": "claude",
-        "doing": "#1297 (part 1) in fresh review plus security review; part 2 (PIPE-04) building on slice/X-sec-cr-sources-r2",
-        "since": "2026-12-05T02:07Z",
+        "doing": "part 1 rebuilding as a clean PR after review (FIX); #1297 to be superseded; part 2 waits",
+        "since": "2026-12-05T02:24Z",
         "session": "session_01MMjhnCvVgprJF1scFW2JGT"
       },
       {
