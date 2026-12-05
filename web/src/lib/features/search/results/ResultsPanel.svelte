@@ -216,7 +216,9 @@
 				(mod) => (Recover = mod.default),
 				() => (recoverFailed = true)
 			);
-		if ((banner || fullCold) && !Index) void ensureIndex();
+		// A query with a `/` may hold a pattern that stops (RX-2): its banner's chunk loads with the
+		// query, so the banner never arrives after the rows and moves them.
+		if ((banner || fullCold || search.q.includes('/')) && !Index) void ensureIndex();
 		if (results.status === 'ready' && results.hits.length === 0 && search.q.trim() && !Rescue)
 			void import('./Rescue.svelte').then(
 				(mod) => (Rescue = mod.default),
@@ -606,7 +608,8 @@
 
 	<p class="sr-only" aria-live="polite" data-testid="results-announce">{said}</p>
 
-	{#if Index && (banner || fullCold)}<Index
+	<!-- It shows only what applies (each banner, the cold page), so it stays mounted once loaded. -->
+	{#if Index}<Index
 			{banner}
 			refresh={loadState}
 			state={figures?.growing || !memory ? figures : memory}

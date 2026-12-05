@@ -50,6 +50,7 @@ const CLASS: Record<TokenKind, string> = {
 	range: 'qt-range',
 	operator: 'qt-operator',
 	phrase: 'qt-phrase',
+	regex: 'qt-regex',
 	text: ''
 };
 

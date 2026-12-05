@@ -32,6 +32,12 @@ search[data-search-bar] {
 .qt-phrase {
 	@apply font-medium;
 }
+/* A `/…/` pattern (RX-2): literal text, so mono at medium weight, in the primary role (the doc's
+   ink for links and identifiers); a field name beside it (`name:`) is semibold. */
+.qt-regex {
+	@apply font-mono font-medium;
+	color: var(--color-primary);
+}
 .qt-quote {
 	@apply text-muted-text;
 }

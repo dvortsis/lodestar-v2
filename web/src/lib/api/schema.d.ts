@@ -5689,7 +5689,8 @@ export interface components {
             /**
              * @description A `/…/` term of the query ran out of its time budget: `total`'s
              *     matches as counted here and the histograms are what was checked
-             *     in time. Each facet has its own `stopped`. Not shown yet (RX-2).
+             *     in time. Each facet has its own `stopped`. Show the total and the
+             *     histograms with "≈" (RX-2).
              */
             stopped: boolean;
             /** Format: double */
@@ -9385,6 +9386,21 @@ export interface components {
              *     ranked after the exact ones.
              */
             stemmed: boolean;
+            /**
+             * @description A `/…/` term ran out of its time budget (RX-1): the hits and
+             *     `total` are what was checked in time, so show the count with "≈"
+             *     and say the search stopped. `total` can be too low, or too high
+             *     when the pattern is excluded (`-/x/`). Every page of the search
+             *     says the same. Never the same as `total_approx`. Sent only when
+             *     true, so other responses are as before.
+             */
+            stopped?: boolean;
+            /**
+             * Format: int64
+             * @description The time budget the patterns ran out of, in whole seconds ("Stopped
+             *     after 2 s"); sent only with `stopped`.
+             */
+            stopped_after_secs?: number;
             /** Format: double */
             took_ms: number;
             /** @description Matches in all, not just this page. */
@@ -11012,8 +11028,8 @@ export interface components {
             partial: boolean;
             /**
              * @description A `/…/` term of the query ran out of its time budget while this
-             *     facet was counted: the counts are what was checked in time. Not
-             *     shown yet (RX-2); never the same as `partial`.
+             *     facet was counted: the counts are what was checked in time. Show
+             *     them with "≈" (RX-2); never the same as `partial`.
              */
             stopped: boolean;
             /**

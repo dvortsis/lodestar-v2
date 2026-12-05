@@ -366,3 +366,22 @@ it('the status effect does not track search state', async () => {
 		reset();
 	}
 });
+
+it('the probe says nothing when a pattern ran out of time (RX-2): its count can be too high', async () => {
+	vi.useFakeTimers();
+	try {
+		const s = setup();
+		post.mockRejectedValue(new Error('429'));
+		await s.live.follow(q);
+		// `movie -/cam/` stopped at the budget: 14 is what was checked in time, not 4 new torrents.
+		post.mockResolvedValue({ ...answer(14), stopped: true, stopped_after_secs: 2 });
+		await s.live.check();
+		expect(s.live.fresh).toBe(0);
+		// The same answer finished in time is news.
+		post.mockResolvedValue(answer(14));
+		await s.live.check();
+		expect(s.live.fresh).toBe(4);
+	} finally {
+		vi.useRealTimers();
+	}
+});

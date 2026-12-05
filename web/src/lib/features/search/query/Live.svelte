@@ -15,6 +15,7 @@
 	import { attach, type Editor } from './editor';
 	import { ensureSearchPath } from './path';
 	import { errorRange } from './spans';
+	import { openPattern } from './regex-caret';
 	import { isUnfinished } from './unfinished';
 	import type { SearchState, SyntaxComponent } from './types';
 
@@ -153,12 +154,16 @@
 	const syntaxAny = $derived(
 		!blank && settled && s.parseError?.code === 'query_syntax' ? s.parseError : null
 	);
-	// A token still being typed, with its suggestions open, is not an error yet.
-	const syntax = $derived(
-		syntaxAny && isUnfinished(errorRange(s.text, syntaxAny.start, syntaxAny.end), suggestCaret)
+	// A token still being typed, with its suggestions open, is not an error yet; nor is anything in a
+	// pattern still being typed (RX-2, P10). Enter shows it (it clears `suggestCaret`).
+	const syntax = $derived.by(() => {
+		if (!syntaxAny) return null;
+		const range = errorRange(s.text, syntaxAny.start, syntaxAny.end);
+		const open = suggestCaret === null ? -1 : openPattern(s.text, suggestCaret);
+		return isUnfinished(range, suggestCaret) || (open >= 0 && range.from >= open)
 			? null
-			: syntaxAny
-	);
+			: syntaxAny;
+	});
 	// Any other failure (network, 5xx) is a banner; a 401 is the shell's (it goes to sign-in).
 	const unchecked = $derived(
 		!blank &&

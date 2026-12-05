@@ -19,6 +19,7 @@
 	} from './options';
 	import { loadRecent } from './recent';
 	import { createSuggester } from './suggest';
+	import { caretInPattern } from '../query/regex-caret';
 
 	interface Props {
 		el: HTMLElement;
@@ -95,18 +96,21 @@
 	function oninput() {
 		show();
 		typed = true;
-		caretAt = caret();
-		if (current.trim()) suggester.request(current, charPos(current, caret()));
+		const at = (caretAt = caret());
+		// Nothing to complete inside a `/…/` pattern (RX-2, P10).
+		if (current.trim() && !caretInPattern(current, at))
+			suggester.request(current, charPos(current, at));
 		else {
 			suggester.cancel();
 			items = [];
 		}
 	}
 
-	// Reported only while the list is on screen: no list, no "unfinished token".
+	// Reported only while the list is on screen, or while the caret is in a pattern (RX-2, P10: its
+	// list stays empty, but its parse errors are the pattern being typed): else no "unfinished token".
 	let caretAt = $state<number | null>(null);
 	$effect(() => {
-		const at = shown ? caretAt : null;
+		const at = shown || (caretAt !== null && caretInPattern(current, caretAt)) ? caretAt : null;
 		untrack(() => onsuggest?.(at));
 	});
 

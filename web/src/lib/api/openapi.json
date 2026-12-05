@@ -16747,7 +16747,7 @@
           },
           "stopped": {
             "type": "boolean",
-            "description": "A `/…/` term of the query ran out of its time budget: `total`'s\nmatches as counted here and the histograms are what was checked\nin time. Each facet has its own `stopped`. Not shown yet (RX-2)."
+            "description": "A `/…/` term of the query ran out of its time budget: `total`'s\nmatches as counted here and the histograms are what was checked\nin time. Each facet has its own `stopped`. Show the total and the\nhistograms with \"≈\" (RX-2)."
           },
           "took_ms": {
             "type": "number",
@@ -23860,6 +23860,16 @@
             "type": "boolean",
             "description": "Few exact matches: plural forms in titles were included too (§8),\nranked after the exact ones."
           },
+          "stopped": {
+            "type": "boolean",
+            "description": "A `/…/` term ran out of its time budget (RX-1): the hits and\n`total` are what was checked in time, so show the count with \"≈\"\nand say the search stopped. `total` can be too low, or too high\nwhen the pattern is excluded (`-/x/`). Every page of the search\nsays the same. Never the same as `total_approx`. Sent only when\ntrue, so other responses are as before."
+          },
+          "stopped_after_secs": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The time budget the patterns ran out of, in whole seconds (\"Stopped\nafter 2 s\"); sent only with `stopped`.",
+            "minimum": 0
+          },
           "took_ms": {
             "type": "number",
             "format": "double"
@@ -26787,7 +26797,7 @@
           },
           "stopped": {
             "type": "boolean",
-            "description": "A `/…/` term of the query ran out of its time budget while this\nfacet was counted: the counts are what was checked in time. Not\nshown yet (RX-2); never the same as `partial`."
+            "description": "A `/…/` term of the query ran out of its time budget while this\nfacet was counted: the counts are what was checked in time. Show\nthem with \"≈\" (RX-2); never the same as `partial`."
           },
           "values": {
             "type": "array",

@@ -1,7 +1,7 @@
 <script lang="ts">
-	// The Syntax cheat sheet (§10.4): the examples from docs/query-language.md "Start here", each
-	// with a "Try" that sets and submits it. Loaded on first open. The full guide (/help/syntax)
-	// has no slice yet, so there is no link to it.
+	// The Syntax cheat sheet (§10.4): the examples from docs/query-language.md "Start here" and a
+	// pattern from its "Regular expressions" (RX-2), each with a "Try" that sets and submits it.
+	// Loaded on first open. The full guide (/help/syntax) has no slice yet, so there is no link to it.
 	import { FOCUS_RING, TARGET_MIN } from '$lib/ui/classes';
 	import Button from '$lib/ui/controls/Button.svelte';
 	import Mono from '$lib/ui/labels/Mono.svelte';
