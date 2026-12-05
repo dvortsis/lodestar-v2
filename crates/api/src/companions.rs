@@ -104,11 +104,13 @@ pub trait CompanionsApi: Send + Sync + std::fmt::Debug {
     fn offer(&self, id: String) -> BoxFuture<'_, Result<InstallOffer, CompanionsError>>;
     /// Installs or updates to the confirmed pin. The binary passes both
     /// values to the manager, which compares them with the pin again.
+    /// `downloads`: where a native qBittorrent saves (CMP-02).
     fn install(
         &self,
         id: String,
         version: String,
         sha256: String,
+        downloads: Option<String>,
     ) -> BoxFuture<'_, Result<Companion, CompanionsError>>;
     /// What removing it deletes, without deleting anything.
     fn removal(&self, id: String) -> BoxFuture<'_, Result<RemovalPlan, CompanionsError>>;
@@ -196,7 +198,7 @@ fn refusal_message(code: &str) -> &'static str {
             "The download client Lodestar manages is already set up in Integrations. Remove it there first, then install again."
         }
         "managed_source_in_use" => {
-            "The Prowlarr source is set to your own Prowlarr. Keep using it: Lodestar can't install its own Prowlarr while it is."
+            "The Prowlarr source uses your own Prowlarr, so Lodestar won't install its own. Keep using yours."
         }
         "already_added" => {
             "You added this companion yourself. Forget it on its screen first, then install it here."
@@ -239,7 +241,11 @@ impl From<CompanionsError> for ApiError {
                 ApiError::new(StatusCode::CONFLICT, code, refusal_message(code))
             }
             CompanionsError::BadInput { field, code } => {
-                let e = ApiError::bad_request(code, "That value can't be used in a template.");
+                let message = match field {
+                    Some("downloads") => "That downloads folder can't be used.",
+                    _ => "That value can't be used in a template.",
+                };
+                let e = ApiError::bad_request(code, message);
                 match field {
                     Some(f) => e.field(f),
                     None => e,
@@ -392,6 +398,7 @@ pub(crate) async fn install_offer(
         (status = 422, description = "`bad_body`.", body = ErrorEnvelope),
         (status = 403, description = "`cross_origin`.", body = ErrorEnvelope),
         (status = 404, description = "`unknown_companion`.", body = ErrorEnvelope),
+        (status = 400, description = "The downloads folder (`field: downloads`, X-crfix-companions CMP-02): `downloads_required`, `bad_downloads`, `downloads_not_found`, `downloads_overlap_data`, `downloads_inside_companion`, `downloads_not_writable` or `takes_no_downloads`.", body = ErrorEnvelope),
         (status = 409, description = "`confirmation_mismatch`, `not_wired`, `busy`, or why it can't be installed here.", body = ErrorEnvelope),
         (status = 415, description = "`unsupported_media_type`: not JSON.", body = ErrorEnvelope),
         (status = 503, description = "`companions_unavailable`: companions are off in this process.", body = ErrorEnvelope),
@@ -413,7 +420,10 @@ pub(crate) async fn install_companion(
     if body.version != offer.version || sha256 != offer.sha256 {
         return Err(CompanionsError::Mismatch.into());
     }
-    Ok(Json(api.install(id, body.version, sha256).await?))
+    Ok(Json(
+        api.install(id, body.version, sha256, body.downloads)
+            .await?,
+    ))
 }
 
 /// Exactly what removing it deletes. Nothing is deleted.
@@ -761,7 +771,7 @@ mod tests {
             assert_ne!(refusal_message(code), general, "{code}");
         }
         assert!(refusal_message("managed_client_in_use").contains("Integrations"));
-        assert!(refusal_message("managed_source_in_use").contains("Sources"));
+        assert!(refusal_message("managed_source_in_use").contains("your own Prowlarr"));
     }
 
     #[test]

@@ -211,6 +211,71 @@ describe('the install confirmation', () => {
 		expect(document.body.textContent).not.toContain('confirmation_mismatch');
 		expect(document.body.textContent).not.toContain('raw ');
 	});
+	it('sends downloads only when one is typed (trimmed); an update leaves it out otherwise', async () => {
+		await open();
+		await fireEvent.click(screen.getByRole('button', { name: 'Update' }));
+		await screen.findByRole('dialog', {}, { timeout: 10_000 });
+		const field = screen.getByLabelText('Downloads folder') as HTMLInputElement;
+		expect(screen.getByText(/Leave it empty to keep the current folder/)).toBeTruthy();
+		expect(screen.getByText(/move your files from the old folder first/)).toBeTruthy();
+		await fireEvent.input(field, { target: { value: '  /srv/downloads  ' } });
+		await fireEvent.click(
+			within(screen.getByRole('dialog')).getByRole('button', { name: 'Update' })
+		);
+		await until(() => expect(posts()).toHaveLength(1));
+		expect(bodies['POST /companions/qbittorrent/install']).toEqual({
+			version: '5.0.1',
+			sha256: SHA,
+			downloads: '/srv/downloads'
+		});
+	});
+	it('has no downloads field for a companion that takes none, nor when it runs elsewhere', async () => {
+		companions = [row({ id: 'prowlarr', name: 'Prowlarr', available: '1.0.0', runs: 'lodestar' })];
+		answers['GET /companions/prowlarr/install'] = () =>
+			reply(200, {
+				id: 'prowlarr',
+				name: 'Prowlarr',
+				licence: 'GPL-3.0-only',
+				replaces: null,
+				sha256: SHA,
+				size_bytes: 1024,
+				version: '1.0.0'
+			});
+		render(CompanionsScreen);
+		await fireEvent.click(
+			await screen.findByRole('button', { name: 'Set up' }, { timeout: 10_000 })
+		);
+		await screen.findByRole('dialog', {}, { timeout: 10_000 });
+		expect(screen.queryByLabelText('Downloads folder')).toBeNull();
+	});
+	it.each([
+		['downloads_required', /Enter a downloads folder/],
+		['bad_downloads', /Enter a full path like \/srv\/downloads, using only letters/],
+		['downloads_not_found', /That folder doesn't exist/],
+		['downloads_overlap_data', /inside Lodestar's data folder or contains it/],
+		['downloads_inside_companion', /inside qBittorrent's own folder/],
+		['takes_no_downloads', /Only qBittorrent takes a downloads folder/],
+		['downloads_not_writable', /Lodestar can't write to that folder/]
+	])('a %s refusal shows its sentence on the field and marks it invalid', async (code, words) => {
+		answers['POST /companions/qbittorrent/install'] = () => fail(400, code);
+		await open();
+		await fireEvent.click(screen.getByRole('button', { name: 'Update' }));
+		await screen.findByRole('dialog', {}, { timeout: 10_000 });
+		await fireEvent.input(screen.getByLabelText('Downloads folder'), {
+			target: { value: '/x' }
+		});
+		await fireEvent.click(
+			within(screen.getByRole('dialog')).getByRole('button', { name: 'Update' })
+		);
+		await until(() => expect(screen.getByText(words)).toBeTruthy());
+		const field = screen.getByLabelText('Downloads folder');
+		expect(field.getAttribute('aria-invalid')).toBe('true');
+		expect(field.getAttribute('aria-describedby')).toContain(
+			screen.getByText(words).closest('[id]')!.id
+		);
+		expect(document.body.textContent).not.toContain(code);
+		expect(document.body.textContent).not.toContain('raw ');
+	});
 	it('an unknown code gets a generic sentence that does not print it', () => {
 		const words = wordsFor('some_new_code_9');
 		expect(words).toBeTruthy();
@@ -314,6 +379,27 @@ describe('remove, regenerate, restart', () => {
 		await fireEvent.click(within(again).getByRole('button', { name: 'Remove' }));
 		await until(() => expect(posts()).toHaveLength(1));
 		expect(bodies['POST /companions/qbittorrent/remove']).toEqual({ confirm: 'qbittorrent' });
+	});
+	it('lists a kept folder as kept, apart from what is deleted', async () => {
+		answers['GET /companions/qbittorrent/remove'] = () =>
+			reply(200, {
+				id: 'qbittorrent',
+				removed: false,
+				deletes: [
+					{ kind: 'folder', name: 'companions/qbittorrent' },
+					{ kind: 'kept', name: '/srv/downloads' }
+				]
+			});
+		await open();
+		await fireEvent.click(screen.getAllByRole('button', { name: 'Remove' })[0]!);
+		const dialog = await screen.findByRole('dialog', {}, { timeout: 10_000 });
+		const kept = within(dialog).getByTestId('remove-kept');
+		expect(kept.textContent).toBe(
+			'Kept: the downloads folder /srv/downloads and everything in it.'
+		);
+		expect(dialog.textContent).toContain('Folder: companions/qbittorrent');
+		expect(dialog.textContent).not.toContain('Saved setting: /srv/downloads');
+		expect(dialog.textContent).not.toContain('Folder: /srv/downloads');
 	});
 	it('Cancel on regenerate sends nothing and an open reveal is dropped when it proceeds', async () => {
 		answers['POST /companions/qbittorrent/credentials/webui_password/reveal'] = () =>
@@ -590,7 +676,7 @@ describe('words and copy', () => {
 	it('tells the user to remove their own download client first', () => {
 		expect(wordsFor('managed_client_in_use')).toMatch(/Remove it in Integrations first/);
 		// CMP-05: Prowlarr's own refusal says where to clear your address.
-		expect(wordsFor('managed_source_in_use')).toMatch(/set to your own Prowlarr\. Keep using it/);
+		expect(wordsFor('managed_source_in_use')).toMatch(/uses your own Prowlarr\. Keep using it/);
 		expect(wordsFor('sink_refused')).toMatch(/in Integrations or Sources/);
 		expect(wordsFor('timed_out')).toMatch(/too long/);
 	});

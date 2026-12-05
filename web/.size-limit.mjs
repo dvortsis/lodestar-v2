@@ -1662,7 +1662,10 @@ export default [
 	// 29.72 kB (+590 B): the template form's field for Lodestar's host data folder, its help and its
 	// refusal in en and zh, which name Unraid's and Compose's places for it (CMP-03). The route editor measured 5.57 kB (+270 B: following the VPN
 	// interface), inside its 6 KB.
-	entry('Settings companions parts (on demand)', settingsCompanionsPartsLazy, '29.75 KB'),
+	// X-crfix-companions part 2 (runner §2.26, lazily loaded): 29.75 → 31.75 KB, measured 31.49 kB
+	// (+1.77 kB): the install dialog's downloads folder (CMP-02), with the field and input it now
+	// imports, its help and seven refusal sentences in en and zh, and the remove dialog's kept folder.
+	entry('Settings companions parts (on demand)', settingsCompanionsPartsLazy, '31.75 KB'),
 	entry('Settings companions route editor (on demand)', settingsCompanionsRouteLazy, '6 KB'),
 	entry('Settings companions icon and purpose (on demand)', settingsCompanionsModulesLazy, '1 KB'),
 	// WK-16: Workers' icon and purpose line, measured 687 B; limit = measured + ~8%.
@@ -1767,7 +1770,7 @@ export default [
 	// X-vpn-companions part 2 (runner §2.26): Companions 33.24 → 33.5 KB, measured 33.47 KB (+230 B): each
 	// row's line on whether it follows the VPN interface (three sentences, en and zh).
 	// X-crfix-companions part 3 (runner §2.26, call 3): Companions 33.5 → 33.6 KB, measured 33.59 KB
-	// (+120 B): the row's sentence for `managed_source_in_use`, which says to keep using your own
+	// (+90 B): the row's sentence for `managed_source_in_use`, which says to keep using your own
 	// Prowlarr (en and zh), rather than the general one, and `sink_refused` naming Sources too.
 	...settingsHandBuilt.map(({ name, files }) =>
 		entry(
@@ -1824,9 +1827,9 @@ export default [
 	// measured 45,010 B; limit = measured + ~1%.
 	entry('Workers drawer and dialogs (on demand)', workersLaterLazy, '45.46 KB'),
 	// X-cmp-egress-ui (runner, §2.26): 27 → 27.5 KB for the install dialog's "where it runs".
-	// X-crfix-companions part 3 (runner §2.26): 27.5 → 27.55 KB, measured 27.54 KB (+40 B): the
-	// shared refusal sentences for `managed_source_in_use` and `sink_refused`.
-	entry('Sources companion chip and setup (on demand)', sourcesCompanionLazy, '27.55 KB'),
+	// X-crfix-companions part 2 (runner §2.26): 27.5 → 29.25 KB, measured 29.06 kB (+1.65 kB): the
+	// same install dialog's downloads folder (CMP-02).
+	entry('Sources companion chip and setup (on demand)', sourcesCompanionLazy, '29.25 KB'),
 	// S-filters-2c: the flows' one door, `flows-door.ts`: the root's preload list (~0.5 KB), fetched
 	// before the flows on the first change from Filters, a result's menu, the drawer or /t, as Save
 	// search's loader is. Measured 0.53 KB; limit = measured + 10%.
@@ -2169,7 +2172,9 @@ export default [
 	// UX-start: 54.4 -> 55.488 KB, measured 55,446 B: the live counts (LiveCounts and the events client they
 	// read) load with the steps after "How it works".
 	// X-vpn-bind-ui (runner §2.26): 55.488 → 55.55 KB, measured 55,542 B: the shared SettingField's set note.
-	entry('Wizard steps (on demand)', wizardLazy, '55.55 KB'),
+	// X-crfix-companions part 2 (runner §2.26): 55.55 → 57.25 KB, measured 57.07 kB (+1.56 kB): the
+	// qBittorrent step's downloads folder (CMP-02), its sentences and the field it imports.
+	entry('Wizard steps (on demand)', wizardLazy, '57.25 KB'),
 	// S-blocklists: the wizard's blocklist step, measured separately so the limit above stays.
 	entry('Blocklist wizard step (on demand)', blocklistStepLazy, '8.3 KB')
 	// Placeholders for later slices. Fill `path` from the manifest when the chunk exists:

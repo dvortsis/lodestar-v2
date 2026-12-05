@@ -115,9 +115,17 @@ impl CompanionsApi for Fake {
         id: String,
         version: String,
         sha256: String,
+        downloads: Option<String>,
     ) -> BoxFuture<'_, Result<Companion, CompanionsError>> {
         Box::pin(async move {
-            self.call(format!("install {id} {version} {sha256}"));
+            if downloads.as_deref() == Some("/srv/missing") {
+                return Err(CompanionsError::BadInput {
+                    field: Some("downloads"),
+                    code: "downloads_not_found",
+                });
+            }
+            let to = downloads.map_or(String::new(), |d| format!(" to {d}"));
+            self.call(format!("install {id} {version} {sha256}{to}"));
             Err(CompanionsError::Refused("not_wired"))
         })
     }
@@ -484,6 +492,34 @@ async fn install_needs_the_shown_version_and_sha256() {
         f.fake.calls(),
         vec![format!("install qbittorrent 5.1.2 {SHA}")]
     );
+    // The downloads folder reaches the install (CMP-02)...
+    let with = |d: &str| {
+        req(
+            "POST",
+            path,
+            Some(&cookie),
+            Some(json!({ "version": "5.1.2", "sha256": SHA, "downloads": d })),
+        )
+    };
+    let r = send(&f, with("/srv/downloads")).await;
+    assert_eq!((r.status, r.code()), (409, "not_wired"), "{}", r.text);
+    assert_eq!(
+        f.fake.calls().last().unwrap(),
+        &format!("install qbittorrent 5.1.2 {SHA} to /srv/downloads")
+    );
+    // ...and its refusal is a 400 on that field.
+    let r = send(&f, with("/srv/missing")).await;
+    assert_eq!(
+        (r.status, r.code()),
+        (400, "downloads_not_found"),
+        "{}",
+        r.text
+    );
+    assert_eq!(r.body["error"]["field"], "downloads");
+    assert_eq!(
+        r.body["error"]["message"],
+        "That downloads folder can't be used."
+    );
     // Cross-site or not JSON: refused before anything is asked.
     let mut q = req(
         "POST",
@@ -502,7 +538,8 @@ async fn install_needs_the_shown_version_and_sha256() {
     );
     q.headers_mut().remove(header::CONTENT_TYPE);
     assert_eq!(send(&f, q).await.status, 415);
-    assert_eq!(f.fake.calls().len(), 1);
+    // Only the two installs above that reached the manager were asked.
+    assert_eq!(f.fake.calls().len(), 2);
 }
 
 #[tokio::test]

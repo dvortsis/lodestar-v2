@@ -16,6 +16,9 @@
 	}
 	let { name, plan, busy, error, onconfirm, onclose }: Props = $props();
 	let open = $state(true);
+	// `kept` is listed apart: it is not deleted.
+	const deleted = $derived(plan.deletes.filter((d) => d.kind !== 'kept'));
+	const kept = $derived(plan.deletes.filter((d) => d.kind === 'kept'));
 </script>
 
 <Dialog
@@ -30,7 +33,7 @@
 	<div class="flex flex-col gap-4">
 		<p class="text-small">{m.settings_companions_remove_intro({ name })}</p>
 		<ul class="list-disc ps-4 text-small">
-			{#each plan.deletes as d (d.kind + d.name)}
+			{#each deleted as d (d.kind + d.name)}
 				<li class="break-all font-mono text-caption">
 					{d.kind === 'folder'
 						? m.settings_companions_remove_folder({ name: d.name })
@@ -38,6 +41,13 @@
 				</li>
 			{/each}
 		</ul>
+		{#if kept.length}
+			<ul class="list-disc ps-4 text-small" data-testid="remove-kept">
+				{#each kept as d (d.name)}
+					<li class="break-all">{m.settings_companions_remove_kept({ name: d.name })}</li>
+				{/each}
+			</ul>
+		{/if}
 		{#if error}<Banner kind="error">{error}</Banner>{/if}
 	</div>
 	{#snippet footer()}

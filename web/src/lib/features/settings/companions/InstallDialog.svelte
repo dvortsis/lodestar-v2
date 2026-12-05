@@ -4,9 +4,12 @@
 	import { m } from '$lib/paraglide/messages.js';
 	import Button from '$lib/ui/controls/Button.svelte';
 	import Banner from '$lib/ui/feedback/Banner.svelte';
+	import Field from '$lib/ui/fields/Field.svelte';
+	import Input from '$lib/ui/fields/Input.svelte';
 	import Dialog from '$lib/ui/overlays/Dialog.svelte';
 	import { currentLocale } from '$lib/i18n/locale.svelte';
-	import { bytesText, wordsFor, type Companion, type InstallOffer } from './logic';
+	import { ApiError } from '$lib/api/client';
+	import { bytesText, failureWords, wordsFor, type Companion, type InstallOffer } from './logic';
 
 	interface Props {
 		offer: InstallOffer;
@@ -18,8 +21,13 @@
 		/** Why it can't run here, for `not_here`. */
 		refusal?: string | null;
 		busy: boolean;
-		error: string;
-		onconfirm: () => void;
+		/**
+		 * The install's failure, if any (falsy for none). Worded here, in the lazily loaded dialog, so
+		 * a downloads refusal shows on its field and the first view carries none of its sentences.
+		 */
+		error: unknown;
+		/** `downloads` is what was typed (trimmed), or undefined when the field is empty. */
+		onconfirm: (downloads?: string) => void;
 		onclose: () => void;
 	}
 	let {
@@ -42,6 +50,26 @@
 			: runs === 'not_here'
 				? `${m.settings_companions_runs_not_here()} ${wordsFor(refusal)}`
 				: m.settings_companions_runs_lodestar()
+	);
+	// qBittorrent's downloads folder: asked for when Lodestar will run it (an install puts a `yours`
+	// one under Lodestar too). Every other companion refuses one, so it gets no field.
+	const askDownloads = $derived(
+		offer.id === 'qbittorrent' && runs !== 'own_container' && runs !== 'not_here'
+	);
+	let downloads = $state('');
+	const DOWNLOADS: Record<string, () => string> = {
+		downloads_required: m.settings_companions_downloads_required,
+		bad_downloads: m.settings_companions_downloads_bad,
+		downloads_not_found: m.settings_companions_downloads_not_found,
+		downloads_overlap_data: m.settings_companions_downloads_overlap_data,
+		downloads_inside_companion: m.settings_companions_downloads_inside_companion,
+		takes_no_downloads: m.settings_companions_downloads_takes_none,
+		downloads_not_writable: m.settings_companions_downloads_not_writable
+	};
+	const errorCode = $derived(error instanceof ApiError ? error.code : '');
+	const errorWords = $derived(error ? failureWords(error) : '');
+	const downloadsError = $derived(
+		askDownloads && Object.hasOwn(DOWNLOADS, errorCode) ? DOWNLOADS[errorCode]!() : ''
 	);
 	const size = $derived(bytesText(offer.size_bytes, currentLocale()));
 	// The checksum's halves: the one break opportunity is between them, so it wraps 32+32.
@@ -87,13 +115,36 @@
 				{shaHead}<wbr />{shaTail}
 			</dd>
 		</dl>
-		{#if error}<Banner kind="error">{error}</Banner>{/if}
+		{#if askDownloads}
+			<Field
+				label={m.settings_companions_downloads_label()}
+				help={offer.replaces
+					? m.settings_companions_downloads_help_update()
+					: m.settings_companions_downloads_help()}
+				error={downloadsError}
+			>
+				{#snippet children(props)}
+					<Input
+						{...props}
+						bind:value={downloads}
+						autocomplete="off"
+						spellcheck="false"
+						placeholder="/srv/downloads"
+					/>
+				{/snippet}
+			</Field>
+		{/if}
+		{#if errorWords && !downloadsError}<Banner kind="error">{errorWords}</Banner>{/if}
 	</div>
 	{#snippet footer()}
 		<Button data-install-cancel onclick={() => (open = false)}
 			>{m.settings_companions_cancel()}</Button
 		>
-		<Button variant="primary" loading={busy} onclick={onconfirm}>
+		<Button
+			variant="primary"
+			loading={busy}
+			onclick={() => onconfirm(askDownloads ? downloads.trim() || undefined : undefined)}
+		>
 			{offer.replaces ? m.settings_companions_update() : m.settings_companions_install()}
 		</Button>
 	{/snippet}

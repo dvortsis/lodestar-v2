@@ -895,7 +895,7 @@ async fn a_native_install_and_the_guided_steps_exclude_each_other() {
     let g = &f.guided;
     let install = || {
         f.service
-            .install("qbittorrent".into(), "5.1.2".into(), "ab".repeat(32))
+            .install("qbittorrent".into(), "5.1.2".into(), "ab".repeat(32), None)
     };
     let guided_step = g.changing.clone().try_lock_owned().unwrap();
     assert_eq!(install().await, Err(CompanionsError::Refused("busy")));
@@ -904,7 +904,7 @@ async fn a_native_install_and_the_guided_steps_exclude_each_other() {
     // self-review I1).
     let other = |id: &str| {
         f.service
-            .install(id.into(), "1.0.0".into(), "ab".repeat(32))
+            .install(id.into(), "1.0.0".into(), "ab".repeat(32), None)
     };
     assert_eq!(
         other("prowlarr").await,
@@ -951,9 +951,17 @@ async fn a_dropped_install_request_keeps_the_guided_steps_out() {
     let f = fixture_parked(park.clone());
     let g = &f.guided;
     let service = f.service.clone();
+    // A first native install takes a downloads folder (CMP-02).
+    let downloads = tempfile::tempdir().unwrap();
+    let folder = downloads.path().to_str().unwrap().to_owned();
     let request = tokio::spawn(async move {
         service
-            .install("qbittorrent".into(), "5.1.2".into(), "ab".repeat(32))
+            .install(
+                "qbittorrent".into(),
+                "5.1.2".into(),
+                "ab".repeat(32),
+                Some(folder),
+            )
             .await
     });
     tokio::time::timeout(Duration::from_secs(10), park.0.notified())
@@ -1021,7 +1029,7 @@ async fn a_dropped_confirmation_keeps_the_lock_until_its_save_lands() {
     assert!(request.await.unwrap_err().is_cancelled());
     let install = || {
         f.service
-            .install("qbittorrent".into(), "5.1.2".into(), "ab".repeat(32))
+            .install("qbittorrent".into(), "5.1.2".into(), "ab".repeat(32), None)
     };
     assert_eq!(install().await, Err(CompanionsError::Refused("busy")));
     park.1.notify_one();

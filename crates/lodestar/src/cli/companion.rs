@@ -44,6 +44,11 @@ pub enum CompanionCommand {
         /// The SHA-256 `install` showed, typed or pasted, to confirm
         #[arg(long, value_name = "HEX")]
         sha256: Option<String>,
+        /// qBittorrent's downloads folder: an existing folder outside
+        /// Lodestar's data folder, which removing qBittorrent keeps.
+        /// Needed on a first install; an update keeps the saved one
+        #[arg(long, value_name = "FOLDER")]
+        downloads: Option<String>,
     },
     /// Remove an installed companion and its credentials (server
     /// stopped): without --yes it shows what it would delete
@@ -150,7 +155,7 @@ fn refused(e: ManagerError) -> Failure {
 /// removal takes the managed download client out of Integrations first, as
 /// serve's does (CMP-04), so the settings are loaded; only `remove` needs
 /// them.
-fn open(config: &Config, releasing: bool) -> Outcome<(Manager, tokio::runtime::Runtime)> {
+fn open(config: &Config, releasing: bool) -> Outcome<Opened> {
     refuse_during_update_rollback(&config.data_dir)?;
     let db = config.db_path();
     // The store must be free (the server stopped); the companion lock
@@ -166,8 +171,13 @@ fn open(config: &Config, releasing: bool) -> Outcome<(Manager, tokio::runtime::R
         )),
         false => None,
     };
-    let m = crate::companions::cli_manager(config.data_dir.clone(), store, catalogue()?, settings)
-        .map_err(|e| Failure::Failed(e.message))?;
+    let m = crate::companions::cli_manager(
+        config.data_dir.clone(),
+        store.clone(),
+        catalogue()?,
+        settings,
+    )
+    .map_err(|e| Failure::Failed(e.message))?;
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -182,13 +192,21 @@ fn open(config: &Config, releasing: bool) -> Outcome<(Manager, tokio::runtime::R
             );
         }
     }
-    Ok((m, rt))
+    Ok((m, rt, store))
 }
+
+/// What [`open`] gives: the manager, a runtime for it, and the store
+/// (the downloads folder's row, CMP-02).
+type Opened = (Manager, tokio::runtime::Runtime, Arc<Mutex<Store>>);
 
 pub fn run(config: &Config, args: CompanionArgs) -> Outcome {
     match args.command {
         CompanionCommand::List => list(config),
-        CompanionCommand::Install { id: i, sha256 } => install(config, &id(&i)?, sha256.as_deref()),
+        CompanionCommand::Install {
+            id: i,
+            sha256,
+            downloads,
+        } => install(config, &id(&i)?, sha256.as_deref(), downloads.as_deref()),
         CompanionCommand::Remove { id: i, yes } => remove(config, &id(&i)?, yes),
         CompanionCommand::Compose(a) => {
             let running = (!cfg!(windows)).then_some(config.data_dir.as_path());
@@ -200,7 +218,7 @@ pub fn run(config: &Config, args: CompanionArgs) -> Outcome {
 }
 
 fn list(config: &Config) -> Outcome {
-    let (m, _rt) = open(config, false)?;
+    let (m, _rt, _store) = open(config, false)?;
     let installed = m.snapshot().borrow().companions.clone();
     for e in catalogue()?.entries() {
         let have = installed
@@ -218,12 +236,27 @@ fn list(config: &Config) -> Outcome {
     Ok(())
 }
 
-fn install(config: &Config, id: &CompanionId, sha256: Option<&str>) -> Outcome {
-    let (m, rt) = open(config, false)?;
+fn install(
+    config: &Config,
+    id: &CompanionId,
+    sha256: Option<&str>,
+    downloads: Option<&str>,
+) -> Outcome {
+    let (m, rt, store) = open(config, false)?;
     let offer = m.offer(id).map_err(refused)?;
+    // Checked before anything is shown or saved (CMP-02).
+    let folder = crate::companions::downloads_rule(&store, &config.data_dir, id, downloads, true)
+        .map_err(|code| Failure::Refused(downloads_refusal(code)))?;
     let Some(typed) = sha256 else {
+        let (shown, again) = match &folder {
+            Some(f) => (
+                format!("\n  downloads to {f}"),
+                format!(" --downloads {}", quoted(f)),
+            ),
+            None => (String::new(), String::new()),
+        };
         println!(
-            "{} {}{}\n  SHA-256 {}\n  {} bytes, licence {}\n\nTo install it, run:\n  lodestar companion install {} --sha256 {}",
+            "{} {}{}\n  SHA-256 {}\n  {} bytes, licence {}{shown}\n\nTo install it, run:\n  lodestar companion install {} --sha256 {}{again}",
             offer.name,
             offer.version,
             offer
@@ -247,14 +280,68 @@ fn install(config: &Config, id: &CompanionId, sha256: Option<&str>) -> Outcome {
         version: offer.version.clone(),
         sha256: sha,
     };
-    let v = rt.block_on(m.install(&token)).map_err(refused)?;
+    // Saved first, so the first start grants it; put back if the
+    // install fails.
+    let before = match &folder {
+        Some(f) => Some(
+            crate::companions::save_downloads(&store, id, Some(f))
+                .map_err(|()| Failure::Failed("couldn't save the downloads folder".into()))?,
+        ),
+        None => None,
+    };
+    let v = rt.block_on(m.install(&token)).map_err(|e| {
+        if let Some(prev) = &before
+            && crate::companions::save_downloads(&store, id, prev.as_deref()).is_err()
+        {
+            eprintln!("couldn't put the saved downloads folder back");
+        }
+        refused(e)
+    })?;
     println!("{} {v} is installed.", offer.name);
     Ok(())
 }
 
+/// The sentence for a downloads folder the install refuses (CMP-02).
+fn downloads_refusal(code: &str) -> String {
+    match code {
+        "downloads_required" => "qBittorrent needs a downloads folder: add --downloads with an \
+             existing folder outside Lodestar's data folder, like /srv/downloads"
+            .into(),
+        "takes_no_downloads" => "only qBittorrent takes --downloads".into(),
+        "downloads_not_found" => "--downloads: that folder doesn't exist; create it first".into(),
+        "downloads_overlap_data" => "--downloads: that folder overlaps Lodestar's data folder; \
+             choose one outside it"
+            .into(),
+        "downloads_inside_companion" => "--downloads: that folder is inside qBittorrent's own \
+             folder, which removing it deletes; choose one outside it"
+            .into(),
+        "downloads_not_writable" => "--downloads: Lodestar can't write to that folder; check who \
+             may write to it (the guide's section 8.5)"
+            .into(),
+        _ => "--downloads: give a full path like /srv/downloads, using only letters, digits, \
+             spaces and - _ . (not a system folder or a home folder itself)"
+            .into(),
+    }
+}
+
+/// `p` as one shell word.
+fn quoted(p: &str) -> String {
+    match p
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b"/._-".contains(&b))
+    {
+        true => p.to_owned(),
+        false => format!("'{}'", p.replace('\'', "'\\''")),
+    }
+}
+
 fn remove(config: &Config, id: &CompanionId, yes: bool) -> Outcome {
-    let (m, rt) = open(config, true)?;
+    let (m, rt, store) = open(config, true)?;
     let plan = m.removal(id).map_err(refused)?;
+    // Kept: the downloads folder is outside the companion's (CMP-02).
+    let kept = crate::companions::downloads_row(&store, id).map_or(String::new(), |d| {
+        format!("It keeps the downloads folder {}.\n", d.display())
+    });
     let list = || {
         let mut s = format!(
             "  the folder {} and everything in it\n",
@@ -272,7 +359,7 @@ fn remove(config: &Config, id: &CompanionId, yes: bool) -> Outcome {
     };
     if !yes {
         println!(
-            "Removing {id} deletes:\n{}\nTo remove it, run:\n  lodestar companion remove {id} --yes",
+            "Removing {id} deletes:\n{}{kept}\nTo remove it, run:\n  lodestar companion remove {id} --yes",
             list()
         );
         return Err(Failure::Refused(
@@ -287,7 +374,7 @@ fn remove(config: &Config, id: &CompanionId, yes: bool) -> Outcome {
         eprintln!("couldn't check for companions left running: {e}");
     }
     rt.block_on(m.remove(id)).map_err(refused)?;
-    println!("Removed {id}. Deleted:\n{}", list());
+    println!("Removed {id}. Deleted:\n{}{kept}", list());
     Ok(())
 }
 
@@ -548,6 +635,34 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// CMP-02: `remove --yes` clears qBittorrent's downloads folder row
+    /// and leaves the folder and what's in it.
+    #[test]
+    fn remove_keeps_the_downloads_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let c = config(dir.path());
+        let qbt = handed_over(&c);
+        let downloads = tempfile::tempdir().unwrap();
+        std::fs::write(downloads.path().join("film.mkv"), "x").unwrap();
+        let folder = downloads.path().to_str().unwrap();
+        let key = lodestar_companions::guided::downloads_key(&qbt);
+        {
+            let (store, _r) = registry(&c);
+            crate::companions::save_downloads(&store, &qbt, Some(folder)).unwrap();
+        }
+        remove(&c, &qbt, true).unwrap();
+        let (store, _r) = registry(&c);
+        assert_eq!(store.lock().unwrap().setting_text(&key).unwrap(), None);
+        assert!(downloads.path().join("film.mkv").exists());
+    }
+
+    #[test]
+    fn a_suggested_command_quotes_the_folder() {
+        assert_eq!(quoted("/srv/down_loads-1.x"), "/srv/down_loads-1.x");
+        assert_eq!(quoted("/srv/my films"), "'/srv/my films'");
+        assert_eq!(quoted("/srv/it's"), "'/srv/it'\\''s'");
     }
 
     fn args(id: &str) -> ComposeArgs {

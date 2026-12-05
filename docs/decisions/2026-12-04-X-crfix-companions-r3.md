@@ -35,7 +35,7 @@ Part 3 of X-crfix-companions: finding CMP-05 from the 2026-11-13 code review. Pa
 - The stale comments now say this (`HANDED_OVER`, the guided test, the install lock).
 
 ### Words
-- `managed_source_in_use` has its own sentence in the API and on the row: the Prowlarr source is set to your own Prowlarr, keep using it. `sink_refused` names Integrations or Sources, on the row and in the API, since Prowlarr's hand-over and release give it too.
+- `managed_source_in_use` has its own sentence in the API and on the row: the Prowlarr source uses your own Prowlarr, keep using it. `sink_refused` names Integrations or Sources, on the row and in the API, since Prowlarr's hand-over and release give it too.
 - Guide §8.6 explains the hand-over, turning the source on, the refusal and the release; §8.8 has rows for the refusal and for `sink_refused`.
 
 ## Tests (each checked to fail without its change)
@@ -58,7 +58,7 @@ Part 3 of X-crfix-companions: finding CMP-05 from the 2026-11-13 code review. Pa
 ## Size budgets (runner §2.26)
 | Budget | Before | Measured | Limit |
 |---|---|---|---|
-| Settings CompanionsScreen (first view) | 33.47 KB | 33.59 KB | 33.6 KB (raised, runner's call 3) |
-| Sources companion chip and setup (on demand) | 27.41 KB | 27.54 KB | 27.55 KB (raised) |
+| Settings CompanionsScreen (first view) | 33.50 KB | 33.59 KB | 33.6 KB (raised, runner's call 3) |
+| Sources companion chip and setup (on demand) | 29.06 KB | 29.16 KB | 29.25 KB (#1296's, unchanged) |
 
-The row's sentences for `managed_source_in_use` and `sink_refused` say what to do, rather than the general sentence or one about qBittorrent. If #1296 merges first, its higher limit for the Sources chip (29.25 KB) is kept, not stacked.
+The row's sentences for `managed_source_in_use` and `sink_refused` say what to do, rather than the general sentence or one about qBittorrent. #1296 merged first, so its limit for the Sources chip (29.25 KB) is kept, not stacked (runner). After that merge the first view was 33.63 KB, so the two sentences were shortened to fit the 33.6 KB the runner set.

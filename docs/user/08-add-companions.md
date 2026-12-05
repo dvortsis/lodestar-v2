@@ -179,7 +179,7 @@ If you'd rather fill the form by hand, Lodestar also shows each field and its va
 > Your Unraid server already runs gluetun. In **Settings → Companions**, you choose **Through a gluetun container I already run**, enter `gluetun` and select **Unraid template**. You save `my-qbittorrent.xml` into `templates-user`, open the path Lodestar showed, check the form and apply it. The container starts with `--network=container:gluetun`.
 
 ## 8.5 Add a companion on Windows or Linux
-<!-- index: managed companion; supervised; lodestar companion install; lodestar companion remove; Install dialog; Job Objects; Landlock -->
+<!-- index: managed companion; supervised; lodestar companion install; lodestar companion remove; Install dialog; Job Objects; Landlock; downloads folder -->
 
 When Lodestar runs directly on Windows or Linux, it can install a companion itself. It then starts and stops it as a **child process**: a program that Lodestar launches and watches. Lodestar also caps what it can use. That is a Job Object on Windows, and resource limits on Linux, with a Landlock sandbox where the kernel supports it. On Windows a companion can still read Lodestar's data folder.
 
@@ -199,22 +199,27 @@ Where Lodestar runs in a container, it can't install a companion itself. Use sec
 1. Open **Settings → Companions**.
 2. On the companion's row, select **Set up**, or **Update** if it's installed and a newer version is offered.
    **Result:** The dialog **Install qBittorrent?** shows **Program**, **Version**, **Licence**, **Download size**, **SHA-256 checksum** and **Where it runs**. Nothing is downloaded yet.
-3. Read the details, then select **Install**.
+3. For qBittorrent, type its **Downloads folder**: the full path of an existing folder outside Lodestar's data folder, such as `/srv/downloads`. Create the folder first. Lodestar must be able to write to it. On an update, leave it empty to keep the current one. If you change it on an update, move your files from the old folder first: qBittorrent can't write to the old folder after that.
+4. Read the details, then select **Install**.
    **Result:** Lodestar downloads the file, checks it, installs it into its own folder, generates a random password, configures the companion and starts it. The row's status turns **Running**.
 
-The first-run wizard has the same step, under **Download client**: select **Install qBittorrent for me**, check the details and select **Confirm and install**. Select **Not now** to skip it. The wizard offers this only where Lodestar can install it itself, which means native Linux, not Windows, Docker or Unraid.
+> [!IMPORTANT]
+> **With Lodestar's Linux service (systemd), Lodestar can't write to a downloads folder yet.** The service sees the rest of the computer as read-only. That keeps a compromised program from changing your files. So the install refuses every folder, saying **Lodestar can't write to that folder**. A later release will let you choose a folder the service may write to **(planned)**. Until then, run qBittorrent as its own container (section 8.3). Or install it yourself and use section 8.7.
+
+The first-run wizard has the same step, under **Download client**. Select **Install qBittorrent for me**, check the details, type the **Downloads folder** and select **Confirm and install**. Select **Not now** to skip it. The wizard offers this only where Lodestar can install it itself, which means native Linux, not Windows, Docker or Unraid.
 
 The terminal commands are below. Today `install` answers `awaiting_pin` and shows nothing to confirm, because no build is pinned. Once a release pins one, the terminal still can't start companions (`not_wired`), so install from the app.
 
 ```bash
 lodestar companion list
 lodestar companion install qbittorrent
-lodestar companion install qbittorrent --sha256 <the SHA-256 it showed>
+lodestar companion install qbittorrent --downloads /srv/downloads --sha256 <the SHA-256 it showed>
 lodestar companion remove qbittorrent
 lodestar companion remove qbittorrent --yes
 ```
 
 - Without `--sha256`, `install` only shows what it would install, with its SHA-256, size and licence. Run it again with `--sha256` and that exact value to confirm. There's no `--yes`: you type the hash.
+- qBittorrent's first install needs `--downloads` with its downloads folder, as in the app. An update keeps the saved one.
 - Without `--yes`, `remove` only shows what it would delete. Run it again with `--yes` to delete it.
 - `list`, `install` and `remove` need Lodestar stopped. `compose` doesn't. See [`docs/operations.md`](../operations.md#10-the-command-line) for the command line.
 
@@ -243,11 +248,16 @@ On the qBittorrent row, the message says **This one is set up through the guided
 ### Remove a companion
 
 1. Open **Settings → Companions** and select **Remove** on the row.
-   **Result:** The dialog **Remove qBittorrent?** lists the **Folder** and the **Saved setting** rows it will delete.
+   **Result:** The dialog **Remove qBittorrent?** lists the **Folder** and the **Saved setting** rows it will delete. For qBittorrent it also says **Kept: the downloads folder** with its path.
 2. Select **Remove** in the dialog.
-   **Result:** The companion stops, and its folder and those rows are deleted. The download client Lodestar set up for it in **Settings → Integrations** goes too. Nothing else changes.
+   **Result:** The companion stops, and its folder and those rows are deleted. The download client Lodestar set up for it in **Settings → Integrations** goes too. The downloads folder and everything in it stay. Nothing else changes.
 
-The terminal `remove` command does the same, with Lodestar stopped: it lists **the download client qBittorrent (Lodestar) in Integrations, if it's there** among what it deletes. If that entry can't be taken out, nothing is removed. It refuses while Lodestar is running. Before it deletes anything, it stops any companion an earlier run left running, not only the one you remove.
+The terminal `remove` command does the same, with Lodestar stopped:
+
+- It lists **the download client qBittorrent (Lodestar) in Integrations, if it's there** among what it deletes. If that entry can't be taken out, nothing is removed.
+- It says **It keeps the downloads folder**, with its path.
+- It refuses while Lodestar is running.
+- Before it deletes anything, it stops any companion an earlier run left running, not only the one you remove.
 
 A companion folder lives under `companions/<name>` in Lodestar's data folder.
 
@@ -268,14 +278,14 @@ It never scans a range or a subnet. A probe never sends a password.
 
 | Companion | Lodestar sets |
 |---|---|
-| **qBittorrent** | A random password, replacing the one it came with. The default save path and categories. Local sign-in is required, so a program on the same computer must sign in too. The web page's listening address. The [network interface](glossary.md#network-interface) or address, when Lodestar runs it and you route it through a VPN on Windows or Linux. |
+| **qBittorrent** | A random password, replacing the one it came with. The default save path, which is the **Downloads folder** you chose when Lodestar installed it, and categories. Local sign-in is required, so a program on the same computer must sign in too. The web page's listening address. The [network interface](glossary.md#network-interface) or address, when Lodestar runs it and you route it through a VPN on Windows or Linux. |
 | **Prowlarr** | Its proxy: on to follow a SOCKS5 VPN route, off for a direct route. Nothing else. |
 | **gluetun** | Nothing. Lodestar only checks that it answers. |
 
 Lodestar also makes the qBittorrent it installed your managed download client, in **Settings → Integrations**. It hands the Prowlarr it installed to the Prowlarr source **(newer than v0.5.1)**. The source's address and API key, under **Settings → Sources → Prowlarr**, become the companion's.
 
 - The source doesn't turn on by itself. Turn it on under **Settings → Sources**, then restart Lodestar.
-- Lodestar never replaces your own Prowlarr. If the source is set to your own Prowlarr, Lodestar's Prowlarr can't be installed, updated or restarted into it. The app says **The Prowlarr source is set to your own Prowlarr**. Keep using your own Prowlarr.
+- Lodestar never replaces your own Prowlarr. If the source is set to your own Prowlarr, Lodestar's Prowlarr can't be installed, updated or restarted into it. The app says **The Prowlarr source uses your own Prowlarr**. Keep using your own Prowlarr.
 - Removing Lodestar's Prowlarr takes its API key out of the source, which turns the source off. Your own address and key are never taken out. To use the source again, enter your own Prowlarr's address and key, turn the source on and restart Lodestar.
 - The terminal `remove` command can't change sources, so it refuses to remove a Prowlarr the source still uses. Remove it in the app instead, with Lodestar running.
 
@@ -399,9 +409,15 @@ A source that needs a companion that isn't there shows **Needs qBittorrent** wit
 | **Lodestar is running in a container, so it can't install this program itself.** | Run the companion as its own container (section 8.3 or 8.4). |
 | **This program isn't available for this computer.** | There's no build for your system. Install it yourself and use section 8.7. |
 | **Something else is changing this companion. Try again in a minute.** | An install or restart is running. Wait for it to finish. |
-| **The Prowlarr source is set to your own Prowlarr.** | Keep using your own Prowlarr. Lodestar never replaces it with its own. |
+| **The Prowlarr source uses your own Prowlarr.** | Keep using your own Prowlarr. Lodestar never replaces it with its own. |
+| **Enter a downloads folder.** | qBittorrent needs one the first time Lodestar installs it. Type the full path of an existing folder, such as `/srv/downloads`. |
+| **Enter a full path like /srv/downloads, …** | Use only letters, digits, spaces, `-`, `_` and `.`. A system folder such as `/etc`, or a home folder itself such as `/home/alex`, can't be used; a folder inside it, such as `/home/alex/Downloads`, can. |
+| **Lodestar can't write to that folder.** | Give Lodestar write access to the folder. With the Linux service, see the note in section 8.5. |
+| **That folder doesn't exist.** | Create the downloads folder first, then select **Install** again. |
+| **That folder is inside Lodestar's data folder or contains it.** | Choose a folder that has nothing to do with Lodestar's data folder, such as `/srv/downloads`. Downloads there could fill the disk Lodestar's database is on. |
+| **That folder is inside qBittorrent's own folder, which removing it deletes.** | Choose a folder outside `companions/qbittorrent`, so removing qBittorrent can't delete your downloads. |
 | **What you confirmed no longer matches what's on offer.** | Nothing was changed. Open the install dialog again to see the new details. |
-| **Lodestar couldn't update its settings for this companion in Integrations or Sources.** | Check **Settings → Integrations** (qBittorrent) or **Settings → Sources → Prowlarr** (Prowlarr), then try again. |
+| **Lodestar couldn't save this companion's settings in Integrations or Sources.** | Check **Settings → Integrations** (qBittorrent) or **Settings → Sources → Prowlarr** (Prowlarr), then try again. |
 
 > [!TIP]
 > If a companion keeps stopping, select **Logs** on its row. If you share the output, check it first: the log shows only what the companion printed, with passwords removed.
