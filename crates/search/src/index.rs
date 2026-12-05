@@ -94,7 +94,8 @@ impl std::fmt::Display for Error {
             Error::NoSpace { need, free } => write!(
                 f,
                 "not enough free disk space to rebuild the search index: it needs about {} free \
-                 and {} is free. Searching keeps working on the current index. Free some space on \
+                 and {} is free. Searching keeps working on the current index, but torrents found \
+                 from now on may not be searchable until the rebuild finishes. Free some space on \
                  the disk that holds the index, then restart Lodestar to try again",
                 crate::space::bytes_text(*need),
                 crate::space::bytes_text(*free)
@@ -2248,12 +2249,19 @@ fn load(store: &mut Store, id: i64) -> Result<Option<Loaded>> {
 
 /// Logs that part of torrent `id` couldn't be read, so it was indexed
 /// without it, or (its row) not at all.
+/// At most this many are logged per process: a downgrade can leave every
+/// row of a large store unreadable, and a rebuild would log each.
+const UNREADABLE_LOGGED: u64 = 1_000;
+
 fn unreadable(id: i64, part: &'static str) {
-    lodestar_log::log_event!(
-        crate::log_events::TORRENT_UNREADABLE,
-        torrent_id = id as u64,
-        part = part
-    );
+    static LOGGED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    if LOGGED.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < UNREADABLE_LOGGED {
+        lodestar_log::log_event!(
+            crate::log_events::TORRENT_UNREADABLE,
+            torrent_id = id as u64,
+            part = part
+        );
+    }
 }
 
 /// `read`'s value, or `T::default()` when it failed on a row fault in the
@@ -2289,7 +2297,15 @@ fn torrent_doc(store: &mut Store, t: &Loaded, sources: &mut SourceNames) -> Resu
     // An imported row's verification is its import record's (IMP-1), read
     // only for imports: the crawler's rows cost nothing extra.
     if t.row.flags & lodestar_store::flags::IMPORTED != 0 {
-        let record = or_unreadable(store.import_quality(id), id, "import")?.map(|q| q.verification);
+        // An unreadable record is unknown, which reads as `imported`:
+        // never the `yes` a missing record of a full import gets.
+        let record = match store.import_quality(id) {
+            Err(e) if e.is_row_fault() => {
+                unreadable(id, "import");
+                Some(lodestar_store::import::Verification::Unknown)
+            }
+            r => r?.map(|q| q.verification),
+        };
         doc.provenance.verified = crate::doc::stored_verified(t.row.flags, t.row.info_size, record);
     }
     Ok(doc)
@@ -2648,6 +2664,10 @@ pub struct CatchUp {
     /// Torrents re-indexed by a population backfill
     /// ([`crate::population`]), counted once whichever index needed it.
     pub backfilled: usize,
+    /// Ids the watermarks moved past without adding a torrent: deleted,
+    /// not served, or unreadable (SEARCH-03). Still progress: a step of
+    /// nothing else hasn't caught up with the store.
+    pub passed: usize,
 }
 
 /// Adds torrents to both indexes in id order and commits each with its
@@ -2727,11 +2747,17 @@ impl Indexer {
         let mut counted = self.catch_up_new(store, limit)?;
         let after = self.torrents.reindex_seq.min(self.files.reindex_seq);
         for (seq, id) in store.reindex_after(after, limit)? {
-            let t = load(store, id)?;
             let fields = &self.index.fields;
             // Ids past a watermark get their current data when reached.
             let torrents_due = seq > self.torrents.reindex_seq && id <= self.torrents.last_id;
             let files_due = seq > self.files.reindex_seq && id <= self.files.last_id;
+            // Read only for an index that takes it, so an unreadable row
+            // is reported once per index pass, not for every entry.
+            let t = if torrents_due || files_due {
+                load(store, id)?
+            } else {
+                None
+            };
             // Every read that can fail comes first, before an index moves
             // its `reindex_seq` past the entry or queues the old
             // document's delete: a step that fails partway leaves nothing
@@ -2910,7 +2936,9 @@ impl Indexer {
                 }
                 self.files.last_id = id;
             }
-            if t.is_some() {
+            if t.is_none() {
+                c.passed += 1;
+            } else {
                 self.pending += 1;
                 c.added += 1;
                 let adult = match class {
@@ -3088,6 +3116,38 @@ impl tantivy::collector::SegmentCollector for IdsSegment {
 
     fn harvest(self) -> Vec<u64> {
         self.ids
+    }
+}
+
+#[cfg(test)]
+mod unreadable_tests {
+    use super::*;
+    use lodestar_store::rusqlite::{self, ffi};
+
+    /// SEARCH-03: a side read (enrichment, identifications) that fails on a
+    /// row fault leaves that part out; any other failure still fails the
+    /// step, to be retried.
+    #[test]
+    fn a_row_fault_in_a_side_read_is_left_out_and_anything_else_fails() {
+        let left_out: Option<u8> = or_unreadable(
+            Err(lodestar_store::Error::Corrupt("enrichment")),
+            1,
+            "enrichment",
+        )
+        .unwrap();
+        assert_eq!(left_out, None);
+        let conversion =
+            lodestar_store::Error::Sqlite(rusqlite::Error::IntegralValueOutOfRange(0, 9));
+        assert_eq!(
+            or_unreadable::<Vec<u8>>(Err(conversion), 1, "identifications").unwrap(),
+            Vec::<u8>::new()
+        );
+        let busy = lodestar_store::Error::Sqlite(rusqlite::Error::SqliteFailure(
+            ffi::Error::new(ffi::SQLITE_BUSY),
+            None,
+        ));
+        assert!(or_unreadable::<u8>(Err(busy), 1, "enrichment").is_err());
+        assert_eq!(or_unreadable(Ok(7u8), 1, "enrichment").unwrap(), 7);
     }
 }
 

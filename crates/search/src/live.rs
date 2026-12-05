@@ -371,6 +371,7 @@ fn follow(
             adult_added: adult,
             replayed,
             backfilled,
+            passed,
         } = step;
         let replayed = replayed + backfilled;
         pending.added += added as u64;
@@ -384,7 +385,9 @@ fn follow(
             (*backoff, *reported) = (config.poll, indexer.last_id());
             since = Instant::now();
         }
-        if added + replayed == 0 {
+        // Ids only passed by (unreadable rows, say) are progress too: the
+        // next batch follows at once.
+        if added + replayed + passed == 0 {
             // Caught up with nothing pending: an error hours from now
             // starts its backoff afresh.
             if indexer.pending() == 0 {
@@ -740,6 +743,7 @@ mod tests {
             adult_added: 0,
             replayed,
             backfilled,
+            passed: 0,
         };
         assert!(backlog(&step(50, 0, 0), 50));
         assert!(backlog(&step(30, 20, 0), 50));

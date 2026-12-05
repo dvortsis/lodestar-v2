@@ -1163,4 +1163,7 @@ fn a_value_that_does_not_decode_is_a_row_fault() {
     assert!(!sqlite(ffi::SQLITE_CORRUPT).is_row_fault());
     let conversion = Error::Sqlite(rusqlite::Error::IntegralValueOutOfRange(0, -1));
     assert!(conversion.is_row_fault());
+    // The store maps any I/O error to `Compression`: not a row fault.
+    let io = Error::Compression(std::io::Error::from(std::io::ErrorKind::Other));
+    assert!(!io.is_row_fault());
 }

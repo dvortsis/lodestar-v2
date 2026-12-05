@@ -100,6 +100,8 @@ fn config(version: IndexVersion) -> ServingConfig {
         },
         rebuild_commit_docs: 200,
         version,
+        // The test volume's own free space never decides a test.
+        free_space: FreeSpace::new(|_| None),
         ..ServingConfig::default()
     }
 }

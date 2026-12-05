@@ -257,14 +257,13 @@ impl Error {
     /// a blob or column this build can't read, an out-of-range code). The
     /// same read fails the same way every time, so a reader walking many
     /// rows passes that row by instead of retrying it (SEARCH-03). Busy,
-    /// I/O and SQLite's own corruption errors aren't row faults: they can
-    /// pass, or concern the whole file.
+    /// I/O (`Compression` included) and SQLite's own corruption errors
+    /// aren't row faults: they can pass, or concern the whole file.
     pub fn is_row_fault(&self) -> bool {
         match self {
-            Error::Codec(_)
-            | Error::Compression(_)
-            | Error::Corrupt(_)
-            | Error::FileListRefused => true,
+            // Not `Compression`: the store turns any I/O error into it, and
+            // a decompression failure is already `FileListRefused`.
+            Error::Codec(_) | Error::Corrupt(_) | Error::FileListRefused => true,
             Error::Sqlite(e) => matches!(
                 e,
                 rusqlite::Error::FromSqlConversionFailure(..)
