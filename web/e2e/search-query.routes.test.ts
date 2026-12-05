@@ -256,7 +256,7 @@ test('the Syntax popover tries an example', async ({ page, go }) => {
 	await go('/search');
 	await page.getByRole('button', { name: 'Syntax' }).click();
 	const dialog = page.getByRole('dialog', { name: 'Search syntax' });
-	await expect(dialog.getByRole('button', { name: /^Try / })).toHaveCount(8);
+	await expect(dialog.getByRole('button', { name: /^Try / })).toHaveCount(9); // "Start here" and RX-2's pattern
 	await dialog.getByRole('button', { name: 'Try big buck bunny res:1080p' }).click();
 	await expect(dialog).toBeHidden();
 	await expectQuery(page, 'big buck bunny res:1080p');
