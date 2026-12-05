@@ -464,6 +464,7 @@ placement:
   - X-flake-rejudge-panic-time
   - X-flake-rebuild-dirbytes-win
   - X-flake-purge-queued
+  - X-flake-spool-replay
   - X-healthz-store-writes
   - X-plugin-panic-status
   - X-flake-insights-vpn-pill
