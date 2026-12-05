@@ -78,6 +78,11 @@ pub enum Refusal {
     /// Required tables, columns or indexes are missing, named from this
     /// adapter's own list.
     UnsupportedSchema(Vec<&'static str>),
+    /// Objects on the read tables the adapter doesn't read through, named
+    /// as the server describes them, reduced to safe text (see `named`).
+    /// An index or statistic among them can be dropped from a restored
+    /// copy.
+    UnsupportedObjects(Vec<String>),
     /// A statement ran past its deadline.
     StatementTimeout,
     /// The caller cancelled.
@@ -101,7 +106,7 @@ impl Refusal {
             Refusal::TlsRequired => "tls_required",
             Refusal::Unavailable(_) => "source_unavailable",
             Refusal::NotQuiescent => "source_not_quiescent",
-            Refusal::UnsupportedSchema(_) => "unsupported_schema",
+            Refusal::UnsupportedSchema(_) | Refusal::UnsupportedObjects(_) => "unsupported_schema",
             Refusal::StatementTimeout => "statement_timeout",
             Refusal::Cancelled => "cancelled",
             Refusal::SourceChanged => "source_changed",
@@ -124,6 +129,7 @@ impl Refusal {
             Refusal::BadSettings
             | Refusal::TlsRequired
             | Refusal::UnsupportedSchema(_)
+            | Refusal::UnsupportedObjects(_)
             | Refusal::BadPosition
             | Refusal::BadKey
             | Refusal::Superuser
@@ -152,6 +158,12 @@ impl fmt::Display for Refusal {
                 f,
                 "not a supported Bitmagnet database ({})",
                 missing.join(", ")
+            ),
+            Refusal::UnsupportedObjects(objects) => write!(
+                f,
+                "not a supported Bitmagnet database ({}): drop an index or statistic named \
+                 here from the restored copy, as step 7 of the Bitmagnet restore guide says",
+                objects.join(", ")
             ),
             Refusal::StatementTimeout => f.write_str("a read took too long"),
             Refusal::Cancelled => f.write_str("cancelled"),
@@ -911,33 +923,62 @@ SELECT (SELECT count(*) FROM pg_catalog.pg_locks l \
        pg_catalog.pg_current_snapshot()::text, \
        (SELECT count(*) FROM pg_catalog.pg_cast c \
         WHERE c.castsource = ANY($3) OR c.casttarget = ANY($3)), \
-       (SELECT count(*) FROM pg_catalog.pg_inherits h \
-        WHERE h.inhrelid = ANY($2) OR h.inhparent = ANY($2)) \
-     + (SELECT count(*) FROM pg_catalog.pg_class c WHERE c.oid = ANY($2) AND c.relrowsecurity) \
-     + (SELECT count(*) FROM pg_catalog.pg_index i \
-        WHERE i.indrelid = ANY($2) AND (i.indexprs IS NOT NULL OR i.indpred IS NOT NULL)) \
-     + (SELECT count(*) FROM pg_catalog.pg_statistic_ext x \
-        WHERE x.stxrelid = ANY($2) AND x.stxexprs IS NOT NULL) \
-     + (SELECT count(*) FROM pg_catalog.pg_depend d \
-        WHERE ((d.classid = 'pg_catalog.pg_class'::pg_catalog.regclass \
-                AND d.objid IN (SELECT i.indexrelid FROM pg_catalog.pg_index i \
-                                WHERE i.indrelid = ANY($2))) \
-            OR (d.classid = 'pg_catalog.pg_constraint'::pg_catalog.regclass \
-                AND d.objid IN (SELECT k.oid FROM pg_catalog.pg_constraint k \
-                                WHERE k.conrelid = ANY($2))) \
-            OR (d.classid = 'pg_catalog.pg_attrdef'::pg_catalog.regclass \
-                AND d.objid IN (SELECT a.oid FROM pg_catalog.pg_attrdef a \
-                                WHERE a.adrelid = ANY($2))) \
-            OR (d.classid = 'pg_catalog.pg_policy'::pg_catalog.regclass \
-                AND d.objid IN (SELECT p.oid FROM pg_catalog.pg_policy p \
-                                WHERE p.polrelid = ANY($2))) \
-            OR (d.classid = 'pg_catalog.pg_statistic_ext'::pg_catalog.regclass \
-                AND d.objid IN (SELECT x.oid FROM pg_catalog.pg_statistic_ext x \
-                                WHERE x.stxrelid = ANY($2)))) \
-          AND ((d.refclassid = 'pg_catalog.pg_proc'::pg_catalog.regclass \
-                AND d.refobjid >= 16384) \
-            OR (d.refclassid = 'pg_catalog.pg_operator'::pg_catalog.regclass \
-                AND d.refobjid >= 16384)))";
+       ARRAY(SELECT pg_catalog.convert_to(o.d, 'SQL_ASCII') FROM ( \
+         SELECT pg_catalog.pg_describe_object('pg_catalog.pg_class'::pg_catalog.regclass, h.inhrelid, 0) \
+                || ' inherits ' \
+                || pg_catalog.pg_describe_object('pg_catalog.pg_class'::pg_catalog.regclass, h.inhparent, 0) AS d \
+         FROM pg_catalog.pg_inherits h WHERE h.inhrelid = ANY($2) OR h.inhparent = ANY($2) \
+         UNION ALL SELECT 'row security on ' \
+                || pg_catalog.pg_describe_object('pg_catalog.pg_class'::pg_catalog.regclass, c.oid, 0) \
+         FROM pg_catalog.pg_class c WHERE c.oid = ANY($2) AND c.relrowsecurity \
+         UNION ALL SELECT pg_catalog.pg_describe_object('pg_catalog.pg_class'::pg_catalog.regclass, i.indexrelid, 0) \
+         FROM pg_catalog.pg_index i WHERE i.indrelid = ANY($2) \
+           AND (i.indexprs IS NOT NULL OR i.indpred IS NOT NULL \
+                OR EXISTS (SELECT 1 FROM ROWS FROM (pg_catalog.unnest(i.indkey::pg_catalog.int2[]), \
+                                                  pg_catalog.unnest(i.indclass::pg_catalog.oid[])) u(k, oc) \
+                           JOIN pg_catalog.pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = u.k \
+                           WHERE a.attname IN ('info_hash', 'index') \
+                             AND u.oc >= 16384)) \
+         UNION ALL SELECT pg_catalog.pg_describe_object('pg_catalog.pg_statistic_ext'::pg_catalog.regclass, x.oid, 0) \
+         FROM pg_catalog.pg_statistic_ext x WHERE x.stxrelid = ANY($2) AND x.stxexprs IS NOT NULL \
+         UNION ALL SELECT pg_catalog.pg_describe_object(d.classid, d.objid, d.objsubid) \
+         FROM pg_catalog.pg_depend d \
+         WHERE ((d.classid = 'pg_catalog.pg_class'::pg_catalog.regclass \
+                 AND d.objid IN (SELECT i.indexrelid FROM pg_catalog.pg_index i \
+                                 WHERE i.indrelid = ANY($2))) \
+             OR (d.classid = 'pg_catalog.pg_constraint'::pg_catalog.regclass \
+                 AND d.objid IN (SELECT k.oid FROM pg_catalog.pg_constraint k \
+                                 WHERE k.conrelid = ANY($2))) \
+             OR (d.classid = 'pg_catalog.pg_attrdef'::pg_catalog.regclass \
+                 AND d.objid IN (SELECT a.oid FROM pg_catalog.pg_attrdef a \
+                                 WHERE a.adrelid = ANY($2))) \
+             OR (d.classid = 'pg_catalog.pg_policy'::pg_catalog.regclass \
+                 AND d.objid IN (SELECT p.oid FROM pg_catalog.pg_policy p \
+                                 WHERE p.polrelid = ANY($2))) \
+             OR (d.classid = 'pg_catalog.pg_statistic_ext'::pg_catalog.regclass \
+                 AND d.objid IN (SELECT x.oid FROM pg_catalog.pg_statistic_ext x \
+                                 WHERE x.stxrelid = ANY($2)))) \
+           AND d.refclassid IN ('pg_catalog.pg_proc'::pg_catalog.regclass, \
+                                'pg_catalog.pg_operator'::pg_catalog.regclass) \
+           AND d.refobjid >= 16384 \
+       ) o LIMIT 9)";
+
+/// The server's version, as `server_version_num` gives it.
+const VERSION_SQL: &str =
+    "SELECT pg_catalog.current_setting('server_version_num')::pg_catalog.int4";
+
+/// The newest PostgreSQL major the importer reads: the restore guide's.
+const NEWEST_MAJOR: i32 = 16;
+
+/// A server newer than [`NEWEST_MAJOR`] is refused: the restore guide runs
+/// PostgreSQL 16.
+fn version_refusal(server_version_num: i32) -> Option<Refusal> {
+    (server_version_num / 10_000 > NEWEST_MAJOR).then(|| {
+        Refusal::UnsupportedSchema(vec![
+            "PostgreSQL 17 or later (the restore guide runs PostgreSQL 16)",
+        ])
+    })
+}
 
 /// Whether the session's role, or the role it acts as, is a superuser,
 /// bypasses row security, or may run programs or read or write the
@@ -1235,12 +1276,36 @@ fn cast_refusal() -> Refusal {
     Refusal::UnsupportedSchema(vec!["a cast on torrents.files_status (refused)"])
 }
 
-fn own_code_refusal() -> Refusal {
-    Refusal::UnsupportedSchema(vec![
-        "a read table with inheritance, row security, an index with an expression or a \
-         predicate, a statistic with an expression, or code of the source's own (refused)",
-    ])
+/// Objects [`QUIET_SQL`] named, as safe text: letters, digits, spaces and
+/// `_ . - "` kept, anything else a `?`, each cut to [`MAX_NAMED`] bytes, at
+/// most [`MAX_OBJECTS`] of them.
+fn named(objects: &[Vec<u8>]) -> Vec<String> {
+    let mut out: Vec<String> = objects
+        .iter()
+        .take(MAX_OBJECTS)
+        .map(|o| {
+            o.iter()
+                .take(MAX_NAMED)
+                .map(|&b| {
+                    if b.is_ascii_alphanumeric() || b" _.-\"".contains(&b) {
+                        char::from(b)
+                    } else {
+                        '?'
+                    }
+                })
+                .collect()
+        })
+        .collect();
+    if objects.len() > MAX_OBJECTS {
+        out.push("and more".into());
+    }
+    out
 }
+
+/// Objects one refusal names at most.
+const MAX_OBJECTS: usize = 8;
+/// Bytes of one named object at most.
+const MAX_NAMED: usize = 128;
 
 /// Maps a PostgreSQL error to a fixed refusal. The server's text is never
 /// kept: it can quote the source's own bytes.
@@ -1327,6 +1392,10 @@ impl Source {
             .start()
             .await
             .map_err(map_err)?;
+        let version = tx.query_one(VERSION_SQL, &[]).await.map_err(map_err)?;
+        if let Some(refused) = version_refusal(version.try_get(0).map_err(map_err)?) {
+            return Err(refused);
+        }
         let su = tx.query_one(SUPERUSER_SQL, &[]).await.map_err(map_err)?;
         if su.try_get::<_, bool>(0).map_err(map_err)? {
             return Err(Refusal::Superuser);
@@ -1686,12 +1755,12 @@ async fn quiet(
     let counted: bool = r.try_get(3).map_err(map_err)?;
     let snapshot: String = r.try_get(4).map_err(map_err)?;
     let casts: i64 = r.try_get(5).map_err(map_err)?;
-    let own: i64 = r.try_get(6).map_err(map_err)?;
+    let own: Vec<Vec<u8>> = r.try_get(6).map_err(map_err)?;
     if casts > 0 {
         return Err(cast_refusal());
     }
-    if own > 0 {
-        return Err(own_code_refusal());
+    if !own.is_empty() {
+        return Err(Refusal::UnsupportedObjects(named(&own)));
     }
     if locks > 0
         || standby

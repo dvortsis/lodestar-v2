@@ -1098,46 +1098,82 @@ async fn a_read_table_using_the_sources_own_code_is_refused() {
     let Some((base, _serial)) = base().await else {
         return;
     };
-    for (tag, sql) in [
+    // Each case, and a word of the object the refusal must name.
+    for (tag, sql, named) in [
         (
             "partial",
-            "CREATE INDEX ON torrents (size) WHERE public.f(1)",
+            "CREATE INDEX own_partial ON torrents (size) WHERE public.f(1)",
+            "own_partial",
         ),
         (
             "catalog",
-            "CREATE INDEX ON torrents (size) WHERE pg_catalog.lodestar_test_f()",
+            "CREATE INDEX own_catalog ON torrents (size) WHERE pg_catalog.lodestar_test_f()",
+            "own_catalog",
         ),
         (
             "catalogop",
-            "ALTER TABLE torrent_files ADD CHECK (size #=# 1)",
+            "ALTER TABLE torrent_files ADD CONSTRAINT own_catop CHECK (size #=# 1)",
+            "own_catop",
         ),
         (
             "plainpartial",
-            "CREATE INDEX ON torrents (size) WHERE size > 0",
+            "CREATE INDEX own_plain ON torrents (size) WHERE size > 0",
+            "own_plain",
         ),
         (
             "plainstatistic",
-            "CREATE STATISTICS s ON (size + 1), size FROM torrents",
+            "CREATE STATISTICS own_plainstat ON (size + 1), size FROM torrents",
+            "own_plainstat",
         ),
-        ("expression", "CREATE INDEX ON torrents ((public.f(size)))"),
+        (
+            "expression",
+            "CREATE INDEX own_expr ON torrents ((public.f(size)))",
+            "own_expr",
+        ),
         (
             "operator",
-            "CREATE INDEX ON torrents (size) WHERE size === 1",
+            "CREATE INDEX own_op ON torrents (size) WHERE size === 1",
+            "own_op",
         ),
-        ("check", "ALTER TABLE torrent_files ADD CHECK (public.f(1))"),
+        (
+            "check",
+            "ALTER TABLE torrent_files ADD CONSTRAINT own_check CHECK (public.f(1))",
+            "own_check",
+        ),
         (
             "default",
-            "ALTER TABLE torrents ADD COLUMN x boolean DEFAULT public.f(1)",
+            "ALTER TABLE torrents ADD COLUMN own_col boolean DEFAULT public.f(1)",
+            "own_col",
         ),
-        ("child", "CREATE TABLE public.more () INHERITS (torrents)"),
-        ("policy", "CREATE POLICY p ON torrents USING (public.f(1))"),
+        (
+            "child",
+            "CREATE TABLE public.own_child () INHERITS (torrents)",
+            "own_child",
+        ),
+        (
+            "policy",
+            "CREATE POLICY own_policy ON torrents USING (public.f(1))",
+            "own_policy",
+        ),
         (
             "rowsecurity",
             "ALTER TABLE torrents ENABLE ROW LEVEL SECURITY",
+            "row security",
         ),
         (
             "statistic",
-            "CREATE STATISTICS s ON (public.f(size)), size FROM torrents",
+            "CREATE STATISTICS own_stat ON (public.f(size)), size FROM torrents",
+            "own_stat",
+        ),
+        (
+            "keysetclass",
+            "CREATE FUNCTION public.cmp(bytea, bytea) RETURNS int IMMUTABLE LANGUAGE sql \
+             AS 'SELECT pg_catalog.byteacmp($1, $2)'; \
+             CREATE OPERATOR CLASS own_ops FOR TYPE bytea USING btree AS \
+             OPERATOR 1 <, OPERATOR 2 <=, OPERATOR 3 =, OPERATOR 4 >=, OPERATOR 5 >, \
+             FUNCTION 1 public.cmp(bytea, bytea); \
+             CREATE INDEX own_keyset ON torrents (info_hash own_ops)",
+            "own_keyset",
         ),
     ] {
         let fx = Fixture::new(&base, tag, Some(Layout::V0_10)).await;
@@ -1145,13 +1181,37 @@ async fn a_read_table_using_the_sources_own_code_is_refused() {
         fx.db.batch_execute(OWN_FUNCTIONS).await.unwrap();
         fx.db.batch_execute(sql).await.unwrap();
         fx.settle().await;
-        assert_eq!(
-            Source::open(&fx.settings()).await.unwrap_err(),
-            own_code_refusal(),
-            "{tag}"
-        );
+        match Source::open(&fx.settings()).await {
+            Err(Refusal::UnsupportedObjects(objects)) => {
+                assert!(
+                    objects.iter().any(|o| o.contains(named)),
+                    "{tag}: {objects:?}"
+                );
+            }
+            other => panic!("{tag}: {other:?}"),
+        }
         fx.drop_db().await;
     }
+
+    // An operator class of the source's own on a column the importer
+    // neither filters nor orders on is left alone.
+    let fx = Fixture::new(&base, "nameclass", Some(Layout::V0_10)).await;
+    many(&fx.db, 3).await;
+    fx.db
+        .batch_execute(
+            "CREATE FUNCTION public.tcmp(text, text) RETURNS int IMMUTABLE LANGUAGE sql \
+             AS 'SELECT pg_catalog.bttextcmp($1, $2)'; \
+             CREATE OPERATOR CLASS own_text_ops FOR TYPE text USING btree AS \
+             OPERATOR 1 <, OPERATOR 2 <=, OPERATOR 3 =, OPERATOR 4 >=, OPERATOR 5 >, \
+             FUNCTION 1 public.tcmp(text, text); \
+             CREATE INDEX own_name ON torrents (name own_text_ops)",
+        )
+        .await
+        .unwrap();
+    let mut src = fx.open().await;
+    assert_eq!(torrents(&all(&mut src).await).len(), 3);
+    drop(src);
+    fx.drop_db().await;
 
     // A check constraint, even one whose dependency records are gone, is
     // never planned on a plain table: it reads, and its function never ran.
@@ -1186,10 +1246,10 @@ async fn a_read_table_using_the_sources_own_code_is_refused() {
         .await
         .unwrap();
     late.commit().await.unwrap();
-    assert_eq!(
+    assert!(matches!(
         src.read_batch(&[], NOW).await.unwrap_err(),
-        own_code_refusal()
-    );
+        Refusal::UnsupportedObjects(_)
+    ));
     drop(src);
     drop(older);
     fx.drop_db().await;
