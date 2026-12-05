@@ -1294,6 +1294,24 @@ fn kept_by_earlier_build(name: &OsStr) -> bool {
     stem.ends_with(b".refused") || stem.ends_with(b".held")
 }
 
+/// Whether `name` is one plain path component: one normal component,
+/// with no separator or NUL. On Windows, a plain name the index holds
+/// (there no name has a control character anyway).
+fn one_name(name: &OsStr) -> bool {
+    if cfg!(windows) {
+        return index::plain_name(name);
+    }
+    let b = name.as_encoded_bytes();
+    if b.is_empty() || b.contains(&b'/') || b.contains(&0) {
+        return false;
+    }
+    let mut parts = Path::new(name).components();
+    matches!(
+        (parts.next(), parts.next()),
+        (Some(std::path::Component::Normal(n)), None) if n == name
+    )
+}
+
 /// Points in [`Folder::open_with`] between a check and the next step.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Stage {
@@ -1817,9 +1835,16 @@ impl Folder {
     /// Deletes `name` from `sub` if it's still the file recorded: a
     /// regular file, its only link, of the size and identity recorded
     /// (on Windows only its size and time: there's no inode). Anything else
-    /// there is left alone, and so is a name that isn't a plain one.
+    /// there is left alone, and so is a name that isn't one the folder's
+    /// files may have: in `added/` a name the index holds, in `failed/` one
+    /// path component (see [`one_name`]).
     fn remove_copy(&self, sub: &str, name: &OsStr, ident: index::Ident) -> Removal {
-        if !index::plain_name(name) {
+        let named = if sub == FAILED {
+            one_name(name)
+        } else {
+            index::plain_name(name)
+        };
+        if !named {
             return Removal::Other;
         }
         // One handle on `sub` for the check and the delete.
@@ -4390,6 +4415,31 @@ mod tests {
             }
             assert_eq!(w.cleared, want);
             assert_eq!(w.clear_after, None);
+        }
+    }
+
+    /// A file an earlier build kept in `failed/` goes whatever characters
+    /// its name has.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_leftover_named_with_a_control_character_goes() {
+        let t = T::new();
+        std::fs::create_dir(t.dir().join(FAILED)).unwrap();
+        std::fs::write(t.dir().join(FAILED).join("Part\u{1}One.held.torrent"), b"x").unwrap();
+        let f = Fake::default();
+        let h = std::sync::Arc::new(Holding::default());
+        let mut w = t.holding(&h);
+        let p = w.poll(&f).await;
+        assert_eq!(p.removed, 1);
+        assert!(t.names(FAILED).is_empty());
+        assert!(w.cleared);
+    }
+
+    #[test]
+    fn one_name_is_one_component() {
+        assert!(one_name(OsStr::new("a.held.torrent")));
+        for bad in ["", ".", "..", "a/b.held.torrent", "/a.held.torrent", "a\0b"] {
+            assert!(!one_name(OsStr::new(bad)), "{bad:?}");
         }
     }
 
