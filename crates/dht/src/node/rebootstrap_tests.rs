@@ -448,6 +448,12 @@ async fn router_names_are_looked_up_again_with_backoff() {
     };
     a.on_response(&sockets, 0, &msg, None, router);
     assert_eq!(a.resolve.step, 0);
+    // And its wait too: if the router goes silent again, the next lookup
+    // may start at once, then waits 30 s, not the old 15 minutes.
+    let now = Instant::now();
+    a.want_resolve(now);
+    assert!(a.take_resolve(), "the old wait still held");
+    assert_eq!(a.resolve.next, Some(now + backoff(a.cfg.tick, 0)));
 }
 
 /// A DNS answer in another order, or missing a name that timed out,
@@ -468,11 +474,17 @@ fn a_reordered_or_partial_answer_is_not_a_new_router_list() {
         assert_eq!(a.bootstrap, [r1, r2]);
         assert!(a.seed_warned && a.rebootstrap[0].last.is_some());
     }
-    // A router it didn't have is new.
+    // A router it didn't have is new: the list changes and the warning
+    // re-arms, but the family already had routers, so its schedule holds.
     let r3 = unbound(false, 15);
     a.on_resolved(vec![r1, r3]);
     assert_eq!(a.bootstrap, [r1, r3]);
-    assert!(!a.seed_warned && a.rebootstrap[0].last.is_none());
+    assert!(!a.seed_warned && a.rebootstrap[0].last.is_some());
+    // A family with no router asks its first ones at once.
+    a.bootstrap.clear();
+    a.on_resolved(vec![r1]);
+    assert_eq!(a.bootstrap, [r1]);
+    assert!(a.rebootstrap[0].last.is_none());
 }
 
 #[tokio::test(start_paused = true)]

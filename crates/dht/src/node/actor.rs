@@ -2118,6 +2118,7 @@ impl Actor {
             self.seed_answered = true;
             self.seed_warned = false;
             self.resolve.step = 0;
+            self.resolve.next = None;
         }
         if self.soft_tids.contains(&tid) {
             Stats::inc(&self.stats.soft_timeout_late);
@@ -3461,8 +3462,12 @@ impl Actor {
             // New routers for the family: more, or other, than it had.
             if !new.is_empty() && new.iter().any(|a| !old.contains(a)) {
                 changed = true;
+                // A family that had no router asks its new ones at once;
+                // one that had some keeps its schedule (DNS rotating its
+                // answers mustn't add rounds).
                 if let Some(rb) = self.rebootstrap.get_mut(f)
                     && rb.thin
+                    && old.is_empty()
                 {
                     rb.last = None;
                 }
@@ -4663,10 +4668,10 @@ mod tests {
     fn every_refused_or_silent_router_warns_once_per_outage() {
         use crate::log_events::BOOTSTRAP_UNREACHABLE;
         // The event's count is process-wide, shared by every test in this
-        // binary. It's exact here only because this is the one test that
-        // configures routers (`cfg.bootstrap`), which the warning requires;
-        // a new test that does must not run its rounds alongside this one,
-        // so it holds [`ROUTER_WARNING`] as this one does.
+        // binary. It's exact only because every test that configures
+        // routers (`cfg.bootstrap`, which the warning requires) and can end
+        // a round unanswered holds [`ROUTER_WARNING`], as this one does: the
+        // rebootstrap and join tests. A new such test must take it too.
         let _lock = ROUTER_WARNING.lock().unwrap_or_else(|e| e.into_inner());
         let count = || BOOTSTRAP_UNREACHABLE::EVENT.count();
         let (mut a, sockets) = public_fixture(vec![
