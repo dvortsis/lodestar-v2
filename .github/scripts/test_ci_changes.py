@@ -638,7 +638,7 @@ class FuzzJob(unittest.TestCase):
     def test_the_upload_and_the_last_step_follow_the_run_steps_outputs(self):
         body = self.job("fuzz")
         upload = ("      - if: always() && steps.run.outputs.any_failed == 'true'\n"
-                  "        uses: actions/upload-artifact@v4\n"
+                  "        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2\n"
                   "        with:\n"
                   "          name: fuzz-artifacts-shard-${{ matrix.shard }}\n"
                   "          path: ${{ runner.temp }}/fuzz-artifacts\n")

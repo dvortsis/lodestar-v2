@@ -29,8 +29,15 @@ jobs:
         working-directory: tools/status-connector
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - run: npm ci
+        with:
+          persist-credentials: false
+      # The same install as status-connector-deploy.yml: no package install scripts.
+      - run: npm ci --ignore-scripts
       - run: npm test
+      # Bundles the Worker the way a deploy does, with no Cloudflare credential; nothing is uploaded.
+      - run: npx wrangler deploy --dry-run --outdir "$RUNNER_TEMP/worker"
+        env:
+          WRANGLER_SEND_METRICS: "false"
 
   # build-plan.md section 0 and runner/dashboard.yaml describe the same plan, but nothing can check prose against
   # YAML. A change to the first without the second is usually a miss, so say so on the PR. It is a warning, not a
