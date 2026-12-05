@@ -3821,6 +3821,14 @@
     "X-logscrub-fix-4": {
       "status": "merged",
       "pr": 1303
+    },
+    "X-crfix-companions-r3": {
+      "status": "merged",
+      "pr": 1302
+    },
+    "X-crfix-dht": {
+      "status": "running",
+      "session": "session_01MMjhnBj2LyiUHdfU1SGLMN"
     }
   },
   "heartbeat_trigger": "trig_01U8KNWyDovQ9omwvZi8cuLW",
@@ -11373,7 +11381,7 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-05T06:56Z",
+    "updated": "2026-12-05T07:29Z",
     "items": [
       {
         "slot": 1,
@@ -11404,11 +11412,11 @@
       },
       {
         "slot": 4,
-        "slice": "X-crfix-companions-r3",
+        "slice": "X-crfix-dht",
         "role": "build",
         "agent": "claude",
-        "doing": "#1302 fix round; X-crfix-dht next in this slot after merge",
-        "since": "2026-12-05T03:12Z",
+        "doing": "step 0",
+        "since": "2026-12-05T07:29Z",
         "session": "session_01MMjhnCoxXpUzgMYt83PFGb"
       },
       {
