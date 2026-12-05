@@ -11428,7 +11428,7 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-05T12:58Z",
+    "updated": "2026-12-05T13:22Z",
     "items": [
       {
         "slot": 1,
@@ -11470,11 +11470,11 @@
       },
       {
         "slot": 5,
-        "slice": "X-win-settings-bind-local",
+        "slice": "X-docker-build-date",
         "role": "build",
         "agent": "claude",
-        "doing": "#1316 in review; X-docker-build-date building",
-        "since": "2026-12-05T11:53Z",
+        "doing": "#1318 CI",
+        "since": "2026-12-05T13:22Z",
         "session": "session_01MMjhnB4pgtQfq5LQe99uYg",
         "msg_session": "session_01MMjhnAW6SY3zV8XsH6g8Ls"
       },
