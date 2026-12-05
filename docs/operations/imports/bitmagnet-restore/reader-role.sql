@@ -31,6 +31,10 @@ SELECT NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'bitmagnet_reader') AS r
 ALTER ROLE bitmagnet_reader NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS
   NOINHERIT LOGIN CONNECTION LIMIT 4 PASSWORD :'pw';
 \unset pw
+-- A role kept from a copied cluster may be a member of other roles: none kept.
+SELECT format('REVOKE %I FROM bitmagnet_reader', r.rolname)
+  FROM pg_auth_members m JOIN pg_roles r ON r.oid = m.roleid
+  WHERE m.member = 'bitmagnet_reader'::regrole \gexec
 ALTER ROLE bitmagnet_reader SET default_transaction_read_only = on;
 ALTER ROLE bitmagnet_reader SET statement_timeout = '30min';
 -- Connect only: no temporary tables (TEMP), no schemas (CREATE).

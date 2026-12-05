@@ -859,7 +859,10 @@ impl Inner {
             rows: Field::ALL
                 .iter()
                 .map(|f| CredentialKey::new(id.clone(), *f).row_key())
-                .chain(std::iter::once(crate::guided::folders_key(id)))
+                .chain([
+                    crate::guided::folders_key(id),
+                    crate::guided::downloads_key(id),
+                ])
                 .collect(),
         })
     }
@@ -2265,12 +2268,17 @@ fn field_name(id: &CompanionId) -> &'static str {
 /// A companion's egress route in CMP-8b's closed form, if it has one.
 pub type ConfigRoute = dyn Fn(&CompanionId) -> Option<configure::Route> + Send + Sync;
 
+/// Where a companion saves downloads, as its configuration sets it
+/// (X-crfix-companions CMP-02); `None` leaves its own setting.
+pub type ConfigDownloads = dyn Fn(&CompanionId) -> Option<configure::Downloads> + Send + Sync;
+
 /// The real [`ApiConfigure`]: CMP-8b's adapter for the companion, through
 /// the guarded client. `route` is the companion's own egress route, as
 /// CMP-8b's closed type (CMP-5g supplies it from Q18's setting).
 pub struct Api {
     pub http: Arc<dyn GuardedHttp>,
     pub route: Arc<ConfigRoute>,
+    pub downloads: Arc<ConfigDownloads>,
 }
 
 impl ApiConfigure for Api {
@@ -2285,16 +2293,36 @@ impl ApiConfigure for Api {
             let Some(c) = configure::configurator(id) else {
                 return Ok(());
             };
-            let mut input = crate::adapter::ConfigureInput::new(credentials)
-                .installed(receipt)
-                .webui(configure::WebUiBind::Loopback);
-            if let Some(r) = (self.route)(id) {
-                input = input.route(r);
-            }
+            let input = configure_input(
+                &*self.route,
+                &*self.downloads,
+                id,
+                crate::adapter::ConfigureInput::new(credentials).installed(receipt),
+            );
             let plan = c.plan(&*self.http, target, &input).await?;
             c.apply(&*self.http, target, &input, &plan).await
         })
     }
+}
+
+/// What a companion Lodestar installed is configured with, on top of
+/// `base`: its web page on loopback, its route, and its downloads folder as
+/// its save path (X-crfix-companions CMP-02: without it a native
+/// qBittorrent saves inside its own folder, which a removal deletes).
+fn configure_input<'c>(
+    route: &ConfigRoute,
+    downloads: &ConfigDownloads,
+    id: &CompanionId,
+    base: crate::adapter::ConfigureInput<'c>,
+) -> crate::adapter::ConfigureInput<'c> {
+    let mut input = base.webui(configure::WebUiBind::Loopback);
+    if let Some(r) = route(id) {
+        input = input.route(r);
+    }
+    if let Some(d) = downloads(id) {
+        input = input.downloads(d);
+    }
+    input
 }
 
 /// How long [`Supervised::healthy`] waits for a first healthy answer.
@@ -2320,6 +2348,10 @@ pub struct Prelaunch {
     /// interface), written into the companion's own config before it
     /// starts.
     pub interface: Option<configure::InterfaceName>,
+    /// Where it saves downloads, chosen at its install (X-crfix-companions
+    /// CMP-02): granted to it, checked at every start. `None`: it saves
+    /// nothing, or none was chosen.
+    pub downloads: Option<PathBuf>,
 }
 
 /// Why a companion on an interface route wasn't started: its own config
@@ -2512,7 +2544,8 @@ pub struct Supervised {
     pub http: Arc<dyn GuardedHttp>,
     /// Each companion's route (Q18).
     pub routes: Arc<dyn Routes>,
-    /// Where qBittorrent saves, if set.
+    /// Where a companion saves when its start names no folder
+    /// ([`Prelaunch::downloads`]): tests only.
     pub downloads: Option<PathBuf>,
     /// The ports of the companions it runs, shared with the client that
     /// sends to them ([`crate::detect::CompanionHttp::with_bindings`]):
@@ -2670,7 +2703,7 @@ impl Run for Supervised {
             };
             let conf = Confinement {
                 install: l.install,
-                downloads: self.downloads.clone(),
+                downloads: pre.downloads.clone().or_else(|| self.downloads.clone()),
             };
             let (spec, _report) = self.sandbox.prepare(spec, &conf).map_err(|e| e.code())?;
             // What it's really launched with, as the sandbox passes it on.
@@ -2893,7 +2926,40 @@ impl std::fmt::Debug for Launch {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::adapter::ConfigureInput;
     use std::cell::Cell;
+
+    struct NoCredentials;
+    impl Credentials for NoCredentials {
+        fn get(&self, _: &str) -> Result<Option<Secret>, crate::adapter::CredentialError> {
+            Ok(None)
+        }
+    }
+
+    /// CMP-02 (review B1): the configuration carries the downloads folder
+    /// as qBittorrent's save path, and its route; a companion with none
+    /// keeps its own setting.
+    #[test]
+    fn the_configuration_sets_the_downloads_folder_as_the_save_path() {
+        let qbt = CompanionId::parse("qbittorrent").unwrap();
+        let folder = crate::inputs::HostPath::parse("/srv/downloads").unwrap();
+        let downloads = move |id: &CompanionId| {
+            (id.as_str() == "qbittorrent")
+                .then(|| configure::Downloads::new(folder.clone(), Vec::new()).unwrap())
+        };
+        let route = |_: &CompanionId| Some(configure::Route::Direct);
+        let creds = NoCredentials;
+        let input = configure_input(&route, &downloads, &qbt, ConfigureInput::new(&creds));
+        assert_eq!(
+            input.downloads.as_ref().map(|d| d.save_path().as_str()),
+            Some("/srv/downloads")
+        );
+        assert_eq!(input.route, Some(configure::Route::Direct));
+        assert_eq!(input.webui, Some(configure::WebUiBind::Loopback));
+        let prowlarr = CompanionId::parse("prowlarr").unwrap();
+        let input = configure_input(&route, &downloads, &prowlarr, ConfigureInput::new(&creds));
+        assert!(input.downloads.is_none());
+    }
     use std::fs::TryLockError;
     use std::time::Instant;
 

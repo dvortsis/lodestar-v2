@@ -416,9 +416,16 @@ fn every_session_is_read_only_and_bounded() {
         "idle_in_transaction_session_timeout = 90000",
         "search_path = pg_catalog",
         "row_security = off",
+        "constraint_exclusion = off",
     ] {
         assert!(sql.contains(part), "{part}");
     }
+    // Every read of a read table reads it alone, never a child.
+    let only = |sql: &str| {
+        sql.contains("public.torrent")
+            && sql.matches("public.torrent").count() == sql.matches("ONLY public.torrent").count()
+    };
+    assert!(only(ENDS_SQL), "{ENDS_SQL}");
     // Every read is schema-qualified: nothing resolves through a search
     // path the source controls.
     for caps in [
@@ -434,6 +441,7 @@ fn every_session_is_read_only_and_bounded() {
         },
     ] {
         for sql in [torrents_sql(&caps, true), files_sql(false)] {
+            assert!(only(&sql), "{sql}");
             for table in ["torrents ", "torrent_files ", "torrent_pieces "] {
                 for kw in ["FROM", "JOIN"] {
                     assert!(
@@ -683,4 +691,42 @@ proptest! {
             }
         }
     }
+}
+
+#[test]
+fn only_the_restore_guides_postgresql_is_read() {
+    assert_eq!(version_refusal(160_015), None);
+    assert_eq!(version_refusal(150_004), None);
+    assert_eq!(version_refusal(140_010), None);
+    for older in [130_012, 120_000, 90_624] {
+        assert_eq!(
+            version_refusal(older).map(|r| r.label()),
+            Some("unsupported_schema"),
+            "{older}"
+        );
+    }
+    for newer in [170_000, 170_005, 180_001] {
+        assert_eq!(
+            version_refusal(newer).map(|r| r.label()),
+            Some("unsupported_schema"),
+            "{newer}"
+        );
+    }
+}
+
+#[test]
+fn named_objects_are_safe_text_and_bounded() {
+    let raw: Vec<Vec<u8>> = (0..12)
+        .map(|i| format!("index own_{i} \u{1b}[2J\n").into_bytes())
+        .collect();
+    let kept = super::named(&raw);
+    assert_eq!(kept.len(), MAX_OBJECTS + 1);
+    assert_eq!(kept.last().map(String::as_str), Some("and more"));
+    assert!(
+        kept.iter()
+            .all(|n| n.bytes().all(|b| b.is_ascii_graphic() || b == b' '))
+    );
+    assert!(kept[0].starts_with("index own_0 ?"));
+    let long = super::named(&[vec![b'a'; 1000]]);
+    assert_eq!(long[0].len(), MAX_NAMED);
 }

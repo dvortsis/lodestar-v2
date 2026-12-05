@@ -21,6 +21,8 @@
 	let busy = $state<string | null>(null);
 	let error = $state('');
 	let dialogError = $state('');
+	/** The install's failure, worded by the lazily loaded install dialog (CMP-02's field). */
+	let installFail = $state<unknown>();
 	/** The dialog was closed (Esc, Cancel) while its request was still running. */
 	let closedWhileBusy = false;
 	let note = $state('');
@@ -79,21 +81,21 @@
 			busy = null;
 		}
 	}
-	async function confirmInstall() {
+	async function confirmInstall(downloads?: string) {
 		if (!offer) return;
 		busy = 'install';
-		dialogError = '';
+		installFail = undefined;
 		closedWhileBusy = false;
 		try {
-			await store.install(offer);
+			await store.install(offer, downloads);
 			offer = null;
 			// The button that opened the dialog may be gone now: focus goes to the row's name.
 			await tick();
 			heading?.focus();
 		} catch (e) {
-			dialogError = failureWords(e);
+			installFail = e;
 			// A closed dialog shows nothing: the row says it instead.
-			if (closedWhileBusy) error = dialogError;
+			if (closedWhileBusy) error = failureWords(e);
 		} finally {
 			busy = null;
 		}
@@ -257,7 +259,7 @@
 				runs={c.runs}
 				refusal={c.refusal}
 				busy={busy === 'install'}
-				error={dialogError}
+				error={installFail}
 				onconfirm={confirmInstall}
 				onclose={() => {
 					closedWhileBusy = busy === 'install';

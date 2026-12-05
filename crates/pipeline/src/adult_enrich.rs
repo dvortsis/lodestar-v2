@@ -699,6 +699,7 @@ impl AdultEnrichSource {
         let kit = Kit {
             state: Arc::new(Guarded(state.clone())),
             http: ctx.kit.http.clone(),
+            parses: ctx.kit.parses.clone(),
         };
         let mut background = Background::load(&*state).await;
         let mut last: Option<Instant> = None;

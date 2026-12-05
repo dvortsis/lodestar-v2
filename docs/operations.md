@@ -420,6 +420,7 @@ lodestar import resume 1 --source magnetico --path /import/database.sqlite3
 
 **Bitmagnet:**
 - **Connection:** `--host`, `--port` (5432), `--dbname` (`bitmagnet`) and `--user` (`bitmagnet_reader`, the read-only role from `docs/operations/imports/bitmagnet-restore.md`).
+- **A superuser is refused** (`superuser_role`): connect as `bitmagnet_reader`, never as `postgres` or another admin role.
 - **Password:** from `--password-file` (keep it `chmod 600`) or the `LODESTAR_IMPORT_PG_PASSWORD` variable. There's no `--password`, because other users on the machine can see a command line.
 - **TLS** is always used and verified, against the system's certificates or the ones in `--ca-file`. For a database on the same machine (a loopback address, or a socket folder such as `--host /var/run/postgresql`), `--allow-plaintext-loopback` skips it.
 - **A database that's still being written is refused.** The check watches the whole PostgreSQL server, so run `VACUUM ANALYZE` on a restored copy before importing, as the restore guide does, and don't import from a server other apps write to.

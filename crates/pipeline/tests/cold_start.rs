@@ -387,6 +387,51 @@ async fn the_node_parses_under_its_fetch_bound() {
     }
 }
 
+/// Keeps the parse pool its kit came with.
+struct KeepsKit {
+    manifest: Manifest,
+    parses: Mutex<Option<lodestar_pipeline::parse::Parses>>,
+}
+
+impl SourcePlugin for KeepsKit {
+    fn manifest(&self) -> &Manifest {
+        &self.manifest
+    }
+
+    fn run(&self, mut ctx: SourceCtx) -> BoxFuture<'_, Result<(), PluginError>> {
+        *self.parses.lock().unwrap() = Some(ctx.kit.parses.clone());
+        Box::pin(async move {
+            ctx.shutdown.requested().await;
+            Ok(())
+        })
+    }
+}
+
+/// Every plugin parses within the node's own pool.
+#[tokio::test]
+async fn plugins_parse_within_the_nodes_pool() {
+    let (s, _tx) = scripted();
+    let plugin = Arc::new(KeepsKit {
+        manifest: s.manifest.clone(),
+        parses: Mutex::new(None),
+    });
+    let pipeline = Pipeline::start_with(
+        PipelineConfig::default(),
+        Store::open_in_memory(StoreConfig::default()).unwrap(),
+        vec![plugin.clone() as Arc<dyn SourcePlugin>],
+        Arc::new(Fetch(Arc::default())),
+    )
+    .await
+    .unwrap();
+    until("the plugin to start", || {
+        plugin.parses.lock().unwrap().is_some()
+    })
+    .await;
+    let kept = plugin.parses.lock().unwrap().clone().unwrap();
+    assert!(Arc::ptr_eq(kept.pool(), pipeline.parses().pool()));
+    pipeline.shutdown().await.unwrap();
+}
+
 /// Keeps the emitter it was given.
 struct KeepsEmitter {
     manifest: Manifest,

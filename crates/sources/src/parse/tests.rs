@@ -308,18 +308,12 @@ fn the_main_pool_holds_its_largest_parse_and_stored_limits_hold_every_node() {
     assert!(reserve(worker.limits(), 3 << 20) <= WORKER_ROOM);
 }
 
-/// Whatever the fetch bound, the main pool holds the largest upload and
-/// cached file.
+/// Whatever the fetch bound, the main pool holds the largest dict a
+/// source may hand over under the default limits.
 #[test]
-fn a_small_fetch_bound_still_holds_an_upload_and_a_cached_file() {
+fn a_small_fetch_bound_still_holds_a_default_sized_dict() {
     let parses = Parses::main(1 << 20);
     assert_eq!(parses.limits().max_info_bytes, 1 << 20);
-    let upload = &crate::local_torrent::LIMITS;
-    assert!(
-        parses
-            .reserve_for(upload, crate::local_torrent::MAX_BYTES)
-            .is_ok()
-    );
     assert!(
         parses
             .reserve_for(&Limits::DEFAULT, Limits::DEFAULT.max_info_bytes)

@@ -36,6 +36,20 @@ export const KNOWN_CODES = [
 export type KnownCode = (typeof KNOWN_CODES)[number];
 export type Failure = KnownCode | 'other';
 
+/** The server's refusals of the downloads folder: the field shows them, the offer stays. */
+export const DOWNLOADS_CODES = [
+	'downloads_required',
+	'bad_downloads',
+	'downloads_not_found',
+	'downloads_overlap_data',
+	'downloads_inside_companion',
+	'takes_no_downloads',
+	'downloads_not_writable'
+] as const;
+export type DownloadsCode = (typeof DOWNLOADS_CODES)[number];
+const isDownloads = (code: string): code is DownloadsCode =>
+	(DOWNLOADS_CODES as readonly string[]).includes(code);
+
 const known = (code: string): Failure =>
 	(KNOWN_CODES as readonly string[]).includes(code) ? (code as KnownCode) : 'other';
 
@@ -43,6 +57,7 @@ export function createInstall(onInstalled: () => void) {
 	let phase = $state<InstallPhase>('checking');
 	let offer = $state<Offer | null>(null);
 	let failure = $state<Failure | null>(null);
+	let downloadsRefusal = $state<DownloadsCode | null>(null);
 	let gone = false;
 	let run = 0;
 
@@ -104,21 +119,26 @@ export function createInstall(onInstalled: () => void) {
 	}
 
 	/** Step 2: the user confirmed the offer on screen. Sends that offer's own version and hash. */
-	async function confirm() {
+	async function confirm(downloads?: string) {
 		if (phase !== 'confirm' || !offer) return;
 		const { version, sha256 } = offer;
 		const id = ++run;
 		phase = 'installing';
-		failure = null;
+		failure = downloadsRefusal = null;
 		try {
 			await api.post('/companions/{id}/install', {
 				path: { id: COMPANION_ID },
-				body: { version, sha256 }
+				body: { version, sha256, ...(downloads && { downloads }) }
 			});
 			if (gone || id !== run) return;
 			finish();
 		} catch (e) {
-			if (!gone && id === run) await fail(e);
+			if (gone || id !== run) return;
+			// Nothing was installed: back to the confirmation, the field says what to change.
+			if (e instanceof ApiError && isDownloads(e.code)) {
+				downloadsRefusal = e.code;
+				phase = 'confirm';
+			} else await fail(e);
 		}
 	}
 
@@ -127,6 +147,7 @@ export function createInstall(onInstalled: () => void) {
 		if (phase !== 'confirm') return;
 		run++;
 		offer = null;
+		downloadsRefusal = null;
 		phase = 'ready';
 	}
 
@@ -139,6 +160,9 @@ export function createInstall(onInstalled: () => void) {
 		},
 		get failure() {
 			return failure;
+		},
+		get downloadsRefusal() {
+			return downloadsRefusal;
 		},
 		check,
 		ask,
