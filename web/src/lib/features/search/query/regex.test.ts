@@ -101,6 +101,25 @@ describe('regex in the query bar (RX-2)', () => {
 		expect(regexEnd('/a\\/', 0)).toBe(-1);
 	});
 
+	it('agrees with the Rust lexer’s own cases', () => {
+		// crates/search/src/query.rs tests: plain words.
+		for (const q of [
+			'/a/b',
+			'x / y/',
+			'/a/b/c',
+			'x /abc',
+			'name:/usr/bin',
+			'name:/usr',
+			'/a\\/',
+			'(x /) y/',
+			'/a"b/" c'
+		])
+			expect(patterns(q), q).toEqual([]);
+		// And patterns.
+		expect(patterns('x (y | /a b/)')).toEqual(['/a b/']);
+		expect(patterns('/say \\"hi\\"/')).toEqual(['/say \\"hi\\"/']);
+	});
+
 	it('matches the Rust lexer on random text', () => {
 		const alphabet = [
 			'/',

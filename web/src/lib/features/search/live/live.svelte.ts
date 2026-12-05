@@ -95,7 +95,8 @@ export function createLive(deps: LiveDeps) {
 			// The rows changed while it was out: the answer is about another query.
 			const now = deps.shown();
 			if (!now || now.total !== total || now.approx) return;
-			fresh = r.total_approx ? 0 : Math.max(0, r.total - total);
+			// A pattern that ran out of time (RX-2) gives a count that can be too high: no news either.
+			fresh = r.total_approx || r.stopped ? 0 : Math.max(0, r.total - total);
 			note(fresh);
 		} catch (e) {
 			if (!isAbort(e)) fresh = 0; // a failure says nothing; the list's own errors are its own

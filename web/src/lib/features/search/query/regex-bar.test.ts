@@ -74,7 +74,7 @@ async function bar() {
 	const editor = screen.getByRole('combobox', { name: 'Search torrents' });
 	await fireEvent.focusIn(editor);
 	editor.focus();
-	await waitFor(() =>
+	await wait(() =>
 		expect(document.querySelector('#search-query-message[data-live]')).not.toBeNull()
 	);
 	return editor;
@@ -94,13 +94,13 @@ async function typeText(editor: HTMLElement, text: string) {
 	);
 }
 const message = () => document.getElementById('search-query-message')!;
+/** Waits for a condition, with a 10 s deadline (runner/standards.md §2): the lazy chunks can be slow. */
+const wait = <T>(check: () => T) => waitFor(check, { timeout: 10_000 });
 
 it('styles a pattern as its own token, `name:` as a field', async () => {
 	const editor = await bar();
 	await typeText(editor, 'show name:/s\\d\\de\\d\\d/');
-	await waitFor(() =>
-		expect(editor.querySelector('.qt-regex')?.textContent).toBe('/s\\d\\de\\d\\d/')
-	);
+	await wait(() => expect(editor.querySelector('.qt-regex')?.textContent).toBe('/s\\d\\de\\d\\d/'));
 	expect(editor.querySelector('.qt-field')?.textContent).toBe('name:');
 });
 
@@ -108,7 +108,7 @@ it('shows a refused pattern on the error line with the reason, and marks the pat
 	const editor = await bar();
 	await typeText(editor, `lantern ${REFUSED}`);
 	await fireEvent.keyDown(editor, { key: 'Enter' });
-	await waitFor(() => expect(editor.getAttribute('aria-invalid')).toBe('true'));
+	await wait(() => expect(editor.getAttribute('aria-invalid')).toBe('true'));
 	expect(message().textContent).toContain('Check your query:');
 	expect(message().textContent).toContain('(regex_syntax)');
 	expect(editor.querySelector('.qt-error')?.textContent).toBe(REFUSED);
@@ -118,7 +118,7 @@ it('never flags a pattern still being typed: unclosed, it is plain words', async
 	const editor = await bar();
 	await typeText(editor, 'lantern /s0[1-9');
 	await fireEvent.keyDown(editor, { key: 'Enter' });
-	await waitFor(() => expect(fetch).toHaveBeenCalled());
+	await wait(() => expect(fetch).toHaveBeenCalled());
 	expect(editor.hasAttribute('aria-invalid')).toBe(false);
 	expect(editor.querySelector('.qt-regex')).toBeNull();
 });
@@ -127,23 +127,18 @@ it('holds an error back while a pattern is being typed, and shows it on Enter', 
 	// A recent search opens autocomplete's list on focus: proof it has loaded and reports the caret.
 	localStorage.setItem('lodestar.search.recent', JSON.stringify(['lantern']));
 	const editor = await bar();
-	await waitFor(() => expect(editor.getAttribute('aria-controls')).toBeTruthy(), {
-		timeout: 10_000
-	});
+	await wait(() => expect(editor.getAttribute('aria-controls')).toBeTruthy());
 	await typeText(editor, 'lantern /(720|1080'); // the guide's own pattern, half typed
 	// The parse has answered with its error and the debounce has written the text to the URL, which
 	// is when an error would show: still none while the caret is in the pattern.
-	await waitFor(
-		() => {
-			expect(answered).toBeGreaterThan(0);
-			expect(testPage.url.searchParams.get('q')).toBe('lantern /(720|1080');
-		},
-		{ timeout: 10_000 }
-	);
+	await wait(() => {
+		expect(answered).toBeGreaterThan(0);
+		expect(testPage.url.searchParams.get('q')).toBe('lantern /(720|1080');
+	});
 	await tick();
 	expect(editor.hasAttribute('aria-invalid')).toBe(false);
 	await fireEvent.keyDown(editor, { key: 'Enter' });
-	await waitFor(() => expect(editor.getAttribute('aria-invalid')).toBe('true'));
+	await wait(() => expect(editor.getAttribute('aria-invalid')).toBe('true'));
 	expect(message().textContent).toContain("missing ')'");
 	localStorage.clear();
 });

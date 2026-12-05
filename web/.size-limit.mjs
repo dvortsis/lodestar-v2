@@ -1989,8 +1989,9 @@ export default [
 	// Alerts -1.58 KB, drawer -0.23 KB).
 	// X-index-ready-partial (runner §2.26, 2026-11-30): 4.1 → 4.16 KB, measured 4,100 B: the loading banner
 	// and its crawler follow, with headroom.
-	// RX-2 (runner §2.26): 4,116 → 4,395 B measured (+279 B): the "Stopped after {seconds} s" banner,
-	// its formatted seconds and its two messages (en, zh). Limit at measured + 32 B.
+	// RX-2 (runner §2.26): 4,116 → 4,401 B measured (+285 B): the "Stopped after {seconds} s" banner,
+	// its formatted seconds and its two messages (en, zh). Limit at measured + 26 B (the limit set at
+	// 4,395 + 32 B before the zh wording changed).
 	entry('Search index-state banners (on demand)', indexStateLazy, '4427 B'),
 	entry('Search Block settle (on demand)', settleLazy, '0.6 KB'),
 	// X-zero-rescue: measured 2,162 B (the chunk with the modules only it reaches), rounded up to 0.01 KB.
@@ -2028,7 +2029,9 @@ export default [
 	// X-ui-guards (runner §2.26): 2,938 → 2,576 B with Bold icons (its glyphs moved to the results
 	// chunk); the limit falls to the measured size, rounded up at 0.01 kB, so the bytes aren't respent.
 	// GS-5 (runner §2.26): +1 B of shared-chunk noise (no live-banner code changed), rounded up to 0.01 KB.
-	entry('Search live banner (lazy)', liveLazy, '2.59 KB'),
+	// RX-2 (runner §2.26): 2,589 → 2,596 B measured (+7 B): the "N new results" probe says nothing
+	// for a search whose pattern ran out of time (its count can be too high). Limit at measured + 32 B.
+	entry('Search live banner (lazy)', liveLazy, '2628 B'),
 	// Raised by the runner (§2.26): +21 B from the chunk re-split when /logs was added (S-logs-1).
 	// runner §2.26, SRC-17: the Unverified badge on a card (8,300 B → 8,364 B; measured 5 B over).
 	// X-ui-guards (runner §2.26): 8,303 → 7,965 B with Bold icons, as the live banner; rounded up at 0.01 kB.

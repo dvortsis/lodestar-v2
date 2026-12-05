@@ -5689,7 +5689,8 @@ export interface components {
             /**
              * @description A `/…/` term of the query ran out of its time budget: `total`'s
              *     matches as counted here and the histograms are what was checked
-             *     in time. Each facet has its own `stopped`. Not shown yet (RX-2).
+             *     in time. Each facet has its own `stopped`. Show the total and the
+             *     histograms with "≈" (RX-2).
              */
             stopped: boolean;
             /** Format: double */
@@ -11027,8 +11028,8 @@ export interface components {
             partial: boolean;
             /**
              * @description A `/…/` term of the query ran out of its time budget while this
-             *     facet was counted: the counts are what was checked in time. Not
-             *     shown yet (RX-2); never the same as `partial`.
+             *     facet was counted: the counts are what was checked in time. Show
+             *     them with "≈" (RX-2); never the same as `partial`.
              */
             stopped: boolean;
             /**
