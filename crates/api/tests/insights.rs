@@ -80,7 +80,7 @@ fn listed(id: u8, plugin: &str, name: &str) -> Source {
         "egress": { "live": null, "setting": null, "warnings": [] },
         "enabled": true, "endpoints": [], "finds_private": false,
         "health": { "harvested_24h": 0, "last_error": null, "last_run": null,
-            "running": true, "stored_24h": 0 },
+            "running": true, "stored_24h": 0, "unverified": 0 },
         "id": id, "kinds": ["discovery"], "name": name, "needs": null, "networks": ["bt"],
         "not_yet_editable": [], "password_required": false, "plugin": plugin,
         "priority": "normal", "purge_pending": false, "restart_required": false,

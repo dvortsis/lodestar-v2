@@ -2297,3 +2297,61 @@ async fn a_purge_of_an_always_adult_source_derives_its_torrents_again() {
     drop(control);
     pipeline.shutdown().await.unwrap();
 }
+
+/// Each source's view carries the BitTorrent unverified items it holds,
+/// and a source with none reads 0.
+#[tokio::test]
+async fn a_sources_view_counts_its_unverified_items() {
+    use lodestar_store::unverified::{Network as Tier, NewUnverified};
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("t.db");
+    let mut store = Store::open(&db, StoreConfig::default()).unwrap();
+    let a = store
+        .register_source_as("probe-a", "1", SourceState::Enabled, 0)
+        .unwrap();
+    let b = store
+        .register_source_as("probe-b", "1", SourceState::Enabled, 0)
+        .unwrap();
+    let claims = lodestar_store::claims::Claims {
+        name: Some("x".into()),
+        ..Default::default()
+    };
+    let item = |key: &'static [u8; 20]| NewUnverified {
+        network: Tier::Bt,
+        key,
+        source: a,
+        private_source: false,
+        claims: Some(&claims),
+        at: 1,
+    };
+    store
+        .put_unverified(&[item(&[1; 20]), item(&[2; 20])])
+        .unwrap();
+    drop(store);
+    let (pa, _) = probe("probe-a", Consent::None);
+    let (pb, _) = probe("probe-b", Consent::None);
+    let pipeline = Pipeline::start_with(
+        PipelineConfig::default(),
+        Store::open(&db, StoreConfig::default()).unwrap(),
+        vec![pa, pb],
+        Arc::new(NoFetch),
+    )
+    .await
+    .unwrap();
+    let control = Control::start(
+        pipeline.monitor(),
+        None,
+        Arc::new(Mutex::new(
+            Store::open(&db, StoreConfig::default()).unwrap(),
+        )),
+        false,
+        Intensity::Balanced,
+    )
+    .await
+    .unwrap();
+    let views = control.sources().unwrap();
+    let count = |id| views.iter().find(|v| v.status.id == id).unwrap().unverified;
+    assert_eq!(count(a), 2);
+    assert_eq!(count(b), 0);
+    pipeline.shutdown().await.unwrap();
+}
