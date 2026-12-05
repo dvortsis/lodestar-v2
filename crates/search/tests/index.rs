@@ -1150,3 +1150,108 @@ mod population {
         assert_eq!(index.availability("name_trigram"), Availability::NoProducer);
     }
 }
+
+/// SEARCH-03: a stored row this build can't read never stalls the
+/// indexer. A file list it refuses (an unknown codec) only loses that
+/// torrent its files; a torrent row that doesn't decode is passed by.
+/// Either way the watermark moves on, and every torrent after it is
+/// searchable, on a first build, on a replay, on the live indexer and on
+/// a blue/green rebuild alike.
+#[test]
+fn an_unreadable_torrent_never_stalls_the_index() {
+    use lodestar_search::{IndexVersion, LiveConfig, LiveIndexer, Rebuild};
+    use std::time::{Duration, Instant};
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("u.db");
+    let mut writer = Store::open(&db, StoreConfig::default()).unwrap();
+    add(
+        &mut writer,
+        &[
+            torrent("alpha", &["a.bin"]),
+            torrent("bravo", &["b.bin"]),
+            torrent("charlie", &["c.bin"]),
+            torrent("delta", &["d.bin"]),
+        ],
+    );
+    let c = writer.connection();
+    // Bravo's file list in a codec this build doesn't know (one a newer
+    // build wrote before a downgrade).
+    c.execute(
+        "UPDATE torrent_files SET codec = 99 WHERE torrent_id = 2",
+        [],
+    )
+    .unwrap();
+    // Charlie's row names an encoding without the raw name it decodes.
+    c.execute(
+        "UPDATE torrents SET name_raw = NULL, name_enc = 3 WHERE id = 3",
+        [],
+    )
+    .unwrap();
+    let expect = |index: &SearchIndex| {
+        assert_eq!(names(index, "alpha"), vec!["alpha".to_string()]);
+        assert_eq!(names(index, "bravo"), vec!["bravo".to_string()]);
+        assert!(names(index, "charlie").is_empty());
+        assert_eq!(names(index, "delta"), vec!["delta".to_string()]);
+        // Bravo has no files to match (nor charlie); the others' do.
+        assert_eq!(
+            names(index, "file:(ext:bin)"),
+            vec!["alpha".to_string(), "delta".to_string()]
+        );
+    };
+
+    // A first build, then a replay of both bad rows.
+    let mut reader = Store::open_reader(&db, StoreConfig::default()).unwrap();
+    let index = SearchIndex::open(&dir.path().join("first")).unwrap();
+    let mut w = index.writer(15 << 20).unwrap();
+    // One at a time: a skipped id adds nothing, so step by the watermark.
+    while w.last_id() < 4 {
+        w.catch_up(&mut reader, 1).unwrap();
+    }
+    writer
+        .connection()
+        .execute("INSERT INTO reindex_log (torrent_id) VALUES (2), (3)", [])
+        .unwrap();
+    while w.catch_up(&mut reader, 10).unwrap() > 0 {}
+    w.commit().unwrap();
+    expect(&index);
+    drop(w);
+
+    // A rebuild reaches its snapshot and finishes.
+    let root = dir.path().join("rebuild");
+    let mut build = Rebuild::open(&root, IndexVersion::CURRENT, 15 << 20).unwrap();
+    while !build.reached(4, reader.reindex_head().unwrap()) {
+        build.step(&mut reader, 1).unwrap();
+    }
+    let built = SearchIndex::open(&build.finish().unwrap()).unwrap();
+    expect(&built);
+
+    // The live indexer follows past them with no error.
+    let live_index = SearchIndex::open(&index_dir(&dir.path().join("live"))).unwrap();
+    let live = LiveIndexer::spawn(
+        live_index.clone(),
+        Store::open_reader(&db, StoreConfig::default()).unwrap(),
+        LiveConfig {
+            heap_bytes: 15 << 20,
+            poll: Duration::from_millis(20),
+            commit_every: Duration::from_millis(50),
+            batch: 1,
+            ..LiveConfig::default()
+        },
+    )
+    .unwrap();
+    let stats = live.stats();
+    let start = Instant::now();
+    while live_index.watermark().unwrap() < 4 {
+        let errors = stats.errors.load(std::sync::atomic::Ordering::Relaxed);
+        assert!(
+            start.elapsed() < Duration::from_secs(60),
+            "the live indexer stalled at {} with {errors} errors: {:?}",
+            live_index.watermark().unwrap(),
+            stats.last_error.lock().unwrap()
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    live.stop().unwrap();
+    assert_eq!(stats.errors.load(std::sync::atomic::Ordering::Relaxed), 0);
+    expect(&live_index);
+}

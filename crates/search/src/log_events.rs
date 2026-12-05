@@ -77,6 +77,17 @@ lodestar_log::catalogue! {
         message: "Index rebuild: a step failed; trying again",
         fields: { error: Error },
     }
+    /// A rebuild didn't start, or stopped, because the index's volume
+    /// lacks the free space it needs (SEARCH-07). Its `.building` folder
+    /// was removed; the current index keeps serving, and the next start
+    /// checks again.
+    REBUILD_NO_SPACE {
+        id: "search.rebuild_no_space",
+        component: Search,
+        level: Error,
+        message: "Index rebuild: not enough free disk space; the current index keeps serving",
+        fields: { need_bytes: Label, free_bytes: Label },
+    }
     /// The rebuilt index was swapped in.
     SWAPPED {
         id: "search.swapped",
@@ -189,15 +200,20 @@ lodestar_log::catalogue! {
         message: "A torrent's enrichment is unreadable; indexed without it",
         fields: { torrent_id: Size },
     }
-    /// A torrent's stored file list was refused by the store's read, so
-    /// the index's load skips that torrent and the build carries on.
-    /// Named by its id only.
-    FILE_LIST_REFUSED {
-        id: "search.file_list_refused",
+    /// Part of a stored torrent can't be read by this build: a value in
+    /// that one row that doesn't decode (SEARCH-03). `part` says which:
+    /// `files` (its file list: indexed without its files), `row` (the
+    /// torrent row itself: not indexed), or `enrichment`,
+    /// `identifications` or `import` (indexed without that part). The
+    /// indexer moves past it instead of reading it again, so this is
+    /// logged once each time an index reaches the torrent: once live,
+    /// and once per rebuild. Named by its id only.
+    TORRENT_UNREADABLE {
+        id: "search.torrent_unreadable",
         component: Search,
         level: Warn,
-        message: "A torrent's file list was refused, so it was skipped",
-        fields: { torrent_id: Size },
+        message: "Part of a stored torrent is unreadable; it was indexed without it, or skipped",
+        fields: { torrent_id: Size, part: Label },
     }
     /// Saved searches and alerts stored with `verified:yes,no` (made with
     /// "Show unverified" before imports had their own value) now take
@@ -229,6 +245,7 @@ pub fn error(e: &crate::Error) -> LogError<'static> {
         E::Cancelled => LogError::kind("cancelled"),
         E::OutOfTime => LogError::kind("out_of_time"),
         E::LeaseExpired => LogError::kind("lease_expired"),
+        E::NoSpace { .. } => LogError::kind("no_space"),
     }
 }
 

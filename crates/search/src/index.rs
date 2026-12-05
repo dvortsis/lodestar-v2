@@ -64,6 +64,13 @@ pub enum Error {
     OutOfTime,
     /// The searcher lease a cursor names expired or never existed.
     LeaseExpired,
+    /// A rebuild stopped, or didn't start, because the index's volume
+    /// lacks the free space it needs (SEARCH-07): about `need` bytes,
+    /// with `free` free.
+    NoSpace {
+        need: u64,
+        free: u64,
+    },
 }
 
 impl std::fmt::Display for Error {
@@ -84,6 +91,14 @@ impl std::fmt::Display for Error {
             Error::Cancelled => write!(f, "the search was cancelled"),
             Error::OutOfTime => write!(f, "the search ran out of time"),
             Error::LeaseExpired => write!(f, "the searcher lease expired"),
+            Error::NoSpace { need, free } => write!(
+                f,
+                "not enough free disk space to rebuild the search index: it needs about {} free \
+                 and {} is free. Searching keeps working on the current index. Free some space on \
+                 the disk that holds the index, then restart Lodestar to try again",
+                crate::space::bytes_text(*need),
+                crate::space::bytes_text(*free)
+            ),
         }
     }
 }
@@ -1327,6 +1342,8 @@ impl SearchIndex {
             // begin with rewrites.
             last_purge: std::time::Instant::now(),
             purged: false,
+            #[cfg(test)]
+            fail_doc: None,
         })
     }
 
@@ -2203,34 +2220,76 @@ struct Loaded {
 }
 
 fn load(store: &mut Store, id: i64) -> Result<Option<Loaded>> {
-    // A file list the store refuses is skipped with one warning; the build
-    // carries on.
-    let files = match store.files(id) {
-        Err(lodestar_store::Error::FileListRefused) => {
-            lodestar_log::log_event!(crate::log_events::FILE_LIST_REFUSED, torrent_id = id as u64);
-            None
+    // A row this build can't read is passed by, never retried: the same
+    // read fails the same way every time, and retrying it would stall
+    // every torrent after it (SEARCH-03).
+    let row = match store.torrent(id) {
+        Err(e) if e.is_row_fault() => {
+            unreadable(id, "row");
+            return Ok(None);
+        }
+        row => row?,
+    };
+    let Some(row) = row else { return Ok(None) };
+    // A file list the store refuses only loses the torrent its files: the
+    // name stays searchable.
+    let tree = match store.files(id) {
+        Err(e) if e.is_row_fault() => {
+            unreadable(id, "files");
+            Some(lodestar_store::FileTree {
+                encoding: lodestar_metainfo::TextEncoding::UTF8,
+                files: Vec::new(),
+            })
         }
         files => files?,
     };
-    Ok(match (store.torrent(id)?, files) {
-        (Some(row), Some(tree)) => Some(Loaded { row, tree }),
-        _ => None,
-    })
+    Ok(tree.map(|tree| Loaded { row, tree }))
+}
+
+/// Logs that part of torrent `id` couldn't be read, so it was indexed
+/// without it, or (its row) not at all.
+fn unreadable(id: i64, part: &'static str) {
+    lodestar_log::log_event!(
+        crate::log_events::TORRENT_UNREADABLE,
+        torrent_id = id as u64,
+        part = part
+    );
+}
+
+/// `read`'s value, or `T::default()` when it failed on a row fault in the
+/// part named `part` of torrent `id`.
+fn or_unreadable<T: Default>(
+    read: lodestar_store::Result<T>,
+    id: i64,
+    part: &'static str,
+) -> Result<T> {
+    match read {
+        Err(e) if e.is_row_fault() => {
+            unreadable(id, part);
+            Ok(T::default())
+        }
+        r => Ok(r?),
+    }
 }
 
 /// The torrent's document, with its enrichment when it has a readable
 /// one. A record the codec rejects is left out: the writer's backfill
-/// derives it again and logs the torrent for reindexing.
+/// derives it again and logs the torrent for reindexing. Any other part
+/// that fails on a row fault is left out too, and logged.
 fn torrent_doc(store: &mut Store, t: &Loaded, sources: &mut SourceNames) -> Result<TorrentDoc> {
+    let id = t.row.id;
     let mut doc = TorrentDoc::new(&t.row, &t.tree);
-    doc.enriched = doc_enrichment(store, t.row.id)?;
-    doc.enriched
-        .identify(&store.served_identifications(t.row.id)?);
+    doc.enriched = doc_enrichment(store, id)?;
+    doc.enriched.identify(&or_unreadable(
+        store.served_identifications(id),
+        id,
+        "identifications",
+    )?);
     doc.provenance.sources = sources.of(store, t.row.sources)?;
     // An imported row's verification is its import record's (IMP-1), read
     // only for imports: the crawler's rows cost nothing extra.
     if t.row.flags & lodestar_store::flags::IMPORTED != 0 {
-        let record = store.import_quality(t.row.id)?.map(|q| q.verification);
+        let record = or_unreadable(store.import_quality(id), id, "import")?.map(|q| q.verification);
         doc.provenance.verified = crate::doc::stored_verified(t.row.flags, t.row.info_size, record);
     }
     Ok(doc)
@@ -2272,7 +2331,7 @@ impl SourceNames {
 
 /// The enrichment half of torrent `id`'s document.
 fn doc_enrichment(store: &mut Store, id: i64) -> Result<DocEnrichment> {
-    if let Some(e) = store.enrichment(id)? {
+    if let Some(e) = or_unreadable(store.enrichment(id), id, "enrichment")? {
         match Record::decode(&e.data) {
             Ok(record) => {
                 // An empty or unreadable `comp` only loses the shares.
@@ -2603,6 +2662,10 @@ pub struct Indexer {
     last_purge: std::time::Instant,
     /// A purge pass has run since the writer opened.
     purged: bool,
+    /// Tests only: the next replay of this torrent fails reading its
+    /// document, once, as a store read can (a busy database).
+    #[cfg(test)]
+    pub(crate) fail_doc: Option<i64>,
 }
 
 /// The first purge pass waits this long after the writer opens (or the
@@ -2666,34 +2729,55 @@ impl Indexer {
         for (seq, id) in store.reindex_after(after, limit)? {
             let t = load(store, id)?;
             let fields = &self.index.fields;
-            let torrents = &mut self.torrents;
             // Ids past a watermark get their current data when reached.
+            let torrents_due = seq > self.torrents.reindex_seq && id <= self.torrents.last_id;
+            let files_due = seq > self.files.reindex_seq && id <= self.files.last_id;
+            // Every read that can fail comes first, before an index moves
+            // its `reindex_seq` past the entry or queues the old
+            // document's delete: a step that fails partway leaves nothing
+            // half-applied that a retry on the same writer would skip
+            // (SEARCH-06).
+            let doc = match &t {
+                Some(t) if torrents_due => {
+                    #[cfg(test)]
+                    if self.fail_doc == Some(id) {
+                        self.fail_doc = None;
+                        return Err(Error::Corrupt("test: a store read failed"));
+                    }
+                    Some(torrent_doc(store, t, &mut self.sources)?)
+                }
+                _ => None,
+            };
+            let term = Term::from_field_u64(fields.id, id as u64);
+            let ff = &self.index.files.fields;
+            let file_term = Term::from_field_u64(ff.torrent, id as u64);
+            // No longer stored: its segments are queued for the purge
+            // pass, whatever their deleted share.
+            if t.is_none() {
+                if torrents_due {
+                    self.torrents
+                        .queue_removed(&self.index.reader, term.clone())?;
+                }
+                if files_due {
+                    self.files
+                        .queue_removed(&self.index.files.reader, file_term.clone())?;
+                }
+            }
+            let torrents = &mut self.torrents;
             if seq > torrents.reindex_seq {
                 torrents.reindex_seq = seq;
-                if id <= torrents.last_id {
-                    let term = Term::from_field_u64(fields.id, id as u64);
-                    // No longer stored: its segments are queued for the
-                    // purge pass, whatever their deleted share.
-                    if t.is_none() {
-                        torrents.queue_removed(&self.index.reader, term.clone())?;
-                    }
+                if torrents_due {
                     torrents.writer.delete_term(term);
-                    if let Some(t) = &t {
-                        let doc = torrent_doc(store, t, &mut self.sources)?;
+                    if let Some(doc) = doc {
                         torrents.writer.add_document(doc.to_document(fields))?;
                     }
                 }
             }
-            let ff = &self.index.files.fields;
             let files = &mut self.files;
             if seq > files.reindex_seq {
                 files.reindex_seq = seq;
-                if id <= files.last_id {
-                    let term = Term::from_field_u64(ff.torrent, id as u64);
-                    if t.is_none() {
-                        files.queue_removed(&self.index.files.reader, term.clone())?;
-                    }
-                    files.writer.delete_term(term);
+                if files_due {
+                    files.writer.delete_term(file_term);
                     if let Some(t) = &t {
                         for d in files::file_docs(id as u64, &t.tree) {
                             files.writer.add_document(d.to_document(ff))?;

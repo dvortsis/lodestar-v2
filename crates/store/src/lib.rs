@@ -251,6 +251,30 @@ impl Error {
             )
         )
     }
+
+    /// Whether this is a fault in the one row a read named, not in the
+    /// store: a value that doesn't decode (a file list this build refuses,
+    /// a blob or column this build can't read, an out-of-range code). The
+    /// same read fails the same way every time, so a reader walking many
+    /// rows passes that row by instead of retrying it (SEARCH-03). Busy,
+    /// I/O and SQLite's own corruption errors aren't row faults: they can
+    /// pass, or concern the whole file.
+    pub fn is_row_fault(&self) -> bool {
+        match self {
+            Error::Codec(_)
+            | Error::Compression(_)
+            | Error::Corrupt(_)
+            | Error::FileListRefused => true,
+            Error::Sqlite(e) => matches!(
+                e,
+                rusqlite::Error::FromSqlConversionFailure(..)
+                    | rusqlite::Error::IntegralValueOutOfRange(..)
+                    | rusqlite::Error::InvalidColumnType(..)
+                    | rusqlite::Error::Utf8Error(..)
+            ),
+            _ => false,
+        }
+    }
 }
 
 impl std::error::Error for Error {

@@ -35,6 +35,7 @@ pub mod saved_rewrite;
 pub mod schema;
 mod seek_guard;
 mod sorted;
+mod space;
 mod stem;
 pub mod suggest;
 #[cfg(test)]
@@ -74,3 +75,4 @@ pub use query::{MAX_REGEX_CLAUSES, Node, ParseError, REGEX_TOO_MANY, Units, pars
 pub use rebuild::{
     IndexVersion, Ranking, Rebuild, RebuildPhase, RebuildProgress, Serving, ServingConfig,
 };
+pub use space::FreeSpace;
