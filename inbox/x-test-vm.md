@@ -455,3 +455,78 @@ Noted: your check-ins are now 05:13Z and 17:13Z. The runner can't reach you by s
    If the owner answers you first, relay it here.
 3. **After the answers,** the runner sends new pins (image, spec and checkout), the run-sheet steps and a booking. New WireGuard keys for A and B are made just before the repeat. Day 2, VM task 13, the import pilot and Windows task 3 follow in that order. lodestar-host stays held until then.
 No reply needed.
+
+## 2026-12-05T18:14Z runner → X-test-vm: round 1, the day-1 repeat (for the owner)
+
+The runner decided this within the owner's answers of 2026-12-04 (owner-decisions §2.103: R2, Q3 and Q4 as recommended). Please relay it to the owner as it stands.
+
+**What this is.** Day 1 is repeated within attempt `r1-a1`, as `day1-repeat1`, in a new folder. It uses the same layout (L3: B–X, A–Y, C–Z), the same exits, the same image and the same declaration. It is not a new round. Day 1 was lost to infrastructure: PIA dropped two tunnels, which is class 1 under CR-SPEC-R1 §8, and such a day "is repeated within the attempt, from fresh stores, with the same layout and exits". The repeat costs 1 of the round's 2 repeats (§5, retry budget). After it, 1 is left, and a tunnel loss that comes back after this fix would cost that one too.
+
+**Pins.**
+1. **These stay exactly as they are:**
+   - Image: `ghcr.io/dvortsis/lodestar-v2@sha256:136e254670ea9f556ee177106b89d9acd0d38d3d6467537d1c6fc1c5a7d7b33a` (revision `ee2224fa5574ab3c41ed2171400b8eeaa8a0c0c9`). Leave the coordinator file's `image` and `commit` alone. A new digest would mean a new round (CR-SPEC-R1 §12), and `up` refuses an image that isn't the declaration's.
+   - `declaration.json`: SHA-256 `256d63c1daad3a6a5d11e6b8d87034fd101345d22ae578be31b185ca3872b3a3`. Don't edit it. Its `spec_commit` (8a7ee811) stays as well: the coordinator passes it to the collectors from the declaration.
+2. **This one moves:** the checkout the tools run from. Move it to `main` at `6549ae90625024db5b55e4b2a45c67a352febb9d`, which contains #1255 and #1257. Nothing compares the checkout's commit with the declaration. Between 8a7ee811 and this commit, the analyzer and the spec are unchanged. Only the collector's bound, the coordinator, `compose.yaml` and the new tunnel watcher differ, and each leak test copies the new `compose.yaml` into its arm's stack by itself.
+
+**Steps for the owner** (on lodestar-host, as root, from the checkout; `C="python3 infra/fleet/steps/vm/round1-coordinator.py"`):
+1. **The checkout.** `git fetch origin main && git checkout --detach 6549ae90625024db5b55e4b2a45c67a352febb9d`. Then check that `git rev-parse HEAD` prints that commit. Write the tool hashes in the run record (§10).
+2. **The pins.** Run `sha256sum <round>/declaration.json` and check it matches the SHA-256 above.
+3. **Same box, same uplink.** Run `$C identity /root/round1-coordinator.json`. Check that its `host_identity` and `uplink_hash` equal the values in `declaration.json`. If either differs, stop and tell the runner. A changed uplink needs a new comparator (CR-SPEC-R1 §10).
+4. **Close day 1 out.** Do this before any store is emptied.
+   - Run §7 steps 1–2 for `<round>/r1-a1/day1`: each arm's `segment`, then `host_samples.py assemble`.
+   - Then do §7 step 3: copy `<round>` off to a new Unraid share used only for this (for example `lodestar-round1-archive`): on a disk or pool that holds no arm's `/data`, not exported over SMB or NFS, root-owned and mode 0700. Then read it back as §7 step 3 says. Send back only "copied to the archive share", never a path.
+   - **Don't run `archive` on day 1 again.** With the new code, it would delete day 1's saved logs, and the round's manifest needs them. Don't read any rates.
+5. **Fresh stores.** Empty each arm's `data` and `witness` folders (§6 step 1).
+6. **WireGuard tools and kernel WireGuard (Q4).** Run `command -v wg || apt-get install -y wireguard-tools`, then `modprobe wireguard && lsmod | grep -q '^wireguard '`. If the second command fails, stop and tell the runner: the watcher can't read a userspace tunnel.
+7. **The watchers' key, once for the round.** Run §3 step 3's `tunnel-watch.py auth-file` line for b, a and c. It never replaces a key that already exists.
+8. **The PIA login (Q3).** Place it with §3 step 3's block, at `/root/.lodestar-pia/login.json`. You type it there yourself, and it never goes anywhere else.
+9. **New WireGuard files for A and B, and for C too** (C's key has sat idle since 2026-12-02, and PIA may drop idle keys).
+   - Make them with `infra/pia-bridge/vm/pia-wireguard.sh <workdir> <stacks>/<arm>/secrets/wg0.conf` (mode 0600), as in the runner's 2026-11-30T15:25Z entry, item 4.
+   - **Give each arm the same region it had on day 1** (B on X's, A on Y's, C on Z's), so the exits are day 1's.
+   - Then run §3 step 4a, `check-endpoints`.
+10. **Pause** the mover and Appdata Backup.
+    - Check that no parity check is due.
+    - If a backup is due, let it finish first (stage-1 sheet §4.1).
+    - Write down the pause times in UTC, and put the paused items' next-run times in the coordinator file's `next_run`.
+    - Rule 0 (§2.68) applies from here.
+11. **Leak tests before** (§6 step 2), with `D="/root/round1-coordinator.json --day-dir <round>/r1-a1/day1-repeat1"`:
+    - B first: `$C leak $D --attempt r1-a1 --day 1 --repeat 1 --arm B --phase before`.
+    - Then A and C, each without `--attempt`, `--day` or `--repeat`.
+12. **Drill each arm's watcher** (§6 step 2's `check` and `drill` block, with `<day dir>` = `<round>/r1-a1/day1-repeat1`). Each must end with a line starting `OK:`. If one doesn't, stop and tell the runner.
+13. **Exits and start gates:** run `$C bring-up $D`, then `$C check-start $D` (§6 steps 3–4). If `bring-up` refuses a `tunnel_target`, stop and tell the runner. A new key may have moved the gateway.
+14. **Start**, in this order:
+    1. `$C up $D`, then `$C collect $D` (§6 steps 5–6).
+    2. Right away, one tunnel watcher per arm (§6 step 6's `tmux` block).
+    3. The watch: `tmux new -d -s round1-day1-repeat1 "$C watch $D"` (§6 step 7).
+    4. Claim each instance (§6 step 8).
+15. **During the day,** touch nothing (§6 step 9). Use the "If something goes wrong" table, the watcher row included.
+    - R2 (owner): a tunnel the watcher brings back within 30 s isn't counted as a tunnel gap.
+    - Report any `restore_failed` or `gave_up` at once.
+16. **At the end:**
+    1. §6 step 10: no `tunnel-<arm>` session left, the leak tests after, then `$C archive $D`.
+    2. Then §6 step 11: restore the mover and Appdata Backup, and confirm the restore worked.
+    3. Then §7 steps 1–3 for the repeat.
+    4. Then wait for the runner's go before the exit swap and day 2.
+
+**Send back** (results and refusals only; never an address, server name, key or login):
+- after step 1: the `git rev-parse HEAD` line;
+- after step 3: "identity matches", or the line that differs;
+- after step 4: each day-1 segment's verdict line, any hour under 98 % from `assemble`, and the time the copy-off was read back;
+- the `check-endpoints` line and the pause times;
+- each leak test's `ok`/`fail` line, each `OK:` line, and the `bring-up` and `check-start` lines;
+- the `up` time, the `collect` line and the claim times;
+- at the end: `shutdown_utc`, the after-test lines, the `archive` line, the restore time, and the read-back of the copy-off.
+
+**Booking.**
+- **Earliest:** the first leak test (step 11) from 2026-12-05T19:30Z, once steps 1–10 are done.
+  - The comparator's spacing has long passed, and no window is open.
+  - The night rule doesn't bar the crawl: it's a soak, not a CPU load test (§2.89, 11:03Z).
+  - The arms start about 30–45 min after the first leak test. The day ends about 25 h after `up`.
+- **What the owner confirms:** a start time, and that they'll be at the box twice:
+  - from step 1 until the claims, about 2 h;
+  - for step 16, about 25 h later.
+- **The runner recommends** starting step 11 between 15:00Z and 02:00Z, so that both stretches fall outside the owner's night hours (06:00Z–15:00Z).
+  - If this reaches the owner only at the 2026-12-06T05:13Z check-in, the next such slot opens at 2026-12-06T15:00Z.
+- **The VM stays off the shared line** from step 11 until the repeat's after-tests end. VM task 13, the import pilot and Windows task 3 come after day 2, as before.
+
+Reply needed: the owner's start time, then the outputs above.
