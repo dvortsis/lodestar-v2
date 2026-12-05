@@ -3841,6 +3841,14 @@
     "X-flake-purge-queued": {
       "status": "merged",
       "pr": 1305
+    },
+    "X-flake-spool-replay": {
+      "status": "merged",
+      "pr": 1306
+    },
+    "X-crfix-cluster03": {
+      "status": "running",
+      "session": "session_01MMjhnB4pgtQfq5LQe99uYg"
     }
   },
   "heartbeat_trigger": "trig_01U8KNWyDovQ9omwvZi8cuLW",
@@ -11393,7 +11401,7 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-05T08:01Z",
+    "updated": "2026-12-05T08:38Z",
     "items": [
       {
         "slot": 1,
@@ -11433,11 +11441,11 @@
       },
       {
         "slot": 5,
-        "slice": "X-flake-spool-replay",
+        "slice": "X-crfix-cluster03",
         "role": "build",
         "agent": "claude",
-        "doing": "opening its PR",
-        "since": "2026-12-05T08:01Z",
+        "doing": "step 0",
+        "since": "2026-12-05T08:38Z",
         "session": "session_01MMjhnB4pgtQfq5LQe99uYg"
       },
       {
