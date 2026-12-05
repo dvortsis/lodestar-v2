@@ -280,15 +280,17 @@ def check_gh(args, whole):
     method = (method or ("POST" if fields or input_src is not None else "GET")).upper()
     path = re.sub(r"^[a-z]+://[^/]+", "", endpoint.split("?", 1)[0].lower()).strip("/")
     if re.search(r"(^|/)graphql$", path):
-        if (input_src is not None and input_src != "-") or any(re.match(r"[^=]*=@", f) for f in fields):
-            return "this session may not send a GraphQL request from a file; pass the query with -f."
-        text = (" ".join(fields) + (" " + whole if input_src == "-" else "")).lower()
-        # A request the hook can't read in full is refused: a mutation from
-        # stdin, a substitution, or a variable in a mutation or in place of
-        # the whole query. A written-out query with GraphQL variables is not.
+        # A body from a file or stdin can't be read here; `-f query=` covers
+        # every ordinary use.
+        if input_src is not None or any(re.match(r"[^=]*=@", f) for f in fields):
+            return "this session may not send a GraphQL request from a file or stdin; pass the query with -f."
+        text = " ".join(fields).lower()
+        # A request the hook can't read in full is refused: a substitution, or
+        # a variable in a mutation or in place of the whole query. A
+        # written-out query with GraphQL variables is not.
         unread = any("$(" in f or "`" in f or ("$" in f and ("mutation" in f.lower() or "{" not in f))
                      for f in fields if re.match(r"query=", f))
-        if unread or ("mutation" in text and input_src == "-"):
+        if unread:
             return "this session may not send a GraphQL request it can't read in full; pass it with -f, written out."
         if "mutation" in text and GQL_BAD.search(text):
             if GQL_MERGE.search(text):
@@ -378,6 +380,7 @@ if [ "$tool" = Bash ]; then
       # commands it exists to read, so reading and committing still work.
       if printf '%s\n' "$cmd" | grep -Eq -e '(^|[^[:alnum:]_.-])git([^;&|]*[[:space:]])?push([[:space:]]|$)' \
            -e '(^|[^[:alnum:]_.-])gh[[:space:]].*(release|workflow[[:space:]]+run|graphql)' \
+           -e '(^|[^[:alnum:]_.-])gh[[:space:]].*(secret|variable)[[:space:]].*(-e|--env)' \
            -e '(^|[^[:alnum:]_.-])gh[[:space:]].*api.*((-X|--method)[[:space:]=]*["'"'"']?(POST|PUT|PATCH|DELETE)|[[:space:]](-[fF]|--field|--raw-field|--input))'; then
         refuse_tag "the guard couldn't read this command."
       fi ;;

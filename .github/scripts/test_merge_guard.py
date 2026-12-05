@@ -156,6 +156,9 @@ TAG_OR_RELEASE = [
     # Version tags and release lines that need a dot, as the rulesets do.
     "git push origin v1.2",
     "git push origin release/v1.0-hotfix",
+    # A GraphQL body from a file through stdin.
+    "gh api graphql --input - < q.json",
+    "cat q.json | gh api graphql --input -",
 ]
 
 # Let through for every session.
@@ -313,6 +316,7 @@ class MergeGuard(unittest.TestCase):
                                   text=True, env=env, timeout=30)
         for cmd in ["git push -u origin slice/x", "git -C /r push origin v1.0.0", "gh release create v1",
                     "gh workflow run ci.yml", "gh api graphql -f query='{ viewer { login } }'",
+                    "gh secret set X --env prod",
                     "gh api -X POST repos/o/r/issues/1/comments -f body=x", "gh api --method=PUT repos/o/r/x"]:
             with self.subTest(cmd=cmd):
                 got = run(cmd)
