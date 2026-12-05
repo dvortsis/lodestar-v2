@@ -11428,7 +11428,7 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-05T12:38Z",
+    "updated": "2026-12-05T12:58Z",
     "items": [
       {
         "slot": 1,
@@ -11445,7 +11445,7 @@
         "slice": "X-logscrub-fix-5",
         "role": "build",
         "agent": "claude",
-        "doing": "#1311 FIX round",
+        "doing": "#1311 in review",
         "session": "session_01MMjhnAbPveBQR5UQjpr5m5",
         "since": "2026-12-05T06:56Z"
       },
@@ -11463,7 +11463,7 @@
         "slice": "X-torrent-cache-reserve",
         "role": "build",
         "agent": "claude",
-        "doing": "#1315 FIX round",
+        "doing": "#1315 CI, #1317 in review; next X-filter-budget-flood-commit step 0",
         "since": "2026-12-05T10:39Z",
         "session": "session_01MMjhnCoxXpUzgMYt83PFGb",
         "msg_session": "session_01MMjhnAvjX4NgKXoaHvDzyu"
