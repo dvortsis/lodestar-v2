@@ -3013,6 +3013,21 @@ impl Indexer {
         self.commit()
     }
 
+    /// STORE-03: starts a walk, on both indexes, that re-reads every
+    /// torrent up to the watermark from the store, and commits it. After
+    /// a power loss rolled back `reindex_log` entries this index applied,
+    /// some documents hold changes the store no longer has; the walk
+    /// replaces each with the store's and drops those whose torrent is
+    /// gone. It runs in bounded batches with the live indexer's other
+    /// work and resumes after a restart.
+    pub(crate) fn resync(&mut self) -> Result<()> {
+        for side in [&mut self.torrents, &mut self.files] {
+            side.population.resync(side.last_id);
+        }
+        self.pending = self.pending.max(1);
+        self.commit()
+    }
+
     /// Commits what's pending with the watermarks and makes it
     /// searchable. The file index commits first, so a `file:(…)` clause
     /// rarely names a torrent the torrent index doesn't have yet; if it

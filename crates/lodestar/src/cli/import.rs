@@ -342,6 +342,18 @@ fn open_exclusive(config: &Config) -> Outcome<Store> {
             db.display()
         )));
     }
+    // STORE-03: a store a crash left behind its search index is repaired
+    // before the import issues ids or logs reindex entries. A running
+    // server holds the index, and this leaves it alone.
+    let index_path = config.index_path();
+    let index_root = index_path.parent().unwrap_or(&index_path);
+    let search = lodestar_search::ServingConfig {
+        store: config.store_config(),
+        ..lodestar_search::ServingConfig::default()
+    };
+    lodestar_search::repair_store_behind_index(index_root, &db, &search).map_err(|e| {
+        Failure::Failed(format!("checking the search index against the store: {e}"))
+    })?;
     let in_use = || {
         Failure::Refused(format!(
             "the store {} is open in another process. Imports run while Lodestar is stopped: \

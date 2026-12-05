@@ -177,6 +177,13 @@ pub struct FieldAvailability {
     pub availability: Availability,
 }
 
+/// Not a field: a walk that re-reads every torrent from the store,
+/// recorded like a field's backfill so it commits and resumes the same
+/// way (STORE-03, after a power loss rolled back `reindex_log`). It's
+/// dropped once complete, never reported as a field, and an older build
+/// that doesn't know it drops it.
+pub(crate) const RESYNC: &str = "store_resync";
+
 /// A backfill walk: torrents with ids in `(cursor, high]` may predate
 /// the field's generation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -237,7 +244,28 @@ impl PopState {
             });
             next.insert(f.to_owned(), r);
         }
+        if let Some(r) = self.0.get(RESYNC).filter(|r| r.walk.is_some()) {
+            next.insert(RESYNC.to_owned(), *r);
+        }
         self.0 = next;
+    }
+
+    /// Starts a walk that re-reads every torrent up to `last_id` from the
+    /// store ([`RESYNC`]), restarting one already under way.
+    pub fn resync(&mut self, last_id: i64) {
+        if last_id > 0 {
+            let walk = Some(Walk {
+                cursor: 0,
+                high: last_id,
+            });
+            self.0.insert(
+                RESYNC.to_owned(),
+                Recorded {
+                    generation: 1,
+                    walk,
+                },
+            );
+        }
     }
 
     /// The walk still to do, as `(from, high)`: the lowest cursor and the
@@ -264,6 +292,7 @@ impl PopState {
                 }
             }
         }
+        self.0.retain(|f, r| f != RESYNC || r.walk.is_some());
     }
 
     /// What this state says of `field`; `None` when it isn't tracked
@@ -280,7 +309,7 @@ impl PopState {
     }
 
     pub fn fields(&self) -> impl Iterator<Item = &str> {
-        self.0.keys().map(String::as_str)
+        self.0.keys().map(String::as_str).filter(|f| *f != RESYNC)
     }
 
     pub fn get(&self, field: &str) -> Option<Recorded> {

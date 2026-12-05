@@ -1345,10 +1345,19 @@ fn repair_store_behind(
         return Ok(());
     }
     let mut store = Store::open(store_path, config.store.clone())?;
+    // `reindex_log` entries the index applied are gone: so may be the
+    // changes they recorded, so every document is read again.
+    let resync = high.1 > issued.reindex_seq;
     for (index, writable) in indexes {
-        if *writable && index.high_water()?.0 > issued.stored {
+        let ahead = index.high_water()?.0 > issued.stored;
+        if *writable && (ahead || resync) {
             let mut w = index.writer(config.live.heap_bytes)?;
-            w.drop_above(issued.stored)?;
+            if ahead {
+                w.drop_above(issued.stored)?;
+            }
+            if resync {
+                w.resync()?;
+            }
             w.finish()?;
         }
     }
@@ -1363,15 +1372,18 @@ fn repair_store_behind(
     Ok(())
 }
 
-/// STORE-03, run by the server before anything at start writes to the
-/// store: the indexes under `root` (the one [`Serving::open_or_rebuild`]
+/// STORE-03, run before anything writes to the store: by the server at
+/// start, and by each command that issues torrent ids or logs
+/// `reindex_log` entries: the indexes under `root` (the one [`Serving::open_or_rebuild`]
 /// would serve, and a `.building` one it would resume) are compared with
 /// the store at `store_path`, and the store is repaired if one is ahead
 /// (see `repair_store_behind`). Start-up writes `reindex_log` entries of
 /// its own (a blocklist's deletions) before the index opens: run after
 /// them, the repair would raise the sequence past those entries and the
-/// index would never apply them. Holds the root's lock while it runs;
-/// `open_or_rebuild` checks again.
+/// index would never apply them. A command run after a crash, before the
+/// server's next start, would issue the lost ids again and hide the
+/// fault from that start. Holds the root's lock while it runs, and does
+/// nothing if a running server holds it; `open_or_rebuild` checks again.
 pub fn repair_store_behind_index(
     root: &Path,
     store_path: &Path,
@@ -1380,7 +1392,12 @@ pub fn repair_store_behind_index(
     if !root.exists() {
         return Ok(());
     }
-    let _lock = lock_root(root)?;
+    // A running server holds it: its own start checked, so a command run
+    // beside it leaves the index alone and goes on.
+    let _lock = match lock_root(root) {
+        Err(Error::Locked(_)) => return Ok(()),
+        lock => lock?,
+    };
     let want = config.version;
     let final_dir = root.join(want.dir_name());
     let building = root.join(format!("{}{BUILDING}", want.dir_name()));

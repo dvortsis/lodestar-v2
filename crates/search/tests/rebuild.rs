@@ -1229,3 +1229,48 @@ fn a_store_behind_a_build_in_progress_is_repaired_before_it_resumes() {
     assert_eq!(total(&serving.index(), "common movie"), 15);
     serving.shutdown().unwrap();
 }
+
+/// STORE-03 with `reindex_log` rolled back: a restored backup (or a power
+/// loss) takes the store back past a deletion the index already applied.
+/// The torrent is stored again but missing from the index, below every
+/// watermark. The start's repair walks every torrent again from the
+/// store, so it's found again.
+#[test]
+fn a_rolled_back_reindex_log_has_every_torrent_read_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("index");
+    let db = dir.path().join("s.db");
+    let mut writer = store(dir.path(), 10);
+    build_complete(&root, NEW, &mut writer);
+    // The backup, taken now.
+    writer
+        .connection()
+        .execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")
+        .unwrap();
+    let backup = dir.path().join("backup.db");
+    std::fs::copy(&db, &backup).unwrap();
+    // Torrent 7 is deleted, and the index applies it.
+    writer
+        .connection()
+        .execute_batch(
+            "DELETE FROM torrents WHERE id = 7;
+             INSERT INTO reindex_log (torrent_id) VALUES (7);",
+        )
+        .unwrap();
+    build_complete(&root, NEW, &mut writer);
+    // The backup comes back.
+    drop(writer);
+    for f in ["s.db-wal", "s.db-shm"] {
+        let _ = std::fs::remove_file(dir.path().join(f));
+    }
+    std::fs::copy(&backup, &db).unwrap();
+    let writer = Store::open(&db, StoreConfig::default()).unwrap();
+    assert_eq!(writer.issued().unwrap().reindex_seq, 0);
+
+    let serving = Serving::open_or_rebuild(&root, &db, config(NEW)).unwrap();
+    assert_eq!(writer.issued().unwrap().reindex_seq, 1);
+    wait("torrent 7 is searchable again", || {
+        total(&serving.index(), "common movie") == 10
+    });
+    serving.shutdown().unwrap();
+}
