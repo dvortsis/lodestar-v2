@@ -587,7 +587,7 @@ fn version_text(v: &str) -> Result<String, ClientError> {
 }
 
 /// The reason for any `result` but `success`: Transmission's own text is
-/// never kept, since an answer can echo the request.
+/// never kept.
 const TRANSMISSION_REFUSED: &str = "Transmission refused the request";
 
 /// Lists torrents (`torrent-get`) over a [`Wire`], with the session-id

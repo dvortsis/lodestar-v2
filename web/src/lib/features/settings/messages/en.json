@@ -291,6 +291,7 @@
 	"settings_screen_client_plain_http": "Allow sending the password over plain http",
 	"settings_screen_client_plain_http_help": "Anyone on the network path between Lodestar and this client can read the password. Leave this off unless the client can't use https. A client on your own network doesn't need it.",
 	"settings_screen_client_plain_http_legacy": "This client was saved before Lodestar asked about plain http. If it's on a public address, its password travels unencrypted. Switch it to https, or choose below.",
+	"settings_screen_client_plain_http_refuse": "Keep refusing plain http",
 	"settings_screen_client_password": "Password",
 	"settings_screen_client_password_new": "New password",
 	"settings_screen_client_password_help": "Saved on its own, sealed, and never shown again.",

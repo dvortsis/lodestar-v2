@@ -336,7 +336,7 @@ impl QBittorrent {
         match status {
             200 => short_text(&body).map(Some),
             404 => Ok(None),
-            _ => Err(rejected(status, &body)),
+            _ => Err(rejected(status)),
         }
     }
 
@@ -368,7 +368,7 @@ impl QBittorrent {
             .await?;
         match status {
             200 => add_answer(&body),
-            _ => Err(rejected(status, &body)),
+            _ => Err(rejected(status)),
         }
     }
 
@@ -402,7 +402,7 @@ impl QBittorrent {
                 }
                 // Not registered yet: the add is processed asynchronously.
                 404 => {}
-                _ => return Err(rejected(status, &body)),
+                _ => return Err(rejected(status)),
             }
             if Instant::now() + self.poll_interval > deadline {
                 lodestar_log::log_event!(
@@ -423,7 +423,7 @@ impl QBittorrent {
                 ("id", batch.join("|")),
                 ("priority", "0".to_owned()),
             ];
-            let (status, body) = self
+            let (status, _) = self
                 .api(
                     Method::POST,
                     "torrents/filePrio",
@@ -433,7 +433,7 @@ impl QBittorrent {
                 )
                 .await?;
             if status != 200 {
-                return Err(rejected(status, &body));
+                return Err(rejected(status));
             }
         }
         if start {
@@ -445,13 +445,13 @@ impl QBittorrent {
     async fn start(&self, id: &str) -> Result<(), ClientError> {
         for endpoint in ["torrents/start", "torrents/resume"] {
             let form = vec![("hashes", id.to_owned())];
-            let (status, body) = self
+            let (status, _) = self
                 .api(Method::POST, endpoint, &[], Body::Form(form), MAX_RESPONSE)
                 .await?;
             match status {
                 200 => return Ok(()),
                 404 => continue,
-                _ => return Err(rejected(status, &body)),
+                _ => return Err(rejected(status)),
             }
         }
         Err(ClientError::Protocol(
@@ -549,7 +549,7 @@ impl DownloadClient for QBittorrent {
                 )
                 .await?;
             if status != 200 {
-                return Err(rejected(status, &body));
+                return Err(rejected(status));
             }
             let map: BTreeMap<String, CategoryEntry> = serde_json::from_slice(&body)
                 .map_err(|_| ClientError::Protocol("the category list"))?;
@@ -658,7 +658,7 @@ fn add_answer(body: &[u8]) -> Result<(), ClientError> {
     }
 }
 
-fn rejected(status: u16, _body: &[u8]) -> ClientError {
+fn rejected(status: u16) -> ClientError {
     ClientError::Rejected(format!("HTTP {status}"))
 }
 
@@ -835,7 +835,7 @@ impl Lister for QbitLister {
                 let req = self.request(WireMethod::Get, &endpoint, MAX_LIST_BYTES);
                 let res = self.api(req).await?;
                 if res.status != 200 {
-                    return Err(rejected(res.status, &res.body));
+                    return Err(rejected(res.status));
                 }
                 let got = parse_list(&res.body)?;
                 let entries = got.torrents.len() + got.malformed + got.over_cap;
@@ -878,7 +878,7 @@ impl Lister for QbitLister {
                         .into(),
                 )),
                 // 409: the client doesn't have the metadata yet.
-                _ => Err(rejected(res.status, &res.body)),
+                _ => Err(rejected(res.status)),
             }
         })
     }

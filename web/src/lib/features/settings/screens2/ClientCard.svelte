@@ -12,7 +12,7 @@
 	import IconSet from '~icons/ph/check-circle-bold';
 	import IconUnset from '~icons/ph/circle-dashed-bold';
 	import IconWarning from '~icons/ph/warning-bold';
-	import { KINDS, isPlainHttp, type Client } from './clients';
+	import { KINDS, isLocalAddress, isPlainHttp, type Client } from './clients';
 	import TestButton from './TestButton.svelte';
 
 	interface Props {
@@ -50,8 +50,11 @@
 	const name = $derived(client.name || m.settings_screen_client_unnamed({ number: index + 1 }));
 	// The choice matters only where a password could go unencrypted.
 	const plainHttp = $derived(isPlainHttp(client.url));
-	// Saved before Lodestar asked: it still sends over http, so say so until the user chooses.
-	const unchosen = $derived(plainHttp && client.allow_plain_http === undefined);
+	// Saved before Lodestar asked: it still sends over http, so say so until the user chooses. An
+	// address written as one on the local network needs no choice.
+	const unchosen = $derived(
+		plainHttp && client.allow_plain_http === undefined && !isLocalAddress(client.url)
+	);
 	let password = $state('');
 	let busy = $state(false);
 	let problem = $state('');
@@ -201,17 +204,21 @@
 	{#if plainHttp}
 		<div class="flex flex-col gap-2" data-testid="client-plain-http">
 			{#if unchosen}
-				<p
-					class="inline-flex items-start gap-1 text-body text-warning"
-					data-testid="client-plain-http-warning"
-				>
-					<IconWarning class="size-(--icon-size-row) shrink-0" aria-hidden="true" />
-					<span>{m.settings_screen_client_plain_http_legacy()}</span>
-				</p>
+				<div class="flex flex-col items-start gap-2" data-testid="client-plain-http-warning">
+					<p id="plain-http-warning-{client.id}" class="inline-flex items-start gap-1 text-body">
+						<IconWarning class="size-(--icon-size-row) shrink-0 text-warning" aria-hidden="true" />
+						<span>{m.settings_screen_client_plain_http_legacy()}</span>
+					</p>
+					<Button dense disabled={locked} onclick={() => onchange({ allow_plain_http: false })}
+						>{m.settings_screen_client_plain_http_refuse()}</Button
+					>
+				</div>
 			{/if}
 			<Checkbox
 				label={m.settings_screen_client_plain_http()}
-				aria-describedby="plain-http-help-{client.id}"
+				aria-describedby={unchosen
+					? `plain-http-warning-${client.id} plain-http-help-${client.id}`
+					: `plain-http-help-${client.id}`}
 				checked={client.allow_plain_http === true}
 				disabled={locked}
 				onchange={(e) => onchange({ allow_plain_http: e.currentTarget.checked })}

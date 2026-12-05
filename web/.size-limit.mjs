@@ -2186,9 +2186,9 @@ export default [
 	// X-vpn-bind-ui (runner §2.26): 55.488 → 55.55 KB, measured 55,542 B: the shared SettingField's set note.
 	// X-crfix-companions part 2 (runner §2.26): 55.55 → 57.25 KB, measured 57.07 kB (+1.56 kB): the
 	// qBittorrent step's downloads folder (CMP-02), its sentences and the field it imports.
-	// X-sec-S7-01-04 (runner §2.26): 57.25 -> 58.25 KB, measured 58.25: the download client's card
+	// X-sec-S7-01-04 (runner §2.26): 57.25 -> 58.49 KB, measured 58.49: the download client's card
 	// gains the plain-http choice and its messages, and the cards load with the wizard's steps.
-	entry('Wizard steps (on demand)', wizardLazy, '58.25 KB'),
+	entry('Wizard steps (on demand)', wizardLazy, '58.49 KB'),
 	// S-blocklists: the wizard's blocklist step, measured separately so the limit above stays.
 	entry('Blocklist wizard step (on demand)', blocklistStepLazy, '8.3 KB')
 	// Placeholders for later slices. Fill `path` from the manifest when the chunk exists:

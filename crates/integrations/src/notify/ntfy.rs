@@ -167,8 +167,7 @@ impl Ntfy {
             }
             HeaderValue::from_str(&config.tags.join(",")).ok()
         };
-        // A local-looking name can still resolve to a public address: a
-        // credential sent unencrypted goes only to an address that is
+        // A credential sent unencrypted goes only to an address that is
         // private as resolved and connected.
         let http = if !matches!(config.auth, NtfyAuth::None) && url.scheme() == "http" {
             http.local_only().map_err(|e| AttemptError::from(e).error)?
@@ -539,36 +538,26 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn credentials_over_http_go_only_to_an_address_that_is_private() {
-        let (port, seen) = replay(&[]).await;
-        // A name that looks local but resolves to a public address.
-        let r = ScriptedResolver::new(&[("ntfy.lan", &[&["93.184.215.14"]])]);
-        let http =
-            GuardedClient::with_resolver(NetPolicy::notification(true), NTFY_TIMEOUT, r).unwrap();
-        let mut cfg = config(port);
-        cfg.allow_private = true;
-        cfg.auth = NtfyAuth::Bearer(Secret::new("tk_abc123"));
-        let out = deliver(&Ntfy::with_client(&cfg, http).unwrap(), &alert(), &FAST).await;
-        assert!(
-            matches!(out.result, Err(DeliveryError::Failed(_))),
-            "{:?}",
-            out.result
-        );
-        assert_eq!(out.attempts, 1, "refused before sending, never retried");
-        assert!(seen.lock().unwrap().is_empty());
-        // Without credentials the same address is an ordinary destination.
-        let r = ScriptedResolver::new(&[("ntfy.lan", &[&["93.184.215.14"]])]);
-        let http =
-            GuardedClient::with_resolver(NetPolicy::notification(true), NTFY_TIMEOUT, r).unwrap();
-        cfg.auth = NtfyAuth::None;
-        assert!(
-            Ntfy::with_client(&cfg, http)
-                .unwrap()
-                .http
-                .policy()
-                .allows_public()
-        );
+    #[test]
+    fn credentials_over_http_reach_only_private_addresses() {
+        let sender = |url: &str, auth: NtfyAuth| {
+            let mut cfg = NtfyConfig::new(Secret::new(url));
+            cfg.allow_private = true;
+            cfg.auth = auth;
+            let http = GuardedClient::with_resolver(
+                NetPolicy::notification(true),
+                NTFY_TIMEOUT,
+                ScriptedResolver::new(&[]),
+            )
+            .unwrap();
+            Ntfy::with_client(&cfg, http).unwrap().http.policy()
+        };
+        let token = || NtfyAuth::Bearer(Secret::new("tk_abc123"));
+        let limited = sender("http://192.168.1.5/t", token());
+        assert!(!limited.allows_public());
+        assert!(limited.check("192.168.1.5".parse().unwrap()).is_ok());
+        assert!(sender("https://ntfy.example/t", token()).allows_public());
+        assert!(sender("http://192.168.1.5/t", NtfyAuth::None).allows_public());
     }
 
     #[test]

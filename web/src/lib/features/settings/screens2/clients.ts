@@ -74,6 +74,23 @@ export function isPlainHttp(url: string): boolean {
 	return /^http:\/\//i.test(url.trim());
 }
 
+/** Whether the host is written as an address on this machine or the local network. */
+export function isLocalAddress(url: string): boolean {
+	let host: string;
+	try {
+		host = new URL(url.trim()).hostname.toLowerCase();
+	} catch {
+		return false;
+	}
+	return (
+		host === 'localhost' ||
+		host === '[::1]' ||
+		/^(127|10)\.\d+\.\d+\.\d+$/.test(host) ||
+		/^192\.168\.\d+\.\d+$/.test(host) ||
+		/^172\.(1[6-9]|2\d|3[01])\.\d+\.\d+$/.test(host)
+	);
+}
+
 export function move<T>(list: T[], from: number, to: number): T[] {
 	if (to < 0 || to >= list.length || from === to) return list;
 	const next = [...list];

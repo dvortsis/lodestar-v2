@@ -698,7 +698,7 @@ impl DownloadClient for Deluge {
 }
 
 /// A fixed reason for a Deluge error. The daemon's own text is never
-/// kept: an error can echo the request. Only "already in session", which
+/// kept. Only "already in session", which
 /// a send counts as done, is told apart.
 fn deluge_reason(message: &str) -> String {
     if message.contains("already in session") {

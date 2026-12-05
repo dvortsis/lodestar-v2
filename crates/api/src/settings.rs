@@ -809,8 +809,7 @@ fn test_failure(e: &ClientError) -> SettingsTestResult {
     failed(code, message)
 }
 
-/// The status of an adapter's "HTTP 404: <body>" refusal, the body
-/// dropped.
+/// The status of an adapter's "HTTP 404" refusal.
 fn http_status(why: &str) -> Option<u16> {
     let digits: String = why
         .strip_prefix("HTTP ")?

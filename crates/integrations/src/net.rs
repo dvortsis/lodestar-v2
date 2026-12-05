@@ -219,7 +219,7 @@ impl NetPolicy {
     /// The same policy without public addresses: only the private and
     /// loopback ranges it already allows. For a request that would put a
     /// credential on the wire unencrypted, so that only an address that is
-    /// local (as resolved and connected, not as named) can receive it. A
+    /// local, as resolved and connected, can receive it. A
     /// name a SOCKS5 proxy resolves can't be checked, so such a client
     /// refuses every name on that route.
     pub const fn local_only(self) -> NetPolicy {
@@ -628,6 +628,18 @@ pub fn check_interface_name(name: &str) -> Result<(), RouteError> {
     }
 }
 
+/// Under [`NetPolicy::local_only`], a SOCKS5 proxy is a hop the request
+/// takes in the clear: it must itself be a private or loopback address.
+fn local_proxy(policy: NetPolicy, route: &Socks5Route) -> Result<(), NetError> {
+    if policy.allows_public() {
+        return Ok(());
+    }
+    match classify(route.proxy.ip()) {
+        AddrClass::Private | AddrClass::Loopback => Ok(()),
+        _ => Err(NetError::Blocked(AddrClass::Public)),
+    }
+}
+
 /// Why [`Route::Interface`] fails off Linux.
 pub const INTERFACE_UNSUPPORTED: &str = "choosing a network interface by name works only on Linux; \
      choose the interface's address instead";
@@ -936,6 +948,9 @@ impl GuardedClient {
     /// on a bind-address route would connect unbound, and a name a proxy
     /// resolves is checked by its form.
     fn check_route(&self, url: &Url) -> Result<(), NetError> {
+        if let Route::Socks5(socks) = &self.route {
+            local_proxy(self.policy, socks)?;
+        }
         match literal_ip(url) {
             Some(ip) => {
                 if self.family.is_some_and(|f| f != Family::of(ip)) {
@@ -1595,6 +1610,7 @@ async fn via_socks(
     policy: NetPolicy,
     route: &Socks5Route,
 ) -> Result<tokio::net::TcpStream, TcpRouteError> {
+    local_proxy(policy, route)?;
     use socks::Target;
     let targets: Vec<Target> = match route.dns {
         SocksDns::Local => resolve_tcp(resolver, host, port, policy)
@@ -2039,6 +2055,30 @@ pub(crate) mod tests {
             .unwrap();
         assert_eq!(client.send(req).await.unwrap().status(), 200);
         assert_eq!(hits.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn a_local_only_client_takes_no_public_proxy() {
+        let route = Route::Socks5(Socks5Route {
+            proxy: "93.184.215.14:1080".parse().unwrap(),
+            dns: SocksDns::Local,
+            auth: None,
+        });
+        let client = GuardedClient::with_route(
+            NetPolicy::download_client().local_only(),
+            Duration::from_secs(5),
+            Arc::new(SystemResolver),
+            &route,
+        )
+        .unwrap();
+        let req = client
+            .request(Method::GET, Url::parse("http://192.168.1.5:8080/").unwrap())
+            .build()
+            .unwrap();
+        assert_eq!(
+            client.send(req).await.unwrap_err(),
+            NetError::Blocked(AddrClass::Public)
+        );
     }
 
     #[tokio::test]

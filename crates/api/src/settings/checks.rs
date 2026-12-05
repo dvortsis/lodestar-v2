@@ -157,12 +157,13 @@ async fn download_client(mut d: DownloadClientDraft, saved: &Saved) -> SettingsT
             .map(|s| s.expose().to_string());
     }
     // Left out, the saved client's choice (`None` if it was saved before
-    // the setting existed); a new client's is refused.
+    // the setting existed), as long as the draft is that client at its saved
+    // address and kind; anything else is refused.
     let allow = match (d.allow_plain_http, &d.id) {
         (Some(allow), _) => Some(allow),
         (None, Some(id)) => match saved.client(id.clone()).await {
-            Some(c) => c.allow_plain_http,
-            None => Some(false),
+            Some(c) if c.url == d.url && c.kind == d.client => c.allow_plain_http,
+            _ => Some(false),
         },
         (None, None) => Some(false),
     };

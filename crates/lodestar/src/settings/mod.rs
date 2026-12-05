@@ -486,30 +486,49 @@ fn keep_secrets(field: &Field, old: Option<&Value>, new: &mut Value) {
     }
 }
 
-/// A patched list's new items (an `id` that `old` doesn't have) get `false`
-/// for each of the field's [`Field::new_items_false`] keys they leave out.
-/// Items already saved are left as they are, so a setting added after they
-/// were saved keeps its "not chosen" meaning for them.
+/// For each of the field's [`Field::new_items_false`] keys a patched item
+/// leaves out (or sends as `null`): an item saved under the same `id`, at
+/// the same `kind` and `url` origin, keeps its saved value, or keeps
+/// lacking one (a setting added after it was saved stays "not chosen" for
+/// it); any other item (new, or moved to another kind or server) gets
+/// `false`.
 fn stamp_new_items(field: &Field, old: Option<&Value>, new: &mut Value) {
     if field.new_items_false.is_empty() {
         return;
     }
-    let old_ids: Vec<&str> = match old {
-        Some(Value::Array(a)) => a
-            .iter()
-            .filter_map(|o| o.get("id").and_then(Value::as_str))
-            .collect(),
+    let old_items: Vec<&Map<String, Value>> = match old {
+        Some(Value::Array(a)) => a.iter().filter_map(Value::as_object).collect(),
         _ => Vec::new(),
     };
     let Value::Array(items) = new else { return };
     for item in items.iter_mut().filter_map(Value::as_object_mut) {
-        let id = item.get("id").and_then(Value::as_str);
-        if id.is_some_and(|id| old_ids.contains(&id)) {
-            continue;
-        }
+        let same = item.get("id").and_then(Value::as_str).and_then(|id| {
+            old_items
+                .iter()
+                .find(|o| o.get("id").and_then(Value::as_str) == Some(id))
+                .filter(|p| {
+                    Endpoint::Value("kind").key(p.get("kind"))
+                        == Endpoint::Value("kind").key(item.get("kind"))
+                        && Endpoint::Url("url").key(p.get("url"))
+                            == Endpoint::Url("url").key(item.get("url"))
+                })
+        });
         for k in field.new_items_false {
-            if item.get(*k).is_none_or(Value::is_null) {
-                item.insert(k.to_string(), Value::Bool(false));
+            if !item.get(*k).is_none_or(Value::is_null) {
+                continue;
+            }
+            match same {
+                Some(p) => match p.get(*k).filter(|v| !v.is_null()) {
+                    Some(v) => {
+                        item.insert(k.to_string(), v.clone());
+                    }
+                    None => {
+                        item.remove(*k);
+                    }
+                },
+                None => {
+                    item.insert(k.to_string(), Value::Bool(false));
+                }
             }
         }
     }

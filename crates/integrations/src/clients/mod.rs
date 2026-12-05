@@ -305,7 +305,7 @@ impl fmt::Display for ClientError {
                 NetError::Blocked(*class)
             ),
             ClientError::PlainHttpPublic => f.write_str(
-                "the client is on a public address over http, so its password would travel unencrypted",
+                "over http, the password goes only to an address on your own network: use https, or allow plain http for this client",
             ),
             ClientError::InvalidRequest(why) => write!(f, "invalid request: {why}"),
             ClientError::Protocol(why) => write!(f, "unexpected answer from the client: {why}"),
@@ -1072,12 +1072,13 @@ impl ClientConfig {
     }
 
     /// The download-client policy for this configuration: limited to
-    /// private and loopback addresses when credentials would go over
-    /// plain `http` and `plain` refuses that.
+    /// private and loopback addresses when credentials would go without
+    /// TLS and `plain` refuses that. Anything but an address that is
+    /// plainly `https` (read as the adapters read it) counts as without.
     pub fn policy(&self, plain: PlainHttp) -> NetPolicy {
         let base = NetPolicy::download_client();
-        let http = reqwest::Url::parse(self.url()).is_ok_and(|u| u.scheme() == "http");
-        if plain == PlainHttp::Refuse && http && self.has_credentials() {
+        let https = reqwest::Url::parse(self.url().trim()).is_ok_and(|u| u.scheme() == "https");
+        if plain == PlainHttp::Refuse && !https && self.has_credentials() {
             base.local_only()
         } else {
             base
@@ -1376,33 +1377,33 @@ mod tests {
     #[tokio::test]
     async fn a_name_resolving_public_gets_no_credentials_over_http() {
         let configs = [
-            qbit("http://box.lan:8080/", "pw"),
+            qbit("http://box.example:8080/", "pw"),
             ClientConfig::Transmission {
-                url: "http://box.lan:9091/".into(),
+                url: "http://box.example:9091/".into(),
                 auth: Some(BasicAuth {
                     username: "u".into(),
                     password: Secret::new("pw"),
                 }),
             },
             ClientConfig::Deluge {
-                url: "http://box.lan:8112/".into(),
+                url: "http://box.example:8112/".into(),
                 password: Secret::new("pw"),
             },
             ClientConfig::RTorrent {
-                url: "http://box.lan/RPC2".into(),
+                url: "http://box.example/RPC2".into(),
                 auth: Some(BasicAuth {
                     username: "u".into(),
                     password: Secret::new("pw"),
                 }),
             },
             ClientConfig::Aria2 {
-                url: "http://box.lan:6800/jsonrpc".into(),
+                url: "http://box.example:6800/jsonrpc".into(),
                 secret: Some(Secret::new("pw")),
             },
         ];
         for config in configs {
-            // A name that looks local, answering with a public address.
-            let r = crate::net::tests::ScriptedResolver::new(&[("box.lan", &[&["93.184.215.14"]])]);
+            let r =
+                crate::net::tests::ScriptedResolver::new(&[("box.example", &[&["93.184.215.14"]])]);
             let http =
                 GuardedClient::with_resolver(config.policy(PlainHttp::Refuse), CLIENT_TIMEOUT, r)
                     .unwrap();

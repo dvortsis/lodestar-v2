@@ -1179,13 +1179,65 @@ fn a_new_client_refuses_plain_http_and_a_client_saved_before_keeps_its_choice_op
         choices(&r),
         [("old".into(), None), ("new".into(), Some(false))]
     );
+    // Sent back without it, a choice is kept; moved to another server, an
+    // unchosen client is refused.
+    r.patch(
+        "integrations",
+        clients(json!([
+            client_item("old", json!({ "url": "http://seedbox.example:8080/" })),
+            client_item("new", json!({ "allow_plain_http": null }))
+        ])),
+    )
+    .unwrap();
+    assert_eq!(
+        choices(&r),
+        [("old".into(), Some(false)), ("new".into(), Some(false))]
+    );
+    r.patch(
+        "integrations",
+        clients(json!([client_item(
+            "new",
+            json!({ "allow_plain_http": true })
+        )])),
+    )
+    .unwrap();
+    r.patch(
+        "integrations",
+        clients(json!([client_item("new", json!({ "name": "Kept" }))])),
+    )
+    .unwrap();
+    assert_eq!(choices(&r), [("new".into(), Some(true))]);
+    // Put the unchosen client back for the import check below.
+    r.store
+        .lock()
+        .unwrap()
+        .set_settings_text(&[(
+            "settings.integrations.clients",
+            json!([
+                client_item("old", json!({})),
+                client_item("new", json!({ "allow_plain_http": false }))
+            ])
+            .to_string()
+            .as_str(),
+        )])
+        .unwrap();
+    drop(r);
+    let r = registry(dir.path(), &sealed_config(dir.path()));
     // An import never sets it: the client list isn't importable.
     let report = import(
         &r,
         "[integrations]\nclients = [{ id = \"old\", name = \"x\", kind = \"qbittorrent\", url = \"http://192.168.1.5:8080/\", allow_plain_http = true }]\n",
         false,
+    )
+    .unwrap();
+    assert!(
+        report
+            .changed
+            .iter()
+            .all(|(section, _)| section != "integrations"),
+        "{:?}",
+        report.changed
     );
-    let _ = report;
     assert_eq!(
         choices(&r),
         [("old".into(), None), ("new".into(), Some(false))]
