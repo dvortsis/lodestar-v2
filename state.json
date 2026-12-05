@@ -1,6 +1,6 @@
 {
   "runner_session": "session_01EYhgh4JX3AmHzKXPjYCoUg",
-  "updated_at": "2026-12-04T22:23Z",
+  "updated_at": "2026-12-05T00:39:02Z",
   "launches": {
     "date": "2026-10-22",
     "count": 45
@@ -4191,7 +4191,7 @@
   },
   "blocked_on_owner": [],
   "launches_today": 34,
-  "last_heartbeat": "2026-12-04T21:42Z",
+  "last_heartbeat": "2026-12-05T00:39:02Z",
   "owner_questions": [],
   "last_owner_push": "2026-10-22T14:19Z F1b sign-off reminder (blocks W6, X-email)",
   "runner_prs_open": [
@@ -11357,14 +11357,14 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-04T23:51Z",
+    "updated": "2026-12-05T00:39:02Z",
     "items": [
       {
         "slot": 1,
         "slice": "X-sec-cr-sources",
         "role": "build",
         "agent": "claude",
-        "doing": "step 0: plan",
+        "doing": "X-sec-cr-sources part 1: building after step-0 go (structural catalog checks)",
         "since": "2026-12-04T23:51Z",
         "session": "session_01MMjhnCvVgprJF1scFW2JGT"
       },
@@ -11373,7 +11373,7 @@
         "slice": "X-logscrub-fix-4",
         "role": "build",
         "agent": "claude",
-        "doing": "step 0: plan",
+        "doing": "X-logscrub-fix-4: building after go; mutation checks next",
         "session": "session_01MMjhnAbPveBQR5UQjpr5m5",
         "since": "2026-12-04T23:40Z"
       },
@@ -11382,7 +11382,7 @@
         "slice": "X-win-upd-first-rollback",
         "role": "build",
         "agent": "claude",
-        "doing": "step 0: plan in the PR body",
+        "doing": "X-win-upd-first-rollback (#1295): building after step-0 go",
         "session": "session_01MMjhn8X1DEaR2Tmzu2bqJn",
         "since": "2026-12-04T23:31Z"
       },
@@ -11391,7 +11391,7 @@
         "slice": "X-crfix-companions-r2",
         "role": "build",
         "agent": "claude",
-        "doing": "X-crfix-companions-r2 (CMP-02, part 2) building; entry in r40 #1293",
+        "doing": "X-crfix-companions-r2: building",
         "since": "2026-12-04T21:42Z",
         "session": "session_01MMjhnCoxXpUzgMYt83PFGb"
       },
@@ -11400,7 +11400,7 @@
         "slice": "X-crfix-search-api",
         "role": "build",
         "agent": "claude",
-        "doing": "#1291 X-crfix-search-api part 1: review fixes pushed; contract-doc lines granted; ready next",
+        "doing": "X-crfix-search-api (#1291): main merged, CI running; ready on green",
         "since": "2026-12-04T19:34Z",
         "session": "session_01MMjhnB4pgtQfq5LQe99uYg"
       },
@@ -11409,7 +11409,7 @@
         "slice": "X-filter03-leftovers-3",
         "role": "build",
         "agent": "claude",
-        "doing": "X-filter03-leftovers-3: design ruled; security review, PR next",
+        "doing": "X-filter03-leftovers-3 (#1292): review FIX round (1 blocking, 4 important)",
         "since": "2026-12-04T21:00Z",
         "session": "session_01MMjhnA2w4ZrSCeCropX8fJ"
       }
@@ -11581,7 +11581,7 @@
       "effect": "AWS stop = 90% of the lower of $130.56 and $133.72 = $117.50 of new AWS spend from 2026-11-23T00:31Z (r15 rule; conservative: spend since 00:31Z already counts against it). Replaces the interim $100 stop."
     }
   ],
-  "heartbeat": "2026-12-04T21:42Z",
+  "heartbeat": "2026-12-05T00:39:02Z",
   "updated": "2026-12-04T02:47Z",
   "pause": {
     "active": false,
