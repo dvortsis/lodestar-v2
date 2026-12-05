@@ -603,44 +603,11 @@ impl crate::companions::ManagedSink for Sink {
     }
 
     fn indexer_manager_yours(&self) -> BoxFuture<'_, Result<bool, SinkError>> {
-        Box::pin(async move {
-            OpsWrites(self.ops.as_ref())
-                .source()
-                .await
-                .ok_or(SinkError::Unavailable)?;
-            let store = self.store.clone();
-            let (config, marker) = tokio::task::spawn_blocking(move || source_and_marker(&store))
-                .await
-                .map_err(|_| SinkError::Unavailable)?
-                .map_err(|()| SinkError::Unavailable)?;
-            Ok(yours(config.as_deref(), marker.as_deref()))
-        })
+        Box::pin(yours_in(OpsWrites(self.ops.as_ref()), self.store.clone()))
     }
 
     fn forget_indexer_manager(&self) -> BoxFuture<'_, Result<(), SinkError>> {
-        Box::pin(async move {
-            let store = self.store.clone();
-            let (config, marker) = tokio::task::spawn_blocking(move || source_and_marker(&store))
-                .await
-                .map_err(|_| SinkError::Unavailable)?
-                .map_err(|()| SinkError::Unavailable)?;
-            let store = self.store.clone();
-            let unmark = move || {
-                let store = store.clone();
-                async move {
-                    tokio::task::spawn_blocking(move || set_marker(&store, None))
-                        .await
-                        .is_ok_and(|r| r.is_ok())
-                }
-            };
-            release_prowlarr(
-                &OpsWrites(self.ops.as_ref()),
-                config.as_deref(),
-                marker.as_deref(),
-                unmark,
-            )
-            .await
-        })
+        Box::pin(forget_in(OpsWrites(self.ops.as_ref()), self.store.clone()))
     }
 }
 
@@ -663,7 +630,7 @@ pub(crate) fn source_and_marker(
 }
 
 /// Sets (`Some`) or clears the [`SOURCE_MARKER`]. Blocking.
-fn set_marker(store: &Mutex<Store>, address: Option<&str>) -> Result<(), ()> {
+pub(crate) fn set_marker(store: &Mutex<Store>, address: Option<&str>) -> Result<(), ()> {
     let mut s = store.lock().map_err(|_| ())?;
     match address {
         Some(a) => s.update_settings_text(&[(SOURCE_MARKER, a)], &[]),
@@ -735,33 +702,62 @@ impl ConfigSink for Sink {
         &'a self,
         entry: IndexerManagerEntry,
     ) -> BoxFuture<'a, Result<(), SinkError>> {
-        Box::pin(async move {
-            let store = self.store.clone();
-            let (previous, marker) = tokio::task::spawn_blocking(move || source_and_marker(&store))
-                .await
-                .map_err(|_| SinkError::Unavailable)?
-                .map_err(|()| SinkError::Unavailable)?;
-            let url = target_url(&entry.target);
-            let store = self.store.clone();
-            let mark = {
-                let url = url.clone();
-                move || async move {
-                    tokio::task::spawn_blocking(move || set_marker(&store, Some(&url)))
-                        .await
-                        .is_ok_and(|r| r.is_ok())
-                }
-            };
-            hand_over_guarded(
-                &OpsWrites(self.ops.as_ref()),
-                previous.as_deref(),
-                marker.as_deref(),
-                &url,
-                entry.api_key,
-                mark,
-            )
-            .await
-        })
+        Box::pin(indexer_manager_in(
+            OpsWrites(self.ops.as_ref()),
+            self.store.clone(),
+            target_url(&entry.target),
+            entry.api_key,
+        ))
     }
+}
+
+/// [`ConfigSink::indexer_manager`] over `w` and the store: the marker
+/// read, the guard, the marker written and the hand-over (CMP-05).
+async fn indexer_manager_in<W: SourceWrites>(
+    w: W,
+    store: Arc<Mutex<Store>>,
+    url: String,
+    key: Secret,
+) -> Result<(), SinkError> {
+    let (previous, marker) = read_source(store.clone()).await?;
+    let mark = {
+        let url = url.clone();
+        move || async move {
+            tokio::task::spawn_blocking(move || set_marker(&store, Some(&url)))
+                .await
+                .is_ok_and(|r| r.is_ok())
+        }
+    };
+    hand_over_guarded(&w, previous.as_deref(), marker.as_deref(), &url, key, mark).await
+}
+
+/// [`source_and_marker`] off the runtime.
+async fn read_source(
+    store: Arc<Mutex<Store>>,
+) -> Result<(Option<String>, Option<String>), SinkError> {
+    tokio::task::spawn_blocking(move || source_and_marker(&store))
+        .await
+        .map_err(|_| SinkError::Unavailable)?
+        .map_err(|()| SinkError::Unavailable)
+}
+
+/// Whether the source holds your own Prowlarr, over `w` and the store;
+/// refused when the source isn't registered or can't be read.
+async fn yours_in<W: SourceWrites>(w: W, store: Arc<Mutex<Store>>) -> Result<bool, SinkError> {
+    w.source().await.ok_or(SinkError::Unavailable)?;
+    let (config, marker) = read_source(store).await?;
+    Ok(yours(config.as_deref(), marker.as_deref()))
+}
+
+/// The release over `w` and the store ([`release_prowlarr`]).
+async fn forget_in<W: SourceWrites>(w: W, store: Arc<Mutex<Store>>) -> Result<(), SinkError> {
+    let (config, marker) = read_source(store.clone()).await?;
+    let unmark = move || async move {
+        tokio::task::spawn_blocking(move || set_marker(&store, None))
+            .await
+            .is_ok_and(|r| r.is_ok())
+    };
+    release_prowlarr(&w, config.as_deref(), marker.as_deref(), unmark).await
 }
 
 /// What the Prowlarr hand-over writes to the source: the ops in shipped
@@ -772,6 +768,20 @@ trait SourceWrites: Send + Sync {
     fn config<'a>(&'a self, id: u8, config: serde_json::Value) -> BoxFuture<'a, bool>;
     /// Stores (`Some`) or removes (`None`) the source's `api_key`.
     fn key<'a>(&'a self, id: u8, key: Option<Secret>) -> BoxFuture<'a, bool>;
+}
+
+/// A borrowed recorder or writer writes the same way (tests keep theirs to
+/// read it back).
+impl<T: SourceWrites + ?Sized> SourceWrites for &T {
+    fn source<'a>(&'a self) -> BoxFuture<'a, Option<u8>> {
+        (**self).source()
+    }
+    fn config<'a>(&'a self, id: u8, config: serde_json::Value) -> BoxFuture<'a, bool> {
+        (**self).config(id, config)
+    }
+    fn key<'a>(&'a self, id: u8, key: Option<Secret>) -> BoxFuture<'a, bool> {
+        (**self).key(id, key)
+    }
 }
 
 struct OpsWrites<'o>(&'o dyn OpsApi);
@@ -2555,6 +2565,97 @@ mod tests {
         let got = hand_over_guarded(&w, None, None, MARK, key(), || unmark(&marked, false)).await;
         assert_eq!(got, Err(SinkError::Unavailable));
         assert!(w.log().is_empty());
+    }
+
+    /// A real store with the Prowlarr source's config and the marker set.
+    fn source_store(
+        dir: &std::path::Path,
+        config: Option<&str>,
+        marker: Option<&str>,
+    ) -> Arc<Mutex<Store>> {
+        let store = Arc::new(Mutex::new(
+            Store::open(dir.join("s.db"), lodestar_store::StoreConfig::default()).unwrap(),
+        ));
+        {
+            let mut s = store.lock().unwrap();
+            if let Some(c) = config {
+                s.update_settings_text(&[("sources.config.prowlarr", c)], &[])
+                    .unwrap();
+            }
+            if let Some(m) = marker {
+                s.update_settings_text(&[(SOURCE_MARKER, m)], &[]).unwrap();
+            }
+        }
+        store
+    }
+
+    fn marker_of(store: &Mutex<Store>) -> Option<String> {
+        source_and_marker(store).unwrap().1
+    }
+
+    /// The sink's own chain over a real store (runner's review B1): the
+    /// hand-over writes the marker and goes through again to the marked
+    /// address (a restart), and refuses your own address without writing.
+    #[tokio::test]
+    async fn the_sink_writes_the_marker_and_keeps_to_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = source_store(dir.path(), None, None);
+        let w = Writes::default();
+        indexer_manager_in(&w, store.clone(), MARK.to_owned(), key())
+            .await
+            .unwrap();
+        assert_eq!(marker_of(&store).as_deref(), Some(MARK));
+        assert_eq!(w.log(), ["key set", "config \"http://127.0.0.1:9696\""]);
+        // A restart: the source now has the marked address (the recorder
+        // doesn't save it, so it's set here as `Control` would).
+        let store = source_store(dir.path(), Some(OURS), Some(MARK));
+        let w = Writes::default();
+        indexer_manager_in(&w, store.clone(), MARK.to_owned(), key())
+            .await
+            .unwrap();
+        assert_eq!(w.log(), ["key set", "config \"http://127.0.0.1:9696\""]);
+        // Yours: refused, nothing written, no marker.
+        let dir = tempfile::tempdir().unwrap();
+        let store = source_store(dir.path(), Some(MINE), None);
+        let w = Writes::default();
+        let got = indexer_manager_in(&w, store.clone(), MARK.to_owned(), key()).await;
+        assert_eq!(got, Err(SinkError::Rejected));
+        assert!(w.log().is_empty());
+        assert_eq!(marker_of(&store), None);
+    }
+
+    /// The sink's check and release over a real store (runner's review
+    /// B1): your own address, marked or not, is yours; the marked address
+    /// isn't; a release takes the marked key out and clears a stale marker.
+    #[tokio::test]
+    async fn the_sinks_check_and_release_read_the_marker() {
+        for (config, marker, yours) in [
+            (None, None, false),
+            (Some(MINE), None, true),
+            (Some(OURS), None, true),
+            (Some(MINE), Some(MARK), true),
+            (Some(OURS), Some(MARK), false),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let store = source_store(dir.path(), config, marker);
+            assert_eq!(
+                yours_in(&Writes::default(), store).await,
+                Ok(yours),
+                "{config:?} {marker:?}"
+            );
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let store = source_store(dir.path(), Some(OURS), Some(MARK));
+        let w = Writes::default();
+        forget_in(&w, store.clone()).await.unwrap();
+        assert_eq!(w.log(), ["key removed"]);
+        assert_eq!(marker_of(&store).as_deref(), Some(MARK));
+        let dir = tempfile::tempdir().unwrap();
+        let store = source_store(dir.path(), Some(MINE), Some(MARK));
+        let w = Writes::default();
+        forget_in(&w, store.clone()).await.unwrap();
+        assert!(w.log().is_empty());
+        assert_eq!(marker_of(&store), None);
     }
 
     /// Over a real `Control` (runner's ruling on the key-only release): a

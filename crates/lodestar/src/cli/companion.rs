@@ -634,6 +634,12 @@ mod tests {
                     assert!(!home.exists());
                 }
             }
+            // An address changed since clears the marker (runner's I5).
+            if url != marker.unwrap_or(url) {
+                let (store, _r) = registry(&c);
+                let (_, left) = crate::companion_wiring::source_and_marker(&store).unwrap();
+                assert_eq!(left, None, "{url} {marker:?}");
+            }
         }
     }
 

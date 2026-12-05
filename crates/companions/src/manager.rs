@@ -359,14 +359,13 @@ pub trait ApiConfigure: Send + Sync {
         Box::pin(async { Ok(()) })
     }
 
-    /// Whether an install of `id` at `target` (`fresh`: nothing installed
-    /// yet) can be handed over, asked before anything is downloaded: the
-    /// settings it goes to must be there, and a first install must not
-    /// take over an entry that isn't Lodestar's. Yes by default.
+    /// Whether an install of `id` (`fresh`: nothing installed yet) can be
+    /// handed over, asked before anything is downloaded: the settings it
+    /// goes to must be there, and a first install must not take over an
+    /// entry that isn't Lodestar's. Yes by default.
     fn can_hand_over<'a>(
         &'a self,
         _id: &'a CompanionId,
-        _target: &'a Target,
         _fresh: bool,
     ) -> BoxFuture<'a, Result<(), AdapterError>> {
         Box::pin(async { Ok(()) })
@@ -380,16 +379,10 @@ pub trait ApiConfigure: Send + Sync {
         true
     }
 
-    /// Takes what [`ApiConfigure::hand_over`] saved for `id` out of
-    /// Lodestar's settings again: before a removal, and after a first
-    /// install that was rolled back. `target` is where Lodestar runs it
-    /// (`None` for one it can't run), so only what's still its own is
-    /// taken out. Nothing by default.
-    fn release<'a>(
-        &'a self,
-        _id: &'a CompanionId,
-        _target: Option<&'a Target>,
-    ) -> BoxFuture<'a, Result<(), AdapterError>> {
+    /// Takes what [`ApiConfigure::hand_over`] saved out of Lodestar's
+    /// settings again: before a removal, and after a first install that
+    /// was rolled back. Nothing by default.
+    fn release<'a>(&'a self, _id: &'a CompanionId) -> BoxFuture<'a, Result<(), AdapterError>> {
         Box::pin(async { Ok(()) })
     }
 }
@@ -1382,9 +1375,8 @@ impl Manager {
             .off(move |m| m.record(id))
             .await?
             .is_none_or(|r| r.installed.is_none());
-        let target = Inner::target(entry)?;
         m.p.api
-            .can_hand_over(id, &target, fresh)
+            .can_hand_over(id, fresh)
             .await
             .map_err(|e| failed("handover")(configure::code(&e)))?;
         let mut rec = self.off(move |m| m.begin(entry, pin)).await?;
@@ -2048,10 +2040,7 @@ impl Manager {
     /// Important 3). It still answers `timed_out`, so the marker stays and
     /// the next start releases whatever is left.
     async fn release_now(&self, id: &CompanionId) -> Result<(), ManagerError> {
-        // Where Lodestar runs it: what its hand-over saved is compared with
-        // that, so only its own is taken out (X-crfix-companions CMP-05).
-        let target = self.0.entry(id).ok().and_then(|e| Inner::target(e).ok());
-        let mut release = std::pin::pin!(self.0.p.api.release(id, target.as_ref()));
+        let mut release = std::pin::pin!(self.0.p.api.release(id));
         match tokio::time::timeout(self.0.deadline(), release.as_mut()).await {
             Ok(r) => r.map_err(|e| failed("release")(configure::code(&e))),
             Err(_) => {
