@@ -17,6 +17,8 @@ Commands are given for **Unraid** (the web terminal, bash) and **Windows with Do
 4. **Passwords never go on a command line.** They live in files in a Docker volume, readable only by the container's `postgres` user.
 5. **Check free space before every step that writes.**
 
+**Trust:** use a dump or a copied data directory only from a database you trust. Run the copy only in this disposable container: no network beyond the importer's connection (`--network none` and the socket volume), nothing else of value in it, and the read-only role from step 6.
+
 ## Terms
 
 - **Container:** a program running isolated from the rest of the computer, from an *image* (here `postgres:16-alpine`).
@@ -386,6 +388,7 @@ On a database the size of the owner's, the exact counts take minutes. If a count
 - **`row_counts`:** compare the `torrents` count with what Bitmagnet showed (about 45 million for the dump).
 - **`samples`:** `utf8_valid` below `rows` is expected for `SQL_ASCII` data. `rows` can be below `--sample` for `torrent_files` when there are few torrents: it takes at most two files from each one it lands on. The sample is spread over the hashes the database actually holds, so a partial restore (a slice) still gets a full one. When a table bigger than the sample still gives fewer rows, the summary and the JSON's `warnings` say so: the checks on that column then rest on fewer values. Keep the two `sha256` values: running the checker again with the same `--seed` on an unchanged database gives the same ones, so they show later that nothing changed the bytes.
 - **`disk` fails:** free space before going on.
+- **The import refuses an index or statistic by name** (`unsupported_schema`, for example `index torrents_name_idx`): drop it in this restored copy, which is disposable and whose extra indexes the importer doesn't use, then run again: `docker exec -u postgres bitmagnet-restore psql -X -d bitmagnet -c 'DROP INDEX public.torrents_name_idx'` (`DROP STATISTICS` for a statistic). A child table, a policy or row security can't be dropped this way: restore from a dump (input A) instead.
 
 Keep `check.json` with the import records.
 

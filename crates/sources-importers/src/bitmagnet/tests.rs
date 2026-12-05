@@ -684,3 +684,33 @@ proptest! {
         }
     }
 }
+
+#[test]
+fn only_the_restore_guides_postgresql_is_read() {
+    assert_eq!(version_refusal(160_015), None);
+    assert_eq!(version_refusal(150_004), None);
+    for newer in [170_000, 170_005, 180_001] {
+        assert_eq!(
+            version_refusal(newer).map(|r| r.label()),
+            Some("unsupported_schema"),
+            "{newer}"
+        );
+    }
+}
+
+#[test]
+fn named_objects_are_safe_text_and_bounded() {
+    let raw: Vec<Vec<u8>> = (0..12)
+        .map(|i| format!("index own_{i} \u{1b}[2J\n").into_bytes())
+        .collect();
+    let kept = super::named(&raw);
+    assert_eq!(kept.len(), MAX_OBJECTS + 1);
+    assert_eq!(kept.last().map(String::as_str), Some("and more"));
+    assert!(
+        kept.iter()
+            .all(|n| n.bytes().all(|b| b.is_ascii_graphic() || b == b' '))
+    );
+    assert!(kept[0].starts_with("index own_0 ?"));
+    let long = super::named(&[vec![b'a'; 1000]]);
+    assert_eq!(long[0].len(), MAX_NAMED);
+}

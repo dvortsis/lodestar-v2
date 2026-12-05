@@ -78,6 +78,11 @@ pub enum Refusal {
     /// Required tables, columns or indexes are missing, named from this
     /// adapter's own list.
     UnsupportedSchema(Vec<&'static str>),
+    /// Objects on the read tables the adapter doesn't read through, named
+    /// as the server describes them, reduced to safe text (see `named`).
+    /// An index or statistic among them can be dropped from a restored
+    /// copy.
+    UnsupportedObjects(Vec<String>),
     /// A statement ran past its deadline.
     StatementTimeout,
     /// The caller cancelled.
@@ -88,6 +93,9 @@ pub enum Refusal {
     BadPosition,
     /// An `info_hash` over [`MAX_KEY`] bytes: the keyset can't step past it.
     BadKey,
+    /// The connection's role is a superuser, or may run programs or read
+    /// or write the server's files.
+    Superuser,
 }
 
 impl Refusal {
@@ -98,12 +106,13 @@ impl Refusal {
             Refusal::TlsRequired => "tls_required",
             Refusal::Unavailable(_) => "source_unavailable",
             Refusal::NotQuiescent => "source_not_quiescent",
-            Refusal::UnsupportedSchema(_) => "unsupported_schema",
+            Refusal::UnsupportedSchema(_) | Refusal::UnsupportedObjects(_) => "unsupported_schema",
             Refusal::StatementTimeout => "statement_timeout",
             Refusal::Cancelled => "cancelled",
             Refusal::SourceChanged => "source_changed",
             Refusal::BadPosition => "bad_position",
             Refusal::BadKey => "bad_key",
+            Refusal::Superuser => "superuser_role",
         }
     }
 
@@ -120,8 +129,10 @@ impl Refusal {
             Refusal::BadSettings
             | Refusal::TlsRequired
             | Refusal::UnsupportedSchema(_)
+            | Refusal::UnsupportedObjects(_)
             | Refusal::BadPosition
             | Refusal::BadKey
+            | Refusal::Superuser
             | Refusal::Cancelled => None,
         }
     }
@@ -148,11 +159,22 @@ impl fmt::Display for Refusal {
                 "not a supported Bitmagnet database ({})",
                 missing.join(", ")
             ),
+            Refusal::UnsupportedObjects(objects) => write!(
+                f,
+                "not a supported Bitmagnet database ({}): drop an index or statistic named \
+                 here from the restored copy, as step 7 of the Bitmagnet restore guide says",
+                objects.join(", ")
+            ),
             Refusal::StatementTimeout => f.write_str("a read took too long"),
             Refusal::Cancelled => f.write_str("cancelled"),
             Refusal::SourceChanged => f.write_str("the database changed since the import began"),
             Refusal::BadPosition => f.write_str("the resume position isn't this adapter's"),
             Refusal::BadKey => f.write_str("an info_hash is too long to page past"),
+            Refusal::Superuser => f.write_str(
+                "the connection's role is a superuser or may do more than read: connect as the \
+                 read-only role in step 6 of the Bitmagnet restore guide \
+                 (docs/operations/imports/bitmagnet-restore.md)",
+            ),
         }
     }
 }
@@ -809,6 +831,12 @@ pub enum Pieces {
 
 /// The tables read, in the order their OIDs are kept.
 const TABLES: [&str; 3] = ["torrents", "torrent_files", "torrent_pieces"];
+/// What a refusal names for each of [`TABLES`] that isn't a plain table.
+const PLAIN_LABELS: [&str; 3] = [
+    "table: torrents",
+    "table: torrent_files",
+    "table: torrent_pieces",
+];
 
 /// Required columns and their `typname`.
 const REQUIRED: [(&str, &str, &str); 9] = [
@@ -872,20 +900,28 @@ const DATABASE_SQL: &str = "\
 SELECT d.oid, convert_to(d.datname::text, 'SQL_ASCII') \
 FROM pg_catalog.pg_database d WHERE d.datname = pg_catalog.current_database()";
 
-/// Quiescence: other sessions' write locks on the read tables (a prepared
+/// Quiescence: other sessions' write and schema locks on the read tables, from
+/// `pg_lock_status()` (a prepared
 /// transaction's `pid` is NULL, hence `IS DISTINCT FROM`), the tables'
 /// cumulative write counters, whether this is a standby, whether the
 /// counters are kept at all, the cluster's whole snapshot (`xmin:xmax:xip`),
-/// and how many casts the source's enum has. Our reads assign no
+/// how many casts the source's enum has, and what of the source's own the
+/// read tables carry: inheritance, row security, an index with an
+/// expression or a predicate, a statistic with an expression, an operator
+/// class that isn't built in on a keyset column, or an index, constraint,
+/// default, policy or statistic depending on a function or operator that
+/// isn't built in (an OID of 16384, `FirstNormalObjectId`, or more,
+/// whatever its schema). It runs before any statement that plans a read
+/// of those tables, and at every batch. Our reads assign no
 /// transaction id, so the snapshot moves when any writer starts or ends,
 /// including an older one committing late, where the counters can lag by
 /// seconds; `xmax` alone misses a commit that finishes out of order.
 const QUIET_SQL: &str = "\
-SELECT (SELECT count(*) FROM pg_catalog.pg_locks l \
+SELECT (SELECT count(*) FROM pg_catalog.pg_lock_status() l \
         WHERE l.database = $1 AND l.relation = ANY($2) \
           AND l.pid IS DISTINCT FROM pg_catalog.pg_backend_pid() \
-          AND l.mode IN ('RowExclusiveLock', 'ShareRowExclusiveLock', 'ExclusiveLock', \
-                         'AccessExclusiveLock')), \
+          AND l.mode IN ('RowExclusiveLock', 'ShareUpdateExclusiveLock', 'ShareLock', \
+                         'ShareRowExclusiveLock', 'ExclusiveLock', 'AccessExclusiveLock')), \
        (SELECT coalesce(sum(pg_catalog.pg_stat_get_tuples_inserted(o) \
                           + pg_catalog.pg_stat_get_tuples_updated(o) \
                           + pg_catalog.pg_stat_get_tuples_deleted(o)), 0)::int8 \
@@ -894,7 +930,107 @@ SELECT (SELECT count(*) FROM pg_catalog.pg_locks l \
        pg_catalog.current_setting('track_counts') = 'on', \
        pg_catalog.pg_current_snapshot()::text, \
        (SELECT count(*) FROM pg_catalog.pg_cast c \
-        WHERE c.castsource = ANY($3) OR c.casttarget = ANY($3))";
+        WHERE c.castsource = ANY($3) OR c.casttarget = ANY($3)), \
+       ARRAY(SELECT pg_catalog.convert_to(o.d, 'SQL_ASCII') FROM ( \
+         SELECT pg_catalog.pg_describe_object('pg_catalog.pg_class'::pg_catalog.regclass, h.inhrelid, 0) \
+                || ' inherits ' \
+                || pg_catalog.pg_describe_object('pg_catalog.pg_class'::pg_catalog.regclass, h.inhparent, 0) AS d \
+         FROM pg_catalog.pg_inherits h WHERE h.inhrelid = ANY($2) OR h.inhparent = ANY($2) \
+         UNION ALL SELECT 'row security on ' \
+                || pg_catalog.pg_describe_object('pg_catalog.pg_class'::pg_catalog.regclass, c.oid, 0) \
+         FROM pg_catalog.pg_class c WHERE c.oid = ANY($2) AND c.relrowsecurity \
+         UNION ALL SELECT pg_catalog.pg_describe_object('pg_catalog.pg_class'::pg_catalog.regclass, i.indexrelid, 0) \
+         FROM pg_catalog.pg_index i WHERE i.indrelid = ANY($2) \
+           AND (i.indexprs IS NOT NULL OR i.indpred IS NOT NULL \
+                OR EXISTS (SELECT 1 FROM ROWS FROM (pg_catalog.unnest(i.indkey::pg_catalog.int2[]), \
+                                                  pg_catalog.unnest(i.indclass::pg_catalog.oid[])) u(k, oc) \
+                           JOIN pg_catalog.pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = u.k \
+                           WHERE a.attname IN ('info_hash', 'index') \
+                             AND u.oc >= 16384)) \
+         UNION ALL SELECT pg_catalog.pg_describe_object('pg_catalog.pg_statistic_ext'::pg_catalog.regclass, x.oid, 0) \
+         FROM pg_catalog.pg_statistic_ext x WHERE x.stxrelid = ANY($2) AND x.stxexprs IS NOT NULL \
+         UNION ALL SELECT pg_catalog.pg_describe_object(d.classid, d.objid, d.objsubid) \
+         FROM pg_catalog.pg_depend d \
+         WHERE ((d.classid = 'pg_catalog.pg_class'::pg_catalog.regclass \
+                 AND d.objid IN (SELECT i.indexrelid FROM pg_catalog.pg_index i \
+                                 WHERE i.indrelid = ANY($2))) \
+             OR (d.classid = 'pg_catalog.pg_constraint'::pg_catalog.regclass \
+                 AND d.objid IN (SELECT k.oid FROM pg_catalog.pg_constraint k \
+                                 WHERE k.conrelid = ANY($2))) \
+             OR (d.classid = 'pg_catalog.pg_attrdef'::pg_catalog.regclass \
+                 AND d.objid IN (SELECT a.oid FROM pg_catalog.pg_attrdef a \
+                                 WHERE a.adrelid = ANY($2))) \
+             OR (d.classid = 'pg_catalog.pg_policy'::pg_catalog.regclass \
+                 AND d.objid IN (SELECT p.oid FROM pg_catalog.pg_policy p \
+                                 WHERE p.polrelid = ANY($2))) \
+             OR (d.classid = 'pg_catalog.pg_statistic_ext'::pg_catalog.regclass \
+                 AND d.objid IN (SELECT x.oid FROM pg_catalog.pg_statistic_ext x \
+                                 WHERE x.stxrelid = ANY($2)))) \
+           AND d.refclassid IN ('pg_catalog.pg_proc'::pg_catalog.regclass, \
+                                'pg_catalog.pg_operator'::pg_catalog.regclass) \
+           AND d.refobjid >= 16384 \
+       ) o LIMIT 9)";
+
+/// Objects added to `pg_catalog` (an OID of 16384, `FirstNormalObjectId`,
+/// or more): a function, operator, type, operator class or family,
+/// collation or conversion; any added cast; a function or operator added
+/// to a built-in operator family; and the source's enum (`$1`) with other
+/// input or output functions than the built-in enum ones (`enum_in` 3506,
+/// `enum_out` 3507, `enum_recv` 3532, `enum_send` 3533). Runs first in the
+/// open and in every batch; any count above zero is refused.
+const CATALOG_SQL: &str = "\
+SELECT (SELECT count(*) FROM pg_catalog.pg_proc p \
+        WHERE p.pronamespace = '11'::pg_catalog.oid AND p.oid >= '16384'::pg_catalog.oid) \
+     + (SELECT count(*) FROM pg_catalog.pg_operator o \
+        WHERE o.oprnamespace = '11'::pg_catalog.oid AND o.oid >= '16384'::pg_catalog.oid) \
+     + (SELECT count(*) FROM pg_catalog.pg_type t \
+        WHERE t.typnamespace = '11'::pg_catalog.oid AND t.oid >= '16384'::pg_catalog.oid) \
+     + (SELECT count(*) FROM pg_catalog.pg_opclass c \
+        WHERE c.opcnamespace = '11'::pg_catalog.oid AND c.oid >= '16384'::pg_catalog.oid) \
+     + (SELECT count(*) FROM pg_catalog.pg_opfamily f \
+        WHERE f.opfnamespace = '11'::pg_catalog.oid AND f.oid >= '16384'::pg_catalog.oid) \
+     + (SELECT count(*) FROM pg_catalog.pg_collation l \
+        WHERE l.collnamespace = '11'::pg_catalog.oid AND l.oid >= '16384'::pg_catalog.oid) \
+     + (SELECT count(*) FROM pg_catalog.pg_conversion v \
+        WHERE v.connamespace = '11'::pg_catalog.oid AND v.oid >= '16384'::pg_catalog.oid) \
+     + (SELECT count(*) FROM pg_catalog.pg_cast k WHERE k.oid >= '16384'::pg_catalog.oid) \
+     + (SELECT count(*) FROM pg_catalog.pg_amproc a \
+        WHERE a.amprocfamily < '16384'::pg_catalog.oid AND a.amproc::pg_catalog.oid >= '16384'::pg_catalog.oid) \
+     + (SELECT count(*) FROM pg_catalog.pg_amop m \
+        WHERE m.amopfamily < '16384'::pg_catalog.oid AND m.amopopr >= '16384'::pg_catalog.oid) \
+     + (SELECT count(*) FROM pg_catalog.pg_type e WHERE e.oid = ANY($1) \
+        AND (e.typinput::pg_catalog.oid <> '3506'::pg_catalog.oid \
+             OR e.typoutput::pg_catalog.oid <> '3507'::pg_catalog.oid \
+             OR e.typreceive::pg_catalog.oid <> '3532'::pg_catalog.oid \
+             OR e.typsend::pg_catalog.oid <> '3533'::pg_catalog.oid))";
+
+/// The server's version, as `server_version_num` gives it.
+const VERSION_SQL: &str =
+    "SELECT pg_catalog.current_setting('server_version_num')::pg_catalog.int4";
+
+/// The newest PostgreSQL major the importer reads: the restore guide's.
+const NEWEST_MAJOR: i32 = 16;
+
+/// A server newer than [`NEWEST_MAJOR`] is refused: the restore guide runs
+/// PostgreSQL 16.
+fn version_refusal(server_version_num: i32) -> Option<Refusal> {
+    (server_version_num / 10_000 > NEWEST_MAJOR).then(|| {
+        Refusal::UnsupportedSchema(vec![
+            "PostgreSQL 17 or later (the restore guide runs PostgreSQL 16)",
+        ])
+    })
+}
+
+/// Whether the session's role, or the role it acts as, may run programs or
+/// read or write the server's files: a member of one of those roles, which
+/// a superuser is of every role.
+const SUPERUSER_SQL: &str = "\
+SELECT pg_catalog.pg_has_role(SESSION_USER, 'pg_execute_server_program', 'MEMBER') \
+    OR pg_catalog.pg_has_role(SESSION_USER, 'pg_read_server_files', 'MEMBER') \
+    OR pg_catalog.pg_has_role(SESSION_USER, 'pg_write_server_files', 'MEMBER') \
+    OR pg_catalog.pg_has_role(CURRENT_USER, 'pg_execute_server_program', 'MEMBER') \
+    OR pg_catalog.pg_has_role(CURRENT_USER, 'pg_read_server_files', 'MEMBER') \
+    OR pg_catalog.pg_has_role(CURRENT_USER, 'pg_write_server_files', 'MEMBER')";
 
 /// The keyset's ends, hashed so a long key is never transferred.
 const ENDS_SQL: &str = "\
@@ -1017,13 +1153,9 @@ async fn schema(client: &impl tokio_postgres::GenericClient) -> Result<Schema, R
         })
     };
     let mut missing: Vec<&'static str> = Vec::new();
-    for t in &TABLES[..2] {
+    for (t, label) in TABLES.iter().zip(PLAIN_LABELS) {
         if cols.iter().any(|x| x.table == t.as_bytes() && !x.plain) {
-            missing.push(if *t == "torrents" {
-                "table: torrents"
-            } else {
-                "table: torrent_files"
-            });
+            missing.push(label);
         }
     }
     const NAMES: [&str; 9] = [
@@ -1182,6 +1314,60 @@ fn cast_refusal() -> Refusal {
     Refusal::UnsupportedSchema(vec!["a cast on torrents.files_status (refused)"])
 }
 
+/// Refuses a source with anything [`CATALOG_SQL`] counts.
+async fn catalog(
+    client: &impl tokio_postgres::GenericClient,
+    enums: &[u32],
+) -> Result<(), Refusal> {
+    let r = client
+        .query_one(CATALOG_SQL, &[&enums])
+        .await
+        .map_err(map_err)?;
+    let added: i64 = r.try_get(0).map_err(map_err)?;
+    if added > 0 {
+        return Err(catalog_refusal());
+    }
+    Ok(())
+}
+
+fn catalog_refusal() -> Refusal {
+    Refusal::UnsupportedSchema(vec![
+        "objects added to pg_catalog, an added cast, or an enum with its own input or output \
+         (refused)",
+    ])
+}
+
+/// Objects [`QUIET_SQL`] named, as safe text: letters, digits, spaces and
+/// `_ . - "` kept, anything else a `?`, each cut to [`MAX_NAMED`] bytes, at
+/// most [`MAX_OBJECTS`] of them.
+fn named(objects: &[Vec<u8>]) -> Vec<String> {
+    let mut out: Vec<String> = objects
+        .iter()
+        .take(MAX_OBJECTS)
+        .map(|o| {
+            o.iter()
+                .take(MAX_NAMED)
+                .map(|&b| {
+                    if b.is_ascii_alphanumeric() || b" _.-\"".contains(&b) {
+                        char::from(b)
+                    } else {
+                        '?'
+                    }
+                })
+                .collect()
+        })
+        .collect();
+    if objects.len() > MAX_OBJECTS {
+        out.push("and more".into());
+    }
+    out
+}
+
+/// Objects one refusal names at most.
+const MAX_OBJECTS: usize = 8;
+/// Bytes of one named object at most.
+const MAX_NAMED: usize = 128;
+
 /// Maps a PostgreSQL error to a fixed refusal. The server's text is never
 /// kept: it can quote the source's own bytes.
 fn map_err(e: tokio_postgres::Error) -> Refusal {
@@ -1267,6 +1453,15 @@ impl Source {
             .start()
             .await
             .map_err(map_err)?;
+        catalog(&tx, &[]).await?;
+        let version = tx.query_one(VERSION_SQL, &[]).await.map_err(map_err)?;
+        if let Some(refused) = version_refusal(version.try_get(0).map_err(map_err)?) {
+            return Err(refused);
+        }
+        let su = tx.query_one(SUPERUSER_SQL, &[]).await.map_err(map_err)?;
+        if su.try_get::<_, bool>(0).map_err(map_err)? {
+            return Err(Refusal::Superuser);
+        }
         let schema = schema(&tx).await?;
         let db = tx.query_one(DATABASE_SQL, &[]).await.map_err(map_err)?;
         let db_oid: u32 = db.try_get(0).map_err(map_err)?;
@@ -1380,7 +1575,9 @@ impl Source {
             .start()
             .await
             .map_err(map_err)?;
-        // The same database and tables, then nothing writing them.
+        // Nothing added to the catalog, the same database and tables, then
+        // nothing writing them.
+        catalog(&tx, &self.enums).await?;
         let db = tx.query_one(DATABASE_SQL, &[]).await.map_err(map_err)?;
         let rels = current_rels(&tx, &self.rels).await?;
         if fingerprint(
@@ -1601,7 +1798,8 @@ async fn current_rels(
         .collect()
 }
 
-/// Refuses a source that may be changing, or whose enum gained a cast;
+/// Refuses a source that may be changing, whose enum gained a cast, or
+/// whose read tables use code of the source's own ([`QUIET_SQL`]);
 /// returns the write counters and the snapshot. With `expect`, neither may
 /// have moved since the open.
 async fn quiet(
@@ -1611,6 +1809,7 @@ async fn quiet(
     enums: &[u32],
     expect: Option<(i64, &str)>,
 ) -> Result<(i64, String), Refusal> {
+    catalog(client, enums).await?;
     let r = client
         .query_one(QUIET_SQL, &[&db, &oids, &enums])
         .await
@@ -1621,8 +1820,12 @@ async fn quiet(
     let counted: bool = r.try_get(3).map_err(map_err)?;
     let snapshot: String = r.try_get(4).map_err(map_err)?;
     let casts: i64 = r.try_get(5).map_err(map_err)?;
+    let own: Vec<Vec<u8>> = r.try_get(6).map_err(map_err)?;
     if casts > 0 {
         return Err(cast_refusal());
+    }
+    if !own.is_empty() {
+        return Err(Refusal::UnsupportedObjects(named(&own)));
     }
     if locks > 0
         || standby

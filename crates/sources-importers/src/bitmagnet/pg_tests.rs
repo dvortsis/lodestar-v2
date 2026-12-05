@@ -17,6 +17,8 @@ use tokio_postgres::{Client, NoTls};
 use super::*;
 
 const NOW: i64 = 1_700_000_000;
+/// The role the importer connects as: it can log in and read, nothing more.
+const READER: &str = "lodestar_test_reader";
 const PASS: Decision<'static> = Decision {
     hits: &[],
     marks: 0,
@@ -150,7 +152,23 @@ impl Fixture {
         a.batch_execute("ANALYZE pg_catalog.pg_database")
             .await
             .unwrap();
+        // The importer reads as a role that can only read, never as the
+        // superuser the fixture writes as.
+        a.batch_execute(&format!(
+            "DO $$ BEGIN \
+               IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '{READER}') THEN \
+                 CREATE ROLE {READER} LOGIN NOSUPERUSER; \
+               END IF; \
+             END $$"
+        ))
+        .await
+        .unwrap();
         let db = admin(base, Some(&name)).await;
+        db.batch_execute(&format!(
+            "ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT ON TABLES TO {READER}"
+        ))
+        .await
+        .unwrap();
         if let Some(l) = layout {
             db.batch_execute(&ddl(l)).await.unwrap();
         }
@@ -168,7 +186,7 @@ impl Fixture {
             #[cfg(unix)]
             tokio_postgres::config::Host::Unix(p) => p.to_string_lossy().into_owned(),
         };
-        let mut s = Settings::new(&host, &self.name, cfg.get_user().unwrap_or("postgres"));
+        let mut s = Settings::new(&host, &self.name, READER);
         s.port = cfg.get_ports().first().copied().unwrap_or(5432);
         s.tls = Tls::PlaintextLoopback;
         s
@@ -179,6 +197,16 @@ impl Fixture {
     /// write mid-import. The flush runs as the session goes idle after the
     /// request, so the second statement returns after it.
     async fn settle(&self) {
+        // The reader role's grants write the shared catalogs on every
+        // fixture: analyzed here, as `pg_database` is in `new`, so an
+        // autoanalyze of one doesn't move the snapshot mid-import.
+        self.db
+            .batch_execute(
+                "ANALYZE pg_catalog.pg_shdepend, pg_catalog.pg_authid, \
+                 pg_catalog.pg_auth_members, pg_catalog.pg_db_role_setting",
+            )
+            .await
+            .unwrap();
         self.db
             .batch_execute("SELECT pg_stat_force_next_flush()")
             .await
@@ -444,7 +472,7 @@ async fn unsupported_schemas_are_refused_by_name() {
             .unwrap();
         assert_eq!(
             Source::open(&fx.settings()).await.unwrap_err(),
-            Refusal::UnsupportedSchema(vec!["a cast on torrents.files_status (refused)"]),
+            catalog_refusal(),
             "{target}"
         );
         fx.db
@@ -478,7 +506,10 @@ async fn unsupported_schemas_are_refused_by_name() {
     .await
     .unwrap();
     late.commit().await.unwrap();
-    assert_eq!(src.read_batch(&[], NOW).await.unwrap_err(), cast_refusal());
+    assert_eq!(
+        src.read_batch(&[], NOW).await.unwrap_err(),
+        catalog_refusal()
+    );
     // The query itself can't pick the cast either: with the per-batch
     // checks out of the way, it still reads the labels and runs nothing.
     let tx = src.client.transaction().await.unwrap();
@@ -749,6 +780,19 @@ async fn a_live_source_is_refused() {
         Refusal::NotQuiescent
     );
     tx.rollback().await.unwrap();
+    // A lock that holds off writes or schema changes, with nothing written.
+    for mode in ["SHARE", "SHARE UPDATE EXCLUSIVE"] {
+        let tx = writer.transaction().await.unwrap();
+        tx.batch_execute(&format!("LOCK TABLE torrents IN {mode} MODE"))
+            .await
+            .unwrap();
+        assert_eq!(
+            Source::open(&fx.settings()).await.unwrap_err(),
+            Refusal::NotQuiescent,
+            "{mode}"
+        );
+        tx.rollback().await.unwrap();
+    }
 
     // A write committed after the open: the next batch refuses.
     let mut src = fx.open().await;
@@ -1053,5 +1097,332 @@ async fn the_driver_imports_through_the_filter() {
         store.import_job(id).unwrap().unwrap().phase,
         Phase::Indexing
     );
+    fx.drop_db().await;
+}
+
+/// Functions and an operator of the source's own, each plain SQL.
+const OWN: &str = "\
+    CREATE FUNCTION public.yes() RETURNS boolean IMMUTABLE LANGUAGE sql AS 'SELECT true'; \
+    CREATE FUNCTION public.eq(int8, int8) RETURNS boolean IMMUTABLE LANGUAGE sql \
+      AS 'SELECT $1 = $2'; \
+    CREATE OPERATOR public.=== (LEFTARG = int8, RIGHTARG = int8, FUNCTION = public.eq)";
+
+/// A fixture of three torrents with [`OWN`] and then `sql`, settled.
+async fn with(base: &str, tag: &str, sql: &str) -> Fixture {
+    let fx = Fixture::new(base, tag, Some(Layout::V0_10)).await;
+    many(&fx.db, 3).await;
+    fx.db.batch_execute(OWN).await.unwrap();
+    fx.db.batch_execute(sql).await.unwrap();
+    fx.settle().await;
+    fx
+}
+
+/// A read table carrying more than plain columns and plain indexes is
+/// refused at the open, naming the object; one added after the open is
+/// refused at the next batch.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn read_tables_are_read_only_when_plain() {
+    let Some((base, _serial)) = base().await else {
+        return;
+    };
+    // Each case, and a word of the name the refusal gives.
+    for (tag, sql, named) in [
+        (
+            "partial",
+            "CREATE INDEX own_partial ON torrents (size) WHERE size > 0",
+            "own_partial",
+        ),
+        (
+            "expression",
+            "CREATE INDEX own_expr ON torrents ((size + 1))",
+            "own_expr",
+        ),
+        (
+            "statistic",
+            "CREATE STATISTICS own_stat ON (size + 1), size FROM torrents",
+            "own_stat",
+        ),
+        (
+            "child",
+            "CREATE TABLE public.own_child () INHERITS (torrents)",
+            "own_child",
+        ),
+        (
+            "rowsecurity",
+            "ALTER TABLE torrents ENABLE ROW LEVEL SECURITY",
+            "row security",
+        ),
+        (
+            "policy",
+            "CREATE POLICY own_policy ON torrents USING (public.yes())",
+            "own_policy",
+        ),
+        (
+            "check",
+            "ALTER TABLE torrent_files ADD CONSTRAINT own_check CHECK (public.yes())",
+            "own_check",
+        ),
+        (
+            "default",
+            "ALTER TABLE torrents ADD COLUMN own_col boolean DEFAULT public.yes()",
+            "own_col",
+        ),
+        (
+            "operator",
+            "ALTER TABLE torrents ADD CONSTRAINT own_op CHECK (size === size)",
+            "own_op",
+        ),
+        (
+            "keysetclass",
+            "CREATE FUNCTION public.cmp(bytea, bytea) RETURNS int IMMUTABLE LANGUAGE sql \
+             AS 'SELECT pg_catalog.byteacmp($1, $2)'; \
+             CREATE OPERATOR CLASS own_ops FOR TYPE bytea USING btree AS \
+             OPERATOR 1 <, OPERATOR 2 <=, OPERATOR 3 =, OPERATOR 4 >=, OPERATOR 5 >, \
+             FUNCTION 1 public.cmp(bytea, bytea); \
+             CREATE INDEX own_keyset ON torrents (info_hash own_ops)",
+            "own_keyset",
+        ),
+    ] {
+        let fx = with(&base, tag, sql).await;
+        match Source::open(&fx.settings()).await {
+            Err(Refusal::UnsupportedObjects(objects)) => {
+                assert!(
+                    objects.iter().any(|o| o.contains(named)),
+                    "{tag}: {objects:?}"
+                );
+            }
+            other => panic!("{tag}: {other:?}"),
+        }
+        fx.drop_db().await;
+    }
+
+    // Every read table is a plain table.
+    let fx = with(
+        &base,
+        "piecesview",
+        "ALTER TABLE torrent_pieces RENAME TO own_pieces; \
+         CREATE VIEW public.torrent_pieces AS SELECT * FROM own_pieces",
+    )
+    .await;
+    assert_eq!(
+        Source::open(&fx.settings()).await.unwrap_err(),
+        Refusal::UnsupportedSchema(vec!["table: torrent_pieces"])
+    );
+    fx.drop_db().await;
+
+    // A plain index of the source's own, even with an operator class of
+    // its own on a column the keyset doesn't use, is read past.
+    let fx = with(
+        &base,
+        "plainindex",
+        "CREATE INDEX own_size ON torrents (size); \
+         CREATE FUNCTION public.tcmp(text, text) RETURNS int IMMUTABLE LANGUAGE sql \
+         AS 'SELECT pg_catalog.bttextcmp($1, $2)'; \
+         CREATE OPERATOR CLASS own_text_ops FOR TYPE text USING btree AS \
+         OPERATOR 1 <, OPERATOR 2 <=, OPERATOR 3 =, OPERATOR 4 >=, OPERATOR 5 >, \
+         FUNCTION 1 public.tcmp(text, text); \
+         CREATE INDEX own_name ON torrents (name own_text_ops)",
+    )
+    .await;
+    let mut src = fx.open().await;
+    assert_eq!(torrents(&all(&mut src).await).len(), 3);
+    drop(src);
+    fx.drop_db().await;
+
+    // Added after the open, by a transaction older than the open's
+    // snapshot: refused at the next batch.
+    let fx = with(&base, "lateindex", "SELECT 1").await;
+    let mut older = admin(&base, Some(&fx.name)).await;
+    let late = older.transaction().await.unwrap();
+    late.batch_execute("SELECT txid_current()").await.unwrap();
+    let mut src = fx.open().await;
+    late.batch_execute("CREATE INDEX own_late ON torrents (size) WHERE size > 0")
+        .await
+        .unwrap();
+    late.commit().await.unwrap();
+    match src.read_batch(&[], NOW).await {
+        Err(Refusal::UnsupportedObjects(objects)) => {
+            assert!(
+                objects.iter().any(|o| o.contains("own_late")),
+                "{objects:?}"
+            );
+        }
+        other => panic!("{other:?}"),
+    }
+    drop(src);
+    drop(older);
+    fx.drop_db().await;
+}
+
+/// Objects added to `pg_catalog`, an added cast, an addition to a built-in
+/// operator family, and the enum with other input or output functions are
+/// refused at the open, and at the next batch when added after it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn catalog_additions_are_refused() {
+    let Some((base, _serial)) = base().await else {
+        return;
+    };
+    for (tag, sql) in [
+        (
+            "catalogfunction",
+            "CREATE FUNCTION pg_catalog.lodestar_test_yes() RETURNS boolean IMMUTABLE \
+             LANGUAGE sql AS 'SELECT true'",
+        ),
+        (
+            "catalogoperator",
+            "CREATE OPERATOR pg_catalog.#=# (LEFTARG = int8, RIGHTARG = int8, \
+             FUNCTION = public.eq)",
+        ),
+        (
+            "catalogtype",
+            "CREATE DOMAIN pg_catalog.lodestar_test_size AS int8",
+        ),
+        ("cast", "CREATE CAST (int8 AS bytea) WITH INOUT"),
+        (
+            "familyfunction",
+            "CREATE FUNCTION public.cmpn(int8, numeric) RETURNS int IMMUTABLE LANGUAGE sql \
+             AS 'SELECT 0'; \
+             ALTER OPERATOR FAMILY pg_catalog.integer_ops USING btree \
+             ADD FUNCTION 1 (int8, numeric) public.cmpn(int8, numeric)",
+        ),
+        (
+            "familyoperator",
+            "CREATE FUNCTION public.eqn(int8, numeric) RETURNS boolean IMMUTABLE \
+             LANGUAGE sql AS 'SELECT true'; \
+             CREATE OPERATOR public.=== (LEFTARG = int8, RIGHTARG = numeric, \
+             FUNCTION = public.eqn); \
+             ALTER OPERATOR FAMILY pg_catalog.integer_ops USING btree \
+             ADD OPERATOR 3 public.=== (int8, numeric)",
+        ),
+        (
+            "enumio",
+            "UPDATE pg_type SET typoutput = 'pg_catalog.anyenum_out'::regproc \
+             WHERE typname = 'FilesStatus'",
+        ),
+    ] {
+        let fx = with(&base, tag, sql).await;
+        assert_eq!(
+            Source::open(&fx.settings()).await.unwrap_err(),
+            catalog_refusal(),
+            "{tag}"
+        );
+        fx.drop_db().await;
+    }
+
+    let fx = with(&base, "latecatalog", "SELECT 1").await;
+    let mut older = admin(&base, Some(&fx.name)).await;
+    let late = older.transaction().await.unwrap();
+    late.batch_execute("SELECT txid_current()").await.unwrap();
+    let mut src = fx.open().await;
+    late.batch_execute(
+        "CREATE FUNCTION pg_catalog.lodestar_test_yes() RETURNS boolean IMMUTABLE \
+         LANGUAGE sql AS 'SELECT true'",
+    )
+    .await
+    .unwrap();
+    late.commit().await.unwrap();
+    assert_eq!(
+        src.read_batch(&[], NOW).await.unwrap_err(),
+        catalog_refusal()
+    );
+    drop(src);
+    drop(older);
+    fx.drop_db().await;
+}
+
+/// Creates a login role with `grants` if it doesn't exist.
+async fn role(db: &Client, name: &str, grants: &str) {
+    db.batch_execute(&format!(
+        "DO $$ BEGIN \
+           IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = '{name}') THEN \
+             CREATE ROLE {name} LOGIN NOSUPERUSER; \
+           END IF; \
+         END $$; {grants}"
+    ))
+    .await
+    .unwrap();
+}
+
+/// A login as a superuser, or as a role that may run programs or read or
+/// write the server's files, is refused before the schema is read.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_login_that_may_do_more_than_read_is_refused() {
+    let Some((base, _serial)) = base().await else {
+        return;
+    };
+    let fx = Fixture::new(&base, "superuser", Some(Layout::V0_10)).await;
+    let superuser = tokio_postgres::Config::from_str(&base)
+        .unwrap()
+        .get_user()
+        .unwrap_or("postgres")
+        .to_owned();
+    let mut s = fx.settings();
+    s.user = superuser.clone();
+    assert_eq!(Source::open(&s).await.unwrap_err(), Refusal::Superuser);
+    for (name, granted) in [
+        ("lodestar_test_reads", "pg_read_server_files"),
+        ("lodestar_test_writes", "pg_write_server_files"),
+        ("lodestar_test_runs", "pg_execute_server_program"),
+    ] {
+        role(&fx.db, name, &format!("GRANT {granted} TO {name}")).await;
+        s.user = name.into();
+        assert_eq!(
+            Source::open(&s).await.unwrap_err(),
+            Refusal::Superuser,
+            "{name}"
+        );
+    }
+    assert_eq!(Refusal::Superuser.label(), "superuser_role");
+    assert_eq!(Refusal::Superuser.job_reason(), None);
+    fx.drop_db().await;
+}
+
+/// The check reads both the role a session logged in as and the role it
+/// acts as.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_role_check_reads_the_session_and_the_current_role() {
+    let Some((base, _serial)) = base().await else {
+        return;
+    };
+    let fx = Fixture::new(&base, "roles", Some(Layout::V0_10)).await;
+    let superuser = tokio_postgres::Config::from_str(&base)
+        .unwrap()
+        .get_user()
+        .unwrap_or("postgres")
+        .to_owned();
+    let member = "lodestar_test_member";
+    role(&fx.db, member, &format!("GRANT {superuser} TO {member}")).await;
+    let check = |user: &str, set_role: Option<&str>| {
+        let (base, name, user) = (base.clone(), fx.name.clone(), user.to_owned());
+        let set_role = set_role.map(str::to_owned);
+        async move {
+            let mut cfg = tokio_postgres::Config::from_str(&base).unwrap();
+            cfg.user(&user).dbname(&name);
+            let (client, conn) = cfg.connect(NoTls).await.unwrap();
+            tokio::spawn(conn);
+            if let Some(r) = set_role {
+                client
+                    .batch_execute(&format!("SET ROLE {r}"))
+                    .await
+                    .unwrap();
+            }
+            client
+                .query_one(SUPERUSER_SQL, &[])
+                .await
+                .unwrap()
+                .get::<_, bool>(0)
+        }
+    };
+    assert!(!check(READER, None).await);
+    assert!(check(&superuser, None).await);
+    // Logged in as the superuser, acting as the reader.
+    assert!(check(&superuser, Some(READER)).await);
+    // Logged in as a plain role, acting as the superuser.
+    assert!(!check(member, None).await);
+    assert!(check(member, Some(&superuser)).await);
+    fx.db
+        .batch_execute(&format!("REVOKE {superuser} FROM {member}"))
+        .await
+        .unwrap();
     fx.drop_db().await;
 }
