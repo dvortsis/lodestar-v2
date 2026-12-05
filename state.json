@@ -1,6 +1,6 @@
 {
   "runner_session": "session_01EYhgh4JX3AmHzKXPjYCoUg",
-  "updated_at": "2026-12-05T09:38Z",
+  "updated_at": "2026-12-05T12:38Z",
   "launches": {
     "date": "2026-10-22",
     "count": 45
@@ -4262,7 +4262,7 @@
   },
   "blocked_on_owner": [],
   "launches_today": 34,
-  "last_heartbeat": "2026-12-05T09:38Z",
+  "last_heartbeat": "2026-12-05T12:38Z",
   "owner_questions": [],
   "last_owner_push": "2026-10-22T14:19Z F1b sign-off reminder (blocks W6, X-email)",
   "runner_prs_open": [
@@ -11428,16 +11428,17 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-05T12:40Z",
+    "updated": "2026-12-05T12:38Z",
     "items": [
       {
         "slot": 1,
         "slice": "X-crfix-search-index",
-        "role": "slice",
-        "agent": "session_01MMjhnCMfzNFhATYhQosGoi",
-        "doing": "step 0",
+        "role": "build",
+        "agent": "claude",
+        "doing": "X-crfix-search-index part 1 building",
         "since": "2026-12-05T11:32Z",
-        "session": "session_01MMjhnCvVgprJF1scFW2JGT"
+        "session": "session_01MMjhnCvVgprJF1scFW2JGT",
+        "msg_session": "session_01MMjhnCMfzNFhATYhQosGoi"
       },
       {
         "slot": 2,
@@ -11460,29 +11461,32 @@
       {
         "slot": 4,
         "slice": "X-torrent-cache-reserve",
-        "role": "slice",
-        "agent": "session_01MMjhnAvjX4NgKXoaHvDzyu",
+        "role": "build",
+        "agent": "claude",
         "doing": "#1315 FIX round",
         "since": "2026-12-05T10:39Z",
-        "session": "session_01MMjhnCoxXpUzgMYt83PFGb"
+        "session": "session_01MMjhnCoxXpUzgMYt83PFGb",
+        "msg_session": "session_01MMjhnAvjX4NgKXoaHvDzyu"
       },
       {
         "slot": 5,
         "slice": "X-win-settings-bind-local",
-        "role": "slice",
-        "agent": "session_01MMjhnAW6SY3zV8XsH6g8Ls",
+        "role": "build",
+        "agent": "claude",
         "doing": "#1316 in review; X-docker-build-date building",
         "since": "2026-12-05T11:53Z",
-        "session": "session_01MMjhnB4pgtQfq5LQe99uYg"
+        "session": "session_01MMjhnB4pgtQfq5LQe99uYg",
+        "msg_session": "session_01MMjhnAW6SY3zV8XsH6g8Ls"
       },
       {
         "slot": 6,
         "slice": "X-sec-S7-01-04",
-        "role": "slice",
-        "agent": "session_01MMjhn9c65qEX53n9o7xd6F",
-        "doing": "building",
+        "role": "build",
+        "agent": "claude",
+        "doing": "X-sec-S7-01-04 building",
         "since": "2026-12-05T12:16Z",
-        "session": "session_01MMjhnA2w4ZrSCeCropX8fJ"
+        "session": "session_01MMjhnA2w4ZrSCeCropX8fJ",
+        "msg_session": "session_01MMjhn9c65qEX53n9o7xd6F"
       }
     ],
     "compacted": "2026-11-15T05:18Z: owner asked (via the dashboard session) to reorganize; 26 archived/retired/idle rows dropped, active rows renumbered 1-4 (old 7->1, 15->2, 30->3, 32->4). Cloud-testing and the Fable slot are tracked in `extra`, not here (slices.yaml limits.extra_shared).",
@@ -11652,7 +11656,7 @@
       "effect": "AWS stop = 90% of the lower of $130.56 and $133.72 = $117.50 of new AWS spend from 2026-11-23T00:31Z (r15 rule; conservative: spend since 00:31Z already counts against it). Replaces the interim $100 stop."
     }
   ],
-  "heartbeat": "2026-12-05T09:38Z",
+  "heartbeat": "2026-12-05T12:38Z",
   "updated": "2026-12-04T02:47Z",
   "pause": {
     "active": false,
