@@ -314,23 +314,14 @@
 					class="logs-filters-btn"
 					variant={components.length ? 'primary' : 'secondary'}
 					aria-expanded={moreOpen}
-					aria-controls="logs-more"
-					aria-label={components.length
-						? m.logs_filters_active({ count: components.length })
-						: m.logs_filters()}
+					aria-controls="logs-more-a logs-more-b logs-chips"
 					onclick={() => (moreOpen = !moreOpen)}
 				>
-					{m.logs_filters()}{components.length ? ` · ${components.length}` : ''}
+					{components.length
+						? m.logs_filters_active({ count: components.length })
+						: m.logs_filters()}
 				</Button>
-				<Button
-					dense
-					variant={view.paused ? 'primary' : 'secondary'}
-					aria-pressed={view.paused}
-					onclick={() => view.setPaused(!view.paused)}
-				>
-					{view.paused ? m.logs_resume() : m.logs_pause()}
-				</Button>
-				<div id="logs-more" class="logs-more flex flex-wrap gap-2" data-open={moreOpen}>
+				<div id="logs-more-a" class="logs-more flex flex-wrap gap-2" data-open={moreOpen}>
 					<Button
 						dense
 						variant={utc ? 'primary' : 'secondary'}
@@ -347,6 +338,16 @@
 					>
 						{m.logs_wrap()}
 					</Button>
+				</div>
+				<Button
+					dense
+					variant={view.paused ? 'primary' : 'secondary'}
+					aria-pressed={view.paused}
+					onclick={() => view.setPaused(!view.paused)}
+				>
+					{view.paused ? m.logs_resume() : m.logs_pause()}
+				</Button>
+				<div id="logs-more-b" class="logs-more flex flex-wrap gap-2" data-open={moreOpen}>
 					<Button
 						dense
 						disabled={!view.hasEarlier}
@@ -361,6 +362,7 @@
 				</div>
 			</div>
 			<div
+				id="logs-chips"
 				class="logs-more logs-chips flex flex-wrap gap-1"
 				data-open={moreOpen}
 				role="group"
@@ -517,11 +519,11 @@
 		height: calc(100dvh - 8rem);
 		min-height: calc(var(--row-height-comfortable) * 8);
 	}
-	/* The list never gets less than eight rows: the page scrolls instead (DR-a-03). */
-	.logs-list {
-		min-height: calc(var(--row-height-comfortable) * 8);
-	}
 	@media (width < 40rem) {
+		/* The list never gets less than eight rows: the page scrolls instead (DR-a-03). */
+		.logs-list {
+			min-height: calc(var(--row-height-comfortable) * 8);
+		}
 		.logs {
 			height: auto;
 		}

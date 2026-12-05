@@ -60,7 +60,7 @@
 }
 .ls-detail-table tbody th {
 	font-weight: var(--font-weight-normal);
-	overflow-wrap: anywhere;
+	overflow-wrap: break-word;
 }
 .ls-detail-table td[data-num] {
 	font-variant-numeric: tabular-nums;

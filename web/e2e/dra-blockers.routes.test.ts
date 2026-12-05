@@ -3,6 +3,8 @@
 import { expectNoA11yViolations } from './a11y';
 import { HASH, detail, mockTorrent } from './detail.fixtures';
 import { liveLogs, logLine } from './logs.stream';
+import type { Page } from '@playwright/test';
+import type { OpenApiMock } from './mock/openapi-mock';
 import { expect, test } from './support/test';
 
 test('DR-a-01: the tracker table scroller takes keyboard focus at 320 px', async ({
@@ -33,38 +35,41 @@ test('DR-a-01: the tracker table scroller takes keyboard focus at 320 px', async
 	await region.focus();
 	await expect(region).toBeFocused();
 	expect(await region.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
-	await page.screenshot({ path: '/tmp/claude-0/s/058000435974/scratchpad/swarm320.png' });
 });
 
+async function mockLogs(page: Page, mock: OpenApiMock) {
+	await liveLogs(page);
+	mock.on('getLogHistory', {
+		lines: Array.from({ length: 30 }, (_, i) => logLine(30 - i)),
+		more: false,
+		next_cursor: null,
+		unreadable: 0
+	});
+	// What the review saw: the identifying-data banner and the debug-level notes both on.
+	mock.on('getLogCatalog', {
+		events: [{ component: 'dht', current: true, level: 'debug' }],
+		kinds: [{ kind: 'hash', identifying: true, opt_in: false, until: -1 }],
+		now: 1_700_000_000,
+		outputs: [],
+		presets: { verbosity: 'detailed', data: 'full' }
+	} as never);
+}
+
 for (const width of [320, 390, 600]) {
-	test(`DR-a-03: the log viewport is at least eight lines tall at ${width} px`, async ({
+	test(`DR-a-03: the log viewport is at least eight rows tall at ${width} px`, async ({
 		page,
 		go,
 		mock
 	}) => {
 		await page.setViewportSize({ width, height: 800 });
-		await liveLogs(page);
-		mock.on('getLogHistory', {
-			lines: Array.from({ length: 30 }, (_, i) => logLine(30 - i)),
-			more: false,
-			next_cursor: null,
-			unreadable: 0
-		});
-		// What the review saw: the identifying-data banner and the debug-level notes both on.
-		mock.on('getLogCatalog', {
-			events: [{ component: 'dht', current: true, level: 'debug' }],
-			kinds: [{ kind: 'hash', identifying: true, opt_in: false, until: -1 }],
-			now: 1_700_000_000,
-			outputs: [],
-			presets: { verbosity: 'detailed', data: 'full' }
-		} as never);
+		await mockLogs(page, mock);
 		await go('/logs');
 		await page.getByLabel('Minimum level').selectOption('debug');
 		await expect(page.getByText('Turn off now').first()).toBeVisible();
 		const list = page.getByRole('listbox');
 		await expect(list).toBeVisible();
 		const box = await list.boundingBox();
-		expect(box!.height).toBeGreaterThanOrEqual(8 * 28);
+		expect(box!.height).toBeGreaterThanOrEqual(8 * 44);
 		// The chips stay behind Filters, which a keyboard opens.
 		const chip = page.getByRole('button', { name: 'dht', exact: true });
 		await expect(chip).toBeHidden();
@@ -73,10 +78,42 @@ for (const width of [320, 390, 600]) {
 		await page.keyboard.press('Enter');
 		await expect(filters).toHaveAttribute('aria-expanded', 'true');
 		await expect(chip).toBeVisible();
-		await page.keyboard.press('Tab');
 		await chip.focus();
 		await page.keyboard.press('Space');
 		await expect(chip).toHaveAttribute('aria-pressed', 'true');
 		await expect(page.getByRole('button', { name: 'Filters, 1 active' })).toBeVisible();
+	});
+}
+
+// From 640 px nothing changes: no Filters button, every control shown in its original order, and
+// the page doesn't grow a scrollbar.
+for (const [width, height] of [
+	[640, 800],
+	[1024, 768],
+	[1366, 768]
+]) {
+	test(`DR-a-03: the log toolbar is unchanged at ${width} px`, async ({ page, go, mock }) => {
+		await page.setViewportSize({ width, height });
+		await mockLogs(page, mock);
+		await go('/logs');
+		await expect(page.getByRole('listbox')).toBeVisible();
+		await expect(page.getByRole('button', { name: 'Filters', exact: true })).toBeHidden();
+		await expect(page.getByRole('button', { name: 'dht', exact: true })).toBeVisible();
+		const names = await page
+			.getByRole('toolbar')
+			.getByRole('button')
+			.evaluateAll((els) => els.map((e) => (e.textContent ?? '').trim()).filter(Boolean));
+		expect(names.filter((n) => n !== 'Filters')).toEqual([
+			'Local time',
+			'Wrap lines',
+			'Pause',
+			'Load earlier',
+			'Copy visible',
+			'Download visible'
+		]);
+		const overflow = await page.evaluate(
+			() => document.documentElement.scrollHeight - window.innerHeight
+		);
+		expect(overflow).toBeLessThanOrEqual(0);
 	});
 }
