@@ -1,18 +1,19 @@
-//! The watch folder's index of its own copies in `added/`: for each file
-//! it moved there, the torrent's info hash, the name it was given, and the
-//! file's size and identity at the move. Kept in the data directory, never
-//! in the watch folder, readable by Lodestar's user only, and written
-//! whole to a temporary file that then replaces the last one. It holds
-//! nothing else.
+//! The watch folder's index of its own copies in `added/`: the watch
+//! folder's path, and for each file it moved there, the torrent's info
+//! hash, the name it was given, and the file's size and identity at the
+//! move. Kept in the data directory, never in the watch folder, readable
+//! by Lodestar's user only, and written whole to a temporary file that
+//! then replaces the last one. It holds nothing else.
 //!
 //! The file: `LWI1`, the watch folder's path (so a different folder starts
 //! afresh), then each entry: hash (20 bytes), size, identity and time (8
 //! bytes each, little-endian), the name's length (2 bytes) and its bytes. Any
 //! file that doesn't read so is taken as empty.
 
+use std::collections::HashSet;
 use std::ffi::{OsStr, OsString};
-use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::io::{Read, Write};
+use std::path::{Component, Path, PathBuf};
 
 /// The index's file name in the data directory.
 pub const FILE: &str = "watch-index";
@@ -20,8 +21,40 @@ pub const FILE: &str = "watch-index";
 const MAGIC: &[u8; 4] = b"LWI1";
 
 /// Entries kept, at most (a §2.26 number). Past it, a file accepted from
-/// the folder is deleted instead of moved to `added/`. Tests use 8.
-pub const MAX_ENTRIES: usize = if cfg!(test) { 8 } else { 100_000 };
+/// the folder is deleted instead of moved to `added/`. Tests use 80, more
+/// than a listing batch there (`MAX_SCAN`).
+pub const MAX_ENTRIES: usize = if cfg!(test) { 80 } else { 100_000 };
+
+/// The longest name an entry may have, in bytes.
+const MAX_NAME: usize = 1_024;
+/// The longest watch folder path the index records, in bytes.
+const MAX_FOLDER: usize = 64 * 1_024;
+/// The largest index file read: anything larger reads as empty.
+const MAX_BYTES: u64 = (4 + 4 + MAX_FOLDER + 4 + MAX_ENTRIES * (20 + 24 + 2 + MAX_NAME)) as u64;
+
+/// Whether `name` is a plain `.torrent` file name the index may hold: one
+/// normal path component, with no separator, drive or stream mark, and
+/// none of the characters Windows refuses in a name or any control
+/// character, whatever the platform.
+pub fn plain_name(name: &OsStr) -> bool {
+    let b = name.as_encoded_bytes();
+    if b.is_empty()
+        || b.len() > MAX_NAME
+        || b.iter()
+            .any(|&c| c < 0x20 || c == 0x7f || b"/\\<>:\"|?*".contains(&c))
+    {
+        return false;
+    }
+    let ext = b".torrent";
+    if b.len() <= ext.len() || !b[b.len() - ext.len()..].eq_ignore_ascii_case(ext) {
+        return false;
+    }
+    let mut parts = Path::new(name).components();
+    matches!(
+        (parts.next(), parts.next()),
+        (Some(Component::Normal(n)), None) if n == name
+    )
+}
 
 /// A file's size and identity, as the index records them: its inode on
 /// Unix (none elsewhere) and its modification time in nanoseconds. A file
@@ -47,8 +80,10 @@ pub struct Copy {
 pub struct Index {
     path: PathBuf,
     folder: Vec<u8>,
-    pub entries: Vec<Copy>,
-    /// Where the next bounded check starts.
+    entries: Vec<Copy>,
+    /// The entries' names, for lookups.
+    names: HashSet<OsString>,
+    /// Where the next bounded check starts: in memory only.
     pub next: usize,
     /// Changed since it was last written.
     pub dirty: bool,
@@ -60,17 +95,22 @@ impl Index {
     pub fn load(data_dir: &Path, folder: &Path) -> Index {
         let folder = folder.as_os_str().as_encoded_bytes().to_vec();
         let path = data_dir.join(FILE);
-        let entries = std::fs::read(&path)
-            .ok()
+        let entries = read_capped(&path)
             .and_then(|b| decode(&b, &folder))
             .unwrap_or_default();
+        let names = entries.iter().map(|e| e.name.clone()).collect();
         Index {
             path,
             folder,
             entries,
+            names,
             next: 0,
             dirty: false,
         }
+    }
+
+    pub fn entries(&self) -> &[Copy] {
+        &self.entries
     }
 
     pub fn full(&self) -> bool {
@@ -78,19 +118,38 @@ impl Index {
     }
 
     pub fn has(&self, name: &OsStr) -> bool {
-        self.entries.iter().any(|e| e.name == name)
+        self.names.contains(name)
     }
 
-    /// Records a copy, unless the index is full or the name is too long
-    /// for it. Whether it was recorded.
+    /// Records a copy, unless the index is full, it has the name already,
+    /// or the name isn't one it holds. Whether it was recorded.
     pub fn add(&mut self, copy: Copy) -> bool {
-        if self.full() || copy.name.as_encoded_bytes().len() > usize::from(u16::MAX) {
+        if self.full() || self.names.contains(&copy.name) || !plain_name(&copy.name) {
             return false;
         }
-        self.entries.retain(|e| e.name != copy.name);
+        self.names.insert(copy.name.clone());
         self.entries.push(copy);
         self.dirty = true;
         true
+    }
+
+    /// Drops the entries named in `gone`, keeping the bounded check's
+    /// place: every entry after it is still checked before any before it.
+    pub fn drop_names(&mut self, gone: &HashSet<OsString>) {
+        if gone.is_empty() {
+            return;
+        }
+        let before = self.entries[..self.next.min(self.entries.len())]
+            .iter()
+            .filter(|e| gone.contains(&e.name))
+            .count();
+        self.entries.retain(|e| !gone.contains(&e.name));
+        self.names.retain(|n| !gone.contains(n));
+        self.next = match self.entries.len() {
+            0 => 0,
+            n => (self.next - before) % n,
+        };
+        self.dirty = true;
     }
 
     /// Writes the index if it changed: to a temporary file readable by
@@ -156,7 +215,7 @@ fn decode(mut b: &[u8], folder: &[u8]) -> Option<Vec<Copy>> {
         return None;
     }
     let len = u32::from_le_bytes(take(4)?.try_into().ok()?) as usize;
-    if take(len)? != folder {
+    if len > MAX_FOLDER || take(len)? != folder {
         return None;
     }
     let count = u32::from_le_bytes(take(4)?.try_into().ok()?) as usize;
@@ -171,15 +230,10 @@ fn decode(mut b: &[u8], folder: &[u8]) -> Option<Vec<Copy>> {
         let time = u64::from_le_bytes(take(8)?.try_into().ok()?);
         let n = u16::from_le_bytes(take(2)?.try_into().ok()?) as usize;
         let name = take(n)?;
-        // Only a plain file name: no separator, never `.` or `..`.
-        if name.is_empty()
-            || name == b"."
-            || name == b".."
-            || name.iter().any(|&c| c == b'/' || c == b'\\' || c == 0)
-        {
+        let name = os_from_bytes(name)?;
+        if !plain_name(&name) {
             return None;
         }
-        let name = os_from_bytes(name)?;
         out.push(Copy {
             hash,
             name,
@@ -187,6 +241,41 @@ fn decode(mut b: &[u8], folder: &[u8]) -> Option<Vec<Copy>> {
         });
     }
     b.is_empty().then_some(out)
+}
+
+/// The index file's bytes: read without following a link, only from a
+/// regular file, and only up to [`MAX_BYTES`]; anything else reads as
+/// nothing.
+fn read_capped(path: &Path) -> Option<Vec<u8>> {
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        // The link itself, not its target; refused below.
+        opts.custom_flags(0x0020_0000);
+    }
+    let file = opts.open(path).ok()?;
+    let meta = file.metadata().ok()?;
+    if !meta.is_file() || meta.len() > MAX_BYTES {
+        return None;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        // FILE_ATTRIBUTE_REPARSE_POINT
+        if meta.file_attributes() & 0x400 != 0 {
+            return None;
+        }
+    }
+    let mut out = Vec::new();
+    file.take(MAX_BYTES + 1).read_to_end(&mut out).ok()?;
+    (out.len() as u64 <= MAX_BYTES).then_some(out)
 }
 
 #[cfg(unix)]
@@ -222,16 +311,16 @@ mod tests {
     fn an_index_reads_back_for_its_folder_only() {
         let data = tempfile::tempdir().unwrap();
         let mut i = Index::load(data.path(), Path::new("/w"));
-        assert!(i.entries.is_empty());
+        assert!(i.entries().is_empty());
         assert!(i.add(copy(1)) && i.add(copy(2)));
         i.save().unwrap();
         assert_eq!(
-            Index::load(data.path(), Path::new("/w")).entries,
+            Index::load(data.path(), Path::new("/w")).entries(),
             [copy(1), copy(2)]
         );
         assert!(
             Index::load(data.path(), Path::new("/other"))
-                .entries
+                .entries()
                 .is_empty()
         );
         // No temporary file is left.
@@ -278,10 +367,103 @@ mod tests {
         let mut extra = good.clone();
         extra.push(0);
         assert_eq!(decode(&extra, &folder), None);
-        for bad in ["", ".", "..", "a/b", "a\\b"] {
+        for bad in [
+            "",
+            ".",
+            "..",
+            "a/b.torrent",
+            "a\\b.torrent",
+            "C:x.torrent",
+            "a:b.torrent",
+            "a?.torrent",
+            "a\u{1}.torrent",
+            "plain",
+        ] {
             let mut c = copy(1);
             c.name = OsString::from(bad);
             assert_eq!(decode(&encode(&folder, &[c]), &folder), None, "{bad:?}");
         }
+    }
+
+    #[test]
+    fn only_plain_torrent_names_are_held() {
+        assert!(plain_name(OsStr::new("Some Title (2019).torrent")));
+        assert!(plain_name(OsStr::new("x.TORRENT")));
+        for bad in [
+            "",
+            ".torrent",
+            "a.txt",
+            "../a.torrent",
+            "a/b.torrent",
+            "a\\b.torrent",
+            "C:a.torrent",
+            "a<b.torrent",
+            "a|b.torrent",
+            "a\"b.torrent",
+            "a*b.torrent",
+            "a\nb.torrent",
+        ] {
+            assert!(!plain_name(OsStr::new(bad)), "{bad:?}");
+        }
+        let mut i = Index::load(tempfile::tempdir().unwrap().path(), Path::new("/w"));
+        let mut c = copy(1);
+        c.name = OsString::from("C:evil.torrent");
+        assert!(!i.add(c));
+    }
+
+    /// Dropping entries keeps the bounded check's place: what follows it is
+    /// checked next, wherever the dropped entries were.
+    #[test]
+    fn dropping_entries_keeps_the_checks_place() {
+        let data = tempfile::tempdir().unwrap();
+        for (next, gone, want) in [
+            // Dropped before the place: it moves back with them.
+            (4usize, vec![0u8, 1], 4u8),
+            // Dropped at and after it: the next one left.
+            (2, vec![2, 3], 4),
+            // All after it dropped: it wraps to the start.
+            (5, vec![5, 6, 7], 0),
+            // Some on each side.
+            (3, vec![1, 6], 3),
+        ] {
+            let mut i = Index::load(data.path(), Path::new("/w"));
+            for k in 0..8 {
+                assert!(i.add(copy(k)));
+            }
+            i.next = next;
+            let gone: HashSet<OsString> = gone.iter().map(|&k| copy(k).name).collect();
+            i.drop_names(&gone);
+            assert_eq!(
+                i.entries()[i.next],
+                copy(want),
+                "next {next}, gone {gone:?}"
+            );
+            assert!(gone.iter().all(|g| !i.has(g)));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_index_that_is_a_link_or_too_large_reads_as_empty() {
+        let data = tempfile::tempdir().unwrap();
+        let mut i = Index::load(data.path(), Path::new("/w"));
+        i.add(copy(1));
+        i.save().unwrap();
+        let real = data.path().join("real");
+        std::fs::rename(data.path().join(FILE), &real).unwrap();
+        std::os::unix::fs::symlink(&real, data.path().join(FILE)).unwrap();
+        assert!(
+            Index::load(data.path(), Path::new("/w"))
+                .entries()
+                .is_empty()
+        );
+        std::fs::remove_file(data.path().join(FILE)).unwrap();
+        let big = std::fs::File::create(data.path().join(FILE)).unwrap();
+        big.set_len(MAX_BYTES + 1).unwrap();
+        assert!(
+            Index::load(data.path(), Path::new("/w"))
+                .entries()
+                .is_empty()
+        );
     }
 }

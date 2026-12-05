@@ -468,6 +468,10 @@ pub struct Watcher {
     unread: HashSet<OsString>,
     /// Every file in `added/` was found in the index, or couldn't be read.
     recorded: bool,
+    /// Where the walk of `added/` for files to record goes on from.
+    record_after: Option<OsString>,
+    /// Where the walk of `failed/` goes on from.
+    clear_after: Option<OsString>,
     /// `watch.index_full` was logged, and the index hasn't had room since.
     full_shown: bool,
     /// How far tests have moved [`Watcher::now`] forward.
@@ -495,6 +499,8 @@ impl Watcher {
             cleared: false,
             unread: HashSet::new(),
             recorded: false,
+            record_after: None,
+            clear_after: None,
             full_shown: false,
             #[cfg(test)]
             skew: Duration::ZERO,
@@ -530,6 +536,8 @@ impl Watcher {
             self.cleared = before.cleared;
             self.unread = before.unread;
             self.recorded = before.recorded;
+            self.record_after = before.record_after;
+            self.clear_after = before.clear_after;
             self.full_shown = before.full_shown;
             #[cfg(test)]
             {
@@ -848,14 +856,17 @@ impl Watcher {
     ) -> Result<(), MoveError> {
         let full = self.index.as_ref().is_some_and(index::Index::full);
         if full && cause.is_none() && !self.full_shown {
-            let entries = self.index.as_ref().map_or(0, |i| i.entries.len());
+            let entries = self.index.as_ref().map_or(0, |i| i.entries().len());
             log_event!(WATCH_INDEX_FULL, entries = Count(entries as u64));
             self.full_shown = true;
         } else if !full {
             self.full_shown = false;
         }
+        // A name the index can't hold (one with a character Windows
+        // refuses, say) can't be recorded, so its copy isn't kept either.
+        let unrecordable = self.index.is_some() && !index::plain_name(name);
         let delete = matches!(cause, Some(Cause::Refused | Cause::Held))
-            || (cause.is_none() && (self.after == After::Delete || full));
+            || (cause.is_none() && (self.after == After::Delete || full || unrecordable));
         let f = folder.clone();
         let n = name.to_os_string();
         let moved = blocking(move || {
@@ -911,16 +922,28 @@ impl Watcher {
             }
         };
         if !self.cleared {
-            let f = folder.clone();
-            let (removed, errors, whole) = blocking(move || f.clear_failed()).await;
+            let (f, after) = (folder.clone(), self.clear_after.take());
+            let (removed, errors, next, last) = blocking(move || f.clear_failed(after)).await;
             out.removed += removed;
             out.remove_errors += errors;
-            self.cleared = whole && errors == 0;
+            self.clear_after = next;
+            // A whole pass with nothing left behind; otherwise a new one.
+            self.cleared = last && errors == 0;
         }
         if !self.recorded && !idx.full() {
-            idx = self.record(folder, idx).await;
+            let (f, after) = (folder.clone(), self.record_after.take());
+            let mut unread = std::mem::take(&mut self.unread);
+            let (back, next, last, back_unread) = blocking(move || {
+                let (next, last) = f.record(&mut idx, &mut unread, after);
+                (idx, next, last, unread)
+            })
+            .await;
+            idx = back;
+            self.unread = back_unread;
+            self.record_after = next;
+            self.recorded = last;
         }
-        let n = idx.entries.len();
+        let n = idx.entries().len();
         let budget = if !self.checked {
             n
         } else if blocking({
@@ -934,7 +957,7 @@ impl Watcher {
             CHECK_SLICE
         };
         let picked: Vec<usize> = (0..budget.min(n)).map(|k| (idx.next + k) % n).collect();
-        let copies: Vec<index::Copy> = picked.iter().map(|&i| idx.entries[i].clone()).collect();
+        let copies: Vec<index::Copy> = picked.iter().map(|&i| idx.entries()[i].clone()).collect();
         let f = folder.clone();
         let checked = blocking(move || {
             let hashes: Vec<[u8; 20]> = copies.iter().map(|c| c.hash).collect();
@@ -979,15 +1002,7 @@ impl Watcher {
                     Removal::Failed => out.remove_errors += 1,
                 }
             }
-            if !dropped.is_empty() {
-                idx.entries.retain(|e| !dropped.contains(&e.name));
-                idx.next = if idx.entries.is_empty() {
-                    0
-                } else {
-                    idx.next % idx.entries.len()
-                };
-                idx.dirty = true;
-            }
+            idx.drop_names(&dropped);
         }
         // A write that fails leaves it changed, to be written next poll.
         self.index = Some(
@@ -997,63 +1012,6 @@ impl Watcher {
             })
             .await,
         );
-    }
-
-    /// Reads and records up to [`RECORD_PER_POLL`] files in `added/` the
-    /// index doesn't have, as intake reads a file (never following a
-    /// link, one link to it, within the size cap). One that can't be read
-    /// is remembered and not read again. Once a whole listing shows none
-    /// left, nothing more is listed.
-    async fn record(
-        &mut self,
-        folder: &std::sync::Arc<Folder>,
-        mut idx: index::Index,
-    ) -> index::Index {
-        let f = folder.clone();
-        let Some((names, whole)) = blocking(move || f.list_in(ADDED)).await else {
-            return idx;
-        };
-        let todo: Vec<OsString> = names
-            .into_iter()
-            .filter(|n| !idx.has(n) && !self.unread.contains(n))
-            .collect();
-        if todo.is_empty() {
-            self.recorded = whole;
-            return idx;
-        }
-        let batch: Vec<OsString> = todo.into_iter().take(RECORD_PER_POLL).collect();
-        let f = folder.clone();
-        let read = blocking(move || {
-            batch
-                .into_iter()
-                .map(|n| {
-                    let copy = f.read_in(ADDED, &n).and_then(|(body, ident)| {
-                        let local = lodestar_pipeline::local_torrent::read(&body).ok()?;
-                        Some((local.key.0, ident))
-                    });
-                    (n, copy)
-                })
-                .collect::<Vec<_>>()
-        })
-        .await;
-        for (name, copy) in read {
-            match copy {
-                Some((hash, ident)) => {
-                    if !idx.add(index::Copy { hash, name, ident }) {
-                        break;
-                    }
-                }
-                None if self.unread.len() < MAX_STUCK => {
-                    self.unread.insert(name);
-                }
-                // Too many unreadable: the rest is never recorded.
-                None => {
-                    self.recorded = true;
-                    break;
-                }
-            }
-        }
-        idx
     }
 
     /// [`Watcher::finish_with`] for a file whose torrent isn't known.
@@ -1255,8 +1213,34 @@ enum MoveError {
     Left,
 }
 
+/// What's at `name` in the subfolder `dir`, read without following it: a
+/// regular file's size and identity, and whether it's its only link.
+#[cfg(unix)]
+fn ident_at(dir: &rustix::fd::OwnedFd, name: &OsStr) -> Option<(index::Ident, bool)> {
+    use rustix::fs::{AtFlags, FileType};
+    let st = rustix::fs::statat(dir, name, AtFlags::SYMLINK_NOFOLLOW).ok()?;
+    (FileType::from_raw_mode(st.st_mode) == FileType::RegularFile).then_some((
+        index::Ident {
+            size: st.st_size as u64,
+            id: st.st_ino as u64,
+            time: unix_nanos(st.st_mtime as i64, st.st_mtime_nsec as i64),
+        },
+        st.st_nlink == 1,
+    ))
+}
+
+/// A Unix modification time as an index records it, the one encoding for
+/// a file read and a file looked at.
+#[cfg(unix)]
+fn unix_nanos(secs: i64, nsec: i64) -> u64 {
+    (secs as u64)
+        .wrapping_mul(1_000_000_000)
+        .wrapping_add(nsec as u64)
+}
+
 /// A modification time in nanoseconds since 1970, as an index records
-/// it; 0 where there's none.
+/// it elsewhere; 0 where there's none.
+#[cfg_attr(unix, allow(dead_code))]
 fn nanos(t: Option<SystemTime>) -> u64 {
     t.and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok())
         .map_or(0, |d| d.as_nanos() as u64)
@@ -1790,19 +1774,7 @@ impl Folder {
     /// Windows, which has no link count on stable Rust).
     #[cfg(unix)]
     fn ident_in(&self, sub: &str, name: &OsStr) -> Option<(index::Ident, bool)> {
-        use rustix::fs::{AtFlags, FileType};
-        let dir = self.sub_fd(sub)?;
-        let st = rustix::fs::statat(&dir, name, AtFlags::SYMLINK_NOFOLLOW).ok()?;
-        (FileType::from_raw_mode(st.st_mode) == FileType::RegularFile).then_some((
-            index::Ident {
-                size: st.st_size as u64,
-                id: st.st_ino as u64,
-                time: (st.st_mtime as u64)
-                    .wrapping_mul(1_000_000_000)
-                    .wrapping_add(st.st_mtime_nsec as u64),
-            },
-            st.st_nlink == 1,
-        ))
+        ident_at(&self.sub_fd(sub)?, name)
     }
 
     #[cfg(not(unix))]
@@ -1826,23 +1798,41 @@ impl Folder {
     }
 
     /// Deletes `name` from `sub` if it's still the file recorded: a
-    /// regular file, its only link, of the size and identity recorded.
-    /// Anything else there is left alone.
+    /// regular file, its only link, of the size and identity recorded
+    /// (on Windows only its size and time: there's no inode). Anything else
+    /// there is left alone, and so is a name that isn't a plain one.
     fn remove_copy(&self, sub: &str, name: &OsStr, ident: index::Ident) -> Removal {
-        match self.ident_in(sub, name) {
+        if !index::plain_name(name) {
+            return Removal::Other;
+        }
+        // One handle on `sub` for the check and the delete.
+        #[cfg(unix)]
+        let Some(dir) = self.sub_fd(sub) else {
+            return Removal::Failed;
+        };
+        #[cfg(unix)]
+        let now = ident_at(&dir, name);
+        #[cfg(not(unix))]
+        let now = self.ident_in(sub, name);
+        match now {
             Some((now, true)) if now == ident => {}
             Some(_) => return Removal::Other,
             None if self.absent_in(sub, name) => return Removal::Gone,
             None => return Removal::Other,
         }
         #[cfg(unix)]
-        let done = match self.sub_fd(sub) {
-            Some(dir) => rustix::fs::unlinkat(&dir, name, rustix::fs::AtFlags::empty())
-                .map_err(std::io::Error::from),
-            None => return Removal::Failed,
-        };
+        let done = rustix::fs::unlinkat(&dir, name, rustix::fs::AtFlags::empty())
+            .map_err(std::io::Error::from);
+        // `added\` and `failed\` are held open for the poll without
+        // delete sharing, so neither can be swapped for a junction; checked
+        // again right before the delete all the same.
         #[cfg(not(unix))]
-        let done = std::fs::remove_file(self.path.join(sub).join(name));
+        let done = match std::fs::symlink_metadata(self.path.join(sub)) {
+            Ok(m) if !is_link(&m) && m.is_dir() && self.still_here() => {
+                std::fs::remove_file(self.path.join(sub).join(name))
+            }
+            _ => return Removal::Failed,
+        };
         match done {
             Ok(()) => Removal::Removed,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Removal::Gone,
@@ -1864,11 +1854,15 @@ impl Folder {
         found.is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
     }
 
-    /// The `.torrent` names in `sub`, with whether the listing is whole,
-    /// within the same bounds as the folder's own ([`Folder::list`]).
-    fn list_in(&self, sub: &str) -> Option<(Vec<OsString>, bool)> {
-        let mut names = Vec::new();
+    /// The next `.torrent` names in `sub` after `after`, in name order, at
+    /// most [`MAX_SCAN`] of them, among at most [`MAX_LIST`] entries read,
+    /// with whether they're the last ones: the listing was whole and no
+    /// name after them was left out. Walked a batch at a time, so a folder
+    /// of any size is gone through whole.
+    fn list_after(&self, sub: &str, after: Option<&OsStr>) -> Option<(Vec<OsString>, bool)> {
+        let mut keep: std::collections::BinaryHeap<OsString> = std::collections::BinaryHeap::new();
         let mut whole = true;
+        let mut cut = false;
         #[cfg(unix)]
         let dir = self.sub_fd(sub)?;
         #[cfg(unix)]
@@ -1884,7 +1878,7 @@ impl Folder {
             .ok()?
             .map(|e| e.map(|e| e.file_name()));
         for (read, entry) in entries.enumerate() {
-            if read == MAX_LIST || names.len() == MAX_SCAN {
+            if read == MAX_LIST {
                 whole = false;
                 break;
             }
@@ -1892,15 +1886,20 @@ impl Folder {
                 whole = false;
                 continue;
             };
-            if is_torrent_name(&name) {
-                names.push(name);
+            if !is_torrent_name(&name) || after.is_some_and(|a| name.as_os_str() <= a) {
+                continue;
+            }
+            keep.push(name);
+            if keep.len() > MAX_SCAN {
+                keep.pop();
+                cut = true;
             }
         }
         #[cfg(windows)]
         if !self.still_here() {
             return None;
         }
-        Some((names, whole))
+        Some((keep.into_sorted_vec(), whole && !cut))
     }
 
     /// Reads `name` in `sub` as a file is read at intake: opened without
@@ -1951,7 +1950,7 @@ impl Folder {
             index::Ident {
                 size: meta.len(),
                 id: meta.ino(),
-                time: nanos(meta.modified().ok()),
+                time: unix_nanos(meta.mtime(), meta.mtime_nsec()),
             }
         };
         #[cfg(not(unix))]
@@ -1967,13 +1966,14 @@ impl Folder {
         (body.len() <= MAX_BYTES).then_some((body, ident))
     }
 
-    /// Deletes from `failed/` the files an earlier build kept there as
-    /// refused or held (by the cause in their name), each a regular file
-    /// with one link. How many went, how many couldn't, and whether the
-    /// listing was whole.
-    fn clear_failed(&self) -> (u64, u64, bool) {
-        let Some((names, whole)) = self.list_in(FAILED) else {
-            return (0, 0, false);
+    /// Deletes from `failed/`, in turn after `after`, the files an earlier
+    /// build kept there as refused or held (by the cause in their name),
+    /// each a regular file with one link. How many went, how many
+    /// couldn't, where the next pass starts, and whether this one reached
+    /// the end.
+    fn clear_failed(&self, after: Option<OsString>) -> (u64, u64, Option<OsString>, bool) {
+        let Some((names, last)) = self.list_after(FAILED, after.as_deref()) else {
+            return (0, 0, after, false);
         };
         let (mut removed, mut errors) = (0, 0);
         for name in names.iter().filter(|n| kept_by_earlier_build(n)) {
@@ -1986,7 +1986,56 @@ impl Folder {
                 _ => {}
             }
         }
-        (removed, errors, whole)
+        let next = if last { None } else { names.last().cloned() };
+        (removed, errors, next, last)
+    }
+
+    /// Reads and records, in turn after `after`, up to [`RECORD_PER_POLL`]
+    /// files in `added/` the index doesn't have, as intake reads a file.
+    /// One that can't be read joins `unread` (at most [`MAX_STUCK`]) and
+    /// isn't read again. Where the next pass starts, and whether this one
+    /// reached the end.
+    fn record(
+        &self,
+        idx: &mut index::Index,
+        unread: &mut HashSet<OsString>,
+        after: Option<OsString>,
+    ) -> (Option<OsString>, bool) {
+        let Some((names, last)) = self.list_after(ADDED, after.as_deref()) else {
+            return (after, false);
+        };
+        let mut read = 0;
+        let mut at = after;
+        for name in names {
+            if idx.has(&name) || unread.contains(&name) {
+                at = Some(name);
+                continue;
+            }
+            if read == RECORD_PER_POLL || idx.full() {
+                return (at, false);
+            }
+            read += 1;
+            let copy = self.read_in(ADDED, &name).and_then(|(body, ident)| {
+                let local = lodestar_pipeline::local_torrent::read(&body).ok()?;
+                Some((local.key.0, ident))
+            });
+            let recorded = copy.is_some_and(|(hash, ident)| {
+                idx.add(index::Copy {
+                    hash,
+                    name: name.clone(),
+                    ident,
+                })
+            });
+            match recorded {
+                true => {}
+                false if unread.len() < MAX_STUCK => {
+                    unread.insert(name.clone());
+                }
+                false => {}
+            }
+            at = Some(name);
+        }
+        if last { (None, true) } else { (at, false) }
     }
 
     /// Whether nothing is in the folder by `name`, read without following
@@ -3675,7 +3724,7 @@ mod tests {
             .index
             .as_ref()
             .map(|i| {
-                i.entries
+                i.entries()
                     .iter()
                     .map(|e| e.name.to_string_lossy().into_owned())
                     .collect()
@@ -3800,8 +3849,8 @@ mod tests {
         assert!(t.data.path().join(index::FILE).is_file());
         assert!(t.top().is_empty());
         let again = index::Index::load(t.data.path(), &w.folder);
-        assert_eq!(again.entries.len(), 1);
-        assert_eq!(again.entries[0].hash, [7; 20]);
+        assert_eq!(again.entries().len(), 1);
+        assert_eq!(again.entries()[0].hash, [7; 20]);
     }
 
     /// Files an earlier build kept in `failed/` as refused or held go when
@@ -3994,7 +4043,7 @@ mod tests {
         for k in 0..(index::MAX_ENTRIES + 2) as u8 {
             t.put(&format!("f{k:02}.torrent"), &keyed(40 + k));
         }
-        settle(&mut w, &f).await;
+        polls_until(&mut w, &f, 12, |_| t.top().is_empty()).await;
         assert_eq!(t.names(ADDED).len(), index::MAX_ENTRIES);
         assert_eq!(indexed(&w).len(), index::MAX_ENTRIES);
         assert!(t.top().is_empty());
@@ -4004,5 +4053,229 @@ mod tests {
             1,
             "{log}"
         );
+    }
+
+    /// A minimal `.torrent` per `k`, each its own torrent.
+    fn torrent_k(k: usize) -> Vec<u8> {
+        tiny_torrent(&format!("Title {k:04}"))
+    }
+
+    /// Polls until `done`, at most `max` times.
+    async fn polls_until<S: Sink>(
+        w: &mut Watcher,
+        f: &S,
+        max: usize,
+        mut done: impl FnMut(&Watcher) -> bool,
+    ) {
+        for _ in 0..max {
+            if done(w) {
+                return;
+            }
+            w.poll(f).await;
+        }
+        assert!(done(w), "not done in {max} polls");
+    }
+
+    /// The walk of `added/` goes past the first [`MAX_SCAN`] names: after a
+    /// new start, a file past more than that many recorded ones is recorded
+    /// too, and the walk then ends.
+    #[tokio::test]
+    async fn the_walk_of_added_reaches_every_file() {
+        let t = T::new();
+        std::fs::create_dir(t.dir().join(ADDED)).unwrap();
+        let n = MAX_SCAN + 6;
+        for k in 0..n {
+            std::fs::write(
+                t.dir().join(ADDED).join(format!("a{k:04}.torrent")),
+                torrent_k(k),
+            )
+            .unwrap();
+        }
+        let f = Fake::default();
+        let h = std::sync::Arc::new(Holding::default());
+        let mut w = t.holding(&h);
+        polls_until(&mut w, &f, 10, |w| w.recorded).await;
+        assert_eq!(indexed(&w).len(), n);
+        drop(w);
+        std::fs::write(t.dir().join(ADDED).join("zz.torrent"), torrent_k(9_999)).unwrap();
+        let mut again = t.holding(&h);
+        polls_until(&mut again, &f, 10, |w| w.recorded).await;
+        assert!(indexed(&again).contains(&"zz.torrent".to_owned()));
+        assert_eq!(indexed(&again).len(), n + 1);
+    }
+
+    /// The walk of `failed/` goes past the first [`MAX_SCAN`] names too.
+    #[tokio::test]
+    async fn the_walk_of_failed_reaches_every_file() {
+        let t = T::new();
+        std::fs::create_dir(t.dir().join(FAILED)).unwrap();
+        for k in 0..MAX_SCAN + 6 {
+            std::fs::write(
+                t.dir()
+                    .join(FAILED)
+                    .join(format!("a{k:04}.malformed.torrent")),
+                b"x",
+            )
+            .unwrap();
+        }
+        std::fs::write(t.dir().join(FAILED).join("zz.refused.torrent"), b"x").unwrap();
+        let f = Fake::default();
+        let h = std::sync::Arc::new(Holding::default());
+        let mut w = t.holding(&h);
+        polls_until(&mut w, &f, 10, |w| w.cleared).await;
+        assert!(!t.names(FAILED).contains(&"zz.refused.torrent".to_owned()));
+        assert_eq!(t.names(FAILED).len(), MAX_SCAN + 6);
+    }
+
+    /// A file recorded from an earlier build, with a modification time
+    /// before 1970, is still the file recorded when a hold covers it.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_recorded_file_with_an_old_time_still_matches() {
+        let t = T::new();
+        std::fs::create_dir(t.dir().join(ADDED)).unwrap();
+        let body = torrent_k(1);
+        let path = t.dir().join(ADDED).join("old.torrent");
+        std::fs::write(&path, &body).unwrap();
+        let old = rustix::fs::Timespec {
+            tv_sec: -86_400 * 400,
+            tv_nsec: 5,
+        };
+        rustix::fs::utimensat(
+            rustix::fs::CWD,
+            &path,
+            &rustix::fs::Timestamps {
+                last_access: old,
+                last_modification: old,
+            },
+            rustix::fs::AtFlags::empty(),
+        )
+        .unwrap();
+        let key = lodestar_pipeline::local_torrent::read(&body).unwrap().key.0;
+        let f = Fake::default();
+        let h = std::sync::Arc::new(Holding::default());
+        let mut w = t.holding(&h);
+        w.poll(&f).await;
+        assert_eq!(indexed(&w), ["old.torrent"]);
+        h.held.lock().unwrap().insert(key);
+        h.changed.store(true, Ordering::SeqCst);
+        assert_eq!(w.poll(&f).await.removed, 1);
+        assert!(t.names(ADDED).is_empty());
+    }
+
+    /// Answers with each body's real info hash, as the pipeline does.
+    #[derive(Default)]
+    struct Parsing;
+
+    impl Sink for Parsing {
+        async fn submit(&self, body: Vec<u8>) -> Result<Outcome, Closed> {
+            Ok(match lodestar_pipeline::local_torrent::read(&body) {
+                Ok(l) => Outcome::Accepted {
+                    key: l.key,
+                    private: false,
+                },
+                Err(_) => Outcome::Malformed,
+            })
+        }
+    }
+
+    /// Through the store itself, with the torrents stored: a hold that
+    /// removes one from the store has its copy go within one poll, though
+    /// the index is larger than a quiet poll checks and the copy is past
+    /// the next quiet check.
+    #[tokio::test]
+    async fn a_hold_the_store_logs_removes_its_copy_in_one_poll() {
+        use lodestar_store::{NewSubscription, NewTorrent, Refresh, SourceId, Store, StoreConfig};
+        // The holds that remove a stored torrent in their own write; a
+        // worker's tombstone leaves that to the start-up sweep, and the
+        // bounded check finds its copy.
+        for kind in ["floor", "list"] {
+            let t = T::new();
+            let db = t.data.path().join("store.db");
+            let mut store = Store::open(&db, StoreConfig::default()).unwrap();
+            let n = CHECK_SLICE * 2 + 1;
+            let mut keys = Vec::new();
+            for k in 0..n {
+                let body = torrent_k(k);
+                let local = lodestar_pipeline::local_torrent::read(&body).unwrap();
+                let info = lodestar_metainfo::Info::parse(&local.info_raw).unwrap();
+                store
+                    .insert(&[NewTorrent {
+                        info: &info,
+                        raw_info: Some(&local.info_raw),
+                        discovered_at: 1,
+                        metadata_at: 1,
+                        extra_flags: 0,
+                        source: SourceId::new(0).unwrap(),
+                    }])
+                    .unwrap();
+                keys.push(local.key.0);
+                t.put(&format!("f{k}.torrent"), &body);
+            }
+            let holds = std::sync::Arc::new(StoreHolds::new(db.clone(), StoreConfig::default()));
+            let mut w = t.watcher(After::Move).with_holds(holds);
+            settle(&mut w, &Parsing).await;
+            // A quiet poll: the log read up to now.
+            w.poll(&Parsing).await;
+            let idx = w.index.as_ref().unwrap();
+            let target = idx.entries()[(idx.next + CHECK_SLICE) % n].clone();
+            let h = target.hash;
+            match kind {
+                "floor" => store.add_cs_hashes(&[h], 1, 1).unwrap(),
+                "list" => {
+                    let id = store
+                        .add_subscription(&NewSubscription {
+                            url: "https://lists.invalid/floor",
+                            name: "list",
+                            kind: 0,
+                            format: None,
+                            action: 0,
+                            floor: true,
+                            interval_secs: 86_400,
+                        })
+                        .unwrap();
+                    store
+                        .record_refresh(
+                            id,
+                            1,
+                            &Refresh::Updated {
+                                data: &h,
+                                entries: 1,
+                                etag: None,
+                                last_modified: None,
+                            },
+                        )
+                        .unwrap();
+                }
+                _ => unreachable!(),
+            }
+            let p = w.poll(&Parsing).await;
+            assert_eq!(p.removed, 1, "{kind}");
+            assert!(
+                !t.names(ADDED)
+                    .contains(&target.name.to_string_lossy().into_owned()),
+                "{kind}"
+            );
+            assert_eq!(t.names(ADDED).len(), n - 1, "{kind}");
+        }
+    }
+
+    /// A file whose name the index can't hold is deleted after import, as
+    /// past the index's cap, so no copy is kept that a hold couldn't
+    /// remove.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_copy_the_index_cant_record_is_not_kept() {
+        let t = T::new();
+        t.put("Some Title: Part 1.torrent", &keyed(60));
+        t.put("plain.torrent", &keyed(61));
+        let f = Fake::default();
+        let h = std::sync::Arc::new(Holding::default());
+        let mut w = t.holding(&h);
+        let p = settle(&mut w, &f).await;
+        assert_eq!(p.added, 2);
+        assert_eq!(t.names(ADDED), ["plain.torrent"]);
+        assert_eq!(indexed(&w), ["plain.torrent"]);
+        assert!(t.top().is_empty());
     }
 }
