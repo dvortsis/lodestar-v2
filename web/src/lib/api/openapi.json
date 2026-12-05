@@ -23862,7 +23862,7 @@
           },
           "stopped": {
             "type": "boolean",
-            "description": "A `/…/` term ran out of its time budget (RX-1): the hits and\n`total` are what was checked in time, so show the count with \"≈\"\nand say the search stopped. `total` can be too low, or too high\nwhen the pattern is excluded (`-/x/`). Every page of the search\nsays the same. Never the same as `total_approx`."
+            "description": "A `/…/` term ran out of its time budget (RX-1): the hits and\n`total` are what was checked in time, so show the count with \"≈\"\nand say the search stopped. `total` can be too low, or too high\nwhen the pattern is excluded (`-/x/`). Every page of the search\nsays the same. Never the same as `total_approx`. Sent only when\ntrue, so other responses are as before."
           },
           "stopped_after_secs": {
             "type": "integer",
