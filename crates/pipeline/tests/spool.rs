@@ -1002,20 +1002,23 @@ mod replay {
     }
 
     /// Replayed twice (an `Accepted` lost with the session): stored once,
-    /// harvested once, and the funnel reconciles.
+    /// harvested once, and the funnel reconciles. The second copy comes
+    /// after the first's commit has finished: the writer stores the row
+    /// before it ends the lease, and a copy landing in between still finds
+    /// the lease held.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_replay_twice_counts_once() {
         let rig = Rig::new().await;
         let (key, r) = rig.spool_one("Replayed.Twice.2024.mkv");
+        let authority = rig.pipeline.monitor().lease_authority().clone();
         assert!(rig.replay(100, &r));
         until("stored", || rig.stored(&key)).await;
         rig.wait_records(1).await;
+        until("the lease ended", || !authority.in_flight(&key)).await;
         assert!(rig.replay(101, &r), "a replay is answered accepted");
         rig.wait_records(2).await;
         assert_eq!(rig.stat(|s| &s.committed), 1);
         assert_eq!(rig.stat(|s| &s.stale), 1);
-        let authority = rig.pipeline.monitor().lease_authority().clone();
-        until("the lease ended", || !authority.in_flight(&key)).await;
         let hour = now().div_euclid(3600);
         let store = rig.pipeline.shutdown().await.unwrap();
         let funnel = store.cohorts(hour - 1, hour + 1).unwrap();

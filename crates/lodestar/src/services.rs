@@ -538,6 +538,10 @@ impl Services {
             settings.subscribe(),
             config.data_dir.clone(),
             pipeline.uploads(),
+            Arc::new(crate::watch::StoreHolds::new(
+                config.db_path(),
+                config.store_config(),
+            )),
         );
         let search = serving.clone().map(SearchHandle::serving);
         let filters = Arc::new(lodestar_api::filters::FiltersApi {
