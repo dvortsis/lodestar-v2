@@ -440,5 +440,5 @@ A source that needs a companion that isn't there shows **Needs qBittorrent** wit
 <!-- nav:start -->
 ---
 
-[← Chapter 7: Connect other apps](07-connect-other-apps.md) · [Contents](README.md#contents) · [Appendix A: Answers to check your understanding →](appendix-a-answers.md)
+[← Chapter 7: Connect other apps](07-connect-other-apps.md) · [Contents](README.md#contents) · [Chapter 9: Add workers →](09-add-workers.md)
 <!-- nav:end -->
