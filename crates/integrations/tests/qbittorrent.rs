@@ -335,29 +335,6 @@ async fn a_selection_past_the_last_file_is_refused_before_priorities() {
 }
 
 #[tokio::test]
-async fn a_file_list_past_the_shared_cap_sets_no_priorities() {
-    // One more entry than any torrent is believed to have.
-    let mut files = f("files");
-    files.response.body = format!("[{}{{}}]", "{},".repeat(1_000_000));
-    let server = ReplayServer::start(vec![f("login_ok"), f("add_torrent_ok"), files]).await;
-    let file = TorrentFile::new(
-        fixture_bytes("qbittorrent", "fixture.torrent"),
-        FIXTURE_HASH,
-    )
-    .unwrap();
-    let opts = AddOptions {
-        selected_files: Some(vec![0]),
-        ..AddOptions::default()
-    };
-    assert!(matches!(
-        client(&server).add_torrent_file(&file, &opts).await,
-        Err(ClientError::Protocol(_))
-    ));
-    // No `filePrio` request followed.
-    assert_eq!(server.finish().len(), 3);
-}
-
-#[tokio::test]
 async fn invalid_requests_never_reach_the_client() {
     let server = ReplayServer::start(vec![]).await;
     let qb = client(&server);

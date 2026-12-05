@@ -65,7 +65,7 @@
 	<!-- Always in the page, so a result is announced when it arrives. -->
 	<p
 		role="status"
-		class="text-small {result?.warn ? 'text-warning' : result?.ok ? 'text-success' : 'text-error'}"
+		class="text-small {!result?.ok ? 'text-error' : result.warn ? 'text-warning' : 'text-success'}"
 		data-testid="test-result"
 	>
 		{result?.text ?? ''}

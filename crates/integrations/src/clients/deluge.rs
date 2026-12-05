@@ -163,7 +163,10 @@ impl Deluge {
     /// An adapter for the Web UI at `url` (`http://localhost:8112/`, or a
     /// reverse-proxy path).
     pub fn new(url: &str, password: Secret) -> Result<Deluge, ClientError> {
-        let http = GuardedClient::new(NetPolicy::download_client(), CLIENT_TIMEOUT)?;
+        let http = GuardedClient::new(
+            super::credential_policy(url, !password.is_empty()),
+            CLIENT_TIMEOUT,
+        )?;
         Deluge::with_client(url, password, http)
     }
 

@@ -40,7 +40,7 @@ use super::{
     rejected_status,
 };
 use crate::BoxFuture;
-use crate::net::{GuardedClient, NetPolicy, parse_url, read_limited, redact};
+use crate::net::{GuardedClient, parse_url, read_limited, redact};
 use crate::secret::Secret;
 
 const CAPABILITIES: Capabilities = Capabilities {
@@ -115,7 +115,8 @@ impl Aria2 {
     /// An adapter for the RPC endpoint at `url`
     /// (`http://localhost:6800/jsonrpc`; a bare address gets `/jsonrpc`).
     pub fn new(url: &str, secret: Option<Secret>) -> Result<Aria2, ClientError> {
-        let http = GuardedClient::new(NetPolicy::download_client(), CLIENT_TIMEOUT)?;
+        let credentials = secret.as_ref().is_some_and(|s| !s.is_empty());
+        let http = GuardedClient::new(super::credential_policy(url, credentials), CLIENT_TIMEOUT)?;
         Aria2::with_client(url, secret, http)
     }
 

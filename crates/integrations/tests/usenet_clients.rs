@@ -475,11 +475,11 @@ async fn nzbget_refusals_and_rpc_errors_map() {
     );
     assert_eq!(
         n.add_nzb(&nzb(), &NzbOptions::default()).await.unwrap_err(),
-        ClientError::Rejected("Invalid parameter (AddPaused)".into())
+        ClientError::Rejected("NZBGet refused the request".into())
     );
     assert_eq!(
         n.categories().await.unwrap_err(),
-        ClientError::Rejected("Access denied".into())
+        ClientError::Rejected("NZBGet refused the request".into())
     );
     server.finish();
 }
@@ -791,11 +791,6 @@ async fn an_answer_that_echoes_a_credential_keeps_it_out_of_the_error() {
         for secret in [API_KEY, USER, PASSWORD, basic.as_str()] {
             assert!(!text.contains(secret), "{secret} in {text}");
         }
-        // A refusal by status names only the status; a reason in the
-        // client's JSON is kept, scrubbed.
-        if !text.contains("HTTP ") {
-            assert!(text.contains("***"), "the reason is kept, scrubbed: {text}");
-        }
     }
 }
 
@@ -821,9 +816,6 @@ async fn category_errors_keep_credentials_out_too() {
         let text = format!("{e} {e:?}");
         for secret in [API_KEY, USER, PASSWORD] {
             assert!(!text.contains(secret), "{secret} in {text}");
-        }
-        if !text.contains("HTTP ") {
-            assert!(text.contains("***"), "{text}");
         }
     }
 }

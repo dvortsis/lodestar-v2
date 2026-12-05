@@ -74,6 +74,31 @@ export function isPlainHttp(url: string): boolean {
 	return /^http:\/\//i.test(url.trim());
 }
 
+/** Whether two addresses name the same server: scheme, host and port. */
+export function sameServer(a: string, b: string): boolean {
+	try {
+		return new URL(a.trim()).origin === new URL(b.trim()).origin;
+	} catch {
+		return a.trim() === b.trim();
+	}
+}
+
+/**
+ * A client after `change`. The plain-http choice belongs to the saved server and kind: moved to
+ * another, it starts refused unless the change sets it; moved back, it is the saved one again.
+ */
+export function withChange(client: Client, change: Partial<Client>, saved?: Client): Client {
+	const next: Client = { ...client, ...change };
+	if (!('url' in change || 'kind' in change) || 'allow_plain_http' in change) return next;
+	if (saved && saved.kind === next.kind && sameServer(saved.url, next.url)) {
+		if (saved.allow_plain_http === undefined) delete next.allow_plain_http;
+		else next.allow_plain_http = saved.allow_plain_http;
+	} else {
+		next.allow_plain_http = false;
+	}
+	return next;
+}
+
 /** Whether the host is written as an address on this machine or the local network. */
 export function isLocalAddress(url: string): boolean {
 	let host: string;

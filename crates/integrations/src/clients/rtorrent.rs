@@ -49,7 +49,7 @@ use super::{
     check_request, partial, poll, rejected_status, skipped_files,
 };
 use crate::BoxFuture;
-use crate::net::{GuardedClient, NetPolicy, parse_url, read_limited, redact};
+use crate::net::{GuardedClient, parse_url, read_limited, redact};
 
 const CAPABILITIES: Capabilities = Capabilities {
     category: true,
@@ -102,7 +102,10 @@ impl RTorrent {
     /// An adapter for the XML-RPC endpoint at `url`
     /// (`http://localhost/RPC2`; a bare address gets `/RPC2`).
     pub fn new(url: &str, auth: Option<BasicAuth>) -> Result<RTorrent, ClientError> {
-        let http = GuardedClient::new(NetPolicy::download_client(), CLIENT_TIMEOUT)?;
+        let credentials = auth
+            .as_ref()
+            .is_some_and(|a| !a.username.is_empty() || !a.password.is_empty());
+        let http = GuardedClient::new(super::credential_policy(url, credentials), CLIENT_TIMEOUT)?;
         RTorrent::with_client(url, auth, http)
     }
 

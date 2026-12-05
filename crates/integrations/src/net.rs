@@ -246,9 +246,36 @@ impl NetPolicy {
         }
     }
 
-    /// Whether this policy lets a connection reach `ip`.
+    /// Whether this policy lets a connection reach `ip`. A
+    /// [`local_only`](NetPolicy::local_only) policy counts as the user's own
+    /// network only IPv4 private and loopback addresses (plain or
+    /// IPv4-mapped), `::1` and IPv6 unique-local `fc00::/7`: any other
+    /// address is treated as public.
     pub fn check(self, ip: IpAddr) -> Result<(), NetError> {
-        self.check_class(classify(ip))
+        if self.public {
+            return self.check_class(classify(ip));
+        }
+        let class = match ip {
+            IpAddr::V4(v4) => classify_v4(v4),
+            IpAddr::V6(v6) => match (v6.to_ipv4_mapped(), classify_v6(v6)) {
+                (Some(v4), _) => classify_v4(v4),
+                (None, _) if v6.is_loopback() => AddrClass::Loopback,
+                (None, AddrClass::Private) if v6.segments()[0] & 0xfe00 == 0xfc00 => {
+                    AddrClass::Private
+                }
+                // An address that only carries a local one, or a range
+                // that isn't the user's own network, counts as public.
+                (None, AddrClass::Private | AddrClass::Loopback | AddrClass::Public) => {
+                    AddrClass::Public
+                }
+                (None, other) => other,
+            },
+        };
+        match class {
+            AddrClass::Private | AddrClass::Loopback => self.check_class(class),
+            AddrClass::Public => Err(NetError::Blocked(AddrClass::Public)),
+            other => self.check_class(other),
+        }
     }
 
     /// Whether this policy lets a connection reach an address of `class`.
@@ -634,10 +661,7 @@ fn local_proxy(policy: NetPolicy, route: &Socks5Route) -> Result<(), NetError> {
     if policy.allows_public() {
         return Ok(());
     }
-    match classify(route.proxy.ip()) {
-        AddrClass::Private | AddrClass::Loopback => Ok(()),
-        _ => Err(NetError::Blocked(AddrClass::Public)),
-    }
+    policy.check(route.proxy.ip())
 }
 
 /// Why [`Route::Interface`] fails off Linux.
@@ -1997,6 +2021,29 @@ pub(crate) mod tests {
         ]);
         let local = NetPolicy::download_client().local_only();
         assert!(!local.allows_public());
+        // The addresses a local-only policy counts as the user's own network.
+        for (ip, ok) in [
+            ("192.168.1.5", true),
+            ("10.1.2.3", true),
+            ("172.16.0.1", true),
+            ("100.64.1.1", true),
+            ("127.0.0.1", true),
+            ("::ffff:192.168.1.5", true),
+            ("::1", true),
+            ("fd12:3456::1", true),
+            ("93.184.215.14", false),
+            ("2606:2800:220:1::1", false),
+            ("2002:c0a8:0105::1", false),
+            ("64:ff9b::c0a8:105", false),
+            ("::c0a8:105", false),
+            ("fec0::1", false),
+            ("fe80::1", false),
+            ("169.254.169.254", false),
+            ("fd00:ec2::254", false),
+        ] {
+            let got = local.check(ip.parse().unwrap()).is_ok();
+            assert_eq!(got, ok, "{ip}");
+        }
         assert!(NetPolicy::download_client().allows_public());
         assert_eq!(
             resolve_checked(&*r, "far.example", local).await,
@@ -2095,7 +2142,7 @@ pub(crate) mod tests {
             &route,
         )
         .unwrap();
-        // Even a name that looks local: the proxy picks the address.
+        // The proxy picks the address for any name.
         for url in ["http://box.lan:8080/", "http://far.example/"] {
             let req = client
                 .request(Method::GET, Url::parse(url).unwrap())

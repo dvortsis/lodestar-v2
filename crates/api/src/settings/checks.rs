@@ -200,7 +200,7 @@ async fn torznab(d: TorznabDraft, saved: &Saved, net: &Net) -> SettingsTestResul
     };
     let run = async {
         let http = net.http(
-            NetPolicy::download_client(),
+            lodestar_integrations::torznab::policy(&d.url, key.as_ref()),
             lodestar_integrations::torznab::TORZNAB_TIMEOUT,
         )?;
         lodestar_integrations::torznab::caps(&http, &d.url, key.as_ref()).await
@@ -235,6 +235,10 @@ fn torznab_failure(e: &ClientError) -> SettingsTestResult {
         ClientError::Protocol(_) => {
             Some("The address didn't answer like a Torznab endpoint.".to_string())
         }
+        ClientError::PlainHttpPublic => Some(
+            "Over http, the API key goes only to an address on your own network. Use https."
+                .to_string(),
+        ),
         _ => None,
     };
     if let (Some(m), Some(err)) = (message, r.error.as_mut()) {

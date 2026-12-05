@@ -1073,16 +1073,26 @@ impl ClientConfig {
 
     /// The download-client policy for this configuration: limited to
     /// private and loopback addresses when credentials would go without
-    /// TLS and `plain` refuses that. Anything but an address that is
-    /// plainly `https` (read as the adapters read it) counts as without.
+    /// TLS and `plain` refuses that ([`credential_policy`]).
     pub fn policy(&self, plain: PlainHttp) -> NetPolicy {
-        let base = NetPolicy::download_client();
-        let https = reqwest::Url::parse(self.url().trim()).is_ok_and(|u| u.scheme() == "https");
-        if plain == PlainHttp::Refuse && !https && self.has_credentials() {
-            base.local_only()
-        } else {
-            base
+        match plain {
+            PlainHttp::Refuse => credential_policy(self.url(), self.has_credentials()),
+            PlainHttp::Allow => NetPolicy::download_client(),
         }
+    }
+}
+
+/// The download-client policy for credentials sent to `url`: limited to
+/// the user's own network ([`NetPolicy::local_only`]) unless the address
+/// is plainly `https` (read as the adapters read it), or nothing secret
+/// is sent.
+pub(crate) fn credential_policy(url: &str, credentials: bool) -> NetPolicy {
+    let base = NetPolicy::download_client();
+    let https = reqwest::Url::parse(url.trim()).is_ok_and(|u| u.scheme() == "https");
+    if credentials && !https {
+        base.local_only()
+    } else {
+        base
     }
 }
 

@@ -109,7 +109,8 @@ impl QBittorrent {
     /// An adapter for the WebUI at `url` (for example
     /// `http://localhost:8080/`, or a reverse-proxy path).
     pub fn new(url: &str, username: String, password: Secret) -> Result<QBittorrent, ClientError> {
-        let http = GuardedClient::new(NetPolicy::download_client(), CLIENT_TIMEOUT)?;
+        let credentials = !username.is_empty() || !password.is_empty();
+        let http = GuardedClient::new(super::credential_policy(url, credentials), CLIENT_TIMEOUT)?;
         QBittorrent::with_client(url, username, password, http)
     }
 

@@ -162,7 +162,10 @@ impl Transmission {
     /// (`http://localhost:9091/`, `/transmission/rpc` is added) or the full
     /// RPC URL (any path ending in `/rpc`, for a reverse proxy).
     pub fn new(url: &str, auth: Option<BasicAuth>) -> Result<Transmission, ClientError> {
-        let http = GuardedClient::new(NetPolicy::download_client(), CLIENT_TIMEOUT)?;
+        let credentials = auth
+            .as_ref()
+            .is_some_and(|a| !a.username.is_empty() || !a.password.is_empty());
+        let http = GuardedClient::new(super::credential_policy(url, credentials), CLIENT_TIMEOUT)?;
         Transmission::with_client(url, auth, http)
     }
 

@@ -319,6 +319,17 @@ fn config_is_checked() {
     ] {
         assert!(ok(bad).is_err(), "{bad}");
     }
+    // Every request carries the API key: without https, only the user's
+    // own network.
+    assert_eq!(
+        ok("http://93.184.215.14:9696").unwrap_err(),
+        ConfigError(lodestar_sources_plugins::prowlarr::PLAIN_HTTP)
+    );
+    assert!(ok("https://93.184.215.14:9696").is_ok());
+    let policy =
+        |u: &str| lodestar_sources_plugins::prowlarr::policy_for(&url::Url::parse(u).unwrap());
+    assert!(!policy("http://prowlarr.example:9696").allows_public());
+    assert!(policy("https://prowlarr.example").allows_public());
     assert!(Config::new("http://p.example", Manager::Jackett, Some(0)).is_err());
     assert!(Config::new("http://p.example", Manager::Jackett, Some(9)).is_err());
     let c = Config::from_json(r#"{"url":"http://p.example:9117/","manager":"jackett","agents":3}"#)
