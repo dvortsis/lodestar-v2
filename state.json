@@ -3851,7 +3851,7 @@
       "session": "session_01MMjhnB4pgtQfq5LQe99uYg"
     },
     "X-crfix-web": {
-      "status": "running",
+      "status": "merged",
       "session": "session_01MMjhnBTQF4xpAZpUQrrqBi"
     },
     "X-torrent-cache-reserve": {
@@ -3868,6 +3868,9 @@
     "X-crfix-search-index": {
       "status": "running",
       "session": "session_01MMjhnCMfzNFhATYhQosGoi"
+    },
+    "X-win-settings-bind-local": {
+      "status": "launching"
     }
   },
   "heartbeat_trigger": "trig_01U8KNWyDovQ9omwvZi8cuLW",
@@ -11420,7 +11423,7 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-05T11:32Z",
+    "updated": "2026-12-05T11:53Z",
     "items": [
       {
         "slot": 1,
@@ -11460,11 +11463,11 @@
       },
       {
         "slot": 5,
-        "slice": "X-crfix-web",
+        "slice": "X-win-settings-bind-local",
         "role": "slice",
-        "agent": "session_01MMjhnBTQF4xpAZpUQrrqBi",
-        "doing": "#1312 FIX round",
-        "since": "2026-12-05T10:09Z",
+        "agent": "pending",
+        "doing": "launching, then X-docker-build-date",
+        "since": "2026-12-05T11:53Z",
         "session": "session_01MMjhnB4pgtQfq5LQe99uYg"
       },
       {
