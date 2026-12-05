@@ -9,13 +9,13 @@ why it happened, and removes the cause, so it doesn't come back.
 
 ## When
 - **Every 6 h**, from the scheduled task "Lodestar blocker review", into the runner session. It
-  runs at :33 past 03, 09, 15 and 21 UTC, three hours off the throughput review.
+  runs at :33 past 03, 09, 15 and 21 UTC, about three hours off the throughput review.
 - **At once**, on any wake, when the runner sees a P1 signal (below): main red, a check that can't
   start, a merge conflict on a PR it owns, or a slot stuck on a refusal. It doesn't wait for the
   schedule.
 - **Daily**, on the first run after 18:00Z: look back over the register for patterns (part 4).
 
-## 1. Find: the sweep (`tools/blockers.py 24 state.json reviews/blockers-register.md`)
+## 1. Find: the sweep (`tools/blockers.py 8 state.json reviews/blockers-register.md`)
 The tool prints one line per signal. Signals already in the register as `known`, `fixing` or
 `parked` print as KNOWN, so each run spends its time on new ones.
 

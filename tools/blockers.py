@@ -2,7 +2,11 @@
 """Blocker sweep: finds what is slowing or stopping development, for the
 blocker review (runner-state reviews/blockers.md).
 
-Usage: python3 -I tools/blockers.py [hours=24] [state.json path] [register path]
+Usage: python3 -I tools/blockers.py [hours=8] [state.json path] [register path]
+
+The API lists at most 1000 runs; at today's volume that is about 8-12 h, so the
+default window is 8 h. A capped list is reported, and any failed API call prints
+ERROR and exits 2, so an outage never reads as all clear.
 
 Read-only. Uses public GitHub API data (through curl, so the session proxy
 applies), runner-state's state.json and the blocker register. Prints PR
@@ -19,19 +23,28 @@ from datetime import datetime, timezone, timedelta
 
 REPO = "dvortsis/lodestar-v2"
 API = "https://api.github.com/repos/" + REPO
-H = float(sys.argv[1]) if len(sys.argv) > 1 else 24.0
+H = float(sys.argv[1]) if len(sys.argv) > 1 else 8.0
 STATE = sys.argv[2] if len(sys.argv) > 2 else "state.json"
 REGISTER = sys.argv[3] if len(sys.argv) > 3 else "reviews/blockers-register.md"
 NOW = datetime.now(timezone.utc)
 SINCE = NOW - timedelta(hours=H)
-SKIP_PRS = {632, 821, 920}  # long-parked PRs the runner leaves alone
+SKIP_PRS = {632, 821, 920}  # long-parked PRs (owner context); others go in the register as parked
 BAD = {"failure", "startup_failure", "timed_out", "action_required"}
+
+
+errors = []
 
 
 def get(path):
     out = subprocess.run(["curl", "-sf", "--max-time", "60", API + path],
                          capture_output=True, text=True)
-    return json.loads(out.stdout) if out.returncode == 0 and out.stdout else None
+    try:
+        if out.returncode == 0 and out.stdout:
+            return json.loads(out.stdout)
+    except ValueError:
+        pass
+    errors.append(path.split("?")[0])
+    return None
 
 
 def ts(s):
@@ -54,7 +67,7 @@ def sig(level, kind, key, evidence):
     signals.append((level, kind, key, evidence))
 
 
-# Register: keys with status known or fixing (table rows "| key | ... | status |").
+# Register: each row's key and status (table rows "| B-n | key | ... | status |").
 known = {}
 try:
     for line in open(REGISTER, encoding="utf-8"):
@@ -75,7 +88,8 @@ while page <= 10:
         break
     page += 1
 
-# Newest attempt per (workflow, event, head_sha); superseded cancels are noise.
+# One run per (workflow, event, head_sha): the newest. A re-run keeps its run (the list
+# shows its latest attempt), so this folds separate runs of the same commit.
 newest = {}
 for r in runs:
     k = (r["name"], r["event"], r["head_sha"])
@@ -103,7 +117,8 @@ for (name, event, concl), branches in sorted(fails.items()):
         sig("P1" if concl == "startup_failure" else "P2", "systemic-ci", f"ci:{name}/{event}:{concl}",
             f"{len(branches)} branches in {H:g} h")
 
-# 1c. Re-runs: a second attempt means someone suspected a flake.
+# 1c. Re-runs: a second attempt means someone suspected a flake. This counts runs created
+# in the window that were re-run (not attempts); a re-run of an older run isn't seen.
 reruns = defaultdict(int)
 for r in runs:
     if (r.get("run_attempt") or 1) > 1:
@@ -115,20 +130,26 @@ for name, n in sorted(reruns.items()):
 # 1d. CI queue delay (created -> started).
 delays = []
 for r in runs:
-    a, b = ts(r.get("created_at")), ts(r.get("run_started_at"))
-    if a and b and b >= a:
-        delays.append((b - a).total_seconds() / 60)
+    a = ts(r.get("created_at"))
+    if not a:
+        continue
+    if r.get("status") in ("queued", "waiting", "pending", "requested"):
+        delays.append((NOW - a).total_seconds() / 60)  # still waiting: count it so far
+    elif (r.get("run_attempt") or 1) == 1:  # a re-run's start time isn't queue delay
+        b = ts(r.get("run_started_at"))
+        if b and b >= a:
+            delays.append((b - a).total_seconds() / 60)
 q = p90(delays)
 if q is not None and q > 10:
     sig("P2", "ci-queue", "ci:queue", f"queue delay p90 {q:.0f} min over {len(delays)} runs")
 
 # 2. Open PRs.
-prs = get("/pulls?state=open&per_page=100") or []
+prs = [p for p in (get("/pulls?state=open&per_page=100") or []) if p["number"] not in SKIP_PRS]
 for p in prs:
     n = p["number"]
-    if n in SKIP_PRS:
-        continue
     full = get(f"/pulls/{n}") or {}
+    if full.get("mergeable_state") in (None, "unknown"):  # GitHub computes it lazily
+        full = get(f"/pulls/{n}") or full
     age = hours(ts(p["created_at"]), NOW)
     idle = hours(ts(p["updated_at"]), NOW)
     ms = full.get("mergeable_state")
@@ -145,6 +166,13 @@ try:
     st = json.load(open(STATE, encoding="utf-8"))
     items = st.get("slots", {}).get("items", [])
     limit = 6
+    try:
+        ys = subprocess.run(["git", "-C", "/home/user/lodestar-v2", "show", "origin/main:runner/slices.yaml"],
+                            capture_output=True, text=True, timeout=30).stdout
+        m = re.search(r"^\s*phase_total:\s*(\d+)", ys, re.M)
+        limit = int(m.group(1)) if m else limit
+    except (OSError, subprocess.SubprocessError):
+        pass
     active = [s for s in items if s.get("status") != "idle" and s.get("slice")]
     if len(active) < limit:
         sig("P2", "idle-slot", "slots:idle", f"{len(active)} of {limit} slots active")
@@ -168,3 +196,6 @@ for lvl, kind, key, ev in sorted(new, key=lambda x: (order[x[0]], x[1], x[2])):
     print(f"{lvl} {kind} {key} | {ev}")
 for lvl, kind, key, ev in sorted(old, key=lambda x: (order[x[0]], x[1], x[2])):
     print(f"KNOWN({known[key]}) {lvl} {kind} {key} | {ev}")
+if errors:
+    print(f"ERROR {len(errors)} API calls failed ({', '.join(sorted(set(errors))[:5])}): this sweep is incomplete")
+    sys.exit(2)
