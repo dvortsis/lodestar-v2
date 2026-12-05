@@ -36,6 +36,11 @@ pub const RESERVE_FACTOR: f64 = RESERVE_EIGHTHS as f64 / 8.0;
 /// The most a parse waits for room in the main node's pool.
 pub const WAIT: Duration = Duration::from_secs(30);
 
+/// How often [`Pool::take_while`] reads whether to go on waiting. Each
+/// such reserve wakes this often while it waits: a few at a time, so it
+/// costs nothing that matters.
+pub const POLL: Duration = Duration::from_millis(50);
+
 /// A worker's parse pool: what its budget leaves beside the rest of the
 /// process and its fetch pool (`lodestar` worker budget).
 pub const WORKER_ROOM: usize = 32 << 20;
@@ -155,29 +160,75 @@ impl Pool {
     /// blocking is allowed. More than the whole pool is refused at once as
     /// [`Refused::Oversize`].
     pub fn take(self: &Arc<Pool>, bytes: usize, deadline: Instant) -> Result<Reserved, Refused> {
+        self.wait_for(bytes, deadline, None)
+    }
+
+    /// [`Pool::take`], giving up as [`Refused::Busy`] once `go_on` reads
+    /// `false`, so a caller that has gone away doesn't keep its place in
+    /// line. `go_on` is polled, not woken: it's read after each wait of at
+    /// most [`POLL`], with the pool unlocked and the reserve's place in
+    /// line kept. It should be cheap and never block. If it panics, the
+    /// reserve leaves the line as it does when it gives up.
+    pub fn take_while(
+        self: &Arc<Pool>,
+        bytes: usize,
+        deadline: Instant,
+        go_on: &dyn Fn() -> bool,
+    ) -> Result<Reserved, Refused> {
+        self.wait_for(bytes, deadline, Some(go_on))
+    }
+
+    fn wait_for(
+        self: &Arc<Pool>,
+        bytes: usize,
+        deadline: Instant,
+        go_on: Option<&dyn Fn() -> bool>,
+    ) -> Result<Reserved, Refused> {
         if bytes > self.capacity {
             return Err(Refused::Oversize);
         }
+        let ticket = {
+            let mut s = self.lock();
+            let ticket = s.next;
+            s.next += 1;
+            s.waiting.push_back(ticket);
+            ticket
+        };
+        // However this ends short of the room, the ticket leaves the line
+        // and the next in line is woken. Declared before the lock below,
+        // so an unwinding drops the lock first.
+        let mut line = InLine {
+            pool: self,
+            ticket,
+            queued: true,
+        };
         let mut s = self.lock();
-        let ticket = s.next;
-        s.next += 1;
-        s.waiting.push_back(ticket);
         while s.waiting.front() != Some(&ticket) || self.capacity - s.used < bytes {
             let left = deadline.saturating_duration_since(Instant::now());
             if left.is_zero() {
-                s.waiting.retain(|t| *t != ticket);
                 drop(s);
-                // The next in line may fit now that this one has gone.
-                self.freed.notify_all();
                 return Err(Refused::Busy);
             }
+            let slice = if go_on.is_some() {
+                left.min(POLL)
+            } else {
+                left
+            };
             s = self
                 .freed
-                .wait_timeout(s, left)
+                .wait_timeout(s, slice)
                 .unwrap_or_else(PoisonError::into_inner)
                 .0;
+            if let Some(go_on) = go_on {
+                drop(s);
+                if !go_on() {
+                    return Err(Refused::Busy);
+                }
+                s = self.lock();
+            }
         }
         s.waiting.pop_front();
+        line.queued = false;
         s.used += bytes;
         s.peak = s.peak.max(s.used);
         drop(s);
@@ -187,6 +238,27 @@ impl Pool {
             pool: self.clone(),
             bytes,
         })
+    }
+}
+
+/// A reserve's place in line, taken out when it leaves without its room:
+/// at its deadline, when told to give up, or in a panic's unwinding. The
+/// pool must be unlocked when it's dropped.
+struct InLine<'a> {
+    pool: &'a Pool,
+    ticket: u64,
+    queued: bool,
+}
+
+impl Drop for InLine<'_> {
+    fn drop(&mut self) {
+        if !self.queued {
+            return;
+        }
+        let ticket = self.ticket;
+        self.pool.lock().waiting.retain(|t| *t != ticket);
+        // The next in line may fit now that this one has gone.
+        self.pool.freed.notify_all();
     }
 }
 
@@ -278,11 +350,30 @@ impl Parses {
     /// Reserves room for parsing `len` bytes under `limits` (these or a
     /// caller's own, never more lenient than the pool was sized for).
     pub fn reserve_for(&self, limits: &Limits, len: usize) -> Result<Reserved, Refused> {
+        self.pool
+            .take(Parses::bytes_for(limits, len)?, Instant::now() + self.wait)
+    }
+
+    /// [`Parses::reserve_for`], giving up as [`Refused::Busy`] once
+    /// `go_on` reads `false` ([`Pool::take_while`]: polled, not woken).
+    pub fn reserve_for_while(
+        &self,
+        limits: &Limits,
+        len: usize,
+        go_on: &dyn Fn() -> bool,
+    ) -> Result<Reserved, Refused> {
+        let bytes = Parses::bytes_for(limits, len)?;
+        self.pool
+            .take_while(bytes, Instant::now() + self.wait, go_on)
+    }
+
+    /// What a parse of `len` bytes under `limits` reserves, or
+    /// [`Refused::Oversize`] past both of its byte caps.
+    fn bytes_for(limits: &Limits, len: usize) -> Result<usize, Refused> {
         if len > limits.max_info_bytes.max(limits.max_torrent_bytes) {
             return Err(Refused::Oversize);
         }
-        let bytes = reserve(limits, len);
-        self.pool.take(bytes, Instant::now() + self.wait)
+        Ok(reserve(limits, len))
     }
 
     /// Parses a fetched info dict under these limits with no encoding hint,
