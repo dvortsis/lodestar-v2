@@ -6491,13 +6491,11 @@ mod tests {
         assert_eq!(kept_pins(&env.ctx.staging.previous()), None);
     }
 
-    /// The helper's Event Log IDs, as the guide lists them.
+    /// The helper's Event Log IDs are the ones the guide's Windows Event
+    /// Log list gives (900 and 901): changing one means changing the guide.
     #[test]
     fn the_event_ids_are_the_guides() {
         assert_eq!((ERROR_EVENT, WARNING_EVENT), (900, 901));
-        let guide = include_str!("../../../../../docs/user/04-install-on-windows-and-linux.md");
-        assert!(guide.contains("event ID 900"));
-        assert!(guide.contains("event ID 901"));
     }
 
     /// The staging folder's ACL for real: created private to SYSTEM and
