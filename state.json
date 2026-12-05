@@ -11437,8 +11437,7 @@
         "agent": "claude",
         "doing": "building",
         "since": "2026-12-05T16:56:33Z",
-        "session": "session_01MMjhnCvVgprJF1scFW2JGT",
-        "msg_session": "session_01MMjhnCMfzNFhATYhQosGoi"
+        "session": "session_01MMjhnCMfzNFhATYhQosGoi"
       },
       {
         "slot": 2,
@@ -11446,9 +11445,8 @@
         "role": "build",
         "agent": "claude",
         "doing": "building",
-        "session": "session_01MMjhnAbPveBQR5UQjpr5m5",
-        "since": "2026-12-05T17:18:56Z",
-        "msg_session": "session_01MMjhnBJYSUyjcyWSQrPYwS"
+        "session": "session_01MMjhnBJYSUyjcyWSQrPYwS",
+        "since": "2026-12-05T17:18:56Z"
       },
       {
         "slot": 3,
@@ -11456,9 +11454,8 @@
         "role": "build",
         "agent": "claude",
         "doing": "rules fix: fix round in review",
-        "session": "session_01MMjhn8X1DEaR2Tmzu2bqJn",
-        "since": "2026-12-05T18:12Z",
-        "msg_session": "session_01MMjhnC619uveKCbo3aE6PD"
+        "session": "session_01MMjhnC619uveKCbo3aE6PD",
+        "since": "2026-12-05T18:12Z"
       },
       {
         "slot": 4,
@@ -11467,8 +11464,7 @@
         "agent": "claude",
         "doing": "building",
         "since": "2026-12-05T16:56:33Z",
-        "session": "session_01MMjhnCoxXpUzgMYt83PFGb",
-        "msg_session": "session_01MMjhn9DoPVYTjpCa1276Yi"
+        "session": "session_01MMjhn9DoPVYTjpCa1276Yi"
       },
       {
         "slot": 5,
@@ -11477,8 +11473,7 @@
         "agent": "claude",
         "doing": "integrations fixes: fix round",
         "since": "2026-12-05T17:14:56Z",
-        "session": "session_01MMjhnB4pgtQfq5LQe99uYg",
-        "msg_session": "session_01MMjhn9g5vpygiXkAfgKDoK"
+        "session": "session_01MMjhn9g5vpygiXkAfgKDoK"
       },
       {
         "slot": 6,
