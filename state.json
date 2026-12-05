@@ -11357,7 +11357,7 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-05T03:38:48Z",
+    "updated": "2026-12-05T03:51Z",
     "items": [
       {
         "slot": 1,
@@ -11370,12 +11370,12 @@
       },
       {
         "slot": 2,
-        "slice": "X-logscrub-fix-4",
+        "slice": "X-logscrub-fix-4-r2",
         "role": "build",
         "agent": "claude",
-        "doing": "#1299 in fresh review plus security review",
+        "doing": "rebuilding as a clean PR after review (FIX); #1299 to be superseded",
         "session": "session_01MMjhnAbPveBQR5UQjpr5m5",
-        "since": "2026-12-04T23:40Z"
+        "since": "2026-12-05T03:51Z"
       },
       {
         "slot": 3,
