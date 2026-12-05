@@ -1,4 +1,4 @@
-# X-crfix-cluster03 decisions
+# X-crfix-cluster03 decisions (#1309)
 
 CLUSTER-03 (code review 2026-11-13, important, workers): the worker had no liveness check on the coordinator, so a path that died without a reset stalled it until the kernel gave up retransmitting (about 15 minutes with Linux defaults).
 
