@@ -3827,7 +3827,7 @@
       "pr": 1302
     },
     "X-crfix-dht": {
-      "status": "running",
+      "status": "merged",
       "session": "session_01MMjhnBj2LyiUHdfU1SGLMN"
     },
     "X-filter03-leftovers-3": {
@@ -3853,6 +3853,9 @@
     "X-crfix-web": {
       "status": "running",
       "session": "session_01MMjhnBTQF4xpAZpUQrrqBi"
+    },
+    "X-torrent-cache-reserve": {
+      "status": "launching"
     }
   },
   "heartbeat_trigger": "trig_01U8KNWyDovQ9omwvZi8cuLW",
@@ -11405,7 +11408,7 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-05T10:09Z",
+    "updated": "2026-12-05T10:39Z",
     "items": [
       {
         "slot": 1,
@@ -11436,11 +11439,11 @@
       },
       {
         "slot": 4,
-        "slice": "X-crfix-dht",
-        "role": "build",
-        "agent": "claude",
-        "doing": "#1310 in fresh review",
-        "since": "2026-12-05T07:29Z",
+        "slice": "X-torrent-cache-reserve",
+        "role": "slice",
+        "agent": "pending",
+        "doing": "launching",
+        "since": "2026-12-05T10:39Z",
         "session": "session_01MMjhnCoxXpUzgMYt83PFGb"
       },
       {
