@@ -726,6 +726,10 @@ async fn the_files_encoding_key_doesnt_decide_the_name() {
     let mut run = start(&["https://c.example/{hash}"], fake, &[unverified(key)]);
     let v = run.verified.recv().await.unwrap();
     assert_eq!(v.info_raw(), &raw[..]);
+    // Read with no hint, the name is the raw bytes' own, as the judge
+    // reads it.
+    let info = lodestar_metainfo::Info::parse(v.info_raw()).unwrap();
+    assert_eq!(info, lodestar_metainfo::Info::parse(&raw).unwrap());
     run.running.stop_within().await.unwrap();
 }
 
@@ -1281,8 +1285,10 @@ fn start_on_pool(before: &[Lookup], hold: impl FnOnce(&lodestar_sources::parse::
     drop(queue);
     let plugin = Arc::new(plugin);
     let mut ctx = FakeCtx::with_fetch(&*plugin, SourceId::new(9).unwrap(), fixture("hit"));
-    let sctx = ctx.take();
-    let parses = sctx.kit.parses.clone();
+    let mut sctx = ctx.take();
+    // The main node's pool, waiting the full `parse::WAIT` for room.
+    let parses = lodestar_sources::parse::Parses::main(16 << 20);
+    sctx.kit = sctx.kit.with_parses(parses.clone());
     hold(&parses);
     let p = plugin.clone();
     let task = tokio::spawn(async move { p.run(sctx).await });
@@ -1329,6 +1335,9 @@ async fn a_lookup_waiting_for_room_leaves_the_line_at_shutdown() {
             .unwrap();
         *whole.lock().unwrap() = Some(r);
     });
+    // Without the cancellable wait, the lookup would hold its place for
+    // the pool's whole wait, well past `wait_for`'s 10 s.
+    assert!(lodestar_sources::parse::WAIT >= std::time::Duration::from_secs(30));
     let pool = on.parses.pool().clone();
     wait_for("the lookup to wait for room", || pool.waiting() == 1).await;
     on.ctx.shutdown();

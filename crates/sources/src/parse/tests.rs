@@ -409,3 +409,69 @@ fn a_reserve_behind_one_that_gives_up_is_served_promptly() {
     drop(held);
     assert_eq!(pool.used(), 0);
 }
+
+/// A reserve that may give up still gives up at its deadline, waking the
+/// one behind it, and the count comes back to where it was.
+#[test]
+fn a_reserve_that_may_give_up_is_busy_at_its_deadline() {
+    let pool = Pool::new(100);
+    let held = pool.take(60, far()).unwrap();
+    let p = pool.clone();
+    // Long enough for the second to queue behind it on a slow runner.
+    let soon = Instant::now() + Duration::from_secs(3);
+    let head = thread::spawn(move || p.take_while(80, soon, &|| true).map(|r| r.bytes()));
+    assert!(eventually(|| pool.waiting() == 1), "the head waits");
+    let p = pool.clone();
+    let behind = thread::spawn(move || {
+        p.take(30, Instant::now() + Duration::from_secs(60))
+            .map(|r| r.bytes())
+    });
+    assert!(
+        eventually(|| pool.waiting() == 2),
+        "the second queues behind"
+    );
+    assert_eq!(head.join().unwrap(), Err(Refused::Busy));
+    // Woken by the head leaving, long before its own 60 s.
+    assert!(eventually(|| behind.is_finished()), "the second is served");
+    assert_eq!(behind.join().unwrap(), Ok(30));
+    assert_eq!((pool.waiting(), pool.used()), (0, 60));
+    drop(held);
+    assert_eq!(pool.used(), 0);
+}
+
+/// A `go_on` that panics takes its reserve out of the line: the pool
+/// isn't wedged behind a ticket nobody holds, and the one behind it is
+/// served at once.
+#[test]
+fn a_panicking_go_on_leaves_the_line() {
+    let pool = Pool::new(100);
+    let held = pool.take(60, far()).unwrap();
+    let boom = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let (p, b) = (pool.clone(), boom.clone());
+    let head = thread::spawn(move || {
+        let _ = p.take_while(80, far(), &|| {
+            assert!(
+                !b.load(std::sync::atomic::Ordering::Relaxed),
+                "go_on panicked"
+            );
+            true
+        });
+    });
+    assert!(eventually(|| pool.waiting() == 1), "the head waits");
+    let p = pool.clone();
+    let behind = thread::spawn(move || {
+        p.take(30, Instant::now() + Duration::from_secs(60))
+            .map(|r| r.bytes())
+    });
+    assert!(
+        eventually(|| pool.waiting() == 2),
+        "the second queues behind"
+    );
+    boom.store(true, std::sync::atomic::Ordering::Relaxed);
+    assert!(head.join().is_err(), "the panic reaches the caller");
+    assert!(eventually(|| behind.is_finished()), "the second is served");
+    assert_eq!(behind.join().unwrap(), Ok(30));
+    assert_eq!((pool.waiting(), pool.used()), (0, 60));
+    drop(held);
+    assert_eq!(pool.used(), 0);
+}
