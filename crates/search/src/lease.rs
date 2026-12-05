@@ -39,6 +39,7 @@ use crate::index::{
     self, Compiled, Error, Hit, RERANK_WINDOW, Result, STEM_FALLBACK_BELOW, ScoreParts,
     SearchIndex, Sort,
 };
+use crate::prefix;
 use crate::query::Node;
 use crate::sorted::{self, By, Order};
 
@@ -596,7 +597,8 @@ impl Lease {
             cancel.check()?;
             let seg = addrs[order[i]].segment_ord;
             let reader = self.searcher.segment_reader(seg);
-            let mut scorer = weight.scorer(reader, 1.0)?;
+            let mut scorer = prefix::scorer(weight.as_ref(), reader, cancel)
+                .map_err(|e| cancel::stopped_or(cancel, e))?;
             while let Some(&j) = order.get(i).filter(|&&j| addrs[j].segment_ord == seg) {
                 let doc = addrs[j].doc_id;
                 if scorer.doc() < doc {
@@ -937,7 +939,7 @@ impl Collector for ScoreTop<'_> {
             return Err(cancel::interrupted());
         }
         let mut child = self.for_segment(seg, reader)?;
-        let mut scorer = weight.scorer(reader, 1.0)?;
+        let mut scorer = prefix::scorer(weight, reader, self.cancel)?;
         let alive = reader.alive_bitset();
         let mut since = 0;
         let mut doc = scorer.doc();
@@ -1123,7 +1125,7 @@ fn field_top(
             let checks = filter::checks(&compiled.filters, reader, compiled.hot.as_ref())?;
             let alive = reader.alive_bitset();
             let mut heap: BinaryHeap<Reverse<FieldRank>> = BinaryHeap::with_capacity(k + 1);
-            let mut docs = weight.scorer(reader, 1.0)?;
+            let mut docs = prefix::scorer(weight.as_ref(), reader, cancel)?;
             let mut buf = [0; COLLECT_BLOCK_BUFFER_LEN];
             let mut since = 0;
             loop {

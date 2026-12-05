@@ -18,7 +18,7 @@ use axum::http::{Method, Request, StatusCode, header};
 use axum::{Extension, Router};
 use lodestar_api::keys::{self, scope};
 use lodestar_api::torznab::TorznabAdult;
-use lodestar_api::{AdultVisibility, ApiState, Auth, router};
+use lodestar_api::{AdultVisibility, ApiState, Auth, SearchGate, router};
 use lodestar_bencode::{OwnedValue, to_vec};
 use lodestar_classify::Correction;
 use lodestar_metainfo::Info;
@@ -1551,4 +1551,36 @@ async fn a_pending_notice_says_to_accept_it() {
     // A Torznab key skips the gate.
     let key = f.torznab_key();
     assert_eq!(f.api(&key, "t=caps").await.body, CAPS);
+}
+
+/// SEARCH-05: Torznab shares `/search`'s gate. A search past its budget
+/// is a 503 Torznab error the client retries; with no slot free it waits
+/// the gate's wait, then is a 503 error with `Retry-After`.
+#[tokio::test]
+async fn a_search_past_its_budget_or_without_a_slot_is_a_503() {
+    use std::time::Duration;
+    let mut f = fixture(&[t(TV1), t(MOVIE)], Opts::default());
+    let key = f.torznab_key();
+    let app = f.app.clone();
+    f.app = app.clone().layer(Extension(SearchGate::new(
+        Duration::ZERO,
+        Duration::from_secs(10),
+        8,
+    )));
+    let r = f.api(&key, "t=search&q=show").await;
+    assert_eq!(r.status, StatusCode::SERVICE_UNAVAILABLE, "{}", r.body);
+    assert_eq!(error_code(&r), "900");
+    assert!(r.body.contains("took too long"), "{}", r.body);
+    assert_eq!(r.retry_after, None);
+    let gate = SearchGate::new(Duration::from_secs(10), Duration::from_millis(50), 1);
+    let held = gate.hold().await;
+    f.app = app.clone().layer(Extension(gate.clone()));
+    let r = f.api(&key, "t=search&q=show").await;
+    assert_eq!(r.status, StatusCode::SERVICE_UNAVAILABLE, "{}", r.body);
+    assert_eq!(error_code(&r), "900");
+    assert!(r.body.contains("Too many searches"), "{}", r.body);
+    assert_eq!(r.retry_after.as_deref(), Some("2"));
+    drop(held);
+    assert_eq!(f.titles(&key, "t=search&q=show").await.len(), 1);
+    assert_eq!(gate.free(), 1);
 }

@@ -705,3 +705,5 @@ These are in the plan but don't work today. Each gives an error that says so, an
 - Extensions are up to 10 letters or digits. Field values (keywords) are up to 64 bytes.
 - `file:` clauses are limited to the kinds listed above.
 - Quoted phrases can't be empty.
+- A search runs for at most 10 seconds. Past that it stops and says *This search took too long. Narrow it, then try again.* Many short prefixes ORed together (`ab* | cd* | …`) are the usual cause: use longer prefixes or add a word or filter.
+- Lodestar runs a few searches at a time. When they are all busy, a new one waits up to 2 seconds, then asks you to try again in a moment.

@@ -206,6 +206,7 @@ mod tests {
         let _page = search::search_route(
             State(s),
             None,
+            None,
             search::LeaseClient(0),
             Query(SearchRequest::default()),
         )

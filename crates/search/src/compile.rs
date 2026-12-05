@@ -15,6 +15,7 @@ use tantivy::schema::{Field, IndexRecordOption};
 
 use crate::files::{IdSet, IdsQuery};
 use crate::filter::{CheckQuery, FastRange};
+use crate::prefix::PrefixQuery;
 use crate::query::{
     DateField, Network, Node, NumField, ShareBy, TagKey, TextField, Verified, When,
 };
@@ -981,12 +982,8 @@ fn compile_opt(node: &Node, f: &Cx<'_>, now: i64) -> Option<Q> {
         }
         Node::Prefix { field, prefix } => {
             let folded = folded_word(prefix)?;
-            let pattern = format!("{}.*", regex_escape(&folded));
             per_field(*field, f, |fld, _| {
-                match RegexQuery::from_pattern(&pattern, fld) {
-                    Ok(q) => Box::new(q),
-                    Err(_) => Box::new(EmptyQuery),
-                }
+                Box::new(PrefixQuery::new(fld, folded.clone()))
             })
         }
         Node::Fuzzy {

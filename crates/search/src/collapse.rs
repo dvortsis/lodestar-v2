@@ -400,7 +400,8 @@ pub(crate) fn exact_groups_capped(
     for reader in searcher.segment_readers() {
         cancel.check()?;
         let col = key_column(reader)?;
-        let mut m = Matcher::new(weight.as_ref(), reader, compiled, cancel)?;
+        let mut m = Matcher::new(weight.as_ref(), reader, compiled, cancel)
+            .map_err(|e| cancel::stopped_or(cancel, e))?;
         let mut over = false;
         m.visit_until(TERMINATED, &mut |docs: &[DocId]| {
             if over {
@@ -451,7 +452,8 @@ fn estimate(
         let col = key_column(reader)?;
         let ids = reader.fast_fields().u64("id")?;
         let max = reader.max_doc();
-        let mut m = Matcher::new(weight.as_ref(), reader, compiled, cancel)?;
+        let mut m = Matcher::new(weight.as_ref(), reader, compiled, cancel)
+            .map_err(|e| cancel::stopped_or(cancel, e))?;
         let plan = count::slices(max, sample_above);
         let w = plan.as_ref().map_or(1.0, |p| count::scale(max, p));
         let mut offer = |docs: &[DocId]| {
@@ -661,7 +663,8 @@ pub(crate) fn members(
         if heads.is_empty() {
             continue;
         }
-        let mut m = Matcher::new(weight.as_ref(), reader, compiled, cancel)?;
+        let mut m = Matcher::new(weight.as_ref(), reader, compiled, cancel)
+            .map_err(|e| cancel::stopped_or(cancel, e))?;
         while let Some(Reverse((head, i))) = heads.pop() {
             // The query to the group's next member, or past it.
             let at = m.seek_to(head).map_err(stopped)?;

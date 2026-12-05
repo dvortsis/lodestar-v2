@@ -6772,6 +6772,26 @@
               }
             }
           },
+          "503": {
+            "description": "`search_timeout` (the search ran past its 10 s budget: narrow it), `search_busy` (too many searches are running; with `Retry-After`), `search_cancelled` or `search_disabled`.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "format": "int32",
+                  "minimum": 0
+                },
+                "description": "Seconds to wait, on `search_busy`."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
           "default": {
             "$ref": "#/components/responses/Error"
           }
@@ -6811,6 +6831,26 @@
           },
           "400": {
             "description": "`bad_json` (not JSON), `bad_body` (the body couldn't be read), `query_syntax`, `q_and_ast`, `invalid_ast`, `unknown_sort`, `bad_tz`, `unknown_collapse`, `explain_collapse`, `explain_first_page`, `cursor_and_offset`, `window_too_deep` or `bad_cursor`. Each names the parameter at fault in `field` where there is one; `query_syntax` also gives `start` and `end`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "`search_timeout` (the search ran past its 10 s budget: narrow it), `search_busy` (too many searches are running; with `Retry-After`), `search_cancelled` or `search_disabled`.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "format": "int32",
+                  "minimum": 0
+                },
+                "description": "Seconds to wait, on `search_busy`."
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {

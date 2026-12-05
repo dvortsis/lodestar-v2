@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
-use lodestar_api::{ApiEvents, ApiState, Auth, router};
+use lodestar_api::{ApiEvents, ApiState, Auth, SearchGate, router};
 use lodestar_bencode::{OwnedValue, to_vec};
 use lodestar_metainfo::Info;
 use lodestar_search::SearchIndex;
@@ -811,4 +811,64 @@ async fn protected_routes_fail_closed_outside_the_router() {
     let (status, _, body) = call(&stray, get("/x", Some(&cookie))).await;
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
     assert_eq!(body["error"]["code"], json!("internal"));
+}
+
+/// The status, `Retry-After` and body of `req` sent to `app`.
+async fn call_with_retry(app: &Router, req: Request<Body>) -> (StatusCode, Option<String>, Value) {
+    let resp = app.clone().oneshot(req).await.unwrap();
+    let status = resp.status();
+    let retry = resp
+        .headers()
+        .get(header::RETRY_AFTER)
+        .map(|v| v.to_str().unwrap().to_owned());
+    let bytes = axum::body::to_bytes(resp.into_body(), 1 << 20)
+        .await
+        .unwrap();
+    (
+        status,
+        retry,
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+    )
+}
+
+/// SEARCH-05: a search past its budget is `503 search_timeout`, GET and
+/// POST alike; with every slot taken it waits the gate's wait, then is
+/// `503 search_busy` with `Retry-After`; a freed slot serves it.
+#[tokio::test]
+async fn searches_answer_within_their_budget_and_slots() {
+    use std::time::Duration;
+    let f = fixture();
+    let c = logged_in(&f).await;
+    let c = Some(c.as_str());
+    // A budget spent before the search starts: it stops at its first check.
+    let spent = f.app.clone().layer(axum::Extension(SearchGate::new(
+        Duration::ZERO,
+        Duration::from_secs(10),
+        8,
+    )));
+    for req in [
+        get("/api/v1/search?q=dark%20knight", c),
+        post("/api/v1/search", c, json!({ "q": "dark knight" })),
+    ] {
+        let (status, retry, body) = call_with_retry(&spent, req).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+        assert_eq!(body["error"]["code"], json!("search_timeout"));
+        assert_eq!(body["error"]["field"], json!("q"));
+        assert_eq!(retry, None, "the same search would time out again");
+    }
+    // One slot, held: the search waits 50 ms for it, then is turned away.
+    let gate = SearchGate::new(Duration::from_secs(10), Duration::from_millis(50), 1);
+    let held = gate.hold().await;
+    let app = f.app.clone().layer(axum::Extension(gate.clone()));
+    let (status, retry, body) =
+        call_with_retry(&app, get("/api/v1/search?q=dark%20knight", c)).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+    assert_eq!(body["error"]["code"], json!("search_busy"));
+    assert_eq!(retry.as_deref(), Some("2"));
+    // Freed, the same search runs, and gives its slot back.
+    drop(held);
+    let (status, _, body) = call_with_retry(&app, get("/api/v1/search?q=dark%20knight", c)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["total"], json!(1));
+    assert_eq!(gate.free(), 1);
 }

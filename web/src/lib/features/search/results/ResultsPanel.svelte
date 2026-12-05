@@ -487,6 +487,8 @@
 
 	/** §10.14: what happened, then what to do. */
 	function errorText(e: ApiError): string {
+		// A search past its budget: retrying it as it is won't help (SEARCH-05).
+		if (e.code === 'search_timeout') return m.search_results_error_timeout();
 		if (e.status === 429 || e.status === 503)
 			return e.retryAfter
 				? m.search_results_error_busy({ seconds: formatCount(e.retryAfter, locale) })

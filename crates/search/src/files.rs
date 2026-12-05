@@ -23,14 +23,13 @@ use lodestar_classify::Category;
 use lodestar_classify::ext::category_of;
 use lodestar_metainfo::{File, FileAttrs, Text};
 use lodestar_store::FileTree;
-use tantivy::collector::{Collector, SegmentCollector};
 use tantivy::columnar::Column;
 use tantivy::index::InvertedIndexReader;
 use tantivy::index::SegmentId;
 use tantivy::postings::SegmentPostings;
 use tantivy::query::{
     AllQuery, BitSetDocSet, BooleanQuery, ConstScorer, EmptyQuery, EnableScoring, Explanation,
-    FuzzyTermQuery, Occur, Query, RangeQuery, RegexQuery, Scorer, TermQuery, TermSetQuery, Weight,
+    FuzzyTermQuery, Occur, Query, RangeQuery, Scorer, TermQuery, TermSetQuery, Weight,
 };
 use tantivy::schema::{
     BytesOptions, FAST, Field, IndexRecordOption, NumericOptions, Schema, TextFieldIndexing,
@@ -38,12 +37,13 @@ use tantivy::schema::{
 };
 use tantivy::store::{Compressor, ZstdCompressor};
 use tantivy::{
-    BitSet, DocId, DocSet, IndexSettings, Score, Searcher, SegmentOrdinal, SegmentReader,
-    TERMINATED, TantivyDocument, Term,
+    BitSet, DocId, DocSet, IndexSettings, Score, Searcher, SegmentReader, TERMINATED,
+    TantivyDocument, Term,
 };
 
-use crate::compile::{ABSENT, folded_word, parts_query, regex_escape, units, word_query};
+use crate::compile::{ABSENT, folded_word, parts_query, units, word_query};
 use crate::doc::extension;
+use crate::prefix::PrefixQuery;
 use crate::query::{Node, NumField, TextField};
 use crate::tokenizer::{self, NAME_TOKENIZER};
 
@@ -555,14 +555,10 @@ fn compile_node(node: &Node, f: &FileFields) -> Option<Q> {
             })
         }
         Node::Prefix { field, prefix } => {
-            let pattern = format!("{}.*", regex_escape(&folded_word(prefix)?));
-            any_of(
-                targets(*field, f, false),
-                |fld, _| match RegexQuery::from_pattern(&pattern, fld) {
-                    Ok(q) => Box::new(q),
-                    Err(_) => Box::new(EmptyQuery),
-                },
-            )
+            let folded = folded_word(prefix)?;
+            any_of(targets(*field, f, false), |fld, _| {
+                Box::new(PrefixQuery::new(fld, folded.clone()))
+            })
         }
         Node::Fuzzy {
             field,
@@ -1900,6 +1896,8 @@ fn scan_segment(
         }
     };
     stopped()?;
+    // A prefix in the source stops building its scorer with `cancel`.
+    let _stop = crate::prefix::Stop::on_this_thread(cancel);
     let alive = seg.alive_bitset();
     let span = column.max_value().saturating_sub(column.min_value()) / 64 + 1;
     // `hint` is the scorer's estimate of matching files. Tantivy 0.27's
@@ -2569,8 +2567,8 @@ fn undecided_in(
     let column = seg.fast_fields().u64("torrent")?;
     let alive = |d: DocId| seg.alive_bitset().is_none_or(|a| a.is_alive(d));
     let torrent = |d: DocId| column.first(d);
-    let mut sus = suspects.scorer(seg, 1.0)?;
-    let mut res = rescue.scorer(seg, 1.0)?;
+    let mut sus = crate::prefix::scorer(suspects, seg, cancel)?;
+    let mut res = crate::prefix::scorer(rescue, seg, cancel)?;
     let mut out = Vec::new();
     // The first document not yet checked against `rescue`.
     let mut next = 0;
@@ -2650,7 +2648,8 @@ fn exact_torrents(
     for seg in searcher.segment_readers() {
         cancel.check()?;
         let column = seg.fast_fields().u64("torrent")?;
-        let mut scorer = weight.scorer(seg, 1.0)?;
+        let mut scorer = crate::prefix::scorer(weight.as_ref(), seg, cancel)
+            .map_err(|e| crate::cancel::stopped_or(cancel, e))?;
         let mut doc = scorer.doc();
         let mut n = 0u32;
         while doc != TERMINATED {
@@ -2669,57 +2668,60 @@ fn exact_torrents(
     Ok(out)
 }
 
-/// Collects the file positions of the matching documents.
-pub(crate) struct FileIndexes;
-
-pub(crate) struct FileIndexesSegment {
-    column: Column<u64>,
-    found: Vec<u64>,
-}
-
-impl Collector for FileIndexes {
-    type Fruit = Vec<u64>;
-    type Child = FileIndexesSegment;
-
-    fn for_segment(
-        &self,
-        _ord: SegmentOrdinal,
-        reader: &SegmentReader,
-    ) -> tantivy::Result<FileIndexesSegment> {
-        Ok(FileIndexesSegment {
-            column: reader.fast_fields().u64("index")?,
-            found: Vec::new(),
-        })
-    }
-
-    fn requires_scoring(&self) -> bool {
-        false
-    }
-
-    fn merge_fruits(&self, fruits: Vec<Vec<u64>>) -> tantivy::Result<Vec<u64>> {
-        let mut all: Vec<u64> = fruits.into_iter().flatten().collect();
-        all.sort_unstable();
-        all.dedup();
-        Ok(all)
-    }
-}
-
-impl SegmentCollector for FileIndexesSegment {
-    type Fruit = Vec<u64>;
-
-    fn collect(&mut self, doc: DocId, _score: Score) {
-        self.found.extend(self.column.first(doc));
-    }
-
-    fn harvest(self) -> Vec<u64> {
-        self.found
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use lodestar_metainfo::TextEncoding;
+    use tantivy::SegmentOrdinal;
+    use tantivy::collector::{Collector, SegmentCollector};
+
+    /// Collects the file positions of the matching documents: the bucket
+    /// proptest's check of which files a clause matches.
+    pub(crate) struct FileIndexes;
+
+    pub(crate) struct FileIndexesSegment {
+        column: Column<u64>,
+        found: Vec<u64>,
+    }
+
+    impl Collector for FileIndexes {
+        type Fruit = Vec<u64>;
+        type Child = FileIndexesSegment;
+
+        fn for_segment(
+            &self,
+            _ord: SegmentOrdinal,
+            reader: &SegmentReader,
+        ) -> tantivy::Result<FileIndexesSegment> {
+            Ok(FileIndexesSegment {
+                column: reader.fast_fields().u64("index")?,
+                found: Vec::new(),
+            })
+        }
+
+        fn requires_scoring(&self) -> bool {
+            false
+        }
+
+        fn merge_fruits(&self, fruits: Vec<Vec<u64>>) -> tantivy::Result<Vec<u64>> {
+            let mut all: Vec<u64> = fruits.into_iter().flatten().collect();
+            all.sort_unstable();
+            all.dedup();
+            Ok(all)
+        }
+    }
+
+    impl SegmentCollector for FileIndexesSegment {
+        type Fruit = Vec<u64>;
+
+        fn collect(&mut self, doc: DocId, _score: Score) {
+            self.found.extend(self.column.first(doc));
+        }
+
+        fn harvest(self) -> Vec<u64> {
+            self.found
+        }
+    }
 
     fn tree(files: &[(&str, u64, FileAttrs)]) -> FileTree {
         FileTree {
@@ -4131,7 +4133,7 @@ mod bucket_props {
                 let want_files: Vec<u64> =
                     fitting.iter().filter(|(id, _)| *id == 1).map(|(_, at)| *at).collect();
                 prop_assert_eq!(
-                    searcher.search(&first, &FileIndexes).unwrap(),
+                    searcher.search(&first, &super::tests::FileIndexes).unwrap(),
                     want_files,
                     "matched files, ratio {}", ratio
                 );

@@ -72,7 +72,10 @@ pub use auth::{Auth, require_session};
 pub use error::{ApiError, ApiResult};
 pub use extract::ClientIp;
 pub(crate) use search::unix_now;
-pub use search::{AdultVisibility, HiddenCountBudget, MATCHED_FILES, MAX_LIMIT, MAX_WINDOW};
+pub use search::{
+    AdultVisibility, HiddenCountBudget, MATCHED_FILES, MAX_LIMIT, MAX_WINDOW, SEARCH_BUDGET,
+    SEARCH_SLOT_WAIT, SEARCH_SLOTS, SearchGate,
+};
 pub use swarm::{ApiEvents, INTEREST_TOP};
 pub use torrents::DrawerInterest;
 

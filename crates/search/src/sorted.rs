@@ -330,7 +330,7 @@ fn segment_top(
     let mut heap: BinaryHeap<Reverse<Rank>> = BinaryHeap::with_capacity(k + 1);
     let mut count = 0;
     // This piece's documents only: seek to its start, stop at its end.
-    let mut scorer = weight.scorer(reader, 1.0)?;
+    let mut scorer = crate::prefix::scorer(weight, reader, cancel)?;
     if scorer.doc() < range.start {
         scorer.seek(range.start);
     }

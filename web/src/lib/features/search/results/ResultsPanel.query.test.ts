@@ -172,4 +172,31 @@ describe('ResultsPanel with a query', () => {
 		await waitFor(() => expect(api.post).toHaveBeenCalledTimes(2), WAIT);
 		await waitFor(() => expect(results.hits.map((h) => h.id)).toEqual([9]), WAIT);
 	});
+
+	it('says a search that ran out of time is too broad, and a busy server when it was busy', async () => {
+		const { ApiError } = await import('$lib/api/client');
+		api.post.mockRejectedValue(
+			new ApiError(503, 'search_timeout', 'The search took too long.', { field: 'q' })
+		);
+		const first = render(ResultsPanel, { focusBar: () => {} });
+		await waitFor(
+			() =>
+				expect(screen.getByTestId('results-error').textContent).toBe(
+					'This search took too long. Narrow it, then try again.'
+				),
+			WAIT
+		);
+		first.unmount();
+		api.post.mockRejectedValue(
+			new ApiError(503, 'search_busy', 'Too many searches.', { retryAfter: 2 })
+		);
+		render(ResultsPanel, { focusBar: () => {} });
+		await waitFor(
+			() =>
+				expect(screen.getByTestId('results-error').textContent).toBe(
+					'Lodestar is busy. Try again in 2 s.'
+				),
+			WAIT
+		);
+	});
 });
