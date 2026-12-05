@@ -79,7 +79,10 @@ The method is [`README.md`](README.md). Blocking and important findings are held
   - The skill's preamble needs `origin/HEAD`, which the shallow clone doesn't have, so the pass applied the skill's method by hand to that diff.
   - It reported no finding at the skill's bar.
   - It only skimmed the URL scrubber (`crates/log/src/url.rs`, 6.4k lines) and most of the logging internals. The hand read covers those.
-- **Tests re-run at the head:** see the result below.
+- **Tests re-run at the head:**
+  - `cargo test -p lodestar-integrations -p lodestar-log`: 469 passed, 0 failed.
+  - `cargo test -p lodestar-api --test alerts --test export --test export_bitmagnet --test logs --test settings_test --test settings_test_busy --test webhooks`: 73 passed, 0 failed, 1 ignored.
+  - `cargo test -p lodestar --test log_canary`: 6 passed, 0 failed.
 - **Fuzzing:** the surface has no fuzz target. The XML-RPC parser refuses DTDs, allows only the predefined entities and nests at most 16 levels.
 
 ## 4. Findings
