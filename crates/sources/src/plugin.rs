@@ -367,8 +367,7 @@ pub struct Discovery {
 pub type Charged = (Discovery, OwnedSemaphorePermit);
 
 /// Where an emitter sends discoveries with claims: their own channel, each
-/// charged its weight against the host's byte budget before it's sent, so
-/// what waits for the host is bounded in bytes, not only in count.
+/// charged its weight against the host's byte budget before it's sent.
 #[derive(Debug, Clone)]
 pub struct ClaimsLane {
     pub tx: mpsc::Sender<Charged>,
@@ -607,6 +606,26 @@ mod lane_tests {
         assert!(e.try_emit(claimed(6, 50)));
         assert_eq!(rx.try_recv().unwrap().1.num_permits(), 10);
         assert_eq!(lane.budget.available_permits(), 10);
+    }
+
+    #[test]
+    fn a_charge_is_given_back_when_the_lane_is_full() {
+        let (plain, _plain_rx) = mpsc::channel(8);
+        let (tx, mut rx) = mpsc::channel(1);
+        let budget = Arc::new(Semaphore::new(10));
+        let lane = ClaimsLane {
+            tx,
+            budget: budget.clone(),
+            max_kib: 10,
+            weigh,
+        };
+        let e = Emitter::new(source(), plain).with_claims(lane);
+        assert!(e.try_emit(claimed(1, 3)));
+        assert!(!e.try_emit(claimed(2, 3)), "the lane holds one");
+        assert_eq!(e.dropped(), 1);
+        assert_eq!(budget.available_permits(), 7);
+        drop(rx.try_recv().unwrap());
+        assert_eq!(budget.available_permits(), 10);
     }
 
     #[tokio::test]
