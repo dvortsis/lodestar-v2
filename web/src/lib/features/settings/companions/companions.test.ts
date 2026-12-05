@@ -249,11 +249,12 @@ describe('the install confirmation', () => {
 	});
 	it.each([
 		['downloads_required', /Enter a downloads folder/],
-		['bad_downloads', /Enter the folder's full path/],
+		['bad_downloads', /Enter a full path like \/srv\/downloads, using only letters/],
 		['downloads_not_found', /That folder doesn't exist/],
 		['downloads_overlap_data', /inside Lodestar's data folder or contains it/],
 		['downloads_inside_companion', /inside qBittorrent's own folder/],
-		['takes_no_downloads', /doesn't take a downloads folder/]
+		['takes_no_downloads', /Only qBittorrent takes a downloads folder/],
+		['downloads_not_writable', /Lodestar can't write to that folder/]
 	])('a %s refusal shows its sentence on the field and marks it invalid', async (code, words) => {
 		answers['POST /companions/qbittorrent/install'] = () => fail(400, code);
 		await open();

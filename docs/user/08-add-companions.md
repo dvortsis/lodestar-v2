@@ -199,9 +199,12 @@ Where Lodestar runs in a container, it can't install a companion itself. Use sec
 1. Open **Settings → Companions**.
 2. On the companion's row, select **Set up**, or **Update** if it's installed and a newer version is offered.
    **Result:** The dialog **Install qBittorrent?** shows **Program**, **Version**, **Licence**, **Download size**, **SHA-256 checksum** and **Where it runs**. Nothing is downloaded yet.
-3. For qBittorrent, type its **Downloads folder**: the full path of an existing folder outside Lodestar's data folder, such as `/srv/downloads`. Create the folder first. On an update, leave it empty to keep the current one.
+3. For qBittorrent, type its **Downloads folder**: the full path of an existing folder outside Lodestar's data folder, such as `/srv/downloads`. Create the folder first. Lodestar must be able to write to it. On an update, leave it empty to keep the current one.
 4. Read the details, then select **Install**.
    **Result:** Lodestar downloads the file, checks it, installs it into its own folder, generates a random password, configures the companion and starts it. The row's status turns **Running**.
+
+> [!IMPORTANT]
+> **With Lodestar's Linux service (systemd), Lodestar can't write to a downloads folder yet.** The service sees the rest of the computer as read-only. That keeps a compromised program from changing your files. So the install refuses every folder, saying **Lodestar can't write to that folder**. A later release will let you choose a folder the service may write to **(planned)**. Until then, run qBittorrent as its own container (section 8.3). Or install it yourself and use section 8.7.
 
 The first-run wizard has the same step, under **Download client**. Select **Install qBittorrent for me**, check the details, type the **Downloads folder** and select **Confirm and install**. Select **Not now** to skip it. The wizard offers this only where Lodestar can install it itself, which means native Linux, not Windows, Docker or Unraid.
 
@@ -401,6 +404,9 @@ A source that needs a companion that isn't there shows **Needs qBittorrent** wit
 | **Lodestar is running in a container, so it can't install this program itself.** | Run the companion as its own container (section 8.3 or 8.4). |
 | **This program isn't available for this computer.** | There's no build for your system. Install it yourself and use section 8.7. |
 | **Something else is changing this companion. Try again in a minute.** | An install or restart is running. Wait for it to finish. |
+| **Enter a downloads folder.** | qBittorrent needs one the first time Lodestar installs it. Type the full path of an existing folder, such as `/srv/downloads`. |
+| **Enter a full path like /srv/downloads, …** | Use only letters, digits, spaces, `-`, `_` and `.`. A system folder such as `/etc`, or a home folder itself such as `/home/alex`, can't be used; a folder inside it, such as `/home/alex/Downloads`, can. |
+| **Lodestar can't write to that folder.** | Give Lodestar write access to the folder. With the Linux service, see the note in section 8.5. |
 | **That folder doesn't exist.** | Create the downloads folder first, then select **Install** again. |
 | **That folder is inside Lodestar's data folder or contains it.** | Choose a folder that has nothing to do with Lodestar's data folder, such as `/srv/downloads`. Downloads there could fill the disk Lodestar's database is on. |
 | **That folder is inside qBittorrent's own folder, which removing it deletes.** | Choose a folder outside `companions/qbittorrent`, so removing qBittorrent can't delete your downloads. |

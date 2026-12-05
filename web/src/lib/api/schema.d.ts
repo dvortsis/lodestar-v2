@@ -13263,7 +13263,7 @@ export interface operations {
                     "application/json": components["schemas"]["Companion"];
                 };
             };
-            /** @description The downloads folder (`field: downloads`, X-crfix-companions CMP-02): `downloads_required`, `bad_downloads`, `downloads_not_found`, `downloads_overlap_data`, `downloads_inside_companion` or `takes_no_downloads`. */
+            /** @description The downloads folder (`field: downloads`, X-crfix-companions CMP-02): `downloads_required`, `bad_downloads`, `downloads_not_found`, `downloads_overlap_data`, `downloads_inside_companion`, `downloads_not_writable` or `takes_no_downloads`. */
             400: {
                 headers: {
                     [name: string]: unknown;

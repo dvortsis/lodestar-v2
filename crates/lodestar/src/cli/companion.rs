@@ -307,7 +307,12 @@ fn downloads_refusal(code: &str) -> String {
         "downloads_inside_companion" => "--downloads: that folder is inside qBittorrent's own \
              folder, which removing it deletes; choose one outside it"
             .into(),
-        _ => "--downloads: give the full path of an existing folder, like /srv/downloads".into(),
+        "downloads_not_writable" => "--downloads: Lodestar can't write to that folder; check who \
+             may write to it (the guide's section 8.5)"
+            .into(),
+        _ => "--downloads: give a full path like /srv/downloads, using only letters, digits, \
+             spaces and - _ . (not a system folder or a home folder itself)"
+            .into(),
     }
 }
 

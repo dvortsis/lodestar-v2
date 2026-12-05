@@ -395,7 +395,7 @@ pub(crate) async fn install_offer(
         (status = 422, description = "`bad_body`.", body = ErrorEnvelope),
         (status = 403, description = "`cross_origin`.", body = ErrorEnvelope),
         (status = 404, description = "`unknown_companion`.", body = ErrorEnvelope),
-        (status = 400, description = "The downloads folder (`field: downloads`, X-crfix-companions CMP-02): `downloads_required`, `bad_downloads`, `downloads_not_found`, `downloads_overlap_data`, `downloads_inside_companion` or `takes_no_downloads`.", body = ErrorEnvelope),
+        (status = 400, description = "The downloads folder (`field: downloads`, X-crfix-companions CMP-02): `downloads_required`, `bad_downloads`, `downloads_not_found`, `downloads_overlap_data`, `downloads_inside_companion`, `downloads_not_writable` or `takes_no_downloads`.", body = ErrorEnvelope),
         (status = 409, description = "`confirmation_mismatch`, `not_wired`, `busy`, or why it can't be installed here.", body = ErrorEnvelope),
         (status = 415, description = "`unsupported_media_type`: not JSON.", body = ErrorEnvelope),
         (status = 503, description = "`companions_unavailable`: companions are off in this process.", body = ErrorEnvelope),

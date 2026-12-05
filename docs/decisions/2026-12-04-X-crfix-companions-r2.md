@@ -16,20 +16,27 @@ Part 2 of X-crfix-companions: finding CMP-02 from the 2026-11-13 code review. Pa
   - A first install needs one (`downloads_required`). An update keeps the saved one unless another is given.
   - It must be a full path (`bad_downloads`) to an existing folder (`downloads_not_found`, so a typo isn't created silently), outside Lodestar's data folder in both directions (`downloads_overlap_data`) and outside the companion's own folder (`downloads_inside_companion`).
   - It's checked by the same function each start uses (`limits::check_downloads`), and saved as its real path, through any link, so the start grants exactly what was checked.
+  - Lodestar must be able to create a file in it (`downloads_not_writable`, second read B1). Lodestar's process has the companion's own limits, so a folder it can't write would fail every download.
   - One that can't be installed here (a container, Windows' guided install, no pin) is asked for none: the manager refuses it for its own reason, as before.
+- **Known limit: the Linux systemd service (second read, B1).** The shipped unit (`DynamicUser=yes`, `ProtectSystem=strict`, `ProtectHome=yes`) leaves only Lodestar's own state folder writable, so there every downloads folder is refused `downloads_not_writable`.
+  - Section 8.5 says so and points to a container or section 8.7 until then.
+  - Letting the service write to a folder you choose (a `ReadWritePaths=` drop-in, and an owner or group the dynamic user can write as) changes the unit's security defaults, so it's left to the runner as a follow-up. It's unreachable today: no native qBittorrent is pinned.
 - **`limits::check` is tightened (runner: approved).** Each start now refuses a downloads folder inside the companion's own folder, as well as one overlapping Lodestar's data folder. Before, `<own>/downloads` was allowed.
   - No pinned native qBittorrent exists yet (the catalogue awaits its pins), so nothing installed breaks.
   - A start refused this way fails with `downloads_inside_companion` and isn't started; it never falls back to no folder.
 - **The row's lifecycle:**
-  - Saved before the install runs, so the first start has it; put back as it was if the install fails.
+  - Saved before the install runs, so the first start has it. If the install fails, it's put back as it was while the install still holds the companion's lock, so another install can't save its own in between, and even when the request was dropped (second read, I1). A failed put-back is logged (`companions.install_failed`, step `downloads_restore`).
+  - **Backstop:** a native qBittorrent with no readable row isn't started (its route is `None`), so it can never fall back to saving in its own folder (second read, I1).
   - Cleared when the companion is removed (with its credential and folders rows) or forgotten.
   - The folder itself is never deleted. The removal plan lists it as a new kind, `kept`, with its full path, so the confirmation says it stays. The CLI's `remove` says "It keeps the downloads folder …".
-- **Not tested:** the install putting the row back after a failed install, on both paths. The shipped catalogue awaits its pins, so every native install is refused before it reaches the manager in the binary's tests, and the binary can't turn on `lodestar-companions`' `testing` feature (CI's guard). The rule itself is tested through its `installable` seam, and saving and restoring is the same `save_downloads` call the tests use.
+- **Not tested:** the install putting the row back after a failed install, on both paths, and the rule's call to the write probe (the tests run as root, which writes anywhere; the probe itself is tested). The shipped catalogue awaits its pins, so every native install is refused before it reaches the manager in the binary's tests, and the binary can't turn on `lodestar-companions`' `testing` feature (CI's guard). The rule itself is tested through its `installable` seam, and saving and restoring is the same `save_downloads` call the tests use.
 - **Tests (each checked to fail without its change):**
   - `a_downloads_folder_is_checked_before_its_saved` and the updated `<own>/downloads` case in `limits`;
   - `each_start_checks_the_downloads_folder_it_names` (`lodestar-companions`' supervised tests);
   - `a_first_native_qbittorrent_install_takes_a_downloads_folder` (every refusal code, an update, a companion that takes none);
-  - `the_downloads_folder_reaches_each_start_and_survives_removal` (the start's grant, the save path, the `kept` item, the row cleared, the folder left);
+  - `the_downloads_folder_reaches_each_start_and_survives_removal` (no start without the folder, the start's grant, the save path, the `kept` item, the row cleared, the folder left);
+  - `the_write_probe_leaves_nothing`;
+  - the API's install test: the folder reaches the install, and a downloads refusal is a 400 on `field: downloads` with its message (second read, B2);
   - the CLI's `remove_keeps_the_downloads_folder`;
   - the web tests for the request body, the refusal sentences and the remove dialog's kept folder.
 
@@ -49,8 +56,8 @@ Part 2 of X-crfix-companions: finding CMP-02 from the 2026-11-13 code review. Pa
 | Budget | Before | Measured | Limit |
 |---|---|---|---|
 | Settings CompanionsScreen (first view) | 33.47 KB | 33.50 KB | 33.5 KB (unchanged) |
-| Settings companions parts (on demand) | 29.72 KB | 31.11 KB | 31.25 KB (raised) |
-| Sources companion chip and setup (on demand) | 27.41 KB | 28.69 KB | 28.75 KB (raised) |
-| Wizard steps (on demand) | 55.51 KB | 56.69 KB | 56.75 KB (raised) |
+| Settings companions parts (on demand) | 29.72 KB | 31.38 KB | 31.5 KB (raised) |
+| Sources companion chip and setup (on demand) | 27.41 KB | 28.95 KB | 29 KB (raised) |
+| Wizard steps (on demand) | 55.51 KB | 56.96 KB | 57 KB (raised) |
 
 The growth is the downloads field (the field and input components these chunks didn't load before), its help and refusal sentences in en and zh, and the kept folder's line. The sentences were shortened before measuring. Each grows a chunk that loads only when its dialog or step opens.

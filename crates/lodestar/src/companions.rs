@@ -983,6 +983,12 @@ impl Routes for CompanionRoutes {
                     .ok()
                     .flatten()
             };
+            // A native qBittorrent never starts without its folder, which
+            // would put its downloads back in its own folder (second read,
+            // I1): an install always saves one.
+            if downloads.is_none() && id.as_str() == configure::qbittorrent::ID {
+                return None;
+            }
             Some(Prelaunch {
                 route,
                 proxy,
@@ -1881,7 +1887,37 @@ pub(crate) fn downloads_rule(
         .to_str()
         .filter(|r| HostPath::parse(r).is_ok())
         .ok_or("bad_downloads")?;
+    // Lodestar's process has the companion's own limits on what it may
+    // write (the systemd unit's read-only file system, permissions), so a
+    // folder it can't write would fail every download (second read, B1).
+    if !writable(Path::new(real)) {
+        return Err("downloads_not_writable");
+    }
     Ok(Some(real.to_owned()))
+}
+
+/// Whether this process can create a file in `dir`: one it creates and
+/// deletes at once. Blocking.
+fn writable(dir: &Path) -> bool {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.subsec_nanos());
+    let probe = dir.join(format!(
+        ".lodestar-write-check-{}-{nanos}",
+        std::process::id()
+    ));
+    match std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&probe)
+    {
+        Ok(f) => {
+            drop(f);
+            let _ = std::fs::remove_file(&probe);
+            true
+        }
+        Err(_) => false,
+    }
 }
 
 /// Saves `folder` as `id`'s downloads folder (`None` clears it), and
@@ -1992,6 +2028,7 @@ impl CompanionsApi for Service {
             let manager = self.manager.clone();
             #[cfg(test)]
             let park = self.park.clone();
+            let (store, id) = (self.rows.0.clone(), e.id.clone());
             let installed = tokio::spawn(async move {
                 let _one = one;
                 #[cfg(test)]
@@ -1999,15 +2036,32 @@ impl CompanionsApi for Service {
                     p.0.notify_one();
                     p.1.notified().await;
                 }
-                manager.install(&token).await
+                let installed = manager.install(&token).await;
+                // A failed install puts the earlier folder back while it
+                // still holds this companion's lock, so another install
+                // can't save its own in between (second read, I1), and
+                // even when the request was dropped.
+                if installed.is_err()
+                    && let Some(previous) = before
+                    && tokio::task::spawn_blocking(move || {
+                        save_downloads(&store, &id, previous.as_deref())
+                    })
+                    .await
+                    .map_or(true, |r| r.is_err())
+                {
+                    lodestar_log::log_event!(
+                        INSTALL_FAILED,
+                        companion = configure::qbittorrent::ID,
+                        version = "",
+                        step = "downloads_restore",
+                        reason = "store"
+                    );
+                }
+                installed
             })
             .await
             .map_err(|_| CompanionsError::Internal("panicked"))?;
             if let Err(err) = installed {
-                if let Some(previous) = before {
-                    self.off(move |s| s.save_downloads(&e.id, previous.as_deref()))
-                        .await?;
-                }
                 return Err(refused(err));
             }
             self.off(move |s| s.row(e)).await
@@ -3967,6 +4021,7 @@ mod tests {
         let missing = "lsnoiface0";
         let routes = CompanionRoutes::new(st.clone()).following(Some(missing.into()));
         let qbt = CompanionId::parse("qbittorrent").unwrap();
+        save_downloads(&st, &qbt, Some("/srv/downloads")).unwrap();
         let pre = routes.route(&qbt).await.unwrap();
         assert_eq!(pre.route.kind, RouteKind::Interface);
         let name = configure::InterfaceName::parse(missing).unwrap();
@@ -4011,6 +4066,7 @@ mod tests {
         assert_eq!(routes.configured(&qbt), None);
         // A name no companion config can hold: down for good.
         let st2 = store(tempfile::tempdir().unwrap().path());
+        save_downloads(&st2, &qbt, Some("/srv/downloads")).unwrap();
         let odd = CompanionRoutes::new(st2).following(Some("wg+0".into()));
         let pre = odd.route(&qbt).await.unwrap();
         assert_eq!(pre.route.kind, RouteKind::Interface);
@@ -4030,8 +4086,10 @@ mod tests {
     #[tokio::test]
     async fn no_crawl_interface_leaves_routes_alone() {
         let dir = tempfile::tempdir().unwrap();
-        let routes = CompanionRoutes::new(store(dir.path())).following(Some(String::new()));
+        let st = store(dir.path());
+        let routes = CompanionRoutes::new(st.clone()).following(Some(String::new()));
         let qbt = CompanionId::parse("qbittorrent").unwrap();
+        save_downloads(&st, &qbt, Some("/srv/downloads")).unwrap();
         let pre = routes.route(&qbt).await.unwrap();
         assert_eq!(pre.route.kind, RouteKind::Direct);
         assert_eq!(pre.interface, None);
@@ -4228,9 +4286,14 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let cat = lodestar_companions::builtin().unwrap();
         let tx = integrations();
+        let st = store(dir.path());
+        // An installed native qBittorrent always has its folder (CMP-02).
+        let qbt = CompanionId::parse("qbittorrent").unwrap();
+        let downloads = tempfile::tempdir().unwrap();
+        save_downloads(&st, &qbt, downloads.path().to_str()).unwrap();
         let c = start_with(
             dir.path().to_path_buf(),
-            store(dir.path()),
+            st,
             tx.subscribe(),
             cat,
             NATIVE,
@@ -4242,7 +4305,6 @@ mod tests {
         assert!(c.wiring.ready().is_ok());
         let wiring = c.wiring.clone();
         c.shutdown().await;
-        let qbt = CompanionId::parse("qbittorrent").unwrap();
         // A program in an installed version's folder, so the start gets as
         // far as the supervisor's lock.
         let install = dir.path().join("companions/qbittorrent/5.1.2");
@@ -5085,6 +5147,7 @@ mod tests {
     /// Lodestar's data folder and its own folder, which a removal deletes.
     /// An update keeps the saved one; a companion that downloads nothing
     /// takes none; one that can't be installed here is asked for none.
+    #[cfg(unix)]
     #[test]
     fn a_first_native_qbittorrent_install_takes_a_downloads_folder() {
         let (_t, dir) = plain_tmp();
@@ -5143,9 +5206,25 @@ mod tests {
         assert_eq!(check(&qbt, None), Ok(None));
     }
 
+    /// A folder this process can't write is refused at install (the
+    /// systemd unit's read-only file system): the probe creates and
+    /// deletes one file, and fails where nothing can be created.
+    #[cfg(unix)]
+    #[test]
+    fn the_write_probe_leaves_nothing() {
+        let (_t, dir) = plain_tmp();
+        assert!(writable(&dir));
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+        let file = dir.join("file");
+        std::fs::write(&file, "x").unwrap();
+        assert!(!writable(&file));
+        assert!(!writable(&dir.join("missing")));
+    }
+
     /// CMP-02: the saved folder reaches each start (its grant) and each
     /// configuration (qBittorrent's save path); removing it names the
     /// folder as kept, clears the row, and leaves the folder.
+    #[cfg(unix)]
     #[tokio::test]
     async fn the_downloads_folder_reaches_each_start_and_survives_removal() {
         let (_t, dir) = plain_tmp();
@@ -5153,8 +5232,10 @@ mod tests {
         let qbt = CompanionId::parse("qbittorrent").unwrap();
         let (_d, outside) = plain_tmp();
         let folder = outside.to_str().unwrap();
-        s.save_downloads(&qbt, Some(folder)).unwrap();
         let routes = CompanionRoutes::new(s.rows.0.clone());
+        // Without its folder a native qBittorrent isn't started (I1).
+        assert!(routes.route(&qbt).await.is_none());
+        s.save_downloads(&qbt, Some(folder)).unwrap();
         assert_eq!(
             routes.route(&qbt).await.unwrap().downloads,
             Some(outside.clone())

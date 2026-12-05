@@ -67,7 +67,8 @@
 		downloads_not_found: () => m.settings_companions_downloads_not_found(),
 		downloads_overlap_data: () => m.settings_companions_downloads_overlap_data(),
 		downloads_inside_companion: () => m.settings_companions_downloads_inside_companion(),
-		takes_no_downloads: () => m.settings_companions_downloads_takes_none()
+		takes_no_downloads: () => m.settings_companions_downloads_takes_none(),
+		downloads_not_writable: () => m.settings_companions_downloads_not_writable()
 	};
 	const downloadsError = $derived(
 		install.downloadsRefusal ? downloadsWords[install.downloadsRefusal]() : ''

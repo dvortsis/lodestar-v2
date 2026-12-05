@@ -43,7 +43,8 @@ export const DOWNLOADS_CODES = [
 	'downloads_not_found',
 	'downloads_overlap_data',
 	'downloads_inside_companion',
-	'takes_no_downloads'
+	'takes_no_downloads',
+	'downloads_not_writable'
 ] as const;
 export type DownloadsCode = (typeof DOWNLOADS_CODES)[number];
 const isDownloads = (code: string): code is DownloadsCode =>
