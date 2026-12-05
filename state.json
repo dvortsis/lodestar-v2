@@ -1,6 +1,6 @@
 {
   "runner_session": "session_01EYhgh4JX3AmHzKXPjYCoUg",
-  "updated_at": "2026-12-05T06:39Z",
+  "updated_at": "2026-12-05T09:38Z",
   "launches": {
     "date": "2026-10-22",
     "count": 45
@@ -4235,7 +4235,7 @@
   },
   "blocked_on_owner": [],
   "launches_today": 34,
-  "last_heartbeat": "2026-12-05T06:39Z",
+  "last_heartbeat": "2026-12-05T09:38Z",
   "owner_questions": [],
   "last_owner_push": "2026-10-22T14:19Z F1b sign-off reminder (blocks W6, X-email)",
   "runner_prs_open": [
@@ -11401,14 +11401,14 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-05T08:38Z",
+    "updated": "2026-12-05T09:38Z",
     "items": [
       {
         "slot": 1,
         "slice": "X-sec-cr-sources-r3",
         "role": "build",
         "agent": "claude",
-        "doing": "bringing main in, then the PR",
+        "doing": "#1308 draft, building",
         "since": "2026-12-05T06:31Z",
         "session": "session_01MMjhnCvVgprJF1scFW2JGT"
       },
@@ -11417,7 +11417,7 @@
         "slice": "X-logscrub-fix-5",
         "role": "build",
         "agent": "claude",
-        "doing": "step 0",
+        "doing": "#1311 open; waiting for ready, then review and security review",
         "session": "session_01MMjhnAbPveBQR5UQjpr5m5",
         "since": "2026-12-05T06:56Z"
       },
@@ -11435,7 +11435,7 @@
         "slice": "X-crfix-dht",
         "role": "build",
         "agent": "claude",
-        "doing": "building (design approved)",
+        "doing": "#1310 in fresh review",
         "since": "2026-12-05T07:29Z",
         "session": "session_01MMjhnCoxXpUzgMYt83PFGb"
       },
@@ -11444,7 +11444,7 @@
         "slice": "X-crfix-cluster03",
         "role": "build",
         "agent": "claude",
-        "doing": "step 0",
+        "doing": "#1309 open; waiting for green CI and ready",
         "since": "2026-12-05T08:38Z",
         "session": "session_01MMjhnB4pgtQfq5LQe99uYg"
       },
@@ -11453,7 +11453,7 @@
         "slice": "X-sec-cr-windows",
         "role": "build",
         "agent": "claude",
-        "doing": "building (design approved)",
+        "doing": "#1307 open; waiting for ready, then review and security review",
         "since": "2026-12-05T07:53Z",
         "session": "session_01MMjhnA2w4ZrSCeCropX8fJ"
       }
@@ -11625,7 +11625,7 @@
       "effect": "AWS stop = 90% of the lower of $130.56 and $133.72 = $117.50 of new AWS spend from 2026-11-23T00:31Z (r15 rule; conservative: spend since 00:31Z already counts against it). Replaces the interim $100 stop."
     }
   ],
-  "heartbeat": "2026-12-05T06:39Z",
+  "heartbeat": "2026-12-05T09:38Z",
   "updated": "2026-12-04T02:47Z",
   "pause": {
     "active": false,
