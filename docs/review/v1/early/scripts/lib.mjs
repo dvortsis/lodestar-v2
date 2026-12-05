@@ -4,7 +4,7 @@
 // Shared helpers for the UI review harness. Playwright and axe resolve from web/node_modules.
 import { createRequire } from 'node:module';
 import { mkdirSync, writeFileSync, readFileSync } from 'node:fs';
-const require = createRequire(new URL('../../../../web/', import.meta.url));
+const require = createRequire(new URL('../../../../../web/', import.meta.url));
 export const { chromium } = require('playwright');
 export const AxeBuilder = require('@axe-core/playwright').default;
 
@@ -28,7 +28,7 @@ export async function signIn(browser) {
 	return cookies;
 }
 
-const THEMES = JSON.parse(readFileSync(new URL('../../../../web/static/themes.json', import.meta.url), 'utf8'));
+const THEMES = JSON.parse(readFileSync(new URL('../../../../../web/static/themes.json', import.meta.url), 'utf8'));
 /** The cache entry the pre-paint script reads for a theme id; Riverstone (built in) needs none. */
 export function themeEntry(id) {
 	if (!id || id.startsWith('riverstone-')) return undefined;
@@ -57,6 +57,24 @@ export async function context(browser, { width, height = 900, mode = 'light', co
 		stored.mode = theme.endsWith('-dark') ? 'dark' : 'light';
 		stored[stored.mode] = e;
 	}
+	// Signed in, the server's preferences choose the family, so a theme cell answers that one read
+	// as if the user had picked the theme in Appearance. Nothing on the server changes.
+	if (e) {
+		const family = theme.replace(/-(light|dark)$/, '');
+		await ctx.route('**/api/v1/settings/preferences', async (route) => {
+			if (route.request().method() !== 'GET') return route.continue();
+			const res = await route.fetch();
+			let body = await res.text();
+			try {
+				const j = JSON.parse(body);
+				if (j?.fields?.theme) j.fields.theme.value = family;
+				if (j?.fields?.theme_dark) j.fields.theme_dark.value = '';
+				if (j?.fields?.mode) j.fields.mode.value = stored.mode;
+				body = JSON.stringify(j);
+			} catch {}
+			await route.fulfill({ response: res, body });
+		});
+	}
 	await ctx.addInitScript((s) => {
 		try {
 			localStorage.setItem('lodestar.theme', JSON.stringify(s));
@@ -79,16 +97,21 @@ export function watch(page) {
 }
 
 /**
- * Waits until the page is quiet: network idle, fonts loaded, and no DOM mutation for `quietMs`.
+ * Waits until the page is quiet: fonts loaded and no DOM mutation for `quietMs` (and network idle
+ * with NETIDLE=1).
  * Every wait is a condition with a deadline (`deadline`, default 10 s); none assumes work is done.
  * Returns what it saw so a caller can log a page that never settled.
  */
 export async function settle(page, quietMs = 300, deadline = 10000) {
 	const seen = { network: true, quiet: true };
-	try {
-		await page.waitForLoadState('networkidle', { timeout: deadline });
-	} catch {
-		seen.network = false;
+	// The app keeps a live connection open, so network idle rarely comes; DOM quiet is the gate and
+	// network idle is only waited for with NETIDLE=1.
+	if (process.env.NETIDLE === '1') {
+		try {
+			await page.waitForLoadState('networkidle', { timeout: deadline });
+		} catch {
+			seen.network = false;
+		}
 	}
 	try {
 		await page.waitForFunction(
