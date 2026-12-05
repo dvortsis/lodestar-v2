@@ -363,7 +363,7 @@ Then restart Lodestar, because the change applies at the next start:
 - Linux: run `sudo systemctl restart lodestar`.
 
 ## 4.8 Keep Lodestar up to date on Windows
-<!-- index: updates; Windows update; Install now; install window; rollback; probation; Restart now; Event Viewer; update helper; previous.exe; signed list -->
+<!-- index: updates; Windows update; Install now; install window; rollback; probation; Restart now; Event Viewer; update helper; previous.exe; signed list; event ID 901; An update can't be rolled back -->
 
 > [!NOTE]
 > **(Newer than v0.5.1)** v0.5.1 has no in-app update engine. To update it, install the newer MSI over the old one by hand. For the portable ZIP, replace everything in its folder except `data`. Take a [backup](03-keep-lodestar-safe.md#37-back-up-and-restore) first. Everything in this section needs a newer version.
@@ -428,13 +428,15 @@ Lodestar installs a release only if the project's key signed its list of release
 ### Update the MSI service
 
 1. Open **Settings → Updates**. If the status card says a version is available, read its notes.
-2. Take a [backup](03-keep-lodestar-safe.md#37-back-up-and-restore). **Recommended** before every update, and above all before the first one. The automatic rollback can only reinstall a version that an earlier in-app update installed. After you installed the MSI by hand, a failed first update can't go back.
+2. Take a [backup](03-keep-lodestar-safe.md#37-back-up-and-restore). **Recommended** before every update, and above all before the first one. If the screen shows **An update can't be rolled back**, the backup is your only way back. A failed update can't put your version back on its own, because its installer isn't available to download.
 3. Select **Install now**. A release with manual steps first shows its notes and asks you to read its notes first and confirm with **Install**.
    **Result:** The card shows Downloading, then Installing. The **Lodestar update helper**, a scheduled task the installer set up, does the install as SYSTEM. The web page goes quiet while the **Lodestar** service stops, the new version installs and the service starts again.
 4. Wait for the page to come back. It can take a few minutes. The service must stay running for 60 seconds before the new version counts as good.
    **Result:** The card says Lodestar is up to date on the new version.
 
-The previous installer is kept in `C:\Program Files\Lodestar\updates`, a folder only administrators can change, so a failed update can put it back. **Install now** works only with the default data folder, `C:\ProgramData\Lodestar`. With any other data folder, download the new installer and run it.
+The previous installer is kept in `C:\Program Files\Lodestar\updates`, a folder only administrators can change, so a failed update can put it back. **(Newer than v0.5.1)** After you installed the MSI by hand, Lodestar also downloads the installer of the version you run now. It checks it against the signed list, then keeps it there before the install starts. The version you installed by hand must itself be newer than v0.5.1.
+
+**Install now** works only with the default data folder, `C:\ProgramData\Lodestar`. With any other data folder, download the new installer and run it.
 
 Sometimes Windows needs a restart to put the new files in place. Nothing asks you: the page stays on the old version. Restart Windows when it suits you, and the helper finishes the update at the next start.
 
@@ -466,6 +468,11 @@ What you see:
 - In **Event Viewer**, under **Windows Logs → Application**, the service writes a **Warning** from the source **Lodestar**, event ID 4, while the rollback runs. It says the service is waiting because an update is being undone in its data folder. The service carries on by itself afterwards. Until then it stays idle, so nothing opens a half-restored library. Older versions don't write this Warning.
 
 Manual rollback isn't available on Windows. To go back to an older version on purpose, install that version's MSI by hand. If the newer version changed your library's format, the older one can't open it. Restore the backup you took before the update ([section 3.7](03-keep-lodestar-safe.md#37-back-up-and-restore)).
+
+**If an update goes ahead without a way back,** the **Lodestar update helper** writes a **Warning**, event ID 901 **(newer than v0.5.1)**. It goes to the Application log. Its source is **Lodestar update helper**. The text says why no installer for your version could be kept.
+
+- If it says a file in Lodestar's updates folder was thrown away and you didn't put it there, check who can change `C:\ProgramData\Lodestar`.
+- If the update then fails its health check, restore your backup or install your old version's MSI by hand.
 
 **If a service rollback fails,** the **Lodestar update helper** writes an **Error**, event ID 900, to the Application log. Its source is **Lodestar update helper**. The text says which step stopped and what an administrator does next.
 

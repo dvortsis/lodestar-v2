@@ -231,6 +231,11 @@ describe('logic', () => {
 		s.notices = [];
 		expect(noticesOf(s as never)).toEqual(['held_in_process']);
 	});
+	it('lists the no-way-back notice', () => {
+		const s = base();
+		s.notices = ['something_new', 'rollback_unavailable'];
+		expect(noticesOf(s as never)).toEqual(['rollback_unavailable', 'something_new']);
+	});
 });
 
 describe('the Updates screen', () => {
@@ -454,6 +459,14 @@ describe('the Updates screen', () => {
 				'trust data is damaged'
 			);
 		});
+	});
+
+	it('says when an update has no way back', async () => {
+		status.notices = ['rollback_unavailable'];
+		render(UpdatesScreen);
+		const t = (await screen.findByTestId('updates-notice-rollback_unavailable')).textContent ?? '';
+		expect(t).toContain("the installer for it isn't available");
+		expect(t).toContain('Take a backup');
 	});
 
 	it('shows the three F-updater notices', async () => {
