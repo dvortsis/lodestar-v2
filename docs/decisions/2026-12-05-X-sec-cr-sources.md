@@ -9,7 +9,8 @@ IMP-02 (important, importers) and the parse-pool plumbing for plugins. The detai
   - Check constraints of plain tables are never planned: the session sets `constraint_exclusion = partition`, its default.
   - PostgreSQL 17 or later is refused: the restore guide runs PostgreSQL 16.
   - A session whose role, or the role it logged in as, is a superuser, bypasses row security, or may run programs or read or write the server's files is refused (`superuser_role`), and the job fails with a message pointing at the read-only role in step 6 of the restore guide. This tightens the rule: an import that connected as `postgres` before now fails with that message.
-  - The importer's catalog checks are defence in depth. A copied data directory is trusted only as far as its source, and is run only in the guide's disposable container; the checks don't replace that.
+  - Before any of its own statements, and again at every batch, the importer refuses a source whose catalog would change what those statements resolve to: a function, operator, type, operator class or family, collation or conversion added to `pg_catalog`, any added cast, or the enum with other input or output functions than the built-in ones. That check is written to resolve to built-ins alone.
+  - The importer's catalog checks are defence in depth. A restored copy, from a dump or a copied data directory, is trusted only as far as its source, and is run only in the guide's disposable container; the checks don't replace that.
   - The importer's PostgreSQL tests connect as a non-superuser reader role, as the guide's role is.
 - **Plugins parse within the node's parse pool.**
   - The pool lives in `lodestar_sources::parse`; `lodestar_pipeline::parse` re-exports it. A plugin's kit carries the node's pool, which the pipeline sets on every plugin it runs.

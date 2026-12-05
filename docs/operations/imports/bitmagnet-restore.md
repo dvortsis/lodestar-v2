@@ -16,6 +16,7 @@ Commands are given for **Unraid** (the web terminal, bash) and **Windows with Do
 3. **No byte is converted.** The database is created `SQL_ASCII` and the dump is loaded with client encoding `SQL_ASCII`; PostgreSQL never converts to or from `SQL_ASCII`. `SQL_ASCII` means "encoding unknown", not "ASCII": the names are a mix of UTF-8, Latin-1, GBK and broken bytes, and the importer decodes them later, keeping the original bytes' hash.
 4. **Passwords never go on a command line.** They live in files in a Docker volume, readable only by the container's `postgres` user.
 5. **Check free space before every step that writes.**
+6. **The copy is trusted only as far as its source.** A copied data directory holds what its administrators did; a dump runs its statements as this server's administrator in step 4. Either can change PostgreSQL's own definitions, which no check by the importer can undo. The importer refuses what it can recognise, but use either input only for a database you trust, and run the copy only in this disposable container: no network beyond the importer's connection (`--network none` and the socket volume), nothing else of value in it, and the read-only role from step 6.
 
 ## Terms
 
@@ -287,8 +288,6 @@ The `initdb --sync-only` line prints `syncing data to disk ... ok`. It only flus
 Continue at step 6.
 
 ## 5. Input B: start PostgreSQL on the copied data directory
-
-**A copied data directory carries whatever its source's administrators did inside it,** PostgreSQL's own definitions included, and no check by the importer can undo that. Use input B only for a database you trust; otherwise use input A, a dump restored into a fresh cluster. Either way, run the copy only in this disposable container: no network beyond the importer's connection (`--network none` and the socket volume below), nothing else of value in it, and the read-only role from step 6.
 
 Start the same container as in step 4, without `POSTGRES_INITDB_ARGS` (the cluster exists, so nothing is initialised) and without the dump and migrations mounts:
 

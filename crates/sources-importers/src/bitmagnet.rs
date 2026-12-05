@@ -963,6 +963,38 @@ SELECT (SELECT count(*) FROM pg_catalog.pg_locks l \
            AND d.refobjid >= 16384 \
        ) o LIMIT 9)";
 
+/// What the importer's own statements resolve against, checked before any
+/// of them: with `search_path` at `pg_catalog`, a function, operator,
+/// type, operator class or family, collation or conversion added to
+/// `pg_catalog` (an OID of 16384, `FirstNormalObjectId`, or more), or any
+/// added cast, could take one of their names, so any of them is refused.
+/// So is the source's enum (`$1`) with other input or output functions
+/// than the built-in enum ones (`enum_in` 3506, `enum_out` 3507,
+/// `enum_recv` 3532, `enum_send` 3533). Written so that it resolves to built-ins
+/// alone whatever was added: oid literals, oid comparisons, `count`, and
+/// `int8` sums.
+const CATALOG_SQL: &str = "\
+SELECT (SELECT count(*) FROM pg_catalog.pg_proc p \
+        WHERE p.pronamespace = '11'::pg_catalog.oid AND p.oid >= '16384'::pg_catalog.oid) \
+     + (SELECT count(*) FROM pg_catalog.pg_operator o \
+        WHERE o.oprnamespace = '11'::pg_catalog.oid AND o.oid >= '16384'::pg_catalog.oid) \
+     + (SELECT count(*) FROM pg_catalog.pg_type t \
+        WHERE t.typnamespace = '11'::pg_catalog.oid AND t.oid >= '16384'::pg_catalog.oid) \
+     + (SELECT count(*) FROM pg_catalog.pg_opclass c \
+        WHERE c.opcnamespace = '11'::pg_catalog.oid AND c.oid >= '16384'::pg_catalog.oid) \
+     + (SELECT count(*) FROM pg_catalog.pg_opfamily f \
+        WHERE f.opfnamespace = '11'::pg_catalog.oid AND f.oid >= '16384'::pg_catalog.oid) \
+     + (SELECT count(*) FROM pg_catalog.pg_collation l \
+        WHERE l.collnamespace = '11'::pg_catalog.oid AND l.oid >= '16384'::pg_catalog.oid) \
+     + (SELECT count(*) FROM pg_catalog.pg_conversion v \
+        WHERE v.connamespace = '11'::pg_catalog.oid AND v.oid >= '16384'::pg_catalog.oid) \
+     + (SELECT count(*) FROM pg_catalog.pg_cast k WHERE k.oid >= '16384'::pg_catalog.oid) \
+     + (SELECT count(*) FROM pg_catalog.pg_type e WHERE e.oid = ANY($1) \
+        AND (e.typinput::pg_catalog.oid <> '3506'::pg_catalog.oid \
+             OR e.typoutput::pg_catalog.oid <> '3507'::pg_catalog.oid \
+             OR e.typreceive::pg_catalog.oid <> '3532'::pg_catalog.oid \
+             OR e.typsend::pg_catalog.oid <> '3533'::pg_catalog.oid))";
+
 /// The server's version, as `server_version_num` gives it.
 const VERSION_SQL: &str =
     "SELECT pg_catalog.current_setting('server_version_num')::pg_catalog.int4";
@@ -1276,6 +1308,30 @@ fn cast_refusal() -> Refusal {
     Refusal::UnsupportedSchema(vec!["a cast on torrents.files_status (refused)"])
 }
 
+/// Refuses a source whose catalog would change what the importer's own
+/// statements resolve to ([`CATALOG_SQL`]).
+async fn catalog(
+    client: &impl tokio_postgres::GenericClient,
+    enums: &[u32],
+) -> Result<(), Refusal> {
+    let r = client
+        .query_one(CATALOG_SQL, &[&enums])
+        .await
+        .map_err(map_err)?;
+    let added: i64 = r.try_get(0).map_err(map_err)?;
+    if added > 0 {
+        return Err(catalog_refusal());
+    }
+    Ok(())
+}
+
+fn catalog_refusal() -> Refusal {
+    Refusal::UnsupportedSchema(vec![
+        "objects added to pg_catalog, an added cast, or an enum with its own input or output \
+         (refused)",
+    ])
+}
+
 /// Objects [`QUIET_SQL`] named, as safe text: letters, digits, spaces and
 /// `_ . - "` kept, anything else a `?`, each cut to [`MAX_NAMED`] bytes, at
 /// most [`MAX_OBJECTS`] of them.
@@ -1392,6 +1448,7 @@ impl Source {
             .start()
             .await
             .map_err(map_err)?;
+        catalog(&tx, &[]).await?;
         let version = tx.query_one(VERSION_SQL, &[]).await.map_err(map_err)?;
         if let Some(refused) = version_refusal(version.try_get(0).map_err(map_err)?) {
             return Err(refused);
@@ -1745,6 +1802,7 @@ async fn quiet(
     enums: &[u32],
     expect: Option<(i64, &str)>,
 ) -> Result<(i64, String), Refusal> {
+    catalog(client, enums).await?;
     let r = client
         .query_one(QUIET_SQL, &[&db, &oids, &enums])
         .await

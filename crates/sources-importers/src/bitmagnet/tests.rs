@@ -707,8 +707,7 @@ fn named_objects_are_safe_text_and_bounded() {
     assert_eq!(kept.len(), MAX_OBJECTS + 1);
     assert_eq!(kept.last().map(String::as_str), Some("and more"));
     assert!(
-        kept
-            .iter()
+        kept.iter()
             .all(|n| n.bytes().all(|b| b.is_ascii_graphic() || b == b' '))
     );
     assert!(kept[0].starts_with("index own_0 ?"));

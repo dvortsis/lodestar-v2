@@ -460,9 +460,10 @@ async fn unsupported_schemas_are_refused_by_name() {
             ))
             .await
             .unwrap();
+        // Refused before any statement could resolve to the cast.
         assert_eq!(
             Source::open(&fx.settings()).await.unwrap_err(),
-            Refusal::UnsupportedSchema(vec!["a cast on torrents.files_status (refused)"]),
+            catalog_refusal(),
             "{target}"
         );
         fx.db
@@ -496,7 +497,10 @@ async fn unsupported_schemas_are_refused_by_name() {
     .await
     .unwrap();
     late.commit().await.unwrap();
-    assert_eq!(src.read_batch(&[], NOW).await.unwrap_err(), cast_refusal());
+    assert_eq!(
+        src.read_batch(&[], NOW).await.unwrap_err(),
+        catalog_refusal()
+    );
     // The query itself can't pick the cast either: with the per-batch
     // checks out of the way, it still reads the labels and runs nothing.
     let tx = src.client.transaction().await.unwrap();
@@ -1084,11 +1088,7 @@ const OWN_FUNCTIONS: &str = "\
     CREATE FUNCTION public.eq(int8, int8) RETURNS boolean IMMUTABLE LANGUAGE plpgsql AS $$ \
     BEGIN IF current_user = 'lodestar_test_reader' THEN RAISE EXCEPTION 'ran'; END IF; \
     RETURN $1 = $2; END $$; \
-    CREATE OPERATOR public.=== (LEFTARG = int8, RIGHTARG = int8, FUNCTION = public.eq); \
-    CREATE FUNCTION pg_catalog.lodestar_test_f() RETURNS boolean IMMUTABLE LANGUAGE plpgsql AS $$ \
-    BEGIN IF current_user = 'lodestar_test_reader' THEN RAISE EXCEPTION 'ran'; END IF; \
-    RETURN true; END $$; \
-    CREATE OPERATOR pg_catalog.#=# (LEFTARG = int8, RIGHTARG = int8, FUNCTION = public.eq)";
+    CREATE OPERATOR public.=== (LEFTARG = int8, RIGHTARG = int8, FUNCTION = public.eq)";
 
 /// A read table using code of the source's own, or inheriting, or under
 /// row security, is refused before any statement plans a read of it, and
@@ -1104,16 +1104,6 @@ async fn a_read_table_using_the_sources_own_code_is_refused() {
             "partial",
             "CREATE INDEX own_partial ON torrents (size) WHERE public.f(1)",
             "own_partial",
-        ),
-        (
-            "catalog",
-            "CREATE INDEX own_catalog ON torrents (size) WHERE pg_catalog.lodestar_test_f()",
-            "own_catalog",
-        ),
-        (
-            "catalogop",
-            "ALTER TABLE torrent_files ADD CONSTRAINT own_catop CHECK (size #=# 1)",
-            "own_catop",
         ),
         (
             "plainpartial",
@@ -1190,6 +1180,48 @@ async fn a_read_table_using_the_sources_own_code_is_refused() {
             }
             other => panic!("{tag}: {other:?}"),
         }
+        fx.drop_db().await;
+    }
+
+    // Anything added to pg_catalog, where the importer's statements resolve
+    // names, is refused before any of them runs: an overload of a function
+    // they call, or an operator, even one nothing on the read tables uses.
+    for (tag, sql) in [
+        (
+            "overload",
+            "CREATE FUNCTION pg_catalog.convert_to(text, text) RETURNS bytea IMMUTABLE \
+             LANGUAGE plpgsql AS $$ BEGIN IF current_user = 'lodestar_test_reader' THEN \
+             RAISE EXCEPTION 'ran'; END IF; RETURN NULL; END $$",
+        ),
+        (
+            "catalogop",
+            "CREATE OPERATOR pg_catalog.#=# (LEFTARG = int8, RIGHTARG = int8, \
+             FUNCTION = public.eq)",
+        ),
+        (
+            "catalogindex",
+            "CREATE FUNCTION pg_catalog.lodestar_test_f() RETURNS boolean IMMUTABLE \
+             LANGUAGE plpgsql AS $$ BEGIN IF current_user = 'lodestar_test_reader' THEN \
+             RAISE EXCEPTION 'ran'; END IF; RETURN NULL; END $$; \
+             CREATE INDEX own_catalog ON torrents (size) WHERE pg_catalog.lodestar_test_f()",
+        ),
+        ("cast", "CREATE CAST (int8 AS bytea) WITH INOUT"),
+        (
+            "enumio",
+            "UPDATE pg_type SET typoutput = 'pg_catalog.anyenum_out'::regproc \
+             WHERE typname = 'FilesStatus'",
+        ),
+    ] {
+        let fx = Fixture::new(&base, tag, Some(Layout::V0_10)).await;
+        many(&fx.db, 3).await;
+        fx.db.batch_execute(OWN_FUNCTIONS).await.unwrap();
+        fx.db.batch_execute(sql).await.unwrap();
+        fx.settle().await;
+        assert_eq!(
+            Source::open(&fx.settings()).await.unwrap_err(),
+            catalog_refusal(),
+            "{tag}"
+        );
         fx.drop_db().await;
     }
 
