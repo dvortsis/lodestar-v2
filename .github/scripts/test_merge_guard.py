@@ -1,0 +1,141 @@
+#!/usr/bin/env python3
+"""Tests for .claude/hooks/merge-guard.sh (X-sec-S5-05-07).
+
+Feeds the hook the JSON a PreToolUse call gives it and checks the exit
+status: 2 refuses the call, 0 lets it through. Tags and releases are refused
+for every session, the runner included (a HOME holding .lodestar-runner);
+merging and pushing to main stay refused for every session but the runner.
+
+Usage: python3 -I .github/scripts/test_merge_guard.py
+"""
+
+import json
+import shutil
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+HOOK = ROOT / ".claude" / "hooks" / "merge-guard.sh"
+
+# Refused for every session, the runner included.
+TAG_OR_RELEASE = [
+    "git push origin v1.2.3",
+    "git push origin 'v0.6.0'",
+    "git push origin +v1.2.3",
+    "git push origin HEAD:v0.6.0",
+    "git push origin :v1.0.0",
+    "git push origin --delete v1.0.0",
+    "git push origin refs/tags/v1.0.0",
+    "git push origin HEAD:refs/tags/anything",
+    "git push --tags",
+    "git push origin --tags",
+    "git push --follow-tags origin slice/x",
+    "git push --mirror origin",
+    "git -C /tmp/repo push origin v1.0.0",
+    "cd /tmp/repo && git push origin v1.0.0",
+    "git fetch origin main; git push origin --tags",
+    "gh release create v1.0.0",
+    "gh release upload v1.0.0 file.zip",
+    "gh release edit v1.0.0 --draft=false",
+    "gh api -X POST repos/o/r/git/refs -f ref=refs/tags/v1.0.0 -f sha=abc",
+    "gh api repos/o/r/git/refs -f ref=refs/tags/v1.0.0 -f sha=abc",
+    "gh api --method POST repos/o/r/git/tags --input tag.json",
+    "gh api repos/o/r/releases -f tag_name=v1.0.0",
+    "gh api --method PATCH repos/o/r/releases/1 -F draft=false",
+    "gh api -X DELETE repos/o/r/git/refs/tags/v1.0.0",
+]
+
+# Let through for every session.
+ALLOWED = [
+    "git push -u origin slice/X-sec-S5-05-07",
+    "git push origin HEAD",
+    "git push -u origin claude/v2-topic",
+    "git tag -l",
+    "git fetch origin --tags",
+    "git ls-remote origin 'refs/tags/v*'",
+    "gh api repos/o/r/releases",
+    "gh api -X GET repos/o/r/releases -f per_page=100",
+    "gh api repos/o/r/git/matching-refs/tags/v",
+    "gh api repos/o/r/git/refs/tags/v1.0.0",
+    "gh api -X POST repos/o/r/git/refs -f ref=refs/heads/topic -f sha=abc",
+    "cargo test --workspace",
+]
+
+# Refused for every session but the runner.
+MAIN_OR_MERGE = [
+    "git push origin main",
+    "git push origin HEAD:main",
+    "git push --all origin",
+    "gh pr merge 12",
+    "gh api -X PUT repos/o/r/pulls/12/merge",
+]
+
+
+def run_hook(home, payload):
+    return subprocess.run(
+        ["bash", str(HOOK)],
+        input=json.dumps(payload),
+        capture_output=True,
+        text=True,
+        env={"HOME": str(home), "PATH": "/usr/local/bin:/usr/bin:/bin"},
+        timeout=30,
+    )
+
+
+def bash_call(cmd):
+    return {"tool_name": "Bash", "tool_input": {"command": cmd}}
+
+
+class MergeGuard(unittest.TestCase):
+    def setUp(self):
+        # Without jq the hook lets every call through, so these tests would prove nothing.
+        self.assertIsNotNone(shutil.which("jq"), "the hook needs jq")
+        self.tmp = tempfile.TemporaryDirectory()
+        self.session = Path(self.tmp.name) / "session"
+        self.runner = Path(self.tmp.name) / "runner"
+        self.session.mkdir()
+        self.runner.mkdir()
+        (self.runner / ".lodestar-runner").touch()
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def assertExit(self, home, cmd, want):
+        got = run_hook(home, bash_call(cmd))
+        self.assertEqual(got.returncode, want, f"{cmd!r} as {home.name}: exit {got.returncode}, stderr {got.stderr!r}")
+        return got
+
+    def test_tags_and_releases_refused_for_every_session(self):
+        for home in (self.session, self.runner):
+            for cmd in TAG_OR_RELEASE:
+                with self.subTest(home=home.name, cmd=cmd):
+                    got = self.assertExit(home, cmd, 2)
+                    self.assertIn("the owner tags by hand", got.stderr)
+
+    def test_ordinary_commands_allowed_for_every_session(self):
+        for home in (self.session, self.runner):
+            for cmd in ALLOWED:
+                with self.subTest(home=home.name, cmd=cmd):
+                    self.assertExit(home, cmd, 0)
+
+    def test_main_and_merge_refused_except_for_the_runner(self):
+        for cmd in MAIN_OR_MERGE:
+            with self.subTest(cmd=cmd):
+                self.assertExit(self.session, cmd, 2)
+                self.assertExit(self.runner, cmd, 0)
+
+    def test_mcp_merge_refused_except_for_the_runner(self):
+        call = {"tool_name": "mcp__github__merge_pull_request", "tool_input": {}}
+        self.assertEqual(run_hook(self.session, call).returncode, 2)
+        self.assertEqual(run_hook(self.runner, call).returncode, 0)
+
+    def test_unparseable_input_lets_the_call_through(self):
+        got = subprocess.run(["bash", str(HOOK)], input="not json", capture_output=True, text=True,
+                             env={"HOME": str(self.session), "PATH": "/usr/local/bin:/usr/bin:/bin"}, timeout=30)
+        self.assertEqual(got.returncode, 0)
+
+
+if __name__ == "__main__":
+    unittest.main()

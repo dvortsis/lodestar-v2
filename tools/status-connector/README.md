@@ -38,14 +38,19 @@ npm test
 `test/consistency.mjs` compares the real `runner/dashboard.yaml` with the real `runner/slices.yaml` and fails on any drift: a slice no rule covers, an `ext:` condition with no entry, a roadmap step or gate naming a slice that no longer exists. CI runs it on any pull request that touches either file and again on `main` after each merge that does, and the dashboard shows the same problems as a warning at the top. `test/run.mjs` runs the handler against mocked GitHub and a fixture.
 
 ## Deploy from GitHub (recommended)
-`.github/workflows/status-connector.yml` tests the connector and the plan files on every pull request that touches them, and `status-connector-deploy.yml` deploys the connector when a change to it reaches `main`. Set these once, under Settings, Secrets and variables, Actions:
+`.github/workflows/status-connector.yml` tests the connector and the plan files on every pull request that touches them, and `status-connector-deploy.yml` deploys the connector when a change to it reaches `main`. The deploy runs only from `main`, in a GitHub environment named `status-connector-deploy`, and its Cloudflare secrets belong to that environment, not to the repository: a repository secret can be read by a workflow on any branch, an environment secret only by the branches the environment allows. Set it up once:
 
-| Repository secret | Value |
+1. Under Settings, Environments, open `status-connector-deploy` (or create it with **New environment**).
+2. Under **Deployment branches and tags**, choose **Selected branches and tags** and add one rule: **Branch**, `main`.
+3. Under **Environment secrets**, add the two secrets below.
+4. If the two secrets also exist under Settings, Secrets and variables, Actions, **Repository secrets**, delete them there.
+
+| Environment secret | Value |
 |---|---|
-| `CLOUDFLARE_API_TOKEN` | A Cloudflare API token from the "Edit Cloudflare Workers" template |
+| `CLOUDFLARE_API_TOKEN` | A Cloudflare API token limited to your one account, with only **Account, Workers Scripts, Edit** |
 | `CLOUDFLARE_ACCOUNT_ID` | Your Cloudflare account id (Workers & Pages, right-hand side) |
 
-The deploy runs in a GitHub environment named `status-connector-deploy`. GitHub creates it on the first deploy; you can add required reviewers to it under Settings, Environments. Without the two secrets the workflow still runs the tests and skips the deploy. The Worker's own two secrets (below) are kept in Cloudflare and survive redeploys.
+You can also add yourself as a required reviewer in the environment, so each deploy waits for your approval. Without the two secrets the workflow still runs the tests and skips the deploy. The Worker's own two secrets (below) are kept in Cloudflare and survive redeploys.
 
 ## Deploy from a terminal
 You need Node 20 or newer and a free Cloudflare account. From this folder:

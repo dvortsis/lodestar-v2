@@ -2,8 +2,9 @@ name: Status connector deploy
 
 # Deploys the roadmap dashboard's status connector to Cloudflare Workers when the connector itself
 # changes on main. The Worker reads runner/slices.yaml and runner/dashboard.yaml from main when it
-# answers, so plan changes need no deploy. The deploy needs the repository secrets
-# CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID; without them this workflow only runs the tests.
+# answers, so plan changes need no deploy. The deploy needs the secrets CLOUDFLARE_API_TOKEN and
+# CLOUDFLARE_ACCOUNT_ID in the `status-connector-deploy` environment (deployment branch: main only);
+# without them this workflow only runs the tests. It deploys from main only, a manual run included.
 # The Worker's own secrets (GITHUB_TOKEN, PATH_SECRET) live in Cloudflare and are not touched here.
 
 on:
@@ -21,6 +22,8 @@ concurrency:
 
 jobs:
   deploy:
+    # main only: a manual run from any other branch does nothing.
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     # A named environment lets the owner require approval before a deploy (Settings, Environments).
     environment: status-connector-deploy
@@ -32,8 +35,10 @@ jobs:
         working-directory: tools/status-connector
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      # Install and test run package scripts, so they run before any Cloudflare credential is in the environment.
-      - run: npm ci
+        with:
+          persist-credentials: false
+      # No package install scripts: the deploy step later runs these packages with the Cloudflare token.
+      - run: npm ci --ignore-scripts
       - run: npm test
       - name: Skip when the Cloudflare secrets are not set
         if: env.HAVE_CLOUDFLARE != 'true'

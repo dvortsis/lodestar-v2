@@ -67,16 +67,17 @@ jobs:
           load: true
           push: false
           tags: lodestar:smoke
-          # The same LODESTAR_* as `publish`, so it reuses these layers and
-          # pushes the build that was smoked.
+          # The same LODESTAR_* as `publish`, so both build the same image.
           build-args: |
             VERSION=smoke
             REVISION=${{ github.sha }}
             LODESTAR_VERSION=${{ needs.package-gate.outputs.version }}
             LODESTAR_CHANNEL=${{ needs.package-gate.outputs.channel }}
             LODESTAR_BUILD_EPOCH=${{ needs.package-gate.outputs.source_date_epoch }}
-          cache-from: type=gha,scope=amd64
-          cache-to: type=gha,scope=amd64,mode=max
+          # The shared build cache only on pull requests: tag, nightly and manual
+          # runs build from scratch and write no cache.
+          cache-from: ${{ github.event_name == 'pull_request' && 'type=gha,scope=amd64' || '' }}
+          cache-to: ${{ github.event_name == 'pull_request' && 'type=gha,scope=amd64,mode=max' || '' }}
 
       - name: Image size
         run: |
@@ -320,8 +321,9 @@ jobs:
             LODESTAR_VERSION=${{ needs.package-gate.outputs.version }}
             LODESTAR_CHANNEL=${{ needs.package-gate.outputs.channel }}
             LODESTAR_BUILD_EPOCH=${{ needs.package-gate.outputs.source_date_epoch }}
-          cache-from: type=gha,scope=arm64
-          cache-to: type=gha,scope=arm64,mode=max
+          # The shared build cache only on pull requests, as in `smoke`.
+          cache-from: ${{ github.event_name == 'pull_request' && 'type=gha,scope=arm64' || '' }}
+          cache-to: ${{ github.event_name == 'pull_request' && 'type=gha,scope=arm64,mode=max' || '' }}
 
       - name: Image carries the build date
         env:
@@ -346,6 +348,11 @@ jobs:
       (startsWith(github.ref, 'refs/tags/v') || github.ref == 'refs/heads/main')
     runs-on: ubuntu-latest
     timeout-minutes: 60
+    # Publishing runs in a protected environment (owner setup:
+    # docs/decisions/2026-10-22-P-release.md): tags in `release` (tag rule and
+    # owner approval), the nightly in `nightly` (main only). The only job in any
+    # workflow that may hold `packages: write` (.github/scripts/runner_guard.py).
+    environment: ${{ startsWith(github.ref, 'refs/tags/v') && 'release' || 'nightly' }}
     permissions:
       contents: read
       packages: write
@@ -397,9 +404,8 @@ jobs:
             LODESTAR_VERSION=${{ needs.package-gate.outputs.version }}
             LODESTAR_CHANNEL=${{ needs.package-gate.outputs.channel }}
             LODESTAR_BUILD_EPOCH=${{ needs.package-gate.outputs.source_date_epoch }}
-          cache-from: |
-            type=gha,scope=amd64
-            type=gha,scope=arm64
+          # No build cache: a published image is built from scratch.
+          no-cache: true
 
   # ===========================================================================
   # Packages: Linux tarballs, Windows MSI and portable zip (architecture §11).
@@ -444,6 +450,27 @@ jobs:
             fi
           fi
           echo "run=$run" | tee -a "$GITHUB_OUTPUT"
+
+      # A tag publishes only a commit that is already on main or on a release
+      # line (release/vX.Y or release/vX.Y.Z, the branches the release-line
+      # ruleset protects). Every image and package job needs this job.
+      - name: Tag is on main or a release line
+        if: startsWith(github.ref, 'refs/tags/')
+        run: |
+          git rev-parse --verify --quiet refs/remotes/origin/main >/dev/null ||
+            { echo "::error::origin/main is not in the checkout"; exit 1; }
+          for ref in $(git for-each-ref --format='%(refname)' refs/remotes/origin/main refs/remotes/origin/release/); do
+            line=${ref#refs/remotes/origin/}
+            if [ "$line" != main ] && ! printf '%s\n' "$line" | grep -Eq '^release/v[0-9]+\.[0-9]+(\.[0-9]+)?$'; then
+              continue
+            fi
+            if git merge-base --is-ancestor HEAD "$ref"; then
+              echo "$GITHUB_REF_NAME ($GITHUB_SHA) is on $line"
+              exit 0
+            fi
+          done
+          echo "::error::$GITHUB_REF_NAME ($GITHUB_SHA) is not on main or a release line; nothing is built or published"
+          exit 1
 
       - name: Version
         id: meta
@@ -578,9 +605,10 @@ jobs:
         with:
           targets: ${{ matrix.target }}
 
-      # No shared build cache on tag builds: a release is built from scratch.
+      # The shared build cache only on pull requests: tag, nightly and manual
+      # runs build from scratch, tools included.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-        if: ${{ !startsWith(github.ref, 'refs/tags/') }}
+        if: github.event_name == 'pull_request'
         with:
           key: package-${{ matrix.target }}
 
@@ -600,8 +628,16 @@ jobs:
 
       # Built from source, like the Dockerfile does: no third-party binary goes into a release build.
       - name: Install cargo-zigbuild
-        # The build cache can bring back an earlier copy, so only install when the pinned version is not there.
-        run: cargo zigbuild --version 2>/dev/null | grep -q '0\.24\.0' || cargo install --locked --force cargo-zigbuild@0.24.0
+        # A pull request's build cache can bring back an earlier copy, so there it installs only when the
+        # pinned version is missing. Every other run has no cache and always builds it.
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          if [ "$EVENT" = pull_request ] && cargo zigbuild --version 2>/dev/null | grep -q '0\.24\.0'; then
+            echo "cargo-zigbuild 0.24.0 from the pull request's cache"
+          else
+            cargo install --locked --force cargo-zigbuild@0.24.0
+          fi
 
 
       - name: Build
@@ -719,19 +755,27 @@ jobs:
         with:
           targets: x86_64-pc-windows-msvc
 
-      # No shared build cache on tag builds: a release is built from scratch.
+      # The shared build cache only on pull requests: tag, nightly and manual
+      # runs build from scratch, tools included.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-        if: ${{ !startsWith(github.ref, 'refs/tags/') }}
+        if: github.event_name == 'pull_request'
         with:
           key: package-windows
 
       # Built from source, not downloaded: this job builds and signs the Windows files.
       - name: Install cargo-wix
         shell: pwsh
-        # The build cache can bring back an earlier copy, so only install when the pinned version is not there.
+        # A pull request's build cache can bring back an earlier copy, so there it installs only when the
+        # pinned version is missing. Every other run has no cache and always builds it.
+        env:
+          EVENT: ${{ github.event_name }}
         run: |
-          if (-not ((cargo wix --version 2>$null) -match '0\.3\.9')) { cargo install --locked --force cargo-wix --version 0.3.9 }
-          if ($LASTEXITCODE -ne 0) { throw 'installing cargo-wix failed' }
+          if ($env:EVENT -eq 'pull_request' -and ((cargo wix --version 2>$null) -match '0\.3\.9')) {
+            Write-Output 'cargo-wix 0.3.9 from the pull request''s cache'
+          } else {
+            cargo install --locked --force cargo-wix --version 0.3.9
+            if ($LASTEXITCODE -ne 0) { throw 'installing cargo-wix failed' }
+          }
 
 
       - name: Unit test (service SID derivation)

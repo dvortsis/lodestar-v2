@@ -5,11 +5,49 @@
 # merge, auto-merge and push-to-main calls are refused here. Exit 2 blocks
 # the call and shows the message to the session. Any other failure lets the
 # call through, so a broken hook can't stall the runner. (A bash syntax error
-# would exit 2 and block every call; CI runs `bash -n` on this file.)
-[ -f "$HOME/.lodestar-runner" ] && exit 0
+# would exit 2 and block every call; CI runs `bash -n` on this file and
+# .github/scripts/test_merge_guard.py.)
+#
+# Tags and releases are refused for every session, the runner included: only
+# the owner tags, by hand (X-sec-S5-05-07). That check runs before the
+# runner's exemption.
 
 input=$(cat)
 tool=$(printf '%s' "$input" | jq -r '.tool_name // empty' 2>/dev/null) || exit 0
+
+refuse_tag() {
+  echo "Blocked by .claude/hooks/merge-guard.sh: $1 No session pushes tags or creates releases; the owner tags by hand." >&2
+  exit 2
+}
+
+if [ "$tool" = Bash ]; then
+  cmd=$(printf '%s' "$input" | jq -r '.tool_input.command // empty' 2>/dev/null)
+  # Each simple command on its own line, so a check sees one command at a time.
+  lines=$(printf '%s\n' "$cmd" | sed -E 's/(&&|\|\||[;|&()])/\n/g')
+  # The push itself (including `git -C <dir> push`).
+  segs=$(printf '%s\n' "$lines" |
+    grep -E '(^|[[:space:]])git([[:space:]]+-[^[:space:]]+([[:space:]]+[^-[:space:]][^[:space:]]*)?)*[[:space:]]+push([[:space:]]|$)')
+  # --tags, --follow-tags and --mirror push tags; so does any refspec naming
+  # refs/tags/ or a version tag (v1.2.3, +v1.2.3, :v1.2.3, HEAD:v1.2.3).
+  if printf '%s\n' "$segs" | grep -Eq -e '--(tags|follow-tags|mirror)([[:space:]=]|$)' \
+       -e "([[:space:]:+'\"]|^)refs/tags/" -e "([[:space:]:+'\"]|^)v[0-9]"; then
+    refuse_tag "this session may not push a tag."
+  fi
+  if printf '%s\n' "$lines" | grep -Eq '(^|[[:space:]])gh[[:space:]]+release[[:space:]]+(create|upload|edit|delete)([[:space:]]|$)'; then
+    refuse_tag "this session may not create or change a release."
+  fi
+  # A `gh api` call that writes (a method other than GET, or fields without
+  # `-X GET`, which make it a POST) to a tag, a tag ref or a release.
+  if printf '%s\n' "$lines" | grep -E '(^|[[:space:]])gh[[:space:]]+api([[:space:]]|$)' |
+       grep -Ev '(-X|--method)[[:space:]=]*["'"'"']?GET(["'"'"'[:space:]]|$)' |
+       grep -E -e '(-X|--method)[[:space:]=]*["'"'"']?(POST|PUT|PATCH|DELETE)' \
+         -e '[[:space:]](-f|-F|--field|--raw-field|--input)([[:space:]=]|$)' |
+       grep -Eq -e 'refs/tags' -e '/git/tags' -e '/releases'; then
+    refuse_tag "this session may not create or change a tag or a release."
+  fi
+fi
+
+[ -f "$HOME/.lodestar-runner" ] && exit 0
 
 refuse() {
   echo "Blocked by .claude/hooks/merge-guard.sh: $1 Only the build runner merges or writes to main. Push to your own branch, open or update the PR, and tell the runner (send_message to runner_session in state.json on the runner-state branch) that it's ready." >&2
@@ -23,12 +61,9 @@ case "$tool" in
     branch=$(printf '%s' "$input" | jq -r '.tool_input.branch // empty' 2>/dev/null)
     case "$branch" in main | refs/heads/main) refuse "this session may not write to main." ;; esac ;;
   Bash)
-    cmd=$(printf '%s' "$input" | jq -r '.tool_input.command // empty' 2>/dev/null)
-    # Look only at the push itself (including `git -C <dir> push`), not at
-    # other commands chained with it. A bare `git push` while on main, and raw
-    # API calls, get through; branch protection on main backs those.
-    segs=$(printf '%s\n' "$cmd" | sed -E 's/(&&|\|\||[;|&()])/\n/g' |
-      grep -E '(^|[[:space:]])git([[:space:]]+-[^[:space:]]+([[:space:]]+[^-[:space:]][^[:space:]]*)?)*[[:space:]]+push([[:space:]]|$)')
+    # $segs (above) holds only the push itself, not other commands chained
+    # with it. A bare `git push` while on main, and raw API calls, get
+    # through; branch protection on main backs those.
     if printf '%s\n' "$segs" |
        grep -Eq -e '--(all|mirror)([[:space:]=]|$)' -e "([[:space:]:+'\"]|^)(refs/heads/)?main(['\"]|[[:space:]<>]|$)"; then
       refuse "this session may not push to main."
