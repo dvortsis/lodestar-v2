@@ -198,7 +198,7 @@ fn refusal_message(code: &str) -> &'static str {
             "The download client Lodestar manages is already set up in Integrations. Remove it there first, then install again."
         }
         "managed_source_in_use" => {
-            "The Prowlarr source uses your own Prowlarr, so Lodestar won't install its own. Keep using yours."
+            "The Prowlarr source uses your own Prowlarr, so Lodestar won't install, update or hand over its own. Keep using yours."
         }
         "already_added" => {
             "You added this companion yourself. Forget it on its screen first, then install it here."

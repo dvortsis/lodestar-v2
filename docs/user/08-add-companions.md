@@ -284,9 +284,9 @@ It never scans a range or a subnet. A probe never sends a password.
 
 Lodestar also makes the qBittorrent it installed your managed download client, in **Settings → Integrations**. It hands the Prowlarr it installed to the Prowlarr source **(newer than v0.5.1)**. The source's address and API key, under **Settings → Sources → Prowlarr**, become the companion's.
 
-- The source doesn't turn on by itself. Turn it on under **Settings → Sources**, then restart Lodestar.
+- The source doesn't turn on by itself, and this version can't turn it on yet **(planned)**. It's an account source, and its consent step isn't in the app yet.
 - Lodestar never replaces your own Prowlarr. If the source is set to your own Prowlarr, Lodestar's Prowlarr can't be installed, updated or restarted into it. The app says **The Prowlarr source uses your own Prowlarr**. Keep using your own Prowlarr.
-- Removing Lodestar's Prowlarr takes its API key out of the source, which turns the source off. Your own address and key are never taken out. To use the source again, enter your own Prowlarr's address and key, turn the source on and restart Lodestar.
+- Removing Lodestar's Prowlarr takes its API key out of the source, which turns the source off. Your own address and key are never taken out. To use the source again, enter your own Prowlarr's address and key once the source can be turned on **(planned)**.
 - The terminal `remove` command can't change sources, so it refuses to remove a Prowlarr the source still uses. Remove it in the app instead, with Lodestar running.
 
 For a companion you run yourself, the app today records its address and checks its health. Configuring it for you (replacing its password, setting its categories and making it your download client) is not in the app yet **(planned)**. Set those in the companion, and add it as a download client by hand in **Settings → Integrations**.

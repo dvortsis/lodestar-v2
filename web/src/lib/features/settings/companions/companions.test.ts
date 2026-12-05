@@ -675,7 +675,7 @@ describe('busy guards, focus and a late error', () => {
 describe('words and copy', () => {
 	it('tells the user to remove their own download client first', () => {
 		expect(wordsFor('managed_client_in_use')).toMatch(/Remove it in Integrations first/);
-		// CMP-05: Prowlarr's own refusal says where to clear your address.
+		// CMP-05: Prowlarr's own refusal says to keep using your own.
 		expect(wordsFor('managed_source_in_use')).toMatch(/uses your own Prowlarr\. Keep using it/);
 		expect(wordsFor('sink_refused')).toMatch(/in Integrations or Sources/);
 		expect(wordsFor('timed_out')).toMatch(/too long/);
