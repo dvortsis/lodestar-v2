@@ -1070,6 +1070,14 @@ impl Default for Titles {
     }
 }
 
+/// A builder waiting out its interval exits now rather than when the
+/// wait would have ended: there's nothing left for it to build.
+impl Drop for Titles {
+    fn drop(&mut self) {
+        self.wake.close();
+    }
+}
+
 impl std::fmt::Debug for Titles {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Titles")
@@ -1085,10 +1093,9 @@ impl Titles {
     /// file (and the titles in it) never outlives the next start.
     pub fn at(dir: PathBuf) -> Titles {
         sweep(&dir, None);
-        Titles {
-            dir: Some(dir),
-            ..Titles::default()
-        }
+        let mut titles = Titles::default();
+        titles.dir = Some(dir);
+        titles
     }
 
     /// The latest build, if one has finished.
@@ -2364,22 +2371,50 @@ mod tests {
         );
         stop.store(true, Ordering::SeqCst);
         noise.join().unwrap();
-        // Closed during the wait: it ends well before the hour.
-        let waiting = {
-            let w = Arc::clone(&w);
+        // An hour's pause on its own thread: a pause that doesn't end at
+        // the close fails here within 10 s rather than hanging the test.
+        let pause_an_hour = |w: &Arc<Wake>| {
+            let (done, ended) = std::sync::mpsc::channel();
+            let w = Arc::clone(w);
             std::thread::spawn(move || {
-                let start = Instant::now();
                 w.pause(Duration::from_secs(3600));
-                start.elapsed()
-            })
+                let _ = done.send(());
+            });
+            ended
         };
+        // Closed during the wait: it ends well before the hour.
+        let ended = pause_an_hour(&w);
         w.close();
-        let waited = waiting.join().unwrap();
-        assert!(waited < Duration::from_secs(10), "waited {waited:?}");
+        assert!(
+            ended.recv_timeout(Duration::from_secs(10)).is_ok(),
+            "the close ended the wait"
+        );
         // Closed before: it returns at once.
-        let start = Instant::now();
-        w.pause(Duration::from_secs(3600));
-        assert!(start.elapsed() < Duration::from_secs(10));
+        let ended = pause_an_hour(&w);
+        assert!(
+            ended.recv_timeout(Duration::from_secs(10)).is_ok(),
+            "a closed pause doesn't wait"
+        );
+    }
+
+    /// Dropping the titles ends a builder's wait too: it exits now, not
+    /// when its interval would have run out.
+    #[test]
+    fn dropping_the_titles_ends_a_builders_wait() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("s.db");
+        let mut store = Store::open(&db, StoreConfig::default()).unwrap();
+        fill(&mut store, &["Alpha.2001.1080p.mkv"]);
+        let t = Arc::new(Titles::at(dir.path().join(TITLES_DIR)));
+        t.set_interval(Duration::from_secs(3600));
+        t.follow(db);
+        wait_for("the first build", || t.current().is_some());
+        wait_for("the build to end", || !t.lock().building);
+        assert!(t.is_running(), "the builder waits out its hour");
+        // The builder holds the only other handle on the wake.
+        let wake = Arc::clone(&t.wake);
+        drop(t);
+        wait_for("the builder to exit", || Arc::strong_count(&wake) == 1);
     }
 
     #[test]

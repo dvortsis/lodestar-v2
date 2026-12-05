@@ -3,6 +3,7 @@
 import { expect, it, vi } from 'vitest';
 import { render, screen } from '@testing-library/svelte';
 import { hit, page } from './fixtures';
+import type { components } from '$lib/api/schema';
 import BlockStub from './BlockDialog.test-double.svelte';
 
 vi.setConfig({ testTimeout: 20_000 });
@@ -22,6 +23,8 @@ const { results } = await import('./results.svelte');
 const { default: RowActions } = await import('./RowActions.svelte');
 void BlockStub;
 
+type Page = components['schemas']['SearchResponse'];
+
 const query = {
 	ast: { op: 'term', value: 'x' } as never,
 	sort: 'relevance',
@@ -29,10 +32,18 @@ const query = {
 	exact: false
 };
 
-async function blockRow(shown: number[], after: number[], blocked: number) {
+let searches = 0;
+
+async function blockRow(
+	shown: number[],
+	after: number[],
+	blocked: number,
+	totals: { before?: Partial<Page>; after?: Partial<Page> | Error } = {}
+) {
 	post.mockReset();
-	post.mockResolvedValueOnce(page(shown));
-	await results.load(query);
+	post.mockResolvedValueOnce(page(shown, totals.before));
+	// A query of its own, so the load isn't skipped as the one already shown.
+	await results.load({ ...query, ast: { op: 'term', value: `x${++searches}` } as never });
 	document.body.innerHTML = '';
 	const heading = document.body.appendChild(document.createElement('h2'));
 	heading.id = 'rp-label';
@@ -44,7 +55,10 @@ async function blockRow(shown: number[], after: number[], blocked: number) {
 		row.tabIndex = -1;
 		row.innerHTML = `<div data-hash="${h.hash}"></div>`;
 	}
-	post.mockResolvedValueOnce(page(after));
+	if (totals.after instanceof Error) post.mockRejectedValueOnce(totals.after);
+	else post.mockResolvedValueOnce(page(after, totals.after));
+	// Each test's note is its own: the store is shared by the whole file.
+	results.note = '';
 	render(RowActions, {
 		hit: hit(blocked),
 		density: 'comfortable',
@@ -53,6 +67,8 @@ async function blockRow(shown: number[], after: number[], blocked: number) {
 	(await screen.findByTestId('r-more')).click();
 	(await screen.findByRole('menuitem', { name: /block/i }, { timeout: 10_000 })).click();
 	(await screen.findByTestId('stub-apply', {}, { timeout: 10_000 })).click();
+	// The reload has been asked for: what the note says next is this block's.
+	await vi.waitFor(() => expect(post).toHaveBeenCalledTimes(2), { timeout: 10_000 });
 	return heading;
 }
 
@@ -67,4 +83,56 @@ it('focuses the row that took the blocked row’s place and announces it', async
 it('focuses the heading when nothing is left', async () => {
 	const heading = await blockRow([1], [], 1);
 	await vi.waitFor(() => expect(document.activeElement).toBe(heading), { timeout: 10_000 });
+});
+
+it('announces how many went from the server totals, however many rows were shown', async () => {
+	// 3 rows shown of 10,000: the rule hid 120 more than the rows on screen.
+	await blockRow([1, 2, 3], [1, 3, 4], 2, {
+		before: { total: 10_000 },
+		after: { total: 9_880 }
+	});
+	await vi.waitFor(() => expect(results.note).toBe('Blocked. 120 results removed.'), {
+		timeout: 10_000
+	});
+});
+
+it('announces no number when either total is approximate', async () => {
+	await blockRow([1, 2, 3], [1, 3], 2, {
+		before: { total: 250_000, total_approx: true },
+		after: { total: 240_000, total_approx: true }
+	});
+	await vi.waitFor(
+		() => expect(results.note).toBe('Blocked. Results that matched the rule were removed.'),
+		{ timeout: 10_000 }
+	);
+});
+
+it('announces no number when only one total is approximate', async () => {
+	await blockRow([1, 2, 3], [1, 3], 2, {
+		before: { total: 150_000, total_approx: true },
+		after: { total: 149_000 }
+	});
+	await vi.waitFor(
+		() => expect(results.note).toBe('Blocked. Results that matched the rule were removed.'),
+		{ timeout: 10_000 }
+	);
+});
+
+it('still announces the block when arrivals left the exact total no lower', async () => {
+	await blockRow([1, 2, 3], [1, 3, 4], 2, { before: { total: 40 }, after: { total: 41 } });
+	await vi.waitFor(
+		() => expect(results.note).toBe('Blocked. Results that matched the rule were removed.'),
+		{ timeout: 10_000 }
+	);
+});
+
+it('leaves the note alone when the reload fails', async () => {
+	const heading = await blockRow([1, 2, 3], [], 2, {
+		before: { total: 40 },
+		after: new Error('offline')
+	});
+	await vi.waitFor(() => expect(results.error).not.toBeNull(), { timeout: 10_000 });
+	// Settled: focus moved after the failed reload (no row of the old list is on screen).
+	await vi.waitFor(() => expect(document.activeElement).toBe(heading), { timeout: 10_000 });
+	expect(results.note).toBe('');
 });

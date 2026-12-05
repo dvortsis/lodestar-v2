@@ -9002,8 +9002,16 @@ export interface components {
              */
             leechers: number | null;
             /**
-             * @description Positions in the torrent's file list; present only when the query
-             *     has a file clause.
+             * Format: int64
+             * @description How many of the torrent's indexed files match, exactly, however many
+             *     `matched_files` lists; present exactly when it is. Files the file
+             *     index leaves out (in smart mode, some files of large packs) never
+             *     count.
+             */
+            matched_file_count?: number;
+            /**
+             * @description Positions in the torrent's file list, at most 20; present only when
+             *     the query has a file clause.
              */
             matched_files?: number[];
             /** Format: int64 */

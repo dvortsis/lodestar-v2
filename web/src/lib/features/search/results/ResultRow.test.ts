@@ -162,7 +162,7 @@ describe('ResultRow, Comfortable', () => {
 
 	it('shows the matched files line only for a file query', () => {
 		const { unmount } = render(ResultRow, {
-			hit: hit(6, { matched_files: [0, 2, 3] }),
+			hit: hit(6, { matched_files: [0, 2, 3], matched_file_count: 3 }),
 			density: 'comfortable',
 			testid: 'r',
 			matched: true
@@ -171,6 +171,19 @@ describe('ResultRow, Comfortable', () => {
 		unmount();
 		render(ResultRow, { hit: hit(6), density: 'comfortable', testid: 'r' });
 		expect(screen.queryByTestId('r-matched')).toBeNull();
+	});
+
+	it('prints the server count of matched files, not the length of the list it caps', () => {
+		render(ResultRow, {
+			hit: hit(6, {
+				matched_files: Array.from({ length: 20 }, (_, i) => i),
+				matched_file_count: 150
+			}),
+			density: 'comfortable',
+			testid: 'r',
+			matched: true
+		});
+		expect(text('r-matched')).toBe('Matched in 150 files');
 	});
 
 	it('renders a feature’s extra fact and the actions', () => {

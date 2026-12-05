@@ -755,7 +755,7 @@ async fn run_search(
                     Some(
                         lease
                             .index()
-                            .matched_files(&ast, h.id, MATCHED_FILES)
+                            .matched_files_counted(&ast, h.id, MATCHED_FILES)
                             .map_err(internal)?,
                     )
                 } else {

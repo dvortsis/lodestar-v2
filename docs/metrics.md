@@ -281,6 +281,7 @@ omitted). Times are Unix seconds. Status: **main** = served on `main` today;
 | `swarm_suspect` | boolean | no | Suspect swarm (`swarm_flags::SUSPECT`) | M4 |
 | `score` | number | no | Relevance (hits only) | main |
 | `matched_files` | integer[] | omitted unless the query has a file clause | Matched-file positions | main |
+| `matched_file_count` | integer | omitted exactly when `matched_files` is | Matched files, exact over the torrent's indexed files (smart mode leaves some files of large packs out, architecture §8): how many match, however many `matched_files` lists | main |
 
 "Never scraped" means: no `swarm` row, or a row with `trackers_checked = 0`
 and no DHT estimate. The six nullable swarm fields (`seeders`,
