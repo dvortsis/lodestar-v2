@@ -984,11 +984,20 @@ fn scrub_text_slow_with(text: &str, hide: fn(&str) -> String) -> String {
     // Each level of the strict reading is merged in on its own: a wider one
     // may read past what a narrower one hid, so neither stands in for the
     // other.
-    for level in [1, 2, 3] {
+    for level in [1, 2, 3, 4] {
         if wide::needs_strict(text, level) {
             let strict = wide::strictly(level, || scrub_text_slow_once(text, hide));
             out = only_more(&out, &strict);
         }
+    }
+    // At level 4, once more with each OSC blanked out, so a URL inside one
+    // isn't read as running on past it. The OSCs' own words are kept.
+    if let Some((blanked, taken)) = wide::needs_strict(text, 4)
+        .then(|| wide::strictly(4, || wide::osc_blanked(text)))
+        .flatten()
+    {
+        let strict = wide::strictly(4, || scrub_text_slow_once(&blanked, hide));
+        out = only_more(&out, &format!("{strict} {taken}"));
     }
     out
 }
@@ -1184,12 +1193,14 @@ fn ascii_separators(text: &str, all: bool) -> std::borrow::Cow<'_, str> {
 /// (X-log-url-redact-3's fast path): it holds none of `:`, `/`, `@`, `%`,
 /// `=` and `"`, and no `bearer`, `lsk_` or `lsf_` in any case (the rules
 /// match `lsk_` and `lsf_` in one case only: the rest is margin), and no
-/// [`look_alike`] of `:` or `=`. Every wide rule needs one of them to fire
-/// (a look-alike space only stands for a space, which makes no cut without
-/// one of the others), so on such a line both stages are [`hide_runs`] of
-/// the text, every other reading finds no cut, and `only_more` of two equal
-/// outputs is that output: the decisions file lists each rule's trigger, and
-/// `the_fast_path_matches_both_stages` checks it.
+/// [`look_alike`] of `:` or `=`; nor a reference or backslash escape the
+/// third level reads, an 8-bit CSI, `->`, or control sequences or characters
+/// a viewer doesn't show that part a keyword. Every wide rule needs one of
+/// them to fire (a look-alike space only stands for a space, which makes no
+/// cut without one of the others), so on such a line both stages are
+/// [`hide_runs`] of the text, every other reading finds no cut, and
+/// `only_more` of two equal outputs is that output: the decisions file lists
+/// each rule's trigger, and `the_fast_path_matches_both_stages` checks it.
 fn plain_line(text: &str) -> bool {
     // What `ascii_separators` maps to a separator: the same table, so the
     // two never part. A look-alike space stays on the fast path (CJK text
@@ -1201,9 +1212,17 @@ fn plain_line(text: &str) -> bool {
     {
         return false;
     }
+    // The 8-bit CSI opens a control sequence the readings take out.
+    if text.contains('\u{9b}') {
+        return false;
+    }
     let b = text.as_bytes();
-    // A control sequence may part a keyword the third level joins.
-    if (b.contains(&0x1b) || text.contains('\u{9b}')) && wide::joins_a_keyword(text) {
+    // A control sequence or a character a viewer doesn't show may part a
+    // keyword the third level joins.
+    if (b.contains(&0x1b)
+        || (!text.is_ascii() && (0..b.len()).any(|k| wide::invisible_len(b, k).is_some())))
+        && wide::joins_a_keyword(text)
+    {
         return false;
     }
     let keyword = |k: usize, w: &[u8]| {
@@ -1216,6 +1235,8 @@ fn plain_line(text: &str) -> bool {
         b'&' | b'\\' => wide::reads_an_escape(b, k),
         b'b' | b'B' => keyword(k, b"bearer"),
         b'l' | b'L' => keyword(k, b"lsk_") || keyword(k, b"lsf_"),
+        // `->`, a separator at the fourth level.
+        b'-' => b.get(k + 1) == Some(&b'>'),
         _ => false,
     })
 }
@@ -3055,18 +3076,24 @@ mod wide {
         STRICT.with(|s| s.get()) >= 3
     }
 
+    /// Whether the strict reading's fourth level is under way.
+    fn fourth() -> bool {
+        STRICT.with(|s| s.get()) >= 4
+    }
+
     /// Whether the strict reading's `level` ([`strictly`]) can hide anything
     /// the usual one doesn't in `text`. Each rule of the first needs an
     /// escape (`%` or `\`), a `Bearer`, or a URL after another `://` (a span
     /// that a name may end); each rule the second adds needs a control
     /// sequence, a `Bearer`, a space before a quote and a separator, an
-    /// escape that stands for an ESC, or an escape
-    /// it reads further than the first does (a character reference, raw or
-    /// itself escaped).
+    /// escape that stands for an ESC, or an escape it reads further than the
+    /// first does (a character reference, raw or itself escaped). The third's
+    /// gate is [`needs_strictest`], the fourth's [`needs_fourth`].
     pub(super) fn needs_strict(text: &str, level: u8) -> bool {
         let b = text.as_bytes();
         match level {
             3 => needs_strict(text, 2) || needs_strictest(text),
+            4 => needs_fourth(text),
             1 => {
                 b.contains(&b'%')
                     || b.contains(&b'\\')
@@ -3121,34 +3148,278 @@ mod wide {
             || (!text.is_ascii() && text.chars().any(|c| look_alike_stand(c).is_some()))
     }
 
-    /// Whether `text` without its control sequences holds `bearer`, `lsk_`
-    /// or `lsf_` that it doesn't hold with them.
-    pub(super) fn joins_a_keyword(text: &str) -> bool {
+    /// Whether the fourth level can hide more than the third in `text`: one
+    /// of [`fourth_forms`] in it, with look-alike separators read as ASCII,
+    /// or in the viewer's reading of it; a character a viewer doesn't show
+    /// or an escape for one; a corner-bracket quote; or a `]` on a line the
+    /// third level reads (an OSC may end there).
+    fn needs_fourth(text: &str) -> bool {
         let b = text.as_bytes();
-        let joined = strictly(3, || {
-            let mut joined = Vec::with_capacity(b.len());
-            let mut k = 0;
-            while k < b.len() {
-                match control_len(b, k) {
-                    // Not one: past the whole escape there, if any, so a
-                    // chain of escapes is read once.
-                    0 => {
-                        let n = escape_at(b, k).0.max(1);
-                        joined.extend_from_slice(&b[k..k + n]);
-                        k += n;
+        fourth_forms(b)
+            // With look-alike separators read as the ASCII ones.
+            || (!text.is_ascii() && fourth_forms(super::ascii_separators(text, true).as_bytes()))
+            || (!text.is_ascii()
+                && ((0..b.len()).any(|k| invisible_len(b, k).is_some())
+                    || text.chars().any(|c| matches!(c, '\u{300c}'..='\u{300f}' | '\u{ff62}' | '\u{ff63}'))))
+            || (needs_strictest(text)
+                && (b.contains(&b']')
+                    // A look-alike separator on a line the third level reads.
+                    || (!text.is_ascii()
+                        && text
+                            .chars()
+                            .any(|c| matches!(super::look_alike(c, true), Some(':' | '='))))
+                    || (0..b.len()).any(|k| {
+                        matches!(b[k], b'&' | b'\\' | b'%') && invisible_escape_len(b, k).is_some()
+                    })
+                    || strictly(4, || normalised(text))
+                        .is_some_and(|(seen, _, _)| fourth_forms(seen.as_bytes()))))
+    }
+
+    /// The forms only the fourth level reads: a closing bracket before a
+    /// separator, `=>` and `->`, a separator then another (a quote between
+    /// either pair or not), empty quotes with a name's character after them,
+    /// and `+` padding.
+    fn fourth_forms(b: &[u8]) -> bool {
+        b.iter().enumerate().any(|(k, &c)| match c {
+            // A closer before a separator, or before a quote and one.
+            b']' | b'>' | b')' | b'}' => {
+                let at = skip_space(b, k + 1);
+                let at = match b.get(at) {
+                    Some(b'"' | b'\'') => skip_space(b, at + 1),
+                    _ => at,
+                };
+                matches!(b.get(at), Some(b':' | b'='))
+            }
+            b'"' | b'\'' => b.get(k + 1) == Some(&c) && b.get(k + 2).is_some_and(|&n| name_char(n)),
+            b':' | b'=' => {
+                let at = skip_space(b, k + 1);
+                let at = match b.get(at) {
+                    Some(b'"' | b'\'') => skip_space(b, at + 1),
+                    _ => at,
+                };
+                (c == b'=' && b.get(k + 1) == Some(&b'>')) || matches!(b.get(at), Some(b':' | b'='))
+            }
+            // `+` before a separator, or before a quote or bracket and one.
+            b'+' => {
+                let at = skip_space(b, k + 1);
+                let at = match b.get(at) {
+                    Some(b'"' | b'\'' | b']' | b'>' | b')' | b'}') => skip_space(b, at + 1),
+                    _ => at,
+                };
+                matches!(b.get(at), Some(b':' | b'='))
+            }
+            b'-' => b.get(k + 1) == Some(&b'>'),
+            _ => false,
+        })
+    }
+
+    /// `text` with each OSC (an operating-system command: ESC `]` to its
+    /// terminator, raw or escaped) replaced by spaces, and the OSCs' text
+    /// apart; `None` if it has none.
+    pub(super) fn osc_blanked(text: &str) -> Option<(String, String)> {
+        let b = text.as_bytes();
+        let mut out = b.to_vec();
+        let mut taken = String::new();
+        let mut k = 0;
+        while k < b.len() {
+            match control_len(b, k) {
+                0 => k += escape_at(b, k).0.max(1),
+                n => {
+                    // An OSC: its `]` right after the ESC, raw or escaped
+                    // however long the escape.
+                    let intro = match escape_at(b, k) {
+                        (m, 0x1b) if m > 0 => m,
+                        _ => 1,
+                    };
+                    if b.get(k + intro) == Some(&b']') {
+                        out[k..k + n].fill(b' ');
+                        taken.push_str(&text[k..k + n]);
+                        taken.push(' ');
                     }
-                    n => k += n,
+                    k += n;
                 }
             }
-            joined
-        });
+        }
+        // Whole sequences were replaced, by ASCII.
+        (!taken.is_empty()).then(|| {
+            (
+                String::from_utf8(out).expect("whole sequences replaced"),
+                taken,
+            )
+        })
+    }
+
+    /// Whether a viewer shows nothing for `c`: zero-width and joining
+    /// characters, direction marks and controls, invisible operators,
+    /// fillers, variation selectors, tags, the byte-order mark and the soft
+    /// hyphen.
+    pub(super) fn invisible(c: char) -> bool {
+        matches!(
+            c,
+            '\u{ad}'
+                | '\u{34f}'
+                | '\u{61c}'
+                | '\u{115f}'
+                | '\u{17b4}'
+                | '\u{180b}'..='\u{180e}'
+                | '\u{200b}'..='\u{200f}'
+                | '\u{202a}'..='\u{202e}'
+                | '\u{2060}'..='\u{2064}'
+                | '\u{2066}'..='\u{2069}'
+                | '\u{3164}'
+                | '\u{fe00}'..='\u{fe0f}'
+                | '\u{feff}'
+                | '\u{ffa0}'
+                | '\u{1d173}'..='\u{1d17a}'
+                | '\u{e0000}'..='\u{e007f}'
+        )
+    }
+
+    /// The length of the character at `k` in `b` if it's one a viewer
+    /// doesn't show ([`invisible`]).
+    pub(super) fn invisible_len(b: &[u8], k: usize) -> Option<usize> {
+        let n = match *b.get(k)? {
+            0xc2..=0xdf => 2,
+            0xe0..=0xef => 3,
+            0xf0..=0xf4 => 4,
+            _ => return None,
+        };
+        let c = std::str::from_utf8(b.get(k..k + n)?).ok()?.chars().next()?;
+        invisible(c).then_some(n)
+    }
+
+    /// The length of the escape at `k` in `b` if it stands for a character a
+    /// viewer doesn't show: a reference (`&#…;`, `&#x…;`, or a name such as
+    /// `&shy;`), a backslash escape (`\\u…`, `\\u{…}`, `\\U…`), or the percent
+    /// escapes of its UTF-8 bytes.
+    pub(super) fn invisible_escape_len(b: &[u8], k: usize) -> Option<usize> {
+        let hex = |from: usize, max: usize| {
+            let n = b
+                .get(from..)?
+                .iter()
+                .take(max)
+                .take_while(|c| c.is_ascii_hexdigit())
+                .count();
+            let v = u32::from_str_radix(std::str::from_utf8(&b[from..from + n]).ok()?, 16).ok()?;
+            Some((n, v))
+        };
+        let (len, cp) = match *b.get(k)? {
+            b'&' => match b.get(k + 1)? {
+                b'#' => {
+                    let (n, v) = match b.get(k + 2)? {
+                        b'x' | b'X' => hex(k + 3, 8).map(|(n, v)| (n + 1, v))?,
+                        _ => {
+                            let n = b[k + 2..]
+                                .iter()
+                                .take(8)
+                                .take_while(|c| c.is_ascii_digit())
+                                .count();
+                            (
+                                n,
+                                std::str::from_utf8(&b[k + 2..k + 2 + n])
+                                    .ok()?
+                                    .parse()
+                                    .ok()?,
+                            )
+                        }
+                    };
+                    let end = k + 2 + n;
+                    (end + usize::from(b.get(end) == Some(&b';')) - k, v)
+                }
+                _ => {
+                    const NAMES: [(&[u8], u32); 5] = [
+                        (b"shy;", 0xad),
+                        (b"zwnj;", 0x200c),
+                        (b"zwj;", 0x200d),
+                        (b"lrm;", 0x200e),
+                        (b"rlm;", 0x200f),
+                    ];
+                    let (name, v) = NAMES.iter().find(|(n, _)| b[k + 1..].starts_with(n))?;
+                    (1 + name.len(), *v)
+                }
+            },
+            b'\\' => match b.get(k + 1)? {
+                b'u' if b.get(k + 2) == Some(&b'{') => {
+                    let (n, v) = hex(k + 3, 6)?;
+                    (b.get(k + 3 + n) == Some(&b'}')).then_some((n + 4, v))?
+                }
+                b'u' => hex(k + 2, 4)
+                    .filter(|&(n, _)| n == 4)
+                    .map(|(_, v)| (6, v))?,
+                b'U' => hex(k + 2, 8)
+                    .filter(|&(n, _)| n == 8)
+                    .map(|(_, v)| (10, v))?,
+                _ => return None,
+            },
+            b'%' => {
+                // The percent escapes of one character's UTF-8 bytes.
+                let byte = |at: usize| {
+                    (b.get(at) == Some(&b'%'))
+                        .then(|| {
+                            hex(at + 1, 2)
+                                .filter(|&(n, _)| n == 2)
+                                .map(|(_, v)| v as u8)
+                        })
+                        .flatten()
+                };
+                let first = byte(k)?;
+                let n = match first {
+                    0xc2..=0xdf => 2,
+                    0xe0..=0xef => 3,
+                    0xf0..=0xf4 => 4,
+                    _ => return None,
+                };
+                let bytes = (0..n)
+                    .map(|i| byte(k + 3 * i))
+                    .collect::<Option<Vec<u8>>>()?;
+                let c = std::str::from_utf8(&bytes).ok()?.chars().next()?;
+                (3 * n, u32::from(c))
+            }
+            _ => return None,
+        };
+        char::from_u32(cp).filter(|&c| invisible(c)).map(|_| len)
+    }
+
+    /// Whether `text` without its control sequences and the characters a
+    /// viewer doesn't show holds `bearer`, `lsk_`, `lsf_` or `->` that it
+    /// doesn't hold with them.
+    pub(super) fn joins_a_keyword(text: &str) -> bool {
+        let b = text.as_bytes();
+        let joined_at = |level: u8| {
+            strictly(level, || {
+                let mut joined = Vec::with_capacity(b.len());
+                let mut k = 0;
+                while k < b.len() {
+                    // At level 4, a character a viewer doesn't show, taken out
+                    // as well.
+                    if let Some(n) = invisible_len(b, k).filter(|_| fourth()) {
+                        k += n;
+                        continue;
+                    }
+                    match control_len(b, k) {
+                        // Not one: past the whole escape there, if any, so a
+                        // chain of escapes is read once.
+                        0 => {
+                            let n = escape_at(b, k).0.max(1);
+                            joined.extend_from_slice(&b[k..k + n]);
+                            k += n;
+                        }
+                        n => k += n,
+                    }
+                }
+                joined
+            })
+        };
         let has = |s: &[u8]| {
-            [b"bearer".as_slice(), b"lsk_", b"lsf_"]
+            [b"bearer".as_slice(), b"lsk_", b"lsf_", b"->"]
                 .iter()
                 .filter(|w| find_ci_bytes(s, w).is_some())
                 .count()
         };
-        has(&joined) > has(b)
+        // The fourth level reads more only with a character a viewer doesn't
+        // show or an OSC's end.
+        has(&joined_at(3)) > has(b)
+            || ((!text.is_ascii() || b.contains(&b']')) && has(&joined_at(4)) > has(b))
     }
 
     /// Whether an escape that the third level reads starts at `k` in `b`:
@@ -3165,8 +3436,11 @@ mod wide {
         }
     }
 
-    /// What the third level reads a non-ASCII character as: `"` for a quote,
-    /// a space for spacing or an invisible character; `None` for the rest.
+    /// What the third level reads a non-ASCII character as: `"` for a quote
+    /// (at level 4, a corner bracket too), a space for spacing or a
+    /// zero-width character; `None` for the rest. At level 4 the viewer's
+    /// reading takes characters a viewer doesn't show ([`invisible_len`]) out
+    /// before this.
     fn look_alike_stand(c: char) -> Option<u8> {
         match c {
             '\u{ab}'
@@ -3179,6 +3453,7 @@ mod wide {
             | '\u{ff02}'
             | '\u{ff07}'
             | '\u{ff40}' => Some(b'"'),
+            '\u{300c}'..='\u{300f}' | '\u{ff62}' | '\u{ff63}' if fourth() => Some(b'"'),
             '\u{200b}'..='\u{200d}' | '\u{2060}' | '\u{feff}' => Some(b' '),
             c if c.is_whitespace() || c.is_control() => Some(b' '),
             _ => None,
@@ -3204,6 +3479,13 @@ mod wide {
                 if control > 0 {
                     joins.push(out.len());
                     k += control;
+                    continue;
+                }
+                // At level 4, an escape for a character a viewer doesn't show
+                // is taken out as well.
+                if let Some(n) = invisible_escape_len(b, k).filter(|_| fourth()) {
+                    joins.push(out.len());
+                    k += n;
                     continue;
                 }
                 // The escapes the third level reads, and a backslash's
@@ -3244,7 +3526,18 @@ mod wide {
                 }
                 let c = text[k..].chars().next().expect("k is a char boundary");
                 let n = c.len_utf8();
+                // At level 4, characters a viewer doesn't show are taken out,
+                // as control sequences are, so a name they part reads whole.
+                if let Some(n) = invisible_len(b, k).filter(|_| fourth()) {
+                    joins.push(out.len());
+                    k += n;
+                    continue;
+                }
                 let stand = match c {
+                    // At level 4, a look-alike separator as the ASCII one.
+                    c if fourth() && matches!(super::look_alike(c, true), Some(':' | '=')) => {
+                        super::look_alike(c, true).map(|a| a as u8)
+                    }
                     '`' => Some(b'"'),
                     c if c.is_ascii_whitespace() => None,
                     c => look_alike_stand(c),
@@ -3480,12 +3773,53 @@ mod wide {
                             (0, _) => {}
                             (n, 0x07) => return j + n - k,
                             (n, 0x1b) => {
-                                let after = match near.get(j + n) {
-                                    Some(b'\\') => match escape_at(near, j + n) {
-                                        (m, b'\\') if m > 1 => m,
-                                        _ => 1,
+                                // Its `\\`: at level 4, the shortest escape for
+                                // one, read on its own and not chained to what
+                                // follows, or a raw one.
+                                let at = j + n;
+                                let reads = |l: usize| {
+                                    at + l <= near.len()
+                                        && escape_at(&near[..at + l], at) == (l, b'\\')
+                                };
+                                // A reference with its `;` if it has one. Ten
+                                // bytes hold the longest escape for `\\`
+                                // (`\\U` and eight hex digits).
+                                let reference = near.get(at) == Some(&b'&');
+                                // An ESC escaped more than once (`\\\\u001b`, JSON
+                                // in JSON) has its `\\` escaped as deep: each
+                                // level doubles the backslashes, and the `\\`
+                                // has twice as many as the ESC (or, read as
+                                // levels, two to the depth); the longer that
+                                // the text holds.
+                                let depth = near[j..].iter().take_while(|&&c| c == b'\\').count();
+                                let deep = match depth {
+                                    2..=8 => [2 * depth, 1 << depth.min(5)]
+                                        .into_iter()
+                                        .filter(|&l| {
+                                            l <= 16 && near[at..].starts_with(&[b'\\'; 16][..l])
+                                        })
+                                        .max(),
+                                    _ => None,
+                                };
+                                let after = match fourth() {
+                                    true => deep
+                                        .or_else(|| {
+                                            (2..=10).find(|&l| {
+                                                reference && reads(l) && near[at + l - 1] == b';'
+                                            })
+                                        })
+                                        .or_else(|| (2..=10).find(|&l| reads(l)))
+                                        .or_else(|| (near.get(at) == Some(&b'\\')).then_some(1))
+                                        .unwrap_or(0),
+                                    // At level 3, a raw `\\`, or an escape that
+                                    // stands for one.
+                                    false => match near.get(at) {
+                                        Some(b'\\') => match escape_at(near, at) {
+                                            (m, b'\\') if m > 1 => m,
+                                            _ => 1,
+                                        },
+                                        _ => 0,
                                     },
-                                    _ => 0,
                                 };
                                 if after > 0 {
                                     return j + n + after - k;
@@ -3584,6 +3918,7 @@ mod wide {
             Some(b'f') => Some((at + 1, 0x0c)),
             Some(b'v') => Some((at + 1, 0x0b)),
             Some(b'e') if stricter() => Some((at + 1, 0x1b)),
+            Some(b'a') if fourth() => Some((at + 1, 0x07)),
             Some(b'E') if strictest() => Some((at + 1, 0x1b)),
             Some(&c) if c.is_ascii() => Some((at + 1, c)),
             _ => None,
@@ -3814,6 +4149,15 @@ mod wide {
                 i = name_end;
                 continue;
             }
+            // At level 4, a name glued to `->` leaves its `-` to the arrow.
+            let name_end = match fourth()
+                && name_end > i + 1
+                && b[name_end - 1] == b'-'
+                && b.get(name_end) == Some(&b'>')
+            {
+                true => name_end - 1,
+                false => name_end,
+            };
             let word = &b[i..name_end];
             // At level 3, a word that starts with `bearer` and a control
             // sequence (taken out) has its token right after them.
@@ -4013,17 +4357,45 @@ mod wide {
             // The name's closing quote (`"x-api-key": …`), then the separator,
             // with any space around it.
             let mut sep = name_end;
-            // At level 2, with space before it (`"token ": …`).
+            // At level 4, indexes after the name (`token[0]`, `token[a][b]`),
+            // within 64 bytes of it, are part of it.
+            if fourth() {
+                let bound = char_floor(text, sep + 65);
+                while b.get(sep) == Some(&b'[') {
+                    match (sep + 1..bound)
+                        .find(|&j| matches!(b[j], b']' | b'\n' | b'\r'))
+                        .filter(|&j| b[j] == b']')
+                    {
+                        Some(close) => sep = close + 1,
+                        None => break,
+                    }
+                }
+            }
+            // At level 2, with space before it (`"token ": …`); at level 4,
+            // `+` too, as a query writes a space.
             if stricter() {
                 sep = skip_space(b, sep);
             }
+            while fourth() && b.get(sep) == Some(&b'+') {
+                sep = skip_space(b, sep + 1);
+            }
+            // At level 4, closing brackets in its place (`[token]: …`), or
+            // an element's `/>`.
             if matches!(b.get(sep), Some(b'"' | b'\'')) {
                 sep += 1;
+            } else if fourth() {
+                if b.get(sep) == Some(&b'/') && b.get(sep + 1) == Some(&b'>') {
+                    sep += 1;
+                }
+                while matches!(b.get(sep), Some(b']' | b'>' | b')' | b'}')) {
+                    sep += 1;
+                }
             }
             sep = skip_space(b, sep);
-            // `=`, `:`, or a URL-encoded `%3D` / `%3A`.
+            // `=`, `:`, or a URL-encoded `%3D` / `%3A`; at level 4, `->` too.
             let sep_len = match b.get(sep) {
                 Some(b'=' | b':') => 1,
+                Some(b'-') if fourth() && b.get(sep + 1) == Some(&b'>') => 2,
                 Some(b'%')
                     if b.get(sep + 1) == Some(&b'3')
                         && matches!(b.get(sep + 2), Some(b'D' | b'd' | b'A' | b'a')) =>
@@ -4034,6 +4406,24 @@ mod wide {
             };
             if sep_len > 0 && credential(&text[i..name_end]) {
                 let mut j = skip_space(b, sep + sep_len);
+                if fourth() {
+                    // `=>` is one separator.
+                    if b[sep] == b'=' && b.get(j) == Some(&b'>') && j == sep + 1 {
+                        j = skip_space(b, j + 1);
+                    }
+                    // The name's own closing quote, then a separator, or a
+                    // second separator, after the first: the value follows.
+                    let mut at = j;
+                    if matches!(b.get(at), Some(b'"' | b'\''))
+                        && matches!(b.get(skip_space(b, at + 1)), Some(b':' | b'='))
+                    {
+                        at = skip_space(b, at + 1);
+                    }
+                    if matches!(b.get(at), Some(b':' | b'=')) {
+                        let arrow = b[at] == b'=' && b.get(at + 1) == Some(&b'>');
+                        j = skip_space(b, at + 1 + usize::from(arrow));
+                    }
+                }
                 // A `Debug` form's `Some("…")`: the quoted value inside.
                 if b[j..].starts_with(b"Some(")
                     && matches!(b.get(skip_space(b, j + 5)), Some(b'"' | b'\''))
@@ -4049,7 +4439,14 @@ mod wide {
                         while to < b.len() && b[to] != q {
                             to += if b[to] == b'\\' { 2 } else { 1 };
                         }
-                        (from, to.min(b.len()))
+                        let to = to.min(b.len());
+                        // At level 4, an empty one with the value straight
+                        // after it: that value.
+                        match fourth() && to == from && b.get(to + 1).is_some_and(|&c| name_char(c))
+                        {
+                            true => (to + 1, stop(to + 1)),
+                            false => (from, to),
+                        }
                     }
                     _ => {
                         let mut end = stop(j);
@@ -4516,6 +4913,20 @@ mod tests {
     }
 
     #[test]
+    fn a_control_sequence_cut_off_at_the_line_s_end_is_read_safely() {
+        const ESC: [&str; 6] = ["\u{1b}", "\\x1b", "&#27;", "%1B", "\\u001b", "\\E"];
+        for open in ESC {
+            for close in ESC {
+                for body in ["", "0;t", "8;;"] {
+                    let line = format!("x pa{open}]{body}{close}");
+                    let _ = scrub_text(&line);
+                    let _ = scrub_text(&format!("{line}\\"));
+                }
+            }
+        }
+    }
+
+    #[test]
     fn scrub_text_is_linear_after_a_control_sequence() {
         for prefix in ["\u{1b}[0m", "\u{1b}]0;"] {
             for unit in ["\\\\", "\\x5c", "%5C", "&#92;", "\\"] {
@@ -4601,10 +5012,6 @@ mod tests {
             "Bearer+'a'",
             "Bearer [[",
             "Bearer a]",
-            "zbearer ",
-            "bearer",
-            "Bearer\u{1b}[0m",
-            "bearer\\E[0m",
             "Bearer (",
             "Bearer \"a ",
             "\\\\\"",
@@ -4616,6 +5023,32 @@ mod tests {
             "&ab;",
         ] {
             assert_linear(unit, 16 << 10, 32);
+        }
+        // Units composed from a keyword, what may follow it, and a letter
+        // or none.
+        const WORDS: [&str; 2] = ["bearer", "Bearer"];
+        const AFTER: [&str; 3] = ["", "\u{1b}[0m", "\\E[0m"];
+        for word in WORDS {
+            for after in AFTER {
+                for end in ["", "q"] {
+                    assert_linear(&format!("{word}{after}{end}"), 16 << 10, 32);
+                }
+            }
+        }
+        assert_linear(&format!("q{} ", WORDS[0]), 16 << 10, 32);
+        // A name, then padding, a frame or a separator in each form.
+        for joint in [
+            "+:",
+            "=>",
+            "\"\"v",
+            "]=",
+            "=:",
+            "->",
+            "[]=",
+            "&shy;",
+            "%E2%80%8B",
+        ] {
+            assert_linear(&format!("k{joint}"), 16 << 10, 32);
         }
     }
 
@@ -5541,6 +5974,22 @@ pass:"S3CRET"#,
     #[test]
     fn the_fast_path_matches_both_stages() {
         const TOKENS: &[&str] = &[
+            "->",
+            "-\u{1b}[0m>",
+            "-\u{200b}>",
+            "\u{61c}",
+            "&shy;",
+            "\u{9b}",
+            "\u{a0}",
+            "\u{200c}",
+            "ls",
+            "sk_",
+            "=>",
+            "\u{200b}",
+            "\u{ad}",
+            "\u{300c}",
+            "+",
+            "\"\"",
             "\u{1b}[0m",
             "\u{1b}]0;t\u{7}",
             "\u{9b}1m",
@@ -5925,6 +6374,44 @@ pass:"S3CRET"#,
         .prop_map(|chars| chars.into_iter().collect())
     }
 
+    /// The body of an OSC that sets a link: a generic URL.
+    const URL_OSC: &str = "8;;https?://[a-z]{1,8}(\\.[a-z]{2,5})?/[a-z]{0,6}";
+
+    /// An OSC with the given body, escaped: with its ESC's backslashes
+    /// repeated (JSON escapes nested one to four deep) and its terminator's
+    /// `\` as deep (twice as many, or two to that many); or with its ESC as a
+    /// reference, zero-padded or nested, or a percent escape, nested.
+    fn escaped_osc(body: &'static str) -> proptest::strategy::BoxedStrategy<String> {
+        let json = (
+            proptest::sample::select(vec![1usize, 2, 3, 4, 8]),
+            proptest::bool::ANY,
+            body,
+        )
+            .prop_map(|(depth, power, body)| {
+                let e = "\\".repeat(depth);
+                let st = match power && depth <= 4 {
+                    true => 1 << depth,
+                    false => 2 * depth,
+                };
+                format!("{e}u001b]{body}{e}u001b{}", "\\".repeat(st))
+            });
+        let reference = (
+            proptest::sample::select(vec!["27", "x1b", "X1B"]),
+            0usize..28,
+            0usize..8,
+            body,
+        )
+            .prop_map(|(code, zeros, nest, body)| {
+                // Zeros after the `x`, if it has one.
+                let (x, digits) = code.split_at(usize::from(code.starts_with(['x', 'X'])));
+                let (nest, zeros) = ("amp;".repeat(nest), "0".repeat(zeros));
+                format!("&{nest}#{x}{zeros}{digits};]{body}%1B%5C")
+            });
+        let percent = (0usize..14, body)
+            .prop_map(|(nest, body)| format!("%{}1B]{body}\\x07", "25".repeat(nest)));
+        proptest::prop_oneof![json, reference, percent].boxed()
+    }
+
     proptest::proptest! {
         #![proptest_config(proptest::prelude::ProptestConfig::with_cases(1024))]
 
@@ -6154,15 +6641,89 @@ pass:"S3CRET"#,
             quote in proptest::sample::select(vec![
                 "",
                 "\"", "'", "\\\"", "\\'", "\\\\\\\"", "\u{201c}", "`", "&quot;", "\\u0022", "&#34;",
-            ]),
-            control in proptest::sample::select(vec!["", "\u{1b}[0m", "\\x1b[1m", "&#27;[0m", "\\E[0m", "\\U0000001b[0m", "\\0033[0m", "\u{9b}0m", "\\x1b]0;t\\x07"]),
+            "\u{300c}", "\u{300e}"]),
+            control in proptest::prop_oneof![
+                proptest::sample::select(vec!["", "\u{1b}[0m", "\\x1b[1m", "&#27;[0m", "\\E[0m", "\\U0000001b[0m", "\\0033[0m", "\u{9b}0m", "\\x1b]0;t\\x07", "\\x1b]0;t\\x1b\\\\", "\u{1b}]0;t\u{1b}\\", "&#27;]0;t&#27;&#92;", "\\x1b]0;t\\a", "\u{1b}", "&#27;", "\\u001b", "\u{200b}", "\u{ad}", "\u{61c}", "\u{3164}", "\u{e0041}", "&shy;", "&#8203;", "%E2%80%8B", "\\u200b"]).prop_map(String::from),
+                escaped_osc("(0;[a-z]{1,4}|8;;)"),
+            ],
             at in 0usize..16,
-            pad in proptest::sample::select(vec!["", " ", "\u{a0}", "&nbsp;", "&#32;", "\u{b}", "\\t", "\\u00a0", "\\n"]),
-            sep in proptest::sample::select(vec![":", "=", " : ", "&#61;", "&equals;", "&colon;", "&#x3a;", "&#x3a "]),
+            pad in proptest::sample::select(vec!["", " ", "\u{a0}", "&nbsp;", "&#32;", "\u{b}", "\\t", "\\u00a0", "\\n", "+", "%20", "%09", "&#x3d"]),
+            sep in proptest::sample::select(vec![":", "=", " : ", "&#61;", "&equals;", "&colon;", "&#x3a;", "&#x3a ", "=>", " => ", "\u{ff1d}", "\u{ff1a}", "\u{fe66}", "\u{a789}"]),
+            bare in proptest::bool::ANY,
         ) {
-            let at = at.min(name.len());
+            // A lone ESC starts a two-byte sequence with the ASCII character
+            // after it, so it stands at the name's end, before a separator
+            // that isn't ASCII.
+            let lone = matches!(control.as_str(), "\u{1b}" | "&#27;" | "\\u001b");
+            let (at, quote, pad, sep) = match lone {
+                true => (name.len(), "", "", ["\u{ff1d}", "\u{ff1a}", "\u{fe66}", "\u{a789}"][at % 4]),
+                false => (at.min(name.len()), quote, pad, sep),
+            };
             let (a, b) = name.split_at(at);
-            let line = format!("x {quote}{a}{control}{b}{pad}{quote}{sep}{quote}ZqSecret9{quote} ok");
+            // Bare, with nothing else on the line to read further.
+            let (x, ok) = if bare { ("", "") } else { ("x ", " ok") };
+            let line = format!("{x}{quote}{a}{control}{b}{pad}{quote}{sep}{quote}ZqSecret9{quote}{ok}");
+            let s = scrub_text(&line);
+            let plain = scrub_text(&format!("x \"{name}\": \"ZqSecret9\" ok"));
+            proptest::prop_assert!(
+                zq_words(&s).is_subset(&zq_words(&plain)),
+                "{:?} -> {:?} (plain {:?})", line, s, plain
+            );
+        }
+
+        /// A credential's name in brackets, or written as a key before `=>`,
+        /// hides its value as the plain form does, however the value starts.
+        #[test]
+        fn a_framed_name_hides_its_value_as_the_plain_one(
+            before in "([a-z]{1,5})?",
+            name in proptest::sample::select([CREDENTIAL_NAMES, CREDENTIAL_PARTS].concat()),
+            frame in proptest::sample::select(vec![
+                ("", ""), ("[", "]"), ("<", ">"), ("(", ")"), ("{", "}"), ("\"", "\""), ("'", "'"),
+                ("\u{300c}", "\u{300d}"), ("\u{300e}", "\u{300f}"), ("\u{ff62}", "\u{ff63}"),
+                ("[[", "]]"), ("<<", ">>"), ("<", "/>"),
+            ]),
+            index in proptest::sample::select(vec!["", "[]", "[0]", "[0][1]", "[a][b][c]"]),
+            pad in proptest::sample::select(vec!["", "+", " +"]),
+            sep in proptest::sample::select(vec![
+                "=", ": ", "=>", " => ", " = ", " -> ", "->", "\u{ff1d}", "\u{ff1a} ", "\u{fe66}", "\u{a789}",
+            ]),
+            between in proptest::prop_oneof![
+                proptest::strategy::Just(String::new()),
+                escaped_osc(URL_OSC),
+            ],
+            value in proptest::sample::select(vec!["ZqSecret9", "\"ZqSecret9\"", "'ZqSecret9'", "\"\"ZqSecret9"]),
+            bare in proptest::bool::ANY,
+        ) {
+            let (open, close) = frame;
+            // Unframed, the name stands on its own; unframed or quoted, it may
+            // carry indexes.
+            let gap = if open.is_empty() { " " } else { "" };
+            let index = if matches!(open, "" | "\"" | "'") { index } else { "" };
+            // Bare, with nothing else on the line to read further.
+            let (x, gap, ok) = match bare {
+                true => ("", if before.is_empty() { "" } else { gap }, ""),
+                false => ("x ", gap, " ok"),
+            };
+            let line = format!("{x}{before}{gap}{open}{name}{index}{pad}{close}{sep}{between}{value}{ok}");
+            let s = scrub_text(&line);
+            let plain = scrub_text(&format!("x \"{name}\": \"ZqSecret9\" ok"));
+            proptest::prop_assert!(
+                zq_words(&s).is_subset(&zq_words(&plain)),
+                "{:?} -> {:?} (plain {:?})", line, s, plain
+            );
+        }
+
+        /// A credential's name glued to its separator hides its value as the
+        /// plain form does.
+        #[test]
+        fn a_glued_name_hides_its_value_as_the_plain_one(
+            before in "([a-z]{1,5} )?",
+            name in proptest::sample::select([CREDENTIAL_NAMES, CREDENTIAL_PARTS].concat()),
+            sep in proptest::sample::select(vec!["=", ":", "=>", "->"]),
+            value in proptest::sample::select(vec!["ZqSecret9", "\"ZqSecret9\"", "'ZqSecret9'"]),
+            tail in proptest::sample::select(vec!["", " ok"]),
+        ) {
+            let line = format!("{before}{name}{sep}{value}{tail}");
             let s = scrub_text(&line);
             let plain = scrub_text(&format!("x \"{name}\": \"ZqSecret9\" ok"));
             proptest::prop_assert!(
@@ -6184,10 +6745,12 @@ pass:"S3CRET"#,
             word in proptest::sample::select(vec!["Bearer", "bearer", "BEARER"]),
             inner in proptest::sample::select(vec!["", "\u{1b}[0m", "\\x1b[1m"]),
             at in 0usize..7,
-            joiner in proptest::sample::select(vec![
-                "", " ", ": ", "=", "&#32;", "\u{a0}", "\\t", "\u{1b}[0m", "\\x1b[0m", "\\E[0m",
-                "\\U0000001b[0m", "&a;", "&#;", "&#x;", "\"\" ",
-            ]),
+            joiner in proptest::prop_oneof![
+                proptest::sample::select(vec![
+                    "", " ", ": ", "=", "&#32;", "\u{a0}", "\\t", "\u{1b}[0m", "\\x1b[0m", "\\E[0m",
+                    "\\U0000001b[0m", "&a;", "&#;", "&#x;", "\"\" "]).prop_map(String::from),
+                escaped_osc(URL_OSC),
+            ],
             frame in proptest::sample::select(vec![
                 ("", ""), ("\"", "\""), ("'", "'"), ("(", ")"), ("<", ">"), ("{", "}"), ("[", "]"),
                 ("\u{201c}", "\u{201d}"), ("`", "`"), ("&#91;", "&#93;"), ("\\\"", "\\\""),
@@ -6197,7 +6760,7 @@ pass:"S3CRET"#,
         ) {
             let (open, close) = frame;
             // With neither a joiner nor a frame, a space joins them.
-            let joiner = if joiner.is_empty() && open.is_empty() { " " } else { joiner };
+            let joiner = if joiner.is_empty() && open.is_empty() { " ".to_string() } else { joiner };
             // Spaces inside only where a quote frames it.
             let token = match matches!(open, "\"" | "'" | "\u{201c}" | "`" | "\\\"") {
                 true => token.to_string(),
