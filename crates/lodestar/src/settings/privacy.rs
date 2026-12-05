@@ -10,6 +10,12 @@ use super::insights::Insights;
 use super::logging::{Logging, UNTIL_OFF};
 use crate::logging::state::Applied;
 
+/// Whether anything writes the query log yet. Nothing does (no search
+/// records itself, X-crfix-integrations), so the summary never says
+/// searches are being saved, whatever `insights.query_logging` holds.
+/// The slice that adds the writer sets this.
+const QUERY_LOG_WRITTEN: bool = false;
+
 /// The summary at `now` (Unix seconds). A deadline that has passed counts
 /// as off even before the runtime's switch re-applies the section.
 pub fn summary(logging: &Logging, insights: &Insights, now: i64) -> PrivacySummary {
@@ -27,7 +33,7 @@ pub fn summary(logging: &Logging, insights: &Insights, now: i64) -> PrivacySumma
     };
     PrivacySummary {
         identifying_until,
-        query_logging: insights.query_logging,
+        query_logging: QUERY_LOG_WRITTEN && insights.query_logging,
     }
 }
 
@@ -102,13 +108,15 @@ mod tests {
     }
 
     #[test]
-    fn query_logging_is_its_own_flag() {
+    fn searches_are_never_reported_saved_while_nothing_saves_them() {
         let i = Insights {
             query_logging: true,
             ..Insights::default()
         };
+        // The setting is on, but no search writes the query log yet.
         let s = summary(&Logging::default(), &i, NOW);
-        assert_eq!((s.query_logging, s.identifying_until), (true, None));
+        assert_eq!((s.query_logging, s.identifying_until), (false, None));
+        assert_eq!(s, PrivacySummary::default());
     }
 
     #[test]
@@ -130,10 +138,10 @@ mod tests {
         let s = r.privacy(now);
         assert_eq!(
             (s.identifying_until, s.query_logging),
-            (Some(now + 3600), true)
+            (Some(now + 3600), false)
         );
         // The deadline passes with no save.
         let later = r.privacy(now + 3600);
-        assert_eq!((later.identifying_until, later.query_logging), (None, true));
+        assert_eq!(later, PrivacySummary::default());
     }
 }

@@ -235,10 +235,9 @@ pub fn caps() -> String {
 struct Item {
     name: String,
     hash: String,
-    /// The v2 hash of a v2 or hybrid torrent.
-    hash_v2: Option<String>,
-    /// A pure v2 torrent: its magnet names only the v2 hash.
-    v2_only: bool,
+    /// Its magnet link ([`crate::torrents::magnet`]): a hybrid's v2 hash
+    /// too, a pure v2 torrent's v2 hash alone.
+    magnet: String,
     size: u64,
     files: u64,
     discovered_at: i64,
@@ -325,10 +324,14 @@ async fn run(
                 let summary =
                     swarm::summary(&store, hot.as_deref(), &row).map_err(crate::error::internal)?;
                 let record = e.as_ref().and_then(|e| Record::decode(&e.data).ok());
+                // A v2-only torrent with no v2 hash stored has no link
+                // that would resolve: it drops out of the page.
+                let Some(magnet) = crate::torrents::magnet(&row, MAX_DN_BYTES) else {
+                    continue;
+                };
                 items.push(Item {
                     hash: hex(&row.info_hash.0),
-                    hash_v2: row.info_hash_v2.map(|h| hex(&h.0)),
-                    v2_only: row.flags & flags::V2 != 0 && row.flags & flags::HYBRID == 0,
+                    magnet,
                     size: row.size,
                     files: row.file_count,
                     discovered_at: row.discovered_at,
@@ -409,42 +412,6 @@ fn hex(bytes: &[u8]) -> String {
     out
 }
 
-/// A magnet link: the hash (or a pure v2 torrent's multihash), a hybrid's
-/// v2 hash too, and the name, percent-encoded and cut to
-/// [`MAX_DN_BYTES`]. No trackers: none are stored for DHT finds.
-fn magnet(item: &Item) -> String {
-    use std::fmt::Write;
-    let mut out = String::from("magnet:?");
-    if !item.v2_only || item.hash_v2.is_none() {
-        out.push_str("xt=urn:btih:");
-        out.push_str(&item.hash);
-    }
-    if let Some(v2) = &item.hash_v2 {
-        if !out.ends_with('?') {
-            out.push('&');
-        }
-        out.push_str("xt=urn:btmh:1220");
-        out.push_str(v2);
-    }
-    out.push_str("&dn=");
-    let mut name = item.name.as_str();
-    if name.len() > MAX_DN_BYTES {
-        let mut end = MAX_DN_BYTES;
-        while !name.is_char_boundary(end) {
-            end -= 1;
-        }
-        name = &name[..end];
-    }
-    for b in name.bytes() {
-        if b.is_ascii_alphanumeric() || b"-._~".contains(&b) {
-            out.push(char::from(b));
-        } else {
-            let _ = write!(out, "%{b:02X}");
-        }
-    }
-    out
-}
-
 /// The RSS feed of one page of results.
 fn feed(offset: usize, total: u64, items: &[Item]) -> String {
     let mut x = Xml::new();
@@ -475,7 +442,7 @@ fn feed(offset: usize, total: u64, items: &[Item]) -> String {
 }
 
 fn write_item(x: &mut Xml, item: &Item) {
-    let link = magnet(item);
+    let link = item.magnet.as_str();
     let size = item.size.to_string();
     let (parent, sub) = item.cats;
     let cats: Vec<String> = std::iter::once(parent)
@@ -487,14 +454,14 @@ fn write_item(x: &mut Xml, item: &Item) {
     x.text("guid", &[("isPermaLink", "false")], &item.hash);
     x.text("pubDate", &[], &xml::rfc822(item.discovered_at));
     x.text("size", &[], &size);
-    x.text("link", &[], &link);
+    x.text("link", &[], link);
     for c in &cats {
         x.text("category", &[], c);
     }
     x.empty(
         "enclosure",
         &[
-            ("url", &link),
+            ("url", link),
             ("length", &size),
             ("type", "application/x-bittorrent"),
         ],
@@ -508,7 +475,7 @@ fn write_item(x: &mut Xml, item: &Item) {
     attr("size", &size);
     attr("files", &item.files.to_string());
     attr("infohash", &item.hash);
-    attr("magneturl", &link);
+    attr("magneturl", link);
     if let Some(s) = item.seeders {
         attr("seeders", &s.to_string());
         let peers = u64::from(s) + u64::from(item.leechers.unwrap_or(0));
@@ -543,8 +510,7 @@ mod tests {
         Item {
             name: name.into(),
             hash: "ab".repeat(20),
-            hash_v2: None,
-            v2_only: false,
+            magnet: format!("magnet:?xt=urn:btih:{}&dn={name}", "ab".repeat(20)),
             size: 1 << 20,
             files: 1,
             discovered_at: 1_700_000_000,
@@ -555,14 +521,22 @@ mod tests {
         }
     }
 
+    /// A stored torrent's Torznab magnet.
+    fn magnet(name: &str, flags: i64, v2: Option<[u8; 32]>) -> Option<String> {
+        crate::torrents::magnet(
+            &crate::torrents::tests::magnet_row(flags, v2, name),
+            MAX_DN_BYTES,
+        )
+    }
+
     #[test]
     fn magnets_encode_the_name_and_carry_no_trackers() {
-        let m = magnet(&item("A&B <x> é/\"?\u{0}"));
+        let m = magnet("A&B <x> é/\"?\u{0}", 0, None).unwrap();
         assert_eq!(
             m,
             format!(
                 "magnet:?xt=urn:btih:{}&dn=A%26B%20%3Cx%3E%20%C3%A9%2F%22%3F%00",
-                "ab".repeat(20)
+                "aa".repeat(20)
             )
         );
         assert!(!m.contains("tr="));
@@ -570,21 +544,21 @@ mod tests {
 
     #[test]
     fn magnets_name_v2_hashes() {
-        let mut i = item("n");
-        i.hash_v2 = Some("cd".repeat(32));
-        let hybrid = magnet(&i);
+        let v2 = Some([0xcd; 32]);
+        let hybrid = magnet("n", flags::V2 | flags::HYBRID, v2).unwrap();
         assert!(hybrid.starts_with("magnet:?xt=urn:btih:"));
         assert!(hybrid.contains(&format!("&xt=urn:btmh:1220{}", "cd".repeat(32))));
-        i.v2_only = true;
         assert_eq!(
-            magnet(&i),
+            magnet("n", flags::V2, v2).unwrap(),
             format!("magnet:?xt=urn:btmh:1220{}&dn=n", "cd".repeat(32))
         );
+        // No v2 hash stored: no link, and the item drops out of the page.
+        assert_eq!(magnet("n", flags::V2, None), None);
     }
 
     #[test]
     fn long_names_are_cut_on_a_character() {
-        let m = magnet(&item(&"é".repeat(200)));
+        let m = magnet(&"é".repeat(200), 0, None).unwrap();
         let dn = m.split("&dn=").nth(1).unwrap();
         // 128 two-byte characters, six bytes encoded each.
         assert_eq!(dn.len(), 128 * 6);

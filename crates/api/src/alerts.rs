@@ -60,9 +60,9 @@ const FALLBACK_ORIGIN: &str = "http://localhost";
 
 /// Notification channels besides the app and RSS, as bits of a saved
 /// search's `channels` (the store persists them; B8). Append only: a bit
-/// once given never changes meaning. Nothing sends on them yet; sending
-/// waits for the notifications settings section, and anything that sends
-/// must check the fixture gate (`fixture::unless_offline`).
+/// once given never changes meaning. Nothing sends on them yet: delivery
+/// is the X-notify-dispatch slice's (X-crfix-integrations), and anything
+/// that sends must check the fixture gate (`fixture::unless_offline`).
 pub mod channel {
     pub const WEBHOOK: u32 = 1 << 0;
     pub const NTFY: u32 = 1 << 1;
@@ -362,8 +362,12 @@ fn feed_xml(store: &Store, id: i64, adult: bool, origin: &str) -> ApiResult<Opti
             published: u64::try_from(a.created_at).unwrap_or(0),
             description: format!("New for the saved search \u{201c}{}\u{201d}.", search.name),
             private_source: private,
+            // The renderer builds the link with the shared builder: a
+            // v2-only torrent by its v2 multihash (INTEG-02).
             magnet: Some(RssMagnet {
-                info_hash: hash,
+                info_hash: row.info_hash.0,
+                info_hash_v2: row.info_hash_v2.map(|h| h.0),
+                v2_only: torrents::v2_only(&row),
                 name: row.name,
                 size: row.size,
             }),

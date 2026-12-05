@@ -10,8 +10,9 @@
 //!   carriage return, and U+FFFE and U+FFFF) are dropped. Lone surrogates
 //!   can't occur in a Rust string. Nothing else is changed;
 //! - no CDATA sections. The one attribute built from input is the magnet
-//!   enclosure's `url`, which [`render`] assembles itself from a checked
-//!   info-hash and a percent-encoded name (see [`RssMagnet`]), then
+//!   enclosure's `url`, which [`render`] assembles itself with the shared
+//!   builder ([`crate::clients::magnet::link`]) from the hashes and the
+//!   name cleaned as a title is, percent-encoded (see [`RssMagnet`]), then
 //!   escapes; `isPermaLink` is always `false`;
 //! - item titles go through `clean_line`: control characters become
 //!   spaces and bidirectional overrides are dropped, so a name can't
@@ -86,35 +87,40 @@ pub struct RssItem {
     pub magnet: Option<RssMagnet>,
 }
 
-/// What a magnet enclosure is built from. [`render`] accepts only this
-/// shape, `magnet:?xt=urn:btih:<40 hex>&dn=<percent-encoded name>`, typed
-/// `application/x-bittorrent` with the torrent's size as its length; an
-/// info-hash that isn't 40 hex digits leaves the enclosure out.
+/// What a magnet enclosure is built from, typed `application/x-bittorrent`
+/// with the torrent's size as its length. [`render`] builds the link with
+/// [`crate::clients::magnet::link`], as every other magnet Lodestar hands
+/// out is built: a v2-only torrent is named by its v2 multihash, never by
+/// its truncated hash as a v1 one, and one with no v2 hash gets no
+/// enclosure.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RssMagnet {
-    /// The v1 info-hash (or a v2 hash truncated to 20 bytes), as hex.
-    pub info_hash: String,
+    /// The stored v1 info-hash (for a v2-only torrent, its truncated v2
+    /// hash, which the link never uses).
+    pub info_hash: [u8; 20],
+    /// The v2 hash of a v2 or hybrid torrent, when stored.
+    pub info_hash_v2: Option<[u8; 32]>,
+    /// A pure v2 torrent: its link names only the v2 hash.
+    pub v2_only: bool,
     /// The display name; cleaned as a title is, then percent-encoded.
     pub name: String,
     /// Bytes.
     pub size: u64,
 }
 
-/// The magnet URL for `m`, or `None` when its hash isn't 40 hex digits.
+/// Bytes of a cleaned name an enclosure's `dn` carries, at most, as "Send
+/// to client" cuts it, so the link always fits.
+pub const MAX_DN_BYTES: usize = 1024;
+
+/// The magnet URL for `m`, or `None` when no link would resolve.
 fn magnet_url(m: &RssMagnet) -> Option<String> {
-    let hash = &m.info_hash;
-    if hash.len() != 40 || !hash.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return None;
-    }
-    let mut url = format!("magnet:?xt=urn:btih:{}&dn=", hash.to_ascii_lowercase());
-    for b in clean_line(&m.name).bytes() {
-        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~') {
-            url.push(char::from(b));
-        } else {
-            let _ = write!(url, "%{b:02X}");
-        }
-    }
-    Some(url)
+    crate::clients::magnet::link(
+        &m.info_hash,
+        m.info_hash_v2.as_ref(),
+        m.v2_only,
+        &clean_line(&m.name),
+        MAX_DN_BYTES,
+    )
 }
 
 /// `scheme://host[:port]` for a feed's links, from a request's `Host`
@@ -311,11 +317,7 @@ mod tests {
         let mut hostile = item(1);
         hostile.title =
             "Tom & Jerry <script>alert('x')</script>\u{202E} \"quoted\"\u{0}\u{8}\r\n\tend".into();
-        hostile.magnet = Some(RssMagnet {
-            info_hash: "AB".repeat(20),
-            name: "Tom & Jerry \"x\" <y>\r\n".into(),
-            size: 1234,
-        });
+        hostile.magnet = Some(magnet([0xab; 20], None, "Tom & Jerry \"x\" <y>\r\n", 1234));
         let got = render(&channel(), &[item(0), hostile]).unwrap();
         let want = "\
 <?xml version=\"1.0\" encoding=\"UTF-8\"?>
@@ -457,34 +459,66 @@ mod tests {
         assert!(!xml.contains("<item>"));
     }
 
-    #[test]
-    fn only_the_magnet_shape_is_written() {
-        let with = |hash: &str, name: &str| {
-            let mut i = item(0);
-            i.magnet = Some(RssMagnet {
-                info_hash: hash.into(),
-                name: name.into(),
-                size: 7,
-            });
-            render(&channel(), &[i]).unwrap()
-        };
-        let good = with(&"0123456789abcdefABCDEF".repeat(2)[..40], "a b/é");
-        assert!(good.contains(
-            "<enclosure url=\"magnet:?xt=urn:btih:0123456789abcdefabcdef0123456789abcdefab&amp;dn=a%20b%2F%C3%A9\" type=\"application/x-bittorrent\" length=\"7\"/>"
-        ));
-        check_well_formed(&good).unwrap();
-        for bad in [
-            "a".repeat(39),
-            "a".repeat(41),
-            "g".repeat(40),
-            format!("{}\"", "a".repeat(39)),
-            format!("{}&x=", "a".repeat(37)),
-            "é".repeat(20),
-            String::new(),
-        ] {
-            let xml = with(&bad, "x");
-            assert!(!xml.contains("enclosure"), "{bad:?}");
+    /// A v1 (or, with `v2`, hybrid) torrent's enclosure.
+    fn magnet(v1: [u8; 20], v2: Option<[u8; 32]>, name: &str, size: u64) -> RssMagnet {
+        RssMagnet {
+            info_hash: v1,
+            info_hash_v2: v2,
+            v2_only: false,
+            name: name.into(),
+            size,
         }
+    }
+
+    #[test]
+    fn enclosures_name_v1_hybrid_and_v2_only_torrents() {
+        let with = |m: RssMagnet| {
+            let mut i = item(0);
+            i.magnet = Some(m);
+            let xml = render(&channel(), &[i]).unwrap();
+            check_well_formed(&xml).unwrap();
+            xml
+        };
+        let v1 = with(magnet([0x01; 20], None, "a b/é\u{202e}", 7));
+        assert!(v1.contains(&format!(
+            "<enclosure url=\"magnet:?xt=urn:btih:{}&amp;dn=a%20b%2F%C3%A9\" type=\"application/x-bittorrent\" length=\"7\"/>",
+            "01".repeat(20)
+        )));
+        let hybrid = with(magnet([0x01; 20], Some([0xcd; 32]), "n", 1));
+        assert!(hybrid.contains(&format!(
+            "url=\"magnet:?xt=urn:btih:{}&amp;xt=urn:btmh:1220{}&amp;dn=n\"",
+            "01".repeat(20),
+            "cd".repeat(32)
+        )));
+        // A v2-only torrent: its multihash, never its truncated hash as a
+        // v1 one (INTEG-02).
+        let v2_only = |v2| RssMagnet {
+            v2_only: true,
+            ..magnet([0xcd; 20], v2, "n", 1)
+        };
+        let xml = with(v2_only(Some([0xcd; 32])));
+        assert!(xml.contains(&format!(
+            "<enclosure url=\"magnet:?xt=urn:btmh:1220{}&amp;dn=n\"",
+            "cd".repeat(32)
+        )));
+        assert!(!xml.contains("btih"));
+        // No v2 hash stored: no link resolves, so no enclosure.
+        assert!(!with(v2_only(None)).contains("enclosure"));
+    }
+
+    #[test]
+    fn enclosure_names_are_cut_to_fit() {
+        let mut i = item(0);
+        i.magnet = Some(magnet([1; 20], None, &"é".repeat(4096), 1));
+        let xml = render(&channel(), &[i]).unwrap();
+        let dn = xml
+            .split("&amp;dn=")
+            .nth(1)
+            .unwrap()
+            .split('"')
+            .next()
+            .unwrap();
+        assert_eq!(dn.len(), MAX_DN_BYTES / 2 * 6);
     }
 
     #[test]
@@ -639,7 +673,7 @@ mod tests {
                 published: 0,
                 description: name.clone(),
                 private_source: false,
-                magnet: Some(RssMagnet { info_hash: "ab".repeat(20), name: name.clone(), size }),
+                magnet: Some(magnet([0xab; 20], None, &name, size)),
             };
             let xml = render(&channel(), &[i]).unwrap();
             let parsed = parse_with_quick_xml(&xml).map_err(|e| TestCaseError::fail(format!("{e}\n{xml}")))?;

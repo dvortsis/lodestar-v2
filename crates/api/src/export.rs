@@ -920,13 +920,10 @@ fn read_chunk(
     })
 }
 
-/// The detail view's magnet, byte for byte.
+/// The detail view's magnet, byte for byte ([`torrents::magnet`]): empty
+/// for a v2-only torrent with no v2 hash stored.
 fn magnet(row: &TorrentRow) -> String {
-    format!(
-        "magnet:?xt=urn:btih:{}&dn={}",
-        torrents::hex(&row.info_hash.0),
-        torrents::percent_encode(&row.name)
-    )
+    torrents::magnet(row, usize::MAX).unwrap_or_default()
 }
 
 /// A row as the summary fields (`docs/metrics.md` §7.1), from the same
@@ -951,8 +948,12 @@ fn write_row(
     match shape.format {
         ExportFormat::Bitmagnet => bitmagnet_line(out, row, e.as_ref())?,
         ExportFormat::Magnets => {
-            out.extend_from_slice(magnet(row).as_bytes());
-            out.push(b'\n');
+            // No line for a v2-only torrent with no v2 hash stored: no link
+            // would resolve.
+            if let Some(link) = torrents::magnet(row, usize::MAX) {
+                out.extend_from_slice(link.as_bytes());
+                out.push(b'\n');
+            }
         }
         ExportFormat::Json => {
             let mut all = record(row, e, swarm)?;
