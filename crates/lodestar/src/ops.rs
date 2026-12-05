@@ -501,6 +501,7 @@ fn source(v: SourceView, companion: CompanionState) -> Source {
             last_run: v.last_run,
             running: v.status.running,
             stored_24h: v.stored_24h,
+            unverified: i64::try_from(v.unverified).unwrap_or(i64::MAX),
         },
         id: v.status.id.get(),
         kinds: m

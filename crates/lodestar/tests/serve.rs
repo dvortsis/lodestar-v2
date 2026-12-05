@@ -156,6 +156,14 @@ fn serves_status_and_stops_cleanly() {
         "{metrics}"
     );
     assert!(metrics.contains("# TYPE lodestar_fetch_lost_total counter"));
+    for reason in ["cap_source", "cap_total", "aged"] {
+        assert!(
+            metrics.contains(&format!(
+                "lodestar_unverified_evicted_total{{reason=\"{reason}\"}} 0"
+            )),
+            "{metrics}"
+        );
+    }
     assert!(
         metrics.contains("lodestar_leases_outstanding 0"),
         "{metrics}"

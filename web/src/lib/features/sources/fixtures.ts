@@ -24,7 +24,14 @@ export const source = (over: Partial<Source> & { id: number; name: string }): So
 	endpoints: [],
 	always_adult: false,
 	finds_private: false,
-	health: { harvested_24h: 0, last_error: null, last_run: null, running: false, stored_24h: 0 },
+	health: {
+		harvested_24h: 0,
+		last_error: null,
+		last_run: null,
+		running: false,
+		stored_24h: 0,
+		unverified: 0
+	},
 	kinds: ['discovery'],
 	needs: null,
 	networks: ['bt'],
@@ -52,7 +59,8 @@ export const dht = source({
 		last_error: null,
 		last_run: 1792677600,
 		running: true,
-		stored_24h: 30115
+		stored_24h: 30115,
+		unverified: 0
 	}
 });
 export const nyaa = source({
@@ -81,7 +89,14 @@ export const prowlarr = source({
 	enabled: true,
 	state: 'enabled',
 	restart_required: true,
-	health: { harvested_24h: 12, last_error: 'timeout', last_run: 1, running: false, stored_24h: 0 }
+	health: {
+		harvested_24h: 12,
+		last_error: 'timeout',
+		last_run: 1,
+		running: false,
+		stored_24h: 0,
+		unverified: 0
+	}
 });
 export const sourceList = (...sources: Source[]) => ({ sources });
 
