@@ -557,7 +557,6 @@ placement:
   - X-flake-utp-lossy-win
   - X-flake-lease-ttl
   - X-flake-suggest-close
-  - X-flake-purge-queued
   - X-log-url-scrub-prop
   - X-flake-cap-index-move
   - X-snapshot-claims-nits
