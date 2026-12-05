@@ -11428,7 +11428,7 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-05T22:46Z",
+    "updated": "2026-12-05T23:26:00Z",
     "items": [
       {
         "slot": 1,
@@ -11468,12 +11468,12 @@
       },
       {
         "slot": 5,
-        "slice": "X-crfix-integrations",
+        "slice": "X-win-auto-install",
         "role": "build",
         "agent": "claude",
-        "doing": "integrations fixes: fix round",
-        "since": "2026-12-05T17:14:56Z",
-        "session": "session_01MMjhn9g5vpygiXkAfgKDoK"
+        "doing": "step 0: plan for Windows auto-install",
+        "since": "2026-12-05T23:25:44Z",
+        "session": "session_01MMjhnBReahBj8kr4xFuQrg"
       },
       {
         "slot": 6,
