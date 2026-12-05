@@ -1,5 +1,6 @@
 // Copy of docs/review/2026-11-13-ui-ux/scripts/flow-drawer-and-focus.mjs for M8-DR-a (docs/review/v1/early).
 // Changes: condition waits (lib.mjs settle) instead of fixed sleeps.
+if (!process.env.FIXDIR) throw new Error('set FIXDIR to the fixture folder (see the README)');
 import { launch, context, watch, settle, wake, shot } from './lib.mjs';
 const browser = await launch();
 // mobile drawer scroll check
@@ -28,7 +29,7 @@ await ctx.close();
 const ctx = await context(browser, { width: 1366, height: 900 });
 const page = await ctx.newPage();
 const { readFileSync } = await import('node:fs');
-const man = JSON.parse(readFileSync((process.env.FIXDIR ?? '/tmp/lodestar-fixture') + '/fixture.json', 'utf8'));
+const man = JSON.parse(readFileSync(process.env.FIXDIR + '/fixture.json', 'utf8'));
 const withSwarm = man.torrents.find((t) => t.swarm && t.swarm.seeders > 100 && t.name.includes('Lantern'));
 await page.goto('/t/' + withSwarm.hash); await settle(page); await wake(page);
 for (let i = 0; i < 8; i++) { await page.mouse.wheel(0, 900); await settle(page); }

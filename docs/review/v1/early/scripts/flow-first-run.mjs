@@ -1,12 +1,12 @@
 // Copy of docs/review/2026-11-13-ui-ux/scripts/flow-first-run.mjs for M8-DR-a (docs/review/v1/early).
-// Changes: condition waits (lib.mjs settle) instead of fixed sleeps.
-import { launch, context, watch, settle, shot, axe, probe } from './lib.mjs';
+// Changes: the unclaimed server is BASE (no fixed address); condition waits (lib.mjs settle) instead of fixed sleeps.
+import { launch, context, watch, settle, shot, axe, probe, BASE } from './lib.mjs';
 const TOKEN = process.env.TOKEN;
 const browser = await launch();
-const ctx = await browser.newContext({ baseURL: 'http://127.0.0.1:8292', viewport: { width: 1366, height: 900 }, deviceScaleFactor: 1 });
+const ctx = await browser.newContext({ baseURL: BASE, viewport: { width: 1366, height: 900 }, deviceScaleFactor: 1 });
 const page = await ctx.newPage(); const log = watch(page);
 let i = 0;
-const snap = async (label) => { await settle(page); const n = `f5-${String(++i).padStart(2, '0')}-${label}`; await shot(page, n, true); const a = await axe(page).catch(() => []); const p = await probe(page); console.log(n, page.url().replace('http://127.0.0.1:8292', ''), '| h:', JSON.stringify(p.headings.slice(0, 4)), '| axe:', JSON.stringify(a.map(v => v.id + ':' + v.n)), '| buttons:', JSON.stringify(await page.evaluate(() => [...document.querySelectorAll('main button, main a.btn')].filter(b => b.getBoundingClientRect().width > 0).map(b => (b.textContent || b.getAttribute('aria-label') || '').trim().slice(0, 28) + (b.disabled ? '(off)' : '')).slice(0, 14)))); };
+const snap = async (label) => { await settle(page); const n = `f5-${String(++i).padStart(2, '0')}-${label}`; await shot(page, n, true); const a = await axe(page).catch(() => []); const p = await probe(page); console.log(n, page.url().replace(BASE, ''), '| h:', JSON.stringify(p.headings.slice(0, 4)), '| axe:', JSON.stringify(a.map(v => v.id + ':' + v.n)), '| buttons:', JSON.stringify(await page.evaluate(() => [...document.querySelectorAll('main button, main a.btn')].filter(b => b.getBoundingClientRect().width > 0).map(b => (b.textContent || b.getAttribute('aria-label') || '').trim().slice(0, 28) + (b.disabled ? '(off)' : '')).slice(0, 14)))); };
 await page.goto('/'); await snap('root');
 await page.goto('/setup'); await snap('setup');
 await page.goto('/'); await settle(page); await page.mouse.move(200,300); await page.mouse.click(200,300); await settle(page); console.log('root after click ->', page.url()); await snap('root-after-click');

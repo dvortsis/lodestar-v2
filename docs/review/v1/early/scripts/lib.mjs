@@ -8,9 +8,15 @@ const require = createRequire(new URL('../../../../../web/', import.meta.url));
 export const { chromium } = require('playwright');
 export const AxeBuilder = require('@axe-core/playwright').default;
 
-export const BASE = process.env.BASE ?? 'http://127.0.0.1:8291';
+const need = (k) => {
+	if (!process.env[k]) throw new Error(`set ${k} (see the README); the scripts have no built-in server, folder or output`);
+	return process.env[k];
+};
+export const BASE = need('BASE');
 export const PASSWORD = process.env.PASSWORD ?? 'correct horse battery';
-export const OUT = process.env.OUT ?? new URL('./out', import.meta.url).pathname;
+export const OUT = need('OUT');
+/** The fixture folder (its fixture.json names the torrents). */
+export const FIXDIR = () => need('FIXDIR');
 mkdirSync(OUT, { recursive: true });
 
 export async function launch() {
@@ -96,16 +102,30 @@ export function watch(page) {
 	return log;
 }
 
+// API requests in flight per page, not counting the live event stream, which stays open.
+const inflight = new WeakMap();
+function track(page) {
+	if (inflight.has(page)) return inflight.get(page);
+	const set = new Set();
+	const api = (r) => /\/api\//.test(r.url()) && !/\/api\/v1\/events/.test(r.url());
+	page.on('request', (r) => api(r) && set.add(r));
+	page.on('requestfinished', (r) => set.delete(r));
+	page.on('requestfailed', (r) => set.delete(r));
+	inflight.set(page, set);
+	return set;
+}
+
 /**
- * Waits until the page is quiet: fonts loaded and no DOM mutation for `quietMs` (and network idle
- * with NETIDLE=1).
- * Every wait is a condition with a deadline (`deadline`, default 10 s); none assumes work is done.
- * Returns what it saw so a caller can log a page that never settled.
+ * Waits until the page is quiet: no API request in flight (the live event stream aside), fonts
+ * loaded, and no DOM change for `quietMs` (plus network idle with NETIDLE=1). Every wait is a
+ * condition with a deadline (`deadline`, default 10 s); none assumes work is done. A page that never
+ * settles is logged, and the result says which condition failed.
  */
 export async function settle(page, quietMs = 300, deadline = 10000) {
-	const seen = { network: true, quiet: true };
-	// The app keeps a live connection open, so network idle rarely comes; DOM quiet is the gate and
-	// network idle is only waited for with NETIDLE=1.
+	const set = track(page);
+	const seen = { network: true, api: true, quiet: true };
+	// The app keeps a live connection open, so network idle rarely comes; it is only waited for with
+	// NETIDLE=1.
 	if (process.env.NETIDLE === '1') {
 		try {
 			await page.waitForLoadState('networkidle', { timeout: deadline });
@@ -113,22 +133,33 @@ export async function settle(page, quietMs = 300, deadline = 10000) {
 			seen.network = false;
 		}
 	}
+	const end = Date.now() + deadline;
 	try {
-		await page.waitForFunction(
-			({ quietMs }) => {
-				const w = window;
-				if (!w.__lsQuiet) {
-					w.__lsQuiet = { last: performance.now() };
-					new MutationObserver(() => (w.__lsQuiet.last = performance.now())).observe(document, { subtree: true, childList: true, attributes: true, characterData: true });
-				}
-				return document.fonts.status === 'loaded' && performance.now() - w.__lsQuiet.last >= quietMs;
-			},
-			{ quietMs },
-			{ timeout: deadline, polling: 100 }
-		);
+		for (;;) {
+			await page.waitForFunction(
+				({ quietMs }) => {
+					const w = window;
+					if (!w.__lsQuiet) {
+						w.__lsQuiet = { last: performance.now() };
+						new MutationObserver(() => (w.__lsQuiet.last = performance.now())).observe(document, { subtree: true, childList: true, attributes: true, characterData: true });
+					}
+					return document.fonts.status === 'loaded' && performance.now() - w.__lsQuiet.last >= quietMs;
+				},
+				{ quietMs },
+				{ timeout: Math.max(1, end - Date.now()), polling: 100 }
+			);
+			if (set.size === 0) break;
+			if (Date.now() >= end) {
+				seen.api = false;
+				break;
+			}
+			await page.waitForEvent('requestfinished', { timeout: Math.max(1, end - Date.now()) }).catch(() => {});
+		}
 	} catch {
 		seen.quiet = false;
 	}
+	seen.ok = seen.network && seen.api && seen.quiet;
+	if (!seen.ok) console.log(`  NOT SETTLED ${page.url()} ${JSON.stringify(seen)}`);
 	return seen;
 }
 

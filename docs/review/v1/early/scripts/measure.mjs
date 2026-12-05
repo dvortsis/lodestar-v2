@@ -1,8 +1,9 @@
 // Copy of docs/review/2026-11-13-ui-ux/scripts/measure.mjs for M8-DR-a (docs/review/v1/early).
 // Changes: condition waits (lib.mjs settle) instead of fixed sleeps; torrent hashes read from fixture.json.
+if (!process.env.FIXDIR) throw new Error('set FIXDIR to the fixture folder (see the README)');
 import { launch, context, settle, wake, save } from './lib.mjs';
 import { readFileSync as __rf } from 'node:fs';
-const __man = JSON.parse(__rf((process.env.FIXDIR ?? '/tmp/lodestar-fixture') + '/fixture.json', 'utf8'));
+const __man = JSON.parse(__rf(process.env.FIXDIR + '/fixture.json', 'utf8'));
 const [H1, H2] = __man.torrents.filter((t) => t.name.includes('Lantern')).map((t) => t.hash);
 const PAGES = [['search', '/search?q=lantern'], ['detail', `/t/${H1}`], ['compare', `/compare?h=${H1},${H2}`], ['discover', '/discover'], ['alerts', '/alerts'], ['alert1', '/alerts/1'], ['insights', '/insights'], ['ins-fetch', '/insights/fetch'], ['settings', '/settings'], ['s-crawler', '/settings/crawler'], ['s-filters', '/settings/filters'], ['s-security', '/settings/security'], ['s-sources', '/settings/sources'], ['s-appearance', '/settings/appearance'], ['s-outputs', '/settings/outputs'], ['s-logging', '/settings/logging'], ['logs', '/logs']];
 const RAMP = new Set([0, 2, 4, 6, 8, 10, 12, 16, 20, 24, 28, 32, 36, 40, 48, 52, 56]);

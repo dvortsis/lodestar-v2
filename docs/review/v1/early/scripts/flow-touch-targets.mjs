@@ -1,8 +1,9 @@
 // Copy of docs/review/2026-11-13-ui-ux/scripts/flow-touch-targets.mjs for M8-DR-a (docs/review/v1/early).
 // Changes: condition waits (lib.mjs settle) instead of fixed sleeps; torrent hashes read from fixture.json.
+if (!process.env.FIXDIR) throw new Error('set FIXDIR to the fixture folder (see the README)');
 import { launch, context, settle, wake } from './lib.mjs';
 import { readFileSync as __rf } from 'node:fs';
-const __man = JSON.parse(__rf((process.env.FIXDIR ?? '/tmp/lodestar-fixture') + '/fixture.json', 'utf8'));
+const __man = JSON.parse(__rf(process.env.FIXDIR + '/fixture.json', 'utf8'));
 const [H1, H2] = __man.torrents.filter((t) => t.name.includes('Lantern')).map((t) => t.hash);
 const browser = await launch();
 const ctx = await context(browser, { width: 390, height: 800, coarse: true });

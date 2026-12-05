@@ -6,10 +6,11 @@
 // Cells: every width in Riverstone light and dark, then one `theme` cell per width in which each
 // route gets the next of the 23 other families, alternating light and dark, so a full run shows
 // every family on several screens. THEME_OFFSET shifts the rotation for a second run.
+if (!process.env.FIXDIR) throw new Error('set FIXDIR to the fixture folder (see the README)');
 import { readFileSync, existsSync } from 'node:fs';
 import { launch, context, watch, settle, wake, probe, axe, save, shot, OUT, FAMILIES } from './lib.mjs';
 
-const FIX = process.env.FIXDIR ?? '/tmp/lodestar-fixture';
+const FIX = process.env.FIXDIR;
 const man = JSON.parse(readFileSync(`${FIX}/fixture.json`, 'utf8'));
 const lantern = man.torrents.filter((t) => t.name.includes('Lantern')).slice(0, 4);
 const pack = man.torrents.find((t) => t.name.startsWith('Field Recordings Archive'));
@@ -91,7 +92,7 @@ async function visit(ctx, cell, path) {
 			a = [{ id: 'axe-failed', help: String(e).slice(0, 200), n: 0, targets: [] }];
 		}
 		await shot(page, cell);
-		const settled = s1.quiet && s2.quiet;
+		const settled = s1.ok && s2.ok;
 		save(cell, { cell, path, settled, probe: p, axe: a, log: JSON.parse(JSON.stringify(log)) });
 		summary.push({ cell, theme: p.theme, settled, hOverflow: p.hOverflow, poke: p.poke.length, small: p.smallCount, tiny: p.tiny.length, clipped: p.clippedCount, axe: a.map((v) => `${v.id}:${v.impact}(${v.n})`).join(','), errs: log.console.length + log.pageErrors.length, http: log.http.join(' | ').slice(0, 200) });
 		console.log(JSON.stringify(summary.at(-1)));

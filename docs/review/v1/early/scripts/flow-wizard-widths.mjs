@@ -50,12 +50,20 @@ for (const [gi, ws] of groups.entries()) {
 	await page.locator('main input[type=checkbox]').first().check();
 	let before = await h2(page);
 	await page.getByRole('button', { name: 'Continue' }).click();
-	if (!(await nextStep(page, before))) console.log('  token step did not appear', ws);
+	if (!(await nextStep(page, before))) {
+		console.log('  token step did not appear', ws);
+		await ctx.close();
+		continue;
+	}
 	await each('2-token');
 	await page.getByLabel(/Setup token/).fill(TOKEN);
 	before = await h2(page);
 	await page.getByRole('button', { name: 'Continue' }).click();
-	if (!(await nextStep(page, before))) console.log('  password step did not appear', ws);
+	if (!(await nextStep(page, before))) {
+		console.log('  password step did not appear', ws);
+		await ctx.close();
+		continue;
+	}
 	await each('3-password');
 	if (gi === groups.length - 1) {
 		const pw = page.locator('main input[type=password]');
@@ -71,7 +79,14 @@ for (const w of WIDTHS) {
 	const ctx = await context(browser, { width: w, height: w < 700 ? 800 : 900, mode: MODE, coarse: w < 700 });
 	const page = await ctx.newPage();
 	await page.goto('/welcome');
+	const hasTitle = () => until(page, () => !![...document.querySelectorAll('main h2')].find((h) => h.getBoundingClientRect().width > 0 && h.textContent.trim()));
+	if (!(await hasTitle())) {
+		console.log('  no wizard step heading at', w);
+		await ctx.close();
+		continue;
+	}
 	for (let k = 0; k < 14; k++) {
+		await settle(page);
 		const title = await h2(page);
 		await snap(page, w, `4-${String(k).padStart(2, '0')}-${title.replace(/\W+/g, '_').slice(0, 24)}`);
 		const skip = page.getByRole('button', { name: 'Skip this step' });

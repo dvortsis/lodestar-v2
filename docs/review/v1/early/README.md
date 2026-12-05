@@ -10,12 +10,12 @@ The first half of the 1.0 design review: the screens the runner named as final o
 
 ## What was reviewed
 
-- **Commit:** `main` at `a5d73ef0`. The web UI was built from it and embedded in a release build of the server.
+- **Commit:** `main` at `a5d73ef066ab1d5d57a50584f60bf0cc9fee2073`. The web UI was built from it and embedded in a release build of the server.
 - **Data:** the server's own fixture data (`lodestar serve --fixture`), not the OpenAPI mock. Three servers ran:
   - the standard fixture, signed in;
   - an unclaimed fixture, for Setup and the wizard;
   - the `updates-on` fixture variant, for Updates with a release available.
-- **Widths:** 320, 390, 768, 1024, 1366, 1440, 1920 and 2560 px. Below 700 px the browser reports touch (`pointer: coarse`).
+- **Widths:** 320, 390, 768, 1024, 1366, 1440, 1920 and 2560 px. Below 700 px the scripts emulate a touch screen (`hasTouch`, `pointer: coarse`), as a phone would report.
 - **Themes:** at every width, Riverstone light, Riverstone dark and a theme cell. In the theme cell each route gets the next of the other 23 families, alternating light and dark, so every family appears on several screens and at several widths.
 - **Screens (49 routes × 24 cells = 1,176 captures):**
   - Login, Welcome, and Setup with every wizard step (another 96 captures: 12 steps × 8 widths);
@@ -27,7 +27,7 @@ The first half of the 1.0 design review: the screens the runner named as final o
   - Logs;
   - Help and a help page;
   - Settings: the overview and all 23 sections the app lists, apart from Workers;
-  - Updates and Companions on the `updates-on` server (another 96 captures).
+  - Updates and Companions on the `updates-on` server (another 48 captures: 2 screens × 24 cells).
 - **Checks on every capture:** a full-page screenshot, axe (WCAG 2.2 AA plus best practice), horizontal overflow, elements that stick out of the viewport, clipped text, targets under 24 px, text under 12 px, console errors and failed requests, and which theme was applied.
 - **Other checks:**
   - `measure.mjs` at 1366 and 390 px: spacing against the ramp, radii, control heights, type, icons and motion;
@@ -63,9 +63,9 @@ BASE=$BASE2 TOKEN=<setup token from the second server's log> node flow-wizard-wi
 BASE=$BASE1 FIXDIR=$FIX1 node measure.mjs   # likewise check-zoom-and-text-spacing.mjs, flow-touch-targets.mjs
 ```
 
-The server refuses a data folder its user can't enter, so a folder inside a private home or scratch folder won't work. The scripts' built-in `BASE` and `FIXDIR` defaults are the 2026-11-13 review's; set both every time.
+The server refuses a data folder its user can't enter, so a folder inside a private home or scratch folder won't work. The scripts have no built-in server address, fixture folder or output folder: `BASE`, `FIXDIR` (where a script reads `fixture.json`) and `OUT` must be set, and a script stops if one is missing.
 
-`sweep.mjs` takes the same variables as the original (`BASE`, `PASSWORD`, `FIXDIR`, `OUT`, `CELLS`, `ONLY`, `FORCE`), plus these:
+`sweep.mjs` takes the same variables as the original (`BASE`, `PASSWORD`, `FIXDIR`, `OUT`, `CELLS`, `ONLY`, `FORCE`; the first, third and fourth now required), plus these:
 
 | Variable | Default | Meaning |
 |---|---|---|
@@ -76,7 +76,7 @@ The server refuses a data folder its user can't enter, so a folder inside a priv
 
 Changes from the 2026-11-13 scripts:
 
-- **Waits:** every wait is a condition with a deadline of at least 10 s: fonts loaded and no DOM change for 300 ms (`lib.mjs` `settle`), or `until()` for a named condition. There are no fixed sleeps.
+- **Waits:** every wait is a condition with a deadline of at least 10 s: no API request in flight (the live event stream aside), fonts loaded and no DOM change for 300 ms (`lib.mjs` `settle`), or `until()` for a named condition. A page that doesn't settle is logged with the condition that failed, and `sweep.mjs` records it per capture. There are no fixed sleeps.
 - **Themes:** `context()` takes a theme id. It writes the cache the pre-paint script reads (`{mode, light|dark: {id, vars}}`). Signed in, the server's preferences choose the family, so a theme cell also answers the browser's read of `/api/v1/settings/preferences` with that family, as if the user had picked it in Appearance. Nothing on the server changes.
 - **Routes:** the settings sections and help pages are read from the app, so the list follows `main`. Workers is left out.
 - **Fixture data:** torrent hashes are read from `fixture.json`.
