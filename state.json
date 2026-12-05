@@ -3855,7 +3855,8 @@
       "session": "session_01MMjhnBTQF4xpAZpUQrrqBi"
     },
     "X-torrent-cache-reserve": {
-      "status": "launching"
+      "status": "running",
+      "session": "session_01MMjhnAvjX4NgKXoaHvDzyu"
     }
   },
   "heartbeat_trigger": "trig_01U8KNWyDovQ9omwvZi8cuLW",
@@ -11415,7 +11416,7 @@
         "slice": "X-sec-cr-sources-r3",
         "role": "build",
         "agent": "claude",
-        "doing": "#1308 draft, building",
+        "doing": "#1308 FIX round",
         "since": "2026-12-05T06:31Z",
         "session": "session_01MMjhnCvVgprJF1scFW2JGT"
       },
@@ -11424,7 +11425,7 @@
         "slice": "X-logscrub-fix-5",
         "role": "build",
         "agent": "claude",
-        "doing": "#1311 open; waiting for ready, then review and security review",
+        "doing": "#1311 FIX round",
         "session": "session_01MMjhnAbPveBQR5UQjpr5m5",
         "since": "2026-12-05T06:56Z"
       },
@@ -11441,8 +11442,8 @@
         "slot": 4,
         "slice": "X-torrent-cache-reserve",
         "role": "slice",
-        "agent": "pending",
-        "doing": "launching",
+        "agent": "session_01MMjhnAvjX4NgKXoaHvDzyu",
+        "doing": "step 0",
         "since": "2026-12-05T10:39Z",
         "session": "session_01MMjhnCoxXpUzgMYt83PFGb"
       },
@@ -11460,7 +11461,7 @@
         "slice": "X-sec-cr-windows",
         "role": "build",
         "agent": "claude",
-        "doing": "#1307 in runner review",
+        "doing": "#1307 FIX round",
         "since": "2026-12-05T09:45Z",
         "session": "session_01MMjhnA2w4ZrSCeCropX8fJ"
       }
