@@ -15,8 +15,7 @@
 //!   entry could have been planted before the folder was private;
 //! - everything directly inside it, and the files below that hold a
 //!   secret (the logs and [`NAMED`]), lets in only those accounts, `OWNER RIGHTS` and
-//!   `CREATOR OWNER`, with no deny entry ([`entry_dacl`]): a file keeps its
-//!   own ACL when it's moved in, and anyone may traverse to it.
+//!   `CREATOR OWNER`, with no deny entry ([`entry_dacl`]).
 //!
 //! These are the installer's rules too (`packaging/windows/
 //! secure-datadir.ps1`, `docs/decisions/2026-10-22-P-release.md`); the two
@@ -646,11 +645,12 @@ if (Test-Path -LiteralPath $g -PathType Container) {
 }
 foreach ($r in $named) {
   $q = Join-Path $p $r
-  if (Test-Path -LiteralPath $q) {
+  # A file gone since it was listed (a log rotated, say) is skipped.
+  try {
     $c = Get-Item -LiteralPath $q -Force
     $s = if (\"$($c.Attributes)\" -match 'ReparsePoint') { '' } else { (Get-Acl -LiteralPath $q).Sddl }
-    \"N`t$($c.Attributes)`t$s`t$r\"
-  }
+  } catch { if (Test-Path -LiteralPath $q) { throw }; continue }
+  \"N`t$($c.Attributes)`t$s`t$r\"
 }
 foreach ($l in Get-ChildItem -LiteralPath $p -Force -Recurse -Attributes ReparsePoint) {
   \"L`t$($l.Attributes)`t`t$($l.FullName)\"

@@ -181,16 +181,15 @@ fn create_private_dir(dir: &Path) -> std::io::Result<Held> {
         if std::fs::symlink_metadata(dir).is_ok() {
             return Err(std::io::ErrorKind::AlreadyExists.into());
         }
-        crate::windows::acl::create_owner_only(dir)?;
-        match hold_private(dir) {
-            Ok(held) => Ok(Some(held)),
-            Err(e) => {
+        let made = crate::windows::acl::create_owner_only(dir).and_then(|()| {
+            hold_private(dir).inspect_err(|_| {
                 // Only an empty folder goes; anything in it stays to be
                 // looked at.
                 let _ = std::fs::remove_dir(dir);
-                Err(e)
-            }
-        }
+            })
+        });
+        made.map(Some)
+            .map_err(|e| std::io::Error::new(e.kind(), format!("{e}. {NTFS_STEP}")))
     }
     #[cfg(not(any(unix, windows)))]
     {
@@ -198,6 +197,12 @@ fn create_private_dir(dir: &Path) -> std::io::Result<Held> {
         Ok(None)
     }
 }
+
+/// What to do when a private backup folder can't be made on Windows.
+#[cfg(windows)]
+const NTFS_STEP: &str = "Choose a folder on an NTFS drive with --to (not a FAT32 or exFAT \
+     drive, or a share without NTFS permissions). If it is one, PowerShell may be restricted \
+     on this PC: run the backup in PowerShell opened with Run as administrator";
 
 /// Opens `dir` without sharing delete, then checks that it's a real folder
 /// that reads back as private for this account and is empty.
