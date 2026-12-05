@@ -11428,16 +11428,16 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-05T21:38Z",
+    "updated": "2026-12-05T22:46Z",
     "items": [
       {
         "slot": 1,
-        "slice": "X-crfix-search-index-b",
+        "slice": "X-dra-blockers",
         "role": "build",
         "agent": "claude",
-        "doing": "search-index fixes: CI on fix",
-        "since": "2026-12-05T16:56:33Z",
-        "session": "session_01MMjhnCMfzNFhATYhQosGoi"
+        "doing": "design review blockers: step 0",
+        "since": "2026-12-05T22:46Z",
+        "session": "session_01MMjhnBHonmmGrYaT3RHmbx"
       },
       {
         "slot": 2,
@@ -11480,7 +11480,7 @@
         "slice": "X-sec-S5-05-07",
         "role": "build",
         "agent": "claude",
-        "doing": "CI fixes: in review",
+        "doing": "CI fixes: CI on fix round",
         "since": "2026-12-05T21:08Z",
         "session": "session_01MMjhn8ptVT3VBxtweNg9Vj"
       }
