@@ -301,7 +301,8 @@ pub fn parse_inspection(text: &str) -> Result<Inspection, String> {
         };
         match kind {
             "F" if folder.is_none() => folder = Some(item),
-            "E" | "N" => entries.push(item),
+            "E" => entries.push(item),
+            "N" if named(&item.name) => entries.push(item),
             "L" => links.push(item.name),
             _ => return Err(format!("unexpected inspection line {line:?}")),
         }
@@ -611,6 +612,16 @@ pub const NAMED: [&str; 1] = [r"cluster\credentials"];
 
 /// The logs folder, relative to the data folder.
 pub const LOGS: &str = "logs";
+
+/// Whether `name` is one the inspection may list as below the top level:
+/// a [`NAMED`] file or one directly in [`LOGS`].
+fn named(name: &str) -> bool {
+    NAMED.contains(&name)
+        || name
+            .strip_prefix(LOGS)
+            .and_then(|r| r.strip_prefix('\\'))
+            .is_some_and(|f| !f.is_empty() && !f.contains('\\'))
+}
 
 /// Lists the folder, what's directly in it, the files directly in [`LOGS`]
 /// and the [`NAMED`] files for
@@ -1149,6 +1160,15 @@ mod tests {
         assert_eq!(s.entries.len(), 1);
         let err = verdict(&s, Some(OWN)).unwrap_err();
         assert!(err.contains(NAMED[0]) && err.contains("BU"), "{err}");
+        // Only those names, and files directly in the logs folder.
+        for name in [r"logs\lodestar.jsonl", r"logs\lodestar-1.jsonl.gz"] {
+            let line = format!("F\tDirectory\t{PRIVATE}\tLodestar\nN\tArchive\tO:BAD:AI\t{name}\n");
+            assert_eq!(parse_inspection(&line).unwrap().entries.len(), 1, "{name}");
+        }
+        for name in ["other", r"logs\", r"logs\a\b", r"cluster\other", "logsx"] {
+            let line = format!("F\tDirectory\t{PRIVATE}\tLodestar\nN\tArchive\tO:BAD:AI\t{name}\n");
+            assert!(parse_inspection(&line).is_err(), "{name}");
+        }
     }
 
     #[test]
