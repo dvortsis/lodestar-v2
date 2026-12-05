@@ -11428,7 +11428,7 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-05T15:45Z",
+    "updated": "2026-12-05T16:27:24Z",
     "items": [
       {
         "slot": 1,
@@ -11463,7 +11463,7 @@
         "slice": "D-vpn-guide",
         "role": "build",
         "agent": "claude",
-        "doing": "#1322 in review",
+        "doing": "#1322 CI",
         "since": "2026-12-05T15:20Z",
         "session": "session_01MMjhnCoxXpUzgMYt83PFGb",
         "msg_session": "session_01MMjhnAvjX4NgKXoaHvDzyu"
@@ -11473,7 +11473,7 @@
         "slice": "RX-2",
         "role": "build",
         "agent": "claude",
-        "doing": "#1321 in review",
+        "doing": "#1321 CI",
         "since": "2026-12-05T14:20Z",
         "session": "session_01MMjhnB4pgtQfq5LQe99uYg",
         "msg_session": "session_01MMjhnAW6SY3zV8XsH6g8Ls"
@@ -11483,7 +11483,7 @@
         "slice": "X-sec-S7-01-04",
         "role": "build",
         "agent": "claude",
-        "doing": "#1320 FIX round",
+        "doing": "#1320 small push",
         "since": "2026-12-05T12:16Z",
         "session": "session_01MMjhnA2w4ZrSCeCropX8fJ",
         "msg_session": "session_01MMjhn9c65qEX53n9o7xd6F"
