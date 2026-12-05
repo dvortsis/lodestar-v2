@@ -18,13 +18,13 @@ The method is [`README.md`](README.md). Blocking and important findings are held
 - **Attackers:**
   - a client on the LAN without a login (the webhook receiver, `/metrics`, feeds);
   - a logged-in client, API-key holder or feed-token holder reaching admin-only logs, settings or export;
-  - a hostile or compromised download client, notification endpoint, SMTP server, webhook sender or update server: oversized, slow, redirecting or malformed replies, TLS downgrade;
-  - a network attacker on the path to any of them, or a hostile DNS resolver;
+  - a hostile or compromised download client, notification endpoint, SMTP server, webhook sender or update server: oversized, slow, redirecting or malformed replies;
+  - a network attacker on the path to any of them;
   - third-party crate messages that carry URLs or secrets into the log;
   - anyone the user shares a log archive, diagnostics text, settings export or metrics scrape with;
   - a hostile worker or companion, as a log source.
 - **Entry points:**
-  - **Download clients:** `crates/integrations/src/clients/*` (qBittorrent, Transmission, Deluge, rTorrent and its XML-RPC parser, aria2, SABnzbd, NZBGet, usenet, magnet), with `secret.rs`, `tls.rs`, `net.rs` and `net/*`; `POST /send`, `POST /settings/test` and the `download_clients` source plugin.
+  - **Download clients:** `crates/integrations/src/clients/*` (qBittorrent, Transmission, Deluge, rTorrent, aria2, SABnzbd, NZBGet, usenet, magnet), with `secret.rs`, `tls.rs`, `net.rs` and `net/*`; `POST /send`, `POST /settings/test` and the `download_clients` source plugin.
   - **Notifications and outputs:** `crates/integrations/src/notify/*` (email, Discord, ntfy, webhook, RSS, text), `torznab.rs`; `/digest/preview`, the alert routes, `GET /feeds/{id}` and export.
   - **Inbound webhooks:** `POST /webhooks/{integration}` and the token routes.
   - **Settings:** `crates/api/src/settings*`, `crates/lodestar/src/settings/*`: how secrets are sealed, redacted, kept across edits, exported and imported.
@@ -44,7 +44,7 @@ The method is [`README.md`](README.md). Blocking and important findings are held
 - **Hand reads.** Four fresh Opus reviewers each read one part of the surface. Each was given the code and the spec sections, not anyone's view of the code:
   1. download clients, credential sealing, TLS and the outbound connector, and the settings routes;
   2. notifications, digests, alerts and feeds, inbound webhooks and export;
-  3. log redaction end to end, workers and companions as log sources, and the setup token;
+  3. log redaction end to end, log sources outside the process, and the setup token;
   4. metrics and privacy, including the web UI.
 
   This session then checked every held finding against the code itself.
@@ -55,22 +55,24 @@ The method is [`README.md`](README.md). Blocking and important findings are held
   - TLS verification, redirect policy and credential headers across redirects;
   - SSRF through user-entered URLs;
   - failing closed.
-- **Privacy, as the spec asks:**
-  - **Telemetry:** every outbound request was mapped to its purpose and the setting that gates it. Updates are off by default. Blocklist subscriptions have an empty default. Every enrichment and source plugin is off by default, except the DHT. The update check sends a bare GET with a fixed `User-Agent` and no identifier.
-  - **Logs:** the identifying data kinds are off by default (Private preset), time-limited when turned on, and purged from the ring when they turn off.
-  - **Metrics:** every label value is a compile-time string or a numeric id. None carries a query, torrent detail, URL, address or secret, and none comes from untrusted input.
-  - **Requests:** the request log records the route template only.
-  - **Web UI:**
-    - no request goes to a third-party host;
-    - the CSP is `connect-src 'self'`;
-    - `Referrer-Policy: no-referrer`, and outbound links carry `rel="noopener noreferrer"`;
-    - browser storage holds preferences, at most 8 recent queries (§10.4, cleared on sign-out) and drafts without secret fields.
-- **The setup token:**
-  - By design, it appears in the console and in the log file with kind `setup_token`.
-  - It is redacted in the ring, the live stream, history and `redact=true` downloads.
-  - It never appears in the request log, API errors or metrics.
-  - An unredacted download needs an admin session, which exists only after setup has spent the token.
-- **Workers and companions as log sources:** what each sends into the coordinator's logs and views, whether it is scrubbed, and whether it can pass for the coordinator's own lines. Findings, if any, are in §4.
+- **Entry points read against those checks:** each one below was read by hand against the checks above and the privacy rules in the spec. Findings, if any, are in §4.
+  - download clients and the outbound connector;
+  - credential sealing and the settings routes, export and import included;
+  - notifications, digests, alerts and feeds;
+  - the *arr webhook receiver and its authentication;
+  - export;
+  - the log pipeline, its outputs and the `/logs*` routes;
+  - the log lint;
+  - workers and companions as log sources;
+  - the panic hook;
+  - every path that could carry the first-run setup token;
+  - `/metrics` and every series and label;
+  - every outbound request in first-party code, and the setting that gates it;
+  - the update check;
+  - diagnostics (`/system` and the About screen's copyable text);
+  - support bundles: Lodestar has none in this version (the About screen says "Download diagnostics isn't available in this version"); the log archive is covered with the log routes;
+  - query logging and search history;
+  - the web UI: third-party requests, browser storage and Referrer-Policy.
 - **Known and not re-reported:** the log-redaction finding fixed by #1311 (LOGSCRUB-08).
 - **`/security-review`:** it ran as the supplementary pass on a local scratch branch, which was never pushed. That branch's diff added the surface's main paths (158 files, about 68k lines) to an empty base.
   - The skill's preamble needs `origin/HEAD`, which the shallow clone doesn't have, so the pass applied the skill's method by hand to that diff.
@@ -80,7 +82,7 @@ The method is [`README.md`](README.md). Blocking and important findings are held
   - `cargo test -p lodestar-integrations -p lodestar-log`: 469 passed, 0 failed.
   - `cargo test -p lodestar-api --test alerts --test export --test export_bitmagnet --test logs --test settings_test --test settings_test_busy --test webhooks`: 73 passed, 0 failed, 1 ignored.
   - `cargo test -p lodestar --test log_canary`: 6 passed, 0 failed.
-- **Fuzzing:** the surface has no fuzz target. The XML-RPC parser refuses DTDs, allows only the predefined entities and nests at most 16 levels.
+- **Fuzzing:** the surface has no fuzz target.
 
 ## 4. Findings
 
@@ -99,8 +101,7 @@ The Surface column names the part of this review's surface a finding is in.
 | S7-09 | polish | backlog | logging | **About a second of lines after a data kind's deadline.** `Sink::record` (`logging/mod.rs`) renders the file and console copies with the applied masks. The deadline follower re-applies at whole seconds plus 50 ms (`settings/log.rs`). A line written in that window keeps the expired kind in the file, and in the console when it is set to "same as the file". The live log and history apply the mask at read time, so they hide it. **Fix:** check the deadline against the clock in `record`, or round the follower's wake-up down. |
 | S7-10 | polish | backlog | logging | **A missing log index means "no details".** `logging/files.rs` treats a missing `index.json` as readable with no flags, and the writer saves the flags best effort (`file.rs`). If the index is lost, `GET /logs/files/{name}` and `archive.zip` default to unredacted, and "delete files with details" skips those files. An unreadable index already fails closed. Only local access or a failing disk can cause it. **Fix:** treat a missing index as "may contain details" for files that predate it, or keep the flag in each file's header. |
 | S7-11 | polish | backlog | logging | **Third-party lines have no length cap in the console and file.** Only the ring, stream and history cut entries to 16 KiB (`entry.rs` `MAX_ENTRY`). Third-party crates are capped at warnings, and their lines are scrubbed of URLs and hash-like runs. **Fix:** apply the same cap to every output. |
-| S7-12 | polish | backlog | logging, CI | **The log lint scans only `crates/*/src`.** `bench/src` is linked into the release binary through the default `fixture` feature, but `log_lint.py` doesn't scan it. It has no `tracing` use today. About 170 `println!`/`eprintln!` calls in non-test code (pre-logging, CLI and supervisor console paths) aren't checked either; none prints torrent data or secrets. **Fix:** add `bench/src` to the lint's roots, and refuse console prints outside an allow-listed set of modules. |
+| S7-12 | polish | backlog | logging, CI | **The log lint scans only `crates/*/src`.** `bench/src` is linked into the release binary through the default `fixture` feature, but `log_lint.py` doesn't scan it. It has no `tracing` use today. About 170 `println!`/`eprintln!` calls in non-test code (pre-logging, CLI and supervisor console paths) aren't checked either; none prints torrent data or secrets. **Fix:** widen the lint's scope to cover `bench/src` and console prints in non-test code. |
 
 ## 5. Cross-surface notes
 - **S7-05** also belongs to M8-SEC-6 (the companion manager).
-- **For M8-SEC-3, not a finding:** the `download_clients` source plugin keeps at most 50,000 entries of up to 4 KiB per poll from a client, bounded by design.
