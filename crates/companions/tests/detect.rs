@@ -976,6 +976,54 @@ async fn entered_link_local_and_metadata_are_refused_before_connecting() {
 }
 
 #[tokio::test]
+async fn entered_requests_follow_the_local_only_rule() {
+    let live = Server::start(|_| reply(200, b"v5.0.3")).await;
+    let http = CompanionHttp::with_resolver(Arc::new(Table(vec![
+        ("far.example", "93.184.215.14".parse().unwrap()),
+        ("near.lan", "127.0.0.1".parse().unwrap()),
+        // A local address and a public one, as a dual-stack network gives.
+        ("both.lan", "127.0.0.1".parse().unwrap()),
+        ("both.lan", "2606:2800:220:1::1".parse().unwrap()),
+        // A local address and one the policy refuses outright.
+        ("odd.lan", "127.0.0.1".parse().unwrap()),
+        ("odd.lan", "169.254.169.254".parse().unwrap()),
+    ])))
+    .unwrap();
+    let send = |url: String| {
+        let target = Target::Entered(EnteredUrl::parse(&url).unwrap());
+        let http = &http;
+        async move {
+            let path = RequestPath::parse("/x").unwrap();
+            let carried = (
+                HeaderName::new("X-Api-Key").unwrap(),
+                HeaderValue::plain("v").unwrap(),
+            );
+            http.send(ProbeRequest::new(&target, path, Limits::PROBE).header(carried.0, carried.1))
+                .await
+                .map(|r| r.status())
+        }
+    };
+    let port = live.addr.port();
+    // No local address: refused before any connection.
+    assert_eq!(
+        send("http://far.example:9696".into()).await,
+        Err(AdapterError::Blocked)
+    );
+    assert_eq!(
+        send("http://93.184.215.14:9696".into()).await,
+        Err(AdapterError::Blocked)
+    );
+    assert_eq!(
+        send(format!("http://odd.lan:{port}")).await,
+        Err(AdapterError::Blocked)
+    );
+    // A local address gets it, also beside a public one.
+    assert_eq!(send(format!("http://near.lan:{port}")).await, Ok(200));
+    assert_eq!(send(format!("http://both.lan:{port}")).await, Ok(200));
+    assert_eq!(live.paths().len(), 2);
+}
+
+#[tokio::test]
 async fn container_names_resolve_only_to_local_addresses() {
     let server = Server::start(|_| reply(200, b"v5.0.3")).await;
     let port = server.port();

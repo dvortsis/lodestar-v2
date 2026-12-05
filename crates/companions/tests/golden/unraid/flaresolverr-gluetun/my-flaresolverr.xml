@@ -15,5 +15,5 @@
   <ExtraParams>--network=container:gluetun</ExtraParams>
   <PostArgs/>
   <Config Name="TZ" Target="TZ" Default="Etc/UTC" Mode="rw" Description="Set by Lodestar." Type="Variable" Display="advanced" Required="true" Mask="false">Etc/UTC</Config>
-  <Config Name="LOG_LEVEL" Target="LOG_LEVEL" Default="info" Mode="rw" Description="Set by Lodestar." Type="Variable" Display="advanced" Required="true" Mask="false">info</Config>
+  <Config Name="LOG_LEVEL" Target="LOG_LEVEL" Default="warning" Mode="rw" Description="Set by Lodestar." Type="Variable" Display="advanced" Required="true" Mask="false">warning</Config>
 </Container>
