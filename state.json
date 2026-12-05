@@ -3859,8 +3859,8 @@
       "session": "session_01MMjhnAvjX4NgKXoaHvDzyu"
     },
     "M8-SEC-7": {
-      "status": "running",
-      "session": "session_01MMjhn9c65qEX53n9o7xd6F"
+      "status": "merged",
+      "pr": 1313
     },
     "X-sec-cr-sources-r3": {
       "status": "merged"
@@ -11428,7 +11428,7 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-05T12:05Z",
+    "updated": "2026-12-05T12:16Z",
     "items": [
       {
         "slot": 1,
@@ -11477,11 +11477,11 @@
       },
       {
         "slot": 6,
-        "slice": "M8-SEC-7",
-        "role": "review",
+        "slice": "X-sec-S7-01-04",
+        "role": "slice",
         "agent": "session_01MMjhn9c65qEX53n9o7xd6F",
-        "doing": "#1313 waiting on CI, then X-sec-S7-01-04",
-        "since": "2026-12-05T11:15Z",
+        "doing": "step 0",
+        "since": "2026-12-05T12:16Z",
         "session": "session_01MMjhnA2w4ZrSCeCropX8fJ"
       }
     ],
