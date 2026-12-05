@@ -1195,3 +1195,108 @@ fn a_rebuild_that_runs_short_of_space_stops_and_gives_it_back() {
 
 /// What a build that stopped for space records beside the index.
 const NEED: &str = "rebuild-space-needed";
+
+/// STORE-03 in a build in progress: the store fell behind a `.building`
+/// index while an older one served. The start that resumes the build
+/// repairs the store against it too, and the build swaps in without the
+/// lost torrents.
+#[test]
+fn a_store_behind_a_build_in_progress_is_repaired_before_it_resumes() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("index");
+    let mut writer = store(dir.path(), 15);
+    build_complete(&root, OLD, &mut writer);
+    add(&mut writer, movies(15..20));
+    let mut build = Rebuild::open(&root, NEW, HEAP).unwrap();
+    while !build.reached(20, writer.reindex_head().unwrap()) {
+        build.step(&mut writer, 50).unwrap();
+    }
+    build.commit().unwrap();
+    drop(build);
+    // The store loses ids 16 to 20 after the build took them.
+    writer
+        .connection()
+        .execute_batch(
+            "DELETE FROM torrents WHERE id > 15;
+             UPDATE id_seq SET next = 16;
+             UPDATE sqlite_sequence SET seq = 15 WHERE name = 'torrents';",
+        )
+        .unwrap();
+    let db = dir.path().join("s.db");
+    let serving = Serving::open_or_rebuild(&root, &db, config(NEW)).unwrap();
+    assert_eq!(writer.issued().unwrap().id, 20);
+    finished(&serving);
+    assert_eq!(total(&serving.index(), "common movie"), 15);
+    serving.shutdown().unwrap();
+}
+
+/// STORE-03 with `reindex_log` rolled back: a restored backup (or a power
+/// loss) takes the store back past changes the index already applied, at
+/// ids below every watermark. The start's repair walks every torrent
+/// again from the store, through the same reads as indexing, so each
+/// document ends as the store has it now.
+#[test]
+fn a_rolled_back_reindex_log_has_every_torrent_read_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("index");
+    let db = dir.path().join("s.db");
+    let mut writer = store(dir.path(), 10);
+    // Torrent 3 waits to be judged by the filter: not served, not indexed.
+    writer
+        .connection()
+        .execute(
+            "UPDATE torrents SET flags = flags | ?1 WHERE id = 3",
+            [lodestar_store::flags::LIST_PENDING],
+        )
+        .unwrap();
+    build_complete(&root, NEW, &mut writer);
+    assert_eq!(
+        total(
+            &SearchIndex::open(&root.join(NEW.dir_name())).unwrap(),
+            "common movie"
+        ),
+        9
+    );
+    // The backup, taken now.
+    writer
+        .connection()
+        .execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")
+        .unwrap();
+    let backup = dir.path().join("backup.db");
+    std::fs::copy(&db, &backup).unwrap();
+    // Then torrent 7 is deleted, 3 is served and 4 renamed, and the index
+    // applies all three.
+    writer
+        .connection()
+        .execute_batch(&format!(
+            "DELETE FROM torrents WHERE id = 7;
+             UPDATE torrents SET flags = flags & ~{} WHERE id = 3;
+             UPDATE torrents SET name = 'Renamed.Torrent.2011' WHERE id = 4;
+             INSERT INTO reindex_log (torrent_id) VALUES (7), (3), (4);",
+            lodestar_store::flags::LIST_PENDING
+        ))
+        .unwrap();
+    build_complete(&root, NEW, &mut writer);
+    // The backup comes back.
+    drop(writer);
+    for f in ["s.db-wal", "s.db-shm"] {
+        let _ = std::fs::remove_file(dir.path().join(f));
+    }
+    std::fs::copy(&backup, &db).unwrap();
+    let writer = Store::open(&db, StoreConfig::default()).unwrap();
+    assert_eq!(writer.issued().unwrap().reindex_seq, 0);
+
+    let serving = Serving::open_or_rebuild(&root, &db, config(NEW)).unwrap();
+    assert_eq!(writer.issued().unwrap().reindex_seq, 3);
+    // 7 is back, 3 isn't served again, and 4 has its name again (torrent
+    // `n` is `Common.Movie.{n - 1}`).
+    wait("every document is as the store has it", || {
+        let index = serving.index();
+        total(&index, "renamed torrent") == 0
+            && total(&index, "common movie 3") == 1
+            && total(&index, "common movie 6") == 1
+            && total(&index, "common movie 2") == 0
+    });
+    assert_eq!(total(&serving.index(), "common movie"), 9);
+    serving.shutdown().unwrap();
+}

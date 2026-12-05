@@ -88,6 +88,19 @@ lodestar_log::catalogue! {
         message: "Index rebuild: not enough free disk space; the current index keeps serving",
         fields: { need_bytes: Label, free_bytes: Label },
     }
+    /// The search index was ahead of the store at start (STORE-03): a
+    /// power loss or a restored backup rolled back the store's newest
+    /// commits after the index took them. The store's id and
+    /// `reindex_log` sequences were raised past the index, so no id is
+    /// issued twice, and the documents of torrents the store lost were
+    /// deleted. Logged once per repair.
+    STORE_BEHIND_INDEX {
+        id: "search.store_behind_index",
+        component: Search,
+        level: Warn,
+        message: "Search index was ahead of the database; repaired",
+        fields: { index_id: Size, store_id: Size, index_seq: Size, store_seq: Size },
+    }
     /// The rebuilt index was swapped in.
     SWAPPED {
         id: "search.swapped",

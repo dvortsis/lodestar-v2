@@ -1304,3 +1304,26 @@ fn an_unreadable_torrent_is_never_indexed_without_its_type_tag() {
         "nothing untagged slips past the adult filter"
     );
 }
+
+/// SEARCH-04: a name stored decomposed (as macOS file names often are) is
+/// found by the composed query an input method types, and the other way
+/// round.
+#[test]
+fn a_decomposed_name_is_found_by_its_composed_query() {
+    use unicode_normalization::UnicodeNormalization;
+    let nfd: String = "機動戦士ガンダム.1979".nfd().collect();
+    let jamo: String = "한국어.드라마".nfd().collect();
+    let mut store = store_with(&[
+        torrent(&nfd, &["a.mkv"]),
+        torrent(&jamo, &["b.mkv"]),
+        torrent("ｶﾞﾝﾀﾞﾑ.SEED", &["c.mkv"]),
+    ]);
+    let index = SearchIndex::in_memory().unwrap();
+    let mut w = index.writer(15 << 20).unwrap();
+    while w.catch_up(&mut store, 100).unwrap() > 0 {}
+    w.commit().unwrap();
+    assert_eq!(names(&index, "ガンダム").len(), 2, "NFD and half-width");
+    assert_eq!(names(&index, "드라마"), vec![jamo.clone()]);
+    let typed_nfd: String = "드라마".nfd().collect();
+    assert_eq!(names(&index, &typed_nfd), vec![jamo]);
+}
