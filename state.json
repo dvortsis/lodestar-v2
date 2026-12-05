@@ -3859,7 +3859,8 @@
       "session": "session_01MMjhnAvjX4NgKXoaHvDzyu"
     },
     "M8-SEC-7": {
-      "status": "launching"
+      "status": "running",
+      "session": "session_01MMjhn9c65qEX53n9o7xd6F"
     }
   },
   "heartbeat_trigger": "trig_01U8KNWyDovQ9omwvZi8cuLW",
@@ -11455,7 +11456,7 @@
         "slice": "X-crfix-web",
         "role": "slice",
         "agent": "session_01MMjhnBTQF4xpAZpUQrrqBi",
-        "doing": "step 0",
+        "doing": "#1312 in runner review",
         "since": "2026-12-05T10:09Z",
         "session": "session_01MMjhnB4pgtQfq5LQe99uYg"
       },
@@ -11463,8 +11464,8 @@
         "slot": 6,
         "slice": "M8-SEC-7",
         "role": "review",
-        "agent": "pending",
-        "doing": "launching",
+        "agent": "session_01MMjhn9c65qEX53n9o7xd6F",
+        "doing": "step 0",
         "since": "2026-12-05T11:15Z",
         "session": "session_01MMjhnA2w4ZrSCeCropX8fJ"
       }
