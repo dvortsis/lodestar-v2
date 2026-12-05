@@ -1608,7 +1608,8 @@ export default [
 	// keeps a focused row active through a new resetKey (the list's side of #1115's table fix).
 	// X-import-verified-no (runner §2.26): 35.10 → 35.39 KB, measured 35,390 B (+290 B): the Imported badge and its help.
 	// X-row-rail (runner §2.26, 2026-11-28): 35.39 KB → 35,584 B, measured 35,547 B (+0.16 kB: the row chunk), rounded up to 64 B.
-	routeEntry('Alert route (own JS + CSS)', alertView, '35.63 KB'),
+	// X-crfix-web (runner §2.26, 2026-12-05): +116 B measured, the slow retry of a rejected /events stream (WEBCORE-03) in the shared events chunk.
+	routeEntry('Alert route (own JS + CSS)', alertView, '35.75 KB'),
 	routeEntry(
 		'Settings overview (own JS + CSS)',
 		own('/settings', { onDemand: [...settingsFirstView, ...settingsAbout] }),
@@ -1625,7 +1626,8 @@ export default [
 	// label, help, set note and keywords (en and zh) and the shared SettingField's set note.
 	// X-vpn-companions part 2 (runner §2.26): 33.23 → 33.57 KB, measured 33.56 KB (+330 B): the VPN interface's
 	// set note now says which companions follow it and states qBittorrent's limits (en and zh).
-	routeEntry('Settings section (own JS + CSS)', settingsSectionView, '33.57 KB'),
+	// X-crfix-web (runner §2.26, 2026-12-05): +135 B measured, the slow retry of a rejected /events stream (WEBCORE-03) in the shared events chunk.
+	routeEntry('Settings section (own JS + CSS)', settingsSectionView, '33.71 KB'),
 	// The engine's on-demand code on a Settings screen, still gated: 34.34 KB with S-settings-1's
 	// screen (limit = measured + 10%). The production screen now uses it: missing chunks fail.
 	entry('Settings controls (on demand)', settingsLazy, '38 KB'),
@@ -1708,7 +1710,8 @@ export default [
 	// upload part paints; measured 25,216 B, limit rounded up to the next 0.01 KB.
 	// X-vpn-bind-ui (runner §2.26): 25.22 → 25.33 KB, measured 25,327 B: the shared SettingField's
 	// set note (a field's `set_note` message while it holds a value).
-	entry('Settings upload watch part (on demand)', settingsUploadWatchLazy, '25.33 KB'),
+	// X-crfix-web (runner §2.26, 2026-12-05): +86 B measured, the slow retry of a rejected /events stream (WEBCORE-03) in the shared events chunk.
+	entry('Settings upload watch part (on demand)', settingsUploadWatchLazy, '25.42 KB'),
 	// Each hand-built screen's first view (the route without the form, plus its body), against the
 	// 45 KB route cap (§10.1).
 	// A new registry entry adds ≈ 65–85 B to every one of these and to "Settings section" (its
@@ -1774,6 +1777,9 @@ export default [
 	// X-crfix-companions part 3 (runner §2.26, call 3): Companions 33.5 → 33.6 KB, measured 33.59 KB
 	// (+90 B): the row's sentence for `managed_source_in_use`, which says to keep using your own
 	// Prowlarr (en and zh), rather than the general one, and `sink_refused` naming Sources too.
+	// X-crfix-web (runner §2.26, 2026-12-05): the slow retry of a rejected /events stream
+	// (WEBCORE-03) in the shared events chunk, measured: Notifications +122 B, Insights +123 B,
+	// Language +117 B, Logging +126 B, Integrations +118 B.
 	...settingsHandBuilt.map(({ name, files }) =>
 		entry(
 			`Settings ${name} (first view)`,
@@ -1789,15 +1795,15 @@ export default [
 							: name === 'SourcesScreen'
 								? '34.39 KB'
 								: name === 'NotificationsScreen'
-									? '46.11 KB'
+									? '46.24 KB'
 									: name === 'InsightsScreen'
-										? '45.9 KB'
+										? '46.03 KB'
 										: name === 'LanguageScreen'
-											? '45.67 KB'
+											? '45.79 KB'
 											: name === 'LoggingScreen'
-												? '45.29 KB'
+												? '45.42 KB'
 												: name === 'IntegrationsScreen'
-													? '45.28 KB'
+													? '45.4 KB'
 													: name === 'UploadScreen'
 														? '27.84 KB'
 														: '45 KB'
@@ -1955,7 +1961,8 @@ export default [
 	// round that moved the crawler follow into the banners chunk): the "still loading" message and the panel's loading branch.
 	// X-crfix-search-api-r2 (runner §2.26, 2026-12-05): 44,736 → 44,836 B, measured 44,810 B (+86 B): the
 	// localised "This search took too long" message (en, zh), so zh users don't get the server's English.
-	entry('Search results (lazy)', resultsFirst, '44836 B'),
+	// X-crfix-web (runner §2.26, 2026-12-05): +105 B measured, the slow retry of a rejected /events stream (WEBCORE-03) in the shared events chunk.
+	entry('Search results (lazy)', resultsFirst, '44950 B'),
 	// X-shell-home (runner r14): measured 2.704 KB (the chunk, with the modules only it reaches), rounded up to 0.01 KB. The home loads on the results path too (the page's Promise.all), so every entry that loads after the results counts it as already loaded.
 	// runner §2.26 (X-hidden-count): 2.71 → 2.72 KB, measured 2,717 B: "Search {count} searchable
 	// torrents" (en, zh).
@@ -2103,7 +2110,7 @@ export default [
 		// X-gs-followups: 47.87 → 47.44 KB, measured 47,433 B. Related no longer imports open.ts (the
 		// drawer hands it the open function), and the siblings loader Parsed and Related now share
 		// counts in Related's entry. Earlier, GS-4 (runner §2.26): 47.49 → 47.87 KB for that import.
-		'50624 B' // X-detail-attributes-ui (runner §2.26): 47.52 KB → 50,624 B, measured 50,577 B (+3.0 kB: the Release list with Compare's shared label tables and messages, so both views word a torrent alike; the list's own formatters and 16 service names are about 0.2 kB of it); rounded up to 64 B. Earlier: X-labels (runner §2.26): 38,605 → 38,811 B, Found by in Differences and the composition text. Earlier: runner §2.26, SRC-17: the claim differences load here (37,520 B → 38,608 B; measured 1.04 kB over, rounded up to 64 B). Earlier: runner FX-5 incl. review fixes §2.26: 37.31 → 37.52 (I1 tree height + P4 parsed rows, +~0.2 KB). Earlier: runner 2026-11-01 (§2.26, FX-1): +4 B chunk reshuffle. Owner ruling, 2026-10-30: see the Alerts entries. Runner, 2026-11-01, X-detail-headroom
+		'50720 B' // X-crfix-web (runner §2.26, 2026-12-05): +87 B measured, the slow retry of a rejected /events stream (WEBCORE-03) in the shared events chunk; was 50,624 B. Earlier: X-detail-attributes-ui (runner §2.26): 47.52 KB → 50,624 B, measured 50,577 B (+3.0 kB: the Release list with Compare's shared label tables and messages, so both views word a torrent alike; the list's own formatters and 16 service names are about 0.2 kB of it); rounded up to 64 B. Earlier: X-labels (runner §2.26): 38,605 → 38,811 B, Found by in Differences and the composition text. Earlier: runner §2.26, SRC-17: the claim differences load here (37,520 B → 38,608 B; measured 1.04 kB over, rounded up to 64 B). Earlier: runner FX-5 incl. review fixes §2.26: 37.31 → 37.52 (I1 tree height + P4 parsed rows, +~0.2 KB). Earlier: runner 2026-11-01 (§2.26, FX-1): +4 B chunk reshuffle. Owner ruling, 2026-10-30: see the Alerts entries. Runner, 2026-11-01, X-detail-headroom
 		// (§2.26): the event client and SSE (visibility-events.ts) moved here from the drawer and /t
 		// first views (-2.2 KB each). Alone they compress worse (+0.25 KB net here), and the magnet
 		// error toasts add ~0.17 KB. Was 34.5 KB.
@@ -2154,7 +2161,8 @@ export default [
 		// X-vpn-bind-ui (runner §2.26): 48.512 → 49.11 KB, measured 49,103 B: the VPN-down line and its
 		// six plain reasons (en and zh) and `vpn.ts`. Then 49.11 → 49.25 KB (flagged), measured 49,244 B:
 		// the VPN-down health sentence and stale banner (en and zh) and the hold-aware refetch.
-		'49.33 KB'
+		// X-crfix-web (runner §2.26, 2026-12-05): +131 B measured, the slow retry of a rejected /events stream (WEBCORE-03) in the shared events chunk.
+		'49.47 KB'
 	),
 	entry(
 		'Insights stage charts (uPlot, on demand)',
