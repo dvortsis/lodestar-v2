@@ -467,9 +467,12 @@ impl Emitter {
         sent
     }
 
-    /// The lane discoveries with claims go through, when the host gave one.
-    pub fn claims_lane(&self) -> Option<&ClaimsLane> {
-        self.claims.as_ref()
+    /// The claims lane's bound and the room left in it, in KiB, when the
+    /// host gave one.
+    pub fn claims_room(&self) -> Option<(u32, usize)> {
+        self.claims
+            .as_ref()
+            .map(|lane| (lane.max_kib, lane.budget.available_permits()))
     }
 
     /// The lane a discovery goes through: the claims lane for one with

@@ -429,13 +429,10 @@ async fn plugins_charge_claims_as_they_emit() {
     })
     .await;
     let emitter = plugin.emitter.lock().unwrap().clone().unwrap();
-    let lane = emitter.claims_lane().expect("a claims lane");
+    let (max_kib, room) = emitter.claims_room().expect("a claims lane");
+    assert_eq!(max_kib, lodestar_pipeline::unverified::CLAIMS_BUDGET_KIB);
     assert_eq!(
-        lane.max_kib,
-        lodestar_pipeline::unverified::CLAIMS_BUDGET_KIB
-    );
-    assert_eq!(
-        lane.budget.available_permits(),
+        room,
         lodestar_pipeline::unverified::CLAIMS_BUDGET_KIB as usize
     );
     pipeline.shutdown().await.unwrap();
