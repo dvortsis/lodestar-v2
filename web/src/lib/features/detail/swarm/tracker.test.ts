@@ -14,3 +14,14 @@ describe('trackerHost', () => {
 		expect(trackerHost('')).toBeNull();
 	});
 });
+
+describe('hostParts', () => {
+	it('splits after each dot and loses nothing', async () => {
+		const { hostParts } = await import('./tracker');
+		expect(hostParts('tracker.alpha.invalid')).toEqual(['tracker.', 'alpha.', 'invalid']);
+		expect(hostParts('localhost')).toEqual(['localhost']);
+		expect(hostParts('a.b').join('')).toBe('a.b');
+		const hostile = '<img src=x onerror=1>.&amp;."q\'.x';
+		expect(hostParts(hostile).join('')).toBe(hostile);
+	});
+});

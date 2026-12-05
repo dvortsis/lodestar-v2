@@ -95,6 +95,9 @@
 	// A phone row is two lines (time, level, component, then the message), about 44 px: the first
 	// paint then matches the measured height and the list doesn't move once rows are measured.
 	const ROW_TWO_LINES = 44;
+	// Below 640 px the component chips and the secondary buttons sit behind one Filters button, so the
+	// list keeps its height (design review DR-a-03). From 640 px they show as before.
+	let moreOpen = $state(false);
 	let root = $state<HTMLElement>();
 	let wrapper = $state<HTMLElement>();
 	let activeIndex = $state(0);
@@ -308,19 +311,16 @@
 				</label>
 				<Button
 					dense
-					variant={utc ? 'primary' : 'secondary'}
-					aria-pressed={utc}
-					onclick={() => (utc = !utc)}
+					class="logs-filters-btn"
+					variant={components.length ? 'primary' : 'secondary'}
+					aria-expanded={moreOpen}
+					aria-controls="logs-more"
+					aria-label={components.length
+						? m.logs_filters_active({ count: components.length })
+						: m.logs_filters()}
+					onclick={() => (moreOpen = !moreOpen)}
 				>
-					{utc ? m.logs_time_utc() : m.logs_time_local()}
-				</Button>
-				<Button
-					dense
-					variant={wrapped ? 'primary' : 'secondary'}
-					aria-pressed={wrapped}
-					onclick={() => (wrap = !wrapped)}
-				>
-					{m.logs_wrap()}
+					{m.logs_filters()}{components.length ? ` · ${components.length}` : ''}
 				</Button>
 				<Button
 					dense
@@ -330,18 +330,42 @@
 				>
 					{view.paused ? m.logs_resume() : m.logs_pause()}
 				</Button>
-				<Button
-					dense
-					disabled={!view.hasEarlier}
-					loading={view.loadingEarlier}
-					onclick={() => view.loadEarlier()}
-				>
-					{m.logs_load_earlier()}
-				</Button>
-				<Button dense disabled={!view.lines.length} onclick={copy}>{m.logs_copy()}</Button>
-				<Button dense disabled={!view.lines.length} onclick={download}>{m.logs_download()}</Button>
+				<div id="logs-more" class="logs-more flex flex-wrap gap-2" data-open={moreOpen}>
+					<Button
+						dense
+						variant={utc ? 'primary' : 'secondary'}
+						aria-pressed={utc}
+						onclick={() => (utc = !utc)}
+					>
+						{utc ? m.logs_time_utc() : m.logs_time_local()}
+					</Button>
+					<Button
+						dense
+						variant={wrapped ? 'primary' : 'secondary'}
+						aria-pressed={wrapped}
+						onclick={() => (wrap = !wrapped)}
+					>
+						{m.logs_wrap()}
+					</Button>
+					<Button
+						dense
+						disabled={!view.hasEarlier}
+						loading={view.loadingEarlier}
+						onclick={() => view.loadEarlier()}
+					>
+						{m.logs_load_earlier()}
+					</Button>
+					<Button dense disabled={!view.lines.length} onclick={copy}>{m.logs_copy()}</Button>
+					<Button dense disabled={!view.lines.length} onclick={download}>{m.logs_download()}</Button
+					>
+				</div>
 			</div>
-			<div class="flex flex-wrap gap-1" role="group" aria-label={m.logs_components()}>
+			<div
+				class="logs-more logs-chips flex flex-wrap gap-1"
+				data-open={moreOpen}
+				role="group"
+				aria-label={m.logs_components()}
+			>
 				{#each COMPONENTS as c (c)}
 					<Button
 						dense
@@ -382,7 +406,7 @@
 			{/if}
 
 			<div
-				class="relative min-h-0 flex-1 rounded-box border border-field-border"
+				class="logs-list relative min-h-0 flex-1 rounded-box border border-field-border"
 				bind:this={wrapper}
 				onscrollcapture={onScroll}
 			>
@@ -492,6 +516,29 @@
 	.logs {
 		height: calc(100dvh - 8rem);
 		min-height: calc(var(--row-height-comfortable) * 8);
+	}
+	/* The list never gets less than eight rows: the page scrolls instead (DR-a-03). */
+	.logs-list {
+		min-height: calc(var(--row-height-comfortable) * 8);
+	}
+	@media (width < 40rem) {
+		.logs {
+			height: auto;
+		}
+		.logs-more:not([data-open='true']) {
+			display: none;
+		}
+		.logs-more {
+			flex-basis: 100%;
+		}
+	}
+	@media (width >= 40rem) {
+		:global(.logs-filters-btn) {
+			display: none;
+		}
+		.logs-toolbar > .logs-more {
+			display: contents;
+		}
 	}
 	@media (min-width: 64rem) {
 		.logs-toolbar {

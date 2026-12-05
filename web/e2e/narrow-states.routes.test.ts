@@ -63,6 +63,8 @@ test.describe('Logs at 390 px', () => {
 		});
 		await go('/logs');
 		await expect(page.getByText('message 2')).toBeVisible();
+		// The chips and secondary buttons sit behind Filters on a phone (DR-a-03).
+		await page.getByRole('button', { name: 'Filters', exact: true }).click();
 		await expect(page.getByRole('button', { name: 'Wrap lines' })).toHaveAttribute(
 			'aria-pressed',
 			'true'
