@@ -12,16 +12,17 @@ Part 3 of X-crfix-companions: finding CMP-05 from the 2026-11-13 code review. Pa
   - It doesn't turn the source on: you do, and the writes apply at the next start (guide §8.6).
 - **The marker (fresh read I2, I3, I5).** The Prowlarr source is shared with your own settings, unlike qBittorrent's managed client, which is its own Integrations entry. So the address alone can't tell Lodestar's hand-over from your own Prowlarr, for example yours on loopback port 9696. Lodestar records the address it hands over in `companions.prowlarr.source` (`SOURCE_MARKER`, a raw settings row a settings import can't write). The source's address is the companion's only while it equals the marker.
   - The sink writes the marker first, then hands over. The marker counts only once its address is in the source, so a hand-over that fails part-way leaves nothing of yours treated as Lodestar's.
-- **Never your own Prowlarr (runner's ruling a, tightened after the fresh read).** While the source has an address that isn't the marker's:
+- **Never your own Prowlarr (runner's ruling a; the runner's refinement after the fresh read, 2026-12-05).** While the source has an address that isn't the marker's:
   - an install or update refuses `managed_source_in_use` before anything is downloaded;
   - the sink refuses right before it writes, so a restart, a regenerate, and an edit in Sources during a download are covered too (`sink_refused`, logged as `source_is_yours`).
-  - Before the fresh read, only a first install was refused, and an update, restart or regenerate replaced your key.
+  - Before the fresh read, only a first install was refused, and an update, restart or regenerate replaced your key. Refusing an update when you've set your own address since is an accepted tightening (runner).
   - An empty source, or the address Lodestar handed it, goes on. A source that isn't registered or can't be read refuses (`sink_refused`, fails closed).
   - **No way out but your own Prowlarr:** the plugin's settings need an address (`check_config`) and `Control` has no reset, so your own address can't be cleared. The refusal says to keep using your own Prowlarr. A config reset is a pipeline follow-up for the runner.
 - **A removal takes out only what Lodestar handed over** (runner's ruling b):
   - While the address equals the marker, the companion's key is removed. **Narrowed (runner: accepted):** the address stays, since it can't be cleared (as above). With no key the Account source turns off: it isn't run at the next start and has no credential to send. The marker stays with the address, so a new install takes it again with no refusal (runner).
   - If you set your own address since, nothing of yours is touched and the marker is cleared.
   - With no marker, nothing is Lodestar's.
+  - **The marker outlives a removal on purpose**, so a reinstall takes the address it left (runner). It isn't one of the companion's rows: the guided steps' forget (`guided::row_keys`) never meets it, since the guided steps don't hand Prowlarr over, and a release clears it as soon as the source's address is no longer the marked one.
   - A failed key removal or marker write refuses, so the removal stops and the next start releases again; a key left behind is logged by name (`companions.config_failed`, `key_not_removed`).
   - `release` and `can_hand_over` now take the companion's target (`Option` for the release: `None` for one with no health port, such as gluetun). Prowlarr's decision rests on the marker; the target is kept for the trait's other implementations.
   - **Accepted:** the release's read of the source and its key removal aren't one transaction. An edit in Sources in between could have its key removed; the window is a few milliseconds during a removal you started.
