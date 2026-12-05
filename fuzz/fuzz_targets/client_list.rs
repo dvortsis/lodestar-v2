@@ -39,7 +39,8 @@ fuzz_target!(|data: &[u8]| {
             assert!(!name.chars().any(char::is_control));
         }
         assert!(t.size.is_none_or(|s| s > 0));
-        let f = to_found(t, Some(export)).expect("a listed hash is a key");
+        let parses = lodestar_sources::parse::Parses::main(16 << 20);
+        let f = to_found(t, Some(export), &parses).expect("a listed hash is a key");
         assert!(f.private_source && f.peers.is_empty() && !f.interest);
         // The export's claims are used only when its info dict hashes to
         // the listed key.

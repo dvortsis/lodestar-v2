@@ -753,7 +753,11 @@ async fn the_egress_being_down_ends_a_lookup_without_asking_further() {
     let mut ctx = FakeCtx::new(&*plugin, SourceId::new(9).unwrap());
     let ctx_ = ctx.take();
     let r = plugin
-        .lookup(&ctx_.kit.http, &unverified(InfoHash([3; 20])))
+        .lookup(
+            &ctx_.kit.http,
+            &ctx_.kit.parses,
+            &unverified(InfoHash([3; 20])),
+        )
         .await;
     assert_eq!(r.unwrap_err(), Miss::EgressDown);
     assert_eq!(n(&plugin.stats().failed), 1);
@@ -1193,4 +1197,61 @@ async fn the_check_runs_after_the_poll_interval_not_before() {
     }
     drop(queue);
     running.stop_within().await.unwrap();
+}
+
+// ---- the parse pool ----
+
+/// A fetched file is read within the kit's parse pool: with no room for
+/// it, at all or in time, it's a failure to try again, and the room comes
+/// back either way.
+#[tokio::test]
+async fn a_fetched_file_is_read_within_the_kits_parse_pool() {
+    use lodestar_sources::parse::Parses;
+    use std::time::Duration;
+    let key = key_of(FIXTURE_KEY);
+    let templates = [
+        "https://first.example/torrent/{hash}.torrent",
+        "https://second.example/get?h={HASH}",
+    ];
+    let lookup_with = |parses: Parses| {
+        let replayer = fixture("hit");
+        let (plugin, _queue, _rx) = checked(Config::new(&templates).unwrap());
+        let mut ctx = FakeCtx::with_fetch(&plugin, SourceId::new(9).unwrap(), replayer);
+        let http = ctx.take().kit.http;
+        async move { plugin.lookup(&http, &parses, &unverified(key)).await }
+    };
+
+    let tiny = Parses::within(16 << 20, 64 << 10);
+    assert_eq!(lookup_with(tiny.clone()).await.unwrap_err(), Miss::Failed);
+    assert_eq!(tiny.pool().used(), 0);
+
+    let busy = Parses::main(16 << 20).with_wait(Duration::from_millis(20));
+    let whole = busy
+        .pool()
+        .take(busy.pool().capacity(), std::time::Instant::now())
+        .unwrap();
+    assert_eq!(lookup_with(busy.clone()).await.unwrap_err(), Miss::Failed);
+    drop(whole);
+
+    let room = Parses::main(16 << 20);
+    assert_eq!(lookup_with(room.clone()).await.unwrap().key(), key);
+    assert_eq!(room.pool().used(), 0);
+
+    // A file waiting for room waits off the runtime: on one thread, the
+    // test still runs while the lookup waits, and the lookup ends once
+    // room comes free.
+    let full = Parses::main(16 << 20);
+    let whole = full
+        .pool()
+        .take(full.pool().capacity(), std::time::Instant::now())
+        .unwrap();
+    let waiting = tokio::spawn(lookup_with(full.clone()));
+    wait_for("the lookup to wait for room", || full.pool().waiting() == 1).await;
+    drop(whole);
+    let got = tokio::time::timeout(Duration::from_secs(10), waiting)
+        .await
+        .expect("the lookup ends once room comes free")
+        .unwrap();
+    assert_eq!(got.unwrap().key(), key);
+    assert_eq!(full.pool().used(), 0);
 }

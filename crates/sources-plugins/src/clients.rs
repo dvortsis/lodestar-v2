@@ -48,9 +48,10 @@ use lodestar_integrations::clients::{
     WireRequest, WireResponse,
 };
 use lodestar_integrations::net::NetPolicy;
-use lodestar_metainfo::{InfoHash, TorrentFile};
+use lodestar_metainfo::{InfoHash, Limits, TorrentFile};
 use lodestar_sources::claims::{self, ClaimedFile, Claims, Confidence, Provenance};
 use lodestar_sources::http::{Method, host_key};
+use lodestar_sources::parse::Parses;
 use lodestar_sources::{
     Backoff, BoxFuture, Caps, Client, Consent, Distribution, Emitter, Endpoints, Found, HostRate,
     HttpError, Kind, Manifest, Network, PluginError, Policy, Priority, Request, Risk, SourceCtx,
@@ -282,6 +283,7 @@ impl Clients {
             fail("needs setup: no download client is set up in Settings → Integrations")
         })?;
         let every = kit.http.limiter().limits().poll_interval;
+        let parses = kit.parses.clone();
         let lister = match clients::lister(config, Arc::new(KitWire(kit.http))) {
             Ok(l) => l,
             Err(ClientError::Unsupported(_)) => return Err(fail(UNSUPPORTED)),
@@ -306,7 +308,7 @@ impl Clients {
             last = Some(Instant::now());
             let next = tokio::select! {
                 _ = shutdown.requested() => return Ok(()),
-                n = self.poll(&*lister, &emitter, &mut state) => n,
+                n = self.poll(&*lister, &emitter, &parses, &mut state) => n,
             };
             match next {
                 Next::Again => {}
@@ -316,7 +318,13 @@ impl Clients {
         }
     }
 
-    async fn poll(&self, lister: &dyn Lister, emitter: &Emitter, state: &mut PollState) -> Next {
+    async fn poll(
+        &self,
+        lister: &dyn Lister,
+        emitter: &Emitter,
+        parses: &Parses,
+        state: &mut PollState,
+    ) -> Next {
         let listing = match lister.list().await {
             Ok(l) => l,
             Err(e) => return on_error(&e),
@@ -390,7 +398,19 @@ impl Clients {
                     }
                 };
                 handled.insert(key);
-                let Some(found) = to_found(t, exported.as_deref()) else {
+                // An export is parsed off the runtime: its reserve may wait
+                // for room.
+                let found = match exported.clone() {
+                    None => to_found(t, None, parses),
+                    Some(bytes) => {
+                        let (t, parses) = (t.clone(), parses.clone());
+                        tokio::task::spawn_blocking(move || to_found(&t, Some(&bytes), &parses))
+                            .await
+                            .ok()
+                            .flatten()
+                    }
+                };
+                let Some(found) = found else {
                     continue;
                 };
                 if found.strategy == STRATEGY_EXPORT || exported.is_some() {
@@ -461,10 +481,16 @@ fn key_of(t: &Listed) -> Option<InfoHash> {
 /// the listed key. Otherwise the list's name and size are the claims
 /// (strategy [`STRATEGY_LIST`]). Sizes outside 1 B to 1 PiB are dropped;
 /// padding files are left out. `None` for a hash that isn't one.
-pub fn to_found(t: &Listed, exported: Option<&[u8]>) -> Option<Found> {
+///
+/// The export is parsed within `parses`, the node's parse pool, its room
+/// held until the claims are built; with no room in time, the list's own
+/// claims are used, as for an export that doesn't hash to the key.
+pub fn to_found(t: &Listed, exported: Option<&[u8]>, parses: &Parses) -> Option<Found> {
     let key = key_of(t)?;
     let size = |s: u64| Some(s).filter(|s| (1..=MAX_SIZE).contains(s));
+    let held = exported.and_then(|b| parses.reserve_for(&Limits::DEFAULT, b.len()).ok());
     let verified = exported
+        .filter(|_| held.is_some())
         .and_then(|b| TorrentFile::parse(b).ok())
         .filter(|f| f.info.primary_hash() == key);
     let (claims, strategy) = match verified {

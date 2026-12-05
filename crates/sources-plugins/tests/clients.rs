@@ -332,10 +332,56 @@ fn listed(hash: &str) -> Listed {
     }
 }
 
+fn parses() -> lodestar_sources::parse::Parses {
+    lodestar_sources::parse::Parses::main(16 << 20)
+}
+
+/// An export is read within the node's parse pool: with no room for it,
+/// the list's own claims stand, as for an export that doesn't hash, and
+/// the room comes back.
+#[test]
+fn an_export_is_read_within_the_parse_pool() {
+    let bunny = std::fs::read(fixture("qbittorrent_poll").join("003.body")).unwrap();
+    let tiny = lodestar_sources::parse::Parses::within(16 << 20, 64 << 10);
+    let f = to_found(&listed(BUNNY), Some(&bunny), &tiny).unwrap();
+    assert_eq!(f.strategy, STRATEGY_LIST);
+    let room = parses();
+    let f = to_found(&listed(BUNNY), Some(&bunny), &room).unwrap();
+    assert_eq!(f.strategy, STRATEGY_EXPORT);
+    assert_eq!(tiny.pool().used() + room.pool().used(), 0);
+}
+
+/// An export waiting for room in the parse pool waits off the runtime: on
+/// one thread, the test still runs while it waits, and the plugin stops
+/// promptly when asked.
+#[tokio::test(flavor = "current_thread")]
+async fn an_export_waiting_for_room_leaves_the_runtime_running() {
+    let p = qbittorrent();
+    let replayer = Arc::new(Replayer::load(&fixture("qbittorrent_poll")).unwrap());
+    let mut ctx = FakeCtx::with_fetch(&*p, SourceId::new(7).unwrap(), replayer);
+    let full = parses();
+    let whole = full
+        .pool()
+        .take(full.pool().capacity(), std::time::Instant::now())
+        .unwrap();
+    let mut sctx = ctx.take();
+    sctx.kit = sctx.kit.with_parses(full.clone());
+    let plugin = p.clone();
+    let running = tokio::spawn(async move { plugin.run(sctx).await });
+    wait_for("the export to wait for room", || full.pool().waiting() == 1).await;
+    ctx.shutdown();
+    tokio::time::timeout(Duration::from_secs(10), running)
+        .await
+        .expect("the plugin stops promptly")
+        .unwrap()
+        .unwrap();
+    drop(whole);
+}
+
 #[test]
 fn exports_are_used_only_when_they_hash_to_the_listed_key() {
     let bunny = std::fs::read(fixture("qbittorrent_poll").join("003.body")).unwrap();
-    let f = to_found(&listed(BUNNY), Some(&bunny)).unwrap();
+    let f = to_found(&listed(BUNNY), Some(&bunny), &parses()).unwrap();
     assert_eq!(f.strategy, STRATEGY_EXPORT);
     assert!(f.private_source);
     // Never the announce URL: a private tracker's holds the passkey.
@@ -347,7 +393,7 @@ fn exports_are_used_only_when_they_hash_to_the_listed_key() {
         (BUNNY, Some(&b""[..])),
         (BUNNY, None),
     ] {
-        let f = to_found(&listed(key), bytes).unwrap();
+        let f = to_found(&listed(key), bytes, &parses()).unwrap();
         assert_eq!(f.strategy, STRATEGY_LIST);
         assert!(f.private_source);
         let c = f.claims.as_deref().unwrap();
@@ -356,13 +402,13 @@ fn exports_are_used_only_when_they_hash_to_the_listed_key() {
             (Some("From the list"), Some(10))
         );
     }
-    assert!(to_found(&listed("nope"), None).is_none());
+    assert!(to_found(&listed("nope"), None, &parses()).is_none());
     let huge = Listed {
         size: Some(MAX_SIZE + 1),
         name: None,
         ..listed(BUNNY)
     };
-    let f = to_found(&huge, None).unwrap();
+    let f = to_found(&huge, None, &parses()).unwrap();
     assert!(f.claims.is_none() && f.private_source);
 }
 
@@ -398,7 +444,7 @@ proptest! {
             for t in &l.torrents {
                 prop_assert!(t.hash.len() == 40 && t.hash.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()));
                 prop_assert!(t.name.as_ref().is_none_or(|n| n.len() <= MAX_LISTED_NAME && !n.chars().any(char::is_control)));
-                prop_assert!(to_found(t, Some(&body)).is_some_and(|f| f.private_source));
+                prop_assert!(to_found(t, Some(&body), &parses()).is_some_and(|f| f.private_source));
             }
         }
     }
@@ -461,7 +507,7 @@ fn the_fuzz_export_seed_reaches_the_export_branch() {
     };
     let (list, export) = rest.split_at(usize::from(u16::from_le_bytes([*a, *b])));
     let l = parse_list(ClientKind::QBittorrent, list).unwrap();
-    let f = to_found(&l.torrents[0], Some(export)).unwrap();
+    let f = to_found(&l.torrents[0], Some(export), &parses()).unwrap();
     assert_eq!(f.strategy, STRATEGY_EXPORT);
 }
 
