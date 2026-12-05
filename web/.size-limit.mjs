@@ -1769,6 +1769,9 @@ export default [
 	// 32,366 B, under the 45 KB default.
 	// X-vpn-companions part 2 (runner §2.26): Companions 33.24 → 33.5 KB, measured 33.47 KB (+230 B): each
 	// row's line on whether it follows the VPN interface (three sentences, en and zh).
+	// X-crfix-companions part 3 (runner §2.26, call 3): Companions 33.5 → 33.6 KB, measured 33.59 KB
+	// (+90 B): the row's sentence for `managed_source_in_use`, which says to keep using your own
+	// Prowlarr (en and zh), rather than the general one, and `sink_refused` naming Sources too.
 	...settingsHandBuilt.map(({ name, files }) =>
 		entry(
 			`Settings ${name} (first view)`,
@@ -1780,7 +1783,7 @@ export default [
 					: name === 'BlocklistsScreen'
 						? '30.4 KB'
 						: name === 'CompanionsScreen'
-							? '33.5 KB'
+							? '33.6 KB'
 							: name === 'SourcesScreen'
 								? '34.39 KB'
 								: name === 'NotificationsScreen'
