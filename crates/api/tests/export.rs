@@ -555,6 +555,62 @@ async fn each_format_is_byte_exact() {
     assert_eq!(text.matches('\n').count(), 6);
 }
 
+/// A v2-only torrent's magnet names its v2 multihash, in export and in
+/// detail alike: its stored hash is the truncated v2 hash, which no client
+/// can use as a v1 hash. With no v2 hash stored, neither gives a link.
+#[tokio::test]
+async fn v2_only_magnets_name_the_v2_hash() {
+    let f = fixture(&golden_torrents(), Opts::default());
+    let c = session(&f).await;
+    let set = |v2: &str| {
+        f.store
+            .lock()
+            .unwrap()
+            .connection()
+            .execute(
+                &format!(
+                    "UPDATE torrents SET flags = ?1, info_hash_v2 = {v2} \
+                     WHERE id = (SELECT MIN(id) FROM torrents)"
+                ),
+                [lodestar_store::flags::V2],
+            )
+            .unwrap();
+    };
+    let detail = |hash: String| {
+        let app = f.app.clone();
+        let c = c.clone();
+        async move {
+            let (status, d) =
+                json_of(&app, get(&format!("/api/v1/torrents/{hash}"), Some(&c))).await;
+            assert_eq!(status, StatusCode::OK);
+            d["magnet"].as_str().unwrap().to_owned()
+        }
+    };
+    let uri = "/api/v1/export?sort=%2Bdiscovered&format=magnets";
+    set(&format!("X'{}'", "cd".repeat(32)));
+    let (_, magnets) = export(&f, &c, uri, None).await;
+    let first = lines(&magnets)[0].clone();
+    assert!(
+        first.starts_with(&format!("magnet:?xt=urn:btmh:1220{}&dn=", "cd".repeat(32))),
+        "{first}"
+    );
+    assert!(!first.contains("btih"));
+    assert_eq!(detail(f.hashes[0].clone()).await, first);
+    // The other rows (v1) keep their links, byte for byte.
+    assert!(lines(&magnets)[1].starts_with(&format!("magnet:?xt=urn:btih:{}&dn=", f.hashes[1])));
+
+    set("NULL");
+    assert_eq!(detail(f.hashes[0].clone()).await, "");
+    let (id, magnets) = export(&f, &c, uri, None).await;
+    let left = lines(&magnets);
+    assert_eq!(left.len(), f.hashes.len() - 1, "no empty line: {left:?}");
+    assert!(left.iter().all(|l| l.starts_with("magnet:?xt=urn:btih:")));
+    // The row with no link counts as skipped, not as a row written.
+    let j = finished(&f, &c, id).await;
+    assert_eq!(j["skipped"], 1, "{j}");
+    assert_eq!(j["done"], f.hashes.len() as u64 - 1, "{j}");
+}
+
 #[tokio::test]
 async fn an_empty_export_is_a_header_a_trailer_or_nothing() {
     let f = fixture(&golden_torrents(), Opts::default());

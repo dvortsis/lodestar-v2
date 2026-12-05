@@ -512,7 +512,9 @@ describe('Notifications', () => {
 			server.err(422, 'invalid_setting', { section: 'notifications', field: 'ntfy_priority' })
 		);
 		await open('notifications');
-		const alerts = within(await screen.findByRole('group', { name: 'Alerts go to' }));
+		const alerts = within(
+			await screen.findByRole('group', { name: 'Alerts go to (not active yet)' })
+		);
 		await fireEvent.click(await alerts.findByRole('checkbox', { name: 'Discord' }));
 		await fireEvent.click(await screen.findByRole('button', { name: 'Save changes' }));
 		const summary = await screen.findByTestId('error-summary', {}, { timeout: 10_000 });
@@ -528,22 +530,48 @@ describe('Notifications', () => {
 
 	it('routes events to channels with checkboxes', async () => {
 		await open('notifications');
-		const alerts = within(await screen.findByRole('group', { name: 'Alerts go to' }));
+		const alerts = within(
+			await screen.findByRole('group', { name: 'Alerts go to (not active yet)' })
+		);
 		await fireEvent.click(alerts.getByRole('checkbox', { name: 'Discord' }));
 		await fireEvent.click(await screen.findByRole('button', { name: 'Save changes' }));
 		await until(() => expect(patched()).toHaveLength(1));
 		expect(patched()[0]).toMatchObject({ notifications: { route_alerts: ['discord'] } });
+	});
+
+	it('says the routes aren’t active yet, while Send test still sends', async () => {
+		await open('notifications');
+		// Nothing delivers on the routes yet (X-notify-dispatch), so they say so, as Transport's
+		// fields do; only Send test sends now.
+		expect(
+			await screen.findByRole('group', { name: 'Alerts go to (not active yet)' })
+		).toBeTruthy();
+		expect(screen.getAllByText(/only “Send test” sends a message now/).length).toBeGreaterThan(0);
+		expect(screen.getByRole('button', { name: 'Send test to Webhook' })).toBeTruthy();
 	});
 });
 
 describe('Insights & digest', () => {
 	async function turnOnLogging() {
 		await open('insights');
-		const logging = await screen.findByRole('switch', { name: 'Record searches' });
+		const logging = await screen.findByRole('switch', { name: 'Record searches (not active yet)' });
 		await fireEvent.click(logging);
 		await fireEvent.click(await screen.findByRole('button', { name: 'Save changes' }));
 		return dialog();
 	}
+
+	it('says the digest and the search log aren’t active yet', async () => {
+		await open('insights');
+		// Nothing sends a digest or records a search yet: each field says so, as Transport's do.
+		for (const label of [
+			'Digest (not active yet)',
+			'Digest goes to (not active yet)',
+			'Record searches (not active yet)',
+			'Keep searches for (not active yet)'
+		]) {
+			expect((await screen.findAllByText(label)).length).toBeGreaterThan(0);
+		}
+	});
 
 	it('asks before it records searches, and Cancel saves nothing', async () => {
 		const privacy = await turnOnLogging();
@@ -564,7 +592,9 @@ describe('Insights & digest', () => {
 	it('turns logging off without a dialog', async () => {
 		server.change('insights', { query_logging: sv(true, 'db') });
 		await open('insights');
-		await fireEvent.click(await screen.findByRole('switch', { name: 'Record searches' }));
+		await fireEvent.click(
+			await screen.findByRole('switch', { name: 'Record searches (not active yet)' })
+		);
 		await fireEvent.click(await screen.findByRole('button', { name: 'Save changes' }));
 		await until(() => expect(patched()).toHaveLength(1));
 		expect(screen.queryByRole('dialog')).toBeNull();
@@ -609,7 +639,7 @@ describe('Insights & digest', () => {
 
 	it('leaves a place for the digest preview', async () => {
 		await open('insights');
-		await screen.findByRole('switch', { name: 'Record searches' });
+		await screen.findByRole('switch', { name: 'Record searches (not active yet)' });
 		expect(document.querySelector('[data-slot="digest-preview"]')).not.toBeNull();
 	});
 });

@@ -103,6 +103,66 @@ impl fmt::Debug for Magnet {
     }
 }
 
+/// The magnet link for an indexed torrent: every place Lodestar hands one
+/// out (the detail view, export, the Torznab feed, a saved search's RSS
+/// feed and "Send to client") builds it here, so they all agree.
+///
+/// - v1 or hybrid: `xt=urn:btih:<v1 hex>`, and a hybrid's v2 hash as a
+///   second `xt=urn:btmh:1220<v2 hex>` when it's stored (BEP 52).
+/// - v2-only: `xt=urn:btmh:1220<v2 hex>` alone. Its stored v1 slot holds
+///   the truncated v2 hash, which no client can use as a v1 hash.
+/// - v2-only with no v2 hash stored: `None`, since no link would resolve.
+///
+/// Then `&dn=` and the name cut to `max_name` bytes on a character
+/// boundary and percent-encoded (everything but RFC 3986's unreserved
+/// characters), so the link has no whitespace or control characters. No
+/// trackers: none are stored for DHT finds.
+pub fn link(
+    v1: &[u8; 20],
+    v2: Option<&[u8; 32]>,
+    v2_only: bool,
+    name: &str,
+    max_name: usize,
+) -> Option<String> {
+    use fmt::Write;
+    let mut out = String::from("magnet:?");
+    match (v2_only, v2) {
+        (true, None) => return None,
+        (true, Some(v2)) => {
+            out.push_str("xt=urn:btmh:1220");
+            push_hex(&mut out, v2);
+        }
+        (false, v2) => {
+            out.push_str("xt=urn:btih:");
+            push_hex(&mut out, v1);
+            if let Some(v2) = v2 {
+                out.push_str("&xt=urn:btmh:1220");
+                push_hex(&mut out, v2);
+            }
+        }
+    }
+    out.push_str("&dn=");
+    let mut end = name.len().min(max_name);
+    while !name.is_char_boundary(end) {
+        end -= 1;
+    }
+    for b in name[..end].bytes() {
+        if b.is_ascii_alphanumeric() || b"-._~".contains(&b) {
+            out.push(char::from(b));
+        } else {
+            let _ = write!(out, "%{b:02X}");
+        }
+    }
+    Some(out)
+}
+
+fn push_hex(out: &mut String, bytes: &[u8]) {
+    use fmt::Write;
+    for b in bytes {
+        let _ = write!(out, "{b:02x}");
+    }
+}
+
 /// A v1 hash: 40 hex digits, or 32 base32 characters.
 fn btih(hash: &str) -> Option<String> {
     match hash.len() {
@@ -163,6 +223,73 @@ mod tests {
     use proptest::prelude::*;
 
     const HEX: &str = "c9e15763f722f23e98a29decdfae341b98d53056";
+
+    #[test]
+    fn links_name_v1_hybrid_and_v2_only_torrents() {
+        let (v1, v2) = ([0xab; 20], [0xcd; 32]);
+        // v1 only: the long-standing shape, byte for byte.
+        assert_eq!(
+            link(&v1, None, false, "A&B é", usize::MAX).unwrap(),
+            format!("magnet:?xt=urn:btih:{}&dn=A%26B%20%C3%A9", "ab".repeat(20))
+        );
+        // A hybrid names both hashes and is still known by its v1 hash.
+        let hybrid = link(&v1, Some(&v2), false, "n", usize::MAX).unwrap();
+        assert_eq!(
+            hybrid,
+            format!(
+                "magnet:?xt=urn:btih:{}&xt=urn:btmh:1220{}&dn=n",
+                "ab".repeat(20),
+                "cd".repeat(32)
+            )
+        );
+        assert_eq!(
+            Magnet::parse(&hybrid).unwrap().torrent_id(),
+            "ab".repeat(20)
+        );
+        // v2-only: the multihash alone, never the truncated hash as btih.
+        let v2_only = link(&v1, Some(&v2), true, "n", usize::MAX).unwrap();
+        assert_eq!(
+            v2_only,
+            format!("magnet:?xt=urn:btmh:1220{}&dn=n", "cd".repeat(32))
+        );
+        assert!(!v2_only.contains("btih"));
+        assert_eq!(
+            Magnet::parse(&v2_only).unwrap().torrent_id(),
+            "cd".repeat(20)
+        );
+        // v2-only with no v2 hash stored: no link resolves.
+        assert_eq!(link(&v1, None, true, "n", usize::MAX), None);
+    }
+
+    #[test]
+    fn link_names_are_cut_on_a_character_and_encoded() {
+        let l = link(&[1; 20], None, false, &"é".repeat(10), 5).unwrap();
+        // Five bytes fit two two-byte characters.
+        assert!(l.ends_with("&dn=%C3%A9%C3%A9"), "{l}");
+        let l = link(&[1; 20], None, false, "a\nb\u{0}c d", usize::MAX).unwrap();
+        assert!(l.ends_with("&dn=a%0Ab%00c%20d"), "{l}");
+        assert!(Magnet::parse(&l).is_ok());
+    }
+
+    proptest! {
+        #[test]
+        fn every_link_parses(
+            v1 in any::<[u8; 20]>(),
+            v2 in proptest::option::of(any::<[u8; 32]>()),
+            v2_only in any::<bool>(),
+            name in ".{0,64}",
+            cap in 0usize..80,
+        ) {
+            if let Some(l) = link(&v1, v2.as_ref(), v2_only, &name, cap) {
+                let m = Magnet::parse(&l).unwrap();
+                let want = if v2_only { &v2.unwrap()[..20] } else { &v1[..] };
+                let hex: String = want.iter().map(|b| format!("{b:02x}")).collect();
+                prop_assert_eq!(m.torrent_id(), hex.as_str());
+            } else {
+                prop_assert!(v2_only && v2.is_none());
+            }
+        }
+    }
 
     #[test]
     fn parses_v1_hex_and_base32() {
