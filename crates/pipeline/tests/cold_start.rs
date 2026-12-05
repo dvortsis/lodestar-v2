@@ -431,3 +431,117 @@ async fn plugins_parse_within_the_nodes_pool() {
     assert!(Arc::ptr_eq(kept.pool(), pipeline.parses().pool()));
     pipeline.shutdown().await.unwrap();
 }
+
+/// Keeps the emitter it was given.
+struct KeepsEmitter {
+    manifest: Manifest,
+    emitter: Mutex<Option<lodestar_sources::Emitter>>,
+}
+
+impl SourcePlugin for KeepsEmitter {
+    fn manifest(&self) -> &Manifest {
+        &self.manifest
+    }
+
+    fn run(&self, mut ctx: SourceCtx) -> BoxFuture<'_, Result<(), PluginError>> {
+        *self.emitter.lock().unwrap() = Some(ctx.emitter.clone());
+        Box::pin(async move {
+            ctx.shutdown.requested().await;
+            Ok(())
+        })
+    }
+}
+
+/// Every plugin's discoveries with claims are charged against the
+/// pipeline's claims budget as they're emitted.
+#[tokio::test]
+async fn plugins_charge_claims_as_they_emit() {
+    let (s, _tx) = scripted();
+    let plugin = Arc::new(KeepsEmitter {
+        manifest: s.manifest.clone(),
+        emitter: Mutex::new(None),
+    });
+    let pipeline = Pipeline::start_with(
+        PipelineConfig::default(),
+        Store::open_in_memory(StoreConfig::default()).unwrap(),
+        vec![plugin.clone() as Arc<dyn SourcePlugin>],
+        Arc::new(Fetch(Arc::default())),
+    )
+    .await
+    .unwrap();
+    until("the plugin to start", || {
+        plugin.emitter.lock().unwrap().is_some()
+    })
+    .await;
+    let emitter = plugin.emitter.lock().unwrap().clone().unwrap();
+    let (max_kib, room) = emitter.claims_room().expect("a claims lane");
+    assert_eq!(max_kib, lodestar_pipeline::unverified::CLAIMS_BUDGET_KIB);
+    assert_eq!(
+        room,
+        lodestar_pipeline::unverified::CLAIMS_BUDGET_KIB as usize
+    );
+    pipeline.shutdown().await.unwrap();
+}
+
+/// A flood of plain keys doesn't hold back a find with claims: intake
+/// serves both kinds while both wait.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn plain_keys_dont_hold_back_finds_with_claims() {
+    let (s, _tx) = scripted();
+    let plugin = Arc::new(KeepsEmitter {
+        manifest: s.manifest.clone(),
+        emitter: Mutex::new(None),
+    });
+    let pipeline = Pipeline::start_with(
+        PipelineConfig::default(),
+        Store::open_in_memory(StoreConfig::default()).unwrap(),
+        vec![plugin.clone() as Arc<dyn SourcePlugin>],
+        Arc::new(Fetch(Arc::default())),
+    )
+    .await
+    .unwrap();
+    until("the plugin to start", || {
+        plugin.emitter.lock().unwrap().is_some()
+    })
+    .await;
+    let emitter = plugin.emitter.lock().unwrap().clone().unwrap();
+    /// Stops the flood however the test ends.
+    struct Stop(Arc<AtomicBool>);
+    impl Drop for Stop {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::Relaxed);
+        }
+    }
+    let stop = Arc::new(AtomicBool::new(false));
+    let _stop = Stop(stop.clone());
+    let flood = {
+        let (emitter, stop) = (emitter.clone(), stop.clone());
+        // On a thread of its own, so intake's channel stays full.
+        std::thread::spawn(move || {
+            let mut n: u64 = 0;
+            while !stop.load(Ordering::Relaxed) {
+                n += 1;
+                let mut key = [0u8; 20];
+                key[..8].copy_from_slice(&n.to_le_bytes());
+                emitter.try_emit(Found::key(InfoHash(key), 0));
+            }
+        })
+    };
+    let stats = pipeline.intake_stats();
+    until("the flood to reach intake", || {
+        stats.received.load(Ordering::Relaxed) > 1_000
+    })
+    .await;
+    let claims = lodestar_sources::Claims {
+        name: Some("one find with claims".into()),
+        ..lodestar_sources::Claims::default()
+    };
+    assert!(emitter.try_emit(Found::key(InfoHash([0xc1; 20]), 0).with_claims(claims)));
+    until("the find with claims to reach intake", || {
+        stats.claims.load(Ordering::Relaxed) >= 1
+    })
+    .await;
+    stop.store(true, Ordering::Relaxed);
+    flood.join().unwrap();
+    pipeline.shutdown().await.unwrap();
+}

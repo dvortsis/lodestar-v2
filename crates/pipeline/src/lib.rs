@@ -903,6 +903,15 @@ impl Pipeline {
         let claims_budget = Arc::new(tokio::sync::Semaphore::new(
             unverified::CLAIMS_BUDGET_KIB as usize,
         ));
+        // Discoveries with claims come from the emitters on a lane of their
+        // own, already charged against the same budget.
+        let (charged_tx, charged_rx) = mpsc::channel(config.intake_capacity);
+        let lane = lodestar_sources::ClaimsLane {
+            tx: charged_tx,
+            budget: claims_budget.clone(),
+            max_kib: unverified::CLAIMS_BUDGET_KIB,
+            weigh: unverified::claims_kib,
+        };
         // Small: each entry holds a whole prepared row.
         let (results_tx, results_rx) = mpsc::channel(64);
         let (queue_tx, queue_rx) = mpsc::channel(1);
@@ -945,7 +954,7 @@ impl Pipeline {
             // Only an enabled source runs (§18.1); the rest are listed,
             // stopped, and a disabled peer finder isn't asked for peers.
             let enabled = state == SourceState::Enabled;
-            let emitter = Emitter::new(id, emit_tx.clone());
+            let emitter = Emitter::new(id, emit_tx.clone()).with_claims(lane.clone());
             let error = Arc::default();
             if !enabled {
                 lodestar_log::log_event!(
@@ -1080,6 +1089,7 @@ impl Pipeline {
             });
         }
         drop(emit_tx);
+        drop(lane);
         egress::warn_proxy_env(&sources_egress_routes(&sources));
 
         // Held until setup, the pool starts paused; `Control` lifts it.
@@ -1151,6 +1161,7 @@ impl Pipeline {
         let intake = tokio::spawn(intake(
             Intake {
                 emitted: emit_rx,
+                charged: charged_rx,
                 retry: retry_rx,
                 have: have.clone(),
                 coordinator: coordinator.clone(),
@@ -2078,6 +2089,9 @@ fn fill_once(
 
 struct Intake {
     emitted: mpsc::Receiver<Discovery>,
+    /// Discoveries with claims, each already holding its share of
+    /// `claims_budget` (the emitters charge it).
+    charged: mpsc::Receiver<lodestar_sources::Charged>,
     /// Have-filter false positives from the writer, to claim.
     retry: mpsc::Receiver<Discovery>,
     have: Arc<Have>,
@@ -2088,7 +2102,7 @@ struct Intake {
     remote: Arc<remote::RemoteIntake>,
     touches: mpsc::Sender<Discovery>,
     /// Discoveries with claims, to the writer (SRC-2), each holding its
-    /// share of `claims_budget` so the channel is bounded in bytes.
+    /// share of `claims_budget`.
     claims: mpsc::Sender<unverified::Claimed>,
     claims_budget: Arc<tokio::sync::Semaphore>,
     rollups: Arc<Rollups>,
@@ -2097,6 +2111,14 @@ struct Intake {
     held: Arc<HeldSet>,
     /// The adult-enrichment sources: their matches aren't harvested keys.
     enrichers: adult_enrich::EnrichSources,
+}
+
+/// What the intake took next.
+enum Next {
+    Emitted(Option<Discovery>),
+    Charged(Option<lodestar_sources::Charged>),
+    Retried(Discovery),
+    Closed,
 }
 
 /// Whether the intake may claim `d`'s key for the pool: never for a
@@ -2120,15 +2142,37 @@ async fn intake(mut io: Intake, mut shutdown: Shutdown) {
         _ = shutdown.requested() => return,
         _ = io.have.filled() => {}
     }
+    let (mut emitted_open, mut charged_open) = (true, true);
     loop {
-        let (mut d, retried) = tokio::select! {
+        // Shutdown first; then emitted, charged and retried discoveries in
+        // random order when more than one waits, so none holds back
+        // another.
+        let next = tokio::select! {
             biased;
             _ = shutdown.requested() => break,
-            d = io.emitted.recv() => match d {
-                Some(d) => (d, false),
-                None => break,
-            },
-            Some(d) = io.retry.recv() => (d, true),
+            n = async {
+                tokio::select! {
+                    d = io.emitted.recv(), if emitted_open => Next::Emitted(d),
+                    c = io.charged.recv(), if charged_open => Next::Charged(c),
+                    Some(d) = io.retry.recv() => Next::Retried(d),
+                    else => Next::Closed,
+                }
+            } => n,
+        };
+        let (mut d, retried, mut charged) = match next {
+            Next::Emitted(Some(d)) => (d, false, None),
+            Next::Charged(Some((d, permit))) => (d, false, Some(permit)),
+            Next::Retried(d) => (d, true, None),
+            // Ends once both emitters' channels have closed.
+            Next::Emitted(None) => {
+                emitted_open = false;
+                if charged_open { continue } else { break }
+            }
+            Next::Charged(None) => {
+                charged_open = false;
+                if emitted_open { continue } else { break }
+            }
+            Next::Closed => break,
         };
         if !retried {
             io.stats.received.fetch_add(1, Ordering::Relaxed);
@@ -2173,16 +2217,23 @@ async fn intake(mut io: Intake, mut shutdown: Shutdown) {
                     continue;
                 }
                 io.stats.claims.fetch_add(1, Ordering::Relaxed);
-                // Waiting for budget or room backs up into the emitters,
-                // as for the pool.
-                let kib = unverified::claims_kib(&d);
-                let permit = tokio::select! {
-                    biased;
-                    _ = shutdown.requested() => break,
-                    p = io.claims_budget.clone().acquire_many_owned(kib) => match p {
-                        Ok(p) => p,
-                        Err(_) => break,
-                    },
+                // Waiting for room backs up into the emitters, as for the
+                // pool. Charged by its emitter, or here for one that came
+                // another way: with no budget free, that one is dropped and
+                // counted.
+                let permit = match charged.take() {
+                    Some(p) => p,
+                    None => {
+                        let kib = unverified::claims_kib(&d);
+                        match io.claims_budget.clone().try_acquire_many_owned(kib) {
+                            Ok(p) => p,
+                            Err(_) => {
+                                io.stats.dropped.fetch_add(1, Ordering::Relaxed);
+                                io.rollups.add(d.at, metric::DROPPED, d.source, 0, 1);
+                                continue;
+                            }
+                        }
+                    }
                 };
                 tokio::select! {
                     biased;
