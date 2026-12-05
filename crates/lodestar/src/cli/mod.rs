@@ -564,9 +564,9 @@ pub(crate) fn report(e: &LoadError) -> ExitCode {
 ///
 /// On Windows the web UI's address defaults to this PC only
 /// ([`Config::local_only_by_default`]), as hand-run `serve` binds it, so
-/// `lodestar settings` reports the address the server uses. Not for the
-/// service's folder read by the MSI's executable: the service never
-/// applies that default.
+/// `lodestar settings` reports the address the server uses. Not when the
+/// MSI's executable takes the service's view (no `LODESTAR_DATA_DIR`,
+/// `--config` or not): the service never applies that default.
 pub(crate) fn load_config(
     command: &Command,
     config_path: Option<&Path>,
