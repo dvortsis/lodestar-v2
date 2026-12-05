@@ -79,6 +79,14 @@ DOCKER_PINNED = re.compile(r"^docker://[^@\s]+@sha256:[0-9a-f]{64}$")
 RELEASE = "release.yml"
 PUBLISH_JOB = "publish"
 PUBLISH_ENV = "${{ startsWith(github.ref, 'refs/tags/v') && 'release' || 'nightly' }}"
+# publish's condition, whitespace collapsed: tags and main only, never a pull request.
+PUBLISH_IF = ("!cancelled() && needs.smoke.result == 'success' && needs.build-arm64.result == 'success' && "
+              "needs.package-gate.result == 'success' && github.event_name != 'pull_request' && "
+              "(startsWith(github.ref, 'refs/tags/v') || github.ref == 'refs/heads/main')")
+# The two guards that may let a pull request reuse its cached copy of a tool.
+TOOL_SHORTCUT_GUARDS = ('[ "$EVENT" = pull_request ] && ', "$env:EVENT -eq 'pull_request' -and ")
+# Reading every secret at once, or one by a computed name.
+DYNAMIC_SECRETS = re.compile(r"\btoJSON\s*\(\s*secrets\s*\)|\bsecrets\s*\[", re.I)
 PR_ONLY = "github.event_name == 'pull_request'"
 # A shared-cache input that's set on pull requests and empty everywhere else.
 PR_ONLY_VALUE = re.compile(r"^\$\{\{ github\.event_name == 'pull_request' && '[^']+' \|\| '' \}\}$")
@@ -393,7 +401,9 @@ def release_problems(wf):
         elif not gated_success(job_id):
             out.append(f"{name}: job {job_id} can run when package-gate didn't succeed (its if uses a status "
                        "function without the success of a gated job it needs)")
-    # Publishing: its environment, no cache.
+    # Publishing: tags and main only, in its environment, with no cache.
+    if " ".join(str(publish.get("if", "")).split()) != PUBLISH_IF:
+        out.append(f"{name}: job {PUBLISH_JOB} needs if: {PUBLISH_IF}")
     if str(publish.get("environment", "")).strip() != PUBLISH_ENV:
         out.append(f"{name}: job {PUBLISH_JOB} needs environment: {PUBLISH_ENV}")
     for step in steps_of(publish):
@@ -416,11 +426,15 @@ def release_problems(wf):
                 w = step.get("with") or {}
                 if "cache" in w and not PR_ONLY_VALUE.match(str(w["cache"]).strip()):
                     out.append(f"{name}: job {job_id}: setup-node's cache must be on pull requests only")
+                if str(w.get("package-manager-cache", "")).strip() != "${{ " + PR_ONLY + " }}":
+                    out.append(f"{name}: job {job_id}: setup-node needs package-manager-cache: ${{{{ {PR_ONLY} }}}}")
             run = str(step.get("run", ""))
             if re.search(r"\bcargo\s+install\b", run):
                 env = step.get("env") or {}
-                if "--locked --force" not in run or str(env.get("EVENT", "")).strip() != "${{ github.event_name }}" \
-                        or "pull_request" not in run:
+                # Each line that looks for a cached copy starts with a pull-request guard.
+                shortcuts = [ln for ln in run.splitlines() if "--version" in ln and "cargo install" not in ln]
+                if ("--locked --force" not in run or str(env.get("EVENT", "")).strip() != "${{ github.event_name }}"
+                        or not all(any(g in ln for g in TOOL_SHORTCUT_GUARDS) for ln in shortcuts)):
                     out.append(f"{name}: job {job_id}: a tool install must use cargo install --locked --force, "
                                "and may reuse a cached copy only on pull requests (EVENT)")
     return out
@@ -474,6 +488,8 @@ def check_workflow(name, text):
     if not isinstance(wf, dict):
         return [f"{name}: is not a workflow mapping"]
     out = pin_problems(name, wf) + permission_problems(name, wf)
+    if DYNAMIC_SECRETS.search(text) or any(DYNAMIC_SECRETS.search(v) for v in walk_strings(wf)):
+        out.append(f"{name}: reads secrets all at once or by a computed name (toJSON(secrets), secrets[...])")
     if name == RELEASE:
         out += release_problems(wf)
     if name == DEPLOY:
@@ -523,9 +539,32 @@ def shadow_problems(root):
     return out
 
 
+def action_problems(root):
+    """Local composite actions (.github/actions/**/action.y*ml): their steps
+    are pinned like a workflow's, and they read no secrets dynamically."""
+    out = []
+    folder = Path(root) / ".github" / "actions"
+    if not folder.is_dir():
+        return out
+    for path in sorted(p for p in folder.rglob("*") if p.is_file() and p.name.lower() in ("action.yml", "action.yaml")):
+        rel = path.relative_to(root).as_posix()
+        try:
+            text = path.read_text(encoding="utf-8")
+            action = yaml.safe_load(text)
+        except (UnicodeDecodeError, yaml.YAMLError) as e:
+            out.append(f"{rel}: can't be read ({str(e).splitlines()[0]})")
+            continue
+        runs = action.get("runs") if isinstance(action, dict) else None
+        steps = runs.get("steps") if isinstance(runs, dict) else None
+        out.extend(p.replace("job runs", "steps", 1) for p in pin_problems(rel, {"jobs": {"runs": {"steps": steps}}}))
+        if DYNAMIC_SECRETS.search(text):
+            out.append(f"{rel}: reads secrets all at once or by a computed name")
+    return out
+
+
 def check(root):
     root = Path(root)
-    out = shadow_problems(root)
+    out = shadow_problems(root) + action_problems(root)
     wf_dir = root / ".github" / "workflows"
     names = sorted(p.name for p in wf_dir.iterdir() if p.is_file() and p.suffix.lower() in {".yml", ".yaml"})
     if BENCH not in names:

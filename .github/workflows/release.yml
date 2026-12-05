@@ -549,6 +549,7 @@ jobs:
           node-version: 22
           # The npm cache only on pull requests, like the other shared caches.
           cache: ${{ github.event_name == 'pull_request' && 'npm' || '' }}
+          package-manager-cache: ${{ github.event_name == 'pull_request' }}
           cache-dependency-path: web/package-lock.json
 
       - name: Build the web UI

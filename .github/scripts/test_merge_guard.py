@@ -52,6 +52,31 @@ TAG_OR_RELEASE = [
     "git push origin \\\n  v1.0.0",
     "git -c push.followTags=true push origin slice/x",
     "gh release delete-asset v1.0.0 file.zip",
+    # Release lines, all branches, and refs the hook can't read.
+    "git push origin release/v1.0",
+    "git push origin HEAD:release/v0.5.2",
+    "git push origin HEAD:refs/heads/release/v1.0.1",
+    "git push --all origin",
+    'git push origin "$TAG"',
+    'T=v1.0.0; git push origin "$T"',
+    "git push origin $(git describe --tags)",
+    "git push origin tag v1.0.0",
+    "git config push.followTags true",
+    "git config --global push.followtags true",
+    "git config remote.origin.push 'refs/tags/*'",
+    "git -c remote.origin.push=refs/tags/v1 push origin",
+    'sh -c "git push origin v1.0.0"',
+    "bash -lc 'git push --tags'",
+    "/usr/bin/git push origin v1.0.0",
+    "env GIT_TRACE=1 git push origin v1.0.0",
+    # Environments, deployments and rulesets.
+    "gh api -X POST repos/o/r/actions/runs/1/pending_deployments -f state=approved",
+    "gh api -X PUT repos/o/r/environments/release -F wait_timer=0",
+    "gh api -X DELETE repos/o/r/environments/release/deployment-branch-policies/1",
+    "gh api -X PUT repos/o/r/rulesets/7 --input ruleset.json",
+    "gh api repos/o/r/rulesets -f name=x",
+    "gh api graphql -f query='mutation { updateRepositoryRuleset(input: {}) { clientMutationId } }'",
+    'gh api -X POST "$URL" -f tag_name=v1',
 ]
 
 # Let through for every session.
@@ -72,6 +97,18 @@ ALLOWED = [
     "gh api repos/o/r/pulls/12/comments -f body=thanks",
     "gh api graphql -f query='{ repository(owner: \"o\", name: \"r\") { id } }'",
     "git push origin \\\n  slice/x",
+    "git push origin release-notes-draft",
+    "git push origin slice/X-release-v2",
+    "git config user.name x",
+    "git config --get remote.origin.url",
+    "git tag v1.0.0",
+    "git log --oneline v0.5.1..HEAD",
+    "gh api -X POST repos/o/r/issues/1/comments -f body='see the releases page and refs/tags/v1'",
+    "gh api graphql -f query='{ repository(owner: \"o\", name: \"r\") { releases(first: 1) { nodes { name } } } }'",
+    "gh api repos/o/r/rulesets",
+    "gh api repos/o/r/environments/release",
+    "gh api repos/o/r/actions/runs/1/pending_deployments",
+    "gh run list --branch slice/x",
     "cargo test --workspace",
 ]
 
@@ -79,7 +116,6 @@ ALLOWED = [
 MAIN_OR_MERGE = [
     "git push origin main",
     "git push origin HEAD:main",
-    "git push --all origin",
     "gh pr merge 12",
     "gh api -X PUT repos/o/r/pulls/12/merge",
 ]
@@ -124,7 +160,7 @@ class MergeGuard(unittest.TestCase):
             for cmd in TAG_OR_RELEASE:
                 with self.subTest(home=home.name, cmd=cmd):
                     got = self.assertExit(home, cmd, 2)
-                    self.assertIn("the owner tags by hand", got.stderr)
+                    self.assertIn("the owner does", got.stderr)
 
     def test_ordinary_commands_allowed_for_every_session(self):
         for home in (self.session, self.runner):

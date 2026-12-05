@@ -373,6 +373,19 @@ class Repo(unittest.TestCase):
                           ".github/actions/x/action.yml": "runs:\n  using: composite\n"})
         self.assertEqual(g.check(root), [".github/scripts/print_os.py: names the bench runner's label 'lodestar-bench-10m'"])
 
+    def test_local_actions_are_checked(self):
+        action = "runs:\n  using: composite\n  steps:\n      - uses: {u}\n      - run: echo ok\n        shell: bash\n"
+        root = self.tree({".github/workflows/bench-10m.yml": BENCH_OK,
+                          ".github/actions/x/action.yml": action.format(u="actions/checkout@v4"),
+                          ".github/actions/y/action.yaml": action.format(
+                              u="actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"),
+                          ".github/actions/z/action.yml": "runs:\n  using: composite\n  steps:\n"
+                                                          "      - run: echo '${{ toJSON(secrets) }}'\n"})
+        problems = g.check(root)
+        self.assertTrue(any(p.startswith(".github/actions/x/action.yml") and "not pinned" in p for p in problems), problems)
+        self.assertFalse(any(p.startswith(".github/actions/y/") for p in problems), problems)
+        self.assertTrue(any(p.startswith(".github/actions/z/action.yml") and "computed" in p for p in problems), problems)
+
     def test_main_exit_status(self):
         root = self.tree({".github/workflows/bench-10m.yml": BENCH_OK})
         with contextlib.redirect_stdout(io.StringIO()) as out:
@@ -445,6 +458,14 @@ class Permissions(unittest.TestCase):
         self.assertIn("      packages: write\n", real("release.yml"))
         self.assertEqual(g.check_workflow("release.yml", real("release.yml")), [])
 
+    def test_secrets_read_all_at_once_or_by_a_computed_name(self):
+        for expr in ["${{ toJSON(secrets) }}", "${{ tojson( secrets ) }}", "${{ secrets[format('A{0}', 'B')] }}",
+                     "${{ secrets['X'] }}"]:
+            with self.subTest(expr=expr):
+                text = self.wf(job=f"    env:\n      ALL: \"{expr}\"\n")
+                self.assertTrue(any("computed name" in p for p in g.check_workflow("x.yml", text)))
+        self.assertEqual(g.check_workflow("x.yml", self.wf(job="    env:\n      T: ${{ secrets.X }}\n")), [])
+
     def test_only_the_deploy_workflow_names_the_cloudflare_secrets(self):
         text = self.wf(job="    env:\n      T: ${{ secrets.CLOUDFLARE_API_TOKEN }}\n")
         self.assertTrue(any("Cloudflare" in p for p in g.check_workflow("x.yml", text)))
@@ -462,6 +483,20 @@ class Release(unittest.TestCase):
         env = f"    environment: {g.PUBLISH_ENV}\n    permissions:\n      contents: read\n      packages: write\n"
         self.assertTrue(self.problems(swap(text, env, env.replace(g.PUBLISH_ENV, "release"))))
         self.assertTrue(self.problems(swap(text, env, env.replace(f"    environment: {g.PUBLISH_ENV}\n", ""))))
+
+    def test_publish_runs_for_tags_and_main_only(self):
+        text = real("release.yml")
+        cond = "      (startsWith(github.ref, 'refs/tags/v') || github.ref == 'refs/heads/main')\n"
+        for new in ["      true\n", "      (startsWith(github.ref, 'refs/tags/') || true)\n",
+                    "      (startsWith(github.ref, 'refs/tags/v') || startsWith(github.ref, 'refs/heads/'))\n"]:
+            with self.subTest(new=new):
+                self.assertTrue(any("needs if" in p for p in self.problems(swap(text, cond, new))))
+        whole = text[text.index("  publish:\n"):]
+        old_if = whole[whole.index("    if: >-\n"):whole.index("    runs-on:")]
+        self.assertTrue(self.problems(swap(text, old_if, "    if: true\n")))
+        # Reflowing the same condition is fine.
+        self.assertEqual(self.problems(swap(text, cond, "      (startsWith(github.ref, 'refs/tags/v') ||\n"
+                                                         "       github.ref == 'refs/heads/main')\n")), [])
 
     def test_publish_builds_without_a_cache(self):
         text = real("release.yml")
@@ -487,9 +522,13 @@ class Release(unittest.TestCase):
         old = "${{ github.event_name == 'pull_request' && 'type=gha,scope=amd64' || '' }}"
         self.assertTrue(self.problems(swap(
             text, old, "${{ github.event_name == 'pull_request' && 'type=gha,scope=amd64' || 'type=gha,scope=amd64' }}")))
-        # The web build's npm cache.
+        # The web build's npm cache, and setup-node's package-manager cache.
         self.assertTrue(self.problems(swap(text, "          cache: ${{ github.event_name == 'pull_request' && 'npm' || '' }}\n",
                                            "          cache: npm\n")))
+        pm = "          package-manager-cache: ${{ github.event_name == 'pull_request' }}\n"
+        for new in ["", "          package-manager-cache: true\n"]:
+            with self.subTest(package_manager_cache=new):
+                self.assertTrue(self.problems(swap(text, pm, new)))
 
     def test_a_job_after_package_gate_needs_its_success(self):
         text = real("release.yml")
@@ -521,6 +560,9 @@ class Release(unittest.TestCase):
         self.assertTrue(self.problems(swap(text, "cargo install --locked --force cargo-zigbuild@0.24.0",
                                            "cargo install --locked cargo-zigbuild@0.24.0")))
         self.assertTrue(self.problems(swap(text, "if ($env:EVENT -eq 'pull_request' -and ", "if (")))
+        # The guard's sense matters, not only that it names pull_request.
+        self.assertTrue(self.problems(swap(text, '[ "$EVENT" = pull_request ] && ', '[ "$EVENT" != pull_request ] && ')))
+        self.assertTrue(self.problems(swap(text, "$env:EVENT -eq 'pull_request' -and ", "$env:EVENT -ne 'pull_request' -and ")))
 
     def test_the_tag_check_stays_in_package_gate(self):
         text = real("release.yml")
