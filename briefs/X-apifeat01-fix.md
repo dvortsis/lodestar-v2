@@ -1,13 +1,13 @@
 # X-apifeat01-fix: Track Q: APIFEAT-01 fix (blocking, rules; detail held)
 
-Runner brief, 2026-11-29. Opus, core. It fixes held finding APIFEAT-01 (blocking; surface rules). The owner has chosen between the held options; the runner sends the choice with the detail. The detail comes to the session from the runner by message only (`docs/security/v1/README.md` §5). Nothing in this brief, the PR, commits, commit messages, comments, test names or the decisions file describes a flaw or how it could be used. They say only what the code does.
+Runner brief, 2026-11-29; updated 2026-12-05T18:40Z. Opus, core. It fixes held finding APIFEAT-01 (blocking; surface rules). The runner has chosen between the held options under the owner's delegation (`docs/owner-decisions.md` §2.69) and sends the choice with the detail. The detail comes to the session from the runner by message only (`docs/security/v1/README.md` §5). Nothing in this brief, the PR, commits, commit messages, comments, test names or the decisions file describes a flaw or how it could be used. They say only what the code does.
 
 - **Branch:** `slice/X-apifeat01-fix` from current main. **PR title:** `X-apifeat01-fix: Track Q: APIFEAT-01 fix (blocking, rules; detail held)`.
 - **Owns:** the files listed for it in `runner/slices.yaml` (`crates/filter/**`, `crates/store/src/**`, `crates/search/src/**`, `crates/pipeline/**`, `crates/api/**`, `web/src/lib/features/filters/**`, the OpenAPI files) and `docs/decisions/*-X-apifeat01-fix.md`. At step 0 the runner narrows this to the files the fix needs, so it can run beside other slices. The runner may widen this by message. Ask the runner, naming the file, before touching anything else. Never run beside another slice that owns the same files.
-- **Deps:** X-filter03-fix and X-filter03-fix-b, merged; the owner's choice, made. It starts only after X-sec-S8-29-31 merges (both own `crates/store/src/**`), and only on files no running slice owns: name them at step 0.
+- **Deps:** all merged; the choice is made. Run only on files no running slice owns: name them at step 0. Running now (2026-12-05): X-crfix-search-index-b owns `crates/search/**` and parts of `crates/store/src/**`; X-crfix-integrations owns parts of `crates/api/**`. Expect the fix to need `crates/filter/**` and filter tests; ask before touching `crates/api/**` or `crates/store/**`.
 
 ## How the detail arrives
-1. Duet launches the session from this brief and records its `session` id on the coordination issue.
+1. The runner launches the session from this brief.
 2. The runner sends the held detail to that session by message.
 3. Questions about the detail go back to the runner by message. Never put them on the PR or the issue.
 
