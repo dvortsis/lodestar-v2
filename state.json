@@ -3847,8 +3847,11 @@
       "pr": 1306
     },
     "X-crfix-cluster03": {
-      "status": "running",
+      "status": "merged",
       "session": "session_01MMjhnB4pgtQfq5LQe99uYg"
+    },
+    "X-crfix-web": {
+      "status": "launching"
     }
   },
   "heartbeat_trigger": "trig_01U8KNWyDovQ9omwvZi8cuLW",
@@ -11401,7 +11404,7 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-05T09:45Z",
+    "updated": "2026-12-05T10:09Z",
     "items": [
       {
         "slot": 1,
@@ -11441,11 +11444,11 @@
       },
       {
         "slot": 5,
-        "slice": "X-crfix-cluster03",
-        "role": "build",
-        "agent": "claude",
-        "doing": "#1309 open; waiting for green CI and ready",
-        "since": "2026-12-05T08:38Z",
+        "slice": "X-crfix-web",
+        "role": "slice",
+        "agent": "pending",
+        "doing": "launching",
+        "since": "2026-12-05T10:09Z",
         "session": "session_01MMjhnB4pgtQfq5LQe99uYg"
       },
       {
