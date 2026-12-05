@@ -11357,7 +11357,7 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-05T00:39:02Z",
+    "updated": "2026-12-05T00:51Z",
     "items": [
       {
         "slot": 1,
@@ -11397,11 +11397,11 @@
       },
       {
         "slot": 5,
-        "slice": "X-crfix-search-api",
+        "slice": "X-crfix-search-api-r2",
         "role": "build",
         "agent": "claude",
-        "doing": "X-crfix-search-api (#1291): main merged, CI running; ready on green",
-        "since": "2026-12-04T19:34Z",
+        "doing": "step 0: plan (SEARCH-05 budget and cap)",
+        "since": "2026-12-05T00:51Z",
         "session": "session_01MMjhnB4pgtQfq5LQe99uYg"
       },
       {
