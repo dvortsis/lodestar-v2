@@ -21,5 +21,5 @@ SEARCH-05 (important, search API): search requests had no server-side time budge
 - **Measured at 200k torrents:** the 64×`xx*` OR fell from 122 ms (median) to 33 ms, and a 20 ms budget now stops it at 20.3 ms. The search-bench §3 figures are in the PR.
 
 ## Web
-- **The results page says when a search took too long:** "This search took too long. Narrow it, then try again." A busy server keeps the existing "Lodestar is busy" text with its seconds (runner grant).
+- **The results page says when a search took too long:** "This search took too long. Narrow it, then try again." A busy server keeps the existing "Lodestar is busy" text with its seconds (runner grant). The message adds 86 B to "Search results (lazy)", which had 7 B to spare, so its limit rises from 44,736 B to 44,836 B (runner, §2.26, 2026-12-05Z): a localised message, so zh users don't get the server's English. "Search Block settle" stays at 600 B; the overtaken check fits at 600 B exactly.
 - **The Block note also stays unset when a newer search overtakes the reload** (part 1 covered a failed reload). Settle checks that the list isn't refining.

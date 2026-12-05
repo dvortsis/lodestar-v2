@@ -1943,7 +1943,9 @@ export default [
 	// X-vpn-bind-ui: pillState's vpn_down branch in shell/status.ts (+14 B) fits under it: 44,648 B measured with X-row-rail merged.
 	// X-index-ready-partial (runner §2.26, 2026-11-30): 44,672 → 44,736 B, measured 44,707 B (+59 B, after one trim
 	// round that moved the crawler follow into the banners chunk): the "still loading" message and the panel's loading branch.
-	entry('Search results (lazy)', resultsFirst, '44736 B'),
+	// X-crfix-search-api-r2 (runner §2.26, 2026-12-05): 44,736 → 44,836 B, measured 44,810 B (+86 B): the
+	// localised "This search took too long" message (en, zh), so zh users don't get the server's English.
+	entry('Search results (lazy)', resultsFirst, '44836 B'),
 	// X-shell-home (runner r14): measured 2.704 KB (the chunk, with the modules only it reaches), rounded up to 0.01 KB. The home loads on the results path too (the page's Promise.all), so every entry that loads after the results counts it as already loaded.
 	// runner §2.26 (X-hidden-count): 2.71 → 2.72 KB, measured 2,717 B: "Search {count} searchable
 	// torrents" (en, zh).
