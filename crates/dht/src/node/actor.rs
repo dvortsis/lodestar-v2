@@ -5972,8 +5972,12 @@ mod restart_wire {
 
     /// [`samples_received`], read until each peer has received at least
     /// `want[i]`: loopback delivery isn't instant, so a single read can
-    /// miss a datagram that was sent. Spins on real time (the test's clock
-    /// is paused) and panics after 10 s with what it saw.
+    /// miss a datagram that was sent. Panics after 10 s with what it saw.
+    ///
+    /// The deadline is `std::time::Instant`: the test's tokio clock is
+    /// paused, so its time doesn't pass while we wait. Between reads it
+    /// calls `yield_now`, not a tokio sleep, which would auto-advance the
+    /// paused clock while the datagrams arrive.
     fn wait_for_samples(
         peers: &[std::net::UdpSocket],
         from: SocketAddr,
