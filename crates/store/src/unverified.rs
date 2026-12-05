@@ -587,8 +587,8 @@ impl Store {
 
     /// Drops BitTorrent unverified items a source last reported more than
     /// [`BT_MAX_AGE`] before `now`, least recently reported first, at most
-    /// `limit` (and [`MAX_PURGE_STEP`]) in one transaction. Returns how many it dropped: fewer than `limit` once none
-    /// is left past the age.
+    /// `limit` (and [`MAX_PURGE_STEP`]) in one transaction. Returns how
+    /// many it dropped: fewer than `limit` once none is left past the age.
     pub fn age_out_unverified(&mut self, now: i64, limit: usize) -> Result<usize> {
         let limit = limit.clamp(1, MAX_PURGE_STEP);
         let before = now.saturating_sub(BT_MAX_AGE);
@@ -2681,6 +2681,24 @@ mod tests {
         }
         assert_eq!(bt_ids(&store, a).len(), 50);
         assert_eq!(source_count_drift(&store), 0);
+
+        // The same for the network's cap.
+        let mut store = Store::open_in_memory(StoreConfig::default()).unwrap();
+        let a = store.register_source("feed", "1", T).unwrap();
+        let items: Vec<_> = keys[..(2 * step as usize + 100)]
+            .iter()
+            .map(|k| bt(k, a, &c, T))
+            .collect();
+        store
+            .put_unverified_with(&items, caps(u64::MAX, u64::MAX))
+            .unwrap();
+        for k in &more {
+            store
+                .put_unverified_with(&[bt(k, a, &c, T)], caps(50, u64::MAX))
+                .unwrap();
+        }
+        assert_eq!(store.unverified_count(Network::Bt).unwrap(), 50);
+        assert_eq!(source_count_drift(&store), 0);
     }
 
     /// A source a purge hands items past its cap is trimmed back to it by
@@ -2736,28 +2754,29 @@ mod tests {
         let c = claims();
         let keys: Vec<[u8; 20]> = (0..4).map(key).collect();
         let g = UsenetKey::new("1", "g").unwrap();
-        // Found in this order; the first reported again later.
+        // Found in this order; the first reported again later, so the
+        // oldest id is not the least recently reported.
         store
             .put_unverified(&[
                 bt(&keys[0], a, &c, T),
                 bt(&keys[1], a, &c, T + 1),
-                bt(&keys[2], a, &c, T + 2),
+                bt(&keys[2], a, &c, T + 10),
                 bt(&keys[3], a, &c, T + BT_MAX_AGE),
                 usenet(&g, p, &c, T),
             ])
             .unwrap();
-        store.put_unverified(&[bt(&keys[0], a, &c, T + 3)]).unwrap();
+        store.put_unverified(&[bt(&keys[0], a, &c, T + 2)]).unwrap();
         let now = T + BT_MAX_AGE + 3;
         assert_eq!(store.age_out_unverified(now, 1).unwrap(), 1);
-        assert!(!held(&store, &keys[1]));
+        assert!(!held(&store, &keys[1]), "least recently reported first");
         assert!(held(&store, &keys[0]));
         assert_eq!(store.age_out_unverified(now, 10).unwrap(), 1);
-        assert!(!held(&store, &keys[2]));
+        assert!(!held(&store, &keys[0]));
         assert_eq!(store.age_out_unverified(now, 10).unwrap(), 0);
         assert_eq!(store.unverified_count(Network::Bt).unwrap(), 2);
         assert_eq!(store.unverified_count(Network::Usenet).unwrap(), 1);
-        assert_eq!(store.age_out_unverified(now + 1, 10).unwrap(), 1);
-        assert!(!held(&store, &keys[0]));
+        assert_eq!(store.age_out_unverified(now + 8, 10).unwrap(), 1);
+        assert!(!held(&store, &keys[2]));
         assert!(
             keys.iter().all(|k| !journalled(&store, k)),
             "an age-out isn't journalled"

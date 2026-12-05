@@ -14,11 +14,13 @@ SRC-07 (important, sources). The detail stays held under the security README's Â
 - **Counted by the item's source.**
   - The per-source cap and count use the source whose claims the item holds: the source that first found it or, once that source's claims were purged, the source whose claims took over. There's no separate first-finder record.
   - The DHT crawl stores no unverified items (its finds carry no claims), so the cap applies only to sources that report claims.
+  - The cap is per source: a source that fronts several indexers or trackers shares one cap among them.
+  - An item counts against the source that holds its claims. When that source's cap drops it, the item is gone until a source reports it again.
 - **Schema V21, additive.**
   - Each source's count, per network, is kept in its own table by triggers in the transaction of every insert, delete and change of network or source. That includes the content-safety deletes, a purge's reassignment and a source's claims taking an item over. It is backfilled at the migration.
   - Two new indexes serve a source's oldest items and the least recently reported.
 - **Seen in health and metrics.**
-  - Each source's health shows the BitTorrent unverified items it holds.
+  - Each source's health shows the BitTorrent unverified items it holds, not how many it lost. Runner's call: the held count is the signal to watch, and the eviction metric carries no source label.
   - `unverified_evicted_total{reason}` counts drops by `cap_source`, `cap_total` and `aged`, with no source label.
 - **Memory and disk.**
   - The counts table holds one row per network and source, at most 64 sources.
