@@ -11357,7 +11357,7 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-05T02:52Z",
+    "updated": "2026-12-05T03:12Z",
     "items": [
       {
         "slot": 1,
@@ -11388,11 +11388,11 @@
       },
       {
         "slot": 4,
-        "slice": "X-crfix-companions-r2",
+        "slice": "X-crfix-companions-r3",
         "role": "build",
         "agent": "claude",
-        "doing": "X-crfix-companions-r2: building",
-        "since": "2026-12-04T21:42Z",
+        "doing": "#1296 (part 2) merged; part 3 (CMP-05) merging main, PR next",
+        "since": "2026-12-05T03:12Z",
         "session": "session_01MMjhnCoxXpUzgMYt83PFGb"
       },
       {
