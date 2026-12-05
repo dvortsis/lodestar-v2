@@ -559,7 +559,9 @@ const eventNamesLimits = {
 	// runner §2.26, X-sec-S8-29-31: measured 2303 B with the file-list event, + 10%, rounded up to 64 B.
 	search: '2560 B',
 	// runner §2.26, UP-1: measured 704 B, the watch labels.
-	sources: '768 B',
+	// runner §2.26, X-filter03-leftovers-3: measured 926 B with the two watch-folder events, + 300 B,
+	// rounded up to 64 B.
+	sources: '1280 B',
 	// runner §2.26, X-worker-service-log: measured 5785 B with the 18 worker progress events, + 10%.
 	workers: '6370 B',
 	api: '650 B',
@@ -1662,7 +1664,10 @@ export default [
 	// 29.72 kB (+590 B): the template form's field for Lodestar's host data folder, its help and its
 	// refusal in en and zh, which name Unraid's and Compose's places for it (CMP-03). The route editor measured 5.57 kB (+270 B: following the VPN
 	// interface), inside its 6 KB.
-	entry('Settings companions parts (on demand)', settingsCompanionsPartsLazy, '29.75 KB'),
+	// X-crfix-companions part 2 (runner §2.26, lazily loaded): 29.75 → 31.75 KB, measured 31.49 kB
+	// (+1.77 kB): the install dialog's downloads folder (CMP-02), with the field and input it now
+	// imports, its help and seven refusal sentences in en and zh, and the remove dialog's kept folder.
+	entry('Settings companions parts (on demand)', settingsCompanionsPartsLazy, '31.75 KB'),
 	entry('Settings companions route editor (on demand)', settingsCompanionsRouteLazy, '6 KB'),
 	entry('Settings companions icon and purpose (on demand)', settingsCompanionsModulesLazy, '1 KB'),
 	// WK-16: Workers' icon and purpose line, measured 687 B; limit = measured + ~8%.
@@ -1766,6 +1771,9 @@ export default [
 	// 32,366 B, under the 45 KB default.
 	// X-vpn-companions part 2 (runner §2.26): Companions 33.24 → 33.5 KB, measured 33.47 KB (+230 B): each
 	// row's line on whether it follows the VPN interface (three sentences, en and zh).
+	// X-crfix-companions part 3 (runner §2.26, call 3): Companions 33.5 → 33.6 KB, measured 33.59 KB
+	// (+90 B): the row's sentence for `managed_source_in_use`, which says to keep using your own
+	// Prowlarr (en and zh), rather than the general one, and `sink_refused` naming Sources too.
 	...settingsHandBuilt.map(({ name, files }) =>
 		entry(
 			`Settings ${name} (first view)`,
@@ -1777,7 +1785,7 @@ export default [
 					: name === 'BlocklistsScreen'
 						? '30.4 KB'
 						: name === 'CompanionsScreen'
-							? '33.5 KB'
+							? '33.6 KB'
 							: name === 'SourcesScreen'
 								? '34.39 KB'
 								: name === 'NotificationsScreen'
@@ -1821,7 +1829,9 @@ export default [
 	// measured 45,010 B; limit = measured + ~1%.
 	entry('Workers drawer and dialogs (on demand)', workersLaterLazy, '45.46 KB'),
 	// X-cmp-egress-ui (runner, §2.26): 27 → 27.5 KB for the install dialog's "where it runs".
-	entry('Sources companion chip and setup (on demand)', sourcesCompanionLazy, '27.5 KB'),
+	// X-crfix-companions part 2 (runner §2.26): 27.5 → 29.25 KB, measured 29.06 kB (+1.65 kB): the
+	// same install dialog's downloads folder (CMP-02).
+	entry('Sources companion chip and setup (on demand)', sourcesCompanionLazy, '29.25 KB'),
 	// S-filters-2c: the flows' one door, `flows-door.ts`: the root's preload list (~0.5 KB), fetched
 	// before the flows on the first change from Filters, a result's menu, the drawer or /t, as Save
 	// search's loader is. Measured 0.53 KB; limit = measured + 10%.
@@ -1943,7 +1953,9 @@ export default [
 	// X-vpn-bind-ui: pillState's vpn_down branch in shell/status.ts (+14 B) fits under it: 44,648 B measured with X-row-rail merged.
 	// X-index-ready-partial (runner §2.26, 2026-11-30): 44,672 → 44,736 B, measured 44,707 B (+59 B, after one trim
 	// round that moved the crawler follow into the banners chunk): the "still loading" message and the panel's loading branch.
-	entry('Search results (lazy)', resultsFirst, '44736 B'),
+	// X-crfix-search-api-r2 (runner §2.26, 2026-12-05): 44,736 → 44,836 B, measured 44,810 B (+86 B): the
+	// localised "This search took too long" message (en, zh), so zh users don't get the server's English.
+	entry('Search results (lazy)', resultsFirst, '44836 B'),
 	// X-shell-home (runner r14): measured 2.704 KB (the chunk, with the modules only it reaches), rounded up to 0.01 KB. The home loads on the results path too (the page's Promise.all), so every entry that loads after the results counts it as already loaded.
 	// runner §2.26 (X-hidden-count): 2.71 → 2.72 KB, measured 2,717 B: "Search {count} searchable
 	// torrents" (en, zh).
@@ -2164,7 +2176,9 @@ export default [
 	// UX-start: 54.4 -> 55.488 KB, measured 55,446 B: the live counts (LiveCounts and the events client they
 	// read) load with the steps after "How it works".
 	// X-vpn-bind-ui (runner §2.26): 55.488 → 55.55 KB, measured 55,542 B: the shared SettingField's set note.
-	entry('Wizard steps (on demand)', wizardLazy, '55.55 KB'),
+	// X-crfix-companions part 2 (runner §2.26): 55.55 → 57.25 KB, measured 57.07 kB (+1.56 kB): the
+	// qBittorrent step's downloads folder (CMP-02), its sentences and the field it imports.
+	entry('Wizard steps (on demand)', wizardLazy, '57.25 KB'),
 	// S-blocklists: the wizard's blocklist step, measured separately so the limit above stays.
 	entry('Blocklist wizard step (on demand)', blocklistStepLazy, '8.3 KB')
 	// Placeholders for later slices. Fill `path` from the manifest when the chunk exists:

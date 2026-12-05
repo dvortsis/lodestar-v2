@@ -596,9 +596,10 @@ fn flags(row: &TorrentRow) -> Vec<String> {
 pub(crate) fn hit(
     row: &TorrentRow,
     score: f32,
-    matched_files: Option<Vec<u64>>,
+    matched_files: Option<(Vec<u64>, u64)>,
     swarm: Summary,
 ) -> SearchHit {
+    let (matched_files, matched_file_count) = matched_files.unzip();
     SearchHit {
         adult_kind: None,
         completed: swarm.completed,
@@ -617,6 +618,7 @@ pub(crate) fn hit(
         leechers: swarm.leechers,
         others: None,
         matched_files,
+        matched_file_count,
         metadata_at: row.metadata_at,
         name: row.name.clone(),
         piece_len: row.piece_len,
@@ -2858,7 +2860,7 @@ pub(crate) mod tests {
             "egress": { "live": null, "setting": null, "warnings": [] },
             "enabled": true, "endpoints": [], "finds_private": finds_private,
             "health": { "harvested_24h": 0, "last_error": null, "last_run": null,
-                "running": true, "stored_24h": 0 },
+                "running": true, "stored_24h": 0, "unverified": 0 },
             "id": 0, "kinds": ["discovery"], "name": name, "needs": null, "networks": ["bt"],
             "not_yet_editable": [], "password_required": false, "plugin": plugin,
             "priority": "normal", "purge_pending": false, "restart_required": false,

@@ -315,12 +315,17 @@ impl UdpTracker {
             self.socket = None;
             let addrs: Vec<SocketAddr> = if self.cfg.guard.is_some() {
                 vec![literal_target(&self.host, self.port)?]
+            } else if literal_target(&self.host, self.port).is_ok() {
+                // An address the user named: reached as named.
+                vec![literal_target(&self.host, self.port)?]
             } else {
                 crate::looked_up();
-                tokio::net::lookup_host((self.host.as_str(), self.port))
+                let all = tokio::net::lookup_host((self.host.as_str(), self.port))
                     .await
                     .map_err(|_| Error::Resolve)?
-                    .collect()
+                    .collect();
+                // A name: at the addresses a tracker's name may be reached at.
+                crate::reachable(&self.host, all, deny.as_ref())?
             };
             let addrs: Vec<SocketAddr> = addrs
                 .into_iter()

@@ -101,7 +101,8 @@
 	}
 
 	const comp = $derived(composition(hit.composition, formatShare, locale));
-	const matchedCount = $derived(hit.matched_files?.length ?? 0);
+	// The server's count of matching files, exact; `matched_files` lists at most 20 of them.
+	const matchedCount = $derived(hit.matched_file_count ?? 0);
 </script>
 
 <div

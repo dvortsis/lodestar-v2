@@ -67,6 +67,7 @@ The rest of this page is the precise reference: every field, operator and error.
 - [Plurals fallback](#plurals-fallback)
 - [Counts, pages and "reload"](#counts-pages-and-reload)
 - [Errors](#errors)
+- [Where results come from](#where-results-come-from)
 - [Hidden torrents and Adult](#hidden-torrents-and-adult)
 - [Not available yet](#not-available-yet)
 - [Limits](#limits)
@@ -616,6 +617,38 @@ rs:1080p
 Size:>4GB
 ```
 
+## Where results come from
+
+Three fields select results by where Lodestar found them and how sure it is of them.
+
+| Field | Values | Meaning |
+|---|---|---|
+| `verified:` | `yes`, `no`, `imported` | `yes`: Lodestar fetched the torrent's metadata itself and checked it against its hash. `imported`: its metadata came from another indexer's database you imported, and Lodestar hasn't checked it against its hash. `no`: a source reported it, but Lodestar hasn't checked its metadata yet. `true` and `1` also mean `yes`; `false` and `0` mean `no` |
+| `source:` | source IDs, such as `dht` or `nyaa` | the source that found it. An ID no source has finds nothing |
+| `network:` | `bt`, `bt-i2p`, `ed2k`, `ipfs`, `usenet` | the network it lives on. `bt` is ordinary BitTorrent |
+
+Each field takes several values separated by commas, and matches any of them.
+
+```query
+verified:yes
+verified:no
+verified:yes,imported,no
+source:dht
+source:dht,nyaa
+network:bt
+network:bt-i2p
+-source:nyaa
+```
+
+**Unchecked results are hidden by default.** Every search adds `verified:yes,imported` unless your query mentions `verified:` itself. So you see checked and imported results, and not ones that a source only reported. To include them, write `verified:yes,imported,no`. To see only them, write `verified:no`. A query that mentions `verified:` anywhere is left alone.
+
+Filter rules can't use `verified:`, `source:` or `network:`: a rule with one is refused when you save it.
+
+```query-fail
+verified:maybe => verified: expects yes, no or imported
+network:web => network: expects one of bt, bt-i2p, ed2k, ipfs, usenet
+```
+
 ## Hidden torrents and Adult
 
 ### Hidden by filters
@@ -672,3 +705,5 @@ These are in the plan but don't work today. Each gives an error that says so, an
 - Extensions are up to 10 letters or digits. Field values (keywords) are up to 64 bytes.
 - `file:` clauses are limited to the kinds listed above.
 - Quoted phrases can't be empty.
+- A search runs for at most 10 seconds. Past that it stops and says *This search took too long. Narrow it, then try again.* Many short prefixes ORed together (`ab* | cd* | …`) are the usual cause: use longer prefixes or add a word or filter.
+- Lodestar runs a few searches at a time. When they are all busy, a new one waits up to 2 seconds, then asks you to try again in a moment.

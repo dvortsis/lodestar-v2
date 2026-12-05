@@ -1386,6 +1386,7 @@ mod tests {
                 command: CompanionCommand::Install {
                     id: "qbittorrent".into(),
                     sha256: Some(hex),
+                    downloads: None,
                 }
             }))
         );

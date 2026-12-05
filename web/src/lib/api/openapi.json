@@ -1740,6 +1740,16 @@
               }
             }
           },
+          "400": {
+            "description": "The downloads folder (`field: downloads`, X-crfix-companions CMP-02): `downloads_required`, `bad_downloads`, `downloads_not_found`, `downloads_overlap_data`, `downloads_inside_companion`, `downloads_not_writable` or `takes_no_downloads`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
           "403": {
             "description": "`cross_origin`.",
             "content": {
@@ -6762,6 +6772,26 @@
               }
             }
           },
+          "503": {
+            "description": "`search_timeout` (the search ran past its 10 s budget: narrow it), `search_busy` (too many searches are running; with `Retry-After`), `search_cancelled` or `search_disabled`.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "format": "int32",
+                  "minimum": 0
+                },
+                "description": "Seconds to wait, on `search_busy`."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
           "default": {
             "$ref": "#/components/responses/Error"
           }
@@ -6801,6 +6831,26 @@
           },
           "400": {
             "description": "`bad_json` (not JSON), `bad_body` (the body couldn't be read), `query_syntax`, `q_and_ast`, `invalid_ast`, `unknown_sort`, `bad_tz`, `unknown_collapse`, `explain_collapse`, `explain_first_page`, `cursor_and_offset`, `window_too_deep` or `bad_cursor`. Each names the parameter at fault in `field` where there is one; `query_syntax` also gives `start` and `end`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "`search_timeout` (the search ran past its 10 s budget: narrow it), `search_busy` (too many searches are running; with `Retry-After`), `search_cancelled` or `search_disabled`.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "format": "int32",
+                  "minimum": 0
+                },
+                "description": "Seconds to wait, on `search_busy`."
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -8471,7 +8521,7 @@
             }
           },
           "413": {
-            "description": "`body_too_large`: over 8 MiB.",
+            "description": "`body_too_large`: over 8 MiB; or `torrent_too_large`: a `.torrent` too large to read within the limits.",
             "content": {
               "application/json": {
                 "schema": {
@@ -13990,6 +14040,13 @@
           "version"
         ],
         "properties": {
+          "downloads": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Where a native qBittorrent saves what it downloads: an existing\nfolder outside Lodestar's data folder, an absolute path on this\ncomputer (X-crfix-companions CMP-02). Required for its first\ninstall (`downloads_required`); an update keeps the saved one unless\nanother is given. A companion that downloads nothing refuses it\n(`takes_no_downloads`)."
+          },
           "sha256": {
             "type": "string"
           },
@@ -22365,12 +22422,13 @@
             "description": "What a removal deletes.",
             "enum": [
               "folder",
-              "setting"
+              "setting",
+              "kept"
             ]
           },
           "name": {
             "type": "string",
-            "description": "`companions/<id>` for the folder; the row key for a setting."
+            "description": "`companions/<id>` for the folder; the row key for a setting; the\nfull path for a kept folder."
           }
         }
       },
@@ -23278,6 +23336,12 @@
             "description": "Null = never scraped.",
             "minimum": 0
           },
+          "matched_file_count": {
+            "type": "integer",
+            "format": "int64",
+            "description": "How many of the torrent's indexed files match, exactly, however many\n`matched_files` lists; present exactly when it is. Files the file\nindex leaves out (in smart mode, some files of large packs) never\ncount.",
+            "minimum": 0
+          },
           "matched_files": {
             "type": "array",
             "items": {
@@ -23285,7 +23349,7 @@
               "format": "int64",
               "minimum": 0
             },
-            "description": "Positions in the torrent's file list; present only when the query\nhas a file clause."
+            "description": "Positions in the torrent's file list, at most 20; present only when\nthe query has a file clause."
           },
           "metadata_at": {
             "type": "integer",
@@ -25399,7 +25463,8 @@
           "last_error",
           "last_run",
           "running",
-          "stored_24h"
+          "stored_24h",
+          "unverified"
         ],
         "properties": {
           "harvested_24h": {
@@ -25429,6 +25494,11 @@
             "type": "integer",
             "format": "int64",
             "description": "Of `harvested_24h`, the ones stored."
+          },
+          "unverified": {
+            "type": "integer",
+            "format": "int64",
+            "description": "BitTorrent keys it found with claims and no metadata yet, held now."
           }
         }
       },

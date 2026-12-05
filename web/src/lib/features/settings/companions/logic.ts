@@ -46,6 +46,7 @@ const CODES: Record<string, () => string> = {
 	companion_protocol: m.settings_companions_code_protocol,
 	network: m.settings_companions_code_network,
 	managed_client_in_use: m.settings_companions_code_managed_client_in_use,
+	managed_source_in_use: m.settings_companions_code_managed_source_in_use,
 	sink_refused: m.settings_companions_code_sink_refused,
 	timed_out: m.settings_companions_code_timed_out
 };

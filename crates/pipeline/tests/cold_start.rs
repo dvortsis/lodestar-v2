@@ -360,3 +360,232 @@ async fn an_in_memory_store_is_counted_in_the_start() {
     assert!(m.have().is_filled() && m.have().is_sized());
     pipeline.shutdown().await.unwrap();
 }
+
+/// The node parses what it fetches under its own fetch bound, within a
+/// pool that holds the largest such parse.
+#[tokio::test]
+async fn the_node_parses_under_its_fetch_bound() {
+    for mib in [4, 32] {
+        let mut config = PipelineConfig::default();
+        config.fetch.max_metadata = mib << 20;
+        let pipeline = Pipeline::start_with(
+            config,
+            Store::open_in_memory(StoreConfig::default()).unwrap(),
+            Vec::new(),
+            Arc::new(Fetch(Arc::default())),
+        )
+        .await
+        .unwrap();
+        let parses = pipeline.parses();
+        assert_eq!(parses.limits().max_info_bytes, mib << 20);
+        assert_eq!(
+            parses.pool().capacity(),
+            lodestar_pipeline::parse::reserve(parses.limits(), mib << 20)
+                .max(lodestar_pipeline::parse::main_floor())
+        );
+        pipeline.shutdown().await.unwrap();
+    }
+}
+
+/// Keeps the parse pool its kit came with.
+struct KeepsKit {
+    manifest: Manifest,
+    parses: Mutex<Option<lodestar_pipeline::parse::Parses>>,
+}
+
+impl SourcePlugin for KeepsKit {
+    fn manifest(&self) -> &Manifest {
+        &self.manifest
+    }
+
+    fn run(&self, mut ctx: SourceCtx) -> BoxFuture<'_, Result<(), PluginError>> {
+        *self.parses.lock().unwrap() = Some(ctx.kit.parses.clone());
+        Box::pin(async move {
+            ctx.shutdown.requested().await;
+            Ok(())
+        })
+    }
+}
+
+/// Every plugin parses within the node's own pool.
+#[tokio::test]
+async fn plugins_parse_within_the_nodes_pool() {
+    let (s, _tx) = scripted();
+    let plugin = Arc::new(KeepsKit {
+        manifest: s.manifest.clone(),
+        parses: Mutex::new(None),
+    });
+    let pipeline = Pipeline::start_with(
+        PipelineConfig::default(),
+        Store::open_in_memory(StoreConfig::default()).unwrap(),
+        vec![plugin.clone() as Arc<dyn SourcePlugin>],
+        Arc::new(Fetch(Arc::default())),
+    )
+    .await
+    .unwrap();
+    until("the plugin to start", || {
+        plugin.parses.lock().unwrap().is_some()
+    })
+    .await;
+    let kept = plugin.parses.lock().unwrap().clone().unwrap();
+    assert!(Arc::ptr_eq(kept.pool(), pipeline.parses().pool()));
+    pipeline.shutdown().await.unwrap();
+}
+
+/// Keeps the emitter it was given.
+struct KeepsEmitter {
+    manifest: Manifest,
+    emitter: Mutex<Option<lodestar_sources::Emitter>>,
+}
+
+impl SourcePlugin for KeepsEmitter {
+    fn manifest(&self) -> &Manifest {
+        &self.manifest
+    }
+
+    fn run(&self, mut ctx: SourceCtx) -> BoxFuture<'_, Result<(), PluginError>> {
+        *self.emitter.lock().unwrap() = Some(ctx.emitter.clone());
+        Box::pin(async move {
+            ctx.shutdown.requested().await;
+            Ok(())
+        })
+    }
+}
+
+/// Every plugin's discoveries with claims are charged against the
+/// pipeline's claims budget as they're emitted.
+#[tokio::test]
+async fn plugins_charge_claims_as_they_emit() {
+    let (s, _tx) = scripted();
+    let plugin = Arc::new(KeepsEmitter {
+        manifest: s.manifest.clone(),
+        emitter: Mutex::new(None),
+    });
+    let pipeline = Pipeline::start_with(
+        PipelineConfig::default(),
+        Store::open_in_memory(StoreConfig::default()).unwrap(),
+        vec![plugin.clone() as Arc<dyn SourcePlugin>],
+        Arc::new(Fetch(Arc::default())),
+    )
+    .await
+    .unwrap();
+    until("the plugin to start", || {
+        plugin.emitter.lock().unwrap().is_some()
+    })
+    .await;
+    let emitter = plugin.emitter.lock().unwrap().clone().unwrap();
+    let (max_kib, room) = emitter.claims_room().expect("a claims lane");
+    assert_eq!(max_kib, lodestar_pipeline::unverified::CLAIMS_BUDGET_KIB);
+    assert_eq!(
+        room,
+        lodestar_pipeline::unverified::CLAIMS_BUDGET_KIB as usize
+    );
+    pipeline.shutdown().await.unwrap();
+}
+
+/// A flood of plain keys doesn't hold back a find with claims: intake
+/// serves both kinds while both wait.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn plain_keys_dont_hold_back_finds_with_claims() {
+    let (s, _tx) = scripted();
+    let plugin = Arc::new(KeepsEmitter {
+        manifest: s.manifest.clone(),
+        emitter: Mutex::new(None),
+    });
+    let pipeline = Pipeline::start_with(
+        PipelineConfig::default(),
+        Store::open_in_memory(StoreConfig::default()).unwrap(),
+        vec![plugin.clone() as Arc<dyn SourcePlugin>],
+        Arc::new(Fetch(Arc::default())),
+    )
+    .await
+    .unwrap();
+    until("the plugin to start", || {
+        plugin.emitter.lock().unwrap().is_some()
+    })
+    .await;
+    let emitter = plugin.emitter.lock().unwrap().clone().unwrap();
+    /// Stops the flood however the test ends.
+    struct Stop(Arc<AtomicBool>);
+    impl Drop for Stop {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::Relaxed);
+        }
+    }
+    let stop = Arc::new(AtomicBool::new(false));
+    let _stop = Stop(stop.clone());
+    let flood = {
+        let (emitter, stop) = (emitter.clone(), stop.clone());
+        // On a thread of its own, so intake's channel stays full.
+        std::thread::spawn(move || {
+            let mut n: u64 = 0;
+            while !stop.load(Ordering::Relaxed) {
+                n += 1;
+                let mut key = [0u8; 20];
+                key[..8].copy_from_slice(&n.to_le_bytes());
+                emitter.try_emit(Found::key(InfoHash(key), 0));
+            }
+        })
+    };
+    let stats = pipeline.intake_stats();
+    until("the flood to reach intake", || {
+        stats.received.load(Ordering::Relaxed) > 1_000
+    })
+    .await;
+    let claims = lodestar_sources::Claims {
+        name: Some("one find with claims".into()),
+        ..lodestar_sources::Claims::default()
+    };
+    assert!(emitter.try_emit(Found::key(InfoHash([0xc1; 20]), 0).with_claims(claims)));
+    until("the find with claims to reach intake", || {
+        stats.claims.load(Ordering::Relaxed) >= 1
+    })
+    .await;
+    stop.store(true, Ordering::Relaxed);
+    flood.join().unwrap();
+    pipeline.shutdown().await.unwrap();
+}
+
+/// The writer's flush runs the unverified tier's age-out: an item no
+/// source has reported for the age goes, and the drop is counted.
+#[tokio::test]
+async fn the_flush_ages_out_unverified_items() {
+    use lodestar_store::unverified::{BT_MAX_AGE, Network as Tier, NewUnverified};
+    let mut store = Store::open_in_memory(StoreConfig::default()).unwrap();
+    let feed = store.register_source("feed", "1", 1).unwrap();
+    let claims = lodestar_store::claims::Claims {
+        name: Some("x".into()),
+        ..Default::default()
+    };
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
+    store
+        .put_unverified(&[NewUnverified {
+            network: Tier::Bt,
+            key: &[0xa9; 20],
+            source: feed,
+            private_source: false,
+            claims: Some(&claims),
+            at: now - BT_MAX_AGE - 60,
+        }])
+        .unwrap();
+    let config = PipelineConfig {
+        flush_every: Duration::from_millis(50),
+        ..PipelineConfig::default()
+    };
+    let pipeline = Pipeline::start_with(config, store, Vec::new(), Arc::new(Fetch(Arc::default())))
+        .await
+        .unwrap();
+    until("the flush to age the item out", || {
+        pipeline
+            .writer_stats()
+            .unverified
+            .evicted_aged
+            .load(Ordering::Relaxed)
+            == 1
+    })
+    .await;
+    pipeline.shutdown().await.unwrap();
+}

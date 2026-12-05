@@ -46,8 +46,10 @@ use std::time::Duration;
 
 use lodestar_classify::FileInfo;
 use lodestar_cluster::WorkerId;
-use lodestar_metainfo::{Info, InfoHash};
+use lodestar_metainfo::InfoHash;
 use lodestar_sources::{BoxFuture, Fetcher, PeerRequest};
+
+use crate::parse::{Parses, Refused, STORED_LIMITS};
 use lodestar_store::workers::RemoteRow;
 use lodestar_store::{Prepared, Preparer, Store, flags};
 use siphasher::sip::SipHasher13;
@@ -416,6 +418,9 @@ pub trait Verdicts: Send + Sync + 'static {
 /// Checks the offered results, one at a time, until every [`Offers`] is
 /// dropped (the queue drains) or one is stopped ([`Offers::stop`]).
 pub struct Reverifier {
+    /// The node's parse pool; a refetched dict is parsed within it under
+    /// [`STORED_LIMITS`](crate::parse::STORED_LIMITS).
+    pub parses: Parses,
     pub sampler: Arc<Sampler>,
     pub refetch: Arc<dyn Refetch>,
     pub verdicts: Arc<dyn Verdicts>,
@@ -445,6 +450,7 @@ impl Reverifier {
     pub async fn run(self, queue: Queue) {
         let Queue { mut rx, stop } = queue;
         let mut checks = Checks {
+            parses: self.parses,
             store: Some(self.store),
             sampler: self.sampler,
             refetch: self.refetch,
@@ -485,6 +491,7 @@ async fn stopped(stop: &mut watch::Receiver<bool>) {
 /// [`Reverifier`]'s state while it runs: the store is on a blocking thread
 /// during each of its calls.
 struct Checks {
+    parses: Parses,
     store: Option<Store>,
     sampler: Arc<Sampler>,
     refetch: Arc<dyn Refetch>,
@@ -553,11 +560,12 @@ impl Checks {
             return bump(&self.stats.unverifiable);
         };
         let sampler = self.sampler.clone();
+        let parses = self.parses.clone();
         let theirs = claim.facts;
         let found = self
             .with_store(move |s| {
                 let mut preparer = s.preparer();
-                judge(&mut preparer, &sampler, &claim.key, &raw, &theirs)
+                judge(&mut preparer, &parses, &sampler, &claim.key, &raw, &theirs)
             })
             .await;
         match found {
@@ -584,6 +592,7 @@ impl Checks {
 /// Compares the coordinator's own facts of `raw` with the worker's.
 fn judge(
     preparer: &mut Preparer,
+    parses: &Parses,
     sampler: &Sampler,
     key: &InfoHash,
     raw: &[u8],
@@ -595,10 +604,15 @@ fn judge(
     if !hashes_to(raw, key) {
         return Found::Skip;
     }
-    let Ok(info) = Info::parse(raw) else {
+    // A stored dict's limits: whatever the worker could store, this reads.
+    let (info, _held) = match parses.info_with(raw, &STORED_LIMITS) {
+        Ok(parsed) => parsed,
         // What does hash to the key but isn't metainfo can't be what the
         // worker's record described.
-        return Found::Differs(Mismatch::Invalid);
+        Err(Refused::Invalid) => return Found::Differs(Mismatch::Invalid),
+        // The coordinator's own limits or room, not the worker's:
+        // unverifiable, never a fail.
+        Err(Refused::Oversize | Refused::Busy) => return Found::Skip,
     };
     if info.primary_hash() != *key {
         // A hybrid found by its v2 key: stored under its v1 hash, which
@@ -623,4 +637,46 @@ fn hashes_to(raw: &[u8], key: &InfoHash) -> bool {
     use sha1::Digest as _;
     let v1: [u8; 20] = sha1::Sha1::digest(raw).into();
     v1 == key.0 || sha2::Sha256::digest(raw)[..20] == key.0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::parse::tests::dict;
+
+    /// A refetched dict the coordinator can't read within its own limits
+    /// or room is unverifiable, never the worker's fault; one that isn't
+    /// metainfo is.
+    #[test]
+    fn the_coordinators_own_limits_never_fail_a_worker() {
+        let store = Store::open_in_memory(lodestar_store::StoreConfig::default()).unwrap();
+        let mut preparer = store.preparer();
+        let sampler = Sampler::new([7; 16], 1);
+        let judged = |raw: &[u8], parses: &Parses, preparer: &mut Preparer| {
+            let key = InfoHash({
+                use sha1::Digest as _;
+                sha1::Sha1::digest(raw).into()
+            });
+            let info = lodestar_metainfo::Info::parse(&dict(1, 1, 1, 4, 20)).unwrap();
+            let own = preparer.prepare(&info, None).unwrap();
+            let theirs = Facts::of(&own, &[], &sampler);
+            judge(preparer, parses, &sampler, &key, raw, &theirs)
+        };
+        let many = dict(20_000, 4, 1, 8, 20);
+        let small = Parses::within(16 << 20, 4 << 20);
+        assert!(matches!(judged(&many, &small, &mut preparer), Found::Skip));
+        let busy = Parses::main(16 << 20).with_wait(Duration::from_millis(20));
+        let _whole = busy
+            .pool()
+            .take(busy.pool().capacity(), std::time::Instant::now())
+            .unwrap();
+        assert!(matches!(
+            judged(&dict(1, 1, 1, 4, 20), &busy, &mut preparer),
+            Found::Skip
+        ));
+        assert!(matches!(
+            judged(b"d4:name1:ne", &Parses::main(16 << 20), &mut preparer),
+            Found::Differs(Mismatch::Invalid)
+        ));
+    }
 }

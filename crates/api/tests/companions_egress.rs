@@ -139,6 +139,7 @@ impl CompanionsApi for Fake {
         _: String,
         _: String,
         _: String,
+        _: Option<String>,
     ) -> BoxFuture<'_, Result<Companion, CompanionsError>> {
         unused()
     }

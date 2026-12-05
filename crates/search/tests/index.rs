@@ -558,9 +558,46 @@ fn file_clauses_match_within_one_file() {
     // Matched files are positions in the torrent's file list.
     let node = lodestar_search::parse("album file:(opening | interlude) -x").unwrap();
     assert_eq!(index.matched_files(&node, 1, 10).unwrap(), [0, 1]);
+    // Past the limit, the count still counts every match.
+    assert_eq!(
+        index.matched_files_counted(&node, 1, 1).unwrap(),
+        (vec![0], 2)
+    );
+    assert_eq!(
+        index.matched_files_counted(&node, 1, 10).unwrap(),
+        (vec![0, 1], 2)
+    );
     let node = lodestar_search::parse("file:(ext:flac size:>50MB)").unwrap();
     assert_eq!(index.matched_files(&node, 1, 10).unwrap(), [0]);
     assert!(index.matched_files(&node, 2, 10).unwrap().is_empty());
+    assert_eq!(
+        index.matched_files_counted(&node, 2, 10).unwrap(),
+        (vec![], 0),
+        "no match, no count"
+    );
+    // A whole page at once, with a prefix in a clause (SEARCH-05): the
+    // fixed answers below are the check (`matched_files_counted` is this
+    // function for one torrent, so the loop only shows the page is
+    // split by torrent).
+    let node = lodestar_search::parse("file:(open* | interl*)").unwrap();
+    let cancel = lodestar_search::CancelToken::new();
+    let page = index
+        .matched_files_page(&node, &[1, 2, 3], 10, &cancel)
+        .unwrap();
+    for id in [1, 2, 3] {
+        assert_eq!(
+            page[&id],
+            index.matched_files_counted(&node, id, 10).unwrap(),
+            "torrent {id}"
+        );
+    }
+    assert_eq!(page[&1], (vec![0, 1], 2));
+    // It runs under the search's token: a stopped search gets no files.
+    cancel.cancel();
+    assert!(matches!(
+        index.matched_files_page(&node, &[1, 2, 3], 10, &cancel),
+        Err(lodestar_search::Error::Cancelled)
+    ));
 }
 
 #[test]

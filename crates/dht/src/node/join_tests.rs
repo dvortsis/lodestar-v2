@@ -237,6 +237,10 @@ fn far_request(parked: bool) -> (Vec<SocketAddr>, Seen, bool) {
 
 #[test]
 fn a_request_before_any_node_is_parked_then_finds_its_peer() {
+    // Configures a router: see `ROUTER_WARNING`.
+    let _lock = super::tests::ROUTER_WARNING
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     let (peers, parked, queued) = far_request(true);
     // Unparked, it would have started with nobody to ask and ended empty.
     assert_eq!(peers, vec![unbound(false, 900)], "found the peer");
@@ -254,6 +258,10 @@ fn a_request_before_any_node_is_parked_then_finds_its_peer() {
 
 #[test]
 fn a_failed_bootstrap_ends_parked_requests_empty() {
+    // Configures a router: see `ROUTER_WARNING`.
+    let _lock = super::tests::ROUTER_WARNING
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     // Nothing ever answers: every query times out at the next turn.
     let router = unbound(false, 7);
     let (mut a, sockets) = actor(router, Duration::ZERO);
@@ -274,6 +282,10 @@ fn a_failed_bootstrap_ends_parked_requests_empty() {
 
 #[test]
 fn parked_requests_start_at_the_deadline_without_a_bootstrap() {
+    // Configures a router: see `ROUTER_WARNING`.
+    let _lock = super::tests::ROUTER_WARNING
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     // The router never answers and its query never times out; only the
     // deadline releases the request.
     let router = unbound(false, 7);
@@ -297,6 +309,10 @@ fn parked_requests_start_at_the_deadline_without_a_bootstrap() {
 
 #[test]
 fn no_routers_means_no_parking() {
+    // Configures a router: see `ROUTER_WARNING`.
+    let _lock = super::tests::ROUTER_WARNING
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     let (mut a, sockets) = super::tests::fixture();
     a.families[0].table.insert(
         NodeInfo {
@@ -314,6 +330,10 @@ fn no_routers_means_no_parking() {
 
 #[test]
 fn a_joined_node_learns_the_far_half_its_neighbours_dont_know() {
+    // Configures a router: see `ROUTER_WARNING`.
+    let _lock = super::tests::ROUTER_WARNING
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     let router = unbound(false, 7);
     let (mut a, sockets) = actor(router, Duration::from_secs(4));
     let own = a.ids[0];
@@ -399,6 +419,10 @@ fn dual_stack(v6_first: bool, query_timeout: Duration) -> (Actor, Vec<SendSocket
 
 #[test]
 fn a_v6_family_without_a_router_doesnt_end_the_parking() {
+    // Configures a router: see `ROUTER_WARNING`.
+    let _lock = super::tests::ROUTER_WARNING
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     for v6_first in [false, true] {
         let (mut a, sockets, v6) = dual_stack(v6_first, Duration::from_secs(4));
         let v4 = 1 - v6;
@@ -441,6 +465,10 @@ fn a_v6_family_without_a_router_doesnt_end_the_parking() {
 
 #[test]
 fn every_family_ending_at_once_ends_the_parking() {
+    // Configures a router: see `ROUTER_WARNING`.
+    let _lock = super::tests::ROUTER_WARNING
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     // Both families' self-lookups end inside start_bootstrap: v6 has no
     // router, and v4's router query fails at send (a port-0 address is
     // refused by the routing policy). The round is over, nothing will

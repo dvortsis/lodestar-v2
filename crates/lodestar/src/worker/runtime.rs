@@ -68,6 +68,7 @@ pub const HELD_BYTES: usize = 4 << 20;
 /// key, the client name and the PEX list (X-fetch-room-fix). Larger dicts
 /// are left to a later hand-back to the main node.
 pub const MAX_METADATA: usize = lodestar_sources::pool::largest_dict(HELD_BYTES);
+const _: () = assert!(MAX_METADATA <= lodestar_pipeline::parse::STORED_LIMITS.max_info_bytes);
 /// Sockets a worker opens at most (X-fetch-meta-reserve's proposal for a
 /// 4 MiB budget over TCP). WK-10c sizes it with the measured RSS.
 pub const MAX_SOCKETS: usize = 200;
@@ -1174,6 +1175,7 @@ fn start_if_ready(s: &Arc<Shared>) {
         gate: Arc::new(GateStats::new(0)),
         stats: Arc::default(),
         adult: AdultSources::default(),
+        parses: lodestar_pipeline::parse::Parses::worker(MAX_METADATA),
         queues: Queues::worker(),
     }
     .spawn(

@@ -48,6 +48,7 @@ use lodestar_sources::claims::{self, Claims, Confidence, Provenance};
 use lodestar_store::{Preparer, SourceId};
 use tokio::sync::{mpsc, oneshot};
 
+use crate::parse::{Parses, Refused};
 use crate::torrent_cache::{Judged, Refusal, ToCommit, judge_sealed};
 
 /// The built-in source uploads are stored under: what a torrent's
@@ -112,12 +113,32 @@ pub struct Malformed;
 /// [`Malformed`] when the body is over [`MAX_BYTES`] or doesn't parse as
 /// a `.torrent` within [`LIMITS`].
 pub fn read(body: &[u8]) -> Result<Local, Malformed> {
+    read_sized(body).map_err(|_| Malformed)
+}
+
+/// [`read`], saying whether a refusal was for the file's size: over
+/// [`MAX_BYTES`], or too large to read within [`LIMITS`].
+fn read_sized(body: &[u8]) -> Result<Local, Refused> {
+    let refused = |e: lodestar_metainfo::Error| crate::parse::refusal(&e);
     if body.len() > MAX_BYTES {
-        return Err(Malformed);
+        return Err(Refused::Oversize);
     }
-    let torrent = TorrentFile::parse_with(body, &LIMITS).map_err(|_| Malformed)?;
+    let torrent = TorrentFile::parse_with(body, &LIMITS).map_err(refused)?;
+    // BEP 27's mark is a number, the same however the text is read.
+    let private = torrent.info.private;
+    let claims = claims_of(&torrent, private);
+    let provenance = Provenance {
+        external_ref: None,
+        published_at: torrent
+            .creation_date
+            .filter(|d| (MIN_CREATED..=MAX_CREATED).contains(d)),
+        // The fields outside the info dict aren't covered by the hash.
+        confidence: Confidence::Medium,
+    };
+    // One parse held at a time: the file's is done with.
+    drop(torrent);
     let info_raw = TorrentFile::raw_info(body, &LIMITS)
-        .map_err(|_| Malformed)?
+        .map_err(refused)?
         .to_vec();
     // As BEP 9 delivers it: no hint from the unhashed `encoding` key.
     let info = Info::parse_with(
@@ -127,20 +148,12 @@ pub fn read(body: &[u8]) -> Result<Local, Malformed> {
             encoding_hint: None,
         },
     )
-    .map_err(|_| Malformed)?;
-    let private = info.private;
+    .map_err(refused)?;
     Ok(Local {
         key: info.primary_hash(),
         info_raw,
-        claims: claims_of(&torrent, private),
-        provenance: Provenance {
-            external_ref: None,
-            published_at: torrent
-                .creation_date
-                .filter(|d| (MIN_CREATED..=MAX_CREATED).contains(d)),
-            // The fields outside the info dict aren't covered by the hash.
-            confidence: Confidence::Medium,
-        },
+        claims,
+        provenance,
         private,
     })
 }
@@ -203,6 +216,9 @@ pub enum Outcome {
     },
     /// Not a `.torrent` within the limits, or one the store can't prepare.
     Malformed,
+    /// A `.torrent` too large to read within the limits: its bytes, its
+    /// decoded size, its files or its items.
+    TooLarge,
     /// On the floor's hash list.
     Refused,
     /// The filter holds it (drop or quarantine): never stored.
@@ -222,6 +238,7 @@ impl std::fmt::Debug for Outcome {
                 .field("private", private)
                 .finish_non_exhaustive(),
             Outcome::Malformed => f.write_str("Malformed"),
+            Outcome::TooLarge => f.write_str("TooLarge"),
             Outcome::Refused => f.write_str("Refused"),
             Outcome::Held => f.write_str("Held"),
             Outcome::Failed => f.write_str("Failed"),
@@ -258,6 +275,8 @@ pub struct UploadStats {
     pub accepted: AtomicU64,
     /// Not a `.torrent` within the limits.
     pub malformed: AtomicU64,
+    /// Too large to read within the limits.
+    pub too_large: AtomicU64,
     /// On the floor's hash list.
     pub refused: AtomicU64,
     /// Held by the filter at judging.
@@ -292,6 +311,7 @@ impl Uploads {
         let counter = match outcome {
             Outcome::Accepted { .. } => &self.stats.accepted,
             Outcome::Malformed => &self.stats.malformed,
+            Outcome::TooLarge => &self.stats.too_large,
             Outcome::Refused => &self.stats.refused,
             Outcome::Held => &self.stats.held,
             Outcome::Failed => &self.stats.failed,
@@ -323,18 +343,34 @@ pub fn channel() -> (Uploads, mpsc::Receiver<Upload>) {
 fn judge_one(
     engine: &lodestar_filter::Engine,
     preparer: &mut Preparer,
+    parses: &Parses,
     sealer: Option<&Sealer>,
     source: SourceId,
     body: Vec<u8>,
     now: i64,
 ) -> (Outcome, Option<ToCommit>) {
-    let read = read(&body);
+    // Read within the node's parse pool; the judge reserves again for its
+    // own parse once this one's room is back.
+    let read = parses
+        .reserve_for(&LIMITS, body.len())
+        .and_then(|_held| read_sized(&body));
     // Only the info dict goes on: the rest of the file is dropped here.
     drop(body);
-    let Ok(local) = read else {
-        return (Outcome::Malformed, None);
+    let local = match read {
+        Ok(local) => local,
+        Err(Refused::Oversize) => return (Outcome::TooLarge, None),
+        Err(Refused::Busy) => return (Outcome::Failed, None),
+        Err(Refused::Invalid) => return (Outcome::Malformed, None),
     };
-    let judged = judge_sealed(engine, preparer, sealer, local.key, &local.info_raw, now);
+    let judged = judge_sealed(
+        engine,
+        preparer,
+        parses,
+        sealer,
+        local.key,
+        &local.info_raw,
+        now,
+    );
     let outcome = match &judged {
         Judged::Store(_) => Outcome::Accepted {
             key: local.key,
@@ -347,6 +383,8 @@ fn judge_one(
         Judged::Refused(Refusal::Mismatch | Refusal::Invalid) => {
             return (Outcome::Malformed, None);
         }
+        Judged::Refused(Refusal::Oversize) => return (Outcome::TooLarge, None),
+        Judged::Refused(Refusal::Busy) => return (Outcome::Failed, None),
     };
     let held = matches!(judged, Judged::Held { .. });
     let commit = ToCommit {
@@ -369,6 +407,7 @@ fn judge_one(
 pub(crate) type Judge = fn(
     &lodestar_filter::Engine,
     &mut Preparer,
+    &Parses,
     Option<&Sealer>,
     SourceId,
     Vec<u8>,
@@ -391,17 +430,24 @@ pub(crate) async fn task(
     uploads: mpsc::Receiver<Upload>,
     out: mpsc::Sender<ToCommit>,
     preparer: Preparer,
+    parses: Parses,
     filter: Arc<lodestar_filter::Handle>,
     sealer: Option<Arc<Sealer>>,
     source: SourceId,
 ) {
-    task_with(uploads, out, preparer, filter, sealer, source, judge_one).await;
+    task_with(
+        uploads, out, preparer, parses, filter, sealer, source, judge_one,
+    )
+    .await;
 }
 
+// Each is one of the task's own parts, passed once at its start.
+#[allow(clippy::too_many_arguments)]
 async fn task_with(
     mut uploads: mpsc::Receiver<Upload>,
     out: mpsc::Sender<ToCommit>,
     mut preparer: Preparer,
+    parses: Parses,
     filter: Arc<lodestar_filter::Handle>,
     sealer: Option<Arc<Sealer>>,
     source: SourceId,
@@ -410,10 +456,19 @@ async fn task_with(
     while let Some(Upload { body, reply }) = uploads.recv().await {
         let engine = filter.current();
         let sealer = sealer.clone();
+        let parses = parses.clone();
         let now = crate::unix_now();
         let Ok((p, outcome, commit)) = tokio::task::spawn_blocking(move || {
             let judged = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                judge(&engine, &mut preparer, sealer.as_deref(), source, body, now)
+                judge(
+                    &engine,
+                    &mut preparer,
+                    &parses,
+                    sealer.as_deref(),
+                    source,
+                    body,
+                    now,
+                )
             }));
             let (outcome, commit) = judged.unwrap_or((Outcome::Failed, None));
             (preparer, outcome, commit)
@@ -475,13 +530,14 @@ mod tests {
     fn panics_on_boom(
         engine: &lodestar_filter::Engine,
         preparer: &mut Preparer,
+        parses: &Parses,
         sealer: Option<&Sealer>,
         source: SourceId,
         body: Vec<u8>,
         now: i64,
     ) -> (Outcome, Option<ToCommit>) {
         assert!(body != b"boom", "a bug in judging");
-        judge_one(engine, preparer, sealer, source, body, now)
+        judge_one(engine, preparer, parses, sealer, source, body, now)
     }
 
     /// rv-753 N3: one panicking judgment fails that upload alone; nothing
@@ -498,6 +554,7 @@ mod tests {
             rx,
             out,
             store.preparer(),
+            Parses::main(16 << 20),
             filter,
             None,
             source,
@@ -514,6 +571,52 @@ mod tests {
         assert_eq!(uploads.stats().accepted.load(Ordering::Relaxed), 1);
         drop(uploads);
         judge.await.unwrap();
+    }
+
+    /// An upload's limits don't follow the fetch setting: at the smallest
+    /// bound, a file over it is still read and judged, and one too large
+    /// to read is answered as that, not as malformed.
+    #[test]
+    fn uploads_are_judged_whatever_the_fetch_bound() {
+        let store =
+            lodestar_store::Store::open_in_memory(lodestar_store::StoreConfig::default()).unwrap();
+        let source = SourceId::new(1).unwrap();
+        let engine = crate::default_filter().current();
+        let parses = Parses::main(1 << 20);
+        let mut pairs = vec![
+            ("name", bytes("Big Pieces")),
+            ("piece length", Value::Int(16384)),
+            ("length", Value::Int(16384 * 80_000)),
+            ("pieces", Value::Bytes(vec![7; 20 * 80_000])),
+        ];
+        pairs.sort_by_key(|(k, _)| *k);
+        let body = file(dict(pairs), vec![]);
+        assert!(body.len() > 1 << 20);
+        let (outcome, commit) = judge_one(
+            &engine,
+            &mut store.preparer(),
+            &parses,
+            None,
+            source,
+            body,
+            0,
+        );
+        assert!(matches!(outcome, Outcome::Accepted { .. }), "{outcome:?}");
+        assert!(commit.is_some());
+
+        let over = vec![b'd'; MAX_BYTES + 1];
+        let (outcome, commit) = judge_one(
+            &engine,
+            &mut store.preparer(),
+            &parses,
+            None,
+            source,
+            over,
+            0,
+        );
+        assert_eq!(outcome, Outcome::TooLarge);
+        assert!(commit.is_none());
+        assert_eq!(parses.pool().used(), 0);
     }
 
     #[test]

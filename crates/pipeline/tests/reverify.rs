@@ -180,6 +180,7 @@ async fn check_with(
     offer(&offers);
     drop(offers);
     let task = Reverifier {
+        parses: lodestar_pipeline::parse::Parses::main(16 << 20),
         sampler,
         refetch,
         verdicts: verdicts.clone(),
@@ -536,6 +537,7 @@ async fn a_stop_ends_the_checks_before_any_fetch() {
     offers.offer(p.info_hash, WorkerId(7), &p, &files, false);
     offers.offer(p.info_hash, WorkerId(7), &p, &files, false);
     let task = Reverifier {
+        parses: lodestar_pipeline::parse::Parses::main(16 << 20),
         sampler,
         refetch: refetch.clone(),
         verdicts: Arc::new(Recorded::default()),
@@ -584,6 +586,7 @@ async fn a_stop_during_a_fetch_ends_it() {
     let (offers, queue) = Offers::channel(sampler.clone(), stats.clone());
     offers.offer(p.info_hash, WorkerId(7), &p, &files, false);
     let task = Reverifier {
+        parses: lodestar_pipeline::parse::Parses::main(16 << 20),
         sampler,
         refetch: refetch.clone(),
         verdicts: verdicts.clone(),

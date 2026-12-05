@@ -211,6 +211,14 @@ pub struct InstallOffer {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CompanionInstallRequest {
+    /// Where a native qBittorrent saves what it downloads: an existing
+    /// folder outside Lodestar's data folder, an absolute path on this
+    /// computer (X-crfix-companions CMP-02). Required for its first
+    /// install (`downloads_required`); an update keeps the saved one unless
+    /// another is given. A companion that downloads nothing refuses it
+    /// (`takes_no_downloads`).
+    #[serde(default)]
+    pub downloads: Option<String>,
     pub sha256: String,
     pub version: String,
 }
@@ -223,13 +231,18 @@ pub enum RemovalItemKind {
     Folder,
     /// A credential's `settings` row, if it's there.
     Setting,
+    /// Not deleted: the companion's downloads folder, outside its own
+    /// folder (X-crfix-companions CMP-02), named as a full path so you
+    /// know it stays.
+    Kept,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct RemovalItem {
     #[schema(inline)]
     pub kind: RemovalItemKind,
-    /// `companions/<id>` for the folder; the row key for a setting.
+    /// `companions/<id>` for the folder; the row key for a setting; the
+    /// full path for a kept folder.
     pub name: String,
 }
 

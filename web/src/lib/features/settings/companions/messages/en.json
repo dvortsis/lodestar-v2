@@ -136,7 +136,8 @@
 	"settings_companions_paste_label_named": "Temporary password for {name}",
 	"settings_companions_unknown_name": "this companion",
 	"settings_companions_code_managed_client_in_use": "Lodestar is using a download client you set up yourself. Remove it in Integrations first, then try again.",
-	"settings_companions_code_sink_refused": "The download client refused that. Check its settings and try again.",
+	"settings_companions_code_managed_source_in_use": "The Prowlarr source uses your own Prowlarr. Keep using it.",
+	"settings_companions_code_sink_refused": "Lodestar couldn't save this companion's settings in Integrations or Sources. Check them and try again.",
 	"settings_companions_code_timed_out": "That took too long. Try again in a minute.",
 	"settings_companions_detect_found_version": "Found {id} {version}",
 	"settings_companions_cred_copy": "Copy",
@@ -188,5 +189,16 @@
 	"settings_companions_eg_invalid_other": "Check the route. Nothing was saved.",
 	"settings_companions_eg_bad_body": "Lodestar couldn't read that change. Nothing was saved.",
 	"settings_companions_socks_title_draft": "If you save a SOCKS5 proxy for Prowlarr",
-	"settings_companions_eg_not_wired": "Companions can't be started in this copy of Lodestar. Nothing was saved."
+	"settings_companions_eg_not_wired": "Companions can't be started in this copy of Lodestar. Nothing was saved.",
+	"settings_companions_downloads_label": "Downloads folder",
+	"settings_companions_downloads_help": "Where qBittorrent saves what it downloads: an existing folder outside Lodestar's data folder, like /srv/downloads. Removing qBittorrent keeps it.",
+	"settings_companions_downloads_help_update": "Where qBittorrent saves what it downloads. Leave it empty to keep the current folder. If you change it, move your files from the old folder first: qBittorrent can't write there afterwards. Removing qBittorrent keeps the folder.",
+	"settings_companions_downloads_required": "Enter a downloads folder.",
+	"settings_companions_downloads_bad": "Enter a full path like /srv/downloads, using only letters, digits, spaces and - _ . It can't be a system folder or a home folder itself.",
+	"settings_companions_downloads_not_found": "That folder doesn't exist. Create it first, then try again.",
+	"settings_companions_downloads_overlap_data": "That folder is inside Lodestar's data folder or contains it. Choose another folder.",
+	"settings_companions_downloads_inside_companion": "That folder is inside qBittorrent's own folder, which removing it deletes. Choose another folder.",
+	"settings_companions_downloads_takes_none": "Only qBittorrent takes a downloads folder.",
+	"settings_companions_downloads_not_writable": "Lodestar can't write to that folder. Check who may write to it; the guide's section 8.5 explains.",
+	"settings_companions_remove_kept": "Kept: the downloads folder {name} and everything in it."
 }

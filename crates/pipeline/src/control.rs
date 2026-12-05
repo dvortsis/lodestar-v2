@@ -528,6 +528,9 @@ pub struct SourceView {
     /// cohorts), and how many of those were stored.
     pub harvested_24h: i64,
     pub stored_24h: i64,
+    /// BitTorrent unverified items it holds now
+    /// ([`lodestar_store::Store::unverified_source_counts`]).
+    pub unverified: u64,
     /// When it last started (the pipeline's start), if it ran.
     pub last_run: Option<i64>,
     /// What enabling it still needs (§18.7); `None` when it's a toggle.
@@ -1364,7 +1367,7 @@ impl Control {
     pub fn sources(&self) -> Result<Vec<SourceView>, Error> {
         let statuses = self.inner.monitor.sources();
         let hour = unix_now().div_euclid(3600);
-        let (rows, cohorts, gates) = {
+        let (rows, cohorts, gates, unverified) = {
             let store = self.inner.store.lock().expect("store lock");
             let gates = statuses
                 .iter()
@@ -1388,7 +1391,16 @@ impl Control {
                     Ok((s.id, (need, names, settings, pending, config, rekeyed)))
                 })
                 .collect::<Result<HashMap<_, _>, Error>>()?;
-            (store.sources()?, store.cohorts(hour - 23, hour + 1)?, gates)
+            let unverified: HashMap<SourceId, u64> = store
+                .unverified_source_counts(lodestar_store::unverified::Network::Bt)?
+                .into_iter()
+                .collect();
+            (
+                store.sources()?,
+                store.cohorts(hour - 23, hour + 1)?,
+                gates,
+                unverified,
+            )
         };
         let (priorities, stopped) = {
             let state = self.state();
@@ -1434,6 +1446,7 @@ impl Control {
                         .unwrap_or(status.priority),
                     harvested_24h: count(Stage::Harvested),
                     stored_24h: count(Stage::Stored),
+                    unverified: unverified.get(&status.id).copied().unwrap_or(0),
                     last_run: status.enabled.then_some(started_at),
                     need,
                     consent_version: consent::version(&status.manifest),

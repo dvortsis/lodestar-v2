@@ -57,7 +57,7 @@ use self::query::{Function, Mode, Refused};
 use self::xml::Xml;
 use crate::auth;
 use crate::keys::scope;
-use crate::search::{self, Visibility};
+use crate::search::{self, SearchGate, Unguarded, Visibility};
 use crate::{AdultVisibility, ApiState, MAX_WINDOW, discover, swarm};
 
 /// Whether Torznab serves Adult: the `content` section's own
@@ -169,6 +169,7 @@ fn document(status: StatusCode, content_type: &'static str, body: String) -> Res
 async fn api(
     State(s): State<ApiState>,
     adult: Option<Extension<TorznabAdult>>,
+    gate: Option<Extension<SearchGate>>,
     uri: Uri,
 ) -> Response {
     let req = match query::parse(uri.query()) {
@@ -182,7 +183,8 @@ async fn api(
         Function::Search(m) => m,
     };
     let adult = adult.is_some_and(|a| a.0.0.shown());
-    run(s, &req, mode, adult).await
+    let gate = gate.map(|Extension(g)| g).unwrap_or_default();
+    run(s, &req, mode, adult, gate).await
 }
 
 /// The caps document: what this server searches and its categories.
@@ -251,7 +253,13 @@ fn excluded(row: &TorrentRow, e: Option<&Enriched>, adult: bool) -> bool {
     discover::withheld(row, e, false, adult) || row.flags & flags::PRIVACY != 0
 }
 
-async fn run(s: ApiState, req: &query::Request, mode: Mode, adult: bool) -> Response {
+async fn run(
+    s: ApiState,
+    req: &query::Request,
+    mode: Mode,
+    adult: bool,
+    gate: SearchGate,
+) -> Response {
     let Some(search) = s.index.clone() else {
         return error_document(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -276,10 +284,11 @@ async fn run(s: ApiState, req: &query::Request, mode: Mode, adult: bool) -> Resp
     let shown = search::base_query(&ast, visibility).query();
     let (reader, hot) = (s.reader.clone(), s.hot.clone());
     // Axum drops this future when the client goes away; the guard then
-    // cancels the search on the blocking pool.
+    // cancels the search on the blocking pool. The gate gives it a slot
+    // and its budget, as `/search` (SEARCH-05).
     let cancel = CancelToken::new();
     let _guard = cancel.cancel_on_drop();
-    let answer = tokio::task::spawn_blocking(move || {
+    let answer = search::guarded(&gate, &cancel, move |cancel| {
         // A feed must never be short without saying so: *arr apps store
         // what they get. Torznab's `q` is plain words, so a `/…/` term
         // can't reach here today; should one, a stop is an error the
@@ -342,8 +351,22 @@ async fn run(s: ApiState, req: &query::Request, mode: Mode, adult: bool) -> Resp
     match answer {
         Ok(Ok((total, items))) => results(feed(offset, total as u64, &items)),
         Ok(Err(e)) => error_of(e),
-        Err(e) => failed(crate::error::internal(e).into_response().status()),
+        Err(Unguarded::Busy) => busy(),
+        Err(Unguarded::Panicked(e)) => failed(crate::error::internal(e).into_response().status()),
     }
+}
+
+/// No search slot came free in time: a 503 the client retries after
+/// `Retry-After` (SEARCH-05).
+fn busy() -> Response {
+    let mut res = error_document(
+        StatusCode::SERVICE_UNAVAILABLE,
+        code::UNKNOWN,
+        "Too many searches are running; try again in a moment",
+    );
+    res.headers_mut()
+        .insert(header::RETRY_AFTER, HeaderValue::from_static("2"));
+    res
 }
 
 /// A page of results, as RSS.
@@ -359,6 +382,14 @@ fn error_of(e: crate::ApiError) -> Response {
             StatusCode::SERVICE_UNAVAILABLE,
             code::UNKNOWN,
             "The search took too long to check; try again",
+        );
+    }
+    // Past the search's budget (SEARCH-05).
+    if e.code() == "search_timeout" {
+        return error_document(
+            StatusCode::SERVICE_UNAVAILABLE,
+            code::UNKNOWN,
+            "The search took too long; narrow it and try again",
         );
     }
     failed(e.into_response().status())

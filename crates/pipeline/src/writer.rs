@@ -231,6 +231,8 @@ pub(crate) struct Writer {
     pub rollups: Arc<Rollups>,
     pub filter: Arc<Handle>,
     pub sealer: Option<Arc<Sealer>>,
+    /// The node's parse pool, for judging a held cache file again.
+    pub parses: crate::parse::Parses,
     /// Tombstoned and quarantined keys, which intake refuses.
     pub held: Arc<HeldSet>,
     pub last_purge: i64,
@@ -661,6 +663,7 @@ impl Writer {
                     if unix_now() - self.last_purge >= PURGE_EVERY {
                         self.purge().await;
                     }
+                    self.age_out().await;
                 }
             }
         }
@@ -869,6 +872,39 @@ impl Writer {
                 self.stats.errors.fetch_add(1, Ordering::Relaxed);
                 lodestar_log::log_event!(
                     crate::log_events::ENRICHMENT_FAILED,
+                    error = crate::log_events::store_error(&e)
+                );
+            }
+        }
+    }
+
+    /// One bounded step of the unverified tier's age-out: BitTorrent items
+    /// no source has reported for
+    /// [`BT_MAX_AGE`](lodestar_store::unverified::BT_MAX_AGE), least
+    /// recently reported first, counted. Runs each flush; a step finds
+    /// nothing due without taking the write lock.
+    async fn age_out(&mut self) {
+        let now = unix_now();
+        let mut store = self.store.take().expect("store");
+        let (store, result) = tokio::task::spawn_blocking(move || {
+            let r = store.age_out_unverified(now, lodestar_store::unverified::MAX_PURGE_STEP);
+            (store, r)
+        })
+        .await
+        .expect("age-out task");
+        self.store = Some(store);
+        match result {
+            Ok(aged) => self
+                .stats
+                .unverified
+                .count_evicted(lodestar_store::unverified::Evicted {
+                    aged: aged as u64,
+                    ..Default::default()
+                }),
+            Err(e) => {
+                self.stats.errors.fetch_add(1, Ordering::Relaxed);
+                lodestar_log::log_event!(
+                    crate::log_events::STORE_WRITE_FAILED,
                     error = crate::log_events::store_error(&e)
                 );
             }
@@ -1568,6 +1604,7 @@ impl Writer {
             .fetch_add(n as u64, Ordering::Relaxed);
         let store = self.store.take().expect("store");
         let sealer = self.sealer.clone();
+        let parses = self.parses.clone();
         let (store, batch, failed) = tokio::task::spawn_blocking(move || {
             let mut preparer = store.preparer();
             let mut failed = 0u64;
@@ -1579,6 +1616,7 @@ impl Writer {
                         crate::torrent_cache::judge_sealed(
                             &engine,
                             &mut preparer,
+                            &parses,
                             sealer.as_deref(),
                             t.key,
                             &t.info_raw,
@@ -1586,7 +1624,7 @@ impl Writer {
                         )
                     }));
                     match judged {
-                        Ok(j) => t.judged = j,
+                        Ok(j) => crate::torrent_cache::rejudge(&mut t.judged, j, engine.version),
                         Err(_) => {
                             failed += 1;
                             if let Judged::Held { version, .. } = &mut t.judged {
@@ -3541,6 +3579,7 @@ mod tests {
             rollups: Arc::default(),
             filter: Arc::new(Handle::new(engine())),
             sealer: None,
+            parses: crate::parse::Parses::main(16 << 20),
             held: Arc::default(),
             last_purge: 0,
             coordinator,
@@ -4232,6 +4271,41 @@ mod tests {
         w.rejudge_core().await;
         let next = w.core_rejudge.stall_retry_at.expect("waiting again");
         assert!(next >= t + 2 * STALL_RETRY_FIRST, "{next} {t}");
+    }
+
+    /// The writer's age-out step drops a BitTorrent item no source has
+    /// reported for the age, keeps a recent one, and counts the drop.
+    #[tokio::test]
+    async fn the_writer_ages_out_unverified_items_and_counts_them() {
+        use lodestar_store::unverified::{BT_MAX_AGE, Network, NewUnverified};
+        let funnel = Arc::new(FunnelCounts::default());
+        let coordinator = Arc::new(Coordinator::new(1, 600, funnel));
+        let gate = Arc::new(GateStats::new(0));
+        let mut store = Store::open_in_memory(StoreConfig::default()).unwrap();
+        let src = store.register_source("feed", "1", 1).unwrap();
+        let claims = lodestar_store::claims::Claims {
+            name: Some("x".into()),
+            ..Default::default()
+        };
+        let now = unix_now();
+        let item = |key: &'static [u8; 20], at: i64| NewUnverified {
+            network: Network::Bt,
+            key,
+            source: src,
+            private_source: false,
+            claims: Some(&claims),
+            at,
+        };
+        store
+            .put_unverified(&[item(&[7; 20], now - BT_MAX_AGE - 60), item(&[8; 20], now)])
+            .unwrap();
+        let mut w = writer(store, coordinator, gate);
+        w.age_out().await;
+        w.age_out().await;
+        assert_eq!(w.stats.unverified.evicted_aged.load(Ordering::Relaxed), 1);
+        let store = w.store.as_ref().unwrap();
+        assert_eq!(store.unverified_count(Network::Bt).unwrap(), 1);
+        assert!(store.unverified(Network::Bt, &[8; 20]).unwrap().is_some());
     }
 
     /// The writer's sweep holds back a waiting import candidate the core

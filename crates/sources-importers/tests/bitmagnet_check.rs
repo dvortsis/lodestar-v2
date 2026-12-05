@@ -233,12 +233,36 @@ async fn the_reader_role_cant_write_and_rls_cant_hide_rows() {
     if let Some(p) = &s.password {
         psql.env("PGPASSWORD", String::from_utf8(p.clone()).unwrap());
     }
+    // A role kept from a copied cluster comes out a member of no role.
+    let admin = connect(&format!("{} dbname={db}", s.base)).await;
+    admin
+        .batch_execute(
+            "DO $$ BEGIN \
+               IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles \
+                              WHERE rolname = 'bitmagnet_reader') THEN \
+                 CREATE ROLE bitmagnet_reader LOGIN; \
+               END IF; \
+             END $$; \
+             GRANT pg_read_all_stats TO bitmagnet_reader",
+        )
+        .await
+        .unwrap();
     let out = psql.output().unwrap();
     let (stdout, stderr) = text(&out);
     assert!(
         stdout.contains("bitmagnet_reader is ready"),
         "{stdout}\n{stderr}"
     );
+    let memberships: i64 = admin
+        .query_one(
+            "SELECT count(*) FROM pg_catalog.pg_auth_members \
+             WHERE member = 'bitmagnet_reader'::pg_catalog.regrole",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(memberships, 0);
 
     let reader = connect(&format!(
         "{} dbname={db} user=bitmagnet_reader password={pw}",

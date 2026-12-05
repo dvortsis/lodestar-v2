@@ -51,6 +51,11 @@ const PINGS_PER_TICK: usize = 16;
 /// (every [`REBOOTSTRAP_TICKS`] ticks, i.e. 30 s by default) until it fills.
 const HEALTHY_NODES: usize = 32;
 const REBOOTSTRAP_TICKS: u32 = 30;
+/// DHT-07: the longest wait between one thin family's bootstrap rounds
+/// (and DHT-06: between router-name lookups), in ticks: 15 minutes by
+/// default, the bucket refresh interval. The wait doubles from
+/// [`REBOOTSTRAP_TICKS`] (30 s, 1, 2, 4, 8 min) up to it.
+const MAX_REBOOTSTRAP_TICKS: u32 = 900;
 /// Seen-filter generation size: ~1.2 MB per generation at 1% false positives.
 const SEEN_CAPACITY: usize = 1_000_000;
 /// Hashes we offer when sampled ourselves (BEP 51 allows about 20 per reply).
@@ -590,7 +595,17 @@ struct Actor {
     rng: StdRng,
     epoch: Instant,
     bootstrap: Vec<SocketAddr>,
-    last_bootstrap: Option<Instant>,
+    /// DHT-07: each family's bootstrap schedule.
+    rebootstrap: Vec<Rebootstrap>,
+    /// DHT-06: the nodes saved by the last run. A re-bootstrap seeds a
+    /// family's self-lookup with them while its table is empty (a start
+    /// before the network works times out on them once); a family's are
+    /// dropped once its table is healthy. Apart from `saved_nodes`, which
+    /// is what the state file gets back and must not shrink.
+    seed_nodes: Vec<NodeInfo>,
+    /// DHT-06: the routers' names are looked up again when a round finds
+    /// no router to ask, or none answered, on a backoff like DHT-07's.
+    resolve: Resolve,
     /// The bootstrap has settled since the start: a self-lookup ended with
     /// nodes in its family's table, or every one of them ended without.
     /// Until then owned lookups wait ([`Actor::parks_lookups`]). Per
@@ -748,6 +763,11 @@ async fn run_with(
     if !stopping {
         actor.start_bootstrap(&sockets, saved.map(|s| s.nodes).unwrap_or_default());
 
+        // DHT-06: a later lookup of the routers' names, at most one at a
+        // time; the stop still wins, as at the start.
+        let names = actor.cfg.bootstrap.clone();
+        let mut resolving: Option<std::pin::Pin<Box<dyn Future<Output = Vec<SocketAddr>> + Send>>> =
+            None;
         let mut tick = tokio::time::interval(actor.cfg.tick);
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         let mut buf0 = vec![0u8; 65_536];
@@ -760,7 +780,19 @@ async fn run_with(
                         break;
                     }
                 }
-                _ = tick.tick() => actor.maintain(&sockets),
+                _ = tick.tick() => {
+                    actor.maintain(&sockets);
+                    if resolving.is_none() && actor.take_resolve() {
+                        let (names, lookup) = (names.clone(), Arc::clone(&lookup));
+                        resolving = Some(Box::pin(async move {
+                            resolve(&names, &lookup, lookup_timeout).await
+                        }));
+                    }
+                }
+                found = async { resolving.as_mut().expect("guarded").await }, if resolving.is_some() => {
+                    resolving = None;
+                    actor.on_resolved(found);
+                }
                 Some(cmd) = commands.recv() => {
                     actor.on_command(cmd);
                     actor.start_admitted(&sockets);
@@ -1044,6 +1076,53 @@ enum Answer {
     Lookup(oneshot::Receiver<std::io::Result<Vec<SocketAddr>>>),
 }
 
+/// The wait after a round, or a name lookup, that has backed off `step`
+/// times: [`REBOOTSTRAP_TICKS`] doubled per step, at most
+/// [`MAX_REBOOTSTRAP_TICKS`].
+fn backoff(tick: Duration, step: u32) -> Duration {
+    let ticks = REBOOTSTRAP_TICKS
+        .saturating_mul(1 << step.min(16))
+        .min(MAX_REBOOTSTRAP_TICKS);
+    tick * ticks
+}
+
+/// DHT-07: one family's bootstrap schedule. While its table is thin it
+/// re-bootstraps on its own, [`backoff`] after its last round; the wait
+/// doubles each round that doesn't take the table past its largest size
+/// since it turned thin, so churn (a node gained, one lost) can't hold
+/// it at the shortest wait.
+#[derive(Debug, Clone, Default)]
+struct Rebootstrap {
+    /// When its last round started.
+    last: Option<Instant>,
+    /// Rounds since it last grew past `high_water`.
+    step: u32,
+    /// Its largest size since it last turned thin.
+    high_water: usize,
+    /// Its table was thin at the last tick.
+    thin: bool,
+    /// It turned thin since its last round: the next round starts its
+    /// schedule over instead of counting as one more without growth.
+    restart: bool,
+    /// When its table last turned healthy. A healthy spell shorter than
+    /// [`MAX_REBOOTSTRAP_TICKS`] doesn't start the schedule over, so a
+    /// table flapping around [`HEALTHY_NODES`] still backs off.
+    healthy_since: Option<Instant>,
+}
+
+/// DHT-06: router-name lookups after the start's.
+#[derive(Debug, Default)]
+struct Resolve {
+    /// The run loop is to start a lookup ([`Actor::take_resolve`]).
+    wanted: bool,
+    /// One is running; its answer comes to [`Actor::on_resolved`].
+    running: bool,
+    /// Lookups since a router last answered.
+    step: u32,
+    /// When the next may start.
+    next: Option<Instant>,
+}
+
 fn endpoint_allowed(cfg: &Config, addr: SocketAddr) -> bool {
     let addr = lodestar_network_policy::normalize(addr);
     lodestar_network_policy::allows(addr, cfg.allow_private)
@@ -1109,7 +1188,9 @@ impl Actor {
                 .into_iter()
                 .map(lodestar_network_policy::normalize)
                 .collect(),
-            last_bootstrap: None,
+            rebootstrap: vec![Rebootstrap::default(); family_count],
+            seed_nodes: Vec::new(),
+            resolve: Resolve::default(),
             bootstrapped: false,
             join_refresh: None,
             join_planned: vec![false; family_count],
@@ -2036,6 +2117,8 @@ impl Actor {
             // A response or an error: the router is reachable.
             self.seed_answered = true;
             self.seed_warned = false;
+            self.resolve.step = 0;
+            self.resolve.next = None;
         }
         if self.soft_tids.contains(&tid) {
             Stats::inc(&self.stats.soft_timeout_late);
@@ -3172,9 +3255,50 @@ impl Actor {
         ledger.queued.store(0, Ordering::Relaxed);
     }
 
-    /// Self-lookups seeded with saved nodes and the bootstrap routers.
+    /// The start's bootstrap: every family's self-lookup, seeded with
+    /// `saved` (kept for re-bootstraps, DHT-06) and the routers.
     fn start_bootstrap(&mut self, sockets: &[SendSocket], saved: Vec<NodeInfo>) {
-        self.last_bootstrap = Some(Instant::now());
+        let all: Vec<usize> = (0..self.families.len()).collect();
+        self.bootstrap_round(sockets, &all, &saved);
+        if !saved.is_empty() {
+            self.seed_nodes = saved;
+        }
+    }
+
+    /// A thin family's re-bootstrap (DHT-07): its self-lookup only,
+    /// seeded with the saved nodes while its table is empty (DHT-06).
+    fn rebootstrap_family(&mut self, sockets: &[SendSocket], f: usize) {
+        let saved = if self.families[f].table.is_empty() {
+            std::mem::take(&mut self.seed_nodes)
+        } else {
+            Vec::new()
+        };
+        self.bootstrap_round(sockets, &[f], &saved);
+        if !saved.is_empty() {
+            self.seed_nodes = saved;
+        }
+    }
+
+    /// Self-lookups for `families`, seeded with `saved` and the routers.
+    fn bootstrap_round(&mut self, sockets: &[SendSocket], families: &[usize], saved: &[NodeInfo]) {
+        let now = Instant::now();
+        self.fit_rebootstrap();
+        for &f in families {
+            let len = self.families[f].table.len();
+            let rb = &mut self.rebootstrap[f];
+            if std::mem::take(&mut rb.restart) {
+                rb.step = 0;
+            } else if rb.last.is_some() {
+                if len > rb.high_water {
+                    rb.step = 0;
+                } else {
+                    rb.step = rb.step.saturating_add(1);
+                }
+            }
+            rb.high_water = rb.high_water.max(len);
+            rb.last = Some(now);
+            rb.thin = len < HEALTHY_NODES;
+        }
         if self.seed_tids.is_empty() {
             // A new round; one still in flight carries on.
             self.seed_answered = false;
@@ -3185,10 +3309,14 @@ impl Actor {
         // (a re-bootstrap in the tick a stale self-lookup expired, rv-768
         // O-1). Both callers start it with no maintenance lookup out, so
         // `MAX_LOOKUPS` can't refuse it.
-        debug_assert!(self.maintenance_lookups() + self.families.len() <= MAX_LOOKUPS);
-        self.rejoin.fill(false);
+        debug_assert!(self.maintenance_lookups() + families.len() <= MAX_LOOKUPS);
+        for &f in families {
+            if let Some(r) = self.rejoin.get_mut(f) {
+                *r = false;
+            }
+        }
         self.bootstrap_starting = true;
-        for f in 0..self.families.len() {
+        for &f in families {
             let ipv6 = self.families[f].ipv6;
             let known: Vec<NodeInfo> = saved
                 .iter()
@@ -3216,12 +3344,155 @@ impl Actor {
         self.end_seed_round_if_done();
     }
 
+    /// DHT-07: re-bootstraps each thin family on its own schedule
+    /// ([`Rebootstrap`]), and asks for the routers' names again when a
+    /// due round has no router to ask or none answered (DHT-06).
+    fn rebootstrap_tick(&mut self, sockets: &[SendSocket], now: Instant) {
+        self.fit_rebootstrap();
+        for f in 0..self.families.len() {
+            let len = self.families[f].table.len();
+            let ipv6 = self.families[f].ipv6;
+            let rb = &mut self.rebootstrap[f];
+            if len >= HEALTHY_NODES {
+                if rb.thin {
+                    // Healthy again: its saved nodes have done their part.
+                    self.seed_nodes.retain(|n| n.addr.is_ipv6() != ipv6);
+                    rb.healthy_since = Some(now);
+                }
+                rb.thin = false;
+                continue;
+            }
+            if !rb.thin {
+                rb.thin = true;
+                let settled = rb
+                    .healthy_since
+                    .is_none_or(|t| now.duration_since(t) >= self.cfg.tick * MAX_REBOOTSTRAP_TICKS);
+                if settled {
+                    // Turned thin after a lasting healthy spell: its
+                    // schedule starts over.
+                    rb.restart = true;
+                    rb.step = 0;
+                    rb.high_water = len;
+                }
+                // Else it flapped: it goes on from where it was, and only
+                // growth past its high-water mark shortens the wait.
+            }
+            let due = rb
+                .last
+                .is_none_or(|t| now.duration_since(t) >= backoff(self.cfg.tick, rb.step));
+            // Scrapes run all the time; only the other lookups hold this back.
+            if !due || self.lookups.len() != self.active_scrapes {
+                continue;
+            }
+            let no_router = !self.bootstrap.iter().any(|a| a.is_ipv6() == ipv6);
+            let unanswered = self.seed_tids.is_empty() && !self.seed_answered;
+            if no_router || unanswered {
+                self.want_resolve(now);
+            }
+            self.rebootstrap_family(sockets, f);
+        }
+    }
+
+    /// One schedule per family, also for a family a test adds after
+    /// construction.
+    fn fit_rebootstrap(&mut self) {
+        let n = self.families.len();
+        if self.rebootstrap.len() < n {
+            self.rebootstrap.resize(n, Rebootstrap::default());
+        }
+    }
+
+    /// Whether the routers' names can be looked up again: some entry is a
+    /// name, and no guard forbids lookups (X-vpn-bind).
+    fn resolvable(&self) -> bool {
+        self.cfg.guard.is_none()
+            && self
+                .cfg
+                .bootstrap
+                .iter()
+                .any(|h| h.parse::<SocketAddr>().is_err())
+    }
+
+    /// Asks for a lookup of the routers' names, if one may start now.
+    fn want_resolve(&mut self, now: Instant) {
+        if !self.resolvable() || self.resolve.running || self.resolve.next.is_some_and(|t| now < t)
+        {
+            return;
+        }
+        self.resolve.wanted = true;
+        self.resolve.running = true;
+        self.resolve.next = Some(now + backoff(self.cfg.tick, self.resolve.step));
+        self.resolve.step = self.resolve.step.saturating_add(1);
+    }
+
+    /// The run loop takes the request for a name lookup.
+    fn take_resolve(&mut self) -> bool {
+        std::mem::take(&mut self.resolve.wanted)
+    }
+
+    /// A name lookup's answer. A new router list replaces the old, re-arms
+    /// `dht.bootstrap_unreachable` and makes every thin family's round due;
+    /// an empty answer keeps the old list.
+    fn on_resolved(&mut self, found: Vec<SocketAddr>) {
+        self.resolve.running = false;
+        let found: Vec<SocketAddr> = found
+            .into_iter()
+            .map(lodestar_network_policy::normalize)
+            .collect();
+        if found.is_empty() {
+            return;
+        }
+        // As sets, per family: DNS answers come in any order, and a name
+        // past its timeout leaves its addresses out.
+        let set = |list: &[SocketAddr], ipv6: bool| {
+            let mut v: Vec<SocketAddr> = list
+                .iter()
+                .filter(|a| a.is_ipv6() == ipv6)
+                .copied()
+                .collect();
+            v.sort_unstable();
+            v.dedup();
+            v
+        };
+        let mut changed = false;
+        let mut routers = Vec::new();
+        for f in 0..self.families.len() {
+            let ipv6 = self.families[f].ipv6;
+            let (old, new) = (set(&self.bootstrap, ipv6), set(&found, ipv6));
+            // New routers for the family: more, or other, than it had.
+            if !new.is_empty() && new.iter().any(|a| !old.contains(a)) {
+                changed = true;
+                // A family that had no router asks its new ones at once;
+                // one that had some keeps its schedule (DNS rotating its
+                // answers mustn't add rounds).
+                if let Some(rb) = self.rebootstrap.get_mut(f)
+                    && rb.thin
+                    && old.is_empty()
+                {
+                    rb.last = None;
+                }
+                routers.extend(new);
+            } else {
+                // Nothing new, or nothing at all (timed out): keep its own.
+                routers.extend(old);
+            }
+        }
+        if changed {
+            self.bootstrap = routers;
+            self.seed_warned = false;
+        }
+    }
+
     /// Warns once when a round ends with no bootstrap router answering.
     fn end_seed_round_if_done(&mut self) {
+        // A healthy family has joined: a silent round of another family
+        // (IPv6 that doesn't reach the DHT) isn't an unreachable bootstrap.
+        let joined = self.families.iter().any(|f| f.table.len() >= HEALTHY_NODES);
         if self.cfg.bootstrap.is_empty()
             || !self.seed_tids.is_empty()
             || self.seed_answered
             || self.seed_warned
+            || joined
         {
             return;
         }
@@ -3349,6 +3620,14 @@ impl Actor {
                 self.families[f].table.refresh_targets(now, || rng.random())
             };
             for target in targets.into_iter().take(2) {
+                if self.maintenance_lookups() >= MAX_LOOKUPS {
+                    // Refused: the bucket stays due for the next tick.
+                    break;
+                }
+                // DHT-08: stamped whatever the lookup finds, so a bucket
+                // with no live node is refreshed once per interval, not
+                // on every tick.
+                self.families[f].table.refreshed(&target, now);
                 self.start_lookup(sockets, f, target, &[], &[], None);
             }
             // Ping questionable nodes.
@@ -3413,14 +3692,7 @@ impl Actor {
             self.sample_tick(sockets, now_i);
         }
 
-        let thin = self.families.iter().any(|f| f.table.len() < HEALTHY_NODES);
-        let due = self
-            .last_bootstrap
-            .is_none_or(|t| now_i.duration_since(t) >= self.cfg.tick * REBOOTSTRAP_TICKS);
-        // Scrapes run all the time; only the other lookups hold this back.
-        if thin && due && self.lookups.len() == self.active_scrapes {
-            self.start_bootstrap(sockets, Vec::new());
-        }
+        self.rebootstrap_tick(sockets, now_i);
 
         if self.cfg.state_path.is_some()
             && self.proof.may_save_state()
@@ -3698,6 +3970,11 @@ mod tests {
     /// at a port like 65530 could be handed to another test's `:0` socket,
     /// which then hears this actor's queries (the #476 flakes).
     pub(super) const UNBOUND: u16 = 9;
+
+    /// Held by each test whose rounds can write `dht.bootstrap_unreachable`
+    /// alongside [`every_refused_or_silent_router_warns_once_per_outage`],
+    /// which counts that process-wide event exactly.
+    pub(super) static ROUTER_WARNING: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     /// A loopback address on a port no test socket can be bound to: see
     /// [`UNBOUND`]. Use it, not a high fixed port, for any node an actor
@@ -4318,7 +4595,7 @@ mod tests {
 
     /// Stands in for a seed query the socket sent, so a test can deliver
     /// the answer from an address it can't bind.
-    fn pretend_seed_sent(a: &mut Actor, to: SocketAddr) -> u64 {
+    pub(super) fn pretend_seed_sent(a: &mut Actor, to: SocketAddr) -> u64 {
         let lid = a.next_lookup;
         a.next_lookup += 1;
         let mut lookup = Lookup::new(a.ids[0], 0);
@@ -4391,9 +4668,11 @@ mod tests {
     fn every_refused_or_silent_router_warns_once_per_outage() {
         use crate::log_events::BOOTSTRAP_UNREACHABLE;
         // The event's count is process-wide, shared by every test in this
-        // binary. It's exact here only because this is the one test that
-        // configures routers (`cfg.bootstrap`), which the warning requires;
-        // a new test that does must not run its rounds alongside this one.
+        // binary. It's exact only because every test that configures
+        // routers (`cfg.bootstrap`, which the warning requires) and can end
+        // a round unanswered holds [`ROUTER_WARNING`], as this one does: the
+        // rebootstrap and join tests. A new such test must take it too.
+        let _lock = ROUTER_WARNING.lock().unwrap_or_else(|e| e.into_inner());
         let count = || BOOTSTRAP_UNREACHABLE::EVENT.count();
         let (mut a, sockets) = public_fixture(vec![
             "224.0.0.1:6881".parse().unwrap(),
@@ -5892,6 +6171,10 @@ mod shard_tests;
 #[cfg(test)]
 #[path = "join_tests.rs"]
 mod join_tests;
+
+#[cfg(test)]
+#[path = "rebootstrap_tests.rs"]
+mod rebootstrap_tests;
 
 #[cfg(test)]
 #[path = "verify_tests.rs"]

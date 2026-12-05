@@ -7,6 +7,13 @@
 //! hands everything unsolicited (re-grants, `Assign`, `Drain`, `Stop`) to
 //! the caller as [`WorkerEvent`]s. It runs the same over a WebSocket and
 //! over the in-process link.
+//!
+//! It ends the session, as the coordinator does, after [`SILENT_BEATS`]
+//! heartbeat intervals without a frame from the coordinator (while it
+//! sends heartbeats by itself), and when a send or the final close doesn't
+//! go through within as long. A path that dies without a reset (a dropped
+//! NAT or VPN mapping, a firewall that starts discarding) then ends in
+//! seconds, not when the kernel gives up retransmitting (CLUSTER-03).
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -15,8 +22,8 @@ use std::time::Duration;
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
-use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot};
-use tokio::time::timeout;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, TryAcquireError, mpsc, oneshot};
+use tokio::time::{Instant, timeout};
 use tokio_rustls::TlsConnector;
 use zeroize::{Zeroize, Zeroizing};
 
@@ -351,7 +358,11 @@ impl WorkerSession {
         clock: Arc<dyn Clock>,
         config: WorkerConfig,
     ) -> Result<WorkerSession, ClientError> {
-        link.send(ToCoordinator::Hello(hello)).await?;
+        // Bounded, as every send is: a dead path would hold it for as long
+        // as TCP retries.
+        timeout(config.reply_timeout, link.send(ToCoordinator::Hello(hello)))
+            .await
+            .map_err(|_| ClientError::Timeout)??;
         let welcome = match timeout(config.reply_timeout, link.recv()).await {
             Err(_) => return Err(ClientError::Timeout),
             Ok(Ok(Some(ToWorker::Welcome(w)))) => w,
@@ -361,7 +372,7 @@ impl WorkerSession {
             Ok(Ok(Some(_))) => return Err(ClientError::Protocol),
         };
         if welcome.major != PROTOCOL_MAJOR {
-            link.close().await;
+            let _ = timeout(config.reply_timeout, link.close()).await;
             return Err(ClientError::Protocol);
         }
         // Once, before anything else, and only to a coordinator that knows
@@ -371,7 +382,11 @@ impl WorkerSession {
         if welcome.minor >= MINOR_ABOUT
             && let Some(version) = config.version.filter(|v| version_valid(v))
         {
-            let _ = link.send(ToCoordinator::About { version }).await;
+            let _ = timeout(
+                config.reply_timeout,
+                link.send(ToCoordinator::About { version }),
+            )
+            .await;
         }
         let (commands, command_rx) = mpsc::channel(64);
         let (event_tx, events) = mpsc::channel(config.event_queue.max(1));
@@ -398,6 +413,9 @@ impl WorkerSession {
             last_ack: None,
             stats: Stats::default(),
             skew_reported: false,
+            silent_for: silent_for(welcome.heartbeat_ms),
+            waited: false,
+            dead: false,
         };
         let every = config
             .auto_heartbeat
@@ -641,6 +659,18 @@ impl SessionHandle {
 
 type ClaimReply = oneshot::Sender<Vec<GrantItem>>;
 
+/// Heartbeat intervals ([`Welcome::heartbeat_ms`], at least 100 ms) the
+/// worker waits for a frame from the coordinator, and for a send or the
+/// final close to go through, before it ends the session: the
+/// coordinator's own rule (`ServerConfig::heartbeat_timeout_beats`, and its
+/// send timeout). 15 s with the default 5 s heartbeat.
+const SILENT_BEATS: u32 = 3;
+
+/// [`SILENT_BEATS`] intervals of `heartbeat_ms`.
+fn silent_for(heartbeat_ms: u32) -> Duration {
+    Duration::from_millis(u64::from(heartbeat_ms.max(100))) * SILENT_BEATS
+}
+
 struct Driver {
     link: WorkerLink,
     clock: Arc<dyn Clock>,
@@ -671,6 +701,14 @@ struct Driver {
     last_ack: Option<AckEcho>,
     stats: Stats,
     skew_reported: bool,
+    /// How long a send, the final close, and (with automatic heartbeats)
+    /// the coordinator's silence may last before the session ends.
+    silent_for: Duration,
+    /// This step waited for room in the event queue: the connection went
+    /// unread by this side's choice, which isn't the coordinator's silence.
+    waited: bool,
+    /// The session ended on a dead path: no close is attempted.
+    dead: bool,
 }
 
 enum Step {
@@ -688,12 +726,39 @@ impl Driver {
         if let Some(t) = &mut ticker {
             t.tick().await;
         }
+        // Only a session that heartbeats by itself expects a frame every
+        // interval: the coordinator answers each heartbeat. Any frame shows
+        // the path is alive.
+        let silence = every.map(|_| self.silent_for);
+        let mut deadline = silence.map(|s| Instant::now() + s);
         let end = loop {
+            // Biased, the connection first: frames that arrived while this
+            // loop was busy count before the deadline does, should both be
+            // ready at once.
             let step = tokio::select! {
+                biased;
                 msg = self.link.recv() => match msg {
-                    Ok(Some(msg)) => self.incoming(msg).await,
+                    Ok(Some(msg)) => {
+                        if let Some(s) = silence {
+                            deadline = Some(Instant::now() + s);
+                        }
+                        self.incoming(msg).await
+                    }
                     Ok(None) | Err(_) => Step::End(None),
                 },
+                // The coordinator has been silent for `SILENT_BEATS`
+                // heartbeats: the path is gone, whatever TCP still thinks.
+                // Second, so commands that are always ready can't hold it
+                // back.
+                () = async {
+                    match deadline {
+                        Some(d) => tokio::time::sleep_until(d).await,
+                        None => std::future::pending::<()>().await,
+                    }
+                } => {
+                    self.dead = true;
+                    Step::End(None)
+                }
                 cmd = self.commands.recv() => match cmd {
                     Some(cmd) => self.command(cmd).await,
                     // The session handle was dropped.
@@ -709,8 +774,27 @@ impl Driver {
             if let Step::End(reason) = step {
                 break reason;
             }
+            // Time spent not reading, waiting for the caller to take
+            // events, isn't the coordinator's: its count starts again.
+            if std::mem::take(&mut self.waited)
+                && let Some(s) = silence
+            {
+                deadline = Some(Instant::now() + s);
+            }
         };
-        self.link.close().await;
+        // Nothing more is asked of this session, and whoever waits on it
+        // hears at once that it has ended.
+        self.commands.close();
+        self.claims.clear();
+        self.heartbeats.clear();
+        self.renewal = None;
+        self.reconciling = None;
+        // A path known dead (silent, or a send that never went through)
+        // would hold a close as long again: the link is dropped instead.
+        // Otherwise the close is bounded as a send is.
+        if !self.dead {
+            let _ = timeout(self.silent_for, self.link.close()).await;
+        }
         let _ = self.events.send((WorkerEvent::Ended(end), None)).await;
     }
 
@@ -738,10 +822,17 @@ impl Driver {
         self.sync_leases();
     }
 
+    /// Sends one message; one that doesn't go through within
+    /// [`SILENT_BEATS`] heartbeats (a coordinator that isn't reading, or a
+    /// dead path) ends the session.
     async fn send(&mut self, msg: ToCoordinator) -> Step {
-        match self.link.send(msg).await {
-            Ok(()) => Step::Continue,
-            Err(_) => Step::End(None),
+        match timeout(self.silent_for, self.link.send(msg)).await {
+            Ok(Ok(())) => Step::Continue,
+            Ok(Err(_)) => Step::End(None),
+            Err(_) => {
+                self.dead = true;
+                Step::End(None)
+            }
         }
     }
 
@@ -892,9 +983,20 @@ impl Driver {
         // Waiting for room stops this loop reading the connection, which
         // pushes back on the coordinator (its sends time out).
         let need = u32::try_from(event.approx_size().min(self.budget)).unwrap_or(u32::MAX);
-        let Ok(permit) = self.bytes.clone().acquire_many_owned(need).await else {
-            return Step::End(None);
+        let permit = match self.bytes.clone().try_acquire_many_owned(need) {
+            Ok(permit) => permit,
+            Err(TryAcquireError::Closed) => return Step::End(None),
+            Err(TryAcquireError::NoPermits) => {
+                self.waited = true;
+                let Ok(permit) = self.bytes.clone().acquire_many_owned(need).await else {
+                    return Step::End(None);
+                };
+                permit
+            }
         };
+        if self.events.capacity() == 0 {
+            self.waited = true;
+        }
         match self.events.send((event, Some(permit))).await {
             Ok(()) => Step::Continue,
             // Nobody is listening any more.
@@ -1224,5 +1326,164 @@ mod handle {
             .await,
             Err(ClientError::Closed)
         ));
+    }
+}
+
+/// The worker notices a coordinator gone silent (CLUSTER-03), on real
+/// time: each wait has a deadline of 10 s or more, and nothing sleeps a
+/// fixed time.
+#[cfg(test)]
+mod liveness {
+    use super::*;
+    use crate::{CoordinatorLink, SystemClock, local_pair};
+
+    /// A session on `worker`, welcomed with `heartbeat_ms` by `coord`.
+    async fn started(
+        coord: &mut CoordinatorLink,
+        worker: WorkerLink,
+        heartbeat_ms: u32,
+        auto_heartbeat: bool,
+    ) -> WorkerSession {
+        let config = WorkerConfig {
+            auto_heartbeat,
+            ..WorkerConfig::default()
+        };
+        let (session, ()) = tokio::join!(
+            WorkerSession::start(
+                worker,
+                Hello::new(0, Capabilities::default()),
+                Arc::new(SystemClock),
+                config
+            ),
+            async {
+                assert!(matches!(
+                    coord.recv().await,
+                    Ok(Some(ToCoordinator::Hello(_)))
+                ));
+                coord
+                    .send(ToWorker::Welcome(Welcome {
+                        major: PROTOCOL_MAJOR,
+                        minor: PROTOCOL_MINOR,
+                        worker: 0,
+                        heartbeat_ms,
+                        lease_ttl_secs: 600,
+                        renew_now: false,
+                    }))
+                    .await
+                    .unwrap();
+            }
+        );
+        session.unwrap()
+    }
+
+    /// The session's next event within `within`, which must be its end.
+    async fn ended(s: &mut WorkerSession, within: Duration) {
+        match timeout(within, s.next_event()).await {
+            Err(_) => panic!("the session didn't end within {within:?}"),
+            Ok(None | Some(WorkerEvent::Ended(None))) => {}
+            Ok(Some(other)) => panic!("unexpected event: {other:?}"),
+        }
+        // The driver is gone once its event queue closes; only then is the
+        // handle certain to read closed.
+        assert!(
+            timeout(Duration::from_secs(10), s.next_event())
+                .await
+                .expect("the driver outlived its end")
+                .is_none()
+        );
+        assert!(s.handle().is_closed());
+    }
+
+    /// The coordinator reads the heartbeats and never answers (a path that
+    /// died one way, or a stalled coordinator): the session ends, so the
+    /// worker spools and reconnects instead of waiting on TCP.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_coordinator_that_stops_acking_ends_the_session() {
+        let (mut coord, worker) = local_pair(64);
+        let mut s = started(&mut coord, worker, 100, true).await;
+        // Read (and drop) what the worker sends, so no send can stall.
+        let reader = tokio::spawn(async move {
+            let mut beats = 0u32;
+            while let Ok(Some(msg)) = coord.recv().await {
+                beats += u32::from(matches!(msg, ToCoordinator::Heartbeat(_)));
+            }
+            beats
+        });
+        ended(&mut s, Duration::from_secs(10)).await;
+        let beats = timeout(Duration::from_secs(10), reader)
+            .await
+            .expect("the link stayed open after the end")
+            .unwrap();
+        assert!(beats >= 1, "it heartbeat before giving up");
+    }
+
+    /// A coordinator that answers every heartbeat keeps the session up
+    /// well past three intervals. 1 s heartbeats (a 3 s silence limit), so
+    /// a slow runner's stall doesn't end it falsely.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn acks_keep_the_session_alive() {
+        let (mut coord, worker) = local_pair(64);
+        let mut s = started(&mut coord, worker, 1_000, true).await;
+        let wanted = 3 * SILENT_BEATS + 3;
+        let acker = tokio::spawn(async move {
+            let mut acked = 0u32;
+            while acked < wanted {
+                match coord.recv().await {
+                    Ok(Some(ToCoordinator::Heartbeat(hb))) => {
+                        coord
+                            .send(ToWorker::HeartbeatAck(HeartbeatAck {
+                                seq: hb.seq,
+                                coordinator_ms: 0,
+                                offset_ms: 0,
+                                skewed: false,
+                                leases: 0,
+                            }))
+                            .await
+                            .unwrap();
+                        acked += 1;
+                    }
+                    Ok(Some(_)) => {}
+                    Ok(None) | Err(_) => break,
+                }
+            }
+            (acked, coord)
+        });
+        let deadline = Duration::from_secs(60);
+        let (acked, _coord) = timeout(deadline, acker)
+            .await
+            .expect("heartbeats never came")
+            .unwrap();
+        assert_eq!(acked, wanted, "the session ended while acked");
+        assert!(!s.handle().is_closed());
+        assert!(
+            matches!(
+                timeout(Duration::ZERO, s.next_event()).await,
+                Err(_) | Ok(Some(WorkerEvent::ClockSkewed { .. }))
+            ),
+            "no end queued"
+        );
+    }
+
+    /// A send the coordinator never reads ends the session after three
+    /// heartbeats, as the coordinator's own sends do. Automatic heartbeats
+    /// are off, so the silence limit can't be what ends it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_send_the_coordinator_never_reads_ends_the_session() {
+        let (mut coord, worker) = local_pair(1);
+        let mut s = started(&mut coord, worker, 100, false).await;
+        // The coordinator holds the link and never reads: the first
+        // heartbeat fills its one slot, the next one's send waits.
+        let commands = s.commands.clone();
+        let beats = tokio::spawn(async move {
+            for _ in 0..3 {
+                let (tx, _rx) = oneshot::channel();
+                if commands.send(Command::Heartbeat(tx)).await.is_err() {
+                    break;
+                }
+            }
+        });
+        ended(&mut s, Duration::from_secs(10)).await;
+        beats.abort();
+        drop(coord);
     }
 }

@@ -1495,6 +1495,42 @@ impl Store {
         self.sweep_held_stored_by(by_torrent, unstored_by_row, &lists)
     }
 
+    /// Per hash, whether a hold [`Store::sweep_held_stored`] sweeps covers
+    /// it: the floor's hashes, the floor-marked lists, the tombstones and
+    /// quarantine, or a hash paired with one of those. Read in one
+    /// transaction (the caller's, when one is open).
+    pub fn held_any(&self, hashes: &[[u8; 20]]) -> Result<Vec<bool>> {
+        let tx = self
+            .conn
+            .is_autocommit()
+            .then(|| self.conn.unchecked_transaction())
+            .transpose()?;
+        let lists = floor::list_hashes(&self.conn)?;
+        let mut out = Vec::with_capacity(hashes.len());
+        {
+            let mut own = self.conn.prepare_cached(SWEPT_HELD)?;
+            let mut held = |h: &[u8; 20]| -> Result<bool> {
+                Ok(lists.contains(h) || own.query_row([&h[..]], |r| r.get::<_, bool>(0))?)
+            };
+            for h in hashes {
+                let mut is = held(h)?;
+                if !is {
+                    for p in crate::pairs::partners(&self.conn, h)? {
+                        if held(&p)? {
+                            is = true;
+                            break;
+                        }
+                    }
+                }
+                out.push(is);
+            }
+        }
+        if let Some(tx) = tx {
+            tx.commit()?;
+        }
+        Ok(out)
+    }
+
     /// [`Store::sweep_held_stored`] walking the sides it names: the stored
     /// torrents (`by_torrent`) or the held hashes, and the unverified items
     /// and import candidates (`unstored_by_row`) or the held hashes. One

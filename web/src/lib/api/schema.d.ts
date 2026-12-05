@@ -4327,6 +4327,15 @@ export interface components {
          *     echoed. Anything else is `409 confirmation_mismatch`.
          */
         CompanionInstallRequest: {
+            /**
+             * @description Where a native qBittorrent saves what it downloads: an existing
+             *     folder outside Lodestar's data folder, an absolute path on this
+             *     computer (X-crfix-companions CMP-02). Required for its first
+             *     install (`downloads_required`); an update keeps the saved one unless
+             *     another is given. A companion that downloads nothing refuses it
+             *     (`takes_no_downloads`).
+             */
+            downloads?: string | null;
             sha256: string;
             version: string;
         };
@@ -8493,8 +8502,11 @@ export interface components {
              * @description What a removal deletes.
              * @enum {string}
              */
-            kind: "folder" | "setting";
-            /** @description `companions/<id>` for the folder; the row key for a setting. */
+            kind: "folder" | "setting" | "kept";
+            /**
+             * @description `companions/<id>` for the folder; the row key for a setting; the
+             *     full path for a kept folder.
+             */
             name: string;
         };
         /**
@@ -9002,8 +9014,16 @@ export interface components {
              */
             leechers: number | null;
             /**
-             * @description Positions in the torrent's file list; present only when the query
-             *     has a file clause.
+             * Format: int64
+             * @description How many of the torrent's indexed files match, exactly, however many
+             *     `matched_files` lists; present exactly when it is. Files the file
+             *     index leaves out (in smart mode, some files of large packs) never
+             *     count.
+             */
+            matched_file_count?: number;
+            /**
+             * @description Positions in the torrent's file list, at most 20; present only when
+             *     the query has a file clause.
              */
             matched_files?: number[];
             /** Format: int64 */
@@ -10229,6 +10249,11 @@ export interface components {
              * @description Of `harvested_24h`, the ones stored.
              */
             stored_24h: number;
+            /**
+             * Format: int64
+             * @description BitTorrent keys it found with claims and no metadata yet, held now.
+             */
+            unverified: number;
         };
         /** @enum {string} */
         SourceKind: "discovery" | "importer" | "peer_finder" | "enrichment" | "network" | "output";
@@ -13252,6 +13277,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Companion"];
+                };
+            };
+            /** @description The downloads folder (`field: downloads`, X-crfix-companions CMP-02): `downloads_required`, `bad_downloads`, `downloads_not_found`, `downloads_overlap_data`, `downloads_inside_companion`, `downloads_not_writable` or `takes_no_downloads`. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
             /** @description `cross_origin`. */
@@ -16397,6 +16431,17 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
+            /** @description `search_timeout` (the search ran past its 10 s budget: narrow it), `search_busy` (too many searches are running; with `Retry-After`), `search_cancelled` or `search_disabled`. */
+            503: {
+                headers: {
+                    /** @description Seconds to wait, on `search_busy`. */
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
             default: components["responses"]["Error"];
         };
     };
@@ -16424,6 +16469,17 @@ export interface operations {
             /** @description `bad_json` (not JSON), `bad_body` (the body couldn't be read), `query_syntax`, `q_and_ast`, `invalid_ast`, `unknown_sort`, `bad_tz`, `unknown_collapse`, `explain_collapse`, `explain_first_page`, `cursor_and_offset`, `window_too_deep` or `bad_cursor`. Each names the parameter at fault in `field` where there is one; `query_syntax` also gives `start` and `end`. */
             400: {
                 headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `search_timeout` (the search ran past its 10 s budget: narrow it), `search_busy` (too many searches are running; with `Retry-After`), `search_cancelled` or `search_disabled`. */
+            503: {
+                headers: {
+                    /** @description Seconds to wait, on `search_busy`. */
+                    "Retry-After"?: number;
                     [name: string]: unknown;
                 };
                 content: {
@@ -17558,7 +17614,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description `body_too_large`: over 8 MiB. */
+            /** @description `body_too_large`: over 8 MiB; or `torrent_too_large`: a `.torrent` too large to read within the limits. */
             413: {
                 headers: {
                     [name: string]: unknown;

@@ -15,5 +15,10 @@ export const NAMES: Record<string, [name: () => string, help: () => string]> = {
 		m.settings_logging_ev_watch_disabled_h
 	],
 	'watch.took': [m.settings_logging_ev_watch_took_n, m.settings_logging_ev_watch_took_h],
-	'watch.stuck': [m.settings_logging_ev_watch_stuck_n, m.settings_logging_ev_watch_stuck_h]
+	'watch.stuck': [m.settings_logging_ev_watch_stuck_n, m.settings_logging_ev_watch_stuck_h],
+	'watch.removed': [m.settings_logging_ev_watch_removed_n, m.settings_logging_ev_watch_removed_h],
+	'watch.index_full': [
+		m.settings_logging_ev_watch_index_full_n,
+		m.settings_logging_ev_watch_index_full_h
+	]
 };

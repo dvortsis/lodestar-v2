@@ -696,7 +696,7 @@ pub(crate) fn sort_field(sort: Sort) -> Option<(&'static str, bool)> {
 }
 
 /// Segments searched at once, at most: the §3 targets assume 4 cores.
-const SEARCH_THREADS: usize = 4;
+pub const SEARCH_THREADS: usize = 4;
 
 impl SearchIndex {
     /// Opens the index in `dir`, creating it if absent.
@@ -1895,28 +1895,88 @@ impl SearchIndex {
     /// `id` that match any `file:(…)` clause of `node`, at most `limit`:
     /// the "matched files" a result shows (§8).
     pub fn matched_files(&self, node: &Node, id: u64, limit: usize) -> Result<Vec<u64>> {
+        Ok(self.matched_files_counted(node, id, limit)?.0)
+    }
+
+    /// [`SearchIndex::matched_files`], with how many of the torrent's
+    /// files match in all: exact, however many there are beyond `limit`.
+    pub fn matched_files_counted(
+        &self,
+        node: &Node,
+        id: u64,
+        limit: usize,
+    ) -> Result<(Vec<u64>, u64)> {
+        let mut page = self.matched_files_page(node, &[id], limit, &crate::CancelToken::new())?;
+        Ok(page.remove(&id).unwrap_or_default())
+    }
+
+    /// [`SearchIndex::matched_files_counted`] for every torrent of `ids`
+    /// at once, under `cancel` (SEARCH-05): each `file:(…)` clause's
+    /// scorer is built once per file-index segment for the whole page,
+    /// not once per hit, and a prefix in it stops with `cancel`. A
+    /// torrent with no matching file maps to an empty list.
+    pub fn matched_files_page(
+        &self,
+        node: &Node,
+        ids: &[u64],
+        limit: usize,
+        cancel: &crate::CancelToken,
+    ) -> Result<std::collections::HashMap<u64, (Vec<u64>, u64)>> {
+        let mut found: std::collections::HashMap<u64, Vec<u64>> =
+            ids.iter().map(|&id| (id, Vec::new())).collect();
+        if ids.is_empty() {
+            return Ok(Default::default());
+        }
         let mut clauses = Vec::new();
         compile::file_clauses(node, &mut clauses);
         let searcher = self.files.reader.searcher();
-        let mut out = Vec::new();
+        let torrent = self.files.fields.torrent;
         for of in &clauses {
             let Some(q) = files::compile(of, &self.files.fields) else {
                 continue;
             };
-            let this = TermQuery::new(
-                Term::from_field_u64(self.files.fields.torrent, id),
-                IndexRecordOption::Basic,
+            let page = tantivy::query::TermSetQuery::new(
+                ids.iter().map(|&id| Term::from_field_u64(torrent, id)),
             );
             let both = BooleanQuery::new(vec![
                 (Occur::Must, q),
-                (Occur::Must, Box::new(this) as Box<dyn Query>),
+                (Occur::Must, Box::new(page) as Box<dyn Query>),
             ]);
-            out.extend(searcher.search(&both, &files::FileIndexes)?);
+            let weight = both.weight(EnableScoring::disabled_from_searcher(&searcher))?;
+            for seg in searcher.segment_readers() {
+                cancel.check()?;
+                let torrents = seg.fast_fields().u64("torrent")?;
+                let indexes = seg.fast_fields().u64("index")?;
+                let alive = seg.alive_bitset();
+                let mut scorer = crate::prefix::scorer(weight.as_ref(), seg, cancel)
+                    .map_err(|e| crate::cancel::stopped_or(cancel, e))?;
+                let mut doc = scorer.doc();
+                let mut n = 0u32;
+                while doc != tantivy::TERMINATED {
+                    n = n.wrapping_add(1);
+                    if n.is_multiple_of(crate::cancel::CHECK_EVERY) {
+                        cancel.check()?;
+                    }
+                    if alive.is_none_or(|a| a.is_alive(doc))
+                        && let (Some(t), Some(i)) = (torrents.first(doc), indexes.first(doc))
+                        && let Some(list) = found.get_mut(&t)
+                    {
+                        list.push(i);
+                    }
+                    doc = scorer.advance();
+                }
+            }
         }
-        out.sort_unstable();
-        out.dedup();
-        out.truncate(limit);
-        Ok(out)
+        Ok(found
+            .into_iter()
+            .map(|(id, mut list)| {
+                list.sort_unstable();
+                list.dedup();
+                let count = list.len() as u64;
+                list.truncate(limit);
+                (id, (list, count))
+            })
+            .collect())
     }
 
     /// The torrents with a file of one of `files`' (size, v2 `pieces_root`)
@@ -2438,15 +2498,7 @@ impl Side {
             .purge
             .keys()
             .filter_map(|id| live.get(id).copied())
-            .filter(|m| {
-                // Of `max_doc`, where the policy divides by the live
-                // documents: a segment near the line may be merged by both,
-                // never by neither.
-                let share = f64::from(m.num_deleted_docs()) / f64::from(m.max_doc().max(1));
-                let policy = share > f64::from(MERGE_DELETED_RATIO)
-                    && m.max_doc() as usize <= POLICY_MAX_DOCS;
-                !policy
-            })
+            .filter(|m| !left_to_policy(m))
             .collect();
         due.sort_by_key(|m| std::cmp::Reverse(m.num_deleted_docs()));
         let mut docs = 0usize;
@@ -2484,6 +2536,18 @@ impl Side {
         reader.reload()?;
         Ok(())
     }
+}
+
+/// Whether the writers' merge policy merges `m` anyway (over
+/// [`MERGE_DELETED_RATIO`] deleted, up to [`POLICY_MAX_DOCS`]), so the
+/// purge pass leaves it queued without asking for its rewrite. The policy
+/// uses the same `deleted / max_doc` share, and caps by live documents
+/// where this caps by `max_doc`, so this never leaves it a segment the
+/// policy skips: a segment near the line may be merged by both, never by
+/// neither.
+fn left_to_policy(m: &tantivy::SegmentMeta) -> bool {
+    let share = f64::from(m.num_deleted_docs()) / f64::from(m.max_doc().max(1));
+    share > f64::from(MERGE_DELETED_RATIO) && m.max_doc() as usize <= POLICY_MAX_DOCS
 }
 
 /// How a segment came to be in the purge queue.
@@ -3533,23 +3597,32 @@ mod population_tests {
         assert_eq!(deleted_on_disk(&dir).1, 0);
     }
 
-    /// Waits, up to 20 s, until no segment a pass asked to rewrite is
-    /// still live on either side.
+    /// Waits, up to 20 s, until no queued segment whose merge is under way
+    /// is still live on either side: one a pass asked to rewrite, or one it
+    /// left to the merge policy. The policy's merge, set off by the commit
+    /// before the pass, runs in the background like the rewrites; until it
+    /// lands, the next pass still finds that segment queued. A caller must
+    /// not let a rewrite race a policy merge over the same segments: the
+    /// merge that loses is dropped, and a segment left to the policy then
+    /// stays live until the next commit.
     fn settle(w: &Indexer) {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
         loop {
             let pending = [&w.torrents, &w.files].iter().any(|side| {
-                let live = side.writer.index().searchable_segment_ids().unwrap();
-                side.purge
-                    .iter()
-                    .any(|(id, q)| matches!(q, Queued::Asked { .. }) && live.contains(id))
+                let metas = side.writer.index().searchable_segment_metas().unwrap();
+                side.purge.iter().any(|(id, q)| {
+                    metas
+                        .iter()
+                        .find(|m| m.id() == *id)
+                        .is_some_and(|m| matches!(q, Queued::Asked { .. }) || left_to_policy(m))
+                })
             });
             if !pending {
                 return;
             }
             assert!(
                 std::time::Instant::now() < deadline,
-                "rewrites still running after 20 s"
+                "rewrites or policy merges still running after 20 s"
             );
             std::thread::sleep(std::time::Duration::from_millis(10));
         }

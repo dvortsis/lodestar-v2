@@ -136,7 +136,8 @@
 	"settings_companions_paste_label_named": "{name} 的临时密码",
 	"settings_companions_unknown_name": "此配套组件",
 	"settings_companions_code_managed_client_in_use": "Lodestar 正在使用你自己设置的下载客户端。请先在“集成”中移除它，然后再试。",
-	"settings_companions_code_sink_refused": "下载客户端拒绝了该操作。请检查它的设置后重试。",
+	"settings_companions_code_managed_source_in_use": "Prowlarr 来源使用的是你自己的 Prowlarr。请继续使用它。",
+	"settings_companions_code_sink_refused": "Lodestar 无法在“集成”或“来源”中保存此配套组件的设置。请检查后重试。",
 	"settings_companions_code_timed_out": "耗时过长。请稍后再试。",
 	"settings_companions_detect_found_version": "找到 {id} {version}",
 	"settings_companions_cred_copy": "复制",
@@ -188,5 +189,16 @@
 	"settings_companions_eg_invalid_other": "请检查线路。未保存任何内容。",
 	"settings_companions_eg_bad_body": "Lodestar 无法读取该更改。未保存任何内容。",
 	"settings_companions_socks_title_draft": "如果你为 Prowlarr 保存 SOCKS5 代理",
-	"settings_companions_eg_not_wired": "此 Lodestar 副本无法启动配套组件。未保存任何内容。"
+	"settings_companions_eg_not_wired": "此 Lodestar 副本无法启动配套组件。未保存任何内容。",
+	"settings_companions_downloads_label": "下载文件夹",
+	"settings_companions_downloads_help": "qBittorrent 保存下载内容的位置：Lodestar 数据文件夹之外的现有文件夹，例如 /srv/downloads。移除 qBittorrent 时会保留它。",
+	"settings_companions_downloads_help_update": "qBittorrent 保存下载内容的位置。留空则保留当前文件夹。如果更改，请先把文件从旧文件夹移出：之后 qBittorrent 无法再写入旧文件夹。移除 qBittorrent 时会保留该文件夹。",
+	"settings_companions_downloads_required": "请输入下载文件夹。",
+	"settings_companions_downloads_bad": "请输入完整路径，例如 /srv/downloads，只能包含字母、数字、空格和 - _ .，且不能是系统文件夹或主文件夹本身。",
+	"settings_companions_downloads_not_found": "该文件夹不存在。请先创建它，然后重试。",
+	"settings_companions_downloads_overlap_data": "该文件夹位于 Lodestar 数据文件夹内，或包含 Lodestar 数据文件夹。请选择其他文件夹。",
+	"settings_companions_downloads_inside_companion": "该文件夹位于 qBittorrent 自己的文件夹内，移除时会被删除。请选择其他文件夹。",
+	"settings_companions_downloads_takes_none": "只有 qBittorrent 使用下载文件夹。",
+	"settings_companions_downloads_not_writable": "Lodestar 无法写入该文件夹。请检查谁可以写入它，指南第 8.5 节有说明。",
+	"settings_companions_remove_kept": "保留：下载文件夹 {name} 及其中的所有内容。"
 }

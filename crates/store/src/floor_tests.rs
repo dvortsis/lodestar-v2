@@ -1277,3 +1277,40 @@ mod sync_props {
         }
     }
 }
+
+/// [`Store::held_any`] holds a hash for every kind of hold the start-up
+/// sweep covers, and a hash paired with a held one, and nothing else.
+#[test]
+fn held_any_covers_every_hold_kind() {
+    let h = |i: u8| [i; 20];
+    for kind in ["floor", "list", "tombstone", "quarantine", "partner"] {
+        let mut s = store();
+        let held = h(1);
+        match kind {
+            "floor" => s.add_cs_hashes(&[held], 1, T).unwrap(),
+            "list" => {
+                let l = list(&mut s, true);
+                updated(&mut s, l, &[held]);
+            }
+            "tombstone" => hold_row(&s, "tombstones", held),
+            "quarantine" => hold_row(&s, "quarantine", held),
+            _ => {
+                hold_row(&s, "tombstones", h(9));
+                s.conn
+                    .execute(
+                        "INSERT INTO swarm_pairs (v1, v2) VALUES (?1, ?2)",
+                        params![&h(9)[..], &held[..]],
+                    )
+                    .unwrap();
+            }
+        }
+        // A list that isn't floor-marked holds nothing here.
+        let plain = list(&mut s, false);
+        updated(&mut s, plain, &[h(3)]);
+        assert_eq!(
+            s.held_any(&[held, h(2), h(3)]).unwrap(),
+            vec![true, false, false],
+            "{kind}"
+        );
+    }
+}

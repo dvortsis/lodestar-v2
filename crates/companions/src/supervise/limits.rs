@@ -384,6 +384,38 @@ fn canonical_dir(p: &Path) -> Result<PathBuf, LimitsError> {
     }
 }
 
+/// The downloads folder `d`, canonical, once it's checked against the
+/// canonical data folder `data` and the companion's own folder `own`
+/// (`<data>/companions/<id>`). Above or at the data folder grants it all,
+/// and inside it is Lodestar's. Inside the companion's own folder is
+/// refused too: a removal deletes that whole folder, so downloads there
+/// would go with it (X-crfix-companions CMP-02).
+fn downloads_folder(data: &Path, own: &Path, d: &Path) -> Result<PathBuf, LimitsError> {
+    let d = canonical_dir(d)?;
+    if d.starts_with(own) {
+        return Err(LimitsError::DownloadsInsideCompanion);
+    }
+    if data.starts_with(&d) || d.starts_with(data) {
+        return Err(LimitsError::DownloadsOverlapData);
+    }
+    Ok(d)
+}
+
+/// Checks a downloads folder for companion `id` before it's saved (at
+/// install), by the rule every start applies ([`check`]): an existing
+/// folder, outside Lodestar's data folder and the companion's own.
+/// Returns it canonical. The mount-table check runs at each start, once
+/// the companion's folders exist.
+pub fn check_downloads(
+    data_dir: &Path,
+    id: &crate::inputs::CompanionId,
+    downloads: &Path,
+) -> Result<PathBuf, LimitsError> {
+    let data = canonical_dir(data_dir)?;
+    let own = data.join("companions").join(id.as_str());
+    downloads_folder(&data, &own, downloads)
+}
+
 /// Checks the folders against Lodestar's data folder.
 pub(crate) fn check(spec: &SpawnSpec, conf: &Confinement) -> Result<Folders, LimitsError> {
     let data = canonical_dir(&spec.data_dir)?;
@@ -402,18 +434,7 @@ pub(crate) fn check(spec: &SpawnSpec, conf: &Confinement) -> Result<Folders, Lim
         .ok_or(LimitsError::ExecutableOutsideInstall)?;
     let downloads = match &conf.downloads {
         None => None,
-        Some(d) => {
-            let d = canonical_dir(d)?;
-            // Above or at the data folder grants it all; inside it, only
-            // the companion's own folder is allowed.
-            if data.starts_with(&d) || (d.starts_with(&data) && !d.starts_with(&own)) {
-                return Err(LimitsError::DownloadsOverlapData);
-            }
-            if d == own || d.starts_with(&home) || d.starts_with(&install) {
-                return Err(LimitsError::DownloadsInsideCompanion);
-            }
-            Some(d)
-        }
+        Some(d) => Some(downloads_folder(&data, &own, d)?),
     };
     // The same checks on the filesystem itself, so a second mount can't
     // show a folder they refuse under another path.
@@ -450,6 +471,40 @@ mod tests {
         }
     }
 
+    /// CMP-02: the install-time check takes the start's rule: an
+    /// existing folder, outside the data folder and the companion's own.
+    #[test]
+    fn a_downloads_folder_is_checked_before_its_saved() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data = tmp.path().join("data");
+        let own = data.join("companions").join("qbittorrent");
+        let outside = tmp.path().join("dl");
+        for d in [&own.join("home"), &own.join("downloads"), &outside] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        let id = CompanionId::parse("qbittorrent").unwrap();
+        assert_eq!(
+            check_downloads(&data, &id, &outside),
+            Ok(std::fs::canonicalize(&outside).unwrap())
+        );
+        for (bad, err) in [
+            (own.join("downloads"), LimitsError::DownloadsInsideCompanion),
+            (own.join("home"), LimitsError::DownloadsInsideCompanion),
+            (data.clone(), LimitsError::DownloadsOverlapData),
+            (tmp.path().to_path_buf(), LimitsError::DownloadsOverlapData),
+            (data.join("companions"), LimitsError::DownloadsOverlapData),
+            (tmp.path().join("missing"), LimitsError::BadFolder),
+            (std::path::PathBuf::from("relative"), LimitsError::BadFolder),
+        ] {
+            assert_eq!(
+                check_downloads(&data, &id, &bad),
+                Err(err),
+                "{}",
+                bad.display()
+            );
+        }
+    }
+
     #[test]
     fn folders_may_not_reach_lodestars_data() {
         let tmp = tempfile::tempdir().unwrap();
@@ -475,7 +530,12 @@ mod tests {
         };
         let ok = check(&s, &conf(&install, Some(&outside))).unwrap();
         assert_eq!(ok.downloads, Some(std::fs::canonicalize(&outside).unwrap()));
-        assert!(check(&s, &conf(&install, Some(&own.join("downloads")))).is_ok());
+        // CMP-02: never inside the companion's own folder, which a removal
+        // deletes whole; it was allowed beside `home` before.
+        assert_eq!(
+            check(&s, &conf(&install, Some(&own.join("downloads")))),
+            Err(LimitsError::DownloadsInsideCompanion)
+        );
         for bad in [&data, tmp.path(), &other, &data.join("companions")] {
             assert_eq!(
                 check(&s, &conf(&install, Some(bad))),

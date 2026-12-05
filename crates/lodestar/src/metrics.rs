@@ -325,6 +325,23 @@ pub fn render(m: &Monitor, dht: Option<&StatsSnapshot>, fetch: &FetchStats) -> S
         get(&w.enriched),
     );
     render_core_rejudge(&mut o, w);
+    o.family(
+        "unverified_evicted_total",
+        "counter",
+        "BitTorrent unverified items dropped, by reason: past a source's cap, past the \
+         total cap, or aged out.",
+    );
+    for (label, n) in [
+        ("cap_source", &w.unverified.evicted_cap_source),
+        ("cap_total", &w.unverified.evicted_cap_total),
+        ("aged", &w.unverified.evicted_aged),
+    ] {
+        o.value(
+            "unverified_evicted_total",
+            &format!("reason=\"{label}\""),
+            get(n),
+        );
+    }
     o.one(
         "writer_last_commit_seconds",
         "gauge",

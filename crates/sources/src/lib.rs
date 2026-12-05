@@ -14,6 +14,7 @@ mod funnel;
 pub mod http;
 pub mod identify;
 mod manifest;
+pub mod parse;
 mod plugin;
 pub mod pool;
 pub mod state;
@@ -33,8 +34,9 @@ pub use manifest::{
     Network, Policy, Priority, Risk, Schedule, UserLimits, Window, floors,
 };
 pub use plugin::{
-    BoxFuture, Closed, ConfigRefusal, Discovery, Emitter, Found, Kit, LookupSession, PeerRequest,
-    PluginError, SessionAdmission, Shutdown, SourceCtx, SourcePlugin, Terminal,
+    BoxFuture, Charged, ClaimsLane, Closed, ConfigRefusal, Discovery, Emitter, Found, Kit,
+    LookupSession, PeerRequest, PluginError, SessionAdmission, Shutdown, SourceCtx, SourcePlugin,
+    Terminal,
 };
 pub use pool::{
     FetchedKey, Fetcher, IpCap, PeerIpCap, PeerWireFetcher, PoolConfig, PoolHandle, PoolIo,

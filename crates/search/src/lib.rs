@@ -23,6 +23,7 @@ pub mod log_events;
 pub mod natural;
 mod percolate;
 pub mod population;
+mod prefix;
 pub mod query;
 mod rebuild;
 pub mod recovery;
@@ -63,7 +64,7 @@ pub use filter::{in_time, minute_of_day};
 pub use handle::SearchHandle;
 pub use index::{
     CacheUsage, CatchUp, Compiled, Error, Hit, Indexer, Penalty, RankWeights, Result, Results,
-    STEM_FALLBACK_BELOW, ScoreParts, SearchIndex, Sort, index_dir,
+    SEARCH_THREADS, STEM_FALLBACK_BELOW, ScoreParts, SearchIndex, Sort, index_dir,
 };
 pub use lease::{EXACT_BUDGET, Lease, LeaseConfig, Leases, Page, Start};
 pub use live::{CommitHook, Committed, IndexStats, LiveConfig, LiveIndexer};

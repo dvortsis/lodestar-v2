@@ -11,7 +11,7 @@ Answers to the questions at the end of each chapter, in the same order.
 ## Chapter 2: Install on Unraid and Docker
 
 1. Use `/mnt/cache/appdata/lodestar` or your pool's path. `/mnt/user` goes through Unraid's FUSE layer, which is slow and risky for SQLite.
-2. Leave **PUID** at `99` and **PGID** at `100`, and never use `0`. Lodestar makes **Data** belong to that user on start, and `0` is root.
+2. A **PUID** only Lodestar uses, such as `1500`, so its data folder stays private to it, and **PGID** `100`, so shared folders keep working. `99` and `100` also work. Never use `0`: that is root. Lodestar makes **Data** belong to the user you choose on start.
 3. Once the admin password exists. After that no token is printed or needed.
 
 ## Chapter 3: Keep Lodestar safe

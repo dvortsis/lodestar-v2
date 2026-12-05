@@ -630,8 +630,10 @@ fn nullability_follows_the_field_contract() {
     // The release resolution: always sent, null when the name has none.
     assert!(required(&hit).contains("resolution"));
     assert!(nullable(&hit, "resolution"));
-    assert!(!required(&hit).contains("matched_files"));
-    assert!(!nullable(&hit, "matched_files"));
+    for f in ["matched_files", "matched_file_count"] {
+        assert!(!required(&hit).contains(f), "SearchHit.{f} may be absent");
+        assert!(!nullable(&hit, f), "SearchHit.{f} is never null");
+    }
     let detail = schema("TorrentDetail");
     for f in ["dht_seeds", "dht_peers", "swarm_trend", "swarm_history"] {
         assert!(required(&detail).contains(f), "TorrentDetail.{f}");

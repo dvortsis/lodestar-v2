@@ -630,3 +630,71 @@ fn the_stem_fallback_reuses_the_exact_passes_regex_clauses() {
     crate::regex_verify::seal(alone.query.as_ref(), &searcher, &spent).unwrap();
     assert!(crate::regex_verify::stopped(&alone));
 }
+
+/// SEARCH-05: a prefix stops building with its pass's token on every path
+/// a lease's pages take (relevance, a field sort from the top and after a
+/// position, explain's scores), and says why: cancelled or out of time,
+/// never an internal error. It reads at most one check past the stop.
+#[test]
+fn a_prefix_stops_on_every_page_path() {
+    use crate::prefix::TERMS_PER_CHECK;
+    use crate::prefix::tests::{index_of, qz_trip, qz_words};
+    let index = Arc::new(index_of(&qz_words(5_000)));
+    let after_field = Position::Field {
+        present: true,
+        key: u64::MAX,
+        addr: DocAddress::new(0, 0),
+    };
+    let cases: [(Sort, Start); 3] = [
+        (Sort::Relevance, Start::Offset(0)),
+        (Sort::Size { desc: true }, Start::Offset(0)),
+        (Sort::Size { desc: true }, Start::After(after_field)),
+    ];
+    let bound = |from: usize| from + 300 + TERMS_PER_CHECK as usize;
+    for (sort, start) in cases {
+        for expire in [false, true] {
+            let token = if expire {
+                CancelToken::new().with_budget(Duration::from_millis(20))
+            } else {
+                CancelToken::new()
+            };
+            let (compiled, read) = qz_trip(&index, 300, &token, expire);
+            let l = Lease {
+                compiled,
+                ..slow_lease(&index, sort, Duration::ZERO)
+            };
+            let r = l.page(start, 50, &token);
+            let why = if expire { "out of time" } else { "cancelled" };
+            assert!(
+                matches!(
+                    (&r, expire),
+                    (Err(Error::OutOfTime), true) | (Err(Error::Cancelled), false)
+                ),
+                "{sort:?} {start:?}, {why}: {r:?}"
+            );
+            let went = read.load(std::sync::atomic::Ordering::Relaxed);
+            assert!(
+                went <= bound(0),
+                "{sort:?} {start:?}, {why}: read {went} of 5,000"
+            );
+        }
+    }
+    // Explain scores the page again: stopped there, past the page's own reads.
+    let (compiled, read) = qz_trip(&index, usize::MAX, &CancelToken::new(), false);
+    let l = Lease {
+        compiled,
+        ..slow_lease(&index, Sort::Relevance, Duration::ZERO)
+    };
+    l.page(Start::Offset(0), 50, &CancelToken::new()).unwrap();
+    let page = read.load(std::sync::atomic::Ordering::Relaxed);
+    let cancel = CancelToken::new();
+    let (compiled, read) = qz_trip(&index, page + 300, &cancel, false);
+    let l = Lease {
+        compiled,
+        ..slow_lease(&index, Sort::Relevance, Duration::ZERO)
+    };
+    let r = crate::explain(&l, 50, &cancel);
+    assert!(matches!(r, Err(Error::Cancelled)), "{r:?}");
+    let went = read.load(std::sync::atomic::Ordering::Relaxed);
+    assert!(went <= bound(page), "explain read {went}, the page {page}");
+}
