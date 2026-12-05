@@ -1,3 +1,4 @@
 2026-12-05T20:0xZ first run: 5 entries (B-1, B-2 known: GitHub pull_request_target policy, owner setting; B-3 fixed: two flakes already fixed by #1305/#1306; B-4 parked: #1231; B-5 new: S5-05..07 held detail to recover). Biggest: B-1/B-2.
 2026-12-05T20:1xZ B-5 fixed: held detail found under pre-renumber ids; held-detail index added as the guard; X-sec-S5-05-07 next in queue.
 2026-12-05T20:53:06Z new 1 fixed 1 (B-6 slot session field); biggest: B-1/B-2 awaiting owner (item 64)
+2026-12-05T21:34:26Z sweep 348 runs/7 PRs: new 1 (B-7 unchecked claims, fixing via r45 standards+steward), fixing 1, fixed 0; known B-1/B-2 (owner item 64), parked B-4. Daily look-back: top cause by hours = FIX rounds from unchecked claims (B-7); B-1/B-2 external. No ci-queue signal; disk 56%.
