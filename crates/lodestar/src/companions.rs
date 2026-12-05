@@ -4315,6 +4315,8 @@ mod tests {
             MANAGED_SOURCE_IN_USE
         );
         assert!(w.can_hand_over(&prowlarr, &t, false).await.is_ok());
+        // The address a release leaves (the companion's own): a new install
+        // takes it again with no refusal (runner's ruling).
         set("HTTP://127.0.0.1:9696/");
         assert!(w.can_hand_over(&prowlarr, &t, true).await.is_ok());
         sink.unreadable

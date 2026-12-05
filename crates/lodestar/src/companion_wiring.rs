@@ -2394,9 +2394,10 @@ mod tests {
         assert!(lodestar_companions::log_events::CONFIG_FAILED::EVENT.count() > before);
     }
 
-    /// Over a real `Control`: a release after a hand-over turns the source
-    /// off with no key, and one after you set your own address leaves
-    /// your source on with your key.
+    /// Over a real `Control` (runner's ruling on the key-only release): a
+    /// release after a hand-over leaves the source off, so it isn't run at
+    /// the next start, with no credential, so it has nothing to send; one
+    /// after you set your own address leaves your source on with your key.
     #[tokio::test]
     async fn a_release_turns_the_handed_over_source_off_and_spares_yours() {
         let dir = tempfile::tempdir().unwrap();
@@ -2414,6 +2415,14 @@ mod tests {
             .unwrap();
         assert_eq!(state(&w), lodestar_store::SourceState::Disabled);
         assert!(w.creds.get(PROWLARR_SOURCE, "api_key").unwrap().is_none());
+        let view = w
+            .control
+            .sources()
+            .unwrap()
+            .into_iter()
+            .find(|v| v.status.id == w.id)
+            .unwrap();
+        assert!(view.credentials.is_empty(), "{:?}", view.credentials);
     }
 
     /// The source writes over a real `Control`, as the ops make them.

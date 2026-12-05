@@ -1766,6 +1766,9 @@ export default [
 	// 32,366 B, under the 45 KB default.
 	// X-vpn-companions part 2 (runner §2.26): Companions 33.24 → 33.5 KB, measured 33.47 KB (+230 B): each
 	// row's line on whether it follows the VPN interface (three sentences, en and zh).
+	// X-crfix-companions part 3 (runner §2.26, call 3): Companions 33.5 → 33.6 KB, measured 33.56 KB
+	// (+58 B): the row's sentence for `managed_source_in_use`, which says where to clear your own
+	// Prowlarr's address (en and zh), rather than the general one.
 	...settingsHandBuilt.map(({ name, files }) =>
 		entry(
 			`Settings ${name} (first view)`,
@@ -1777,7 +1780,7 @@ export default [
 					: name === 'BlocklistsScreen'
 						? '30.4 KB'
 						: name === 'CompanionsScreen'
-							? '33.5 KB'
+							? '33.6 KB'
 							: name === 'SourcesScreen'
 								? '34.39 KB'
 								: name === 'NotificationsScreen'
@@ -1821,7 +1824,9 @@ export default [
 	// measured 45,010 B; limit = measured + ~1%.
 	entry('Workers drawer and dialogs (on demand)', workersLaterLazy, '45.46 KB'),
 	// X-cmp-egress-ui (runner, §2.26): 27 → 27.5 KB for the install dialog's "where it runs".
-	entry('Sources companion chip and setup (on demand)', sourcesCompanionLazy, '27.5 KB'),
+	// X-crfix-companions part 3 (runner §2.26): 27.5 → 27.55 KB, measured 27.51 kB (+6 B): the
+	// shared refusal sentence for `managed_source_in_use`.
+	entry('Sources companion chip and setup (on demand)', sourcesCompanionLazy, '27.55 KB'),
 	// S-filters-2c: the flows' one door, `flows-door.ts`: the root's preload list (~0.5 KB), fetched
 	// before the flows on the first change from Filters, a result's menu, the drawer or /t, as Save
 	// search's loader is. Measured 0.53 KB; limit = measured + 10%.
