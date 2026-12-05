@@ -40,7 +40,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use lodestar_integrations::clients::BasicAuth;
-use lodestar_integrations::{AuthFailure, ClientConfig, ClientError, Secret};
+use lodestar_integrations::{AuthFailure, ClientConfig, ClientError, PlainHttp, Secret};
 use utoipa::OpenApi;
 
 use crate::ApiState;
@@ -96,6 +96,10 @@ pub struct SavedClient {
     pub category: String,
     pub save_path: String,
     pub paused: bool,
+    /// Whether the password may go over plain `http` to a public address:
+    /// `None` on a client saved before the setting existed
+    /// ([`with_plain_http`]).
+    pub allow_plain_http: Option<bool>,
 }
 
 impl fmt::Debug for SavedClient {
@@ -676,6 +680,47 @@ pub(crate) async fn test(
     }))
 }
 
+/// The warning a test or send carries when a client saved before the
+/// plain-`http` setting existed sent its password unencrypted to a public
+/// address.
+pub(crate) const PLAIN_HTTP_WARNING: &str = "plain_http_public";
+
+/// Connects to `config` and runs `op`, under the client's plain-`http`
+/// choice: `Some(true)` allows credentials over `http` to a public
+/// address, `Some(false)` refuses them before anything is sent. `None` is a
+/// client saved before the setting existed: it is refused first and, if
+/// only that stopped it, run again allowing it, with
+/// [`PLAIN_HTTP_WARNING`], so it keeps working until the user chooses.
+pub(crate) async fn with_plain_http<T, F, Fut>(
+    config: ClientConfig,
+    allow: Option<bool>,
+    op: F,
+) -> (Result<T, ClientError>, Option<&'static str>)
+where
+    F: Fn(Box<dyn lodestar_integrations::DownloadClient>) -> Fut,
+    Fut: std::future::Future<Output = Result<T, ClientError>>,
+{
+    let plain = match allow {
+        Some(true) => PlainHttp::Allow,
+        _ => PlainHttp::Refuse,
+    };
+    let first = match lodestar_integrations::clients::connect_with(config.clone(), plain) {
+        Ok(c) => op(c).await,
+        Err(e) => Err(e),
+    };
+    match (allow, first) {
+        (None, Err(ClientError::PlainHttpPublic)) => {
+            let again = match lodestar_integrations::clients::connect_with(config, PlainHttp::Allow)
+            {
+                Ok(c) => op(c).await,
+                Err(e) => Err(e),
+            };
+            (again, Some(PLAIN_HTTP_WARNING))
+        }
+        (_, r) => (r, None),
+    }
+}
+
 /// The integrations crate's configuration for a draft.
 fn client_config(d: DownloadClientDraft) -> ClientConfig {
     let password = d.password.map(Secret::new);
@@ -711,6 +756,7 @@ fn failed(code: &str, message: String) -> SettingsTestResult {
         }),
         ok: false,
         version: None,
+        warning: None,
     }
 }
 
@@ -733,6 +779,7 @@ fn test_failure(e: &ClientError) -> SettingsTestResult {
         ClientError::Unsupported(_) => "unsupported",
         ClientError::Timeout => "timeout",
         ClientError::Blocked(_) => "blocked",
+        ClientError::PlainHttpPublic => "plain_http_public",
         ClientError::InvalidRequest(_) => "invalid",
         ClientError::Protocol(_) | ClientError::Partial { .. } => "protocol",
     };
@@ -875,6 +922,34 @@ mod tests {
         (status, serde_json::from_slice(&bytes).unwrap())
     }
 
+    #[tokio::test]
+    async fn plain_http_follows_the_clients_choice() {
+        // A public address over http, with a password: the policy refuses
+        // it when the adapter is built, before any connection.
+        let config = || ClientConfig::QBittorrent {
+            url: "http://93.184.215.14:8080/".into(),
+            username: "u".into(),
+            password: Secret::new("pw"),
+        };
+        let ran = std::sync::atomic::AtomicUsize::new(0);
+        let op = |_c: Box<dyn lodestar_integrations::DownloadClient>| {
+            ran.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            async { Ok::<_, ClientError>(()) }
+        };
+        let (r, warning) = with_plain_http(config(), Some(false), op).await;
+        assert_eq!((r, warning), (Err(ClientError::PlainHttpPublic), None));
+        assert_eq!(ran.load(std::sync::atomic::Ordering::SeqCst), 0);
+        let (r, warning) = with_plain_http(config(), Some(true), op).await;
+        assert_eq!((r, warning), (Ok(()), None));
+        // Saved before the setting existed: it keeps working, and says so.
+        let (r, warning) = with_plain_http(config(), None, op).await;
+        assert_eq!((r, warning), (Ok(()), Some(PLAIN_HTTP_WARNING)));
+        assert_eq!(ran.load(std::sync::atomic::Ordering::SeqCst), 2);
+        // A refusal says why, in a code the form can act on.
+        let failure = test_failure(&ClientError::PlainHttpPublic);
+        assert_eq!(failure.error.unwrap().code, "plain_http_public");
+    }
+
     /// A schema of this module (the new send, usage and test bodies among
     /// them) that shares its name with another module's would be replaced
     /// in the merged document without a word (#255's class): each must
@@ -982,6 +1057,7 @@ mod tests {
     #[test]
     fn drafts_map_onto_client_configs_and_never_print_secrets() {
         let draft = DownloadClientDraft {
+            allow_plain_http: None,
             id: None,
             client: DownloadClientKind::Transmission,
             password: Some("hunter2".into()),
@@ -1000,6 +1076,7 @@ mod tests {
             other => panic!("{other:?}"),
         }
         let none = DownloadClientDraft {
+            allow_plain_http: None,
             id: None,
             client: DownloadClientKind::Rtorrent,
             password: None,
@@ -1011,6 +1088,7 @@ mod tests {
             ClientConfig::RTorrent { auth: None, .. }
         ));
         let aria = DownloadClientDraft {
+            allow_plain_http: None,
             id: None,
             client: DownloadClientKind::Aria2,
             password: Some("s".into()),

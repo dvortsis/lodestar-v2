@@ -285,7 +285,7 @@ fn reply(status: u16, body: &[u8]) -> Result<Reply, ClientError> {
         300..=399 => return Err(redirected()),
         401 => return Err(ClientError::Auth(AuthFailure::BadCredentials)),
         403 => return Err(forbidden(body)),
-        _ => return Err(rejected_status(status, body)),
+        _ => return Err(rejected_status(status)),
     }
     let reply: Reply = serde_json::from_slice(body)
         .map_err(|_| ClientError::Protocol("the answer isn't SABnzbd's JSON"))?;
@@ -306,7 +306,7 @@ fn forbidden(body: &[u8]) -> ClientError {
     } else if text.starts_with("Access denied - Hostname verification failed") {
         ClientError::Auth(AuthFailure::OriginRefused)
     } else {
-        rejected_status(403, body)
+        rejected_status(403)
     }
 }
 

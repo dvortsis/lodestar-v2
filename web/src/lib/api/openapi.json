@@ -13479,6 +13479,10 @@
             "type": "integer",
             "description": "How many went in (sent or already there).",
             "minimum": 0
+          },
+          "warning": {
+            "type": "string",
+            "description": "`plain_http_public`: the client's password went over plain `http`\nto a public address, because the client was saved before that\nneeded a choice. Absent otherwise."
           }
         }
       },
@@ -15787,6 +15791,10 @@
           "url"
         ],
         "properties": {
+          "allow_plain_http": {
+            "type": "boolean",
+            "description": "Whether the password may go over plain `http` to a public address,\nas the form has it. Left out: the saved client's choice when `id`\nnames one, and otherwise refused."
+          },
           "client": {
             "$ref": "#/components/schemas/DownloadClientKind"
           },
@@ -24848,6 +24856,10 @@
               "null"
             ],
             "description": "The client's version, as it reports it; null unless `ok`."
+          },
+          "warning": {
+            "type": "string",
+            "description": "`plain_http_public`: the test sent the client's password over plain\n`http` to a public address, because the client was saved before\nthat needed a choice. Absent otherwise."
           }
         },
         "example": {

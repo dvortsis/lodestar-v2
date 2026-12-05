@@ -295,7 +295,7 @@ fn answer<T: DeserializeOwned>(id: u64, status: u16, body: &[u8]) -> Result<T, C
         200 => {}
         300..=399 => return Err(redirected()),
         401 => return Err(ClientError::Auth(AuthFailure::BadCredentials)),
-        _ => return Err(rejected_status(status, body)),
+        _ => return Err(rejected_status(status)),
     }
     let answer: Answer<T> = serde_json::from_slice(body)
         .map_err(|_| ClientError::Protocol("the answer isn't NZBGet's JSON"))?;

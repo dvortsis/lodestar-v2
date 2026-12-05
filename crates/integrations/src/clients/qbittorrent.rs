@@ -40,10 +40,10 @@ use tokio::time::Instant;
 
 use super::{
     AddOptions, AddOutcome, AuthFailure, CLIENT_TIMEOUT, Capabilities, Category, ClientError,
-    ClientInfo, ClientKind, DownloadClient, GuardedWire, Listed, Lister, Listing, MAX_LIST_BYTES,
-    MAX_TORRENT_FILE, Magnet, RawEntry, Selection, TorrentFile, TorrentState, Wire, WireMethod,
-    WireRequest, WireResponse, category_name, check_hash, check_request, client_reason,
-    form_encode, listed, state_text,
+    ClientInfo, ClientKind, DownloadClient, FileCount, GuardedWire, Listed, Lister, Listing,
+    MAX_LIST_BYTES, MAX_TORRENT_FILE, Magnet, RawEntry, Selection, TorrentFile, TorrentState, Wire,
+    WireMethod, WireRequest, WireResponse, category_name, check_hash, check_request, form_encode,
+    listed, skipped_files, state_text,
 };
 use super::{Bounded, Fields};
 use crate::BoxFuture;
@@ -392,10 +392,12 @@ impl QBittorrent {
                 .await?;
             match status {
                 200 => {
-                    let files: Vec<serde::de::IgnoredAny> = serde_json::from_slice(&body)
+                    // Counted without storing, and refused past the shared
+                    // cap: the count sizes the skipped list below.
+                    let FileCount(files) = serde_json::from_slice(&body)
                         .map_err(|_| ClientError::Protocol("the file list"))?;
-                    if !files.is_empty() {
-                        break files.len();
+                    if files > 0 {
+                        break files;
                     }
                 }
                 // Not registered yet: the add is processed asynchronously.
@@ -411,13 +413,8 @@ impl QBittorrent {
             }
             tokio::time::sleep(self.poll_interval).await;
         };
-        if selected.last().is_some_and(|&last| last as usize >= count) {
-            return Err(ClientError::InvalidRequest(
-                "a selected file isn't in the torrent; it was added paused",
-            ));
-        }
-        let skipped: Vec<String> = (0..count as u32)
-            .filter(|i| selected.binary_search(i).is_err())
+        let skipped: Vec<String> = skipped_files(selected, count)?
+            .into_iter()
             .map(|i| i.to_string())
             .collect();
         for batch in skipped.chunks(PRIORITY_BATCH) {
@@ -661,8 +658,8 @@ fn add_answer(body: &[u8]) -> Result<(), ClientError> {
     }
 }
 
-fn rejected(status: u16, body: &[u8]) -> ClientError {
-    ClientError::Rejected(format!("HTTP {status}: {}", client_reason(body)))
+fn rejected(status: u16, _body: &[u8]) -> ClientError {
+    ClientError::Rejected(format!("HTTP {status}"))
 }
 
 /// The WebUI's base URL: checked against `policy`, no query or fragment,

@@ -50,8 +50,7 @@ use super::{
     AddOptions, AddOutcome, AuthFailure, CLIENT_TIMEOUT, Capabilities, Category, ClientError,
     ClientInfo, ClientKind, DownloadClient, Feature, FileCount, METADATA_WAIT, Magnet,
     POLL_INTERVAL, Priorities, Selection, TorrentFile, already_there, base64, category_name,
-    check_file_count, check_magnets, check_request, client_reason, partial, poll, rejected_status,
-    skipped_files,
+    check_file_count, check_magnets, check_request, partial, poll, rejected_status, skipped_files,
 };
 use super::{
     Bounded, Fields, GuardedWire, Listed, Lister, Listing, MAX_LIST_BYTES, RawEntry, TorrentState,
@@ -252,7 +251,7 @@ impl Deluge {
             status = lodestar_log::Count(status.into())
         );
         if status != 200 {
-            return Err(rejected_status(status, &bytes));
+            return Err(rejected_status(status));
         }
         let answer: Answer<T> = serde_json::from_slice(&bytes)
             .map_err(|_| ClientError::Protocol("the answer isn't Deluge's JSON"))?;
@@ -268,8 +267,7 @@ impl Deluge {
             return match error.code {
                 1 => Ok((Reply::NotAuthenticated, set_cookie)),
                 2 => Err(ClientError::Rejected(format!(
-                    "Deluge doesn't know {}",
-                    client_reason(method.as_bytes())
+                    "Deluge doesn't know {method}"
                 ))),
                 _ => Err(ClientError::Rejected(deluge_reason(&error.message))),
             };
@@ -470,7 +468,7 @@ impl Deluge {
             .await
         {
             Ok(v) => v,
-            Err(ClientError::Rejected(why)) if why.contains("already in session") => {
+            Err(ClientError::Rejected(why)) if why == ALREADY_IN_SESSION => {
                 return Ok(None);
             }
             Err(e) => return Err(e),
@@ -699,22 +697,19 @@ impl DownloadClient for Deluge {
     }
 }
 
-/// The daemon's reason out of a Deluge error message: the exception's text
-/// after `<class '…'>: `, without the traceback that follows.
+/// A fixed reason for a Deluge error. The daemon's own text is never
+/// kept: an error can echo the request. Only "already in session", which
+/// a send counts as done, is told apart.
 fn deluge_reason(message: &str) -> String {
-    let text = match message.find("'>: ") {
-        Some(at) => &message[at + 4..],
-        None => message,
-    };
-    // The traceback, or the Failure wrapper's closing `]`, follows on the
-    // next line; on one line, the wrapper's `]` ends the text.
-    let text = match text.split_once('\n') {
-        Some((first, _)) => first,
-        None if message.starts_with("Failure: [") => text.strip_suffix(']').unwrap_or(text),
-        None => text,
-    };
-    client_reason(text.as_bytes())
+    if message.contains("already in session") {
+        ALREADY_IN_SESSION.into()
+    } else {
+        "Deluge refused the request".into()
+    }
 }
+
+/// [`deluge_reason`] for an add of a torrent Deluge already has.
+const ALREADY_IN_SESSION: &str = "the torrent is already in session";
 
 /// Lists torrents (`core.get_torrents_status`) over a [`Wire`], logging in
 /// and connecting the Web UI to its daemon as [`Deluge`] does. Deluge's
@@ -785,7 +780,7 @@ impl DelugeLister {
         let res = self.wire.exchange(&req).await?;
         let set_cookie = res.headers("set-cookie").find_map(session_cookie);
         if res.status != 200 {
-            return Err(rejected_status(res.status, &res.body));
+            return Err(rejected_status(res.status));
         }
         let (reply, _) = decode(&res.body, Some(id), method)?;
         Ok((reply, set_cookie))
@@ -948,8 +943,7 @@ fn decode<T: DeserializeOwned>(
         return match error.code {
             1 => Ok((Reply::NotAuthenticated, answer.id)),
             2 => Err(ClientError::Rejected(format!(
-                "Deluge doesn't know {}",
-                client_reason(method.as_bytes())
+                "Deluge doesn't know {method}"
             ))),
             _ => Err(ClientError::Rejected(deluge_reason(&error.message))),
         };
@@ -988,25 +982,21 @@ mod tests {
     use super::*;
 
     #[test]
-    fn reasons_drop_the_traceback() {
+    fn reasons_are_fixed_and_never_quote_the_daemon() {
         assert_eq!(
             deluge_reason(
                 "Failure: [Failure instance: Traceback (failure with no frames): <class 'deluge.error.AddTorrentError'>: Torrent already in session (c9e1).\n]"
             ),
-            "Torrent already in session (c9e1)."
+            ALREADY_IN_SESSION
         );
-        assert_eq!(
-            deluge_reason(
-                "Failure: [Failure instance: Traceback (failure with no frames): <class 'deluge.error.WrappedException'>: Unknown Label\nTraceback (most recent call last):\n  File \"x\""
-            ),
-            "Unknown Label"
-        );
-        assert_eq!(
-            deluge_reason("Failure: [Failure instance: <class 'x.Error'>: bad [a-z]]"),
-            "bad [a-z]"
-        );
-        assert_eq!(deluge_reason("plain [x]"), "plain [x]");
-        assert_eq!(deluge_reason(""), "no reason given");
+        for message in [
+            "Failure: [Failure instance: <class 'x.Error'>: Unknown Label\nTraceback",
+            "plain [x]",
+            "",
+        ] {
+            let why = deluge_reason(message);
+            assert_eq!(why, "Deluge refused the request");
+        }
     }
 
     #[test]

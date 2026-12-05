@@ -40,7 +40,7 @@ use lodestar_store::flags;
 
 use super::{
     DownloadClientDraft, DownloadClientKind, SavedClient, blocking, client_config, settings,
-    test_failure,
+    test_failure, with_plain_http,
 };
 use crate::ApiState;
 use crate::dto::error::ErrorEnvelope;
@@ -364,27 +364,30 @@ async fn deliver(
         None
     } else {
         let draft = DownloadClientDraft {
+            allow_plain_http: client.allow_plain_http,
             client: client.kind,
             id: None,
             password: client.password.clone(),
             url: client.url.clone(),
             username: Some(client.username.clone()).filter(|u| !u.is_empty()),
         };
-        let run = async {
-            let c = lodestar_integrations::clients::connect(client_config(draft))?;
-            c.add_magnets(&magnets, &opts).await
-        };
+        let run = with_plain_http(client_config(draft), client.allow_plain_http, |c| {
+            let (magnets, opts) = (magnets.clone(), opts.clone());
+            async move { c.add_magnets(&magnets, &opts).await }
+        });
         Some(
             tokio::time::timeout(SEND_TIMEOUT, run)
                 .await
-                .unwrap_or(Err(ClientError::Timeout)),
+                .unwrap_or((Err(ClientError::Timeout), None)),
         )
     };
-    let (results, sent) = results(checked, outcome, kind);
+    let warning = outcome.as_ref().and_then(|(_, w)| *w).map(str::to_owned);
+    let (results, sent) = results(checked, outcome.map(|(r, _)| r), kind);
     ClientSendResult {
         client: id,
         results,
         sent,
+        warning,
     }
 }
 

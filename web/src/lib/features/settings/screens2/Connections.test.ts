@@ -311,6 +311,58 @@ describe('Integrations', () => {
 		expect(added.getAttribute('data-client')).not.toBe('client-1');
 	});
 
+	it('asks a client saved before about plain http, and saves the choice', async () => {
+		await open('integrations');
+		const entry = await screen.findByRole('group', { name: 'Home' });
+		expect(within(entry).getByTestId('client-plain-http-warning').textContent).toContain(
+			'saved before Lodestar asked about plain http'
+		);
+		const box = within(entry).getByRole('checkbox', {
+			name: 'Allow sending the password over plain http'
+		});
+		expect(box).toHaveProperty('checked', false);
+		await fireEvent.click(box);
+		await until(() => expect(within(entry).queryByTestId('client-plain-http-warning')).toBeNull());
+		await fireEvent.click(await screen.findByRole('button', { name: 'Save changes' }));
+		await until(() => expect(patched()).toHaveLength(1));
+		const sent = patched()[0] as { integrations: { clients: Record<string, unknown>[] } };
+		expect(sent.integrations.clients[0]).toMatchObject({ id: 'home', allow_plain_http: true });
+	});
+
+	it('offers the plain-http choice only for an http address', async () => {
+		await open('integrations');
+		const entry = await screen.findByRole('group', { name: 'Home' });
+		await type(within(entry).getByLabelText('Address'), 'https://seedbox.example/');
+		await until(() => expect(within(entry).queryByTestId('client-plain-http')).toBeNull());
+	});
+
+	it('starts a new client refusing plain http, with no warning', async () => {
+		await open('integrations');
+		await fireEvent.click(await screen.findByRole('button', { name: 'Add a download client' }));
+		const entry = await screen.findByRole('group', { name: 'Client 2' });
+		await type(within(entry).getByLabelText('Address'), 'http://seedbox.example:8080/');
+		await until(() => expect(within(entry).getByTestId('client-plain-http')).toBeTruthy());
+		expect(within(entry).queryByTestId('client-plain-http-warning')).toBeNull();
+		expect(
+			within(entry).getByRole('checkbox', { name: 'Allow sending the password over plain http' })
+		).toHaveProperty('checked', false);
+	});
+
+	it('says when a test sent the password over plain http', async () => {
+		server.next('POST /settings/test', {
+			status: 200,
+			body: { ...OK.body, warning: 'plain_http_public' }
+		});
+		await open('integrations');
+		const entry = await screen.findByRole('group', { name: 'Home' });
+		await fireEvent.click(within(entry).getByRole('button', { name: 'Test connection to Home' }));
+		await until(() =>
+			expect(entry.querySelector('[data-testid="test-result"]')?.textContent).toContain(
+				'went over plain http to a public address'
+			)
+		);
+	});
+
 	it('adds a client whose password waits for it to be saved', async () => {
 		await open('integrations');
 		await fireEvent.click(await screen.findByRole('button', { name: 'Add a download client' }));

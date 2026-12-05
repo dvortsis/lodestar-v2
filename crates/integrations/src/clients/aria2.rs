@@ -36,7 +36,7 @@ use super::qbittorrent::upload_timeout;
 use super::{
     AddOptions, AddOutcome, AuthFailure, CLIENT_TIMEOUT, Capabilities, Category, ClientError,
     ClientInfo, ClientKind, DownloadClient, Feature, FileCount, Magnet, Selection, TorrentFile,
-    already_there, base64, check_file_count, check_magnets, check_request, client_reason, partial,
+    already_there, base64, check_file_count, check_magnets, check_request, partial,
     rejected_status,
 };
 use crate::BoxFuture;
@@ -101,12 +101,12 @@ struct Status {
     status: String,
     #[serde(rename = "errorCode")]
     error_code: Option<String>,
-    #[serde(rename = "errorMessage")]
-    error_message: Option<String>,
 }
 
 #[derive(Deserialize)]
 struct RpcError {
+    #[serde(default)]
+    code: i64,
     #[serde(default)]
     message: String,
 }
@@ -195,7 +195,7 @@ impl Aria2 {
             status = lodestar_log::Count(status.into())
         );
         if !matches!(status, 200 | 400) {
-            return Err(rejected_status(status, &bytes));
+            return Err(rejected_status(status));
         }
         let answer: Answer<T> = serde_json::from_slice(&bytes)
             .map_err(|_| ClientError::Protocol("the answer isn't aria2's JSON"))?;
@@ -206,11 +206,14 @@ impl Aria2 {
             Some(e) if e.message == "Unauthorized" => {
                 Err(ClientError::Auth(AuthFailure::BadCredentials))
             }
-            Some(e) => Err(ClientError::Rejected(client_reason(e.message.as_bytes()))),
+            Some(e) => Err(ClientError::Rejected(format!(
+                "aria2 answered error {}",
+                e.code
+            ))),
             None if status == 200 => answer
                 .result
                 .ok_or(ClientError::Protocol("the answer has no result")),
-            None => Err(rejected_status(status, &bytes)),
+            None => Err(rejected_status(status)),
         }
     }
 
@@ -226,7 +229,7 @@ impl Aria2 {
         let status: Status = self
             .call(
                 "aria2.tellStatus",
-                vec![gid.into(), json!(["status", "errorCode", "errorMessage"])],
+                vec![gid.into(), json!(["status", "errorCode"])],
                 MAX_RESPONSE,
             )
             .await?;
@@ -236,8 +239,12 @@ impl Aria2 {
         if status.error_code.as_deref() == Some(DUPLICATE) {
             return Ok(false);
         }
-        let why = status.error_message.unwrap_or_default();
-        Err(ClientError::Rejected(client_reason(why.as_bytes())))
+        Err(ClientError::Rejected(match status.error_code.as_deref() {
+            Some(code) if code.len() <= 4 && code.bytes().all(|b| b.is_ascii_digit()) => {
+                format!("aria2 stopped the download with error {code}")
+            }
+            _ => "aria2 stopped the download".into(),
+        }))
     }
 
     /// Adds one magnet; `Ok(false)` for a duplicate.

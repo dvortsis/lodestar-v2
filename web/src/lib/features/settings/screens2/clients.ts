@@ -10,6 +10,12 @@ export interface Client {
 	category: string;
 	save_path: string;
 	paused: boolean;
+	/**
+	 * Whether the password may go over plain http to a public address. Absent on a client saved
+	 * before Lodestar asked (it keeps working, with a warning, until the user chooses); a new
+	 * client starts with `false`.
+	 */
+	allow_plain_http?: boolean;
 }
 
 export const MAX_CLIENTS = 8;
@@ -38,7 +44,8 @@ export function toClients(value: unknown): Client[] {
 			username: text(v.username),
 			category: text(v.category),
 			save_path: text(v.save_path),
-			paused: v.paused === true
+			paused: v.paused === true,
+			...(typeof v.allow_plain_http === 'boolean' ? { allow_plain_http: v.allow_plain_http } : {})
 		}));
 }
 
@@ -57,8 +64,14 @@ export function blankClient(list: Client[]): Client {
 		username: '',
 		category: '',
 		save_path: '',
-		paused: false
+		paused: false,
+		allow_plain_http: false
 	};
+}
+
+/** Whether the address is plain http, where the password would travel unencrypted. */
+export function isPlainHttp(url: string): boolean {
+	return /^http:\/\//i.test(url.trim());
 }
 
 export function move<T>(list: T[], from: number, to: number): T[] {

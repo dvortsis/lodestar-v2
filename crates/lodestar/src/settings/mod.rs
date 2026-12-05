@@ -166,6 +166,11 @@ pub struct Field {
     /// (not JSON, or not a string) is replaced by this value instead, which
     /// the config's check always refuses, so it fails the start too.
     pub fail_closed: Option<&'static str>,
+    /// For a list of objects with an `id` key: keys that an item new to the
+    /// list (an `id` the saved list doesn't have) gets as `false` when a
+    /// patch leaves them out. A saved item that lacks one keeps lacking it,
+    /// and an import never adds one ([`stamp_new_items`]).
+    pub new_items_false: &'static [&'static str],
 }
 
 impl Field {
@@ -188,6 +193,7 @@ impl Field {
             danger: None,
             secret: false,
             secret_keys: &[],
+            new_items_false: &[],
             fail_closed: None,
         }
     }
@@ -313,6 +319,13 @@ impl Field {
     pub const fn secret_keys(self, keys: &'static [&'static str]) -> Field {
         Field {
             secret_keys: keys,
+            ..self
+        }
+    }
+
+    pub const fn new_items_false(self, keys: &'static [&'static str]) -> Field {
+        Field {
+            new_items_false: keys,
             ..self
         }
     }
@@ -468,6 +481,35 @@ fn keep_secrets(field: &Field, old: Option<&Value>, new: &mut Value) {
                     item.remove(*k);
                 }
                 Some(_) => {}
+            }
+        }
+    }
+}
+
+/// A patched list's new items (an `id` that `old` doesn't have) get `false`
+/// for each of the field's [`Field::new_items_false`] keys they leave out.
+/// Items already saved are left as they are, so a setting added after they
+/// were saved keeps its "not chosen" meaning for them.
+fn stamp_new_items(field: &Field, old: Option<&Value>, new: &mut Value) {
+    if field.new_items_false.is_empty() {
+        return;
+    }
+    let old_ids: Vec<&str> = match old {
+        Some(Value::Array(a)) => a
+            .iter()
+            .filter_map(|o| o.get("id").and_then(Value::as_str))
+            .collect(),
+        _ => Vec::new(),
+    };
+    let Value::Array(items) = new else { return };
+    for item in items.iter_mut().filter_map(Value::as_object_mut) {
+        let id = item.get("id").and_then(Value::as_str);
+        if id.is_some_and(|id| old_ids.contains(&id)) {
+            continue;
+        }
+        for k in field.new_items_false {
+            if item.get(*k).is_none_or(Value::is_null) {
+                item.insert(k.to_string(), Value::Bool(false));
             }
         }
     }
@@ -1085,6 +1127,7 @@ impl<T: Section> Entry<T> {
             // List items keep the secrets they don't send again.
             let mut value = value.clone();
             keep_secrets(field, self.effective_map(saved).get(name), &mut value);
+            stamp_new_items(field, self.effective_map(saved).get(name), &mut value);
             // Each field's type and bounds alone first, so an error names
             // the field at fault.
             let mut trial = self.effective_map(saved);
@@ -1868,6 +1911,7 @@ impl SettingsApi for Registry {
             category: c.category.clone(),
             save_path: c.save_path.clone(),
             paused: c.paused,
+            allow_plain_http: c.allow_plain_http,
         })
     }
 }

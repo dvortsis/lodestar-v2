@@ -385,7 +385,7 @@ async fn a_fault_inside_the_multicall_is_a_rejection() {
             .add_torrent_file(&torrent(), &opts)
             .await
             .unwrap_err(),
-        ClientError::Rejected("Could not find info-hash.".into())
+        ClientError::Rejected("rTorrent answered fault -501".into())
     );
     server.finish();
 }
@@ -461,7 +461,7 @@ async fn unknown_methods_and_bad_answers() {
     let server = ReplayServer::start(vec![unknown]).await;
     assert_eq!(
         client(&server).test().await.unwrap_err(),
-        ClientError::Rejected("Method 'd.frobnicate' not defined".into())
+        ClientError::Rejected("rTorrent answered fault -506".into())
     );
 
     let mut huge = f("client_version");
@@ -493,7 +493,7 @@ async fn unknown_methods_and_bad_answers() {
     let server = ReplayServer::start(vec![gateway]).await;
     assert_eq!(
         client(&server).test().await.unwrap_err(),
-        ClientError::Rejected("HTTP 502: <html><body>502 Bad Gateway</body></html>".into())
+        ClientError::Rejected("HTTP 502".into())
     );
 }
 
@@ -545,9 +545,7 @@ async fn a_bulk_send_that_fails_part_way_says_how_many_went_in() {
             .unwrap_err(),
         ClientError::Partial {
             sent: 1,
-            cause: Box::new(ClientError::Rejected(
-                "Method 'd.frobnicate' not defined".into()
-            )),
+            cause: Box::new(ClientError::Rejected("rTorrent answered fault -506".into())),
         }
     );
     server.finish();

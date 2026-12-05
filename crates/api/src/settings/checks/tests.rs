@@ -325,6 +325,7 @@ async fn the_ssrf_guard_refuses_private_and_link_local_targets() {
         ),
         (
             SettingsTest::DownloadClient(DownloadClientDraft {
+                allow_plain_http: None,
                 client: crate::settings::DownloadClientKind::Qbittorrent,
                 id: None,
                 password: Some("p".into()),
@@ -364,6 +365,7 @@ async fn a_missing_secret_with_nothing_saved_says_what_to_enter() {
     let api: Arc<dyn SettingsApi> = s.clone();
     run(
         SettingsTest::DownloadClient(DownloadClientDraft {
+            allow_plain_http: None,
             client: crate::settings::DownloadClientKind::Qbittorrent,
             id: Some("home".into()),
             password: None,
@@ -551,6 +553,7 @@ async fn a_saved_client_password_is_used_only_for_its_url_and_kind() {
     };
     let draft = |url: String, client| {
         SettingsTest::DownloadClient(DownloadClientDraft {
+            allow_plain_http: None,
             client,
             id: Some("home".into()),
             password: None,

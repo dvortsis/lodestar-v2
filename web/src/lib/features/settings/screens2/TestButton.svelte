@@ -44,6 +44,10 @@
 			next = r.ok
 				? { ok: true, text: success(r.version ?? null) }
 				: { ok: false, text: r.error?.message ?? m.settings_screen_test_failed() };
+			// A client saved before Lodestar asked about plain http: the test went through, but
+			// sent its password unencrypted to a public address.
+			if (r.warning === 'plain_http_public')
+				next = { ok: false, text: `${next.text} ${m.settings_screen_test_plain_http()}` };
 		} catch (e) {
 			next = {
 				ok: false,

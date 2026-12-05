@@ -22,8 +22,8 @@ use lodestar_integrations::{
 use serde_json::Value;
 
 use super::{
-    DownloadClientDraft, MAX_TEST_FIELD, SettingsApi, SettingsTest, SettingsTestResult,
-    client_config, failed, test_failure,
+    DownloadClientDraft, MAX_TEST_FIELD, SavedClient, SettingsApi, SettingsTest,
+    SettingsTestResult, client_config, failed, test_failure, with_plain_http,
 };
 use crate::dto::settings::{
     DiscordDraft, EmailDraft, EmailSecurity, NtfyDraft, TorznabDraft, WebhookDraft,
@@ -117,6 +117,15 @@ pub(crate) async fn run(
 struct Saved(Option<Arc<dyn SettingsApi>>);
 
 impl Saved {
+    /// The saved client `id`, read off the async runtime.
+    async fn client(&self, id: String) -> Option<SavedClient> {
+        let api = self.0.clone()?;
+        tokio::task::spawn_blocking(move || api.download_client(Some(&id)))
+            .await
+            .ok()
+            .flatten()
+    }
+
     async fn secret(
         &self,
         section: &'static str,
@@ -147,18 +156,31 @@ async fn download_client(mut d: DownloadClientDraft, saved: &Saved) -> SettingsT
             .await
             .map(|s| s.expose().to_string());
     }
-    let run = async {
-        let client = lodestar_integrations::clients::connect(client_config(d))?;
-        client.test().await
+    // Left out, the saved client's choice (`None` if it was saved before
+    // the setting existed); a new client's is refused.
+    let allow = match (d.allow_plain_http, &d.id) {
+        (Some(allow), _) => Some(allow),
+        (None, Some(id)) => match saved.client(id.clone()).await {
+            Some(c) => c.allow_plain_http,
+            None => Some(false),
+        },
+        (None, None) => Some(false),
     };
-    match run.await {
+    let (result, warning) =
+        with_plain_http(client_config(d), allow, |c| async move { c.test().await }).await;
+    match result {
         Ok(info) => SettingsTestResult {
             api_version: info.api_version,
             error: None,
             ok: true,
             version: Some(info.version),
+            warning: warning.map(str::to_owned),
         },
-        Err(e) => test_failure(&e),
+        Err(e) => {
+            let mut r = test_failure(&e);
+            r.warning = warning.map(str::to_owned);
+            r
+        }
     }
 }
 
@@ -188,6 +210,7 @@ async fn torznab(d: TorznabDraft, saved: &Saved, net: &Net) -> SettingsTestResul
             error: None,
             ok: true,
             version: info.version,
+            warning: None,
         },
         Err(e) => torznab_failure(&e),
     }
@@ -357,6 +380,7 @@ async fn notify(sender: Result<Box<dyn Notifier>, DeliveryError>) -> SettingsTes
             error: None,
             ok: true,
             version: None,
+            warning: None,
         },
         Err(e) => delivery_failure(&e),
     }

@@ -11,7 +11,8 @@
 	import Select from '$lib/ui/fields/Select.svelte';
 	import IconSet from '~icons/ph/check-circle-bold';
 	import IconUnset from '~icons/ph/circle-dashed-bold';
-	import { KINDS, type Client } from './clients';
+	import IconWarning from '~icons/ph/warning-bold';
+	import { KINDS, isPlainHttp, type Client } from './clients';
 	import TestButton from './TestButton.svelte';
 
 	interface Props {
@@ -47,6 +48,10 @@
 	}: Props = $props();
 
 	const name = $derived(client.name || m.settings_screen_client_unnamed({ number: index + 1 }));
+	// The choice matters only where a password could go unencrypted.
+	const plainHttp = $derived(isPlainHttp(client.url));
+	// Saved before Lodestar asked: it still sends over http, so say so until the user chooses.
+	const unchosen = $derived(plainHttp && client.allow_plain_http === undefined);
 	let password = $state('');
 	let busy = $state(false);
 	let problem = $state('');
@@ -71,7 +76,10 @@
 					url: client.url.trim(),
 					...(client.username ? { username: client.username } : {}),
 					...(saved ? { id: client.id } : {}),
-					...(password ? { password } : {})
+					...(password ? { password } : {}),
+					...(client.allow_plain_http !== undefined
+						? { allow_plain_http: client.allow_plain_http }
+						: {})
 				} as const);
 </script>
 
@@ -190,6 +198,29 @@
 		disabled={locked}
 		onchange={(e) => onchange({ paused: e.currentTarget.checked })}
 	/>
+	{#if plainHttp}
+		<div class="flex flex-col gap-2" data-testid="client-plain-http">
+			{#if unchosen}
+				<p
+					class="inline-flex items-start gap-1 text-body text-warning"
+					data-testid="client-plain-http-warning"
+				>
+					<IconWarning class="size-(--icon-size-row) shrink-0" aria-hidden="true" />
+					<span>{m.settings_screen_client_plain_http_legacy()}</span>
+				</p>
+			{/if}
+			<Checkbox
+				label={m.settings_screen_client_plain_http()}
+				aria-describedby="plain-http-help-{client.id}"
+				checked={client.allow_plain_http === true}
+				disabled={locked}
+				onchange={(e) => onchange({ allow_plain_http: e.currentTarget.checked })}
+			/>
+			<p id="plain-http-help-{client.id}" class="text-small text-muted-text">
+				{m.settings_screen_client_plain_http_help()}
+			</p>
+		</div>
+	{/if}
 
 	<div class="flex flex-col gap-2">
 		<span class="inline-flex items-center gap-1 text-body" data-testid="client-password-status">
