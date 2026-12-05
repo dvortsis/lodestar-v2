@@ -1,0 +1,443 @@
+//! X-crfix-dht: bootstrap and table maintenance that stays polite.
+//!
+//! - DHT-07: only a thin family re-bootstraps, on a schedule of its own
+//!   that backs off (30 s, 1, 2, 4, 8 min, then every 15 min) unless its
+//!   table grows past its largest size since it turned thin; churn
+//!   doesn't hold it at 30 s.
+//! - DHT-06: a re-bootstrap of an empty table asks the saved nodes again,
+//!   and the routers' names are looked up again, on the same backoff,
+//!   while there's no router to ask or none answered.
+//! - DHT-08: a stale bucket's refresh starts once per interval, not on
+//!   every tick.
+//!
+//! Time is tokio's paused clock, moved a tick at a time; the end-to-end
+//! run waits for a condition with a deadline, never a fixed sleep.
+
+use super::tests::{ROUTER_WARNING, fixture, unbound};
+use super::*;
+use crate::routing::REFRESH_AFTER_SECS;
+
+/// `own` with bit `bit` flipped and `tag` in the last byte: shares
+/// exactly `bit` leading bits, so each level fills its own bucket.
+fn at_level(own: NodeId, bit: usize, tag: u8) -> NodeId {
+    let mut id = own.0;
+    id[bit / 8] ^= 0x80 >> (bit % 8);
+    id[19] ^= tag;
+    NodeId(id)
+}
+
+/// A node at `level` in family `f`'s table, at a loopback port nothing
+/// listens on.
+fn add_node(a: &mut Actor, f: usize, level: usize, port: u16) -> NodeInfo {
+    let ipv6 = a.families[f].ipv6;
+    let n = NodeInfo {
+        id: at_level(a.ids[0], level, port as u8),
+        addr: unbound(ipv6, port),
+    };
+    let now = a.now_secs();
+    let got = a.families[f].table.insert(n, Contact::Response, now);
+    assert_eq!(got, Inserted::Added, "level {level}");
+    n
+}
+
+/// Fills family `f` to [`HEALTHY_NODES`], one node per level.
+fn make_healthy(a: &mut Actor, f: usize, first_port: u16) {
+    for level in 0..HEALTHY_NODES {
+        add_node(a, f, level, first_port + level as u16);
+    }
+    assert!(a.families[f].table.len() >= HEALTHY_NODES);
+}
+
+/// Adds an IPv6 family. Its socket is `[::1]`, or where the host has no
+/// IPv6 an IPv4 one whose sends fail: the family's rounds still run, and
+/// the test reads them from its schedule rather than its packets.
+fn add_v6(a: &mut Actor, sockets: &mut Vec<SendSocket>) -> usize {
+    let socket = std::net::UdpSocket::bind("[::1]:0")
+        .or_else(|_| std::net::UdpSocket::bind("127.0.0.1:0"))
+        .unwrap();
+    socket.set_nonblocking(true).unwrap();
+    sockets.push(SendSocket::Udp(socket));
+    a.families.push(Family {
+        table: RoutingTable::new(a.ids[0], true),
+        ipv6: true,
+    });
+    a.families.len() - 1
+}
+
+/// Runs `secs` one-second ticks and returns the seconds (since the call)
+/// at which family `f` started a bootstrap round. `forbid` must not be
+/// asked again.
+async fn watch_rounds(
+    a: &mut Actor,
+    sockets: &[SendSocket],
+    f: usize,
+    forbid: SocketAddr,
+    secs: u64,
+) -> Vec<u64> {
+    let mut times = Vec::new();
+    let mut last = a.rebootstrap[f].last;
+    let mut out = a.pending_addrs.contains_key(&forbid);
+    for t in 1..=secs {
+        tokio::time::advance(Duration::from_secs(1)).await;
+        a.maintain(sockets);
+        let now_out = a.pending_addrs.contains_key(&forbid);
+        assert!(!now_out || out, "{forbid} asked again at {t} s");
+        out = now_out;
+        if a.rebootstrap[f].last != last {
+            times.push(t);
+            last = a.rebootstrap[f].last;
+        }
+    }
+    times
+}
+
+/// Runs `secs` one-second ticks and returns the seconds (since the
+/// call) at which a query to `watch` went out. `forbid` must never be
+/// asked. `on_query` runs after each new query to `watch`.
+async fn watch_queries(
+    a: &mut Actor,
+    sockets: &[SendSocket],
+    watch: SocketAddr,
+    forbid: Option<SocketAddr>,
+    secs: u64,
+    mut on_query: impl FnMut(&mut Actor),
+) -> Vec<u64> {
+    let mut times = Vec::new();
+    let mut out = a.pending_addrs.contains_key(&watch);
+    for t in 1..=secs {
+        tokio::time::advance(Duration::from_secs(1)).await;
+        a.maintain(sockets);
+        if let Some(f) = forbid {
+            assert!(!a.pending_addrs.contains_key(&f), "{f} asked at {t} s");
+        }
+        let now_out = a.pending_addrs.contains_key(&watch);
+        if now_out && !out {
+            times.push(t);
+            on_query(a);
+        }
+        out = now_out;
+    }
+    times
+}
+
+/// The gaps between `start` and each time, and between the times.
+fn gaps(times: &[u64]) -> Vec<u64> {
+    let mut prev = 0;
+    times
+        .iter()
+        .map(|t| {
+            let g = t - prev;
+            prev = *t;
+            g
+        })
+        .collect()
+}
+
+/// Each gap is the expected wait, or a little more: a maintenance
+/// lookup still out (a bucket refresh) holds a round back a few ticks.
+fn assert_gaps(got: &[u64], want: &[u64]) {
+    assert!(got.len() >= want.len(), "gaps {got:?}, want {want:?}");
+    for (g, w) in got.iter().zip(want) {
+        assert!(
+            *g >= *w && *g < *w + 30,
+            "gaps {got:?}, want about {want:?}"
+        );
+    }
+}
+
+/// The routers of `fixture()`'s actor, one per family.
+fn routers() -> (SocketAddr, SocketAddr) {
+    (unbound(false, 7), unbound(true, 7))
+}
+
+#[tokio::test(start_paused = true)]
+async fn only_the_thin_family_rebootstraps_and_it_backs_off() {
+    let (mut a, mut sockets) = fixture();
+    let v6 = add_v6(&mut a, &mut sockets);
+    let (r4, r6) = routers();
+    a.bootstrap = vec![r4, r6];
+    make_healthy(&mut a, 0, 100);
+    a.start_bootstrap(&sockets, Vec::new());
+    assert!(
+        a.pending_addrs.contains_key(&r4),
+        "the start asks every family's routers"
+    );
+    let start = a.rebootstrap[0].last;
+    assert!(start.is_some() && a.rebootstrap[v6].last == start);
+    // IPv6 never fills; IPv4 is healthy, so neither its routers nor a
+    // round of its own come again. The v6 rounds back off to 15 minutes.
+    let times = watch_rounds(&mut a, &sockets, v6, r4, 3000).await;
+    assert_eq!(a.rebootstrap[0].last, start, "no IPv4 round");
+    assert_gaps(&gaps(&times), &[30, 60, 120, 240, 480, 900, 900]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn churn_doesnt_hold_a_thin_family_at_the_shortest_wait() {
+    let (mut a, sockets) = fixture();
+    let (r4, _) = routers();
+    a.bootstrap = vec![r4];
+    let mut last = add_node(&mut a, 0, 0, 200);
+    a.start_bootstrap(&sockets, Vec::new());
+    // Each round, one node joins and another leaves: the size stays put.
+    let mut port = 201;
+    let times = watch_queries(&mut a, &sockets, r4, None, 2000, |a| {
+        let n = add_node(a, 0, (port - 200) as usize, port);
+        a.families[0].table.remove(&last.id);
+        last = n;
+        port += 1;
+    })
+    .await;
+    assert_gaps(&gaps(&times), &[30, 60, 120, 240, 480, 900]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_growing_thin_family_keeps_the_shortest_wait_and_a_new_thin_spell_starts_over() {
+    let (mut a, sockets) = fixture();
+    let (r4, _) = routers();
+    a.bootstrap = vec![r4];
+    a.start_bootstrap(&sockets, Vec::new());
+    // After the first round, a node joins each round: every round from
+    // the second on finds the table past its high-water mark. The first
+    // found nothing new since the start, so it backed off once.
+    let mut level = 0;
+    let times = watch_queries(&mut a, &sockets, r4, None, 180, |a| {
+        // The nodes so far answer (none goes bad and loses its slot).
+        let now = a.now_secs();
+        let known: Vec<NodeInfo> = a.families[0].table.entries().map(|e| e.info).collect();
+        for n in known {
+            a.families[0].table.insert(n, Contact::Response, now);
+        }
+        add_node(a, 0, level, 300 + level as u16);
+        level += 1;
+    })
+    .await;
+    assert_gaps(&gaps(&times), &[30, 60, 30, 30, 30]);
+
+    // Let it back off, then fill it, then empty it: thin again, its
+    // schedule starts over at once and then at 30 s.
+    let times = watch_queries(&mut a, &sockets, r4, None, 1000, |_| {}).await;
+    assert!(
+        gaps(&times).iter().any(|g| *g >= 240),
+        "backed off: {times:?}"
+    );
+    a.families[0].table = RoutingTable::new(a.ids[0], false);
+    make_healthy(&mut a, 0, 400);
+    tokio::time::advance(Duration::from_secs(1)).await;
+    a.maintain(&sockets);
+    let ids: Vec<NodeId> = a.families[0].table.entries().map(|e| e.info.id).collect();
+    for id in ids.iter().skip(4) {
+        a.families[0].table.remove(id);
+    }
+    let times = watch_queries(&mut a, &sockets, r4, None, 100, |_| {}).await;
+    assert!(
+        times.first().is_some_and(|t| *t <= 30),
+        "at once: {times:?}"
+    );
+    assert_gaps(&gaps(&times[..2])[1..], &[30]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_empty_table_asks_its_saved_nodes_again_until_it_is_healthy() {
+    let (mut a, sockets) = fixture();
+    let saved = NodeInfo {
+        id: NodeId([0x99; 20]),
+        addr: unbound(false, 11),
+    };
+    a.start_bootstrap(&sockets, vec![saved]);
+    assert!(a.pending_addrs.contains_key(&saved.addr));
+    // The start timed out on it (no network yet); the re-bootstrap asks
+    // it again rather than no one.
+    let times = watch_queries(&mut a, &sockets, saved.addr, None, 100, |_| {}).await;
+    assert!(!times.is_empty(), "the saved node is asked again");
+    assert_eq!(times[0], 30);
+    // Once healthy, its saved nodes are let go.
+    make_healthy(&mut a, 0, 500);
+    tokio::time::advance(Duration::from_secs(1)).await;
+    a.maintain(&sockets);
+    assert!(a.seed_nodes.is_empty());
+    // And a table that isn't empty isn't seeded with them anyway.
+    let (mut b, sockets) = fixture();
+    b.start_bootstrap(&sockets, vec![saved]);
+    add_node(&mut b, 0, 0, 600);
+    let times = watch_queries(&mut b, &sockets, saved.addr, None, 100, |_| {}).await;
+    assert!(times.is_empty(), "asked at {times:?}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_bucket_with_no_live_node_is_refreshed_once_per_interval() {
+    let (mut a, sockets) = fixture();
+    // Only refresh lookups: no sampling's exploration.
+    a.cfg.harvest.sample = false;
+    make_healthy(&mut a, 0, 700);
+    tokio::time::advance(Duration::from_secs(REFRESH_AFTER_SECS + 1)).await;
+    let before = a.next_lookup;
+    a.maintain(&sockets);
+    let started = a.next_lookup - before;
+    assert_eq!(started, 2, "two stale buckets' refreshes per tick");
+    // Every lookup ends (nobody answers), and the next ticks refresh
+    // other buckets, never the same one again within the interval.
+    let mut targets = Vec::new();
+    for _ in 0..60 {
+        for l in a.lookups.values() {
+            if !targets.contains(&l.target) {
+                targets.push(l.target);
+            }
+        }
+        tokio::time::advance(Duration::from_secs(1)).await;
+        a.maintain(&sockets);
+    }
+    let buckets = a.families[0].table.bucket_count();
+    let mut levels: Vec<usize> = targets
+        .iter()
+        .map(|t| crate::routing::prefix_len(&a.ids[0], t).min(buckets - 1))
+        .collect();
+    let all = levels.len();
+    levels.sort_unstable();
+    levels.dedup();
+    assert_eq!(levels.len(), all, "a bucket refreshed twice: {targets:?}");
+    let now = a.now_secs();
+    assert!(
+        a.families[0]
+            .table
+            .refresh_targets(now, || [0; 20])
+            .is_empty(),
+        "every bucket refreshed, none due again"
+    );
+}
+
+/// The routers' names are looked up again on the rebootstrap backoff
+/// while no router is known; an empty answer keeps the list, a new one
+/// replaces it and starts a round at once.
+#[tokio::test(start_paused = true)]
+async fn router_names_are_looked_up_again_with_backoff() {
+    let (mut a, sockets) = fixture();
+    a.cfg.bootstrap = vec!["router.invalid:6881".into()];
+    a.start_bootstrap(&sockets, Vec::new());
+    assert!(!a.take_resolve(), "the start's own lookup was the run's");
+    let mut asked = Vec::new();
+    for t in 1..=1000u64 {
+        tokio::time::advance(Duration::from_secs(1)).await;
+        a.maintain(&sockets);
+        if a.take_resolve() {
+            asked.push(t);
+            a.on_resolved(Vec::new());
+        }
+    }
+    assert_eq!(asked, [30, 90, 210, 450, 930]);
+    assert!(a.bootstrap.is_empty());
+
+    // The next lookup answers: the round starts on the next tick and the
+    // warning is re-armed.
+    let router = unbound(false, 12);
+    for _ in 0..1000 {
+        tokio::time::advance(Duration::from_secs(1)).await;
+        a.maintain(&sockets);
+        if a.take_resolve() {
+            break;
+        }
+    }
+    a.seed_warned = true;
+    a.on_resolved(vec![router]);
+    assert_eq!(a.bootstrap, [router]);
+    assert!(!a.seed_warned);
+    tokio::time::advance(Duration::from_secs(1)).await;
+    a.maintain(&sockets);
+    assert!(a.pending_addrs.contains_key(&router));
+}
+
+#[tokio::test(start_paused = true)]
+async fn addresses_alone_or_a_guard_never_look_names_up() {
+    let guard = lodestar_network_policy::iface::Guard::new(
+        lodestar_network_policy::iface::Interface::parse("lo").unwrap(),
+    );
+    for (names, guard) in [
+        (vec!["192.0.2.1:6881".to_string()], None),
+        (vec!["router.invalid:6881".to_string()], Some(guard)),
+    ] {
+        let (mut a, sockets) = fixture();
+        a.cfg.bootstrap = names;
+        a.cfg.guard = guard;
+        a.start_bootstrap(&sockets, Vec::new());
+        for _ in 0..1000 {
+            tokio::time::advance(Duration::from_secs(1)).await;
+            a.maintain(&sockets);
+            assert!(!a.take_resolve());
+        }
+    }
+}
+
+/// DHT-06 end to end: a start whose lookup fails (DNS not up yet) looks
+/// the name up again and joins through the router it then finds.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+// The lock spans the run on purpose: its other holder is a plain test
+// on another thread, so no task of this runtime can wait on it.
+#[allow(clippy::await_holding_lock)]
+async fn a_start_without_dns_joins_once_the_names_resolve() {
+    // This run's first round warns `dht.bootstrap_unreachable`, whose
+    // count is process-wide; hold the lock that keeps it apart from the
+    // test that counts it exactly.
+    let _lock = ROUTER_WARNING.lock().unwrap_or_else(|e| e.into_inner());
+    let router = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    router.set_nonblocking(true).unwrap();
+    let router_addr = router.local_addr().unwrap();
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let lookup: Arc<LookupFn> = Arc::new({
+        let calls = Arc::clone(&calls);
+        move |_: &str| {
+            if calls.fetch_add(1, Ordering::SeqCst) == 0 {
+                Err(std::io::Error::other("no network yet"))
+            } else {
+                Ok(vec![router_addr])
+            }
+        }
+    });
+    let cfg = Config {
+        bind: vec![SocketAddr::from(([127, 0, 0, 1], 0))],
+        bootstrap: vec!["router.invalid:6881".into()],
+        allow_private: true,
+        // Rounds and lookups back off from 30 ticks: 300 ms here.
+        tick: Duration::from_millis(10),
+        ..Config::default()
+    };
+    let (recv, send) = super::super::bind(cfg.bind[0], None).unwrap();
+    let sockets = vec![(RecvSocket::Udp(recv), SendSocket::Udp(send))];
+    let (_commands, command_rx) = mpsc::channel(8);
+    let (stop, stop_rx) = watch::channel(false);
+    let rng = <StdRng as rand::SeedableRng>::seed_from_u64(5);
+    let task = tokio::spawn(run_with(
+        cfg,
+        sockets,
+        rng,
+        Arc::new(Stats::default()),
+        command_rx,
+        stop_rx,
+        None,
+        lookup,
+        LOOKUP_TIMEOUT,
+    ));
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    let mut buf = [0u8; 1500];
+    let query = loop {
+        if let Ok((n, _)) = router.recv_from(&mut buf) {
+            break buf[..n].to_vec();
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the router was never asked; lookups: {}",
+            calls.load(Ordering::SeqCst)
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    };
+    assert!(calls.load(Ordering::SeqCst) >= 2, "looked up again");
+    let msg = crate::krpc::parse(&query).unwrap();
+    assert!(
+        matches!(&msg.body, Body::Query(q) if matches!(q.method, Method::FindNode { .. })),
+        "a find_node to the router"
+    );
+    stop.send(true).unwrap();
+    tokio::time::timeout(Duration::from_secs(10), task)
+        .await
+        .expect("the run ends at the stop")
+        .unwrap()
+        .unwrap();
+}
