@@ -11357,15 +11357,15 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-05T03:51Z",
+    "updated": "2026-12-05T05:09Z",
     "items": [
       {
         "slot": 1,
-        "slice": "X-sec-cr-sources-b",
+        "slice": "X-sec-cr-sources-r2",
         "role": "build",
         "agent": "claude",
-        "doing": "#1300 (part 1 clean rebuild) draft, CI and self security review; #1298 (part 2) after it",
-        "since": "2026-12-05T02:52Z",
+        "doing": "#1300 (part 1) merged; #1298 (part 2) merging main, then merge; part 3 (SRC-07) after #1292",
+        "since": "2026-12-05T05:09Z",
         "session": "session_01MMjhnCvVgprJF1scFW2JGT"
       },
       {
@@ -11373,7 +11373,7 @@
         "slice": "X-logscrub-fix-4-r2",
         "role": "build",
         "agent": "claude",
-        "doing": "rebuilding as a clean PR after review (FIX); #1299 to be superseded",
+        "doing": "#1303 (clean rebuild; #1299 superseded) CI; focused re-review on ready",
         "session": "session_01MMjhnAbPveBQR5UQjpr5m5",
         "since": "2026-12-05T03:51Z"
       },
@@ -11391,7 +11391,7 @@
         "slice": "X-crfix-companions-r3",
         "role": "build",
         "agent": "claude",
-        "doing": "#1296 merged; part 3 (CMP-05) merging main, PR next",
+        "doing": "#1302 (part 3) in fresh review plus security review",
         "since": "2026-12-05T03:12Z",
         "session": "session_01MMjhnCoxXpUzgMYt83PFGb"
       },
@@ -11400,7 +11400,7 @@
         "slice": "X-crfix-search-api-r2",
         "role": "build",
         "agent": "claude",
-        "doing": "#1301 open, CI running; fresh review on ready",
+        "doing": "#1301 review fix pushed, CI; runner delta check passed",
         "since": "2026-12-05T00:51Z",
         "session": "session_01MMjhnB4pgtQfq5LQe99uYg"
       },
