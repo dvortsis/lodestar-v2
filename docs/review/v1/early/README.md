@@ -76,7 +76,7 @@ The server refuses a data folder its user can't enter, so a folder inside a priv
 
 Changes from the 2026-11-13 scripts:
 
-- **Waits:** every wait is a condition with a deadline of at least 10 s: no API request in flight (the live event stream aside), fonts loaded and no DOM change for 300 ms (`lib.mjs` `settle`), or `until()` for a named condition. A page that doesn't settle is logged with the condition that failed, and `sweep.mjs` records it per capture. There are no fixed sleeps.
+- **Waits:** every wait is a condition with a deadline of at least 10 s: no API request in flight (the live event stream aside), fonts loaded and no DOM change for 300 ms (`lib.mjs` `settle`), or `until()` for a named condition. A page that doesn't settle is logged with the condition that failed, and `sweep.mjs` records it per capture. There are no fixed sleeps. In the final run every capture settled except `/logs` at 1024 px and up, where the live log keeps changing the page; those captures were taken at the 10 s deadline.
 - **Themes:** `context()` takes a theme id. It writes the cache the pre-paint script reads (`{mode, light|dark: {id, vars}}`). Signed in, the server's preferences choose the family, so a theme cell also answers the browser's read of `/api/v1/settings/preferences` with that family, as if the user had picked it in Appearance. Nothing on the server changes.
 - **Routes:** the settings sections and help pages are read from the app, so the list follows `main`. Workers is left out.
 - **Fixture data:** torrent hashes are read from `fixture.json`.
