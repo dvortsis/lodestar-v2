@@ -2498,15 +2498,7 @@ impl Side {
             .purge
             .keys()
             .filter_map(|id| live.get(id).copied())
-            .filter(|m| {
-                // Of `max_doc`, where the policy divides by the live
-                // documents: a segment near the line may be merged by both,
-                // never by neither.
-                let share = f64::from(m.num_deleted_docs()) / f64::from(m.max_doc().max(1));
-                let policy = share > f64::from(MERGE_DELETED_RATIO)
-                    && m.max_doc() as usize <= POLICY_MAX_DOCS;
-                !policy
-            })
+            .filter(|m| !left_to_policy(m))
             .collect();
         due.sort_by_key(|m| std::cmp::Reverse(m.num_deleted_docs()));
         let mut docs = 0usize;
@@ -2544,6 +2536,16 @@ impl Side {
         reader.reload()?;
         Ok(())
     }
+}
+
+/// Whether the writers' merge policy merges `m` anyway (over
+/// [`MERGE_DELETED_RATIO`] deleted, up to [`POLICY_MAX_DOCS`]), so the
+/// purge pass leaves it queued without asking for its rewrite. The share
+/// is of `max_doc`, where the policy divides by the live documents: a
+/// segment near the line may be merged by both, never by neither.
+fn left_to_policy(m: &tantivy::SegmentMeta) -> bool {
+    let share = f64::from(m.num_deleted_docs()) / f64::from(m.max_doc().max(1));
+    share > f64::from(MERGE_DELETED_RATIO) && m.max_doc() as usize <= POLICY_MAX_DOCS
 }
 
 /// How a segment came to be in the purge queue.
@@ -3593,16 +3595,22 @@ mod population_tests {
         assert_eq!(deleted_on_disk(&dir).1, 0);
     }
 
-    /// Waits, up to 20 s, until no segment a pass asked to rewrite is
-    /// still live on either side.
+    /// Waits, up to 20 s, until no queued segment whose merge is under way
+    /// is still live on either side: one a pass asked to rewrite, or one it
+    /// left to the merge policy. The policy's merge, set off by the commit
+    /// before the pass, runs in the background like the rewrites; until it
+    /// lands, the next pass still finds that segment queued.
     fn settle(w: &Indexer) {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
         loop {
             let pending = [&w.torrents, &w.files].iter().any(|side| {
-                let live = side.writer.index().searchable_segment_ids().unwrap();
-                side.purge
-                    .iter()
-                    .any(|(id, q)| matches!(q, Queued::Asked { .. }) && live.contains(id))
+                let metas = side.writer.index().searchable_segment_metas().unwrap();
+                side.purge.iter().any(|(id, q)| {
+                    metas
+                        .iter()
+                        .find(|m| m.id() == *id)
+                        .is_some_and(|m| matches!(q, Queued::Asked { .. }) || left_to_policy(m))
+                })
             });
             if !pending {
                 return;
