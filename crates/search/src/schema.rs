@@ -50,8 +50,9 @@ pub fn trigram_analyzer() -> tantivy::tokenizer::TextAnalyzer {
 /// Bump on any schema change: a new version is a new index directory,
 /// built in the background while the old one serves (§8).
 pub const SCHEMA_VERSION: u32 = 8;
-/// Bump on any tokenizer change, for the same reason.
-pub const TOKENIZER_VERSION: u32 = 1;
+/// Bump on any tokenizer change, for the same reason. 2: names are
+/// composed before tokenizing (SEARCH-04).
+pub const TOKENIZER_VERSION: u32 = 2;
 
 /// Field boosts for phase-1 ranking (§8).
 pub const NAME_BOOST: f32 = 3.0;

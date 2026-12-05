@@ -11,6 +11,8 @@
 //!   `2496`), and a trailing `+` is kept (`DD+` → `dd+`).
 //! - Fold: compatibility decomposition (full-width `１０８０ｐ` → `1080p`),
 //!   diacritics removed, a few letters expanded (`ß` → `ss`), lowercase.
+//! - Composed first (NFC; NFKC for half-width katakana), so decomposed
+//!   kana and Hangul jamo give the chars an input method types.
 //! - CJK runs become overlapping bigrams (a dictionary segmenter is an
 //!   optional download later, §11).
 //!
@@ -18,8 +20,8 @@
 //! Input is untrusted: output is bounded and offsets always land on char
 //! boundaries of the original text.
 
-use unicode_normalization::UnicodeNormalization;
-use unicode_normalization::char::is_combining_mark;
+use unicode_normalization::char::{canonical_combining_class, compose, is_combining_mark};
+use unicode_normalization::{IsNormalized, UnicodeNormalization, is_nfc_quick};
 
 /// Tokens longer than this (in bytes) are dropped.
 pub const MAX_TOKEN_BYTES: usize = 64;
@@ -129,35 +131,95 @@ fn expand(c: char) -> Option<&'static str> {
 
 fn normalize(text: &str) -> Vec<NChar> {
     let mut out = Vec::with_capacity(text.len());
+    // Composed text (nearly every name) skips the composing pass: ASCII at
+    // once, the rest after a quick NFC check.
+    if text.is_ascii()
+        || (is_nfc_quick(text.chars()) == IsNormalized::Yes
+            && !text.chars().any(is_half_width_kana))
+    {
+        for (from, ch) in text.char_indices() {
+            fold(ch, from, from + ch.len_utf8(), &mut out);
+        }
+        return out;
+    }
+    // Composed before classifying (SEARCH-04): a name stored decomposed
+    // (macOS file names often are) must give the same chars as the
+    // composed text an input method types. Each run of a starter and what
+    // composes with it is composed as one, and every char it gives keeps
+    // the run's byte range.
+    let mut run = String::new();
+    let mut start = 0;
+    let mut last = None;
     for (from, ch) in text.char_indices() {
-        let to = from + ch.len_utf8();
-        let mut push = |c: char| {
-            out.push(NChar {
-                c,
-                from,
-                to,
-                class: classify(c),
-            })
-        };
-        if let Some(s) = expand(ch) {
-            s.chars().for_each(&mut push);
-            continue;
+        if !last.is_some_and(|prev| attaches(prev, ch)) && !run.is_empty() {
+            compose_run(&run, start, from, &mut out);
+            run.clear();
         }
-        // NFKD would split Hangul syllables into jamo; CJK needs no folding.
-        if ch.is_ascii() || is_cjk(ch) {
-            push(ch);
-            continue;
+        if run.is_empty() {
+            start = from;
         }
-        for c in std::iter::once(ch).nfkd() {
-            if !is_combining_mark(c) {
-                match expand(c) {
-                    Some(s) => s.chars().for_each(&mut push),
-                    None => push(c),
-                }
+        run.push(ch);
+        last = Some(ch);
+    }
+    if !run.is_empty() {
+        compose_run(&run, start, text.len(), &mut out);
+    }
+    out
+}
+
+/// Half-width katakana and its voiced marks: compatibility forms that
+/// NFC leaves alone.
+fn is_half_width_kana(c: char) -> bool {
+    matches!(c as u32, 0xFF61..=0xFF9F)
+}
+
+/// Whether `ch` belongs to the run that `prev` ends: a combining mark, a
+/// Hangul vowel or final jamo, a half-width voiced mark, or a char that
+/// composes with `prev`.
+fn attaches(prev: char, ch: char) -> bool {
+    canonical_combining_class(ch) != 0
+        || matches!(ch as u32, 0x1160..=0x11FF | 0xFF9E | 0xFF9F)
+        || compose(prev, ch).is_some()
+}
+
+/// Composes `run` (bytes `from..to` of the text) and folds what it gives.
+/// Half-width katakana takes the compatibility composition, so `ｶﾞ` is
+/// `ガ` rather than `カ` with its mark dropped.
+fn compose_run(run: &str, from: usize, to: usize, out: &mut Vec<NChar>) {
+    if run.chars().any(is_half_width_kana) {
+        run.nfkc().for_each(|c| fold(c, from, to, out));
+    } else {
+        run.nfc().for_each(|c| fold(c, from, to, out));
+    }
+}
+
+/// Folds one char that came from bytes `from..to` of the text.
+fn fold(ch: char, from: usize, to: usize, out: &mut Vec<NChar>) {
+    let mut push = |c: char| {
+        out.push(NChar {
+            c,
+            from,
+            to,
+            class: classify(c),
+        })
+    };
+    if let Some(s) = expand(ch) {
+        s.chars().for_each(&mut push);
+        return;
+    }
+    // NFKD would split Hangul syllables into jamo; CJK needs no folding.
+    if ch.is_ascii() || is_cjk(ch) {
+        push(ch);
+        return;
+    }
+    for c in std::iter::once(ch).nfkd() {
+        if !is_combining_mark(c) {
+            match expand(c) {
+                Some(s) => s.chars().for_each(&mut push),
+                None => push(c),
             }
         }
     }
-    out
 }
 
 /// A run of letters and digits, or of CJK chars.
@@ -494,6 +556,43 @@ mod tests {
         });
         assert_eq!(texts("第01集"), ["第", "01", "集"]);
         assert_eq!(texts("한국어 Drama"), ["한국", "국어", "drama"]);
+    }
+
+    /// SEARCH-04: decomposed kana and Hangul jamo, and half-width kana,
+    /// give the tokens of the composed text an input method types.
+    #[test]
+    fn decomposed_and_half_width_forms_match_the_composed_text() {
+        let nfd: String = "ガンダム".nfd().collect();
+        assert_ne!(nfd, "ガンダム");
+        assert_eq!(texts(&nfd), texts("ガンダム"));
+        assert_eq!(texts("ｶﾞﾝﾀﾞﾑ"), texts("ガンダム"));
+        let jamo: String = "한국어".nfd().collect();
+        assert_ne!(jamo, "한국어");
+        assert_eq!(texts(&jamo), ["한국", "국어"]);
+        // Latin with a combining mark folds as the precomposed letter does.
+        assert_eq!(texts("Ame\u{301}lie"), texts("Amélie"));
+    }
+
+    /// A token from a decomposed run spans every byte of it, so a
+    /// highlight covers the whole of each char it shows.
+    #[test]
+    fn offsets_of_a_decomposed_name_cover_its_source_bytes() {
+        let nfd: String = "ガンダム".nfd().collect();
+        let toks = tokenize(&nfd);
+        let spans: Vec<(&str, &str)> = toks
+            .iter()
+            .map(|t| (t.text.as_str(), &nfd[t.from..t.to]))
+            .collect();
+        let ga: String = "ガ".nfd().collect();
+        let da: String = "ダ".nfd().collect();
+        assert_eq!(
+            spans,
+            [
+                ("ガン", format!("{ga}ン").as_str()),
+                ("ンダ", format!("ン{da}").as_str()),
+                ("ダム", format!("{da}ム").as_str()),
+            ]
+        );
     }
 
     #[test]
