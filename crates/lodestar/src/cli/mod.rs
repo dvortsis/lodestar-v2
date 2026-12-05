@@ -561,7 +561,26 @@ pub(crate) fn report(e: &LoadError) -> ExitCode {
 /// never sets the folder's permissions. Commands that write there
 /// (backup's `backups`, vacuum, reindex, rollback, rollup, import,
 /// settings, companion) add files that inherit them.
+///
+/// On Windows the web UI's address defaults to this PC only
+/// ([`Config::local_only_by_default`]), as hand-run `serve` binds it, so
+/// `lodestar settings` reports the address the server uses. Not when the
+/// MSI's executable takes the service's view (no `LODESTAR_DATA_DIR`,
+/// `--config` or not): the service never applies that default.
 pub(crate) fn load_config(
+    command: &Command,
+    config_path: Option<&Path>,
+    install: &Install,
+    env: impl Fn(&str) -> Option<String>,
+    check: impl FnOnce(&Path) -> FolderCheck,
+) -> Result<(Config, Option<PathBuf>), LoadError> {
+    load_config_on(cfg!(windows), command, config_path, install, env, check)
+}
+
+/// [`load_config`] as on Windows (`windows`) or elsewhere, so the tests
+/// cover both on any platform.
+fn load_config_on(
+    windows: bool,
     command: &Command,
     config_path: Option<&Path>,
     install: &Install,
@@ -608,7 +627,8 @@ pub(crate) fn load_config(
         env("LODESTAR_DATA_DIR").as_deref(),
         msi.is_some() && config_path.is_none(),
     )?;
-    let config = match msi {
+    let service_folder = msi.is_some();
+    let mut config = match msi {
         // The same file `Config::load(config_path)` finds by itself.
         None => Config::load(file.as_deref(), env)?,
         Some(dir) => {
@@ -630,6 +650,9 @@ pub(crate) fn load_config(
             config
         }
     };
+    if windows && !service_folder {
+        config.local_only_by_default();
+    }
     guard.after(&config.data_dir)?;
     Ok((config, file))
 }
@@ -833,6 +856,62 @@ mod tests {
         assert_eq!(c.data_dir, mine);
         let (c, _) = load_config(&worker(None), None, &install, &none, unasked).unwrap();
         assert_eq!(c.data_dir, PathBuf::from("data"));
+    }
+
+    /// X-win-settings-bind-local: on Windows every command's config has
+    /// the web UI on this PC only unless the file or the environment sets
+    /// `http.bind`, as hand-run `serve` has it, so `lodestar settings`
+    /// reports the address the server binds. Not elsewhere, and not for
+    /// the service's folder read by the MSI's executable (the service has
+    /// no such default).
+    #[test]
+    fn windows_commands_default_the_web_ui_to_this_pc_only() {
+        use crate::config::LOCAL_ONLY_BIND;
+        use std::net::SocketAddr;
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("mine");
+        std::fs::create_dir_all(&dir).unwrap();
+        let named = env_of(&[("LODESTAR_DATA_DIR", dir.to_str().unwrap())]);
+        let plain = Install::windows(
+            Some(root.path().join("portable").join("lodestar.exe")),
+            Some(root.path().join("Program Files")),
+            Some(
+                root.path()
+                    .join("ProgramData")
+                    .to_string_lossy()
+                    .into_owned(),
+            ),
+        );
+        assert_eq!(msi_data_dir(&plain), None);
+        let bind = |windows: bool, install: &Install, env: &dyn Fn(&str) -> Option<String>| {
+            let check = |_: &Path| -> FolderCheck { Ok(()) };
+            let (c, _) =
+                load_config_on(windows, &Command::Vacuum, None, install, env, check).unwrap();
+            c.http.bind
+        };
+        let wildcard: SocketAddr = "0.0.0.0:8090".parse().unwrap();
+
+        // Nothing set: this PC only on Windows, every address elsewhere.
+        assert_eq!(bind(true, &plain, &named), LOCAL_ONLY_BIND);
+        assert_eq!(bind(false, &plain, &named), wildcard);
+
+        // The environment wins.
+        let from_env = env_of(&[
+            ("LODESTAR_DATA_DIR", dir.to_str().unwrap()),
+            ("LODESTAR_HTTP_BIND", "0.0.0.0:9001"),
+        ]);
+        let set: SocketAddr = "0.0.0.0:9001".parse().unwrap();
+        assert_eq!(bind(true, &plain, &from_env), set);
+
+        // So does the file, even when it names the default address.
+        std::fs::write(dir.join("config.toml"), "[http]\nbind = \"0.0.0.0:8090\"\n").unwrap();
+        assert_eq!(bind(true, &plain, &named), wildcard);
+
+        // The MSI's executable reading the service's folder keeps the
+        // service's own default.
+        let install = msi(root.path());
+        assert!(msi_data_dir(&install).is_some());
+        assert_eq!(bind(true, &install, &env_of(&[])), wildcard);
     }
 
     /// A check that finds the service's folder private.
