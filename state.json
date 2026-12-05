@@ -11428,7 +11428,7 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-05T19:14Z",
+    "updated": "2026-12-05T20:52Z",
     "items": [
       {
         "slot": 1,
@@ -11455,7 +11455,7 @@
         "slice": "X-apifeat01-fix",
         "role": "build",
         "agent": "claude",
-        "doing": "building",
+        "doing": "rules fix: fix round in review",
         "session": "session_01MMjhn8X1DEaR2Tmzu2bqJn",
         "since": "2026-12-05T18:12Z",
         "msg_session": "session_01MMjhnC619uveKCbo3aE6PD"
@@ -11475,7 +11475,7 @@
         "slice": "X-crfix-integrations",
         "role": "build",
         "agent": "claude",
-        "doing": "building",
+        "doing": "integrations fixes: fix round",
         "since": "2026-12-05T17:14:56Z",
         "session": "session_01MMjhnB4pgtQfq5LQe99uYg",
         "msg_session": "session_01MMjhn9g5vpygiXkAfgKDoK"
@@ -11485,10 +11485,9 @@
         "slice": "M8-DR-a",
         "role": "review",
         "agent": "claude",
-        "doing": "design review, early part: step 0",
+        "doing": "design review, early part: fix round",
         "since": "2026-12-05T19:14Z",
-        "session": "session_01MMjhnA2w4ZrSCeCropX8fJ",
-        "msg_session": "session_01MMjhnAi2YQsjU6fDDmJGoJ"
+        "session": "session_01MMjhnAtstxuW8axoMgkDZx"
       }
     ],
     "compacted": "2026-11-15T05:18Z: owner asked (via the dashboard session) to reorganize; 26 archived/retired/idle rows dropped, active rows renumbered 1-4 (old 7->1, 15->2, 30->3, 32->4). Cloud-testing and the Fable slot are tracked in `extra`, not here (slices.yaml limits.extra_shared).",
