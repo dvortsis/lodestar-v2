@@ -984,7 +984,7 @@ fn scrub_text_slow_with(text: &str, hide: fn(&str) -> String) -> String {
     // Each level of the strict reading is merged in on its own: a wider one
     // may read past what a narrower one hid, so neither stands in for the
     // other.
-    for level in [1, 2] {
+    for level in [1, 2, 3] {
         if wide::needs_strict(text, level) {
             let strict = wide::strictly(level, || scrub_text_slow_once(text, hide));
             out = only_more(&out, &strict);
@@ -1202,12 +1202,18 @@ fn plain_line(text: &str) -> bool {
         return false;
     }
     let b = text.as_bytes();
+    // A control sequence may part a keyword the third level joins.
+    if b.contains(&0x1b) && wide::joins_a_keyword(text) {
+        return false;
+    }
     let keyword = |k: usize, w: &[u8]| {
         b.get(k..k + w.len())
             .is_some_and(|s| s.eq_ignore_ascii_case(w))
     };
     !b.iter().enumerate().any(|(k, &c)| match c {
         b':' | b'/' | b'@' | b'%' | b'=' | b'"' => true,
+        // A reference or an escape may stand for one of those.
+        b'&' | b'\\' => wide::reads_an_escape(b, k),
         b'b' | b'B' => keyword(k, b"bearer"),
         b'l' | b'L' => keyword(k, b"lsk_") || keyword(k, b"lsf_"),
         _ => false,
@@ -2987,18 +2993,34 @@ mod wide {
     /// ([`escapes_blanked`]) too, so a name glued to an escape is a word of
     /// its own as well. Their union: the second reading only adds cuts.
     fn secret_cuts(text: &str) -> Vec<(usize, usize)> {
-        let mut cuts = secret_cuts_of(text);
+        let mut cuts = secret_cuts_of(text, &[]);
+        let mut more = false;
         if let Some(blanked) = escapes_blanked(text).filter(|_| strict()) {
             // The blanked copy may have blanked a non-ASCII character (in a
             // control sequence), so its cuts are widened to the characters
             // they touch in `text`.
-            cuts.extend(secret_cuts_of(&blanked).into_iter().map(|(a, b)| {
+            cuts.extend(secret_cuts_of(&blanked, &[]).into_iter().map(|(a, b)| {
                 let mut end = b.min(text.len());
                 while !text.is_char_boundary(end) {
                     end += 1;
                 }
                 (char_floor(text, a), end)
             }));
+            more = true;
+        }
+        // At the third level, the cuts in the text as a viewer reads it
+        // ([`normalised`]), each widened to the characters it came from.
+        if let Some((seen, map, joins)) = strictest().then(|| normalised(text)).flatten() {
+            cuts.extend(secret_cuts_of(&seen, &joins).into_iter().map(|(a, b)| {
+                let mut end = map[b.min(seen.len())];
+                while !text.is_char_boundary(end) {
+                    end += 1;
+                }
+                (char_floor(text, map[a]), end)
+            }));
+            more = true;
+        }
+        if more {
             cuts.sort_unstable();
             let mut merged: Vec<(usize, usize)> = Vec::with_capacity(cuts.len());
             for (a, b) in cuts {
@@ -3028,6 +3050,11 @@ mod wide {
         STRICT.with(|s| s.get()) >= 2
     }
 
+    /// Whether the strict reading's third level is under way.
+    fn strictest() -> bool {
+        STRICT.with(|s| s.get()) >= 3
+    }
+
     /// Whether the strict reading's `level` ([`strictly`]) can hide anything
     /// the usual one doesn't in `text`. Each rule of the first needs an
     /// escape (`%` or `\`), a `Bearer`, or a URL after another `://` (a span
@@ -3039,6 +3066,7 @@ mod wide {
     pub(super) fn needs_strict(text: &str, level: u8) -> bool {
         let b = text.as_bytes();
         match level {
+            3 => needs_strict(text, 2) || needs_strictest(text),
             1 => {
                 b.contains(&b'%')
                     || b.contains(&b'\\')
@@ -3073,6 +3101,179 @@ mod wide {
                 }
             }
         }
+    }
+
+    /// Whether the third level can hide more than the second in `text`: an
+    /// escape it reads ([`reads_an_escape`]), a control byte, a backtick, a
+    /// `bearer` anywhere, or a non-ASCII quote or space.
+    fn needs_strictest(text: &str) -> bool {
+        let b = text.as_bytes();
+        find_ci_bytes(b, b"bearer").is_some()
+            || b.iter().enumerate().any(|(k, &c)| match c {
+                b'`' | 0x0b | 0x1b => true,
+                b'\\' | b'%' | b'&' => reads_an_escape(b, k),
+                _ => false,
+            })
+            || (!text.is_ascii() && text.chars().any(|c| look_alike_stand(c).is_some()))
+    }
+
+    /// Whether `text` without its control sequences holds `bearer`, `lsk_`
+    /// or `lsf_` that it doesn't hold with them.
+    pub(super) fn joins_a_keyword(text: &str) -> bool {
+        let b = text.as_bytes();
+        let joined = strictly(3, || {
+            let mut joined = Vec::with_capacity(b.len());
+            let mut k = 0;
+            while k < b.len() {
+                match control_len(b, k) {
+                    0 => {
+                        joined.push(b[k]);
+                        k += 1;
+                    }
+                    n => k += n,
+                }
+            }
+            joined
+        });
+        let has = |s: &[u8]| {
+            [b"bearer".as_slice(), b"lsk_", b"lsf_"]
+                .iter()
+                .filter(|w| find_ci_bytes(s, w).is_some())
+                .count()
+        };
+        has(&joined) > has(b)
+    }
+
+    /// Whether an escape that the third level reads starts at `k` in `b`:
+    /// a reference or a percent escape, or a backslash before punctuation or what
+    /// an escape starts with (so a path's separators aren't).
+    pub(super) fn reads_an_escape(b: &[u8], k: usize) -> bool {
+        match b[k] {
+            b'\\' => b.get(k + 1).is_some_and(|&c| {
+                c.is_ascii_punctuation()
+                    || matches!(c, b'u' | b'U' | b'x' | b'e' | b'E' | b't' | b'0'..=b'7')
+            }),
+            b'%' | b'&' => strictly(3, || escape_at(b, k).0) > 0,
+            _ => false,
+        }
+    }
+
+    /// What the third level reads a non-ASCII character as: `"` for a quote,
+    /// a space for spacing or an invisible character; `None` for the rest.
+    fn look_alike_stand(c: char) -> Option<u8> {
+        match c {
+            '\u{ab}'
+            | '\u{bb}'
+            | '\u{2018}'..='\u{201f}'
+            | '\u{2032}'
+            | '\u{2033}'
+            | '\u{2039}'
+            | '\u{203a}'
+            | '\u{ff02}'
+            | '\u{ff07}'
+            | '\u{ff40}' => Some(b'"'),
+            '\u{200b}'..='\u{200d}' | '\u{2060}' | '\u{feff}' => Some(b' '),
+            c if c.is_whitespace() || c.is_control() => Some(b' '),
+            _ => None,
+        }
+    }
+
+    /// At the third level, `text` read the way a viewer shows it: each escape
+    /// as the byte it stands for (a space for whitespace, a control byte or a
+    /// byte above ASCII), control sequences gone, a backtick or look-alike
+    /// quote as `"`, and other spacing as a space; twice, so an escape written
+    /// with escapes reads too. With it, where each of its bytes came from in
+    /// `text`, and `text.len()` after the last; and which of its places a
+    /// control sequence was taken out of. `None` if it reads the same.
+    pub(super) fn normalised(text: &str) -> Option<(String, Vec<usize>, Vec<bool>)> {
+        let once = |text: &str| -> (String, Vec<usize>, Vec<bool>) {
+            let b = text.as_bytes();
+            let mut out = Vec::with_capacity(b.len());
+            let mut map = Vec::with_capacity(b.len() + 1);
+            let mut joins = Vec::new();
+            let mut k = 0;
+            while k < b.len() {
+                let control = control_len(b, k);
+                if control > 0 {
+                    joins.push(out.len());
+                    k += control;
+                    continue;
+                }
+                // The escapes the third level reads, and a backslash's
+                // whitespace escapes, which can only part words.
+                let whitespace =
+                    b[k] == b'\\' && matches!(b.get(k + 1), Some(b'n' | b'r' | b'b' | b'f' | b'v'));
+                let (len, byte) = match whitespace || reads_an_escape(b, k) {
+                    true => escape_at(b, k),
+                    false => (0, 0),
+                };
+                // One that ends in a hex reference without its `;` stays as
+                // it is: its digits may have taken a name's first letters,
+                // which the credential rules read from inside it.
+                let open_hex = len > 0 && {
+                    let s = &b[k..k + len];
+                    s.windows(2)
+                        .rposition(|w| w[0] == b'#' && matches!(w[1], b'x' | b'X'))
+                        .is_some_and(|p| s[p + 2..].iter().all(u8::is_ascii_hexdigit))
+                };
+                if open_hex {
+                    out.extend_from_slice(&b[k..k + len]);
+                    map.extend(k..k + len);
+                    k += len;
+                    continue;
+                }
+                if len > 0 {
+                    // Whitespace a percent escape stands for reads as `+`,
+                    // as a query writes it: inside a token it stays one.
+                    out.push(match byte {
+                        0x21..0x7f => byte,
+                        _ if b[k] == b'%' && byte.is_ascii_whitespace() => b'+',
+                        _ => b' ',
+                    });
+                    map.push(k);
+                    k += len;
+                    continue;
+                }
+                let c = text[k..].chars().next().expect("k is a char boundary");
+                let n = c.len_utf8();
+                let stand = match c {
+                    '`' => Some(b'"'),
+                    c if c.is_ascii_whitespace() => None,
+                    c => look_alike_stand(c),
+                };
+                match stand {
+                    Some(s) => {
+                        out.push(s);
+                        map.push(k);
+                    }
+                    None => {
+                        out.extend_from_slice(&b[k..k + n]);
+                        map.extend(k..k + n);
+                    }
+                }
+                k += n;
+            }
+            map.push(b.len());
+            let mut joined = vec![false; out.len() + 1];
+            for at in joins {
+                joined[at] = true;
+            }
+            // Whole characters were copied, or ASCII written.
+            (
+                String::from_utf8(out).expect("whole characters or ASCII"),
+                map,
+                joined,
+            )
+        };
+        let (first, first_map, first_joins) = once(text);
+        let (second, second_map, second_joins) = once(&first);
+        let map: Vec<usize> = second_map.iter().map(|&m| first_map[m]).collect();
+        let joins = second_map
+            .iter()
+            .zip(&second_joins)
+            .map(|(&m, &j)| j || first_joins[m])
+            .collect();
+        (second != text).then_some((second, map, joins))
     }
 
     /// `f` run as the strict reading at `level`: the credential and URL
@@ -3154,6 +3355,36 @@ mod wide {
         // control sequence ends on an ASCII byte.
         any.then(|| String::from_utf8(out).expect("whole characters replaced by ASCII"))
     }
+
+    /// The named references the third level also reads: the punctuation
+    /// that separates and quotes.
+    const SYNTAX_REFERENCES: &[(&[u8], u8)] = &[
+        (b"equals;", b'='),
+        (b"colon;", b':'),
+        (b"semi;", b';'),
+        (b"comma;", b','),
+        (b"sol;", b'/'),
+        (b"num;", b'#'),
+        (b"lsqb;", b'['),
+        (b"rsqb;", b']'),
+        (b"lbrack;", b'['),
+        (b"rbrack;", b']'),
+        (b"lpar;", b'('),
+        (b"rpar;", b')'),
+        (b"lcub;", b'{'),
+        (b"rcub;", b'}'),
+        (b"lbrace;", b'{'),
+        (b"rbrace;", b'}'),
+        (b"lt;", b'<'),
+        (b"gt;", b'>'),
+        (b"LT;", b'<'),
+        (b"GT;", b'>'),
+        (b"grave;", b'`'),
+        (b"lsquo;", b'"'),
+        (b"rsquo;", b'"'),
+        (b"ldquo;", b'"'),
+        (b"rdquo;", b'"'),
+    ];
 
     /// Named HTML character references the escapes read (case matters, as in
     /// HTML): whitespace, which stands for a non-ASCII byte unless it's
@@ -3279,6 +3510,10 @@ mod wide {
                     .flatten()
                     .map(|v| (at + 3 + n, if v < 0x80 { v as u8 } else { 0x80 }))
             }
+            // At the third level, `\U` and eight hex digits.
+            Some(b'U') if strictest() && hex(at + 1, 8).is_some() => {
+                hex(at + 1, 8).map(|v| (at + 9, if v < 0x80 { v as u8 } else { 0x80 }))
+            }
             Some(b'u' | b'U') => hex(at + 1, 4).map(|v| (at + 5, v as u8)),
             Some(b'x' | b'X') => hex(at + 1, 2).map(|v| (at + 3, v as u8)),
             Some(b'0'..=b'7') => {
@@ -3299,6 +3534,7 @@ mod wide {
             Some(b'f') => Some((at + 1, 0x0c)),
             Some(b'v') => Some((at + 1, 0x0b)),
             Some(b'e') if stricter() => Some((at + 1, 0x1b)),
+            Some(b'E') if strictest() => Some((at + 1, 0x1b)),
             Some(&c) if c.is_ascii() => Some((at + 1, c)),
             _ => None,
         };
@@ -3327,6 +3563,10 @@ mod wide {
                     })
                     .count();
                 let v = match (zeros, n) {
+                    // At the third level, `&#;` and `&#x;` read as a space.
+                    (0, 0) if strictest() && b.get(from) == Some(&b';') => {
+                        return Some((from + 1, b' '));
+                    }
                     (0, 0) => return None,
                     (_, 0) => 0,
                     (_, 8..) => 0x80,
@@ -3340,6 +3580,7 @@ mod wide {
             }
             _ => NAMED_REFERENCES
                 .iter()
+                .chain(if strictest() { SYNTAX_REFERENCES } else { &[] })
                 .find(|(name, _)| b.get(at..).is_some_and(|r| r.starts_with(name)))
                 .map(|&(name, v)| (at + name.len(), v))
                 .or_else(|| {
@@ -3351,7 +3592,8 @@ mod wide {
                         .take(32)
                         .take_while(|c| c.is_ascii_alphanumeric())
                         .count();
-                    (n >= 2 && r[0].is_ascii_alphabetic() && r.get(n) == Some(&b';'))
+                    let least = if strictest() { 1 } else { 2 };
+                    (n >= least && r[0].is_ascii_alphabetic() && r.get(n) == Some(&b';'))
                         .then_some((at + n + 1, 0x80))
                 }),
         };
@@ -3416,7 +3658,9 @@ mod wide {
     }
 
     /// One reading of [`secret_cuts`].
-    fn secret_cuts_of(text: &str) -> Vec<(usize, usize)> {
+    /// `joins`, at level 3, marks where a control sequence was taken out of
+    /// `text`.
+    fn secret_cuts_of(text: &str, joins: &[bool]) -> Vec<(usize, usize)> {
         let b = text.as_bytes();
         // Where an unquoted value ends, remembered (the last search's start and
         // answer), since values are read again from their start (below).
@@ -3470,32 +3714,84 @@ mod wide {
                 }
             }
         }
+        // At level 3, a `bearer` inside a word starts one too, read only as
+        // `bearer`: at its run's end, or glued on where a control sequence
+        // was taken out.
+        let mut bearer_at = vec![false; if strictest() { b.len() + 1 } else { 0 }];
+        if strictest() {
+            let mut from = 0;
+            while let Some(at) = find_ci_bytes(&b[from..], b"bearer") {
+                bearer_at[from + at] = true;
+                from += at + 1;
+            }
+        }
+        // The end of the run of a name's characters the last word read was in.
+        let mut run = (0, 0);
         while i < b.len() {
             let at_word = i == 0
                 || i == value_at
                 || !name_char(b[i - 1])
                 || in_hex.get(i).copied().unwrap_or(false);
-            if !at_word || !name_char(b[i]) {
+            let inside = !at_word && bearer_at.get(i).copied().unwrap_or(false);
+            if !(at_word || inside) || !name_char(b[i]) {
                 i += 1;
                 continue;
             }
-            let name_end = (i..b.len()).find(|&j| !name_char(b[j])).unwrap_or(b.len());
+            // Each run's end is found once.
+            let name_end = match run.0 <= i && i < run.1 {
+                true => run.1,
+                false => (i..b.len()).find(|&j| !name_char(b[j])).unwrap_or(b.len()),
+            };
+            run = (i, name_end);
+            if inside && name_end != i + 6 && joins.get(i + 6) != Some(&true) {
+                i = (i + 1..name_end)
+                    .find(|&k| bearer_at[k] || in_hex.get(k).copied().unwrap_or(false))
+                    .unwrap_or(name_end);
+                continue;
+            }
             if b[i..].starts_with(b"lsk_") || b[i..].starts_with(b"lsf_") {
                 cut(i, name_end);
                 i = name_end;
                 continue;
             }
             let word = &b[i..name_end];
+            // At level 3, a word that starts with `bearer` and a control
+            // sequence (taken out) has its token right after them.
+            let glued = strictest()
+                && word.len() > 6
+                && word[..6].eq_ignore_ascii_case(b"bearer")
+                && joins.get(i + 6) == Some(&true);
             // In the strict reading, any run of separators stands before the
             // token ([`past_separators`]).
             let token_at = || match strict() {
-                true => Some(past_separators(text, name_end)).filter(|&k| k > name_end),
+                _ if glued => Some(i + 6),
+                true => {
+                    let mut k = past_separators(text, name_end);
+                    // At level 3, a `:` or `=` may stand among them too, and
+                    // a quote or bracket may follow the word straight on.
+                    if strictest() {
+                        // So may empty quotes.
+                        while matches!(b.get(k), Some(b':' | b'='))
+                            || b[k.min(b.len())..].starts_with(b"\"\"")
+                            || b[k.min(b.len())..].starts_with(b"''")
+                        {
+                            k += if matches!(b[k], b':' | b'=') { 1 } else { 2 };
+                            k = past_separators(text, k);
+                        }
+                        if k == name_end
+                            && matches!(b.get(k), Some(b'"' | b'\'' | b'(' | b'<' | b'{' | b'['))
+                        {
+                            return Some(k);
+                        }
+                    }
+                    Some(k).filter(|&k| k > name_end)
+                }
                 false => b
                     .get(name_end)
                     .is_some_and(|c| c.is_ascii_whitespace())
                     .then(|| skip_space(b, name_end)),
             };
-            if word.eq_ignore_ascii_case(b"bearer")
+            if (glued || word.eq_ignore_ascii_case(b"bearer"))
                 && let Some(start) = token_at()
             {
                 let token_end = |from: usize| {
@@ -3542,7 +3838,30 @@ mod wide {
                             },
                             false => None,
                         };
+                        // At level 3, `(`, `<` and `{` open a group that runs
+                        // to its closer within 64 bytes and the line, or with
+                        // none to the next space.
+                        let closer = match b.get(start) {
+                            Some(b'(') if strictest() => b')',
+                            Some(b'<') if strictest() => b'>',
+                            Some(b'{') if strictest() => b'}',
+                            _ => 0,
+                        };
+                        let to_space = |from: usize| {
+                            (from..b.len())
+                                .find(|&j| b[j].is_ascii_whitespace())
+                                .unwrap_or(b.len())
+                        };
                         let mut end = match quote {
+                            _ if closer > 0 => {
+                                let bound = char_floor(text, start + 65);
+                                match (start + 1..bound)
+                                    .find(|&j| matches!(b[j], b'\n' | b'\r') || b[j] == closer)
+                                {
+                                    Some(j) if b[j] == closer => token_end(j + 1),
+                                    _ => to_space(start),
+                                }
+                            }
                             Some((n, q)) => {
                                 // A raw quote ends at the same raw quote, an
                                 // escaped one at an escape that stands for it.
@@ -3566,6 +3885,19 @@ mod wide {
                                             break;
                                         }
                                         (n, _) => k += n,
+                                    }
+                                }
+                                // At level 3, a raw quote stopped by a space
+                                // runs on to its closing quote within 128
+                                // bytes and the line.
+                                if strictest() && raw && close == 0 && k < b.len() {
+                                    let bound = char_floor(text, start + 129);
+                                    if let Some(j) = (k..bound)
+                                        .find(|&j| matches!(b[j], b'\n' | b'\r') || b[j] == q)
+                                        .filter(|&j| b[j] == q)
+                                    {
+                                        k = j;
+                                        close = 1;
                                     }
                                 }
                                 match k == start + n {
@@ -3705,9 +4037,12 @@ mod wide {
                 continue;
             }
             // The next word starts at the name's end, or at level 2 may start
-            // inside it (`in_hex`).
+            // inside it (`in_hex`), or at level 3 at a `bearer` in it.
             i = (i + 1..name_end)
-                .find(|&k| in_hex.get(k).copied().unwrap_or(false))
+                .find(|&k| {
+                    in_hex.get(k).copied().unwrap_or(false)
+                        || bearer_at.get(k).copied().unwrap_or(false)
+                })
                 .unwrap_or(name_end);
         }
         cuts
@@ -4192,6 +4527,17 @@ mod tests {
             "Bearer+'a'",
             "Bearer [[",
             "Bearer a]",
+            "A1Bearer ",
+            "bearer",
+            "Bearer\u{1b}[0m",
+            "bearer\\E[0m",
+            "Bearer (",
+            "Bearer \"a ",
+            "\\\\\"",
+            "&a;",
+            "\\U0000001b",
+            "\u{201c}",
+            "&#;",
             "\\x1b[",
             "&ab;",
         ] {
@@ -5679,6 +6025,8 @@ pass:"S3CRET"#,
                 "Bearer", "token", "sid", "user", "key", "Zq0", "ZqA9", "&#32;", "&nbsp;", "&quot;",
                 "&amp;", "&#92;", "&#", ";", "\u{1b}[0m", "\u{1b}[", "'", "[ ", " ]",
                 "%26#92;", "&apos;", "&#0", "&quot", "\u{1b}]0;t\u{7}", "\u{1b}(B", "\u{1b}", "\u{1b}]0;\u{e9}\u{7}", "\u{e9}",
+                "\\\"", "\\'", "\u{201c}", "`", "(", ">", "{", "&#61;", "&equals;", "&a;", "&#;", "\\t", "\\E",
+                "\\U0000001b", "\u{a0}", "\u{b}", "\\/", "&#47;", "A1", "%2526%2361%3B",
             ]), 0..30),
         ) {
             let text = parts.concat();
@@ -5700,6 +6048,109 @@ pass:"S3CRET"#,
                 false => usual,
             };
             proptest::prop_assert!(words(&merged).is_subset(&words(&first)), "{:?}: {:?} vs {:?}", text, merged, first);
+            // Nor more than the first two levels' merge.
+            let second = match wide::needs_strict(&text, 2) {
+                true => only_more(
+                    &first,
+                    &wide::strictly(2, || scrub_text_slow_once(&text, hide_hidden_schemes)),
+                ),
+                false => first,
+            };
+            proptest::prop_assert!(words(&merged).is_subset(&words(&second)), "{:?}: {:?} vs {:?}", text, merged, second);
+        }
+
+        /// A quoted credential's name, however its quotes, padding and
+        /// separator are written and whatever control sequence parts it,
+        /// hides its value as the plain form does.
+        #[test]
+        fn a_decorated_name_hides_its_value_as_the_plain_one(
+            name in proptest::sample::select([CREDENTIAL_NAMES, CREDENTIAL_PARTS].concat()),
+            quote in proptest::sample::select(vec![
+                "",
+                "\"", "'", "\\\"", "\\'", "\\\\\\\"", "\u{201c}", "`", "&quot;", "\\u0022", "&#34;",
+            ]),
+            control in proptest::sample::select(vec!["", "\u{1b}[0m", "\\x1b[1m", "&#27;[0m", "\\E[0m", "\\U0000001b[0m"]),
+            at in 0usize..16,
+            pad in proptest::sample::select(vec!["", " ", "\u{a0}", "&nbsp;", "&#32;", "\u{b}", "\\t", "\\u00a0"]),
+            sep in proptest::sample::select(vec![":", "=", " : ", "&#61;", "&equals;", "&colon;", "&#x3a;"]),
+        ) {
+            let at = at.min(name.len());
+            let (a, b) = name.split_at(at);
+            let line = format!("x {quote}{a}{control}{b}{pad}{quote}{sep}{quote}ZqSecret9{quote} ok");
+            let s = scrub_text(&line);
+            let plain = scrub_text(&format!("x \"{name}\": \"ZqSecret9\" ok"));
+            proptest::prop_assert!(
+                zq_words(&s).is_subset(&zq_words(&plain)),
+                "{:?} -> {:?} (plain {:?})", line, s, plain
+            );
+        }
+
+        /// A `Bearer` token shows nothing, however it's framed, glued on or
+        /// set off.
+        #[test]
+        fn a_bearer_token_hides_however_it_is_framed(
+            before in proptest::sample::select(vec!["", "x", "A1", "id9"]),
+            word in proptest::sample::select(vec!["Bearer", "bearer", "BEARER"]),
+            inner in proptest::sample::select(vec!["", "\u{1b}[0m", "\\x1b[1m"]),
+            at in 0usize..7,
+            joiner in proptest::sample::select(vec![
+                "", " ", ": ", "=", "&#32;", "\u{a0}", "\\t", "\u{1b}[0m", "\\x1b[0m", "\\E[0m",
+                "\\U0000001b[0m", "&a;", "&#;", "&#x;", "\"\" ",
+            ]),
+            frame in proptest::sample::select(vec![
+                ("", ""), ("\"", "\""), ("'", "'"), ("(", ")"), ("<", ">"), ("{", "}"), ("[", "]"),
+                ("\u{201c}", "\u{201d}"), ("`", "`"), ("&#91;", "&#93;"), ("\\\"", "\\\""),
+            ]),
+            token in proptest::sample::select(vec!["ZqTok9", "ab\\/ZqTok9", "ab&#47;ZqTok9", "[::1]/ZqTok9", "a.ZqTok9-x", "a b ZqTok9"]),
+            tail in proptest::sample::select(vec!["", "ZqTail9", "%20ZqTail9"]),
+        ) {
+            let (open, close) = frame;
+            // With neither a joiner nor a frame, a space joins them.
+            let joiner = if joiner.is_empty() && open.is_empty() { " " } else { joiner };
+            // Spaces inside only where a quote frames it.
+            let token = match matches!(open, "\"" | "'" | "\u{201c}" | "`" | "\\\"") {
+                true => token.to_string(),
+                false => token.replace(' ', "."),
+            };
+            let (w1, w2) = word.split_at(at.min(word.len()));
+            let line = format!("{before}{w1}{inner}{w2}{joiner}{open}{token}{close}{tail} ok");
+            let s = scrub_text(&line);
+            proptest::prop_assert!(zq_words(&s).is_empty(), "{:?} -> {:?}", line, s);
+        }
+
+        /// A `Bearer` token in brackets whose closer is out of reach is still
+        /// hidden whole, and what follows its next space shows.
+        #[test]
+        fn a_long_bracketed_bearer_token_hides_whole(
+            frame in proptest::sample::select(vec![("[", "]"), ("(", ")"), ("<", ">"), ("{", "}")]),
+            len in 64usize..140,
+        ) {
+            let (open, close) = frame;
+            let line = format!("x Bearer {open}{}ZqTok9{close} next", "a".repeat(len));
+            let s = scrub_text(&line);
+            proptest::prop_assert!(zq_words(&s).is_empty() && s.ends_with(" next"), "{:?} -> {:?}", line, s);
+        }
+
+        /// The text the third level reads maps each of its bytes back to a
+        /// character of the line, in order, and its end to the line's end.
+        #[test]
+        fn the_third_level_s_text_maps_back_in_order(
+            parts in proptest::collection::vec(proptest::sample::select(vec![
+                "a", " ", "\u{e9}", "\u{201c}", "\u{a0}", "`", "\u{1b}[0m", "\u{1b}]0;\u{e9}\u{7}", "\\x1b[1m",
+                "%26", "%2526%2361%3B", "&#61;", "&#x26", "&a;", "\\\"", "\\u00e9", "\\U0001F600", "&#;", "\\",
+            ]), 0..24),
+        ) {
+            let text = parts.concat();
+            if let Some((seen, map, joins)) = wide::strictly(3, || wide::normalised(&text)) {
+                proptest::prop_assert_eq!(joins.len(), seen.len() + 1);
+                proptest::prop_assert_eq!(map.len(), seen.len() + 1);
+                proptest::prop_assert_eq!(map[seen.len()], text.len());
+                proptest::prop_assert!(map.windows(2).all(|w| w[0] < w[1]), "{:?}: {:?}", text, map);
+                proptest::prop_assert!(
+                    (0..=seen.len()).filter(|&i| seen.is_char_boundary(i)).all(|i| text.is_char_boundary(map[i])),
+                    "{:?}: {:?}", text, map
+                );
+            }
         }
 
         /// The pass that hides the rest of a URL whose start is hidden only
