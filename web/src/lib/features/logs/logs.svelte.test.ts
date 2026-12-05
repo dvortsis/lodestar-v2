@@ -8,7 +8,7 @@ vi.mock('$lib/api/client', async (orig) => ({
 	api: { get }
 }));
 
-import { createLogView, MAX_LINES, HIDDEN_CLOSE_MS } from './logs.svelte';
+import { BACKOFF_CAP_MS, createLogView, MAX_LINES, HIDDEN_CLOSE_MS } from './logs.svelte';
 
 const line = (n: number, over: Partial<LogLine> = {}): LogLine => ({
 	component: 'dht',
@@ -314,6 +314,182 @@ describe('review fixes', () => {
 		v.start();
 		await settle();
 		expect(v.lines[0]!.level).toBe('info');
+		v.stop();
+	});
+});
+
+describe('resync', () => {
+	const resync = (reason: string, skipped: number | null = null) =>
+		`event: resync\ndata: ${JSON.stringify({ reason, skipped, evicted: null })}\n\n`;
+
+	it('lagged keeps the lines and the stream and adds up what was skipped', async () => {
+		const opened = streams();
+		const v = make();
+		v.start();
+		await settle();
+		opened[0]!.push(frame(line(3)) + resync('lagged', 300) + frame(line(400)));
+		await settle();
+		frames();
+		opened[0]!.push(resync('lagged', 20));
+		await settle();
+		expect(v.lines.map((l) => l.id)).toEqual(['aa-1', 'aa-2', 'aa-3', 'aa-400']);
+		expect(v.skipped).toBe(320);
+		expect(get).toHaveBeenCalledTimes(1);
+		expect(opened).toHaveLength(1);
+		expect(opened[0]!.signal.aborted).toBe(false);
+		v.stop();
+	});
+
+	it('lagged while paused keeps the frozen view, and held stays capped', async () => {
+		const opened = streams();
+		const v = make();
+		v.start();
+		await settle();
+		v.setPaused(true);
+		for (let round = 0; round < 3; round++) {
+			const base = round * MAX_LINES;
+			opened[0]!.push(
+				resync('lagged', 500) +
+					Array.from({ length: MAX_LINES }, (_, i) => frame(line(base + i + 10))).join('')
+			);
+			await settle();
+			frames();
+		}
+		expect(v.lines.map((l) => l.id)).toEqual(['aa-1', 'aa-2']);
+		expect(v.held).toBe(MAX_LINES);
+		expect(v.trimmed).toBe(2 * MAX_LINES);
+		expect(v.skipped).toBe(1500);
+		expect(get).toHaveBeenCalledTimes(1);
+		expect(opened).toHaveLength(1);
+		v.stop();
+	});
+
+	it('restarted starts over from history once', async () => {
+		const opened = streams();
+		const v = make();
+		v.start();
+		await settle();
+		opened[0]!.push(frame(line(3)));
+		await settle();
+		frames();
+		get.mockResolvedValue({ lines: [line(9)], more: false, next_cursor: null, unreadable: 0 });
+		opened[0]!.push(resync('restarted'));
+		await settle();
+		expect(get).toHaveBeenCalledTimes(2);
+		expect(opened).toHaveLength(2);
+		expect(opened[0]!.signal.aborted).toBe(true);
+		expect(opened[1]!.headers['Last-Event-ID']).toBe('aa-9');
+		expect(v.lines.map((l) => l.id)).toEqual(['aa-9']);
+		v.stop();
+	});
+
+	it('while paused, a start-over waits for resume and held stays capped', async () => {
+		const opened = streams();
+		const v = make();
+		v.start();
+		await settle();
+		opened[0]!.push(frame(line(3)));
+		await settle();
+		frames();
+		v.setPaused(true);
+		opened[0]!.push(
+			resync('expired') +
+				Array.from({ length: MAX_LINES + 5 }, (_, i) => frame(line(i + 10))).join('')
+		);
+		await settle();
+		frames();
+		expect(v.lines.map((l) => l.id)).toEqual(['aa-1', 'aa-2', 'aa-3']);
+		expect(v.held).toBe(MAX_LINES);
+		expect(v.trimmed).toBe(5);
+		expect(get).toHaveBeenCalledTimes(1);
+		expect(opened).toHaveLength(1);
+		get.mockResolvedValue({ lines: [line(99)], more: false, next_cursor: null, unreadable: 0 });
+		v.setPaused(false);
+		await settle();
+		expect(get).toHaveBeenCalledTimes(2);
+		expect(opened).toHaveLength(2);
+		expect(v.lines.map((l) => l.id)).toEqual(['aa-99']);
+		expect(v.held).toBe(0);
+		v.stop();
+	});
+
+	it('keeps the first stream after history through a resync, so it cannot loop', async () => {
+		// History ends with a line from an earlier run: the stream answers `restarted` first, and
+		// reloading would only bring the same history and the same answer back.
+		const opened = streams();
+		get.mockResolvedValue({
+			lines: [line(1, { id: 'old-7' })],
+			more: false,
+			next_cursor: null,
+			unreadable: 0
+		});
+		const v = make();
+		v.start();
+		await settle();
+		opened[0]!.push(resync('restarted') + frame(line(1)));
+		await settle();
+		frames();
+		expect(get).toHaveBeenCalledTimes(1);
+		expect(opened).toHaveLength(1);
+		expect(opened[0]!.signal.aborted).toBe(false);
+		expect(v.status).toBe('live');
+		expect(v.lines.map((l) => l.id)).toEqual(['old-7', 'aa-1']);
+		v.stop();
+	});
+
+	it('repeated start-overs back off instead of looping', async () => {
+		vi.useFakeTimers();
+		const opened = streams();
+		const v = make();
+		v.start();
+		await settle();
+		const push = async (s: string) => {
+			opened.at(-1)!.push(s);
+			await settle();
+		};
+		await push(frame(line(3)) + resync('expired'));
+		expect(get).toHaveBeenCalledTimes(2); // the first start-over is at once
+		// The reopened stream's first answer is kept; a second resync before any line backs off.
+		await push(resync('malformed'));
+		expect(get).toHaveBeenCalledTimes(2);
+		await push(resync('malformed'));
+		expect(get).toHaveBeenCalledTimes(2);
+		expect(v.status).toBe('reconnecting');
+		await vi.advanceTimersByTimeAsync(999);
+		expect(get).toHaveBeenCalledTimes(2);
+		await vi.advanceTimersByTimeAsync(1);
+		expect(get).toHaveBeenCalledTimes(3);
+		await push(resync('lagged', 1) + resync('expired'));
+		await vi.advanceTimersByTimeAsync(1_999);
+		expect(get).toHaveBeenCalledTimes(3);
+		await vi.advanceTimersByTimeAsync(1);
+		expect(get).toHaveBeenCalledTimes(4);
+		// A line resets it: the next start-over is at once again.
+		await push(frame(line(50)) + resync('restarted'));
+		expect(get).toHaveBeenCalledTimes(5);
+		v.stop();
+	});
+
+	it('a start-over waiting out its backoff waits for resume if paused meanwhile', async () => {
+		vi.useFakeTimers();
+		const opened = streams();
+		const v = make();
+		v.start();
+		await settle();
+		opened[0]!.push(frame(line(3)) + resync('expired'));
+		await settle();
+		opened[1]!.push(resync('lagged', 1) + resync('expired'));
+		await settle();
+		frames();
+		expect(get).toHaveBeenCalledTimes(2);
+		v.setPaused(true);
+		const shown = v.lines;
+		await vi.advanceTimersByTimeAsync(BACKOFF_CAP_MS);
+		expect(get).toHaveBeenCalledTimes(2);
+		expect(v.lines).toBe(shown);
+		v.setPaused(false);
+		await settle();
+		expect(get).toHaveBeenCalledTimes(3);
 		v.stop();
 	});
 });

@@ -8,6 +8,13 @@
 // - At most MAX_LINES are kept; older ones are dropped and `trimmed` counts them.
 // - A hidden tab closes the stream after HIDDEN_CLOSE_MS and resumes from the last id on return.
 // - Reconnects back off (doubling, jittered, capped), never a tight loop.
+// - `resync`: `lagged` (the server skipped lines it couldn't send in time) keeps the view and the
+//   stream and adds to `skipped`; the stream carries on from the newest line. `restarted`,
+//   `expired` and `malformed` start over from history, except on the first stream after history
+//   was loaded: history can end with a line from an earlier run or one older than the ring, and
+//   reloading it would only bring the same answer back, so that stream is kept (it carries on
+//   from the newest line). Start-overs that repeat before a line arrives back off. While paused
+//   a start-over waits for resume, so the frozen view stays as it is.
 import { SvelteURLSearchParams } from 'svelte/reactivity';
 import { ApiError, api, errorFromResponse, handleUnauthorized, isAbort } from '$lib/api/client';
 import { SseParser } from '$lib/state/sse';
@@ -79,6 +86,9 @@ export function createLogView(deps: Partial<LogViewDeps> = {}) {
 	let suspended = false;
 	let running = false;
 	let run = 0;
+	let reloads = 0; // start-overs since a stream last delivered a line
+	let reloadPending = false; // a start-over asked for while paused
+	let historyFresh = false; // no stream has answered since history was loaded
 
 	function append(batch: LogLine[]) {
 		if (!batch.length) return;
@@ -150,6 +160,8 @@ export function createLogView(deps: Partial<LogViewDeps> = {}) {
 		hasEarlier = false;
 		loaded = false;
 		loadError = undefined;
+		reloadPending = false;
+		historyFresh = true;
 		status = 'connecting';
 		generation++;
 		try {
@@ -173,10 +185,39 @@ export function createLogView(deps: Partial<LogViewDeps> = {}) {
 		if (mine === run && !suspended) void connect(mine);
 	}
 
+	function delay(n: number) {
+		const exp = Math.min(BACKOFF_CAP_MS, retryMs * 2 ** Math.min(n, 16));
+		return Math.round(exp * (0.5 + random() / 2));
+	}
+
 	function backoff(min = 0) {
-		const exp = Math.min(BACKOFF_CAP_MS, retryMs * 2 ** Math.min(failures, 16));
-		failures++;
-		return Math.max(min, Math.round(exp * (0.5 + random() / 2)));
+		return Math.max(min, delay(failures++));
+	}
+
+	/** Starts over from history: at once the first time, through a backoff when it repeats. */
+	function reload() {
+		if (paused) {
+			reloadPending = true; // the stream carries on into `held`; resume starts over
+			return;
+		}
+		const n = reloads++;
+		if (!n) {
+			void open();
+			return;
+		}
+		const mine = run;
+		close();
+		status = 'reconnecting';
+		retryTimer = setTimeout(
+			() => {
+				retryTimer = undefined;
+				if (mine !== run || suspended) return;
+				if (paused)
+					reloadPending = true; // paused during the wait: resume starts over
+				else void open();
+			},
+			delay(n - 1)
+		);
 	}
 
 	function later(mine: number, wait: number, next: StreamStatus) {
@@ -259,6 +300,7 @@ export function createLogView(deps: Partial<LogViewDeps> = {}) {
 		);
 		arm();
 		let got = false;
+		let first = true;
 		try {
 			for (;;) {
 				const { done, value } = await reader.read();
@@ -274,7 +316,13 @@ export function createLogView(deps: Partial<LogViewDeps> = {}) {
 						retryMs = Math.max(BACKOFF_BASE_MS, item.ms);
 						continue;
 					}
-					handle(item.event, item.data, item.id);
+					// The first answer after history decides nothing more: see the header.
+					const fresh = first && historyFresh;
+					if (first) first = historyFresh = false;
+					if (item.event === 'line') reloads = 0;
+					handle(item.event, item.data, item.id, fresh);
+					// A start-over (or stop) mid-chunk: the rest of the chunk is the old stream's.
+					if (c.signal.aborted || mine !== run) return;
 				}
 			}
 		} finally {
@@ -282,7 +330,7 @@ export function createLogView(deps: Partial<LogViewDeps> = {}) {
 		}
 	}
 
-	function handle(event: string, data: string, id: string | undefined) {
+	function handle(event: string, data: string, id: string | undefined, fresh: boolean) {
 		let payload: unknown;
 		try {
 			payload = JSON.parse(data);
@@ -299,10 +347,11 @@ export function createLogView(deps: Partial<LogViewDeps> = {}) {
 			const p = payload as { kinds?: string[]; through?: string };
 			if (Array.isArray(p.kinds) && typeof p.through === 'string') applyPurge(p.kinds, p.through);
 		} else if (event === 'resync') {
-			const r = payload as { skipped?: number | null };
-			const n = typeof r.skipped === 'number' ? r.skipped : 0;
-			// Start over from the ring; what was skipped is in history.
-			void open().then(() => (skipped = n));
+			const r = payload as { reason?: unknown; skipped?: unknown };
+			if (r.reason === 'lagged') {
+				// The stream carries on from the newest line; what was skipped stays in history.
+				if (typeof r.skipped === 'number' && r.skipped > 0) skipped += r.skipped;
+			} else if (!fresh) reload(); // restarted, expired, malformed (or one this build doesn't know)
 		}
 	}
 
@@ -405,6 +454,7 @@ export function createLogView(deps: Partial<LogViewDeps> = {}) {
 		setFilters(next: Filters) {
 			filters = next;
 			failures = 0;
+			reloads = 0;
 			paused = false;
 			following = true;
 			if (running) void open();
@@ -418,6 +468,8 @@ export function createLogView(deps: Partial<LogViewDeps> = {}) {
 				heldCount = 0;
 				append(batch);
 			}
+			// A start-over asked for while paused (its backoff, if any, already waited): do it now.
+			if (!on && reloadPending) void open();
 		},
 		setFollowing(on: boolean) {
 			following = on;
@@ -455,6 +507,7 @@ export function createLogView(deps: Partial<LogViewDeps> = {}) {
 			clearTimeout(retryTimer);
 			retryTimer = undefined;
 			failures = 0;
+			reloads = 0;
 			void (loaded && !loadError ? connect(run) : open());
 		}
 	};

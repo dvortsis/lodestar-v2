@@ -97,7 +97,8 @@
 
 	// Rebuild only when the shape, the formatting or the theme changes. New samples go through
 	// setData and redraw in place; uPlot has no animation, so nothing re-animates (motion-ui) and
-	// reduced motion needs no special case.
+	// reduced motion needs no special case. The build is untracked: it reads every prop, and
+	// those reads must not make each new sample a rebuild.
 	$effect(() => {
 		void [shape, fmt];
 		untrack(() => create?.());
