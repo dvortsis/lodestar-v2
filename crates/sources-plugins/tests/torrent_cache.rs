@@ -1202,8 +1202,8 @@ async fn the_check_runs_after_the_poll_interval_not_before() {
 // ---- the parse pool ----
 
 /// A fetched file is read within the kit's parse pool: with no room for
-/// it, at all or in time, it's a failure to try again, and the room comes
-/// back either way.
+/// it, at all or in time, it's a failure to try again; a parsed file holds
+/// its room until it's dropped.
 #[tokio::test]
 async fn a_fetched_file_is_read_within_the_kits_parse_pool() {
     use lodestar_sources::parse::Parses;
@@ -1233,8 +1233,15 @@ async fn a_fetched_file_is_read_within_the_kits_parse_pool() {
     assert_eq!(lookup_with(busy.clone()).await.unwrap_err(), Miss::Failed);
     drop(whole);
 
+    // The parsed file holds its room until it's dropped.
     let room = Parses::main(16 << 20);
-    assert_eq!(lookup_with(room.clone()).await.unwrap().key(), key);
+    let found = lookup_with(room.clone()).await.unwrap();
+    assert_eq!(found.key(), key);
+    assert!(room.pool().used() > 0);
+    let copy = found.clone();
+    drop(found);
+    assert!(room.pool().used() > 0);
+    drop(copy);
     assert_eq!(room.pool().used(), 0);
 
     // A file waiting for room waits off the runtime: on one thread, the

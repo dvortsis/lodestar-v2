@@ -76,7 +76,7 @@ use lodestar_integrations::net::{self, NetPolicy};
 use lodestar_metainfo::{Info, InfoHash, Limits, ParseOptions, TorrentFile};
 use lodestar_sources::claims::{self, Claims, Confidence, Provenance};
 use lodestar_sources::http::{HostState, StreamLimits, host_key};
-use lodestar_sources::parse::Parses;
+use lodestar_sources::parse::{Parses, Reserved};
 use lodestar_sources::{
     Backoff, BoxFuture, Caps, Client, ConfigRefusal, Consent, Distribution, Endpoint, Endpoints,
     HostRate, HttpError, Kind, Manifest, Network, PluginError, Policy, Priority, Request, Risk,
@@ -552,6 +552,9 @@ pub struct Verified {
     info_raw: Vec<u8>,
     v2: bool,
     host: String,
+    /// Room held in the node's parse pool for the parsed file, given back
+    /// when the last clone is dropped.
+    held: Option<Arc<Reserved>>,
 }
 
 impl std::fmt::Debug for Verified {
@@ -897,14 +900,16 @@ impl TorrentCache {
             }
         }
         // Parsed off the runtime, within the node's parse pool, its room
-        // held while the file is parsed. No room, in time or at all, is a
+        // held for as long as the parsed file is. No room, in time or at all, is a
         // failure to try again: the body is already within `LIMITS`.
         let (parses, lookup, host) = (parses.clone(), *lookup, cache.host.clone());
         tokio::task::spawn_blocking(move || {
-            let _held = parses
+            let held = parses
                 .reserve_for(&LIMITS, body.len())
                 .map_err(|_| Miss::Failed)?;
-            verify_body(body, &lookup, &host)
+            let mut verified = verify_body(body, &lookup, &host)?;
+            verified.held = Some(Arc::new(held));
+            Ok(verified)
         })
         .await
         .unwrap_or(Err(Miss::Failed))
@@ -953,6 +958,7 @@ pub fn verify_body(body: Vec<u8>, lookup: &Lookup, host: &str) -> Result<Verifie
         info_raw,
         v2,
         host: host.to_owned(),
+        held: None,
     })
 }
 
