@@ -75,7 +75,10 @@ The method is [`README.md`](README.md). Blocking and important findings are held
   - Coordinator events about a worker carry a numeric id and static labels only.
   - A hostile worker can't forge coordinator lines.
 - **Known and not re-reported:** the log-redaction finding fixed by #1311 (LOGSCRUB-08).
-- **`/security-review`:** see the result below.
+- **`/security-review`:** it ran as the supplementary pass on a local scratch branch, which was never pushed. That branch's diff added the surface's main paths (158 files, about 68k lines) to an empty base.
+  - The skill's preamble needs `origin/HEAD`, which the shallow clone doesn't have, so the pass applied the skill's method by hand to that diff.
+  - It reported no finding at the skill's bar.
+  - It only skimmed the URL scrubber (`crates/log/src/url.rs`, 6.4k lines) and most of the logging internals. The hand read covers those.
 - **Tests re-run at the head:** see the result below.
 - **Fuzzing:** the surface has no fuzz target. The XML-RPC parser refuses DTDs, allows only the predefined entities and nests at most 16 levels.
 
