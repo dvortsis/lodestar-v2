@@ -1299,6 +1299,27 @@ async fn catalog_additions_are_refused() {
             "UPDATE pg_type SET typoutput = 'pg_catalog.anyenum_out'::regproc \
              WHERE typname = 'FilesStatus'",
         ),
+        (
+            "catalogfamily",
+            "CREATE OPERATOR FAMILY pg_catalog.lodestar_test_family USING btree",
+        ),
+        (
+            "catalogclass",
+            "CREATE OPERATOR FAMILY public.lodestar_test_own USING btree; \
+             CREATE OPERATOR CLASS pg_catalog.lodestar_test_ops FOR TYPE int8 USING btree \
+             FAMILY public.lodestar_test_own AS \
+             OPERATOR 1 <, OPERATOR 2 <=, OPERATOR 3 =, OPERATOR 4 >=, OPERATOR 5 >, \
+             FUNCTION 1 pg_catalog.btint8cmp(int8, int8)",
+        ),
+        (
+            "catalogcollation",
+            "CREATE COLLATION pg_catalog.lodestar_test_c (locale = 'C')",
+        ),
+        (
+            "catalogconversion",
+            "CREATE CONVERSION pg_catalog.lodestar_test_conv FOR 'LATIN1' TO 'UTF8' \
+             FROM pg_catalog.iso8859_1_to_utf8",
+        ),
     ] {
         let fx = with(&base, tag, sql).await;
         assert_eq!(
@@ -1428,9 +1449,9 @@ async fn the_role_check_reads_the_session_and_the_current_role() {
     fx.drop_db().await;
 }
 
-/// A batch's first statements hold every read table until it ends: another
-/// session can't change one's definition meanwhile, and a table another
-/// session holds is refused at once.
+/// A batch holds each read table in `ACCESS SHARE` mode until it ends, and
+/// a table another session holds in `ACCESS EXCLUSIVE` mode is refused at
+/// once.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_batch_holds_the_read_tables_until_it_ends() {
     let Some((base, _serial)) = base().await else {

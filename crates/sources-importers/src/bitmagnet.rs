@@ -1011,15 +1011,24 @@ const VERSION_SQL: &str =
 
 /// The newest PostgreSQL major the importer reads: the restore guide's.
 const NEWEST_MAJOR: i32 = 16;
+/// The oldest PostgreSQL major the importer reads.
+const OLDEST_MAJOR: i32 = 14;
 
-/// A server newer than [`NEWEST_MAJOR`] is refused: the restore guide runs
-/// PostgreSQL 16.
+/// A server newer than [`NEWEST_MAJOR`] or older than [`OLDEST_MAJOR`] is
+/// refused: the restore guide runs PostgreSQL 16.
 fn version_refusal(server_version_num: i32) -> Option<Refusal> {
-    (server_version_num / 10_000 > NEWEST_MAJOR).then(|| {
-        Refusal::UnsupportedSchema(vec![
+    let major = server_version_num / 10_000;
+    if major > NEWEST_MAJOR {
+        Some(Refusal::UnsupportedSchema(vec![
             "PostgreSQL 17 or later (the restore guide runs PostgreSQL 16)",
-        ])
-    })
+        ]))
+    } else if major < OLDEST_MAJOR {
+        Some(Refusal::UnsupportedSchema(vec![
+            "PostgreSQL 13 or earlier (the restore guide runs PostgreSQL 16)",
+        ]))
+    } else {
+        None
+    }
 }
 
 /// Whether the session's role, or the role it acts as, holds membership in
@@ -1038,8 +1047,9 @@ SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_auth_members m \
 
 /// The keyset's ends, hashed so a long key is never transferred.
 const ENDS_SQL: &str = "\
-SELECT pg_catalog.sha256((SELECT info_hash FROM public.torrents ORDER BY info_hash LIMIT 1)), \
-       pg_catalog.sha256((SELECT info_hash FROM public.torrents ORDER BY info_hash DESC LIMIT 1))";
+SELECT pg_catalog.sha256((SELECT info_hash FROM ONLY public.torrents ORDER BY info_hash LIMIT 1)), \
+       pg_catalog.sha256((SELECT info_hash FROM ONLY public.torrents \
+                              ORDER BY info_hash DESC LIMIT 1))";
 
 fn torrents_sql(c: &Caps, first: bool) -> String {
     let status = if c.files_status {
@@ -1061,7 +1071,7 @@ fn torrents_sql(c: &Caps, first: bool) -> String {
     let (pieces, join) = match c.pieces {
         Pieces::Table => (
             "p.piece_length, octet_length(p.pieces)",
-            " LEFT JOIN public.torrent_pieces p ON p.info_hash = t.info_hash",
+            " LEFT JOIN ONLY public.torrent_pieces p ON p.info_hash = t.info_hash",
         ),
         Pieces::Columns => ("t.piece_length, octet_length(t.pieces)", ""),
         Pieces::None => ("NULL::int8, NULL::int4", ""),
@@ -1072,7 +1082,7 @@ fn torrents_sql(c: &Caps, first: bool) -> String {
                 octet_length(t.name), t.size, t.private, {status}, {count}, {pieces}, \
                 CASE WHEN isfinite(t.created_at) \
                      THEN floor(extract(epoch FROM t.created_at))::int8 END \
-         FROM public.torrents t{join} \
+         FROM ONLY public.torrents t{join} \
          WHERE t.info_hash {op} $1 ORDER BY t.info_hash LIMIT $2",
         name = LIMITS.max_name_bytes,
         op = if first { ">=" } else { ">" },
@@ -1084,7 +1094,7 @@ fn files_sql(first: bool) -> String {
         "SELECT CASE WHEN octet_length(f.info_hash) <= {MAX_KEY} THEN f.info_hash END, f.\"index\", \
                 CASE WHEN octet_length(f.path) <= {path} THEN convert_to(f.path, 'SQL_ASCII') END, \
                 octet_length(f.path), f.size \
-         FROM public.torrent_files f \
+         FROM ONLY public.torrent_files f \
          WHERE f.info_hash {op} $1 AND f.info_hash <= $2 ORDER BY f.info_hash, f.\"index\"",
         path = LIMITS.max_path_bytes,
         op = if first { ">=" } else { ">" },
@@ -1318,12 +1328,10 @@ fn cast_refusal() -> Refusal {
     Refusal::UnsupportedSchema(vec!["a cast on torrents.files_status (refused)"])
 }
 
-/// Holds each read table that exists in `ACCESS SHARE` mode for the rest of
-/// the transaction, as its first statements: before its snapshot is taken,
-/// so no change to a read table's definition commits between the checks
-/// and the reads. A table another session holds in a conflicting mode is
-/// refused at once as [`Refusal::NotQuiescent`]; a missing one is left to
-/// the schema check.
+/// Holds each read table that exists in `ACCESS SHARE` mode from before the
+/// transaction's snapshot to its end. A table another session holds in
+/// `ACCESS EXCLUSIVE` mode is refused at once as [`Refusal::NotQuiescent`];
+/// a missing one is left to the schema check.
 async fn lock(tx: &tokio_postgres::Transaction<'_>) -> Result<(), Refusal> {
     for t in TABLES {
         tx.batch_execute("SAVEPOINT lodestar_lock")

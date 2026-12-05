@@ -403,11 +403,17 @@ impl Clients {
                 let found = match exported.clone() {
                     None => to_found(t, None, parses),
                     Some(bytes) => {
-                        let (t, parses) = (t.clone(), parses.clone());
-                        tokio::task::spawn_blocking(move || to_found(&t, Some(&bytes), &parses))
-                            .await
-                            .ok()
-                            .flatten()
+                        let (listed, pool) = (t.clone(), parses.clone());
+                        // A parse that failed outright leaves the list's
+                        // own claims.
+                        match tokio::task::spawn_blocking(move || {
+                            to_found(&listed, Some(&bytes), &pool)
+                        })
+                        .await
+                        {
+                            Ok(found) => found,
+                            Err(_) => to_found(t, None, parses),
+                        }
                     }
                 };
                 let Some(found) = found else {

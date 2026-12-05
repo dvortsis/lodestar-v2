@@ -581,10 +581,6 @@ impl Verified {
         &self.torrent
     }
 
-    pub fn into_torrent(self) -> TorrentFile {
-        self.torrent
-    }
-
     /// The info dict's raw bytes, exactly as hashed: what the pipeline's
     /// judge parses and stores.
     pub fn info_raw(&self) -> &[u8] {
@@ -900,8 +896,9 @@ impl TorrentCache {
             }
         }
         // Parsed off the runtime, within the node's parse pool, its room
-        // held for as long as the parsed file is. No room, in time or at all, is a
-        // failure to try again: the body is already within `LIMITS`.
+        // held for as long as the parsed file is. No room, in time or at
+        // all, is a failure to try again: the body is already within
+        // `LIMITS`.
         let (parses, lookup, host) = (parses.clone(), *lookup, cache.host.clone());
         tokio::task::spawn_blocking(move || {
             let held = parses
