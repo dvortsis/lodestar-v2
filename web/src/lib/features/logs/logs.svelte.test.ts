@@ -470,6 +470,45 @@ describe('resync', () => {
 		v.stop();
 	});
 
+	it('drops the rest of a chunk after a start-over', async () => {
+		const opened = streams();
+		const v = make();
+		v.start();
+		await settle();
+		opened[0]!.push(frame(line(3)));
+		await settle();
+		frames();
+		get.mockResolvedValue({ lines: [line(9)], more: false, next_cursor: null, unreadable: 0 });
+		// One chunk: a line, the resync, then a line of the old stream that must not follow the reload.
+		opened[0]!.push(frame(line(4)) + resync('restarted') + frame(line(5)));
+		await settle();
+		frames();
+		expect(get).toHaveBeenCalledTimes(2);
+		expect(v.lines.map((l) => l.id)).toEqual(['aa-9']);
+		expect(opened[1]!.headers['Last-Event-ID']).toBe('aa-9');
+		v.stop();
+	});
+
+	it('going online during a start-over backoff waits for it', async () => {
+		vi.useFakeTimers();
+		const opened = streams();
+		const v = make();
+		v.start();
+		await settle();
+		opened[0]!.push(frame(line(3)) + resync('expired'));
+		await settle();
+		opened[1]!.push(resync('lagged', 1) + resync('expired'));
+		await settle();
+		expect(opened).toHaveLength(2);
+		window.dispatchEvent(new Event('online'));
+		await settle();
+		expect(opened).toHaveLength(2);
+		await vi.advanceTimersByTimeAsync(BACKOFF_CAP_MS);
+		expect(get).toHaveBeenCalledTimes(3);
+		expect(opened).toHaveLength(3);
+		v.stop();
+	});
+
 	it('a start-over waiting out its backoff waits for resume if paused meanwhile', async () => {
 		vi.useFakeTimers();
 		const opened = streams();

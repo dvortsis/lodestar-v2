@@ -376,7 +376,7 @@ export function createLogView(deps: Partial<LogViewDeps> = {}) {
 	function onNet() {
 		if (!running) return;
 		if (!navigator.onLine) status = 'offline';
-		else if (!ctl && !suspended) {
+		else if (!ctl && !suspended && !retryTimer) {
 			failures = 0;
 			void connect(run);
 		}
