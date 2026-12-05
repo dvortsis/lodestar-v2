@@ -3163,6 +3163,11 @@ mod wide {
                     || text.chars().any(|c| matches!(c, '\u{300c}'..='\u{300f}' | '\u{ff62}' | '\u{ff63}'))))
             || (needs_strictest(text)
                 && (b.contains(&b']')
+                    // A look-alike separator on a line the third level reads.
+                    || (!text.is_ascii()
+                        && text
+                            .chars()
+                            .any(|c| matches!(super::look_alike(c, true), Some(':' | '='))))
                     || (0..b.len()).any(|k| {
                         matches!(b[k], b'&' | b'\\' | b'%') && invisible_escape_len(b, k).is_some()
                     })
@@ -3221,8 +3226,12 @@ mod wide {
                 0 => k += escape_at(b, k).0.max(1),
                 n => {
                     // An OSC: its `]` right after the ESC, raw or escaped
-                    // (as deep as JSON in JSON in JSON in JSON).
-                    if b[k..k + n].iter().take(24).any(|&c| c == b']') {
+                    // however long the escape.
+                    let intro = match escape_at(b, k) {
+                        (m, 0x1b) if m > 0 => m,
+                        _ => 1,
+                    };
+                    if b.get(k + intro) == Some(&b']') {
                         out[k..k + n].fill(b' ');
                         taken.push_str(&text[k..k + n]);
                         taken.push(' ');
@@ -6368,24 +6377,39 @@ pass:"S3CRET"#,
     /// The body of an OSC that sets a link: a generic URL.
     const URL_OSC: &str = "8;;https?://[a-z]{1,8}(\\.[a-z]{2,5})?/[a-z]{0,6}";
 
-    /// An OSC with the given body, escaped: percent-encoded, or with its
-    /// ESC's backslashes repeated (JSON escapes nested one to four deep) and
-    /// its terminator's `\` as deep: twice as many, or two to that many.
+    /// An OSC with the given body, escaped: with its ESC's backslashes
+    /// repeated (JSON escapes nested one to four deep) and its terminator's
+    /// `\` as deep (twice as many, or two to that many); or with its ESC as a
+    /// reference, zero-padded or nested, or a percent escape, nested.
     fn escaped_osc(body: &'static str) -> proptest::strategy::BoxedStrategy<String> {
-        let depth = proptest::sample::select(vec![1usize, 2, 3, 4, 8]);
-        (proptest::option::of(depth), proptest::bool::ANY, body)
-            .prop_map(|(depth, power, body)| match depth {
-                Some(depth) => {
-                    let e = "\\".repeat(depth);
-                    let st = match power && depth <= 4 {
-                        true => 1 << depth,
-                        false => 2 * depth,
-                    };
-                    format!("{e}u001b]{body}{e}u001b{}", "\\".repeat(st))
-                }
-                None => format!("%1B]{body}%1B%5C"),
-            })
-            .boxed()
+        let json = (
+            proptest::sample::select(vec![1usize, 2, 3, 4, 8]),
+            proptest::bool::ANY,
+            body,
+        )
+            .prop_map(|(depth, power, body)| {
+                let e = "\\".repeat(depth);
+                let st = match power && depth <= 4 {
+                    true => 1 << depth,
+                    false => 2 * depth,
+                };
+                format!("{e}u001b]{body}{e}u001b{}", "\\".repeat(st))
+            });
+        let reference = (
+            proptest::sample::select(vec!["27", "x1b", "X1B"]),
+            0usize..28,
+            0usize..8,
+            body,
+        )
+            .prop_map(|(code, zeros, nest, body)| {
+                // Zeros after the `x`, if it has one.
+                let (x, digits) = code.split_at(usize::from(code.starts_with(['x', 'X'])));
+                let (nest, zeros) = ("amp;".repeat(nest), "0".repeat(zeros));
+                format!("&{nest}#{x}{zeros}{digits};]{body}%1B%5C")
+            });
+        let percent = (0usize..14, body)
+            .prop_map(|(nest, body)| format!("%{}1B]{body}\\x07", "25".repeat(nest)));
+        proptest::prop_oneof![json, reference, percent].boxed()
     }
 
     proptest::proptest! {
@@ -6619,7 +6643,7 @@ pass:"S3CRET"#,
                 "\"", "'", "\\\"", "\\'", "\\\\\\\"", "\u{201c}", "`", "&quot;", "\\u0022", "&#34;",
             "\u{300c}", "\u{300e}"]),
             control in proptest::prop_oneof![
-                proptest::sample::select(vec!["", "\u{1b}[0m", "\\x1b[1m", "&#27;[0m", "\\E[0m", "\\U0000001b[0m", "\\0033[0m", "\u{9b}0m", "\\x1b]0;t\\x07", "\\x1b]0;t\\x1b\\\\", "\u{1b}]0;t\u{1b}\\", "&#27;]0;t&#27;&#92;", "\\x1b]0;t\\a", "\u{200b}", "\u{ad}", "\u{61c}", "\u{3164}", "\u{e0041}", "&shy;", "&#8203;", "%E2%80%8B", "\\u200b"]).prop_map(String::from),
+                proptest::sample::select(vec!["", "\u{1b}[0m", "\\x1b[1m", "&#27;[0m", "\\E[0m", "\\U0000001b[0m", "\\0033[0m", "\u{9b}0m", "\\x1b]0;t\\x07", "\\x1b]0;t\\x1b\\\\", "\u{1b}]0;t\u{1b}\\", "&#27;]0;t&#27;&#92;", "\\x1b]0;t\\a", "\u{1b}", "&#27;", "\\u001b", "\u{200b}", "\u{ad}", "\u{61c}", "\u{3164}", "\u{e0041}", "&shy;", "&#8203;", "%E2%80%8B", "\\u200b"]).prop_map(String::from),
                 escaped_osc("(0;[a-z]{1,4}|8;;)"),
             ],
             at in 0usize..16,
@@ -6627,7 +6651,14 @@ pass:"S3CRET"#,
             sep in proptest::sample::select(vec![":", "=", " : ", "&#61;", "&equals;", "&colon;", "&#x3a;", "&#x3a ", "=>", " => ", "\u{ff1d}", "\u{ff1a}", "\u{fe66}", "\u{a789}"]),
             bare in proptest::bool::ANY,
         ) {
-            let at = at.min(name.len());
+            // A lone ESC starts a two-byte sequence with the ASCII character
+            // after it, so it stands at the name's end, before a separator
+            // that isn't ASCII.
+            let lone = matches!(control.as_str(), "\u{1b}" | "&#27;" | "\\u001b");
+            let (at, quote, pad, sep) = match lone {
+                true => (name.len(), "", "", ["\u{ff1d}", "\u{ff1a}", "\u{fe66}", "\u{a789}"][at % 4]),
+                false => (at.min(name.len()), quote, pad, sep),
+            };
             let (a, b) = name.split_at(at);
             // Bare, with nothing else on the line to read further.
             let (x, ok) = if bare { ("", "") } else { ("x ", " ok") };
