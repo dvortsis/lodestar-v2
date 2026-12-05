@@ -19,6 +19,16 @@
 //! - **A path**, absolute (`/…`, `~/…`, `C:\…`, `C:/…`, `\\…`) or relative
 //!   (a word with a slash between two names), hides the rest of the
 //!   line: a path's names may hold spaces.
+//! - **A release-shaped word** (three or more parts joined by `.` or `_`,
+//!   two with letters, one with a digit) hides the rest of the line;
+//!   versions, dotted numbers and dotted names without a digit stay.
+//! - **A hash-shaped word** (40 or 64 hex digits, or 32 base-32
+//!   characters) is hidden.
+//! - **A title marker** anywhere in the line (an episode number such as
+//!   `S01E02` or `1x02`, a resolution such as `1080p`, a year in
+//!   brackets, or a word ending in a media, archive, subtitle or e-book
+//!   extension) hides the whole line: the title it belongs to comes
+//!   before it.
 //!
 //! The ring keeps this form of every line, and the plain one only while
 //! the live log shows every one of these kinds ([`live_shows_all`]).
@@ -48,11 +58,14 @@ pub const NAMING: &[&str] = &[
     "download",
     "downloaded",
     "downloading",
+    "fetched",
+    "fetching",
     "file",
     "filename",
     "files",
     "finished",
     "folder",
+    "found",
     "grab",
     "grabbed",
     "grabbing",
@@ -73,19 +86,31 @@ pub const NAMING: &[&str] = &[
     "removing",
     "rename",
     "renamed",
+    "results",
     "resume",
     "resumed",
     "save",
     "saved",
     "saving",
     "search",
+    "searched",
     "searching",
     "seeding",
+    "sent",
     "term",
     "terms",
     "title",
     "torrent",
     "torrents",
+];
+
+/// File extensions that end a title: media, archives, subtitles and
+/// e-books. Compared without case.
+const TITLE_EXTENSIONS: &[&str] = &[
+    "7z", "aac", "ass", "avi", "azw3", "cbr", "cbz", "epub", "flac", "flv", "gz", "img", "iso",
+    "m2ts", "m4a", "m4b", "m4v", "mka", "mkv", "mobi", "mov", "mp3", "mp4", "mpeg", "mpg", "nfo",
+    "ogg", "ogm", "opus", "par2", "pdf", "r00", "rar", "sfv", "srt", "ssa", "sub", "tar",
+    "torrent", "ts", "vob", "wav", "webm", "wmv", "xz", "zip",
 ];
 
 /// Bracketed words that stay: log levels and the marks earlier stages
@@ -134,6 +159,9 @@ pub fn live_shows_all() -> bool {
 
 /// `line` with every name, path, URL and query its shape shows hidden.
 pub fn hide(line: &str) -> String {
+    if has_title_marker(line) {
+        return HIDDEN.to_owned();
+    }
     let mut out = String::with_capacity(line.len());
     let mut i = 0;
     while i < line.len() {
@@ -179,15 +207,126 @@ pub fn hide(line: &str) -> String {
                 hide_rest(&rest[len..], &mut out);
                 break;
             }
-            if is_path(rest) {
+            if is_path(rest) || release_shaped(word(rest)) {
                 out.push_str(HIDDEN);
                 break;
+            }
+            let w = word(rest);
+            if hash_shaped(w) {
+                out.push_str(HIDDEN);
+                i += w.len();
+                continue;
             }
         }
         out.push(c);
         i += c.len_utf8();
     }
     out
+}
+
+/// The word at the start of `s`, up to a space, a quote or list
+/// punctuation.
+fn word(s: &str) -> &str {
+    let len = token_len(s, |c| {
+        ends_token(c) || matches!(c, ',' | ';' | '(' | ')' | '[' | ']' | '{' | '}')
+    });
+    &s[..len]
+}
+
+/// Whether `w` looks like a release name: three or more parts joined by
+/// `.` or `_`, at least two with letters and one with a digit. A version
+/// (`v4.0.11`), a dotted number and a dotted name without a digit
+/// (`System.Net.Http`, a host name) don't.
+fn release_shaped(w: &str) -> bool {
+    let w = w.trim_end_matches(['.', ':']);
+    // A release name is letters, digits and `.-_+`: a setting (`a_b=1`) or
+    // a field (`a.b:`) isn't one.
+    if !w
+        .chars()
+        .all(|c| c.is_alphanumeric() || matches!(c, '.' | '-' | '_' | '+'))
+    {
+        return false;
+    }
+    let parts: Vec<&str> = w.split(['.', '_']).filter(|p| !p.is_empty()).collect();
+    let letters = parts
+        .iter()
+        .filter(|p| p.chars().any(char::is_alphabetic))
+        .count();
+    parts.len() >= 3 && letters >= 2 && w.chars().any(|c| c.is_ascii_digit())
+}
+
+/// Whether `w` looks like an info hash: 40 or 64 hex digits, or 32
+/// base-32 characters.
+fn hash_shaped(w: &str) -> bool {
+    let hex = matches!(w.len(), 40 | 64) && w.bytes().all(|b| b.is_ascii_hexdigit());
+    let base32 = w.len() == 32
+        && w.bytes()
+            .all(|b| b.is_ascii_uppercase() || (b'2'..=b'7').contains(&b))
+        && w.bytes().any(|b| b.is_ascii_digit());
+    hex || base32
+}
+
+/// Whether `line` holds a title marker: an episode number, a resolution,
+/// a year in brackets, or a word ending in a title extension.
+fn has_title_marker(line: &str) -> bool {
+    let words = line.split(|c: char| !(c.is_alphanumeric() || c == '.'));
+    for w in words {
+        let w = w.trim_matches('.');
+        if episode(w) || resolution(w) {
+            return true;
+        }
+        if let Some((stem, ext)) = w.rsplit_once('.') {
+            let titled =
+                !stem.is_empty() && TITLE_EXTENSIONS.iter().any(|e| e.eq_ignore_ascii_case(ext));
+            if titled {
+                return true;
+            }
+        }
+        if w.split('.').any(|p| episode(p) || resolution(p)) {
+            return true;
+        }
+    }
+    bracketed_year(line)
+}
+
+/// `S01E02`, `s1e2`, `S01E02E03` or `1x02`.
+fn episode(w: &str) -> bool {
+    let b = w.as_bytes();
+    let digits = |s: &[u8]| s.iter().take_while(|c| c.is_ascii_digit()).count();
+    let season_episode = || {
+        let rest = b.strip_prefix(b"S").or_else(|| b.strip_prefix(b"s"))?;
+        let n = digits(rest);
+        let more = rest[n..]
+            .strip_prefix(b"E")
+            .or_else(|| rest[n..].strip_prefix(b"e"))?;
+        Some((1..=2).contains(&n) && (1..=3).contains(&digits(more)))
+    };
+    let cross = || {
+        let n = digits(b);
+        let more = b[n..]
+            .strip_prefix(b"x")
+            .or_else(|| b[n..].strip_prefix(b"X"))?;
+        Some((1..=2).contains(&n) && more.len() == 2 && digits(more) == 2)
+    };
+    season_episode() == Some(true) || cross() == Some(true)
+}
+
+/// `480p`, `720p`, `1080p`, `1080i`, `2160p`: a video resolution.
+fn resolution(w: &str) -> bool {
+    let lower = w.to_ascii_lowercase();
+    ["480p", "576p", "720p", "1080p", "1080i", "2160p"].contains(&lower.as_str())
+}
+
+/// A year from 1900 to 2099 in round or square brackets.
+fn bracketed_year(line: &str) -> bool {
+    let b = line.as_bytes();
+    b.windows(6).any(|w| {
+        matches!(w[0], b'(' | b'[')
+            && matches!(w[5], b')' | b']')
+            && matches!(&w[1..3], b"19" | b"20")
+            && w[3].is_ascii_digit()
+            && w[4].is_ascii_digit()
+    })
 }
 
 /// Pushes what's left of a line after a naming word: its spaces and colons, then
@@ -441,6 +580,55 @@ mod tests {
     }
 
     #[test]
+    fn release_shaped_words_hide_the_rest_but_versions_and_namespaces_stay() {
+        assert_eq!(hide("ok. A.B.C1.D-E x y"), "ok. [hidden]");
+        assert_eq!(hide("x A_B_C2 y"), "x [hidden]");
+        assert_eq!(
+            hide("v4.0.11.2680 at System.Net.Http.HttpClient, idx.example.org ok"),
+            "v4.0.11.2680 at System.Net.Http.HttpClient, idx.example.org ok"
+        );
+        assert_eq!(
+            hide("took 1.25.3 s, max_peer_count=4"),
+            "took 1.25.3 s, max_peer_count=4"
+        );
+    }
+
+    #[test]
+    fn hash_shaped_words_are_hidden() {
+        let hex40 = "0123456789abcdef0123456789abcdef01234567";
+        let hex64 = format!("{hex40}0123456789abcdef01234567");
+        let b32 = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+        assert_eq!(hide(&format!("x {hex40} y")), "x [hidden] y");
+        assert_eq!(hide(&format!("x {hex64}, y")), "x [hidden], y");
+        assert_eq!(hide(&format!("x {b32} y")), "x [hidden] y");
+        // Shorter or longer runs aren't hashes.
+        assert_eq!(hide("x 0123456789abcdef y"), "x 0123456789abcdef y");
+    }
+
+    #[test]
+    fn a_title_marker_hides_the_whole_line() {
+        for line in [
+            "x y S01E02 z",
+            "x y s1e2",
+            "x y 1x02 z",
+            "x y 1080p z",
+            "x y (2020) z",
+            "x y z.mkv",
+            "x y z.part1.RAR ok",
+        ] {
+            assert_eq!(hide(line), HIDDEN, "{line}");
+        }
+        // Not markers: sizes, ratios, plain years, other extensions.
+        for line in [
+            "1920x1080 at 2020 in conf.xml",
+            "took 4x100 ms",
+            "user 1080 ok",
+        ] {
+            assert_eq!(hide(line), line);
+        }
+    }
+
+    #[test]
     fn keys_words_and_arithmetic_stay() {
         assert_eq!(
             hide(r#"{"state": "x", "n": 1}"#),
@@ -482,7 +670,63 @@ mod tests {
         })
     }
 
+    /// A title as release groups and libraries write them: words, a year
+    /// or an episode number, tags, and sometimes an extension, joined by
+    /// dots, spaces or underscores.
+    fn title() -> impl Strategy<Value = String> {
+        (
+            prop::collection::vec("[A-Z][a-z]{1,8}", 1..5),
+            prop::sample::select(vec![
+                "S01E02", "s03e14", "S1E2", "2x07", "1080p", "720p", "2160p", "(2019)", "[2021]",
+            ]),
+            prop::collection::vec(
+                prop::sample::select(vec!["WEB-DL", "BluRay", "x264", "HEVC", "REPACK", "GRP"]),
+                0..3,
+            ),
+            prop::option::of(prop::sample::select(vec![
+                "mkv", "mp4", "avi", "rar", "srt", "epub",
+            ])),
+            prop::sample::select(vec![".", " ", "_", " - "]),
+        )
+            .prop_map(|(words, marker, tags, ext, sep)| {
+                let mut parts: Vec<String> = words;
+                parts[0] = format!("Qz{}", parts[0]);
+                parts.push(marker.to_owned());
+                parts.extend(tags.iter().map(|t| (*t).to_owned()));
+                let mut t = parts.join(sep);
+                if let Some(e) = ext {
+                    t = format!("{t}.{e}");
+                }
+                t
+            })
+    }
+
+    /// Line templates in the style of the companions' own logs.
+    const TEMPLATES: [&str; 10] = [
+        "[Info] DownloadService: Report sent to {c} from indexer {i}. {t}",
+        "[Info] ReleaseSearchService: Searching indexer(s): [{i}] for {t}",
+        "[Info] {i} returned no results for {t}",
+        "[Debug] user searched for {t}",
+        "{t} was sent to {c}",
+        "{t}",
+        "(N) 2026-01-02T03:04:05 - Added new torrent. Torrent: {t}",
+        "(I) 2026-01-02T03:04:05 - Finished download: {t}",
+        "[Warn] {c}: Failed to set options for {t}",
+        "{i}: fetched 3 items, newest {t}",
+    ];
+
     proptest! {
+        #[test]
+        fn a_title_in_a_companion_line_never_shows(
+            t in title(),
+            template in prop::sample::select(TEMPLATES.to_vec()),
+            client in "[A-Z][a-z]{2,10}",
+            indexer in "[A-Z][a-z]{2,10}",
+        ) {
+            let line = template.replace("{c}", &client).replace("{i}", &indexer).replace("{t}", &t);
+            prop_assert!(!hide(&line).contains("Qz"), "{line}");
+        }
+
         #[test]
         fn hide_never_panics(text in "\\PC{0,120}") {
             let _ = hide(&text);

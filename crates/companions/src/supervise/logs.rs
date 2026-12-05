@@ -160,6 +160,21 @@ impl Redactor {
     }
 }
 
+/// Past the quotes, spaces, tabs and zero-width joiners at `j`: what may
+/// stand between a key, its `=` or `:`, and its value.
+fn skip_gap(b: &[u8], mut j: usize) -> usize {
+    const JOINERS: [&[u8]; 2] = ["\u{200C}".as_bytes(), "\u{200D}".as_bytes()];
+    loop {
+        if j < b.len() && matches!(b[j], b'"' | b'\'' | b' ' | b'\t') {
+            j += 1;
+        } else if let Some(n) = JOINERS.iter().find(|z| b[j..].starts_with(z)) {
+            j += n.len();
+        } else {
+            return j;
+        }
+    }
+}
+
 /// Whether `b` ends a value after a key.
 fn ends_value(b: u8) -> bool {
     b.is_ascii_whitespace() || matches!(b, b'&' | b'"' | b'\'' | b',' | b';' | b'}' | b'<' | b')')
@@ -198,17 +213,12 @@ fn key_spans(line: &str) -> Vec<(usize, usize)> {
         if !whole_line && !key {
             continue;
         }
-        let mut j = i;
-        while j < b.len() && matches!(b[j], b'"' | b'\'' | b' ' | b'\t') {
-            j += 1;
-        }
+        let mut j = skip_gap(b, i);
         if j >= b.len() || !matches!(b[j], b'=' | b':') {
             continue;
         }
         j += 1;
-        while j < b.len() && matches!(b[j], b'"' | b'\'' | b' ' | b'\t') {
-            j += 1;
-        }
+        j = skip_gap(b, j);
         let end = if whole_line {
             b.len()
         } else {
@@ -408,9 +418,11 @@ impl Lines {
         let line = self.redactor.redact_to(text, keep);
         let full = lodestar_log::url::scrub_text(&line);
         let hidden = kinds::hide(&full);
-        let full = shows.then(|| finish(full, cut));
+        // Redaction has read the line as cleaned; only then are runs of
+        // spaces folded.
+        let full = shows.then(|| fold_spaces(&finish(full, cut)));
         self.ring.push(Line {
-            hidden: finish(hidden, cut),
+            hidden: fold_spaces(&finish(hidden, cut)),
             full,
         });
     }
@@ -458,6 +470,20 @@ fn finish(mut line: String, cut: bool) -> String {
     line
 }
 
+/// `line` with each run of spaces folded to one.
+fn fold_spaces(line: &str) -> String {
+    let mut out = String::with_capacity(line.len());
+    let mut space = false;
+    for c in line.chars() {
+        if c == ' ' && space {
+            continue;
+        }
+        space = c == ' ';
+        out.push(c);
+    }
+    out
+}
+
 /// Where a long word's kept part may end, at a cut inside it.
 fn ends_part(c: char) -> bool {
     c.is_whitespace()
@@ -484,7 +510,8 @@ fn ends_part(c: char) -> bool {
 /// categories, tab aside) never reach the ring or whoever shows it. Each
 /// becomes spaces rather than vanishing, so it still separates words (a
 /// short secret is matched as a whole word), one for each of its bytes, so
-/// the line keeps its length and the cut its look-ahead.
+/// the line keeps its length and the cut its look-ahead. [`Lines`] folds
+/// each run of spaces to one once the line is redacted ([`fold_spaces`]).
 pub fn clean(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for c in text.chars() {
@@ -497,7 +524,8 @@ pub fn clean(text: &str) -> String {
     out
 }
 
-/// The Unicode Cf, Zl and Zp characters, as of Unicode 16.
+/// The Unicode Cf, Zl and Zp characters, as of Unicode 16, but the
+/// zero-width joiner and non-joiner, which some scripts need.
 fn unprintable(c: char) -> bool {
     matches!(
         c,
@@ -509,7 +537,8 @@ fn unprintable(c: char) -> bool {
             | '\u{0890}'..='\u{0891}'
             | '\u{08E2}'
             | '\u{180E}'
-            | '\u{200B}'..='\u{200F}'
+            | '\u{200B}'
+            | '\u{200E}'..='\u{200F}'
             | '\u{2028}'..='\u{202E}'
             | '\u{2060}'..='\u{2064}'
             | '\u{2066}'..='\u{206F}'
@@ -694,7 +723,14 @@ mod tests {
     fn control_characters_are_stripped() {
         let (ring, mut lines) = lines_with(&[]);
         lines.feed("a\u{1b}[31mred\u{7}\tb\u{9b}c\u{7f}\rd\n".as_bytes());
-        assert_eq!(ring.lines(), ["a [31mred \tb  c  d"]);
+        assert_eq!(ring.lines(), ["a [31mred \tb c d"]);
+    }
+
+    #[test]
+    fn a_stripped_character_leaves_one_space_and_the_joiners_stay() {
+        let (ring, mut lines) = lines_with(&[]);
+        lines.feed("a\u{202e}b\u{2028}\u{2029}c\u{200d}d\u{200c}e\n".as_bytes());
+        assert_eq!(ring.lines(), ["a b c\u{200d}d\u{200c}e"]);
     }
 
     #[test]
@@ -855,9 +891,11 @@ mod tests {
     /// One character from the Unicode Cc, Cf, Zl and Zp categories, tab
     /// aside.
     fn unprintable_char() -> impl Strategy<Value = char> {
-        "[\\p{Cc}\\p{Cf}\\p{Zl}\\p{Zp}]"
-            .prop_map(|s| s.chars().next().unwrap_or('\u{0}'))
-            .prop_filter("tab stays", |c| *c != '\t')
+        "[\\p{Cc}\\p{Cf}\\p{Zl}\\p{Zp}]".prop_map(|s| match s.chars().next() {
+            // Tab and the joiners stay; NUL stands in for them.
+            Some('\t' | '\u{200C}' | '\u{200D}') | None => '\u{0}',
+            Some(c) => c,
+        })
     }
 
     proptest! {
@@ -869,8 +907,35 @@ mod tests {
             after in around(),
             split in 0usize..200,
             shows in any::<bool>(),
+            odd in prop::option::of((
+                // Not a newline, which would end the line there.
+                prop_oneof![unprintable_char(), Just('\u{200C}'), Just('\u{200D}')]
+                    .prop_map(|c| if c == '\n' { '\u{0}' } else { c }),
+                0usize..120,
+            )),
         ) {
             let line = format!("{before} {} {after}\n", credential_in_context(pick, &s));
+            // A character that isn't printable text, or a joiner, beside a
+            // separator (`=` or `:`, not inside a URL), as some programs
+            // print around field names.
+            let line = match odd {
+                Some((c, pick)) => {
+                    let at: Vec<usize> = line
+                        .char_indices()
+                        .filter(|(i, ch)| {
+                            let word = line[..*i].rsplit(char::is_whitespace).next();
+                            let in_url = word.is_some_and(|w| w.contains("://"));
+                            matches!(ch, '=' | ':') && !in_url && !line[*i..].starts_with("://")
+                        })
+                        .flat_map(|(i, ch)| [i, i + ch.len_utf8()])
+                        .collect();
+                    match at.get(pick % at.len().max(1)) {
+                        Some(&i) => format!("{}{c}{}", &line[..i], &line[i..]),
+                        None => line,
+                    }
+                }
+                None => line,
+            };
             let (_, ring) = switched(shows);
             let mut lines = Lines::new(ring.clone(), Arc::new(Redactor::default()));
             let at = split.min(line.len());
