@@ -66,6 +66,7 @@ impl World {
             route: Route { kind, state: rx },
             proxy: (kind == RouteKind::Socks5).then(proxy),
             interface: None,
+            downloads: None,
         });
         World {
             data: tempfile::tempdir().unwrap(),
@@ -181,6 +182,28 @@ async fn a_held_companion_fails_its_health_check_at_once() {
     assert!(closed.is_ok(), "the route is still read after the stop");
 }
 
+/// X-crfix-companions CMP-02: the downloads folder chosen at the install
+/// reaches each start ([`Prelaunch::downloads`]) and is checked there: one
+/// inside the companion's own folder, which a removal deletes, is refused;
+/// one outside is granted.
+#[tokio::test]
+async fn each_start_checks_the_downloads_folder_it_names() {
+    let w = World::new(Some(RouteKind::Socks5));
+    let s = w.supervised().await;
+    let own = w.data.path().join("companions").join("prowlarr");
+    let inside = own.join("downloads");
+    std::fs::create_dir_all(&inside).unwrap();
+    w.routes.0.lock().unwrap().as_mut().unwrap().downloads = Some(inside);
+    let l = w.launch("prowlarr", 9696);
+    assert_eq!(s.start(l).await, Err("downloads_inside_companion"));
+    let outside = tempfile::tempdir().unwrap();
+    w.routes.0.lock().unwrap().as_mut().unwrap().downloads = Some(outside.path().to_path_buf());
+    let l = w.launch("prowlarr", 9696);
+    let id = l.id.clone();
+    s.start(l).await.unwrap();
+    s.stop(&id).await;
+}
+
 /// Serve's shutdown stops what runs, and nothing starts after it.
 #[tokio::test]
 async fn nothing_starts_after_shutdown() {
@@ -226,6 +249,7 @@ fn the_launch_environment_carries_the_route() {
         },
         proxy,
         interface: None,
+        downloads: None,
     };
     let env = |p: &Prelaunch| {
         launch_env(p).map(|e| {
