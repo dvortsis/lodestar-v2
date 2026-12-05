@@ -77,6 +77,12 @@ COPY --from=web /src/web/build ./web/build
 # builds leave them empty (`dev`, which never updates itself).
 ARG LODESTAR_VERSION=
 ARG LODESTAR_CHANNEL=
+# The build date the binary reports (System page, the updater): the built
+# commit's time in Unix seconds. build.rs falls back to `git log`, but the
+# build context has no .git, so release.yml passes it. Empty means unknown.
+# The same commit gives the same value, so the build stays reproducible.
+# BuildKit also stamps the image config and history with it.
+ARG SOURCE_DATE_EPOCH=
 
 # The target dir is a cache mount, so the binary is copied out in the same RUN.
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
