@@ -2888,14 +2888,43 @@ impl Indexer {
         let ids = store.ids_after(from, budget)?;
         // Fewer than asked for: nothing more is stored up to `high`.
         let mut to = if ids.len() < budget { high } else { from };
-        let (fields, ff) = (self.index.fields, self.index.files.fields);
-        let mut n = 0;
-        for id in ids {
+        for &id in &ids {
             if id > high {
                 to = high;
                 break;
             }
             to = to.max(id);
+        }
+        let (fields, ff) = (self.index.fields, self.index.files.fields);
+        // STORE-03's walk also clears documents with no `torrents` row at
+        // all (a promotion a power loss rolled back leaves its item's id
+        // unverified again): the whole span it covers goes first, then
+        // what the store has comes back. A delete touches only earlier
+        // adds, so the documents re-read below stay.
+        for (side, field) in [(0, fields.id), (1, ff.torrent)] {
+            let state = [&self.torrents.population, &self.files.population][side];
+            let Some(walk) = state.get(population::RESYNC).and_then(|r| r.walk) else {
+                continue;
+            };
+            let (a, b) = (from.max(walk.cursor), to.min(walk.high));
+            if a < b {
+                use std::ops::Bound::{Excluded, Included};
+                let span = tantivy::query::RangeQuery::new(
+                    Excluded(Term::from_field_u64(field, a.max(0) as u64)),
+                    Included(Term::from_field_u64(field, b as u64)),
+                );
+                let w = match side {
+                    0 => &mut self.torrents.writer,
+                    _ => &mut self.files.writer,
+                };
+                w.delete_query(Box::new(span))?;
+            }
+        }
+        let mut n = 0;
+        for id in ids {
+            if id > high {
+                break;
+            }
             let (torrents, files) = (covers(0, id), covers(1, id));
             if !torrents && !files {
                 continue;
@@ -4039,6 +4068,43 @@ mod population_tests {
                 .encode()
                 .contains(crate::population::RESYNC)
         );
+    }
+
+    /// The walk clears a document whose torrent has no `torrents` row at
+    /// all, as after a promotion a power loss rolled back (its item is
+    /// unverified again, at an id below the store's highest), on both
+    /// indexes, and keeps every torrent the store has.
+    #[test]
+    fn the_walk_clears_documents_with_no_stored_row() {
+        let mut store = store(20);
+        let index = SearchIndex::in_memory().unwrap();
+        let mut w = index.writer(HEAP).unwrap();
+        while w.catch_up(&mut store, 100).unwrap() > 0 {}
+        w.commit().unwrap();
+        // Gone without a log entry: nothing tells the index.
+        store
+            .connection()
+            .execute("DELETE FROM torrents WHERE id = 5", [])
+            .unwrap();
+        let docs = |index: &SearchIndex, id: u64| {
+            let q = |f| TermQuery::new(Term::from_field_u64(f, id), IndexRecordOption::Basic);
+            let t = index
+                .searcher()
+                .search(&q(index.fields.id), &Count)
+                .unwrap();
+            let f = index.files.reader.searcher();
+            (t, f.search(&q(index.files.fields.torrent), &Count).unwrap())
+        };
+        assert_eq!(docs(&index, 5), (1, 1));
+        w.resync().unwrap();
+        // Small steps, so the span deleted is the step's, not the store's.
+        while w.catch_up(&mut store, 3).unwrap() > 0 {}
+        w.commit().unwrap();
+        assert_eq!(w.torrents.population.pending(), None);
+        assert_eq!(docs(&index, 5), (0, 0));
+        assert_eq!(docs(&index, 4), (1, 1));
+        assert_eq!(docs(&index, 6), (1, 1));
+        assert_eq!(index.num_docs(), 19);
     }
 
     #[test]

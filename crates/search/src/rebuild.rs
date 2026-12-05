@@ -715,7 +715,7 @@ impl Serving {
         let mut from = None;
         let (serving, writable) = if final_dir.exists() {
             (SearchIndex::open(&final_dir)?, true)
-        } else if let Some((v, index, compat)) = newest_servable(root, want)? {
+        } else if let Some((v, index, compat)) = newest_servable(root, want, false)? {
             from = Some(v);
             (index, compat == Compat::Exact)
         } else {
@@ -1018,9 +1018,12 @@ const OPEN_ATTEMPTS: u32 = 5;
 /// schema mismatch and is passed over; one that won't open is retried,
 /// then fails the start, so a healthy index is never discarded over a
 /// transient error.
+/// `quiet` leaves the skips and retries unlogged: STORE-03's check runs
+/// it once before `open_or_rebuild` does, which logs them.
 fn newest_servable(
     root: &Path,
     want: IndexVersion,
+    quiet: bool,
 ) -> Result<Option<(IndexVersion, SearchIndex, Compat)>> {
     let mut older: Vec<(IndexVersion, PathBuf)> = scan(root)?
         .into_iter()
@@ -1034,12 +1037,14 @@ fn newest_servable(
         // No index there at all (a crash while creating it): nothing to
         // keep.
         if !path.join("meta.json").exists() || !path.join("files").join("meta.json").exists() {
-            lodestar_log::log_event!(
-                crate::log_events::VERSION_SKIPPED,
-                schema = lodestar_log::Count(u64::from(v.schema)),
-                tokenizer = lodestar_log::Count(u64::from(v.tokenizer)),
-                reason = "empty"
-            );
+            if !quiet {
+                lodestar_log::log_event!(
+                    crate::log_events::VERSION_SKIPPED,
+                    schema = lodestar_log::Count(u64::from(v.schema)),
+                    tokenizer = lodestar_log::Count(u64::from(v.tokenizer)),
+                    reason = "empty"
+                );
+            }
             continue;
         }
         let mut wait = Duration::from_millis(100);
@@ -1047,13 +1052,15 @@ fn newest_servable(
         let opened = loop {
             match SearchIndex::open_existing(&path) {
                 Err(e) if attempt < OPEN_ATTEMPTS => {
-                    lodestar_log::log_event!(
-                        crate::log_events::OPEN_RETRY,
-                        schema = lodestar_log::Count(u64::from(v.schema)),
-                        tokenizer = lodestar_log::Count(u64::from(v.tokenizer)),
-                        attempt = lodestar_log::Count(u64::from(attempt)),
-                        error = crate::log_events::error(&e)
-                    );
+                    if !quiet {
+                        lodestar_log::log_event!(
+                            crate::log_events::OPEN_RETRY,
+                            schema = lodestar_log::Count(u64::from(v.schema)),
+                            tokenizer = lodestar_log::Count(u64::from(v.tokenizer)),
+                            attempt = lodestar_log::Count(u64::from(attempt)),
+                            error = crate::log_events::error(&e)
+                        );
+                    }
                     std::thread::sleep(wait);
                     wait *= 2;
                     attempt += 1;
@@ -1063,6 +1070,7 @@ fn newest_servable(
         };
         match opened {
             Some((index, compat)) => return Ok(Some((v, index, compat))),
+            None if quiet => {}
             None => lodestar_log::log_event!(
                 crate::log_events::VERSION_SKIPPED,
                 schema = lodestar_log::Count(u64::from(v.schema)),
@@ -1404,12 +1412,11 @@ pub fn repair_store_behind_index(
     let mut open = Vec::new();
     if final_dir.exists() {
         open.push((SearchIndex::open(&final_dir)?, true));
-    } else if let Some((_, index, compat)) = newest_servable(root, want)? {
+    } else if let Some((_, index, compat)) = newest_servable(root, want, true)? {
         open.push((index, compat == Compat::Exact));
     }
-    // A build left from before; checking one that won't be resumed costs
-    // nothing.
-    if building.exists() {
+    // A build this start resumes: none once this version is complete.
+    if building.exists() && !final_dir.exists() {
         open.push((SearchIndex::open(&building)?, true));
     }
     let checked: Vec<(&SearchIndex, bool)> = open.iter().map(|(i, w)| (i, *w)).collect();

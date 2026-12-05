@@ -342,9 +342,35 @@ fn open_exclusive(config: &Config) -> Outcome<Store> {
             db.display()
         )));
     }
+    let in_use = || {
+        Failure::Refused(format!(
+            "the store {} is open in another process. Imports run while Lodestar is stopped: \
+             stop it (and any other lodestar command), import, then start it again.",
+            db.display()
+        ))
+    };
+    let open = || {
+        let store = match Store::open(&db, config.store_config()) {
+            Ok(s) => s,
+            Err(e) if e.is_busy() => return Err(in_use()),
+            Err(e) => return Err(Failure::Failed(format!("opening {}: {e}", db.display()))),
+        };
+        let take = |c: &lodestar_store::rusqlite::Connection| {
+            c.pragma_update(None, "locking_mode", "EXCLUSIVE")?;
+            // A write takes the lock, which the locking mode then keeps.
+            c.execute_batch("BEGIN IMMEDIATE; COMMIT;")
+        };
+        match take(store.connection()) {
+            Ok(()) => Ok(store),
+            Err(e) if sqlite_busy(&e) => Err(in_use()),
+            Err(e) => Err(Failure::Failed(format!("locking {}: {e}", db.display()))),
+        }
+    };
+    // Refused at once beside a running server, before the index's lock
+    // (which Windows waits for).
+    drop(open()?);
     // STORE-03: a store a crash left behind its search index is repaired
-    // before the import issues ids or logs reindex entries. A running
-    // server holds the index, and this leaves it alone.
+    // before the import issues ids or logs reindex entries.
     let index_path = config.index_path();
     let index_root = index_path.parent().unwrap_or(&index_path);
     let search = lodestar_search::ServingConfig {
@@ -354,28 +380,7 @@ fn open_exclusive(config: &Config) -> Outcome<Store> {
     lodestar_search::repair_store_behind_index(index_root, &db, &search).map_err(|e| {
         Failure::Failed(format!("checking the search index against the store: {e}"))
     })?;
-    let in_use = || {
-        Failure::Refused(format!(
-            "the store {} is open in another process. Imports run while Lodestar is stopped: \
-             stop it (and any other lodestar command), import, then start it again.",
-            db.display()
-        ))
-    };
-    let store = match Store::open(&db, config.store_config()) {
-        Ok(s) => s,
-        Err(e) if e.is_busy() => return Err(in_use()),
-        Err(e) => return Err(Failure::Failed(format!("opening {}: {e}", db.display()))),
-    };
-    let take = |c: &lodestar_store::rusqlite::Connection| {
-        c.pragma_update(None, "locking_mode", "EXCLUSIVE")?;
-        // A write takes the lock, which the locking mode then keeps.
-        c.execute_batch("BEGIN IMMEDIATE; COMMIT;")
-    };
-    match take(store.connection()) {
-        Ok(()) => Ok(store),
-        Err(e) if sqlite_busy(&e) => Err(in_use()),
-        Err(e) => Err(Failure::Failed(format!("locking {}: {e}", db.display()))),
-    }
+    open()
 }
 
 /// Marks the hot-column snapshot stale before the store's torrents
