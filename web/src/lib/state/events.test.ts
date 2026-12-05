@@ -5,6 +5,8 @@ import {
 	CONNECT_TIMEOUT_MS,
 	HEARTBEAT_TIMEOUT_MS,
 	HIDDEN_CLOSE_MS,
+	REJECTED_CAP_MS,
+	REJECTED_RETRY_MS,
 	createEvents
 } from './events.svelte';
 
@@ -272,13 +274,114 @@ describe('errors', () => {
 		expect(urlOf(1)).toContain('crawler');
 	});
 
-	it('an unknown-topic 400 stops without retrying', async () => {
+	it('a rejected stream (400) retries slowly, doubling to the cap', async () => {
 		const ev = make();
 		fetchMock.mockImplementation(async () => err(400, 'unknown_topic'));
 		ev.on('torrents', () => {});
-		await tick(60_000);
+		await tick();
 		expect(fetchMock).toHaveBeenCalledTimes(1);
 		expect(ev.status).toBe('stopped');
+		await tick(REJECTED_RETRY_MS - 1);
+		expect(fetchMock).toHaveBeenCalledTimes(1);
+		await tick(1);
+		expect(fetchMock).toHaveBeenCalledTimes(2);
+		await tick(2 * REJECTED_RETRY_MS - 1);
+		expect(fetchMock).toHaveBeenCalledTimes(2);
+		await tick(1);
+		expect(fetchMock).toHaveBeenCalledTimes(3);
+		// 240 s, 480 s, then the 600 s cap.
+		await tick(240_000 + 480_000);
+		expect(fetchMock).toHaveBeenCalledTimes(5);
+		await tick(REJECTED_CAP_MS - 1);
+		expect(fetchMock).toHaveBeenCalledTimes(5);
+		await tick(1);
+		expect(fetchMock).toHaveBeenCalledTimes(6);
+		expect(ev.status).toBe('stopped');
+	});
+
+	it('a rejected stream retries at once when the topic set changes', async () => {
+		const ev = make();
+		const s = stream();
+		fetchMock.mockResolvedValueOnce(err(400, 'unknown_topic')).mockResolvedValueOnce(s.response());
+		ev.on('crawler', () => {});
+		const offBad = ev.on('torrents', () => {});
+		await tick();
+		expect(fetchMock).toHaveBeenCalledTimes(1);
+		offBad();
+		await tick();
+		expect(fetchMock).toHaveBeenCalledTimes(2);
+		expect(urlOf(1)).toBe('/api/v1/events?topics=crawler');
+		expect(ev.status).toBe('live');
+	});
+
+	it('a successful retry resets the slow backoff', async () => {
+		const ev = make();
+		const s = stream();
+		fetchMock
+			.mockResolvedValueOnce(err(403, 'forbidden'))
+			.mockResolvedValueOnce(err(403, 'forbidden'))
+			.mockResolvedValueOnce(s.response())
+			.mockResolvedValue(err(404, 'not_found'));
+		ev.on('torrents', () => {});
+		await tick(REJECTED_RETRY_MS + 2 * REJECTED_RETRY_MS);
+		expect(fetchMock).toHaveBeenCalledTimes(3);
+		s.push(': hi\n\n');
+		await tick();
+		expect(ev.status).toBe('live');
+		s.end();
+		// The clean close reconnects after the normal backoff; that 404 waits the base again.
+		await tick(BACKOFF_CAP_MS);
+		expect(fetchMock).toHaveBeenCalledTimes(4);
+		await tick(REJECTED_RETRY_MS);
+		expect(fetchMock).toHaveBeenCalledTimes(5);
+	});
+
+	it('showing the tab retries a rejected stream, at most once per base wait', async () => {
+		const ev = make();
+		fetchMock.mockImplementation(async () => err(400, 'unknown_topic'));
+		ev.on('torrents', () => {});
+		await tick();
+		// A quick tab switch leaves the scheduled retry alone.
+		setVisibility('hidden');
+		await tick(1_000);
+		setVisibility('visible');
+		await tick();
+		expect(fetchMock).toHaveBeenCalledTimes(1);
+		await tick(REJECTED_RETRY_MS - 1_000);
+		expect(fetchMock).toHaveBeenCalledTimes(2);
+		// Hidden long enough to close, shown after the base wait: retry now, once.
+		setVisibility('hidden');
+		await tick(REJECTED_RETRY_MS + 1);
+		expect(fetchMock).toHaveBeenCalledTimes(2);
+		setVisibility('visible');
+		await tick();
+		expect(fetchMock).toHaveBeenCalledTimes(3);
+		// Hidden past the close but shown before the base wait: the scheduled retry stands.
+		setVisibility('hidden');
+		await tick(HIDDEN_CLOSE_MS + 1);
+		setVisibility('visible');
+		await tick();
+		expect(fetchMock).toHaveBeenCalledTimes(3);
+		await tick(4 * REJECTED_RETRY_MS);
+		expect(fetchMock).toHaveBeenCalledTimes(4);
+	});
+
+	it('showing the tab retries at once if the topics changed while it was hidden', async () => {
+		const ev = make();
+		const s = stream();
+		fetchMock.mockResolvedValueOnce(err(400, 'unknown_topic')).mockResolvedValueOnce(s.response());
+		ev.on('crawler', () => {});
+		const offBad = ev.on('torrents', () => {});
+		await tick();
+		setVisibility('hidden');
+		await tick(HIDDEN_CLOSE_MS + 1);
+		offBad();
+		await tick();
+		expect(fetchMock).toHaveBeenCalledTimes(1);
+		setVisibility('visible');
+		await tick();
+		expect(fetchMock).toHaveBeenCalledTimes(2);
+		expect(urlOf(1)).toBe('/api/v1/events?topics=crawler');
 	});
 });
 
