@@ -34,6 +34,8 @@ Read chapters 1 to 3 in order the first time. Come back to a chapter by task. An
 | Connect Prowlarr, Sonarr or Radarr | [Chapter 7](07-connect-other-apps.md#73-connect-prowlarr) |
 | Export torrents to bitmagnet | [Chapter 7](07-connect-other-apps.md#77-export-your-torrents-to-bitmagnet) |
 | Add qBittorrent or another companion | [Chapter 8](08-add-companions.md) |
+| Add a second computer that crawls for Lodestar | [Chapter 9](09-add-workers.md) |
+| Keep the worker port off the internet | [Chapter 9](09-add-workers.md#92-keep-the-cluster-port-private) |
 | Fix a problem | [Chapter 6](06-troubleshooting.md) |
 
 **Reading paths.** First-time installers read Chapters 1 to 3 in order. Returning readers use the table above to jump to a task, backup step or fix.
@@ -101,6 +103,17 @@ Read chapters 1 to 3 in order the first time. Come back to a chapter by task. An
   - [8.7 Add a companion you already run](08-add-companions.md#87-add-a-companion-you-already-run)
   - [8.8 Fix a problem](08-add-companions.md#88-fix-a-problem)
   - [8.9 Check your understanding](08-add-companions.md#89-check-your-understanding)
+- [Chapter 9: Add workers](09-add-workers.md)
+  - [9.1 Know what a worker is and when it helps](09-add-workers.md#91-know-what-a-worker-is-and-when-it-helps)
+  - [9.2 Keep the cluster port private](09-add-workers.md#92-keep-the-cluster-port-private)
+  - [9.3 Turn on workers and publish the cluster port](09-add-workers.md#93-turn-on-workers-and-publish-the-cluster-port)
+  - [9.4 Add a worker with Docker or Unraid](09-add-workers.md#94-add-a-worker-with-docker-or-unraid)
+  - [9.5 Add a worker on Linux](09-add-workers.md#95-add-a-worker-on-linux)
+  - [9.6 Add a worker on Windows](09-add-workers.md#96-add-a-worker-on-windows)
+  - [9.7 Watch your workers](09-add-workers.md#97-watch-your-workers)
+  - [9.8 Remove or replace a worker](09-add-workers.md#98-remove-or-replace-a-worker)
+  - [9.9 Fix a problem](09-add-workers.md#99-fix-a-problem)
+  - [9.10 Check your understanding](09-add-workers.md#910-check-your-understanding)
 - [Appendix A: Answers to check your understanding](appendix-a-answers.md)
 - [Appendix B: Settings reference](appendix-b-settings-reference.md)
 - [Glossary](glossary.md)

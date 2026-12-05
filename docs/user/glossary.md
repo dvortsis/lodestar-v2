@@ -18,6 +18,10 @@ A group of SSDs or NVMe drives in Unraid, used for fast storage. A path starting
 
 A short fingerprint of a file. If the file changes, the fingerprint changes, so you can check a download.
 
+## Cluster port
+
+The port, `8091/tcp` by default, that workers connect to on the main Lodestar. Keep it on your home network or a private [overlay network](#overlay-network). Never forward it on your router.
+
 ## Companion
 
 A separate program that Lodestar works with, such as qBittorrent, Prowlarr or gluetun. Lodestar finds it, configures it and checks it, and never bundles it.
@@ -25,6 +29,10 @@ A separate program that Lodestar works with, such as qBittorrent, Prowlarr or gl
 ## Container
 
 A packaged, running copy of an app. An update replaces it, so only mapped folders keep their files.
+
+## Coordinator
+
+The main Lodestar: the one that keeps the database and the search index and serves the web page. [Workers](#worker) send it what they find.
 
 ## DHCP reservation
 
@@ -41,6 +49,10 @@ A router setting that sends all unrequested internet traffic to one device. Neve
 ## DNS server
 
 The service that turns names such as `example.com` into addresses. Whoever runs it can see which names you look up.
+
+## Drain
+
+A worker action. The worker finishes the work it holds, then stops. Resume undoes it.
 
 ## Dynamic port range
 
@@ -66,6 +78,14 @@ A service that apps such as Sonarr and Radarr search for torrents. Lodestar acts
 
 A daily time range, in the PC's local time, when automatic updates may install. **Install now** ignores it. Windows installs nothing automatically.
 
+## Join token
+
+A one-time key that lets one new computer join your cluster as a named [worker](#worker). It works once, expires after 15 minutes and is shown once.
+
+## Lease
+
+The main Lodestar's grant of one torrent key to one [worker](#worker), so no two workers fetch the same one. If a worker vanishes, the lease expires and another worker gets the key.
+
 ## Metadata
 
 The description a torrent publishes about itself: name, file list, sizes and dates. It is not the content.
@@ -85,6 +105,10 @@ NFS, SMB, a Windows network drive, or a shared folder such as the ones WSL2 and 
 ## Newznab category
 
 A number that files a result by kind, such as `5000` for TV or `2000` for movies. Apps search only the categories you choose.
+
+## Overlay network
+
+A private network that runs over the internet and links only your own computers, such as Tailscale or WireGuard. It lets a [worker](#worker) reach the [cluster port](#cluster-port) without opening it to the internet.
 
 ## Port forwarding
 
@@ -117,6 +141,10 @@ A one-time key printed in the log on first run. You enter it to create the admin
 ## SmartScreen
 
 The Windows feature that shows "Windows protected your PC" for apps it doesn't recognise.
+
+## Spool
+
+A worker's on-disk queue. While the worker can't reach the main Lodestar, it keeps crawling into the spool and sends it when it reconnects.
 
 ## SQLite
 
@@ -161,6 +189,10 @@ The setting **Settings → Crawler → VPN interface**: the [network interface](
 ## VPS
 
 A rented server in a data centre, also called a cloud server. It sits on the internet, with no home router in front of it.
+
+## Worker
+
+A second computer that crawls for your Lodestar and sends what it finds back. It has no web page, database or search index.
 
 <!-- nav:start -->
 ---
