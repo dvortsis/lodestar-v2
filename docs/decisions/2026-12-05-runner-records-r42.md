@@ -7,6 +7,7 @@ The runner's records from the slices that landed or reached step 0 between r41 a
   - **X-sec-S7-01-04** (integrations): S7-01 to S7-04. It runs one at a time with X-crfix-integrations, which shares its files.
   - **X-sec-S7-05** (companions and logs). It is also M8-SEC-6's surface.
   - **X-sec-S7-06** (logging), after X-logscrub-fix-5, which shares its files.
+- **Two CI fixes from red runs on main.** X-flake-dht-restored-sample makes a DHT restart test wait for its samples to arrive instead of reading its sockets once. X-filter-budget-flood-commit wins back speed in the filter for one §20.8 case that measures 46 to 51 µs against its 50 µs budget; the budget and the gate don't change.
 - **X-crfix-search-index is split in two at its step 0; both parts gate the 1.0 cut.** Part 1 keeps the id and fixes SEARCH-03, SEARCH-06 and SEARCH-07. Part 2, X-crfix-search-index-b, fixes SEARCH-04 and STORE-03 after it, with the same files. X-search-gate-followups now waits for both.
 
 ## Corrections

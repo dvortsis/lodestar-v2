@@ -465,6 +465,7 @@ placement:
   - X-flake-rebuild-dirbytes-win
   - X-flake-purge-queued
   - X-flake-spool-replay
+  - X-flake-dht-restored-sample
   - X-healthz-store-writes
   - X-plugin-panic-status
   - X-flake-insights-vpn-pill
@@ -1057,6 +1058,7 @@ placement:
   - X-filter-budget-remeasure
   - X-filter-budget-drift
   - X-filter-budget-undecided
+  - X-filter-budget-flood-commit
   - X-filter-dicp-doc
   - X-filter12-fix
   - X-sec-S4-15-17-18
@@ -2490,7 +2492,7 @@ notes:
       controls and the Internet Archive reader are next. Your answers on terms of service, private sources, caches and
       the Sukebei feed are recorded, so the main plug-in can start once its foundations land.
   - label: Estimates
-    text: 'As of 2026-12-05T06:03Z, from the runner''s 6-hourly review (runner-state tools/estimate.py). They use how long slices actually took from launch to merge over the last 14 days (median 4.9 h, 7.4 h when slow), six build slots, and the live crawls and soaks at their fixed lengths. The crawler at 100 a minute (the v0.6 gate): likely 2026-12-11. 1.0 feature-complete (release/v1.0 cut): likely 2026-12-11, or 2026-12-12 when slices run slow. 1.0 ready to tag: likely 2026-12-14, in both cases. The slow cut date moved by a day since the 18:03Z review, because the code-review fixes gained parts (sources and importers in three parts, a further log redaction fix); the tag date is unchanged, as the crawler chain still sets it: round 1 (the rehearsal, then two days), the change of defaults and its two-day acceptance, the v0.6 gate, the documentation steps, then the 1.0 cut and the side-by-side bitmagnet run on the release candidate. The longest chain is the crawler''s, eight steps to the tag. Round 1 waits on its run-sheet steps, which you take (queue item 63). The dates assume each of your steps is on time. The biggest risk: if no round-1 candidate qualifies, round 2 needs your yes and adds about 4 days or more.'
+    text: 'As of 2026-12-05T12:03Z, from the runner''s 6-hourly review (runner-state tools/estimate.py). They use how long slices actually took from launch to merge over the last 14 days (median 5.1 h, 7.6 h when slow), six build slots, and the live crawls and soaks at their fixed lengths. The crawler at 100 a minute (the v0.6 gate): likely 2026-12-11. 1.0 feature-complete (release/v1.0 cut): likely 2026-12-12, in both cases. 1.0 ready to tag: likely 2026-12-14, or 2026-12-15 when slices run slow. The cut date moved by a day since the 06:03Z review, because new fix slices joined it (three from the integrations and privacy security review, and a second search index part); the likely tag date is unchanged, as the crawler chain still sets it: round 1 (the rehearsal, then two days), the change of defaults and its two-day acceptance, the v0.6 gate, the documentation steps, then the 1.0 cut and the side-by-side bitmagnet run on the release candidate. The longest chain is the crawler''s, eight steps to the tag. Round 1 waits on its run-sheet steps, which you take (queue item 63). The dates assume each of your steps is on time. The biggest risk: if no round-1 candidate qualifies, round 2 needs your yes and adds about 4 days or more.'
   - label: Six build sessions and two test sessions
     text: 'By your yes of 2026-11-28 (§2.91), six build sessions run at once, up from D6''s four (§2.85), with the two test sessions beside them, filled only when ready work fits the plan. The two extra slots take low-risk work first, and the runner steps back if CI queues grow. A review runs every 6 h to keep throughput up without lowering the bar, and updates this page''s plan and estimates (§2.92). The runner approves best-practice UX and performance decisions itself, flagged to you (§2.19, §2.26). Since 2026-12-04 (§2.102) the runner session runs all six again, and reviews and merges every PR. The runner keeps the current list in its state file, shown on the slots view.'
   you:
