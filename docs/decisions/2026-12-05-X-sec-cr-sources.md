@@ -11,19 +11,21 @@ IMP-02 (important, importers) and the parse-pool plumbing for plugins. The detai
     - has an index on a column the importer filters or orders on whose operator class isn't built in;
     - has an index, constraint, default, policy or statistic that depends on a function or operator that isn't built in. "Built in" means an OID below 16384, whatever the schema.
   - The refusal names the objects, reduced to safe text (at most 8, each at most 128 bytes). An index or statistic named there can be dropped from the restored copy, as the restore guide's step 7 says. A child table, a policy or row security can't.
+  - Each batch's transaction, and the open's, first takes `ACCESS SHARE NOWAIT` on each read table that exists, before its snapshot is taken, and holds it to the end. A table another session holds in a conflicting mode is refused as `source_not_quiescent`.
+  - The open checks the catalog, the server's version and the role before that transaction begins.
   - The session sets `constraint_exclusion = off`.
   - The quiescence check reads locks through `pg_lock_status()`. It counts share and share-update-exclusive locks with the write locks.
   - PostgreSQL 17 or later is refused: the restore guide runs PostgreSQL 16.
   - **Role check.**
-    - A session is refused (`superuser_role`) when the role it logged in as, or the role it acts as, is a member of `pg_execute_server_program`, `pg_read_server_files` or `pg_write_server_files`. A superuser is a member of every role, so it is refused too.
-    - The check uses `pg_has_role` and reads no view.
+    - A session is refused (`superuser_role`) when the role it logged in as, or the role it acts as, holds membership in any other role, or is a member of `pg_execute_server_program`, `pg_read_server_files` or `pg_write_server_files`. A superuser is a member of every role, so it is refused too. The restore guide's reader role holds no memberships.
+    - The check reads `pg_auth_members` and uses `pg_has_role`; it reads no view.
     - Runner refinement of the earlier ruling: the role check covers superuser and server-file membership; tables with row security or policies are refused by the structure check.
     - The job fails with a message pointing at the read-only role in step 6 of the restore guide. An import that connected as `postgres` now fails with that message.
   - The restore guide says to use a dump or a copied data directory only from a database the user trusts, and to run the copy only in the guide's disposable container.
   - The importer's PostgreSQL tests connect as a non-superuser reader role, as the guide's role is.
 - **Plugins parse within the node's parse pool.**
   - The pool lives in `lodestar_sources::parse`, and `lodestar_pipeline::parse` re-exports it. A plugin's kit carries the node's pool, which the pipeline sets on every plugin it runs.
-  - **Torrent-cache plugin:** reserves room for a fetched file and parses it on a blocking thread. No room, in time or at all, is a failure to try again.
+  - **Torrent-cache plugin:** reserves room for a fetched file and parses it on a blocking thread. The parsed file holds the room until its last copy is dropped. No room, in time or at all, is a failure to try again.
   - **Download-client plugin:** parses an export on a blocking thread, within the pool. With no room in time, it uses the list's own claims.
   - The main pool's floor is the reserve of the largest dict a source may hand over under the default limits; a test holds the largest upload's reserve under it.
   - The Sonarr and Radarr webhook body is read by its own bounded parser, not a torrent parser, and stays outside the pool.

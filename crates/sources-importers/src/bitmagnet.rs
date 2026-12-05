@@ -93,8 +93,8 @@ pub enum Refusal {
     BadPosition,
     /// An `info_hash` over [`MAX_KEY`] bytes: the keyset can't step past it.
     BadKey,
-    /// The connection's role is a superuser, or may run programs or read
-    /// or write the server's files.
+    /// The connection's role is a superuser, holds membership in another
+    /// role, or may run programs or read or write the server's files.
     Superuser,
 }
 
@@ -171,7 +171,8 @@ impl fmt::Display for Refusal {
             Refusal::BadPosition => f.write_str("the resume position isn't this adapter's"),
             Refusal::BadKey => f.write_str("an info_hash is too long to page past"),
             Refusal::Superuser => f.write_str(
-                "the connection's role is a superuser or may do more than read: connect as the \
+                "the connection's role is a superuser, a member of another role, or may do more than \
+                 read: connect as the \
                  read-only role in step 6 of the Bitmagnet restore guide \
                  (docs/operations/imports/bitmagnet-restore.md)",
             ),
@@ -1021,11 +1022,14 @@ fn version_refusal(server_version_num: i32) -> Option<Refusal> {
     })
 }
 
-/// Whether the session's role, or the role it acts as, may run programs or
-/// read or write the server's files: a member of one of those roles, which
-/// a superuser is of every role.
+/// Whether the session's role, or the role it acts as, holds membership in
+/// any other role, or may run programs or read or write the server's files:
+/// a member of one of those roles, which a superuser is of every role.
 const SUPERUSER_SQL: &str = "\
-SELECT pg_catalog.pg_has_role(SESSION_USER, 'pg_execute_server_program', 'MEMBER') \
+SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_auth_members m \
+               WHERE m.member = pg_catalog.to_regrole(pg_catalog.quote_ident(SESSION_USER)) \
+                  OR m.member = pg_catalog.to_regrole(pg_catalog.quote_ident(CURRENT_USER))) \
+    OR pg_catalog.pg_has_role(SESSION_USER, 'pg_execute_server_program', 'MEMBER') \
     OR pg_catalog.pg_has_role(SESSION_USER, 'pg_read_server_files', 'MEMBER') \
     OR pg_catalog.pg_has_role(SESSION_USER, 'pg_write_server_files', 'MEMBER') \
     OR pg_catalog.pg_has_role(CURRENT_USER, 'pg_execute_server_program', 'MEMBER') \
@@ -1314,6 +1318,35 @@ fn cast_refusal() -> Refusal {
     Refusal::UnsupportedSchema(vec!["a cast on torrents.files_status (refused)"])
 }
 
+/// Holds each read table that exists in `ACCESS SHARE` mode for the rest of
+/// the transaction, as its first statements: before its snapshot is taken,
+/// so no change to a read table's definition commits between the checks
+/// and the reads. A table another session holds in a conflicting mode is
+/// refused at once as [`Refusal::NotQuiescent`]; a missing one is left to
+/// the schema check.
+async fn lock(tx: &tokio_postgres::Transaction<'_>) -> Result<(), Refusal> {
+    for t in TABLES {
+        tx.batch_execute("SAVEPOINT lodestar_lock")
+            .await
+            .map_err(map_err)?;
+        match tx
+            .batch_execute(&format!(
+                "LOCK TABLE public.{t} IN ACCESS SHARE MODE NOWAIT"
+            ))
+            .await
+        {
+            Ok(()) => tx.batch_execute("RELEASE SAVEPOINT lodestar_lock").await,
+            Err(e) if e.code() == Some(&tokio_postgres::error::SqlState::UNDEFINED_TABLE) => {
+                tx.batch_execute("ROLLBACK TO SAVEPOINT lodestar_lock")
+                    .await
+            }
+            Err(e) => return Err(map_err(e)),
+        }
+        .map_err(map_err)?;
+    }
+    Ok(())
+}
+
 /// Refuses a source with anything [`CATALOG_SQL`] counts.
 async fn catalog(
     client: &impl tokio_postgres::GenericClient,
@@ -1446,6 +1479,20 @@ impl Source {
     }
 
     async fn open_on(mut client: Client, statement_timeout: Duration) -> Result<Source, Refusal> {
+        // The catalog, the server's version and the role, before any read
+        // table is touched.
+        catalog(&client, &[]).await?;
+        let version = client.query_one(VERSION_SQL, &[]).await.map_err(map_err)?;
+        if let Some(refused) = version_refusal(version.try_get(0).map_err(map_err)?) {
+            return Err(refused);
+        }
+        let su = client
+            .query_one(SUPERUSER_SQL, &[])
+            .await
+            .map_err(map_err)?;
+        if su.try_get::<_, bool>(0).map_err(map_err)? {
+            return Err(Refusal::Superuser);
+        }
         let tx = client
             .build_transaction()
             .isolation_level(IsolationLevel::RepeatableRead)
@@ -1453,15 +1500,8 @@ impl Source {
             .start()
             .await
             .map_err(map_err)?;
+        lock(&tx).await?;
         catalog(&tx, &[]).await?;
-        let version = tx.query_one(VERSION_SQL, &[]).await.map_err(map_err)?;
-        if let Some(refused) = version_refusal(version.try_get(0).map_err(map_err)?) {
-            return Err(refused);
-        }
-        let su = tx.query_one(SUPERUSER_SQL, &[]).await.map_err(map_err)?;
-        if su.try_get::<_, bool>(0).map_err(map_err)? {
-            return Err(Refusal::Superuser);
-        }
         let schema = schema(&tx).await?;
         let db = tx.query_one(DATABASE_SQL, &[]).await.map_err(map_err)?;
         let db_oid: u32 = db.try_get(0).map_err(map_err)?;
@@ -1575,8 +1615,9 @@ impl Source {
             .start()
             .await
             .map_err(map_err)?;
-        // Nothing added to the catalog, the same database and tables, then
-        // nothing writing them.
+        // The read tables held, nothing added to the catalog, the same
+        // database and tables, then nothing writing them.
+        lock(&tx).await?;
         catalog(&tx, &self.enums).await?;
         let db = tx.query_one(DATABASE_SQL, &[]).await.map_err(map_err)?;
         let rels = current_rels(&tx, &self.rels).await?;

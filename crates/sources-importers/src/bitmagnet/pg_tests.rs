@@ -1417,12 +1417,66 @@ async fn the_role_check_reads_the_session_and_the_current_role() {
     assert!(check(&superuser, None).await);
     // Logged in as the superuser, acting as the reader.
     assert!(check(&superuser, Some(READER)).await);
-    // Logged in as a plain role, acting as the superuser.
-    assert!(!check(member, None).await);
+    // Logged in as a role that is a member of another, acting as itself or
+    // as the superuser.
+    assert!(check(member, None).await);
     assert!(check(member, Some(&superuser)).await);
     fx.db
         .batch_execute(&format!("REVOKE {superuser} FROM {member}"))
         .await
         .unwrap();
+    fx.drop_db().await;
+}
+
+/// A batch's first statements hold every read table until it ends: another
+/// session can't change one's definition meanwhile, and a table another
+/// session holds is refused at once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_batch_holds_the_read_tables_until_it_ends() {
+    let Some((base, _serial)) = base().await else {
+        return;
+    };
+    let fx = with(&base, "held", "SELECT 1").await;
+    let mut src = fx.open().await;
+    let other = admin(&base, Some(&fx.name)).await;
+    other
+        .batch_execute("SET lock_timeout = '200ms'")
+        .await
+        .unwrap();
+    {
+        let tx = src
+            .client
+            .build_transaction()
+            .isolation_level(IsolationLevel::RepeatableRead)
+            .read_only(true)
+            .start()
+            .await
+            .unwrap();
+        lock(&tx).await.unwrap();
+        for t in TABLES {
+            let e = other
+                .batch_execute(&format!("ALTER TABLE public.{t} RENAME TO own_renamed"))
+                .await
+                .unwrap_err();
+            assert_eq!(
+                e.code(),
+                Some(&tokio_postgres::error::SqlState::LOCK_NOT_AVAILABLE),
+                "{t}"
+            );
+        }
+        tx.rollback().await.unwrap();
+    }
+    let mut holder = admin(&base, Some(&fx.name)).await;
+    let held = holder.transaction().await.unwrap();
+    held.batch_execute("LOCK TABLE public.torrent_files IN ACCESS EXCLUSIVE MODE")
+        .await
+        .unwrap();
+    assert_eq!(
+        src.read_batch(&[], NOW).await.unwrap_err(),
+        Refusal::NotQuiescent
+    );
+    held.rollback().await.unwrap();
+    drop(src);
+    drop(other);
     fx.drop_db().await;
 }
