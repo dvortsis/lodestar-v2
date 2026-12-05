@@ -1560,7 +1560,10 @@ export default [
 	// have entries of their own.
 	// runner §2.26, X-detail-depth-compare: the "Differences only" switch, its count line and the
 	// equality check (measured 31,790 B; the four messages in both languages are most of it).
-	routeEntry('Compare route (own JS + CSS)', own('/compare'), '22.92 KB'),
+	// X-crfix-integrations (runner, 2026-12-05Z): 22.92 → 22.96 KB, measured 22,959 B (+40 B): Copy's
+	// `isMagnet` check and the "no link" toast (detail_magnet_unavailable, en and zh) for a torrent
+	// whose server magnet is empty.
+	routeEntry('Compare route (own JS + CSS)', own('/compare'), '22.96 KB'),
 	// X-help: the help landing (topics, term list, search box) and a topic (its text, the term popover
 	// and, on "Something's wrong", the logs and report sections): lazy routes, outside the Search budget.
 	// The popover ("What's this?", Bits UI) loads after the topic is shown: its own entry.
