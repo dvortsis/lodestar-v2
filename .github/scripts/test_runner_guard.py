@@ -476,6 +476,46 @@ class Release(unittest.TestCase):
         old = "          cache-from: ${{ github.event_name == 'pull_request' && 'type=gha,scope=amd64' || '' }}\n"
         self.assertTrue(self.problems(swap(text, old, "          cache-from: type=gha,scope=amd64\n")))
 
+    def test_shared_caches_only_on_pull_requests_everywhere(self):
+        text = real("release.yml")
+        # rust-cache in package-linux too.
+        self.assertTrue(self.problems(swap(text, f"        if: {g.PR_ONLY}\n        with:\n          key: package-${{{{ matrix.target }}}}",
+                                           "        with:\n          key: package-${{ matrix.target }}")))
+        # cache-to, and a value that's set on both sides of the expression.
+        old = "          cache-to: ${{ github.event_name == 'pull_request' && 'type=gha,scope=amd64,mode=max' || '' }}\n"
+        self.assertTrue(self.problems(swap(text, old, "          cache-to: type=gha,scope=amd64,mode=max\n")))
+        old = "${{ github.event_name == 'pull_request' && 'type=gha,scope=amd64' || '' }}"
+        self.assertTrue(self.problems(swap(
+            text, old, "${{ github.event_name == 'pull_request' && 'type=gha,scope=amd64' || 'type=gha,scope=amd64' }}")))
+        # The web build's npm cache.
+        self.assertTrue(self.problems(swap(text, "          cache: ${{ github.event_name == 'pull_request' && 'npm' || '' }}\n",
+                                           "          cache: npm\n")))
+
+    def test_a_job_after_package_gate_needs_its_success(self):
+        text = real("release.yml")
+        old = "    if: >-\n      github.event_name != 'pull_request' &&\n      startsWith(github.ref, 'refs/tags/v') &&\n"
+        for fn in ["always() && ", "!cancelled() && ", "failure() || "]:
+            with self.subTest(fn=fn):
+                self.assertTrue(any("status function" in p for p in self.problems(
+                    swap(text, old, old.replace("      github.event_name", f"      {fn}github.event_name")))))
+        # publish keeps !cancelled() because it names the success of gated jobs it needs.
+        old = ("      needs.smoke.result == 'success' && needs.build-arm64.result == 'success' &&\n"
+               "      needs.package-gate.result == 'success' &&\n")
+        self.assertTrue(any("status function" in p for p in self.problems(swap(text, old, ""))))
+
+    def test_the_tag_check_comes_first_with_full_history(self):
+        text = real("release.yml")
+        gate = text[text.index("  package-gate:\n"):]
+        self.assertTrue(self.problems(swap(text, gate, gate.replace(
+            "          fetch-depth: 0\n          persist-credentials: false\n",
+            "          persist-credentials: false\n", 1))))
+        # Moved after the Gate step: no longer first.
+        step = gate[gate.index("      # A tag publishes only"):gate.index("      - name: Gate\n")]
+        gate_step = gate[gate.index("      - name: Gate\n"):gate.index("      - name: Version\n")]
+        moved = gate.replace(step + gate_step, gate_step + step, 1)
+        self.assertNotEqual(moved, gate)
+        self.assertTrue(any("first step" in p for p in self.problems(swap(text, gate, moved))))
+
     def test_tool_installs_rebuild_outside_pull_requests(self):
         text = real("release.yml")
         self.assertTrue(self.problems(swap(text, "cargo install --locked --force cargo-zigbuild@0.24.0",
@@ -563,6 +603,12 @@ class Deploy(unittest.TestCase):
             ("    branches: [main]\n", "    branches: [main, 'slice/**']\n"),
             ("      - run: npm test\n",
              "      - run: npm test\n        env:\n          T: ${{ secrets.CLOUDFLARE_API_TOKEN }}\n"),
+            ("      - run: npm test\n", "      - run: echo ${{ secrets.OTHER }} && npm test\n"),
+            ("    branches: [main]\n", "    branches: [main]\n    tags: ['v*']\n"),
+            ("    environment: status-connector-deploy\n", ""),
+            ("    env:\n      # Only whether", "    env:\n      T: ${{ secrets.CLOUDFLARE_API_TOKEN }}\n      # Only whether"),
+            ("permissions:\n  contents: read\n",
+             "permissions:\n  contents: read\nenv:\n  T: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}\n"),
         ]:
             with self.subTest(old=old, new=new):
                 self.assertTrue(self.problems(swap(text, old, new)))

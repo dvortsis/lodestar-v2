@@ -80,11 +80,16 @@ RELEASE = "release.yml"
 PUBLISH_JOB = "publish"
 PUBLISH_ENV = "${{ startsWith(github.ref, 'refs/tags/v') && 'release' || 'nightly' }}"
 PR_ONLY = "github.event_name == 'pull_request'"
+# A shared-cache input that's set on pull requests and empty everywhere else.
+PR_ONLY_VALUE = re.compile(r"^\$\{\{ github\.event_name == 'pull_request' && '[^']+' \|\| '' \}\}$")
+# Status functions that let a job run after a job it needs failed or was skipped.
+STATUS_FN = re.compile(r"\b(always|cancelled|failure)\s*\(")
 # release.yml jobs that build nothing and so needn't wait for package-gate.
 RELEASE_UNGATED = {"package-gate", "arm64-needed"}
 DEPLOY = "status-connector-deploy.yml"
 DEPLOY_IF = "github.ref == 'refs/heads/main'"
 DEPLOY_SECRETS = ("CLOUDFLARE_API_TOKEN", "CLOUDFLARE_ACCOUNT_ID")
+DEPLOY_ENV = "status-connector-deploy"
 
 
 def filter_matches(pattern, branch):
@@ -350,10 +355,13 @@ def release_problems(wf):
     if gate is None or publish is None:
         return [f"{name}: needs the package-gate and {PUBLISH_JOB} jobs"]
     # The tag check: in package-gate, on tags, before anything is built.
-    tag_steps = [s for s in steps_of(gate) if str(s.get("if", "")).strip() == "startsWith(github.ref, 'refs/tags/')"
+    gate_steps = steps_of(gate)
+    tag_steps = [i for i, s in enumerate(gate_steps)
+                 if str(s.get("if", "")).strip() == "startsWith(github.ref, 'refs/tags/')"
                  and "git merge-base --is-ancestor HEAD" in str(s.get("run", ""))]
-    if len(tag_steps) != 1:
-        out.append(f"{name}: package-gate needs one step, on tags, that checks the tag's commit is on main or a release line")
+    if tag_steps != [1]:
+        out.append(f"{name}: package-gate's first step after checkout, on tags, checks the tag's commit is on "
+                   "main or a release line")
     checkout = next((s for s in steps_of(gate) if str(s.get("uses", "")).startswith("actions/checkout@")), {})
     if str((checkout.get("with") or {}).get("fetch-depth")) != "0":
         out.append(f"{name}: package-gate's checkout needs fetch-depth: 0 (the tag check reads main and the release lines)")
@@ -363,9 +371,28 @@ def release_problems(wf):
             return False
         deps = needs_of(jobs[job_id])
         return "package-gate" in deps or any(reaches_gate(d, seen + (job_id,)) for d in deps)
+    # A job whose `if` uses a status function runs even when a job it needs
+    # failed, so it must name the success of a need that is itself gated.
+    def gated_success(job_id, seen=()):
+        if job_id == "package-gate":
+            return True
+        if job_id in seen or job_id not in jobs:
+            return False
+        job = jobs[job_id]
+        cond = str(job.get("if", ""))
+        deps = needs_of(job)
+        if not STATUS_FN.search(cond):
+            return any(gated_success(d, seen + (job_id,)) for d in deps)
+        return any(re.search(rf"needs\.{re.escape(d)}\.result\s*==\s*'success'", cond)
+                   and gated_success(d, seen + (job_id,)) for d in deps)
     for job_id in jobs:
-        if job_id not in RELEASE_UNGATED and not reaches_gate(job_id):
+        if job_id in RELEASE_UNGATED:
+            continue
+        if not reaches_gate(job_id):
             out.append(f"{name}: job {job_id} doesn't need package-gate")
+        elif not gated_success(job_id):
+            out.append(f"{name}: job {job_id} can run when package-gate didn't succeed (its if uses a status "
+                       "function without the success of a gated job it needs)")
     # Publishing: its environment, no cache.
     if str(publish.get("environment", "")).strip() != PUBLISH_ENV:
         out.append(f"{name}: job {PUBLISH_JOB} needs environment: {PUBLISH_ENV}")
@@ -383,9 +410,12 @@ def release_problems(wf):
             if uses.startswith("docker/build-push-action@") and job_id != PUBLISH_JOB:
                 w = step.get("with") or {}
                 for key in ("cache-from", "cache-to"):
-                    v = str(w.get(key, "")).strip()
-                    if v and not v.startswith("${{ " + PR_ONLY + " && "):
+                    if key in w and not PR_ONLY_VALUE.match(str(w[key]).strip()):
                         out.append(f"{name}: job {job_id}: {key} must be on pull requests only")
+            if uses.startswith("actions/setup-node@"):
+                w = step.get("with") or {}
+                if "cache" in w and not PR_ONLY_VALUE.match(str(w["cache"]).strip()):
+                    out.append(f"{name}: job {job_id}: setup-node's cache must be on pull requests only")
             run = str(step.get("run", ""))
             if re.search(r"\bcargo\s+install\b", run):
                 env = step.get("env") or {}
@@ -404,17 +434,31 @@ def deploy_problems(wf):
     push = on.get("push") if isinstance(on.get("push"), dict) else {}
     if set(on) != {"push", "workflow_dispatch"} or push.get("branches") != ["main"] or "tags" in push:
         out.append(f"{name}: triggers must be push to main and workflow_dispatch only")
+    def names_secret(value):
+        return any(sec in str(value) for sec in DEPLOY_SECRETS)
+
+    def only_existence_checks(value):
+        # `secrets.X != ''` says whether a secret is set, not what it is.
+        rest = re.sub(r"secrets\.(" + "|".join(DEPLOY_SECRETS) + r")\s*!=\s*''", "", str(value))
+        return not names_secret(rest)
+    if names_secret(wf.get("env", "")):
+        out.append(f"{name}: the workflow's env names a Cloudflare secret")
     for job_id, job in jobs_of(wf).items():
         where = f"{name}: job {job_id}"
         if str(job.get("if", "")).strip() != DEPLOY_IF:
             out.append(f"{where}: needs if: {DEPLOY_IF}")
+        if job.get("environment") != DEPLOY_ENV:
+            out.append(f"{where}: needs environment: {DEPLOY_ENV}")
+        env = job.get("env") or {}
+        if not isinstance(env, dict) or not all(only_existence_checks(v) for v in env.values()):
+            out.append(f"{where}: the job's env may only check whether the Cloudflare secrets are set")
         for i, step in enumerate(steps_of(job)):
             uses, run = str(step.get("uses", "")), str(step.get("run", ""))
             if uses.startswith("actions/checkout@") and (step.get("with") or {}).get("persist-credentials") is not False:
                 out.append(f"{where}: actions/checkout needs persist-credentials: false")
             if re.search(r"\bnpm\s+(ci|install|i)\b", run) and "--ignore-scripts" not in run:
                 out.append(f"{where}: npm installs need --ignore-scripts")
-            if any(sec in str(step.get("env", "")) for sec in DEPLOY_SECRETS) and "wrangler deploy" not in run:
+            if names_secret(step.get("env", "")) and "wrangler deploy" not in run:
                 out.append(f"{where}: step {i} reads the Cloudflare secrets but isn't the deploy")
             if "secrets." in run or "secrets." in str(step.get("with", "")):
                 out.append(f"{where}: step {i} reads a secret outside env:")

@@ -37,7 +37,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # No package install scripts: the deploy step later runs these packages with the Cloudflare token.
+      # No package install scripts run.
       - run: npm ci --ignore-scripts
       - run: npm test
       - name: Skip when the Cloudflare secrets are not set

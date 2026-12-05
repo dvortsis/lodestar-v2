@@ -16,33 +16,43 @@ input=$(cat)
 tool=$(printf '%s' "$input" | jq -r '.tool_name // empty' 2>/dev/null) || exit 0
 
 refuse_tag() {
-  echo "Blocked by .claude/hooks/merge-guard.sh: $1 No session pushes tags or creates releases; the owner tags by hand." >&2
+  echo "Blocked by .claude/hooks/merge-guard.sh: $1 No session pushes tags or creates releases; the owner tags by hand. (A commit message or heredoc that only mentions such a command: write it to a file first.)" >&2
   exit 2
 }
 
 if [ "$tool" = Bash ]; then
-  cmd=$(printf '%s' "$input" | jq -r '.tool_input.command // empty' 2>/dev/null)
+  # Continuation lines joined, so a command split with a backslash is read whole.
+  cmd=$(printf '%s' "$input" | jq -r '.tool_input.command // empty' 2>/dev/null | sed -e ':a' -e '/\\$/N; s/\\\n/ /; ta')
   # Each simple command on its own line, so a check sees one command at a time.
   lines=$(printf '%s\n' "$cmd" | sed -E 's/(&&|\|\||[;|&()])/\n/g')
+  # The same, split only between commands: a gh api argument can hold parentheses.
+  calls=$(printf '%s\n' "$cmd" | sed -E 's/(&&|\|\||[;|&])/\n/g')
   # The push itself (including `git -C <dir> push`).
   segs=$(printf '%s\n' "$lines" |
     grep -E '(^|[[:space:]])git([[:space:]]+-[^[:space:]]+([[:space:]]+[^-[:space:]][^[:space:]]*)?)*[[:space:]]+push([[:space:]]|$)')
-  # --tags, --follow-tags and --mirror push tags; so does any refspec naming
-  # refs/tags/ or a version tag (v1.2.3, +v1.2.3, :v1.2.3, HEAD:v1.2.3).
+  # --tags, --follow-tags, --mirror and push.followTags push tags; so does
+  # any refspec naming refs/tags/ or a version tag (v1.2.3, +v1.2.3,
+  # :v1.2.3, HEAD:v1.2.3).
   if printf '%s\n' "$segs" | grep -Eq -e '--(tags|follow-tags|mirror)([[:space:]=]|$)' \
-       -e "([[:space:]:+'\"]|^)refs/tags/" -e "([[:space:]:+'\"]|^)v[0-9]"; then
+       -e "([[:space:]:+'\"]|^)refs/tags/" -e "([[:space:]:+'\"]|^)v[0-9]" ||
+     printf '%s\n' "$segs" | grep -Eqi 'push\.followtags'; then
     refuse_tag "this session may not push a tag."
   fi
-  if printf '%s\n' "$lines" | grep -Eq '(^|[[:space:]])gh[[:space:]]+release[[:space:]]+(create|upload|edit|delete)([[:space:]]|$)'; then
+  if printf '%s\n' "$lines" | grep -Eq '(^|[[:space:]])gh[[:space:]]+release[[:space:]]+(create|upload|edit|delete|delete-asset)([[:space:]]|$)'; then
     refuse_tag "this session may not create or change a release."
   fi
   # A `gh api` call that writes (a method other than GET, or fields without
-  # `-X GET`, which make it a POST) to a tag, a tag ref or a release.
-  if printf '%s\n' "$lines" | grep -E '(^|[[:space:]])gh[[:space:]]+api([[:space:]]|$)' |
+  # `-X GET`, which make it a POST) to a tag, a ref other than a branch, or
+  # a release; and a GraphQL call that names a tag, a ref or a release.
+  api=$(printf '%s\n' "$calls" | grep -E '(^|[[:space:]])gh[[:space:]]+api([[:space:]]|$)')
+  if printf '%s\n' "$api" |
        grep -Ev '(-X|--method)[[:space:]=]*["'"'"']?GET(["'"'"'[:space:]]|$)' |
        grep -E -e '(-X|--method)[[:space:]=]*["'"'"']?(POST|PUT|PATCH|DELETE)' \
-         -e '[[:space:]](-f|-F|--field|--raw-field|--input)([[:space:]=]|$)' |
-       grep -Eq -e 'refs/tags' -e '/git/tags' -e '/releases'; then
+         -e '[[:space:]](-[fF]|--field|--raw-field|--input)' |
+       grep -E -e 'refs/tags' -e '/git/tags' -e '/releases' -e '/git/refs' |
+       awk '!(/heads\// && !/tags/) { found = 1 } END { exit !found }' ||
+     printf '%s\n' "$api" | grep -E '(^|[[:space:]])graphql([[:space:]]|$)' |
+       grep -Eiq -e 'refs/tags' -e '(create|update|delete)refs?\b' -e 'release'; then
     refuse_tag "this session may not create or change a tag or a release."
   fi
 fi

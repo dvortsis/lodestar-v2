@@ -45,6 +45,13 @@ TAG_OR_RELEASE = [
     "gh api repos/o/r/releases -f tag_name=v1.0.0",
     "gh api --method PATCH repos/o/r/releases/1 -F draft=false",
     "gh api -X DELETE repos/o/r/git/refs/tags/v1.0.0",
+    "gh api -X POST repos/o/r/git/refs --input ref.json",
+    "gh api repos/o/r/git/refs -fref=refs/tags/v1 -fsha=abc",
+    'gh api graphql -f query="mutation{createRef(input:{name:\\"refs/tags/v1\\"}){ref{id}}}"',
+    "gh api graphql -f query='mutation { createRef(input: {}) { clientMutationId } }'",
+    "git push origin \\\n  v1.0.0",
+    "git -c push.followTags=true push origin slice/x",
+    "gh release delete-asset v1.0.0 file.zip",
 ]
 
 # Let through for every session.
@@ -60,6 +67,11 @@ ALLOWED = [
     "gh api repos/o/r/git/matching-refs/tags/v",
     "gh api repos/o/r/git/refs/tags/v1.0.0",
     "gh api -X POST repos/o/r/git/refs -f ref=refs/heads/topic -f sha=abc",
+    "gh api -X PATCH repos/o/r/git/refs/heads/topic -f sha=abc",
+    "gh api -X PUT repos/o/r/pulls/12/update-branch",
+    "gh api repos/o/r/pulls/12/comments -f body=thanks",
+    "gh api graphql -f query='{ repository(owner: \"o\", name: \"r\") { id } }'",
+    "git push origin \\\n  slice/x",
     "cargo test --workspace",
 ]
 

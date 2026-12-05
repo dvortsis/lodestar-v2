@@ -67,7 +67,8 @@ jobs:
           load: true
           push: false
           tags: lodestar:smoke
-          # The same LODESTAR_* as `publish`, so both build the same image.
+          # The same build arguments as `publish`, which builds the same commit
+          # again from scratch.
           build-args: |
             VERSION=smoke
             REVISION=${{ github.sha }}
@@ -347,7 +348,8 @@ jobs:
       github.event_name != 'pull_request' &&
       (startsWith(github.ref, 'refs/tags/v') || github.ref == 'refs/heads/main')
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    # Two cold builds (amd64 and the cross-compiled arm64) in one job.
+    timeout-minutes: 90
     # Publishing runs in a protected environment (owner setup:
     # docs/decisions/2026-10-22-P-release.md): tags in `release` (tag rule and
     # owner approval), the nightly in `nightly` (main only). The only job in any
@@ -404,7 +406,8 @@ jobs:
             LODESTAR_VERSION=${{ needs.package-gate.outputs.version }}
             LODESTAR_CHANNEL=${{ needs.package-gate.outputs.channel }}
             LODESTAR_BUILD_EPOCH=${{ needs.package-gate.outputs.source_date_epoch }}
-          # No build cache: a published image is built from scratch.
+          # No build cache: a published image is built from scratch, from the
+          # same commit and build arguments as the image `smoke` tested.
           no-cache: true
 
   # ===========================================================================
@@ -430,27 +433,6 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Gate
-        id: gate
-        env:
-          EVENT: ${{ github.event_name }}
-          BASE: ${{ github.event.pull_request.base.sha }}
-          HEAD: ${{ github.event.pull_request.head.sha }}
-          LABELS: ${{ join(github.event.pull_request.labels.*.name, ',') }}
-        run: |
-          run=true
-          if [ "$EVENT" = pull_request ]; then
-            run=false
-            case ",$LABELS," in *,full-ci,*) run=true ;; esac
-            if [ "$run" = false ]; then
-              changed=$(git diff --no-renames --name-only "$BASE...$HEAD")
-              if printf '%s\n' "$changed" | grep -Eq '^(packaging/|\.github/workflows/release\.yml$|Cargo\.toml$|Cargo\.lock$|crates/[^/]+/Cargo\.toml$|rust-toolchain\.toml$)'; then
-                run=true
-              fi
-            fi
-          fi
-          echo "run=$run" | tee -a "$GITHUB_OUTPUT"
-
       # A tag publishes only a commit that is already on main or on a release
       # line (release/vX.Y or release/vX.Y.Z, the branches the release-line
       # ruleset protects). Every image and package job needs this job.
@@ -471,6 +453,27 @@ jobs:
           done
           echo "::error::$GITHUB_REF_NAME ($GITHUB_SHA) is not on main or a release line; nothing is built or published"
           exit 1
+
+      - name: Gate
+        id: gate
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+          LABELS: ${{ join(github.event.pull_request.labels.*.name, ',') }}
+        run: |
+          run=true
+          if [ "$EVENT" = pull_request ]; then
+            run=false
+            case ",$LABELS," in *,full-ci,*) run=true ;; esac
+            if [ "$run" = false ]; then
+              changed=$(git diff --no-renames --name-only "$BASE...$HEAD")
+              if printf '%s\n' "$changed" | grep -Eq '^(packaging/|\.github/workflows/release\.yml$|Cargo\.toml$|Cargo\.lock$|crates/[^/]+/Cargo\.toml$|rust-toolchain\.toml$)'; then
+                run=true
+              fi
+            fi
+          fi
+          echo "run=$run" | tee -a "$GITHUB_OUTPUT"
 
       - name: Version
         id: meta
@@ -544,7 +547,8 @@ jobs:
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
           node-version: 22
-          cache: npm
+          # The npm cache only on pull requests, like the other shared caches.
+          cache: ${{ github.event_name == 'pull_request' && 'npm' || '' }}
           cache-dependency-path: web/package-lock.json
 
       - name: Build the web UI
