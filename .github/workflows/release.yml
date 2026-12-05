@@ -74,7 +74,7 @@ jobs:
             REVISION=${{ github.sha }}
             LODESTAR_VERSION=${{ needs.package-gate.outputs.version }}
             LODESTAR_CHANNEL=${{ needs.package-gate.outputs.channel }}
-            SOURCE_DATE_EPOCH=${{ needs.package-gate.outputs.source_date_epoch }}
+            LODESTAR_BUILD_EPOCH=${{ needs.package-gate.outputs.source_date_epoch }}
           cache-from: type=gha,scope=amd64
           cache-to: type=gha,scope=amd64,mode=max
 
@@ -311,15 +311,15 @@ jobs:
           file: packaging/docker/Dockerfile
           platforms: linux/arm64
           push: false
-          # The final stage's files (the binary and two empty folders), for
-          # the build date check below.
+          # The final stage's whole filesystem (the distroless base and the
+          # binary), for the build date check below.
           outputs: type=local,dest=${{ runner.temp }}/arm64-image
           build-args: |
             VERSION=smoke
             REVISION=${{ github.sha }}
             LODESTAR_VERSION=${{ needs.package-gate.outputs.version }}
             LODESTAR_CHANNEL=${{ needs.package-gate.outputs.channel }}
-            SOURCE_DATE_EPOCH=${{ needs.package-gate.outputs.source_date_epoch }}
+            LODESTAR_BUILD_EPOCH=${{ needs.package-gate.outputs.source_date_epoch }}
           cache-from: type=gha,scope=arm64
           cache-to: type=gha,scope=arm64,mode=max
 
@@ -396,7 +396,7 @@ jobs:
             REVISION=${{ github.sha }}
             LODESTAR_VERSION=${{ needs.package-gate.outputs.version }}
             LODESTAR_CHANNEL=${{ needs.package-gate.outputs.channel }}
-            SOURCE_DATE_EPOCH=${{ needs.package-gate.outputs.source_date_epoch }}
+            LODESTAR_BUILD_EPOCH=${{ needs.package-gate.outputs.source_date_epoch }}
           cache-from: |
             type=gha,scope=amd64
             type=gha,scope=arm64
