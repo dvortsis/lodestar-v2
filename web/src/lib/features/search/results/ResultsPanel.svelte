@@ -608,7 +608,8 @@
 
 	<p class="sr-only" aria-live="polite" data-testid="results-announce">{said}</p>
 
-	{#if Index && (banner || fullCold || results.stoppedAfter)}<Index
+	<!-- It shows only what applies (each banner, the cold page), so it stays mounted once loaded. -->
+	{#if Index}<Index
 			{banner}
 			refresh={loadState}
 			state={figures?.growing || !memory ? figures : memory}

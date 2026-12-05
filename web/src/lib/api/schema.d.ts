@@ -9385,6 +9385,20 @@ export interface components {
              *     ranked after the exact ones.
              */
             stemmed: boolean;
+            /**
+             * @description A `/…/` term ran out of its time budget (RX-1): the hits and
+             *     `total` are what was checked in time, so show the count with "≈"
+             *     and say the search stopped. `total` can be too low, or too high
+             *     when the pattern is excluded (`-/x/`). Every page of the search
+             *     says the same. Never the same as `total_approx`.
+             */
+            stopped?: boolean;
+            /**
+             * Format: int64
+             * @description The time budget the patterns ran out of, in whole seconds ("Stopped
+             *     after 2 s"); sent only with `stopped`.
+             */
+            stopped_after_secs?: number;
             /** Format: double */
             took_ms: number;
             /** @description Matches in all, not just this page. */
