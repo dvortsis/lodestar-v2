@@ -460,6 +460,7 @@ impl ApiConfigure for FakeApi {
     fn can_hand_over<'a>(
         &'a self,
         _: &'a CompanionId,
+        _: &'a Target,
         fresh: bool,
     ) -> BoxFuture<'a, Result<(), AdapterError>> {
         self.asked.lock().unwrap().push(fresh);
@@ -477,7 +478,11 @@ impl ApiConfigure for FakeApi {
         *id == qbt() && !self.no_hand_over.load(Ordering::SeqCst)
     }
 
-    fn release<'a>(&'a self, _: &'a CompanionId) -> BoxFuture<'a, Result<(), AdapterError>> {
+    fn release<'a>(
+        &'a self,
+        _: &'a CompanionId,
+        _: Option<&'a Target>,
+    ) -> BoxFuture<'a, Result<(), AdapterError>> {
         self.releases.fetch_add(1, Ordering::SeqCst);
         let refuse = self.refuse_release.load(Ordering::SeqCst);
         let hold = self.hold_release.load(Ordering::SeqCst);

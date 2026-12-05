@@ -898,12 +898,19 @@ async fn a_native_install_and_the_guided_steps_exclude_each_other() {
     };
     let guided_step = g.changing.clone().try_lock_owned().unwrap();
     assert_eq!(install().await, Err(CompanionsError::Refused("busy")));
-    // Only qBittorrent's install takes it: another companion's isn't held
-    // up by a guided step (#679 follow-up's self-review I1).
-    assert_eq!(
+    // Prowlarr's hands over too (CMP-05), so it waits as well; one that
+    // hands nothing over isn't held up by a guided step (#679 follow-up's
+    // self-review I1).
+    let other = |id: &str| {
         f.service
-            .install("prowlarr".into(), "1.0.0".into(), "ab".repeat(32))
-            .await,
+            .install(id.into(), "1.0.0".into(), "ab".repeat(32))
+    };
+    assert_eq!(
+        other("prowlarr").await,
+        Err(CompanionsError::Refused("busy"))
+    );
+    assert_eq!(
+        other("flaresolverr").await,
         Err(CompanionsError::Refused("awaiting_pin"))
     );
     drop(guided_step);

@@ -601,6 +601,49 @@ impl crate::companions::ManagedSink for Sink {
                 .map_err(|_| SinkError::Unavailable)?
         })
     }
+
+    fn indexer_manager_url(&self) -> BoxFuture<'_, Result<Option<String>, SinkError>> {
+        Box::pin(async move {
+            OpsWrites(self.ops.as_ref())
+                .source()
+                .await
+                .ok_or(SinkError::Unavailable)?;
+            Ok(saved_url(self.store.clone()).await?)
+        })
+    }
+
+    fn forget_indexer_manager<'a>(&'a self, ours: &'a str) -> BoxFuture<'a, Result<(), SinkError>> {
+        Box::pin(async move {
+            let store = self.store.clone();
+            let previous = tokio::task::spawn_blocking(move || saved_config(&store))
+                .await
+                .map_err(|_| SinkError::Unavailable)?
+                .map_err(|_| SinkError::Unavailable)?;
+            release_prowlarr(&OpsWrites(self.ops.as_ref()), previous.as_deref(), ours).await
+        })
+    }
+}
+
+/// The Prowlarr source's saved address, if one is set. Blocking.
+pub(crate) fn prowlarr_source_url(store: &Mutex<Store>) -> Result<Option<String>, ()> {
+    Ok(saved_config(store)?
+        .as_deref()
+        .and_then(config_url)
+        .filter(|u| !u.trim().is_empty()))
+}
+
+/// [`prowlarr_source_url`] off the runtime.
+async fn saved_url(store: Arc<Mutex<Store>>) -> Result<Option<String>, SinkError> {
+    tokio::task::spawn_blocking(move || prowlarr_source_url(&store))
+        .await
+        .map_err(|_| SinkError::Unavailable)?
+        .map_err(|()| SinkError::Unavailable)
+}
+
+/// Whether `saved` is the address `ours`, compared as [`target_url`]
+/// writes it.
+pub(crate) fn same_address(saved: &str, ours: &str) -> bool {
+    canonical(saved) == canonical(ours)
 }
 
 /// The Prowlarr source's new config: the companion's address, keeping any
@@ -745,6 +788,46 @@ async fn hand_over_prowlarr(
         );
     }
     Err(SinkError::Rejected)
+}
+
+/// Takes a released Prowlarr out of the source (X-crfix-companions CMP-05,
+/// runner's ruling): only while the source's address is still `ours`, the
+/// companion's, so one you set since is kept with your key.
+///
+/// Only the key goes. The address can't: the source's settings need one
+/// (the plugin's `check_config`) and `Control` has no reset. With no key
+/// the Account source turns off (`Control::update_credentials`) and can't
+/// reach anything; the address left is the companion's own loopback one,
+/// which a new install takes again. You add your own Prowlarr's address
+/// and key to use the source.
+///
+/// A failed removal refuses, so the removal stops and the next start
+/// releases again, and it's logged by name.
+async fn release_prowlarr(
+    w: &dyn SourceWrites,
+    previous: Option<&str>,
+    ours: &str,
+) -> Result<(), SinkError> {
+    let Some(id) = w.source().await else {
+        // No source, so nothing was handed to it.
+        return Ok(());
+    };
+    if !previous
+        .and_then(config_url)
+        .is_some_and(|u| same_address(&u, ours))
+    {
+        return Ok(());
+    }
+    if !w.key(id, None).await {
+        lodestar_log::log_event!(
+            lodestar_companions::log_events::CONFIG_FAILED,
+            companion = PROWLARR_SOURCE,
+            setting = "lodestar.settings",
+            reason = "key_not_removed"
+        );
+        return Err(SinkError::Rejected);
+    }
+    Ok(())
 }
 
 // ─── CMP-5g-2: guided and detected companions ─────────────────────────
@@ -2273,6 +2356,61 @@ mod tests {
         // A process-wide count: other tests can only raise it, so this
         // proves the line was logged, and the order above proves where.
         assert!(lodestar_companions::log_events::CONFIG_FAILED::EVENT.count() > before);
+    }
+
+    const OURS: &str = r#"{"url":"HTTP://127.0.0.1:9696/","manager":"prowlarr","agents":3}"#;
+
+    /// CMP-05 (runner's ruling): a release takes the companion's key out
+    /// of the source, only while the address is still the companion's.
+    #[tokio::test]
+    async fn a_prowlarr_release_takes_out_only_its_own_key() {
+        let w = Writes::default();
+        release_prowlarr(&w, Some(OURS), "http://127.0.0.1:9696")
+            .await
+            .unwrap();
+        assert_eq!(w.log(), ["key removed"]);
+        // Yours, or nothing saved: nothing is written.
+        for saved in [Some(MINE), None, Some(r#"{"manager":"prowlarr"}"#)] {
+            let w = Writes::default();
+            release_prowlarr(&w, saved, "http://127.0.0.1:9696")
+                .await
+                .unwrap();
+            assert!(w.log().is_empty(), "{saved:?}: {:?}", w.log());
+        }
+    }
+
+    /// A release that can't remove the key refuses, so the removal stops
+    /// and the next start releases again, and it's logged by name.
+    #[tokio::test]
+    async fn a_failed_prowlarr_release_refuses() {
+        let before = lodestar_companions::log_events::CONFIG_FAILED::EVENT.count();
+        let w = Writes::failing(&["key removed"]);
+        let got = release_prowlarr(&w, Some(OURS), "http://127.0.0.1:9696").await;
+        assert_eq!(got, Err(SinkError::Rejected));
+        assert_eq!(w.log(), ["key removed"]);
+        assert!(lodestar_companions::log_events::CONFIG_FAILED::EVENT.count() > before);
+    }
+
+    /// Over a real `Control`: a release after a hand-over turns the source
+    /// off with no key, and one after you set your own address leaves
+    /// your source on with your key.
+    #[tokio::test]
+    async fn a_release_turns_the_handed_over_source_off_and_spares_yours() {
+        let dir = tempfile::tempdir().unwrap();
+        let (_p, w) = enabled_prowlarr(dir.path()).await;
+        release_prowlarr(&w, Some(MINE), "http://127.0.0.1:9696")
+            .await
+            .unwrap();
+        assert_eq!(state(&w), lodestar_store::SourceState::Enabled);
+        assert!(w.creds.get(PROWLARR_SOURCE, "api_key").unwrap().is_some());
+        hand_over_prowlarr(&w, Some(MINE), "http://127.0.0.1:9696", key())
+            .await
+            .unwrap();
+        release_prowlarr(&w, Some(OURS), "http://127.0.0.1:9696")
+            .await
+            .unwrap();
+        assert_eq!(state(&w), lodestar_store::SourceState::Disabled);
+        assert!(w.creds.get(PROWLARR_SOURCE, "api_key").unwrap().is_none());
     }
 
     /// The source writes over a real `Control`, as the ops make them.

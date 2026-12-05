@@ -119,6 +119,14 @@ fn refused(e: ManagerError) -> Failure {
             code: "not_wired", ..
         } => "this version can't start companions yet, so nothing was installed",
         ManagerError::Step {
+            code: crate::companions::RELEASE_IN_APP,
+            ..
+        } => {
+            "Prowlarr is set up in Sources, so remove it in the app (Settings, Companions) \
+             with Lodestar running: that takes its address and key out of Sources too. \
+             Nothing was removed"
+        }
+        ManagerError::Step {
             step: "release", ..
         } => {
             "qBittorrent (Lodestar) couldn't be taken out of Integrations, so the companion \
@@ -460,6 +468,46 @@ mod tests {
                 .client(crate::companion_wiring::MANAGED_CLIENT)
                 .is_some()
         );
+    }
+
+    /// CMP-05: a Prowlarr the Prowlarr source still uses isn't removed by
+    /// the command line, which can't write the source as the running
+    /// server does; it says to remove it in the app. Once the source has
+    /// your own address, the command line removes it.
+    #[test]
+    fn remove_leaves_a_prowlarr_its_source_uses_to_the_app() {
+        let dir = tempfile::tempdir().unwrap();
+        let c = config(dir.path());
+        let home = c.data_dir.join("companions/prowlarr");
+        std::fs::create_dir_all(&home).unwrap();
+        lodestar_companions::state::save(
+            &home,
+            &lodestar_companions::state::Record {
+                installed: Some(lodestar_companions::Version::parse("1.0.0").unwrap()),
+                op: None,
+            },
+        )
+        .unwrap();
+        let source = |url: &str| {
+            let (store, _r) = registry(&c);
+            let config = serde_json::json!({"url": url, "manager": "prowlarr", "agents": 3});
+            store
+                .lock()
+                .unwrap()
+                .update_settings_text(&[("sources.config.prowlarr", &config.to_string())], &[])
+                .unwrap();
+        };
+        let prowlarr = CompanionId::parse("prowlarr").unwrap();
+        source("http://127.0.0.1:9696");
+        let r = remove(&c, &prowlarr, true);
+        assert!(
+            matches!(&r, Err(Failure::Failed(m)) if m.contains("remove it in the app")),
+            "{r:?}"
+        );
+        assert!(home.exists());
+        source("http://indexer.lan:9696");
+        remove(&c, &prowlarr, true).unwrap();
+        assert!(!home.exists());
     }
 
     fn args(id: &str) -> ComposeArgs {
