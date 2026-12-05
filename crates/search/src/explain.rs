@@ -165,16 +165,16 @@ pub fn explain(lease: &Lease, limit: usize, cancel: &CancelToken) -> Result<Expl
                 .map(|&i| (i, addrs[i].doc_id))
                 .collect();
             let reader = searcher.segment_reader(seg);
-            for (i, v) in scores(phase1.as_ref(), reader, &docs)? {
+            for (i, v) in scores(phase1.as_ref(), reader, &docs, cancel)? {
                 parts[i].phase1 = v;
             }
             for w in &names {
-                for (i, v) in scores(w.as_ref(), reader, &docs)? {
+                for (i, v) in scores(w.as_ref(), reader, &docs, cancel)? {
                     parts[i].name += v;
                 }
             }
             for w in &titles {
-                for (i, v) in scores(w.as_ref(), reader, &docs)? {
+                for (i, v) in scores(w.as_ref(), reader, &docs, cancel)? {
                     parts[i].title += v;
                 }
             }
@@ -246,13 +246,16 @@ fn weights(queries: &[Q], enable: EnableScoring<'_>) -> Result<Vec<Box<dyn Weigh
 }
 
 /// `weight`'s score of each of `docs` (in doc order) in one segment, with
-/// one scorer; 0 where it doesn't match.
+/// one scorer built under `cancel`; 0 where it doesn't match.
 fn scores(
     weight: &dyn Weight,
     reader: &SegmentReader,
     docs: &[(usize, DocId)],
+    cancel: &CancelToken,
 ) -> Result<Vec<(usize, f32)>> {
-    let mut scorer = weight.scorer(reader, 1.0)?;
+    // A prefix in `weight` stops building with `cancel` (SEARCH-05).
+    let mut scorer = crate::prefix::scorer(weight, reader, cancel)
+        .map_err(|e| crate::cancel::stopped_or(cancel, e))?;
     let mut out = Vec::with_capacity(docs.len());
     for &(i, doc) in docs {
         if scorer.doc() < doc {

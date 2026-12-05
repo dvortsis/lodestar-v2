@@ -881,6 +881,17 @@ async fn run_search(
             .map(|(v, names)| Catalogue::read(&store, &names).map(|c| (v, c)))
             .transpose()
             .map_err(internal)?;
+        // Each hit's matched files (§8), for the whole page at once from
+        // the lease's index, within the search's budget (SEARCH-05).
+        let mut matched = if ast.has_file_clause() {
+            let ids: Vec<u64> = page.hits.iter().map(|h| h.id).collect();
+            lease
+                .index()
+                .matched_files_page(&ast, &ids, MATCHED_FILES, &cancel)
+                .map_err(failed)?
+        } else {
+            Default::default()
+        };
         let mut hits: Vec<SearchHit> = Vec::with_capacity(page.hits.len());
         for (i, h) in page.hits.iter().enumerate() {
             // A torrent deleted since indexing just drops out of the page.
@@ -891,18 +902,10 @@ async fn run_search(
                 if !visibility.adult && enrichment.as_ref().is_some_and(is_adult) {
                     continue;
                 }
-                let matched_files = if ast.has_file_clause() {
-                    // Positions in the torrent's file list (§8), from the
-                    // lease's index.
-                    Some(
-                        lease
-                            .index()
-                            .matched_files_counted(&ast, h.id, MATCHED_FILES)
-                            .map_err(internal)?,
-                    )
-                } else {
-                    None
-                };
+                // Positions in the torrent's file list.
+                let matched_files = ast
+                    .has_file_clause()
+                    .then(|| matched.remove(&h.id).unwrap_or_default());
                 let swarm = swarm::summary(&store, hot.as_deref(), &row).map_err(internal)?;
                 let mut hit = torrents::hit(&row, h.score, matched_files, swarm);
                 hit.others = others.get(i).copied();

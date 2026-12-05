@@ -597,7 +597,8 @@ impl Lease {
             cancel.check()?;
             let seg = addrs[order[i]].segment_ord;
             let reader = self.searcher.segment_reader(seg);
-            let mut scorer = prefix::scorer(weight.as_ref(), reader, cancel)?;
+            let mut scorer = prefix::scorer(weight.as_ref(), reader, cancel)
+                .map_err(|e| cancel::stopped_or(cancel, e))?;
             while let Some(&j) = order.get(i).filter(|&&j| addrs[j].segment_ord == seg) {
                 let doc = addrs[j].doc_id;
                 if scorer.doc() < doc {

@@ -206,29 +206,56 @@ pub(crate) mod tests {
     use crate::compile::{folded_word, regex_escape};
     use crate::index::{Compiled, SearchIndex};
 
-    /// Counts the terms a prefix reads, cancels `token` on the `at`-th,
-    /// and takes `delay` over each.
+    /// Counts the terms a prefix reads. On the `at`-th it cancels
+    /// `token`, or, when `expire`, holds that term until `token`'s budget
+    /// has run out (a deadline of 10 s, never a fixed sleep): a pass that
+    /// meets a stop mid-prefix, whatever the clock does.
     #[derive(Clone, Debug)]
     pub(crate) struct Trip {
         pub(crate) read: Arc<AtomicUsize>,
         pub(crate) at: usize,
         pub(crate) token: CancelToken,
-        pub(crate) delay: Duration,
+        pub(crate) expire: bool,
     }
 
     impl Trip {
         pub(crate) fn step(&self) {
-            if self.read.fetch_add(1, Ordering::Relaxed) + 1 == self.at {
-                self.token.cancel();
+            if self.read.fetch_add(1, Ordering::Relaxed) + 1 != self.at {
+                return;
             }
-            if !self.delay.is_zero() {
-                std::thread::sleep(self.delay);
+            if !self.expire {
+                self.token.cancel();
+                return;
+            }
+            let give_up = Instant::now() + Duration::from_secs(10);
+            while !self.token.is_stopped() {
+                assert!(Instant::now() < give_up, "the budget never ran out");
+                std::thread::yield_now();
             }
         }
     }
 
+    /// The prefix `qz` on the names of an [`index_of`] the [`qz_words`],
+    /// tripping at the `at`-th term it reads; and the count of terms read.
+    pub(crate) fn qz_trip(
+        index: &SearchIndex,
+        at: usize,
+        token: &CancelToken,
+        expire: bool,
+    ) -> (Compiled, Arc<AtomicUsize>) {
+        let read = Arc::new(AtomicUsize::new(0));
+        let mut q = PrefixQuery::new(index.fields().name, "qz".into());
+        q.trip = Some(Trip {
+            read: read.clone(),
+            at,
+            token: token.clone(),
+            expire,
+        });
+        (compiled(q), read)
+    }
+
     /// An index whose names are `names`, one per document, in one segment.
-    fn index_of(names: &[String]) -> SearchIndex {
+    pub(crate) fn index_of(names: &[String]) -> SearchIndex {
         let index = SearchIndex::in_memory().unwrap();
         let f = *index.fields();
         let (raw, reader) = index.raw();
@@ -258,7 +285,7 @@ pub(crate) mod tests {
     }
 
     /// `n` distinct words, each starting with `qz`.
-    fn qz_words(n: usize) -> Vec<String> {
+    pub(crate) fn qz_words(n: usize) -> Vec<String> {
         (0..n)
             .map(|mut i| {
                 let mut w = String::from("qz");
@@ -422,7 +449,7 @@ pub(crate) mod tests {
             read: read.clone(),
             at: 300,
             token: cancel.clone(),
-            delay: Duration::ZERO,
+            expire: false,
         });
         let r = crate::count::exact(&s, &compiled(q), &cancel);
         assert!(matches!(r, Err(crate::Error::Cancelled)), "{r:?}");
@@ -432,29 +459,26 @@ pub(crate) mod tests {
         assert!(went <= bound, "read {went} of 5,000 terms, bound {bound}");
     }
 
-    /// A budget ends a slow prefix as out of time: 4,000 terms at 1 ms
-    /// each would take 4 s; a 20 ms budget stops it within a check.
+    /// A budget that runs out at the 300th of 4,000 terms ends the count
+    /// as out of time, within one check of the stop.
     #[test]
-    fn a_budget_stops_a_slow_prefix() {
+    fn a_budget_stops_a_prefix_partway() {
         let index = index_of(&qz_words(4_000));
         let f = *index.fields();
         let s = index.searcher();
+        let budget = CancelToken::new().with_budget(Duration::from_millis(20));
+        let read = Arc::new(AtomicUsize::new(0));
         let mut q = PrefixQuery::new(f.name, "qz".into());
         q.trip = Some(Trip {
-            read: Arc::default(),
-            at: usize::MAX,
-            token: CancelToken::new(),
-            delay: Duration::from_millis(1),
+            read: read.clone(),
+            at: 300,
+            token: budget.clone(),
+            expire: true,
         });
-        let budget = CancelToken::new().with_budget(Duration::from_millis(20));
-        let t = Instant::now();
         let r = crate::count::exact(&s, &compiled(q), &budget);
         assert!(matches!(r, Err(crate::Error::OutOfTime)), "{r:?}");
-        // One check is 256 terms, about 0.3 s here; finishing takes 4 s.
-        assert!(
-            t.elapsed() < Duration::from_secs(2),
-            "took {:?}",
-            t.elapsed()
-        );
+        let went = read.load(Ordering::Relaxed);
+        let bound = 300 + TERMS_PER_CHECK as usize;
+        assert!(went <= bound, "read {went} of 4,000 terms, bound {bound}");
     }
 }

@@ -23,7 +23,6 @@ use lodestar_classify::Category;
 use lodestar_classify::ext::category_of;
 use lodestar_metainfo::{File, FileAttrs, Text};
 use lodestar_store::FileTree;
-use tantivy::collector::{Collector, SegmentCollector};
 use tantivy::columnar::Column;
 use tantivy::index::InvertedIndexReader;
 use tantivy::index::SegmentId;
@@ -38,8 +37,8 @@ use tantivy::schema::{
 };
 use tantivy::store::{Compressor, ZstdCompressor};
 use tantivy::{
-    BitSet, DocId, DocSet, IndexSettings, Score, Searcher, SegmentOrdinal, SegmentReader,
-    TERMINATED, TantivyDocument, Term,
+    BitSet, DocId, DocSet, IndexSettings, Score, Searcher, SegmentReader, TERMINATED,
+    TantivyDocument, Term,
 };
 
 use crate::compile::{ABSENT, folded_word, parts_query, units, word_query};
@@ -2649,7 +2648,8 @@ fn exact_torrents(
     for seg in searcher.segment_readers() {
         cancel.check()?;
         let column = seg.fast_fields().u64("torrent")?;
-        let mut scorer = crate::prefix::scorer(weight.as_ref(), seg, cancel)?;
+        let mut scorer = crate::prefix::scorer(weight.as_ref(), seg, cancel)
+            .map_err(|e| crate::cancel::stopped_or(cancel, e))?;
         let mut doc = scorer.doc();
         let mut n = 0u32;
         while doc != TERMINATED {
@@ -2668,57 +2668,60 @@ fn exact_torrents(
     Ok(out)
 }
 
-/// Collects the file positions of the matching documents.
-pub(crate) struct FileIndexes;
-
-pub(crate) struct FileIndexesSegment {
-    column: Column<u64>,
-    found: Vec<u64>,
-}
-
-impl Collector for FileIndexes {
-    type Fruit = Vec<u64>;
-    type Child = FileIndexesSegment;
-
-    fn for_segment(
-        &self,
-        _ord: SegmentOrdinal,
-        reader: &SegmentReader,
-    ) -> tantivy::Result<FileIndexesSegment> {
-        Ok(FileIndexesSegment {
-            column: reader.fast_fields().u64("index")?,
-            found: Vec::new(),
-        })
-    }
-
-    fn requires_scoring(&self) -> bool {
-        false
-    }
-
-    fn merge_fruits(&self, fruits: Vec<Vec<u64>>) -> tantivy::Result<Vec<u64>> {
-        let mut all: Vec<u64> = fruits.into_iter().flatten().collect();
-        all.sort_unstable();
-        all.dedup();
-        Ok(all)
-    }
-}
-
-impl SegmentCollector for FileIndexesSegment {
-    type Fruit = Vec<u64>;
-
-    fn collect(&mut self, doc: DocId, _score: Score) {
-        self.found.extend(self.column.first(doc));
-    }
-
-    fn harvest(self) -> Vec<u64> {
-        self.found
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use lodestar_metainfo::TextEncoding;
+    use tantivy::SegmentOrdinal;
+    use tantivy::collector::{Collector, SegmentCollector};
+
+    /// Collects the file positions of the matching documents (the tests'
+    /// reference for [`crate::SearchIndex::matched_files_page`]).
+    pub(crate) struct FileIndexes;
+
+    pub(crate) struct FileIndexesSegment {
+        column: Column<u64>,
+        found: Vec<u64>,
+    }
+
+    impl Collector for FileIndexes {
+        type Fruit = Vec<u64>;
+        type Child = FileIndexesSegment;
+
+        fn for_segment(
+            &self,
+            _ord: SegmentOrdinal,
+            reader: &SegmentReader,
+        ) -> tantivy::Result<FileIndexesSegment> {
+            Ok(FileIndexesSegment {
+                column: reader.fast_fields().u64("index")?,
+                found: Vec::new(),
+            })
+        }
+
+        fn requires_scoring(&self) -> bool {
+            false
+        }
+
+        fn merge_fruits(&self, fruits: Vec<Vec<u64>>) -> tantivy::Result<Vec<u64>> {
+            let mut all: Vec<u64> = fruits.into_iter().flatten().collect();
+            all.sort_unstable();
+            all.dedup();
+            Ok(all)
+        }
+    }
+
+    impl SegmentCollector for FileIndexesSegment {
+        type Fruit = Vec<u64>;
+
+        fn collect(&mut self, doc: DocId, _score: Score) {
+            self.found.extend(self.column.first(doc));
+        }
+
+        fn harvest(self) -> Vec<u64> {
+            self.found
+        }
+    }
 
     fn tree(files: &[(&str, u64, FileAttrs)]) -> FileTree {
         FileTree {
@@ -4130,7 +4133,7 @@ mod bucket_props {
                 let want_files: Vec<u64> =
                     fitting.iter().filter(|(id, _)| *id == 1).map(|(_, at)| *at).collect();
                 prop_assert_eq!(
-                    searcher.search(&first, &FileIndexes).unwrap(),
+                    searcher.search(&first, &super::tests::FileIndexes).unwrap(),
                     want_files,
                     "matched files, ratio {}", ratio
                 );

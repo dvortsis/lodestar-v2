@@ -1906,29 +1906,74 @@ impl SearchIndex {
         id: u64,
         limit: usize,
     ) -> Result<(Vec<u64>, u64)> {
+        let mut page = self.matched_files_page(node, &[id], limit, &crate::CancelToken::new())?;
+        Ok(page.remove(&id).unwrap_or_default())
+    }
+
+    /// [`SearchIndex::matched_files_counted`] for every torrent of `ids`
+    /// at once, under `cancel` (SEARCH-05): each `file:(…)` clause's
+    /// scorer is built once per file-index segment for the whole page,
+    /// not once per hit, and a prefix in it stops with `cancel`. A
+    /// torrent with no matching file maps to an empty list.
+    pub fn matched_files_page(
+        &self,
+        node: &Node,
+        ids: &[u64],
+        limit: usize,
+        cancel: &crate::CancelToken,
+    ) -> Result<std::collections::HashMap<u64, (Vec<u64>, u64)>> {
+        let mut found: std::collections::HashMap<u64, Vec<u64>> =
+            ids.iter().map(|&id| (id, Vec::new())).collect();
         let mut clauses = Vec::new();
         compile::file_clauses(node, &mut clauses);
         let searcher = self.files.reader.searcher();
-        let mut out = Vec::new();
+        let torrent = self.files.fields.torrent;
         for of in &clauses {
             let Some(q) = files::compile(of, &self.files.fields) else {
                 continue;
             };
-            let this = TermQuery::new(
-                Term::from_field_u64(self.files.fields.torrent, id),
-                IndexRecordOption::Basic,
+            let page = tantivy::query::TermSetQuery::new(
+                ids.iter().map(|&id| Term::from_field_u64(torrent, id)),
             );
             let both = BooleanQuery::new(vec![
                 (Occur::Must, q),
-                (Occur::Must, Box::new(this) as Box<dyn Query>),
+                (Occur::Must, Box::new(page) as Box<dyn Query>),
             ]);
-            out.extend(searcher.search(&both, &files::FileIndexes)?);
+            let weight = both.weight(EnableScoring::disabled_from_searcher(&searcher))?;
+            for seg in searcher.segment_readers() {
+                cancel.check()?;
+                let torrents = seg.fast_fields().u64("torrent")?;
+                let indexes = seg.fast_fields().u64("index")?;
+                let alive = seg.alive_bitset();
+                let mut scorer = crate::prefix::scorer(weight.as_ref(), seg, cancel)
+                    .map_err(|e| crate::cancel::stopped_or(cancel, e))?;
+                let mut doc = scorer.doc();
+                let mut n = 0u32;
+                while doc != tantivy::TERMINATED {
+                    n = n.wrapping_add(1);
+                    if n.is_multiple_of(crate::cancel::CHECK_EVERY) {
+                        cancel.check()?;
+                    }
+                    if alive.is_none_or(|a| a.is_alive(doc))
+                        && let (Some(t), Some(i)) = (torrents.first(doc), indexes.first(doc))
+                        && let Some(list) = found.get_mut(&t)
+                    {
+                        list.push(i);
+                    }
+                    doc = scorer.advance();
+                }
+            }
         }
-        out.sort_unstable();
-        out.dedup();
-        let count = out.len() as u64;
-        out.truncate(limit);
-        Ok((out, count))
+        Ok(found
+            .into_iter()
+            .map(|(id, mut list)| {
+                list.sort_unstable();
+                list.dedup();
+                let count = list.len() as u64;
+                list.truncate(limit);
+                (id, (list, count))
+            })
+            .collect())
     }
 
     /// The torrents with a file of one of `files`' (size, v2 `pieces_root`)
