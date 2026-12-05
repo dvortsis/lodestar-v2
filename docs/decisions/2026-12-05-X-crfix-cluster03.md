@@ -9,6 +9,7 @@ CLUSTER-03 (code review 2026-11-13, important, workers): the worker had no liven
   - **Ordering:** the driver reads the connection first and checks the deadline second (`biased;`). Frames already buffered count before the deadline, and commands that are always ready can't hold it back.
   - **Time the worker spent not reading,** waiting for its caller to take events, restarts the count rather than adding to it.
   - **Untested:** these two (the read-first ordering, and the restart after waiting for the event queue) have no test. Showing either one deterministically needs control of time, a paused clock, which `tokio`'s `test-util` would give and the binary may not depend on. A real-time test would have to hold the event queue for a fixed time, which the standards forbid. Comments in `Driver::run` cover them instead.
+  - **Left untested, the runner's call:** a real-time test needs a fixed hold, and a clock abstraction in production code costs more than it buys. The restart only prevents a false end, so a regression there would show as extra reconnects, not as a stall.
   - **Hand-driven heartbeats:** sessions that heartbeat by hand (tests) keep no deadline.
 - **Sends and the final close are bounded by the same three beats.** A send that doesn't go through ends the session, as the coordinator's `send_on` does.
   - **No close on a dead path:** after a liveness end (silence, or a send that timed out), the link is dropped without a close. A close would have to flush through the same stuck path and could hold the end for as long again.
