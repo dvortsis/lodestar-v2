@@ -217,6 +217,7 @@ describe('the install confirmation', () => {
 		await screen.findByRole('dialog', {}, { timeout: 10_000 });
 		const field = screen.getByLabelText('Downloads folder') as HTMLInputElement;
 		expect(screen.getByText(/Leave it empty to keep the current folder/)).toBeTruthy();
+		expect(screen.getByText(/move your files from the old folder first/)).toBeTruthy();
 		await fireEvent.input(field, { target: { value: '  /srv/downloads  ' } });
 		await fireEvent.click(
 			within(screen.getByRole('dialog')).getByRole('button', { name: 'Update' })

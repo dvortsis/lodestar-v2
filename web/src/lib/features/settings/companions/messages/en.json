@@ -191,7 +191,7 @@
 	"settings_companions_eg_not_wired": "Companions can't be started in this copy of Lodestar. Nothing was saved.",
 	"settings_companions_downloads_label": "Downloads folder",
 	"settings_companions_downloads_help": "Where qBittorrent saves what it downloads: an existing folder outside Lodestar's data folder, like /srv/downloads. Removing qBittorrent keeps it.",
-	"settings_companions_downloads_help_update": "Where qBittorrent saves what it downloads. Leave it empty to keep the current folder. Removing qBittorrent keeps it.",
+	"settings_companions_downloads_help_update": "Where qBittorrent saves what it downloads. Leave it empty to keep the current folder. If you change it, move your files from the old folder first: qBittorrent can't write there afterwards. Removing qBittorrent keeps the folder.",
 	"settings_companions_downloads_required": "Enter a downloads folder.",
 	"settings_companions_downloads_bad": "Enter a full path like /srv/downloads, using only letters, digits, spaces and - _ . It can't be a system folder or a home folder itself.",
 	"settings_companions_downloads_not_found": "That folder doesn't exist. Create it first, then try again.",

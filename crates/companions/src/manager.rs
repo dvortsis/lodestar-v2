@@ -2293,19 +2293,36 @@ impl ApiConfigure for Api {
             let Some(c) = configure::configurator(id) else {
                 return Ok(());
             };
-            let mut input = crate::adapter::ConfigureInput::new(credentials)
-                .installed(receipt)
-                .webui(configure::WebUiBind::Loopback);
-            if let Some(r) = (self.route)(id) {
-                input = input.route(r);
-            }
-            if let Some(d) = (self.downloads)(id) {
-                input = input.downloads(d);
-            }
+            let input = configure_input(
+                &*self.route,
+                &*self.downloads,
+                id,
+                crate::adapter::ConfigureInput::new(credentials).installed(receipt),
+            );
             let plan = c.plan(&*self.http, target, &input).await?;
             c.apply(&*self.http, target, &input, &plan).await
         })
     }
+}
+
+/// What a companion Lodestar installed is configured with, on top of
+/// `base`: its web page on loopback, its route, and its downloads folder as
+/// its save path (X-crfix-companions CMP-02: without it a native
+/// qBittorrent saves inside its own folder, which a removal deletes).
+fn configure_input<'c>(
+    route: &ConfigRoute,
+    downloads: &ConfigDownloads,
+    id: &CompanionId,
+    base: crate::adapter::ConfigureInput<'c>,
+) -> crate::adapter::ConfigureInput<'c> {
+    let mut input = base.webui(configure::WebUiBind::Loopback);
+    if let Some(r) = route(id) {
+        input = input.route(r);
+    }
+    if let Some(d) = downloads(id) {
+        input = input.downloads(d);
+    }
+    input
 }
 
 /// How long [`Supervised::healthy`] waits for a first healthy answer.
@@ -2909,7 +2926,40 @@ impl std::fmt::Debug for Launch {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::adapter::ConfigureInput;
     use std::cell::Cell;
+
+    struct NoCredentials;
+    impl Credentials for NoCredentials {
+        fn get(&self, _: &str) -> Result<Option<Secret>, crate::adapter::CredentialError> {
+            Ok(None)
+        }
+    }
+
+    /// CMP-02 (review B1): the configuration carries the downloads folder
+    /// as qBittorrent's save path, and its route; a companion with none
+    /// keeps its own setting.
+    #[test]
+    fn the_configuration_sets_the_downloads_folder_as_the_save_path() {
+        let qbt = CompanionId::parse("qbittorrent").unwrap();
+        let folder = crate::inputs::HostPath::parse("/srv/downloads").unwrap();
+        let downloads = move |id: &CompanionId| {
+            (id.as_str() == "qbittorrent")
+                .then(|| configure::Downloads::new(folder.clone(), Vec::new()).unwrap())
+        };
+        let route = |_: &CompanionId| Some(configure::Route::Direct);
+        let creds = NoCredentials;
+        let input = configure_input(&route, &downloads, &qbt, ConfigureInput::new(&creds));
+        assert_eq!(
+            input.downloads.as_ref().map(|d| d.save_path().as_str()),
+            Some("/srv/downloads")
+        );
+        assert_eq!(input.route, Some(configure::Route::Direct));
+        assert_eq!(input.webui, Some(configure::WebUiBind::Loopback));
+        let prowlarr = CompanionId::parse("prowlarr").unwrap();
+        let input = configure_input(&route, &downloads, &prowlarr, ConfigureInput::new(&creds));
+        assert!(input.downloads.is_none());
+    }
     use std::fs::TryLockError;
     use std::time::Instant;
 

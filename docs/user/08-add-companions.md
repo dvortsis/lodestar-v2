@@ -199,7 +199,7 @@ Where Lodestar runs in a container, it can't install a companion itself. Use sec
 1. Open **Settings → Companions**.
 2. On the companion's row, select **Set up**, or **Update** if it's installed and a newer version is offered.
    **Result:** The dialog **Install qBittorrent?** shows **Program**, **Version**, **Licence**, **Download size**, **SHA-256 checksum** and **Where it runs**. Nothing is downloaded yet.
-3. For qBittorrent, type its **Downloads folder**: the full path of an existing folder outside Lodestar's data folder, such as `/srv/downloads`. Create the folder first. Lodestar must be able to write to it. On an update, leave it empty to keep the current one.
+3. For qBittorrent, type its **Downloads folder**: the full path of an existing folder outside Lodestar's data folder, such as `/srv/downloads`. Create the folder first. Lodestar must be able to write to it. On an update, leave it empty to keep the current one. If you change it on an update, move your files from the old folder first: qBittorrent can't write to the old folder after that.
 4. Read the details, then select **Install**.
    **Result:** Lodestar downloads the file, checks it, installs it into its own folder, generates a random password, configures the companion and starts it. The row's status turns **Running**.
 
