@@ -43,11 +43,11 @@ use std::time::Duration;
 
 use tokio::time::Instant;
 
+use lodestar_integrations::PlainHttp;
 use lodestar_integrations::clients::{
     self, AuthFailure, ClientConfig, ClientError, Feature, Listed, Lister, Wire, WireMethod,
     WireRequest, WireResponse,
 };
-use lodestar_integrations::net::NetPolicy;
 use lodestar_metainfo::{InfoHash, Limits, TorrentFile};
 use lodestar_sources::claims::{self, ClaimedFile, Claims, Confidence, Provenance};
 use lodestar_sources::http::{Method, host_key};
@@ -166,7 +166,8 @@ impl Clients {
     pub fn endpoints(&self) -> Option<Endpoints> {
         let url = url_of(self.config.as_ref()?);
         host_key(url)?;
-        Some(Endpoints::user_entered(NetPolicy::download_client()).only_origins(&[url]))
+        let policy = self.config.as_ref()?.policy(PlainHttp::Refuse);
+        Some(Endpoints::user_entered(policy).only_origins(&[url]))
     }
 
     /// List entries the last poll skipped: malformed, or past

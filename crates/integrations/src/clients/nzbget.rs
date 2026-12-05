@@ -50,8 +50,7 @@ use super::usenet::{
     parse_guarded, redirected, version_text,
 };
 use super::{
-    AuthFailure, CLIENT_TIMEOUT, Category, ClientError, base64, category_name, client_reason,
-    rejected_status,
+    AuthFailure, CLIENT_TIMEOUT, Category, ClientError, base64, category_name, rejected_status,
 };
 use crate::BoxFuture;
 use crate::net::{GuardedClient, NetPolicy, parse_url, read_limited, redact};
@@ -101,7 +100,8 @@ impl Nzbget {
     /// reverse-proxy path, or the full `…/jsonrpc` URL). A query string is
     /// dropped. Empty credentials send no `Authorization` header.
     pub fn new(url: &str, username: Secret, password: Secret) -> Result<Nzbget, ClientError> {
-        let http = GuardedClient::new(NetPolicy::download_client(), CLIENT_TIMEOUT)?;
+        let credentials = !username.is_empty() || !password.is_empty();
+        let http = GuardedClient::new(super::credential_policy(url, credentials), CLIENT_TIMEOUT)?;
         Nzbget::with_client(url, username, password, http)
     }
 
@@ -284,10 +284,7 @@ fn none<T>() -> Option<T> {
 }
 
 #[derive(Deserialize)]
-struct RpcError {
-    #[serde(default)]
-    message: Option<String>,
-}
+struct RpcError {}
 
 /// The result of an answer to call `id`, or why there's none.
 fn answer<T: DeserializeOwned>(id: u64, status: u16, body: &[u8]) -> Result<T, ClientError> {
@@ -295,16 +292,15 @@ fn answer<T: DeserializeOwned>(id: u64, status: u16, body: &[u8]) -> Result<T, C
         200 => {}
         300..=399 => return Err(redirected()),
         401 => return Err(ClientError::Auth(AuthFailure::BadCredentials)),
-        _ => return Err(rejected_status(status, body)),
+        _ => return Err(rejected_status(status)),
     }
     let answer: Answer<T> = serde_json::from_slice(body)
         .map_err(|_| ClientError::Protocol("the answer isn't NZBGet's JSON"))?;
     if answer.id.is_some_and(|got| got != json!(id)) {
         return Err(ClientError::Protocol("the answer is for another request"));
     }
-    if let Some(e) = answer.error {
-        let why = e.message.unwrap_or_default();
-        return Err(ClientError::Rejected(client_reason(why.as_bytes())));
+    if answer.error.is_some() {
+        return Err(ClientError::Rejected("NZBGet refused the request".into()));
     }
     answer
         .result
@@ -541,7 +537,7 @@ mod tests {
         assert!(parse_append(1, 200, br#"{"result": 3}"#).is_ok());
         assert_eq!(
             parse_append(1, 200, br#"{"version": "1.1", "error": {"name": "JSONRPCError", "code": 2, "message": "Invalid parameter (AddPaused)"}}"#),
-            Err(ClientError::Rejected("Invalid parameter (AddPaused)".into()))
+            Err(ClientError::Rejected("NZBGet refused the request".into()))
         );
         assert_eq!(
             parse_version(1, 401, b""),

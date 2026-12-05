@@ -4061,6 +4061,12 @@ export interface components {
             results: components["schemas"]["ClientSendItem"][];
             /** @description How many went in (sent or already there). */
             sent: number;
+            /**
+             * @description `plain_http_public`: the client's password went over plain `http`
+             *     to a public address, because the client was saved before that
+             *     needed a choice. Absent otherwise.
+             */
+            warning?: string;
         };
         /**
          * @description A cluster port that couldn't open, and when it's tried next. Fixed
@@ -5184,6 +5190,12 @@ export interface components {
         };
         /** @description A download client's settings as the form has them, unsaved. */
         DownloadClientDraft: {
+            /**
+             * @description Whether the password may go over plain `http` to a public address,
+             *     as the form has it. Left out: the saved client's choice when `id`
+             *     names one, and otherwise refused.
+             */
+            allow_plain_http?: boolean;
             client: components["schemas"]["DownloadClientKind"];
             /**
              * @description The saved client the form edits. Without `password`, its saved
@@ -9853,6 +9865,12 @@ export interface components {
             ok: boolean;
             /** @description The client's version, as it reports it; null unless `ok`. */
             version: string | null;
+            /**
+             * @description `plain_http_public`: the test sent the client's password over plain
+             *     `http` to a public address, because the client was saved before
+             *     that needed a choice. Absent otherwise.
+             */
+            warning?: string;
         };
         /**
          * @description `POST /setup`: claims the instance.

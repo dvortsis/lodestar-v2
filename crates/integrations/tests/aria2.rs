@@ -86,7 +86,7 @@ fn token() -> String {
     format!("token:{SECRET}")
 }
 
-const STATUS_KEYS: [&str; 3] = ["status", "errorCode", "errorMessage"];
+const STATUS_KEYS: [&str; 2] = ["status", "errorCode"];
 
 #[tokio::test]
 async fn test_sends_the_token_and_reports_the_version() {
@@ -283,7 +283,7 @@ async fn a_duplicate_torrent_file_fails_as_it_starts() {
 }
 
 #[tokio::test]
-async fn refusals_carry_aria2s_reason() {
+async fn refusals_carry_a_fixed_reason_not_aria2s_text() {
     let server = ReplayServer::start(script(&["add_torrent_invalid"])).await;
     let file = TorrentFile::new(b"garbage".to_vec(), FIXTURE_HASH).unwrap();
     assert_eq!(
@@ -291,7 +291,7 @@ async fn refusals_carry_aria2s_reason() {
             .add_torrent_file(&file, &AddOptions::default())
             .await
             .unwrap_err(),
-        ClientError::Rejected("Bencode decoding failed".into())
+        ClientError::Rejected("aria2 answered error 1".into())
     );
     assert_eq!(call(&server.finish()[0]).1[1], "Z2FyYmFnZQ==");
 
@@ -308,13 +308,13 @@ async fn refusals_carry_aria2s_reason() {
             .add_torrent_file(&torrent(), &AddOptions::default())
             .await
             .unwrap_err(),
-        ClientError::Rejected("No space left on device".into())
+        ClientError::Rejected("aria2 stopped the download with error 9".into())
     );
 
     let server = ReplayServer::start(script(&["unknown_method"])).await;
     assert_eq!(
         client(&server).test().await.unwrap_err(),
-        ClientError::Rejected("No such method: aria2.frobnicate".into())
+        ClientError::Rejected("aria2 answered error 1".into())
     );
 }
 
@@ -415,7 +415,7 @@ async fn a_bulk_send_that_fails_part_way_says_how_many_went_in() {
             .unwrap_err(),
         ClientError::Partial {
             sent: 1,
-            cause: Box::new(ClientError::Rejected("Bencode decoding failed".into())),
+            cause: Box::new(ClientError::Rejected("aria2 answered error 1".into())),
         }
     );
     server.finish();

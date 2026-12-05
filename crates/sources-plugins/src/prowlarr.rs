@@ -281,6 +281,23 @@ pub enum Manager {
     Jackett,
 }
 
+/// Why an address is refused: the API key would go without TLS to an
+/// address outside the user's own network.
+pub const PLAIN_HTTP: &str =
+    "over http, the API key goes only to an address on your own network; use https";
+
+/// The egress policy for an indexer manager at `url`: the download
+/// clients', limited to the user's own network
+/// ([`NetPolicy::local_only`]) unless the address is `https`, since every
+/// request carries the API key.
+pub fn policy_for(url: &url::Url) -> NetPolicy {
+    if url.scheme() == "https" {
+        NetPolicy::download_client()
+    } else {
+        NetPolicy::download_client().local_only()
+    }
+}
+
 /// The plugin's settings, checked.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Config {
@@ -337,6 +354,9 @@ impl Config {
         }
         net::check_url(&parsed, NetPolicy::download_client())
             .map_err(|_| ConfigError("the address isn't one Lodestar may reach"))?;
+        if net::check_url(&parsed, policy_for(&parsed)).is_err() {
+            return Err(ConfigError(PLAIN_HTTP));
+        }
         let base = parsed.as_str().trim_end_matches('/').to_owned();
         let host = host_key(&base).ok_or(ConfigError("the address needs an http(s) host"))?;
         let agents = agents.unwrap_or(DEFAULT_AGENTS);
@@ -471,7 +491,10 @@ impl Prowlarr {
     /// until it's set up, so nothing may be reached.
     pub fn endpoints(&self) -> Option<Endpoints> {
         let c = self.config.as_ref()?;
-        Some(Endpoints::user_entered(NetPolicy::download_client()).only_origins(&[&c.base]))
+        let policy = url::Url::parse(&c.base)
+            .map(|u| policy_for(&u))
+            .unwrap_or(NetPolicy::download_client().local_only());
+        Some(Endpoints::user_entered(policy).only_origins(&[&c.base]))
     }
 }
 

@@ -1130,6 +1130,121 @@ fn client_item(id: &str, extra: Value) -> Value {
 }
 
 #[test]
+fn a_new_client_refuses_plain_http_and_a_client_saved_before_keeps_its_choice_open() {
+    use super::integrations::Integrations;
+    let dir = tempfile::tempdir().unwrap();
+    let r = registry(dir.path(), &sealed_config(dir.path()));
+    let clients = |v: Value| patch(json!({ "clients": v }));
+    let choices = |r: &Registry| -> Vec<(String, Option<bool>)> {
+        r.get::<Integrations>()
+            .clients
+            .iter()
+            .map(|c| (c.id.clone(), c.allow_plain_http))
+            .collect()
+    };
+    // New, with the field left out: refused. Sent, it's kept as sent.
+    r.patch(
+        "integrations",
+        clients(json!([
+            client_item("a", json!({})),
+            client_item("b", json!({ "allow_plain_http": true }))
+        ])),
+    )
+    .unwrap();
+    assert_eq!(
+        choices(&r),
+        [("a".into(), Some(false)), ("b".into(), Some(true))]
+    );
+    // A client saved before the setting existed has none.
+    let legacy = json!([client_item("old", json!({}))]).to_string();
+    r.store
+        .lock()
+        .unwrap()
+        .set_settings_text(&[("settings.integrations.clients", legacy.as_str())])
+        .unwrap();
+    drop(r);
+    let r = registry(dir.path(), &sealed_config(dir.path()));
+    assert_eq!(choices(&r), [("old".into(), None)]);
+    // Edited without it, it stays unchosen; a client added beside it is
+    // refused.
+    r.patch(
+        "integrations",
+        clients(json!([
+            client_item("old", json!({ "name": "Renamed" })),
+            client_item("new", json!({}))
+        ])),
+    )
+    .unwrap();
+    assert_eq!(
+        choices(&r),
+        [("old".into(), None), ("new".into(), Some(false))]
+    );
+    // Sent back without it, a choice is kept; moved to another server, an
+    // unchosen client is refused.
+    r.patch(
+        "integrations",
+        clients(json!([
+            client_item("old", json!({ "url": "http://seedbox.example:8080/" })),
+            client_item("new", json!({ "allow_plain_http": null }))
+        ])),
+    )
+    .unwrap();
+    assert_eq!(
+        choices(&r),
+        [("old".into(), Some(false)), ("new".into(), Some(false))]
+    );
+    r.patch(
+        "integrations",
+        clients(json!([client_item(
+            "new",
+            json!({ "allow_plain_http": true })
+        )])),
+    )
+    .unwrap();
+    r.patch(
+        "integrations",
+        clients(json!([client_item("new", json!({ "name": "Kept" }))])),
+    )
+    .unwrap();
+    assert_eq!(choices(&r), [("new".into(), Some(true))]);
+    // Put the unchosen client back for the import check below.
+    r.store
+        .lock()
+        .unwrap()
+        .set_settings_text(&[(
+            "settings.integrations.clients",
+            json!([
+                client_item("old", json!({})),
+                client_item("new", json!({ "allow_plain_http": false }))
+            ])
+            .to_string()
+            .as_str(),
+        )])
+        .unwrap();
+    drop(r);
+    let r = registry(dir.path(), &sealed_config(dir.path()));
+    // An import never sets it: the client list isn't importable.
+    let report = import(
+        &r,
+        "[integrations]\nclients = [{ id = \"old\", name = \"x\", kind = \"qbittorrent\", url = \"http://192.168.1.5:8080/\", allow_plain_http = true }]\n",
+        false,
+    )
+    .unwrap();
+    assert!(
+        report
+            .changed
+            .iter()
+            .all(|(section, _)| section != "integrations"),
+        "{:?}",
+        report.changed
+    );
+    assert_eq!(
+        choices(&r),
+        [("old".into(), None), ("new".into(), Some(false))]
+    );
+}
+
+#[test]
 fn list_item_secrets_follow_their_item_by_id_and_never_another_server() {
     use super::integrations::Integrations;
     let dir = tempfile::tempdir().unwrap();

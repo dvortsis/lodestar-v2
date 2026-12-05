@@ -10,6 +10,12 @@ export interface Client {
 	category: string;
 	save_path: string;
 	paused: boolean;
+	/**
+	 * Whether the password may go over plain http to a public address. Absent on a client saved
+	 * before Lodestar asked (it keeps working, with a warning, until the user chooses); a new
+	 * client starts with `false`.
+	 */
+	allow_plain_http?: boolean;
 }
 
 export const MAX_CLIENTS = 8;
@@ -38,7 +44,8 @@ export function toClients(value: unknown): Client[] {
 			username: text(v.username),
 			category: text(v.category),
 			save_path: text(v.save_path),
-			paused: v.paused === true
+			paused: v.paused === true,
+			...(typeof v.allow_plain_http === 'boolean' ? { allow_plain_http: v.allow_plain_http } : {})
 		}));
 }
 
@@ -57,8 +64,56 @@ export function blankClient(list: Client[]): Client {
 		username: '',
 		category: '',
 		save_path: '',
-		paused: false
+		paused: false,
+		allow_plain_http: false
 	};
+}
+
+/** Whether the address is plain http, where the password would travel unencrypted. */
+export function isPlainHttp(url: string): boolean {
+	return /^http:\/\//i.test(url.trim());
+}
+
+/** Whether two addresses name the same server: scheme, host and port. */
+export function sameServer(a: string, b: string): boolean {
+	try {
+		return new URL(a.trim()).origin === new URL(b.trim()).origin;
+	} catch {
+		return a.trim() === b.trim();
+	}
+}
+
+/**
+ * A client after `change`. The plain-http choice belongs to the saved server and kind: moved to
+ * another, it starts refused unless the change sets it; moved back, it is the saved one again.
+ */
+export function withChange(client: Client, change: Partial<Client>, saved?: Client): Client {
+	const next: Client = { ...client, ...change };
+	if (!('url' in change || 'kind' in change) || 'allow_plain_http' in change) return next;
+	if (saved && saved.kind === next.kind && sameServer(saved.url, next.url)) {
+		if (saved.allow_plain_http === undefined) delete next.allow_plain_http;
+		else next.allow_plain_http = saved.allow_plain_http;
+	} else {
+		next.allow_plain_http = false;
+	}
+	return next;
+}
+
+/** Whether the host is written as an address on this machine or the local network. */
+export function isLocalAddress(url: string): boolean {
+	let host: string;
+	try {
+		host = new URL(url.trim()).hostname.toLowerCase();
+	} catch {
+		return false;
+	}
+	return (
+		host === 'localhost' ||
+		host === '[::1]' ||
+		/^(127|10)\.\d+\.\d+\.\d+$/.test(host) ||
+		/^192\.168\.\d+\.\d+$/.test(host) ||
+		/^172\.(1[6-9]|2\d|3[01])\.\d+\.\d+$/.test(host)
+	);
 }
 
 export function move<T>(list: T[], from: number, to: number): T[] {

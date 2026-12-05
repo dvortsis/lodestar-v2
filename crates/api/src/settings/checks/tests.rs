@@ -109,6 +109,7 @@ type SavedSecret = (
 struct Secrets {
     saved: Vec<SavedSecret>,
     asked: Mutex<Vec<String>>,
+    clients: Vec<SavedClient>,
 }
 
 impl SettingsApi for Secrets {
@@ -147,6 +148,12 @@ impl SettingsApi for Secrets {
                         .all(|(n, v)| endpoints.iter().any(|(e, x)| e == n && x == v))
             })
             .map(|(.., secret)| secret.to_string())
+    }
+    fn download_client(&self, id: Option<&str>) -> Option<SavedClient> {
+        self.clients
+            .iter()
+            .find(|c| Some(c.id.as_str()) == id)
+            .cloned()
     }
 }
 
@@ -325,6 +332,7 @@ async fn the_ssrf_guard_refuses_private_and_link_local_targets() {
         ),
         (
             SettingsTest::DownloadClient(DownloadClientDraft {
+                allow_plain_http: None,
                 client: crate::settings::DownloadClientKind::Qbittorrent,
                 id: None,
                 password: Some("p".into()),
@@ -364,6 +372,7 @@ async fn a_missing_secret_with_nothing_saved_says_what_to_enter() {
     let api: Arc<dyn SettingsApi> = s.clone();
     run(
         SettingsTest::DownloadClient(DownloadClientDraft {
+            allow_plain_http: None,
             client: crate::settings::DownloadClientKind::Qbittorrent,
             id: Some("home".into()),
             password: None,
@@ -537,6 +546,51 @@ async fn qbittorrent() -> SocketAddr {
 }
 
 #[tokio::test]
+async fn plain_http_with_a_password_is_refused_unless_this_client_chose_otherwise() {
+    use crate::settings::DownloadClientKind::Qbittorrent;
+    // A public address over http: refused when the adapter is built, so no
+    // connection is attempted.
+    let public = "http://93.184.215.14:8080/";
+    let saved = |url: &str| Secrets {
+        clients: vec![SavedClient {
+            id: "home".into(),
+            kind: Qbittorrent,
+            url: url.into(),
+            username: "admin".into(),
+            password: None,
+            category: String::new(),
+            save_path: String::new(),
+            paused: false,
+            allow_plain_http: None,
+        }],
+        ..Default::default()
+    };
+    let draft = |id: Option<&str>, allow: Option<bool>| {
+        SettingsTest::DownloadClient(DownloadClientDraft {
+            allow_plain_http: allow,
+            client: Qbittorrent,
+            id: id.map(str::to_string),
+            password: Some("typed".into()),
+            url: public.into(),
+            username: Some("admin".into()),
+        })
+    };
+    for (test, secrets) in [
+        // A new client, and one the form says refuses.
+        (draft(None, None), Secrets::default()),
+        (draft(Some("home"), Some(false)), saved(public)),
+        // An id the registry doesn't have.
+        (draft(Some("gone"), None), saved(public)),
+        // A saved client with no choice yet, tested at another address.
+        (draft(Some("home"), None), saved("http://192.168.1.5:8080/")),
+    ] {
+        let r = run(test, api(secrets), Net::default()).await;
+        assert_eq!(code(&r), "plain_http_public", "{r:?}");
+        assert_eq!(r.warning, None);
+    }
+}
+
+#[tokio::test]
 async fn a_saved_client_password_is_used_only_for_its_url_and_kind() {
     let addr = qbittorrent().await;
     let url = format!("http://{addr}/");
@@ -551,6 +605,7 @@ async fn a_saved_client_password_is_used_only_for_its_url_and_kind() {
     };
     let draft = |url: String, client| {
         SettingsTest::DownloadClient(DownloadClientDraft {
+            allow_plain_http: None,
             client,
             id: Some("home".into()),
             password: None,

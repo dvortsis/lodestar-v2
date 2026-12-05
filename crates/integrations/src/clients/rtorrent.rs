@@ -46,10 +46,10 @@ use super::{
     AddOptions, AddOutcome, AuthFailure, BasicAuth, CLIENT_TIMEOUT, Capabilities, Category,
     ClientError, ClientInfo, ClientKind, DownloadClient, METADATA_WAIT, Magnet, POLL_INTERVAL,
     Selection, TorrentFile, already_there, category_name, check_file_count, check_magnets,
-    check_request, client_reason, partial, poll, rejected_status, skipped_files,
+    check_request, partial, poll, rejected_status, skipped_files,
 };
 use crate::BoxFuture;
-use crate::net::{GuardedClient, NetPolicy, parse_url, read_limited, redact};
+use crate::net::{GuardedClient, parse_url, read_limited, redact};
 
 const CAPABILITIES: Capabilities = Capabilities {
     category: true,
@@ -102,7 +102,10 @@ impl RTorrent {
     /// An adapter for the XML-RPC endpoint at `url`
     /// (`http://localhost/RPC2`; a bare address gets `/RPC2`).
     pub fn new(url: &str, auth: Option<BasicAuth>) -> Result<RTorrent, ClientError> {
-        let http = GuardedClient::new(NetPolicy::download_client(), CLIENT_TIMEOUT)?;
+        let credentials = auth
+            .as_ref()
+            .is_some_and(|a| !a.username.is_empty() || !a.password.is_empty());
+        let http = GuardedClient::new(super::credential_policy(url, credentials), CLIENT_TIMEOUT)?;
         RTorrent::with_client(url, auth, http)
     }
 
@@ -178,7 +181,7 @@ impl RTorrent {
         }
         let bytes = read_limited(resp, limit).await?;
         if status != 200 {
-            return Err(rejected_status(status, &bytes));
+            return Err(rejected_status(status));
         }
         xmlrpc::parse_response(&bytes).map_err(ClientError::Protocol)
     }
@@ -480,7 +483,7 @@ fn fault_error(fault: &xmlrpc::Fault) -> ClientError {
     if matches!(fault.code, 401 | 403) || fault.message.eq_ignore_ascii_case("unauthorized") {
         return ClientError::Auth(AuthFailure::BadCredentials);
     }
-    ClientError::Rejected(client_reason(fault.message.as_bytes()))
+    ClientError::Rejected(format!("rTorrent answered fault {}", fault.code))
 }
 
 /// The commands a load carries for the save path and label.
@@ -607,7 +610,7 @@ mod tests {
         };
         assert_eq!(
             fault_error(&fault(-506, "Method 'x' not defined")),
-            ClientError::Rejected("Method 'x' not defined".into())
+            ClientError::Rejected("rTorrent answered fault -506".into())
         );
         assert_eq!(
             fault_error(&fault(401, "Unauthorized")),
