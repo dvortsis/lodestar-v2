@@ -74,6 +74,7 @@ jobs:
             REVISION=${{ github.sha }}
             LODESTAR_VERSION=${{ needs.package-gate.outputs.version }}
             LODESTAR_CHANNEL=${{ needs.package-gate.outputs.channel }}
+            LODESTAR_BUILD_EPOCH=${{ needs.package-gate.outputs.source_date_epoch }}
           cache-from: type=gha,scope=amd64
           cache-to: type=gha,scope=amd64,mode=max
 
@@ -81,6 +82,18 @@ jobs:
         run: |
           bytes=$(docker image inspect lodestar:smoke --format '{{.Size}}')
           echo "Image size: $((bytes / 1024 / 1024)) MiB ($bytes bytes)" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      # The build date the System page shows (build.rs embeds SOURCE_DATE_EPOCH).
+      - name: Image carries the build date
+        env:
+          EPOCH: ${{ needs.package-gate.outputs.source_date_epoch }}
+        run: |
+          id=$(docker create lodestar:smoke)
+          docker cp "$id:/lodestar" "$RUNNER_TEMP/lodestar-amd64"
+          docker rm "$id" >/dev/null
+          grep -qaF -- "$EPOCH" "$RUNNER_TEMP/lodestar-amd64" ||
+            { echo "::error::the amd64 image doesn't carry build date $EPOCH"; exit 1; }
+          echo "amd64 image: build date $EPOCH"
 
       # The image is built without the `fixture` feature (`serve --fixture` test data).
       - name: Image has no fixture backend
@@ -298,14 +311,25 @@ jobs:
           file: packaging/docker/Dockerfile
           platforms: linux/arm64
           push: false
-          outputs: type=cacheonly
+          # The final stage's whole filesystem (the distroless base and the
+          # binary), for the build date check below.
+          outputs: type=local,dest=${{ runner.temp }}/arm64-image
           build-args: |
             VERSION=smoke
             REVISION=${{ github.sha }}
             LODESTAR_VERSION=${{ needs.package-gate.outputs.version }}
             LODESTAR_CHANNEL=${{ needs.package-gate.outputs.channel }}
+            LODESTAR_BUILD_EPOCH=${{ needs.package-gate.outputs.source_date_epoch }}
           cache-from: type=gha,scope=arm64
           cache-to: type=gha,scope=arm64,mode=max
+
+      - name: Image carries the build date
+        env:
+          EPOCH: ${{ needs.package-gate.outputs.source_date_epoch }}
+        run: |
+          grep -qaF -- "$EPOCH" "$RUNNER_TEMP/arm64-image/lodestar" ||
+            { echo "::error::the arm64 image doesn't carry build date $EPOCH"; exit 1; }
+          echo "arm64 image: build date $EPOCH"
 
   publish:
     name: publish (amd64 + arm64)
@@ -372,6 +396,7 @@ jobs:
             REVISION=${{ github.sha }}
             LODESTAR_VERSION=${{ needs.package-gate.outputs.version }}
             LODESTAR_CHANNEL=${{ needs.package-gate.outputs.channel }}
+            LODESTAR_BUILD_EPOCH=${{ needs.package-gate.outputs.source_date_epoch }}
           cache-from: |
             type=gha,scope=amd64
             type=gha,scope=arm64
@@ -392,6 +417,7 @@ jobs:
       msi_version: ${{ steps.meta.outputs.msi_version }}
       tag: ${{ steps.meta.outputs.tag }}
       channel: ${{ steps.meta.outputs.channel }}
+      source_date_epoch: ${{ steps.date.outputs.source_date_epoch }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -461,6 +487,21 @@ jobs:
           msi_version=${version%%-*}
           printf 'version=%s\nmsi_version=%s\ntag=%s\nchannel=%s\n' "$version" "$msi_version" "$tag" "$channel" | tee -a "$GITHUB_OUTPUT"
 
+      # The build date every artifact carries (SOURCE_DATE_EPOCH, read by
+      # crates/lodestar/build.rs): the built commit's time, so the same commit
+      # always gives the same date. One value for the image and the packages;
+      # each job checks its artifacts carry it before anything is published.
+      - name: Build date
+        id: date
+        run: |
+          epoch=$(git log -1 --format=%ct HEAD)
+          case "$epoch" in
+            '' | 0* | *[!0-9]*)
+              echo "::error::the commit time '$epoch' is not Unix seconds"
+              exit 1 ;;
+          esac
+          echo "source_date_epoch=$epoch" | tee -a "$GITHUB_OUTPUT"
+
   # The UI is embedded in every binary, so it is built once and shared.
   package-web:
     name: packages (web UI)
@@ -516,6 +557,8 @@ jobs:
       # channel (build.rs; a `dev` build never updates itself).
       LODESTAR_VERSION: ${{ needs.package-gate.outputs.version }}
       LODESTAR_CHANNEL: ${{ needs.package-gate.outputs.channel }}
+      # The build date (build.rs, build-tarball.sh): the image's value.
+      SOURCE_DATE_EPOCH: ${{ needs.package-gate.outputs.source_date_epoch }}
       # Same build settings as packaging/docker/Dockerfile.
       CARGO_TERM_COLOR: never
       CARGO_INCREMENTAL: 0
@@ -582,6 +625,18 @@ jobs:
             { echo "::error::the binary doesn't carry LODESTAR_VERSION=$VERSION"; exit 1; }
           (cd dist && sha256sum "$name" >"$name.sha256" && cat "$name.sha256")
 
+      - name: Binary and tarball carry the build date
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          name=lodestar-$VERSION-$ARCH-linux-musl
+          grep -qaF -- "$SOURCE_DATE_EPOCH" "dist/$name" ||
+            { echo "::error::$name doesn't carry build date $SOURCE_DATE_EPOCH"; exit 1; }
+          tar -xzOf "dist/$name.tar.gz" "$name/lodestar" >"$RUNNER_TEMP/tarball-lodestar"
+          grep -qaF -- "$SOURCE_DATE_EPOCH" "$RUNNER_TEMP/tarball-lodestar" ||
+            { echo "::error::$name.tar.gz doesn't carry build date $SOURCE_DATE_EPOCH"; exit 1; }
+          echo "$name and its tarball: build date $SOURCE_DATE_EPOCH"
+
       - name: Smoke (unpack, serve, setup, crawler, import, search, stop)
         if: matrix.smoke
         run: packaging/linux/smoke.sh dist/lodestar-$VERSION-${{ matrix.arch }}-linux-musl.tar.gz
@@ -646,6 +701,8 @@ jobs:
       LODESTAR_VERSION: ${{ needs.package-gate.outputs.version }}
       LODESTAR_CHANNEL: ${{ needs.package-gate.outputs.channel }}
       MSI_VERSION: ${{ needs.package-gate.outputs.msi_version }}
+      # The build date (build.rs): the image's value.
+      SOURCE_DATE_EPOCH: ${{ needs.package-gate.outputs.source_date_epoch }}
       CARGO_INCREMENTAL: 0
       CARGO_PROFILE_RELEASE_DEBUG: "false"
     steps:
@@ -746,6 +803,34 @@ jobs:
           $msi = Get-Item "dist/lodestar-$($env:MSI_VERSION)-x86_64.msi"
           $hash = (Get-FileHash $msi -Algorithm SHA256).Hash.ToLower()
           "$hash  $($msi.Name)" | Set-Content -Path "$($msi.FullName).sha256" -Encoding ascii
+
+      # The exe in the portable zip and in the MSI (an administrative
+      # extraction: it unpacks the files and installs nothing).
+      - name: Zip and MSI carry the build date
+        shell: pwsh
+        run: |
+          $epoch = $env:SOURCE_DATE_EPOCH
+          function Test-Date([string]$what, [string]$path) {
+            if (-not (Test-Path -LiteralPath $path)) { throw "$what not found at $path" }
+            $text = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($path))
+            if (-not $text.Contains($epoch)) { throw "$what doesn't carry build date $epoch" }
+            "${what}: build date $epoch"
+          }
+          Test-Date 'lodestar.exe' 'target/x86_64-pc-windows-msvc/release/lodestar.exe'
+          $zip = "dist/lodestar-$($env:VERSION)-x86_64-windows-portable.zip"
+          $unzipped = Join-Path $env:RUNNER_TEMP 'date-zip'
+          Expand-Archive -LiteralPath $zip -DestinationPath $unzipped -Force
+          $exe = Get-ChildItem $unzipped -Recurse -Filter lodestar.exe | Select-Object -First 1
+          if (-not $exe) { throw "no lodestar.exe in $zip" }
+          Test-Date 'the portable zip' $exe.FullName
+          $msi = (Resolve-Path "dist/lodestar-$($env:MSI_VERSION)-x86_64.msi").Path
+          $unpacked = Join-Path $env:RUNNER_TEMP 'date-msi'
+          $log = Join-Path $env:RUNNER_TEMP 'msi-admin.log'
+          $p = Start-Process msiexec.exe -Wait -PassThru -ArgumentList @('/a', "`"$msi`"", '/qn', "TARGETDIR=`"$unpacked`"", '/l*v', "`"$log`"")
+          if ($p.ExitCode -ne 0) { throw "msiexec /a exited with $($p.ExitCode) (log: $log)" }
+          $exe = Get-ChildItem $unpacked -Recurse -Filter lodestar.exe | Select-Object -First 1
+          if (-not $exe) { throw "no lodestar.exe in the MSI" }
+          Test-Date 'the MSI' $exe.FullName
 
       # A second MSI at a higher version, only to check that an upgrade keeps the service and data.
       - name: MSI for the upgrade check

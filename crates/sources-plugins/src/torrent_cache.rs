@@ -69,14 +69,14 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
 use lodestar_integrations::net::{self, NetPolicy};
 use lodestar_metainfo::{Info, InfoHash, Limits, ParseOptions, TorrentFile};
 use lodestar_sources::claims::{self, Claims, Confidence, Provenance};
 use lodestar_sources::http::{HostState, StreamLimits, host_key};
-use lodestar_sources::parse::{Parses, Reserved};
+use lodestar_sources::parse::Parses;
 use lodestar_sources::{
     Backoff, BoxFuture, Caps, Client, ConfigRefusal, Consent, Distribution, Endpoint, Endpoints,
     HostRate, HttpError, Kind, Manifest, Network, PluginError, Policy, Priority, Request, Risk,
@@ -543,18 +543,22 @@ pub trait Recheck: Send + Sync {
 /// A cached `.torrent` whose info dict hashes to its lookup's key. Made
 /// only by [`verify_body`], after that check. Its `Debug` shows
 /// neither the key nor the file.
+///
+/// It holds no parsed file: only the raw info dict and the claims read
+/// from the file, so it holds no room in the node's parse pool while it
+/// waits for the judge, which parses the dict again within the pool
+/// (X-torrent-cache-reserve).
 #[derive(Clone)]
 pub struct Verified {
     lookup: Lookup,
-    /// Its `info` is parsed from `info_raw` with no encoding hint.
-    torrent: TorrentFile,
     /// The info dict's bytes as the file holds them: what the hash covers.
     info_raw: Vec<u8>,
     v2: bool,
     host: String,
-    /// Room held in the node's parse pool for the parsed file, given back
-    /// when the last clone is dropped.
-    held: Option<Arc<Reserved>>,
+    /// [`claims_of`] the file, read before the parsed file was dropped.
+    claims: Claims,
+    /// The file's `creation date`, when it's believable.
+    published_at: Option<i64>,
 }
 
 impl std::fmt::Debug for Verified {
@@ -575,12 +579,6 @@ impl Verified {
         self.lookup.why
     }
 
-    /// The parsed file. Its `info` is the verified metadata, parsed from
-    /// [`info_raw`](Self::info_raw) with no encoding hint.
-    pub fn torrent(&self) -> &TorrentFile {
-        &self.torrent
-    }
-
     /// The info dict's raw bytes, exactly as hashed: what the pipeline's
     /// judge parses and stores.
     pub fn info_raw(&self) -> &[u8] {
@@ -598,45 +596,9 @@ impl Verified {
         &self.host
     }
 
-    /// The fields outside the info dict, as claims: the trackers and the
-    /// comment. Neither is kept for a torrent marked `private`: a private
-    /// tracker's address holds the uploader's passkey, and its comment
-    /// often names the tracker. Otherwise only trackers with no user name,
-    /// query or passkey-shaped part are kept, and none on a literal LAN,
-    /// loopback or link-local address or a `localhost` name: the file is a
-    /// third party's (X-claim-trackers). A kept tracker is the address as
-    /// checked (the `url` crate's form), never the file's own text, which a
-    /// looser parser could read as another host (X-fuzz-cache-1105). Web
-    /// seeds and `created by` have no claim field yet
-    /// (`docs/decisions/2026-11-05-SRC-13.md`).
+    /// The fields outside the info dict, as claims ([`claims_of`]).
     pub fn claims(&self) -> Claims {
-        let trackers = if self.torrent.info.private {
-            Vec::new()
-        } else {
-            let mut out: Vec<String> = Vec::new();
-            for url in self.torrent.announce.iter().flatten() {
-                if out.len() >= claims::MAX_TRACKERS {
-                    break;
-                }
-                if let Some(url) = public_tracker(url)
-                    && !out.contains(&url)
-                {
-                    out.push(url);
-                }
-            }
-            out
-        };
-        let mut c = Claims {
-            trackers,
-            description: self
-                .torrent
-                .comment
-                .clone()
-                .filter(|c| !c.is_empty() && !self.torrent.info.private),
-            ..Claims::default()
-        };
-        c.clamp();
-        c
+        self.claims.clone()
     }
 
     /// Where it came from: the file's `creation date` when it's believable
@@ -645,13 +607,50 @@ impl Verified {
     pub fn provenance(&self) -> Provenance {
         Provenance {
             external_ref: None,
-            published_at: self
-                .torrent
-                .creation_date
-                .filter(|d| (MIN_CREATED..=MAX_CREATED).contains(d)),
+            published_at: self.published_at,
             confidence: Confidence::Medium,
         }
     }
+}
+
+/// The fields outside the info dict, as claims: the trackers and the
+/// comment. Neither is kept for a torrent marked `private`: a private
+/// tracker's address holds the uploader's passkey, and its comment
+/// often names the tracker. Otherwise only trackers with no user name,
+/// query or passkey-shaped part are kept, and none on a literal LAN,
+/// loopback or link-local address or a `localhost` name: the file is a
+/// third party's (X-claim-trackers). A kept tracker is the address as
+/// checked (the `url` crate's form), never the file's own text, which a
+/// looser parser could read as another host (X-fuzz-cache-1105). Web
+/// seeds and `created by` have no claim field yet
+/// (`docs/decisions/2026-11-05-SRC-13.md`).
+fn claims_of(torrent: &TorrentFile) -> Claims {
+    let trackers = if torrent.info.private {
+        Vec::new()
+    } else {
+        let mut out: Vec<String> = Vec::new();
+        for url in torrent.announce.iter().flatten() {
+            if out.len() >= claims::MAX_TRACKERS {
+                break;
+            }
+            if let Some(url) = public_tracker(url)
+                && !out.contains(&url)
+            {
+                out.push(url);
+            }
+        }
+        out
+    };
+    let mut c = Claims {
+        trackers,
+        description: torrent
+            .comment
+            .clone()
+            .filter(|c| !c.is_empty() && !torrent.info.private),
+        ..Claims::default()
+    };
+    c.clamp();
+    c
 }
 
 /// `raw` as the address that was checked, when it's a public tracker: on
@@ -727,7 +726,9 @@ impl TorrentCache {
     pub fn new(config: Config) -> (TorrentCache, Queue, mpsc::Receiver<Verified>) {
         let (interest_tx, interest) = mpsc::channel(QUEUE);
         let (unverified_tx, unverified) = mpsc::channel(QUEUE);
-        let (out, verified) = mpsc::channel(16);
+        // Two: the host's feed to the judge already holds 16, and each
+        // file waiting here holds its raw dict outside the parse pool.
+        let (out, verified) = mpsc::channel(2);
         let stats = Arc::new(Stats::default());
         let queue = Queue {
             interest: interest_tx,
@@ -895,22 +896,43 @@ impl TorrentCache {
                 Err(_) => return Err(fail(Miss::Failed)),
             }
         }
-        // Parsed off the runtime, within the node's parse pool, its room
-        // held for as long as the parsed file is. No room, in time or at
-        // all, is a failure to try again: the body is already within
-        // `LIMITS`.
+        // Parsed off the runtime, within the node's parse pool. The room is
+        // held for as long as the parsed file is, and that ends inside the
+        // closure: a `Verified` holds only the raw dict and its claims, so
+        // a queued file holds no room the node's other parsers need. No
+        // room, in time or at all, is a failure to try again: the body is
+        // already within `LIMITS`. Once this future is dropped (the
+        // plugin's shutdown), the wait for room gives up its place in line
+        // within `parse::POLL` rather than waiting out the pool's wait.
+        let live = Live::default();
         let (parses, lookup, host) = (parses.clone(), *lookup, cache.host.clone());
+        let waiting = live.0.clone();
         tokio::task::spawn_blocking(move || {
-            let held = parses
-                .reserve_for(&LIMITS, body.len())
+            let go_on = || waiting.load(Ordering::Relaxed);
+            let _held = parses
+                .reserve_for_while(&LIMITS, body.len(), &go_on)
                 .map_err(|_| Miss::Failed)?;
-            let mut verified = verify_body(body, &lookup, &host)?;
-            verified.held = Some(Arc::new(held));
-            Ok(verified)
+            verify_body(body, &lookup, &host)
         })
         .await
         .unwrap_or(Err(Miss::Failed))
         .map_err(fail)
+    }
+}
+
+/// Whether the lookup that started a parse still wants it: `true` until
+/// it's dropped, completed or cancelled.
+struct Live(Arc<AtomicBool>);
+
+impl Default for Live {
+    fn default() -> Live {
+        Live(Arc::new(AtomicBool::new(true)))
+    }
+}
+
+impl Drop for Live {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Relaxed);
     }
 }
 
@@ -924,7 +946,8 @@ impl TorrentCache {
 /// torrent_cache.rs`); [`TorrentCache::lookup`] calls it on each body it
 /// fetches. The body is taken by value and dropped once the raw dict is
 /// copied out, so a file near the 8 MiB cap isn't held while its dict is
-/// parsed again.
+/// parsed again. The parsed file is dropped before it returns: the
+/// [`Verified`] keeps only the raw dict and the claims read from the file.
 ///
 /// # Errors
 /// [`Miss::Invalid`] when either parse fails, [`Miss::Mismatch`] when
@@ -949,13 +972,16 @@ pub fn verify_body(body: Vec<u8>, lookup: &Lookup, host: &str) -> Result<Verifie
     let Some(v2) = verify(&torrent, &lookup.key) else {
         return Err(Miss::Mismatch);
     };
+    // Only what's needed later is kept: the parsed file is dropped here.
     Ok(Verified {
         lookup: *lookup,
-        torrent,
+        claims: claims_of(&torrent),
+        published_at: torrent
+            .creation_date
+            .filter(|d| (MIN_CREATED..=MAX_CREATED).contains(d)),
         info_raw,
         v2,
         host: host.to_owned(),
-        held: None,
     })
 }
 

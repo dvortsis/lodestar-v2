@@ -465,6 +465,7 @@ placement:
   - X-flake-rebuild-dirbytes-win
   - X-flake-purge-queued
   - X-flake-spool-replay
+  - X-flake-dht-restored-sample
   - X-healthz-store-writes
   - X-plugin-panic-status
   - X-flake-insights-vpn-pill
@@ -1057,6 +1058,7 @@ placement:
   - X-filter-budget-remeasure
   - X-filter-budget-drift
   - X-filter-budget-undecided
+  - X-filter-budget-flood-commit
   - X-filter-dicp-doc
   - X-filter12-fix
   - X-sec-S4-15-17-18
@@ -1068,6 +1070,9 @@ placement:
   - X-logscrub-fix-3
   - X-logscrub-fix-4
   - X-logscrub-fix-5
+  - X-sec-S7-01-04
+  - X-sec-S7-05
+  - X-sec-S7-06
   - X-sec-S4-05-06-14
   - X-filter04-08-fix
   - X-sec-S4-lists-api
@@ -1090,6 +1095,7 @@ placement:
   - X-crfix-search-api
   - X-crfix-search-api-r2
   - X-crfix-search-index
+  - X-crfix-search-index-b
   - X-crfix-settings-logging
   - X-crfix-dht
   - X-crfix-store-import
@@ -2486,7 +2492,7 @@ notes:
       controls and the Internet Archive reader are next. Your answers on terms of service, private sources, caches and
       the Sukebei feed are recorded, so the main plug-in can start once its foundations land.
   - label: Estimates
-    text: 'As of 2026-12-05T06:03Z, from the runner''s 6-hourly review (runner-state tools/estimate.py). They use how long slices actually took from launch to merge over the last 14 days (median 4.9 h, 7.4 h when slow), six build slots, and the live crawls and soaks at their fixed lengths. The crawler at 100 a minute (the v0.6 gate): likely 2026-12-11. 1.0 feature-complete (release/v1.0 cut): likely 2026-12-11, or 2026-12-12 when slices run slow. 1.0 ready to tag: likely 2026-12-14, in both cases. The slow cut date moved by a day since the 18:03Z review, because the code-review fixes gained parts (sources and importers in three parts, a further log redaction fix); the tag date is unchanged, as the crawler chain still sets it: round 1 (the rehearsal, then two days), the change of defaults and its two-day acceptance, the v0.6 gate, the documentation steps, then the 1.0 cut and the side-by-side bitmagnet run on the release candidate. The longest chain is the crawler''s, eight steps to the tag. Round 1 waits on its run-sheet steps, which you take (queue item 63). The dates assume each of your steps is on time. The biggest risk: if no round-1 candidate qualifies, round 2 needs your yes and adds about 4 days or more.'
+    text: 'As of 2026-12-05T12:03Z, from the runner''s 6-hourly review (runner-state tools/estimate.py). They use how long slices actually took from launch to merge over the last 14 days (median 5.1 h, 7.6 h when slow), six build slots, and the live crawls and soaks at their fixed lengths. The crawler at 100 a minute (the v0.6 gate): likely 2026-12-11. 1.0 feature-complete (release/v1.0 cut): likely 2026-12-12, in both cases. 1.0 ready to tag: likely 2026-12-14, or 2026-12-15 when slices run slow. The cut date moved by a day since the 06:03Z review, because new fix slices joined it (three from the integrations and privacy security review, and a second search index part); the likely tag date is unchanged, as the crawler chain still sets it: round 1 (the rehearsal, then two days), the change of defaults and its two-day acceptance, the v0.6 gate, the documentation steps, then the 1.0 cut and the side-by-side bitmagnet run on the release candidate. The longest chain is the crawler''s, eight steps to the tag. Round 1 waits on its run-sheet steps, which you take (queue item 63). The dates assume each of your steps is on time. The biggest risk: if no round-1 candidate qualifies, round 2 needs your yes and adds about 4 days or more.'
   - label: Six build sessions and two test sessions
     text: 'By your yes of 2026-11-28 (§2.91), six build sessions run at once, up from D6''s four (§2.85), with the two test sessions beside them, filled only when ready work fits the plan. The two extra slots take low-risk work first, and the runner steps back if CI queues grow. A review runs every 6 h to keep throughput up without lowering the bar, and updates this page''s plan and estimates (§2.92). The runner approves best-practice UX and performance decisions itself, flagged to you (§2.19, §2.26). Since 2026-12-04 (§2.102) the runner session runs all six again, and reviews and merges every PR. The runner keeps the current list in its state file, shown on the slots view.'
   you:
@@ -2498,5 +2504,7 @@ notes:
     text: 'The runner decided these under §2.19 and §2.26 (docs/decisions/2026-12-04-runner-records-r40.md); tell it if you want any changed. (1) The watch folder keeps at most 100,000 imported files; past that, new files are deleted after import. Kept files are rechecked in rotating batches, so a full pass of 100,000 takes up to about 65 minutes while nothing changes. (2) Two web size limits rise: the Settings companions parts from 29.5 to 29.75 KB, and the on-demand log event names from 768 B to 1,280 B. The first view is unchanged. (3) Search gets a time budget of 10 s and at most 8 searches at once (SEARCH-05, part 2). (4) The search API''s contract docs gain the new matched_file_count field. (5) Calls within X-sec-cr-wire-b''s held detail, named by id only; the runner gives you the specifics directly.'
   - label: Runner calls flagged to you (2026-12-05, records r41)
     text: 'The runner decided these under §2.19 and §2.26 (docs/decisions/2026-12-05-runner-records-r41.md); tell it if you want any changed. (1) Search answers search_timeout or search_busy (503) when its 10 s budget or its 8 slots run out, and a search waits at most 2 s for a slot; the lazily loaded search results limit rises by 100 B for the message. (2) Three lazily loaded companions limits rise: Settings companions parts to 31.75 KB, the Sources companion chip and setup to 29.25 KB, the wizard steps to 57.25 KB. The first view is unchanged. (3) Calls within X-sec-cr-sources'' held detail, named by id only; the runner gives you the specifics directly.'
+  - label: Runner calls flagged to you (2026-12-05, records r42)
+    text: 'The runner decided these under §2.19 and §2.26 (docs/decisions/2026-12-05-runner-records-r42.md); tell it if you want any changed. (1) A worker ends its session after three silent heartbeats, 15 s by default; two timing details stay without a test. (2) A thin DHT table re-bootstraps per address family, with rounds 30 s, 1, 2, 4 and 8 min apart, then every 15 min. (3) A rejected live-events stream retries after 30 to 60 s, doubling to a 10-minute cap; the live log handles each resync reason on its own, partly reversing S-logs-1; eleven lazily loaded size limits rise by 86 to 135 B each, and the app''s first view (the Search route''s initial JS) is unchanged. (4) Calls within X-sec-cr-windows'' and X-sec-cr-sources-r3''s held detail, named by id only; the runner gives you the specifics directly.'
   - label: Also for you
-    text: Add web-ok and e2e-ok to the main ruleset's required checks (you said yes). Paste the new v0.5.1 release text. The nightly signing key is deferred (§2.52); the Unraid Backups share minimum free space is optional.
+    text: 'Add web-ok and e2e-ok to the main ruleset''s required checks (you said yes). Paste the new v0.5.1 release text. The nightly signing key is deferred (§2.52); the Unraid Backups share minimum free space is optional. /metrics is open on the LAN by design and shows which sources are on (M8-SEC-7, S7-07): the runner recommends a note on the user guide''s security page now and a setting that puts /metrics behind a login after 1.0; tell it if you want the setting in 1.0.'
