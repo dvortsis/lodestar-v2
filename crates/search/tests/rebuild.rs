@@ -1231,17 +1231,32 @@ fn a_store_behind_a_build_in_progress_is_repaired_before_it_resumes() {
 }
 
 /// STORE-03 with `reindex_log` rolled back: a restored backup (or a power
-/// loss) takes the store back past a deletion the index already applied.
-/// The torrent is stored again but missing from the index, below every
-/// watermark. The start's repair walks every torrent again from the
-/// store, so it's found again.
+/// loss) takes the store back past changes the index already applied, at
+/// ids below every watermark. The start's repair walks every torrent
+/// again from the store, through the same reads as indexing, so each
+/// document ends as the store has it now.
 #[test]
 fn a_rolled_back_reindex_log_has_every_torrent_read_again() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().join("index");
     let db = dir.path().join("s.db");
     let mut writer = store(dir.path(), 10);
+    // Torrent 3 waits to be judged by the filter: not served, not indexed.
+    writer
+        .connection()
+        .execute(
+            "UPDATE torrents SET flags = flags | ?1 WHERE id = 3",
+            [lodestar_store::flags::LIST_PENDING],
+        )
+        .unwrap();
     build_complete(&root, NEW, &mut writer);
+    assert_eq!(
+        total(
+            &SearchIndex::open(&root.join(NEW.dir_name())).unwrap(),
+            "common movie"
+        ),
+        9
+    );
     // The backup, taken now.
     writer
         .connection()
@@ -1249,13 +1264,17 @@ fn a_rolled_back_reindex_log_has_every_torrent_read_again() {
         .unwrap();
     let backup = dir.path().join("backup.db");
     std::fs::copy(&db, &backup).unwrap();
-    // Torrent 7 is deleted, and the index applies it.
+    // Then torrent 7 is deleted, 3 is served and 4 renamed, and the index
+    // applies all three.
     writer
         .connection()
-        .execute_batch(
+        .execute_batch(&format!(
             "DELETE FROM torrents WHERE id = 7;
-             INSERT INTO reindex_log (torrent_id) VALUES (7);",
-        )
+             UPDATE torrents SET flags = flags & ~{} WHERE id = 3;
+             UPDATE torrents SET name = 'Renamed.Torrent.2011' WHERE id = 4;
+             INSERT INTO reindex_log (torrent_id) VALUES (7), (3), (4);",
+            lodestar_store::flags::LIST_PENDING
+        ))
         .unwrap();
     build_complete(&root, NEW, &mut writer);
     // The backup comes back.
@@ -1268,9 +1287,16 @@ fn a_rolled_back_reindex_log_has_every_torrent_read_again() {
     assert_eq!(writer.issued().unwrap().reindex_seq, 0);
 
     let serving = Serving::open_or_rebuild(&root, &db, config(NEW)).unwrap();
-    assert_eq!(writer.issued().unwrap().reindex_seq, 1);
-    wait("torrent 7 is searchable again", || {
-        total(&serving.index(), "common movie") == 10
+    assert_eq!(writer.issued().unwrap().reindex_seq, 3);
+    // 7 is back, 3 isn't served again, and 4 has its name again (torrent
+    // `n` is `Common.Movie.{n - 1}`).
+    wait("every document is as the store has it", || {
+        let index = serving.index();
+        total(&index, "renamed torrent") == 0
+            && total(&index, "common movie 3") == 1
+            && total(&index, "common movie 6") == 1
+            && total(&index, "common movie 2") == 0
     });
+    assert_eq!(total(&serving.index(), "common movie"), 9);
     serving.shutdown().unwrap();
 }

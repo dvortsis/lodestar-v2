@@ -4008,6 +4008,39 @@ mod population_tests {
         assert_eq!(deleted_on_disk(&dir).1, 0);
     }
 
+    /// STORE-03's walk over every torrent commits its cursor, so a
+    /// restart resumes it where it left off, it's dropped once complete,
+    /// and it's never reported as a field (`unpopulated` is what the API
+    /// and the UI list).
+    #[test]
+    fn a_resync_walk_resumes_after_a_restart_and_is_never_a_field() {
+        let mut store = store(20);
+        let index = SearchIndex::in_memory().unwrap();
+        let mut w = index.writer(HEAP).unwrap();
+        while w.catch_up(&mut store, 100).unwrap() > 0 {}
+        w.commit().unwrap();
+        w.resync().unwrap();
+        assert_eq!(w.torrents.population.pending(), Some((0, 20)));
+        assert!(index.unpopulated().is_empty(), "never a field");
+        assert_eq!(w.catch_up_counted(&mut store, 5).unwrap().backfilled, 5);
+        w.commit().unwrap();
+        w.finish().unwrap();
+        // A restart: the walk goes on from its committed cursor.
+        let mut w = index.writer(HEAP).unwrap();
+        assert_eq!(w.torrents.population.pending(), Some((5, 20)));
+        assert_eq!(w.files.population.pending(), Some((5, 20)));
+        assert!(index.unpopulated().is_empty());
+        while w.catch_up(&mut store, 100).unwrap() > 0 {}
+        w.commit().unwrap();
+        assert_eq!(w.torrents.population.pending(), None);
+        assert!(
+            !w.torrents
+                .population
+                .encode()
+                .contains(crate::population::RESYNC)
+        );
+    }
+
     #[test]
     fn a_step_that_only_moves_the_cursor_is_committed() {
         let mut store = store(10);
