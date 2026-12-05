@@ -3835,7 +3835,7 @@
       "pr": 1292
     },
     "X-sec-cr-windows": {
-      "status": "running",
+      "status": "merged",
       "session": "session_01MMjhnA2w4ZrSCeCropX8fJ"
     },
     "X-flake-purge-queued": {
@@ -3857,6 +3857,9 @@
     "X-torrent-cache-reserve": {
       "status": "running",
       "session": "session_01MMjhnAvjX4NgKXoaHvDzyu"
+    },
+    "M8-SEC-7": {
+      "status": "launching"
     }
   },
   "heartbeat_trigger": "trig_01U8KNWyDovQ9omwvZi8cuLW",
@@ -11409,7 +11412,7 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-05T10:39Z",
+    "updated": "2026-12-05T11:15Z",
     "items": [
       {
         "slot": 1,
@@ -11458,11 +11461,11 @@
       },
       {
         "slot": 6,
-        "slice": "X-sec-cr-windows",
-        "role": "build",
-        "agent": "claude",
-        "doing": "#1307 FIX round",
-        "since": "2026-12-05T09:45Z",
+        "slice": "M8-SEC-7",
+        "role": "review",
+        "agent": "pending",
+        "doing": "launching",
+        "since": "2026-12-05T11:15Z",
         "session": "session_01MMjhnA2w4ZrSCeCropX8fJ"
       }
     ],
