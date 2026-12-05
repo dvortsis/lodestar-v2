@@ -211,6 +211,21 @@ pub(crate) struct Releasing(Arc<crate::settings::Registry>, Arc<Mutex<Store>>);
 /// (CMP-05).
 pub const RELEASE_IN_APP: &str = "release_in_app";
 
+/// Whether the Prowlarr source still holds what Lodestar handed it: the
+/// marked address and a key. Blocking.
+fn prowlarr_still_handed(store: &Mutex<Store>) -> Result<bool, ()> {
+    let (config, marker) = crate::companion_wiring::source_and_marker(store)?;
+    if !crate::companion_wiring::handed(config.as_deref(), marker.as_deref()) {
+        return Ok(false);
+    }
+    let names = store
+        .lock()
+        .map_err(|_| ())?
+        .source_secret_names("prowlarr")
+        .map_err(|_| ())?;
+    Ok(names.iter().any(|n| n == "api_key"))
+}
+
 impl ApiConfigure for Releasing {
     fn configure<'a>(
         &'a self,
@@ -229,20 +244,15 @@ impl ApiConfigure for Releasing {
     ) -> BoxFuture<'a, Result<(), AdapterError>> {
         Box::pin(async move {
             if id.as_str() == configure::prowlarr::ID {
-                let Some(t) = target else { return Ok(()) };
-                let ours = crate::companion_wiring::target_url(t);
+                let _ = target;
                 let store = self.1.clone();
-                let saved = tokio::task::spawn_blocking(move || {
-                    crate::companion_wiring::prowlarr_source_url(&store)
-                })
-                .await
-                .map_err(|_| AdapterError::Refused(configure::SINK_REFUSED))?
-                .map_err(|()| AdapterError::Refused(configure::SINK_REFUSED))?;
-                return match saved {
-                    Some(u) if crate::companion_wiring::same_address(&u, &ours) => {
-                        Err(AdapterError::Refused(RELEASE_IN_APP))
-                    }
-                    _ => Ok(()),
+                let handed = tokio::task::spawn_blocking(move || prowlarr_still_handed(&store))
+                    .await
+                    .map_err(|_| AdapterError::Refused(configure::SINK_REFUSED))?
+                    .map_err(|()| AdapterError::Refused(configure::SINK_REFUSED))?;
+                return match handed {
+                    true => Err(AdapterError::Refused(RELEASE_IN_APP)),
+                    false => Ok(()),
                 };
             }
             if id.as_str() != configure::qbittorrent::ID {
@@ -635,17 +645,17 @@ pub(crate) trait ManagedSink: lodestar_companions::configure::ConfigSink {
     fn forget_download_client(
         &self,
     ) -> BoxFuture<'_, Result<(), lodestar_companions::configure::SinkError>>;
-    /// The Prowlarr source's saved address, if one is set. Refused when the
+    /// Whether the Prowlarr source has an address Lodestar didn't hand it:
+    /// your own Prowlarr (X-crfix-companions CMP-05). Refused when the
     /// source isn't registered or can't be read: it fails closed.
-    fn indexer_manager_url(
+    fn indexer_manager_yours(
         &self,
-    ) -> BoxFuture<'_, Result<Option<String>, lodestar_companions::configure::SinkError>>;
+    ) -> BoxFuture<'_, Result<bool, lodestar_companions::configure::SinkError>>;
     /// Takes the companion's key out of the Prowlarr source, only while
-    /// its address is still `ours` (X-crfix-companions CMP-05).
-    fn forget_indexer_manager<'a>(
-        &'a self,
-        ours: &'a str,
-    ) -> BoxFuture<'a, Result<(), lodestar_companions::configure::SinkError>>;
+    /// its address is still the one Lodestar handed it (CMP-05).
+    fn forget_indexer_manager(
+        &self,
+    ) -> BoxFuture<'_, Result<(), lodestar_companions::configure::SinkError>>;
 }
 
 /// The companions whose hand-over a native install makes (CMP-8b's sink):
@@ -758,11 +768,11 @@ impl ApiConfigure for Wiring {
     /// this install's to overwrite, nor its removal's to delete. You
     /// remove it in Integrations first (#674's self-review B1).
     ///
-    /// Prowlarr likewise (X-crfix-companions CMP-05, runner's ruling): a
-    /// first install refuses `managed_source_in_use` while the Prowlarr
-    /// source has an address that isn't this companion's, since the
-    /// hand-over would replace your key and address. It's refused too when
-    /// the source isn't there to hand over to.
+    /// Prowlarr likewise (X-crfix-companions CMP-05): an install or update
+    /// refuses `managed_source_in_use` while the Prowlarr source has an
+    /// address Lodestar didn't hand it, since the hand-over would replace
+    /// your key and address. It's refused too when the source isn't there
+    /// to hand over to. The sink checks again right before it writes.
     fn can_hand_over<'a>(
         &'a self,
         id: &'a CompanionId,
@@ -775,16 +785,14 @@ impl ApiConfigure for Wiring {
             }
             let sink = self.sink.get().ok_or(AdapterError::Refused("not_wired"))?;
             if id.as_str() == configure::prowlarr::ID {
-                let saved = sink
-                    .indexer_manager_url()
+                let _ = target;
+                let yours = sink
+                    .indexer_manager_yours()
                     .await
                     .map_err(|_| AdapterError::Refused(configure::SINK_REFUSED))?;
-                let ours = crate::companion_wiring::target_url(target);
-                return match saved {
-                    Some(u) if fresh && !crate::companion_wiring::same_address(&u, &ours) => {
-                        Err(AdapterError::Refused(MANAGED_SOURCE_IN_USE))
-                    }
-                    _ => Ok(()),
+                return match yours {
+                    true => Err(AdapterError::Refused(MANAGED_SOURCE_IN_USE)),
+                    false => Ok(()),
                 };
             }
             if fresh && sink.has_download_client().await {
@@ -804,14 +812,10 @@ impl ApiConfigure for Wiring {
                 return Ok(());
             }
             let sink = self.sink.get().ok_or(AdapterError::Refused("not_wired"))?;
-            let released = match (id.as_str() == configure::prowlarr::ID, target) {
-                (true, Some(t)) => {
-                    sink.forget_indexer_manager(&crate::companion_wiring::target_url(t))
-                        .await
-                }
-                // Without its address nothing can be shown to be its own.
-                (true, None) => Ok(()),
-                (false, _) => sink.forget_download_client().await,
+            let _ = target;
+            let released = match id.as_str() == configure::prowlarr::ID {
+                true => sink.forget_indexer_manager().await,
+                false => sink.forget_download_client().await,
             };
             released.map_err(|_| AdapterError::Refused(configure::SINK_REFUSED))
         })
@@ -1156,13 +1160,16 @@ fn refused(e: ManagerError) -> CompanionsError {
         ManagerError::Step {
             code: "not_wired", ..
         } => CompanionsError::Refused("not_wired"),
-        // The hand-over to Integrations, or taking it out again, refused:
-        // nothing was installed or removed, and the code says why
-        // (`managed_client_in_use`, `sink_refused`, `timed_out`; `not_wired`
-        // above). Any other failure stays an internal one.
+        // The hand-over to Integrations or Sources, or taking it out again,
+        // refused: nothing was installed or removed, and the code says why
+        // (`managed_client_in_use`, `managed_source_in_use`, `sink_refused`,
+        // `timed_out`; `not_wired` above). Any other failure stays an
+        // internal one.
         ManagerError::Step {
             step: "handover" | "release",
-            code: code @ ("managed_client_in_use" | "sink_refused" | "timed_out"),
+            code:
+                code
+                @ ("managed_client_in_use" | "managed_source_in_use" | "sink_refused" | "timed_out"),
         } => CompanionsError::Refused(code),
         e => CompanionsError::Internal(e.code()),
     }
@@ -4193,12 +4200,12 @@ mod tests {
     struct FakeSink {
         has: std::sync::atomic::AtomicBool,
         forgot: std::sync::atomic::AtomicUsize,
-        /// The Prowlarr source's address.
-        source_url: Mutex<Option<String>>,
+        /// The Prowlarr source has your own address.
+        yours: std::sync::atomic::AtomicBool,
         /// The source can't be read.
         unreadable: std::sync::atomic::AtomicBool,
-        /// The addresses each Prowlarr release was asked for.
-        released: Mutex<Vec<String>>,
+        /// Prowlarr releases asked for.
+        released: std::sync::atomic::AtomicUsize,
     }
 
     impl lodestar_companions::configure::ConfigSink for FakeSink {
@@ -4228,24 +4235,23 @@ mod tests {
                 .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             Box::pin(async { Ok(()) })
         }
-        fn indexer_manager_url(
+        fn indexer_manager_yours(
             &self,
-        ) -> BoxFuture<'_, Result<Option<String>, lodestar_companions::configure::SinkError>>
-        {
-            let url = self.source_url.lock().unwrap().clone();
+        ) -> BoxFuture<'_, Result<bool, lodestar_companions::configure::SinkError>> {
+            let yours = self.yours.load(std::sync::atomic::Ordering::SeqCst);
             let unreadable = self.unreadable.load(std::sync::atomic::Ordering::SeqCst);
             Box::pin(async move {
                 match unreadable {
                     true => Err(lodestar_companions::configure::SinkError::Unavailable),
-                    false => Ok(url),
+                    false => Ok(yours),
                 }
             })
         }
-        fn forget_indexer_manager<'a>(
-            &'a self,
-            ours: &'a str,
-        ) -> BoxFuture<'a, Result<(), lodestar_companions::configure::SinkError>> {
-            self.released.lock().unwrap().push(ours.to_owned());
+        fn forget_indexer_manager(
+            &self,
+        ) -> BoxFuture<'_, Result<(), lodestar_companions::configure::SinkError>> {
+            self.released
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             Box::pin(async { Ok(()) })
         }
     }
@@ -4285,14 +4291,15 @@ mod tests {
         assert!(w.release(&gluetun, None).await.is_ok());
     }
 
-    /// CMP-05 (runner's rulings): Prowlarr is handed to the Prowlarr
-    /// source. A first install refuses `managed_source_in_use` while the
-    /// source has an address that isn't this companion's (yours); an
-    /// update, an empty source or the companion's own address go on. A
-    /// source that can't be read refuses. A release asks the sink to take
-    /// out only the companion's own address (the sink compares).
+    /// CMP-05: Prowlarr is handed to the Prowlarr source. An install or
+    /// update refuses `managed_source_in_use` while the source has an
+    /// address Lodestar didn't hand it (the sink decides by its marker);
+    /// otherwise it goes on, the address a release left included. A source
+    /// that can't be read refuses. A release goes to the sink, which takes
+    /// out only what Lodestar handed over.
     #[tokio::test]
     async fn prowlarr_is_handed_to_its_source_and_spares_yours() {
+        use std::sync::atomic::Ordering::SeqCst;
         let w = Wiring::default();
         let prowlarr = CompanionId::parse("prowlarr").unwrap();
         let t = Target::Loopback(lodestar_companions::inputs::PortNumber::new(9696).unwrap());
@@ -4307,29 +4314,52 @@ mod tests {
         assert_eq!(refused(w.release(&prowlarr, Some(&t)).await), "not_wired");
         let sink = Arc::new(FakeSink::default());
         let _ = w.sink.set(sink.clone());
-        let set = |u: &str| *sink.source_url.lock().unwrap() = Some(u.to_owned());
         assert!(w.can_hand_over(&prowlarr, &t, true).await.is_ok());
-        set("http://indexer.lan:9696");
-        assert_eq!(
-            refused(w.can_hand_over(&prowlarr, &t, true).await),
-            MANAGED_SOURCE_IN_USE
-        );
         assert!(w.can_hand_over(&prowlarr, &t, false).await.is_ok());
-        // The address a release leaves (the companion's own): a new install
-        // takes it again with no refusal (runner's ruling).
-        set("HTTP://127.0.0.1:9696/");
-        assert!(w.can_hand_over(&prowlarr, &t, true).await.is_ok());
-        sink.unreadable
-            .store(true, std::sync::atomic::Ordering::SeqCst);
+        sink.yours.store(true, SeqCst);
+        for fresh in [true, false] {
+            assert_eq!(
+                refused(w.can_hand_over(&prowlarr, &t, fresh).await),
+                MANAGED_SOURCE_IN_USE
+            );
+        }
+        sink.unreadable.store(true, SeqCst);
         assert_eq!(
             refused(w.can_hand_over(&prowlarr, &t, true).await),
             configure::SINK_REFUSED
         );
         w.release(&prowlarr, Some(&t)).await.unwrap();
         w.release(&prowlarr, None).await.unwrap();
-        assert_eq!(*sink.released.lock().unwrap(), ["http://127.0.0.1:9696"]);
+        assert_eq!(sink.released.load(SeqCst), 2);
         // The download client is never Prowlarr's to take out.
-        assert_eq!(sink.forgot.load(std::sync::atomic::Ordering::SeqCst), 0);
+        assert_eq!(sink.forgot.load(SeqCst), 0);
+    }
+
+    /// The manager's hand-over refusals reach the API as their own codes,
+    /// Prowlarr's included (fresh read B1: it was an internal error).
+    #[test]
+    fn hand_over_refusals_keep_their_codes() {
+        for code in [
+            "managed_client_in_use",
+            MANAGED_SOURCE_IN_USE,
+            "sink_refused",
+            "timed_out",
+        ] {
+            for step in ["handover", "release"] {
+                assert_eq!(
+                    refused(ManagerError::Step { step, code }),
+                    CompanionsError::Refused(code),
+                    "{step} {code}"
+                );
+            }
+        }
+        assert_eq!(
+            refused(ManagerError::Step {
+                step: "handover",
+                code: "something_else"
+            }),
+            CompanionsError::Internal("something_else")
+        );
     }
 
     /// #674's self-review B1: a companion you added and confirmed isn't

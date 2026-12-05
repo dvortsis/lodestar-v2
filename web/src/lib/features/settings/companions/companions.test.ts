@@ -590,8 +590,8 @@ describe('words and copy', () => {
 	it('tells the user to remove their own download client first', () => {
 		expect(wordsFor('managed_client_in_use')).toMatch(/Remove it in Integrations first/);
 		// CMP-05: Prowlarr's own refusal says where to clear your address.
-		expect(wordsFor('managed_source_in_use')).toMatch(/Clear it in Sources → Prowlarr first/);
-		expect(wordsFor('sink_refused')).toMatch(/download client refused/);
+		expect(wordsFor('managed_source_in_use')).toMatch(/set to your own Prowlarr\. Keep using it/);
+		expect(wordsFor('sink_refused')).toMatch(/in Integrations or Sources/);
 		expect(wordsFor('timed_out')).toMatch(/too long/);
 	});
 	it('a companion that is not ready has its own words, not unreachable', () => {
