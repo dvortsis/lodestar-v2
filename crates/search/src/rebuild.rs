@@ -1339,11 +1339,12 @@ fn repair_store_behind(
         let (id, seq) = index.high_water()?;
         high = (high.0.max(id), high.1.max(seq));
     }
-    let mut store = Store::open(store_path, config.store.clone())?;
-    let issued = store.issued()?;
+    // Read first: a write connection only when there's a repair to make.
+    let issued = Store::open_reader(store_path, config.store.clone())?.issued()?;
     if high.0 <= issued.id && high.1 <= issued.reindex_seq {
         return Ok(());
     }
+    let mut store = Store::open(store_path, config.store.clone())?;
     for (index, writable) in indexes {
         if *writable && index.high_water()?.0 > issued.stored {
             let mut w = index.writer(config.live.heap_bytes)?;
@@ -1360,6 +1361,42 @@ fn repair_store_behind(
         store_seq = issued.reindex_seq as u64
     );
     Ok(())
+}
+
+/// STORE-03, run by the server before anything at start writes to the
+/// store: the indexes under `root` (the one [`Serving::open_or_rebuild`]
+/// would serve, and a `.building` one it would resume) are compared with
+/// the store at `store_path`, and the store is repaired if one is ahead
+/// (see `repair_store_behind`). Start-up writes `reindex_log` entries of
+/// its own (a blocklist's deletions) before the index opens: run after
+/// them, the repair would raise the sequence past those entries and the
+/// index would never apply them. Holds the root's lock while it runs;
+/// `open_or_rebuild` checks again.
+pub fn repair_store_behind_index(
+    root: &Path,
+    store_path: &Path,
+    config: &ServingConfig,
+) -> Result<()> {
+    if !root.exists() {
+        return Ok(());
+    }
+    let _lock = lock_root(root)?;
+    let want = config.version;
+    let final_dir = root.join(want.dir_name());
+    let building = root.join(format!("{}{BUILDING}", want.dir_name()));
+    let mut open = Vec::new();
+    if final_dir.exists() {
+        open.push((SearchIndex::open(&final_dir)?, true));
+    } else if let Some((_, index, compat)) = newest_servable(root, want)? {
+        open.push((index, compat == Compat::Exact));
+    }
+    // A build left from before; checking one that won't be resumed costs
+    // nothing.
+    if building.exists() {
+        open.push((SearchIndex::open(&building)?, true));
+    }
+    let checked: Vec<(&SearchIndex, bool)> = open.iter().map(|(i, w)| (i, *w)).collect();
+    repair_store_behind(store_path, config, &checked)
 }
 
 /// Where a build ran short of space (SEARCH-07).

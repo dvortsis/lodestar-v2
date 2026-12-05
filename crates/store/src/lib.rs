@@ -1828,7 +1828,7 @@ impl Store {
     /// again (STORE-03). Never lowers either. Returns whether anything
     /// changed.
     pub fn raise_issued(&mut self, id: i64, reindex_seq: i64) -> Result<bool> {
-        let tx = self.conn.transaction()?;
+        let tx = begin_write(&mut self.conn)?;
         let mut changed =
             tx.execute("UPDATE id_seq SET next = ?1 + 1 WHERE next < ?1 + 1", [id])? > 0;
         for (name, to) in [("torrents", id), ("reindex_log", reindex_seq)] {

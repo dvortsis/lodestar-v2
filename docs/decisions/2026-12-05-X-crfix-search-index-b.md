@@ -21,7 +21,11 @@ SEARCH-04 and STORE-03 (important, search index and store), from the 2026-11-13 
 
 ## STORE-03: a store that fell behind its index is repaired at start
 - **The fault:** the store runs WAL with `synchronous=NORMAL`, which is consistent but not durable: a power cut or OS crash can roll back its newest commits. The index commits durably on its own schedule, so after such a loss its watermarks can be past what the store has issued. The store would then issue those ids again: never indexed (they're under the watermark), and found under stale documents. A restored backup does the same.
-- **Detect:** `Store::issued()` returns the highest torrent id ever issued (`id_seq`, the `torrents` rowid sequence or the highest id, whichever is most), the highest `reindex_log` seq ever issued (its sequence or its highest row), and the highest stored id. `Serving::open_or_rebuild` compares them with the index's watermarks (`SearchIndex::high_water`: the higher of the torrent and file indexes') before the live indexer or a build starts. Startup opens the index (`services.rs`) before the pipeline starts ingesting, so no new id is issued first.
+- **Detect:** `Store::issued()` returns three figures: the highest torrent id ever issued (the most of `id_seq`, the `torrents` rowid sequence and the highest id), the highest `reindex_log` seq ever issued (its sequence or its highest row), and the highest stored id. These are compared with the index's watermarks (`SearchIndex::high_water`: the higher of the torrent and file indexes'). The check reads through a reader connection, and opens a writer only to repair.
+- **When it runs:** before anything at start writes to the store.
+  - `Services::start` calls `lodestar_search::repair_store_behind_index` right after its first `Store::open`. That's before `insights::repair_after_unclean_stop` and `filter_load::sync_sources`, whose blocklist deletions log `reindex_log` entries. Run after them, the repair would raise the sequence past those entries, the index would never apply them, and blocklisted torrents would stay searchable.
+  - `Serving::open_or_rebuild` runs the same check again as a backstop, for `lodestar reindex` and other callers.
+  - The pipeline starts after both, so no torrent id is issued first.
 - **Repair:**
   - the documents of torrents above the store's highest id are deleted from both indexes of each writable index and committed (`Indexer::drop_above`). Those torrents were lost from the store, and the crawl finds them again under new ids;
   - then `Store::raise_issued` raises `id_seq`, the `torrents` sequence and the `reindex_log` sequence past every index's watermarks, in one transaction. It never lowers them.
@@ -41,7 +45,7 @@ SEARCH-04 and STORE-03 (important, search index and store), from the 2026-11-13 
 - `tokenizer.rs` `offsets_of_a_decomposed_name_cover_its_source_bytes`: each token of an NFD name spans the bytes of the chars it shows.
 - `tests/tokenizer_props.rs`: an NFD name gives the terms of its NFC form (kana, Hangul, accented Latin), and half-width kana gives the terms of the full-width text.
 - `tests/index.rs` `a_decomposed_name_is_found_by_its_composed_query`: NFD and half-width names are found by the composed query, and a decomposed query finds a decomposed name.
-- `tests/rebuild.rs` `a_store_that_fell_behind_its_index_is_repaired_at_start`: lost torrents, log entries and sequences. The start raises both sequences and deletes the stale documents. A new torrent and a new log entry are followed, and a second start changes and logs nothing.
+- `tests/store_behind.rs` `a_store_that_fell_behind_its_index_is_repaired_at_start` (its own binary, because it counts a process-wide log event): lost torrents, log entries and sequences. The early repair raises both sequences and deletes the stale documents. A deletion logged after it (a blocklist's) is applied, a new torrent is followed, and a second start changes and logs nothing.
 - `tests/rebuild.rs` `a_store_behind_a_build_in_progress_is_repaired_before_it_resumes`: the same against a `.building` index; the swapped-in index has no stale documents.
 - `crates/store/tests/store.rs` `issued_ids_are_raised_and_never_lowered`.
 - Each fails without its change: the tokenizer tests with the composing pass skipped, the repair tests without the raise, without the delete or without checking `.building`.

@@ -176,6 +176,16 @@ fn is_half_width_kana(c: char) -> bool {
 /// Whether `ch` belongs to the run that `prev` ends: a combining mark, a
 /// Hangul vowel or final jamo, a half-width voiced mark, or a char that
 /// composes with `prev`.
+///
+/// - A stray vowel jamo or voiced mark after an unrelated char (`aᆫ`)
+///   joins its run too, so every char the run gives takes the whole
+///   run's bytes: a highlight there also covers the stray mark. Offsets
+///   still land on char boundaries.
+/// - `prev` is the last raw char, not what the run composes to so far, so
+///   a chain of starters that compose in turn (Kannada U+0CC6 U+0CC2
+///   U+0CD5) splits into two runs and can differ from whole-string NFC.
+///   That's only outside CJK, where [`fold`]'s NFKD and mark removal give
+///   the same chars either way, so names and queries still agree.
 fn attaches(prev: char, ch: char) -> bool {
     canonical_combining_class(ch) != 0
         || matches!(ch as u32, 0x1160..=0x11FF | 0xFF9E | 0xFF9F)
