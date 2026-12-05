@@ -11428,14 +11428,14 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-05T16:56:33Z",
+    "updated": "2026-12-05T17:14:56Z",
     "items": [
       {
         "slot": 1,
         "slice": "X-crfix-search-index-b",
         "role": "build",
         "agent": "claude",
-        "doing": "step 0",
+        "doing": "building",
         "since": "2026-12-05T16:56:33Z",
         "session": "session_01MMjhnCvVgprJF1scFW2JGT",
         "msg_session": "session_01MMjhnCMfzNFhATYhQosGoi"
@@ -11463,20 +11463,20 @@
         "slice": "X-sec-S7-05",
         "role": "build",
         "agent": "claude",
-        "doing": "step 0",
+        "doing": "waiting to branch",
         "since": "2026-12-05T16:56:33Z",
         "session": "session_01MMjhnCoxXpUzgMYt83PFGb",
         "msg_session": "session_01MMjhn9DoPVYTjpCa1276Yi"
       },
       {
         "slot": 5,
-        "slice": "RX-2",
+        "slice": "X-crfix-integrations",
         "role": "build",
         "agent": "claude",
-        "doing": "#1321 CI",
-        "since": "2026-12-05T14:20Z",
+        "doing": "step 0",
+        "since": "2026-12-05T17:14:56Z",
         "session": "session_01MMjhnB4pgtQfq5LQe99uYg",
-        "msg_session": "session_01MMjhnAW6SY3zV8XsH6g8Ls"
+        "msg_session": "session_01MMjhn9g5vpygiXkAfgKDoK"
       },
       {
         "slot": 6,
