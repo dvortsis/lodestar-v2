@@ -11401,7 +11401,7 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-05T09:38Z",
+    "updated": "2026-12-05T09:45Z",
     "items": [
       {
         "slot": 1,
@@ -11453,8 +11453,8 @@
         "slice": "X-sec-cr-windows",
         "role": "build",
         "agent": "claude",
-        "doing": "#1307 open; waiting for ready, then review and security review",
-        "since": "2026-12-05T07:53Z",
+        "doing": "#1307 in runner review",
+        "since": "2026-12-05T09:45Z",
         "session": "session_01MMjhnA2w4ZrSCeCropX8fJ"
       }
     ],
