@@ -1226,6 +1226,16 @@ impl SearchIndex {
             .min(watermarks_of(&self.files.index)?.1))
     }
 
+    /// The highest torrent id and `reindex_log` seq either of the two
+    /// indexes has committed: what the store must have issued (STORE-03).
+    pub(crate) fn high_water(&self) -> Result<(i64, i64)> {
+        let (t, f) = (
+            watermarks_of(&self.index)?,
+            watermarks_of(&self.files.index)?,
+        );
+        Ok((t.0.max(f.0), t.1.max(f.1)))
+    }
+
     /// The highest torrent id whose files are indexed.
     pub fn files_watermark(&self) -> Result<i64> {
         Ok(watermarks_of(&self.files.index)?.0)
@@ -2978,6 +2988,29 @@ impl Indexer {
             }
         }
         Ok(c)
+    }
+
+    /// STORE-03: deletes the documents of torrents above `stored` (the
+    /// store's highest id) from both indexes and commits. A power loss
+    /// rolled those torrents back out of the store after this index took
+    /// them; their ids are never issued again, so nothing replaces the
+    /// documents. The watermarks stay where they are.
+    pub(crate) fn drop_above(&mut self, stored: i64) -> Result<()> {
+        use std::ops::Bound::{Excluded, Unbounded};
+        let above = |field| {
+            Box::new(tantivy::query::RangeQuery::new(
+                Excluded(Term::from_field_u64(field, stored.max(0) as u64)),
+                Unbounded,
+            ))
+        };
+        self.torrents
+            .writer
+            .delete_query(above(self.index.fields.id))?;
+        self.files
+            .writer
+            .delete_query(above(self.index.files.fields.torrent))?;
+        self.pending = self.pending.max(1);
+        self.commit()
     }
 
     /// Commits what's pending with the watermarks and makes it

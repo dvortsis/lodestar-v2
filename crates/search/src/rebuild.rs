@@ -727,6 +727,16 @@ impl Serving {
             (SearchIndex::open(&final_dir)?, true)
         };
         let serving = config.ranking.apply(serving);
+        // STORE-03: before the live indexer or a build takes another id.
+        // A build in progress is checked too, when this start resumes it.
+        let resumed = (from.is_some() && building.exists())
+            .then(|| SearchIndex::open(&building))
+            .transpose()?;
+        let mut checked = vec![(&serving, writable)];
+        checked.extend(resumed.as_ref().map(|b| (b, true)));
+        repair_store_behind(store_path, &config, &checked)?;
+        drop(checked);
+        drop(resumed);
 
         // Opened before any thread starts, so a broken store or directory
         // fails the start cleanly.
@@ -1303,6 +1313,53 @@ fn rebuild_and_swap(
         disk_high_water_bytes = lodestar_log::Count(shared.disk_high_water.load(Ordering::Relaxed))
     );
     Ok(Some(old.holders()))
+}
+
+/// STORE-03: a power loss can roll back the store's newest commits (WAL
+/// with `synchronous=NORMAL` is consistent, not durable) after an index
+/// committed the torrents they held, and a restored backup can do the
+/// same. Then the index's watermarks are past what the store has issued,
+/// and the store would issue those ids again: never indexed (they're
+/// under the watermark), and found under the stale documents.
+///
+/// Each index in `indexes` (with whether it takes writes) is compared
+/// with the store. If one is ahead, the documents of torrents above the
+/// store's highest id are deleted from each writable index, then the
+/// store's id and `reindex_log` sequences are raised past every index.
+/// The indexes go first: a start that stops in between finds the index
+/// still ahead and repairs again. Once repaired, nothing differs, so a
+/// later start changes and logs nothing.
+fn repair_store_behind(
+    store_path: &Path,
+    config: &ServingConfig,
+    indexes: &[(&SearchIndex, bool)],
+) -> Result<()> {
+    let mut high = (0, 0);
+    for (index, _) in indexes {
+        let (id, seq) = index.high_water()?;
+        high = (high.0.max(id), high.1.max(seq));
+    }
+    let mut store = Store::open(store_path, config.store.clone())?;
+    let issued = store.issued()?;
+    if high.0 <= issued.id && high.1 <= issued.reindex_seq {
+        return Ok(());
+    }
+    for (index, writable) in indexes {
+        if *writable && index.high_water()?.0 > issued.stored {
+            let mut w = index.writer(config.live.heap_bytes)?;
+            w.drop_above(issued.stored)?;
+            w.finish()?;
+        }
+    }
+    store.raise_issued(high.0, high.1)?;
+    lodestar_log::log_event!(
+        crate::log_events::STORE_BEHIND_INDEX,
+        index_id = high.0 as u64,
+        store_id = issued.id as u64,
+        index_seq = high.1 as u64,
+        store_seq = issued.reindex_seq as u64
+    );
+    Ok(())
 }
 
 /// Where a build ran short of space (SEARCH-07).

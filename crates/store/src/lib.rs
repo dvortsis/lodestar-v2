@@ -307,6 +307,18 @@ impl From<io::Error> for Error {
 
 pub type Result<T, E = Error> = std::result::Result<T, E>;
 
+/// What [`Store::issued`] reports.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Issued {
+    /// The highest torrent id ever issued (`id_seq`, or the rowid
+    /// sequence if that's higher).
+    pub id: i64,
+    /// The highest `reindex_log` seq ever issued.
+    pub reindex_seq: i64,
+    /// The highest torrent id stored now.
+    pub stored: i64,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StoreConfig {
     /// SQLite `mmap_size`; size it to available RAM.
@@ -1785,6 +1797,61 @@ impl Store {
             .query_row("SELECT COALESCE(MAX(seq), 0) FROM reindex_log", [], |r| {
                 r.get(0)
             })?)
+    }
+
+    /// The highest torrent id and `reindex_log` seq this store has ever
+    /// issued, and its highest stored torrent id (STORE-03). A search
+    /// index's watermarks never pass the first two unless a power loss
+    /// rolled back the store's newest commits (WAL with
+    /// `synchronous=NORMAL` is consistent but not durable).
+    pub fn issued(&self) -> Result<Issued> {
+        Ok(self.conn.query_row(
+            "SELECT max(coalesce((SELECT next - 1 FROM id_seq), 0),
+                        coalesce((SELECT seq FROM sqlite_sequence WHERE name = 'torrents'), 0),
+                        coalesce((SELECT max(id) FROM torrents), 0)),
+                    max(coalesce((SELECT seq FROM sqlite_sequence WHERE name = 'reindex_log'), 0),
+                        coalesce((SELECT max(seq) FROM reindex_log), 0)),
+                    coalesce((SELECT max(id) FROM torrents), 0)",
+            [],
+            |r| {
+                Ok(Issued {
+                    id: r.get(0)?,
+                    reindex_seq: r.get(1)?,
+                    stored: r.get(2)?,
+                })
+            },
+        )?)
+    }
+
+    /// Raises the issued torrent id to at least `id` and the issued
+    /// `reindex_log` seq to at least `reindex_seq`, so neither is issued
+    /// again (STORE-03). Never lowers either. Returns whether anything
+    /// changed.
+    pub fn raise_issued(&mut self, id: i64, reindex_seq: i64) -> Result<bool> {
+        let tx = self.conn.transaction()?;
+        let mut changed =
+            tx.execute("UPDATE id_seq SET next = ?1 + 1 WHERE next < ?1 + 1", [id])? > 0;
+        for (name, to) in [("torrents", id), ("reindex_log", reindex_seq)] {
+            let n = tx.execute(
+                "UPDATE sqlite_sequence SET seq = ?2 WHERE name = ?1 AND seq < ?2",
+                params![name, to],
+            )?;
+            changed |= n > 0;
+            let missing: bool = tx.query_row(
+                "SELECT NOT EXISTS (SELECT 1 FROM sqlite_sequence WHERE name = ?1)",
+                [name],
+                |r| r.get(0),
+            )?;
+            if missing && to > 0 {
+                tx.execute(
+                    "INSERT INTO sqlite_sequence (name, seq) VALUES (?1, ?2)",
+                    params![name, to],
+                )?;
+                changed = true;
+            }
+        }
+        tx.commit()?;
+        Ok(changed)
     }
 
     /// Up to `limit` torrent ids greater than `after`, ascending: the
