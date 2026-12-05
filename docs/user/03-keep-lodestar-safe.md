@@ -523,6 +523,8 @@ On Windows, `lodestar backup` finds the data folder by itself, so you don't need
 - **Installed (the MSI):** the service's folder, `C:\ProgramData\Lodestar`. If that folder isn't private, the command refuses, as the service does, and says how to fix it.
 - **Portable:** the `data` folder beside `lodestar.exe`, when you run it from that folder.
 
+**(Newer than v0.5.1)** If you choose where the backup goes with `--to`, choose a folder on an NTFS drive. A FAT32 or exFAT drive, such as many USB sticks, can't keep the backup private, so the backup stops there.
+
 If the command says `no store at`, it names the folder it looked in. Point it at the folder that holds `lodestar.db`, for example `D:\Lodestar`, then run it again in the same window:
 
 ```powershell
