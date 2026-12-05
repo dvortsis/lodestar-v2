@@ -197,6 +197,16 @@ impl Fixture {
     /// write mid-import. The flush runs as the session goes idle after the
     /// request, so the second statement returns after it.
     async fn settle(&self) {
+        // The reader role's grants write the shared catalogs on every
+        // fixture: analyzed here, as `pg_database` is in `new`, so an
+        // autoanalyze of one doesn't move the snapshot mid-import.
+        self.db
+            .batch_execute(
+                "ANALYZE pg_catalog.pg_shdepend, pg_catalog.pg_authid, \
+                 pg_catalog.pg_auth_members, pg_catalog.pg_db_role_setting",
+            )
+            .await
+            .unwrap();
         self.db
             .batch_execute("SELECT pg_stat_force_next_flush()")
             .await
