@@ -358,7 +358,11 @@ impl WorkerSession {
         clock: Arc<dyn Clock>,
         config: WorkerConfig,
     ) -> Result<WorkerSession, ClientError> {
-        link.send(ToCoordinator::Hello(hello)).await?;
+        // Bounded, as every send is: a dead path would hold it for as long
+        // as TCP retries.
+        timeout(config.reply_timeout, link.send(ToCoordinator::Hello(hello)))
+            .await
+            .map_err(|_| ClientError::Timeout)??;
         let welcome = match timeout(config.reply_timeout, link.recv()).await {
             Err(_) => return Err(ClientError::Timeout),
             Ok(Ok(Some(ToWorker::Welcome(w)))) => w,
@@ -368,7 +372,7 @@ impl WorkerSession {
             Ok(Ok(Some(_))) => return Err(ClientError::Protocol),
         };
         if welcome.major != PROTOCOL_MAJOR {
-            link.close().await;
+            let _ = timeout(config.reply_timeout, link.close()).await;
             return Err(ClientError::Protocol);
         }
         // Once, before anything else, and only to a coordinator that knows
@@ -378,7 +382,11 @@ impl WorkerSession {
         if welcome.minor >= MINOR_ABOUT
             && let Some(version) = config.version.filter(|v| version_valid(v))
         {
-            let _ = link.send(ToCoordinator::About { version }).await;
+            let _ = timeout(
+                config.reply_timeout,
+                link.send(ToCoordinator::About { version }),
+            )
+            .await;
         }
         let (commands, command_rx) = mpsc::channel(64);
         let (event_tx, events) = mpsc::channel(config.event_queue.max(1));
@@ -407,6 +415,7 @@ impl WorkerSession {
             skew_reported: false,
             silent_for: silent_for(welcome.heartbeat_ms),
             waited: false,
+            dead: false,
         };
         let every = config
             .auto_heartbeat
@@ -698,6 +707,8 @@ struct Driver {
     /// This step waited for room in the event queue: the connection went
     /// unread by this side's choice, which isn't the coordinator's silence.
     waited: bool,
+    /// The session ended on a dead path: no close is attempted.
+    dead: bool,
 }
 
 enum Step {
@@ -735,6 +746,19 @@ impl Driver {
                     }
                     Ok(None) | Err(_) => Step::End(None),
                 },
+                // The coordinator has been silent for `SILENT_BEATS`
+                // heartbeats: the path is gone, whatever TCP still thinks.
+                // Second, so commands that are always ready can't hold it
+                // back.
+                () = async {
+                    match deadline {
+                        Some(d) => tokio::time::sleep_until(d).await,
+                        None => std::future::pending::<()>().await,
+                    }
+                } => {
+                    self.dead = true;
+                    Step::End(None)
+                }
                 cmd = self.commands.recv() => match cmd {
                     Some(cmd) => self.command(cmd).await,
                     // The session handle was dropped.
@@ -746,14 +770,6 @@ impl Driver {
                         None => std::future::pending::<()>().await,
                     }
                 } => self.beat(None).await,
-                // The coordinator has been silent for `SILENT_BEATS`
-                // heartbeats: the path is gone, whatever TCP still thinks.
-                () = async {
-                    match deadline {
-                        Some(d) => tokio::time::sleep_until(d).await,
-                        None => std::future::pending::<()>().await,
-                    }
-                } => Step::End(None),
             };
             if let Step::End(reason) = step {
                 break reason;
@@ -766,8 +782,19 @@ impl Driver {
                 deadline = Some(Instant::now() + s);
             }
         };
-        // Bounded: a dead path can hold a close as long as a send.
-        let _ = timeout(self.silent_for, self.link.close()).await;
+        // Nothing more is asked of this session, and whoever waits on it
+        // hears at once that it has ended.
+        self.commands.close();
+        self.claims.clear();
+        self.heartbeats.clear();
+        self.renewal = None;
+        self.reconciling = None;
+        // A path known dead (silent, or a send that never went through)
+        // would hold a close as long again: the link is dropped instead.
+        // Otherwise the close is bounded as a send is.
+        if !self.dead {
+            let _ = timeout(self.silent_for, self.link.close()).await;
+        }
         let _ = self.events.send((WorkerEvent::Ended(end), None)).await;
     }
 
@@ -801,7 +828,11 @@ impl Driver {
     async fn send(&mut self, msg: ToCoordinator) -> Step {
         match timeout(self.silent_for, self.link.send(msg)).await {
             Ok(Ok(())) => Step::Continue,
-            Ok(Err(_)) | Err(_) => Step::End(None),
+            Ok(Err(_)) => Step::End(None),
+            Err(_) => {
+                self.dead = true;
+                Step::End(None)
+            }
         }
     }
 
@@ -1352,6 +1383,14 @@ mod liveness {
             Ok(None | Some(WorkerEvent::Ended(None))) => {}
             Ok(Some(other)) => panic!("unexpected event: {other:?}"),
         }
+        // The driver is gone once its event queue closes; only then is the
+        // handle certain to read closed.
+        assert!(
+            timeout(Duration::from_secs(10), s.next_event())
+                .await
+                .expect("the driver outlived its end")
+                .is_none()
+        );
         assert!(s.handle().is_closed());
     }
 
@@ -1371,7 +1410,11 @@ mod liveness {
             beats
         });
         ended(&mut s, Duration::from_secs(10)).await;
-        assert!(reader.await.unwrap() >= 1, "it heartbeat before giving up");
+        let beats = timeout(Duration::from_secs(10), reader)
+            .await
+            .expect("the link stayed open after the end")
+            .unwrap();
+        assert!(beats >= 1, "it heartbeat before giving up");
     }
 
     /// A coordinator that answers every heartbeat keeps the session up
