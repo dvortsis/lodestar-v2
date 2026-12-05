@@ -3026,6 +3026,15 @@ mod tests {
         assert!(matches!(got, Err(TryLockError::Error(_))));
         assert_eq!(attempts, 1);
     }
+
+    /// The compose and Unraid templates run FlareSolverr at `warning`. It
+    /// has no native profile: one added later must set the same level in
+    /// its launch, and this test changes with it.
+    #[test]
+    fn flaresolverr_has_no_native_profile_yet() {
+        let id = CompanionId::parse("flaresolverr").unwrap();
+        assert!(profile(&id, Path::new("/x"), 8191).is_none());
+    }
 }
 
 #[cfg(test)]

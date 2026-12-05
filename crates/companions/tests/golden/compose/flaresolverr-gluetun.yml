@@ -54,7 +54,7 @@
         "restart": true
     "environment":
       "TZ": "Etc/UTC"
-      "LOG_LEVEL": "info"
+      "LOG_LEVEL": "warning"
 # The network Lodestar is on. It must exist already (docker network ls).
 "networks":
   "lodestar":

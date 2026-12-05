@@ -9,6 +9,18 @@
 //!   reads is still found. A long line's matches are found over a window
 //!   [`MAX_SECRET`] bytes wider than the cut, and only raw text before the
 //!   cut is kept, so a secret up to that long leaves no prefix at the cut.
+//! - **Cleaned.** Control characters, bidirectional controls and the
+//!   line and paragraph separators become spaces before anything else
+//!   reads the line ([`clean`]).
+//! - **Scrubbed.** After the known secrets and key names, each line goes
+//!   through the same text scrubber as Lodestar's own lines
+//!   ([`lodestar_log::url::scrub_text`]): credentials in URLs, passkey-like
+//!   segments, query strings, and runs that look like an info hash.
+//! - **Data kinds.** Names, paths, URLs and queries are hidden as §12.1's
+//!   switches say for the live log ([`kinds`](super::kinds)). The ring
+//!   keeps the hidden form of every line, and the plain one only while the
+//!   live log shows all four; a line is read back plain only while it
+//!   still does.
 //! - **Lossy.** Output that isn't UTF-8 is read lossily; nothing panics.
 
 use std::collections::VecDeque;
@@ -16,6 +28,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use lodestar_integrations::secret::Secret;
 use zeroize::Zeroizing;
+
+use super::kinds;
 
 /// The ring's size per companion (plan Q7: 1 MB).
 pub const RING_BYTES: usize = 1 << 20;
@@ -58,8 +72,12 @@ const LINE_KEYS: &[&str] = &[
     "proxyauthorization",
     "xapikey",
     "cookie",
+    "cookies",
     "setcookie",
 ];
+/// Keys whose value is redacted only as a quoted key (`"value": …`, the
+/// value of a cookie object): unquoted, they're ordinary words.
+const QUOTED_KEYS: &[&str] = &["value"];
 
 /// Removes credentials from a line of a companion's output.
 #[derive(Default)]
@@ -177,7 +195,9 @@ fn key_spans(line: &str) -> Vec<(usize, usize)> {
             .map(|c| c.to_ascii_lowercase() as char)
             .collect();
         let whole_line = LINE_KEYS.contains(&name.as_str());
-        if !whole_line && !KEYS.contains(&name.as_str()) {
+        let quoted = start > 0 && matches!(b[start - 1], b'"' | b'\'');
+        let key = KEYS.contains(&name.as_str()) || (quoted && QUOTED_KEYS.contains(&name.as_str()));
+        if !whole_line && !key {
             continue;
         }
         let mut j = i;
@@ -208,19 +228,47 @@ fn key_spans(line: &str) -> Vec<(usize, usize)> {
     spans
 }
 
+/// One line in the ring, redacted and cut.
+struct Line {
+    /// With the data kinds hidden: always kept.
+    hidden: String,
+    /// Without: kept only if the live log showed every kind when it came.
+    full: Option<String>,
+}
+
+impl Line {
+    /// What it costs against the ring's cap.
+    fn cost(&self) -> usize {
+        self.hidden.len() + self.full.as_ref().map_or(0, String::len) + LINE_OVERHEAD
+    }
+}
+
 /// The ring itself: whole, redacted lines, oldest first.
-#[derive(Debug)]
 struct Ring {
-    lines: VecDeque<String>,
+    lines: VecDeque<Line>,
     bytes: usize,
     cap: usize,
 }
 
+/// Whether the data kinds show now: [`kinds::live_shows_all`] in shipped
+/// builds.
+pub type Shows = Arc<dyn Fn() -> bool + Send + Sync>;
+
 /// One companion's log ring, shared between its output readers and
 /// whoever shows it. The lock is held only to push or copy lines, never
 /// across an await.
-#[derive(Debug, Clone)]
-pub struct LogRing(Arc<Mutex<Ring>>);
+#[derive(Clone)]
+pub struct LogRing {
+    ring: Arc<Mutex<Ring>>,
+    shows: Shows,
+}
+
+// Never its lines.
+impl std::fmt::Debug for LogRing {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "LogRing({} bytes)", self.bytes())
+    }
+}
 
 impl Default for LogRing {
     fn default() -> LogRing {
@@ -231,23 +279,36 @@ impl Default for LogRing {
 impl LogRing {
     /// A ring holding at most `cap` bytes.
     pub fn with_capacity(cap: usize) -> LogRing {
-        LogRing(Arc::new(Mutex::new(Ring {
-            lines: VecDeque::new(),
-            bytes: 0,
-            cap,
-        })))
+        LogRing::with_shows(cap, Arc::new(kinds::live_shows_all))
+    }
+
+    /// A ring holding at most `cap` bytes, asking `shows` whether the data
+    /// kinds show (tests).
+    pub fn with_shows(cap: usize, shows: Shows) -> LogRing {
+        LogRing {
+            ring: Arc::new(Mutex::new(Ring {
+                lines: VecDeque::new(),
+                bytes: 0,
+                cap,
+            })),
+            shows,
+        }
+    }
+
+    fn ring(&self) -> std::sync::MutexGuard<'_, Ring> {
+        self.ring.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Adds one line that has already been redacted and cut.
-    fn push(&self, line: String) {
-        let mut ring = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        let cost = line.len() + LINE_OVERHEAD;
+    fn push(&self, line: Line) {
+        let mut ring = self.ring();
+        let cost = line.cost();
         if cost > ring.cap {
             return;
         }
         while ring.bytes + cost > ring.cap {
             match ring.lines.pop_front() {
-                Some(old) => ring.bytes -= old.len() + LINE_OVERHEAD,
+                Some(old) => ring.bytes -= old.cost(),
                 None => break,
             }
         }
@@ -255,16 +316,26 @@ impl LogRing {
         ring.lines.push_back(line);
     }
 
-    /// A copy of the lines, oldest first.
+    /// A copy of the lines, oldest first: each plain only if it was kept
+    /// plain and the data kinds still show.
     pub fn lines(&self) -> Vec<String> {
-        let ring = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        ring.lines.iter().cloned().collect()
+        // Asked before the lock is taken, never under it: a line pushed in
+        // between is read as the switches stood a moment earlier.
+        let shows = (self.shows)();
+        let ring = self.ring();
+        ring.lines
+            .iter()
+            .map(|l| match (&l.full, shows) {
+                (Some(full), true) => full.clone(),
+                _ => l.hidden.clone(),
+            })
+            .collect()
     }
 
-    /// The bytes the ring charges: each line's length plus
+    /// The bytes the ring charges: each line's forms plus
     /// [`LINE_OVERHEAD`].
     pub fn bytes(&self) -> usize {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner).bytes
+        self.ring().bytes
     }
 }
 
@@ -291,6 +362,8 @@ impl Lines {
 
     /// Feeds one read.
     pub fn feed(&mut self, mut data: &[u8]) {
+        // Asked once a read, not once a line.
+        let shows = (self.ring.shows)();
         while !data.is_empty() {
             let newline = data.iter().position(|&b| b == b'\n');
             let take = newline.map_or(data.len(), |n| n + 1);
@@ -301,12 +374,12 @@ impl Lines {
             }
             if newline.is_some() {
                 if !self.dropping {
-                    self.emit(false);
+                    self.emit(false, shows);
                 }
                 self.buf.clear();
                 self.dropping = false;
             } else if self.buf.len() >= LINE_BYTES + MAX_SECRET {
-                self.emit(true);
+                self.emit(true, shows);
                 self.buf.clear();
                 self.dropping = true;
             }
@@ -316,45 +389,112 @@ impl Lines {
     /// Pushes a line left without a newline (the stream ended).
     pub fn finish(&mut self) {
         if !self.buf.is_empty() && !self.dropping {
-            self.emit(false);
+            self.emit(false, (self.ring.shows)());
         }
         self.buf.clear();
         self.dropping = false;
     }
 
-    fn emit(&mut self, cut: bool) {
+    /// `fed`: the line was cut where it was read, so its text runs at
+    /// least [`MAX_SECRET`] past what's kept.
+    fn emit(&mut self, fed: bool, shows: bool) {
         let text = String::from_utf8_lossy(&self.buf);
-        // Control characters (C0 but tab, DEL, C1, and so ESC sequences'
-        // introducer) never reach the ring or whoever shows it. Each
-        // becomes a space rather than vanishing, so it still separates
-        // words: a short secret is matched as a whole word.
-        let text: String = text
-            .trim_end_matches(['\n', '\r'])
-            .chars()
-            .map(|c| if c != '\t' && c.is_control() { ' ' } else { c })
-            .collect();
+        let text = clean(text.trim_end_matches(['\n', '\r']));
         let text = text.as_str();
-        let cut = cut || text.len() > LINE_BYTES;
-        // Only raw text before the cut can reach the ring; matches are
-        // found over the whole window.
-        let mut line = self.redactor.redact_to(text, LINE_BYTES);
-        if cut {
-            // Replacements can lengthen it; what's trimmed now is already
-            // redacted.
-            let mut at = LINE_BYTES.min(line.len());
-            while !line.is_char_boundary(at) {
-                at -= 1;
-            }
-            line.truncate(at);
-            line.push_str(CUT);
-        }
-        self.ring.push(line);
+        let cut = fed || text.len() > LINE_BYTES;
+        // Only raw text before the cut can reach the ring; known secrets
+        // are found over the whole window. A cut line also loses the word
+        // the cut falls in (or, in a word too long for that, its last run
+        // of letters and digits), so the scrubber never reads a partial
+        // credential.
+        let keep = if cut { word_cut(text, fed) } else { text.len() };
+        let line = self.redactor.redact_to(text, keep);
+        let full = lodestar_log::url::scrub_text(&line);
+        let hidden = kinds::hide(&full);
+        let full = shows.then(|| finish(full, cut));
+        self.ring.push(Line {
+            hidden: finish(hidden, cut),
+            full,
+        });
     }
+}
+
+/// Where a cut line's kept text ends: before the word that crosses the
+/// cut, if that word starts within [`MAX_SECRET`] bytes of it, and
+/// otherwise before the last run of letters, digits, `-` and `_` the cut
+/// falls in. The cut is [`LINE_BYTES`], and, for a line cut where it was
+/// read (`fed`), at least [`MAX_SECRET`] before the text's end, so a
+/// known secret crossing it is always whole in the window.
+fn word_cut(text: &str, fed: bool) -> usize {
+    let mut cut = LINE_BYTES.min(text.len());
+    if fed {
+        cut = cut.min(text.len().saturating_sub(MAX_SECRET));
+    }
+    while !text.is_char_boundary(cut) {
+        cut -= 1;
+    }
+    let crosses = text[cut..]
+        .chars()
+        .next()
+        .is_some_and(|c| !c.is_whitespace());
+    if !crosses {
+        return cut;
+    }
+    let floor = cut.saturating_sub(MAX_SECRET);
+    match text[..cut].rfind(char::is_whitespace) {
+        Some(at) if at >= floor => at,
+        _ => text[..cut]
+            .trim_end_matches(|c: char| c.is_ascii() && key_byte(c as u8))
+            .len(),
+    }
+}
+
+/// `line` within [`LINE_BYTES`] (replacements can lengthen it; what's
+/// trimmed is already redacted), marked if it was cut.
+fn finish(mut line: String, cut: bool) -> String {
+    if cut || line.len() > LINE_BYTES {
+        let mut at = LINE_BYTES.min(line.len());
+        while !line.is_char_boundary(at) {
+            at -= 1;
+        }
+        line.truncate(at);
+        line.push_str(CUT);
+    }
+    line
+}
+
+/// Control characters (C0 but tab, DEL, C1, and so ESC sequences'
+/// introducer), the bidirectional controls and marks, and the line and
+/// paragraph separators never reach the ring or whoever shows it. Each
+/// becomes spaces rather than vanishing, so it still separates words (a
+/// short secret is matched as a whole word), one for each of its bytes,
+/// so the line keeps its length and the cut its look-ahead.
+pub fn clean(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        if (c != '\t' && c.is_control()) || hazard(c) {
+            out.extend(std::iter::repeat_n(' ', c.len_utf8()));
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// A character that can reorder or break what's shown around it.
+fn hazard(c: char) -> bool {
+    matches!(
+        c,
+        '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
+            | '\u{2028}' | '\u{2029}'
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use proptest::prelude::*;
+    use std::sync::atomic::{AtomicBool, Ordering};
 
     fn lines_with(secrets: &[&str]) -> (LogRing, Lines) {
         let secrets: Vec<Secret> = secrets.iter().map(|s| Secret::new(*s)).collect();
@@ -448,13 +588,14 @@ mod tests {
     #[test]
     fn a_long_line_is_cut_and_the_rest_dropped() {
         let (ring, mut lines) = lines_with(&[]);
-        for _ in 0..100 {
-            lines.feed(&[b'a'; 1000]);
+        for _ in 0..1000 {
+            lines.feed(b"xyz words ");
         }
         lines.feed(b"tail\nnext line\n");
         let got = ring.lines();
         assert_eq!(got.len(), 2);
-        assert_eq!(got[0].len(), LINE_BYTES + CUT.len());
+        assert!(got[0].len() <= LINE_BYTES + CUT.len());
+        assert!(got[0].len() > LINE_BYTES - MAX_SECRET);
         assert!(got[0].ends_with(CUT));
         assert_eq!(got[1], "next line");
     }
@@ -518,7 +659,7 @@ mod tests {
     fn control_characters_are_stripped() {
         let (ring, mut lines) = lines_with(&[]);
         lines.feed("a\u{1b}[31mred\u{7}\tb\u{9b}c\u{7f}\rd\n".as_bytes());
-        assert_eq!(ring.lines(), ["a [31mred \tb c  d"]);
+        assert_eq!(ring.lines(), ["a [31mred \tb  c  d"]);
     }
 
     #[test]
@@ -536,5 +677,212 @@ mod tests {
         lines.feed(b"unterminated");
         lines.finish();
         assert_eq!(ring.lines(), ["\u{fffd}\u{fffd}ok\u{fffd}", "unterminated"]);
+    }
+
+    /// A ring whose data kinds show while the flag is set.
+    fn switched(on: bool) -> (Arc<AtomicBool>, LogRing) {
+        let flag = Arc::new(AtomicBool::new(on));
+        let f = Arc::clone(&flag);
+        let ring = LogRing::with_shows(RING_BYTES, Arc::new(move || f.load(Ordering::SeqCst)));
+        (flag, ring)
+    }
+
+    #[test]
+    fn the_data_kinds_show_only_while_the_live_log_shows_them() {
+        let (flag, ring) = switched(false);
+        let mut lines = Lines::new(ring.clone(), Arc::new(Redactor::default()));
+        lines.feed(b"a \"x y\" at /p/q ok\n");
+        // Kept hidden only: turning the kinds on later doesn't reveal it.
+        flag.store(true, Ordering::SeqCst);
+        lines.feed(b"b \"x y\" at /p/q ok\n");
+        assert_eq!(
+            ring.lines(),
+            ["a \"[hidden]\" at [hidden]", "b \"x y\" at /p/q ok"]
+        );
+        // Turned off again: every line reads hidden at once.
+        flag.store(false, Ordering::SeqCst);
+        assert_eq!(
+            ring.lines(),
+            ["a \"[hidden]\" at [hidden]", "b \"[hidden]\" at [hidden]"]
+        );
+    }
+
+    #[test]
+    fn both_forms_count_against_the_cap() {
+        let (_, ring) = switched(true);
+        let mut lines = Lines::new(ring.clone(), Arc::new(Redactor::default()));
+        lines.feed(b"at /p ok\n");
+        let line = "at [hidden]".len() + "at /p ok".len() + LINE_OVERHEAD;
+        assert_eq!(ring.bytes(), line);
+    }
+
+    #[test]
+    fn a_cut_line_drops_the_word_the_cut_falls_in() {
+        let (ring, mut lines) = lines_with(&[]);
+        let mut line = vec![b'x'; LINE_BYTES - 10];
+        line.extend_from_slice(b" ");
+        line.extend_from_slice(&[b'y'; 40]);
+        line.extend_from_slice(&[b' '; MAX_SECRET + 10]);
+        line.push(b'\n');
+        lines.feed(&line);
+        let got = ring.lines();
+        assert_eq!(got.len(), 1);
+        assert!(!got[0].contains('y'));
+        assert!(got[0].ends_with(CUT));
+    }
+
+    #[test]
+    fn a_quoted_key_value_is_redacted_and_a_bare_word_is_not() {
+        let r = Redactor::new([]);
+        assert_eq!(r.redact(r#"{"value": "x1"}"#), r#"{"value": "[redacted]"}"#);
+        assert_eq!(r.redact("value: 3"), "value: 3");
+    }
+
+    /// A generated secret: letters and digits, at least one digit.
+    fn secret() -> impl Strategy<Value = String> {
+        "[A-Za-z]{8,16}[0-9]{2,6}[A-Za-z0-9]{6,12}"
+    }
+
+    /// Ordinary text around it, with its own spaces and punctuation.
+    fn around() -> impl Strategy<Value = String> {
+        "[a-z ,.:=]{0,30}"
+    }
+
+    /// The generated secret in one of the shapes a credential takes in a
+    /// companion's output.
+    fn shaped(shape: usize, s: &str) -> String {
+        match shape {
+            0 => format!("http://user:{s}@host.example/x"),
+            1 => format!("https://{s}@host.example/x"),
+            2 => format!("https://host.example/dl/{s}/f.torrent"),
+            3 => format!(r#"[{{"name":"n","value":"{s}","domain":"d"}}]"#),
+            4 => format!(r#""value": "{s}","#),
+            5 => format!(r#"cookies: [{{"name": "n", "value": "{s}"}}]"#),
+            6 => format!("X-Api-Key: {s}"),
+            7 => format!("https://host.example/api?apikey={s}&q=1"),
+            _ => format!("cookie: a=1; b={s}"),
+        }
+    }
+
+    proptest! {
+        #[test]
+        fn no_credential_shape_reaches_the_ring(
+            s in secret(),
+            shape in 0usize..9,
+            before in around(),
+            after in around(),
+            split in 0usize..200,
+            shows in any::<bool>(),
+        ) {
+            let line = format!("{before} {} {after}\n", shaped(shape, &s));
+            let (_, ring) = switched(shows);
+            let mut lines = Lines::new(ring.clone(), Arc::new(Redactor::default()));
+            let at = split.min(line.len());
+            lines.feed(&line.as_bytes()[..at]);
+            lines.feed(&line.as_bytes()[at..]);
+            for l in ring.lines() {
+                prop_assert!(!l.contains(&s), "{line:?} -> {l:?}");
+            }
+        }
+
+        #[test]
+        fn a_known_secret_never_reaches_the_ring(
+            s in secret(),
+            before in around(),
+            after in around(),
+            split in 0usize..120,
+        ) {
+            let line = format!("{before}{s}{after}\n");
+            let (ring, mut lines) = lines_with(&[s.as_str()]);
+            let at = split.min(line.len());
+            lines.feed(&line.as_bytes()[..at]);
+            lines.feed(&line.as_bytes()[at..]);
+            prop_assert!(ring.lines().iter().all(|l| !l.contains(&s)));
+        }
+
+        #[test]
+        fn no_control_or_reordering_character_reaches_the_ring(
+            parts in prop::collection::vec(("\\PC{0,8}", 0usize..14), 0..12),
+        ) {
+            const HAZARDS: [char; 14] = [
+                '\u{0}', '\u{1b}', '\u{85}', '\u{9b}', '\u{61c}', '\u{200e}', '\u{200f}',
+                '\u{202a}', '\u{202e}', '\u{2066}', '\u{2069}', '\u{2028}', '\u{2029}', '\r',
+            ];
+            let mut text = String::new();
+            for (p, h) in &parts {
+                text.push_str(p);
+                text.push(HAZARDS[*h]);
+            }
+            text.push('\n');
+            let (_, ring) = switched(true);
+            let mut lines = Lines::new(ring.clone(), Arc::new(Redactor::default()));
+            lines.feed(text.as_bytes());
+            for l in ring.lines() {
+                prop_assert!(
+                    !l.chars().any(|c| (c != '\t' && c.is_control()) || hazard(c)),
+                    "{l:?}"
+                );
+            }
+        }
+
+        #[test]
+        fn a_known_secret_at_the_read_cut_leaves_no_prefix(
+            s in secret(),
+            hazards in prop::collection::vec(0usize..4, 0..700),
+            over in 1usize..12,
+            filler in prop::sample::select(vec!['.', 'w', ' ']),
+        ) {
+            const WIDE: [char; 4] = ['\u{85}', '\u{202e}', '\u{2028}', '\u{2066}'];
+            let mut line: String = hazards.iter().map(|h| WIDE[*h]).collect();
+            let fill = (LINE_BYTES + MAX_SECRET).saturating_sub(line.len() + over);
+            line.extend(std::iter::repeat_n(filler, fill));
+            line.push_str(&s);
+            line.push('\n');
+            let (ring, mut lines) = lines_with(&[s.as_str()]);
+            // A byte a read, so the line is cut exactly where it was read.
+            for chunk in line.as_bytes().chunks(1) {
+                lines.feed(chunk);
+            }
+            for l in ring.lines() {
+                prop_assert!(!l.contains(&s[..6]), "a prefix leaked");
+            }
+        }
+
+        #[test]
+        fn a_passkey_segment_at_the_cut_leaves_no_part(
+            key in "[A-Za-z]{6,12}[0-9]{2,4}[A-Za-z0-9]{8,16}",
+            offset in 0usize..48,
+            word in any::<bool>(),
+        ) {
+            // One long unspaced URL whose passkey segment crosses the cut.
+            let lead = if word { " " } else { "x=" };
+            let mut url = format!("{lead}https://h.example/");
+            let path = LINE_BYTES.saturating_sub(url.len() + offset);
+            url.extend(std::iter::repeat_n("p/", path / 2));
+            url.push_str(&key);
+            url.push_str("/f.torrent\n");
+            let (_, ring) = switched(true);
+            let mut lines = Lines::new(ring.clone(), Arc::new(Redactor::default()));
+            lines.feed(url.as_bytes());
+            for l in ring.lines() {
+                for part in key.as_bytes().windows(8) {
+                    let part = std::str::from_utf8(part).unwrap();
+                    prop_assert!(!l.contains(part), "{part} leaked");
+                }
+            }
+        }
+
+        #[test]
+        fn no_line_passes_the_cut(text in "[ -~\u{e9}\u{4e2d}]{0,400}", reps in 1usize..60) {
+            let (_, ring) = switched(true);
+            let mut lines = Lines::new(ring.clone(), Arc::new(Redactor::default()));
+            for _ in 0..reps {
+                lines.feed(text.as_bytes());
+            }
+            lines.finish();
+            for l in ring.lines() {
+                prop_assert!(l.len() <= LINE_BYTES + CUT.len());
+            }
+        }
     }
 }
