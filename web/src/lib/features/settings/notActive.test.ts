@@ -19,6 +19,13 @@ const INACTIVE = [
 	'settings_insights_query_retention_days'
 ];
 
+// One help sentence per group says why (trimmed for size); every label carries the marker.
+const EXPLAINED = [
+	'settings_notifications_route_alerts',
+	'settings_insights_digest',
+	'settings_insights_query_logging'
+];
+
 const messages: Record<'en' | 'zh', Record<string, string>> = { en, zh };
 const marker = {
 	en: { label: ' (not active yet)', help: 'Not active yet:' },
@@ -33,6 +40,8 @@ describe('settings nothing reads yet', () => {
 				expect(m[`${key}_label`], key).toMatch(
 					new RegExp(`${marker[lang].label.replace(/[()]/g, '\\$&')}$`)
 				);
+			}
+			for (const key of EXPLAINED) {
 				expect(m[`${key}_help`], key).toContain(marker[lang].help);
 			}
 			// The same words as Transport's fields.
