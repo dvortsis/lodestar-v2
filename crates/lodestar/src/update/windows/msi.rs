@@ -451,6 +451,7 @@ pub fn start_task() -> io::Result<()> {
 pub fn hand_over(
     data_dir: &Path,
     part: &Path,
+    keep: Option<(PathBuf, Version)>,
     envelope: &[u8],
     version: &Version,
     channel: Channel,
@@ -464,6 +465,14 @@ pub fn hand_over(
     let _pin = layout::pin_dir(&updates)?;
     clean(&updates);
     layout::write_atomic(&updates, ENVELOPE, envelope)?;
+    // The running version's MSI, for the helper to keep (it names the file
+    // from its own version and checks it as it checks the update's). Best
+    // effort: without it the install goes on with no way back.
+    if let Some((kept, running)) = keep
+        && layout::rename_retrying(&kept, &updates.join(msi_name(&running))).is_err()
+    {
+        let _ = std::fs::remove_file(&kept);
+    }
     layout::rename_retrying(part, &updates.join(msi_name(version)))?;
     let mut b = [0u8; 16];
     getrandom::fill(&mut b).map_err(|_| io::Error::other("no randomness"))?;
@@ -921,7 +930,7 @@ $t.SecurityDescriptor",
         let part = data.path().join("0.7.0.part");
         std::fs::write(&part, b"msi").unwrap();
         let v = Version::new(0, 7, 0);
-        let id = hand_over(data.path(), &part, b"{envelope}", &v, Channel::Stable).unwrap();
+        let id = hand_over(data.path(), &part, None, b"{envelope}", &v, Channel::Stable).unwrap();
         assert!(valid_id(&id), "{id}");
         assert!(!part.exists());
         let mut names: Vec<String> = std::fs::read_dir(&updates)
@@ -937,8 +946,43 @@ $t.SecurityDescriptor",
         );
         // Each hand-over is a new request.
         std::fs::write(&part, b"msi").unwrap();
-        let again = hand_over(data.path(), &part, b"{envelope}", &v, Channel::Stable).unwrap();
+        let again =
+            hand_over(data.path(), &part, None, b"{envelope}", &v, Channel::Stable).unwrap();
         assert_ne!(again, id);
         assert_eq!(answer(data.path()), None);
+    }
+
+    /// The running version's MSI goes in beside the update's, named from
+    /// its version; the next hand-over without one leaves none behind.
+    #[test]
+    fn the_hand_over_places_the_running_msi_beside_the_update() {
+        let data = tempfile::tempdir().unwrap();
+        let part = data.path().join("0.7.0.part");
+        let kept = data.path().join("running-msi.keep");
+        std::fs::write(&part, b"new").unwrap();
+        std::fs::write(&kept, b"old").unwrap();
+        let (v, running) = (Version::new(0, 7, 0), Version::new(0, 6, 0));
+        hand_over(
+            data.path(),
+            &part,
+            Some((kept.clone(), running)),
+            b"{envelope}",
+            &v,
+            Channel::Stable,
+        )
+        .unwrap();
+        let updates = data.path().join(UPDATES);
+        assert!(!kept.exists());
+        assert_eq!(
+            std::fs::read(updates.join("lodestar-0.6.0.msi")).unwrap(),
+            b"old"
+        );
+        assert_eq!(
+            std::fs::read(updates.join("lodestar-0.7.0.msi")).unwrap(),
+            b"new"
+        );
+        std::fs::write(&part, b"new").unwrap();
+        hand_over(data.path(), &part, None, b"{envelope}", &v, Channel::Stable).unwrap();
+        assert!(!updates.join("lodestar-0.6.0.msi").exists());
     }
 }

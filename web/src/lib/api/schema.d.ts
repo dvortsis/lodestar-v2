@@ -11487,7 +11487,10 @@ export interface components {
              *     again at the next boot unless updates are switched off or paused
              *     first; display only) and `install_blocked_off` (the same, while
              *     updates are already Off: switching to another mode and back to Off
-             *     cancels the retry; display only), …
+             *     cancels the retry; display only) and `rollback_unavailable` (an
+             *     update is offered, but a failed one couldn't be rolled back: the
+             *     signed list has no installer for the running version and the update
+             *     helper isn't known to keep one; display only), …
              */
             notices: string[];
             pending: null | components["schemas"]["PendingInstall"];

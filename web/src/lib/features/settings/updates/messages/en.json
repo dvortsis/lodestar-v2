@@ -127,6 +127,8 @@
 	"settings_updates_notice_manifest_lapsed_body": "Lodestar can't confirm newer releases until a check succeeds.",
 	"settings_updates_notice_channel_unavailable": "This channel isn't available",
 	"settings_updates_notice_channel_unavailable_body": "Releases can't be found on the channel you follow.",
+	"settings_updates_notice_rollback_unavailable": "An update can't be rolled back",
+	"settings_updates_notice_rollback_unavailable_body": "If this update fails, Lodestar can't put the version you run now back on its own: the installer for it isn't available. Take a backup before you select Install now.",
 	"settings_updates_releases_heading": "Release notes",
 	"settings_updates_releases_none": "No newer release. This list shows what the last check found.",
 	"settings_updates_badge_fix": "Fix",

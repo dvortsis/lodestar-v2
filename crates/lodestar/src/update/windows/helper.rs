@@ -106,6 +106,14 @@ pub const HEALTH_WAIT: Duration = Duration::from_secs(5 * 60);
 /// How long it must stay Running to count as healthy.
 pub const HEALTH_HOLD: Duration = Duration::from_secs(60);
 
+/// The Event Log ID of the helper's Errors: a rollback that couldn't go on.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub const ERROR_EVENT: u32 = 900;
+/// The Event Log ID of the helper's Warnings: an install that goes ahead
+/// without a way back.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub const WARNING_EVENT: u32 = 901;
+
 /// What the helper knows about itself; none of it comes from the data
 /// folder.
 #[derive(Debug, Clone)]
@@ -255,6 +263,12 @@ pub trait System {
     fn start_type(&self) -> io::Result<Start>;
     /// Writes an error to the Windows Event Log (Application).
     fn event_log(&self, message: &str);
+    /// A Warning (event ID [`WARNING_EVENT`]) to the Application log, from
+    /// the same source: the install goes on, but something an
+    /// administrator should know about.
+    fn event_warning(&self, message: &str) {
+        self.event_log(message);
+    }
     /// How many processes run as the service's account.
     fn service_processes(&self) -> io::Result<usize>;
     /// When Windows last booted, in Unix seconds: the boot identity that
@@ -400,7 +414,7 @@ pub fn run(ctx: &Context, sys: &dyn System) -> Result<Outcome, Refusal> {
             result => {
                 let result = result.map(|o| o.unwrap_or(Outcome::Nothing));
                 if let Ok(updates_pin) = data_pin.beneath(UPDATES) {
-                    answer(ctx, &updates_pin, &journal.id, &journal.to, &result);
+                    answer(ctx, &updates_pin, &journal.id, &journal.to, &result, None);
                 }
                 drop(data_pin);
                 return result;
@@ -442,13 +456,23 @@ pub fn run(ctx: &Context, sys: &dyn System) -> Result<Outcome, Refusal> {
     })
     .map_err(|e| Refusal::Io(e.to_string()))?;
     layout::write_atomic(&staging.dir, msi::HANDLED, &bytes).map_err(io_refusal("handled"))?;
-    let result = attempt(ctx, sys, &updates_pin, &running, &request, &version);
+    let mut unkept = None;
+    let result = attempt(
+        ctx,
+        sys,
+        &updates_pin,
+        &running,
+        &request,
+        &version,
+        &mut unkept,
+    );
     answer(
         ctx,
         &updates_pin,
         &request.id,
         &version.to_string(),
         &result,
+        unkept,
     );
     drop((updates_pin, data_pin));
     result
@@ -464,6 +488,7 @@ fn answer(
     id: &str,
     version: &str,
     result: &Result<Outcome, Refusal>,
+    unkept: Option<String>,
 ) {
     let answer = msi::Answer {
         format: 1,
@@ -486,7 +511,11 @@ fn answer(
         detail: match result {
             Ok(Outcome::RollbackHalted { recovery, .. }) => Some(recovery.clone()),
             Ok(Outcome::Failed { why, .. }) => why.clone(),
-            _ => None,
+            // An install with no way back: why none could be kept.
+            Ok(_) => unkept.map(|why| {
+                format!("No installer for the version installed before could be kept: {why}")
+            }),
+            Err(_) => None,
         },
         at: ctx.now,
     };
@@ -607,6 +636,7 @@ fn attempt(
     running: &Version,
     request: &msi::Request,
     version: &Version,
+    unkept: &mut Option<String>,
 ) -> Result<Outcome, Refusal> {
     let version = version.clone();
     if !msi::newer(running, &version) {
@@ -668,6 +698,20 @@ fn attempt(
         sha256: pin.sha256.to_hex(),
         size: pin.size,
     };
+    // Before anything changes: a rollback of this install must be able to
+    // reinstall the version installed now.
+    let kept = keep_running(
+        ctx,
+        sys,
+        updates_pin,
+        &checked,
+        running,
+        target,
+        request.channel,
+    );
+    if let Running::Unavailable(why) = &kept {
+        *unkept = Some(why.detail.clone());
+    }
 
     // The start type now, so a rollback (or a passed probation, since the
     // MSI resets it) puts back what the administrator chose.
@@ -724,6 +768,10 @@ fn attempt(
     if let Err(e) = rollback::write(ctx, &journal) {
         sys.start_service();
         return Err(e);
+    }
+    // Committed: the install goes ahead from here.
+    if let Running::Unavailable(why) = &kept {
+        no_way_back_warning(sys, running, &version, why);
     }
     match sys.run_msiexec(&staging.dir, &args, &copy) {
         Ok(Ran::Code(code)) => Ok(after_install(ctx, sys, journal, code)),
@@ -1221,6 +1269,194 @@ fn mark_failed(ctx: &Context, sys: &dyn System, version: &Version) {
     let _ = win::add_skip(&bin, &version.to_string(), SKIP_FAILED);
 }
 
+/// What became of keeping the installed version's MSI before an install.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum Running {
+    /// Already kept as `current\`.
+    Kept,
+    /// Taken from `updates\`, verified and now kept as `current\`.
+    Obtained,
+    /// None is kept, so a rollback of this install can't reinstall the
+    /// version installed now.
+    Unavailable(Unkept),
+}
+
+/// Why the installed version's MSI couldn't be kept.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Unkept {
+    /// For the Event Log: fixed text and Lodestar's own values (a file's
+    /// name in `updates\`, a version, a code, an error's kind), never an
+    /// error's own text.
+    pub event: String,
+    /// For stderr and `result.json`: the same with the error's own text.
+    pub detail: String,
+}
+
+impl Unkept {
+    fn fixed(event: String) -> Self {
+        Unkept {
+            detail: event.clone(),
+            event,
+        }
+    }
+
+    /// `event`, with `why` in the detail only.
+    fn with(event: String, why: &dyn std::fmt::Display) -> Self {
+        Unkept {
+            detail: format!("{event}: {why}"),
+            event,
+        }
+    }
+
+    /// An I/O step that failed: its kind in the event, its text in the
+    /// detail (it may name a full path).
+    fn io(what: String, e: &io::Error) -> Self {
+        Self::with(format!("{what} ({})", e.kind()), e)
+    }
+}
+
+/// Keeps an MSI for the version installed now (`running`, this build)
+/// before an install replaces it. After an MSI installed by hand, staging
+/// keeps none, so a rollback of the first in-app install had nothing to
+/// reinstall. The MSI comes from the service's `updates\`
+/// (`msi_name(running)`) through the pinned folder, and is checked as an
+/// install's own MSI against the same checked envelope: its pin (an
+/// unlisted, withdrawn or other-target version has none), a copy capped at
+/// the pin's size, SHA-256 and size, then Authenticode. Never Windows
+/// Installer's cache. [`keep`] writes the pins last, so a crash leaves it
+/// either kept or not, and [`kept_as_current`] checks the MSI against
+/// them. The install's own `keep` then moves it to `previous\`.
+///
+/// Nothing here refuses the install: without a kept MSI the install goes
+/// on, and once it's committed [`no_way_back_warning`] says so in the
+/// Event Log.
+#[allow(clippy::too_many_arguments)]
+fn keep_running(
+    ctx: &Context,
+    sys: &dyn System,
+    updates_pin: &layout::Pin,
+    checked: &lodestar_update::Checked,
+    running: &Version,
+    target: Target,
+    channel: lodestar_update::Channel,
+) -> Running {
+    if kept_as_current(&ctx.staging, running) {
+        return Running::Kept;
+    }
+    match obtain_running(ctx, sys, updates_pin, checked, running, target, channel) {
+        Ok(()) => Running::Obtained,
+        Err(why) => {
+            eprintln!(
+                "lodestar update-helper: no installer for {running}, the version installed \
+                 now, could be kept: {}",
+                why.detail
+            );
+            Running::Unavailable(why)
+        }
+    }
+}
+
+/// The Event Log Warning for an install with no way back, written once the
+/// install is committed (its journal written), so "goes ahead" holds.
+fn no_way_back_warning(sys: &dyn System, running: &Version, to: &Version, why: &Unkept) {
+    sys.event_warning(&no_way_back_text(running, to, &why.event));
+}
+
+/// [`no_way_back_warning`]'s text, around `why`.
+fn no_way_back_text(running: &Version, to: &Version, why: &str) -> String {
+    format!(
+        "Lodestar's update helper: the update to {to} goes ahead without a way back. \
+         No installer for {running}, the version installed now, could be kept: {why}. \
+         If {to} fails its health check, the helper can't put {running} back. \
+         Restore the backup taken before the update, or install {running}'s MSI by hand."
+    )
+}
+
+/// Whether `current\` keeps `running`'s MSI, matching its pins.
+fn kept_as_current(staging: &Staging, running: &Version) -> bool {
+    let current = staging.current();
+    let Ok(Some(pins)) = layout::read_json::<Pins>(&current.join(PINS)) else {
+        return false;
+    };
+    if layout::parse_version(&pins.version).as_ref() != Some(running) {
+        return false;
+    }
+    rollback::hash(&current.join(msi::msi_name(running)))
+        .is_ok_and(|(sha256, size)| size == pins.size && sha256.to_hex() == pins.sha256)
+}
+
+/// [`keep_running`]'s copy, checks and keep; why not, as [`Unkept`]. A
+/// file that fails a check is named by its name in `updates\` only.
+fn obtain_running(
+    ctx: &Context,
+    sys: &dyn System,
+    updates_pin: &layout::Pin,
+    checked: &lodestar_update::Checked,
+    running: &Version,
+    target: Target,
+    channel: lodestar_update::Channel,
+) -> Result<(), Unkept> {
+    let pin =
+        lodestar_update::install(checked, running, target, ArtifactKind::Msi).map_err(|e| {
+            Unkept::fixed(format!(
+                "the signed list of releases offers no installer for it ({})",
+                e.code()
+            ))
+        })?;
+    let name = msi::msi_name(running);
+    let suspicious = |what: &str| {
+        format!(
+            "{name} in Lodestar's updates folder {what}, so it was thrown away. \
+             If you didn't put it there, check who can change Lodestar's data folder"
+        )
+    };
+    let from = match updates_pin.open_file(&name) {
+        Ok(f) => f,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            return Err(Unkept::fixed("the service didn't download it".into()));
+        }
+        // A link, junction or anything but a regular file (its error names
+        // the full path, which the Event Log doesn't get).
+        Err(e) if e.kind() == io::ErrorKind::InvalidData => {
+            return Err(Unkept::with(suspicious("isn't a plain file"), &e));
+        }
+        Err(e) => {
+            return Err(Unkept::io(
+                format!("{name} couldn't be opened as a plain file"),
+                &e,
+            ));
+        }
+    };
+    let staged = match copy_capped(from, &ctx.staging.incoming().join(&name), pin.size) {
+        Ok(p) => p,
+        Err(e) if e.kind() == io::ErrorKind::FileTooLarge => {
+            return Err(Unkept::fixed(suspicious(
+                "is larger than the signed list says",
+            )));
+        }
+        Err(e) => return Err(Unkept::io(format!("{name} couldn't be copied"), &e)),
+    };
+    sys.copied(&name);
+    let (sha256, size) =
+        hash(&staged).map_err(|e| Unkept::io(format!("{name} couldn't be read"), &e))?;
+    if size != pin.size || sha256 != pin.sha256 {
+        return Err(Unkept::fixed(suspicious(
+            "doesn't match the size and checksum the signed list gives",
+        )));
+    }
+    sys.authenticode(&staged)
+        .map_err(|e| Unkept::with(suspicious("failed its signature check"), &e))?;
+    let pins = Pins {
+        version: running.to_string(),
+        channel,
+        sha256: pin.sha256.to_hex(),
+        size: pin.size,
+    };
+    keep(&ctx.staging, &staged, &pins).map_err(|e| Unkept::io("keeping it failed".into(), &e))?;
+    sys.copied("kept_running");
+    Ok(())
+}
+
 /// Moves the installed MSI and its pins to `current\`, and the one
 /// before to `previous\`.
 fn keep(staging: &Staging, staged: &Path, pins: &Pins) -> io::Result<()> {
@@ -1317,6 +1553,26 @@ pub struct Windows;
 
 #[cfg(windows)]
 impl Windows {
+    /// One entry in the Application log from the helper's source.
+    fn event(kind: &str, id: u32, message: &str) {
+        let id = id.to_string();
+        let _ = Self::command("eventcreate.exe").and_then(|mut c| {
+            c.args([
+                "/T",
+                kind,
+                "/ID",
+                &id,
+                "/L",
+                "APPLICATION",
+                "/SO",
+                "Lodestar update helper",
+                "/D",
+                message,
+            ]);
+            run_bounded(c, "eventcreate", EVENT_LOG_WAIT)
+        });
+    }
+
     fn command(relative: &str) -> io::Result<std::process::Command> {
         crate::windows::launch::system_command(relative)
     }
@@ -1707,23 +1963,12 @@ impl System for Windows {
     /// and bounded by [`EVENT_LOG_WAIT`]: a hung `eventcreate` is killed and
     /// the entry given up.
     fn event_log(&self, message: &str) {
-        let _ = Self::command("eventcreate.exe").and_then(|mut c| {
-            c.args([
-                "/T",
-                "ERROR",
-                "/ID",
-                "900",
-                "/L",
-                "APPLICATION",
-                "/SO",
-                "Lodestar update helper",
-                "/D",
-                message,
-            ]);
-            run_bounded(c, "eventcreate", EVENT_LOG_WAIT)
-        });
+        Self::event("ERROR", ERROR_EVENT, message);
     }
 
+    fn event_warning(&self, message: &str) {
+        Self::event("WARNING", WARNING_EVENT, message);
+    }
     /// The processes the service's account owns, matched by its SID
     /// (`sc showsid`).
     fn service_processes(&self) -> io::Result<usize> {
@@ -1963,6 +2208,10 @@ mod tests {
         start_before: Option<Start>,
         /// What went to the Event Log.
         events: Mutex<Vec<String>>,
+        /// The Warnings that went to the Event Log (not noted as calls).
+        warnings: Mutex<Vec<String>>,
+        /// Authenticode refuses this MSI only (by file name).
+        refuse_signature_of: Option<&'static str>,
         /// Hand msiexec to the copy instead of running it here.
         hand_off: bool,
         /// msiexec fails with this instead of answering (as the deadline's
@@ -2058,7 +2307,13 @@ mod tests {
             }
             std::fs::create_dir_all(dir).map_err(|e| e.to_string())
         }
-        fn authenticode(&self, _: &Path) -> Result<(), String> {
+        fn authenticode(&self, msi: &Path) -> Result<(), String> {
+            if self
+                .refuse_signature_of
+                .is_some_and(|n| msi.file_name().is_some_and(|f| f == n))
+            {
+                return Err("its signature is HashMismatch".into());
+            }
             self.authenticode.clone().map_or(Ok(()), Err)
         }
         fn stop_service(&self) -> io::Result<()> {
@@ -2163,6 +2418,9 @@ mod tests {
         fn event_log(&self, message: &str) {
             self.events.lock().unwrap().push(message.into());
             self.note("event");
+        }
+        fn event_warning(&self, message: &str) {
+            self.warnings.lock().unwrap().push(message.into());
         }
         fn service_processes(&self) -> io::Result<usize> {
             match self.unread_owners {
@@ -6033,6 +6291,342 @@ mod tests {
         assert!(!parent_gone(dir.path(), copy, Duration::ZERO));
         drop(held);
         assert!(parent_gone(dir.path(), copy, Duration::from_secs(20)));
+    }
+
+    /// What the service leaves for an update to 0.7.0 when it also fetched
+    /// the running version's MSI: an envelope listing 0.7.0 (`MSI`) and
+    /// 0.6.0 (pinned to `OLD_MSI`), and `running`'s bytes as 0.6.0's file,
+    /// if any.
+    fn offer_with_running(env: &Env, running: Option<&[u8]>) {
+        let artifact = |version: &str, msi: &[u8]| {
+            json!({
+                "target": "x86_64-pc-windows-msvc",
+                "kind": "msi",
+                "url": format!("https://github.com/dvortsis/lodestar-v2/releases/download/v{version}/l.msi"),
+                "sha256": Sha256::of(msi).to_hex(),
+                "size": msi.len(),
+            })
+        };
+        let mut m = manifest(Channel::Stable, NOW - 60, "0.7.0", b"x");
+        m["releases"][0]["artifacts"] = json!([artifact("0.7.0", MSI)]);
+        let mut old = m["releases"][0].clone();
+        old["version"] = json!("0.6.0");
+        old["artifacts"] = json!([artifact("0.6.0", OLD_MSI)]);
+        m["releases"].as_array_mut().unwrap().push(old);
+        let signed = envelope(&env.trust.release.signed(&bytes(&m)), None);
+        env.leave("0.7.0", Channel::Stable, &signed, MSI);
+        if let Some(bytes) = running {
+            std::fs::write(env.updates("lodestar-0.6.0.msi"), bytes).unwrap();
+        }
+    }
+
+    /// 0.6.0 installed by hand: no MSI kept, a store.
+    fn hand_installed() -> Env {
+        let env = Env::new("0.6.0");
+        std::fs::write(env.ctx.data_dir.join("lodestar.db"), b"old store").unwrap();
+        env
+    }
+
+    /// The pins kept in `dir`, if any.
+    fn kept_pins(dir: &Path) -> Option<Pins> {
+        layout::read_json(&dir.join(PINS)).unwrap()
+    }
+
+    /// The running version's MSI as `OLD_MSI`'s pins name it.
+    fn old_pins() -> Pins {
+        Pins {
+            version: "0.6.0".into(),
+            channel: Channel::Stable,
+            sha256: Sha256::of(OLD_MSI).to_hex(),
+            size: OLD_MSI.len() as u64,
+        }
+    }
+
+    /// The first in-app update after a hand install: the running version's
+    /// MSI is checked and kept before anything changes, so a failed
+    /// probation reinstalls it instead of halting.
+    #[test]
+    fn a_first_update_over_a_hand_install_rolls_back_to_the_kept_msi() {
+        let env = hand_installed();
+        offer_with_running(&env, Some(OLD_MSI));
+        let fake = failing(&env);
+        assert_eq!(
+            env.run(&fake).unwrap(),
+            Outcome::RolledBack {
+                failed: "0.7.0".into(),
+                to: "0.6.0".into(),
+                healthy: true
+            }
+        );
+        // Kept before the service stopped.
+        assert_eq!(
+            fake.calls()[..5],
+            [
+                "copied manifest.json",
+                "copied lodestar-0.7.0.msi",
+                "copied lodestar-0.6.0.msi",
+                "copied kept_running",
+                "stop"
+            ]
+        );
+        assert_eq!(fake.ran.lock().unwrap().clone().unwrap().1, OLD_MSI);
+        assert!(fake.warnings.lock().unwrap().is_empty());
+        let s = &env.ctx.staging;
+        assert_eq!(kept_pins(&s.current()), Some(old_pins()));
+        assert_eq!(
+            std::fs::read(env.ctx.data_dir.join("lodestar.db")).unwrap(),
+            b"old store"
+        );
+    }
+
+    /// After a passed first update the obtained MSI is `previous\`, and the
+    /// manual plan goes back to it; before it, the version installed by
+    /// hand is still refused.
+    #[test]
+    fn the_manual_plan_finds_the_kept_msi_after_the_first_update() {
+        let mut env = hand_installed();
+        assert_eq!(
+            rollback::manual_plan(&env.ctx, &Version::new(0, 6, 0))
+                .unwrap_err()
+                .code(),
+            "no_previous_version"
+        );
+        offer_with_running(&env, Some(OLD_MSI));
+        let out = env.run(&Fake::default()).unwrap();
+        assert_eq!(out.code(), "installed");
+        let s = &env.ctx.staging;
+        assert_eq!(kept_pins(&s.previous()), Some(old_pins()));
+        assert_eq!(kept_pins(&s.current()).unwrap().version, "0.7.0");
+        env.ctx.running = Some(Version::new(0, 7, 0));
+        let plan = rollback::manual_plan(&env.ctx, &Version::new(0, 7, 0)).unwrap();
+        assert_eq!((plan.from.as_str(), plan.to.as_str()), ("0.6.0", "0.7.0"));
+    }
+
+    /// A crash while the running version's MSI is kept: after its copy, or
+    /// after `keep` wrote it; or `current\` left holding it without pins.
+    /// The next run keeps it (or finds it kept) and never keeps a file it
+    /// didn't verify.
+    #[test]
+    fn keeping_the_running_msi_survives_a_crash() {
+        for crash in [2, 3] {
+            let env = hand_installed();
+            offer_with_running(&env, Some(OLD_MSI));
+            let crashed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                env.run(&Fake {
+                    crash_at: Some(crash),
+                    ..Fake::default()
+                })
+            }));
+            assert!(crashed.is_err(), "crash {crash}");
+            let s = &env.ctx.staging;
+            let kept = kept_pins(&s.current());
+            assert_eq!(kept.is_some(), crash == 3, "crash {crash}");
+            assert!(!s.dir.join(rollback::JOURNAL).exists(), "crash {crash}");
+            // The crashed run took the request: the service hands over again.
+            offer_with_running(&env, Some(OLD_MSI));
+            let again = Fake::default();
+            assert_eq!(
+                env.run(&again).unwrap().code(),
+                "installed",
+                "crash {crash}"
+            );
+            let copied = again
+                .calls()
+                .contains(&"copied lodestar-0.6.0.msi".to_string());
+            assert_eq!(copied, crash == 2, "crash {crash}: kept once");
+            assert_eq!(kept_pins(&s.previous()), Some(old_pins()), "crash {crash}");
+        }
+        // `current\` holds the MSI but no pins (a crash inside `keep`):
+        // not kept, so it's taken again and the pin-less folder set aside.
+        let env = hand_installed();
+        offer_with_running(&env, Some(OLD_MSI));
+        let current = env.ctx.staging.current();
+        std::fs::create_dir_all(&current).unwrap();
+        std::fs::write(current.join("lodestar-0.6.0.msi"), b"unverified").unwrap();
+        let fake = Fake::default();
+        assert_eq!(env.run(&fake).unwrap().code(), "installed");
+        assert!(fake.calls().contains(&"copied kept_running".to_string()));
+        let previous = env.ctx.staging.previous();
+        assert_eq!(kept_pins(&previous), Some(old_pins()));
+        assert_eq!(
+            std::fs::read(previous.join("lodestar-0.6.0.msi")).unwrap(),
+            OLD_MSI
+        );
+    }
+
+    /// Already kept as `current\`: nothing is copied for it.
+    #[test]
+    fn a_kept_running_msi_is_not_taken_again() {
+        let env = Env::new("0.6.0");
+        with_previous(&env, OLD_MSI);
+        offer_with_running(&env, Some(OLD_MSI));
+        let fake = Fake::default();
+        assert_eq!(env.run(&fake).unwrap().code(), "installed");
+        assert_eq!(
+            fake.calls(),
+            [
+                "copied manifest.json",
+                "copied lodestar-0.7.0.msi",
+                "stop",
+                "msiexec"
+            ]
+        );
+        assert!(fake.warnings.lock().unwrap().is_empty());
+        assert_eq!(kept_pins(&env.ctx.staging.previous()), Some(old_pins()));
+    }
+
+    /// The running version's MSI can't be kept: the install goes ahead
+    /// with a Warning that says why, nothing is kept for 0.6.0, and a
+    /// file that fails a check is named by its name only.
+    #[test]
+    fn an_msi_that_cant_be_kept_leaves_a_warning_and_installs() {
+        let mut longer = OLD_MSI.to_vec();
+        longer.push(b'!');
+        let mut swapped = OLD_MSI.to_vec();
+        swapped[0] ^= 1;
+        let cases: [(&str, Option<&[u8]>, bool, &str); 5] = [
+            (
+                "not downloaded",
+                None,
+                true,
+                "the service didn't download it",
+            ),
+            (
+                "unlisted",
+                Some(OLD_MSI),
+                false,
+                "offers no installer for it (unknown_version)",
+            ),
+            (
+                "larger",
+                Some(&longer),
+                true,
+                "is larger than the signed list says",
+            ),
+            (
+                "swapped",
+                Some(&swapped),
+                true,
+                "doesn't match the size and checksum",
+            ),
+            (
+                "unsigned",
+                Some(OLD_MSI),
+                true,
+                "failed its signature check",
+            ),
+        ];
+        for (case, running, listed, why) in cases {
+            let env = hand_installed();
+            if listed {
+                offer_with_running(&env, running);
+            } else {
+                env.offer("0.7.0");
+                std::fs::write(env.updates("lodestar-0.6.0.msi"), OLD_MSI).unwrap();
+            }
+            let fake = Fake {
+                refuse_signature_of: (case == "unsigned").then_some("lodestar-0.6.0.msi"),
+                ..Fake::default()
+            };
+            assert_eq!(env.run(&fake).unwrap().code(), "installed", "{case}");
+            let warnings = fake.warnings.lock().unwrap().clone();
+            assert_eq!(warnings.len(), 1, "{case}");
+            assert!(warnings[0].contains(why), "{case}: {}", warnings[0]);
+            assert!(
+                warnings[0].contains("the update to 0.7.0 goes ahead without a way back"),
+                "{case}"
+            );
+            let tmp = env._tmp.path().to_string_lossy().into_owned();
+            assert!(!warnings[0].contains(&tmp), "{case}: no full path");
+            // The Authenticode output goes to result.json, never the event.
+            assert!(!warnings[0].contains("HashMismatch"), "{case}");
+            let detail = env.answer().detail.unwrap_or_default();
+            assert!(detail.contains(why), "{case}: {detail}");
+            if case == "unsigned" {
+                assert!(detail.contains("its signature is HashMismatch"), "{detail}");
+            }
+            // Nothing for 0.6.0 is kept: `previous\` is empty after the
+            // install rotates `current\` (0.7.0 now) in.
+            let s = &env.ctx.staging;
+            assert_eq!(kept_pins(&s.previous()), None, "{case}");
+            assert!(!s.previous().join("lodestar-0.6.0.msi").exists(), "{case}");
+            assert_eq!(kept_pins(&s.current()).unwrap().version, "0.7.0", "{case}");
+        }
+    }
+
+    /// Every I/O arm's event has the error's kind, never its text (which
+    /// can name a full path); the detail for stderr and `result.json`
+    /// keeps both.
+    #[test]
+    fn the_no_way_back_event_holds_no_error_text() {
+        let text = r"C:\Users\alice\AppData\Local\Temp\x: Access is denied. (os error 5)";
+        let e = io::Error::new(io::ErrorKind::PermissionDenied, text);
+        let v = |s: &str| Version::parse(s).unwrap();
+        for what in [
+            "lodestar-0.6.0.msi couldn't be opened as a plain file",
+            "lodestar-0.6.0.msi couldn't be copied",
+            "lodestar-0.6.0.msi couldn't be read",
+            "keeping it failed",
+        ] {
+            let why = Unkept::io(what.into(), &e);
+            let event = no_way_back_text(&v("0.6.0"), &v("0.7.0"), &why.event);
+            assert!(
+                event.contains(&format!("{what} (permission denied)")),
+                "{event}"
+            );
+            for bad in [text, "alice", "Users", "os error"] {
+                assert!(!event.contains(bad), "{what}: {event}");
+            }
+            assert!(why.detail.contains(text), "{}", why.detail);
+        }
+        let why = Unkept::with(
+            "x failed its signature check".into(),
+            &"status HashMismatch",
+        );
+        assert_eq!(why.event, "x failed its signature check");
+        assert!(why.detail.ends_with(": status HashMismatch"));
+    }
+
+    /// The Warning says "goes ahead" only once the install does: a refusal
+    /// after the keep (the service won't stop) writes none.
+    #[test]
+    fn a_refused_install_writes_no_way_back_warning() {
+        let env = hand_installed();
+        offer_with_running(&env, None);
+        let fake = Fake {
+            stop_fails: true,
+            ..Fake::default()
+        };
+        assert!(env.run(&fake).is_err());
+        assert!(fake.warnings.lock().unwrap().is_empty());
+    }
+
+    /// A link in place of the running version's MSI is refused, never
+    /// followed: the file it points at isn't kept.
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_running_msi_is_refused() {
+        let env = hand_installed();
+        offer_with_running(&env, None);
+        let elsewhere = env._tmp.path().join("elsewhere.msi");
+        std::fs::write(&elsewhere, OLD_MSI).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, env.updates("lodestar-0.6.0.msi")).unwrap();
+        let fake = Fake::default();
+        assert_eq!(env.run(&fake).unwrap().code(), "installed");
+        assert_eq!(fake.warnings.lock().unwrap().len(), 1);
+        assert!(
+            !fake
+                .calls()
+                .contains(&"copied lodestar-0.6.0.msi".to_string())
+        );
+        assert_eq!(kept_pins(&env.ctx.staging.previous()), None);
+    }
+
+    /// The helper's Event Log IDs are the ones the guide's Windows Event
+    /// Log list gives (900 and 901): changing one means changing the guide.
+    #[test]
+    fn the_event_ids_are_the_guides() {
+        assert_eq!((ERROR_EVENT, WARNING_EVENT), (900, 901));
     }
 
     /// The staging folder's ACL for real: created private to SYSTEM and

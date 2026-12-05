@@ -77,6 +77,10 @@ pub const INSTALL_BLOCKED: &str = "install_blocked";
 /// The notice for a blocked install whose retry is waiting while updates
 /// are Off: switching Off and pausing can't take it back from there.
 pub const INSTALL_BLOCKED_OFF: &str = "install_blocked_off";
+/// The notice that an MSI update is offered but a failed one couldn't be
+/// rolled back: the signed list has no MSI for the running version, and
+/// `history.json` doesn't show the helper keeping one (display only).
+pub const ROLLBACK_UNAVAILABLE: &str = "rollback_unavailable";
 /// Why Install and Roll back refuse until they're built on Windows (the
 /// one place to change).
 pub const NOT_BUILT_YET: Reason = Reason::NotBuiltYet;
@@ -219,6 +223,44 @@ pub fn select(
         .iter()
         .find(|a| a.target == target && a.kind == want)
         .ok_or(NoArtifact::Missing)
+}
+
+/// What Install now downloads: the update's pin, and the running
+/// version's MSI pin for the helper to keep ([`helper_keeps`]).
+#[derive(Debug, Clone)]
+struct InstallPins {
+    pin: lodestar_update::Pin,
+    running: Option<lodestar_update::Pin>,
+}
+
+/// The running version's MSI, set aside in `<data>\bin` between its
+/// download and the hand-over. One name, so an install that stopped
+/// leaves at most one, removed by the next.
+fn keep_path(bin: &Bin) -> PathBuf {
+    bin.path("running-msi.keep")
+}
+
+/// Whether the update helper already keeps an MSI for `running`, as far
+/// as `history.json` (newest last) shows: its newest entry is an install
+/// of `running`, or a rollback from a newer version back to it. The
+/// service can't look for itself: the helper's staging folder is private
+/// to SYSTEM and Administrators.
+///
+/// A guess, and safe either way. A wrong "kept" (staging was emptied,
+/// say by an uninstall and a reinstall of the same version) means the
+/// running MSI isn't downloaded: the helper finds none, installs anyway
+/// and says in the Event Log that there's no way back, as for any MSI it
+/// can't obtain. A wrong "not kept" costs one download: the helper sees
+/// its own copy and leaves the file unused.
+fn helper_keeps(history: &[HistoryEntry], running: &Version) -> bool {
+    let is = |s: &str| crate::update::layout::parse_version(s).as_ref() == Some(running);
+    history
+        .last()
+        .is_some_and(|last| match last.result.as_str() {
+            "installed" => is(&last.version),
+            "rolled_back" => is(&last.from),
+            _ => false,
+        })
 }
 
 /// Whether a release is shown here: it has this installation's artifact,
@@ -1222,6 +1264,13 @@ impl Notifier {
         if history.last().is_some_and(|h| h.result == "rolled_back") {
             notices.push("rolled_back".into());
         }
+        if found
+            .checked
+            .as_ref()
+            .is_some_and(|c| self.no_way_back(c, &history))
+        {
+            notices.push(ROLLBACK_UNAVAILABLE.into());
+        }
         notices.sort();
         notices.dedup();
         let releases = found
@@ -1327,24 +1376,25 @@ impl Notifier {
             return Err(UpdatesError::InstallUnavailable("busy"));
         };
         let (n, w) = (self.clone(), v.clone());
-        let (pin, envelope, channel) = blocking(move || n.may_install(&w, confirm_manual)).await?;
+        let (pins, envelope, channel) = blocking(move || n.may_install(&w, confirm_manual)).await?;
         *lock(&self.inner.installing) = Some(v.clone());
         let n = self.clone();
         tokio::spawn(async move {
-            n.run_install(one, v, pin, envelope, channel, epoch).await;
+            n.run_install(one, v, pins, envelope, channel, epoch).await;
         });
         let n = self.clone();
         Ok(blocking(move || n.status()).await)
     }
 
     /// Install now's rules (the policy's, with nothing incapable: the
-    /// MSI can install), the manual steps' confirmation, and the pin from
-    /// a current manifest.
+    /// MSI can install), the manual steps' confirmation, and the pins from
+    /// a current manifest: the update's, and for the MSI the running
+    /// version's when the helper may not keep it ([`InstallPins`]).
     fn may_install(
         &self,
         v: &Version,
         confirm_manual: bool,
-    ) -> Result<(lodestar_update::Pin, Vec<u8>, lodestar_update::Channel), UpdatesError> {
+    ) -> Result<(InstallPins, Vec<u8>, lodestar_update::Channel), UpdatesError> {
         let settings = self.inner.settings.borrow().clone();
         let now = (self.inner.clock)();
         let bin = self.bin();
@@ -1402,7 +1452,47 @@ impl Notifier {
         };
         let pin = lodestar_update::install(c, v, target, kind)
             .map_err(|e| UpdatesError::InstallUnavailable(e.code()))?;
-        Ok((pin, envelope.clone(), c.manifest.channel))
+        let running = match kind {
+            ArtifactKind::Msi => self.running_pin(c, bin.as_ref()),
+            _ => None,
+        };
+        Ok((
+            InstallPins { pin, running },
+            envelope.clone(),
+            c.manifest.channel,
+        ))
+    }
+
+    /// The running version's MSI pin from `c`, for the helper to keep so a
+    /// rollback can reinstall it, unless `history.json` shows the helper
+    /// keeps it already ([`helper_keeps`]). `None` too when the signed list
+    /// has no MSI for it (unlisted, withdrawn, past the releases it carries
+    /// forward, or another target).
+    fn running_pin(&self, c: &Checked, bin: Option<&Bin>) -> Option<lodestar_update::Pin> {
+        let ctx = &self.inner.ctx;
+        if helper_keeps(&Self::history(bin), &ctx.running) {
+            return None;
+        }
+        lodestar_update::install(c, &ctx.running, ctx.target?, ArtifactKind::Msi).ok()
+    }
+
+    /// Whether an MSI update is offered that the helper couldn't roll
+    /// back: a newer release with an MSI for this target, while
+    /// `history.json` doesn't show the running version kept and the signed
+    /// list has no MSI for it to download ([`ROLLBACK_UNAVAILABLE`]).
+    fn no_way_back(&self, c: &Checked, history: &[HistoryEntry]) -> bool {
+        let ctx = &self.inner.ctx;
+        let Some(target) = ctx.target else {
+            return false;
+        };
+        ctx.kind == InstallKind::Msi
+            && c.manifest.releases.iter().any(|r| {
+                r.version > ctx.running
+                    && !r.withdrawn
+                    && lodestar_update::install(c, &r.version, target, ArtifactKind::Msi).is_ok()
+            })
+            && !helper_keeps(history, &ctx.running)
+            && lodestar_update::install(c, &ctx.running, target, ArtifactKind::Msi).is_err()
     }
 
     /// The background half of an install, holding the one-check lock: its
@@ -1411,12 +1501,14 @@ impl Notifier {
         &self,
         _one: tokio::sync::OwnedMutexGuard<()>,
         v: Version,
-        pin: lodestar_update::Pin,
+        pins: InstallPins,
         envelope: Vec<u8>,
         channel: lodestar_update::Channel,
         epoch: u64,
     ) {
-        let result = self.install_steps(&v, &pin, envelope, channel, epoch).await;
+        let result = self
+            .install_steps(&v, &pins, envelope, channel, epoch)
+            .await;
         *lock(&self.inner.installing) = None;
         match result {
             // The helper stops this service: what follows is the MSI's.
@@ -1434,17 +1526,41 @@ impl Notifier {
 
     /// Downloads the MSI to `<data>\bin` (verified against the pin), hands
     /// it to the helper in `<data>\updates\` and starts the helper's task.
+    /// The running version's MSI goes with it when there's a pin for it: a
+    /// failed download of that one doesn't stop the install, and the
+    /// helper says in the Event Log that there's no way back.
     /// The service has no other rights: the helper trusts none of this.
     async fn install_steps(
         &self,
         v: &Version,
-        pin: &lodestar_update::Pin,
+        pins: &InstallPins,
         envelope: Vec<u8>,
         channel: lodestar_update::Channel,
         epoch: u64,
     ) -> Result<(), &'static str> {
+        let pin = &pins.pin;
         let installer = self.inner.installer.as_ref().ok_or(NOT_BUILT_YET.code())?;
         let bin = self.bin().ok_or("bin_unavailable")?;
+        // First, as each download removes every `.part` it finds: set aside
+        // under a name the next one leaves alone.
+        let keep = match &pins.running {
+            Some(running) => {
+                let aside = keep_path(&bin);
+                let _ = std::fs::remove_file(&aside);
+                crate::update::download::download(&*installer.source, &bin, running, &mut |_| {})
+                    .await
+                    .ok()
+                    .and_then(|part| {
+                        crate::update::layout::rename_retrying(&part, &aside)
+                            .map_err(|_| {
+                                let _ = std::fs::remove_file(&part);
+                            })
+                            .ok()
+                    })
+                    .map(|()| (aside, running.version.clone()))
+            }
+            None => None,
+        };
         (self.inner.publish)(UpdatesEvent {
             state: UpdatesState::Downloading,
             version: Some(v.to_string()),
@@ -1454,7 +1570,13 @@ impl Notifier {
         });
         let part = crate::update::download::download(&*installer.source, &bin, pin, &mut |_| {})
             .await
-            .map_err(crate::update::download::DownloadError::code)?;
+            .map_err(|e| {
+                // Nothing to hand over: the set-aside MSI goes too.
+                if let Some((aside, _)) = &keep {
+                    let _ = std::fs::remove_file(aside);
+                }
+                e.code()
+            })?;
         if let (InstallKind::Portable, Some(sys)) = (self.inner.ctx.kind, &self.inner.portable) {
             // The new program in place, then this run restarts into it
             // (Restart now's relaunch), or the old one goes back.
@@ -1473,9 +1595,15 @@ impl Notifier {
         let n = self.clone();
         blocking(move || n.look()).await;
         let (data, w) = (self.inner.ctx.data_dir.clone(), v.clone());
-        blocking(move || super::msi::hand_over(&data, &part, &envelope, &w, channel))
+        let aside = keep.as_ref().map(|(aside, _)| aside.clone());
+        blocking(move || super::msi::hand_over(&data, &part, keep, &envelope, &w, channel))
             .await
             .map_err(|e| {
+                // A hand-over that stopped before placing it leaves the
+                // set-aside MSI in `bin`: it goes too.
+                if let Some(aside) = &aside {
+                    let _ = std::fs::remove_file(aside);
+                }
                 log_event!(
                     UPDATE_STATE_UNSAVED,
                     file = super::msi::REQUEST,
@@ -3095,6 +3223,247 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         assert!(request(e).exists());
+    }
+
+    // ---- The running version's MSI, for the helper to keep ----
+
+    const RUNNING_URL: &str =
+        "https://github.com/dvortsis/lodestar-v2/releases/download/v0.5.3/lodestar.msi";
+
+    /// The MSI files waiting in `updates\`, by name.
+    fn msis_waiting(e: &Env) -> Vec<String> {
+        let mut names: Vec<String> =
+            std::fs::read_dir(e.dir.path().join(super::super::msi::UPDATES))
+                .unwrap()
+                .map(|d| d.unwrap().file_name().to_string_lossy().into_owned())
+                .filter(|n| n.ends_with(".msi"))
+                .collect();
+        names.sort();
+        names
+    }
+
+    /// One `history.json` entry, as the helper's answer leaves it.
+    fn recorded(e: &Env, version: &str, from: &str, result: history::Outcome) {
+        let entry = history::Entry {
+            version: version.into(),
+            from: from.into(),
+            level: None,
+            at: NOW as u64 - 100,
+            result,
+            reason: None,
+            lost_torrents: None,
+            journal: None,
+        };
+        history::append(&Bin::open(e.dir.path()).unwrap(), entry, &|_| Ok(())).unwrap();
+    }
+
+    /// Install now over 0.5.3 with both releases listed: `releases` served,
+    /// `running_served` for 0.5.3's MSI; handed over.
+    async fn install_over_running(e: &Env, running_listed: bool, running_served: bool) {
+        let mut releases = vec![release_with("0.5.4", &["msi"])];
+        if running_listed {
+            releases.push(release_with("0.5.3", &["msi"]));
+        }
+        e.serve(Channel::Stable, releases);
+        e.downloads.serve(MSI_URL, 200, None, b"x");
+        if running_served {
+            e.downloads.serve(RUNNING_URL, 200, None, b"x");
+        }
+        e.check().await;
+        e.n()
+            .install_request("0.5.4".into(), InstallWhen::Now, false)
+            .await
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while e.started.load(std::sync::atomic::Ordering::SeqCst) == 0 {
+            assert!(Instant::now() < deadline, "the helper wasn't started");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(!e.bin_file("running-msi.keep").exists());
+    }
+
+    /// No history: the running version's MSI goes in beside the update's.
+    #[tokio::test]
+    async fn install_now_hands_over_the_running_msi_too() {
+        let e = Env::installing();
+        install_over_running(&e, true, true).await;
+        assert_eq!(
+            msis_waiting(&e),
+            ["lodestar-0.5.3.msi", "lodestar-0.5.4.msi"]
+        );
+    }
+
+    /// A failed download of the update leaves no set-aside MSI behind.
+    #[tokio::test]
+    async fn a_failed_update_download_drops_the_running_msi() {
+        let e = Env::installing();
+        e.serve(
+            Channel::Stable,
+            vec![
+                release_with("0.5.4", &["msi"]),
+                release_with("0.5.3", &["msi"]),
+            ],
+        );
+        e.downloads.serve(MSI_URL, 404, None, b"");
+        e.downloads.serve(RUNNING_URL, 200, None, b"x");
+        e.check().await;
+        e.n()
+            .install_request("0.5.4".into(), InstallWhen::Now, false)
+            .await
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let failed = || {
+            lock(&e.events)
+                .iter()
+                .any(|ev| ev.state == UpdatesState::Failed)
+        };
+        while !failed() {
+            assert!(Instant::now() < deadline, "the install didn't fail");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(!e.bin_file("running-msi.keep").exists());
+        assert_eq!(e.started.load(std::sync::atomic::Ordering::SeqCst), 0);
+    }
+
+    /// A hand-over that fails before placing the running version's MSI
+    /// (here `updates` is a file, not a folder) leaves none in `bin`.
+    #[tokio::test]
+    async fn a_failed_hand_over_drops_the_running_msi() {
+        let e = Env::installing();
+        std::fs::write(
+            e.dir.path().join(super::super::msi::UPDATES),
+            b"not a folder",
+        )
+        .unwrap();
+        e.serve(
+            Channel::Stable,
+            vec![
+                release_with("0.5.4", &["msi"]),
+                release_with("0.5.3", &["msi"]),
+            ],
+        );
+        e.downloads.serve(MSI_URL, 200, None, b"x");
+        e.downloads.serve(RUNNING_URL, 200, None, b"x");
+        e.check().await;
+        e.n()
+            .install_request("0.5.4".into(), InstallWhen::Now, false)
+            .await
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let failed = || {
+            lock(&e.events).iter().any(|ev| {
+                ev.state == UpdatesState::Failed && ev.error.as_deref() == Some("handover_failed")
+            })
+        };
+        while !failed() {
+            assert!(
+                Instant::now() < deadline,
+                "no failed hand-over: {:?}",
+                e.states()
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(!e.bin_file("running-msi.keep").exists());
+        assert_eq!(e.started.load(std::sync::atomic::Ordering::SeqCst), 0);
+    }
+
+    /// A failed download of the running version's MSI doesn't stop the
+    /// install (the helper says there's no way back); an unlisted version
+    /// isn't fetched.
+    #[tokio::test]
+    async fn the_running_msi_is_best_effort() {
+        for listed in [true, false] {
+            let e = Env::installing();
+            install_over_running(&e, listed, false).await;
+            assert_eq!(msis_waiting(&e), ["lodestar-0.5.4.msi"], "listed {listed}");
+        }
+    }
+
+    /// The history rule's guesses: an install of the running version, or a
+    /// rollback back to it, means the helper keeps it; anything else, or no
+    /// history, means it may not.
+    #[test]
+    fn the_history_rule_guesses_from_the_newest_entry() {
+        let entry = |version: &str, from: &str, result: &str| HistoryEntry {
+            version: version.into(),
+            from: from.into(),
+            level: None,
+            at: 0,
+            result: result.into(),
+            reason: None,
+            lost_torrents: None,
+        };
+        let running = Version::new(0, 5, 3);
+        let keeps = |h: &[HistoryEntry]| helper_keeps(h, &running);
+        assert!(!keeps(&[]));
+        assert!(keeps(&[entry("0.5.3", "0.5.2", "installed")]));
+        assert!(keeps(&[entry("0.5.4", "0.5.3", "rolled_back")]));
+        // Installed 0.5.2 in the app, then 0.5.3 by hand.
+        assert!(!keeps(&[entry("0.5.2", "0.5.1", "installed")]));
+        // The newest entry decides.
+        assert!(!keeps(&[
+            entry("0.5.3", "0.5.2", "installed"),
+            entry("0.5.4", "0.5.3", "failed"),
+        ]));
+        assert!(!keeps(&[entry("0.5.4", "0.5.3", "skipped")]));
+    }
+
+    /// A wrong "kept": history shows 0.5.3 installed by the helper, but its
+    /// staging was emptied since (an uninstall and a reinstall, say). The
+    /// service doesn't fetch it, so the helper finds none and installs with
+    /// its Warning (`an_msi_that_cant_be_kept_leaves_a_warning_and_installs`
+    /// in the helper's tests, "not downloaded"): no way back, never a
+    /// wrong one.
+    #[tokio::test]
+    async fn a_wrong_kept_guess_fetches_nothing() {
+        let e = Env::installing();
+        recorded(&e, "0.5.3", "0.5.2", history::Outcome::Installed);
+        install_over_running(&e, true, true).await;
+        assert_eq!(msis_waiting(&e), ["lodestar-0.5.4.msi"]);
+    }
+
+    /// A wrong "not kept": history doesn't show 0.5.3 (`history.json` was
+    /// lost), but the helper keeps it. The service fetches it anyway, and
+    /// the helper leaves it unused (`a_kept_running_msi_is_not_taken_again`
+    /// in the helper's tests): one extra download.
+    #[tokio::test]
+    async fn a_wrong_not_kept_guess_costs_one_download() {
+        let e = Env::installing();
+        recorded(&e, "0.5.2", "0.5.1", history::Outcome::Installed);
+        install_over_running(&e, true, true).await;
+        assert_eq!(
+            msis_waiting(&e),
+            ["lodestar-0.5.3.msi", "lodestar-0.5.4.msi"]
+        );
+    }
+
+    /// `rollback_unavailable`: an MSI update is offered, the signed list
+    /// has no MSI for 0.5.3, and history doesn't show it kept.
+    #[tokio::test]
+    async fn the_screen_says_when_an_update_cant_be_rolled_back() {
+        // One check each: manual checks are once a minute.
+        async fn shown(kind: InstallKind, releases: Vec<Value>, kept: bool) -> bool {
+            let e = Env::new(Mode::Notify, kind);
+            if kept {
+                recorded(&e, "0.5.4", "0.5.3", history::Outcome::RolledBack);
+            }
+            e.serve(Channel::Stable, releases);
+            e.check().await;
+            Env::notices(&e.status()).contains(&ROLLBACK_UNAVAILABLE)
+        }
+        let newer = || release_with("0.5.4", &["msi"]);
+        let msi = InstallKind::Msi;
+        assert!(shown(msi, vec![newer()], false).await, "unlisted");
+        let listed = vec![newer(), release_with("0.5.3", &["msi"])];
+        assert!(!shown(msi, listed, false).await, "listed: downloaded too");
+        assert!(
+            !shown(msi, vec![newer()], true).await,
+            "kept since a rollback"
+        );
+        let portable_only = vec![release_with("0.5.4", &["portable"])];
+        assert!(!shown(msi, portable_only, false).await, "no newer MSI");
+        let both = vec![release_with("0.5.4", &["msi", "portable"])];
+        assert!(!shown(InstallKind::Portable, both, false).await, "portable");
     }
 
     /// Updates switched Off: the waiting request goes, so the helper's

@@ -127,6 +127,8 @@
 	"settings_updates_notice_manifest_lapsed_body": "在检查成功之前，Lodestar 无法确认更新的版本。",
 	"settings_updates_notice_channel_unavailable": "此渠道不可用",
 	"settings_updates_notice_channel_unavailable_body": "无法在你所关注的渠道上找到版本。",
+	"settings_updates_notice_rollback_unavailable": "此更新无法回滚",
+	"settings_updates_notice_rollback_unavailable_body": "如果此更新失败，Lodestar 无法自动恢复你当前运行的版本：找不到该版本的安装程序。请在选择“立即安装”之前先备份。",
 	"settings_updates_releases_heading": "发布说明",
 	"settings_updates_releases_none": "没有更新的版本。此列表显示的是上次检查的结果。",
 	"settings_updates_badge_fix": "修复",

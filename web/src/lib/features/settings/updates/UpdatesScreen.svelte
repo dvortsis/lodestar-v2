@@ -152,6 +152,10 @@
 		channel_unavailable: [
 			m.settings_updates_notice_channel_unavailable,
 			m.settings_updates_notice_channel_unavailable_body
+		],
+		rollback_unavailable: [
+			m.settings_updates_notice_rollback_unavailable,
+			m.settings_updates_notice_rollback_unavailable_body
 		]
 	};
 
