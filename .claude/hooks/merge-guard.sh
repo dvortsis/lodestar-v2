@@ -39,20 +39,29 @@ def scan(text):
     while i < len(text):
         c = text[i]
         if quote:
-            if c == quote:
+            # Inside "..." and $'...' a backslash escapes the next character.
+            if c == "\\" and quote in ('"', "$'") and i + 1 < len(text):
+                out.append(c + text[i + 1])
+                i += 2
+                continue
+            if c == quote[-1]:
                 quote = None
-            elif c == "\\" and quote == '"' and i + 1 < len(text):
-                out.append(c)
-                i += 1
-                c = text[i]
             out.append(c)
+        elif c == "$" and text[i + 1:i + 2] == "'":
+            quote = "$'"
+            out.append("$'")
+            i += 2
+            prev = "'"
+            continue
         elif c in "'\"":
             quote = c
             out.append(c)
         elif c == "\\" and i + 1 < len(text):
+            # An escaped character is part of a word, never a space before a comment.
             out.append(c + text[i + 1])
-            i += 1
-            c = text[i]
+            i += 2
+            prev = "x"
+            continue
         elif c == "#" and (prev.isspace() or prev in OPS):
             end = text.find("\n", i)
             i = len(text) if end < 0 else end
@@ -277,11 +286,13 @@ def check_gh(args, whole):
 
 def main():
     whole = re.sub(r"\\\n", " ", sys.stdin.read())
-    # Read twice: as a whole, with quotes running across lines, and line by
-    # line, so an apostrophe in a heredoc can't hide the lines after it.
+    # Read twice: as a whole, with quotes running across lines and comments
+    # removed, and line by line with nothing removed, so neither an
+    # apostrophe in a heredoc nor a quote the reading gets wrong can hide a
+    # command (a line shlex can't read is split on spaces and operators).
     cmds = commands(scan(whole))
     for line in whole.split("\n"):
-        cmds += commands(scan(line))
+        cmds += commands(line)
     merge = None
     for cmd in cmds:
         for w in cmd:

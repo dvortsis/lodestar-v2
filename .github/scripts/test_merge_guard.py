@@ -124,6 +124,11 @@ TAG_OR_RELEASE = [
     "git commit -q -F - <<'EOF'\nFixes #123\nEOF\ngit push origin v1.0.0",
     "git commit -q -F - <<'EOF'\nIt's the owner's call\nEOF\ngit push origin v1.0.0",
     "gh api graphql -F query=@q.graphql",
+    "git commit -m $'Don\\'t refuse #12' && git push origin v1.0.0",
+    "git commit -m $'Fix the guard\\'s parser\\n\\nCloses #12' && gh release create v1.0.0",
+    "echo $'a\\' #' ; git push origin v1.0.0",
+    "echo a\\ #b ; git push origin v1.0.0",
+    "cat > notes.txt <<'EOF'\nit's\nEOF\ngit commit -m \"Fix the parser'\n #12\" && git push origin v1.0.0",
 ]
 
 # Let through for every session.
@@ -160,6 +165,8 @@ ALLOWED = [
     "git push origin slice/fix-issue#12",
     "git commit -q -F - <<'EOF'\nFixes #123, the owner's report\nEOF\ngit push -u origin slice/x",
     "gh api repos/o/r/pulls/12/merge",
+    "git commit -m $'Subject\\n\\nThe owner\\'s body' && git push -u origin slice/x",
+    "git log --oneline -5 # recent",
     "git ls-files | xargs grep -n push",
     "git commit -F - <<'EOF'\nIt's the owner's call\nEOF",
     "gh release list -R o/r",
@@ -182,6 +189,8 @@ MAIN_OR_MERGE = [
     "gh api \\\n -X PUT \\\n repos/o/r/pulls/12/merge",
     "gh pr \\\n merge 12 --squash",
     "gh -R o/r pr merge 12",
+    "git commit -m $'Don\\'t merge #12' && gh pr merge 12",
+    "git commit -m $'Don\\'t refuse #12' && gh api -X PUT repos/o/r/pulls/12/merge",
     "gh api graphql -f query='mutation { enablePullRequestAutoMerge(input:{}) { clientMutationId } }'",
 ]
 
