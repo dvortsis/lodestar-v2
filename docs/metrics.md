@@ -445,6 +445,7 @@ samples of those counters every 10 s. All **main** (B14).
 | `sources[].health.harvested_24h`, `.stored_24h` | integer | no | Keys this source was first to report in the last 24 discovery cohorts, and of those, stored | `formatCount` | Discovery cohort |
 | `sources[].health.last_run` | integer | yes: null = not started this run | When it last started | `formatRelative` | — |
 | `sources[].health.last_error` | string | yes: null = no error | Why it last stopped | Text | — |
+| `sources[].health.unverified` | integer | no | BitTorrent keys this source found with claims and no metadata yet, held now: at most 500,000 per source and 2,000,000 in all, each dropped 30 days after a source last reported it | `formatCount` | Store |
 
 ### 7.7 Insights at daily grain, removals and repair (B11b)
 
@@ -977,6 +978,14 @@ See [the decision](decisions/2026-11-14-X-rejudge-stall.md). The core re-judge (
 | Series | Type | Meaning |
 | --- | --- | --- |
 | `core_rejudge_stalled_ranges` / `core_rejudge_stalled_rows` | gauge | Ranges of stored torrents the core re-judge skipped because most of a batch wouldn't read, still to judge again, and the stored torrents they covered when they stopped (a range judged again in part loses those judged). Nothing in a range is changed until it reads, except that today's core's holds on the torrents in it that did read are written at once. A range is logged when it stops (`pipeline.core_rejudge_stalled`) and when it's judged through (`pipeline.core_rejudge_stall_cleared`). |
+
+## Unverified backlog (X-sec-cr-sources-r3, 2026-12-05)
+
+See [the decision](decisions/2026-12-05-X-sec-cr-sources-r3.md). BitTorrent keys found with claims but no metadata yet are kept to 500,000 per source and 2,000,000 in all, oldest first, and dropped 30 days after a source last reported them.
+
+| Series | Type | Meaning |
+| --- | --- | --- |
+| `unverified_evicted_total{reason}` | counter | BitTorrent unverified items dropped, by `reason`: `cap_source` (past the source's cap), `cap_total` (past the total cap) or `aged` (no source reported it for 30 days). Each drop is journalled, so snapshots lose the key too. A steadily climbing `cap_source` means one source finds far more keys than are ever fetched. |
 
 ## Source egress and kill switch (SRC-5, 2026-11-02)
 
