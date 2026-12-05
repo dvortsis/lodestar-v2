@@ -137,11 +137,12 @@ fuzz_target!(|data: &[u8]| {
         return;
     };
     let lookup = Lookup::new(key, Why::Unverified, false).expect("a public key has a lookup");
-    let Ok(v) = verify_body(body, &lookup, "cache.example") else {
+    let Ok(v) = verify_body(body.clone(), &lookup, "cache.example") else {
         // Only the file parse can still refuse it: say, a bad `announce`.
         return;
     };
-    let t = v.torrent();
+    // The file as `verify_body` read it: a `Verified` keeps no parsed file.
+    let t = &TorrentFile::parse_with(&body, &LIMITS).expect("it verified, so it parses");
     let c = v.claims();
     assert_eq!(c, v.claims(), "claims are deterministic");
 
