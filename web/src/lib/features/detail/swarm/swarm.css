@@ -115,7 +115,6 @@
 	}
 	.ls-detail-table tbody th {
 		grid-column: 1 / -1;
-		padding-inline: 0;
 	}
 	.ls-detail-table td {
 		display: contents;
@@ -123,12 +122,6 @@
 	.ls-detail-table td::before {
 		content: attr(data-label);
 		text-align: start;
-		grid-column: 1;
-		padding-inline: 0;
 		color: var(--color-muted-text);
-	}
-	.ls-detail-table td[data-num],
-	.ls-detail-table td[data-when] {
-		text-align: end;
 	}
 }
