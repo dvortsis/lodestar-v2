@@ -1,4 +1,4 @@
-# X-crfix-dht decisions (PR pending)
+# X-crfix-dht decisions (#1310)
 
 Fixes for code-review findings DHT-06, DHT-07 and DHT-08 in `crates/dht`. The runner approved the design at step 0 (2026-12-05) and set the backoff steps and the cap under `docs/owner-decisions.md` §2.19. Affects `docs/architecture.md` §5 (bootstrap, politeness) and refines the §16 entry "Thin tables keep bootstrapping".
 
