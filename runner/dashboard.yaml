@@ -2264,7 +2264,7 @@ owner_queue:
   when: Now; the runner recommends starting between 15:00Z and 02:00Z
 - n: 64
   type: action
-  action: 'Allow the pull_request_target trigger for two workflow files: .github/workflows/unsafe-policy-guard.yml and .github/workflows/operator-tripwire.yml. Since 2026-12-02 GitHub blocks that trigger in public repositories unless an Actions event policy (a rule in the repository''s Settings, under Actions, saying which workflows may use an event) allows it. A failed run''s page links to GitHub''s guide, "Governing execution of GitHub Actions workflows". If the setting can only allow the trigger for the whole repository, allow it that way: only these two workflows use it, neither runs code from the pull request, and the runner''s merge check flags any pull request that adds another'
+  action: 'Allow the pull_request_target trigger for two workflow files: .github/workflows/unsafe-policy-guard.yml and .github/workflows/operator-tripwire.yml. Since 2026-12-02 GitHub blocks that trigger in public repositories unless an Actions event policy (a rule in the repository''s Settings, under Actions, saying which workflows may use an event) allows it. A failed run''s page links to GitHub''s guide, "Governing execution of GitHub Actions workflows". If the setting can only allow the trigger for the whole repository, allow it that way: only these two workflows use it, neither runs code from the pull request, and the runner''s merge check keeps failing any pull request that adds another, for good'
   unblocks: Main's unsafe-code check on pull requests and the tripwire's pull-request leg (X-guard-startup). Until then the runner runs the same check by hand before each merge
   when: When convenient
 - n: 65
