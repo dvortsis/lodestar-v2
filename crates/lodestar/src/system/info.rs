@@ -15,7 +15,12 @@ pub fn build() -> BuildInfo {
     let known = |v: &str| (!v.is_empty()).then(|| v.to_string());
     BuildInfo {
         commit: known(env!("LODESTAR_BUILD_COMMIT")),
-        date: env!("LODESTAR_BUILD_DATE").parse().ok(),
+        // `black_box` keeps the date's text in the binary: release.yml checks
+        // every artifact for it, and the optimiser would otherwise fold the
+        // parse into a number and drop the string (X-docker-build-date).
+        date: std::hint::black_box(env!("LODESTAR_BUILD_DATE"))
+            .parse()
+            .ok(),
         rustc: known(env!("LODESTAR_BUILD_RUSTC")),
         target: env!("LODESTAR_BUILD_TARGET").to_string(),
         ui_build_id: known(env!("LODESTAR_BUILD_UI")),
@@ -384,5 +389,15 @@ mod tests {
         // Never the build time: unknown or a real date.
         assert!(b.date.is_none_or(|d| d > 1_600_000_000));
         let _ = channel();
+    }
+
+    /// X-docker-build-date: the date is exactly what build.rs recorded
+    /// (`SOURCE_DATE_EPOCH` or the commit's time), parsed whole, and
+    /// unknown only when nothing was recorded.
+    #[test]
+    fn build_date_is_the_recorded_unix_seconds() {
+        let recorded = env!("LODESTAR_BUILD_DATE");
+        assert_eq!(build().date, recorded.parse::<u64>().ok());
+        assert_eq!(build().date.is_none(), recorded.is_empty());
     }
 }
