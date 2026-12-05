@@ -1,6 +1,6 @@
 {
   "runner_session": "session_01EYhgh4JX3AmHzKXPjYCoUg",
-  "updated_at": "2026-12-05T03:38:48Z",
+  "updated_at": "2026-12-05T06:39Z",
   "launches": {
     "date": "2026-10-22",
     "count": 45
@@ -4203,7 +4203,7 @@
   },
   "blocked_on_owner": [],
   "launches_today": 34,
-  "last_heartbeat": "2026-12-05T03:38:48Z",
+  "last_heartbeat": "2026-12-05T06:39Z",
   "owner_questions": [],
   "last_owner_push": "2026-10-22T14:19Z F1b sign-off reminder (blocks W6, X-email)",
   "runner_prs_open": [
@@ -11369,14 +11369,14 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-05T06:32Z",
+    "updated": "2026-12-05T06:39Z",
     "items": [
       {
         "slot": 1,
         "slice": "X-sec-cr-sources-r3",
         "role": "build",
         "agent": "claude",
-        "doing": "step-0 design locally; no push until #1292 merges",
+        "doing": "part 3: step 0 approved, building locally; pushes after #1292 merges",
         "since": "2026-12-05T06:31Z",
         "session": "session_01MMjhnCvVgprJF1scFW2JGT"
       },
@@ -11385,7 +11385,7 @@
         "slice": "X-logscrub-fix-4",
         "role": "build",
         "agent": "claude",
-        "doing": "#1303 (clean rebuild) in re-review and security review",
+        "doing": "#1303 in fresh review and security review",
         "session": "session_01MMjhnAbPveBQR5UQjpr5m5",
         "since": "2026-12-05T03:51Z"
       },
@@ -11403,7 +11403,7 @@
         "slice": "X-crfix-companions-r3",
         "role": "build",
         "agent": "claude",
-        "doing": "#1302 (part 3) in fresh review plus security review",
+        "doing": "#1302 fix round; X-crfix-dht next in this slot after merge",
         "since": "2026-12-05T03:12Z",
         "session": "session_01MMjhnCoxXpUzgMYt83PFGb"
       },
@@ -11412,7 +11412,7 @@
         "slice": "X-flake-purge-queued",
         "role": "build",
         "agent": "claude",
-        "doing": "building, after #1301 merged",
+        "doing": "#1305 open; waiting for green CI and ready",
         "since": "2026-12-05T06:15Z",
         "session": "session_01MMjhnB4pgtQfq5LQe99uYg"
       },
@@ -11421,7 +11421,7 @@
         "slice": "X-filter03-leftovers-3",
         "role": "build",
         "agent": "claude",
-        "doing": "#1292 in a second small FIX round after the focused re-review",
+        "doing": "#1292 delta check passed; one more fix round, then merge",
         "since": "2026-12-04T21:00Z",
         "session": "session_01MMjhnA2w4ZrSCeCropX8fJ"
       }
@@ -11593,7 +11593,7 @@
       "effect": "AWS stop = 90% of the lower of $130.56 and $133.72 = $117.50 of new AWS spend from 2026-11-23T00:31Z (r15 rule; conservative: spend since 00:31Z already counts against it). Replaces the interim $100 stop."
     }
   ],
-  "heartbeat": "2026-12-05T03:38:48Z",
+  "heartbeat": "2026-12-05T06:39Z",
   "updated": "2026-12-04T02:47Z",
   "pause": {
     "active": false,
