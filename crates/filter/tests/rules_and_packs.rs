@@ -200,6 +200,24 @@ fn a_rule_stronger_than_the_packs_decides() {
     }
 }
 
+/// A stand-in rule before your matching rule holds the stronger action
+/// and yields a tie to the pack layer, as it never pre-empts it: a pack
+/// rule as strong as the stand-in's action is judged and shown.
+#[test]
+fn a_stand_in_yields_a_tie_to_the_packs() {
+    let item = ("Some Movie 2019 1080p", "Some.Movie.2019.mp4.exe");
+    let packs = judge(&engine(&Pack::ALL), item, [1; 20]).expect("a pack decides");
+    assert!(matches!(packs.0, RuleRef::Pack(_)));
+    let mut e = engine(&Pack::ALL);
+    e.rules.push(UserRule {
+        id: 5,
+        ..rule("movie", packs.1)
+    });
+    e.rules.push(rule("movie", Action::Flag));
+    e.stand_ins = vec![5];
+    assert_eq!(judge(&e, item, [1; 20]), Some(packs));
+}
+
 /// The first of your rules that matches is the one combined with the
 /// packs: a later, heavier rule that also matches doesn't apply.
 #[test]

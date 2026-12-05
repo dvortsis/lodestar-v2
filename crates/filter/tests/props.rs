@@ -2504,6 +2504,25 @@ mod reuse {
         e
     }
 
+    /// `m` with MW-2's earlier version dropping what its current one
+    /// hides.
+    fn heavier_before(m: &Manifest) -> std::sync::Arc<Manifest> {
+        use lodestar_filter::packs::manifest::RuleEntry;
+        let entries = PackRule::ALL
+            .into_iter()
+            .map(|r| {
+                let mut entry = m.entry(r).clone();
+                if r == PackRule::Mw2 {
+                    let mut versions = entry.versions().to_vec();
+                    versions[0].action = Action::Drop;
+                    entry = RuleEntry::new(r, entry.baseline, versions);
+                }
+                entry
+            })
+            .collect();
+        std::sync::Arc::new(Manifest::new(entries).unwrap())
+    }
+
     /// Words the torrents are made of: the core's stand-ins and an age,
     /// pack triggers (a stuffed name, a site advert, an executable), the
     /// words the rules below read, and plain release words.
@@ -2600,6 +2619,9 @@ mod reuse {
         class: Vec<(usize, bool)>,
         pack_overrides: Vec<(usize, usize, bool)>,
         listed: Option<usize>,
+        /// MW-2's earlier version holds a heavier action than its current
+        /// one (applied where the install is upgraded, `pending`).
+        heavier_before: bool,
     }
 
     fn setup() -> impl Strategy<Value = Setup> {
@@ -2627,6 +2649,7 @@ mod reuse {
             prop::collection::vec((0usize..64, any::<bool>()), 0..3),
             prop::collection::vec((0usize..6, 0usize..5, any::<bool>()), 0..3),
             prop::option::of(0usize..5),
+            any::<bool>(),
         )
             .prop_map(
                 |(
@@ -2640,6 +2663,7 @@ mod reuse {
                     class,
                     pack_overrides,
                     listed,
+                    heavier_before,
                 )| {
                     Setup {
                         pending,
@@ -2652,6 +2676,7 @@ mod reuse {
                         class,
                         pack_overrides,
                         listed,
+                        heavier_before,
                     }
                 },
             )
@@ -2671,6 +2696,9 @@ mod reuse {
 
     fn build(s: &Setup) -> Engine {
         let mut e = installed(s.pending);
+        if s.heavier_before {
+            e.manifest = heavier_before(&e.manifest);
+        }
         for &i in &s.packs_off {
             let r = PackRule::ALL[i % PackRule::ALL.len()];
             if i % 5 == 0 {
@@ -2854,6 +2882,8 @@ mod reuse {
         /// period or an expiry, a date read, and a rule change between
         /// prepare and commit, which judges in full. So is each first
         /// judgment, whose Adult reading shares the reading as found's work.
+        /// Each judgment, and its shadow, is also the one an engine that
+        /// judges every pack rule makes (`Engine::judge_every_pack`).
         #[test]
         fn the_second_judgment_is_the_full_one(
             s in setup(),
@@ -2867,6 +2897,11 @@ mod reuse {
             // Prepare and commit share the engine, as the worker and the
             // writer share the handle's.
             let h = Handle::new(build(&s));
+            let every = Handle::new({
+                let mut e = build(&s);
+                e.judge_every_pack = true;
+                e
+            });
             let e = h.current();
             let found = lodestar_classify::classify(&name, &files);
             let class = if pre_adult { found.as_adult() } else { found };
@@ -2893,10 +2928,13 @@ mod reuse {
                 );
                 prop_assert_eq!(&first, &e.judge_classified_unshared(&item, Some(&pf), p).0);
             }
+            let (first_every, trail_every) = prepare(&every.current(), &item, &pf, p, adult_then);
+            prop_assert_eq!(&first_every, &first, "judging every pack rule");
             // Commit, with the engine as it is then.
             drop(e);
             if let Some(how) = changed {
                 h.update_engine(|e| change(e, how));
+                every.update_engine(|e| change(e, how));
             }
             let e = h.current();
             let cf = facts_at(c, d);
@@ -2908,6 +2946,13 @@ mod reuse {
                 &full,
                 "from the trail: {:?}", s
             );
+            let all = every.current();
+            prop_assert_eq!(&all.judge_at_commit_unshared(&item, &cf, c, at, adult_now), &full, "judging every pack rule, at commit");
+            prop_assert_eq!(
+                &all.judge_at_commit_reusing(&trail_every, &item, &cf, c, at, adult_now),
+                &full,
+                "judging every pack rule, from the trail"
+            );
             // A trail is read only for the engine that made it.
             let holds = trail.holds_for(&e, &item, &cf, c);
             prop_assert!(!(holds && changed.is_some()), "read across a change of rules");
@@ -2916,6 +2961,59 @@ mod reuse {
                 "a trail that should hold doesn't: {:?}", s
             );
         }
+    }
+
+    /// Where a pack rule decides over a rule of yours, its pending
+    /// version runs in shadow as it does without your rule: every shadow
+    /// decision heavier than your rule's action is logged.
+    #[test]
+    fn a_pack_rule_deciding_over_your_rule_logs_its_pending_version() {
+        let name = "S01E02 1080p amber documentary studiox www.site.com holiday";
+        let files: Vec<FileInfo> = ["setup.exe", "pic.jpg", "song.mp3", "a.mkv"]
+            .iter()
+            .enumerate()
+            .map(|(i, f)| FileInfo::new(vec![(*f).to_owned()], 1_234_567_891 + i as u64))
+            .collect();
+        let class = lodestar_classify::classify(name, &files);
+        let hashes = [[1u8; 20]];
+        let item = Item {
+            hashes: &hashes,
+            name,
+            files: &files,
+            content_type: class.content_type,
+        };
+        let facts = Facts {
+            class: &class,
+            size: files.iter().map(|f| f.size).sum(),
+            piece_len: 1 << 20,
+            flags: 0,
+            discovered_at: 100,
+            now: 100,
+        };
+        let bare = installed(true).judge_classified(&item, Some(&facts), 100).0;
+        let mut checked = 0;
+        for action in [Action::Flag, Action::Demote, Action::Hide] {
+            let mut e = installed(true);
+            e.rules = vec![UserRule {
+                id: 1,
+                query: lodestar_search::parse("holiday").unwrap(),
+                action,
+                enabled: true,
+                shadow_until: None,
+                unless: None,
+            }]
+            .into();
+            let v = e.judge_classified(&item, Some(&facts), 100).0;
+            for d in bare.shadow.iter().filter(|d| d.action > action) {
+                assert!(
+                    v.shadow.contains(d),
+                    "{action:?}: {d:?} not in {:?}",
+                    v.shadow
+                );
+                checked += 1;
+            }
+        }
+        assert!(checked > 0, "no pending version ran: {bare:?}");
     }
 
     /// The floor is judged again on every reading, never taken from a
@@ -2936,6 +3034,7 @@ mod reuse {
             class: vec![],
             pack_overrides: vec![],
             listed: None,
+            heavier_before: false,
         }))
         .current();
         let name = "holiday 2024 1080p".to_owned();
@@ -2999,6 +3098,7 @@ mod reuse {
             class: vec![],
             pack_overrides: vec![],
             listed: None,
+            heavier_before: false,
         }))
         .current();
         let files = vec![FileInfo::new(vec!["a.mkv".into()], 1_234_567_891)];
@@ -3088,6 +3188,7 @@ mod reuse {
             class: vec![],
             pack_overrides: vec![],
             listed: None,
+            heavier_before: false,
         });
         e.overrides = vec![Override {
             id: 1,

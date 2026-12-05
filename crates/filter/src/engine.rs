@@ -520,6 +520,12 @@ pub struct Engine {
     /// Your rules that are stand-ins for unreadable rows, or lost their
     /// `unless`, by id: usually none.
     pub stand_ins: Vec<u32>,
+    /// Judge every pack rule that's on, even where one of your rules
+    /// matched and the rule couldn't change the verdict
+    /// ([`Engine::pack_needed`]). For tests that compare the two; the
+    /// verdict is the same either way.
+    #[doc(hidden)]
+    pub judge_every_pack: bool,
     /// SP-4's signature set (RP-5): shared by every version of the engine,
     /// the writer that adds to it and the API that releases from it, so a
     /// reload never copies it. [`crate::load`] fills it at start.
@@ -558,6 +564,7 @@ impl Clone for Engine {
             class_rules: self.class_rules.clone(),
             unreadable: self.unreadable.clone(),
             stand_ins: self.stand_ins.clone(),
+            judge_every_pack: self.judge_every_pack,
             spam_sigs: self.spam_sigs.clone(),
             version: self.version,
             core_epoch: self.core_epoch,
@@ -584,6 +591,7 @@ impl Engine {
             class_rules: ClassRules::default(),
             unreadable: Vec::new(),
             stand_ins: Vec::new(),
+            judge_every_pack: false,
             spam_sigs: Arc::default(),
             version: 1,
             core_epoch: 0,
@@ -1387,9 +1395,9 @@ impl Engine {
                     continue;
                 }
                 let logged = shadow.len();
-                let logs = !mine;
+                let over = held.as_ref().filter(|_| mine);
                 if let Some(d) =
-                    self.pack_rule(r, ctx, at, item, doc, reading, logs, shadow, pack_shadow)
+                    self.pack_rule(r, ctx, at, item, doc, reading, over, shadow, pack_shadow)
                 {
                     packs.push((o, d));
                 }
@@ -1438,13 +1446,17 @@ impl Engine {
         if !self.packs.is_on(r) {
             return false;
         }
-        match held.filter(|_| mine) {
+        match held.filter(|_| mine && !self.judge_every_pack) {
             None => true,
-            Some(h) => {
-                let top = self.pack_top(r);
-                top > h.action || (top == h.action && !self.yours(h))
-            }
+            Some(h) => self.beats(Some(self.pack_top(r)), h),
         }
+    }
+
+    /// Whether a pack action could change the verdict over what your
+    /// rules hold: it's stronger, or as strong as a stand-in's, which
+    /// yields ties.
+    fn beats(&self, a: Option<Action>, held: &Decision) -> bool {
+        a.is_some_and(|a| a > held.action || (a == held.action && !self.yours(held)))
     }
 
     /// The strongest action a pack rule can give: the strongest of its
@@ -1488,7 +1500,10 @@ impl Engine {
     /// action with your override over it. With `logs`, a pending
     /// version's result is logged in `shadow` and `pack_shadow` where the
     /// rule isn't excepted. Where one of your readable rules matched,
-    /// pending versions don't run in shadow.
+    /// `held` is what your rules hold, and a pending version is logged
+    /// only where one of its sides could change the verdict over it
+    /// ([`Engine::beats`]), so judging only the pack rules that could
+    /// ([`Engine::pack_needed`]) logs the same.
     #[allow(clippy::too_many_arguments)]
     fn pack_rule(
         &self,
@@ -1498,7 +1513,7 @@ impl Engine {
         item: &Item,
         doc: &Doc,
         reading: Reading,
-        logs: bool,
+        held: Option<&Decision>,
         shadow: &mut Vec<Decision>,
         pack_shadow: &mut Vec<PackShadow>,
     ) -> Option<Decision> {
@@ -1509,12 +1524,14 @@ impl Engine {
         let applied = cap(pv.applied_action(&self.manifest, r, ctx));
         // A pending version runs in shadow where the rule isn't excepted:
         // nothing it holds is applied.
-        if logs
-            && pv.state(r).pending()
+        if pv.state(r).pending()
             && let Some(mut s) = pv.shadow(&self.manifest, r, ctx, applied)
             && !self.excepted(RuleRef::Pack(r), item, doc, reading)
+            && {
+                s.shadow = cap(s.shadow);
+                held.is_none_or(|h| self.beats(s.applied, h) || self.beats(s.shadow, h))
+            }
         {
-            s.shadow = cap(s.shadow);
             if let Some(action) = s.shadow {
                 shadow.push(Decision {
                     rule: RuleRef::Pack(r),
@@ -1594,7 +1611,7 @@ impl Engine {
                     item,
                     doc,
                     r.reading,
-                    !mine,
+                    held.as_ref().filter(|_| mine),
                     &mut shadow,
                     &mut pack_shadow,
                 );
@@ -1606,7 +1623,15 @@ impl Engine {
                         .with_clone(at.clone_of);
                     let (mut s2, mut p2) = (Vec::new(), Vec::new());
                     let d2 = self.pack_rule(
-                        rule, &full, at, item, doc, r.reading, !mine, &mut s2, &mut p2,
+                        rule,
+                        &full,
+                        at,
+                        item,
+                        doc,
+                        r.reading,
+                        held.as_ref().filter(|_| mine),
+                        &mut s2,
+                        &mut p2,
                     );
                     assert_eq!(
                         (&d, &shadow, &pack_shadow),
