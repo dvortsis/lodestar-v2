@@ -348,8 +348,9 @@ fn endpoints_are_the_configured_host_only() {
     let e = p.endpoints().unwrap();
     assert_eq!(
         e,
+        // Over http the key goes only to the user's own network.
         lodestar_sources::Endpoints::user_entered(
-            lodestar_integrations::net::NetPolicy::download_client()
+            lodestar_integrations::net::NetPolicy::download_client().local_only()
         )
         .only_origins(&["http://prowlarr.example:9696"])
     );
