@@ -321,14 +321,14 @@ async fn run(
                 if excluded(&row, e.as_ref(), adult) {
                     continue;
                 }
-                let summary =
-                    swarm::summary(&store, hot.as_deref(), &row).map_err(crate::error::internal)?;
-                let record = e.as_ref().and_then(|e| Record::decode(&e.data).ok());
                 // A v2-only torrent with no v2 hash stored has no link
                 // that would resolve: it drops out of the page.
                 let Some(magnet) = crate::torrents::magnet(&row, MAX_DN_BYTES) else {
                     continue;
                 };
+                let summary =
+                    swarm::summary(&store, hot.as_deref(), &row).map_err(crate::error::internal)?;
+                let record = e.as_ref().and_then(|e| Record::decode(&e.data).ok());
                 items.push(Item {
                     hash: hex(&row.info_hash.0),
                     magnet,

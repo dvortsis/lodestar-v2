@@ -358,7 +358,7 @@ fn feed_xml(store: &Store, id: i64, adult: bool, origin: &str) -> ApiResult<Opti
         items.push(RssItem {
             title: row.name.clone(),
             link: Some(format!("{origin}/t/{hash}")),
-            guid: hash.clone(),
+            guid: hash,
             published: u64::try_from(a.created_at).unwrap_or(0),
             description: format!("New for the saved search \u{201c}{}\u{201d}.", search.name),
             private_source: private,

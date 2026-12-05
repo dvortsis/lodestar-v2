@@ -898,7 +898,11 @@ fn read_chunk(
                 continue;
             };
             let e = store.enrichment(row.id).map_err(internal)?;
-            if excluded(&row, e.as_ref(), rule) {
+            // A magnets export has no line for a v2-only torrent with no v2
+            // hash stored (no link would resolve): skipped, not a row.
+            let unlinkable = shape.format == ExportFormat::Magnets
+                && torrents::magnet(&row, usize::MAX).is_none();
+            if unlinkable || excluded(&row, e.as_ref(), rule) {
                 skipped += 1;
             } else {
                 let swarm = swarm::summary(&store, hot, &row).map_err(internal)?;
@@ -948,8 +952,7 @@ fn write_row(
     match shape.format {
         ExportFormat::Bitmagnet => bitmagnet_line(out, row, e.as_ref())?,
         ExportFormat::Magnets => {
-            // No line for a v2-only torrent with no v2 hash stored: no link
-            // would resolve.
+            // A row with no link was skipped when read (`read_chunk`).
             if let Some(link) = torrents::magnet(row, usize::MAX) {
                 out.extend_from_slice(link.as_bytes());
                 out.push(b'\n');

@@ -601,10 +601,14 @@ async fn v2_only_magnets_name_the_v2_hash() {
 
     set("NULL");
     assert_eq!(detail(f.hashes[0].clone()).await, "");
-    let (_, magnets) = export(&f, &c, uri, None).await;
+    let (id, magnets) = export(&f, &c, uri, None).await;
     let left = lines(&magnets);
     assert_eq!(left.len(), f.hashes.len() - 1, "no empty line: {left:?}");
     assert!(left.iter().all(|l| l.starts_with("magnet:?xt=urn:btih:")));
+    // The row with no link counts as skipped, not as a row written.
+    let j = finished(&f, &c, id).await;
+    assert_eq!(j["skipped"], 1, "{j}");
+    assert_eq!(j["done"], f.hashes.len() as u64 - 1, "{j}");
 }
 
 #[tokio::test]

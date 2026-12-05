@@ -10,12 +10,11 @@
 //!   source, §18.7): `private`. A magnet with no trackers would make the
 //!   client look the hash up on the public DHT, leaking it.
 //! - **The magnet is built from the stored torrent,** never from the
-//!   request, by the shared builder ([`crate::torrents::magnet`]): `btih`
-//!   with its v1 hash (and a hybrid's `btmh` too), or `btmh` alone for a
-//!   v2-only torrent, and its name cut to [`MAX_NAME`] bytes so the link
-//!   always fits. A
-//!   hash naming a torrent already in the send (a repeat, or a v1 hash and
-//!   the same torrent's truncated v2 hash) is `same_torrent`.
+//!   request, by the shared builder (`clients::magnet::link`): `btih` with
+//!   its v1 hash (a hybrid's too), or `btmh` for a v2-only torrent, and its
+//!   name cut to [`MAX_NAME`] bytes so the link always fits. A hash naming
+//!   a torrent already in the send (a repeat, or a v1 hash and the same
+//!   torrent's truncated v2 hash) is `same_torrent`.
 //! - **Duplicates and partial sends** follow the adapters (§9): when the
 //!   client already has every torrent of the send, each is `duplicate`
 //!   (counted in `sent`: they're where you want them); when it has only
@@ -248,10 +247,21 @@ fn visible(
     Ok(Ok(Sendable { id, magnet }))
 }
 
-/// A stored torrent's magnet, its name cut to [`MAX_NAME`] bytes, checked
-/// as a client will take it.
+/// A stored torrent's magnet from the shared builder, its name cut to
+/// [`MAX_NAME`] bytes, checked as a client will take it. A hybrid goes by
+/// its v1 topic alone, as it always has here: a client that refuses an
+/// unknown `xt` must not start failing sends (X-crfix-integrations).
 fn sendable_magnet(row: &lodestar_store::TorrentRow) -> Option<Magnet> {
-    Magnet::parse(&crate::torrents::magnet(row, MAX_NAME)?).ok()
+    let v2_only = crate::torrents::v2_only(row);
+    let v2 = row.info_hash_v2.as_ref().map(|h| &h.0).filter(|_| v2_only);
+    let link = lodestar_integrations::clients::magnet::link(
+        &row.info_hash.0,
+        v2,
+        v2_only,
+        &row.name,
+        MAX_NAME,
+    )?;
+    Magnet::parse(&link).ok()
 }
 
 /// A torrent that may be sent, as stored.
@@ -514,9 +524,11 @@ mod tests {
             link(0, None),
             Some(format!("magnet:?xt=urn:btih:{}&dn=n", "aa".repeat(20)))
         );
-        let hybrid = link(flags::V2 | flags::HYBRID, Some(v2)).unwrap();
-        assert!(hybrid.starts_with(&format!("magnet:?xt=urn:btih:{}&", "aa".repeat(20))));
-        assert!(hybrid.contains(&format!("xt=urn:btmh:1220{}", "bb".repeat(32))));
+        // A hybrid by its v1 topic alone, as before.
+        assert_eq!(
+            link(flags::V2 | flags::HYBRID, Some(v2)),
+            Some(format!("magnet:?xt=urn:btih:{}&dn=n", "aa".repeat(20)))
+        );
         assert_eq!(
             link(flags::V2, Some(v2)),
             Some(format!("magnet:?xt=urn:btmh:1220{}&dn=n", "bb".repeat(32)))
