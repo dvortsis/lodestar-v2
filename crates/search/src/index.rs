@@ -1924,6 +1924,9 @@ impl SearchIndex {
     ) -> Result<std::collections::HashMap<u64, (Vec<u64>, u64)>> {
         let mut found: std::collections::HashMap<u64, Vec<u64>> =
             ids.iter().map(|&id| (id, Vec::new())).collect();
+        if ids.is_empty() {
+            return Ok(Default::default());
+        }
         let mut clauses = Vec::new();
         compile::file_clauses(node, &mut clauses);
         let searcher = self.files.reader.searcher();

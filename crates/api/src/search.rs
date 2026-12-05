@@ -876,13 +876,9 @@ async fn run_search(
                 collapse: collapsed,
             })
         });
-        let store = reader.lock().expect("reader lock");
-        let provenance = viewer
-            .map(|(v, names)| Catalogue::read(&store, &names).map(|c| (v, c)))
-            .transpose()
-            .map_err(internal)?;
         // Each hit's matched files (§8), for the whole page at once from
-        // the lease's index, within the search's budget (SEARCH-05).
+        // the lease's index, within the search's budget (SEARCH-05), before
+        // the store is locked.
         let mut matched = if ast.has_file_clause() {
             let ids: Vec<u64> = page.hits.iter().map(|h| h.id).collect();
             lease
@@ -892,6 +888,11 @@ async fn run_search(
         } else {
             Default::default()
         };
+        let store = reader.lock().expect("reader lock");
+        let provenance = viewer
+            .map(|(v, names)| Catalogue::read(&store, &names).map(|c| (v, c)))
+            .transpose()
+            .map_err(internal)?;
         let mut hits: Vec<SearchHit> = Vec::with_capacity(page.hits.len());
         for (i, h) in page.hits.iter().enumerate() {
             // A torrent deleted since indexing just drops out of the page.
