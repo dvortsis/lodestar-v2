@@ -357,6 +357,7 @@ test.describe('workers', () => {
 				})
 			])
 		}));
+		// The commands copy the strings in crates/api/src/workers.rs (`join_commands`); keep them in step.
 		on('createWorkerToken', () => ({
 			status: 201,
 			body: {
