@@ -3837,6 +3837,10 @@
     "X-sec-cr-windows": {
       "status": "running",
       "session": "session_01MMjhnA2w4ZrSCeCropX8fJ"
+    },
+    "X-flake-purge-queued": {
+      "status": "merged",
+      "pr": 1305
     }
   },
   "heartbeat_trigger": "trig_01U8KNWyDovQ9omwvZi8cuLW",
@@ -11389,7 +11393,7 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-05T07:53Z",
+    "updated": "2026-12-05T08:01Z",
     "items": [
       {
         "slot": 1,
@@ -11423,17 +11427,17 @@
         "slice": "X-crfix-dht",
         "role": "build",
         "agent": "claude",
-        "doing": "step 0",
+        "doing": "building (design approved)",
         "since": "2026-12-05T07:29Z",
         "session": "session_01MMjhnCoxXpUzgMYt83PFGb"
       },
       {
         "slot": 5,
-        "slice": "X-flake-purge-queued",
+        "slice": "X-flake-spool-replay",
         "role": "build",
         "agent": "claude",
-        "doing": "#1305 open; waiting for green CI and ready",
-        "since": "2026-12-05T06:15Z",
+        "doing": "opening its PR",
+        "since": "2026-12-05T08:01Z",
         "session": "session_01MMjhnB4pgtQfq5LQe99uYg"
       },
       {
@@ -11441,7 +11445,7 @@
         "slice": "X-sec-cr-windows",
         "role": "build",
         "agent": "claude",
-        "doing": "step 0",
+        "doing": "building (design approved)",
         "since": "2026-12-05T07:53Z",
         "session": "session_01MMjhnA2w4ZrSCeCropX8fJ"
       }
