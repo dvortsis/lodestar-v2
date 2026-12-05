@@ -301,6 +301,7 @@ placement:
   - X-vpn-companions
   - X-vpn-bind-win-proof
   - D-vpn-guide
+  - D-vpn-guide-followups
 - ws: ws-filters
   match:
   - M-filters-dialogs
@@ -343,6 +344,7 @@ placement:
   - X-insights-story
   - X-insights-story-stages
   - X-insights-reconcile-test
+  - X-insights-1m-perf
   - X-charts
   - X-alert-noun
   - X-alert-noun-text
@@ -361,6 +363,8 @@ placement:
   - X-wk10d-unknown
   - X-wk-busy-retry
   - X-wk-busy-metrics
+  - X-workers-enable-wording
+  - X-worker-systemd-unit
   - X-wk12-rail-full
   - X-wk-pause-text
   - X-lease-report-atomic
@@ -515,6 +519,7 @@ placement:
   - X-win-upd-manual-rollback
   - X-win-upd-first-rollback
   - X-win-auto-install
+  - X-win-upd-post-install-notice
   - X-win-upd-manual-rollback-2
   - X-smoke-polish
   - X-unraid-validate-all
@@ -631,6 +636,7 @@ placement:
   - X-flake-pool-pause
   - X-ci-fuzz-pack
   - X-docker-build-date
+  - X-guard-startup
   - X-win-service-smoke
   - X-ci-shard-followups
   - X-torrent-fixture-baseline
@@ -1070,6 +1076,7 @@ placement:
   - X-logscrub-fix-3
   - X-logscrub-fix-4
   - X-logscrub-fix-5
+  - X-logscrub-fix-6
   - X-sec-S7-01-04
   - X-sec-S7-05
   - X-sec-S7-06
@@ -1104,6 +1111,8 @@ placement:
   - X-crfix-api-keys
   - X-crfix-api-insights
   - X-crfix-integrations
+  - X-notify-dispatch
+  - X-send-files
   - X-crfix-companions
   - X-crfix-companions-r2
   - X-crfix-companions-r3
@@ -1217,6 +1226,7 @@ state_override:
   ENR-debrid: closed  # dropped, no provider qualifies (decisions/2026-11-23-ENR-debrid.md, #1103; runner records r17)
   G-v07: closed  # no separate v0.7 gate: its safety checks fold into G-v1-audits on the 1.0 RC (D1, owner-decisions §2.93; runner records r24)
   X-tokio-1541-v052: closed  # no public v0.5.2 (owner-decisions §2.93), so release/v0.5.2 is never tagged (runner records r24)
+  X-filter-budget-flood-commit: closed  # stopped at step 0 with no PR: the engine pass measured only 2 to 3 % back, below the 5 % floor; 51.4 and 50.9 µs read as runner noise (runner records r43)
   CR-AB-COMP: done  # cr-ab-comp-2, owner-run on lodestar-host, 2026-11-27T17:00:06Z to 2026-11-28T18:00:52Z; the analyzer marked its report valid (runner records r24)
 conditions:
   owner-cr-spec:
@@ -2249,9 +2259,19 @@ owner_queue:
   when: Before the 1.0 cut
 - n: 63
   type: action
-  action: Take round 1's run-sheet steps on lodestar-host when the runner gives them to you, including the two you said yes to on 2026-12-04 (Q3 and Q4, §2.103)
+  action: 'Take round 1''s run-sheet steps on lodestar-host, including the two you said yes to on 2026-12-04 (Q3 and Q4, §2.103). The runner posted them on 2026-12-05T18:14Z in the test VM''s inbox: a repeat of day 1 on the same image. Tell it a start time; you are at the box about 2 h to start and again about 25 h later'
   unblocks: Round 1 (two days), then the new defaults and the crawler gate
-  when: When the runner books round 1
+  when: Now; the runner recommends starting between 15:00Z and 02:00Z
+- n: 64
+  type: action
+  action: 'Tell the runner the error a failed unsafe-policy-guard or operator-tripwire run shows (Actions tab, a run marked Startup failure, its summary page), or check Settings → Actions → General for a change made on or after 2026-12-04'
+  unblocks: Main's unsafe-code check on pull requests and the tripwire's pull-request leg (X-guard-startup)
+  when: Now
+- n: 65
+  type: decision
+  action: 'Allow AF_NETLINK in the Linux service unit''s RestrictAddressFamilies? The runner recommends yes, AF_NETLINK only: it reads routing information for the VPN interface setting and qBittorrent''s interface list, and the unit still refuses raw packet sockets'
+  unblocks: The VPN interface setting and qBittorrent's interface list under the systemd unit (X-systemd-netlink if yes)
+  when: Before 1.0
 gates:
 - id: G-v05
   name: v0.5 MVP exit
@@ -2492,7 +2512,7 @@ notes:
       controls and the Internet Archive reader are next. Your answers on terms of service, private sources, caches and
       the Sukebei feed are recorded, so the main plug-in can start once its foundations land.
   - label: Estimates
-    text: 'As of 2026-12-05T12:03Z, from the runner''s 6-hourly review (runner-state tools/estimate.py). They use how long slices actually took from launch to merge over the last 14 days (median 5.1 h, 7.6 h when slow), six build slots, and the live crawls and soaks at their fixed lengths. The crawler at 100 a minute (the v0.6 gate): likely 2026-12-11. 1.0 feature-complete (release/v1.0 cut): likely 2026-12-12, in both cases. 1.0 ready to tag: likely 2026-12-14, or 2026-12-15 when slices run slow. The cut date moved by a day since the 06:03Z review, because new fix slices joined it (three from the integrations and privacy security review, and a second search index part); the likely tag date is unchanged, as the crawler chain still sets it: round 1 (the rehearsal, then two days), the change of defaults and its two-day acceptance, the v0.6 gate, the documentation steps, then the 1.0 cut and the side-by-side bitmagnet run on the release candidate. The longest chain is the crawler''s, eight steps to the tag. Round 1 waits on its run-sheet steps, which you take (queue item 63). The dates assume each of your steps is on time. The biggest risk: if no round-1 candidate qualifies, round 2 needs your yes and adds about 4 days or more.'
+    text: 'As of 2026-12-05T18:03Z, from the runner''s 6-hourly review (runner-state tools/estimate.py). They use how long slices actually took from launch to merge over the last 14 days (median 5.4 h, 8.7 h when slow), six build slots, and the live crawls and soaks at their fixed lengths. The crawler at 100 a minute (the v0.6 gate): likely 2026-12-12. 1.0 feature-complete (release/v1.0 cut): likely 2026-12-12. 1.0 ready to tag: likely 2026-12-15. Each is a day later than the 2026-12-04 review''s. Why: after your answers of 2026-12-04 (§2.103) the runner owed you round 1''s next run-sheet steps and sent them only on 2026-12-05T18:14Z. Round 1 now restarts with a repeat of day 1 inside its first attempt, on the same image, which uses 1 of the round''s 2 repeats (day 1 was lost to VPN key drops, an infrastructure cause). The crawler chain still sets the tag date: round 1 (day 1 repeated, then day 2), the change of defaults and its two-day acceptance, the v0.6 gate, the documentation steps, then the 1.0 cut and the side-by-side bitmagnet run on the release candidate. The longest chain is the crawler''s, eight steps to the tag. Round 1 waits on your start time (queue item 63). The dates assume each of your steps is on time. The biggest risk: if no round-1 candidate qualifies, round 2 needs your yes and adds about 4 days or more.'
   - label: Six build sessions and two test sessions
     text: 'By your yes of 2026-11-28 (§2.91), six build sessions run at once, up from D6''s four (§2.85), with the two test sessions beside them, filled only when ready work fits the plan. The two extra slots take low-risk work first, and the runner steps back if CI queues grow. A review runs every 6 h to keep throughput up without lowering the bar, and updates this page''s plan and estimates (§2.92). The runner approves best-practice UX and performance decisions itself, flagged to you (§2.19, §2.26). Since 2026-12-04 (§2.102) the runner session runs all six again, and reviews and merges every PR. The runner keeps the current list in its state file, shown on the slots view.'
   you:
@@ -2506,5 +2526,7 @@ notes:
     text: 'The runner decided these under §2.19 and §2.26 (docs/decisions/2026-12-05-runner-records-r41.md); tell it if you want any changed. (1) Search answers search_timeout or search_busy (503) when its 10 s budget or its 8 slots run out, and a search waits at most 2 s for a slot; the lazily loaded search results limit rises by 100 B for the message. (2) Three lazily loaded companions limits rise: Settings companions parts to 31.75 KB, the Sources companion chip and setup to 29.25 KB, the wizard steps to 57.25 KB. The first view is unchanged. (3) Calls within X-sec-cr-sources'' held detail, named by id only; the runner gives you the specifics directly.'
   - label: Runner calls flagged to you (2026-12-05, records r42)
     text: 'The runner decided these under §2.19 and §2.26 (docs/decisions/2026-12-05-runner-records-r42.md); tell it if you want any changed. (1) A worker ends its session after three silent heartbeats, 15 s by default; two timing details stay without a test. (2) A thin DHT table re-bootstraps per address family, with rounds 30 s, 1, 2, 4 and 8 min apart, then every 15 min. (3) A rejected live-events stream retries after 30 to 60 s, doubling to a 10-minute cap; the live log handles each resync reason on its own, partly reversing S-logs-1; eleven lazily loaded size limits rise by 86 to 135 B each, and the app''s first view (the Search route''s initial JS) is unchanged. (4) Calls within X-sec-cr-windows'' and X-sec-cr-sources-r3''s held detail, named by id only; the runner gives you the specifics directly.'
+  - label: Runner calls flagged to you (2026-12-05, records r43)
+    text: 'The runner decided these under §2.19 and §2.26 (docs/decisions/2026-12-05-runner-records-r43.md); tell it if you want any changed. (1) The search tokenizer changes version, so after that update Lodestar rebuilds its search index once in the background: about 1.5 h at 10 million torrents, and it needs about 18 GB free while it runs. The old index answers searches until the new one is ready; the release notes will say so. (2) The FlareSolverr that Lodestar sets up for you logs at warning level, not info. (3) Until notification delivery lands, Settings marks the notification channels (not active yet) and says plainly what each would send. Delivery is new 1.0 fill work (X-notify-dispatch); Send selected files moves to its own slice (X-send-files). (4) On Windows, settings get reads the local-only address while the service listens on all addresses, as a hand-run serve does. (5) For APIFEAT-01 the runner chose between the two held options (§2.69). (6) X-sec-S7-05 also fixes S7-13 and S7-14 (important, companions), named by id only. (7) The workers guide documents turning workers on in config.toml, as the Workers screen says; follow-ups align the other wording and add a Linux worker service. Separately, the pull-request runs of two safety checks have failed to start since 2026-12-04 (queue item 64).'
   - label: Also for you
     text: 'Add web-ok and e2e-ok to the main ruleset''s required checks (you said yes). Paste the new v0.5.1 release text. The nightly signing key is deferred (§2.52); the Unraid Backups share minimum free space is optional. /metrics is open on the LAN by design and shows which sources are on (M8-SEC-7, S7-07): the runner recommends a note on the user guide''s security page now and a setting that puts /metrics behind a login after 1.0; tell it if you want the setting in 1.0.'
