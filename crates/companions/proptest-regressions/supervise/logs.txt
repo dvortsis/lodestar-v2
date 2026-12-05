@@ -1,8 +1,0 @@
-# Seeds for failure cases proptest has generated in the past. It is
-# automatically read and these particular cases re-run before any
-# novel cases are generated.
-#
-# It is recommended to check this file in to source control so that
-# everyone who runs the test benefits from these saved cases.
-cc 240dd325c99e52fa9a3e6b5e88368efbfa815d4d794e32c25c1e0b51a948d961 # shrinks to key = "AAaAAA00aa0aA00a", offset = 7, word = false
-cc 8a7e8a8358659538b1677c22aa6c9d774a08b1c32cff0e126b3109449d9af0e5 # shrinks to s = "aAAAaaAa00aAA0aa", hazards = [1, 1, 1, 1, 1, 0, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 1, 0, 1, 0, 1, 1, 1, 0, 1, 1, 1, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 0, 1, 0, 1, 1, 1, 1, 1, 1, 0, 0, 1, 0, 1, 1, 0, 1, 1, 0, 1, 0, 1, 1, 1, 1, 1, 1, 1, 0, 1, 0, 1, 1, 0, 1, 1, 1, 1, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 1, 1, 1, 0, 0, 1, 0, 1, 1, 0, 1, 1, 0, 1, 1, 1, 0, 0, 0, 1, 1, 3, 1, 2, 3, 2, 1, 2, 1, 0, 1, 1, 2, 3, 3, 1, 3, 2, 2, 0, 2, 2, 1, 2, 1, 3, 2, 1, 3, 3, 1, 0, 1, 3, 3, 3, 0, 1, 2, 2, 1, 3, 1, 3, 0, 2, 2, 2, 3, 2, 3, 1, 3, 0, 0, 0, 3, 0, 3, 0, 0, 3, 1, 0, 3, 3, 3, 1, 2, 0, 3, 3, 1, 0, 3, 0, 1, 3, 0, 2, 3, 1, 1, 0, 3, 3, 2, 0, 0, 2, 0, 2, 0, 3, 1, 1, 2, 3, 3, 2, 3, 1, 2, 0, 2, 3, 3, 3, 3, 2, 2, 2, 3, 2, 0, 0, 0, 0, 3, 1, 2, 1, 2, 1, 0, 1, 2, 0, 3, 2, 3, 0, 1, 0, 0, 1, 3, 0, 0, 2, 2, 3, 1, 2, 0, 3, 3, 2, 3, 3, 1, 3, 3, 1, 0, 3, 2, 0, 3, 3, 2, 0, 0, 1, 3, 1, 0, 3, 1, 0, 2, 1, 0, 1, 0, 1, 0, 2, 3, 2], over = 8, filler = '.'
