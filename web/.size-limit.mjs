@@ -1967,7 +1967,8 @@ export default [
 	// seconds, and the banners chunk loading with a query that holds a `/`. Limit at the 45.0 kB ceiling.
 	entry('Search results (lazy)', resultsFirst, '45000 B'),
 	// RX-2 (runner §2.26): the query bar's lazy part (Live, the editor and the tokenizer, and what only
-	// they load), gated from now on at measured + 32 B. A URL with a query engages it at once.
+	// they load), gated from now on at measured + 32 B: 22,517 B on main, 22,662 B with the pattern token
+	// and the caret guard (+145 B). A URL with a query engages it at once.
 	entry('Search query bar (lazy)', engagedSearch, '22694 B'),
 	// X-shell-home (runner r14): measured 2.704 KB (the chunk, with the modules only it reaches), rounded up to 0.01 KB. The home loads on the results path too (the page's Promise.all), so every entry that loads after the results counts it as already loaded.
 	// runner §2.26 (X-hidden-count): 2.71 → 2.72 KB, measured 2,717 B: "Search {count} searchable

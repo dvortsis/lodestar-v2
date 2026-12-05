@@ -61,14 +61,19 @@ async function bar() {
 }
 async function typeText(editor: HTMLElement, text: string) {
 	editor.textContent = text;
-	await fireEvent(editor, new InputEvent('input', { inputType: 'insertText', data: text.slice(-1) }));
+	await fireEvent(
+		editor,
+		new InputEvent('input', { inputType: 'insertText', data: text.slice(-1) })
+	);
 }
 const message = () => document.getElementById('search-query-message')!;
 
 it('styles a pattern as its own token, `name:` as a field', async () => {
 	const editor = await bar();
 	await typeText(editor, 'show name:/s\\d\\de\\d\\d/');
-	await waitFor(() => expect(editor.querySelector('.qt-regex')?.textContent).toBe('/s\\d\\de\\d\\d/'));
+	await waitFor(() =>
+		expect(editor.querySelector('.qt-regex')?.textContent).toBe('/s\\d\\de\\d\\d/')
+	);
 	expect(editor.querySelector('.qt-field')?.textContent).toBe('name:');
 });
 

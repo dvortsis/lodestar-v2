@@ -15,22 +15,21 @@ const patterns = (text: string) =>
  * UTF-16 offset, or -1 for plain words.
  */
 function reference(q: string, open: number): number {
-	const ascii = (c: string | undefined) => c ?? '';
 	const space = (c: string) => c === ' ' || c === '\t' || c === '\n' || c === '\r' || c === '\f';
 	const endsWord = (c: string | undefined) =>
 		c === undefined || space(c) || c === '(' || c === ')' || c === '"' || c === '|';
 	const first = q[open + 1];
-	if (first === undefined || space(ascii(first)) || first === ')') return -1;
+	if (first === undefined || space(first) || first === ')') return -1;
 	const chars = [...q.slice(open + 1)];
 	let at = open + 1;
 	for (let k = 0; k < chars.length; k++) {
-		const c = chars[k];
+		const c = chars[k]!;
 		if (c === '/') return endsWord(q[at + 1]) ? at + 1 : -1;
 		if (c === '"') return -1;
 		if (c === '\\' && k + 1 < chars.length) {
 			at += c.length;
 			k++;
-			at += chars[k].length;
+			at += chars[k]!.length;
 			continue;
 		}
 		at += c.length;
@@ -71,7 +70,15 @@ describe('regex in the query bar (RX-2)', () => {
 
 	it('leaves slashes that delimit nothing as words', () => {
 		// The guide's plain-word cases, and the Rust lexer's tests.
-		for (const q of ['tv / movies / 1080p', '/usr/bin', '/usr', 'movies /2023', '/', 'a/b/', '(x /)'])
+		for (const q of [
+			'tv / movies / 1080p',
+			'/usr/bin',
+			'/usr',
+			'movies /2023',
+			'/',
+			'a/b/',
+			'(x /)'
+		])
 			expect(patterns(q), q).toEqual([]);
 		// A closing `/` not followed by what ends a word: `/or/x` is a word.
 		expect(patterns('/or/x')).toEqual([]);
@@ -95,7 +102,23 @@ describe('regex in the query bar (RX-2)', () => {
 	});
 
 	it('matches the Rust lexer on random text', () => {
-		const alphabet = ['/', '/', '\\', '"', ' ', '(', ')', '|', 'a', 'é', '😀', 'n', 'ame:', '\t', '-'];
+		const alphabet = [
+			'/',
+			'/',
+			'\\',
+			'"',
+			' ',
+			'(',
+			')',
+			'|',
+			'a',
+			'é',
+			'😀',
+			'n',
+			'ame:',
+			'\t',
+			'-'
+		];
 		const next = rng(0x5eed);
 		for (let run = 0; run < 3000; run++) {
 			const len = Math.floor(next() * 14);

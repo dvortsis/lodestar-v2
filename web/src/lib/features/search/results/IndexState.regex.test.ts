@@ -14,7 +14,9 @@ it('says the search stopped, after the budget the API names, as a warning', () =
 	results.stoppedAfter = 2;
 	show();
 	const body = screen.getByTestId('results-regex-stopped');
-	expect(body.textContent).toBe('Showing what matched so far. Narrow the pattern for a full count.');
+	expect(body.textContent).toBe(
+		'Showing what matched so far. Narrow the pattern for a full count.'
+	);
 	const banner = body.closest('[role="status"]')!;
 	expect(banner.textContent).toContain('Stopped after 2 s');
 	// Status is never colour alone: the banner names its kind for assistive tech too.

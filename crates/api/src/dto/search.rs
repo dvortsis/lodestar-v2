@@ -220,8 +220,9 @@ pub struct SearchResponse {
     /// `total` are what was checked in time, so show the count with "≈"
     /// and say the search stopped. `total` can be too low, or too high
     /// when the pattern is excluded (`-/x/`). Every page of the search
-    /// says the same. Never the same as `total_approx`.
-    #[serde(default)]
+    /// says the same. Never the same as `total_approx`. Sent only when
+    /// true, so other responses are as before.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub stopped: bool,
     /// The time budget the patterns ran out of, in whole seconds ("Stopped
     /// after 2 s"); sent only with `stopped`.
