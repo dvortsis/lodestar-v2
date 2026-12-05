@@ -77,6 +77,15 @@ COPY --from=web /src/web/build ./web/build
 # builds leave them empty (`dev`, which never updates itself).
 ARG LODESTAR_VERSION=
 ARG LODESTAR_CHANNEL=
+# The build date the binary reports (System page, the updater): the built
+# commit's time in Unix seconds, which the cargo build below hands to build.rs
+# as SOURCE_DATE_EPOCH. build.rs falls back to `git log`, but the build
+# context has no .git, so release.yml passes it; unset, the date is unknown.
+# The same commit gives the same value, so the build stays reproducible.
+# Not named SOURCE_DATE_EPOCH itself: as a build-arg BuildKit would stamp
+# every layer with it (costing the web stage its npm cache each commit), and
+# set empty, clang (zig cc) refuses to compile the C dependencies.
+ARG LODESTAR_BUILD_EPOCH
 
 # The target dir is a cache mount, so the binary is copied out in the same RUN.
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
@@ -87,6 +96,7 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
       arm64) triple=aarch64-unknown-linux-musl ;; \
       *) echo "unsupported TARGETARCH: $TARGETARCH" >&2; exit 1 ;; \
     esac \
+    && if [ -n "$LODESTAR_BUILD_EPOCH" ]; then export SOURCE_DATE_EPOCH="$LODESTAR_BUILD_EPOCH"; fi \
     && cargo zigbuild --locked --release -p lodestar --bin lodestar --no-default-features --features web --target "$triple" \
     && install -D "target/$triple/release/lodestar" /out/lodestar \
     && install -d -m 0700 /out/data \
