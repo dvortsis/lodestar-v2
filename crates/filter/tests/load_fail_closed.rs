@@ -420,12 +420,12 @@ fn a_rule_without_its_unless_never_preempts_later_layers() {
         judge(&broken, "Other Movie 2021", [3; 20]).0,
         Some((RuleRef::List(3), Action::Drop))
     );
-    // The pack layer is consulted too: its hide is stronger than the
-    // flag, so it applies (the readable rule matched first and flagged).
+    // The pack layer is consulted too, with the readable rule as with
+    // the stand-in: its hide is stronger than the flag, so it applies.
     let exe = "Movie.2019.mp4.exe";
     let at = |e: &Engine| judge_file(e, "Movie 2019", exe, [1; 20]).0;
-    assert_eq!(at(&good), Some((RuleRef::User(1), Action::Flag)));
-    assert_eq!(at(&broken).map(|d| d.1), Some(Action::Hide));
+    assert_eq!(at(&good).map(|d| d.1), Some(Action::Hide));
+    assert_eq!(at(&broken), at(&good));
     // Where nothing later decides, it still applies, now without its
     // exception.
     assert_eq!(

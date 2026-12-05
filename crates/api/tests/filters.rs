@@ -907,6 +907,59 @@ async fn rule_tests_try_a_draft_on_examples_without_storing_them() {
     );
 }
 
+/// A rule you add is combined with the packs' decision, and the
+/// stronger applies: a lighter rule leaves the packs' decision in place,
+/// and a heavier one decides.
+#[tokio::test]
+async fn an_added_rule_and_the_packs_the_stronger_applies() {
+    let order = ["flag", "demote", "hide", "quarantine", "drop"];
+    let rank = |a: &Value| order.iter().position(|o| a == o).unwrap();
+    for action in order {
+        let f = fixture();
+        let c = logged_in(&f).await;
+        let pack = json!({ "op": "pack_switch", "id": "malware", "on": true });
+        let (status, body) = apply(&f, &c, pack, Some(PASSWORD)).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let samples =
+            json!([{ "name": "Holiday.Album.2021", "files": ["Holiday.Album.2021.jpg.exe"] }]);
+        let judged = || async {
+            let (status, _, body) = call(
+                &f.app,
+                post(
+                    "/api/v1/filters/test",
+                    Some(&c),
+                    json!({ "samples": samples }),
+                ),
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            body["results"][0]["decision"].clone()
+        };
+        let packs = judged().await;
+        assert!(
+            packs["rule"].as_str().is_some_and(|r| !r.starts_with("U-")),
+            "{packs}"
+        );
+        assert!(rank(&packs["action"]) > 0, "{packs}");
+        let (status, body) = apply(
+            &f,
+            &c,
+            json!({ "op": "add_rule", "query": "holiday", "action": action }),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let id = body["id"].as_i64().unwrap();
+        let got = judged().await;
+        if rank(&json!(action)) < rank(&packs["action"]) {
+            assert_eq!(got, packs, "{action}");
+        } else {
+            assert_eq!(got["rule"], json!(format!("U-{id}")), "{action}");
+            assert_eq!(got["action"], json!(action));
+        }
+    }
+}
+
 #[tokio::test]
 async fn classification_corrections_reclassify_the_stored_torrent() {
     let f = fixture();
