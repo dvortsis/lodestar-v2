@@ -474,6 +474,8 @@ Manual rollback isn't available on Windows. To go back to an older version on pu
 - If it says a file in Lodestar's updates folder was thrown away and you didn't put it there, check who can change `C:\ProgramData\Lodestar`.
 - If the update then fails its health check, restore your backup or install your old version's MSI by hand.
 
+The Updates screen warns you ahead only when your version's installer isn't offered for download. A failed download or a refused file shows only in this Warning.
+
 **If a service rollback fails,** the **Lodestar update helper** writes an **Error**, event ID 900, to the Application log. Its source is **Lodestar update helper**. The text says which step stopped and what an administrator does next.
 
 - If the failure came after the rollback began, the service stays stopped and disabled. Neither version then opens a half-restored library.

@@ -225,9 +225,6 @@ pub fn select(
         .ok_or(NoArtifact::Missing)
 }
 
-/// Whether a release is shown here: it has this installation's artifact,
-/// or, when the kind isn't known, an MSI or portable zip for this target.
-/// A release without one (a Linux-only fix) isn't for this machine.
 /// What Install now downloads: the update's pin, and the running
 /// version's MSI pin for the helper to keep ([`helper_keeps`]).
 #[derive(Debug, Clone)]
@@ -266,6 +263,9 @@ fn helper_keeps(history: &[HistoryEntry], running: &Version) -> bool {
         })
 }
 
+/// Whether a release is shown here: it has this installation's artifact,
+/// or, when the kind isn't known, an MSI or portable zip for this target.
+/// A release without one (a Linux-only fix) isn't for this machine.
 pub fn offered(release: &Release, target: Option<Target>, kind: InstallKind) -> bool {
     match select(release, target, kind) {
         Ok(_) => true,
@@ -1595,9 +1595,15 @@ impl Notifier {
         let n = self.clone();
         blocking(move || n.look()).await;
         let (data, w) = (self.inner.ctx.data_dir.clone(), v.clone());
+        let aside = keep.as_ref().map(|(aside, _)| aside.clone());
         blocking(move || super::msi::hand_over(&data, &part, keep, &envelope, &w, channel))
             .await
             .map_err(|e| {
+                // A hand-over that stopped before placing it leaves the
+                // set-aside MSI in `bin`: it goes too.
+                if let Some(aside) = &aside {
+                    let _ = std::fs::remove_file(aside);
+                }
                 log_event!(
                     UPDATE_STATE_UNSAVED,
                     file = super::msi::REQUEST,
@@ -3313,6 +3319,48 @@ mod tests {
         };
         while !failed() {
             assert!(Instant::now() < deadline, "the install didn't fail");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(!e.bin_file("running-msi.keep").exists());
+        assert_eq!(e.started.load(std::sync::atomic::Ordering::SeqCst), 0);
+    }
+
+    /// A hand-over that fails before placing the running version's MSI
+    /// (here `updates` is a file, not a folder) leaves none in `bin`.
+    #[tokio::test]
+    async fn a_failed_hand_over_drops_the_running_msi() {
+        let e = Env::installing();
+        std::fs::write(
+            e.dir.path().join(super::super::msi::UPDATES),
+            b"not a folder",
+        )
+        .unwrap();
+        e.serve(
+            Channel::Stable,
+            vec![
+                release_with("0.5.4", &["msi"]),
+                release_with("0.5.3", &["msi"]),
+            ],
+        );
+        e.downloads.serve(MSI_URL, 200, None, b"x");
+        e.downloads.serve(RUNNING_URL, 200, None, b"x");
+        e.check().await;
+        e.n()
+            .install_request("0.5.4".into(), InstallWhen::Now, false)
+            .await
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let failed = || {
+            lock(&e.events).iter().any(|ev| {
+                ev.state == UpdatesState::Failed && ev.error.as_deref() == Some("handover_failed")
+            })
+        };
+        while !failed() {
+            assert!(
+                Instant::now() < deadline,
+                "no failed hand-over: {:?}",
+                e.states()
+            );
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         assert!(!e.bin_file("running-msi.keep").exists());
