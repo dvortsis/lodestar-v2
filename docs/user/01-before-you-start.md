@@ -42,7 +42,7 @@ Four more facts hold today:
 <details>
 <summary>What the crawler still shares with the network</summary>
 
-To find torrents, the crawler talks to other DHT nodes and to peers, as every BitTorrent program does. Those nodes can see your public IP address. That is why [Chapter 3](03-keep-lodestar-safe.md#33-decide-about-the-dht-port-and-a-vpn) covers the DHT port and the [VPN](glossary.md#vpn) option.
+To find torrents, the crawler talks to other DHT nodes and to peers, as every BitTorrent program does. Those nodes can see your public IP address. That is why [Chapter 3](03-keep-lodestar-safe.md#33-use-a-vpn-optional) covers the DHT port and the [VPN](glossary.md#vpn) option.
 
 </details>
 

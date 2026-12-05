@@ -150,6 +150,14 @@ Putting the previous version back after an update fails its probation, on its ow
 
 A private tunnel to another network. It can hide your home IP address from peers and let you reach home safely from outside.
 
+## VPN down
+
+Lodestar's status when it stopped crawling by itself. The VPN interface it's limited to is missing, down or has no address, or its connections can't be attached to it. It protects your traffic and isn't an error: crawling resumes on its own when the VPN is back. Not the same as **Paused**, which is your own pause.
+
+## VPN interface
+
+The setting **Settings → Crawler → VPN interface**: the [network interface](#network-interface) crawling is limited to, such as `wg0` or `tun0`. Empty means any connection.
+
 ## VPS
 
 A rented server in a data centre, also called a cloud server. It sits on the internet, with no home router in front of it.
