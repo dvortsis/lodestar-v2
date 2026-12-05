@@ -22,3 +22,20 @@ def concl(n):
 bad = sorted(n for n, r in latest.items() if r["status"] == "completed" and r["conclusion"] in ("failure", "cancelled", "timed_out", "action_required", "startup_failure", "stale"))
 pend = sorted(f"{n}:{r['status']}" for n, r in latest.items() if r["status"] != "completed")
 print(f"{sha[:8]} n {len(latest)} ci-ok {concl('ci-ok')} web-ok {concl('web-ok')} e2e-ok {concl('e2e-ok')} BAD {bad} PEND {pend}")
+# Workflow runs that never made a check run (startup_failure creates none),
+# by workflow name, newest attempt each.
+wr, page = [], 1
+while True:
+    u = f"https://api.github.com/repos/dvortsis/lodestar-v2/actions/runs?head_sha={sha}&per_page=100&page={page}"
+    req = urllib.request.Request(u, headers={"Accept": "application/vnd.github+json"})
+    d = json.load(urllib.request.urlopen(req, timeout=60))
+    wr += d.get("workflow_runs", [])
+    if len(d.get("workflow_runs", [])) < 100: break
+    page += 1
+newest = {}
+for r in wr:
+    k = (r["name"], r["event"])
+    if k not in newest or r["created_at"] > newest[k]["created_at"]:
+        newest[k] = r
+runbad = sorted(f"{n}/{e}:{r['conclusion']}" for (n, e), r in newest.items() if r["status"] == "completed" and r["conclusion"] in ("failure", "startup_failure", "timed_out", "action_required"))
+print(f"RUNBAD {runbad}")
