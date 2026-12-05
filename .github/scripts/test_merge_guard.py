@@ -129,6 +129,33 @@ TAG_OR_RELEASE = [
     "echo $'a\\' #' ; git push origin v1.0.0",
     "echo a\\ #b ; git push origin v1.0.0",
     "cat > notes.txt <<'EOF'\nit's\nEOF\ngit commit -m \"Fix the parser'\n #12\" && git push origin v1.0.0",
+    # git takes any unambiguous prefix of a long option.
+    "git push origin --tag",
+    "git push origin --ta",
+    "git push --follow-t origin slice/x",
+    "git push --mirro origin",
+    "git push --al origin",
+    "git push --follow-tags=true origin slice/x",
+    "git remote add --mir=push backup https://example.invalid/x.git",
+    # A redirection inside a command doesn't end it.
+    "git push 2>&1 origin v1.0.0",
+    "git push origin >/dev/null HEAD:refs/tags/v1.0.0",
+    "git push origin <<<x HEAD:refs/tags/v1.0.0",
+    "git push origin &>/dev/null v1.0.0",
+    "gh 2>/dev/null release create v1.0.0",
+    "gh api </dev/null -X POST repos/o/r/actions/runs/1/pending_deployments -f state=approved",
+    # Variables in a write path, outside an id after pulls, issues and the like.
+    'gh api -X POST "repos/o/r/$KIND" -f tag_name=v1',
+    'gh api -X PATCH "repos/$REPO/releases/1" -F draft=false',
+    'gh api -X POST "repos/o/r/releases/$ID/assets"',
+    # GraphQL mutations the hook can't read in full.
+    "gh api graphql -f query='mutation($id: ID!) { addComment(input:{subjectId:$id, body:\"x\"}) { clientMutationId } }'",
+    "gh api graphql -f query=\"$Q\"",
+    "gh api graphql -f query=\"mutation { $(cat m.txt) }\"",
+    "echo '{\"query\":\"mutation { addComment(input:{}) { clientMutationId } }\"}' | gh api graphql --input -",
+    # Version tags and release lines that need a dot, as the rulesets do.
+    "git push origin v1.2",
+    "git push origin release/v1.0-hotfix",
 ]
 
 # Let through for every session.
@@ -167,6 +194,23 @@ ALLOWED = [
     "gh api repos/o/r/pulls/12/merge",
     "git commit -m $'Subject\\n\\nThe owner\\'s body' && git push -u origin slice/x",
     "git log --oneline -5 # recent",
+    # Release-PR branches and branches named like v2-topic.
+    "git push -u origin v2-topic",
+    "git push origin release/v052-rc1",
+    "git push origin HEAD:release/v10-rc1",
+    "git push origin HEAD:release/v052-rc2",
+    # Redirections around an ordinary push or call.
+    "git push -u origin slice/x 2>&1 | tail -1",
+    "git push --atomic --force-with-lease origin HEAD:slice/x",
+    "gh api repos/o/r/pulls/12 2>/dev/null",
+    # A variable as an id after pulls, issues and the like.
+    'gh api -X POST "repos/o/r/issues/$PR/comments" -f body=x',
+    'gh api -X PATCH "repos/o/r/pulls/${PR}" -f title=x',
+    # The refusal message's workaround: text in a file.
+    "git commit -F notes.txt",
+    "gh api -X POST repos/o/r/issues/1/comments -F body=@notes.txt",
+    # A plain GraphQL query with variables.
+    "gh api graphql -f query='query($owner: String!) { repository(owner: $owner, name: \"r\") { id } }' -f owner=o",
     "git ls-files | xargs grep -n push",
     "git commit -F - <<'EOF'\nIt's the owner's call\nEOF",
     "gh release list -R o/r",
@@ -190,6 +234,9 @@ MAIN_OR_MERGE = [
     "gh pr \\\n merge 12 --squash",
     "gh -R o/r pr merge 12",
     "git commit -m $'Don\\'t merge #12' && gh pr merge 12",
+    "gh api 2>&1 -X PUT repos/o/r/pulls/1/merge",
+    'gh api -X PUT "repos/o/r/pulls/$PR/merge"',
+    "gh api -X PUT repos/o/r/pulls/12/ccr/auto_merge -f merge_method=squash",
     "git commit -m $'Don\\'t refuse #12' && gh api -X PUT repos/o/r/pulls/12/merge",
     "gh api graphql -f query='mutation { enablePullRequestAutoMerge(input:{}) { clientMutationId } }'",
 ]
@@ -252,6 +299,29 @@ class MergeGuard(unittest.TestCase):
         call = {"tool_name": "mcp__github__merge_pull_request", "tool_input": {}}
         self.assertEqual(run_hook(self.session, call).returncode, 2)
         self.assertEqual(run_hook(self.runner, call).returncode, 0)
+
+    def test_without_python_the_commands_it_reads_are_refused(self):
+        # A PATH with the hook's other tools but no python3.
+        bin_dir = Path(self.tmp.name) / "bin"
+        bin_dir.mkdir()
+        for tool in ("bash", "cat", "jq", "sed", "grep"):
+            (bin_dir / tool).symlink_to(shutil.which(tool))
+        env = {"HOME": str(self.session), "PATH": str(bin_dir)}
+
+        def run(cmd):
+            return subprocess.run(["bash", str(HOOK)], input=json.dumps(bash_call(cmd)), capture_output=True,
+                                  text=True, env=env, timeout=30)
+        for cmd in ["git push -u origin slice/x", "git -C /r push origin v1.0.0", "gh release create v1",
+                    "gh workflow run ci.yml", "gh api graphql -f query='{ viewer { login } }'",
+                    "gh api -X POST repos/o/r/issues/1/comments -f body=x", "gh api --method=PUT repos/o/r/x"]:
+            with self.subTest(cmd=cmd):
+                got = run(cmd)
+                self.assertEqual(got.returncode, 2, got.stderr)
+                self.assertIn("couldn't read this command", got.stderr)
+        for cmd in ["git status", "git commit -F notes.txt", "gh api repos/o/r/pulls/12", "gh pr view 12",
+                    "cargo test --workspace"]:
+            with self.subTest(cmd=cmd):
+                self.assertEqual(run(cmd).returncode, 0)
 
     def test_unparseable_input_lets_the_call_through(self):
         got = subprocess.run(["bash", str(HOOK)], input="not json", capture_output=True, text=True,
