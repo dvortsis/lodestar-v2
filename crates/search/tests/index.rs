@@ -575,8 +575,10 @@ fn file_clauses_match_within_one_file() {
         (vec![], 0),
         "no match, no count"
     );
-    // A whole page at once gives each torrent what it gives alone, and a
-    // prefix in a clause counts too (SEARCH-05).
+    // A whole page at once, with a prefix in a clause (SEARCH-05): the
+    // fixed answers below are the check (`matched_files_counted` is this
+    // function for one torrent, so the loop only shows the page is
+    // split by torrent).
     let node = lodestar_search::parse("file:(open* | interl*)").unwrap();
     let cancel = lodestar_search::CancelToken::new();
     let page = index

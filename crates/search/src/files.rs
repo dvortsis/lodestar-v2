@@ -2675,8 +2675,8 @@ mod tests {
     use tantivy::SegmentOrdinal;
     use tantivy::collector::{Collector, SegmentCollector};
 
-    /// Collects the file positions of the matching documents (the tests'
-    /// reference for [`crate::SearchIndex::matched_files_page`]).
+    /// Collects the file positions of the matching documents: the bucket
+    /// proptest's check of which files a clause matches.
     pub(crate) struct FileIndexes;
 
     pub(crate) struct FileIndexesSegment {

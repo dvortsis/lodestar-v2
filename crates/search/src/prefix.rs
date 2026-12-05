@@ -147,6 +147,8 @@ impl Weight for PrefixWeight {
             if let Some(t) = &self.trip {
                 t.step();
             }
+            // The block check below also fires within 64 terms; this one
+            // keeps the bound the tests assert in terms read.
             since_terms += 1;
             if since_terms == TERMS_PER_CHECK {
                 since_terms = 0;
@@ -480,5 +482,34 @@ pub(crate) mod tests {
         let went = read.load(Ordering::Relaxed);
         let bound = 300 + TERMS_PER_CHECK as usize;
         assert!(went <= bound, "read {went} of 4,000 terms, bound {bound}");
+    }
+
+    /// One term in more documents than a block check covers (64 blocks
+    /// of 128): only the posting-block check can stop its build, as for
+    /// a short prefix whose few terms each match a large share of the
+    /// index.
+    #[test]
+    fn a_large_posting_list_stops_on_the_block_check() {
+        let index = index_of(&vec!["qzz".to_string(); 9_000]);
+        let f = *index.fields();
+        let s = index.searcher();
+        let reader = s.segment_reader(0);
+        let weight = PrefixQuery::new(f.name, "qz".into())
+            .weight(EnableScoring::disabled_from_searcher(&s))
+            .unwrap();
+        let done = CancelToken::new();
+        done.cancel();
+        assert!(
+            scorer(weight.as_ref(), reader, &done).is_err(),
+            "a stopped token stops a one-term build"
+        );
+        // Unstopped, it builds and matches every document.
+        let mut all = scorer(weight.as_ref(), reader, &CancelToken::new()).unwrap();
+        let mut n = 0;
+        while all.doc() != tantivy::TERMINATED {
+            n += 1;
+            all.advance();
+        }
+        assert_eq!(n, 9_000);
     }
 }

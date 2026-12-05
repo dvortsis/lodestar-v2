@@ -12,6 +12,7 @@ SEARCH-05 (important, search API): search requests had no server-side time budge
   - export is a streamed job with its own regex budget;
   - search_live is started by the server, not by a request;
   - facets, suggest and the hidden count each already have a budget of their own.
+- **Files outside the brief, granted by the runner:** `crates/api/src/torznab.rs` (the gate and its two 503s) and the `crates/api/src/lib.rs` re-export of the gate and its constants, both implied by the Torznab ruling; Discover's one test line; and the web files in the section below.
 - **One gate per process.** Production uses `SearchGate::default()`, a process-wide `OnceLock`. Tests inject a small one through `Extension<SearchGate>`, like `HiddenCountBudget`; a field on `ApiState` would have touched 75 constructors. Discover's direct `search_route` call in its test passes `None` (runner grant).
 
 ## Prefixes stop with their search
