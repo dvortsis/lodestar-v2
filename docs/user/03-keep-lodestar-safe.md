@@ -464,7 +464,7 @@ This check uses `tcpdump`, a packet capture tool, and needs root. Skip it if you
 - **Starting the DHT:** with the default bootstrap list, Lodestar joins the DHT through built-in addresses of the usual routers. With a list of your own, it uses only its entries written as an address. If it never connects, add bootstrap nodes written as an IP address and port to `dht.bootstrap` in `config.toml`.
 - **Windows:** trackers reached over HTTP are off while **VPN interface** is set.
 - **Sources and the torrent cache:** each has its own network setting in **Sources**.
-- **Remote workers:** a worker with this setting refuses to start, in this release. A worker without it uses its normal connection, so its traffic isn't held to the VPN.
+- **Remote workers:** a [worker](glossary.md#worker) with this setting refuses to start, in this release. A worker without it uses its normal connection, so its traffic isn't held to the VPN.
 - **Companions:** on Linux, a qBittorrent that Lodestar runs on its direct route follows it, and a SOCKS5 route you chose is kept. Its name lookups and its own requests ([GeoIP](glossary.md#geoip), RSS, search plugins) don't follow it. Prowlarr and FlareSolverr that Lodestar runs aren't started; give Prowlarr its own SOCKS5 route through the VPN to run it. Companions you run yourself, or in their own container, don't follow it. See [section 8.6](08-add-companions.md#86-see-what-lodestar-finds-and-sets-up).
 
 To undo route B, clear **VPN interface**, select **Save changes** and restart Lodestar.
