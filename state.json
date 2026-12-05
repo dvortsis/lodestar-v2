@@ -11428,7 +11428,7 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-05T18:38:37Z",
+    "updated": "2026-12-05T19:14Z",
     "items": [
       {
         "slot": 1,
@@ -11482,11 +11482,11 @@
       },
       {
         "slot": 6,
-        "slice": "WK-19",
-        "role": "docs",
+        "slice": "M8-DR-a",
+        "role": "review",
         "agent": "claude",
-        "doing": "#1324 in review",
-        "since": "2026-12-05T18:21Z",
+        "doing": "design review, early part: step 0",
+        "since": "2026-12-05T19:14Z",
         "session": "session_01MMjhnA2w4ZrSCeCropX8fJ",
         "msg_session": "session_01MMjhnAi2YQsjU6fDDmJGoJ"
       }
