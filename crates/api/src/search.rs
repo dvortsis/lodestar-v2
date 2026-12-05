@@ -931,6 +931,7 @@ async fn run_search(
         if !incomplete_fields.is_empty() {
             notices.push(SearchNotice::FieldsIncomplete);
         }
+        let (stopped, stopped_after_secs) = stop_fields(&lease);
         Ok(axum::Json(SearchResponse {
             // Into the bar and the URL, which read it as typed (§10.12).
             canonical: ast.to_query_typed(),
@@ -946,6 +947,8 @@ async fn run_search(
             took_ms: started.elapsed().as_secs_f64() * 1000.0,
             total: total.value,
             total_approx: total.approx,
+            stopped,
+            stopped_after_secs,
             collapsed,
             collapse_unavailable: unavailable.map(|u| match u {
                 Unavailable::GroupKeyNotReady => CollapseUnavailable::GroupKeyNotReady,
@@ -1879,6 +1882,16 @@ pub(crate) fn unix_now() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs() as i64)
+}
+
+/// `SearchResponse::stopped` and `stopped_after_secs`: whether a `/…/`
+/// term of the lease ran out of its time budget, and that budget in
+/// seconds when it did. A lease stays stopped on every page (RX-1), so
+/// the flag holds for the whole search.
+fn stop_fields(lease: &Lease) -> (bool, Option<u64>) {
+    let stopped = lease.regex_stopped();
+    let secs = lodestar_search::regex_verify::VERIFY_BUDGET.as_secs();
+    (stopped, stopped.then_some(secs))
 }
 
 #[cfg(test)]
@@ -2874,5 +2887,32 @@ mod tests {
             }
             assert_eq!(of(key(1)), lease_client(&auth, OTHER, Some(&key(1)), &h));
         }
+    }
+    /// RX-2: a search whose `/…/` term ran out of time says so, with the
+    /// budget's seconds; one that finished says nothing.
+    #[test]
+    fn a_stopped_regex_is_reported_with_its_budget() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = crate::search_live::tests::corpus(dir.path());
+        let index = Arc::new(lodestar_search::SearchIndex::in_memory().unwrap());
+        let mut w = index.writer(15 << 20).unwrap();
+        w.catch_up(&mut store, 100).unwrap();
+        w.commit().unwrap();
+        let q = lodestar_search::parse("/movie/").unwrap();
+        let lease = |budget| {
+            lodestar_search::regex_verify::set_budget_on_this_thread(budget);
+            let l = Lease::new(index.clone(), &q, 0, Sort::Relevance, &CancelToken::new());
+            lodestar_search::regex_verify::set_budget_on_this_thread(None);
+            l.unwrap()
+        };
+        let whole = lease(Some(Duration::from_secs(10)));
+        assert!(whole.total().value > 0, "the corpus has movies");
+        assert_eq!(stop_fields(&whole), (false, None));
+        let stopped = lease(Some(Duration::ZERO));
+        assert_eq!(stop_fields(&stopped), (true, Some(2)));
+        assert_eq!(
+            lodestar_search::regex_verify::VERIFY_BUDGET,
+            Duration::from_secs(2)
+        );
     }
 }

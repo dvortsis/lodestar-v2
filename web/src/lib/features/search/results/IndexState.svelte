@@ -1,6 +1,6 @@
 <script lang="ts">
 	// The index-state banners and the cold-start page (§10.4 States, §10.19), loaded when the index
-	// state or a rebuild needs them. `full` is the full-page "still growing" state (< 1,000 torrents).
+	// state or a rebuild needs them, and the regex time-budget banner (RX-2), when a search stopped. `full` is the full-page "still growing" state (< 1,000 torrents).
 	import { untrack } from 'svelte';
 	import { formatCount, formatRate } from '$lib/format';
 	import { currentLocale } from '$lib/i18n/locale.svelte';
@@ -67,6 +67,16 @@
 	});
 </script>
 
+<!-- RX-2: a `/…/` term ran out of its time budget; the count beside the rows shows "≈". -->
+{#if results.stoppedAfter}
+	<Banner
+		kind="warning"
+		class="rp-banner"
+		title={m.search_results_regex_stopped_title({ seconds: results.stoppedAfter })}
+	>
+		<span data-testid="results-regex-stopped">{m.search_results_regex_stopped_body()}</span>
+	</Banner>
+{/if}
 {#if banner?.kind === 'rebuild'}
 	<Banner kind="info" class="rp-banner">
 		<span data-testid="results-rebuilding"

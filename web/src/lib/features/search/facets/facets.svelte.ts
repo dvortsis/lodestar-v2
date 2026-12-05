@@ -59,7 +59,7 @@ export function createFacets() {
 		loading = true;
 		error = null;
 		try {
-			data = await slot.run((signal) =>
+			const r = await slot.run((signal) =>
 				api.post('/facets', {
 					body: {
 						ast: q.ast,
@@ -73,6 +73,14 @@ export function createFacets() {
 					signal
 				})
 			);
+			// RX-2: counts made under a `/…/` term that ran out of time are what was checked in time,
+			// shown with "≈" as a sample's are. `stopped` never means `partial` (a backfill).
+			if (r.stopped) {
+				r.total_approx = true;
+				for (const h of Object.values(r.histograms)) h.approx = true;
+			}
+			for (const f of Object.values(r.facets)) if (f.stopped) f.approx = true;
+			data = r;
 			settledKey = key;
 			// The group labels the chips show (X-group-chip-label), kept past this response.
 			rememberGroups(data.facets.group);

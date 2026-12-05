@@ -3,7 +3,9 @@
 // query means, so this mirrors the Rust lexer's word boundaries (crates/search/src/query.rs `lex`)
 // and nothing more. Pure, linear, never throws; the token texts concatenate back to the input.
 
-export type TokenKind = 'field' | 'value' | 'range' | 'operator' | 'phrase' | 'text';
+import { REGEX_FIELD, regexEnd } from './regex';
+
+export type TokenKind = 'field' | 'value' | 'range' | 'operator' | 'phrase' | 'regex' | 'text';
 
 /** `text.slice(from, to)` is the token, in UTF-16 offsets. */
 export interface Token {
@@ -125,6 +127,15 @@ export function tokenize(text: string): Token[] {
 		} else if ((c === '-' || c === '!') && i + 1 < n && !/[\t\n\f\r )|]/.test(text.charAt(i + 1))) {
 			push('operator', i, i + 1); // negation only when a term follows
 			i++;
+		} else if (c === '/' && regexEnd(text, i) > 0) {
+			const end = regexEnd(text, i); // `/…/` (RX-2), where the server reads a pattern
+			push('regex', i, end);
+			i = end;
+		} else if (text.startsWith(REGEX_FIELD + '/', i) && regexEnd(text, i + 5) > 0) {
+			const end = regexEnd(text, i + 5); // `name:/…/`
+			push('field', i, i + 5);
+			push('regex', i + 5, end);
+			i = end;
 		} else {
 			let end = i + 1;
 			while (end < n && !STOP.test(text.charAt(end))) end++;

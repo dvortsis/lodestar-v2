@@ -216,6 +216,18 @@ pub struct SearchResponse {
     /// `total` is an estimate (above 100,000 matches; shown with "≈");
     /// ask with `exact` for the exact count.
     pub total_approx: bool,
+    /// A `/…/` term ran out of its time budget (RX-1): the hits and
+    /// `total` are what was checked in time, so show the count with "≈"
+    /// and say the search stopped. `total` can be too low, or too high
+    /// when the pattern is excluded (`-/x/`). Every page of the search
+    /// says the same. Never the same as `total_approx`.
+    #[serde(default)]
+    pub stopped: bool,
+    /// The time budget the patterns ran out of, in whole seconds ("Stopped
+    /// after 2 s"); sent only with `stopped`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub stopped_after_secs: Option<u64>,
     /// The rows are groups of versions (`collapse=group` with group data
     /// ready): each hit has `others`, `offset` counts groups, and
     /// `groups` is sent. `total` still counts torrents. A collapsed page

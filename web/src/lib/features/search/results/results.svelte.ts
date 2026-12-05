@@ -56,6 +56,8 @@ export function createResults() {
 	let hits = $state.raw<SearchHit[]>([]);
 	let total = $state(0);
 	let totalApprox = $state(false);
+	/** A `/…/` term ran out of its time budget (RX-2): the budget's seconds, else null. */
+	let stoppedAfter = $state<number | null>(null);
 	let notices = $state.raw<Notice[]>([]);
 	/** Per-clause counts of an empty first page (zero-result recovery). */
 	let recovery = $state.raw<Recovery | null>(null);
@@ -122,6 +124,7 @@ export function createResults() {
 			hits = [];
 			total = 0;
 			totalApprox = false;
+			stoppedAfter = null;
 			notices = [];
 			recovery = null;
 			grouped = {};
@@ -154,7 +157,9 @@ export function createResults() {
 			}
 			hits = rows;
 			total = r.total;
-			totalApprox = r.total_approx;
+			// A stopped search's count is what was checked in time: shown with "≈" (RX-2).
+			totalApprox = r.total_approx || r.stopped;
+			stoppedAfter = (r.stopped && r.stopped_after_secs) || null;
 			notices = r.notices;
 			recovery = r.recovery ?? null;
 			grouped = {
@@ -219,6 +224,9 @@ export function createResults() {
 		},
 		get totalApprox() {
 			return totalApprox;
+		},
+		get stoppedAfter() {
+			return stoppedAfter;
 		},
 		get query() {
 			return shownQuery;
@@ -293,6 +301,7 @@ export function createResults() {
 			hits = [];
 			total = 0;
 			totalApprox = false;
+			stoppedAfter = null;
 			notices = [];
 			recovery = null;
 			grouped = {};

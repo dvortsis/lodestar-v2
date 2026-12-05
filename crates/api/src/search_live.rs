@@ -740,7 +740,7 @@ pub(crate) async fn release(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::net::SocketAddr;
     use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -1041,7 +1041,7 @@ mod tests {
     }
 
     /// The torrents stored and enriched; indexed when the test commits.
-    fn corpus(dir: &std::path::Path) -> Store {
+    pub(crate) fn corpus(dir: &std::path::Path) -> Store {
         let mut store = Store::open(dir.join("t.db"), StoreConfig::default()).unwrap();
         let raws: Vec<Vec<u8>> = TORRENTS.iter().map(|(n, _)| raw(n)).collect();
         let infos: Vec<Info> = raws.iter().map(|r| Info::parse(r).unwrap()).collect();

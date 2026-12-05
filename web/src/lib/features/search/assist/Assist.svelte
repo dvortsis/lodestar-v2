@@ -19,6 +19,7 @@
 	} from './options';
 	import { loadRecent } from './recent';
 	import { createSuggester } from './suggest';
+	import { caretInPattern } from '../query/regex-caret';
 
 	interface Props {
 		el: HTMLElement;
@@ -95,8 +96,10 @@
 	function oninput() {
 		show();
 		typed = true;
-		caretAt = caret();
-		if (current.trim()) suggester.request(current, charPos(current, caret()));
+		const at = (caretAt = caret());
+		// Nothing to complete inside a `/…/` pattern (RX-2, P10).
+		if (current.trim() && !caretInPattern(current, at))
+			suggester.request(current, charPos(current, at));
 		else {
 			suggester.cancel();
 			items = [];
