@@ -1226,6 +1226,16 @@ impl SearchIndex {
             .min(watermarks_of(&self.files.index)?.1))
     }
 
+    /// The highest torrent id and `reindex_log` seq either of the two
+    /// indexes has committed: what the store must have issued (STORE-03).
+    pub(crate) fn high_water(&self) -> Result<(i64, i64)> {
+        let (t, f) = (
+            watermarks_of(&self.index)?,
+            watermarks_of(&self.files.index)?,
+        );
+        Ok((t.0.max(f.0), t.1.max(f.1)))
+    }
+
     /// The highest torrent id whose files are indexed.
     pub fn files_watermark(&self) -> Result<i64> {
         Ok(watermarks_of(&self.files.index)?.0)
@@ -2878,14 +2888,43 @@ impl Indexer {
         let ids = store.ids_after(from, budget)?;
         // Fewer than asked for: nothing more is stored up to `high`.
         let mut to = if ids.len() < budget { high } else { from };
-        let (fields, ff) = (self.index.fields, self.index.files.fields);
-        let mut n = 0;
-        for id in ids {
+        for &id in &ids {
             if id > high {
                 to = high;
                 break;
             }
             to = to.max(id);
+        }
+        let (fields, ff) = (self.index.fields, self.index.files.fields);
+        // STORE-03's walk also clears documents with no `torrents` row at
+        // all (a promotion a power loss rolled back leaves its item's id
+        // unverified again): the whole span it covers goes first, then
+        // what the store has comes back. A delete touches only earlier
+        // adds, so the documents re-read below stay.
+        for (side, field) in [(0, fields.id), (1, ff.torrent)] {
+            let state = [&self.torrents.population, &self.files.population][side];
+            let Some(walk) = state.get(population::RESYNC).and_then(|r| r.walk) else {
+                continue;
+            };
+            let (a, b) = (from.max(walk.cursor), to.min(walk.high));
+            if a < b {
+                use std::ops::Bound::{Excluded, Included};
+                let span = tantivy::query::RangeQuery::new(
+                    Excluded(Term::from_field_u64(field, a.max(0) as u64)),
+                    Included(Term::from_field_u64(field, b as u64)),
+                );
+                let w = match side {
+                    0 => &mut self.torrents.writer,
+                    _ => &mut self.files.writer,
+                };
+                w.delete_query(Box::new(span))?;
+            }
+        }
+        let mut n = 0;
+        for id in ids {
+            if id > high {
+                break;
+            }
             let (torrents, files) = (covers(0, id), covers(1, id));
             if !torrents && !files {
                 continue;
@@ -2978,6 +3017,44 @@ impl Indexer {
             }
         }
         Ok(c)
+    }
+
+    /// STORE-03: deletes the documents of torrents above `stored` (the
+    /// store's highest id) from both indexes and commits. A power loss
+    /// rolled those torrents back out of the store after this index took
+    /// them; their ids are never issued again, so nothing replaces the
+    /// documents. The watermarks stay where they are.
+    pub(crate) fn drop_above(&mut self, stored: i64) -> Result<()> {
+        use std::ops::Bound::{Excluded, Unbounded};
+        let above = |field| {
+            Box::new(tantivy::query::RangeQuery::new(
+                Excluded(Term::from_field_u64(field, stored.max(0) as u64)),
+                Unbounded,
+            ))
+        };
+        self.torrents
+            .writer
+            .delete_query(above(self.index.fields.id))?;
+        self.files
+            .writer
+            .delete_query(above(self.index.files.fields.torrent))?;
+        self.pending = self.pending.max(1);
+        self.commit()
+    }
+
+    /// STORE-03: starts a walk, on both indexes, that re-reads every
+    /// torrent up to the watermark from the store, and commits it. After
+    /// a power loss rolled back `reindex_log` entries this index applied,
+    /// some documents hold changes the store no longer has; the walk
+    /// replaces each with the store's and drops those whose torrent is
+    /// gone. It runs in bounded batches with the live indexer's other
+    /// work and resumes after a restart.
+    pub(crate) fn resync(&mut self) -> Result<()> {
+        for side in [&mut self.torrents, &mut self.files] {
+            side.population.resync(side.last_id);
+        }
+        self.pending = self.pending.max(1);
+        self.commit()
     }
 
     /// Commits what's pending with the watermarks and makes it
@@ -3958,6 +4035,78 @@ mod population_tests {
         assert_eq!(w.purge_now(10), Some(2));
         w.finish().unwrap();
         assert_eq!(deleted_on_disk(&dir).1, 0);
+    }
+
+    /// STORE-03's walk over every torrent commits its cursor, so a
+    /// restart resumes it where it left off, it's dropped once complete,
+    /// and it's never reported as a field (`unpopulated` is what the API
+    /// and the UI list).
+    #[test]
+    fn a_resync_walk_resumes_after_a_restart_and_is_never_a_field() {
+        let mut store = store(20);
+        let index = SearchIndex::in_memory().unwrap();
+        let mut w = index.writer(HEAP).unwrap();
+        while w.catch_up(&mut store, 100).unwrap() > 0 {}
+        w.commit().unwrap();
+        w.resync().unwrap();
+        assert_eq!(w.torrents.population.pending(), Some((0, 20)));
+        assert!(index.unpopulated().is_empty(), "never a field");
+        assert_eq!(w.catch_up_counted(&mut store, 5).unwrap().backfilled, 5);
+        w.commit().unwrap();
+        w.finish().unwrap();
+        // A restart: the walk goes on from its committed cursor.
+        let mut w = index.writer(HEAP).unwrap();
+        assert_eq!(w.torrents.population.pending(), Some((5, 20)));
+        assert_eq!(w.files.population.pending(), Some((5, 20)));
+        assert!(index.unpopulated().is_empty());
+        while w.catch_up(&mut store, 100).unwrap() > 0 {}
+        w.commit().unwrap();
+        assert_eq!(w.torrents.population.pending(), None);
+        assert!(
+            !w.torrents
+                .population
+                .encode()
+                .contains(crate::population::RESYNC)
+        );
+    }
+
+    /// The walk clears a document whose torrent has no `torrents` row at
+    /// all, as after a promotion a power loss rolled back (its item is
+    /// unverified again, at an id below the store's highest), on both
+    /// indexes, and keeps every torrent the store has.
+    #[test]
+    fn the_walk_clears_documents_with_no_stored_row() {
+        let mut store = store(20);
+        let index = SearchIndex::in_memory().unwrap();
+        let mut w = index.writer(HEAP).unwrap();
+        while w.catch_up(&mut store, 100).unwrap() > 0 {}
+        w.commit().unwrap();
+        // Gone without a log entry: nothing tells the index.
+        let hash = store.torrent(5).unwrap().unwrap().info_hash.0;
+        store.delete_torrents(&[hash]).unwrap();
+        store
+            .connection()
+            .execute("DELETE FROM reindex_log WHERE torrent_id = 5", [])
+            .unwrap();
+        let docs = |index: &SearchIndex, id: u64| {
+            let q = |f| TermQuery::new(Term::from_field_u64(f, id), IndexRecordOption::Basic);
+            let t = index
+                .searcher()
+                .search(&q(index.fields.id), &Count)
+                .unwrap();
+            let f = index.files.reader.searcher();
+            (t, f.search(&q(index.files.fields.torrent), &Count).unwrap())
+        };
+        assert_eq!(docs(&index, 5), (1, 1));
+        w.resync().unwrap();
+        // Small steps, so the span deleted is the step's, not the store's.
+        while w.catch_up(&mut store, 3).unwrap() > 0 {}
+        w.commit().unwrap();
+        assert_eq!(w.torrents.population.pending(), None);
+        assert_eq!(docs(&index, 5), (0, 0));
+        assert_eq!(docs(&index, 4), (1, 1));
+        assert_eq!(docs(&index, 6), (1, 1));
+        assert_eq!(index.num_docs(), 19);
     }
 
     #[test]

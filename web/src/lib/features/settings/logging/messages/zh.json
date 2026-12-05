@@ -663,6 +663,8 @@
 	"settings_logging_ev_search_rebuild_retry_h": "正在重试重建搜索索引。",
 	"settings_logging_ev_search_rebuild_no_space_n": "搜索重建磁盘空间不足",
 	"settings_logging_ev_search_rebuild_no_space_h": "磁盘空间不足，无法重建搜索索引。搜索继续使用当前索引。",
+	"settings_logging_ev_search_store_behind_index_n": "崩溃后已修复搜索索引",
+	"settings_logging_ev_search_store_behind_index_h": "Lodestar 发现搜索索引比数据库更新（发生在崩溃或恢复备份之后），已自动修复。数据库中丢失的种子会被重新发现。",
 	"settings_logging_ev_search_swapped_n": "已启用新搜索索引",
 	"settings_logging_ev_search_swapped_h": "重建的搜索索引已取代旧索引。",
 	"settings_logging_ev_search_stop_failed_n": "索引器无法停止",

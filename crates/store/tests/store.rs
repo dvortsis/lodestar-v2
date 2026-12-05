@@ -2,7 +2,7 @@ use lodestar_bencode::{OwnedValue, to_vec};
 use lodestar_metainfo::{Info, TextEncoding};
 use lodestar_store::rusqlite::types::Value;
 use lodestar_store::{
-    Inserted, NewTorrent, PreparedTorrent, SourceId, Store, StoreConfig, WriteBatch, flags,
+    Inserted, Issued, NewTorrent, PreparedTorrent, SourceId, Store, StoreConfig, WriteBatch, flags,
 };
 
 const DHT: SourceId = SourceId::new(0).unwrap();
@@ -258,6 +258,44 @@ fn ids_are_never_reused_and_children_cascade() {
     assert!(store.files(id_a).unwrap().is_none(), "cascaded");
     let id_b = store.insert(&[new(&info_b, &b_)]).unwrap()[0].id();
     assert!(id_b > id_a);
+}
+
+/// STORE-03: what the store has issued, and raising it past a search
+/// index that a power loss left ahead of it. Raising never lowers, and
+/// the next torrent and log entry take the ids after it.
+#[test]
+fn issued_ids_are_raised_and_never_lowered() {
+    let mut store = mem();
+    let a = single(b"a", vec![]);
+    let info_a = Info::parse(&a).unwrap();
+    let id_a = store.insert(&[new(&info_a, &a)]).unwrap()[0].id();
+    let issued = store.issued().unwrap();
+    assert_eq!((issued.id, issued.stored), (id_a, id_a));
+    assert_eq!(issued.reindex_seq, 0);
+
+    assert!(store.raise_issued(id_a + 10, 7).unwrap());
+    assert_eq!(
+        store.issued().unwrap(),
+        Issued {
+            id: id_a + 10,
+            reindex_seq: 7,
+            stored: id_a,
+        }
+    );
+    // Already there, or lower: nothing changes.
+    assert!(!store.raise_issued(id_a + 10, 7).unwrap());
+    assert!(!store.raise_issued(1, 1).unwrap());
+    assert_eq!(store.issued().unwrap().id, id_a + 10);
+
+    let b_ = single(b"b", vec![]);
+    let info_b = Info::parse(&b_).unwrap();
+    let id_b = store.insert(&[new(&info_b, &b_)]).unwrap()[0].id();
+    assert_eq!(id_b, id_a + 11);
+    store
+        .connection()
+        .execute("INSERT INTO reindex_log (torrent_id) VALUES (?1)", [id_b])
+        .unwrap();
+    assert_eq!(store.reindex_head().unwrap(), 8);
 }
 
 #[test]

@@ -216,6 +216,21 @@ impl Services {
             tokio::task::spawn_blocking(move || {
                 let (db, store_config) = (db2, store_config2);
                 let mut store = Store::open(&db, store_config.clone())?;
+                // STORE-03: a store a power loss left behind its search
+                // index is repaired before anything below writes to it
+                // (the blocklist's deletions log `reindex_log` entries).
+                lodestar_search::repair_store_behind_index(
+                    &index_root,
+                    &db,
+                    &ServingConfig {
+                        live: LiveConfig {
+                            heap_bytes: heap,
+                            ..LiveConfig::default()
+                        },
+                        store: store_config.clone(),
+                        ..ServingConfig::default()
+                    },
+                )?;
                 // After an unclean stop, the counts a crash can lose are
                 // recounted (§7), before the pipeline writes any.
                 match insights::repair_after_unclean_stop(&mut store) {

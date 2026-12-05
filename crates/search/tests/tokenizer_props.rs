@@ -3,6 +3,15 @@
 
 use lodestar_search::tokenizer::{MAX_TOKEN_BYTES, TokKind, tokenize, tokenize_into};
 use proptest::prelude::*;
+use unicode_normalization::UnicodeNormalization;
+
+/// Each token's text and position: what a query matches on.
+fn terms(text: &str) -> Vec<(String, usize)> {
+    tokenize(text)
+        .into_iter()
+        .map(|t| (t.text, t.position))
+        .collect()
+}
 
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(2000))]
@@ -35,5 +44,24 @@ proptest! {
         prop_assert!(all.contains(&lower), "{lower} not in {all:?}");
         let typed: Vec<String> = tokenize(&lower).into_iter().map(|t| t.text).collect();
         prop_assert!(typed.contains(&lower));
+    }
+
+    /// SEARCH-04: a name stored decomposed (kana with voiced marks,
+    /// Hangul as jamo, Latin with combining accents) gives the terms of
+    /// its composed form.
+    #[test]
+    fn decomposed_names_give_the_composed_terms(
+        text in "[ガギグゲゴザジズゼゾダヂヅデドバビブベボパピプペポがぎぐげござじずぜぞだぢづでどばびぶべぼアイウカキクサシスタチツハヒフホンあいうかきくはひふ한국어드라마영화가나다라ÀÉÎÕÜàéîõüçñ a-z0-9.\\-]{0,40}"
+    ) {
+        let nfd: String = text.nfd().collect();
+        prop_assert_eq!(terms(&nfd), terms(&text));
+    }
+
+    /// Half-width katakana, voiced marks included, gives the terms of the
+    /// full-width text.
+    #[test]
+    fn half_width_kana_gives_the_full_width_terms(text in "[ｦ-ﾟ a-z0-9.]{0,40}") {
+        let full: String = text.nfkc().collect();
+        prop_assert_eq!(terms(&text), terms(&full));
     }
 }

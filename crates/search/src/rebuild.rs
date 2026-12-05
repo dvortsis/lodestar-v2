@@ -715,7 +715,7 @@ impl Serving {
         let mut from = None;
         let (serving, writable) = if final_dir.exists() {
             (SearchIndex::open(&final_dir)?, true)
-        } else if let Some((v, index, compat)) = newest_servable(root, want)? {
+        } else if let Some((v, index, compat)) = newest_servable(root, want, false)? {
             from = Some(v);
             (index, compat == Compat::Exact)
         } else {
@@ -727,6 +727,16 @@ impl Serving {
             (SearchIndex::open(&final_dir)?, true)
         };
         let serving = config.ranking.apply(serving);
+        // STORE-03: before the live indexer or a build takes another id.
+        // A build in progress is checked too, when this start resumes it.
+        let resumed = (from.is_some() && building.exists())
+            .then(|| SearchIndex::open(&building))
+            .transpose()?;
+        let mut checked = vec![(&serving, writable)];
+        checked.extend(resumed.as_ref().map(|b| (b, true)));
+        repair_store_behind(store_path, &config, &checked)?;
+        drop(checked);
+        drop(resumed);
 
         // Opened before any thread starts, so a broken store or directory
         // fails the start cleanly.
@@ -1008,9 +1018,12 @@ const OPEN_ATTEMPTS: u32 = 5;
 /// schema mismatch and is passed over; one that won't open is retried,
 /// then fails the start, so a healthy index is never discarded over a
 /// transient error.
+/// `quiet` leaves the skips and retries unlogged: STORE-03's check runs
+/// it once before `open_or_rebuild` does, which logs them.
 fn newest_servable(
     root: &Path,
     want: IndexVersion,
+    quiet: bool,
 ) -> Result<Option<(IndexVersion, SearchIndex, Compat)>> {
     let mut older: Vec<(IndexVersion, PathBuf)> = scan(root)?
         .into_iter()
@@ -1024,12 +1037,14 @@ fn newest_servable(
         // No index there at all (a crash while creating it): nothing to
         // keep.
         if !path.join("meta.json").exists() || !path.join("files").join("meta.json").exists() {
-            lodestar_log::log_event!(
-                crate::log_events::VERSION_SKIPPED,
-                schema = lodestar_log::Count(u64::from(v.schema)),
-                tokenizer = lodestar_log::Count(u64::from(v.tokenizer)),
-                reason = "empty"
-            );
+            if !quiet {
+                lodestar_log::log_event!(
+                    crate::log_events::VERSION_SKIPPED,
+                    schema = lodestar_log::Count(u64::from(v.schema)),
+                    tokenizer = lodestar_log::Count(u64::from(v.tokenizer)),
+                    reason = "empty"
+                );
+            }
             continue;
         }
         let mut wait = Duration::from_millis(100);
@@ -1037,13 +1052,15 @@ fn newest_servable(
         let opened = loop {
             match SearchIndex::open_existing(&path) {
                 Err(e) if attempt < OPEN_ATTEMPTS => {
-                    lodestar_log::log_event!(
-                        crate::log_events::OPEN_RETRY,
-                        schema = lodestar_log::Count(u64::from(v.schema)),
-                        tokenizer = lodestar_log::Count(u64::from(v.tokenizer)),
-                        attempt = lodestar_log::Count(u64::from(attempt)),
-                        error = crate::log_events::error(&e)
-                    );
+                    if !quiet {
+                        lodestar_log::log_event!(
+                            crate::log_events::OPEN_RETRY,
+                            schema = lodestar_log::Count(u64::from(v.schema)),
+                            tokenizer = lodestar_log::Count(u64::from(v.tokenizer)),
+                            attempt = lodestar_log::Count(u64::from(attempt)),
+                            error = crate::log_events::error(&e)
+                        );
+                    }
                     std::thread::sleep(wait);
                     wait *= 2;
                     attempt += 1;
@@ -1053,6 +1070,7 @@ fn newest_servable(
         };
         match opened {
             Some((index, compat)) => return Ok(Some((v, index, compat))),
+            None if quiet => {}
             None => lodestar_log::log_event!(
                 crate::log_events::VERSION_SKIPPED,
                 schema = lodestar_log::Count(u64::from(v.schema)),
@@ -1303,6 +1321,106 @@ fn rebuild_and_swap(
         disk_high_water_bytes = lodestar_log::Count(shared.disk_high_water.load(Ordering::Relaxed))
     );
     Ok(Some(old.holders()))
+}
+
+/// STORE-03: a power loss can roll back the store's newest commits (WAL
+/// with `synchronous=NORMAL` is consistent, not durable) after an index
+/// committed the torrents they held, and a restored backup can do the
+/// same. Then the index's watermarks are past what the store has issued,
+/// and the store would issue those ids again: never indexed (they're
+/// under the watermark), and found under the stale documents.
+///
+/// Each index in `indexes` (with whether it takes writes) is compared
+/// with the store. If one is ahead, the documents of torrents above the
+/// store's highest id are deleted from each writable index, then the
+/// store's id and `reindex_log` sequences are raised past every index.
+/// The indexes go first: a start that stops in between finds the index
+/// still ahead and repairs again. Once repaired, nothing differs, so a
+/// later start changes and logs nothing.
+fn repair_store_behind(
+    store_path: &Path,
+    config: &ServingConfig,
+    indexes: &[(&SearchIndex, bool)],
+) -> Result<()> {
+    let mut high = (0, 0);
+    for (index, _) in indexes {
+        let (id, seq) = index.high_water()?;
+        high = (high.0.max(id), high.1.max(seq));
+    }
+    // Read first: a write connection only when there's a repair to make.
+    let issued = Store::open_reader(store_path, config.store.clone())?.issued()?;
+    if high.0 <= issued.id && high.1 <= issued.reindex_seq {
+        return Ok(());
+    }
+    let mut store = Store::open(store_path, config.store.clone())?;
+    // `reindex_log` entries the index applied are gone: so may be the
+    // changes they recorded, so every document is read again.
+    let resync = high.1 > issued.reindex_seq;
+    for (index, writable) in indexes {
+        let ahead = index.high_water()?.0 > issued.stored;
+        if *writable && (ahead || resync) {
+            let mut w = index.writer(config.live.heap_bytes)?;
+            if ahead {
+                w.drop_above(issued.stored)?;
+            }
+            if resync {
+                w.resync()?;
+            }
+            w.finish()?;
+        }
+    }
+    store.raise_issued(high.0, high.1)?;
+    lodestar_log::log_event!(
+        crate::log_events::STORE_BEHIND_INDEX,
+        index_id = high.0 as u64,
+        store_id = issued.id as u64,
+        index_seq = high.1 as u64,
+        store_seq = issued.reindex_seq as u64
+    );
+    Ok(())
+}
+
+/// STORE-03, run before anything writes to the store: by the server at
+/// start, and by each command that issues torrent ids or logs
+/// `reindex_log` entries: the indexes under `root` (the one [`Serving::open_or_rebuild`]
+/// would serve, and a `.building` one it would resume) are compared with
+/// the store at `store_path`, and the store is repaired if one is ahead
+/// (see `repair_store_behind`). Start-up writes `reindex_log` entries of
+/// its own (a blocklist's deletions) before the index opens: run after
+/// them, the repair would raise the sequence past those entries and the
+/// index would never apply them. A command run after a crash, before the
+/// server's next start, would issue the lost ids again and hide the
+/// fault from that start. Holds the root's lock while it runs, and does
+/// nothing if a running server holds it; `open_or_rebuild` checks again.
+pub fn repair_store_behind_index(
+    root: &Path,
+    store_path: &Path,
+    config: &ServingConfig,
+) -> Result<()> {
+    if !root.exists() {
+        return Ok(());
+    }
+    // A running server holds it: its own start checked, so a command run
+    // beside it leaves the index alone and goes on.
+    let _lock = match lock_root(root) {
+        Err(Error::Locked(_)) => return Ok(()),
+        lock => lock?,
+    };
+    let want = config.version;
+    let final_dir = root.join(want.dir_name());
+    let building = root.join(format!("{}{BUILDING}", want.dir_name()));
+    let mut open = Vec::new();
+    if final_dir.exists() {
+        open.push((SearchIndex::open(&final_dir)?, true));
+    } else if let Some((_, index, compat)) = newest_servable(root, want, true)? {
+        open.push((index, compat == Compat::Exact));
+    }
+    // A build this start resumes: none once this version is complete.
+    if building.exists() && !final_dir.exists() {
+        open.push((SearchIndex::open(&building)?, true));
+    }
+    let checked: Vec<(&SearchIndex, bool)> = open.iter().map(|(i, w)| (i, *w)).collect();
+    repair_store_behind(store_path, config, &checked)
 }
 
 /// Where a build ran short of space (SEARCH-07).

@@ -74,5 +74,6 @@ pub use population::{Availability, FieldAvailability, Generations};
 pub use query::{MAX_REGEX_CLAUSES, Node, ParseError, REGEX_TOO_MANY, Units, parse, parse_with};
 pub use rebuild::{
     IndexVersion, Ranking, Rebuild, RebuildPhase, RebuildProgress, Serving, ServingConfig,
+    repair_store_behind_index,
 };
 pub use space::FreeSpace;
