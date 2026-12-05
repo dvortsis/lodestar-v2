@@ -29,7 +29,7 @@ The method is [`README.md`](README.md). Blocking and important findings are held
   - **Inbound webhooks:** `POST /webhooks/{integration}` and the token routes.
   - **Settings:** `crates/api/src/settings*`, `crates/lodestar/src/settings/*`: how secrets are sealed, redacted, kept across edits, exported and imported.
   - **Logging:** `crates/log` (wrappers, kinds, the URL scrubber), `crates/lodestar/src/logging/*` (layer, ring, file, history, downloads, archive, references, deadlines), the `/logs*` routes, `request_log.rs`, `error.rs`, the log lint (`.github/scripts/log_lint.py`).
-  - **Log sources outside the process:** workers (`crates/cluster`, `crates/lodestar/src/cluster`, `worker`) and companions (`crates/companions/src/supervise`, `GET /companions/{id}/logs`).
+  - **Log sources outside the process:** workers (`crates/cluster`, `crates/lodestar/src/cluster`, `worker`) and companions (`crates/companions` and the companion routes).
   - **Metrics:** `/metrics` (`crates/lodestar/src/http.rs`, `metrics.rs`) and every series registered elsewhere.
   - **Privacy:** every outbound client in first-party code; the update check (`crates/lodestar/src/update`, `/updates*`); diagnostics (`/system`, the About screen); query logging; the web UI's third-party requests, browser storage and Referrer-Policy.
 - **Trust boundaries:**
@@ -70,15 +70,12 @@ The method is [`README.md`](README.md). Blocking and important findings are held
   - It is redacted in the ring, the live stream, history and `redact=true` downloads.
   - It never appears in the request log, API errors or metrics.
   - An unredacted download needs an admin session, which exists only after setup has spent the token.
-- **Workers:**
-  - Workers send no log lines to the coordinator.
-  - Coordinator events about a worker carry a numeric id and static labels only.
-  - A hostile worker can't forge coordinator lines.
+- **Workers and companions as log sources:** what each sends into the coordinator's logs and views, whether it is scrubbed, and whether it can pass for the coordinator's own lines. Findings, if any, are in §4.
 - **Known and not re-reported:** the log-redaction finding fixed by #1311 (LOGSCRUB-08).
 - **`/security-review`:** it ran as the supplementary pass on a local scratch branch, which was never pushed. That branch's diff added the surface's main paths (158 files, about 68k lines) to an empty base.
   - The skill's preamble needs `origin/HEAD`, which the shallow clone doesn't have, so the pass applied the skill's method by hand to that diff.
   - It reported no finding at the skill's bar.
-  - It only skimmed the URL scrubber (`crates/log/src/url.rs`, 6.4k lines) and most of the logging internals. The hand read covers those.
+  - It skimmed the larger files rather than reading them line by line. The hand reads cover them.
 - **Tests re-run at the head:**
   - `cargo test -p lodestar-integrations -p lodestar-log`: 469 passed, 0 failed.
   - `cargo test -p lodestar-api --test alerts --test export --test export_bitmagnet --test logs --test settings_test --test settings_test_busy --test webhooks`: 73 passed, 0 failed, 1 ignored.
@@ -97,7 +94,7 @@ The Surface column names the part of this review's surface a finding is in.
 | S7-04 | important | held | integrations, download clients | held until a release with the fix (§5) |
 | S7-05 | important | held | companions, logs | held until a release with the fix (§5) |
 | S7-06 | important | held | logging | held until a release with the fix (§5) |
-| S7-07 | polish | backlog | metrics | **`/metrics` shows which sources are on.** `/metrics` is open without a login by design (architecture §12, "`/healthz` and `/metrics` (no torrent names) stay open"), and the default bind is `0.0.0.0:8090`. Any LAN client can read which source and enrichment plugins are enabled (`source_up{source=…}`, `source_egress_*{plugin=…}`), the crawl interface's up state and drop count, cluster state and torrent counts. No label carries a name, hash, path, URL, address or secret, so no guarantee is broken. **Fix:** an owner decision on an optional setting that puts `/metrics` behind a session or API key, or a note in the user guide's security page. |
+| S7-07 | polish | backlog | metrics | **`/metrics` shows which sources are on.** `/metrics` is open without a login by design (architecture §16, the M2 API and auth decisions: "`/healthz` and `/metrics` (no torrent names) stay open"), and the default bind is `0.0.0.0:8090`. Any LAN client can read which source and enrichment plugins are enabled (`source_up{source=…}`, `source_egress_*{plugin=…}`), the crawl interface's up state and drop count, cluster state and torrent counts. No label carries a name, hash, path, URL, address or secret, so no guarantee is broken. **Fix:** an owner decision on an optional setting that puts `/metrics` behind a session or API key, or a note in the user guide's security page. |
 | S7-08 | polish | backlog | notifications | **The channels' privacy mask is narrower than the feed's.** `NotificationItem` carries only `private_source` (`notify/mod.rs`, `shareable_items` and `withheld`), while the RSS feed leaves out every `flags::PRIVACY` bit (`alerts.rs`, per `docs/decisions/2026-11-12-UP-0.md`). Nothing sends alerts on a channel yet (`route_alerts` has no reader), and §18.7 names only `private_source`. **Fix:** whoever wires alert delivery sets `private_source` from `flags::PRIVACY`, or records a decision that channels follow the export rule. |
 | S7-09 | polish | backlog | logging | **About a second of lines after a data kind's deadline.** `Sink::record` (`logging/mod.rs`) renders the file and console copies with the applied masks. The deadline follower re-applies at whole seconds plus 50 ms (`settings/log.rs`). A line written in that window keeps the expired kind in the file, and in the console when it is set to "same as the file". The live log and history apply the mask at read time, so they hide it. **Fix:** check the deadline against the clock in `record`, or round the follower's wake-up down. |
 | S7-10 | polish | backlog | logging | **A missing log index means "no details".** `logging/files.rs` treats a missing `index.json` as readable with no flags, and the writer saves the flags best effort (`file.rs`). If the index is lost, `GET /logs/files/{name}` and `archive.zip` default to unredacted, and "delete files with details" skips those files. An unreadable index already fails closed. Only local access or a failing disk can cause it. **Fix:** treat a missing index as "may contain details" for files that predate it, or keep the flag in each file's header. |
