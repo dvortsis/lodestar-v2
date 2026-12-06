@@ -11428,7 +11428,7 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-06T10:23:48Z",
+    "updated": "2026-12-06T10:45:59Z",
     "items": [
       {
         "slot": 1,
@@ -11463,7 +11463,7 @@
         "slice": "X-dra-search-toolbar",
         "role": "build",
         "agent": "claude",
-        "doing": "#1350 in review",
+        "doing": "Fix round on #1350",
         "since": "2026-12-06T07:53:35Z",
         "session": "session_01MMjhnAEPdcrma74Lh3yAX7"
       },
@@ -11481,7 +11481,7 @@
         "slice": "X-flake-normalize-tpdb",
         "role": "build",
         "agent": "claude",
-        "doing": "#1352 in review",
+        "doing": "Building X-win-upd-manual-rollback-2; #1352 waits for CI",
         "since": "2026-12-06T09:39:04Z",
         "session": "session_01MMjhnA57XnqLLYp1ZU3Gts"
       }
