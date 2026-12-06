@@ -75,6 +75,9 @@ export function searchPath(s: Pick<SavedSearch, 'q' | 'sort'>): string {
 /** The feed's path, served by the API (`GET /feeds/{id}`). */
 export const feedPath = (id: number) => `/api/v1/feeds/${Math.trunc(id)}`;
 
+/** Search with the "Create alert from this search" bar (U18). */
+export const createAlertPath = () => plain('/search?create-alert=1');
+
 export const alertsPath = () => plain('/alerts');
 export const settingsSecurityPath = () => plain('/settings/security');
 
@@ -84,3 +87,4 @@ export function parseId(raw: string): number | null {
 	const n = Number(raw);
 	return n > 0 ? n : null;
 }
+export const notificationsPath = () => plain('/settings/notifications');

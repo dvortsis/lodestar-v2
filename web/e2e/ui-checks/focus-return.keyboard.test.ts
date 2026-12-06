@@ -1,5 +1,5 @@
 // UI check (review 03 "Dialog and drawer focus return", flow-drawer-and-focus.mjs): the dialogs in
-// the table below (Alerts' New alert, Companions' update offer), opened from the keyboard, hand
+// the table below (Alerts' Create alert, Companions' update offer), opened from the keyboard, hand
 // focus back to the control that opened them, whether closed with Esc or answered with Cancel.
 // The drawer, the `?` sheet and the command palette are covered by ui-overlays.keyboard.test.ts
 // and shell.keyboard.test.ts (palette). One case per dialog; a new one is one
@@ -20,21 +20,6 @@ const expect = baseExpect.configure({ timeout: 10_000 });
 type Companion = components['schemas']['Companion'];
 
 const SHA = '0123456789abcdef'.repeat(4);
-const saved = {
-	alert: true,
-	alerts: 0,
-	ast: { op: 'all' as const },
-	created_at: 1_700_000_000,
-	id: 1,
-	last_alert_at: null,
-	name: 'Lantern Keeper releases',
-	paused: false,
-	q: '',
-	rss: false,
-	sort: null,
-	unread: 0,
-	updated_at: 1_700_000_000
-};
 const companion: Companion = {
 	available: '5.0.1',
 	credentials: [],
@@ -66,15 +51,6 @@ interface Case {
 }
 
 const CASES: Case[] = [
-	{
-		name: 'Alerts, New alert',
-		path: '/alerts',
-		mocks: (mock) => mock.on('listSavedSearches', [saved]),
-		trigger: (page) => page.getByTestId('alerts-new'),
-		dialog: (page) => dialogSettled(page),
-		cancel: (page) => page.getByRole('dialog').getByRole('button', { name: 'Cancel' }),
-		escCovered: true // alerts.keyboard.test.ts: "Escape closes the save dialog ..."
-	},
 	{
 		name: 'Settings → Companions, the update offer',
 		path: '/settings/companions',

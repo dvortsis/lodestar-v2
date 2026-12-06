@@ -1,5 +1,5 @@
 <script lang="ts">
-	// "Save search" / "New alert" (§10.8): a name, the query and the channels the API has, with
+	// "Create alert" (§10.8): a name, the query and the channels the API has, with
 	// visible labels. Loaded with `import()` on first open so Bits UI's overlay code stays out of the
 	// route's first chunk. S-search-3 mounts it from the results toolbar (README.md).
 	import { goto } from '$app/navigation';
@@ -78,7 +78,12 @@
 				rss
 			});
 			open = false;
-			toast.push({ kind: 'success', text: m.alerts_saved({ name: saved.name }) });
+			toast.push({
+				kind: 'success',
+				text: m.alerts_saved(),
+				timeout: 10_000, // long enough to reach View (WCAG 2.2.1); hover or focus pauses it
+				action: { label: m.alerts_created_view(), href: alertPath(saved.id) }
+			});
 			if (onSaved) onSaved(saved);
 			// eslint-disable-next-line svelte/no-navigation-without-resolve -- alertPath() resolves
 			else void goto(alertPath(saved.id));

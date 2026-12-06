@@ -59,14 +59,14 @@ describe('Skeleton', () => {
 describe('EmptyState', () => {
 	it('has a title, text, one action and an optional illustration', () => {
 		render(EmptyState, {
-			title: 'No saved searches',
+			title: 'No alerts',
 			text: 'Save a search to get alerts.',
-			action: html('<button>Save search</button>'),
+			action: html('<button>Create alert</button>'),
 			illustration: html('<svg data-testid="art"></svg>')
 		});
-		expect(screen.getByRole('heading', { level: 2, name: 'No saved searches' })).toBeTruthy();
+		expect(screen.getByRole('heading', { level: 2, name: 'No alerts' })).toBeTruthy();
 		expect(screen.getByText('Save a search to get alerts.')).toBeTruthy();
-		expect(screen.getByRole('button', { name: 'Save search' })).toBeTruthy();
+		expect(screen.getByRole('button', { name: 'Create alert' })).toBeTruthy();
 		expect(screen.getByTestId('art').parentElement!.getAttribute('aria-hidden')).toBe('true');
 	});
 
@@ -116,6 +116,27 @@ describe('Toaster', () => {
 		expect(screen.getAllByTestId('toast')).toHaveLength(2);
 		expect(screen.getByText('Saved').parentElement!.textContent).toContain('Success:\u00a0Saved');
 		expect(document.activeElement).toBe(before);
+	});
+
+	it('shows an action as a link by role and name, and keeps the toast while it has focus', async () => {
+		render(Toaster);
+		toast.push({
+			text: 'Alert created',
+			timeout: 1000,
+			action: { label: 'View', href: '/alerts/7' }
+		});
+		flushSync();
+		const link = screen.getByRole('link', { name: 'View' });
+		expect(link.getAttribute('href')).toBe('/alerts/7');
+		link.focus();
+		await fireEvent.focusIn(link);
+		vi.advanceTimersByTime(5000);
+		flushSync();
+		expect(screen.getAllByTestId('toast')).toHaveLength(1);
+		await fireEvent.focusOut(link);
+		vi.advanceTimersByTime(1000);
+		flushSync();
+		expect(screen.queryAllByTestId('toast')).toHaveLength(0);
 	});
 
 	it('dismiss button has a name and removes the toast', async () => {

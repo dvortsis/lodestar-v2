@@ -109,6 +109,16 @@
 		return onFirstInteraction(loadResults, KEYS_AFTER_MS);
 	});
 
+	// "Create alert from this search" (U18): the Alerts page sends you here with `create-alert=1`.
+	// The bar loads only then, so Search's first view doesn't carry it.
+	let AlertBar = $state<Component>();
+	$effect(() => {
+		if (page.url.searchParams.has('create-alert'))
+			void import('$lib/features/alerts/AlertFromSearchBar.svelte').then(
+				(mod) => (AlertBar = mod.default)
+			);
+	});
+
 	// "Skip to results" (WCAG 2.4.1): at x-large the facet rail comes before the results, a tab stop
 	// per value. The link is the first focusable in the page content (after the shell's skip link and
 	// navigation) and goes to the list's active row, or to the region itself while there is no list
@@ -173,6 +183,7 @@
 						>
 					</div>
 				{/if}
+				{#if AlertBar && page.url.searchParams.has('create-alert')}<AlertBar />{/if}
 				{#if Toolbar}<Toolbar />{/if}
 				{#if Results}<Results focusBar={() => bar?.focusEnd()} {Home} />{:else if failed}
 					<div class="flex flex-col gap-4 p-6" role="alert">

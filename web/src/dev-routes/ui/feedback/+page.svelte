@@ -33,8 +33,8 @@
 		<Skeleton class="h-10 w-1/2" />
 	</section>
 
-	<EmptyState title="No saved searches" text="Save a search to be told when new results match.">
-		{#snippet action()}<Button variant="primary">Save search</Button>{/snippet}
+	<EmptyState title="No alerts" text="Create an alert to be told when new results match.">
+		{#snippet action()}<Button variant="primary">Create alert</Button>{/snippet}
 	</EmptyState>
 	<!-- With art: copy first in the DOM; text 7 / art 5 from x-large, art above the text below it. -->
 	<EmptyState
