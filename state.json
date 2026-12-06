@@ -11433,7 +11433,7 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-06T21:40:34Z",
+    "updated": "2026-12-06T23:12Z",
     "items": [
       {
         "slot": 1,
@@ -11450,7 +11450,7 @@
         "slice": "X-logscrub-anchored",
         "role": "build",
         "agent": "claude",
-        "doing": "PR #1365 in review; pauses after merge",
+        "doing": "merged; wrapping up before the pause",
         "session": "session_01MMjhnBJYSUyjcyWSQrPYwS",
         "since": "2026-12-06T15:37Z"
       },
