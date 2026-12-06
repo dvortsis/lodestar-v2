@@ -8,7 +8,7 @@
 use std::fmt;
 
 use lodestar_log::Component;
-use lodestar_log::url::{USERINFO_LOOKAHEAD, scrub_text};
+use lodestar_log::url::{USERINFO_LOOKAHEAD, scrub_text, url_starts};
 use tracing::field::{Field, Visit};
 use tracing::{Event, Subscriber};
 use tracing_subscriber::layer::{Context, Layer};
@@ -98,31 +98,64 @@ pub fn scrub_cut(text: &str) -> (String, bool) {
     let stop = kept
         .char_indices()
         .rev()
-        .find(|&(_, c)| c.is_whitespace() || matches!(c, '"' | '<' | '>' | '`'))
+        .find(|&(_, c)| hard_stop(c))
         .map_or(0, |(at, c)| at + c.len_utf8());
     let mut from = stop.saturating_sub(USERINFO_LOOKAHEAD + 3);
     while !kept.is_char_boundary(from) {
         from += 1;
     }
-    let tail = &kept[from..];
-    let scheme = |at: usize| {
-        kept[..at]
-            .char_indices()
-            .rev()
-            .find(|&(_, c)| !(c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.')))
-            .map_or(0, |(i, c)| i + c.len_utf8())
-    };
-    let url = tail.find("://").map(|at| scheme(from + at));
-    let magnet = tail
-        .as_bytes()
-        .windows(7)
-        .position(|w| w.eq_ignore_ascii_case(b"magnet:"))
-        .map(|at| from + at);
-    let kept = match url.into_iter().chain(magnet).min() {
+    // The scheme read back as the scrubber reads it, and its separator in
+    // any of the forms it reads.
+    let kept = match url_starts(kept)
+        .into_iter()
+        .filter(|&(_, sep)| sep >= from)
+        .map(|(start, _)| start)
+        .min()
+    {
         Some(at) => &kept[..at],
         None => kept,
     };
-    (format!("{}…", scrub_text(kept)), true)
+    // A backstop, the scrubber itself deciding where text may run on past
+    // the cut: the kept text is scrubbed alone and with each of a few
+    // endings that close a userinfo or a value, and only what all the
+    // readings share is kept, back to a hard stop.
+    let alone = scrub_text(kept);
+    let mut shared = alone.len();
+    for probe in PROBES {
+        let with = scrub_text(&format!("{kept}{probe}"));
+        let same = alone
+            .char_indices()
+            .zip(with.chars())
+            .find(|&((_, a), b)| a != b)
+            .map_or(alone.len().min(with.len()), |((at, _), _)| at);
+        shared = shared.min(same);
+    }
+    let out = match shared == alone.len() {
+        true => &alone[..],
+        false => {
+            let stop = alone[..shared]
+                .char_indices()
+                .rev()
+                .find(|&(_, c)| hard_stop(c))
+                .map_or(0, |(at, c)| at + c.len_utf8());
+            &alone[..stop]
+        }
+    };
+    (format!("{out}…"), true)
+}
+
+/// What closes a userinfo or a value for the scrubber, in the forms it reads:
+/// what [`scrub_cut`] tries after the kept text.
+const PROBES: [&str; 4] = [
+    "@h.example/",
+    "@h.example\\/",
+    "%40h.example/",
+    "x@h/a\", query: None",
+];
+
+/// What ends a userinfo for the scrubber whatever else stands there.
+fn hard_stop(c: char) -> bool {
+    c.is_whitespace() || matches!(c, '"' | '<' | '>' | '`')
 }
 
 impl<S: Subscriber> Layer<S> for Forward {
@@ -165,6 +198,11 @@ mod tests {
             6 => String::from("https://zquser"),
             7 => String::from("https://zquser:Zq9a://b"),
             8 => String::from("https://zquser:Zq9\n<a)\nb\r"),
+            9 => String::from("{\"url\":\"https:\\/\\/zquser:Zq9"),
+            10 => String::from("GET https%3A%2F%2Fzquser%3AZq9"),
+            11 => String::from("src=//zquser:Zq9"),
+            12 => String::from("Url { scheme: \"https\", path: \"/zquser;Zq9;"),
+            13 => String::from("x Zq9pass9key9abcdef_https://zquser:Zq9"),
             _ => String::new(),
         };
         let open = form >= 4;
@@ -195,9 +233,19 @@ mod tests {
             }
         }
         if open {
-            s.push_str("@zq.example/p");
+            s.push_str(ending(form));
         }
         s
+    }
+
+    /// What closes a run of the form `form` that holds a userinfo.
+    fn ending(form: u8) -> &'static str {
+        match form {
+            9 => "@zq.example\\/p\"}",
+            10 => "%40zq.example ok",
+            12 => "x@h/a\", query: None }",
+            _ => "@zq.example/p",
+        }
     }
 
     proptest! {
@@ -212,7 +260,7 @@ mod tests {
             before in proptest::sample::select(vec![
                 "", "token=", "password: \"", "Bearer ", "x ", "url=", "api_key='", "&k=",
             ]),
-            form in 0u8..9,
+            form in 0u8..14,
             // Where the run starts, before the cut.
             start in 0usize..MAX_ENTRY,
             extra in 1usize..(20 << 10),
@@ -239,7 +287,7 @@ mod tests {
         #[test]
         fn a_line_cut_near_a_run_s_start_shows_nothing_the_whole_line_hides(
             before in proptest::sample::select(vec!["", "x ", "url=", "(", "<"]),
-            form in 2u8..9,
+            form in 2u8..14,
             // How far before the cut the run starts.
             lead in 1usize..600,
             extra in 1usize..1200,
@@ -267,7 +315,7 @@ mod tests {
                 }
             }
             if form != 2 && form != 3 {
-                run.push_str("@zq.example/p");
+                run.push_str(ending(form));
             }
             let line = format!("{filler}{before}{run}{after}");
             let (cut, truncated) = scrub_cut(&line);
@@ -275,6 +323,36 @@ mod tests {
             let whole = scrub_text(&line);
             let leaked: Vec<&str> = words(&cut).difference(&words(&whole)).copied().collect();
             prop_assert!(leaked.is_empty(), "{:?}", leaked);
+        }
+    }
+
+    /// Each line, `|` marking where the cut falls after filler, shows no
+    /// word the whole line, scrubbed, hides.
+    #[test]
+    fn lines_cut_in_several_shapes_show_nothing_the_whole_line_hides() {
+        for shape in [
+            r#"{"url":"https:\/\/zquser:Hunter2,Secret9,|More7@tracker.example\/announce"}"#,
+            "GET https%3A%2F%2Fzquser%3AHunter2,Secret9,|More7@tracker.example",
+            "GET https%3A%2F%2Fzquser%3AHunter2 Secret9 |More7@tracker.example",
+            "GET https:%2F%2Fzquser%3AHunter2,Secret9,|More7@tracker.example",
+            "GET https%3a//zquser%3AHunter2,Secret9,|More7@tracker.example",
+            "src=//zquser:Hunter2,Secret9,|More7@tracker.example/a",
+            r#"Url { scheme: "https", path: "/zquser;Hunter2;|x@h/a", query: None }"#,
+            "x Zq9pass9key9abcdef_https://zquser:pw,|zz@h.example/p",
+        ] {
+            let (head, tail) = shape.split_once('|').unwrap();
+            let fill = MAX_ENTRY - head.len();
+            let line = format!(
+                "{}{}{head}{tail}",
+                "w ".repeat(fill / 2),
+                " ".repeat(fill % 2)
+            );
+            assert_eq!(line.len() - tail.len(), MAX_ENTRY);
+            let (cut, truncated) = scrub_cut(&line);
+            assert!(truncated, "{shape}");
+            let whole = scrub_text(&line);
+            let leaked: Vec<&str> = words(&cut).difference(&words(&whole)).copied().collect();
+            assert!(leaked.is_empty(), "{shape}: {leaked:?}");
         }
     }
 
@@ -293,10 +371,11 @@ mod tests {
 
     #[test]
     fn a_mebibyte_line_costs_about_what_its_cut_does() {
-        // The cut 1 MiB line against a line the size it's cut to, best of
-        // several runs within 10 seconds.
+        // The cut 1 MiB line against a line of twice the limit, also cut,
+        // best of several runs within 10 seconds.
         let big = format!("{} token={}", "w ".repeat(1 << 19), "z".repeat(1 << 10));
-        let small = big[..MAX_ENTRY].to_string();
+        // A line cut too, so both are read the same way.
+        let small = big[..2 * MAX_ENTRY].to_string();
         let started = std::time::Instant::now();
         let mut best = [std::time::Duration::MAX; 2];
         loop {

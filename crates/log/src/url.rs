@@ -969,6 +969,37 @@ pub fn scrub_text(text: &str) -> String {
     }
 }
 
+/// Where each URL in `text` starts, with where its separator stands: the
+/// scheme (read back as the scrubber reads it, `_` included) before each
+/// `://` or the same separator written another way (`%3A%2F%2F`, `:\/\/`…),
+/// and each `magnet:`, in order of their separators. For a reader that cuts
+/// text short and must drop a URL whose end the cut may have taken.
+pub fn url_starts(text: &str) -> Vec<(usize, usize)> {
+    let back = |at: usize| {
+        text[..at]
+            .char_indices()
+            .rev()
+            .find(|&(_, c)| !scheme_char(c))
+            .map_or(0, |(i, c)| i + c.len_utf8())
+    };
+    let mut out = Vec::new();
+    for (k, c) in text.char_indices() {
+        let url = matches!(c, ':' | '%')
+            && (text[k..].starts_with("://") || wide::separator_len(text, k).is_some());
+        if url {
+            out.push((back(k), k));
+        } else if matches!(c, 'm' | 'M')
+            && text
+                .as_bytes()
+                .get(k..k + 7)
+                .is_some_and(|w| w.eq_ignore_ascii_case(b"magnet:"))
+        {
+            out.push((k, k));
+        }
+    }
+    out
+}
+
 /// [`scrub_text`] without its fast path: stage 1's output, with what the
 /// wide rules hide, and then what the credential rules find in their
 /// output, hidden in it too.
@@ -2474,7 +2505,7 @@ mod wide {
 
     /// How long the URL separator written another way at `k` in `text` is
     /// (see [`normalize_separators`]), if there is one there.
-    fn separator_len(text: &str, k: usize) -> Option<usize> {
+    pub(super) fn separator_len(text: &str, k: usize) -> Option<usize> {
         // A scheme always comes before it (`[:/%2F` is no URL's).
         if !text[..k].ends_with(scheme_char) {
             return None;
@@ -4997,6 +5028,22 @@ mod wide {
 mod tests {
     use super::*;
     use proptest::strategy::Strategy;
+
+    #[test]
+    fn url_starts_reads_schemes_and_separators_as_the_scrubber_does() {
+        let starts = |t: &str| {
+            url_starts(t)
+                .into_iter()
+                .map(|(s, _)| s)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(starts("a https://h b"), [2]);
+        assert_eq!(starts("a https%3A%2F%2Fh b"), [2]);
+        assert_eq!(starts(r"a https:\/\/h b"), [2]);
+        assert_eq!(starts("x key9_https://h"), [2]);
+        assert_eq!(starts("x MAGNET:?xt=y"), [2]);
+        assert!(starts("no url: here / there").is_empty());
+    }
 
     #[test]
     fn credentials_are_removed_and_the_rest_kept() {

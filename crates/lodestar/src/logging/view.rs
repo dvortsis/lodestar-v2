@@ -231,11 +231,13 @@ pub fn matches(l: &LogLine, f: &LineFilter) -> bool {
 /// `None` shows it as written (an unredacted text download).
 #[allow(clippy::result_unit_err)]
 pub fn file_line(bytes: &[u8], mask: Option<Mask>) -> Result<Option<LogLine>, ()> {
-    // An untyped text cut again as it's scrubbed marks the line truncated.
+    // An untyped text cut as it's scrubbed again, or cut when written,
+    // marks the line truncated.
     let was_cut = std::cell::Cell::new(false);
     let rescrub = |t: &str| {
         let (out, cut) = scrub_cut(t);
-        was_cut.set(was_cut.get() || cut);
+        // Cut now, or cut when it was written.
+        was_cut.set(was_cut.get() || cut || t.ends_with('…'));
         out
     };
     let v: Json = serde_json::from_slice(bytes).map_err(|_| ())?;
@@ -621,6 +623,42 @@ mod tests {
             "{}",
             text.len()
         );
+    }
+
+    #[test]
+    fn a_long_line_read_back_shows_nothing_its_whole_scrub_hides() {
+        let head = "GET https%3A%2F%2Fzquser%3AHunter2,Secret9,";
+        let fill = super::super::entry::MAX_ENTRY - head.len();
+        let value = format!(
+            "{}{}{head}More7@tracker.example ok",
+            "w ".repeat(fill / 2),
+            " ".repeat(fill % 2)
+        );
+        let untyped = line(
+            &format!(r#""v":{{"kind":"untyped","value":"{value}"}}"#),
+            r#""target":"hyper""#,
+        );
+        let l = file_line(&untyped, Some(REDACT)).unwrap().unwrap();
+        let text = to_text(&l);
+        for word in ["zquser", "Hunter2", "Secret9", "More7"] {
+            assert!(!text.contains(word), "{word}");
+        }
+        assert!(l.truncated);
+    }
+
+    #[test]
+    fn a_text_cut_when_written_reads_back_as_truncated() {
+        let untyped = line(
+            r#""v":{"kind":"untyped","value":"some words …"}"#,
+            r#""target":"hyper""#,
+        );
+        let l = file_line(&untyped, Some(REDACT)).unwrap().unwrap();
+        assert!(l.truncated);
+        let whole = line(
+            r#""v":{"kind":"untyped","value":"some words"}"#,
+            r#""target":"hyper""#,
+        );
+        assert!(!file_line(&whole, Some(REDACT)).unwrap().unwrap().truncated);
     }
 
     #[test]
