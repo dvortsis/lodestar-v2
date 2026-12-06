@@ -14,6 +14,6 @@ The operator agent (Managed Agents) and the workflows around it (OP-4). Plan: `d
 | `message.py` | `operator-instruction v1` and `operator-report v1` |
 | `bridge.py`, `apiclient.py` | Shared settings, S3 and rendering; the HTTP clients (errors never carry a body or a token) |
 | `tripwire.py` | `operator-tripwire.yml` and the end-of-session sweep: the App's bot acting anywhere but a new comment on the channel PR |
-| `thread.py` | Runs in the agent's sandbox: reads the channel through `infra/fleet/reader.py`, posts reports and `/fleet` commands |
+| `thread.py` | Runs in the agent's sandbox: reads the channel through `infra/fleet/reader.py`, checks each fleet result's run with the Actions API, posts reports and `/fleet` commands |
 
 `infra/operator/injection/` belongs to OP-5. Tests: `infra/fleet/run_tests.sh` runs them, or `cd infra/operator && python3 -m unittest discover -s tests -t .` (needs `requirements-test.txt` from `infra/fleet`). Any change here or to the `operator-*.yml` workflows gets a fresh Opus review and a `/security-review`.

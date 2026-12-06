@@ -33,6 +33,7 @@ from comments import Channel, urllib_transport
 from command import REASONS, Command, Refused
 from gates import Gated, gate
 from apply import ApplyFailed
+from reader import JOB, RESULT
 from lock import ACQUIRED, REAPING, FleetLock, LockLost, MemoryStore
 from reaper import DOWN, EMERGENCY, NONE, decide, only_down
 from state import DryRunBackend, FleetUnknown, LedgerUnreadable, new_fleet, validate
@@ -112,8 +113,16 @@ class Ctx:
         print(line)
         if not self.channel:
             return
+        run, job = self.env.get("GITHUB_RUN_ID", ""), self.env.get("GITHUB_JOB", "")
+        if not _digits(run) or not JOB.fullmatch(job):
+            print("fleet: no run or job ID, so nothing was posted to the channel")
+            return
         try:
-            body = f"`fleet.yml` ({'live' if self.live else 'dry-run'}): {line}"
+            # The reader counts the control plane's comments only in this shape,
+            # with a run and job the channel helper checks against the Actions
+            # API (X-sec-S5-08-09).
+            body = (f"{RESULT}\nrun: {run}\njob: {job}\n\n"
+                    f"`fleet.yml` ({'live' if self.live else 'dry-run'}): {line}")
             if with_status:
                 # A fresh, never-edited copy of the status, which the reader
                 # helper trusts; the edited-in-place comment it drops.

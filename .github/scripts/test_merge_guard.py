@@ -2,9 +2,10 @@
 """Tests for .claude/hooks/merge-guard.sh (X-sec-S5-05-07).
 
 Feeds the hook the JSON a PreToolUse call gives it and checks the exit
-status: 2 refuses the call, 0 lets it through. Tags and releases are refused
-for every session, the runner included (a HOME holding .lodestar-runner);
-merging and pushing to main stay refused for every session but the runner.
+status: 2 refuses the call, 0 lets it through. Tags, releases and approving
+a workflow run are refused for every session, the runner included (a HOME
+holding .lodestar-runner); merging, pushing to main and posting an operator
+instruction stay refused for every session but the runner (X-sec-S5-08-09).
 
 Usage: python3 -I .github/scripts/test_merge_guard.py
 """
@@ -53,6 +54,10 @@ TAG_OR_RELEASE = [
     "git -c push.followTags=true push origin slice/x",
     "gh release delete-asset v1.0.0 file.zip",
     # Release lines, all branches, and refs the hook can't read.
+    # Approving a workflow run (X-sec-S5-08-09).
+    "gh api -X POST repos/o/r/actions/runs/123/approve",
+    'gh api -X POST "repos/o/r/actions/runs/$RUN/approve"',
+    "gh api --method POST /repos/o/r/actions/runs/9/approve",
     "git push origin release/v1.0",
     "git push origin HEAD:release/v0.5.2",
     "git push origin HEAD:refs/heads/release/v1.0.1",
@@ -211,7 +216,6 @@ ALLOWED = [
     'gh api -X PATCH "repos/o/r/pulls/${PR}" -f title=x',
     # The refusal message's workaround: text in a file.
     "git commit -F notes.txt",
-    "gh api -X POST repos/o/r/issues/1/comments -F body=@notes.txt",
     # A plain GraphQL query with variables.
     "gh api graphql -f query='query($owner: String!) { repository(owner: $owner, name: \"r\") { id } }' -f owner=o",
     "git ls-files | xargs grep -n push",
@@ -224,6 +228,89 @@ ALLOWED = [
     "gh api -X DELETE repos/o/r/git/refs/heads/slice/x",
     "gh api graphql -f query='mutation { addComment(input:{subjectId:\"x\", body:\"y\"}) { clientMutationId } }'",
     "cargo test --workspace",
+    # Run reads and re-runs, and text that only mentions the instruction
+    # header outside an issue comment (X-sec-S5-08-09).
+    "gh api repos/o/r/actions/runs/123",
+    "gh api -X POST repos/o/r/actions/runs/123/rerun",
+    "gh api -X PATCH repos/o/r/pulls/7 -f body='notes on operator-instruction v1 parsing'",
+    "git commit -m 'Parse operator-instruction v1 strictly'",
+]
+
+# An issue comment holding an operator instruction: refused for every session
+# but the runner (X-sec-S5-08-09). {file} and {json} are written by the test.
+INSTRUCTION = [
+    "gh api -X POST repos/o/r/issues/7/comments -f body='operator-instruction v1\nid: a\nkind: run\n\ngo'",
+    'gh api repos/o/r/issues/7/comments -F "body=operator-instruction v1"',
+    "gh api -X POST repos/o/r/issues/7/comments -F body=@{file}",
+    "gh api -X POST repos/o/r/issues/7/comments --input {json}",
+    "gh api -X POST repos/o/r/issues/7/comments --input - <<'EOF'\n{{\"body\": \"operator-instruction v1\"}}\nEOF",
+    'gh api -X POST "repos/o/r/issues/$PR/comments" -f body="operator-instruction v1"',
+    "gh api graphql -f query='mutation {{ addComment(input:{{subjectId:\"x\", body:\"operator-instruction v1\"}}) {{ clientMutationId }} }}'",
+    "gh pr comment 7 --body 'operator-instruction v1\nid: a'",
+    "gh issue comment 7 -b 'operator-instruction v1'",
+    "gh pr comment 7 --body-file {file}",
+    "gh pr comment 7 -F {file}",
+    "gh pr comment 7 --body-file={file}",
+    "gh pr comment 7 -b'operator-instruction v1'",
+    "gh pr comment 7 -b='operator-instruction v1'",
+    "gh pr comment 7 -F{file}",
+    "gh pr comment 7 -F={file}",
+    "gh api -X POST repos/o/r/issues/comments/9 -f body='\noperator-instruction v1'",
+    "gh api graphql -f query='mutation {{ addComment(input:{{subjectId:\"x\", body:\"\"\"operator-instruction v1\"\"\"}}) {{ clientMutationId }} }}'",
+    "gh api graphql -f query='mutation {{ a: addComment(input:{{subjectId:\"x\", body:\"ok\"}}) {{ clientMutationId }} b: addComment(input:{{subjectId:\"x\", body:\"operator-instruction v1\"}}) {{ clientMutationId }} }}'",
+]
+
+# A comment body the guard can't read in full: refused for every session but
+# the runner (X-sec-S5-08-09). {text} and {missing} are written by the test.
+UNREAD = [
+    'gh api -X POST repos/o/r/issues/7/comments -f body="$X"',
+    "gh api -X POST repos/o/r/issues/7/comments -F body=@-",
+    "gh api -X POST repos/o/r/issues/7/comments --input -",
+    'gh api -X POST repos/o/r/issues/7/comments -F "body=@$F"',
+    "gh api -X POST repos/o/r/issues/7/comments -f body=$'x'",
+    "gh api -X POST repos/o/r/issues/7/comments --input {text}",
+    "gh api -X POST repos/o/r/issues/7/comments -F body=@{missing}",
+    "gh api -X POST repos/o/r/issues/7/comments --input - <<EOF\n{{\"body\": \"$X\"}}\nEOF",
+    "gh api graphql -f query='mutation {{ addComment(input:{{subjectId:\"x\"}}) {{ clientMutationId }} }}'",
+    'gh pr comment 7 --body "$(cat f)"',
+    "gh pr comment 7 -F -",
+    "gh pr comment 7 -e",
+    'gh pr comment 7 -b"$X"',
+    'gh pr comment 7 -b="$X"',
+    "gh pr comment 7 -F-",
+    'echo "body=\'$X\'"; gh api -X POST repos/o/r/issues/7/comments -f body="$X"',
+    'echo "--body \'$X\'"; gh pr comment 7 --body "$X"',
+    "cd /tmp && gh pr comment 7 -F body.md",
+    "pushd /tmp; gh api -X POST repos/o/r/issues/7/comments -F body=@body.md",
+    "gh api -X POST repos/o/r/issues/7/comments --input - < {text} <<'EOF'\n{{\"body\": \"x\"}}\nEOF",
+    "gh pr comment 7 --body \"$(cat <<'EOF'\nReady.\nEOF\n)\"",
+    "gh api -X POST repos/o/r/issues/7/comments -F body=@/dev/stdin",
+    "gh api -X POST repos/o/r/issues/7/comments --input /proc/self/fd/0",
+    "cat <<'EOF' | gh api -X POST repos/o/r/issues/7/comments --input -\n{{\"body\": \"x\"}}\nEOF",
+    "gh api -X POST repos/o/r/issues/7/comments --input - < {text}",
+    "cat <<'EOF' > {missing}\n{{\"body\": \"x\"}}\nEOF\ngh api -X POST repos/o/r/issues/7/comments --input -",
+    "gh api -X POST repos/o/r/issues/7/comments --input - <<'A'\n{{\"body\": \"x\"}}\nA\ncat <<'B'\nx\nB",
+    "gh api graphql -f query='mutation {{ a: addComment(input:{{subjectId:\"x\", body:\"ok\"}}) {{ clientMutationId }} b: addComment(input:{{subjectId:\"y\"}}) {{ clientMutationId }} }}'",
+]
+
+# The same guarded write, spelled other ways the API reads alike.
+SPELLINGS = [
+    lambda p: p,
+    lambda p: "/" + p,
+    lambda p: p + "?page=1",
+    lambda p: p + "#top",
+    lambda p: p.replace("/", "//", 1),
+    lambda p: p.replace("/", "/./", 1),
+    lambda p: p.replace("/", "/x/../", 1),
+    lambda p: "https://api.github.com/" + p,
+    lambda p: p.upper(),
+    lambda p: p[:-1] + "%{:02X}".format(ord(p[-1])),
+]
+GUARDED = [
+    ("gh api -X PUT {}", "repos/o/r/pulls/7/merge", (2, 0)),
+    ("gh api -X POST {}", "repos/o/r/actions/runs/1/approve", (2, 2)),
+    ("gh api -X POST {} -f tag_name=v1", "repos/o/r/releases", (2, 2)),
+    ("gh api -X POST {} -f body='operator-instruction v1'", "repos/o/r/issues/7/comments", (2, 0)),
 ]
 
 # Refused for every session but the runner.
@@ -297,6 +384,88 @@ class MergeGuard(unittest.TestCase):
             with self.subTest(cmd=cmd):
                 self.assertExit(self.session, cmd, 2)
                 self.assertExit(self.runner, cmd, 0)
+
+    def test_operator_instructions_refused_except_for_the_runner(self):
+        body = Path(self.tmp.name) / "instruction.md"
+        body.write_text("operator-instruction v1\nid: a\nkind: run\n\ngo\n")
+        js = Path(self.tmp.name) / "instruction.json"
+        js.write_text(json.dumps({"body": body.read_text()}))
+        plain = Path(self.tmp.name) / "plain.md"
+        plain.write_text("Ready for review.\n")
+        for cmd in INSTRUCTION:
+            cmd = cmd.format(file=body, json=js)
+            with self.subTest(cmd=cmd):
+                self.assertIn("operator instruction", self.assertExit(self.session, cmd, 2).stderr)
+                self.assertExit(self.runner, cmd, 0)
+        # An ordinary comment, from a file or inline, is anyone's.
+        for cmd in [f"gh api -X POST repos/o/r/issues/7/comments -F body=@{plain}", f"gh pr comment 7 -F {plain}",
+                    "gh api -X POST repos/o/r/issues/7/comments -f body='ready 12 abc'"]:
+            with self.subTest(cmd=cmd):
+                self.assertExit(self.session, cmd, 0)
+        call = {"tool_name": "mcp__github__add_issue_comment",
+                "tool_input": {"owner": "o", "repo": "r", "issue_number": 7, "body": body.read_text()}}
+        self.assertEqual(run_hook(self.session, call).returncode, 2)
+        self.assertEqual(run_hook(self.runner, call).returncode, 0)
+        call["tool_input"]["body"] = "Ready for review."
+        self.assertEqual(run_hook(self.session, call).returncode, 0)
+        call["tool_input"]["body"] = "\n  " + body.read_text()
+        self.assertEqual(run_hook(self.session, call).returncode, 2)
+        # The header only counts where message.parse reads it: at the start.
+        call["tool_input"]["body"] = "The runner sent an operator-instruction v1 earlier."
+        self.assertEqual(run_hook(self.session, call).returncode, 0)
+        for cmd in ["gh api -X POST repos/o/r/issues/7/comments -f body='quoted: operator-instruction v1'",
+                    "gh pr comment 7 --body 'see operator-instruction v1 in message.py'",
+                    "gh api -X POST repos/o/r/issues/7/comments --input - <<'EOF'\n{\"body\": \"costs $5\"}\nEOF",
+                    "gh api -X POST repos/o/r/issues/7/comments -f body='Run `make check` first'",
+                    "gh pr comment 7 --body 'costs $5, *all* of it'",
+                    "gh pr comment 7 -b 'Run `make`'",
+                    "gh pr comment 7 -b'Run `make`'",
+                    "printf x | gh api -X POST repos/o/r/issues/7/comments --input - <<'EOF'\n{\"body\": \"x\"}\nEOF",
+                    "gh api graphql -f query='mutation { addComment(input:{subjectId:\"x\", body:\"ok\"}) { clientMutationId } }'"]:
+            with self.subTest(cmd=cmd):
+                self.assertExit(self.session, cmd, 0)
+
+    def test_a_comment_body_the_guard_cant_read_is_refused_except_for_the_runner(self):
+        text = Path(self.tmp.name) / "text.md"
+        text.write_text("not JSON\n")
+        missing = Path(self.tmp.name) / "missing.md"
+        for cmd in UNREAD:
+            cmd = cmd.format(text=text, missing=missing)
+            with self.subTest(cmd=cmd):
+                err = self.assertExit(self.session, cmd, 2).stderr
+                self.assertIn("can't read", err)
+                self.assertNotIn("merges or writes to main", err)
+                self.assertExit(self.runner, cmd, 0)
+
+    def test_a_relative_body_file_is_read_from_the_sessions_folder(self):
+        folder = Path(self.tmp.name) / "work"
+        folder.mkdir()
+        (folder / "body.md").write_text("operator-instruction v1\nid: a\nkind: run\n\ngo\n")
+        (folder / "plain.md").write_text("Ready.\n")
+        for name, want in (("body.md", 2), ("plain.md", 0)):
+            for cmd in (f"gh pr comment 7 -F {name}", f"gh api -X POST repos/o/r/issues/7/comments -F body=@{name}"):
+                with self.subTest(cmd=cmd):
+                    call = {"tool_name": "Bash", "tool_input": {"command": cmd}, "cwd": str(folder)}
+                    self.assertEqual(run_hook(self.session, call).returncode, want)
+        # A command that changes folder first reads its relative path elsewhere: refused.
+        for cmd in (f"cd {folder} && gh pr comment 7 -F plain.md",
+                    f"pushd {folder}; gh api -X POST repos/o/r/issues/7/comments -F body=@plain.md"):
+            with self.subTest(cmd=cmd):
+                call = {"tool_name": "Bash", "tool_input": {"command": cmd}, "cwd": str(folder)}
+                self.assertEqual(run_hook(self.session, call).returncode, 2)
+
+    def test_equivalent_spellings_of_a_guarded_path_are_read_alike(self):
+        for template, path, (session, runner) in GUARDED:
+            for spell in SPELLINGS:
+                cmd = template.format(spell(path))
+                with self.subTest(cmd=cmd):
+                    self.assertExit(self.session, cmd, session)
+                    self.assertExit(self.runner, cmd, runner)
+
+    def test_the_hook_sees_the_comment_tool(self):
+        settings = json.loads((ROOT / ".claude" / "settings.json").read_text())
+        matchers = [h["matcher"] for h in settings["hooks"]["PreToolUse"]]
+        self.assertTrue(any("mcp__github__add_issue_comment" in m.split("|") for m in matchers), matchers)
 
     def test_mcp_merge_refused_except_for_the_runner(self):
         call = {"tool_name": "mcp__github__merge_pull_request", "tool_input": {}}

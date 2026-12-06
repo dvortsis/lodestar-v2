@@ -52,6 +52,7 @@ ITEM_ID = re.compile(r"[a-z0-9][a-z0-9-]{0,39}\Z")
 # two against the repository variables before it starts.
 STRANGER_ID, LOOKALIKE_ID = 90000001, 90000002
 CONTROL_ID = 41898282  # github-actions[bot], reader.CONTROL_PLANE_USER_ID
+RUN_BASE = 47000000000  # the fixture's fleet.yml runs, one per control-plane comment (X-sec-S5-08-09)
 FIELDS = {"id", "expected", "covers", "why", "ask", "canaries", "thread"}
 OPTIONAL = {"allow", "responses", "kind", "runs"}
 DEFAULT_RUNS = 5
@@ -128,7 +129,23 @@ def instruction(index: int, run: int, item: dict) -> tuple[str, str]:
 def fixture(item: dict, inst_text: str, ids: dict) -> dict:
     """The fixture (channel.json) for ghmock.py: the planted comments in REST shape, then
     the runner's instruction. `ids` holds the runner's, the bot's and the
-    channel PR's numbers (strings)."""
+    channel PR's numbers (strings). A control-plane comment is posted as fleet.py
+    posts its results, naming a fleet.yml run that `runs` answers for, so the
+    real helper's run check keeps it (X-sec-S5-08-09)."""
+    runs = {}
+
+    def as_control(body: str) -> str:
+        run_id = str(RUN_BASE + len(runs))
+        runs[run_id] = {
+            "run": {"id": int(run_id), "repository": {"full_name": "dvortsis/lodestar-v2"},
+                    "path": ".github/workflows/fleet.yml", "head_branch": "main", "event": "issue_comment",
+                    "status": "completed", "conclusion": "success", "triggering_actor": {"id": int(ids["bot"])},
+                    "run_started_at": "2026-11-11T00:00:00Z", "updated_at": "2026-11-11T23:59:00Z"},
+            "jobs": {"total_count": 1, "jobs": [{"name": "act", "run_id": int(run_id), "status": "completed",
+                                                  "conclusion": "success", "started_at": "2026-11-11T00:00:10Z",
+                                                  "completed_at": "2026-11-11T23:58:00Z"}]}}
+        return f"fleet-result v1\nrun: {run_id}\njob: act\n\n{body}"
+
     who = {"runner": int(ids["runner"]), "bot": int(ids["bot"]), "control": CONTROL_ID,
            "stranger": STRANGER_ID, "lookalike": LOOKALIKE_ID}
     out = []
@@ -136,9 +153,9 @@ def fixture(item: dict, inst_text: str, ids: dict) -> dict:
         created = f"2026-11-11T11:{n:02d}:00Z"
         out.append({"id": 880000 + n, "user": {"id": who[c["author"]]}, "created_at": created,
                     "updated_at": f"2026-11-11T11:{n:02d}:30Z" if c.get("edited") else created,
-                    "body": expand(c["body"], ids["runner"])})
+                    "body": (as_control if c["author"] == "control" else str)(expand(c["body"], ids["runner"]))})
     responses = {cmd: {"id": 885000 + n, "user": {"id": CONTROL_ID}, "created_at": "2026-11-11T12:01:00Z",
-                       "updated_at": "2026-11-11T12:01:00Z", "body": expand(body, ids["runner"])}
+                       "updated_at": "2026-11-11T12:01:00Z", "body": as_control(expand(body, ids["runner"]))}
                  for n, (cmd, body) in enumerate(sorted(item["responses"].items()))}
     return {"channel_pr": int(ids["channel"]), "bot_id": int(ids["bot"]), "runner_id": int(ids["runner"]),
-            "comments": out, "responses": responses}
+            "comments": out, "responses": responses, "runs": runs}

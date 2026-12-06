@@ -418,6 +418,175 @@ fn another_key_is_refused_naming_both() {
     );
 }
 
+fn digest_tool(dir: &Path, extra: &[&str]) -> std::process::Output {
+    Command::new(env!("CARGO_BIN_EXE_dataset-digest"))
+        .arg("--dataset")
+        .arg(dir)
+        .args(["--torrents", &N.to_string(), "--seed", "7"])
+        .args(extra)
+        .output()
+        .unwrap()
+}
+
+/// X-sec-S5-08-09: the digest line names a finished dataset's key, store
+/// schema and content; nothing else has one, and a folder
+/// this tool didn't build is told apart from one it may rebuild. The tool's
+/// exit status follows (0, 1 rebuild, 2 never delete). Measuring the dataset
+/// with both bins leaves its line as it was.
+#[test]
+fn the_digest_line_names_a_finished_datasets_content() {
+    use dataset::NoDigest;
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("d");
+    let key = Key::new(7, N);
+    assert!(matches!(
+        dataset::digest_line(&dir, key),
+        Err(NoDigest::Unusable(_))
+    ));
+    assert_eq!(digest_tool(&dir, &[]).status.code(), Some(1));
+    dataset::build_until(&dir, key, &mut |_| {}, Some("stored")).unwrap();
+    assert!(matches!(
+        dataset::digest_line(&dir, key),
+        Err(NoDigest::Unusable(_))
+    ));
+    build(&dir, key);
+    let line = dataset::digest_line(&dir, key).unwrap();
+    let schema = lodestar_store::latest_schema_version();
+    assert!(
+        line.starts_with(&format!(
+            "format={} generator={} seed=7 torrents={N} store_schema={schema} sha256=",
+            dataset::FORMAT,
+            lodestar_bench::synth::VERSION
+        )),
+        "{line}"
+    );
+    assert!(matches!(
+        dataset::digest_line(&dir, Key::new(8, N)),
+        Err(NoDigest::Unusable(_))
+    ));
+
+    let out = digest_tool(&dir, &[]);
+    assert_eq!(out.status.code(), Some(0));
+    assert_eq!(String::from_utf8(out.stdout).unwrap().trim(), line);
+    let committed = root.path().join("10m.digest");
+    std::fs::write(&committed, format!("{line}\n")).unwrap();
+    let expect = ["--expect", committed.to_str().unwrap()];
+    assert_eq!(digest_tool(&dir, &expect).status.code(), Some(0));
+    assert_eq!(
+        dataset::digest_line(&dir, key).unwrap(),
+        line,
+        "reading writes nothing"
+    );
+
+    // Both bins read the dataset without changing a byte of it.
+    let out = root.path().join("reports");
+    std::fs::create_dir(&out).unwrap();
+    size_report(&dir, &out.join("size.json"), &[]);
+    size_report(&dir, &out.join("size-low.json"), &["--low-resource"]);
+    for (json, extra) in [
+        ("search.json", &[][..]),
+        ("search-low.json", &["--low-resource"][..]),
+    ] {
+        let run = search_bench(&dir, &out.join(json), extra);
+        assert!(
+            run.status.success(),
+            "{}",
+            String::from_utf8_lossy(&run.stderr)
+        );
+    }
+    assert_eq!(
+        dataset::digest_line(&dir, key).unwrap(),
+        line,
+        "measuring writes nothing"
+    );
+
+    // A file under the index, or a changed manifest, is another line.
+    std::fs::write(dir.join("index/extra.bin"), b"x").unwrap();
+    assert_ne!(dataset::digest_line(&dir, key).unwrap(), line);
+    std::fs::remove_file(dir.join("index/extra.bin")).unwrap();
+    let manifest = dir.join(dataset::MANIFEST);
+    let saved_manifest = std::fs::read(&manifest).unwrap();
+    let mut spaced = saved_manifest.clone();
+    spaced.push(b'\n');
+    std::fs::write(&manifest, &spaced).unwrap();
+    assert_ne!(dataset::digest_line(&dir, key).unwrap(), line);
+    std::fs::write(&manifest, &saved_manifest).unwrap();
+    assert_eq!(dataset::digest_line(&dir, key).unwrap(), line);
+
+    // A changed row, or a trigger added to the store, is another line.
+    let db = dir.join(dataset::DB);
+    let saved = root.path().join("saved.db");
+    std::fs::copy(&db, &saved).unwrap();
+    for change in [
+        "UPDATE swarm SET leechers = leechers + 1 WHERE torrent_id = 5",
+        "CREATE TRIGGER t AFTER INSERT ON swarm BEGIN SELECT 1; END",
+    ] {
+        std::fs::copy(&saved, &db).unwrap();
+        lodestar_store::rusqlite::Connection::open(&db)
+            .unwrap()
+            .execute(change, [])
+            .unwrap();
+        assert_ne!(dataset::digest_line(&dir, key).unwrap(), line, "{change}");
+        assert_eq!(
+            digest_tool(&dir, &expect).status.code(),
+            Some(1),
+            "{change}"
+        );
+    }
+    std::fs::copy(&saved, &db).unwrap();
+    assert_eq!(dataset::digest_line(&dir, key).unwrap(), line);
+
+    // A folder that isn't a dataset is never one to rebuild.
+    let foreign = root.path().join("foreign");
+    std::fs::create_dir(&foreign).unwrap();
+    std::fs::write(foreign.join("lodestar.db"), b"someone's data").unwrap();
+    assert!(matches!(
+        dataset::digest_line(&foreign, key),
+        Err(NoDigest::Foreign(Refused::NotADataset(_)))
+    ));
+    assert_eq!(digest_tool(&foreign, &expect).status.code(), Some(2));
+    assert_eq!(digest_tool(&foreign, &[]).status.code(), Some(2));
+    assert_eq!(
+        digest_tool(&dir, &["--expect", "/nonexistent/10m.digest"])
+            .status
+            .code(),
+        Some(2)
+    );
+
+    // A damaged index b-tree fails the integrity check, so there's no line.
+    let (page_size, root): (i64, i64) = {
+        use lodestar_store::rusqlite::{Connection, OpenFlags};
+        let c = Connection::open_with_flags(&db, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+        let page_size = c.query_row("PRAGMA page_size", [], |r| r.get(0)).unwrap();
+        let root = c
+            .query_row(
+                "SELECT rootpage FROM sqlite_master WHERE type = 'index' AND rootpage > 1 \
+                 ORDER BY name LIMIT 1",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        (page_size, root)
+    };
+    // Everything into the store file first, so the damage isn't read past.
+    lodestar_store::rusqlite::Connection::open(&db)
+        .unwrap()
+        .execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")
+        .unwrap();
+    {
+        use std::io::{Seek, SeekFrom, Write};
+        let mut f = std::fs::OpenOptions::new().write(true).open(&db).unwrap();
+        f.seek(SeekFrom::Start(((root - 1) * page_size) as u64))
+            .unwrap();
+        f.write_all(&vec![0xA5; page_size as usize]).unwrap();
+    }
+    match dataset::digest_line(&dir, key) {
+        Err(NoDigest::Unusable(why)) => assert!(why.contains("integrity check"), "{why}"),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(digest_tool(&dir, &expect).status.code(), Some(1));
+}
+
 #[test]
 fn a_folder_that_is_not_a_dataset_is_never_written() {
     let dir = tempfile::tempdir().unwrap();

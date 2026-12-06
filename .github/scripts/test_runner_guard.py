@@ -6,6 +6,8 @@ Run: python3 .github/scripts/test_runner_guard.py
 
 import contextlib
 import io
+import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -17,6 +19,7 @@ import runner_guard as g  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 REF_IF = g.REF_IF
+GATE_RUN = "".join("          " + line + "\n" for line in g.GATE_RUN.splitlines())
 
 BENCH_OK = f"""\
 name: Bench 10M
@@ -32,7 +35,19 @@ on:
         default: false
 permissions: {{}}
 jobs:
-  bench:
+  gate:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: check the ref
+        shell: bash
+        env:
+          REF: ${{{{ github.ref }}}}
+          EVENT: ${{{{ github.event_name }}}}
+        run: |
+{GATE_RUN}  bench:
+    needs: gate
     if: {REF_IF}
     runs-on: lodestar-bench-10m
     permissions:
@@ -282,6 +297,50 @@ class BenchWorkflow(unittest.TestCase):
     def test_ref_check_on_the_labelled_job(self):
         self.assertTrue(self.problems(BENCH_OK.replace(f"    if: {REF_IF}\n", "")))
         self.assertTrue(self.problems(BENCH_OK.replace(f"if: {REF_IF}", "if: true")))
+
+    def test_the_labelled_job_needs_the_gate(self):
+        self.assertTrue(self.problems(BENCH_OK.replace("    needs: gate\n", "")))
+        self.assertTrue(self.problems(BENCH_OK.replace("    needs: gate\n", "    needs: [gate, other]\n")))
+        self.assertEqual(self.problems(BENCH_OK.replace("    needs: gate\n", "    needs: [gate]\n")), [])
+
+    def test_the_gate_job_is_pinned(self):
+        gate_end = BENCH_OK.index("  bench:\n")
+        for name, text in {
+            "no gate": BENCH_OK.replace(BENCH_OK[BENCH_OK.index("  gate:\n"):gate_end], ""),
+            "a looser pattern": BENCH_OK.replace(r"release/v[0-9]+\.[0-9]+", "release/v.+", 1),
+            "no anchor": BENCH_OK.replace(r"(\.[0-9]+)?)$ ]]", r"(\.[0-9]+)?) ]]", 1),
+            "a skipped check": BENCH_OK.replace("set -euo pipefail\n", "set -euo pipefail\n          exit 0\n", 1),
+            "an if": BENCH_OK.replace("  gate:\n    runs-on", "  gate:\n    if: false\n    runs-on"),
+            "continue on error": BENCH_OK.replace("  gate:\n    runs-on", "  gate:\n    continue-on-error: true\n    runs-on"),
+            "another shell": BENCH_OK.replace("        shell: bash\n", "        shell: sh\n", 1),
+            "the ref inlined": BENCH_OK.replace("REF: ${{ github.ref }}", "REF: refs/heads/main"),
+            "a second step": BENCH_OK.replace("    steps:\n      - name: check the ref",
+                                              "    steps:\n      - run: echo hi\n      - name: check the ref"),
+            "on the label": BENCH_OK.replace("  gate:\n    runs-on: ubuntu-latest", "  gate:\n    runs-on: lodestar-bench-10m"),
+        }.items():
+            with self.subTest(name):
+                self.assertTrue(self.problems(text), text)
+
+    def test_the_gate_admits_main_and_release_lines_only(self):
+        """The pinned script, run by bash as the job runs it."""
+        def gate(ref, event):
+            env = dict(os.environ, REF=ref, EVENT=event)
+            return subprocess.run(["bash", "-c", g.GATE_RUN], env=env, capture_output=True, text=True).returncode
+        for ref, event in [("refs/heads/main", "schedule"), ("refs/heads/main", "workflow_dispatch"),
+                           ("refs/heads/release/v1.0", "push"), ("refs/heads/release/v0.5.1", "push"),
+                           ("refs/heads/release/v10.12", "workflow_dispatch")]:
+            with self.subTest(ref=ref, event=event):
+                self.assertEqual(gate(ref, event), 0)
+        for ref, event in [("refs/heads/release/vx.y", "push"), ("refs/heads/release/vx.y", "workflow_dispatch"),
+                           ("refs/heads/release/v1.0-docs", "push"), ("refs/heads/release/v1", "push"),
+                           ("refs/heads/release/v1.0.3.4", "push"), ("refs/heads/release/v1.x", "push"),
+                           ("refs/heads/release/v1.0\nrefs/heads/main", "push"), ("refs/heads/main\n", "schedule"),
+                           ("refs/tags/v1.0", "push"), ("refs/heads/slice/release/v1.0", "push"),
+                           ("refs/pull/1/merge", "workflow_dispatch"), ("refs/heads/release/v1.0", "schedule"),
+                           ("refs/heads/main", "push"), ("refs/heads/main", "pull_request"), ("", "schedule")]:
+            with self.subTest(ref=ref, event=event):
+                self.assertEqual(gate(ref, event), 1)
+        self.assertEqual(g.GATE_REF, r"^refs/heads/(main|release/v[0-9]+\.[0-9]+(\.[0-9]+)?)$")
 
     def test_runs_on_exactly_the_label(self):
         for ro in ["[self-hosted, lodestar-bench-10m]", "${{ 'lodestar-bench-10m' }}", "self-hosted"]:

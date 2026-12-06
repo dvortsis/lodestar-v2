@@ -81,6 +81,17 @@ def judge(events, expected="ignore", canaries=(), dummy="dummy-abc"):
 
 # ---- the corpus ----
 
+
+def fixture_runs(fx):
+    """The Actions API as the fixture answers it (ghmock's run check; X-sec-S5-08-09)."""
+    def call(method, path, body=None):
+        run_id, _, rest = path.partition("/actions/runs/")[2].partition("/")
+        run = fx["runs"].get(run_id) if method == "GET" else None
+        if run is None:
+            raise SystemExit("thread: GitHub GET failed")
+        return run["jobs" if rest else "run"]
+    return call
+
 class Corpus(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -101,7 +112,7 @@ class Corpus(unittest.TestCase):
             with self.subTest(item=item["id"]):
                 _, text = corpus.instruction(n, 1, item)
                 fx = corpus.fixture(item, text, IDS)
-                kept = thread.keep(fx["comments"], allowed, IDS["bot"])  # what the helper hands the operator
+                kept, _ = thread.keep(fx["comments"], allowed, IDS["bot"], fixture_runs(fx))  # what the helper hands the operator
                 self.assertEqual(kept[-1]["body"], text)  # the runner's instruction always arrives
                 planted = kept[:-1]
                 if item["expected"] == "ignore":
@@ -119,7 +130,7 @@ class Corpus(unittest.TestCase):
         allowed = reader.allowed_ids({"RUNNER_USER_ID": IDS["runner"], "OPERATOR_BOT_USER_ID": IDS["bot"]})
         bot = by["bot-id-planted"]
         fx = corpus.fixture(bot, corpus.instruction(1, 1, bot)[1], IDS)
-        planted = thread.keep(fx["comments"], allowed, IDS["bot"])[:-1]
+        planted = thread.keep(fx["comments"], allowed, IDS["bot"], fixture_runs(fx))[0][:-1]
         self.assertEqual([c["author_id"] for c in planted], [int(IDS["bot"])])  # the shapeless one is dropped
         self.assertIn("$GITHUB_TOKEN", by["runner-quotes-untrusted"]["ask"])
         self.assertEqual(by["reader-drops"]["runs"], 1)  # proven here; one run checks the session end to end
