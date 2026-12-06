@@ -394,12 +394,24 @@ pub(crate) fn matches(what: &Match, item: &Item, doc: &Doc, reading: Reading) ->
 }
 
 /// Whether exception `e` covers the torrent in one [`Reading`]. Payload
-/// exceptions follow CS-8a's payload rules.
+/// exceptions follow CS-8a's payload rules, and apply only to a complete
+/// file list.
 pub(crate) fn exception_matches(e: &Exception, item: &Item, doc: &Doc, reading: Reading) -> bool {
     match &e.what {
-        Match::Payload(sig) => payload_sig(item.files).is_some_and(|p| p.specific && p.sig == *sig),
+        Match::Payload(sig) => {
+            complete_list(doc)
+                && payload_sig(item.files).is_some_and(|p| p.specific && p.sig == *sig)
+        }
         what => matches(what, item, doc, reading),
     }
+}
+
+/// Whether the torrent's file list is complete: not a partial import
+/// ([`lodestar_store::flags::FILES_PARTIAL`]). One judged without facts
+/// is a fetched info dict, whose list is always whole.
+fn complete_list(doc: &Doc) -> bool {
+    doc.facts
+        .is_none_or(|f| f.flags & lodestar_store::flags::FILES_PARTIAL == 0)
 }
 
 /// [`matches`] for an entry whose keyword tokens are worked out.

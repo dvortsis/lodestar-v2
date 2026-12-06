@@ -84,7 +84,7 @@ async fn fixture_with(torrents: &[(&str, bool, bool)], shown: bool, corrupt: boo
         }
         let row = store.torrent(*id).unwrap().unwrap();
         let tree = store.files(*id).unwrap().unwrap();
-        let files = lodestar_classify::file_infos(&tree.files, tree.encoding);
+        let files = lodestar_classify::file_infos(&tree.files, tree.encoding, row.piece_len);
         let correction = Correction {
             adult: adult.then_some(true),
             not_junk: false,

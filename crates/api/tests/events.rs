@@ -660,7 +660,7 @@ fn add_classified(store: &mut Store, names: &[&str]) {
         let id = t.id();
         let row = store.torrent(id).unwrap().unwrap();
         let tree = store.files(id).unwrap().unwrap();
-        let files = lodestar_classify::file_infos(&tree.files, tree.encoding);
+        let files = lodestar_classify::file_infos(&tree.files, tree.encoding, row.piece_len);
         let (e, _) = lodestar_filter::reclassify::enrich_corrected(
             &row.name,
             &files,

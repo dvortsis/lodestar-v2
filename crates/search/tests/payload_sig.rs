@@ -20,6 +20,9 @@ const N: usize = 30;
 /// Torrents fall into this many payloads, each under many names.
 const PAYLOADS: usize = 3;
 
+/// Every torrent's piece length.
+const PIECE: i64 = 1 << 16;
+
 /// Torrent `i`'s content file sizes: payload `i % PAYLOADS`. Every one
 /// is under its own name, every other one lists its files in reverse,
 /// and every fifth also has a BEP 47 padding file, so only the sizes
@@ -58,11 +61,13 @@ fn torrent(i: usize) -> Vec<u8> {
         })
         .collect();
     if i.is_multiple_of(5) {
+        // A padding file after the first, ending on a piece boundary.
+        let pad = PIECE - sizes(i)[0] % PIECE;
         files.insert(
             1,
             d(vec![
                 ("attr", b("p")),
-                ("length", OwnedValue::Int(500)),
+                ("length", OwnedValue::Int(pad)),
                 (
                     "path",
                     OwnedValue::List(vec![b(".pad"), b(&format!("{i}"))]),
@@ -73,7 +78,7 @@ fn torrent(i: usize) -> Vec<u8> {
     to_vec(&d(vec![
         ("files", OwnedValue::List(files)),
         ("name", b(&format!("Payload.Item.{i}"))),
-        ("piece length", OwnedValue::Int(1 << 16)),
+        ("piece length", OwnedValue::Int(PIECE)),
         ("pieces", OwnedValue::Bytes(vec![0; 20])),
     ]))
 }
@@ -105,7 +110,7 @@ fn store(root: &Path) -> (Store, Vec<Info>) {
 /// parsed info dict (the function filter's CS-8a reads too).
 fn sig_of(infos: &[Info], g: usize) -> u64 {
     let info = &infos[g];
-    let files = lodestar_classify::file_infos(&info.files, info.path_encoding);
+    let files = lodestar_classify::file_infos(&info.files, info.path_encoding, info.piece_length);
     lodestar_classify::payload::payload_sig(&files).unwrap()
 }
 

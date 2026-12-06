@@ -406,7 +406,7 @@ fn read_now(
     let Some(tree) = crate::enrich::stored_files(store, id)? else {
         return Ok(None);
     };
-    let files = crate::enrich::file_infos(&tree.files, tree.encoding);
+    let files = crate::enrich::file_infos(&tree.files, tree.encoding, row.piece_len);
     let class = classify_corrected(&row.name, &files, own);
     let facts = Facts {
         class: &class,
@@ -2155,7 +2155,7 @@ mod tests {
             }])
             .unwrap()[0]
             .id();
-        let files = crate::enrich::file_infos(&info.files, info.path_encoding);
+        let files = crate::enrich::file_infos(&info.files, info.path_encoding, info.piece_length);
         let e = crate::enrich::enrich_with_rule(name, &files, None);
         store.set_enrichments(&[(id, e)]).unwrap();
         struct Off;

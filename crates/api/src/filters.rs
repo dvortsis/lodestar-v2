@@ -891,7 +891,7 @@ fn stored_payloads(store: &mut Store, hashes: &[[u8; 20]]) -> ApiResult<Vec<Stor
         ) else {
             continue;
         };
-        let files = lodestar_classify::file_infos(&tree.files, tree.encoding);
+        let files = lodestar_classify::file_infos(&tree.files, tree.encoding, row.piece_len);
         if let Some(sig) = lodestar_filter::spam_sigs::usable(lodestar_filter::payload_sig(&files))
         {
             out.push(StoredPayload {
@@ -1385,7 +1385,7 @@ impl FiltersApi {
             let Ok(Some(tree)) = store.files(id) else {
                 continue;
             };
-            let files = lodestar_classify::file_infos(&tree.files, tree.encoding);
+            let files = lodestar_classify::file_infos(&tree.files, tree.encoding, row.piece_len);
             if let Some(p) = lodestar_filter::payload_sig(&files).filter(|p| p.sig == sig) {
                 return Ok(Some(p.specific));
             }
@@ -3468,7 +3468,7 @@ impl FiltersApi {
         // correction or setting only Not junk never un-adults it. Only the
         // classification uses it: the stored correction is yours alone.
         let fix = lodestar_filter::reclassify::source_adult(fix, row.sources, self.adult_sources);
-        let files = lodestar_classify::file_infos(&tree.files, tree.encoding);
+        let files = lodestar_classify::file_infos(&tree.files, tree.encoding, row.piece_len);
         // Under the lock, the generation can't move between reading it and
         // the write; the check still guards the order (§20.9).
         let generation = store.class_gen().map_err(internal)?;
@@ -3554,7 +3554,8 @@ impl FiltersApi {
             let (n, last, rows) = chunk;
             seen += n;
             for (adult, row, tree) in rows {
-                let files = lodestar_classify::file_infos(&tree.files, tree.encoding);
+                let files =
+                    lodestar_classify::file_infos(&tree.files, tree.encoding, row.piece_len);
                 let detected = lodestar_classify::classify(&row.name, &files).content_type
                     == ContentType::Adult;
                 checked += 1;
@@ -4497,7 +4498,8 @@ mod tests {
                 ..Default::default()
             })
             .unwrap();
-        let files = lodestar_classify::file_infos(&info.files, info.path_encoding);
+        let files =
+            lodestar_classify::file_infos(&info.files, info.path_encoding, info.piece_length);
         let sig = lodestar_filter::spam_sigs::usable(lodestar_filter::payload_sig(&files)).unwrap();
         let api = test_api(store);
         if let Some(o) = in_set {
@@ -4769,7 +4771,8 @@ mod tests {
                     source: lodestar_store::SourceId::new(0).unwrap(),
                 }])
                 .unwrap();
-            let files = lodestar_classify::file_infos(&info.files, info.path_encoding);
+            let files =
+                lodestar_classify::file_infos(&info.files, info.path_encoding, info.piece_length);
             sigs.push(lodestar_filter::payload_sig(&files).unwrap());
         }
         let mut api = test_api(store);
@@ -4840,6 +4843,66 @@ mod tests {
             )
             .unwrap_err();
         assert_eq!(err.code(), "payload_unknown");
+    }
+
+    /// The save path reads a stored torrent's files as judging does: one
+    /// whose flagged file counts as content is found by the signature
+    /// judging gives it, with the same specificity, and not by the one the
+    /// flags alone give.
+    #[test]
+    fn a_saved_exception_reads_files_as_judging_does() {
+        use lodestar_bencode::{OwnedValue, to_vec};
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::open(dir.path().join("t.db"), Default::default()).unwrap();
+        let b = |s: &str| OwnedValue::Bytes(s.as_bytes().to_vec());
+        let file = |path: &str, len: i64, attr: bool| {
+            let mut d = vec![
+                (b"length".to_vec(), OwnedValue::Int(len)),
+                (b"path".to_vec(), OwnedValue::List(vec![b(path)])),
+            ];
+            if attr {
+                d.push((b"attr".to_vec(), b("p")));
+            }
+            OwnedValue::Dict(d.into_iter().collect())
+        };
+        let dict: std::collections::BTreeMap<Vec<u8>, OwnedValue> = [
+            (
+                b"files".to_vec(),
+                OwnedValue::List(vec![
+                    file("a.mkv", 10_000, false),
+                    file("b.mkv", 1 << 31, true),
+                ]),
+            ),
+            (b"name".to_vec(), b("Folder")),
+            (b"piece length".to_vec(), OwnedValue::Int(1 << 20)),
+            (b"pieces".to_vec(), OwnedValue::Bytes(vec![0; 20])),
+        ]
+        .into_iter()
+        .collect();
+        let raw = to_vec(&OwnedValue::Dict(dict.into_iter().collect()));
+        let info = lodestar_metainfo::Info::parse(&raw).unwrap();
+        store
+            .insert(&[lodestar_store::NewTorrent {
+                info: &info,
+                raw_info: Some(&raw),
+                discovered_at: 1,
+                metadata_at: 1,
+                extra_flags: 0,
+                source: lodestar_store::SourceId::new(0).unwrap(),
+            }])
+            .unwrap();
+        let files =
+            lodestar_classify::file_infos(&info.files, info.path_encoding, info.piece_length);
+        let judged = lodestar_filter::payload_sig(&files).unwrap();
+        let by_flags = lodestar_filter::payload_sig_by_flags(&files).unwrap();
+        assert_ne!(judged.sig, by_flags.sig);
+        let mut api = test_api(store);
+        index_store(&mut api);
+        assert_eq!(
+            api.payload_specific(judged.sig).unwrap(),
+            Some(judged.specific)
+        );
+        assert_eq!(api.payload_specific(by_flags.sig).unwrap(), None);
     }
 
     /// The overview's `never_applies` on stored exceptions of each kind,

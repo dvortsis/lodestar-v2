@@ -128,7 +128,7 @@ fn insert(store: &mut Store, infos: &[Info], raws: &[Vec<u8>], skip: usize) -> V
         .map(|&id| {
             let row = store.torrent(id).unwrap().unwrap();
             let tree = store.files(id).unwrap().unwrap();
-            let files = lodestar_classify::file_infos(&tree.files, tree.encoding);
+            let files = lodestar_classify::file_infos(&tree.files, tree.encoding, row.piece_len);
             let c = lodestar_classify::classify(&row.name, &files);
             let e = Enriched {
                 version: lodestar_classify::ENRICHMENT_VERSION,

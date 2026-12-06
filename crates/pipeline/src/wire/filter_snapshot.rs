@@ -1643,7 +1643,7 @@ mod tests {
         let mut torrent = Preparer::from_dict(None, 3, false)
             .prepare(&info, Some(&raw))
             .unwrap();
-        let files = crate::enrich::file_infos(&info.files, info.path_encoding);
+        let files = crate::enrich::file_infos(&info.files, info.path_encoding, info.piece_length);
         let (enriched, class) = crate::enrich::enrich_infos(&torrent.name, &files);
         torrent.enrichment = Some(enriched);
         let mut r = Results {
@@ -1863,7 +1863,7 @@ mod tests {
             .decompress(t.codec, t.dict_id, &t.data)
             .unwrap();
         let tree = lodestar_store::filetree::decode(&blob).unwrap();
-        let files = crate::enrich::file_infos(&tree.files, tree.encoding);
+        let files = crate::enrich::file_infos(&tree.files, tree.encoding, rec.torrent.piece_len);
         let (_, class) = crate::enrich::enrich_infos(&rec.torrent.name, &files);
         let mut at_commit = Results {
             key: rec.key,

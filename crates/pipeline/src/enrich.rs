@@ -38,8 +38,8 @@ pub fn stored_files(
 }
 
 /// The enrichment of a torrent with this name and file list.
-pub fn enrich(name: &str, files: &[File], encoding: TextEncoding) -> Enriched {
-    enrich_infos(name, &file_infos(files, encoding)).0
+pub fn enrich(name: &str, files: &[File], encoding: TextEncoding, piece_len: u64) -> Enriched {
+    enrich_infos(name, &file_infos(files, encoding, piece_len)).0
 }
 
 /// The enrichment of a torrent from its decoded file list, and the
@@ -161,7 +161,7 @@ fn enrich_ids(
             // your own correction says otherwise.
             let own = crate::source_adult::correction(own, row.sources, ctx.adult);
             let was_adult = store.content_type(id)? == Some(ContentType::Adult.code());
-            let files = file_infos(&tree.files, tree.encoding);
+            let files = file_infos(&tree.files, tree.encoding, row.piece_len);
             let r = reclassify_row(&row, &files, own, was_adult, engine, now);
             refilings.extend(r.refilings(&row, ctx.sealer));
             // A stored enrichment match pins the adult kind (ENR-1): a
@@ -406,7 +406,7 @@ pub fn apply_matches(
         }
         let own = store.correction(id)?.map(correction).unwrap_or_default();
         let own = crate::source_adult::correction(own, row.sources, adult);
-        let files = file_infos(&tree.files, tree.encoding);
+        let files = file_infos(&tree.files, tree.encoding, row.piece_len);
         // Stored as adult, so it's judged as adult already: nothing to hold.
         let r = reclassify_row(&row, &files, own, true, Some(engine), now);
         if let Some(e) = with_match(store, &row, &files, own, &r)? {
@@ -736,7 +736,7 @@ mod tests {
             }])
             .unwrap()[0]
             .id();
-        let files = file_infos(&info.files, info.path_encoding);
+        let files = file_infos(&info.files, info.path_encoding, info.piece_length);
         store
             .set_enrichments(&[(id, enrich_infos(name, &files).0)])
             .unwrap();
@@ -793,7 +793,7 @@ mod tests {
             file(&[b"Show.S01E01.1080p.mkv"], 900),
             file(&[b"Show.S01E02.1080p.mkv"], 800),
         ];
-        let e = enrich("a8f3x", &files, TextEncoding::UTF8);
+        let e = enrich("a8f3x", &files, TextEncoding::UTF8, 1 << 20);
         assert_eq!(e.version, ENRICHMENT_VERSION);
         assert_eq!(
             ContentType::from_code(e.content_type),

@@ -151,7 +151,8 @@ async fn held_partials_are_deleted_at_start_or_on_refetch() {
     // judged whole.
     let large_raw = info_dict("Large.Import", 3_000, 120);
     let large = Info::parse(&large_raw).unwrap();
-    let files = lodestar_classify::file_infos(&large.files, large.path_encoding);
+    let files =
+        lodestar_classify::file_infos(&large.files, large.path_encoding, large.piece_length);
     assert!(lodestar_filter::too_large(&lodestar_filter::Item {
         hashes: &[],
         name: &large.name.decode(),

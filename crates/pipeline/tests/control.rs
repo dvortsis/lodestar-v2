@@ -2005,7 +2005,7 @@ async fn a_purge_on_a_running_server_derives_the_record_again() {
             .id();
         let mut e = enrich_with_rule(
             name,
-            &file_infos(&info.files, info.path_encoding),
+            &file_infos(&info.files, info.path_encoding, info.piece_length),
             Some(true),
         );
         if pin {
@@ -2160,7 +2160,7 @@ async fn a_purge_of_an_always_adult_source_derives_its_torrents_again() {
         .unwrap();
         let e = enrich_with_rule(
             name,
-            &file_infos(&info.files, info.path_encoding),
+            &file_infos(&info.files, info.path_encoding, info.piece_length),
             Some(true),
         );
         s.set_enrichments(&[(id, e)]).unwrap();

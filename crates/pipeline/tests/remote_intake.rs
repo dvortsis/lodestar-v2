@@ -72,7 +72,7 @@ fn info(name: &str, size: u64) -> Vec<u8> {
 fn prepared(store: &Store, raw: &[u8]) -> Prepared {
     let info = Info::parse(raw).unwrap();
     let mut p = store.preparer().prepare(&info, Some(raw)).unwrap();
-    let files = lodestar_classify::file_infos(&info.files, info.path_encoding);
+    let files = lodestar_classify::file_infos(&info.files, info.path_encoding, info.piece_length);
     p.enrichment = Some(lodestar_pipeline::enrich::enrich_infos(&p.name, &files).0);
     p
 }
@@ -404,6 +404,39 @@ async fn provenance_comes_from_the_lease_and_counts_from_the_blob() {
     assert!(rig.stored(&keys[1]).is_none() && rig.stored(&keys[2]).is_none());
     // Counted once each, as invalid: a report under the old token is stale.
     assert!(authority.report(W, &keys[1], tokens[1], Some(6)).is_none());
+    rig.pipeline.shutdown().await.unwrap();
+}
+
+/// A two-file info dict whose second file is flagged as padding under an
+/// ordinary name (so it counts as content).
+fn flagged_info(name: &str) -> Vec<u8> {
+    format!(
+        "d5:filesld6:lengthi{GIB}e4:pathl{}eed4:attr1:p6:lengthi{GIB}e4:pathl{}eee4:name{}12:piece lengthi1048576e6:pieces20:{}e",
+        bytes("a.mkv"),
+        bytes("b.mkv"),
+        bytes(name),
+        "\0".repeat(20)
+    )
+    .into_bytes()
+}
+
+/// A worker's result for a torrent with a file flagged as padding that
+/// counts as content is accepted: its counts are checked as the store
+/// takes them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_result_with_a_flagged_file_is_accepted() {
+    let rig = Rig::new(&[], 0).await;
+    let raw = flagged_info("Flagged.Folder");
+    let info = Info::parse(&raw).unwrap();
+    assert!(info.files[1].is_padding());
+    let files = lodestar_classify::file_infos(&info.files, info.path_encoding, info.piece_length);
+    assert!(files[1].claims_padding && !files[1].padding);
+    let t = prepared(&rig.worker_store, &raw);
+    let key = t.info_hash;
+    let token = rig.lease(W, key, 4);
+    assert!(rig.sink.results(W, payload(2, vec![record(t, token)])));
+    rig.wait_stored(&key).await;
+    assert_eq!(stat(&rig.remote(), |s| &s.refused), 0);
     rig.pipeline.shutdown().await.unwrap();
 }
 

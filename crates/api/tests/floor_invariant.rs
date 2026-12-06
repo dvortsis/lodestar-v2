@@ -106,7 +106,7 @@ fn hashes(k: u8) -> Vec<[u8; 20]> {
 fn sig(k: u8) -> lodestar_filter::PayloadSig {
     let raw = raw(k);
     let info = Info::parse(&raw).unwrap();
-    let files = lodestar_classify::file_infos(&info.files, info.name.encoding);
+    let files = lodestar_classify::file_infos(&info.files, info.name.encoding, info.piece_length);
     lodestar_filter::payload_sig(&files).unwrap()
 }
 

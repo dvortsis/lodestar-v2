@@ -77,3 +77,43 @@ proptest! {
         prop_assert_eq!(store_key(&f), filter_key(&f));
     }
 }
+
+/// A metainfo file at `path`, flagged by BEP 47's attribute when `flag`.
+fn mfile(path: &str, size: u64, flag: bool) -> lodestar_metainfo::File {
+    lodestar_metainfo::File {
+        path: path.split('/').map(|s| s.as_bytes().to_vec()).collect(),
+        size,
+        attrs: if flag {
+            lodestar_metainfo::FileAttrs::PADDING
+        } else {
+            lodestar_metainfo::FileAttrs::empty()
+        },
+        symlink_target: None,
+        pieces_root: None,
+        hashes: lodestar_metainfo::FileHashes::default(),
+    }
+}
+
+proptest! {
+    /// From a parsed file list and its piece length, the store's key and
+    /// the filter's read the same files as padding.
+    #[test]
+    fn the_two_copies_agree_on_a_parsed_list(
+        files in prop::collection::vec(
+            (
+                prop_oneof![Just(".pad/1"), Just(".pad/x"), Just("dir/a.bin"), Just("_____padding_file_0_")],
+                prop_oneof![0u64..(1 << 17), (40u64 << 20)..(60u64 << 20)],
+                any::<bool>(),
+            ),
+            0..10,
+        ),
+        piece_len in prop_oneof![(14u32..20).prop_map(|k| 1u64 << k), Just(1u64 << 29), 1u64..(1 << 20)],
+    ) {
+        let files: Vec<_> = files.into_iter().map(|(p, s, f)| mfile(p, s, f)).collect();
+        let infos = lodestar_classify::file_infos(&files, lodestar_metainfo::TextEncoding::UTF8, piece_len);
+        prop_assert_eq!(
+            lodestar_store::hold_sig::of_files(&files, piece_len),
+            filter_key(&infos)
+        );
+    }
+}

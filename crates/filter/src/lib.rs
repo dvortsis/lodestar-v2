@@ -46,7 +46,7 @@ pub use hash::{TermSet, TermSetError, term_hash};
 pub use held::{HeldSet, Pending};
 pub use matcher::{Doc, Facts, MATCH_FILES};
 pub use packs::{Pack, PackRule, PackSwitches};
-pub use payload::{PayloadSig, SPECIFIC_BYTES, SPECIFIC_FILES, payload_sig};
+pub use payload::{PayloadSig, SPECIFIC_BYTES, SPECIFIC_FILES, payload_sig, payload_sig_by_flags};
 pub use prefilter::RuleList;
 pub use rules::{
     Allow, ClassRule, ClassRules, Exception, Invalid, MAX_CLASS_RULES, Match, Override,

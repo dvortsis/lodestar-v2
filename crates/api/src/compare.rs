@@ -220,8 +220,11 @@ pub(crate) async fn siblings(
         // CS-8a's specificity rule, the one copy (`filter::payload_sig`):
         // a payload small or round enough for unrelated torrents to share
         // by chance isn't matched at all.
-        let payload =
-            lodestar_filter::payload_sig(&lodestar_classify::file_infos(&own.files, own.encoding));
+        let payload = lodestar_filter::payload_sig(&lodestar_classify::file_infos(
+            &own.files,
+            own.encoding,
+            row.piece_len,
+        ));
         let partial_list = row.flags & flags::FILES_PARTIAL != 0;
         let (identical_payload, identical_payload_partial) = match (&s.index, payload) {
             (_, None) => (HitGroup::unavailable(Unavailable::NoContentFiles), false),
@@ -1062,7 +1065,7 @@ mod tests {
         for (id, e) in ids.iter().zip(entries) {
             let row = store.torrent(*id).unwrap().unwrap();
             let tree = store.files(*id).unwrap().unwrap();
-            let files = lodestar_classify::file_infos(&tree.files, tree.encoding);
+            let files = lodestar_classify::file_infos(&tree.files, tree.encoding, row.piece_len);
             let correction = lodestar_classify::Correction {
                 adult: e.adult.then_some(true),
                 ..Default::default()

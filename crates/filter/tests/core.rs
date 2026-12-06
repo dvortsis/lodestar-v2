@@ -92,6 +92,70 @@ fn floor_payload_only_when_specific() {
     assert_eq!(check(&files(&[("b.txt", 1 << 20)])), None);
 }
 
+/// A key taken over the files the padding flags leave (as keys stored
+/// before X-filter12-fix part 2 were) still matches a torrent whose
+/// flagged file counts as content; so does one over the counted files.
+#[test]
+fn floor_payload_keys_by_either_view() {
+    let mut flagged = files(&[
+        ("x/a.mkv", 734_003_201),
+        ("x/b.srt", 81_233),
+        ("x/c.mkv", 5 << 20),
+    ]);
+    flagged[2].claims_padding = true;
+    let by_flags = lodestar_filter::payload_sig_by_flags(&flagged).unwrap();
+    let counted = payload_sig(&flagged).unwrap();
+    assert_ne!(by_flags.sig, counted.sig);
+    assert!(by_flags.specific && counted.specific);
+    let check = |c: &Core| {
+        c.verdict(&Item {
+            hashes: &[H2],
+            name: "Renamed",
+            files: &flagged,
+            content_type: ContentType::Movie,
+        })
+        .map(|h| h.rule)
+    };
+    for key in [by_flags.sig, counted.sig] {
+        let mut c = core();
+        c.cs.add_sig(key);
+        assert_eq!(check(&c), Some(CoreRule::Cs8a), "{key:016x}");
+    }
+    // Where every flagged file counts as padding the two views are one:
+    // the signature is the flag view's.
+    let mut padded = flagged.clone();
+    padded[2].padding = true;
+    assert_eq!(lodestar_filter::payload_sig_by_flags(&padded), None);
+    assert_eq!(payload_sig(&padded), Some(by_flags));
+    // A key for neither view doesn't match.
+    let mut c = core();
+    c.cs.add_sig(
+        payload_sig(&files(&[("x/a.mkv", 734_003_201)]))
+            .unwrap()
+            .sig,
+    );
+    assert_eq!(check(&c), None);
+}
+
+/// A torrent with a file flagged as padding wasn't read whole by
+/// version 1 of the core, whether or not the file counts as padding now.
+#[test]
+fn flagged_files_were_never_read_whole_by_v1() {
+    let plain = files(&[("a.mkv", 1)]);
+    let read = |f: &[FileInfo]| {
+        lodestar_filter::read_whole_by_v1(&Item {
+            hashes: &[H2],
+            name: "Name",
+            files: f,
+            content_type: ContentType::Movie,
+        })
+    };
+    assert!(read(&plain));
+    let mut flagged = plain.clone();
+    flagged[0].claims_padding = true;
+    assert!(!read(&flagged));
+}
+
 #[test]
 fn locked_rules_cannot_be_switched_off() {
     let mut s = Switches::default();
