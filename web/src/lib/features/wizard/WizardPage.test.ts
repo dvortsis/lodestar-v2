@@ -175,6 +175,31 @@ describe('network check step', () => {
 		expect(screen.getByText(/Behind a VPN/)).toBeTruthy();
 	});
 
+	it('puts the help below the buttons for an unreachable answer, and removes it when Retest finds it reachable', async () => {
+		start('network');
+		server.setNetwork(network({ reachable: false, reason: 'no_unsolicited_queries' }));
+		await fireEvent.click(await screen.findByRole('button', { name: 'Retest' }));
+		const help = await screen.findByRole('heading', { level: 3, name: 'If it stays unreachable' });
+		const buttons = screen.getByRole('button', { name: 'Continue' });
+		expect(
+			buttons.compareDocumentPosition(help) & Node.DOCUMENT_POSITION_FOLLOWING,
+			'help follows the buttons'
+		).toBeTruthy();
+		server.setNetwork(network({ reachable: true, reason: 'unsolicited_queries' }));
+		await fireEvent.click(await screen.findByRole('button', { name: 'Retest' }));
+		await waitFor(() => expect(screen.queryByText('If it stays unreachable')).toBeNull());
+	});
+
+	it('takes the help away when the step is left', async () => {
+		start('network');
+		server.setNetwork(network({ reachable: false, reason: 'no_unsolicited_queries' }));
+		await fireEvent.click(await screen.findByRole('button', { name: 'Retest' }));
+		await screen.findByText('If it stays unreachable');
+		await fireEvent.click(screen.getByRole('button', { name: 'Continue' }));
+		await heading('How it works');
+		expect(screen.queryByText('If it stays unreachable')).toBeNull();
+	});
+
 	it('says plainly when Retest is rate limited', async () => {
 		start('network');
 		await screen.findAllByText('Reachable');

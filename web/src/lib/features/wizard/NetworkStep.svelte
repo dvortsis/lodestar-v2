@@ -1,7 +1,7 @@
 <script lang="ts">
 	// Step 3: is the DHT port reachable from outside (§10.10.10, §18.7)? Live from
 	// `GET /network/check`, read until the server has an answer; Retest restarts the measurement.
-	import { onDestroy, onMount } from 'svelte';
+	import { getContext, onDestroy, onMount, type Snippet } from 'svelte';
 	import { m } from '$lib/paraglide/messages.js';
 	import { formatCount } from '$lib/format';
 	import Button from '$lib/ui/controls/Button.svelte';
@@ -10,7 +10,13 @@
 
 	const net = createNetworkCheck();
 	onMount(() => net.start());
-	onDestroy(() => net.destroy());
+	// The help for an unreachable port goes below the Back/Continue row (WizardPage's slot): it is
+	// advice, not a prerequisite of Continue, so its arrival moves nothing above it.
+	const setAfter = getContext<((s?: Snippet) => void) | undefined>('wizard-after');
+	onDestroy(() => {
+		net.destroy();
+		setAfter?.(undefined);
+	});
 
 	const check = $derived(net.check);
 	const off = $derived(check?.reason === 'dht_off');
@@ -32,6 +38,20 @@
 		few_unsolicited_sources: () => m.wizard_net_reason_few(),
 		no_unsolicited_queries: () => m.wizard_net_reason_none()
 	};
+	// Every text the reason line can show, for the hidden copies that size it.
+	const sized = Object.keys(reasons) as (keyof typeof reasons)[];
+	const view = $derived.by(() => {
+		if (!check) return { kind: 'info' as const, title: m.wizard_net_loading() };
+		if (off) return { kind: 'info' as const, title: m.wizard_net_off() };
+		if (check.reachable === true)
+			return { kind: 'success' as const, title: m.wizard_net_reachable() };
+		if (check.reachable === false)
+			return { kind: 'warning' as const, title: m.wizard_net_unreachable() };
+		return { kind: 'info' as const, title: m.wizard_net_measuring() };
+	});
+	$effect(() => {
+		setAfter?.(check && check.reachable !== true && !off ? help : undefined);
+	});
 </script>
 
 <p class="text-body">{m.wizard_net_lead()}</p>
@@ -45,36 +65,50 @@
 	</div>
 	{#if net.failed && !check}
 		<Banner kind="error">{m.wizard_net_error()}</Banner>
-	{:else if !check}
-		<Banner kind="info" title={m.wizard_net_loading()}
-			><span aria-hidden="true">&nbsp;</span></Banner
-		>
-		<p class="text-body" aria-hidden="true">&nbsp;</p>
 	{:else}
-		{#if off}
-			<Banner kind="info" title={m.wizard_net_off()}>{reasons[check.reason]()}</Banner>
-		{:else if check.reachable === true}
-			<Banner kind="success" title={m.wizard_net_reachable()}>{reasons[check.reason]()}</Banner>
-		{:else if check.reachable === false}
-			<Banner kind="warning" title={m.wizard_net_unreachable()}>{reasons[check.reason]()}</Banner>
-		{:else}
-			<Banner kind="info" title={m.wizard_net_measuring()}>
-				{reasons[check.reason]()}
-				<span data-testid="wizard-net-progress"
-					>{m.wizard_net_progress({
-						seconds: formatCount(check.measured_s),
-						total: formatCount(check.min_window_s)
-					})}</span
-				>
-			</Banner>
-		{/if}
-		{#if check.external.ip && check.external.port !== null}
-			<p class="text-body text-muted-text" data-testid="wizard-net-address">
-				{m.wizard_net_address({ ip: check.external.ip, port: String(check.external.port) })}
+		<!-- The answer's text sits in a grid cell with every text it could be (hidden, not read), so
+		     the banner is as tall as the tallest at this width: loading, then any answer, moves nothing
+		     below it (X-welcome-network-step). -->
+		<Banner kind={view.kind} title={view.title} live={false}>
+			<div class="answer">
+				{#if !check}
+					<span class="cell" aria-hidden="true">&nbsp;</span>
+				{:else}
+					<span class="cell">
+						{reasons[check.reason]()}
+						{#if check.reachable === null && !off}
+							<span data-testid="wizard-net-progress"
+								>{m.wizard_net_progress({
+									seconds: formatCount(check.measured_s),
+									total: formatCount(check.min_window_s)
+								})}</span
+							>
+						{/if}
+					</span>
+				{/if}
+				{#each sized as k (k)}
+					<span class="cell" aria-hidden="true"
+						>{reasons[k]()}
+						{#if k === 'bootstrapping' || k === 'measuring'}
+							{m.wizard_net_progress({ seconds: '600', total: '600' })}
+						{/if}</span
+					>
+				{/each}
+			</div>
+		</Banner>
+		<!-- The address line is stacked like the answer: the widest an IPv4 address and port can be, hidden. -->
+		<div class="answer text-body text-muted-text">
+			{#if check?.external.ip && check.external.port !== null}
+				<p class="cell" data-testid="wizard-net-address">
+					{m.wizard_net_address({ ip: check.external.ip, port: String(check.external.port) })}
+				</p>
+			{/if}
+			<p class="cell" aria-hidden="true">
+				{m.wizard_net_address({ ip: '255.255.255.255', port: '65535' })}
 			</p>
-		{/if}
-		{#if net.failed}<Banner kind="warning">{m.wizard_net_error()}</Banner>{/if}
-		{#if net.stopped}<p class="text-muted-text">{m.wizard_net_stopped()}</p>{/if}
+		</div>
+		{#if check && net.failed}<Banner kind="warning">{m.wizard_net_error()}</Banner>{/if}
+		{#if check && net.stopped}<p class="text-muted-text">{m.wizard_net_stopped()}</p>{/if}
 	{/if}
 	{#if net.retest === 'limited'}
 		<Banner kind="info">
@@ -89,7 +123,7 @@
 	{/if}
 </div>
 
-{#if check && check.reachable !== true && !off}
+{#snippet help()}
 	<section class="flex flex-col gap-2">
 		<h3 class="text-body-lg font-semibold">{m.wizard_net_help_title()}</h3>
 		<ul class="list-disc ps-4 text-body">
@@ -98,4 +132,16 @@
 			<li>{m.wizard_net_help_still()}</li>
 		</ul>
 	</section>
-{/if}
+{/snippet}
+
+<style>
+	.answer {
+		display: grid;
+	}
+	.cell {
+		grid-area: 1 / 1;
+	}
+	.cell[aria-hidden='true'] {
+		visibility: hidden;
+	}
+</style>
