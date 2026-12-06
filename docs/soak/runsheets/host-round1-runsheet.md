@@ -295,7 +295,7 @@ Day folder: `<round>/<attempt>/day<1|2>`. A repeated day gets a new folder `day<
    done
    ```
 
-   Each `check` and each drill prints a last line starting `OK:`. If either fails, stop and tell the runner. A failed drill puts the arm's original key back by itself (`rolled_back`). If that also failed (`"ok":false`), the arm needs a fresh `wg0.conf` (§3, step 3) and a `--phase retest` leak test before `bring-up`.
+   `check` looks the arm's server up in PIA's server list up to 12 times, 10 s apart, within 2 min, because the list shows a different subset of servers on each fetch. It keeps the name it finds for the drill and the watcher (X-tunnel-watch-cn). Each `check` and each drill prints a last line starting `OK:`. If either fails, stop and tell the runner. A failed drill puts the arm's original key back by itself (`rolled_back`). If that also failed (`"ok":false`), the arm needs a fresh `wg0.conf` (§3, step 3) and a `--phase retest` leak test before `bring-up`.
 
 3. **Exits.** The coordinator reads each arm's address inside its own tunnel and keeps only the hash, by exit label. It refuses two arms on one exit, or an arm whose traffic leaves outside its tunnel:
 
@@ -325,6 +325,7 @@ Day folder: `<round>/<attempt>/day<1|2>`. A repeated day gets a new folder `day<
 
    **Then start one tunnel watcher per arm**, each in its own `tmux` session.
    - A passing problem at start is retried inside the watcher: every 10 s for one on this host (Docker, no tunnel yet), and slowing to once every 5 min for PIA's API.
+   - Each start uses the server name `check` kept. If that name is missing or doesn't pass, the start looks it up again in PIA's list, for up to 2 min. A server the list never shows is looked up again about every 7 min (the 2 min lookup, then the wait above).
    - If it stops for any other reason (a crash, or Docker not answering for 15 s, exit 5), it starts again by itself. It waits 10 s, then twice as long each time, up to 5 min; the wait drops back to 10 s after a run of 30 min or more.
    - When its arm's gluetun stops, it ends (exit 0, or 4 if the gluetun had already gone).
 
