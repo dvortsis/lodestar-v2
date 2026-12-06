@@ -1,6 +1,6 @@
 {
   "runner_session": "session_01EYhgh4JX3AmHzKXPjYCoUg",
-  "updated_at": "2026-12-06T03:44:19Z",
+  "updated_at": "2026-12-06T03:58:34Z",
   "launches": {
     "date": "2026-10-22",
     "count": 45
@@ -11428,7 +11428,7 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-06T03:44:19Z",
+    "updated": "2026-12-06T03:58:34Z",
     "items": [
       {
         "slot": 1,
@@ -11462,7 +11462,7 @@
         "slice": "X-alert-noun",
         "role": "build",
         "agent": "claude",
-        "doing": "alert wording: CI on cleaned branch",
+        "doing": "alert wording: in review",
         "since": "2026-12-05T23:41:32Z",
         "session": "session_01MMjhnAEPdcrma74Lh3yAX7"
       },
@@ -11477,11 +11477,11 @@
       },
       {
         "slot": 6,
-        "slice": "X-crfix-enrich",
+        "slice": "X-crfix-enrich-b",
         "role": "build",
         "agent": "claude",
-        "doing": "pipeline and sources fixes, part 1: CI before merge",
-        "since": "2026-12-05T23:47:50Z",
+        "doing": "building pipeline write retry fix, part 2",
+        "since": "2026-12-06T03:58:34Z",
         "session": "session_01MMjhnA57XnqLLYp1ZU3Gts"
       }
     ],
