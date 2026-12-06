@@ -315,7 +315,15 @@ def secret_paths(rel: str, clean: str, known: set[str] | None = None) -> list[st
     renames = sorted(crate_names(clean, known))
     # Names declared in this file: only these count when the crate's name
     # stands on its own, so a name declared elsewhere counts in paths only.
-    local = sorted(crate_names(clean))
+    local = set(crate_names(clean))
+    # A name from another file brought in by `use` (without `as`) is
+    # declared here too.
+    for _, _, paths in use_statements(clean):
+        for segs, alias in paths:
+            segs = [x.removeprefix("r#") for x in segs if x != "::"]
+            if not alias and len(segs) > 1 and segs[-1] in (known or ()):
+                local.add(segs[-1])
+    local = sorted(local)
     roots_set = {"lodestar_log"} | set(renames)
     uses = use_statements(clean)
     builds = rel.startswith(RECORD_BUILT_IN)
@@ -345,7 +353,8 @@ def secret_paths(rel: str, clean: str, known: set[str] | None = None) -> list[st
         # Outside the runtime, a `Record` of the crate only as a type with
         # its lifetime: not built, aliased, or handed to a macro.
         for m in re.finditer(rf"\b(?:{roots})\s*::\s*(?:r#)?Record\b(?!\s*<)", clean):
-            if not in_use(m.start()):
+            # A reference to one, its lifetime elided, is a type too.
+            if not in_use(m.start()) and not re.search(r"&\s*(?:'\w+\s+)?(?:::\s*)?$", clean[max(0, m.start() - 12) : m.start()]):
                 found.append(f"{rel}:{line_of(m.start())}: `lodestar_log::Record` used but as a type: only the logging runtime builds one")
         for m in re.finditer(rf"\btype\s+\w+\s*(?:<[^>]*>)?\s*=[\s(]*(?:::\s*)?(?:{roots})\s*::\s*(?:r#)?Record\b", clean):
             found.append(f"{rel}:{line_of(m.start())}: a type standing for `lodestar_log::Record`: only the logging runtime builds one")
@@ -360,7 +369,10 @@ def secret_paths(rel: str, clean: str, known: set[str] | None = None) -> list[st
         for m in re.finditer(rf"::\s*(?:{'|'.join(map(re.escape, others))})\b(?!\s*::)", clean):
             if not in_use(m.start()):
                 found.append(f"{rel}:{line_of(m.start())}: `lodestar_log` reached by path and handed on: name the item used")
-    for m in re.finditer(r"(?:\$\w+|[)*])\s*::\s*(?:r#)?(?:emit|Record)\b", clean):
+    # The crate's root before a macro's own name for an item.
+    for m in re.finditer(rf"\b(?:{roots})\s*::\s*\$\w+", clean):
+        found.append(f"{rel}:{line_of(m.start())}: a macro's path through `lodestar_log`: name the item used")
+    for m in re.finditer(r"(?:\$\w+|[)*])\s*::\s*\{?\s*(?:r#)?(?:emit|Record)\b", clean):
         found.append(f"{rel}:{line_of(m.start())}: a macro's path to `emit` or `Record`: use `log_event!`")
     roots = "|".join(["lodestar_log"] + [re.escape(r) for r in renames])
     for m in re.finditer(rf"\b(?:{roots})\s*::\s*(?:r#)?emit\b", clean):

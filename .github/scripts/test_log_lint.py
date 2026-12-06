@@ -207,7 +207,7 @@ class Paths(unittest.TestCase):
         })
         self.assertEqual(len(log_lint.run(root, [])), 1)
 
-    def test_a_renamed_log_crate_dependency_is_refused(self):
+    def test_log_check_case_3(self):
         root = self.tree({
             "crates/a/Cargo.toml": '[dependencies]\nlg = { package = "lodestar-log", path = "../log" }\n',
             "crates/a/src/lib.rs": "fn f() {}\n",
@@ -346,7 +346,7 @@ class SecretPath(unittest.TestCase):
 
     def secret(self, code: str, path: str = "crates/x/src/lib.rs", known: set[str] | None = None) -> list[str]:
         out = log_lint.check_source(path, code, **({"known": known} if known else {}))
-        return [f for f in out if any(w in f for w in ("emit", "SetupToken", "Record", "named on its own", "handed on"))]
+        return [f for f in out if any(w in f for w in ("emit", "SetupToken", "Record", "named on its own", "handed on", "macro's path"))]
 
     def test_a_direct_emit_and_its_imports_are_refused(self):
         for code in [
@@ -441,13 +441,14 @@ class SecretPath(unittest.TestCase):
         self.assertTrue(any("glob" in f for f in self.secret("use lodestar_log::*;")))
         self.assertTrue(any("imports `lodestar_log::emit`" in f for f in self.secret("use lodestar_log::emit;")))
 
-    def test_the_crate_s_names_count_across_files(self):
+    def test_log_check_case_4(self):
         self.assertTrue(self.secret("fn f() { l::emit(&E::EVENT, &[]); }", known={"l"}))
         self.assertTrue(self.secret("use crate::m::l::emit;", known={"l"}))
         self.assertEqual(self.secret("fn f() { l::emit(&E::EVENT, &[]); }"), [])
         # A name declared elsewhere counts in paths only.
         self.assertEqual(self.secret("fn f() { let l = 3; g(l); }", known={"l"}), [])
         self.assertTrue(self.secret("fn f() { m!(super::l); }", known={"l"}))
+        self.assertTrue(self.secret("use crate::a::l;\nfn f() { m!(l); }", known={"l"}))
         self.assertTrue(self.secret("fn f() { m!(l); }", known=None) == [])
         root = Path(tempfile.mkdtemp())
         (root / "crates/x/src").mkdir(parents=True)
@@ -463,7 +464,7 @@ class SecretPath(unittest.TestCase):
         (chain / "crates/x/src/t.rs").write_text("fn f() { a6::emit(&E::EVENT, &[]); }\n")
         self.assertTrue(any("t.rs" in p and "emit" in p for p in log_lint.run(chain, not_yet=[])))
 
-    def test_a_record_built_by_hand_is_refused(self):
+    def test_log_check_case_1(self):
         for code in [
             "fn f() { let r = lodestar_log::Record { event: &E::EVENT, fields: &[] }; }",
             "use lodestar_log::Record;\nfn f() { let r = Record { event: &E::EVENT, fields: &[] }; }",
@@ -490,17 +491,20 @@ class SecretPath(unittest.TestCase):
             with self.subTest(code=code):
                 self.assertEqual(self.secret(code), [], code)
         self.assertEqual(self.secret("fn record(&self, r: &::lodestar_log::Record<'_>) {}"), [])
+        self.assertEqual(self.secret("fn record(&self, r: &lodestar_log::Record) {}"), [])
         self.assertEqual(self.secret("use lodestar_log::Record;", "crates/lodestar/src/logging/mod.rs"), [])
         self.assertTrue(self.secret("pub use lodestar_log::Record;", "crates/lodestar/src/logging/mod.rs"))
         built = "fn f() { let r = lodestar_log::Record { event: &E::EVENT, fields: &[] }; }"
         self.assertEqual(self.secret(built, "crates/lodestar/src/logging/preview.rs"), [])
 
-    def test_the_crate_named_on_its_own_is_refused(self):
+    def test_log_check_case_2(self):
         for code in [
             "fn f() { m!(lodestar_log); }",
             "macro_rules! m { ($c:ident) => { $c::emit(&E::EVENT, &[]) } }",
             "macro_rules! m { ($c:path) => { $c::Record { event: e, fields: f } } }",
             "macro_rules! m { ($($p:tt)*) => { $($p)*::emit(&E, &[]) } }\nfn f() { m!(::lodestar_log); }",
+            "macro_rules! m { ($f:ident) => { lodestar_log::$f(&E, &[]) } }\nfn f() { m!(emit); }",
+            "macro_rules! m { ($c:path) => { $c::{emit}(&E, &[]) } }",
         ]:
             with self.subTest(code=code):
                 self.assertTrue(self.secret(code), code)

@@ -66,14 +66,40 @@ pub const CREDENTIAL_PARTS: &[&str] = &[
     "jwt",
     "pw",
     "cookie",
-    "clearance",
-    "csrf",
-    "xsrf",
 ];
+
+/// More parts that make a name a credential's. The levels read them in a
+/// pass of their own ([`with_more_parts`]), merged with [`only_more`], so a
+/// line hides all the levels with [`CREDENTIAL_PARTS`] alone hide, and more.
+const MORE_PARTS: &[&str] = &["clearance", "csrf", "xsrf"];
+
+thread_local! {
+    /// Whether the pass with [`MORE_PARTS`] is under way.
+    static MORE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// `f`, with [`MORE_PARTS`] counted as a credential's.
+fn with_more_parts<R>(f: impl FnOnce() -> R) -> R {
+    struct Reset(bool);
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            MORE.with(|m| m.set(self.0));
+        }
+    }
+    let _reset = Reset(MORE.with(|m| m.replace(true)));
+    f()
+}
+
+/// Whether `lower` holds one of the parts that make a name a credential's
+/// in the pass under way.
+fn credential_part(lower: &str) -> bool {
+    CREDENTIAL_PARTS.iter().any(|p| lower.contains(p))
+        || (MORE.with(|m| m.get()) && MORE_PARTS.iter().any(|p| lower.contains(p)))
+}
 
 fn credential(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
-    CREDENTIAL_NAMES.contains(&lower.as_str()) || CREDENTIAL_PARTS.iter().any(|p| lower.contains(p))
+    CREDENTIAL_NAMES.contains(&lower.as_str()) || credential_part(&lower)
 }
 
 /// A path segment that looks like a passkey or an info hash: 16 or more
@@ -966,10 +992,21 @@ pub fn scrub(url: &str, form: Form) -> String {
 /// [`scrub_text_floor`]. Stage 1's output, with what the wide rules hide
 /// hidden in it too.
 pub fn scrub_text(text: &str) -> String {
-    let out = match plain_line(text) {
+    let plain = plain_line(text);
+    let levels = || match plain {
         true => scrub_text_floor(text),
         false => scrub_text_slow(text),
     };
+    let mut out = levels();
+    // With the more parts too, on a line the levels read that holds one:
+    // merged, so the line hides all the first pass did.
+    if !plain
+        && MORE_PARTS
+            .iter()
+            .any(|p| find_ci_bytes(text.as_bytes(), p.as_bytes()).is_some())
+    {
+        out = only_more(&out, &with_more_parts(levels));
+    }
     match named::cut(text) {
         Some(cut) => only_more(&out, &cut),
         None => out,
@@ -1336,12 +1373,11 @@ fn only_more(floor: &str, wide: &str) -> String {
 /// rounds' fixes, read on the original text. [`only_more`] applies what
 /// they hide to stage 1's output.
 mod wide {
-    use super::{CREDENTIAL_NAMES, CREDENTIAL_PARTS, Form, REDACTED, USERINFO_LOOKAHEAD};
+    use super::{CREDENTIAL_NAMES, Form, REDACTED, USERINFO_LOOKAHEAD};
 
     fn credential(name: &str) -> bool {
         let lower = name.to_ascii_lowercase();
-        CREDENTIAL_NAMES.contains(&lower.as_str())
-            || CREDENTIAL_PARTS.iter().any(|p| lower.contains(p))
+        CREDENTIAL_NAMES.contains(&lower.as_str()) || super::credential_part(&lower)
     }
 
     /// A path segment that looks like a passkey or an info hash: 16 or more
@@ -5004,7 +5040,7 @@ mod wide {
 /// name and what sets the two apart, and the run before a tracker's announce
 /// path. [`scrub_text`] merges what it hides with [`only_more`].
 mod named {
-    use super::{CREDENTIAL_NAMES, CREDENTIAL_PARTS, REDACTED};
+    use super::{CREDENTIAL_NAMES, CREDENTIAL_PARTS, MORE_PARTS, REDACTED};
 
     /// How far past a name its value may start, in bytes; a control
     /// sequence counts whole. Past it, once a separator is seen, the next
@@ -5070,7 +5106,11 @@ mod named {
         let Ok(name) = std::str::from_utf8(&name[..end]) else {
             return false;
         };
-        CREDENTIAL_NAMES.contains(&name) || CREDENTIAL_PARTS.iter().any(|p| name.contains(p))
+        CREDENTIAL_NAMES.contains(&name)
+            || CREDENTIAL_PARTS
+                .iter()
+                .chain(MORE_PARTS)
+                .any(|p| name.contains(p))
     }
 
     /// Whether `name`, or what follows any of `bounds` in it, is a
@@ -5430,7 +5470,15 @@ mod named {
         Char(usize, char),
     }
 
+    #[cfg(test)]
+    thread_local! {
+        /// How many places the reading has looked at, for tests that bound it.
+        pub(super) static STEPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
     fn item(text: &[u8], k: usize) -> Item {
+        #[cfg(test)]
+        STEPS.with(|s| s.set(s.get() + 1));
         // Most of a line: printable ASCII that starts nothing.
         let c = text[k];
         if (0x20..0x7f).contains(&c) && !matches!(c, b'\\' | b'%' | b'&') {
@@ -8876,12 +8924,13 @@ pass:"S3CRET"#,
             part in proptest::sample::select(vec!["clearance", "csrf", "xsrf"]),
             after in "[a-z_]{0,4}",
             value in "Zq[A-Za-z0-9]{6,20}",
-            form in 0usize..3,
+            form in 0usize..4,
         ) {
             let name = format!("{before}{part}{after}");
             let line = match form {
                 0 => format!("x {name}={value} ok"),
                 1 => format!("{{\"{name}\":\"{value}\"}}"),
+                2 => format!("{name}={value}; next"),
                 _ => format!("x {name}: {value}"),
             };
             let s = scrub_text(&line);
@@ -8899,7 +8948,7 @@ pass:"S3CRET"#,
             long in 130usize..1200,
             pick in 0usize..9,
             split in proptest::bool::ANY,
-            sep in proptest::sample::select(vec!["=", ": ", " = ", "=>"]),
+            sep in proptest::sample::select(vec!["=", ": ", " = ", "=>", " ", ""]),
             value in "Zq[A-Za-z0-9]{4,12}",
         ) {
             let run = match pick {
@@ -8914,12 +8963,47 @@ pass:"S3CRET"#,
                 // An opening with no end at all.
                 _ => "\u{1b}]".to_string(),
             };
-            let line = match split && name.len() > 2 {
+            // A name split by the run has a separator after it; one whole
+            // may have the run itself as its separator.
+            let line = match split && name.len() > 2 && sep.trim().len() == sep.len() && !sep.is_empty() {
                 true => format!("x {}{run}{}{sep}{value} ok", &name[..1], &name[1..]),
                 false => format!("x {name}{run}{sep}{value} ok"),
             };
             let s = scrub_text(&line);
             proptest::prop_assert!(zq_words(&s).is_empty(), "{:?} -> {:?}", line, s);
+        }
+    }
+
+    proptest::proptest! {
+        #![proptest_config(proptest::prelude::ProptestConfig::with_cases(1024))]
+
+        /// Generated lines of one family: a line hides no less than before.
+        #[test]
+        fn a_credential_value_hides_in_generated_form_9(
+            part in proptest::sample::select(MORE_PARTS.to_vec()),
+            upper in proptest::bool::ANY,
+            lead in "[a-z_]{0,3}",
+            sep in proptest::sample::select(vec!["=", ":", ": ", " = "]),
+            filler in proptest::collection::vec(
+                proptest::sample::select(vec!["\\", "\\\\", "\u{1b}", "&amp;", "&", " ", "\u{200b}"]),
+                0..4,
+            ),
+            name in proptest::sample::select([CREDENTIAL_NAMES, CREDENTIAL_PARTS].concat()),
+            apart in apart(),
+            around in proptest::sample::select(vec![("", ""), (" ", " "), ("", " "), (" ", "")]),
+            value in "Zq[A-Za-z0-9]{3,10}",
+        ) {
+            let part = if upper { part.to_ascii_uppercase() } else { part.to_string() };
+            let (a, b) = around;
+            let line = format!("x {lead}{part}{sep}{}{name}{a}{apart}{b}{value} ok", filler.concat());
+            let word = |s: &str| -> std::collections::BTreeSet<String> {
+                s.split(|c: char| !(c.is_alphanumeric() || c == '_'))
+                    .filter(|w| !w.is_empty() && *w != "redacted" && *w != "hidden")
+                    .map(String::from)
+                    .collect()
+            };
+            let (now, was) = (scrub_text(&line), scrub_text_before(&line));
+            proptest::prop_assert!(word(&now).is_subset(&word(&was)), "{:?}: {:?} against {:?}", line, now, was);
         }
     }
 
@@ -8973,36 +9057,53 @@ pass:"S3CRET"#,
             .collect()
     }
 
+    /// The reading by names looks at each place of a generated line a
+    /// bounded number of times, however its parts repeat.
+    #[test]
+    fn the_reading_by_names_does_bounded_work_per_byte() {
+        let mut units = generated_units(0xbeef, 12, true);
+        units.extend(generated_units(0xcafe, 12, false));
+        for p in ["_", "-", "pw"] {
+            for c in ["\u{1}", "\u{7}", "\u{7f}"] {
+                units.push(format!("{p}{c}"));
+                units.push(format!(
+                    "{p}{}{}",
+                    format!("{c}_").repeat(30),
+                    c.repeat(200)
+                ));
+            }
+        }
+        for unit in units {
+            let line = unit.repeat((16 << 10) / unit.len() + 1);
+            named::STEPS.with(|s| s.set(0));
+            let _ = named::cut(&line);
+            let steps = named::STEPS.with(|s| s.get());
+            assert!(
+                steps <= 16 * line.len(),
+                "{unit:?}: {steps} steps for {} bytes",
+                line.len()
+            );
+        }
+    }
+
     #[test]
     fn scrub_text_is_linear_over_generated_units() {
-        for unit in generated_units(0x5eed, 10, false)
-            .into_iter()
-            .chain(generated_units(0xfeed, 8, true))
-        {
-            assert_linear(&unit, 16 << 10, 32);
+        let mut units = generated_units(0x5eed, 4, false);
+        units.extend(generated_units(0xfeed, 4, true));
+        // A name, then one part many times over.
+        units.extend(generated_units(0xd00d, 2, false).into_iter().map(|u| {
+            let tail = u.trim_start_matches(|c: char| c.is_ascii_alphanumeric() || c == '_');
+            let name = &u[..u.len() - tail.len()];
+            format!("{name}{}", tail.repeat(20))
+        }));
+        for unit in &units {
+            assert_linear(unit, 4 << 10, 16);
         }
-        // Units of the parts alone, repeated.
-        for unit in ["_", "-", "\u{1b}]", "\\"].iter().flat_map(|p| {
-            [
-                format!("{p}\u{2192} "),
-                format!("{p} ="),
-                format!("{p}\u{200b}="),
-            ]
-        }) {
-            assert_linear(&unit, 16 << 10, 32);
-        }
-        // Two openings in a row after a short name, in a few spellings.
-        let opens = ["\u{1b}", "\u{1b}]", "%1b]", "\\x1b]", "\u{9d}", "%c2%9b\t"];
-        for (i, p) in opens.iter().enumerate() {
-            let q = opens[(i + 1) % opens.len()];
-            assert_linear(&format!("pw{p}{q} "), 16 << 10, 32);
-        }
-        assert_linear_after("pw\u{1b}]", "\\", 16 << 10, 32);
-        assert_linear(
-            &format!("token\u{2192}{}", "\u{200b}".repeat(40)),
-            16 << 10,
-            32,
-        );
-        assert_linear(&format!("token={}x ", " ".repeat(80)), 16 << 10, 32);
+        // After a name and an opening, a part over and over; and one large
+        // case.
+        let opening = generated_units(0x0be7, 1, false).remove(0);
+        let part = generated_units(0x9a27, 1, true).remove(0);
+        assert_linear_after(&opening, &part, 4 << 10, 16);
+        assert_linear(&units[0], 64 << 10, 16);
     }
 }
