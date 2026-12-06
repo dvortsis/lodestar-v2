@@ -1,6 +1,6 @@
 {
   "runner_session": "session_01EYhgh4JX3AmHzKXPjYCoUg",
-  "updated_at": "2026-12-06T12:38:46Z",
+  "updated_at": "2026-12-06T15:38:45Z",
   "launches": {
     "date": "2026-10-22",
     "count": 45
@@ -4262,7 +4262,7 @@
   },
   "blocked_on_owner": [],
   "launches_today": 34,
-  "last_heartbeat": "2026-12-06T12:38:46Z",
+  "last_heartbeat": "2026-12-06T15:38:45Z",
   "owner_questions": [],
   "last_owner_push": "2026-10-22T14:19Z F1b sign-off reminder (blocks W6, X-email)",
   "runner_prs_open": [
@@ -11428,14 +11428,14 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-06T15:37Z",
+    "updated": "2026-12-06T15:38:45Z",
     "items": [
       {
         "slot": 1,
         "slice": "",
         "role": "build",
         "agent": "claude",
-        "doing": "kept empty: weekly usage warning",
+        "doing": "idle: weekly usage warning",
         "since": "2026-12-06T06:38:11Z",
         "session": "",
         "status": "idle"
@@ -11454,7 +11454,7 @@
         "slice": "X-filter12-fix",
         "role": "build",
         "agent": "claude",
-        "doing": "#1345 waits for bench; X-filter12-fix-b built locally",
+        "doing": "PR-b of the filter work",
         "session": "session_01MMjhnCvbtcGXqbhVNVofZQ",
         "since": "2026-12-06T03:04:37Z"
       },
@@ -11463,7 +11463,7 @@
         "slice": "X-flake-welcome-cls",
         "role": "build",
         "agent": "claude",
-        "doing": "Step 0 for X-flake-welcome-cls",
+        "doing": "fix round on #1355",
         "since": "2026-12-06T12:31:13Z",
         "session": "session_01MMjhnAEPdcrma74Lh3yAX7"
       },
@@ -11472,7 +11472,7 @@
         "slice": "X-win-smoke-paths",
         "role": "build",
         "agent": "claude",
-        "doing": "smoke path filter follow-up",
+        "doing": "building",
         "since": "2026-12-06T15:13Z",
         "session": "session_01MMjhnBReahBj8kr4xFuQrg"
       },
@@ -11481,7 +11481,7 @@
         "slice": "X-win-upd-manual-rollback-2",
         "role": "build",
         "agent": "claude",
-        "doing": "fix round on #1354",
+        "doing": "fix round merged-ready on #1354",
         "since": "2026-12-06T11:11:18Z",
         "session": "session_01MMjhnA57XnqLLYp1ZU3Gts"
       }
@@ -11653,7 +11653,7 @@
       "effect": "AWS stop = 90% of the lower of $130.56 and $133.72 = $117.50 of new AWS spend from 2026-11-23T00:31Z (r15 rule; conservative: spend since 00:31Z already counts against it). Replaces the interim $100 stop."
     }
   ],
-  "heartbeat": "2026-12-06T12:38:46Z",
+  "heartbeat": "2026-12-06T15:38:45Z",
   "updated": "2026-12-04T02:47Z",
   "pause": {
     "active": false,
