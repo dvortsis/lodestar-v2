@@ -2010,7 +2010,7 @@ export default [
 	// banners chunk mounted once loaded, as it shows only what applies): the results' `stopped` and its
 	// seconds, and the banners chunk loading with a query that holds a `/`. Limit at the 45.0 kB ceiling.
 	// X-alert-noun (runner grant, 2026-12-05): 45,000 → 45,127 B, measured 45,127 B (+127 B): ResultsPanel mounts the Create alert bar only while create-alert is in the URL, loaded only then.
-	// X-dra-results-rows (runner §2.26, 2026-12-06): 45,127 → 45,221 B, measured 45,221 B (+94 B, after one trim round): the panel
+	// X-dra-results-rows (runner §2.26, 2026-12-06): 45,126 → 45,221 B, measured 45,221 B (+95 B, after one trim round): the panel
 	// ending at the x-large overlay drawer's edge (DR-a-19), the row's narrow-tier actions rule (DR-a-10) and the arrow (DR-a-11).
 	entry('Search results (lazy)', resultsFirst, '45221 B'),
 	// RX-2 (runner §2.26): the query bar's lazy part (Live, the editor and the tokenizer, and what only

@@ -342,7 +342,9 @@ if ($Msi) {
   # -wal and -journal files while the walk below reads their ACLs (a file
   # can vanish and come back between the two reads). Stop it so the folder
   # holds still; it is started again after the check.
-  Stop-Service Lodestar -ErrorAction SilentlyContinue
+  # -NoWait, so the 60 s loop below is the real bound: without it
+  # Stop-Service waits as long as the service reports StopPending.
+  Stop-Service Lodestar -NoWait -ErrorAction SilentlyContinue
   $deadline = (Get-Date).AddSeconds(60)
   do {
     $svc = Get-CimInstance Win32_Service -Filter "Name='Lodestar'"

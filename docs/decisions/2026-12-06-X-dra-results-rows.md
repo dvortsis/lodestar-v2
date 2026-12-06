@@ -35,7 +35,7 @@ Design review DR-a-19 (important), DR-a-10 and DR-a-11 (polish), from `docs/revi
 - Discover and Alerts share `ResultRow.svelte`, so they get it too.
 
 ## Size (the runner's call under owner-decisions §2.26)
-- Three lazy budgets sat exactly at their limits on `main`. After one trim round (shorter selectors, no surface variable, a smaller measuring function), the runner accepted the growth at the measured values. The fresh review's fixes (the ring inset, the unobserve) added 7–9 B more to each:
+- Three lazy budgets sat at or within 24 B of their limits on `main`. After one trim round (shorter selectors, no surface variable, a smaller measuring function), the runner accepted the growth at the measured values. The fresh review's fixes (the ring inset, the unobserve) added 7–9 B more to each:
   - `Search results (lazy)`: 45,126 → 45,221 B (+95 B), the panel rule and the row's narrow-tier rule;
   - `Detail drawer (own JS + CSS)`: 28,328 → 28,476 B (+148 B), the toolbar measurement and the overlay's top;
   - `Alert route (own JS + CSS)`: 35,844 → 35,912 B (+68 B), the shared row's CSS and arrow.
