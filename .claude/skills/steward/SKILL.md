@@ -22,6 +22,7 @@ You own your slice's PR until it merges. The runner launches slices, runs the fi
    - every test you name exists, runs in CI and fails without its change: cite the test, or file:line;
    - an "equivalent to" or "same as before" claim needs a test or an oracle that covers the cases;
    - numbers (sizes, timings) are copied from the measurement, never computed.
+6. Before you call the PR ready, run `git diff --stat origin/main...HEAD` and check that every file is in your owns or a grant the runner gave; restore anything else (a formatter run over a whole folder is the usual cause; runner records r46, blocker B-11).
 
 The runner's own fresh review still runs. The self-review is there so that review finds nothing to send back.
 

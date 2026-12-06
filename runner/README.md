@@ -68,6 +68,7 @@ The list lives in `state.json` under `watched_sessions`.
    - **Red CI or a merge conflict:** the slice handles these itself (`steward` skill §3). Step in only when the session is idle and the PR has sat red or conflicted for more than 30 minutes; then send it one message with the failing job.
    - **Waiting on a permission prompt** (`status_bucket` blocked, with a pending action in its summary), whether a slice or a watched session: send the owner a push notification at once, naming the session and what it's waiting on. The runner can't answer the prompt, and the owner may not see it otherwise. Notify once per prompt.
 4. **Review every `in_review` slice whose CI is green on its head:**
+   - **Owns check, before review and again before merge:** every file the PR changes is in the slice's `owns` or a grant the runner recorded for it. Anything else goes back to the slice session to restore (runner records r46, blocker B-11).
    - Spawn a **fresh Opus reviewer**: an `Agent` subagent, Opus, in the background. It gets only the diff, the brief, the spec sections and the whole of `runner/standards.md` (§1–§5), never the runner's own opinion.
    - It reports blocking, important and polish findings.
    - **Anything touching auth, credentials, filters, the cluster or companions** also gets `/security-review`.
