@@ -11428,16 +11428,16 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-05T23:48:30Z",
+    "updated": "2026-12-06T00:17:30Z",
     "items": [
       {
         "slot": 1,
-        "slice": "X-dra-blockers",
+        "slice": "X-dra-status-pill",
         "role": "build",
         "agent": "claude",
-        "doing": "design review blockers: step 0",
-        "since": "2026-12-05T22:46Z",
-        "session": "session_01MMjhnBHonmmGrYaT3RHmbx"
+        "doing": "step 0: status pill wording plan",
+        "since": "2026-12-06T00:16:46Z",
+        "session": "session_01MMjhn8V6ruveAddRBEH2kk"
       },
       {
         "slot": 2,
