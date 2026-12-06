@@ -8,7 +8,7 @@
 use std::fmt;
 
 use lodestar_log::Component;
-use lodestar_log::url::scrub_text;
+use lodestar_log::url::{USERINFO_LOOKAHEAD, scrub_text};
 use tracing::field::{Field, Visit};
 use tracing::{Event, Subscriber};
 use tracing_subscriber::layer::{Context, Layer};
@@ -90,18 +90,37 @@ pub fn scrub_cut(text: &str) -> (String, bool) {
         .rev()
         .find(|&(_, c)| c.is_whitespace() || matches!(c, '"' | '\'' | ',' | '&' | ';'))
         .map_or("", |(at, c)| &text[..at + c.len_utf8()]);
-    // A URL whose authority the cut leaves open may have its userinfo
-    // run on past the boundary to an `@` after the cut: it goes whole.
-    let kept = match kept.rfind("://") {
-        Some(at) if !kept[at + 3..].contains(['@', '/', '?', '#']) => {
-            let scheme = kept[..at]
-                .char_indices()
-                .rev()
-                .find(|&(_, c)| !(c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.')))
-                .map_or(0, |(i, c)| i + c.len_utf8());
-            &kept[..scheme]
-        }
-        _ => kept,
+    // A URL the cut may leave open goes whole, from its scheme on: one
+    // after the last hard stop runs on past the cut, and the whole-line
+    // scrubber reads a userinfo up to its look-ahead past hard stops, so
+    // one that starts within that look-ahead before the last hard stop may
+    // end past it and run on too. Either may end in an `@` after the cut.
+    let stop = kept
+        .char_indices()
+        .rev()
+        .find(|&(_, c)| c.is_whitespace() || matches!(c, '"' | '<' | '>' | '`'))
+        .map_or(0, |(at, c)| at + c.len_utf8());
+    let mut from = stop.saturating_sub(USERINFO_LOOKAHEAD + 3);
+    while !kept.is_char_boundary(from) {
+        from += 1;
+    }
+    let tail = &kept[from..];
+    let scheme = |at: usize| {
+        kept[..at]
+            .char_indices()
+            .rev()
+            .find(|&(_, c)| !(c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.')))
+            .map_or(0, |(i, c)| i + c.len_utf8())
+    };
+    let url = tail.find("://").map(|at| scheme(from + at));
+    let magnet = tail
+        .as_bytes()
+        .windows(7)
+        .position(|w| w.eq_ignore_ascii_case(b"magnet:"))
+        .map(|at| from + at);
+    let kept = match url.into_iter().chain(magnet).min() {
+        Some(at) => &kept[..at],
+        None => kept,
     };
     (format!("{}…", scrub_text(kept)), true)
 }
@@ -128,16 +147,30 @@ mod tests {
 
     /// A run with no place a value can end in it, `len` bytes or a little
     /// more: a token, a dotted run like a web token, a URL with userinfo
-    /// and a query, or hash-like hex runs. Or a URL whose userinfo, a
-    /// token, holds such places, and ends past them.
+    /// and a query, or hash-like hex runs. Or a URL whose userinfo holds
+    /// such places and ends past them, in several shapes: a token, a name
+    /// and digits then `/`, `?`, `#` or `@`, a name alone, a name and a
+    /// password holding another `://`, or one holding line breaks, `<` and
+    /// `)`.
     fn run(form: u8, len: usize, seed: u64) -> String {
         let mut s = match form {
             0 => String::from("ZqTok9"),
             1 => String::from("eyJZq9.eyJ"),
             2 => String::from("https://zquser:ZqPw9@zq.example/p?zqk=ZqV9"),
             4 => String::from("https://ghp_Zq9"),
+            5 => format!(
+                "https://zquser:12{}",
+                ["/", "?", "#", "@"][(seed % 4) as usize]
+            ),
+            6 => String::from("https://zquser"),
+            7 => String::from("https://zquser:Zq9a://b"),
+            8 => String::from("https://zquser:Zq9\n<a)\nb\r"),
             _ => String::new(),
         };
+        let open = form >= 4;
+        // Places a value can end, for a URL that runs on past them: often,
+        // or once a few hundred bytes in.
+        let every = if seed.is_multiple_of(3) { 601 } else { 53 };
         let mut x = seed | 1;
         while s.len() < len {
             x ^= x << 13;
@@ -157,11 +190,11 @@ mod tests {
             if form == 2 && s.len() % 97 == 0 {
                 s.push_str("&zq=ZqV9");
             }
-            if form == 4 && s.len() % 53 == 0 {
+            if open && s.len().is_multiple_of(every) {
                 s.push([',', '\'', '"', ' ', ';', '&'][(x % 6) as usize]);
             }
         }
-        if form == 4 {
+        if open {
             s.push_str("@zq.example/p");
         }
         s
@@ -179,7 +212,7 @@ mod tests {
             before in proptest::sample::select(vec![
                 "", "token=", "password: \"", "Bearer ", "x ", "url=", "api_key='", "&k=",
             ]),
-            form in 0u8..5,
+            form in 0u8..9,
             // Where the run starts, before the cut.
             start in 0usize..MAX_ENTRY,
             extra in 1usize..(20 << 10),
@@ -189,7 +222,56 @@ mod tests {
             let filler = "w ".repeat(start / 2);
             let line = format!("{filler}{before}{}{after}", run(form, MAX_ENTRY - start + extra, seed));
             let (cut, truncated) = scrub_cut(&line);
-            prop_assert!(truncated && cut.len() <= MAX_ENTRY + '…'.len_utf8());
+            // What's scrubbed is at most the limit; scrubbing may lengthen it.
+            prop_assert!(truncated && cut.ends_with('…'));
+            let whole = scrub_text(&line);
+            let leaked: Vec<&str> = words(&cut).difference(&words(&whole)).copied().collect();
+            prop_assert!(leaked.is_empty(), "{:?}", leaked);
+        }
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(512))]
+
+        /// The same, for a run that starts shortly before the cut and ends
+        /// soon after it, with places a value can end in it that don't end
+        /// the run for the whole-line scrubber.
+        #[test]
+        fn a_line_cut_near_a_run_s_start_shows_nothing_the_whole_line_hides(
+            before in proptest::sample::select(vec!["", "x ", "url=", "(", "<"]),
+            form in 2u8..9,
+            // How far before the cut the run starts.
+            lead in 1usize..600,
+            extra in 1usize..1200,
+            every in 3usize..80,
+            seed in any::<u64>(),
+            after in proptest::sample::select(vec!["", " ok", "\" ok"]),
+        ) {
+            let start = MAX_ENTRY - lead;
+            let filler = "w ".repeat(start / 2);
+            let mut run = run(form, 0, seed);
+            let mut x = seed | 1;
+            while run.len() < lead + extra {
+                x ^= x << 13;
+                x ^= x >> 7;
+                x ^= x << 17;
+                run.push(char::from(b"abcdefghijklmnopqrstuvwxyzZq0123456789-_./:"[(x % 43) as usize]));
+                if run.len().is_multiple_of(every) {
+                    run.push([',', ';', '&', '\''][(x % 4) as usize]);
+                    // Now and then another URL, or a magnet, after it.
+                    match x % 11 {
+                        0 => run.push_str("http://zq.example/a"),
+                        1 => run.push_str("magnet:?xt=urn:btih:zq"),
+                        _ => {}
+                    }
+                }
+            }
+            if form != 2 && form != 3 {
+                run.push_str("@zq.example/p");
+            }
+            let line = format!("{filler}{before}{run}{after}");
+            let (cut, truncated) = scrub_cut(&line);
+            prop_assert!(truncated);
             let whole = scrub_text(&line);
             let leaked: Vec<&str> = words(&cut).difference(&words(&whole)).copied().collect();
             prop_assert!(leaked.is_empty(), "{:?}", leaked);

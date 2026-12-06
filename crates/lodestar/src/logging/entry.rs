@@ -9,7 +9,8 @@
 //!   beside a torrent counting as peer activity, so turning a kind off
 //!   can find and rewrite exactly the fields that carry it.
 //! - **The ring's copy** has the setup token as `[redacted]` and values cut
-//!   to [`MAX_ENTRY`] accounted bytes; the file line keeps the whole value.
+//!   to [`MAX_ENTRY`] accounted bytes. An untyped line arrives already cut
+//!   to that limit, so every output, the file line included, has it cut.
 
 use std::borrow::Cow;
 use std::hash::{Hash, Hasher};
@@ -163,7 +164,8 @@ pub struct Entry {
     /// The event's opt-in, or peer activity when a peer showed beside a
     /// torrent: lines of an opt-in turned off are removed, not rewritten.
     pub opt_in: Option<Kind>,
-    /// A value was cut to fit [`MAX_ENTRY`] (ring, stream and history only).
+    /// A value was cut to fit [`MAX_ENTRY`]: an untyped line cut as it
+    /// arrived (every output), or a typed value cut for the ring.
     pub truncated: bool,
     pub repeated: Option<Repeated>,
 }

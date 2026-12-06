@@ -345,6 +345,9 @@ class SecretPath(unittest.TestCase):
             "use lodestar_log::{Name, emit};",
             "use lodestar_log::*;",
             "use lodestar_log as l;\nfn f() { l::emit(&E::EVENT, &[]); }",
+            "use lodestar_log as l;\nuse l::*;\nfn f() { emit(&E::EVENT, &[]); }",
+            "use l::emit;\nuse lodestar_log as l;\nfn f() { emit(&E::EVENT, &[]); }",
+            "extern crate lodestar_log as k;\nuse k as l;\nuse l::{self, *};\nfn f() {}",
             "extern crate lodestar_log as l;\nfn f() { l::emit(&E::EVENT, &[]); }",
         ]:
             with self.subTest(code=code):

@@ -266,19 +266,32 @@ def secret_paths(rel: str, clean: str) -> list[str]:
     for m in re.finditer(r"\buse\b", clean):
         end = clean.find(";", m.end())
         end = end if end >= 0 else len(clean)
-        uses.append((m.start(), end))
         paths, _ = flatten(USE_TOKEN.findall(clean[m.end() : end]))
+        uses.append((m.start(), end, paths))
+    # The crate's other names first, so an import through one is read as
+    # through the crate, wherever in the file it stands.
+    grew = True
+    while grew:
+        grew = False
+        for _, _, paths in uses:
+            for segs, alias in paths:
+                segs = [s for s in segs if s != "::"]
+                if len(segs) == 1 and alias and alias not in renames and segs[0] in ["lodestar_log"] + renames:
+                    renames.append(alias)
+                    grew = True
+    for start, _, paths in uses:
         for segs, alias in paths:
             segs = [s for s in segs if s != "::"]
-            if not segs or segs[0] != "lodestar_log":
+            if not segs or segs[0] not in ["lodestar_log"] + renames:
                 continue
             rest = segs[1:]
-            if not rest and alias:
-                renames.append(alias)
-            elif rest[-1:] in (["emit"], ["*"]):
-                found.append(f"{rel}:{line_of(m.start())}: imports `lodestar_log::emit`: use `log_event!`")
+            if not rest:
+                continue
+            if rest[-1:] in (["emit"], ["*"]):
+                found.append(f"{rel}:{line_of(start)}: imports `lodestar_log::emit`: use `log_event!`")
             elif rest[-1:] == ["SetupToken"] and alias:
-                found.append(f"{rel}:{line_of(m.start())}: renames `SetupToken`: only `auth.setup_token` carries it")
+                found.append(f"{rel}:{line_of(start)}: renames `SetupToken`: only `auth.setup_token` carries it")
+    uses = [(a, b) for a, b, _ in uses]
     roots = "|".join(["lodestar_log"] + [re.escape(r) for r in renames])
     for m in re.finditer(rf"\b(?:{roots})\s*::\s*(?:r#)?emit\b", clean):
         found.append(f"{rel}:{line_of(m.start())}: a direct `lodestar_log::emit`: use `log_event!`")

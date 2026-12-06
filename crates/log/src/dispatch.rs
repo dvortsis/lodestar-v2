@@ -35,6 +35,10 @@ impl Record<'_> {
         let mut line = String::from(self.event.message);
         for (name, value) in self.fields {
             let rendered = match value {
+                // By id, not by address: this crate doesn't know the binary's
+                // events. Enough here: `register` refuses a repeated id, and
+                // the log check allows the token only in that event's
+                // `log_event!`, so no other event with the id carries it.
                 Value::Secret(_) if self.event.id != SETUP_TOKEN_EVENT => {
                     crate::value::HIDDEN.to_string()
                 }
