@@ -29,6 +29,7 @@ fn file() -> impl Strategy<Value = FileInfo> {
             path,
             size,
             padding,
+            claims_padding: padding,
         })
 }
 

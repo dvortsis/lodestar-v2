@@ -516,6 +516,49 @@ fn exception_scope() {
     }
 }
 
+/// An exception by payload, on a complete file list and on a partial one.
+#[test]
+fn exception_scope_by_list() {
+    let name = "Series rolea lexa";
+    let f: Vec<FileInfo> = VIDEO
+        .iter()
+        .map(|(p, s)| FileInfo::new(vec![(*p).to_owned()], *s))
+        .collect();
+    let p = lodestar_filter::payload_sig(&f).unwrap();
+    assert!(p.specific);
+    let mut e = engine();
+    e.exceptions.push(Exception {
+        id: 1,
+        rule: RuleRef::Core(CoreRule::Cs4a),
+        what: Match::Payload(p.sig),
+    });
+    let class = classify(name, &f);
+    let item = Item {
+        hashes: &[H],
+        name,
+        files: &f,
+        content_type: class.content_type,
+    };
+    for (flags, want) in [
+        (0, None),
+        (
+            lodestar_store::flags::FILES_PARTIAL,
+            Some(RuleRef::Core(CoreRule::Cs4a)),
+        ),
+    ] {
+        let facts = Facts {
+            class: &class,
+            size: f.iter().map(|x| x.size).sum(),
+            piece_len: 1 << 20,
+            flags,
+            discovered_at: 1000,
+            now: 1000,
+        };
+        let v = e.judge(&item, Some(&facts), 1000);
+        assert_eq!(v.decision.map(|d| d.rule), want, "{flags:#x}");
+    }
+}
+
 mod exception_scope_props {
     use super::*;
     use proptest::prelude::*;

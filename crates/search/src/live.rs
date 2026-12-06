@@ -1554,6 +1554,7 @@ mod tests {
             &prepared.name,
             &info.files,
             info.path_encoding,
+            info.piece_length,
         ));
         store
             .write(&lodestar_store::WriteBatch {

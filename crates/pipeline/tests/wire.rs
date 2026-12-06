@@ -127,7 +127,7 @@ fn info_dict(s: &Shape) -> Vec<u8> {
 fn record(store: &Store, raw: &[u8], token: u64) -> ResultRecord {
     let info = Info::parse(raw).unwrap();
     let mut prepared = store.preparer().prepare(&info, Some(raw)).unwrap();
-    let files = file_infos(&info.files, info.path_encoding);
+    let files = file_infos(&info.files, info.path_encoding, info.piece_length);
     prepared.enrichment = Some(enrich_infos(&prepared.name, &files).0);
     ResultRecord {
         key: prepared.info_hash,

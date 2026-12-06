@@ -27,15 +27,39 @@ pub struct PayloadSig {
 /// The signature of a torrent's files; `None` with no content files.
 pub fn payload_sig(files: &[FileInfo]) -> Option<PayloadSig> {
     let sig = lodestar_classify::payload::payload_sig(files)?;
-    let content = || files.iter().filter(|f| !f.padding).map(|f| f.size);
-    let total: u64 = content().fold(0u64, |a, s| a.saturating_add(s));
-    let distinctive = content()
-        .filter(|&s| s >= DISTINCTIVE && s % DISTINCTIVE != 0)
-        .count();
     Some(PayloadSig {
         sig,
-        specific: total >= SPECIFIC_BYTES || distinctive >= SPECIFIC_FILES,
+        specific: specific(files.iter().filter(|f| !f.padding).map(|f| f.size)),
     })
+}
+
+/// The signature as the torrent's padding flags alone give it
+/// ([`lodestar_classify::payload::payload_sig_by_flags`]), with its
+/// specificity read the same way: only where it differs from
+/// [`payload_sig`], when some file is flagged as padding but doesn't
+/// count as padding. `None` otherwise, or with no files left.
+pub fn payload_sig_by_flags(files: &[FileInfo]) -> Option<PayloadSig> {
+    if !files.iter().any(|f| f.claims_padding && !f.padding) {
+        return None;
+    }
+    let sig = lodestar_classify::payload::payload_sig_by_flags(files)?;
+    let sizes = files
+        .iter()
+        .filter(|f| !f.padding && !f.claims_padding)
+        .map(|f| f.size);
+    Some(PayloadSig {
+        sig,
+        specific: specific(sizes),
+    })
+}
+
+/// CS-8a's specificity rule over content file sizes.
+fn specific(sizes: impl Iterator<Item = u64> + Clone) -> bool {
+    let total: u64 = sizes.clone().fold(0u64, |a, s| a.saturating_add(s));
+    let distinctive = sizes
+        .filter(|&s| s >= DISTINCTIVE && s % DISTINCTIVE != 0)
+        .count();
+    total >= SPECIFIC_BYTES || distinctive >= SPECIFIC_FILES
 }
 
 #[cfg(test)]
@@ -107,6 +131,27 @@ mod tests {
         let mut small = files(&[10]);
         small.push(big_pad);
         assert!(!payload_sig(&small).unwrap().specific);
+    }
+
+    #[test]
+    fn by_flags_only_where_it_differs() {
+        let mut f = files(&[100_001, 200_003, 300_007]);
+        assert_eq!(payload_sig_by_flags(&f), None);
+        f[2].claims_padding = true;
+        f[2].padding = true;
+        assert_eq!(payload_sig_by_flags(&f), None, "counted as padding");
+        f[2].padding = false;
+        let by_flags = payload_sig_by_flags(&f).unwrap();
+        assert_eq!(by_flags, payload_sig(&files(&[100_001, 200_003])).unwrap());
+        assert_eq!(
+            payload_sig(&f).unwrap(),
+            payload_sig(&files(&[100_001, 200_003, 300_007])).unwrap()
+        );
+        // Its specificity is read over the same files.
+        let mut g = files(&[10, 60 << 20]);
+        g[1].claims_padding = true;
+        assert!(payload_sig(&g).unwrap().specific);
+        assert!(!payload_sig_by_flags(&g).unwrap().specific);
     }
 
     #[test]

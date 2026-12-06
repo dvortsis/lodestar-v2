@@ -32,7 +32,7 @@ use lodestar_classify::{ContentType, FileInfo};
 
 use crate::hash::{IdMap, TermSet, TermSetError, term_hash};
 use crate::normalize::{self, Token, Tokenizer};
-use crate::payload::payload_sig;
+use crate::payload::{PayloadSig, payload_sig, payload_sig_by_flags};
 
 /// What a rule does to a torrent it matches (§20.3), weakest first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -591,8 +591,8 @@ pub const BUDGET: u64 = 9_000_000;
 /// built-in exceptions as §20.5.4 states them ([`exception_words`]). 5
 /// reads a torrent the classifier would class as Adult but for counter
 /// words by the Adult rules ([`lodestar_classify::counters_lowered`]).
-/// 6: X-filter12-fix part 1.
-pub const CORE_VERSION: i64 = 6;
+/// 6: X-filter12-fix part 1. 7: X-filter12-fix part 2.
+pub const CORE_VERSION: i64 = 7;
 
 /// Version 1 of the core's limits (detail held, docs/security/v1 §5).
 const V1_TOKENS: usize = 128;
@@ -602,7 +602,7 @@ const V1_FILES: usize = 1_000;
 /// in both readings. Unmetered: it reads each path of a torrent within
 /// those limits once, and twice only where the earlier reading differs.
 pub fn read_whole_by_v1(item: &Item) -> bool {
-    if item.files.len() > V1_FILES || item.files.iter().any(|f| f.padding) {
+    if item.files.len() > V1_FILES || item.files.iter().any(|f| f.padding || f.claims_padding) {
         return false;
     }
     let mut out = Vec::new();
@@ -1415,11 +1415,14 @@ impl Core {
         if let Some(o) = best {
             return Some(self.hit(o.rule(), vec![Evidence::Hash(o)]));
         }
-        let payload = (!self.cs.sigs.is_empty())
-            .then(|| payload_sig(item.files))
-            .flatten()
-            .filter(|p| p.specific && self.cs.sigs.contains(&p.sig))
-            .map(|_| self.hit(CoreRule::Cs8a, vec![Evidence::Payload]));
+        // A key matches the signature, or the one the padding flags alone
+        // give where that differs: keys stored before X-filter12-fix
+        // part 2 were taken that way.
+        let key =
+            |p: Option<PayloadSig>| p.is_some_and(|p| p.specific && self.cs.sigs.contains(&p.sig));
+        let payload = (!self.cs.sigs.is_empty()
+            && (key(payload_sig(item.files)) || key(payload_sig_by_flags(item.files))))
+        .then(|| self.hit(CoreRule::Cs8a, vec![Evidence::Payload]));
         // A torrent past the budget is held whole, before any of its text
         // is read.
         payload.or_else(|| past_budget_unread(item).then(|| self.too_large_hit()))

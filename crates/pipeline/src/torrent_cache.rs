@@ -393,7 +393,7 @@ pub fn judge_sealed(
     let Ok(mut prepared) = preparer.prepare(info, Some(raw_info)) else {
         return Judged::Refused(Refusal::Invalid);
     };
-    let files = crate::enrich::file_infos(&info.files, info.path_encoding);
+    let files = crate::enrich::file_infos(&info.files, info.path_encoding, info.piece_length);
     let (enriched, class) = crate::enrich::enrich_infos(&prepared.name, &files);
     prepared.enrichment = Some(enriched);
     let hashes: Vec<[u8; 20]> = prepared.swarm_hashes().map(|h| h.0).collect();

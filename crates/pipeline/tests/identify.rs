@@ -137,7 +137,7 @@ fn put_raw(
     if extra & flags::REMOTE_UNVERIFIED != 0 {
         remote::mark_remote_unverified(store, id);
     }
-    let files = file_infos(&info.files, info.path_encoding);
+    let files = file_infos(&info.files, info.path_encoding, info.piece_length);
     let e = enrich_with_rule(name, &files, adult.then_some(true));
     store.set_enrichments(&[(id, e)]).unwrap();
     (id, info.swarm_hashes().next().unwrap())
@@ -1115,7 +1115,7 @@ fn an_identification_resolves_an_ambiguous_title() {
     );
     let row = s.torrent(id).unwrap().unwrap();
     let tree = s.files(id).unwrap().unwrap();
-    let files = file_infos(&tree.files, tree.encoding);
+    let files = file_infos(&tree.files, tree.encoding, row.piece_len);
     let class = lodestar_classify::classify(&row.name, &files);
     let before = s.enrichment(id).unwrap().unwrap();
     let after = identify::with_identified(&s, &row, &class, before.clone()).unwrap();

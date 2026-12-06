@@ -878,6 +878,7 @@ fn parse(
                         }
                         let mut f = file_line(value).map_err(|m| err(n, m))?;
                         f.padding = key == "pad";
+                        f.claims_padding = f.padding;
                         o.example.files.push(f);
                     }
                     "type" => {

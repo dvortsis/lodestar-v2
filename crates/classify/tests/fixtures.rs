@@ -30,6 +30,7 @@ fn file(path: &str, size: &str) -> FileInfo {
         path: path.split('/').map(str::to_owned).collect(),
         size: bytes,
         padding,
+        claims_padding: padding,
     }
 }
 
