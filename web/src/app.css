@@ -45,8 +45,8 @@
 
 /* The status pill keeps its usual width from `large` up, so the live pill replacing the stand-in
    doesn't move the top bar's right group (design-tokens.md §7, `.pw`). */
-@media (min-width: 640px) {
-	.pw {
+.pw {
+	@variant large {
 		min-width: 200px;
 	}
 }
