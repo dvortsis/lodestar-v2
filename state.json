@@ -11428,7 +11428,7 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-06T09:14:27Z",
+    "updated": "2026-12-06T09:39:04Z",
     "items": [
       {
         "slot": 1,
@@ -11478,11 +11478,11 @@
       },
       {
         "slot": 6,
-        "slice": "X-crfix-platform",
+        "slice": "X-flake-normalize-tpdb",
         "role": "build",
         "agent": "claude",
-        "doing": "#1349 ready; fresh review running",
-        "since": "2026-12-06T06:46:13Z",
+        "doing": "Two test-only fixes for main lib and fuzz failures",
+        "since": "2026-12-06T09:39:04Z",
         "session": "session_01MMjhnA57XnqLLYp1ZU3Gts"
       }
     ],
