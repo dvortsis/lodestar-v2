@@ -640,6 +640,11 @@ placement:
   - X-guard-startup
   - X-ci-main-concurrency
   - X-win-service-smoke
+  - X-win-smoke-paths
+  - X-flake-normalize-tpdb
+  - X-docker-cache-lock
+  - X-flake-welcome-cls
+  - X-welcome-network-step
   - X-ci-shard-followups
   - X-torrent-fixture-baseline
   - X-flake-timing-1184
@@ -1073,6 +1078,7 @@ placement:
   - X-filter-dicp-doc
   - X-filter12-fix
   - X-filter12-fix-b
+  - X-filter12-fix-c
   - X-filter16-fix
   - X-filter12-fix-web
   - X-sec-S4-15-17-18
@@ -1086,6 +1092,7 @@ placement:
   - X-logscrub-fix-5
   - X-logscrub-fix-6
   - X-logscrub-anchored
+  - X-logscrub-cut
   - X-sec-S7-01-04
   - X-sec-S7-05
   - X-sec-S7-06

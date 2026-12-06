@@ -62,7 +62,7 @@ One Windows CI job, `windows-service-smoke` in `ci.yml`, installs the real Lodes
 - **Main's runs share one concurrency group,** so a newer push's run can replace a pending one. The replaced push's changes then aren't in the newer push's diff, and the nightly, which always runs the smoke, covers them that night. A manual run and the `full-ci` label always run it too.
 - **Not on `Cargo.lock`:** a dependency bump reaches the smoke at the next filtered push or the nightly.
 - **In `ci-ok`,** where a skip passes.
-- **Cost, measured on the first run** (PR #1351's run 47635264197, job 146037323423): 35.1 min cold.
+- **Cost, measured on PR #1351's first run:** 35.1 min cold.
   - The three builds and their MSIs took 21.1 min.
   - The test's own build and the scenario took 12.2 min, the scenario itself 8.6.
   - Installing cargo-wix took 1.2 min.
@@ -87,7 +87,7 @@ One Windows CI job, `windows-service-smoke` in `ci.yml`, installs the real Lodes
 - Install at the next window and manual Roll back, which aren't built.
 
 ## The deliberately broken run
-- On PR #1351's head 252c0420 (job 146053249673), a wrong assertion went in right after the first install (start type `DEMAND_START`). It was reverted in the next commit.
+- On PR #1351's head 252c0420, a wrong assertion went in right after the first install (start type `DEMAND_START`). It was reverted in the next commit.
 - **What showed:**
   - the test failed with its own state print (left `2   AUTO_START  (DELAYED)`, right `3   DEMAND_START`);
   - the keys step passed.
