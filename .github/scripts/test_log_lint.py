@@ -207,6 +207,18 @@ class Paths(unittest.TestCase):
         })
         self.assertEqual(len(log_lint.run(root, [])), 1)
 
+    def test_a_renamed_log_crate_dependency_is_refused(self):
+        root = self.tree({
+            "crates/a/Cargo.toml": '[dependencies]\nlg = { package = "lodestar-log", path = "../log" }\n',
+            "crates/a/src/lib.rs": "fn f() {}\n",
+        })
+        self.assertEqual(len(log_lint.run(root, [])), 1)
+        root = self.tree({
+            "crates/a/Cargo.toml": '[dependencies]\nlodestar-log = { path = "../log" }\n',
+            "crates/a/src/lib.rs": "fn f() {}\n",
+        })
+        self.assertEqual(log_lint.run(root, []), [])
+
     def test_a_log_dependency_is_refused(self):
         for manifest in [
             '[dependencies]\nlog = "0.4"\n',
@@ -332,8 +344,9 @@ class SecretPath(unittest.TestCase):
 
     DECLARED_IN = "crates/lodestar/src/logging/events.rs"
 
-    def secret(self, code: str, path: str = "crates/x/src/lib.rs") -> list[str]:
-        return [f for f in findings(code, path) if "emit" in f or "SetupToken" in f]
+    def secret(self, code: str, path: str = "crates/x/src/lib.rs", known: set[str] | None = None) -> list[str]:
+        out = log_lint.check_source(path, code, **({"known": known} if known else {}))
+        return [f for f in out if any(w in f for w in ("emit", "SetupToken", "Record", "named on its own"))]
 
     def test_a_direct_emit_and_its_imports_are_refused(self):
         for code in [
@@ -427,6 +440,58 @@ class SecretPath(unittest.TestCase):
         self.assertEqual(self.secret("use lodestar_log::url::*;"), [])
         self.assertTrue(any("glob" in f for f in self.secret("use lodestar_log::*;")))
         self.assertTrue(any("imports `lodestar_log::emit`" in f for f in self.secret("use lodestar_log::emit;")))
+
+    def test_the_crate_s_names_count_across_files(self):
+        self.assertTrue(self.secret("fn f() { l::emit(&E::EVENT, &[]); }", known={"l"}))
+        self.assertTrue(self.secret("use crate::m::l::emit;", known={"l"}))
+        self.assertEqual(self.secret("fn f() { l::emit(&E::EVENT, &[]); }"), [])
+        root = Path(tempfile.mkdtemp())
+        (root / "crates/x/src").mkdir(parents=True)
+        (root / "crates/x/src/a.rs").write_text("pub use lodestar_log as l;\n")
+        (root / "crates/x/src/b.rs").write_text("fn f() { crate::a::l::emit(&E::EVENT, &[]); }\n")
+        self.assertTrue(any("b.rs" in p and "emit" in p for p in log_lint.run(root, not_yet=[])))
+        # A chain of names over several files, in any order.
+        chain = Path(tempfile.mkdtemp())
+        (chain / "crates/x/src").mkdir(parents=True)
+        (chain / "crates/x/src/z.rs").write_text("pub use lodestar_log as a1;\n")
+        for i, f in zip(range(2, 7), "yxwvu"):
+            (chain / f"crates/x/src/{f}.rs").write_text(f"pub use crate::{chr(ord(f) + 1)}::a{i - 1} as a{i};\n")
+        (chain / "crates/x/src/t.rs").write_text("fn f() { a6::emit(&E::EVENT, &[]); }\n")
+        self.assertTrue(any("t.rs" in p and "emit" in p for p in log_lint.run(chain, not_yet=[])))
+
+    def test_a_record_built_by_hand_is_refused(self):
+        for code in [
+            "fn f() { let r = lodestar_log::Record { event: &E::EVENT, fields: &[] }; }",
+            "use lodestar_log::Record;\nfn f() { let r = Record { event: &E::EVENT, fields: &[] }; }",
+            "use lodestar_log::{Record};\nfn f() { let r = Record::<'_> { event: &E::EVENT, fields: &[] }; }",
+            "use lodestar_log::Record as R;",
+            "pub use lodestar_log::Record;",
+            "pub(crate) use lodestar_log::Record;",
+            "type R<'a> = lodestar_log::Record<'a>;",
+            "use lodestar_log::Record;\ntype R<'a> = Record<'a>;",
+        ]:
+            with self.subTest(code=code):
+                self.assertTrue(self.secret(code), code)
+        for code in [
+            "struct Record { a: u8 }\nfn f() { let r = Record { a: 1 }; }",
+            "fn record(&self, r: &lodestar_log::Record<'_>) {}",
+        ]:
+            with self.subTest(code=code):
+                self.assertEqual(self.secret(code), [], code)
+        built = "fn f() { let r = lodestar_log::Record { event: &E::EVENT, fields: &[] }; }"
+        self.assertEqual(self.secret(built, "crates/lodestar/src/logging/preview.rs"), [])
+
+    def test_the_crate_named_on_its_own_is_refused(self):
+        for code in [
+            "fn f() { m!(lodestar_log); }",
+            "macro_rules! m { ($c:ident) => { $c::emit(&E::EVENT, &[]) } }",
+            "macro_rules! m { ($c:path) => { $c::Record { event: e, fields: f } } }",
+        ]:
+            with self.subTest(code=code):
+                self.assertTrue(self.secret(code), code)
+        for code in ["extern crate lodestar_log;", "use lodestar_log::{self, Name};", "fn f() { lodestar_log::log_event!(E); }"]:
+            with self.subTest(code=code):
+                self.assertEqual(self.secret(code), [], code)
 
     def test_the_log_crate_itself_is_left_alone(self):
         code = "pub fn emit() {}\nfn f() { let t = SetupToken(\"x\"); }"

@@ -66,6 +66,9 @@ pub const CREDENTIAL_PARTS: &[&str] = &[
     "jwt",
     "pw",
     "cookie",
+    "clearance",
+    "csrf",
+    "xsrf",
 ];
 
 fn credential(name: &str) -> bool {
@@ -963,9 +966,13 @@ pub fn scrub(url: &str, form: Form) -> String {
 /// [`scrub_text_floor`]. Stage 1's output, with what the wide rules hide
 /// hidden in it too.
 pub fn scrub_text(text: &str) -> String {
-    match plain_line(text) {
+    let out = match plain_line(text) {
         true => scrub_text_floor(text),
         false => scrub_text_slow(text),
+    };
+    match named::cut(text) {
+        Some(cut) => only_more(&out, &cut),
+        None => out,
     }
 }
 
@@ -4993,6 +5000,783 @@ mod wide {
     }
 }
 
+/// The value after a credential's name wherever the text between the two
+/// is written in a form the levels of the strict reading don't read
+/// (X-logscrub-anchored), and the run before a tracker's announce path.
+/// [`scrub_text`] merges what it hides with [`only_more`].
+mod named {
+    use super::{CREDENTIAL_NAMES, CREDENTIAL_PARTS, REDACTED};
+
+    /// How far past a name its value may start, in bytes; a control
+    /// sequence counts whole, up to [`SEQUENCE`].
+    const REACH: usize = 64;
+    /// The longest control sequence read as one.
+    const SEQUENCE: usize = 256;
+    /// The longest name read.
+    const NAME: usize = 64;
+    /// What [`escape`] gives for a percent escape of a byte that isn't
+    /// part of a character: a byte of a value's data.
+    const BYTE: u32 = 0x11_0000;
+
+    /// `text` with each value this reading finds replaced by [`REDACTED`],
+    /// or `None` when it finds none.
+    pub(super) fn cut(text: &str) -> Option<String> {
+        READING.set(READING.get().wrapping_add(1));
+        let b = text.as_bytes();
+        let mut cuts = Vec::new();
+        if b.iter().any(|&c| may_part(c)) {
+            values(b, &mut cuts);
+        }
+        if b.contains(&b'/') {
+            tracker_runs(b, &mut cuts);
+        }
+        if cuts.is_empty() {
+            return None;
+        }
+        cuts.sort_unstable();
+        let mut out = String::with_capacity(text.len());
+        let mut copied = 0;
+        for (from, to) in cuts {
+            let from = from.max(copied);
+            if from >= to {
+                continue;
+            }
+            out.push_str(&text[copied..from]);
+            out.push_str(REDACTED);
+            copied = to;
+        }
+        out.push_str(&text[copied..]);
+        Some(out)
+    }
+
+    /// Whether `c` may stand between a name and its value as a separator, or
+    /// start something that does: no line without one holds a value here.
+    fn may_part(c: u8) -> bool {
+        matches!(c, b'=' | b':' | b'>' | b'\\' | b'%' | b'&' | 0x7f | 0x80..)
+            || (c < 0x20 && c != b'\t')
+    }
+
+    fn name_char(c: u8) -> bool {
+        c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-')
+    }
+
+    /// `name` (lower case) is a credential's, as [`super::credential`] has it.
+    fn credential(name: &[u8]) -> bool {
+        // A dash or underscore after it may start what sets it apart.
+        let end = name
+            .iter()
+            .rposition(|&c| !matches!(c, b'-' | b'_'))
+            .map_or(0, |p| p + 1);
+        let Ok(name) = std::str::from_utf8(&name[..end]) else {
+            return false;
+        };
+        CREDENTIAL_NAMES.contains(&name) || CREDENTIAL_PARTS.iter().any(|p| name.contains(p))
+    }
+
+    /// Whether `name`, or what follows any of `bounds` in it, is a
+    /// credential's name.
+    fn named(name: &[u8], bounds: &[usize]) -> bool {
+        // A part anywhere in what follows a bound is a part anywhere in the
+        // whole name, so after a bound only a whole name is looked for.
+        credential(name)
+            || bounds.iter().any(|&at| {
+                let after = &name[at.min(name.len())..];
+                let end = after
+                    .iter()
+                    .rposition(|&c| !matches!(c, b'-' | b'_'))
+                    .map_or(0, |p| p + 1);
+                end <= LONGEST_NAME
+                    && std::str::from_utf8(&after[..end])
+                        .is_ok_and(|n| CREDENTIAL_NAMES.contains(&n))
+            })
+    }
+
+    /// The longest of [`CREDENTIAL_NAMES`].
+    const LONGEST_NAME: usize = {
+        let mut i = 0;
+        let mut most = 0;
+        while i < CREDENTIAL_NAMES.len() {
+            if CREDENTIAL_NAMES[i].len() > most {
+                most = CREDENTIAL_NAMES[i].len();
+            }
+            i += 1;
+        }
+        most
+    };
+
+    /// A character a viewer doesn't show.
+    fn unseen(c: char) -> bool {
+        super::wide::invisible(c) || matches!(c, '\u{fff9}'..='\u{fffb}')
+    }
+
+    /// A control character, other than the tab and line breaks.
+    fn control(c: u32) -> bool {
+        (c < 0x20 && !matches!(c, 0x09 | 0x0a | 0x0d)) || (0x7f..=0x9f).contains(&c)
+    }
+
+    fn hex(b: &[u8], at: usize, min: usize, max: usize) -> Option<(usize, u32)> {
+        let n = b
+            .get(at..)?
+            .iter()
+            .take(max)
+            .take_while(|c| c.is_ascii_hexdigit())
+            .count();
+        if n < min {
+            return None;
+        }
+        let v = u32::from_str_radix(std::str::from_utf8(&b[at..at + n]).ok()?, 16).ok()?;
+        Some((n, v))
+    }
+
+    /// The escape at `k`, if one starts there: its length and the character
+    /// it stands for. A backslash escape, a percent escape or a reference;
+    /// one that stands for a backslash, `%` or `&` goes on with what follows
+    /// it, at any depth, so an escape written over and over reads as the one
+    /// it writes.
+    pub(super) fn escape(b: &[u8], k: usize) -> Option<(usize, u32)> {
+        let (mut len, mut v) = body(b, k + 1, *b.get(k)?)?;
+        len += 1;
+        while let Some(intro) = u8::try_from(v)
+            .ok()
+            .filter(|c| matches!(c, b'\\' | b'%' | b'&'))
+        {
+            match body(b, k + len, intro) {
+                // An encoded `&` goes on only into a reference it knows, so a
+                // word after it isn't taken for one's name.
+                Some((_, 0xfffd)) if intro == b'&' => break,
+                Some((n, w)) => {
+                    len += n;
+                    v = w;
+                }
+                None => break,
+            }
+        }
+        Some((len, v))
+    }
+
+    /// What follows an escape's first character `intro` at `at`: its length
+    /// and the character the escape stands for.
+    fn body(b: &[u8], at: usize, intro: u8) -> Option<(usize, u32)> {
+        match intro {
+            b'\\' => match *b.get(at)? {
+                b'u' if b.get(at + 1) == Some(&b'{') => hex(b, at + 2, 1, 6)
+                    .filter(|&(h, _)| b.get(at + 2 + h) == Some(&b'}'))
+                    .map(|(h, v)| (h + 3, v)),
+                b'u' => hex(b, at + 1, 4, 4).map(|(h, v)| (h + 1, v)),
+                b'U' => hex(b, at + 1, 8, 8).map(|(h, v)| (h + 1, v)),
+                b'x' => hex(b, at + 1, 1, 2).map(|(h, v)| (h + 1, v)),
+                b'0'..=b'7' => {
+                    let d = b[at..]
+                        .iter()
+                        .take(3)
+                        .take_while(|c| (b'0'..=b'7').contains(c))
+                        .count();
+                    u32::from_str_radix(std::str::from_utf8(&b[at..at + d]).ok()?, 8)
+                        .ok()
+                        .map(|v| (d, v))
+                }
+                b'e' | b'E' => Some((1, 0x1b)),
+                b'a' => Some((1, 0x07)),
+                b'b' => Some((1, 0x08)),
+                b't' => Some((1, 0x09)),
+                b'n' => Some((1, 0x0a)),
+                b'v' => Some((1, 0x0b)),
+                b'f' => Some((1, 0x0c)),
+                b'r' => Some((1, 0x0d)),
+                c if c.is_ascii_punctuation() || c == b' ' => Some((1, u32::from(c))),
+                _ => None,
+            },
+            b'%' => match b.get(at) {
+                Some(b'u' | b'U') => hex(b, at + 1, 4, 4).map(|(_, v)| (5, v)),
+                _ => {
+                    let (_, lead) = hex(b, at, 2, 2)?;
+                    if lead < 0x80 {
+                        return Some((2, lead));
+                    }
+                    // The percent escapes of one character's UTF-8 bytes, or
+                    // a byte of a value's data.
+                    let n = match lead {
+                        0xc2..=0xdf => 2,
+                        0xe0..=0xef => 3,
+                        0xf0..=0xf4 => 4,
+                        _ => return Some((2, BYTE)),
+                    };
+                    let mut bytes = vec![u8::try_from(lead).ok()?];
+                    for i in 1..n {
+                        match (b.get(at + 3 * i - 1), hex(b, at + 3 * i, 2, 2)) {
+                            (Some(b'%'), Some((_, c))) => bytes.push(u8::try_from(c).ok()?),
+                            _ => return Some((2, BYTE)),
+                        }
+                    }
+                    match std::str::from_utf8(&bytes)
+                        .ok()
+                        .and_then(|s| s.chars().next())
+                    {
+                        Some(c) => Some((3 * n - 1, u32::from(c))),
+                        None => Some((2, BYTE)),
+                    }
+                }
+            },
+            b'&' => reference(b, at),
+            _ => None,
+        }
+    }
+
+    /// The reference body at `at` (after its `&`): its length and the
+    /// character it stands for (U+FFFD for a name not listed).
+    fn reference(b: &[u8], at: usize) -> Option<(usize, u32)> {
+        let semi = |n: usize| usize::from(b.get(at + n) == Some(&b';'));
+        if b.get(at) == Some(&b'#') {
+            let (n, v) = match b.get(at + 1) {
+                Some(b'x' | b'X') => hex(b, at + 2, 1, 6).map(|(n, v)| (n + 2, v))?,
+                _ => {
+                    let d = b[at + 1..]
+                        .iter()
+                        .take(7)
+                        .take_while(|c| c.is_ascii_digit())
+                        .count();
+                    if d == 0 {
+                        return None;
+                    }
+                    let v = std::str::from_utf8(&b[at + 1..at + 1 + d])
+                        .ok()?
+                        .parse()
+                        .ok()?;
+                    (d + 1, v)
+                }
+            };
+            return Some((n + semi(n), v));
+        }
+        let n = b
+            .get(at..)?
+            .iter()
+            .take(32)
+            .take_while(|c| c.is_ascii_alphanumeric())
+            .count();
+        let name = &b[at..at + n];
+        let known: Option<u32> = match name {
+            b"lt" | b"LT" => Some(0x3c),
+            b"gt" | b"GT" => Some(0x3e),
+            b"quot" | b"QUOT" => Some(0x22),
+            b"apos" => Some(0x27),
+            b"amp" | b"AMP" => Some(0x26),
+            b"bsol" => Some(0x5c),
+            b"percnt" => Some(0x25),
+            b"Tab" => Some(0x09),
+            b"NewLine" => Some(0x0a),
+            b"nbsp" | b"NBSP" | b"NonBreakingSpace" => Some(0xa0),
+            b"ensp" => Some(0x2002),
+            b"emsp" => Some(0x2003),
+            b"thinsp" => Some(0x2009),
+            b"shy" => Some(0xad),
+            b"ZeroWidthSpace" => Some(0x200b),
+            b"zwnj" => Some(0x200c),
+            b"zwj" => Some(0x200d),
+            b"lrm" => Some(0x200e),
+            b"rlm" => Some(0x200f),
+            b"NoBreak" => Some(0x2060),
+            _ => None,
+        };
+        match (semi(n), known) {
+            (1, _) if n >= 2 => Some((n + 1, known.unwrap_or(0xfffd))),
+            // The legacy forms read without their `;`.
+            (_, Some(v @ (0x3c | 0x3e | 0x22 | 0x26 | 0xa0))) => Some((n, v)),
+            _ => None,
+        }
+    }
+
+    thread_local! {
+        /// The reading an OSC's end was last looked for in, and a range of
+        /// its text where no OSC ends.
+        static OSC_CLEAR: std::cell::Cell<(u64, usize, usize)> = const { std::cell::Cell::new((0, 0, 0)) };
+        /// Counts calls of [`cut`], so a range found in one text is never
+        /// used in another.
+        static READING: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    }
+
+    /// The ESC at `k`, raw or written as an escape, or the 8-bit CSI: its
+    /// length, and whether it opens a CSI already.
+    fn esc(b: &[u8], k: usize) -> Option<(usize, bool)> {
+        match b[k] {
+            0x1b => Some((1, false)),
+            0xc2 if b.get(k + 1) == Some(&0x9b) => Some((2, true)),
+            _ => escape(b, k)
+                .filter(|&(_, v)| v == 0x1b)
+                .map(|(n, _)| (n, false)),
+        }
+    }
+
+    /// The length of the control sequence at `k`, or 0: its ESC, and for a
+    /// CSI its parameters, intermediates and final byte, or for an OSC its
+    /// body up to a BEL or ESC `\`, within [`SEQUENCE`] bytes (with no end
+    /// there, its opening alone). Any other
+    /// sequence is read as its ESC, intermediates and final byte, but for an
+    /// ESC straight before its final byte, which is read as the ESC alone, so
+    /// a letter after an ESC stays a name's letter.
+    fn sequence(b: &[u8], k: usize) -> usize {
+        let Some((intro, csi)) = esc(b, k) else {
+            return 0;
+        };
+        let mut at = k + intro;
+        let end = (k + SEQUENCE).min(b.len());
+        let open = |at: usize, c: u8| -> Option<usize> {
+            match b.get(at) {
+                Some(&x) if x == c => Some(1),
+                Some(b'\\') if b.get(at + 1) == Some(&c) => Some(2),
+                _ => None,
+            }
+        };
+        if csi || open(at, b'[').is_some() {
+            if !csi {
+                at += open(at, b'[').unwrap_or(0);
+            }
+            while at < end && (0x20..=0x3f).contains(&b[at]) && !matches!(b[at], b'%' | b'&') {
+                at += 1;
+            }
+            if at < end && (0x40..=0x7e).contains(&b[at]) && b[at] != b'\\' {
+                at += 1;
+            }
+            return at - k;
+        }
+        if let Some(n) = open(at, b']') {
+            let mut j = at + n;
+            // Past what an earlier scan of the same text found no end in.
+            let (reading, from, clear) = OSC_CLEAR.get();
+            if reading == READING.get() && from <= j && j < clear {
+                j = clear;
+            }
+            let scan_from = at + n;
+            // A terminator written as an escape is short: read each place
+            // within a few bytes of it, so a long run of escapes costs no
+            // more at each.
+            const TERMINATOR: usize = 32;
+            while j < end {
+                let b = &b[..(j + TERMINATOR).min(b.len())];
+                if b[j] == 0x07 {
+                    return j + 1 - k;
+                }
+                if let Some((n, 0x07)) = escape(b, j) {
+                    return j + n - k;
+                }
+                // ESC `\`, the ESC or the backslash written as escapes or not.
+                if let Some((n, _)) = esc(b, j)
+                    && let Some(m) = escape(b, j + n)
+                        .filter(|&(_, v)| v == 0x5c)
+                        .map(|(m, _)| m)
+                        .or_else(|| (b.get(j + n) == Some(&b'\\')).then_some(1))
+                {
+                    return j + n + m - k;
+                }
+                j += 1;
+            }
+            OSC_CLEAR.set((READING.get(), scan_from, end));
+            // No end within reach: only its opening is read, so what follows
+            // is read as text.
+            return at + n - k;
+        }
+        let from = at;
+        // Not a `%` or `&`, which may start an escape instead.
+        while at < end && (0x20..=0x2f).contains(&b[at]) && !matches!(b[at], b'%' | b'&') {
+            at += 1;
+        }
+        // With intermediates, its final byte too.
+        if at > from && at < end && (0x30..=0x7e).contains(&b[at]) && b[at] != b'\\' {
+            at += 1;
+        }
+        at - k
+    }
+
+    /// What is at `k`: a control sequence, a character a viewer doesn't show
+    /// or a control (raw, or as an escape), any other escape, or a plain
+    /// character. Each with its length.
+    enum Item {
+        Sequence(usize),
+        Unseen(usize),
+        Escape(usize, u32),
+        Char(usize, char),
+    }
+
+    fn item(text: &[u8], k: usize) -> Item {
+        // Most of a line: printable ASCII that starts nothing.
+        let c = text[k];
+        if (0x20..0x7f).contains(&c) && !matches!(c, b'\\' | b'%' | b'&') {
+            return Item::Char(1, char::from(c));
+        }
+        let n = sequence(text, k);
+        if n > 0 {
+            return Item::Sequence(n);
+        }
+        if let Some((n, v)) = escape(text, k) {
+            let shown = char::from_u32(v).is_none_or(|c| !unseen(c));
+            return match control(v) || !shown {
+                true => Item::Unseen(n),
+                false => Item::Escape(n, v),
+            };
+        }
+        let w = match text[k] {
+            0x00..=0x7f => 1,
+            0xc0..=0xdf => 2,
+            0xe0..=0xef => 3,
+            _ => 4,
+        };
+        let c = std::str::from_utf8(&text[k..(k + w).min(text.len())])
+            .ok()
+            .and_then(|s| s.chars().next())
+            .unwrap_or('\u{fffd}');
+        if unseen(c) || control(u32::from(c)) {
+            return Item::Unseen(w);
+        }
+        Item::Char(w, c)
+    }
+
+    /// Each name in `b`, read past what a viewer doesn't show, and the value
+    /// after it where the text between holds a separator in any form.
+    fn values(b: &[u8], cuts: &mut Vec<(usize, usize)>) {
+        let mut name: Vec<u8> = Vec::with_capacity(NAME);
+        let mut joined = false;
+        let mut started = false;
+        // Whether a `{` stands straight before the name.
+        let mut braced = false;
+        let mut seen = Value::default();
+        // Where the last value hidden ends: a value found to start before it
+        // ends where that one does, and is hidden already.
+        let mut covered = 0;
+        // Whether the name as it stands has been tried as ending at a
+        // character a viewer doesn't show or a control sequence.
+        let mut tried = false;
+        // Where in `name` a control stood: it also parts words, so the name
+        // after it counts on its own as well.
+        let mut bounds: Vec<usize> = Vec::new();
+        let mut k = 0;
+        while k < b.len() {
+            let at = match item(b, k) {
+                // A backslash and one letter that stands for a control is read
+                // as an escape here, for its letter (below).
+                Item::Unseen(n) => match escape(b, k) {
+                    Some((m, v)) if m == n && letter_escape(b[k + n - 1], v) => Item::Escape(n, v),
+                    _ => Item::Unseen(n),
+                },
+                other => other,
+            };
+            match at {
+                Item::Sequence(n) | Item::Unseen(n) => {
+                    // The name may end here, the control setting it apart
+                    // from its value, as well as go on past it.
+                    if started
+                        && !tried
+                        && let Some((start, _)) = separator_after(b, k, joined, braced)
+                        && start >= covered
+                        && named(&name, &bounds)
+                    {
+                        let (end, _) = seen.read(b, start);
+                        cuts.push((start, end));
+                        covered = end;
+                    }
+                    tried = started;
+                    joined |= started;
+                    // A control parts words; a character a viewer doesn't
+                    // show joins them.
+                    if (matches!(at, Item::Sequence(_)) || unseen_control(b, k))
+                        && bounds.last() != Some(&name.len())
+                    {
+                        bounds.push(name.len());
+                    }
+                    k += n;
+                    continue;
+                }
+                Item::Char(1, c) if name_char(c as u8) => {
+                    if !started {
+                        braced = k > 0 && b[k - 1] == b'{';
+                    }
+                    // Past the longest name, only its last part is kept, which
+                    // holds any name part ending here.
+                    if name.len() >= NAME {
+                        let cut = name.len() - NAME / 2;
+                        name.drain(..cut);
+                        bounds.retain_mut(|at| match at.checked_sub(cut) {
+                            Some(kept) => {
+                                *at = kept;
+                                true
+                            }
+                            None => false,
+                        });
+                    }
+                    name.push((c as u8).to_ascii_lowercase());
+                    started = true;
+                    tried = false;
+                    k += 1;
+                    continue;
+                }
+                _ => {}
+            }
+            if started
+                && let Some((start, plain)) = separator_after(b, k, joined, braced)
+                && start >= covered
+                && named(&name, &bounds)
+                && let (end, marked) = seen.read(b, start)
+                && (!plain || marked)
+            {
+                cuts.push((start, end));
+                covered = end;
+                k = end;
+                name.clear();
+                bounds.clear();
+                joined = false;
+                started = false;
+                continue;
+            }
+            name.clear();
+            bounds.clear();
+            joined = false;
+            started = false;
+            k += match at {
+                // A backslash and one letter may be an escape or a backslash
+                // before a word: the letter starts a name as well.
+                Item::Escape(n, v) if letter_escape(b[k + n - 1], v) => {
+                    name.push(b[k + n - 1].to_ascii_lowercase());
+                    started = true;
+                    joined = true;
+                    braced = false;
+                    n
+                }
+                Item::Escape(n, _) | Item::Char(n, _) => n,
+                Item::Sequence(n) | Item::Unseen(n) => n,
+            };
+        }
+    }
+
+    /// The last value read: where it started and ended, and the last place in
+    /// it that something other than a plain character stands. A value that
+    /// starts inside it ends where it does, so a line of names and
+    /// separators with no space is read once.
+    #[derive(Default)]
+    struct Value {
+        start: usize,
+        end: usize,
+        mark: Option<usize>,
+    }
+
+    impl Value {
+        /// The value starting at `start`: its end, and whether anything other
+        /// than plain characters stands in it.
+        fn read(&mut self, b: &[u8], start: usize) -> (usize, bool) {
+            if !(self.start <= start && start < self.end) {
+                self.start = start;
+                self.mark = None;
+                let mut end = start;
+                // To the next whitespace or stop. An escape inside the value,
+                // escaped whitespace included, is part of it, but for an
+                // escaped quote, which ends it.
+                while end < b.len() {
+                    match item(b, end) {
+                        Item::Char(_, c) if c.is_whitespace() => break,
+                        Item::Char(_, '&' | ';' | ',' | '"' | '\'' | ')') => break,
+                        Item::Escape(_, 0x22 | 0x27) => break,
+                        Item::Char(n, _) => end += n,
+                        Item::Escape(n, _) | Item::Sequence(n) | Item::Unseen(n) => {
+                            self.mark = Some(end);
+                            end += n;
+                        }
+                    }
+                }
+                self.end = end;
+            }
+            (self.end, self.mark.is_some_and(|m| m >= start))
+        }
+    }
+
+    /// The start of the value after a name that ends at `k`, if the text
+    /// between holds a separator in any form, and whether all that stands
+    /// there (the name included) is plain: what the strict reading's levels
+    /// read. `braced`: a `{` stands straight before the name.
+    fn separator_after(b: &[u8], k: usize, joined: bool, braced: bool) -> Option<(usize, bool)> {
+        // Whether a `{` is open: a placeholder's `}` then closes it.
+        let mut open = braced;
+        let mut signal = false;
+        // Whether a separator other than a plain `=` or `:` has been seen.
+        let mut marked = false;
+        // How many plain ones have.
+        let mut seps = 0;
+        let mut plain = !joined;
+        let mut at = k;
+        loop {
+            if at >= b.len() {
+                return None;
+            }
+            if at - k >= REACH {
+                // Fail closed: once a separator is seen, the next run of a
+                // name's or a value's characters is the value.
+                if !signal {
+                    return None;
+                }
+                while at < b.len() {
+                    match item(b, at) {
+                        Item::Char(_, c) if c.is_alphanumeric() => return Some((at, false)),
+                        Item::Escape(_, v)
+                            if v == BYTE
+                                || char::from_u32(v).is_some_and(char::is_alphanumeric) =>
+                        {
+                            return Some((at, false));
+                        }
+                        Item::Sequence(n)
+                        | Item::Unseen(n)
+                        | Item::Escape(n, _)
+                        | Item::Char(n, _) => at += n,
+                    }
+                }
+                return None;
+            }
+            match item(b, at) {
+                Item::Sequence(n) => {
+                    signal = true;
+                    marked = true;
+                    plain = false;
+                    at += n;
+                }
+                Item::Unseen(n) => {
+                    signal |= unseen_control(b, at);
+                    marked |= signal;
+                    plain = false;
+                    at += n;
+                }
+                // A letter, a digit or a byte of data, written as an escape,
+                // starts the value.
+                Item::Escape(_, v)
+                    if v == BYTE || char::from_u32(v).is_some_and(char::is_alphanumeric) =>
+                {
+                    return signal.then_some((at, plain));
+                }
+                Item::Escape(n, v) => {
+                    // Escaped whitespace isn't a separator.
+                    signal |= !char::from_u32(v).is_some_and(char::is_whitespace);
+                    marked |= signal;
+                    plain = false;
+                    at += n;
+                }
+                Item::Char(n, c) => {
+                    if c.is_alphanumeric() {
+                        return signal.then_some((at, plain));
+                    }
+                    match c {
+                        // What ends a pair, or what a name in code (a call, a
+                        // block) goes on with, and a placeholder closed.
+                        ';' | ',' | '&' if !signal || pair_follows(b, at + 1) => return None,
+                        ';' | ',' | '&' => plain = false,
+                        '{' | '(' if !signal => return None,
+                        '{' => {
+                            open = true;
+                            plain = false;
+                        }
+                        '}' if open
+                            && seps == 1
+                            && !marked
+                            && (closes(b, at + 1)
+                                || (matches!(b.get(at + 1), Some(b':' | b'='))
+                                    && closes(b, at + 2))) =>
+                        {
+                            return None;
+                        }
+                        // One plain separator is what the strict reading's
+                        // levels read; another after it is more.
+                        '=' | ':' => {
+                            plain &= !signal;
+                            signal = true;
+                            seps += 1;
+                        }
+                        '"' | '\'' | ' ' | '\t' => {}
+                        c if c.is_ascii() && c != '>' => plain = false,
+                        c if c.is_whitespace() => plain = false,
+                        _ => {
+                            signal = true;
+                            marked = true;
+                            plain = false;
+                        }
+                    }
+                    at += n;
+                }
+            }
+        }
+    }
+
+    /// Whether what follows a pair's end at `at` is nothing, or the next
+    /// pair's name and separator: the pair before it had no value.
+    fn pair_follows(b: &[u8], at: usize) -> bool {
+        let at = at
+            + b[at.min(b.len())..]
+                .iter()
+                .take_while(|&&c| c == b' ')
+                .count();
+        let n = b[at.min(b.len())..]
+            .iter()
+            .take_while(|&&c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-' | b'.'))
+            .count();
+        n == 0 || matches!(b.get(at + n), Some(b'=' | b':'))
+    }
+
+    /// Whether an escape that ends in `last` and stands for `v` is a
+    /// backslash and one letter (`\\t`, `\\e`…), however the backslash is
+    /// written.
+    fn letter_escape(last: u8, v: u32) -> bool {
+        let stands = match last {
+            b'a' => 0x07,
+            b'b' => 0x08,
+            b't' => 0x09,
+            b'n' => 0x0a,
+            b'v' => 0x0b,
+            b'f' => 0x0c,
+            b'r' => 0x0d,
+            b'e' | b'E' => 0x1b,
+            _ => return false,
+        };
+        v == stands
+    }
+
+    /// Whether `at` is the line's end or whitespace.
+    fn closes(b: &[u8], at: usize) -> bool {
+        b.get(at).is_none_or(u8::is_ascii_whitespace)
+    }
+
+    /// Whether the character a viewer doesn't show at `at` is a control
+    /// (raw or as an escape), which stands as a separator.
+    fn unseen_control(b: &[u8], at: usize) -> bool {
+        match escape(b, at) {
+            Some((_, v)) => control(v),
+            None => {
+                b[at] < 0x20
+                    || b[at] == 0x7f
+                    || (b[at] == 0xc2 && matches!(b.get(at + 1), Some(0x80..=0x9f)))
+            }
+        }
+    }
+
+    /// The run before `/announce` or `/scrape` with no scheme before it: a
+    /// path segment of a passkey's shape.
+    fn tracker_runs(b: &[u8], cuts: &mut Vec<(usize, usize)>) {
+        for word in [b"/announce".as_slice(), b"/scrape"] {
+            let mut from = 0;
+            while let Some(at) = b[from..]
+                .windows(word.len())
+                .position(|w| w.eq_ignore_ascii_case(word))
+                .map(|p| p + from)
+            {
+                from = at + word.len();
+                let start = b[..at]
+                    .iter()
+                    .rposition(|&c| !(c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_')))
+                    .map_or(0, |p| p + 1);
+                let run = &b[start..at];
+                if start > 0
+                    && b[start - 1] == b'/'
+                    && run.len() >= 16
+                    && run.iter().any(u8::is_ascii_digit)
+                {
+                    cuts.push((start, at));
+                }
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -6633,7 +7417,7 @@ pass:"S3CRET"#,
             if !plain_line(&line) {
                 continue;
             }
-            assert_eq!(scrub_text(&line), scrub_text_slow(&line), "{line:?}");
+            assert_eq!(scrub_text_before(&line), scrub_text_slow(&line), "{line:?}");
         }
         // A soup with any trigger planted in it is refused.
         for _ in 0..200_000 {
@@ -7677,5 +8461,400 @@ pass:"S3CRET"#,
             let s = format!("see http://[{}é ü", "a".repeat(pad));
             let _ = scrub_text(&s);
         }
+    }
+
+    /// [`scrub_text`] as it was before the reading by names (see `named`).
+    fn scrub_text_before(text: &str) -> String {
+        match plain_line(text) {
+            true => scrub_text_floor(text),
+            false => scrub_text_slow(text),
+        }
+    }
+
+    /// Characters a viewer doesn't show.
+    const UNSHOWN: [char; 9] = [
+        '\u{200b}', '\u{200c}', '\u{200d}', '\u{2060}', '\u{feff}', '\u{ad}', '\u{fff9}',
+        '\u{fffa}', '\u{fffb}',
+    ];
+
+    /// `c` in one of the forms a log line may hold it in.
+    fn written(c: char, how: usize) -> String {
+        let v = u32::from(c);
+        match how % 9 {
+            0 => format!("\\u{v:04x}"),
+            1 => format!("\\u{{{v:x}}}"),
+            2 => format!("&#{v};"),
+            3 => format!("&#x{v:X};"),
+            4 if v < 0x80 => format!("%{v:02X}"),
+            5 if v < 0x80 => format!("\\x{v:02x}"),
+            6 if v < 0x100 => format!("\\{v:03o}"),
+            7 => format!("\\U{v:08x}"),
+            _ => format!("\\u{v:04X}"),
+        }
+    }
+
+    /// `c` as above, then the first character of that in such a form again
+    /// `depth` times over.
+    fn written_over(c: char, hows: &[usize]) -> String {
+        let mut out = written(c, hows.first().copied().unwrap_or(0));
+        for &how in hows.iter().skip(1) {
+            let first = out.chars().next().unwrap_or('\\');
+            out = format!("{}{}", written(first, how), &out[first.len_utf8()..]);
+        }
+        out
+    }
+
+    /// One part of what may stand between a credential's name and its
+    /// value that sets the two apart, and is more than the plain forms.
+    fn apart() -> impl Strategy<Value = String> {
+        proptest::prop_oneof![
+            proptest::sample::select(vec!["=>", "->", ">", "-->", "=:", "]:", ")="])
+                .prop_map(String::from),
+            // Symbols and punctuation outside ASCII.
+            proptest::prop_oneof![
+                0x2010u32..0x2016,
+                0x2190u32..0x2200,
+                0x2200u32..0x2300,
+                0x2794u32..0x27c0,
+                0x27f0u32..0x2800,
+                0x2900u32..0x2980,
+                0x2b00u32..0x2b74,
+                0xff01u32..0xff10,
+                0xff1au32..0xff21,
+            ]
+            .prop_map(|v| char::from_u32(v).map(String::from).unwrap_or_default()),
+            // Characters outside the printable range.
+            proptest::prop_oneof![1u32..9, 11u32..13, 14u32..32, 0x7fu32..0xa0]
+                .prop_map(|v| char::from_u32(v).map(String::from).unwrap_or_default()),
+            // Any character but a space, a letter or a digit, in
+            // any way, over and over.
+            (
+                proptest::prop_oneof![
+                    0x21u32..0x30,
+                    0x3au32..0x41,
+                    0x5bu32..0x5c,
+                    0x5du32..0x61,
+                    0x7bu32..0x7f,
+                    0x2190u32..0x21ff
+                ],
+                proptest::collection::vec(0usize..9, 1..4),
+            )
+                .prop_map(|(v, hows)| written_over(char::from_u32(v).unwrap_or('='), &hows)),
+            // Runs that begin with one of those.
+            (
+                proptest::sample::select(vec![
+                    "\u{1b}", "\\x1b", "\\e", "\\033", "\\u001b", "&#27;", "%1B", "\\u{1b}"
+                ]),
+                proptest::sample::select(vec![
+                    "[0m",
+                    "[1;31m",
+                    "]0;t\u{7}",
+                    "]8;;\\x07",
+                    "(B",
+                    "",
+                    "[K"
+                ]),
+            )
+                .prop_map(|(a, b)| format!("{a}{b}")),
+        ]
+    }
+
+    /// One part that stands between a name and its value without setting
+    /// them apart.
+    fn filler() -> impl Strategy<Value = String> {
+        proptest::prop_oneof![
+            proptest::sample::select(vec![" ", "\"", "'", "\t", "  "]).prop_map(String::from),
+            proptest::sample::select(UNSHOWN.to_vec()).prop_map(String::from),
+            (proptest::sample::select(vec![' ', '\t']), 0usize..9)
+                .prop_map(|(c, how)| written(c, how)),
+        ]
+    }
+
+    /// A credential's name, in any case, perhaps with characters a viewer
+    /// doesn't show or one outside the printable range inside it.
+    fn a_name() -> impl Strategy<Value = String> {
+        (
+            proptest::sample::select([CREDENTIAL_NAMES, CREDENTIAL_PARTS].concat()),
+            proptest::collection::vec(proptest::bool::ANY, 16),
+            proptest::option::of((
+                0usize..16,
+                proptest::prop_oneof![
+                    proptest::sample::select(UNSHOWN.to_vec()).prop_map(String::from),
+                    proptest::sample::select(vec![
+                        "\u{1b}[0m",
+                        "\\x1b[1m",
+                        "\u{7}",
+                        "\u{1}",
+                        "&zwj;",
+                        "\\u200b"
+                    ])
+                    .prop_map(String::from),
+                ],
+            )),
+        )
+            .prop_map(|(name, upper, inside)| {
+                let mut out: String = name
+                    .chars()
+                    .zip(upper.iter().cycle())
+                    .map(|(c, &u)| if u { c.to_ascii_uppercase() } else { c })
+                    .collect();
+                if let Some((at, what)) = inside {
+                    let at = 1 + at % out.len().max(1);
+                    if at < out.len() {
+                        out.insert_str(at, &what);
+                    }
+                }
+                out
+            })
+    }
+
+    /// A value: a secret's word, perhaps with something a viewer doesn't
+    /// show or a space in another form inside it and a second word after.
+    fn a_value() -> impl Strategy<Value = String> {
+        (
+            "Zq[A-Za-z0-9]{3,10}",
+            proptest::option::of((
+                proptest::prop_oneof![
+                    proptest::sample::select(UNSHOWN.to_vec()).prop_map(String::from),
+                    (proptest::sample::select(vec![' ', '\t']), 0usize..9)
+                        .prop_map(|(c, how)| written(c, how)),
+                    proptest::sample::select(vec!["&amp;#32;", "%20", "\\040"])
+                        .prop_map(String::from),
+                ],
+                "Zq[A-Za-z0-9]{3,10}",
+            )),
+        )
+            .prop_map(|(a, rest)| match rest {
+                Some((mid, b)) => format!("{a}{mid}{b}"),
+                None => a,
+            })
+    }
+
+    proptest::proptest! {
+        #![proptest_config(proptest::prelude::ProptestConfig::with_cases(2048))]
+
+        /// A credential's name, then anything that sets it apart from its
+        /// value, in any order with what doesn't, then the value: every word
+        /// of the value is hidden.
+        #[test]
+        fn a_credential_value_hides_however_it_is_written(
+            lead in proptest::sample::select(vec!["", "x ", "[", "\"", "{\"", "a\u{1b}[0m"]),
+            name in a_name(),
+            before in proptest::collection::vec(filler(), 0..3),
+            part in apart(),
+            after in proptest::collection::vec(proptest::prop_oneof![filler(), apart()], 0..3),
+            value in a_value(),
+            tail in proptest::sample::select(vec!["", " ok", "\" ok", "\n"]),
+        ) {
+            let line = format!("{lead}{name}{}{part}{}{value}{tail}", before.concat(), after.concat());
+            let s = scrub_text(&line);
+            proptest::prop_assert!(zq_words(&s).is_empty(), "{:?} -> {:?}", line, s);
+        }
+
+        /// Punctuation in any form between a credential's name and
+        /// its value, after something that sets them apart, never ends the
+        /// value's reading: the value is hidden.
+        #[test]
+        fn a_credential_value_hides_with_written_punctuation_between(
+            name in a_name(),
+            part in apart(),
+            marks in proptest::collection::vec(
+                (proptest::sample::select(vec![';', ',', '&', '{', '(', ')', ']', '}', '=', ':']), proptest::collection::vec(0usize..9, 1..3))
+                    .prop_map(|(c, hows)| written_over(c, &hows)),
+                1..4,
+            ),
+            space in proptest::sample::select(vec!["", " "]),
+            value in a_value(),
+        ) {
+            let line = format!("x {name}{part}{}{space}{value} ok", marks.concat());
+            let s = scrub_text(&line);
+            proptest::prop_assert!(zq_words(&s).is_empty(), "{:?} -> {:?}", line, s);
+        }
+
+        /// A credential's value after a plain separator is hidden when
+        /// anything else near it is out of the ordinary: the name split, a
+        /// second separator, a pair's end before the value, another character
+        /// in an unusual form, or something unusual inside the
+        /// value.
+        #[test]
+        fn a_credential_value_hides_after_a_plain_separator_with_anything_odd_near_it(
+            plain_name in proptest::sample::select([CREDENTIAL_NAMES, CREDENTIAL_PARTS].concat()),
+            name in a_name(),
+            sep in proptest::sample::select(vec!["=", ":", ": ", " = "]),
+            twice in proptest::sample::select(vec!["=:", ":=", "==", "::", "= =", ": :", "=: ", ":= ", "=:=: "]),
+            end in proptest::sample::select(vec!["&", ";", ","]),
+            how in proptest::collection::vec(0usize..9, 1..3),
+            opening in proptest::sample::select(vec!["\u{1b}]", "\\x1b]", "&#27;]", "\\e]"]),
+            value in a_value(),
+            plain_value in "Zq[A-Za-z0-9]{3,10}",
+            part in apart(),
+            form in 0usize..8,
+        ) {
+            let line = match form {
+                0 => format!("x {name}{sep}{plain_value} ok"),
+                1 => format!("x {plain_name}{twice}{plain_value} ok"),
+                2 => format!("x {plain_name}{sep}{end}{plain_value} ok"),
+                3 => format!("x {plain_name}{}{plain_value} ok", written_over('\\', &how)),
+                4 => format!("x {plain_name}{opening}{sep}{plain_value} ok"),
+                5 => format!("x {plain_name}{sep}{value} ok"),
+                // An unusual form straight before the name.
+                6 => format!("x {}{plain_name}{part}{plain_value} ok", written_over('\\', &how)),
+                // An unusual form straight before the value, and a `;` after it.
+                _ => format!("x {plain_name}{sep}{}{plain_value}; ok", written_over('&', &how)),
+            };
+            // A name with nothing inside it, or a value with nothing
+            // inside it, is the plain form.
+            proptest::prop_assume!(form != 0 || name.bytes().any(|c| !c.is_ascii_alphanumeric() && c != b'_' && c != b'-'));
+            proptest::prop_assume!(form != 5 || value.bytes().any(|c| !c.is_ascii_alphanumeric()));
+            // Only before a name that could start with such a form.
+            proptest::prop_assume!(form != 6 || plain_name.starts_with(['t', 'n', 'r', 'e', 'a', 'b', 'f', 'v']));
+            let s = scrub_text(&line);
+            proptest::prop_assert!(zq_words(&s).is_empty(), "{:?} -> {:?}", line, s);
+        }
+
+        /// A credential's name in code, a call or a block after it, with
+        /// what follows a separator of its own, reads as it did.
+        #[test]
+        fn a_credential_name_in_code_reads_as_before(
+            name in proptest::sample::select([CREDENTIAL_NAMES, CREDENTIAL_PARTS].concat()),
+            open in proptest::sample::select(vec!["(", "{", " (", " {"]),
+            word in "([a-z]{1,8})?",
+            sep in proptest::sample::select(vec![": ", ":", " = ", ":?", ":.", ":#"]),
+            other in "[a-z]{1,8}",
+        ) {
+            let close = if open.ends_with('(') { ")" } else { "}" };
+            let line = format!("x {name}{open}{word}{sep}{other}{close} done");
+            proptest::prop_assert_eq!(scrub_text(&line), scrub_text_before(&line), "{:?}", line);
+        }
+
+        /// A value after a separator and a closing bracket, with or without a
+        /// space, is hidden: by the plain reading or this one.
+        #[test]
+        fn a_credential_value_after_a_closing_bracket_hides(
+            name in proptest::sample::select([CREDENTIAL_NAMES, CREDENTIAL_PARTS].concat()),
+            sep in proptest::sample::select(vec!["=", ":", ": ", " = "]),
+            close in proptest::sample::select(vec![")", "]", "}", "))", "]}"]),
+            space in proptest::sample::select(vec!["", " "]),
+            value in "Zq[A-Za-z0-9]{0,10}",
+            tail in proptest::sample::select(vec!["", " ok"]),
+        ) {
+            let line = format!("x {name}{sep}{close}{space}{value}{tail}");
+            let s = scrub_text(&line);
+            proptest::prop_assert!(zq_words(&s).is_empty(), "{:?} -> {:?}", line, s);
+        }
+
+        /// However far past its name a value starts, once something has set
+        /// the two apart, the value is hidden.
+        #[test]
+        fn a_credential_value_far_from_its_name_hides(
+            name in a_name(),
+            part in apart(),
+            fill in proptest::collection::vec(filler(), 20..120),
+            value in a_value(),
+        ) {
+            let line = format!("x {name}{part}{}{value} ok", fill.concat());
+            let s = scrub_text(&line);
+            proptest::prop_assert!(zq_words(&s).is_empty(), "{:?} -> {:?}", line, s);
+        }
+
+        /// A credential's name followed by words, with nothing that sets a
+        /// value apart, reads as it did.
+        #[test]
+        fn words_after_a_credential_name_read_as_before(
+            name in proptest::sample::select([CREDENTIAL_NAMES, CREDENTIAL_PARTS].concat()),
+            between in proptest::collection::vec(
+                proptest::sample::select(vec![" ", "  ", "\t", "[", "]", "-", "|", ".", "*", "#", "~", "!", "?", "/"]),
+                1..4,
+            ),
+            word in "[a-z]{1,8}( [a-z]{1,8})?",
+            tail in proptest::sample::select(vec!["", " ok", ", more", ") (x)"]),
+        ) {
+            let line = format!("x {name}{}{word}{tail}", between.concat());
+            proptest::prop_assert_eq!(scrub_text(&line), scrub_text_before(&line), "{:?}", line);
+        }
+
+        /// The reading by names only adds to what is hidden.
+        #[test]
+        fn a_line_hides_no_less_than_before(
+            parts in proptest::collection::vec(
+                proptest::prop_oneof![a_name(), apart(), filler(), a_value(), "[a-z ]{1,6}".prop_map(String::from)],
+                1..10,
+            ),
+        ) {
+            let line = parts.concat();
+            let word = |s: &str| -> std::collections::BTreeSet<String> {
+                s.split(|c: char| !(c.is_alphanumeric() || c == '_'))
+                    .filter(|w| !w.is_empty() && *w != "redacted" && *w != "hidden")
+                    .map(String::from)
+                    .collect()
+            };
+            let (now, was) = (scrub_text(&line), scrub_text_before(&line));
+            proptest::prop_assert!(word(&now).is_subset(&word(&was)), "{:?}: {:?} against {:?}", line, now, was);
+        }
+
+        /// A tracker's path with a private part in it hides that part, with no
+        /// scheme before it too; a short or all-letter part stays.
+        #[test]
+        fn a_tracker_path_hides_its_private_part(
+            host in "[a-z]{2,8}\\.(example|test)",
+            secret in "[A-Za-z]{0,20}[0-9][A-Za-z0-9_-]{15,30}",
+            word in "[a-z]{3,15}",
+            end in proptest::sample::select(vec!["/announce", "/scrape", "/ANNOUNCE", "/announce?info_hash=x"]),
+            lead in proptest::sample::select(vec!["", "tracker ", "host="]),
+        ) {
+            let line = format!("{lead}{host}/{secret}{end} ok");
+            let s = scrub_text(&line);
+            proptest::prop_assert!(!s.contains(&secret), "{:?} -> {:?}", line, s);
+            let line = format!("{lead}{host}/{word}{end} ok");
+            proptest::prop_assert!(scrub_text(&line).contains(&word), "{:?}", line);
+        }
+
+        /// A name with any of these parts hides its value.
+        #[test]
+        fn a_name_with_a_listed_part_hides_its_value(
+            before in "[a-z_]{0,4}",
+            part in proptest::sample::select(vec!["clearance", "csrf", "xsrf"]),
+            after in "[a-z_]{0,4}",
+            value in "Zq[A-Za-z0-9]{6,20}",
+            form in 0usize..3,
+        ) {
+            let name = format!("{before}{part}{after}");
+            let line = match form {
+                0 => format!("x {name}={value} ok"),
+                1 => format!("{{\"{name}\":\"{value}\"}}"),
+                _ => format!("x {name}: {value}"),
+            };
+            let s = scrub_text(&line);
+            proptest::prop_assert!(zq_words(&s).is_empty(), "{:?} -> {:?}", line, s);
+        }
+    }
+
+    #[test]
+    fn scrub_text_is_linear_with_names_close_together() {
+        for unit in [
+            "token\u{7}",
+            "token=\u{7}",
+            "token\u{200b}=",
+            "token=token\u{200b}",
+            "token=>",
+            "\\\\\\u2192",
+            "token%25",
+            "token&amp;",
+            "token\u{2192}a\u{200b}",
+            "token\u{1b}[0m",
+            "k\u{2192}",
+        ] {
+            assert_linear(unit, 16 << 10, 32);
+        }
+        // A long run after an opening.
+        assert_linear_after("pw\u{1b}]", "\\", 16 << 10, 32);
+        // A separator, then more than the reach of what may stand before a
+        // value, then a name again.
+        assert_linear(
+            &format!("token\u{2192}{}", "\u{200b}".repeat(40)),
+            16 << 10,
+            32,
+        );
+        assert_linear(&format!("token={}x ", " ".repeat(80)), 16 << 10, 32);
     }
 }

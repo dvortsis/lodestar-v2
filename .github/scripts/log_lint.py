@@ -239,6 +239,8 @@ def plain_macros(rel: str, clean: str) -> list[str]:
 # declares it.
 SECRET_EVENT = r"(?:crate|lodestar)\s*::\s*logging\s*::\s*events\s*::\s*AUTH_SETUP_TOKEN"
 SECRET_DECLARED_IN = "crates/lodestar/src/logging/events.rs"
+# The logging runtime, the one place outside the crate that builds a record.
+RECORD_BUILT_IN = "crates/lodestar/src/logging/"
 
 
 def call_span(clean: str, open_at: int) -> int:
@@ -272,35 +274,53 @@ def top_level_args(clean: str, start: int, end: int) -> list[tuple[int, int]]:
     return spans
 
 
-def secret_paths(rel: str, clean: str) -> list[str]:
-    """A direct `emit`, and a `SetupToken` outside its allowed places,
-    outside `crates/log`."""
-    line_of = lambda pos: clean.count("\n", 0, pos) + 1
-    found = []
-    renames = [m.group(1) for m in re.finditer(r"\bextern\s+crate\s+lodestar_log\s+as\s+(\w+)", clean)]
+def use_statements(clean: str) -> list[tuple[int, int, list]]:
+    """Each `use` statement's start, end and paths."""
     uses = []
     for m in re.finditer(r"\buse\b", clean):
         end = clean.find(";", m.end())
         end = end if end >= 0 else len(clean)
         paths, _ = flatten(USE_TOKEN.findall(clean[m.end() : end]))
         uses.append((m.start(), end, paths))
-    # The crate's other names first, so an import through one is read as
-    # through the crate, wherever in the file it stands.
+    return uses
+
+
+def crate_names(clean: str, known: set[str] | None = None) -> set[str]:
+    """The other names `lodestar_log` goes by in `clean`, given those `known`
+    from elsewhere: `extern crate … as`, and `use` of the crate or of one of
+    its names under another name, wherever in the file it stands."""
+    names = set(known or ())
+    names |= {m.group(1) for m in re.finditer(r"\bextern\s+crate\s+lodestar_log\s+as\s+(\w+)", clean)}
+    uses = use_statements(clean)
     grew = True
     while grew:
         grew = False
         for _, _, paths in uses:
             for segs, alias in paths:
                 segs = [s for s in segs if s != "::"]
-                if len(segs) == 1 and alias and alias not in renames and segs[0] in ["lodestar_log"] + renames:
-                    renames.append(alias)
+                if alias and alias not in names and segs and segs[-1] in {"lodestar_log"} | names:
+                    names.add(alias)
                     grew = True
+    return names
+
+
+def secret_paths(rel: str, clean: str, known: set[str] | None = None) -> list[str]:
+    """A direct `emit`, a hand-built `Record`, the crate passed around by
+    name, and a `SetupToken` outside its allowed places, outside
+    `crates/log`. `known`: the crate's names found in other files."""
+    line_of = lambda pos: clean.count("\n", 0, pos) + 1
+    found = []
+    renames = sorted(crate_names(clean, known))
+    roots_set = {"lodestar_log"} | set(renames)
+    uses = use_statements(clean)
+    record_imported = False
     for start, _, paths in uses:
         for segs, alias in paths:
             segs = [s for s in segs if s != "::"]
-            if not segs or segs[0] not in ["lodestar_log"] + renames:
+            at = next((i for i, x in enumerate(segs) if x in roots_set), None)
+            if at is None:
                 continue
-            rest = segs[1:]
+            rest = segs[at + 1 :]
             if not rest:
                 continue
             if rest[-1:] == ["emit"]:
@@ -309,7 +329,31 @@ def secret_paths(rel: str, clean: str) -> list[str]:
                 found.append(f"{rel}:{line_of(start)}: a glob import of `lodestar_log` brings in `emit`: name what's used")
             elif rest[-1:] == ["SetupToken"] and alias:
                 found.append(f"{rel}:{line_of(start)}: renames `SetupToken`: only `auth.setup_token` carries it")
+            elif rest == ["Record"]:
+                record_imported = True
+                public = re.search(r"\bpub(?:\s*\([^)]*\))?\s*$", clean[max(0, start - 40) : start])
+                if (alias or public) and not rel.startswith(RECORD_BUILT_IN):
+                    found.append(f"{rel}:{line_of(start)}: renames or re-exports `lodestar_log::Record`: only the runtime builds one")
     uses = [(a, b) for a, b, _ in uses]
+    in_use = lambda pos: any(a <= pos < b for a, b in uses)
+    roots = "|".join(["lodestar_log"] + [re.escape(r) for r in renames])
+    # A record built by hand reaches the outputs without the macro.
+    record = rf"(?:\b(?:{roots})\s*::\s*)Record" + r"(?:\s*::\s*<[^>]*>)?\s*\{"
+    if record_imported:
+        record = rf"(?:(?:\b(?:{roots})\s*::\s*)|(?<![\w:]))Record" + r"(?:\s*::\s*<[^>]*>)?\s*\{"
+    # A type that stands for it is a way to build one too.
+    for m in re.finditer(rf"\btype\s+\w+\s*(?:<[^>]*>)?\s*=\s*(?:(?:\b(?:{roots})\s*::\s*)" + (r"|(?<![\w:])" if record_imported else "") + r")Record\b", clean):
+        if not rel.startswith(RECORD_BUILT_IN):
+            found.append(f"{rel}:{line_of(m.start())}: a type standing for `lodestar_log::Record`: only the runtime builds one")
+    for m in re.finditer(record, clean) if not rel.startswith(RECORD_BUILT_IN) else ():
+        found.append(f"{rel}:{line_of(m.start())}: a `lodestar_log::Record` built by hand: use `log_event!`")
+    # The crate named on its own (a macro argument, a value) or reached
+    # through a macro's own name for a path.
+    for m in re.finditer(rf"\b(?:{roots})\b(?!\s*::)", clean):
+        if not in_use(m.start()) and not re.search(r"\bcrate\s+$", clean[max(0, m.start() - 40) : m.start()]):
+            found.append(f"{rel}:{line_of(m.start())}: `lodestar_log` named on its own: name the item used")
+    for m in re.finditer(r"\$\w+\s*::\s*(?:r#)?(?:emit|Record)\b", clean):
+        found.append(f"{rel}:{line_of(m.start())}: a macro's path to `emit` or `Record`: use `log_event!`")
     roots = "|".join(["lodestar_log"] + [re.escape(r) for r in renames])
     for m in re.finditer(rf"\b(?:{roots})\s*::\s*(?:r#)?emit\b", clean):
         found.append(f"{rel}:{line_of(m.start())}: a direct `lodestar_log::emit`: use `log_event!`")
@@ -339,7 +383,7 @@ def secret_paths(rel: str, clean: str) -> list[str]:
     return found
 
 
-def check_source(rel: str, code: str, swept: bool = True) -> list[str]:
+def check_source(rel: str, code: str, swept: bool = True, known: set[str] | None = None) -> list[str]:
     """Every finding in one file's source, as `path:line: message`.
     `swept`: the plain-macro rules apply (the file isn't in NOT_YET_SWEPT)."""
     findings = []
@@ -357,7 +401,7 @@ def check_source(rel: str, code: str, swept: bool = True) -> list[str]:
     for m in ERROR_FIELD.finditer(clean):
         findings.append(f"{rel}:{line_of(m.start())}: an untyped error field: use `lodestar_log::Error`")
     if not rel.startswith("crates/log/"):
-        findings.extend(secret_paths(rel, clean))
+        findings.extend(secret_paths(rel, clean, known))
     return findings
 
 
@@ -438,6 +482,8 @@ def manifests(root: Path) -> list[str]:
                     out.append(f"{rel}: [{table}] {name}: the `log` crate: use `log_event!`")
                 elif package == "tracing" and name != "tracing":
                     out.append(f"{rel}: [{table}] {name}: `tracing` renamed: use `log_event!`")
+                elif package == "lodestar-log" and name != "lodestar-log":
+                    out.append(f"{rel}: [{table}] {name}: `lodestar-log` renamed: use its own name")
     return out
 
 
@@ -458,9 +504,19 @@ def run(root: Path, not_yet: list[str] = NOT_YET_SWEPT) -> list[str]:
             problems.append(f"{entry}: in NOT_YET_SWEPT but missing: take it off the list")
         elif not plain_macros(entry, without_tests(strip(p.read_text(encoding="utf-8")))):
             problems.append(f"{entry}: in NOT_YET_SWEPT but has no plain macro left: take it off the list")
-    for p in sources(root):
-        rel = p.relative_to(root).as_posix()
-        problems.extend(check_source(rel, p.read_text(encoding="utf-8"), swept=rel not in listed))
+    # The crate's other names in any file count in every file: one may be
+    # declared in one module and used from another.
+    texts = {p.relative_to(root).as_posix(): p.read_text(encoding="utf-8") for p in sources(root)}
+    cleaned = {rel: without_tests(strip(code)) for rel, code in texts.items() if not rel.startswith("crates/log/")}
+    known: set[str] = set()
+    grew = True
+    while grew:
+        before = len(known)
+        for clean in cleaned.values():
+            known |= crate_names(clean, known)
+        grew = len(known) > before
+    for rel, code in texts.items():
+        problems.extend(check_source(rel, code, swept=rel not in listed, known=known))
     return problems
 
 
