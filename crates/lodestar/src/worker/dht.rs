@@ -54,9 +54,8 @@ const ADDRESS_EVERY: Duration = Duration::from_secs(60);
 const HARVEST_QUEUE: usize = 4096;
 
 /// The policy every worker node runs with ([`dht::Config::held`]): it
-/// holds every hash, so the node gives out nothing it stores, whatever
-/// it has learned and whether or not its coordinator is reachable. Set on
-/// each node's config after the base's fields, so no base can drop it.
+/// holds every hash, so the node gives out nothing it stores. Set
+/// explicitly on each node's config, overriding any the base carries.
 fn serves_nothing() -> dht::HeldFilter {
     dht::HeldFilter::new(|_| true)
 }
@@ -433,7 +432,6 @@ pub fn dht_intensity(i: Intensity) -> dht::Intensity {
 mod tests {
     use super::*;
     use lodestar_metainfo::InfoHash;
-    use lodestar_sources::Found;
     use tokio::sync::oneshot;
 
     /// With no node, a pool request is refused at once (its admission
@@ -568,8 +566,10 @@ mod tests {
             }
         }
 
-        /// Sends `method`; the reply with its transaction id (the node's own
-        /// queries to us, such as a verification ping, are skipped).
+        /// Sends `method`; the reply with its transaction id. The node's own
+        /// queries to us (its verification ping) are answered meanwhile, so
+        /// this peer counts as one that answered: a node that served would
+        /// send it BEP 33 filters.
         async fn ask(&mut self, method: lodestar_dht::krpc::Method<'_>) -> Answer {
             use lodestar_dht::krpc::{self, Body, Message, Query};
             self.tid += 1;
@@ -588,10 +588,24 @@ mod tests {
             let mut buf = vec![0u8; 4096];
             let answer = async {
                 loop {
-                    let (n, _) = self.sock.recv_from(&mut buf).await.unwrap();
+                    let (n, from) = self.sock.recv_from(&mut buf).await.unwrap();
                     let Ok(m) = krpc::parse(&buf[..n]) else {
                         continue;
                     };
+                    if let Body::Query(_) = m.body {
+                        let pong = Message {
+                            transaction_id: m.transaction_id,
+                            version: None,
+                            ip: None,
+                            read_only: false,
+                            body: Body::Response(krpc::Response {
+                                id: lodestar_dht::NodeId([0x5a; 20]),
+                                ..krpc::Response::default()
+                            }),
+                        };
+                        self.sock.send_to(&pong.encode(), from).await.unwrap();
+                        continue;
+                    }
                     let (Body::Response(r), true) = (m.body, m.transaction_id == tid) else {
                         continue;
                     };
@@ -751,9 +765,9 @@ mod tests {
     }
 
     /// The same after the node is restarted for a new shard, and while it
-    /// is paused because its session (the coordinator) is gone.
+    /// is paused.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_worker_node_follows_the_policy_across_restarts_and_without_its_coordinator() {
+    async fn a_worker_node_follows_the_policy_across_restarts_and_while_paused() {
         let mut n = OnLoopback::start(
             dht::Config::default(),
             ShardSpec::new(0..128, 0xff).unwrap(),
@@ -765,8 +779,10 @@ mod tests {
         let mut peer = Asker::new(n.addr).await;
         let (peers, samples) = peer.announce_then_look(key(3)).await;
         serves_nothing_for(&peers, &samples);
-        // The session lost: the node lingers, paused, and still answers
-        // with nothing it stored.
+        // Paused (as for a lost session): the node lingers, and still answers
+        // with nothing it stored. (The counter moves as the pause is sent,
+        // so the ask can reach the node just before it pauses; the answer is
+        // the same either way, since a pause doesn't change what it serves.)
         n.want.send_replace(Desired::Pause);
         let start = Instant::now();
         while n.counts.pauses.load(Ordering::Relaxed) == 0 {
@@ -786,7 +802,7 @@ mod tests {
             held: Some(dht::HeldFilter::new(|_| false)),
             ..dht::Config::default()
         };
-        let mut n = OnLoopback::start(base, ShardSpec::new(0..256, 0xff).unwrap()).await;
+        let n = OnLoopback::start(base, ShardSpec::new(0..256, 0xff).unwrap()).await;
         let mut peer = Asker::new(n.addr).await;
         let (peers, samples) = peer.announce_then_look(key(4)).await;
         serves_nothing_for(&peers, &samples);
