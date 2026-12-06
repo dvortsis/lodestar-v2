@@ -675,6 +675,9 @@ pub struct Pipeline {
     stop_plugins: watch::Sender<bool>,
     stop_intake: watch::Sender<bool>,
     stop_pool: watch::Sender<bool>,
+    /// Tells the writer the stop has begun (PIPE-03): a batch waiting on a
+    /// failing store gets one last try, and the writer reads again.
+    stop_writer: watch::Sender<bool>,
     intake: JoinHandle<()>,
     pool_task: JoinHandle<Vec<QueuedKey>>,
     prepare: JoinHandle<()>,
@@ -1354,6 +1357,9 @@ impl Pipeline {
             core_rejudge: Default::default(),
             list_pending: Default::default(),
             hold_retry: Default::default(),
+            retained: None,
+            ingest_backoff: Default::default(),
+            stopping: false,
             sweep: Default::default(),
             verify: unverified::Verify {
                 on: config.verify_unverified,
@@ -1365,8 +1371,11 @@ impl Pipeline {
             marked: None,
             #[cfg(test)]
             crash_before_adult: false,
+            #[cfg(test)]
+            fail_writes: None,
         };
         drop(pool_tx);
+        let (stop_writer, writer_stop) = Shutdown::new();
         let writer = tokio::spawn(writer.run(writer::WriterIo {
             results: results_rx,
             touches: touch_rx,
@@ -1376,6 +1385,7 @@ impl Pipeline {
             swarm: swarm_rx,
             claims: claims_rx,
             cache: cache_rx,
+            stop: writer_stop,
         }));
 
         Ok(Pipeline {
@@ -1405,6 +1415,7 @@ impl Pipeline {
             stop_plugins,
             stop_intake,
             stop_pool,
+            stop_writer,
             intake,
             pool_task,
             prepare,
@@ -1508,6 +1519,10 @@ impl Pipeline {
     /// the repair (X-stop-clean-on-save-fail).
     pub async fn stop(mut self) -> Result<Stopped, Error> {
         let mut failed = Vec::new();
+        // The writer first: a batch it holds back while the store fails
+        // gets one last try, and it reads again, so nothing upstream stays
+        // blocked on a full channel (the scheduler's rounds included).
+        let _ = self.stop_writer.send(true);
         // The scheduler first: its last rounds reach the writer, which
         // commits them on its way out.
         if let Some((stop, task)) = self.health {
