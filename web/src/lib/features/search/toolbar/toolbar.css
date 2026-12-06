@@ -212,25 +212,14 @@
 	}
 	.tb {
 		display: grid;
-		grid-template-columns: auto auto;
-		grid-template-rows: var(--control-height) auto;
-		align-items: center;
+		grid-template: var(--target-min) auto / auto auto;
 		column-gap: calc(var(--spacing) * 2);
-	}
-	@media (pointer: coarse) {
-		.tb {
-			grid-template-rows: var(--target-min) auto;
-		}
 	}
 	.tb-controls {
 		display: contents;
 	}
-	.tb-lbl:nth-of-type(1) {
-		grid-area: 1 / 1;
+	.tb-lbl:first-of-type {
 		margin-inline-start: var(--tb-inset, 0);
-	}
-	.tb-lbl:nth-of-type(2) {
-		grid-area: 1 / 2;
 	}
 	/* The count and More share line 2: the count takes the whole width less More's, which sits at the end. */
 	.tb-count,
@@ -243,7 +232,7 @@
 	.tb-narrow {
 		justify-self: end;
 	}
-	.tb > :where(p.basis-full) {
+	.tb > .basis-full {
 		grid-column: 1 / -1;
 	}
 }

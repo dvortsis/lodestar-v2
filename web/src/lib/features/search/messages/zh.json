@@ -214,5 +214,5 @@
 	"search_rescue_chips_ready_one": "在你的词中找到 1 个过滤器。可以应用它或修改搜索。",
 	"search_rescue_chips_ready_other": "在你的词中找到 {count} 个过滤器。可以应用它们或修改搜索。",
 	"search_rescue_apply": "应用",
-	"search_state_growing_note": "这个数字是整个索引的总数，包括这次搜索不显示的种子：未验证的，以及隐藏状态下的成人内容。"
+	"search_state_growing_note": "包含搜索不会显示的种子：未验证的，以及隐藏状态下的成人内容。"
 }

@@ -779,14 +779,21 @@ for (const { lang, label, extra, text } of GROUPED) {
 				const before = await toolbar.boundingBox();
 				const first = (await row(page, 1).boundingBox())?.y;
 				const sort = await page.getByLabel(label).boundingBox();
-				// One row: as tall as a dense control. The widths say what didn't fit if it wraps.
+				// One row: as tall as a dense control, or as the Filters button and its gap below 64rem
+				// (`--tb-rail-h`, DR-a-02). The widths say what didn't fit if it wraps.
+				const rail = await page.evaluate(
+					() =>
+						parseFloat(
+							getComputedStyle(document.querySelector('#results')!).getPropertyValue('--tb-rail-h')
+						) || 0
+				);
 				const widths = await toolbar.evaluate((el) => {
 					const r = document.createRange();
 					r.selectNodeContents(el.querySelector('[data-testid="results-count"]')!);
 					const w = (e: Element) => Math.round(e.getBoundingClientRect().width * 10) / 10;
 					return `box ${w(el)}, count ${Math.round(r.getBoundingClientRect().width * 10) / 10}, controls ${w(el.querySelector('.tb-controls')!)}`;
 				});
-				expect(before?.height, widths).toBe(sort?.height);
+				expect(before?.height, widths).toBe(Math.max(sort?.height ?? 0, width < 1024 ? rail : 0));
 				release();
 				const show = page.getByTestId('results-hidden-show');
 				await expect(show).toHaveCount(1);

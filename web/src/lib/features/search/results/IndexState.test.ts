@@ -47,7 +47,7 @@ it('says in words that the "in all" count includes torrents a search leaves out'
 	});
 	const note = screen.getByTestId('results-growing-note');
 	expect(note.textContent).toBe(
-		"That count is the whole index. It includes torrents this search doesn't show: unverified ones, and Adult while it's hidden."
+		"Includes torrents a search leaves out: unverified ones, and Adult while it's hidden."
 	);
 	expect(note.className).toContain('sr-only');
 	unmount();

@@ -113,7 +113,7 @@ test('the growing banner says the count is the whole index, in words for a scree
 	await open(page, go, '/search?q=lantern');
 	await expect(page.getByTestId('results-cold-start')).toContainText('2,208 searchable in all');
 	await expect(page.getByTestId('results-growing-note')).toContainText(
-		"includes torrents this search doesn't show: unverified ones, and Adult while it's hidden"
+		"Includes torrents a search leaves out: unverified ones, and Adult while it's hidden"
 	);
 });
 
