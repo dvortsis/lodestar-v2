@@ -96,6 +96,18 @@ pub const ROLLBACK_UNAVAILABLE: &str = super::msi::NO_WAY_BACK;
 /// An automatic install's code when the service's stop came before the
 /// helper was started: not a failure, tried again at a later window.
 const STOPPING: &str = "stopping";
+/// Why nothing installs automatically while the helper has a request to
+/// act on ([`Notifier::helper_busy`]).
+const HELPER_BUSY: &str = "helper_busy";
+/// How long a request this process handed over blocks other installs
+/// while the helper doesn't answer it: the helper stops the service within
+/// minutes, so past this it isn't coming (its task didn't run, or it
+/// ended without an answer) and the guard lifts.
+const HANDED_FOR: i64 = 30 * 60;
+/// How long an unanswered request in `updates\` counts as one the helper
+/// will still act on (its boot run, say). An older one is stale (a helper
+/// that ended without answering) and no longer blocks automatic installs.
+const REQUEST_FRESH: Duration = Duration::from_secs(24 * 3600);
 /// Why Install and Roll back refuse until they're built on Windows (the
 /// one place to change).
 pub const NOT_BUILT_YET: Reason = Reason::NotBuiltYet;
@@ -263,10 +275,12 @@ fn keep_path(bin: &Bin) -> PathBuf {
 ///
 /// A guess, and safe either way. A wrong "kept" (staging was emptied,
 /// say by an uninstall and a reinstall of the same version) means the
-/// running MSI isn't downloaded: the helper finds none, installs anyway
-/// and says in the Event Log that there's no way back, as for any MSI it
-/// can't obtain. A wrong "not kept" costs one download: the helper sees
-/// its own copy and leaves the file unused.
+/// running MSI isn't downloaded: the helper finds none. For Install now
+/// it installs anyway and says in the Event Log that there's no way back,
+/// as for any MSI it can't obtain; an automatic install it refuses
+/// (`rollback_unavailable`), and the next one fetches the MSI
+/// ([`Notifier::kept`]). A wrong "not kept" costs one download: the
+/// helper sees its own copy and leaves the file unused.
 fn helper_keeps(history: &[HistoryEntry], running: &Version) -> bool {
     let is = |s: &str| crate::update::layout::parse_version(s).as_ref() == Some(running);
     history
@@ -536,19 +550,20 @@ struct Inner {
     /// The id of the request this process last handed to the helper and
     /// started it for, until `result.json` answers it: no other install
     /// (automatic or Install now) hands over meanwhile, so nothing cleans
-    /// `updates\` under a helper that's at work. A switch to Off or a
-    /// pause, which takes the request back, clears it.
-    handed: Mutex<Option<String>>,
+    /// `updates\` under a helper that's at work. With the clock's time it
+    /// was handed over: the guard lifts after [`HANDED_FOR`] unanswered.
+    handed: Mutex<Option<(String, i64)>>,
     /// A pause failed to save: automatic installs are held in this
     /// process until a pause or resume is saved (DUR-26, as on Unix).
     held: std::sync::atomic::AtomicBool,
     /// The service's stop, once `spawn` has it: an automatic install
     /// looks at it during its downloads and before the helper starts.
     stop: Mutex<Option<watch::Receiver<bool>>>,
-    /// Runs once a request is handed over, before the stop is looked at,
-    /// for the tests.
+    /// Runs just before an automatic install looks at the stop for the
+    /// last time (after the MSI's hand-over, or before the portable
+    /// build's install), for the tests.
     #[cfg(test)]
-    after_hand_over: Mutex<Option<Box<dyn Fn() + Send + Sync>>>,
+    before_start: Mutex<Option<Box<dyn Fn() + Send + Sync>>>,
 }
 
 impl Notifier {
@@ -627,7 +642,7 @@ impl Notifier {
                 held: std::sync::atomic::AtomicBool::new(false),
                 stop: Mutex::new(None),
                 #[cfg(test)]
-                after_hand_over: Mutex::new(None),
+                before_start: Mutex::new(None),
             }),
         };
         let _ = n.bin();
@@ -656,6 +671,12 @@ impl Notifier {
                 Err(e) => {
                     log_event!(UPDATE_STATE_UNREADABLE, error = lodestar_log::Error::io(&e));
                     state.unreadable = true;
+                    // A pause in it is unknown: automatic installs are held
+                    // until a pause or resume is saved over it (fails
+                    // closed, as on Unix; F-updater).
+                    self.inner
+                        .held
+                        .store(true, std::sync::atomic::Ordering::SeqCst);
                 }
             }
             *held = Some((bin, l));
@@ -776,6 +797,12 @@ impl Notifier {
                             _ = stop.changed() => return,
                             one = n.inner.checking.clone().lock_owned() => one,
                         };
+                        // Read before the last look at the plan: a switch to
+                        // Off or a pause from here on takes the request back.
+                        let epoch = n
+                            .inner
+                            .withdrawals
+                            .load(std::sync::atomic::Ordering::SeqCst);
                         // Still due once the lock is ours (an Install now or
                         // a check may have run meanwhile).
                         let next = {
@@ -783,7 +810,7 @@ impl Notifier {
                             blocking(move || n.due_install()).await
                         };
                         if let Some(v) = next {
-                            n.run_auto(one, v).await;
+                            n.run_auto(one, v, epoch).await;
                         }
                     }
                 }
@@ -830,15 +857,10 @@ impl Notifier {
         (at <= (self.inner.clock)()).then_some(v)
     }
 
-    /// The policy's next automatic install and when: never while the
-    /// helper has a request to act on (one this process handed over and
-    /// it hasn't answered, or one it will retry, as after error 1920),
-    /// and never a version that failed or was handed over since the last
-    /// check.
+    /// The policy's next automatic install and when (never while the
+    /// helper has a request to act on: [`Self::helper_busy`]), and never a
+    /// version that failed or was handed over since the last check.
     fn install_at(&self) -> Option<(Version, i64)> {
-        if self.handed_unanswered() || self.request_waiting() {
-            return None;
-        }
         let settings = self.inner.settings.borrow().clone();
         let now = (self.inner.clock)();
         let bin = self.bin();
@@ -848,13 +870,18 @@ impl Notifier {
 
     /// Whether a request this process handed to the helper (and started
     /// it for) is still unanswered; the guard lifts once `result.json`
-    /// answers its id.
+    /// answers its id, or after [`HANDED_FOR`] without an answer (logged).
     fn handed_unanswered(&self) -> bool {
         let mut handed = lock(&self.inner.handed);
-        let Some(id) = handed.as_ref() else {
+        let Some((id, at)) = handed.as_ref() else {
             return false;
         };
         if super::msi::answer(&self.inner.ctx.data_dir).is_some_and(|a| a.id == *id) {
+            *handed = None;
+            return false;
+        }
+        if (self.inner.clock)().saturating_sub(*at) > HANDED_FOR {
+            log_event!(UPDATE_INSTALL_FAILED, error = "helper_unanswered");
             *handed = None;
             return false;
         }
@@ -863,13 +890,33 @@ impl Notifier {
 
     /// Whether `updates\` holds a request the helper will still act on:
     /// none answers it yet, or its answer is a blocked install it retries
-    /// at its next run. An automatic install never replaces it.
+    /// at its next run. An automatic install never replaces it. An
+    /// unanswered one older than [`REQUEST_FRESH`] (by the file's own time,
+    /// the system's clock) is stale and doesn't count.
     fn request_waiting(&self) -> bool {
         let data = &self.inner.ctx.data_dir;
         let Some(id) = pending_request(data) else {
             return false;
         };
-        super::msi::answer(data).is_none_or(|a| a.id != id || a.outcome == INSTALL_BLOCKED)
+        match super::msi::answer(data) {
+            Some(a) if a.id == id => a.outcome == INSTALL_BLOCKED,
+            _ => {
+                let path = data.join(super::msi::UPDATES).join(super::msi::REQUEST);
+                std::fs::symlink_metadata(path)
+                    .and_then(|m| m.modified())
+                    .ok()
+                    .and_then(|t| t.elapsed().ok())
+                    .is_none_or(|age| age < REQUEST_FRESH)
+            }
+        }
+    }
+
+    /// Why nothing installs automatically now because of the helper: a
+    /// request it will still act on ([`Self::handed_unanswered`],
+    /// [`Self::request_waiting`]), shown as `helper_busy`.
+    fn helper_busy(&self) -> Option<Reason> {
+        (self.handed_unanswered() || self.request_waiting())
+            .then_some(Reason::Platform(HELPER_BUSY))
     }
 
     /// After a settings change: a switch to Off (not Off staying Off, nor
@@ -894,7 +941,6 @@ impl Notifier {
         use std::sync::atomic::Ordering::SeqCst;
         self.inner.withdrawals.fetch_add(1, SeqCst);
         self.remove_request();
-        *lock(&self.inner.handed) = None;
     }
 
     fn remove_request(&self) {
@@ -1299,7 +1345,9 @@ impl Notifier {
         let paused_until = self.updater().paused_until;
         let history = Self::history(bin);
         let skipped = Notifier::skipped(bin);
-        let incapable_now = self.incapable(skipped.is_some());
+        let incapable_now = self
+            .incapable(skipped.is_some())
+            .or_else(|| self.helper_busy());
         let found = lock(&self.inner.found);
         let Some(c) = found.checked.as_ref() else {
             return policy::Plan::default();
@@ -1452,7 +1500,7 @@ impl Notifier {
                 window_zone: self.inner.zone.1.clone(),
                 next_window_at,
                 paused_until: updater.paused_until.filter(|&p| p > now),
-                held_in_process: false,
+                held_in_process: self.held(),
                 allow_reindex: settings.allow_reindex,
             },
             releases,
@@ -1672,11 +1720,9 @@ impl Notifier {
     /// [`Self::run_install`] as unattended. Whatever happens, `v` isn't
     /// tried again before the next check, unless the service's stop cut
     /// it short.
-    async fn run_auto(&self, one: tokio::sync::OwnedMutexGuard<()>, v: Version) {
-        let epoch = self
-            .inner
-            .withdrawals
-            .load(std::sync::atomic::Ordering::SeqCst);
+    /// `epoch` is the withdrawals read before the plan last said `v` is
+    /// due: a switch to Off or a pause since takes its request back.
+    async fn run_auto(&self, one: tokio::sync::OwnedMutexGuard<()>, v: Version, epoch: u64) {
         *lock(&self.inner.installing) = Some((v.clone(), InstallWhen::Window));
         let (n, w) = (self.clone(), v.clone());
         match blocking(move || n.may_install(&w, false)).await {
@@ -1840,6 +1886,10 @@ impl Notifier {
             e.code()
         })?;
         if let (InstallKind::Portable, Some(sys)) = (self.inner.ctx.kind, &self.inner.portable) {
+            #[cfg(test)]
+            if let Some(f) = lock(&self.inner.before_start).as_ref() {
+                f();
+            }
             if unattended && self.stopping() {
                 return Err(STOPPING);
             }
@@ -1891,7 +1941,7 @@ impl Notifier {
             return Err("withdrawn");
         }
         #[cfg(test)]
-        if let Some(f) = lock(&self.inner.after_hand_over).as_ref() {
+        if let Some(f) = lock(&self.inner.before_start).as_ref() {
             f();
         }
         // The service is stopping: an automatic install's request is taken
@@ -1902,8 +1952,17 @@ impl Notifier {
             blocking(move || n.remove_request()).await;
             return Err(STOPPING);
         }
-        (installer.start)().map_err(|_| "helper_unavailable")?;
-        *lock(&self.inner.handed) = Some(id);
+        if (installer.start)().is_err() {
+            // An automatic install's request isn't left for the helper's
+            // boot run, which could act on it outside the window; it's made
+            // again after the next check. (Install now's stays, as before.)
+            if unattended {
+                let n = self.clone();
+                blocking(move || n.remove_request()).await;
+            }
+            return Err("helper_unavailable");
+        }
+        *lock(&self.inner.handed) = Some((id, (self.inner.clock)()));
         Ok(())
     }
 
@@ -2407,6 +2466,8 @@ mod tests {
         now: Arc<std::sync::atomic::AtomicI64>,
         /// When set, every download waits for a permit once it's opened.
         gate: Option<Arc<tokio::sync::Semaphore>>,
+        /// The helper's task doesn't start.
+        start_fails: Arc<std::sync::atomic::AtomicBool>,
     }
 
     /// A download source that waits for a permit once it has opened (see
@@ -2469,6 +2530,7 @@ mod tests {
                 mid_download: None,
                 now: Arc::new(NOW.into()),
                 gate: None,
+                start_fails: Arc::default(),
                 built: 0,
                 build_channel: "dev",
                 n: None,
@@ -2525,6 +2587,7 @@ mod tests {
                     }),
                     installer: self.installer.then(|| {
                         let started = self.started.clone();
+                        let fails = self.start_fails.clone();
                         let source: Arc<dyn crate::update::download::Source> =
                             match (&self.mid_download, &self.gate) {
                                 (Some(n), _) => Arc::new(Hooked {
@@ -2540,6 +2603,9 @@ mod tests {
                         super::super::msi::Installer {
                             source,
                             start: Box::new(move || {
+                                if fails.load(std::sync::atomic::Ordering::SeqCst) {
+                                    return Err(std::io::Error::other("schtasks failed"));
+                                }
                                 started.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                                 Ok(())
                             }),
@@ -4126,7 +4192,15 @@ mod tests {
     /// An automatic install of `version`, as the schedule makes it.
     async fn auto_install(e: &Env, version: &str) {
         let one = e.n().inner.checking.clone().lock_owned().await;
-        e.n().run_auto(one, v(version)).await;
+        let epoch = epoch(e);
+        e.n().run_auto(one, v(version), epoch).await;
+    }
+
+    fn epoch(e: &Env) -> u64 {
+        e.n()
+            .inner
+            .withdrawals
+            .load(std::sync::atomic::Ordering::SeqCst)
     }
 
     fn started(e: &Env) -> usize {
@@ -4382,7 +4456,7 @@ mod tests {
         let one = n.inner.checking.clone().lock_owned().await;
         let task = tokio::spawn({
             let n = n.clone();
-            async move { n.run_auto(one, v("0.5.4")).await }
+            async move { n.run_auto(one, v("0.5.4"), 0).await }
         });
         until("the download", || !asked(&e).is_empty()).await;
         assert_eq!(e.status()["installing"]["when"], "window");
@@ -4398,6 +4472,11 @@ mod tests {
         // As a new check would allow it again.
         *lock(&n.inner.failed) = None;
         assert_eq!(n.due_install(), None, "handed over, unanswered");
+        assert!(
+            blocks(&e.status()["releases"][0]).contains(&"capability:helper_busy".into()),
+            "{}",
+            e.status()
+        );
         assert_eq!(
             n.install_request("0.5.4".into(), InstallWhen::Now, false)
                 .await
@@ -4405,6 +4484,18 @@ mod tests {
             UpdatesError::InstallUnavailable("busy")
         );
         let id = request_of(&e).unwrap().id;
+        // The guard holds by itself, with the request gone (taken back).
+        n.remove_request();
+        assert_eq!(n.due_install(), None, "handed over, unanswered");
+        // Until the helper answers, or for HANDED_FOR without an answer.
+        e.now
+            .store(WINDOW + HANDED_FOR, std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(n.due_install(), None);
+        e.now
+            .store(WINDOW + HANDED_FOR + 1, std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(n.due_install(), Some(v("0.5.4")), "the helper isn't coming");
+        e.now.store(WINDOW, std::sync::atomic::Ordering::SeqCst);
+        *lock(&n.inner.handed) = Some((id.clone(), WINDOW));
         answered_to(&e, &id, "install_failed", "0.5.4", NOW);
         assert_eq!(n.due_install(), Some(v("0.5.4")));
         n.install_request("0.5.4".into(), InstallWhen::Now, false)
@@ -4442,9 +4533,23 @@ mod tests {
         e.check().await;
         e.now.store(WINDOW, std::sync::atomic::Ordering::SeqCst);
         assert_eq!(e.n().due_install(), None);
+        assert!(blocks(&e.status()["releases"][0]).contains(&"capability:helper_busy".into()));
         answered_to(&e, &id, INSTALL_BLOCKED, "0.5.4", NOW);
         assert_eq!(e.n().due_install(), None, "the helper retries it");
         answered_to(&e, &id, "install_failed", "0.5.4", NOW);
+        assert_eq!(e.n().due_install(), Some(v("0.5.4")));
+        // Unanswered but a day old: stale (a helper that ended without an
+        // answer), so it no longer blocks.
+        std::fs::remove_file(updates.join(super::super::msi::RESULT)).unwrap();
+        assert_eq!(e.n().due_install(), None);
+        let request = std::fs::File::options()
+            .write(true)
+            .open(updates.join(super::super::msi::REQUEST))
+            .unwrap();
+        request
+            .set_modified(std::time::SystemTime::now() - REQUEST_FRESH - Duration::from_secs(60))
+            .unwrap();
+        drop(request);
         assert_eq!(e.n().due_install(), Some(v("0.5.4")));
     }
 
@@ -4466,7 +4571,7 @@ mod tests {
         let one = n.inner.checking.clone().lock_owned().await;
         let task = tokio::spawn({
             let n = n.clone();
-            async move { n.run_auto(one, v("0.5.4")).await }
+            async move { n.run_auto(one, v("0.5.4"), 0).await }
         });
         until("the download", || !asked(&e).is_empty()).await;
         stop.send(true).unwrap();
@@ -4500,7 +4605,7 @@ mod tests {
         let (stop, stopped) = watch::channel(false);
         *lock(&e.n().inner.stop) = Some(stopped);
         let handed = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        *lock(&e.n().inner.after_hand_over) = Some(Box::new({
+        *lock(&e.n().inner.before_start) = Some(Box::new({
             let handed = handed.clone();
             move || {
                 handed.store(true, std::sync::atomic::Ordering::SeqCst);
@@ -4650,9 +4755,80 @@ mod tests {
         assert!(matches!(e.n().pause(3), Err(UpdatesError::NotSaved)));
         assert_eq!(e.n().due_install(), None);
         assert!(blocks(&e.status()["releases"][0]).contains(&"held".into()));
+        assert_eq!(e.status()["policy"]["held_in_process"], true);
         *lock(&e.fail) = None;
         e.n().pause(0).unwrap();
         assert_eq!(e.n().due_install(), Some(v("0.5.4")));
+        assert_eq!(e.status()["policy"]["held_in_process"], false);
+    }
+
+    /// An `updater.json` that can't be read may hold a pause: automatic
+    /// installs are held (fails closed, as on Unix) until a pause or
+    /// resume is saved over it.
+    #[tokio::test]
+    async fn an_unreadable_updater_json_holds_automatic_installs() {
+        let mut e = offered_a_fix().await;
+        e.n = None;
+        std::fs::write(e.bin_file(UPDATER_FILE), b"{not json").unwrap();
+        e.n = Some(e.open(InstallKind::Msi));
+        e.check().await;
+        e.now.store(WINDOW, std::sync::atomic::Ordering::SeqCst);
+        let status = e.status();
+        assert!(Env::notices(&status).contains(&"updater_unreadable"));
+        assert_eq!(status["policy"]["held_in_process"], true);
+        assert!(blocks(&status["releases"][0]).contains(&"held".into()));
+        assert_eq!(e.n().due_install(), None);
+        e.n().pause(0).unwrap();
+        assert_eq!(e.n().due_install(), Some(v("0.5.4")));
+    }
+
+    /// A switch to Off or a pause after the plan said the install is due
+    /// takes its request back (`withdrawn`), never leaving it for the
+    /// helper.
+    #[tokio::test]
+    async fn a_pause_during_an_automatic_install_takes_its_request_back() {
+        let e = offered_a_fix().await;
+        e.now.store(WINDOW, std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(e.n().due_install(), Some(v("0.5.4")));
+        let before = epoch(&e);
+        e.n().pause(3).unwrap();
+        let one = e.n().inner.checking.clone().lock_owned().await;
+        e.n().run_auto(one, v("0.5.4"), before).await;
+        assert!(failed_with(&e, "0.5.4", "withdrawn"), "{:?}", e.states());
+        assert_eq!(request_of(&e), None);
+        assert_eq!(started(&e), 0);
+    }
+
+    /// The helper's task won't start: an automatic install's request is
+    /// taken back (the helper's boot run would act on it outside the
+    /// window); Install now's stays for that run, as before.
+    #[tokio::test]
+    async fn a_helper_that_wont_start_leaves_no_automatic_request() {
+        let e = offered_a_fix().await;
+        e.start_fails
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        e.now.store(WINDOW, std::sync::atomic::Ordering::SeqCst);
+        auto_install(&e, "0.5.4").await;
+        assert!(
+            failed_with(&e, "0.5.4", "helper_unavailable"),
+            "{:?}",
+            e.states()
+        );
+        assert_eq!(request_of(&e), None);
+        assert!(!e.n().handed_unanswered());
+        e.n()
+            .install_request("0.5.4".into(), InstallWhen::Now, false)
+            .await
+            .unwrap();
+        until("Install now's failure", || {
+            lock(&e.events)
+                .iter()
+                .filter(|ev| ev.error.as_deref() == Some("helper_unavailable"))
+                .count()
+                == 2
+        })
+        .await;
+        assert!(request_of(&e).is_some());
     }
 
     /// The portable build installs automatically through its own steps
@@ -4690,5 +4866,30 @@ mod tests {
         assert_eq!(std::fs::read(app.join("lodestar.exe")).unwrap(), b"old");
         assert_eq!(sys.restarts.load(std::sync::atomic::Ordering::SeqCst), 0);
         assert_eq!(e.n().due_install(), None, "not before the next check");
+        // The stop after the download: the program isn't touched, nothing
+        // fails, and it's tried again later.
+        let one = e.n().inner.checking.clone().lock_owned().await;
+        e.n().run_check(one).await;
+        let (stop, stopped) = watch::channel(false);
+        *lock(&e.n().inner.stop) = Some(stopped);
+        *lock(&e.n().inner.before_start) = Some(Box::new(move || {
+            let _ = stop.send(true);
+        }));
+        let failures = lock(&e.events)
+            .iter()
+            .filter(|ev| ev.state == UpdatesState::Failed)
+            .count();
+        auto_install(&e, "0.5.5").await;
+        assert_eq!(
+            lock(&e.events)
+                .iter()
+                .filter(|ev| ev.state == UpdatesState::Failed)
+                .count(),
+            failures,
+            "{:?}",
+            e.states()
+        );
+        assert_eq!(std::fs::read(app.join("lodestar.exe")).unwrap(), b"old");
+        assert_eq!(e.n().due_install(), Some(v("0.5.5")), "not held back");
     }
 }
