@@ -248,9 +248,11 @@ def read_kept_cn(path, apikey, ip):
     except Fail as e:
         msg = str(e)
         return None, "mode" if "0600" in msg else "size" if "too large" in msg else "file"
+    except OSError:  # a read error (EIO): looked up again, never a crash
+        return None, "file"
     data = loads(text)
-    if not (isinstance(data, dict) and set(data) == {"v", "cn", "tie"} and data["v"] == 1
-            and not isinstance(data["v"], bool) and valid_cn(data["cn"]) and isinstance(data["tie"], str)
+    if not (isinstance(data, dict) and set(data) == {"v", "cn", "tie"} and type(data["v"]) is int
+            and data["v"] == 1 and valid_cn(data["cn"]) and isinstance(data["tie"], str)
             and re.fullmatch(r"[0-9a-f]{64}", data["tie"])):
         return None, "form"
     if not hmac.compare_digest(data["tie"], cn_tie(apikey, ip, data["cn"])):
@@ -698,7 +700,8 @@ class Watcher:
         kept, ignored = read_kept_cn(self.kept_path, apikey, ip)
         if kept is not None:
             self.cn_source = "kept"
-            self.cn_info = {"cn_source": "kept", "cn_fetches": 0, "cn_lookup_s": 0.0, "cn_kept_ignored": None}
+            if self.cn_info.get("cn_source") != "list":  # a lookup earlier in this start stays recorded
+                self.cn_info = {"cn_source": "kept", "cn_fetches": 0, "cn_lookup_s": 0.0, "cn_kept_ignored": None}
             return kept
         cn, fetches, took = self.lookup_cn(ip)
         if cn is None:
@@ -732,9 +735,10 @@ class Watcher:
         return None, n, h.mono() - start
 
     def drop_kept_cn(self):
-        """A kept name that failed addKey's certificate check: removed, so the next start
-        looks the name up again. This run keeps failing closed on it."""
-        if self.cn_source != "kept":
+        """A name (kept or just listed and kept) that failed addKey's certificate check: the
+        file is removed, so the next start looks the name up again. This run keeps failing
+        closed on it."""
+        if self.cn_source == "dropped":
             return
         self.cn_source = "dropped"
         try:

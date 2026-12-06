@@ -22,7 +22,6 @@ PIA can stop accepting a WireGuard key at any time. gluetun reads `wg0.conf` onl
   - It swaps the new peer into gluetun through gluetun's control server, over the arm namespace's loopback. Only gluetun's VPN loop restarts.
   - It rewrites `wg0.conf` to match.
 - **The record:** each event and an hourly summary go to the arm's `tunnel-events-<arm>.jsonl` in the day folder. They carry times, outcomes and gaps, never an address, key, token or PIA reply.
-
 - **The server's name:** every start needs the certificate name of the arm's PIA server, which it pins in each re-registration.
   - **Retries:** PIA's server list shows only some of its servers on each fetch, so a start fetches it up to 12 times, 10 s apart, and starts no fetch after 2 min. A start can therefore take about 2 min. If no fetch lists the server, the start fails as before (exit 3).
   - **`watch` retries:** a `watch` start that fails this way tries again after 10 s, then 20 s, doubling up to 5 min, with a whole lookup each time.
@@ -35,7 +34,7 @@ Decisions: `docs/decisions/2026-12-04-X-cr-round1-tunnel.md`, `docs/decisions/20
 | Command | What it does |
 |---|---|
 | `auth-file --stack DIR` | Writes `DIR/secrets/gluetun-auth.toml` (root 0600): gluetun's control-server role, which may only change the VPN settings. Bring the stack up with `LODESTAR_GLUETUN_AUTH` set to that file's full path |
-| `check --arm A --stack DIR --login F` | Checks everything the watcher needs and changes nothing |
+| `check --arm A --stack DIR --login F` | Checks everything the watcher needs. It changes nothing but the kept server name (below) |
 | `drill ... --events F` | Registers a fresh key and swaps it in now: a deliberate restore, at day start before the leak tests |
 | `watch ... --events F` | Runs until the arm's gluetun stops |
 

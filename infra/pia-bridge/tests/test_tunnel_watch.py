@@ -965,6 +965,28 @@ class KeptNameTest(RestoresSignals):
         self.assertEqual((start["cn_source"], start["cn_fetches"], start["cn_lookup_s"]), ("list", 3, 20.0))
         self.events_text(s)
 
+    def test_a_watch_start_retried_after_its_lookup_keeps_the_lookups_record(self):
+        s = Sim(self)
+        real, n = s.pia.server_name, []
+        s.pia.server_name = lambda ip: (n.append(1), None)[1] if len(n) < 2 else real(ip)
+        s.pia.token_calls, s.pia.token_values = 0, [None, TOKEN]  # the first start fails at the token
+        s.host.pending = [(s.clock.t + 200, lambda: setattr(s.g, "running", False))]
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(tw.cmd_watch(s.args, s.host, s.pia, io.StringIO()), 0)
+        self.assertEqual(err.getvalue().count("trying again"), 1)
+        start, = s.records("start")  # the second start used the kept name; the lookup stays recorded
+        self.assertEqual((start["cn_source"], start["cn_fetches"], start["cn_lookup_s"]), ("list", 3, 20.0))
+
+    def test_a_just_listed_name_that_fails_the_certificate_check_is_dropped(self):
+        s = Sim(self)
+        s.pia.server_name = lambda ip: "catest999"  # the list's name, not the certificate's
+        s.w.preflight()
+        self.assertEqual(s.w.cn_source, "list")
+        self.assertTrue(self.kept(s).exists())
+        r = s.w.register(s.w.live, PRIV, pub_of(PRIV))
+        self.assertEqual(r.code, "certificate_name")
+        self.assertFalse(self.kept(s).exists())  # the next start doesn't reuse it
+
     def test_a_new_wg0_conf_ignores_the_kept_name(self):
         s = Sim(self, keep_cn=True)
         other = "192.0.2.11"
@@ -995,6 +1017,7 @@ class KeptNameTest(RestoresSignals):
             ("not JSON", "{", 0o600, "form"),
             ("an extra key", json.dumps({**good, "ip": "x"}), 0o600, "form"),
             ("v true", text(v=True), 0o600, "form"),
+            ("v a float", text(v=1.0), 0o600, "form"),
             ("another version", text(v=2), 0o600, "form"),
             ("not a hostname", text(cn="Bad_Name!"), 0o600, "form"),
             ("a list", "[]", 0o600, "form"),
@@ -1060,6 +1083,38 @@ class ParserPropertyTest(unittest.TestCase):
                     "servers", "wg", "ip", "cn", "id"]
             return {rng.choice(keys): ParserPropertyTest.garbage(rng, depth + 1) for _ in range(rng.randrange(6))}
         return [ParserPropertyTest.garbage(rng, depth + 1) for _ in range(rng.randrange(4))]
+
+    def test_the_kept_name_reader_never_raises_and_accepts_only_its_own_form(self):
+        """The kept server-name file is untrusted input too (X-tunnel-watch-cn): random bytes,
+        random JSON and near-misses of its form never raise, and only a file tied to this
+        endpoint with the stack's key gives a name."""
+        import random
+        rng = random.Random(20261206)
+        d = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, d, True)
+        path, key = d / tw.CN_FILE, "k" * 43
+        good = {"v": 1, "cn": CN, "tie": tw.cn_tie(key, ENDPOINT, CN)}
+        for i in range(1500):
+            pick = i % 4
+            if pick == 0:
+                body = bytes(rng.randrange(256) for _ in range(rng.randrange(80)))
+            elif pick == 1:
+                body = json.dumps(self.garbage(rng)).encode()
+            elif pick == 2:  # a near-miss: one field replaced with garbage, or one more key
+                doc = dict(good)
+                doc[rng.choice(["v", "cn", "tie", "extra"])] = self.garbage(rng)
+                body = json.dumps(doc).encode()
+            else:
+                body = json.dumps(good).encode()
+            path.write_bytes(body)
+            os.chmod(path, 0o600)
+            cn, reason = tw.read_kept_cn(path, key, ENDPOINT)
+            self.assertTrue((cn is None) != (reason is None), body)
+            if cn is not None:
+                self.assertEqual(json.loads(body), good)
+                self.assertEqual(cn, CN)
+            self.assertEqual(tw.read_kept_cn(path, "j" * 43, ENDPOINT)[0], None)  # another stack's key
+            self.assertEqual(tw.read_kept_cn(path, key, "192.0.2.99")[0], None)  # another server
 
     def test_addkey_and_server_list_never_raise(self):
         import random

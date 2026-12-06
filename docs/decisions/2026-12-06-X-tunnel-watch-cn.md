@@ -15,9 +15,10 @@ Round 1 (queue item 63) held at the day's step 12 on 2026-12-06Z. `tunnel-watch.
   - No address is written in clear. Without the key, the file can't be matched against PIA's public list of addresses. A plain or salted hash of an IPv4 address could be (2³² candidates).
   - The tie covers the endpoint only, not the whole `wg0.conf`. The watcher rewrites `wg0.conf` after each restore that changes the key, address or port on the same server, and that must keep the name. A `wg0.conf` for another server (a new endpoint) doesn't match, so its name is looked up again.
   - Including the name in the tie means an edited name doesn't match either.
+- **`check` now writes the kept file too.** It's the only change `check` makes, and it's the point: the `drill` that follows uses the name `check` found. Its output line still says "server listed" (the brief keeps `check`'s output as it was), though the name may now come from the kept file, which a list lookup filled.
 - **Reading it is strict, and anything off means a fresh lookup, never a crash.** The file must pass `read_private` (a regular file, not a link, root-owned when run as root, no group or other access), be at most 1 KiB, be UTF-8 JSON with exactly `v` = 1, a valid hostname `cn` and a 64-hex `tie`, and match the tie (a constant-time compare). A link is replaced, never followed.
 - **A kept name gets no more trust than a listed one.** addKey still pins PIA's CA and the name (`pinned_context`, `cert_names_match`), so a wrong or stale name can only make a registration fail, never succeed against another server. The token goes out only after the certificate check passes.
-  - An attempt that fails the name check with a kept name deletes the file, so the next `check`, `drill` or `watch` start looks the name up again.
+  - An attempt that fails the name check deletes the file, whether the name was kept or just listed, so the next `check`, `drill` or `watch` start looks the name up again.
   - A running `watch` doesn't look the name up in the middle of a restore (runner, step 0). It keeps failing closed until it starts again.
   - Tests: `KeptNameTest.test_a_kept_name_that_fails_the_certificate_check_fails_closed` (simulated), and `LiveTest.test_a_kept_name_failing_pias_certificate_fails_closed_over_tls`. The second runs against the local TLS server signed by the test CA: no `/addKey` request reaches it.
 
@@ -28,7 +29,7 @@ Round 1 (queue item 63) held at the day's step 12 on 2026-12-06Z. `tunnel-watch.
   - `cn_lookup_s`;
   - `cn_kept_ignored`: why a kept file wasn't used (`tie`, `form`, `mode`, `size` or `file`), or null.
 
-  These are counts and words only, never an address or a name. No kind or field is removed, and the exit codes, command lines and `check`'s output are unchanged.
+  These are counts and words only, never an address or a name. When a `watch` start looks the name up but then fails a later step (the token or gluetun's control server) and tries again, the record keeps that lookup's fields rather than "kept, 0 fetches". No kind or field is removed, and the exit codes, command lines and `check`'s output are unchanged.
 - **Every reader was checked first.** Nothing parses `tunnel-events-<arm>.jsonl` field by field:
   - `infra/fleet/steps/vm/round1-coordinator.py` only hashes it into the archive (`tunnel_events_sha256`) and references it in the manifest;
   - the collector, `analyze_cr.py` and `docs/soak/tools/linux/*` don't read it;
