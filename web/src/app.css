@@ -42,3 +42,11 @@
 [data-illustrations='false'] picture[data-scene] {
 	visibility: hidden;
 }
+
+/* The status pill keeps its usual width from `large` up, so the live pill replacing the stand-in
+   doesn't move the top bar's right group (design-tokens.md §7, `--pill-w`). */
+@media (min-width: 640px) {
+	.pill-w {
+		min-width: 200px;
+	}
+}

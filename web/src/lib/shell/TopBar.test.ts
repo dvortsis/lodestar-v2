@@ -58,10 +58,15 @@ describe('TopBar status pill before the status module loads', () => {
 		await open(false, false);
 		const pill = screen.getByTestId('status-pill');
 		const word = screen.getByTestId('status-pill-text');
-		expect(pill.getAttribute('data-state')).toBe('pending');
+		expect(pill.hasAttribute('data-state')).toBe(false);
 		expect(word.textContent).toBe('Crawler status');
 		expect(word.getAttribute('aria-hidden')).toBe('true');
 		expect(pill.textContent).not.toContain('Connecting');
 		expect(pill.textContent).toContain('Crawler status. Open Insights.');
+	});
+
+	it("reserves the live pill's width, so the swap does not move the bar (X-shell-pill-width)", async () => {
+		await open(false, false);
+		expect(screen.getByTestId('status-pill').classList.contains('pill-w')).toBe(true);
 	});
 });

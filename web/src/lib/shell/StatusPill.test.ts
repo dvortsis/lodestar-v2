@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { render, screen } from '@testing-library/svelte';
 import StatusPill from './StatusPill.svelte';
@@ -78,5 +80,13 @@ describe('StatusPill', () => {
 		expect(screen.getByTestId('status-pill-count').textContent).toBe(
 			'· since start: 0 harvested · 0 stored'
 		);
+	});
+
+	it('keeps the same reserved width as the stand-in (X-shell-pill-width)', () => {
+		pill({ kind: 'paused', ...none, searchable: 2500 });
+		expect(screen.getByTestId('status-pill').classList.contains('pill-w')).toBe(true);
+		// The class is what holds the width: 200 px from `large` (640 px) up.
+		const css = readFileSync(resolve(process.cwd(), 'src/app.css'), 'utf8');
+		expect(css).toMatch(/@media \(min-width: 640px\)\s*\{\s*\.pill-w\s*\{\s*min-width: 200px;/);
 	});
 });
