@@ -51,6 +51,9 @@ pub const ENVELOPE: &str = "manifest.json";
 pub const MAX_REQUEST: u64 = 4 * 1024;
 /// The request's format.
 pub const REQUEST_FORMAT: u32 = 1;
+/// The helper's refusal of an automatic install it couldn't roll back,
+/// and the notice's and capability's code for the same (one spelling).
+pub const NO_WAY_BACK: &str = "rollback_unavailable";
 
 /// `<data>\updates\request.json`: the version the service asks for.
 /// Every field is checked again against the signed manifest; the channel
@@ -64,6 +67,12 @@ pub struct Request {
     pub id: String,
     pub version: String,
     pub channel: Channel,
+    /// An automatic install (X-win-auto-install): the helper refuses it
+    /// when it can't keep the running version's MSI, so an unattended
+    /// install always has a way back. Absent (a request from Install now,
+    /// or from before this field) means it isn't one.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unattended: bool,
 }
 
 /// `<data>\updates\result.json`: what became of request `id`.
@@ -120,6 +129,9 @@ pub enum Refusal {
     Busy(&'static str),
     /// A file couldn't be read or written.
     Io(String),
+    /// An automatic install, and no MSI of the running version could be
+    /// kept for a rollback ([`Request::unattended`]).
+    NoWayBack,
 }
 
 impl Refusal {
@@ -135,6 +147,7 @@ impl Refusal {
             Refusal::Mismatch => "artifact_mismatch",
             Refusal::Authenticode(_) => "authenticode",
             Refusal::Io(_) => "io",
+            Refusal::NoWayBack => NO_WAY_BACK,
         }
     }
 }
@@ -455,6 +468,7 @@ pub fn hand_over(
     envelope: &[u8],
     version: &Version,
     channel: Channel,
+    unattended: bool,
 ) -> io::Result<String> {
     use crate::update::layout;
     let updates = data_dir.join(UPDATES);
@@ -482,6 +496,7 @@ pub fn hand_over(
         id: id.clone(),
         version: version.to_string(),
         channel,
+        unattended,
     };
     let bytes = serde_json::to_vec(&request).map_err(io::Error::other)?;
     layout::write_atomic(&updates, REQUEST, &bytes)?;
@@ -930,7 +945,16 @@ $t.SecurityDescriptor",
         let part = data.path().join("0.7.0.part");
         std::fs::write(&part, b"msi").unwrap();
         let v = Version::new(0, 7, 0);
-        let id = hand_over(data.path(), &part, None, b"{envelope}", &v, Channel::Stable).unwrap();
+        let id = hand_over(
+            data.path(),
+            &part,
+            None,
+            b"{envelope}",
+            &v,
+            Channel::Stable,
+            false,
+        )
+        .unwrap();
         assert!(valid_id(&id), "{id}");
         assert!(!part.exists());
         let mut names: Vec<String> = std::fs::read_dir(&updates)
@@ -946,10 +970,56 @@ $t.SecurityDescriptor",
         );
         // Each hand-over is a new request.
         std::fs::write(&part, b"msi").unwrap();
-        let again =
-            hand_over(data.path(), &part, None, b"{envelope}", &v, Channel::Stable).unwrap();
+        let again = hand_over(
+            data.path(),
+            &part,
+            None,
+            b"{envelope}",
+            &v,
+            Channel::Stable,
+            false,
+        )
+        .unwrap();
         assert_ne!(again, id);
         assert_eq!(answer(data.path()), None);
+    }
+
+    /// Install now's request is the same bytes as before the `unattended`
+    /// field (none written); an automatic install's says so; a request
+    /// without the field (Install now's, or one from an earlier build)
+    /// isn't unattended.
+    #[test]
+    fn only_an_automatic_install_marks_its_request_unattended() {
+        let data = tempfile::tempdir().unwrap();
+        let part = data.path().join("0.7.0.part");
+        let v = Version::new(0, 7, 0);
+        let request = || std::fs::read(data.path().join(UPDATES).join(REQUEST)).unwrap();
+        std::fs::write(&part, b"msi").unwrap();
+        let id = hand_over(data.path(), &part, None, b"{e}", &v, Channel::Stable, false).unwrap();
+        let now = request();
+        assert_eq!(
+            String::from_utf8(now.clone()).unwrap(),
+            format!(r#"{{"format":1,"id":"{id}","version":"0.7.0","channel":"stable"}}"#)
+        );
+        assert!(!parse_request(&now).unwrap().0.unattended);
+        std::fs::write(&part, b"msi").unwrap();
+        hand_over(data.path(), &part, None, b"{e}", &v, Channel::Stable, true).unwrap();
+        let auto = request();
+        assert!(
+            String::from_utf8(auto.clone())
+                .unwrap()
+                .contains(r#""unattended":true"#)
+        );
+        assert!(parse_request(&auto).unwrap().0.unattended);
+        let old = format!(r#"{{"format":1,"id":"{id}","version":"0.7.0","channel":"stable"}}"#);
+        assert!(!parse_request(old.as_bytes()).unwrap().0.unattended);
+        // Still strict about anything else.
+        let odd =
+            format!(r#"{{"format":1,"id":"{id}","version":"0.7.0","channel":"stable","x":1}}"#);
+        assert_eq!(
+            parse_request(odd.as_bytes()).unwrap_err(),
+            Refusal::Request("request_unreadable")
+        );
     }
 
     /// The running version's MSI goes in beside the update's, named from
@@ -969,6 +1039,7 @@ $t.SecurityDescriptor",
             b"{envelope}",
             &v,
             Channel::Stable,
+            false,
         )
         .unwrap();
         let updates = data.path().join(UPDATES);
@@ -982,7 +1053,16 @@ $t.SecurityDescriptor",
             b"new"
         );
         std::fs::write(&part, b"new").unwrap();
-        hand_over(data.path(), &part, None, b"{envelope}", &v, Channel::Stable).unwrap();
+        hand_over(
+            data.path(),
+            &part,
+            None,
+            b"{envelope}",
+            &v,
+            Channel::Stable,
+            false,
+        )
+        .unwrap();
         assert!(!updates.join("lodestar-0.6.0.msi").exists());
     }
 }
