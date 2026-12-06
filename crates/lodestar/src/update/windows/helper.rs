@@ -1337,9 +1337,10 @@ impl Unkept {
 /// either kept or not, and [`kept_as_current`] checks the MSI against
 /// them. The install's own `keep` then moves it to `previous\`.
 ///
-/// Nothing here refuses the install: without a kept MSI the install goes
-/// on, and once it's committed [`no_way_back_warning`] says so in the
-/// Event Log.
+/// Nothing here refuses the install: without a kept MSI, Install now's
+/// install goes on, and once it's committed [`no_way_back_warning`] says
+/// so in the Event Log. An automatic one (`unattended`) is refused by the
+/// caller instead ([`msi::Refusal::NoWayBack`]).
 #[allow(clippy::too_many_arguments)]
 fn keep_running(
     ctx: &Context,
