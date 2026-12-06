@@ -6,3 +6,4 @@
 2026-12-06T09:45Z review: sweep 1 new P1 (main CI red on 3e7e5f41); root causes: B-14 normalize proptest test bug, B-15 tpdb harness gap; both routed to slot 6 as X-flake-normalize-tpdb; hand checks: B-13 held wording in public text (neutralised forward, check added); #1349 merged; P2 E2E failures on 3 PR branches are their own work; slot 1 idle by choice (usage warning)
 2026-12-06T11:11Z #1352 merged 71542b3d: B-14, B-15 fixed
 2026-12-06T12:31Z #1350 merged f7e75d90; B-9 marked fixed (#1341, row was stale); B-16 new (/welcome CLS 0.009), routed to slot 4 as X-flake-welcome-cls
+2026-12-06T12:41Z heartbeat sweep: new P1 B-17 main:Release (Docker cache mount race), routed to slot 5 as X-docker-cache-lock
