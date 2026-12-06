@@ -194,9 +194,10 @@ WINDOWS_SMOKE = re.compile(
     # helper lists and restores.
     r"|crates/lodestar/build\.rs$|crates/lodestar/src/cli/mod\.rs$|crates/lodestar/src/main\.rs$"
     # The binary's manifest, whose `cfg(windows)` dependencies (windows-service
-    # among them) a bump changes alone, and the data folder's creation at every
-    # start (X-win-smoke-paths).
-    r"|crates/lodestar/Cargo\.toml$|crates/lodestar/src/data_dir\.rs$"
+    # among them) a bump changes alone; the data folder's `ensure`, which every
+    # start runs; and lodestar-winfs, the helper's pinned-handle writes as
+    # SYSTEM (X-win-smoke-paths).
+    r"|crates/lodestar/Cargo\.toml$|crates/lodestar/src/data_dir\.rs$|crates/winfs/"
     r"|crates/store/src/snapshots(\.rs$|/)"
     r"|crates/update/|packaging/windows/"
     r"|crates/lodestar/tests/windows_service_smoke\.rs$|crates/lodestar/tests/fixtures/service-smoke/"

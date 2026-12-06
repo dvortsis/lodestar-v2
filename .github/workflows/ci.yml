@@ -529,7 +529,8 @@ jobs:
   # never leave it. Never on a tag or a release branch (the `if:` refuses them
   # whatever the triggers say), its build cache has its own key and is saved
   # only on main, and nothing but this log is kept: no artifact is uploaded.
-  # GitHub-hosted runners only: a failed run leaves the service installed with the test keys; never move this job to a self-hosted runner.
+  # GitHub-hosted runners only: every run, green or red, leaves the service
+  # installed with the test keys; never move this job to a self-hosted runner.
   windows-service-smoke:
     name: windows service smoke (X-win-service-smoke)
     needs: changes
