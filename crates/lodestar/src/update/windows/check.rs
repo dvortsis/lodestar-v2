@@ -4279,6 +4279,7 @@ mod tests {
         }
         e.serve(Channel::Stable, releases);
         e.check().await;
+        let mut rows = 0;
         for mode in [Mode::Off, Mode::Notify, Mode::Auto, Mode::Image] {
             for setting in [Level::Fixes, Level::Features, Level::All] {
                 for always in [Security::On, Security::Off] {
@@ -4310,6 +4311,7 @@ mod tests {
                                 Mode::Off | Mode::Image => false,
                             };
                         eligible += usize::from(want);
+                        rows += 1;
                         assert_eq!(
                             r["eligible"], want,
                             "{mode:?} {setting:?} {always:?}: {version} {level} security {security} manual {manual}: {r}"
@@ -4326,6 +4328,7 @@ mod tests {
                 }
             }
         }
+        assert_eq!(rows, 288);
     }
 
     /// A due automatic install waits for the window, then the check loop
@@ -4880,15 +4883,12 @@ mod tests {
             .filter(|ev| ev.state == UpdatesState::Failed)
             .count();
         auto_install(&e, "0.5.5").await;
-        assert_eq!(
-            lock(&e.events)
-                .iter()
-                .filter(|ev| ev.state == UpdatesState::Failed)
-                .count(),
-            failures,
-            "{:?}",
-            e.states()
-        );
+        // Counted first: the guard mustn't live into `e.states()`.
+        let after = lock(&e.events)
+            .iter()
+            .filter(|ev| ev.state == UpdatesState::Failed)
+            .count();
+        assert_eq!(after, failures, "{:?}", e.states());
         assert_eq!(std::fs::read(app.join("lodestar.exe")).unwrap(), b"old");
         assert_eq!(e.n().due_install(), Some(v("0.5.5")), "not held back");
     }
