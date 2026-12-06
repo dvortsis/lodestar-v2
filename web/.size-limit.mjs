@@ -2249,7 +2249,8 @@ export default [
 	// UX-start: 12.08 -> 12.18 KB, measured 12,165 B: the new how-it-works text, and the lazy load of the live counts.
 	// X-flake-welcome-cls (runner grant, 2026-12-06): 12.18 KB → 12,246 B, measured 12,246 B (+66 B): the
 	// wizard waits for the font (2 s cap) before it mounts.
-	routeEntry('Welcome route (own JS + CSS)', wizardFirst, '12246 B'),
+	// X-welcome-network-step: 12,246 -> 12,316 B (+70 B): the shell's slot for what a step puts below its buttons.
+	routeEntry('Welcome route (own JS + CSS)', wizardFirst, '12316 B'),
 	// runner §2.26, UP-1: measured 53603 B, the watch labels.
 	// X-session-draft-keep (runner §2.26): 53.7 → 54.4 KB, measured 54.32: the wizard embeds
 	// SettingsForm, so it carries that code too, until X-settings-leave-guard-split.
@@ -2260,7 +2261,9 @@ export default [
 	// qBittorrent step's downloads folder (CMP-02), its sentences and the field it imports.
 	// X-sec-S7-01-04 (runner §2.26): 57.25 -> 58.62 KB, measured 58,612 B: the download client's card
 	// gains the plain-http choice and its messages, and the cards load with the wizard's steps.
-	entry('Wizard steps (on demand)', wizardLazy, '58.62 KB'),
+	// X-welcome-network-step (runner §2.26): 58.62 -> 58.89 KB, measured 58,882 B (+270 B): the Network step
+	// sizes its answer line with every text it can show, so the answer moves nothing below it.
+	entry('Wizard steps (on demand)', wizardLazy, '58.89 KB'),
 	// S-blocklists: the wizard's blocklist step, measured separately so the limit above stays.
 	entry('Blocklist wizard step (on demand)', blocklistStepLazy, '8.3 KB')
 	// Placeholders for later slices. Fill `path` from the manifest when the chunk exists:

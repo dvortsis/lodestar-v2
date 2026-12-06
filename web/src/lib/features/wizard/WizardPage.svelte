@@ -3,7 +3,7 @@
 	// and Skip on the optional ones. The first steps (`SETUP_STEPS`) are done in /setup; the rest
 	// load on demand, one chunk each, and share this frame. Progress sits in sessionStorage so a reload resumes, and
 	// nothing else in the app waits on it.
-	import { tick, type Component } from 'svelte';
+	import { setContext, tick, type Component, type Snippet } from 'svelte';
 	import { m } from '$lib/paraglide/messages.js';
 	import { formatCount } from '$lib/format';
 	import Button from '$lib/ui/controls/Button.svelte';
@@ -60,6 +60,11 @@
 		password: m.auth_setup_step_password
 	};
 
+	// What a step puts below the Back/Continue row (the Network step's help): growth there moves nothing.
+	let after = $state.raw<Snippet>();
+	setContext('wizard-after', (s?: Snippet) => {
+		after = s;
+	});
 	let progress = $state<Progress>(readProgress());
 	const info = $derived(STEPS[stepIndex(progress.step)]!);
 	const index = $derived(stepIndex(progress.step));
@@ -223,6 +228,8 @@
 			{/if}
 		</div>
 	{/if}
+
+	{#if after}{@render after()}{/if}
 </div>
 
 <style>
