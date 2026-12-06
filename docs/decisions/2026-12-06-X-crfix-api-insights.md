@@ -63,7 +63,8 @@ Fixes for APIFEAT-03, APIFEAT-04 and APIFEAT-06 from the 2026-11-13 code review.
   - Setting the options is best effort: a socket that refuses one keeps the system's value.
 - **Dependency:** `socket2 =0.6.5` with `all` in `crates/lodestar` (runner grant). It was already in the lockfile, and `network-policy` already enables `all`. The lockfile changes by one dependency line. `cargo deny check advisories` passes, and its bans, licenses and sources findings are the same as on `main`.
 
-## Tests (each checked to fail without its change)
+## Tests
+Every new test below fails on `main`'s code: either it asserts what `main` didn't do (Serve's nulls, the 429 at a session's cap, keepalive off), or it calls what `main` didn't have. The send-deadline test was also mutation-checked, as noted. Two existing tests were only adjusted; they're marked.
 - **`insights::stages` unit tests:**
   - `latency_buckets_read_as_their_midpoints`;
   - `latency_percentiles_take_the_bucket_holding_the_rank`;
@@ -71,7 +72,7 @@ Fixes for APIFEAT-03, APIFEAT-04 and APIFEAT-06 from the 2026-11-13 code review.
   - `failed_searches_count_but_have_no_zero_result_rate`.
 - **`tests/insights.rs`:**
   - `serve_reads_the_search_counters`: the page, previous, the overview and its previous, the gap rule, day buckets;
-  - updated assertions in `goldens`, `stage_goldens` and `insights_events_go_out_only_while_someone_listens`;
+  - adjusted, not new: the assertions in `goldens`, `stage_goldens` and `insights_events_go_out_only_while_someone_listens` that expected Serve's nulls;
   - the story now has latency rows beside its 77 searches;
   - `tests/insights_workers.rs`, `sealed_cached_and_compacted_days_read_alike`: Serve on its page and the overview read the same live, from the sealed-day cache and from compacted days;
   - goldens: the overview's 24h, 30d and 7d-compare, Serve 24h, and the Serve trend CSV.
@@ -83,5 +84,5 @@ Fixes for APIFEAT-03, APIFEAT-04 and APIFEAT-06 from the 2026-11-13 code review.
 - **`tests/events.rs`:**
   - `past_all_streams_429_and_a_session_replaces_its_oldest`, replacing `caps_answer_429_and_free_on_disconnect`;
   - `made_up_cookies_beside_a_proxy_user_share_one_cap`, now by replacement;
-  - the thousand-cycle test waits for the release with a deadline.
+  - adjusted, not new: `a_thousand_connects_and_disconnects_leave_the_count_at_zero` now waits for the release with a 15 s deadline, because the client's task releases the slot a tick after the body drops.
 - **`services::socket_tests::accepted_sockets_get_keepalive_and_a_user_timeout`** reads the options back. That's the only test of the socket options, and enough: what they do (probe an idle peer, drop one that leaves data unacknowledged) is the kernel's job. Kernel timers don't follow tokio's paused clock, and loopback ACKs everything at once, so a test that a healthy stream outlives the timeout couldn't fail.
