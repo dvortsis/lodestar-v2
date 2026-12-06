@@ -326,5 +326,112 @@ class Paths(unittest.TestCase):
         self.assertEqual(log_lint.run(root), [])
 
 
+
+class SecretPath(unittest.TestCase):
+    """The ways around `log_event!` to the outputs, and to the setup token."""
+
+    DECLARED_IN = "crates/lodestar/src/logging/events.rs"
+
+    def secret(self, code: str, path: str = "crates/x/src/lib.rs") -> list[str]:
+        return [f for f in findings(code, path) if "emit" in f or "SetupToken" in f]
+
+    def test_a_direct_emit_and_its_imports_are_refused(self):
+        for code in [
+            "fn f() { lodestar_log::emit(&E::EVENT, &[]); }",
+            "fn f() { ::lodestar_log::emit(&E::EVENT, &[]); }",
+            "fn f() { crate::m::lodestar_log::emit(&E::EVENT, &[]); }",
+            "fn f() { lodestar_log::r#emit(&E::EVENT, &[]); }",
+            "use lodestar_log::emit;",
+            "use lodestar_log::{Name, emit};",
+            "use lodestar_log::*;",
+            "use lodestar_log as l;\nfn f() { l::emit(&E::EVENT, &[]); }",
+            "use lodestar_log as l;\nuse l::*;\nfn f() { emit(&E::EVENT, &[]); }",
+            "use l::emit;\nuse lodestar_log as l;\nfn f() { emit(&E::EVENT, &[]); }",
+            "extern crate lodestar_log as k;\nuse k as l;\nuse l::{self, *};\nfn f() {}",
+            "extern crate lodestar_log as l;\nfn f() { l::emit(&E::EVENT, &[]); }",
+        ]:
+            with self.subTest(code=code):
+                self.assertTrue(self.secret(code), code)
+
+    def test_log_event_and_other_emits_pass(self):
+        for code in [
+            "fn f() { lodestar_log::log_event!(E, size = 3u64); }",
+            "use lodestar_log::{Name, log_event};",
+            "fn f() { web_build::emit(&b, &out); emit(out, w); }",
+            "use lodestar_log as l;\nfn f() { l::log_event!(E); }",
+        ]:
+            with self.subTest(code=code):
+                self.assertEqual(self.secret(code), [], code)
+
+    def test_a_setup_token_outside_its_event_is_refused(self):
+        for code in [
+            "fn f() { let t = lodestar_log::SetupToken(&token); }",
+            "fn f() { lodestar_log::log_event!(OTHER, token = lodestar_log::SetupToken(&t)); }",
+            "fn f() { lodestar_log::log_event!(evil::AUTH_SETUP_TOKEN, token = lodestar_log::SetupToken(&t)); }",
+            "fn f() { let t = opt.map(lodestar_log::SetupToken); }",
+            "fn f() { let t = lodestar_log::SetupToken { 0: s }; }",
+            "fn f() { let t = lodestar_log::SetupToken::<'static>(s); }",
+            "use lodestar_log::SetupToken as T;",
+            'lodestar_log::catalogue! { "x"; E { id: "x.e", component: Auth, level: Warn, message: "m", fields: { token: SetupToken } } }',
+            # Its id in a comment or the event's name doesn't make another file the declaration.
+            'lodestar_log::catalogue! { "x"; AUTH_SETUP_TOKEN { id: "x.e", component: Auth, level: Warn, // id: "auth.setup_token"\n message: "m", fields: { token: SetupToken } } }',
+        ]:
+            with self.subTest(code=code):
+                self.assertTrue(self.secret(code), code)
+
+    def test_the_setup_token_event_passes(self):
+        call = (
+            "fn f() { lodestar_log::log_event!(crate::logging::events::AUTH_SETUP_TOKEN, "
+            "token = lodestar_log::SetupToken(&t), address = lodestar_log::Listen(a)); }"
+        )
+        declaration = (
+            'lodestar_log::catalogue! { "x"; AUTH_SETUP_TOKEN { id: "auth.setup_token", component: Auth, '
+            'level: Warn, message: "m", fields: { token: SetupToken, address: Label } } }'
+        )
+        self.assertEqual(self.secret(call, "crates/lodestar/src/services.rs"), [])
+        self.assertEqual(self.secret(declaration, self.DECLARED_IN), [])
+        self.assertTrue(self.secret(declaration, "crates/lodestar/src/other.rs"))
+        for code in [
+            "use lodestar_log::SetupToken;",
+            '#[cfg(test)]\nmod tests { fn f() { let t = lodestar_log::SetupToken("x"); } }',
+        ]:
+            with self.subTest(code=code):
+                self.assertEqual(self.secret(code), [], code)
+
+    def test_only_the_token_field_of_its_event_passes(self):
+        head = "fn f() { lodestar_log::log_event!(crate::logging::events::AUTH_SETUP_TOKEN, "
+        services = "crates/lodestar/src/services.rs"
+        self.assertEqual(self.secret(head + "address = a, token = lodestar_log::SetupToken(&t)); }", services), [])
+        for rest in [
+            "token = t, address = lodestar_log::SetupToken(&t)); }",
+            "token = t, other = { let s = lodestar_log::SetupToken(&t); s }); }",
+            "token == lodestar_log::SetupToken(&t)); }",
+        ]:
+            with self.subTest(rest=rest):
+                self.assertTrue(self.secret(head + rest, services), rest)
+
+    def test_only_its_event_s_fields_declare_it(self):
+        event = 'AUTH_SETUP_TOKEN {{ id: "auth.setup_token", component: Auth, level: Warn, message: "m", fields: {{ {f} }} }}'
+        catalogue = 'lodestar_log::catalogue! {{ "x"; {events} }}'
+        ok = catalogue.format(events=event.format(f="token: SetupToken, address: Label"))
+        self.assertEqual(self.secret(ok, self.DECLARED_IN), [])
+        other = 'OTHER { id: "x.o", component: Auth, level: Warn, message: "m", fields: { token: SetupToken } }'
+        for code in [
+            catalogue.format(events=event.format(f="address: Label") + " " + other),
+            catalogue.format(events=event.format(f="address: Label")) + "\nstruct S { token: SetupToken }",
+        ]:
+            with self.subTest(code=code):
+                self.assertTrue(self.secret(code, self.DECLARED_IN), code)
+
+    def test_a_glob_import_names_what_it_brings_in(self):
+        self.assertEqual(self.secret("use lodestar_log::url::*;"), [])
+        self.assertTrue(any("glob" in f for f in self.secret("use lodestar_log::*;")))
+        self.assertTrue(any("imports `lodestar_log::emit`" in f for f in self.secret("use lodestar_log::emit;")))
+
+    def test_the_log_crate_itself_is_left_alone(self):
+        code = "pub fn emit() {}\nfn f() { let t = SetupToken(\"x\"); }"
+        self.assertEqual(self.secret(code, "crates/log/src/value.rs"), [])
+        self.assertTrue(self.secret(code, "crates/lodestar/src/x.rs"))
+
 if __name__ == "__main__":
     unittest.main()

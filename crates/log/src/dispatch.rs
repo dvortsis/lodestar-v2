@@ -11,6 +11,9 @@ use std::time::Instant;
 use crate::event::{Catalogue, Event, Kind, Level, Mask};
 use crate::value::{Reference, Value, pairs_torrent};
 
+/// The setup-token event's id.
+const SETUP_TOKEN_EVENT: &str = "auth.setup_token";
+
 /// One event occurrence on its way to the outputs. Its `Debug` names the
 /// event and the fields' kinds, never their values.
 #[derive(Debug, Clone, Copy)]
@@ -30,7 +33,15 @@ impl Record<'_> {
         let pairs = self.pairs_torrent();
         let mut line = String::from(self.event.message);
         for (name, value) in self.fields {
-            let _ = write!(line, " {name}={}", value.render(mask, pairs, reference));
+            let rendered = match value {
+                // By id: this crate doesn't know the binary's events, and
+                // `register` refuses a repeated id.
+                Value::Secret(_) if self.event.id != SETUP_TOKEN_EVENT => {
+                    crate::value::HIDDEN.to_string()
+                }
+                _ => value.render(mask, pairs, reference).to_string(),
+            };
+            let _ = write!(line, " {name}={rendered}");
         }
         line
     }
@@ -51,7 +62,11 @@ pub fn set_sink(sink: &'static dyn Sink) -> Result<(), &'static str> {
 
 /// Sends an event that's on to the outputs. [`crate::log_event!`] calls
 /// it after the switch and the counter.
+#[doc(hidden)]
 pub fn emit(event: &'static Event, fields: &[(&'static str, Value<'_>)]) {
+    if !event.is_on() {
+        return;
+    }
     let record = Record { event, fields };
     match SINK.get() {
         Some(sink) => sink.record(&record),
