@@ -69,7 +69,7 @@
 		<!-- The answer's text sits in a grid cell with every text it could be (hidden, not read), so
 		     the banner is as tall as the tallest at this width: loading, then any answer, moves nothing
 		     below it (X-welcome-network-step). -->
-		<Banner kind={view.kind} title={view.title}>
+		<Banner kind={view.kind} title={view.title} live={false}>
 			<div class="answer">
 				{#if !check}
 					<span class="cell" aria-hidden="true">&nbsp;</span>
