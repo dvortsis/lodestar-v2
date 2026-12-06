@@ -3,7 +3,6 @@
 User guide section 3.3 becomes "Use a VPN (optional)" (owner §2.85, D8; plan `docs/plan/2026-11-26-fastest-1.0-proposal.md` §4.6). The facts come from the X-vpn-bind, X-vpn-bind-ui, X-vpn-bind-win, X-vpn-hold-macos, X-leaktest-vpn-held-down and X-vpn-companions (parts 1 and 2) decisions. The runner answered step 0's questions (2026-12-05Z).
 
 ## Calls
-
 - **Three routes, the safe choice first** (runner, Q4):
   - **A**, gluetun or another VPN container: recommended on Docker and Unraid. It covers companions and name lookups too.
   - **B**, a system-wide VPN with **Settings → Crawler → VPN interface**: recommended on Windows. For Lodestar run by hand on Linux it works.
@@ -21,7 +20,6 @@ User guide section 3.3 becomes "Use a VPN (optional)" (owner §2.85, D8; plan `d
 - **Glossary:** "VPN down" and "VPN interface" are added, with the wording of `docs/ui-glossary.md`.
 
 ## Screenshots
-
 - `settings-vpn-interface.png` and `insights-vpn-down.png`, two new tests in `web/e2e/docs/shots.docs.ts`, over the mock fixtures (granted at step 0).
   - The settings test serves the settings index from its golden, as `settings.routes.test.ts` does, because the shared mock has no VPN interface field.
   - It captures the window, not the full page, so the sticky save bar doesn't cover the field.

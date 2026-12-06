@@ -3,7 +3,6 @@
 Saved searches and alerts made with Show unverified keep finding imports. Before X-import-verified-no (#1139), "Show unverified" sent `verified:yes,no`, and imports matched it only because they were indexed `yes`. Now they're `imported`, so a stored `verified:yes,no` would leave them out without notice (`2026-11-27-X-import-verified-no.md`, "Follow-up, a release blocker"). This slice rewrites those once, at start. Nothing released was affected. The runner decides it as a release blocker.
 
 ## What's rewritten
-
 - **A `verified:` node whose values are exactly {yes, no}** (any order, repeats allowed) **becomes `verified:yes,imported,no`**, at any depth, under a negation (`-…`) too. The rule keeps the old meaning: before #1139, {yes, no} meant every stored torrent and unverified item wherever it sat. So `-verified:yes,no`, which matched nothing, becomes `-verified:yes,imported,no` and still matches nothing (runner, 2026-11-27).
 - **Left alone:**
   - **a lone `verified:yes`.** The UI never wrote it: the toggle has only ever written `verified:yes,no` (064fadc45, ee2fb49fa) and now `yes,imported,no`, and its "off" keeps a `verified:yes` only when the user typed it. No server code builds a `verified:` node except the default `verified:yes,imported`. So a stored `verified:yes` was typed, and it now means "hashed here", which is the meaning #1139 intends.
@@ -17,7 +16,6 @@ Saved searches and alerts made with Show unverified keep finding imports. Before
   - Old URLs and bookmarks can't be rewritten. The toggle reads `verified:yes,no` as on, and switching it replaces the list with all three values (`toggle.test.ts`, "still reads an older verified:yes,no URL as shown").
 
 ## How
-
 - **One transaction, with a done marker** (`Store::rewrite_saved_verified`). It reads the marker, rewrites the rows and writes `settings` key `saved_verified_rewrite_v1` in one `IMMEDIATE` transaction. A crash or failed write rolls back everything, marker included, so the next start runs it again whole; once the marker is there it never runs again. No schema migration.
 - **Parsing stays out of the store.** The store takes a function from a stored AST to the new text and AST. `lodestar_search::saved_rewrite::rewrite_verified_yes_no` rewrites the `Node`, and the app (`services.rs`, `rewrite_saved_ast`) reads and writes the JSON, because `serde_json` is only a dev-dependency of the search crate.
 - **The text is the AST's canonical `Node::to_query`.** A saved search made before typed units (X-units-typed) that holds its text as typed now holds the canonical text. That text reads back as the same AST.

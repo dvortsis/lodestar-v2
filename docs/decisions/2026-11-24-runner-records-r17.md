@@ -1,7 +1,6 @@
 # runner-records-r17 decisions
 
 The runner's records PR after r16 (#1097). It records:
-
 - the runner's calls from 2026-11-23T09:45Z to 2026-11-24T02:15Z, on the API lane's PRs and the runner slots' PRs that merged in that time (#1096, #1099, #1082, #1098, #1100, #1102, #1101 and #1103);
 - the calls in the cloud's stage 1 and its screens (X-test-vm);
 - held-finding ids, by id, severity and surface only;
@@ -10,7 +9,6 @@ The runner's records PR after r16 (#1097). It records:
 There are no new owner decisions here. Everything is the runner's, under the owner's 2026-11-23 delegation (owner-decisions §2.82), §2.83 and §2.26 (performance and UX). Each call is flagged to the owner, who can veto it (§2.19). The refinements of earlier decisions or briefs are marked **(§2.19)**. The slices' own decisions files hold the detail. The owner's request relayed at 2026-11-23T21:45Z (below) isn't a new owner decision: its standing authority is §2.82's "Run as many tests in parallel if needed".
 
 ## Size: X-size-own-modules (#1096, merged 13f76fce)
-
 - **No budget gets looser in real terms (§2.19).** The module-set measure gzips a route's chunks as one stream, so every route figure fell 15 to 30% with no code change. Where an old limit had deliberate headroom, the headroom is kept in proportion:
   - new limit = new measure + (old limit − old measure) × (new measure ÷ old measure), rounded up to 0.01 kB, never above the old limit;
   - **the four limits it sets:** Discover 35.35 kB, Logs 33.63 kB, Alerts 19.04 kB, Settings overview 31.80 kB;
@@ -21,9 +19,7 @@ There are no new owner decisions here. Everything is the runner's, under the own
 - The merged tree passed `size:ci` on all 119 entries. The post-merge lane review's polish goes to **X-size-own-modules-2** (its notes list it). The PR's description is stale in places; that's cosmetic and not fixed.
 
 ## RX-1 (#1082, merged 6bec9388)
-
 RX-1-fixes (a runner slot, r16) took the PR through five fix rounds, each with a general and a security review, plus two independent reviews by the API lane. Calls in them:
-
 - **An unclosed `/` reads as plain words, not a parse error.** This reverses item P6 of the review list that RX-1-fixes' first push (100048ff) answered, where that push had kept an unclosed slash as an error. A slash delimits a pattern only where one can start and end (r16), so a stray slash in ordinary text never turns a search into an error.
 - **A bare `"` ends a `/regex/` scan:** a quote before the closing `/` makes the text plain words. A phrase's whitespace is rewritten when it's rendered, so a slash inside one could close a pattern only after a round trip (a fuzz find).
 - **A stopped regex has its own flag.** The facets response carries `stopped`, and so does each facet. It's separate from `partial`, which means a field still being backfilled. The UI ignores `stopped` until RX-2, which shows "Stopped after 2 s" with a ≈ count.
@@ -38,14 +34,12 @@ RX-1-fixes (a runner slot, r16) took the PR through five fix rounds, each with a
 - **CI:** a Playwright flake at `web/e2e/search-live.routes.test.ts:29` (banner not found; the web runtime was unchanged; 5 of 5 passed locally). The runner used the one re-run and posted a §2.18 note. The fix is **X-live-banner-flake**.
 
 ## X-unverified-cap-index (#1099, merged 3288d133)
-
 - **Migration V16 goes to X-unverified-cap-index.** No other open PR held a migration. The runner widened its owns to `schema.rs`, `snapshots.rs` and one line of `tests/swarm.rs`, and asked for: the migration's time on a large store, a V15 to V16 count test, and the downgrade. Usenet writes stay off by default.
 - **An exact kept count instead of counting past the cap (§2.19).** The brief asked for a per-network count "so counting runs only past the cap". At the cap every adding write is past it, so that would still count on every write there. Triggers keep the count exactly, so nothing counts at all.
 - At merge: the review approved, 7 of 7 mutations were killed, and V16 took 0.8 s (5.3 s with the pre-migration snapshot) on a 2M-item store in the runner's merged-tree run, on a different machine from the slice's own 0.61 s (1.40 s with the snapshot).
 - **Follow-up X-unverified-count-heal,** a gate before usenet writes default on. A count too high wouldn't correct itself, as `count(*)` did.
 
 ## IRC-0 (#1100, merged 1c94f71c)
-
 - **Size accepted:** 4,586 insertions and 1 deletion across 13 files, most of it a new crate, with the reason in the PR. Owns widened to the `irc_line` row in `fuzz/README.md` and one `TARGETS` line in `crates/lodestar/src/logging/mod.rs`. Reviewed on Opus with a security review.
 - **Refinements of the brief (§2.19):**
   - **SASL unavailable is retried with back-off, not a stop.** This covers a server that doesn't offer SASL PLAIN, and one that registers the client without it, including a welcome (001) that arrives mid-SASL. Networks drop the capability while services are split, so a later attempt can succeed. The client never registers without SASL.
@@ -56,7 +50,6 @@ RX-1-fixes (a runner slot, r16) took the PR through five fix rounds, each with a
 - **The post-merge lane review:** `line::unescape_tag` can yield CR or LF in a tag value, though the docs say never. Its fix, X-irc-tag-crlf, is IRC-1's first commit, with 908 then 904 mapped to `SaslUnavailable`. IRC-2 uses SASL by default, and the `NickServ@services.<network>` form where NickServ is used. Both are in their notes.
 
 ## NOS-1 (#1101, merged 79c4d52c)
-
 - **Synthetic events, not real relay events (§2.19).** The tests sign their own events with k256's `SigningKey`, beside BIP-340's 19 vectors. The runner asked for it as a refinement note in the PR's description.
 - **The long digit runs in `crates/sources-feeds/tests/nostr_sig.rs` are accepted.** They're BIP-340's test vectors, copied verbatim. The repository's rule against 12-digit numbers is about account-like numbers.
 - **`web/licenses/rust.json` outside its owns is accepted.** `licenses.py` regenerates it with the lockfiles. **From now on, a slice that changes dependencies lists it in owns** (added to NOS-2b's).
@@ -64,22 +57,18 @@ RX-1-fixes (a runner slot, r16) took the PR through five fix rounds, each with a
 - **For NOS-3** (in its notes): dedupe an event id only after `parse_signed` returns Ok; count `BadSignature` per relay and back off from or drop that relay; never trust the id in a relay's `Message::Ok`; call `nostr_sig::parse_signed` in `fuzz/fuzz_targets/nostr.rs`; avoid hashing the id twice in `parse_signed`, or record it as deliberate.
 
 ## X-soft-key (#1102, merged 766b396a)
-
 - Launched 2026-11-23T23:26Z in build slot 1 for X-test-vm, under §2.83's exception. Its runner calls are in its own decisions file (`docs/decisions/2026-11-23-X-soft-key.md`): owns widened to `scrub.py` and the stage-3 README, and what a sampling minute is. They're recorded there and only referenced here.
 - **Follow-up X-soft-absent-void (§2.19).** A soft block on an image without #1091 runs A/A, but `effect` still decides. It voids (or warns on) a B-arm soft segment that lacks `dht_soft_timeouts_total`. This reverses #1102's recorded "no warning" call.
 - Nits from the review: that decisions file's heading lacks "(#1102)" (it's #1102); `test_block.py`'s winners-length test hits the repeat rule, not the length limit (in X-soft-absent-void).
 
 ## ENR-debrid (#1103, merged 24b823fe)
-
 - **Dropped (a reasoned skip): no provider qualifies** under plan Q4 (owner-decisions §2.47). The slice shipped its check and no code. Its stricter bar ("clearly allow", unclear doesn't qualify) is flagged in its own file.
 - The runner marks it dropped in `runner/slices.yaml` (its notes, in SRC-10b's form; it isn't a dep of G-v07), `runner/dashboard.yaml` (`state_override: closed`) and the v0.7 plan's row.
 - The lane's own reviewer said merge but missed the Adult-off wording. The runner's request for changes stood, and the fix merged with it.
 - **A relaunch for TorBox** is possible within v0.7 if a person reads its current terms in a browser and finds they clearly allow a third-party app to check hashes with the user's own key. Owner queue item 37 asks, optionally; nothing waits on it. Silent or ambiguous terms are a grey case for the owner (§2.28).
 
 ## The cloud's stage 1 and screens (X-test-vm)
-
 ### The collector's clock check: X-collector-ntp (#1098, merged 9ea2e855)
-
 - **The blocker:** analyze_cr judged every stage-1 segment invalid on D1a (`ntp_synchronized`). The collector's image has neither `chronyc` nor `timedatectl`, and its fallback failed.
 - **The runner launched X-collector-ntp** (an Opus build slot) under §2.83's exception:
   - the raw `adjtimex(2)` syscall first, read-only (`modes = 0`);
@@ -96,7 +85,6 @@ RX-1-fixes (a runner slot, r16) took the PR through five fix rounds, each with a
 - **Also in #1098, at the runner's request:** `fetch_first_window_timeouts_total` is kept in snapshots. No other counter was missing.
 
 ### Verdicts and readings
-
 - **esc2** (the escalate screen): checks (a) to (f) passed, and the restart drill passed. With escalate off, a restart keeps the cooldowns, so stage-1 segments 2 to 4 of block 1 start stalled. Torn down, about 12.85 instance-hours, about $2.20.
 - **The escalate gap, confirmed by the runner's code reading** (`sampler.rs` on 0db3b28a): with the split off and the table full, the sampler's `next()` returns nothing before it reaches the frontier, so a struck node never gets its 300 s second sample. CR-SAMPLE-BACKOFF-ESCALATE's "a full table included" holds only with the split on. **Follow-up X-escalate-full-table.** It waits under §2.83, because escalate isn't a stage-1 treatment.
 - **base:** (a), (b), (d), (e) and (f) passed. **(c) is a no: the full-table stall.** The sampler cycled through about 35 min of sampling, then about 6 h locked. The table held 49% timeouts, 33% interval and 18% unsupported. L1 didn't show, and the drill passed.
@@ -109,7 +97,6 @@ RX-1-fixes (a runner slot, r16) took the PR through five fix rounds, each with a
   - segment 3: s1adm 20.8 (9,000 grants, 0 refusals or capacity rejections, so mechanism check 5.1 passes), s1utp 12.38, s1aa 10.69 (4.79 in segment 2).
 
 ### Stalled windows
-
 - **Stage 1 continues unchanged:** no mid-block change and no stitching.
 - **A stalled segment reports:**
   - its sampling and locked minutes;
@@ -119,7 +106,6 @@ RX-1-fixes (a runner slot, r16) took the PR through five fix rounds, each with a
 - **base's (c) is recorded as a no:** the stall.
 
 ### Covariates, and the split first
-
 - **The design concern:** the sampler's cycle confounds the arms. It runs about 35 min of sampling, then about 6 h locked, and the cooldowns restored at start swing between restarts (199,999 to 12,203). The A/A floor swings 2.2×.
 - **Covariates:** each segment reports these as descriptive covariates, with no regression at this sample size:
   - the cooldowns restored at start;
@@ -127,14 +113,12 @@ RX-1-fixes (a runner slot, r16) took the PR through five fix rounds, each with a
   - the time until the table filled.
 
   Leads are read only between segments with matching start states.
-
 - **The split goes first.** The split lane (stage 3's treatment, already running) is the priority read. The runner decides after the split's segment 2. If the split keeps sampling through the window with net per minute above base, the split moves ahead: new paired stage-1 blocks run with the split on in both arms after block 1 ends, and block 1 then reads as screens only. **This is flagged (§2.19), for the cloud's provisional runs only:** it puts the split ahead of the stacked stage order (r5.1 A2, §2.79 and §2.80), where the split is stage 3's treatment.
 - **L1 memory:** the 16 h soft and hint screens give the unbroken anonymous-memory slope.
 - **The split's lead** (one segment, not an effect estimate): segment 2 with the split on stored 19.8 a minute against 11.0 off. Sampler-full time was 0 s against 5,495 s. Anonymous memory rose 120 MiB, with the filter's fixed 32 MiB. **The split ends the full-table stall on the real network.**
 - **Spill growth:** spill slots grew about 360k an hour, which reaches the 7.86M fallback after about 20 h of continuous sampling. **Follow-up X-split-spill-horizon** covers what happens at the fallback and how spilled entries age out. It matters for a 24 h CR-COMB run and long-lived installs.
 
 ### Stage 3's split A/B runs between instances (2026-11-24, §2.26, §2.19)
-
 - **The measurement:** after a clean restart from a spilled state, the split held sampling (reason `resumed`) for 5 h 25 min on the real network. That matches the up-to-6 h cost in the split's decision. An A/B that switches arms on one instance restarts the node at each switch, so a split-on segment would spend most of its window held.
 - **Runner's call:** stage 3's split A/B moves to a between-instances design (option c):
   - paired instances, one per arm, started together;
@@ -146,7 +130,6 @@ RX-1-fixes (a runner slot, r16) took the PR through five fix rounds, each with a
 - **Follow-up X-split-resume-gate** (not launched now under §2.83): shorten or remove the resume hold once cooldowns have spilled, so a user with the split on doesn't lose up to 6 h of sampling after every restart. §2.77 requires it before the split can ship on by default, and, in the runner's reading, before the split is offered as a user setting at all. The split's product note says so until then. Flagged to the owner.
 
 ### Screens and spend
-
 - **2026-11-23T15:40Z:** two 16 h screens, soft (#1091's first real-network run) and hint (stage 3), about $2.70 each. 7 of 8 Linux instances were live; the worst-case commitment was about $64 of the $117.50 stop.
 - **The owner, relayed from X-test-vm's session at 2026-11-23T21:45Z,** asked for as many tests as needed, preferring to find solutions and issues quickly. It's a request within §2.82's standing "Run as many tests in parallel if needed", not a new decision.
   - X-test-vm raised its Linux instance limit from 8 to 10, its own setting.
@@ -156,9 +139,7 @@ RX-1-fixes (a runner slot, r16) took the PR through five fix rounds, each with a
 - **Spend:** of new AWS spend since 2026-11-23T00:31Z, about $22 was new in this period and about $50 is committed, against the $117.50 stop (§2.83).
 
 ## Held findings (ids only)
-
 `docs/security/v1/README.md` §5's hold covers blocking and important findings: their detail stays outside the repository until a release with the fix is published, and merged but unreleased still counts as unfixed. Low findings are listed by id and surface as a matter of course. Ids are never reused.
-
 - **S8-10 to S8-13** (r16): fixed on main by RX-1 (#1082); S8-10 to S8-12 stay held until a release.
 - **S8-14:** important, regex search. Fixed on main, held until a release.
 - **S8-15:** low, regex search (#1082). Closed.
@@ -172,7 +153,6 @@ RX-1-fixes (a runner slot, r16) took the PR through five fix rounds, each with a
 - **S8-24:** low, Nostr signatures. Closed in code by #1101.
 
 ## New slices
-
 - **X-escalate-full-table** (Opus): escalation reaches a struck node on a full table with the split off; a sim test; its decisions file corrects CR-SAMPLE-BACKOFF-ESCALATE's line. Waits under §2.83.
 - **X-split-spill-horizon** (Opus): the spill filter's fallback, and ageing or eviction of spilled entries.
 - **X-split-resume-gate** (Opus): shorten or remove the resume hold after a spill; §2.77 requires it before the split ships on by default.
@@ -188,7 +168,6 @@ RX-1-fixes (a runner slot, r16) took the PR through five fix rounds, each with a
 **X-irc-tag-crlf** is IRC-1's first commit, not a slice of its own.
 
 ## Notes added to existing slices
-
 - **IRC-1:** X-irc-tag-crlf, the 908-then-904 mapping, stripping `Events` text, and the per-client event budget. Owns gain `line.rs`, `client.rs` and its test.
 - **IRC-2:** SASL by default and the `NickServ@services` form.
 - **NOS-2b:** owns gain `web/licenses/rust.json`.
@@ -199,5 +178,4 @@ RX-1-fixes (a runner slot, r16) took the PR through five fix rounds, each with a
 - **ENR-debrid:** dropped.
 
 ## Owner queue
-
 - **Item 37 (optional):** will a person read TorBox's current terms in a browser before v0.7 closes? If they clearly allow third-party hash checks with the user's own key, ENR-debrid can relaunch for TorBox within v0.7. Silent or ambiguous terms come back to the owner under §2.28.

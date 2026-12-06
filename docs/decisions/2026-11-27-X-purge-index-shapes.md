@@ -14,6 +14,5 @@ Slice session, 2026-11-27. Spec: architecture §20.5 and §20.9; `docs/decisions
   - Snapshot purges (`snapshots.rs`, `snapshots/claims.rs`) act on snapshot files the index never reads, so nothing there changed.
 
 ## Tests
-
 - `crates/store/tests/unverified.rs`: `served_identifications_and_record_shapes_agree_on_every_shape` (the predicates; the purge, drop and refile log a torrent exactly when the deleted row shaped it; the purge and refile mark it and the refile moves the generation on the same test), `a_purge_deletes_claims_and_logs_them_together_or_not_at_all`.
 - `crates/search/tests/enrichment.rs::a_purge_takes_its_answers_out_of_the_index`: a torrent only the purged source identified (with no canonical title, the shape the purge skipped) serves no ids or titles after the next pass; one two sources identified keeps the survivor's ids and titles and loses the purged one's.

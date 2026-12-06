@@ -1,7 +1,6 @@
 # runner-records-r26 decisions (#1202)
 
 This file records:
-
 - the slice entries and plan changes since r25 (#1196);
 - the fix slices for the store and host review's held findings (M8-SEC-8, #1201);
 - the ownership the runner granted to slices that have merged or are in flight;
@@ -12,20 +11,19 @@ The rulings are the runner's under §2.19 and §2.26. A ruling that only grants 
 Held findings are named here by id, severity and surface only (`docs/security/v1/README.md` §5). Their detail goes to the owner and to each fix session by message, and no file on any branch holds it.
 
 ## New slice entries
-
 **The held fixes from M8-SEC-8** (#1201, S8-28 to S8-42). Each one is on the 1.0 path: R-v1-cut and G-v1-security both wait for it.
 
-| Slice          | Findings                                          | After                                                              |
-| -------------- | ------------------------------------------------- | ------------------------------------------------------------------ |
-| X-sec-S8-32    | S8-32 (blocking, Windows host)                    | nothing; launched in the runner's slot 2                           |
-| X-sec-S8-28    | S8-28 (blocking, store)                           | X-sec-S8-32, which shares `crates/lodestar/src/update/**`          |
-| X-sec-S8-29-31 | S8-29, S8-30, S8-31 (blocking, store)             | X-filter03-fix, which shares `crates/store/src/**`                 |
-| X-sec-S8-33-38 | S8-33 to S8-36, S8-38 (important, store and host) | X-sec-S8-29-31, which shares the CLI                               |
-| X-sec-S8-37    | S8-37 (important, store)                          | the owner's decision (queue item 55)                               |
-| X-sec-S8-39    | S8-39 (important, content safety)                 | the owner's decision, and X-filter03-fix-b (Track Q owns)          |
-| X-sec-S8-40    | S8-40 (important, packaging)                      | nothing                                                            |
-| X-sec-S8-41    | S8-41 (important, packaging)                      | the owner's decision, and X-sec-S8-40, which shares `docs/user/**` |
-| X-sec-S8-42    | S8-42 (important, CI)                             | X-ci-fuzz-pack, which shares `.github/workflows/**`                |
+| Slice | Findings | After |
+|---|---|---|
+| X-sec-S8-32 | S8-32 (blocking, Windows host) | nothing; launched in the runner's slot 2 |
+| X-sec-S8-28 | S8-28 (blocking, store) | X-sec-S8-32, which shares `crates/lodestar/src/update/**` |
+| X-sec-S8-29-31 | S8-29, S8-30, S8-31 (blocking, store) | X-filter03-fix, which shares `crates/store/src/**` |
+| X-sec-S8-33-38 | S8-33 to S8-36, S8-38 (important, store and host) | X-sec-S8-29-31, which shares the CLI |
+| X-sec-S8-37 | S8-37 (important, store) | the owner's decision (queue item 55) |
+| X-sec-S8-39 | S8-39 (important, content safety) | the owner's decision, and X-filter03-fix-b (Track Q owns) |
+| X-sec-S8-40 | S8-40 (important, packaging) | nothing |
+| X-sec-S8-41 | S8-41 (important, packaging) | the owner's decision, and X-sec-S8-40, which shares `docs/user/**` |
+| X-sec-S8-42 | S8-42 (important, CI) | X-ci-fuzz-pack, which shares `.github/workflows/**` |
 
 - **The owner's decision** is condition `owner-s8-decisions`: M8-SEC-8 marked S8-37, S8-39 and S8-41 "open: the owner decides", so they wait on the owner.
 - **The FILTER-03 fix in two parts:**
@@ -38,7 +36,6 @@ Held findings are named here by id, severity and surface only (`docs/security/v1
 - **Placement:** the new ids go in the review-fixes workstream after X-filter03-fix, and the held ids in the roadmap's Track Q step. X-vpn-bind-win-proof goes after X-vpn-companions.
 
 **Superseded or set aside:**
-
 - **The `unsafe` guard follow-up** that #1199's review proposed isn't entered. The runner tracks it.
 - **X-torrent-fixture-baseline** may be moot. The runner checks the next nightly fixture screen before launching it.
 - **Two follow-ups are recorded, not entered:**
@@ -46,13 +43,11 @@ Held findings are named here by id, severity and surface only (`docs/security/v1
   - X-help's comment on its size limit.
 
 ## Ownership the runner granted (recorded on the slices' entries, merged or in flight)
-
 - **X-vpn-bind-win (#1199):** `fuzz/Cargo.lock`, for the lock line its dependency edge adds.
 - **X-wk12-rail-full (#1200):** the rail-check hunk of `crates/store/src/import.rs`. Its own self-review found the path (its decisions file).
 - **X-filter03-fix:** `crates/store/tests/**`.
 
 ## Runner refinements since r25 (§2.19): flags for the owner
-
 1. **X-filter03-fix started before X-flake-adult-visibility (#1194) merged.** Its brief said it starts after.
    - Its component-level owns overlap #1194's. It merges `main` once #1194 lands.
    - Starting early takes it off the 1.0 cut's longest chain sooner.
@@ -73,7 +68,6 @@ Held findings are named here by id, severity and surface only (`docs/security/v1
 6. **M8-SEC-8's finding ids start at S8-28.** They continue the S8 series that earlier reviews and the runner's audits used (up to S8-27), so no two findings share an id.
 
 ## Also in the owner queue
-
 - **Item 54:** draft security advisories for S8-28 to S8-42. The runner gives the detail when the owner says "advisories".
 - **Item 55:** S8-37, S8-39 and S8-41.
 - **Item 56:** a scope question for the FILTER-03 fix, by id only.

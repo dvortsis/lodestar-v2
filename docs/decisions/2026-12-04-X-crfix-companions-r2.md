@@ -3,7 +3,6 @@
 Part 2 of X-crfix-companions: finding CMP-02 from the 2026-11-13 code review. Part 1 is `2026-12-04-X-crfix-companions.md`; part 3 (CMP-05) follows. Runner calls are the runner's (2026-12-04Z).
 
 ## CMP-02: a native qBittorrent's downloads folder (data loss)
-
 - **The gap:** nothing set `Supervised.downloads` or qBittorrent's save path.
   - Under the sandbox a native qBittorrent could write only its own folder, so everything it downloaded landed in `<data>/companions/qbittorrent/home/`.
   - Remove deletes that folder, with every download in it, and its confirmation said only "Folder: companions/qbittorrent".
@@ -47,26 +46,23 @@ Part 2 of X-crfix-companions: finding CMP-02 from the 2026-11-13 code review. Pa
   - the web tests for the request body, the refusal sentences and the remove dialog's kept folder.
 
 ## Outside the brief's owns (runner: approved)
-
 - `crates/api`: the request field, the `kept` removal kind, the trait's and handler's signature, and the fakes in its tests.
 - `crates/lodestar/src/cli/mod.rs`: the parse test's new `downloads: None`.
 - `web/`: the install dialog, the wizard step, the remove dialog, messages (en and zh), and the regenerated `openapi.json` and `schema.d.ts`.
 - `docs/user/08-add-companions.md` and its revisions entry.
 
 ## The web UI
-
 - The install dialog asks for the **Downloads folder** only for qBittorrent that Lodestar will run. On an update its help says to leave it empty to keep the current one, and an empty field isn't sent.
 - A downloads refusal shows its sentence on the field. The dialog words the install's failure itself, from the error the row hands it, so the six sentences load with the dialog and not with the first view.
 - The setup wizard's qBittorrent step has the same field. A downloads refusal returns to the confirmation with the offer and the typed folder kept, instead of the failed state.
 - The remove dialog lists a `kept` item apart from what's deleted: "Kept: the downloads folder … and everything in it."
 
 ## Size budgets (runner §2.26)
-
-| Budget                                       | Before   | Measured | Limit               |
-| -------------------------------------------- | -------- | -------- | ------------------- |
-| Settings CompanionsScreen (first view)       | 33.47 KB | 33.50 KB | 33.5 KB (unchanged) |
-| Settings companions parts (on demand)        | 29.72 KB | 31.49 KB | 31.75 KB (raised)   |
-| Sources companion chip and setup (on demand) | 27.41 KB | 29.06 KB | 29.25 KB (raised)   |
-| Wizard steps (on demand)                     | 55.51 KB | 57.07 KB | 57.25 KB (raised)   |
+| Budget | Before | Measured | Limit |
+|---|---|---|---|
+| Settings CompanionsScreen (first view) | 33.47 KB | 33.50 KB | 33.5 KB (unchanged) |
+| Settings companions parts (on demand) | 29.72 KB | 31.49 KB | 31.75 KB (raised) |
+| Sources companion chip and setup (on demand) | 27.41 KB | 29.06 KB | 29.25 KB (raised) |
+| Wizard steps (on demand) | 55.51 KB | 57.07 KB | 57.25 KB (raised) |
 
 The growth is the downloads field (the field and input components these chunks didn't load before), its help and refusal sentences in en and zh, and the kept folder's line. The sentences were shortened before measuring. Each grows a chunk that loads only when its dialog or step opens.

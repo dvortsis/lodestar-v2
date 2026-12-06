@@ -5,13 +5,11 @@ Slice `X-index-ready-partial` (runner queue item 3m, from X-test-vm): after a re
 Owns: `crates/api/src/{search.rs,dto/search.rs,ops.rs}`, `crates/api/tests/search_recovery.rs`, `crates/lodestar/src/ops.rs` (one method), `web/src/lib/api/{openapi.json,schema.d.ts}` (generated), `web/src/lib/features/search/results/{recover.ts,IndexState.svelte,ResultsPanel.svelte}` and their tests, the search messages (en, zh), two entries in `web/.size-limit.mjs` and this file.
 
 ## What the climb was
-
 - With no older index to serve (a reindex, or a new install), `Serving::open_or_rebuild` opens this version's index empty, and the live indexer fills it at one commit per 5,000 torrents or 2 s. 200k in 25.9 s is about 40 commits. No rebuild progress is set on this path, so nothing said the index was filling.
 - An import made with the server stopped does the same on top of an existing index: the next start indexes the backlog in commits.
 - A background rebuild (an older index serving, then a swap) doesn't climb: readers stay on the old index until the swap, and its banner already shows.
 
 ## Decisions
-
 - **Option B: say it, don't hold readiness.** `/healthz` is the Docker and Unraid health check, and update probation reads it. A fill after a reindex of a large store takes a long time; failing health for all of it would mark the container unhealthy and could restart it or roll an update back in the middle of the fill. Partial results are useful meanwhile (`lodestar reindex` already says results fill in while it runs).
 - **`/search/state` gains `catching_up: {searchable, total} | null`.** Optional in the schema, always sent, so older clients and fixtures stay valid.
 - **The threshold is one live commit**, `LiveConfig`'s `commit_docs` (5,000), so no new number. A live indexer in step with the crawl is never that far behind for long.
@@ -35,11 +33,9 @@ Owns: `crates/api/src/{search.rs,dto/search.rs,ops.rs}`, `crates/api/tests/searc
   - 'Search index-state banners (on demand)': 4.1 → 4.16 KB, measured 4,100 B before the review's "≈" for an approximate total: the loading banner and its follow, with headroom the runner chose.
 
 ## Not covered
-
 - No test runs the handler against a live `Serving` handle: the fill races the test. The pure rule (`catch_up_of`, including which way the subtraction goes and the no-live-indexer case) and the fixed-index answer are tested; `OpsApi::stored_torrents` is one line.
 
 ## Follow-ups, out of scope (runner)
-
 - `/healthz` could carry a non-failing hint that search is loading.
 - `lodestar stats` reads its index state from directories only, so a filling index reads Ready.
 - The status pill could say "loading" while `catching_up` is set.

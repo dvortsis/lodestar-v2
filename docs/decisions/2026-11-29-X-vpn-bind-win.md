@@ -3,7 +3,6 @@
 Follow-up to X-vpn-bind (`2026-11-28-X-vpn-bind.md`, #1167) and X-vpn-bind-ui (`2026-11-28-X-vpn-bind-ui.md`, #1191). The owner allowed one Windows-only `unsafe` `setsockopt` in `crates/network-policy` (`docs/owner-decisions.md` §2.90, 2026-11-28T17:30Z). This slice adds it and lifts the Windows refusal. It supersedes slice A's "Windows: refused until X-vpn-bind-win" and slice B's Windows refusal at save.
 
 ## The `unsafe` block (owner §2.90)
-
 - **The only `unsafe` in the crate**, in `crates/network-policy/src/iface.rs`, compiled on Windows only:
 
 ```rust
@@ -42,14 +41,13 @@ fn set_unicast_if(socket: &Socket, v6: bool, index: u32) -> io::Result<()> {
   - The numbers (0, 41, 31, 31) are written locally, so the byte-order test runs on Linux. A Windows test checks them against `windows-sys`.
 
 ## Where it's set
-
 - **In the Windows `pin_os`, which every crawl socket's pin already goes through** (`Guard::pin`, and the free `pin`). The call sites don't change:
 
-| Socket                             | Call site                              |
-| ---------------------------------- | -------------------------------------- |
-| DHT UDP, each `[dht].bind` address | `dht/src/node/mod.rs` `bind`           |
-| Peer-wire TCP dials                | `peer-wire/src/fetch.rs` `pinned_dial` |
-| UDP tracker scrapes                | `tracker-scrape/src/udp.rs`            |
+| Socket | Call site |
+|---|---|
+| DHT UDP, each `[dht].bind` address | `dht/src/node/mod.rs` `bind` |
+| Peer-wire TCP dials | `peer-wire/src/fetch.rs` `pinned_dial` |
+| UDP tracker scrapes | `tracker-scrape/src/udp.rs` |
 
 - **The order inside the pin:**
   1. The guard's last check: down is refused (`is_while_down`), as before.
@@ -62,18 +60,15 @@ fn set_unicast_if(socket: &Socket, v6: bool, index: u32) -> io::Result<()> {
 - uTP and BEP 33 ride the DHT's sockets, so they're covered by the DHT pin, as on Linux.
 
 ## Fail closed (owner §2.90)
-
 - **A failed set is a refused pin**, with its own marker (`UnicastIf`, `is_unicast_if`) inside the pin's failure. `is_refused` is true for it, so the DHT, dials and scrapes treat it as any refused pin today: the DHT plugin logs `pipeline.vpn_pin_failed` and holds the guard at `bind_failed`, and a dial or UDP scrape fails before sending anything. The socket is never bound or used.
 - **It never trips the guard on its own.** The only exception is an error that's already a trip on Windows (`WSAEADDRNOTAVAIL`, `is_gone`, unchanged).
 - **No index, or index 0, is refused before the call.** Windows reads 0 as "unset", which would leave the socket on any route.
 - **One index per adapter.** Windows gives an adapter's IPv4 entries its `IfIndex` and its IPv6 entries its `Ipv6IfIndex`. They have been the same number since Vista. The check keeps the index the kept addresses' entries share (`windows_index`). If they ever differ, or one is missing, the link has no index, so every pin is refused rather than pinned to the wrong interface.
 
 ## HTTP trackers stay off on Windows (runner, review G; unchanged)
-
 - reqwest gives no per-socket hook, so its sockets can't get `IP_UNICAST_IF`. With an interface set on Windows, the HTTP client still isn't built and HTTP trackers aren't scheduled. They're counted with the host-named ones in `pipeline.vpn_trackers_skipped`, as slice A decided. Nothing changes there.
 
 ## The refusal lifts
-
 - **Start (`config.toml`):** `InterfaceRefusal::Windows`, `windows_refused()` and the `windows` parameter of `crawl_interface_name` are gone (runner, step 0 Q1). Windows now applies only its own friendly-name rule (`check_windows_name`), as every platform applies its own.
 - **Save and import:** `WINDOWS_INTERFACE` is gone. A name Windows' rule refuses gets a Windows message ("up to 256 characters, with no control characters and no space at the start or end"), because the old message stated Linux's rule. An import carrying an interface is refused only for the reasons a save is, such as a specific `dht.bind`.
 - **The fail-closed poison** for a saved value of the wrong type changes from `/` to ` /` (self-found). `/` is a valid friendly name on Windows, so it would no longer fail the start there. ` /` breaks both rules: Linux's (space, `/`) and Windows' (a leading space). The poison only replaces a bad value in memory at load and is never written back, so no saved `/` exists to carry over (runner, review of #1199).
@@ -82,7 +77,6 @@ fn set_unicast_if(socket: &Socket, v6: bool, index: u32) -> io::Result<()> {
 - **User docs:** `docs/user/` was searched for "Windows" near "VPN" and "interface". No page says Windows lacks the VPN interface, so no page changes. D-vpn-guide writes the how-to.
 
 ## Tests
-
 - **Every platform:**
   - the byte order (`unicast_if_byte_order`);
   - no index or index 0 is a refused pin that doesn't trip the guard, and a `WSAEADDRNOTAVAIL` from the set does trip it, on Windows only (`a_missing_index_is_a_refused_pin`);

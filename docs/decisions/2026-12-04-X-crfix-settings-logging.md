@@ -3,7 +3,6 @@
 Code-review findings LOGSET-01 and LOGSET-02 (2026-11-13 review, re-checked 2026-12-04). Runner calls recorded below are the runner's (2026-12-04Z).
 
 ## Settings load (LOGSET-01)
-
 - **Saved settings are checked as a whole section at start, the way a save checks them.**
   - **Pass 1, each row alone over the defaults:** the name is known, the field isn't read-only, a secret opens, the JSON parses, then the type and range.
   - **Pass 2, every field's own check on the section all the passing rows make:** a field that fails is dropped and logged `settings.saved_ignored` with reason `invalid`. The rest are checked again, because a dropped field returns to its default, which can make its partner fail. The set only shrinks, so this ends.
@@ -15,14 +14,12 @@ Code-review findings LOGSET-01 and LOGSET-02 (2026-11-13 review, re-checked 2026
   - notifications: each channel's sender, built from all of its fields.
 
   The last two loaded only because of key order. Each section has a reload test, and the tests load the saved rows in both orders.
-
 - **A fail-closed field (`crawler.interface`) is never dropped.** It keeps the old rule: a value of the wrong type becomes the poison, and a value that fails its check is kept. Either way the start fails, so it never runs without the field.
 - **A field the environment sets is skipped in pass 2.** Its saved value isn't used while the environment's is. It's checked at the first start without that variable.
 - **A secret that can't be opened takes its whole channel with it (accepted, runner).** The secret is dropped in pass 1, and pass 2 then drops the rest of the channel's fields, which fail the sender check without it (an email channel with a login and no password). The channel would fail to deliver without the password either way; dropping it and asking for the channel again is the safe outcome.
 - **Log lines name the section, the field and the reason, never the value.** A test saves a password and a token, drops them at load, and checks that neither appears in the log.
 
 ## Logs folder cap (LOGSET-02)
-
 - **The logs folder never goes over its total cap.** That holds at every point, not only when a prune runs (architecture: "the logs folder never goes over a total cap"; the runner asked for the strict rule).
 - **What a prune counts:** every log file, meaning the current file, every rotated file (compressed or not) and any `.part`. The index (a few hundred bytes) isn't a log file and isn't counted.
 - **How a prune holds room:**

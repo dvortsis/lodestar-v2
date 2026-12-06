@@ -3,7 +3,6 @@
 IMP-02 (important, importers) and the parse-pool plumbing for plugins. The detail stays held under `docs/security/v1/README.md` §5. The runner made these calls by message. This part was rebuilt from `main` as `X-sec-cr-sources-b`.
 
 ## Calls
-
 - **The Bitmagnet importer reads only plain tables.**
   - First in the open and in every batch, a source is refused as unsupported (`unsupported_schema`) when anything was added to `pg_catalog`: a function, operator, type, operator class or family, collation or conversion with an OID of 16384 (`FirstNormalObjectId`) or more. It is also refused for any added cast, for a function or operator added to a built-in operator family, or for its enum having input or output functions other than the built-in enum ones.
   - Before any statement that plans a read of the read tables, and again at every batch, a source is refused as unsupported when a read table:

@@ -3,7 +3,6 @@
 SEARCH-04 and STORE-03 (important, search index and store), from the 2026-11-13 code review: part 2 of the slice the runner split. Part 1 (SEARCH-03, SEARCH-06, SEARCH-07) is `2026-12-05-X-crfix-search-index.md`. Architecture §7 (the store) and §8 (the tokenizer, indexing, blue/green rebuilds) are affected.
 
 ## SEARCH-04: names are composed before they're tokenized
-
 - **Compose, then classify.** A name stored decomposed (macOS file names often are) kept kana and their voiced marks (U+3099, U+309A) as separate chars, and Hangul as conjoining jamo. Each of those counted as a CJK char of its own, so the bigrams never matched the composed text an input method types. `tokenizer::normalize` now composes each run of a starter and what attaches to it (a combining mark, a Hangul vowel or final jamo, a half-width voiced mark, or a char that composes with the one before) before it classifies anything.
   - The run is composed with NFC.
   - A run with half-width katakana (U+FF61–FF9F) is composed with NFKC instead, so `ｶﾞ` is `ガ`; before, NFKD gave `カ` and dropped the mark.
@@ -14,7 +13,6 @@ SEARCH-04 and STORE-03 (important, search index and store), from the 2026-11-13 
 - **`TOKENIZER_VERSION` goes from 1 to 2** (runner's call under §2.26, to be flagged to the owner).
 
 ### How existing indexes move
-
 - **The next start rebuilds the index once, in the background** (§8 blue/green). `v{schema}-t1` is an older version, so the start builds `v{schema}-t2` beside it. Only the tokenizer changed, so the schema is the same and the old index is writable: it serves every search and its live indexer keeps following the store throughout. Settings shows the usual "rebuilding" status with progress. The swap is atomic.
   - Meanwhile, only decomposed names behave differently: the live indexer already composes, so new torrents match, but an old document of a decomposed name matches only after the swap.
 - **Cost at 10M:** the 1M run in this session indexed at about 1,900 torrents a second (the rebuild-time line in the PR's benchmarks), so a 10M rebuild takes about 1.5 hours on this container. The §3 reference machine is faster.
@@ -22,7 +20,6 @@ SEARCH-04 and STORE-03 (important, search index and store), from the 2026-11-13 
 - **For the release notes:** "After this update Lodestar rebuilds its search index once, in the background. Search keeps working on the current index while it runs (about 1.5 hours for 10 million torrents) and needs free disk space of about 1.25 times the index's size, about 18 GB for 10 million torrents. Names stored in decomposed form, as on macOS, are then found by the Japanese and Korean words you type."
 
 ## STORE-03: a store that fell behind its index is repaired at start
-
 - **The fault:** the store runs WAL with `synchronous=NORMAL`, which is consistent but not durable: a power cut or OS crash can roll back its newest commits. The index commits durably on its own schedule, so after such a loss its watermarks can be past what the store has issued. The store would then issue those ids again: never indexed (they're under the watermark), and found under stale documents. A restored backup does the same.
 - **Detect:** `Store::issued()` returns three figures: the highest torrent id ever issued (the most of `id_seq`, the `torrents` rowid sequence and the highest id), the highest `reindex_log` seq ever issued (its sequence or its highest row), and the highest stored id. These are compared with the index's watermarks (`SearchIndex::high_water`: the higher of the torrent and file indexes'). The check reads through a reader connection, and opens a writer only to repair.
 - **When it runs:** before anything writes to the store.
@@ -52,7 +49,6 @@ SEARCH-04 and STORE-03 (important, search index and store), from the 2026-11-13 
 - **New event:** `search.store_behind_index`, with UI strings (runner's grant): "Search index repaired after a crash" / "Lodestar found its search index ahead of its database (after a crash or a restored backup) and fixed it. Torrents lost from the database will be found again."
 
 ## Tests
-
 - `tokenizer.rs` `decomposed_and_half_width_forms_match_the_composed_text`: NFD ガンダム, half-width ｶﾞﾝﾀﾞﾑ, Hangul jamo and a combining accent give the composed form's tokens.
 - `tokenizer.rs` `offsets_of_a_decomposed_name_cover_its_source_bytes`: each token of an NFD name spans the bytes of the chars it shows.
 - `tests/tokenizer_props.rs`: an NFD name gives the terms of its NFC form (kana, Hangul, accented Latin), and half-width kana gives the terms of the full-width text.

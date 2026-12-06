@@ -3,7 +3,6 @@
 This file records the runner's calls since r22 (#1164). The rulings are the runner's, under §2.26 and its reading of §2.85–§2.88. A ruling that only grants owns or records a slice isn't flagged. The owner can veto any flagged call.
 
 ## The owner's tasks done
-
 - **Items 2 and 9 were already done.** GitHub's API dates both changes to 2026-11-07, shortly after the runner's release-text draft, so the queue entries were stale. On 2026-11-28 the owner re-ran them with a PowerShell script the runner wrote, which found nothing left to change. The runner confirmed both through the API.
   - The "Protect main" ruleset requires `ci-ok`, `web-ok` and `e2e-ok`.
   - The v0.5.1 release page matches the runner's draft.
@@ -15,7 +14,6 @@ This file records the runner's calls since r22 (#1164). The rulings are the runn
   - `dht.transmissionbt.com` had a second address, which was added.
 
 ## Rulings since r22
-
 - **X-vpn-bind (#1167)**
   - **DNS fails closed: no lookups at all with an interface set.** This is built in this slice rather than split off. With an interface set:
     - nothing goes through the system resolver;
@@ -24,7 +22,6 @@ This file records the runner's calls since r22 (#1164). The rulings are the runn
     - the HTTP tracker client refuses every name, including on redirects.
 
     Building it in the slice keeps any commit on `main` from carrying the setting with the leak. The size (about 2,600 hand-written lines) is stated in the PR. A resolver pinned to the interface stays a later way to get hostname trackers back.
-
   - **The setting covers crawl traffic only,** as §2.85 names it: the DHT and fetch sockets and the trackers they use. The torrent cache, source plugins and companions keep their own egress settings (SRC-5). Settings warns about this when an interface is set (X-vpn-bind-ui).
   - **The setting lives in `config.toml` only** (`dht.interface`, restart to apply). The Settings field, its strings and `schema.test.ts` move to X-vpn-bind-ui, because a settings Field can't be API-only.
   - **Outside owns, granted, each limited to the change it needs:**
@@ -49,7 +46,6 @@ This file records the runner's calls since r22 (#1164). The rulings are the runn
   - X-detail-attributes-ui.
 
 ## Flags for the owner (§2.19)
-
 1. **Host-named trackers are skipped while a VPN interface is set** (X-vpn-bind). Most public trackers are named, so tracker health is mostly lost with the setting on. Swarm counts still come from BEP 33 over the DHT.
 2. **The open `/metrics` page now shows whether the VPN interface is up, and how often it dropped** (X-vpn-bind). It shows no names or addresses. `/metrics` is unauthenticated by existing policy.
 3. **EADDRNOTAVAIL counts as VPN down on Windows only** (X-vpn-bind). On Linux a drop is still caught by the bound socket's own errors and the 2 s check.

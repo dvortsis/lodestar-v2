@@ -3,11 +3,9 @@
 WIRE-02, WIRE-03 and WIRE-04, blocking, wire parsers. The detail stays held under `docs/security/v1/README.md` §5. The runner made these calls by message.
 
 ## Scope
-
 - Part A changes the parser crates and the scrape client only: `crates/bencode`, `crates/metainfo`, `crates/tracker-scrape`, `fuzz`. Wiring in `crates/pipeline` and `crates/lodestar` is part B.
 
 ## Calls
-
 - **HTTP scrapes reach public addresses only.**
   - Every routed HTTP scrape client resolves a tracker's name to its public addresses only, less blocklisted ones; a name with none fails (`Error::NotPublic`).
   - A redirect may not leave https for http, nor go to a literal address that isn't public or is blocklisted, and is refused when its history can't be read.

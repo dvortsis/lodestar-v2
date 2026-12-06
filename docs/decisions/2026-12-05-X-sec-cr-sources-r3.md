@@ -3,7 +3,6 @@
 SRC-07 (important, sources). The detail stays held under the security README's §5. The runner made these calls by message.
 
 ## Calls
-
 - **A bounded unverified backlog.**
   - BitTorrent keys found with claims and no metadata yet are kept to 500,000 per source and 2,000,000 in all.
   - A write brings each source that put items (new or seen again) back to its cap and, when it added any, the network back to the total cap, in the write's own transaction. Each drops the oldest first (lowest id: first found).

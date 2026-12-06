@@ -3,14 +3,12 @@
 The round-1 tools enforce what the fresh review of CR-SPEC-R1 (#1155) found, as the runner ruled on each finding (brief of 2026-11-28T00:46Z). `docs/decisions/2026-11-27-CR-SPEC-round1.md` (§5, §6, §7, §8) and `docs/soak/runsheets/host-round1-runsheet.md` cite this slice for each rule. Plan: `docs/plan/2026-11-27-revised-path-to-100.md` §6.2–§6.3 (owner O1–O4). Where this file and `docs/decisions/2026-11-27-X-cr-round1-gate.md` differ, this file wins.
 
 ## 1. The rehearsal's window (CR-SPEC-R1 §6; run sheet §5 step 6)
-
 - **The rehearsal's collectors run `--rehearsal --warmup-minutes 30 --baseline-hours 3`.** It was `--baseline-hours 2` with rule 1.1's 60 min warm-up. collect.py already allows another warm-up under `--rehearsal` (its spec-kind check, collect.py:2004), so collect.py is unchanged.
 - **Measurement days pass no `--warmup-minutes`,** so rule 1.1's 60 min applies. A test checks the argv.
 - **The 4 h cap is enforced by `watch`.** `up` records each arm's `up_utc` and `collect` each collector's `collector_started_utc`. On a rehearsal day, `watch` stops every arm and writes the archive once 4 h have passed from the earliest of them, with a note. It wakes at the cap rather than up to a minute after.
 - **`collect` prints an estimate of the last window's end against the cap:** the last collector's start, plus its 60 s launch allowance, the 30 min warm-up, the 3 h window and the 2 min overhang. It prints `warn` when that's past the cap. Each collector's warm-up also waits for its process's sampling suppression to end, so the cap in `watch` is what holds.
 
 ## 2. Bounded solo attempts (CR-SPEC-R1 §5)
-
 - **An S attempt of a candidate is allowed only:**
   - (a) when the candidate's own previous attempt gave it a day with `solo_confirmation_required`; or
   - (b) when the candidate is the only arm left. Every other arm of that attempt must be named as dropped in its recorded end (the manifest's `attempt_ends` `reason`).
@@ -26,18 +24,15 @@ The round-1 tools enforce what the fresh review of CR-SPEC-R1 (#1155) found, as 
   - `other:<slug>` for anything else the runner rules.
 
   The arm must be one of the attempt's arms. Free text is refused.
-
 - **gate-round counts only two tokens as drops:**
   - `rehearsal_drop:<arm>`, when `days_run` is `[]` and the attempt is the declaration's first (the rehearsal runs only before it; `end-attempt` refuses the token on any other attempt);
   - `product_failure:<arm>`, when a day archive of that attempt has a product event on that arm that wasn't reclassified as infrastructure.
 
   A claimed drop that the evidence doesn't show allows no S.
-
 - **`check_declaration` is unchanged** (L2, L2b and L2c stay bounded by the shrinking chain). The S rules need the days' verdicts and the attempt ends, so they're judged in `judge_candidate`.
 - **The tests cover the reviewer's probe:** L3 void, then S void, then S never passes B.
 
 ## 3. What a repeat may replace (CR-SPEC-R1 §5)
-
 - **A repeat may replace any `not_judged` day, except:**
   - one with `solo_confirmation_required`, which goes to S;
   - one with `solo_confirmation_failed`, which is terminal;
@@ -48,7 +43,6 @@ The round-1 tools enforce what the fresh review of CR-SPEC-R1 (#1155) found, as 
 - **`RETRY_BUDGET` (2) and `repeat_of_a_judged_day` are unchanged.** Examples that can now be repeated: coverage under 98 %, `uplink_counter_reset`, a void segment.
 
 ## 4. The probe target is the WireGuard gateway (CR-SPEC-R1 §7; plan line 441)
-
 - **`bring-up` checks each arm's `tunnel_target` inside its gluetun namespace** (`nsenter --net` with the host's `ip` and `ping`) and refuses a mismatch. The checks:
   - The target is none of the namespace's own addresses.
   - `ip route get` sends it through `wg0`, and not as `local`. The interface can't be configured: an override such as `eth0` would let the Docker bridge's gateway pass.
@@ -58,7 +52,6 @@ The round-1 tools enforce what the fresh review of CR-SPEC-R1 (#1155) found, as 
 - **The checked target is bound to the probed one.** Run state keeps a salted hash of the target (`tunnel_target_hash`). `collect` refuses to start when the config's target no longer matches it, so the sampler pings the address that bring-up checked.
 
 ## 5. Declaration checks present (CR-SPEC-R1 §6; run sheet 8b)
-
 - **gate-round requires these checks present and ok in every declared arm's report of the day:**
   - `declaration_entry_found`;
   - `effective_switches_recorded`;
@@ -70,7 +63,6 @@ The round-1 tools enforce what the fresh review of CR-SPEC-R1 (#1155) found, as 
 - **The synthetic fixture's reports now carry these checks,** and its archives the gateway flag. The golden `l3_pass_verdict.json` was regenerated for that reason only: only its input hashes changed.
 
 ## 6. Gluetun logs in the archive (CR-SPEC-R1 §8)
-
 - **`archive` saves each arm's gluetun log, redacted, as `<arm>/gluetun.log`.** The log runs from the arm's first `up_utc` (a second `up` keeps it) (the day's first exit check if `up` didn't record one) to `shutdown_utc`. It's read with `docker logs --timestamps`, stdout and stderr in order.
 - **What's redacted:**
   - Every IPv6 address is replaced by `[ipv6]`. This fails closed: any run of hex digits, colons and dots with two or more colons is replaced, unless it's a time of day (`10:00:00`, `10:00:00.123`). So `ip:2001:db8::1` and an unbracketed `2001:db8::1:51820` go too.

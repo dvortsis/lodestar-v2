@@ -3,7 +3,6 @@
 Round 1 day 1 (2026-12-01, lodestar-host) lost two arms' tunnels mid-day. PIA's servers stopped accepting arm A's and arm B's WireGuard keys at 07:20:11Z and 18:18:26Z. Under CR-SPEC-R1 §8 class 1 that voided the day, and the round allows no stack restart mid-day. This slice adds a per-arm watcher that restores a lost peer in place, on the same server, with no container restart. The runner approved the step-0 plan on 2026-12-04 with the changes noted below. Calls not marked as the runner's or the owner's are this PR's, and the runner flags them to the owner (`docs/owner-decisions.md` §2.19).
 
 ## What PIA and gluetun do (step 0's findings)
-
 - **gluetun reads `wg0.conf` once, when its container starts** (v3.41.3, `internal/configuration/sources/files/wireguard.go:14-26`). Each internal VPN restart reuses the settings in memory (`internal/vpn/run.go:22`) and deletes and rebuilds `wg0` (`internal/wireguard/run.go:162-181`). The restarts come about every 6 s with no backoff while its health check fails (`internal/vpn/tunnelup.go:125-131`). So a `wg set` or `ip addr` change from outside is wiped within seconds, and editing the file mid-day does nothing.
 - **gluetun's control server can change the live peer.** `PUT /v1/vpn/settings` merges the fields it's sent into the settings in memory, validates them, and restarts only the VPN loop when something changed (`internal/server/vpn.go:104-131`, `internal/vpn/state/vpn.go:18-32`). The container and its network namespace stay up, so Lodestar keeps its sockets' namespace. When the endpoint port changes, gluetun deletes its old endpoint rule and appends the new one (`internal/firewall/vpn.go`). Our post-rules stay at positions 1 to 3.
 - **Checked against gluetun's own code.** A Go test was built in a v3.41.3 checkout with gluetun's real settings reader (a round-1 `wg0.conf` and environment), its auth middleware and its handler. It found:
@@ -14,7 +13,6 @@ Round 1 day 1 (2026-12-01, lodestar-host) lost two arms' tunnels mid-day. PIA's 
   - the same body sent twice restarts nothing.
 
   A live run of gluetun wasn't possible here: no kernel WireGuard, Docker Hub's rate limit, and ghcr's blob host is denied.
-
 - **PIA** (public sources):
   - Keys drop when a server reboots, and possibly after hours of inactivity. A PIA contributor says not to "base any automation on the idea that the keys will stay on the server for a long time" (`pia-foss/manual-connections` issues #13 and #57).
   - A second addKey with the same token on the same server may expire the first key (`thrnz/docker-wireguard-pia` README and issues #154 and #171).
@@ -22,7 +20,6 @@ Round 1 day 1 (2026-12-01, lodestar-host) lost two arms' tunnels mid-day. PIA's 
   - The token's "24 h" is only the manual-connections script's own `date --date='1 day'`. No public way refreshes a token without the password.
 
 ## The mechanism (`infra/pia-bridge/vm/tunnel-watch.py`)
-
 - **One watcher per arm, run as root on the host.** Python standard library only, plus the host's `nsenter`, `ip`, `wg` and `docker`. It refuses to start, naming what's missing, without `wg` (wireguard-tools) or when the arm's `wg0` isn't kernel WireGuard (runner, Q4).
 - **Detection (runner's numbers):**
   - It reads `wg0` every 2 s (`POLL_S`): `ip -d -o link show dev wg0` for the interface and its kind, then `wg show wg0 latest-handshakes` and `wg show wg0 transfer`. Neither prints a private key.
@@ -61,7 +58,6 @@ Round 1 day 1 (2026-12-01, lodestar-host) lost two arms' tunnels mid-day. PIA's 
   - The run sheet should still start `watch` under a supervisor (`systemd-run --unit=tunnel-watch-<arm> -p Restart=on-failure …`), so a crash restarts it (Q2b).
 
 ## Leak guarantees and secrets
-
 - **The arm's traffic never leaves its tunnel.**
   - The only packets the watcher sends from the arm's namespace go to 127.0.0.1:8000, gluetun's control server, from a child it starts there with `nsenter --net`.
   - addKey goes from the host's own namespace to the server's address on port 1337, as `pia-wireguard.sh` did at setup. Inside the arm's namespace, gluetun's firewall would block it anyway.
@@ -87,7 +83,6 @@ Round 1 day 1 (2026-12-01, lodestar-host) lost two arms' tunnels mid-day. PIA's 
   - The key goes to the child on stdin, never argv.
 
 ## compose.yaml (Q1, runner's grant)
-
 - **A bind of `${LODESTAR_GLUETUN_AUTH:-/dev/null}` at `/gluetun/auth/config.toml`**, read-only, with `create_host_path: false`.
   - **Unset:** `/dev/null` reads as an empty auth file, and gluetun keeps its default roles. The cloud lane and every other user of the file are unchanged.
   - **Set to a missing file:** `up` fails, instead of Docker making a folder.
@@ -100,7 +95,6 @@ Round 1 day 1 (2026-12-01, lodestar-host) lost two arms' tunnels mid-day. PIA's 
   - So no status-only role was kept. The side effect is safer: Lodestar, which shares the namespace, can no longer stop the VPN through `PUT /v1/vpn/status`.
 
 ## Handshake evidence and the class 1 rule
-
 - **`tunnel-events-<arm>.jsonl` is the handshake evidence for CR-SPEC-R1 §8 (runner).** gluetun logs no handshakes (no non-test code logs or exposes them in v3.41.3).
   - **Record kinds:** one line per event (`lost`, each `attempt`, `restored`, `restore_failed`, `gave_up`), plus `start` and `stop`, and an `hour` summary per arm per hour.
   - **The `hour` summary:** reads, unread reads, paused reads, events, the highest handshake age and the longest receive stall seen. So "no gap" shows positively, not only by silence.
@@ -119,7 +113,6 @@ Round 1 day 1 (2026-12-01, lodestar-host) lost two arms' tunnels mid-day. PIA's 
   - **If not:** clause 2 reads as written, and the watcher still saves a day where only one tunnel is hit.
 
 ## The coordinator and the run sheet (Q2, runner's grant at 2026-12-04T01:45Z, after X-cr-round1-day1-fixes merged)
-
 - **(a) Every compose path for an arm carries `LODESTAR_GLUETUN_AUTH`** = `<stack>/secrets/gluetun-auth.toml` (`gluetun_auth` in `round1-coordinator.py`): `stack_env` and the leak test's own environment alike. `leak-test.sh` passes its environment on to compose.
   - Otherwise the leak test would recreate gluetun with the `/dev/null` mount, and `up -d lodestar` would recreate it again, because gluetun's configuration differs. The window would then run on a gluetun no leak test checked (self-review I4). A test checks every compose call and leak run carries the arm's own path.
   - `leak` and `up` refuse an arm whose auth file is missing, naming `tunnel-watch.py auth-file`. A missing bind source would otherwise fail inside the leak test, where it reads as a leak-test failure.
@@ -140,7 +133,6 @@ Round 1 day 1 (2026-12-01, lodestar-host) lost two arms' tunnels mid-day. PIA's 
   - `gate-round` doesn't check them yet. Like the gluetun logs, they're the runner's evidence. A gate-side hash check would be `analyze_cr.py`'s, which this slice doesn't own.
 
 ## The runner's review of 01a34fbd (fixed in one round)
-
 - **B1. No tight addKey loop after the fresh-key cap.**
   - Only the first refusal of the current key in an outage skips the wait between attempts. Every other attempt waits its delay: 10 s, backing off past 180 s.
   - Before this fix, with the cap reached and PIA refusing the live key, the attempts ran back to back.
@@ -159,7 +151,6 @@ Round 1 day 1 (2026-12-01, lodestar-host) lost two arms' tunnels mid-day. PIA's 
 - **Not done (optional in the review):** comparing network-namespace inodes instead of trusting the container's PID. A recreated container is caught by its new PID anyway.
 
 ## The runner's re-review of 7deebfaf (fixed in one round)
-
 - **N1. A gap that opened and closed out of sight still shows in the record.**
   - **Before:** reads were failing while PIA dropped a key and then took it back. The record showed only `unreadable` and `readable`, and the hour summaries said no gap: a false negative in the class-1 evidence.
   - **The hour summary:** each newly seen handshake raises the hour's figures by its distance from the previous one. Refined by N3, below.
@@ -175,7 +166,6 @@ Round 1 day 1 (2026-12-01, lodestar-host) lost two arms' tunnels mid-day. PIA's 
   - Comparing namespace inodes was declined, and the runner agreed.
 
 ## The runner's review of 234ffcfd (its last round before the merge)
-
 - **N3. An unseen span gives a bound, not a measure.** `wg show latest-handshakes` shows only the newest handshake, so rekeys inside a span the watcher couldn't see are invisible.
   - The `readable` record names its figure `handshake_gap_max_s`: the newest handshake before the span to the newest after it.
   - `over_clause1` is `false` when that bound, or with no new handshake yet the current handshake age, is 180 s or less: that rules a class-1 gap out. Otherwise it's `null`: it can't be ruled in or out.
@@ -197,7 +187,6 @@ Round 1 day 1 (2026-12-01, lodestar-host) lost two arms' tunnels mid-day. PIA's 
 - **Step 10 explains why leftover `tunnel-<arm>` sessions are ended.** A watcher waiting in its restart loop would otherwise start again and attach to the gluetun the `after` leak test recreates.
 
 ## Security review
-
 - **`/security-review` found nothing at or above its bar.**
 - Its notes:
   - every subprocess takes an argv list, never a shell;
@@ -209,7 +198,6 @@ Round 1 day 1 (2026-12-01, lodestar-host) lost two arms' tunnels mid-day. PIA's 
 - **One observation for later changes.** The private key and the API key cross the namespace's loopback as plain HTTP. That holds only while nothing in the namespace has `NET_RAW`: Lodestar's `cap_drop: ALL` today. A change that gave Lodestar `NET_RAW` would expose both.
 
 ## Accepted residuals
-
 - **No live run against PIA or gluetun from here.** gluetun's PUT semantics are checked against its own code. The drill on lodestar-host at the next day's start is the first live run, and it happens outside any window.
 - **A restore can still fail:** a server that was removed or is down, or PIA refusing every key. The watcher records `restore_failed` once past 180 s and keeps trying. The day is then judged as it would have been without the watcher.
 - **A `wg0.conf` rewrite that fails** (a full disk) is recorded as `conf_written: false`. The live tunnel is restored, but the `after` leak test would then use the old key.

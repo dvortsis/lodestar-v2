@@ -3,11 +3,9 @@
 What's removed from the store also leaves the search index's files and the folders a rollback sets aside. Calls were made by message with the runner.
 
 ## Scope
-
 - The runner granted `crates/sources-importers/src/bitmagnet.rs` beside the slice's owns. Its test file and the driver's tests changed with it.
 
 ## Calls
-
 - **Opening the search index removes the folders `lodestar rollback` moved the index aside to.**
   - When: once at every open, on a thread of its own, before the index opens or any version rebuild starts.
   - What it removes: entries beside the index root named exactly `<root>.before-rollback-<YYYYMMDD>-<HHMMSS>`, and the trash an interrupted removal leaves under that name.
@@ -37,7 +35,6 @@ What's removed from the store also leaves the search index's files and the folde
 - **Restoring a snapshot applies the store's deletion journal and holds on every path.** These all scrub the snapshot with `purge_for_restore`: `lodestar rollback`, the update journal's `choose_snapshot` (probation, the API's Roll back and `rollback --update`), and the Windows portable and MSI rollbacks. `apply_source_purges` is called by no restore path, and its doc now says so.
 
 ## Tests
-
 - `crates/search/src/rebuild.rs`:
   - the clean-up removes only the moved-aside folders and their trash, leaving look-alike names, a file of that name and the live root;
   - a link of that name is removed, and its target is untouched (a symlink on Unix, a junction on Windows).

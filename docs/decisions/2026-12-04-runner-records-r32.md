@@ -3,7 +3,6 @@
 This file records the fix slices for M8-SEC-4's findings and for the findings of the 2026-11-13 full code review that are still open on `main`. It also records the lanes the Track Q filter queue now runs in. The rulings are the runner's under §2.19 and §2.26. Held findings are named by id, severity and surface only (`docs/security/v1/README.md` §5); their detail goes to each fix session by message.
 
 ## Why
-
 - **The 1.0 cut waits on every blocking and important finding** (R-v1-cut's title, G-v1-security). The code review's findings were never all sliced, so the runner re-checked each one against `main` on 2026-12-04:
   - 101 were blocking or important and not already tracked by an id in `runner/slices.yaml`;
   - 9 were sliced and merged, and 12 were fixed by other work;
@@ -12,7 +11,6 @@ This file records the fix slices for M8-SEC-4's findings and for the findings of
 - **FILTER-13 and FILTER-14 were already fixed** by #895. The runner records them done in runner-state, so the queue no longer waits on them.
 
 ## Plan changes
-
 - **34 new slices**, all joining R-v1-cut. Every one but X-win-settings-bind-local also joins G-v1-security.
   - **Running or open, with no entry until now:** X-sec-S4-15-17-18 and X-sec-link-inputs (#1251).
   - **Track Q filter fixes (held):** X-filter05-fix (blocking), X-sec-S4-05-06-14, X-filter04-08-fix, X-sec-S4-lists-api, X-filter06-07-09-fix, X-sec-cr-filter-ui and X-sec-S4-07-10-12-13.
@@ -30,7 +28,6 @@ This file records the fix slices for M8-SEC-4's findings and for the findings of
 - **Known-finding hand-offs:** the security reviews still open (M8-SEC-1, -2, -3, -7, -8) take the findings in their areas as known, and don't report them again.
 
 ## Track Q lanes (runner's call)
-
 - **The filter queue no longer runs as one line.** It now runs as three lanes, and one slice from each lane can run at the same time. The runner narrows each slice's owns by message at launch, so slices in different lanes never share a file.
   - **F1, the filter and classify crates:** X-sec-S4-15-17-18 → X-filter05-fix → X-apifeat01-fix → X-filter12-fix (now with S4-16) → X-sec-S4-05-06-14 → X-filter04-08-fix.
   - **F2, the api, sources and lodestar crates:** X-sec-S4-lists-api (after X-sec-S4-15-17-18, which shares crates) → X-filter06-07-09-fix; X-sec-cr-filter-ui follows X-apifeat01-fix.

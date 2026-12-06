@@ -3,11 +3,9 @@
 CR-SOFT-TIMEOUT is `docs/build-plan.md` §0.5's "bounded soft timeout", built now rather than waiting for CR-5. The runner placed it in `docs/decisions/2026-11-23-runner-records-r14.md`, on the owner's 2026-11-23 delegation (`docs/owner-decisions.md` §2.82). It sits behind `dht.soft_timeout`, or `LODESTAR_DHT_SOFT_TIMEOUT`, and is **off by default**. With the switch off, lookups wait exactly as before: the CR-SIM goldens are unchanged, and no state is allocated (the actor's soft-query set stays empty and never grows).
 
 ## The problem
-
 CR-0's ledger shows a lookup holding its slot for about 24 s of the 25 s `LOOKUP_DEADLINE`. A leg ends only when its closest live candidates have all answered. With 3 queries in flight, a 4 s `query_timeout` and about 38 % of queries unanswered, every silent node in the closest set holds the leg's end for 4–5 s.
 
 ## The design: A-window (runner, 2026-11-23, §2.26; flagged to the owner, §2.19)
-
 - **What the switch does.** A query that goes soft keeps its `ALPHA` lane, so a leg never has more than `ALPHA` queries out, as today.
   - **It gives its place among the `K` closest up,** as a failed candidate does. So when one of the leg's lanes frees, the next candidate is asked, and the leg can end once `K` others have answered.
   - It sends no query beyond the caps, and no single query's timer is ever lengthened.
@@ -24,7 +22,6 @@ CR-0's ledger shows a lookup holding its slot for about 24 s of the 25 s `LOOKUP
 - **Parked: X-soft-lane-free.** C (lane freeing) as its own switch, with its own screen and review. Not launched.
 
 ## What changes with the switch on
-
 - **Scope:** owned peer requests' `get_peers` legs only, as `dht.lookup_end`'s scope.
   - Scrapes, bootstrap, refresh and exploration `find_node` lookups don't change.
   - Neither do queries outside the candidate list (a hint or a router), which still hold the leg until the query timeout.
@@ -49,7 +46,6 @@ CR-0's ledger shows a lookup holding its slot for about 24 s of the 25 s `LOOKUP
 - **Two counters,** additive, in `docs/metrics.md` ("Soft timeout"): `dht_soft_timeouts_total` and `dht_soft_timeout_late_replies_total`.
 
 ## The bounds
-
 - **No concurrency is added:** a leg has at most `ALPHA` queries out, as today, and no query's timer is lengthened. Every bound stays as it is:
   - the 64-query per-request cap;
   - `LOOKUP_DEADLINE` and `query_timeout`;
@@ -61,7 +57,6 @@ CR-0's ledger shows a lookup holding its slot for about 24 s of the 25 s `LOOKUP
 - **Memory:** one counter per lookup, and one entry in the actor's soft-query set per soft query. Detached entries are bounded by the outstanding cap and expire at `query_timeout`.
 
 ## The value: 1 s
-
 - **Where it comes from: the calibrated CR-SIM scenario** (`live-lookup`, X-crawler-sim-calibrate).
   - Every real reply there arrives within 460 ms, except the 15 % that are slow at 3 s. Stale contacts never answer, and they are what hold `W` near 24 s.
   - 1 s covers every fast reply with at least 2× margin. The 3 s replies become late replies, which exercises the late path in the screen.
@@ -69,45 +64,43 @@ CR-0's ledger shows a lookup holding its slot for about 24 s of the 25 s `LOOKUP
 - **Chosen by the distribution rule:** 1 s passes it with `lookup_end` off and on, and 2 s fails it (stored per slot-second and per query rise on 7/8 seeds with `lookup_end` off). A screen-only knob (`Config::soft_timeout_after`, default `SOFT_TIMEOUT`) lets CR-SIM run 2 s beside it. The app has no setting for it and always runs 1 s.
 
 ## The screen (calibrated `live-lookup`, 8 seeds, off against on)
-
 Build-plan §0.5's standing rule: keep only if stored per slot-second and stored per DHT query both rise (item 32's CR-1c rule doesn't apply). Means over seeds 1–8.
 
 **A-window, as built** (stored/slot-s and stored/query: seeds on which each rose; lookup duration is each request's slot residence after the warmup, each seed's percentile meaned over the seeds):
 
-| `lookup_end` | arm     | `W` (Little) s | stored/min | stored/slot-s | stored/query | slot-s ↑ | query ↑ | p50 ms | p90 ms | p99 ms | passes |
-| ------------ | ------- | -------------- | ---------- | ------------- | ------------ | -------- | ------- | ------ | ------ | ------ | ------ |
-| off          | off     | 23.11          | 13.13      | 0.0071        | 0.0028       |          |         | 25,000 | 25,000 | 25,000 |        |
-| off          | on, 1 s | 20.83          | 16.50      | 0.0088        | 0.0033       | 8/8      | 8/8     | 21,534 | 25,000 | 25,000 | yes    |
-| off          | on, 2 s | 21.92          | 15.18      | 0.0081        | 0.0031       | 7/8      | 7/8     | 23,188 | 25,000 | 25,000 | no     |
-| on           | off     | 16.20          | 18.64      | 0.0101        | 0.0038       |          |         | 25,000 | 25,619 | 25,964 |        |
-| on           | on, 1 s | 13.34          | 26.21      | 0.0141        | 0.0048       | 8/8      | 8/8     | 18,887 | 24,115 | 25,732 | yes    |
-| on           | on, 2 s | 14.38          | 22.82      | 0.0123        | 0.0044       | 8/8      | 7/8     | 20,609 | 25,000 | 25,884 | no     |
+| `lookup_end` | arm | `W` (Little) s | stored/min | stored/slot-s | stored/query | slot-s ↑ | query ↑ | p50 ms | p90 ms | p99 ms | passes |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| off | off | 23.11 | 13.13 | 0.0071 | 0.0028 | | | 25,000 | 25,000 | 25,000 | |
+| off | on, 1 s | 20.83 | 16.50 | 0.0088 | 0.0033 | 8/8 | 8/8 | 21,534 | 25,000 | 25,000 | yes |
+| off | on, 2 s | 21.92 | 15.18 | 0.0081 | 0.0031 | 7/8 | 7/8 | 23,188 | 25,000 | 25,000 | no |
+| on | off | 16.20 | 18.64 | 0.0101 | 0.0038 | | | 25,000 | 25,619 | 25,964 | |
+| on | on, 1 s | 13.34 | 26.21 | 0.0141 | 0.0048 | 8/8 | 8/8 | 18,887 | 24,115 | 25,732 | yes |
+| on | on, 2 s | 14.38 | 22.82 | 0.0123 | 0.0044 | 8/8 | 7/8 | 20,609 | 25,000 | 25,884 | no |
 
 - **The tail.** With `lookup_end` off, p90 and p99 sit at the 25 s deadline in both arms. So "no worse" holds there, but the screen can't see a tail change below the deadline. The cloud lane's ledger series can. Late ÷ soft is 0.131 (`lookup_end` off) and 0.147 (on) at 1 s.
 
 **A-strict** (the slow candidate kept its place among the `K`; provably never later than off):
 
-| `lookup_end` | arm     | `W` (Little) s | stored/min | stored/slot-s | stored/query | slot-s ↑ | query ↑ |
-| ------------ | ------- | -------------- | ---------- | ------------- | ------------ | -------- | ------- |
-| off          | on, 1 s | 22.84          | 14.54      | 0.0079        | 0.0031       | 6/8      | 6/8     |
-| off          | on, 2 s | 22.97          | 13.26      | 0.0072        | 0.0029       | 5/8      | 5/8     |
-| on           | on, 1 s | 15.96          | 18.42      | 0.0100        | 0.0037       | 4/8      | 4/8     |
-| on           | on, 2 s | 16.30          | 17.32      | 0.0094        | 0.0035       | 2/8      | 2/8     |
+| `lookup_end` | arm | `W` (Little) s | stored/min | stored/slot-s | stored/query | slot-s ↑ | query ↑ |
+|---|---|---|---|---|---|---|---|
+| off | on, 1 s | 22.84 | 14.54 | 0.0079 | 0.0031 | 6/8 | 6/8 |
+| off | on, 2 s | 22.97 | 13.26 | 0.0072 | 0.0029 | 5/8 | 5/8 |
+| on | on, 1 s | 15.96 | 18.42 | 0.0100 | 0.0037 | 4/8 | 4/8 |
+| on | on, 2 s | 16.30 | 17.32 | 0.0094 | 0.0035 | 2/8 | 2/8 |
 
 **C** (lane freeing, 2 · `ALPHA` per leg, the 3/4 check):
 
-| `lookup_end` | arm     | `W` (Little) s | stored/min | stored/slot-s | stored/query | slot-s ↑ | query ↑ |
-| ------------ | ------- | -------------- | ---------- | ------------- | ------------ | -------- | ------- |
-| off          | on, 1 s | 12.72          | 26.76      | 0.0145        | 0.0041       | 8/8      | 8/8     |
-| off          | on, 2 s | 15.35          | 22.35      | 0.0120        | 0.0038       | 8/8      | 8/8     |
-| on           | on, 1 s | 8.08           | 40.10      | 0.0219        | 0.0055       | 8/8      | 8/8     |
-| on           | on, 2 s | 9.88           | 33.24      | 0.0179        | 0.0052       | 8/8      | 8/8     |
+| `lookup_end` | arm | `W` (Little) s | stored/min | stored/slot-s | stored/query | slot-s ↑ | query ↑ |
+|---|---|---|---|---|---|---|---|
+| off | on, 1 s | 12.72 | 26.76 | 0.0145 | 0.0041 | 8/8 | 8/8 |
+| off | on, 2 s | 15.35 | 22.35 | 0.0120 | 0.0038 | 8/8 | 8/8 |
+| on | on, 1 s | 8.08 | 40.10 | 0.0219 | 0.0055 | 8/8 | 8/8 |
+| on | on, 2 s | 9.88 | 33.24 | 0.0179 | 0.0052 | 8/8 | 8/8 |
 
 - **Reproduce:** `cargo test -p lodestar-crawler-sim --test sim soft_timeout_screen -- --ignored --nocapture`.
 - **What a screen can't show:** it never replaces a live run. The simulator is IPv4-only, with approximate routing and no churn, and its latency model is two-valued.
 
 ## Tests
-
 - **`crates/dht/src/node/soft_timeout_tests.rs`,** against the real actor on tokio's paused clock, with all four `soft_timeout` × `lookup_end` combinations where they apply:
   - a silent closest node stops holding the leg once K others have answered, and nothing more is sent; off, the leg waits for the query timeout;
   - soft queries keep their lanes: with tokens and room to spare, going soft sends nothing until a lane frees;
@@ -142,7 +135,6 @@ Build-plan §0.5's standing rule: keep only if stored per slot-second and stored
   - They're rendered by a small helper, `render_soft_timeout`, that `render()` calls. A full `render()` call needs a running pipeline.
 
 ## Owns (runner, 2026-11-23)
-
 - **Ratified into this slice's owns:**
   - `crates/dht/src/node/soft_timeout_tests.rs`, registered in `actor.rs` beside the other `*_tests.rs` modules (they need the actor's private fields);
   - `crates/dht/proptest-regressions/node/soft_timeout_tests.txt`.

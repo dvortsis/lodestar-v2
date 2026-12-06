@@ -3,13 +3,11 @@
 Slice `X-hidden-count`, the rest of P7 from the UI review of 2026-11-13 (`docs/review/2026-11-13-ui-ux/01-review.md` P7, `02-skills-pass…md:66`): "2,196 results", "2,208 torrents" and "2.2K" appeared together on Search with nothing saying what each counts. The runner decided the points marked "runner" (§2.26) and flags them to the owner (§2.19).
 
 ## What each count was
-
 - **"2,196 results"** (toolbar): `GET /search` `total`, the matches after the default exclusions (filter-hidden, unverified, and Adult while it's hidden). Correct; unchanged.
 - **"2,208 torrents"** ("Index still growing" banner, Home's "Search … torrents"): `GET /search/state` `searchable_torrents`, the serving index's `num_docs`, so every indexed torrent, the hidden ones included. The same figure as Insights' "Searchable torrents".
 - **"2.2K"** (status pill, "Idle · 2.2K torrents"): the `crawler` event's `torrents`, rows in the store (`Pipeline::torrents()`), which also holds what the index hasn't committed yet. A third figure, close to the other two but not equal.
 
 ## Decisions
-
 - **"N hidden · Show" is built here (runner).** X-search-toolbar (#1075) deferred it (its decisions file): `/search` had no hidden count, so the gap between results and searchable had nothing to explain it.
 - **It counts exactly what "Show" brings back (runner; content safety, §20.9, owner §2.12).** The count runs `base_query` with `hidden: true` under the request's own Adult visibility and verified default, ANDed with `hidden:yes`.
   - It never counts Adult while Adult is hidden.

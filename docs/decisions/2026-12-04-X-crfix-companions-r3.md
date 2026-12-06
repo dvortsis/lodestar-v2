@@ -3,11 +3,9 @@
 Part 3 of X-crfix-companions: finding CMP-05 from the 2026-11-13 code review. Parts 1 and 2 are `2026-12-04-X-crfix-companions.md` and `-r2.md`. Runner calls are the runner's (2026-12-04Z and 2026-12-05Z).
 
 ## CMP-05: Prowlarr's hand-over
-
 - **The gap:** `Wiring::hand_over`, `can_hand_over` and `release` returned early for anything but qBittorrent, and the guided steps answered `handover_later` for Prowlarr. So `Sink::indexer_manager` and `hand_over_prowlarr` had no production caller, and a Prowlarr Lodestar installed was never written into the Prowlarr source. The comments still said Prowlarr waited for `X-prowlarr-settings`, which had merged.
 
 ### A Prowlarr Lodestar installs (built)
-
 - **The hand-over:** a native install hands Prowlarr's address and API key to the Prowlarr source, through CMP-8b's `hand_over` and the sink's existing "replace" order: the key first, then the address, with the key removed if the address fails.
   - A regenerate or restart redoes it, as for qBittorrent (`Manager::live` calls `hand_over_now`).
   - The install takes the guided lock for Prowlarr too (`hands_over_to_settings`), so no guided step runs while it decides. A Prowlarr install during a qBittorrent install or a guided step is then `busy`; the lock also guards the `already_added` check.
@@ -33,18 +31,15 @@ Part 3 of X-crfix-companions: finding CMP-05 from the 2026-11-13 code review. Pa
 - **Refusals reach the API (fresh read B1).** `refused()` let only qBittorrent's hand-over codes through, so `managed_source_in_use` became an internal error. It's now passed on, with a test.
 
 ### Your own Prowlarr (recorded as manual, runner's call)
-
 - You enter your own Prowlarr's address and API key under **Sources → Prowlarr** (guide §8.7 and Chapter 7). The guided steps keep answering `handover_later` for Prowlarr.
 - **Why:** no screen calls the guided plan or confirm steps for any companion, and the paste box shows only for `guided_only`, which Prowlarr never is (its Windows build isn't an installer). A guided Prowlarr hand-over would be API-only. The runner places a later slice for the guided plan and confirm UI together.
 - The stale comments now say this (`HANDED_OVER`, the guided test, the install lock).
 
 ### Words
-
 - `managed_source_in_use` has its own sentence in the API and on the row: the Prowlarr source uses your own Prowlarr, keep using it. `sink_refused` names Integrations or Sources, on the row and in the API, since Prowlarr's hand-over and release give it too.
 - Guide §8.6 explains the hand-over, turning the source on, the refusal and the release; §8.8 has rows for the refusal and for `sink_refused`.
 
 ## Tests (each checked to fail without its change)
-
 - `the_hand_over_reaches_the_prowlarr_source_unless_its_yours` (runner's review B1, B2): the gate in `hand_over_to`, tested without an install receipt, hands Prowlarr to the source, answers `managed_source_in_use` when the source is yours, `sink_refused` when it can't be read, and needs no sink for a companion that hands nothing over. Mutants M1 (gated back to qBittorrent) and B2 (no check first) fail it.
 - `the_sink_writes_the_marker_and_keeps_to_it` and `the_sinks_check_and_release_read_the_marker`, over a real store (runner's review B1): the marker written, a second hand-over to the marked address, your own refused with nothing written, the check for every case, and the release. Mutants M5 (no marker passed), M6 (never yours) and M9 (marker never written) fail them.
 - `the_hand_over_never_replaces_your_own_prowlarr`: your own address (marked or not, on the companion's port or not) is refused before anything is written or marked; an empty source and the marked address are handed over after the marker; a marker that can't be written hands nothing over.
@@ -59,16 +54,14 @@ Part 3 of X-crfix-companions: finding CMP-05 from the 2026-11-13 code review. Pa
 - **Not tested:** a native Prowlarr install end to end. The catalogue awaits its pins, so every native install is refused before the hand-over in the binary's tests; the manager's own tests drive `hand_over` with its fakes.
 
 ## Outside the brief's owns (runner: approved)
-
 - `crates/api/src/companions.rs`: the refusal sentences and their test.
 - `web/`: the row's sentence (en and zh), its test, and `.size-limit.mjs`.
 - `docs/user/08-add-companions.md` and its revisions entry.
 
 ## Size budgets (runner §2.26)
-
-| Budget                                       | Before   | Measured | Limit                             |
-| -------------------------------------------- | -------- | -------- | --------------------------------- |
-| Settings CompanionsScreen (first view)       | 33.50 KB | 33.59 KB | 33.6 KB (raised, runner's call 3) |
-| Sources companion chip and setup (on demand) | 29.06 KB | 29.16 KB | 29.25 KB (#1296's, unchanged)     |
+| Budget | Before | Measured | Limit |
+|---|---|---|---|
+| Settings CompanionsScreen (first view) | 33.50 KB | 33.59 KB | 33.6 KB (raised, runner's call 3) |
+| Sources companion chip and setup (on demand) | 29.06 KB | 29.16 KB | 29.25 KB (#1296's, unchanged) |
 
 The row's sentences for `managed_source_in_use` and `sink_refused` say what to do, rather than the general sentence or one about qBittorrent. #1296 merged first, so its limit for the Sources chip (29.25 KB) is kept, not stacked (runner). After that merge the first view was 33.63 KB, so the two sentences were shortened to fit the 33.6 KB the runner set.

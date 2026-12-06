@@ -3,7 +3,6 @@
 Runner brief X-filter-budget-drift, 2026-11-28Z. The `filter budget (§20.8)` job failed on #1167's head, which touches nothing in `crates/filter`, and the job is inside the required `ci-ok`. This is a measurement change the runner decides under `docs/owner-decisions.md` §2.26, a refinement under §2.19 that the runner flags to the owner. The runner approved the design, with conditions, on 2026-11-28Z.
 
 **Unchanged:**
-
 - the owner's 50 µs per torrent at 10,000 rules (§1.6.6, architecture §20.8);
 - every case, held or reported, the corpus and the rule counts;
 - the calibration workload, `ENGINE_SPEED`, `CALIB_*`, `REFERENCE_RATIO`;
@@ -12,7 +11,6 @@ Runner brief X-filter-budget-drift, 2026-11-28Z. The `filter budget (§20.8)` jo
 - the CI job's invocation.
 
 **Superseded:**
-
 - **From `2026-11-21-X-filter-budget-remeasure.md`:** "the second measurement is scaled by the faster of the attempt's calibration and the fastest calibration beside it". That rule still holds wherever the calibrations beside a re-measure show the host less than 10% slower than in its attempt, or disagree with each other. Where they agree and show it 10% or more slower, the slowdown rule below applies instead.
 - **From `2026-11-05-X-filter-budget-noise.md`:** "the 7763 reads raw, so it has no calibration in its verdict". This now holds only for the attempt. A 7763 re-measure on a host slowed 10% or more is divided by that slowdown, like any other model's (runner's condition 4).
 - **Also superseded, wherever the slowdown d (below) is 1.10 or more:**
@@ -24,7 +22,6 @@ Runner brief X-filter-budget-drift, 2026-11-28Z. The `filter budget (§20.8)` jo
 - **The residual risk:** noise that slows the calibration more than the engine, by at least 10% on all seven passes on both sides of a re-measure, loosens that re-measure in proportion. This now includes the 7763.
 
 ## Diagnosis
-
 - **The job ran two benches at once.** The filter `budget` matches two ignored tests, `budget` and `budget_worst_case`. The log says "running 2 tests", and their lines interleave. So libtest timed the budget's cases while the worst-case test ran its largest inputs on the same 4-vCPU runner: "invisible" took 73 ms per judgment, and "tiny files" has 130,048 files.
 - **#1167's job (Xeon 6973P-C, unlisted, so scaled by the calibration):**
   - **The attempt:** the calibration read 7.07 µs before and after. A block of cases inside it ran about 1.48× slow: the pending 1% at commit took 36.6 µs against 24.3 for the same case without pending versions, the pending 10% took 37.2 against 25.1, and the pending mixed set 46.2 against 31.1. Each case in the block was steady (spread ≤ 1%). The block lines up with the worst-case test's "invisible" and "combining" lines. The case after it ran at normal speed (31.9).
@@ -33,7 +30,6 @@ Runner brief X-filter-budget-drift, 2026-11-28Z. The `filter budget (§20.8)` jo
 - **Replayed with the calibration beside each re-measure,** the same passes read 36.3, 36.9, 37.1 and 47.3 µs. The attempt's quiet-host neighbours read 35.9, 37.1, 37.5 and 45.9 µs.
 
 ## The change
-
 - **The benches never run side by side** (`BENCH`, `bench_alone`). This is the main fix.
   - `budget`, `budget_worst_case` and `profile` each hold one static lock for their whole run.
   - A bench that panics doesn't block the others, because a poisoned lock is taken all the same.
@@ -65,7 +61,6 @@ Runner brief X-filter-budget-drift, 2026-11-28Z. The `filter budget (§20.8)` jo
   - **The same trust the attempt already places** in its own pair of calibrations.
 
 ## Tests (`crates/filter/tests/props.rs`)
-
 - **`a_host_slowed_through_the_re_measure_reads_as_it_would_quiet`:** #1167's figures.
   - Two cases pass at 36–38 µs with `slowed` about 1.5, where a12a8e57's scale read them over 55 µs.
   - The other two, whose calibrations moved during the re-measure, are void.
@@ -93,5 +88,4 @@ Runner brief X-filter-budget-drift, 2026-11-28Z. The `filter budget (§20.8)` jo
   - **This host fails unmutated too,** about 1% over at 50.8 µs. Its CPU skews about 1.25× against the calibration, as the 2026-11-21 file found, so it says nothing about CI.
 
 ## Owns
-
 `crates/filter/tests/props.rs` (the budget gate and its helpers) and this file.

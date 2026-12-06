@@ -3,7 +3,6 @@
 Fixes for INTEG-01 to INTEG-04 and LOGSET-03 from the 2026-11-13 code review. The scope calls are the runner's (step 0, 2026-12-05Z).
 
 ## INTEG-01 and LOGSET-03: settings that nothing reads say so (option B)
-
 - **The gap:** nothing delivers a notification. `notify::deliver` has no caller, and the routes (`route_alerts`, `route_updates`, `route_health`), the Updates "Notify me" switches and the Insights digest are saved and shown, but nothing reads them. Nothing writes the query log either, so `query_logging` and `query_retention_days` gate nothing.
 - **This PR labels them; it doesn't build delivery** (runner: option B).
   - Each of these fields reads "(not active yet)" in English and "（尚未生效）" in Chinese, with the same help sentence as Transport's uTP fields: nothing is sent (or recorded) until a later release, so a change only changes what is saved.
@@ -23,7 +22,6 @@ Fixes for INTEG-01 to INTEG-04 and LOGSET-03 from the 2026-11-13 code review. Th
   The digest's schedule and sending stay with X-crfix-api-insights, which reuses the dispatcher's per-channel send. Each slice takes off the labels for what it makes live, along with `web/src/lib/features/settings/notActive.test.ts`'s keys.
 
 ## INTEG-02: one magnet builder
-
 - **The bug:** a v2-only torrent's stored `info_hash` is its truncated v2 hash. The saved-search RSS feed, the detail view and export wrote it as `xt=urn:btih:`, a link no client can use. "Send to client" and Torznab already named the v2 multihash.
 - **One builder now makes every magnet Lodestar hands out:** `lodestar_integrations::clients::magnet::link`. The API's `torrents::magnet(row, max_name)` wraps it for a stored row and is used by detail, export and Torznab. "Send to client" calls `link` directly (see hybrids below). The RSS renderer calls `link` itself, with the name cleaned as a title is (bidi overrides dropped), so the renderer stays the security boundary.
   - v1: `xt=urn:btih:<v1>`, byte for byte as before.
@@ -34,17 +32,14 @@ Fixes for INTEG-01 to INTEG-04 and LOGSET-03 from the 2026-11-13 code review. Th
 - **A v2-only torrent with no v2 hash stored** has no link that would resolve. "Send to client" refuses it `invalid` (as before). Detail returns an empty `magnet`. Detail's actions already treat that as no magnet (`isMagnet`), and Compare's Copy now does too: it copies nothing and says it couldn't get the magnet link, where before it copied an empty string and reported success. Its route's size limit goes from 22.92 to 22.96 KB (measured 22,959 B, +40 B) for the check and the toast (runner). Export's magnets format writes no line for it and counts it as skipped, as it does any row it leaves out; its CSV and JSON carry an empty `magnet`. (The DTO's docs don't say yet that `magnet` can be empty; note it next time the generated API files change.) Torznab leaves it off the page. The RSS feed gives the item no enclosure.
 
 ## INTEG-03: "Send selected files" is deferred
-
 - `ClientSend` can't carry a file selection, and nothing sends a cached `.torrent`, though every torrent adapter implements both.
 - Wiring it touches the API contract, the generated API files, the detail view's file tree and the adapters' pending-selection follow-up, so it's a new slice, **`X-send-files`** (Opus); the `.torrent` send joins it (runner).
 - Until then, `Tree.svelte`'s comment no longer claims "Send selected files".
 
 ## INTEG-04
-
 - Fixed elsewhere, by #1320 (X-sec-S7-01-04). Confirmed on `main` at 322d1581.
 
 ## Tests (each checked to fail without its change)
-
 - `clients::magnet`: `links_name_v1_hybrid_and_v2_only_torrents`, `link_names_are_cut_on_a_character_and_encoded`, and the property `every_link_parses`.
 - `notify::rss`: `enclosures_name_v1_hybrid_and_v2_only_torrents` and `enclosure_names_are_cut_to_fit`. The golden and the hostile-name property still hold.
 - `torrents::tests::magnets_name_v1_hybrid_and_v2_only_torrents`, including the v1 link byte for byte; `settings::send`'s `magnets_name_v1_hybrid_and_v2_only_torrents_or_none` (a hybrid by btih alone); Torznab's `magnets_name_v2_hashes`.

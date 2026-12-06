@@ -3,7 +3,6 @@
 This file records the runner's calls since r20 (#1156) that no merged PR's own decisions file holds. It also aligns CR-SPEC-R1's text with the tools #1158 merged, before the rehearsal. The rulings below are the runner's, under §2.26 and its reading of §2.85–§2.87. The flags at the end also carry #1157's and #1158's calls; a ruling that only aligns text with merged code or grants owns isn't flagged. The owner can veto any of them.
 
 ## Already recorded in a merged PR's decisions file
-
 - **`docs/decisions/2026-11-28-X-leaktest-vpn-held-down.md` (#1157):**
   - the cause: gluetun's startup health check fails with the endpoint blocked and restarts the VPN about every 6 s;
   - holding gluetun with `docker pause` on phase-B retries, for the probes that test kernel state;
@@ -21,7 +20,6 @@ This file records the runner's calls since r20 (#1156) that no merged PR's own d
   - a failed gateway re-check clears the earlier record.
 
 ## Rulings recorded here
-
 - **CR-SPEC-R1 follows the tools' tokens.** §5 and the run sheet now write the drop as `rehearsal_drop:<arm>`, one token per dropped arm, and list every `end-attempt` form. The code was right and the spec's bare `rehearsal_drop` was not; no rule changes.
 - **X-healthz-cold-start (#1159, open):**
   - Remote workers get no lease until the have-filter is filled, so they don't fetch stored keys during the fill. `crates/pipeline/src/remote.rs` is granted for that change only.
@@ -31,7 +29,6 @@ This file records the runner's calls since r20 (#1156) that no merged PR's own d
 - **The 10M import re-run waits.** It runs on the box only after round 1's day 2, so it doesn't contend with the comparator, the rehearsal or the round-1 days.
 
 ## Flags for the owner (§2.19)
-
 1. The leak test's held retries (#1157): a hold doesn't change what a kernel-state probe proves, and gluetun's own DNS forwarder is still tested live.
 2. The leak test's "never tried to send is never clean" guard, which also closes a gap on `main` for live attempts (#1157).
 3. The gateway check's first-hop test, where no peer address or `via` can be read (#1158).

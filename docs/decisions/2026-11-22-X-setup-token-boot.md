@@ -26,6 +26,7 @@ From the UI review of 2026-11-13 (I13, U3, I14), placed by `docs/decisions/2026-
 
 The runner approved all of these (2026-11-23, on the PR) as needed for the route and the gate swap.
 
+
 - `crates/api/src/auth/http.rs` (the route), `crates/api/src/dto/auth.rs` (`SetupTokenRequest`, with a redacting `Debug`), `crates/api/src/openapi.rs` (the open-path list), and their tests in `crates/api/tests/api.rs` and `openapi.rs`.
 - The generated `web/src/lib/api/openapi.json` and `schema.d.ts`.
 - `web/src/routes/search/+page.svelte` and the removed `first-check.ts`, `first-run.ts`, `first-run.test.ts` (above).

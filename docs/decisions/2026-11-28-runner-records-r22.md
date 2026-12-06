@@ -3,7 +3,6 @@
 This file records the owner's answers of 2026-11-28 (owner-decisions §2.88) and the runner's calls since r21 (#1160). The rulings are the runner's, under §2.26 and its reading of §2.85–§2.88, except where they apply §2.88. A ruling that only grants owns or records a slice isn't flagged. The owner can veto any flagged call.
 
 ## The owner's answers (§2.88)
-
 - **Item 29, no:** the outside scheduler file leaves the repository.
   - What stays: its SHA-256 and the review's findings, in `docs/reviews/dht-survey-evidence/verification.md`.
   - What changes: `verify-proposal.ps1` now requires `-ProposalAttachment`, and it checks both digests.
@@ -16,7 +15,6 @@ This file records the owner's answers of 2026-11-28 (owner-decisions §2.88) and
 - **The dashboard:** items 29, 31, 33, 34, 39 and 40 leave the owner queue. Item 43 lists the flags below.
 
 ## Rulings since r21
-
 - **CMP-G (#1161)**
   - `companions-smoke.yml` stays out of `ci-ok`. It's an advisory check that skips merges to `main`. CI's test job already runs the gate on both OSes.
   - The real-companion smoke (the Q20 input) is a separate slice, X-cmp-real-smoke. It waits on CMP-13's catalogue pins.
@@ -39,7 +37,6 @@ This file records the owner's answers of 2026-11-28 (owner-decisions §2.88) and
 - **The laptop's Windows-account route is declined.** CI covers the Windows checks, the laptop can't give steady runs, and App Control blocks unsigned builds. The Hyper-V VM is the route the owner approved.
 
 ## Flags for the owner (§2.19)
-
 1. **Remote workers** (`lodestar worker`) keep today's routes until X-vpn-bind-worker lands. The built-in worker inside the main process is covered (X-vpn-bind).
 2. **The VPN setting is restart-required,** not applied live (X-vpn-bind).
 3. **CMP-G's gate** runs the test companion with `allow_privileged: true`, because Windows CI runners are administrators. The product's refusal is asserted separately (X-cmp-privilege-refusal-ci). `allow_privileged` is ignored outside test builds.

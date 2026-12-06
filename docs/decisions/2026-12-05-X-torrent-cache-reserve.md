@@ -3,7 +3,6 @@
 A follow-up to the sources review (runner records r41). The runner approved the design by message (step 0, 2026-12-05).
 
 ## Calls
-
 - **A torrent-cache result holds no parse room while it's queued.**
   - Before: the plugin's `Verified` kept the parsed `.torrent` and the parse's `Reserved`. That room stayed taken in the plugin's channel (16) and across the host bridge's send to the pipeline's feed. Up to 17 files held room the node's other parsers (BEP 9 fetches, uploads, other plugins) needed. Meanwhile the judge took its own reserve from the same pool to parse the dict again.
   - Now: `verify_body` reads the claims (trackers, comment) and the believable `creation date` from the parsed file, then drops it. A `Verified` keeps the key, the lookup's reason, the v2 flag, the host, the raw info dict and those claims. `Verified::torrent()` is gone: only tests and the `torrent_cache` and `verified_claims` fuzz targets used it, and they now parse the file themselves.

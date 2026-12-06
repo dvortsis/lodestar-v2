@@ -5,7 +5,6 @@ WIRE-01 (important, wire parsers) and the wiring of part A's fixes. The detail o
 - `crates/metainfo` granted by the runner at step 0.
 
 ## Calls
-
 - **WIRE-01: a fetched dict is parsed under the node's own bound.**
   - The prepare stage's limits come from the bound its fetcher uses: `fetch.max_metadata_mib` on the main node (held to `MAX_METADATA_MIB`), `MAX_METADATA` on a worker. A hash-verified dict over 16 MiB but within the setting is stored, as the setting says.
   - A dict refused for its size is lost as oversize, not invalid (architecture line 138): its bytes, its decode's memory, its file count or its item count. Name and path lengths, and anything else, stay invalid. An oversize loss after the fetch is a funnel loss, as a fetch's oversize is, and isn't counted at the gate.

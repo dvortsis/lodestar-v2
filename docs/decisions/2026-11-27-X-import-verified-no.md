@@ -3,7 +3,6 @@
 Imported torrents are never indexed as verified. The Magnetico import test (10M torrents, on the test VM) found every import indexed as `verified:yes`: `DocProvenance::stored_torrent()` hard-coded `Verified::Yes` for every row in `torrents`. IMP-1 and IMP-2 store imports from another indexer's database as unverified (`2026-10-30-IMP-1.md`, `2026-10-30-IMP-2.md` "Quality"), so that claim had nothing behind it. Decided by the runner under `docs/owner-decisions.md` §2.26 and §2.28, flagged to the owner under §2.19.
 
 ## A third `verified` value (amends architecture §18.6)
-
 - **`verified:` takes `yes`, `no` and `imported`.**
   - `yes`: the info dict was hashed to the key here, by a network fetch or with a full `.torrent` (a torrent cache's, a refetch's).
   - `no`: the unverified tier (claims only). Hidden by default, as before.
@@ -12,7 +11,6 @@ Imported torrents are never indexed as verified. The Magnetico import test (10M 
 - **When a network fetch verifies an import, it's `yes` at its next index write.** `upgrade_partial` writes the import record as verified and logs the torrent for reindexing (IMP-1). IMP-06's promotion will do the same.
 
 ## Read from the row, never assumed (`doc.rs`, `index.rs`)
-
 - **`stored_verified(flags, info_size, record)` decides it,** with no default:
   - not `IMPORTED`: `yes` (the crawler's write path, unchanged and free);
   - `IMPORTED` with an import record: `yes` only when the record says `verified`; `unknown`, `unverified` and `conflicting` are `imported`;
@@ -22,7 +20,6 @@ Imported torrents are never indexed as verified. The Magnetico import test (10M 
 - **The flag combinations are tested as a table** (`tests/import_verified.rs`): imported or not, five other flag sets, three `info_size` values, and no record or each of the four verifications.
 
 ## Compilation (`compile.rs`; refines `2026-11-04-SRC-3.md` "Complete while backfilling" and what `2026-11-05-SRC-17.md`'s toggle sends)
-
 - **Any `verified:` list that takes `yes` is "everything but the values it leaves out",** like `network:` with `bt`. So it stays one flat intersection of `MustNot` terms, with no score change and no new driving clause.
   - `verified:yes` leaves out `no` and `imported`: two `MustNot` terms, where SRC-3 had one.
   - `verified:yes,imported` (the default) leaves out `no`: the same single term as before, so a default search costs what it did.
@@ -32,7 +29,6 @@ Imported torrents are never indexed as verified. The Magnetico import test (10M 
 - **The Verified facet keeps its one-small-pass shortcut** for any single top-level `verified:` clause that takes `yes`. The shared pass also counts the Verified terms (`imported` among the selected values). The facet's own pass then counts only the values left out, usually `no`, a few documents. Before, it applied to `verified:yes` alone.
 
 ## Correcting existing indexes: the `verified` generation goes to 2 (`population.rs`)
-
 - **Every existing index backfills `verified`** through the population walk (SB-6). That's the cheapest correct way:
   - it's the existing path, with bounded batches, the cursor committed with the documents, and a resume across restarts;
   - a walk over imported ids only would need a new store helper (`crates/store` isn't this slice's) and a second resume path, to save rewriting the crawler's documents once;
@@ -43,7 +39,6 @@ Imported torrents are never indexed as verified. The Magnetico import test (10M 
   - The Verified facet reports `partial` while its walk runs, as `source` does: until then its `imported` count is low and its `yes` count high by the same amount.
 
 ## The API and the UI (runner's grant, 2026-11-27)
-
 - **A search hit is honest too.** An import returns `verified: false` and `imported: true`; a hashed row `verified: true` with no `imported`. Both come from the same rule as the index (`api/search.rs` `is_import`, through `stored_verified` and `Store::import_quality`), so an API client never reads `verified: true` for an import.
 - **`AstVerified` gains `imported`,** and the OpenAPI document and `schema.d.ts` are regenerated.
 - **Consumers of the hit's `verified`:** only the web result row and card read it. Torznab, live search, Discover and saved-search alerts (the percolator) that don't name `verified:` use the default clause, `verified:yes,imported`, so imports behave there exactly as before.
@@ -57,6 +52,5 @@ Imported torrents are never indexed as verified. The Magnetico import test (10M 
 - **Size (runner §2.26, option A):** the Imported label and its help (a tooltip, and text read with the label) raise three limits to their measured sizes: the Alert route 35.10 → 35.39 KB, Search results 43.76 → 44.09 KB, Search cards 8.15 → 8.17 KB. The Search route's 45 KB budget is untouched.
 
 ## The query language and its docs
-
 - `verified:imported` parses, `imported` joins the catalogue's enum values, and the parse error names all three values.
 - `docs/user/05-use-lodestar.md` §5.1 gains one line for `verified:imported`.

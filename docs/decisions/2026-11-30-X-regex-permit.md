@@ -3,7 +3,6 @@
 Bounds the live CPU cost of each regex request. RX-1's decisions file left this to this slice in its Export and Torznab bullet. The API lane's second review of #1082 raised the same point: a `/…/` search can hold a core for its whole 2 s budget, is never cached, and nothing limited how many ran at once (runner records r17). The runner approved the plan below on 2026-11-30, and the numbers are the runner's.
 
 ## What is limited
-
 - **Concurrency: a pool of regex verify permits** (`crates/search/src/regex_permit.rs`). Every regex verify, on every path, runs through `RegexQuery::verify`. That covers search, facets, export, Torznab, saved-search, alert and live percolation, and anything else that compiles a query with one. Each segment's verify takes one permit first and gives it back when it returns or unwinds (an RAII guard). A thread never holds two, so nothing deadlocks.
 - **Verifying on the caller's thread** (security review). `SearchIndex::search_page` and `matching_ids` didn't seal, so their verifies ran inside the scorers, on the index's few search threads (up to 4) that every search shares. A verify waiting for a permit, or holding one, would hold up plain searches there. Both now seal first (`seal_regex`), on the request's own blocking thread under the clauses' deadline, as leases, facets, recovery and percolation already did. The pool's threads then only read kept matches.
 - **Size: half the cores, at least 1 and at most 4** (`for_this_machine`, `MAX_PERMITS`). That's 2 on a 4-core host and 4 on 8 cores or more. Regex work never takes more than half the machine's CPU, so the crawler, the pipeline and other work keep the rest. 4 is the search's own parallel cap (`SEARCH_THREADS`); past it, docstore reads dominate.
@@ -13,9 +12,7 @@ Bounds the live CPU cost of each regex request. RX-1's decisions file left this 
 - **Work units: none.** The time budget already bounds the work, and counting candidates would only duplicate it.
 
 ## What the client sees
-
 A verify that got no permit in time, or found the waiters full, stops exactly as a 2 s stop does. There is no new error code:
-
 - Export: `422 regex_stopped`.
 - Torznab: its error document (code 900, HTTP 503). Its `q` can't carry a pattern today.
 - Facets: the `stopped` flags.
@@ -25,16 +22,13 @@ A verify that got no permit in time, or found the waiters full, stops exactly as
 `docs/query-language.md` says a pattern search waits its turn while others are checked, and that the wait counts toward its 2 seconds. That file was added to this slice's owns by the runner.
 
 ## Accepted residuals (runner)
-
 - **No per-client share.** One client can use every permit, so other clients' regex searches stop early. It can't slow plain searches. A share would tag each request's root token with the client id that leases use and cap each client at half the permits. That touches every API handler that builds a token. The global pool already bounds the CPU.
 - **Saved-search back-off under a regex flood.** A client that keeps every permit busy makes saved-search and live regex verifies stop, which puts them into RX-1's back-off. The back-off is bounded at 1 hour, and their alerts come late, never lost.
 
 ## Possible follow-ups
-
 - A log event or a metric for verifies stopped for want of a permit. Neither is in this slice: a log event needs `lodestar`'s logs catalog, and a metric needs `docs/metrics.md`.
 
 ## Tests
-
 - `regex_permit.rs`:
   - the size rule;
   - no more than the permits run;

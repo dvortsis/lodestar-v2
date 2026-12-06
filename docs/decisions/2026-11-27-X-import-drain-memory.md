@@ -3,7 +3,6 @@
 The Magnetico import ladder on the test VM (2026-11-27, main 68799e1b) measured the server's resident memory while it drained an import: 1.005 GB at 1M and **4.45 GB at 10M**, against the §3 budget of under 1 GB of VmRSS. This slice finds what grows and bounds it. The runner's go (2026-11-27T19:58Z) covered proposals 1 and 2 below; `/healthz` and a side finding went to their own slices.
 
 ## What grew
-
 Measured with the smoke generator (`docs/operations/imports/pilots/smoke/gen_magnetico.py`, seed 20261102) at 1M and 2M, the offline import, then the server sampled every 0.25 s (`/proc/<pid>/status`, `smaps_rollup`, `smaps` per mapping) from its start until `import status` read `complete`. The build was the shipped one (static musl through `cargo zigbuild`, mimalloc as the C allocator too). A glibc build retains about 400 MB more at 1M in glibc's arenas (the zstd contexts R-mem-triage found), so it isn't used for the figures.
 
 - **The title-suggestion set (B7, `crates/search/src/suggest/titles.rs`) was almost all of the growth.**
@@ -16,7 +15,6 @@ Measured with the smoke generator (`docs/operations/imports/pilots/smoke/gen_mag
 - **File-backed pages are bounded and aren't the growth.** SQLite's map is capped by `mmap_size` (256 MiB; 188 MB resident at 1M), and the index segments' pages come and go with merges.
 
 ## Calls
-
 - **The title set is a file beside the index, memory-mapped** (§8: "a title FST kept beside the index"). A directory index's `Titles` builds in `<index>/titles/` (`TITLES_DIR`); a RAM index's still builds in memory.
   - **The build's memory is bounded.** Spellings collect in a map up to `RUN_BYTES` (32 MiB), are sorted into a run and spilled to `<index>/titles/build-<generation>/`. The runs are k-way merged, each spelling's counts added up across runs, grouped into titles and streamed straight into the FST file.
   - **The precomputed rankings are built in the same pass.** A stack holds the prefixes of the current title, each with its count and a 24-entry heap per visibility. A prefix's ranking is kept when it closes with more than `SCAN_CAP` titles. Memory is bounded by the longest title (160 bytes folded) and by the rankings kept.
@@ -44,22 +42,20 @@ Measured with the smoke generator (`docs/operations/imports/pilots/smoke/gen_mag
 - **Not changed:** the writer heap, the merge policy, the commit cadence, SQLite's map for the server's own connections. All are flat from 1M to 2M; the VM's 10M re-run is the check.
 
 ## Handed to the runner
-
 - **`/healthz` at 10M** (X-healthz-cold-start). HTTP binds only after `Services::start` returns, which waits for `Pipeline::start`'s `prepare` (`crates/pipeline/src/lib.rs:1537-1539`): `store.count()` and `for_each_swarm_hash` over every row, to fill the have-filter. That's 1.56 s at 1M and 2.94 s at 2M from a cold page cache here, about 1.4 s per million, so roughly the VM's 10.6 s at 10M.
 - **An offline import doesn't invalidate the hot-columns snapshot** (X-import-hot-stamp). The server's first start after an import logs `app.hot_columns torrents=0 from=snapshot` with 990k stored, so imported torrents' swarm stats are missing from the hot columns until an unclean start.
 
 ## Measured
-
 This sandbox: Intel Xeon @ 2.10 GHz, 4 vCPU, 16 GB, a virtio block device. The shipped build (static musl, mimalloc override), main@59b0d3e6 before and this branch after. The same imported data folders for both (smoke generator, seed 20261102, a 1% blocklist). Sampled every 0.25 s from the server's start until 40 s after `import status` read `complete`, so the build that follows catch-up is included. One run each, nothing else running.
 
-|                                 | 1M before | 1M after | 2M before | 2M after   |
-| ------------------------------- | --------- | -------- | --------- | ---------- |
-| **Peak VmRSS**                  | 689 MB    | 688 MB   | 796 MB    | **678 MB** |
-| Peak RssAnon                    | 267 MB    | 273 MB   | 578 MB    | **273 MB** |
-| RssFile at the peak             | 422 MB    | 414 MB   | 217 MB    | 405 MB     |
-| VmRSS 40 s after `complete`     | 366 MB    | 339 MB   | 256 MB    | 152 MB     |
-| **Drain** (start to `complete`) | 205.6 s   | 198.3 s  | 406.2 s   | 404.9 s    |
-| `/healthz` after start          | 0.46 s    | 0.34 s   | 0.61 s    | 0.69 s     |
+| | 1M before | 1M after | 2M before | 2M after |
+|---|---|---|---|---|
+| **Peak VmRSS** | 689 MB | 688 MB | 796 MB | **678 MB** |
+| Peak RssAnon | 267 MB | 273 MB | 578 MB | **273 MB** |
+| RssFile at the peak | 422 MB | 414 MB | 217 MB | 405 MB |
+| VmRSS 40 s after `complete` | 366 MB | 339 MB | 256 MB | 152 MB |
+| **Drain** (start to `complete`) | 205.6 s | 198.3 s | 406.2 s | 404.9 s |
+| `/healthz` after start | 0.46 s | 0.34 s | 0.61 s | 0.69 s |
 
 - **The peak no longer grows with the import** (688 MB at 1M, 678 MB at 2M). Before, anonymous memory doubled from 1M to 2M (267 to 578 MB) with the title builds.
 - **At 1M both peaks are a merge, not the titles:** about 134 s into the drain, anonymous memory plus the index segments' pages. An earlier 1M baseline run peaked at 465 MB of anonymous memory when a title build fell there; where the builds land varies from run to run.
@@ -69,7 +65,6 @@ This sandbox: Intel Xeon @ 2.10 GHz, 4 vCPU, 16 GB, a virtio block device. The s
 - **An earlier run of this branch, with the builder's store connection still memory-mapped,** peaked at 817 MB at 1M: the build after catch-up put 428 MB of `lodestar.db` pages in VmRSS. That's why the builder now reads unmapped.
 
 ## Tests
-
 - **`suggest::titles` unit tests:**
   - `the_bounded_build_matches_the_in_memory_one` (property, 6 cases of 10,000–13,000 occurrences), `the_bounded_build_matches_on_edge_cases` (no titles, one, a tie split across runs, prefixes and non-ASCII, a wide prefix of equal counts) and `the_scan_cap_boundary_matches` (4,096 and 4,097 titles under one prefix). The oracle is main's own `merge_spellings` and `big_prefixes`.
   - `a_build_from_the_store_spills_and_merges_runs`: the real read path with a run every few spellings, against one run;
