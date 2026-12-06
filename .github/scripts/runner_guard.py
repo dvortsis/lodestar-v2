@@ -21,7 +21,9 @@ check fails when:
 - a job calls a reusable workflow from another repository (its jobs pick
   their own runners, out of sight of this check);
 - bench-10m.yml itself could run code from a pull request or a fork, or
-  holds more than it needs (see check_bench);
+  holds more than it needs (see check_bench), or its labelled job doesn't
+  need the pinned hosted `gate` job that checks the exact ref (gate_problems;
+  X-sec-S5-08-09);
 - a step in any workflow uses an action that isn't pinned to a full commit
   SHA (a local `./` action and a `docker://` image pinned by digest are
   fine), or a workflow has no top-level `permissions:` mapping;
@@ -73,6 +75,26 @@ REF_IF = (
     f"(github.event_name == 'push' && {_REL}) || "
     f"(github.event_name == 'workflow_dispatch' && (github.ref == 'refs/heads/main' || {_REL}))"
 )
+# The hosted job every job on the label needs: it checks the exact ref with
+# GATE_REF (X-sec-S5-08-09). Its one step is pinned
+# whole: GATE_RUN, run by bash with GATE_ENV.
+GATE_JOB = "gate"
+GATE_REF = r"^refs/heads/(main|release/v[0-9]+\.[0-9]+(\.[0-9]+)?)$"
+GATE_ENV = {"REF": "${{ github.ref }}", "EVENT": "${{ github.event_name }}"}
+GATE_RUN = f"""\
+set -euo pipefail
+if [[ ! "$REF" =~ {GATE_REF} ]]; then
+  echo "::error::Bench 10M runs only on main or a release line (release/v1.0, release/v0.5.1)"
+  exit 1
+fi
+case "$EVENT" in
+  schedule) [[ "$REF" == refs/heads/main ]] || {{ echo "::error::A scheduled run is main's only"; exit 1; }} ;;
+  push) [[ "$REF" != refs/heads/main ]] || {{ echo "::error::A push runs on a release line only"; exit 1; }} ;;
+  workflow_dispatch) ;;
+  *) echo "::error::Event $EVENT isn't one Bench 10M runs on"; exit 1 ;;
+esac
+echo "ref ok"
+"""
 PINNED = re.compile(r"^[\w.-]+/[\w.-]+(/[\w./-]+)?@[0-9a-f]{40}$")
 DOCKER_PINNED = re.compile(r"^docker://[^@\s]+@sha256:[0-9a-f]{64}$")
 
@@ -281,6 +303,8 @@ def check_bench(wf, text):
             out.append(f"{where}: runs-on must be exactly {LABEL!r} or a GitHub-hosted image, not {ro!r}")
         if ro == LABEL and str(job.get("if", "")).strip() != REF_IF:
             out.append(f"{where}: needs if: {REF_IF}")
+        if ro == LABEL and job.get("needs") not in (GATE_JOB, [GATE_JOB]):
+            out.append(f"{where}: needs must be exactly {GATE_JOB!r}")
         perms = job.get("permissions")
         if perms != {"contents": "read"}:
             out.append(f"{where}: permissions must be exactly contents: read, not {perms!r}")
@@ -297,6 +321,31 @@ def check_bench(wf, text):
             if str(uses).startswith("actions/checkout@"):
                 if (step.get("with") or {}).get("persist-credentials") is not False:
                     out.append(f"{where}: actions/checkout needs persist-credentials: false")
+    out += gate_problems(jobs if isinstance(jobs, dict) else {})
+    return out
+
+
+def gate_problems(jobs):
+    """bench-10m.yml's gate job: hosted, unconditional, and its one step exactly
+    GATE_RUN by bash with GATE_ENV (X-sec-S5-08-09)."""
+    where = f"{BENCH}: job {GATE_JOB}"
+    gate = jobs.get(GATE_JOB)
+    if not isinstance(gate, dict):
+        return [f"{BENCH}: no {GATE_JOB!r} job (it checks the exact ref before the labelled job)"]
+    out = []
+    if not (isinstance(gate.get("runs-on"), str) and HOSTED.match(gate["runs-on"])):
+        out.append(f"{where}: runs-on must be a GitHub-hosted image")
+    for key in ("if", "needs", "continue-on-error", "strategy", "defaults", "env"):
+        if key in gate:
+            out.append(f"{where}: no {key}")
+    steps = gate.get("steps")
+    step = steps[0] if isinstance(steps, list) and len(steps) == 1 and isinstance(steps[0], dict) else None
+    if step is None:
+        return out + [f"{where}: exactly one step"]
+    if set(step) - {"name", "shell", "env", "run"}:
+        out.append(f"{where}: the step holds only name, shell, env and run")
+    if step.get("shell") != "bash" or step.get("env") != GATE_ENV or step.get("run") != GATE_RUN:
+        out.append(f"{where}: the step must be exactly runner_guard.GATE_RUN, by bash, with GATE_ENV")
     return out
 
 

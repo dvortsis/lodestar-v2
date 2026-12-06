@@ -46,6 +46,8 @@ The runner's own fresh review still runs. The self-review is there so that revie
 
 ## 4. Never
 - **Never merge, enable auto-merge or push to `main`.** `.claude/hooks/merge-guard.sh` refuses these calls in every session except the runner's. Don't work around it: the runner merges.
+- **Never post an operator instruction** (a comment holding an `operator-instruction v1` header). Only the build runner does; the hook refuses it for every other session (X-sec-S5-08-09).
+- **Never approve a workflow run.** The owner does; the hook refuses it for every session, the runner's included (X-sec-S5-08-09).
 - Never edit paths outside your brief's `owns`. A shared file that needs a change goes in the PR description.
 - Never skip, disable or quarantine a test to get green, and never push an empty commit to re-run CI.
 - Never push to another session's branch; message that session instead.

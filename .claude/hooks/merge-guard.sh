@@ -8,10 +8,13 @@
 # would exit 2 and block every call; CI runs `bash -n` on this file and
 # .github/scripts/test_merge_guard.py.)
 #
-# Tags, releases, release lines, environments, rulesets and the release
-# workflow are refused for every session, the runner included: only the owner
-# tags, releases and cuts release lines, by hand (X-sec-S5-05-07). That check
-# runs before the runner's exemption. It reads the command as shell words
+# Tags, releases, release lines, environments, rulesets, the release
+# workflow and approving a workflow run are refused for every session, the
+# runner included: only the owner tags, releases, cuts release lines and
+# approves runs, by hand (X-sec-S5-05-07, X-sec-S5-08-09). That check runs
+# before the runner's exemption. A comment holding an operator instruction
+# is refused for every session but the runner (X-sec-S5-08-09). It reads the
+# command as shell words
 # (TAG_CHECK, Python's shlex, including the commands inside `sh -c "..."`);
 # without python3 it lets the call through, like any other failure here.
 
@@ -19,7 +22,7 @@ input=$(cat)
 tool=$(printf '%s' "$input" | jq -r '.tool_name // empty' 2>/dev/null) || exit 0
 
 refuse_tag() {
-  echo "Blocked by .claude/hooks/merge-guard.sh: $1 No session pushes tags or release lines, creates releases, runs the release workflow, or changes environments or rulesets; the owner does. (Text that only mentions such a command: write the text with the Write tool, then pass the file: \`git commit -F <file>\`, \`gh api … -F body=@<file>\`. A ref in a variable or a substitution: write it out.)" >&2
+  echo "Blocked by .claude/hooks/merge-guard.sh: $1 No session pushes tags or release lines, creates releases, runs the release workflow, approves workflow runs, or changes environments or rulesets; the owner does. (Text that only mentions such a command: write the text with the Write tool, then pass the file: \`git commit -F <file>\`, \`gh api … -F body=@<file>\`. A ref in a variable or a substitution: write it out.)" >&2
   exit 2
 }
 
@@ -226,6 +229,36 @@ GQL_BAD = re.compile(r"(create|update|delete)refs?\b|release|ruleset|deployment|
                      r"workflowdispatch|(merge|automerge)pullrequest|enablepullrequestautomerge")
 GQL_MERGE = re.compile(r"(merge|automerge)pullrequest|enablepullrequestautomerge")
 ID_PARENTS = {"pulls", "issues", "comments", "runs", "commits", "reviews", "check-runs"}
+# The header of an instruction to the cloud operator (infra/operator/message.py):
+# only the build runner posts one (X-sec-S5-08-09).
+INSTRUCTION = "operator-instruction v1"
+INSTRUCTION_REFUSAL = ("instruction", "this session may not post an operator instruction; only the build runner does.")
+
+
+def file_text(name):
+    """A body file's text, or None when it can't be read (stdin, missing)."""
+    if not name or name == "-" or unreadable(name):
+        return None
+    try:
+        with open(os.path.expanduser(name), encoding="utf-8", errors="replace") as f:
+            return f.read(1 << 20)
+    except OSError:
+        return None
+
+
+def holds_instruction(fields, input_src, whole):
+    """Whether a write's body may hold an operator instruction: in a field's
+    value, a body file (`body=@f`, `--input f`), or text written into the
+    command itself (a heredoc fed to `--input -`)."""
+    texts = [whole]
+    for f in fields:
+        value = f.split("=", 1)[1] if "=" in f else f
+        texts.append(value)
+        if value.startswith("@"):
+            texts.append(file_text(value[1:]) or "")
+    if input_src is not None:
+        texts.append(file_text(input_src) or "")
+    return any(INSTRUCTION in t for t in texts)
 
 
 def check_gh(args, whole):
@@ -249,6 +282,12 @@ def check_gh(args, whole):
         return None
     if sub == "pr" and action == "merge":
         return ("merge", "this session may not merge pull requests.")
+    if sub in ("pr", "issue") and action == "comment":
+        files = [v for k, v in zip(after, after[1:]) if k in ("-F", "--body-file")]
+        files += [a.split("=", 1)[1] for a in after if a.startswith("--body-file=")]
+        if holds_instruction([], None, whole) or any(INSTRUCTION in (file_text(f) or "") for f in files):
+            return INSTRUCTION_REFUSAL
+        return None
     if sub != "api":
         return None
     rest = after
@@ -292,6 +331,8 @@ def check_gh(args, whole):
                      for f in fields if re.match(r"query=", f))
         if unread:
             return "this session may not send a GraphQL request it can't read in full; pass it with -f, written out."
+        if "addcomment" in text and holds_instruction(fields, input_src, whole):
+            return INSTRUCTION_REFUSAL
         if "mutation" in text and GQL_BAD.search(text):
             if GQL_MERGE.search(text):
                 return ("merge", "this session may not merge pull requests.")
@@ -315,6 +356,10 @@ def check_gh(args, whole):
             or re.search(r"(^|/)git/refs/(?!heads/)", path)
             or re.search(r"(^|/)actions/workflows/(release\.ya?ml|\d+)/dispatches$", path)):
         return "this session may not change a tag, release, ruleset, environment, deployment or workflow run."
+    if re.search(r"(^|/)actions/runs/[^/]+/approve$", path):
+        return "this session may not approve a workflow run."
+    if re.search(r"(^|/)issues/[^/]+/comments$", path) and holds_instruction(fields, input_src, whole):
+        return INSTRUCTION_REFUSAL
     m = re.search(r"(^|/)git/refs/heads/(.+)$", path)
     if m and bad_ref(m.group(2)):
         return "this session may not change a release line."
@@ -403,6 +448,9 @@ case "$tool" in
   mcp__github__push_files | mcp__github__create_or_update_file | mcp__github__delete_file)
     branch=$(printf '%s' "$input" | jq -r '.tool_input.branch // empty' 2>/dev/null)
     case "$branch" in main | refs/heads/main) refuse "this session may not write to main." ;; esac ;;
+  mcp__github__add_issue_comment)
+    body=$(printf '%s' "$input" | jq -r '.tool_input.body // empty' 2>/dev/null)
+    case "$body" in *"operator-instruction v1"*) refuse "this session may not post an operator instruction; only the build runner does." ;; esac ;;
   Bash)
     [ -n "$merge_reason" ] && refuse "$merge_reason"
     # $segs (above) holds only the push itself, not other commands chained

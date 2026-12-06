@@ -418,6 +418,105 @@ fn another_key_is_refused_naming_both() {
     );
 }
 
+fn digest_tool(dir: &Path, extra: &[&str]) -> std::process::Output {
+    Command::new(env!("CARGO_BIN_EXE_dataset-digest"))
+        .arg("--dataset")
+        .arg(dir)
+        .args(["--torrents", &N.to_string(), "--seed", "7"])
+        .args(extra)
+        .output()
+        .unwrap()
+}
+
+/// X-sec-S5-08-09: the digest line names a finished dataset's key, store
+/// schema and content; nothing else has one, and a folder this tool didn't
+/// build is told apart from one it may rebuild. The tool's exit status
+/// follows (0, 1 rebuild, 2 never delete), and it writes nothing.
+#[test]
+fn the_digest_line_names_a_finished_datasets_content() {
+    use dataset::NoDigest;
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("d");
+    let key = Key::new(7, N);
+    assert!(matches!(
+        dataset::digest_line(&dir, key),
+        Err(NoDigest::Unusable(_))
+    ));
+    assert_eq!(digest_tool(&dir, &[]).status.code(), Some(1));
+    dataset::build_until(&dir, key, &mut |_| {}, Some("stored")).unwrap();
+    assert!(matches!(
+        dataset::digest_line(&dir, key),
+        Err(NoDigest::Unusable(_))
+    ));
+    build(&dir, key);
+    let line = dataset::digest_line(&dir, key).unwrap();
+    let schema = lodestar_store::latest_schema_version();
+    assert!(
+        line.starts_with(&format!(
+            "format={} generator={} seed=7 torrents={N} store_schema={schema} schema=",
+            dataset::FORMAT,
+            lodestar_bench::synth::VERSION
+        )),
+        "{line}"
+    );
+    assert!(matches!(
+        dataset::digest_line(&dir, Key::new(8, N)),
+        Err(NoDigest::Unusable(_))
+    ));
+
+    let out = digest_tool(&dir, &[]);
+    assert_eq!(out.status.code(), Some(0));
+    assert_eq!(String::from_utf8(out.stdout).unwrap().trim(), line);
+    let committed = root.path().join("10m.digest");
+    std::fs::write(&committed, format!("{line}\n")).unwrap();
+    let expect = ["--expect", committed.to_str().unwrap()];
+    assert_eq!(digest_tool(&dir, &expect).status.code(), Some(0));
+    assert_eq!(
+        dataset::digest_line(&dir, key).unwrap(),
+        line,
+        "reading writes nothing"
+    );
+
+    // A changed row, or a trigger added to the store, is another line.
+    let db = dir.join(dataset::DB);
+    let saved = root.path().join("saved.db");
+    std::fs::copy(&db, &saved).unwrap();
+    for change in [
+        "UPDATE swarm SET leechers = leechers + 1 WHERE torrent_id = 5",
+        "CREATE TRIGGER t AFTER INSERT ON swarm BEGIN SELECT 1; END",
+    ] {
+        std::fs::copy(&saved, &db).unwrap();
+        lodestar_store::rusqlite::Connection::open(&db)
+            .unwrap()
+            .execute(change, [])
+            .unwrap();
+        assert_ne!(dataset::digest_line(&dir, key).unwrap(), line, "{change}");
+        assert_eq!(
+            digest_tool(&dir, &expect).status.code(),
+            Some(1),
+            "{change}"
+        );
+    }
+    std::fs::copy(&saved, &db).unwrap();
+    assert_eq!(dataset::digest_line(&dir, key).unwrap(), line);
+
+    // A folder that isn't a dataset is never one to rebuild.
+    let foreign = root.path().join("foreign");
+    std::fs::create_dir(&foreign).unwrap();
+    std::fs::write(foreign.join("lodestar.db"), b"someone's data").unwrap();
+    assert!(matches!(
+        dataset::digest_line(&foreign, key),
+        Err(NoDigest::Foreign(Refused::NotADataset(_)))
+    ));
+    assert_eq!(digest_tool(&foreign, &expect).status.code(), Some(2));
+    assert_eq!(
+        digest_tool(&dir, &["--expect", "/nonexistent/10m.digest"])
+            .status
+            .code(),
+        Some(2)
+    );
+}
+
 #[test]
 fn a_folder_that_is_not_a_dataset_is_never_written() {
     let dir = tempfile::tempdir().unwrap();

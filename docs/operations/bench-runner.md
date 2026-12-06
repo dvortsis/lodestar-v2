@@ -165,7 +165,7 @@ The benchmark runs on pushes to release lines: branches named like `release/v1.0
 1. Start a runner (step 2, points 4 and 5).
 2. Open **Actions → Bench 10M → Run workflow**, keep **Branch: main**, tick **Run only the smoke step**, and select **Run workflow**.
 3. Wait a few minutes. The smoke step builds a 20,000-torrent dataset in the job's own folder and runs both tools on it.
-4. Then start a new runner and run it again **without** the tick. The first full run builds the 10M dataset on `/srv/bench` and takes many hours (allow a day). Later runs reuse it and take a few hours.
+4. Then start a new runner and run it again **without** the tick. A full run builds the 10M dataset on `/srv/bench`, which takes many hours (allow a day). A later run reuses it only when it matches the digest line committed in `bench/datasets/10m.digest`, and then takes a few hours. Until that file exists, every full run builds a fresh dataset. The run's summary shows the digest line of the dataset it measured; the runner commits it in a later pull request.
 
 **What a pass looks like:**
 - The job **bench 10M (dedicated runner)** is green.
@@ -177,7 +177,7 @@ Tell the runner when the smoke run passes: that's the `bench-runner` condition t
 
 ## What a job can leave behind
 
-Only the dataset disk persists. A hostile job could tamper with the dataset there. It holds no secrets, so the damage is limited to wrong benchmark numbers. Each run checks the dataset's key and that its index covers every torrent, and a change to the generator rebuilds it from scratch. If you ever suspect tampering, delete `/srv/bench/dataset-10m` and the next run rebuilds it.
+Only the dataset disk persists. A hostile job could tamper with the dataset there. It holds no secrets, so the damage is limited to wrong benchmark numbers. A run reuses the dataset only when its digest line (its key, the store's schema and a digest of the store's content) matches the committed one, and checks that its index covers every torrent. Anything else, including a change to the generator or the store's schema, means a fresh build. If you ever suspect tampering, delete `/srv/bench/dataset-10m` and the next run rebuilds it.
 
 ## Troubleshooting
 
@@ -185,8 +185,9 @@ Only the dataset disk persists. A hostile job could tamper with the dataset ther
 |---|---|
 | The job waits with **Waiting for a runner to pick up this job** | Start a runner (step 2). Check that its label is exactly `lodestar-bench-10m`. |
 | `/bench isn't mounted` | Run the container with `-v /srv/bench:/bench`, and check `/srv/bench` is owned by uid 1001, the container's user (`sudo chown 1001:1001 /srv/bench`). |
-| `The dataset's key or store schema changed: rebuilding it` | Expected after a generator or schema change. The run takes many hours. |
+| `The dataset doesn't match bench/datasets/10m.digest: building a fresh one` | Expected after a generator or schema change, or once the committed digest line changes. The run takes many hours. |
+| `No bench/datasets/10m.digest yet: building a fresh dataset` | Expected until the runner commits the digest line. Every full run takes many hours until then. |
 | The build stops at `curl` with `404` | The version was typed with its leading `v`, or doesn't exist. Use the number alone, for example `2.330.0`. |
 | `config.sh` stops with `Couldn't find a valid ICU package` | The image was built without `installdependencies.sh`. Rebuild it from the Dockerfile above. |
-| `is not empty and has no dataset.json` | Something else is in `/srv/bench/dataset-10m`, or a machine crash interrupted a build's first step. The job never deletes what it didn't build: check the folder, then delete or move it yourself. |
+| `is not empty and has no dataset.json`, or `holds something other than a bench dataset; it's never deleted` | Something else is in `/srv/bench/dataset-10m`, or a machine crash interrupted a build's first step. The job never deletes what it didn't build: check the folder, then delete or move it yourself. |
 | The `runner-guard` check fails on a pull request | A workflow names the label or could reach a self-hosted runner. Tell the runner, and don't merge it. |

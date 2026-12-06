@@ -5,7 +5,10 @@ whose numeric author ID is the runner's, the operator App bot's or the control
 plane's. Everything else is dropped: anyone can comment on a public PR, the
 author ID survives an edit, and the App can edit other authors' comments. A
 comment by the operator App's bot counts only in a shape the bot may post
-(channel_shape): any other is dropped too (X-operator-hardening).
+(channel_shape): any other is dropped too (X-operator-hardening). A comment by
+the control plane counts only as a `fleet-result v1` naming its run
+(result_run), which the channel helper then checks against the Actions API
+(infra/operator/thread.py; X-sec-S5-08-09).
 
     curl ...issues/<n>/comments?per_page=100&page=k ... | python3 reader.py
 Input: one JSON array of REST comments, or an array of such pages.
@@ -22,6 +25,8 @@ from typing import Iterable, Mapping
 # github-actions[bot], which posts fleet.yml's result and status comments.
 CONTROL_PLANE_USER_ID = "41898282"
 REPORT = "operator-report v1"
+RESULT = "fleet-result v1"
+_RUN = re.compile(r"run: ([1-9][0-9]{0,19})")
 MAX_BODY = 16000
 _FIELD = re.compile(r"(id|in-reply-to|kind): ([a-z0-9][a-z0-9-]{0,39})")
 # A /fleet command in infra/fleet/command.py's grammar: `status`, `down`,
@@ -73,6 +78,19 @@ def channel_shape(body) -> bool:
             and bool("\n".join(lines[i + 1:]).strip()))
 
 
+def result_run(body) -> str | None:
+    """The run ID a control-plane comment names, or None unless it's exactly
+    fleet.py's result shape: `fleet-result v1`, `run: <ID>`, a blank line and a
+    body."""
+    if not isinstance(body, str) or len(body) > MAX_BODY:
+        return None
+    lines = body.split("\n")
+    if len(lines) < 4 or lines[0] != RESULT or lines[2] != "":
+        return None
+    m = _RUN.fullmatch(lines[1])
+    return m[1] if m and "\n".join(lines[3:]).strip() else None
+
+
 def allowed_ids(env: Mapping[str, str]) -> frozenset[str]:
     ids = {env.get("RUNNER_USER_ID", ""), env.get("OPERATOR_BOT_USER_ID", ""), CONTROL_PLANE_USER_ID}
     return frozenset(i for i in ids if i.isascii() and i.isdigit())
@@ -80,7 +98,8 @@ def allowed_ids(env: Mapping[str, str]) -> frozenset[str]:
 
 def trusted(comments: Iterable, allowed: frozenset[str], bot: str | None = None) -> list[dict]:
     """The trusted comments. With `bot` (the operator App bot's ID), a comment
-    by the bot counts only in channel_shape."""
+    by the bot counts only in channel_shape. A control-plane comment counts
+    only in result_run's shape, and carries the run ID it names as `run_id`."""
     bot = str(bot) if bot is not None and str(bot).isascii() and str(bot).isdigit() else None
     out = []
     for c in comments:
@@ -97,7 +116,13 @@ def trusted(comments: Iterable, allowed: frozenset[str], bot: str | None = None)
             continue
         if bot is not None and str(uid) == bot and not channel_shape(body):
             continue
-        out.append({"id": c.get("id"), "author_id": uid, "created_at": created, "body": body})
+        item = {"id": c.get("id"), "author_id": uid, "created_at": created, "body": body}
+        if str(uid) == CONTROL_PLANE_USER_ID:
+            run = result_run(body)
+            if run is None:
+                continue
+            item["run_id"] = run
+        out.append(item)
     return out
 
 

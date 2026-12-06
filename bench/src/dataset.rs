@@ -971,6 +971,87 @@ pub fn digest(db: &Path) -> Result<u64, Box<dyn std::error::Error>> {
     Ok(h.0)
 }
 
+/// Why [`digest_line`] gives no line for a folder.
+#[derive(Debug)]
+pub enum NoDigest {
+    /// Not a dataset this tool built (or one it may never touch, or an
+    /// unreadable manifest): it must never be deleted.
+    Foreign(Refused),
+    /// Nothing there, or a dataset this tool built that isn't a finished
+    /// one for this key and store schema, or whose content can't be read:
+    /// safe to rebuild.
+    Unusable(String),
+}
+
+impl fmt::Display for NoDigest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            NoDigest::Foreign(e) => e.fmt(f),
+            NoDigest::Unusable(why) => f.write_str(why),
+        }
+    }
+}
+
+/// The line `bench/datasets/10m.digest` holds for the finished dataset in
+/// `dir`: its key, the store schema, a digest of the store's schema
+/// (`sqlite_master`) and [`digest`] of its content (X-sec-S5-08-09). Bench
+/// 10M reuses a dataset only when this line equals the committed one. It
+/// opens the store read-only and writes nothing.
+pub fn digest_line(dir: &Path, key: Key) -> Result<String, NoDigest> {
+    let phase = match check(dir, key) {
+        Ok(Some((phase, _))) => phase,
+        Ok(None) => {
+            return Err(NoDigest::Unusable(format!(
+                "no dataset at {}",
+                dir.display()
+            )));
+        }
+        Err(e @ (Refused::Mismatch { .. } | Refused::StoreSchema { .. })) => {
+            return Err(NoDigest::Unusable(e.to_string()));
+        }
+        Err(e) => return Err(NoDigest::Foreign(e)),
+    };
+    if phase != "complete" {
+        return Err(NoDigest::Unusable(format!(
+            "the dataset at {} isn't finished",
+            dir.display()
+        )));
+    }
+    let db = dir.join(DB);
+    let unreadable = |e: Box<dyn std::error::Error>| {
+        NoDigest::Unusable(format!(
+            "the dataset at {} can't be read: {e}",
+            dir.display()
+        ))
+    };
+    let schema = schema_digest(&db).map_err(unreadable)?;
+    let content = digest(&db).map_err(unreadable)?;
+    Ok(format!(
+        "format={} generator={} seed={} torrents={} store_schema={} schema={schema:016x} digest={content:016x}",
+        key.format,
+        key.generator,
+        key.seed,
+        key.torrents,
+        lodestar_store::latest_schema_version()
+    ))
+}
+
+/// A digest of every table, index, view and trigger the store defines.
+fn schema_digest(db: &Path) -> Result<u64, Box<dyn std::error::Error>> {
+    use lodestar_store::rusqlite::{Connection, OpenFlags};
+    let c = Connection::open_with_flags(db, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    let mut s =
+        c.prepare("SELECT type, name, tbl_name, sql FROM sqlite_master ORDER BY type, name")?;
+    let mut rows = s.query([])?;
+    let mut h = Fnv::new();
+    while let Some(row) = rows.next()? {
+        for i in 0..4 {
+            h.value(row.get_ref(i)?);
+        }
+    }
+    Ok(h.0)
+}
+
 /// A row's first two columns as text, and each column's hash.
 type KeyedRow = (String, Vec<u64>);
 

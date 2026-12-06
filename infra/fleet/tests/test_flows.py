@@ -351,9 +351,14 @@ class Flows(unittest.TestCase):
                                  "allowed=true", "reason=", "allowed=false", "reason="])
 
     def test_refuse_posts_only_known_reasons(self):
+        # Without its run ID a result isn't posted: the reader would drop it (X-sec-S5-08-09).
         self.run_cli("refuse", {"REFUSAL_REASON": "unknown verb", "CHANNEL_PR": "700", "GITHUB_REPOSITORY": "o/r"})
-        self.assertEqual(self.gh.bodies(), ["`fleet.yml` (dry-run): refused: unknown verb"])
-        self.run_cli("refuse", {"REFUSAL_REASON": "@everyone pwned", "CHANNEL_PR": "700", "GITHUB_REPOSITORY": "o/r"})
+        self.assertEqual(self.gh.calls, [])
+        env = {"REFUSAL_REASON": "unknown verb", "CHANNEL_PR": "700", "GITHUB_REPOSITORY": "o/r", "GITHUB_RUN_ID": "42"}
+        self.run_cli("refuse", env)
+        self.assertEqual(self.gh.bodies(), ["fleet-result v1\nrun: 42\n\n`fleet.yml` (dry-run): refused: unknown verb"])
+        self.gh.calls.clear()
+        self.run_cli("refuse", dict(env, REFUSAL_REASON="@everyone pwned"))
         self.assertEqual(self.gh.calls, [])
 
     def test_status_comment_edited_in_place(self):

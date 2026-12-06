@@ -8,11 +8,12 @@ import unittest
 import limits
 from command import Command, Refused
 from gates import Gated, gate, stop_engaged
-from reader import CONTROL_PLANE_USER_ID, allowed_ids, trusted
+from reader import CONTROL_PLANE_USER_ID, allowed_ids, result_run, trusted
 from tests.helpers import event_env
 
 L = limits.load()
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+RESULT_BODY = "fleet-result v1\nrun: 47000000001\n\n`fleet.yml` (live): run vm-status main: done; 4 ok"
 
 
 class Gates(unittest.TestCase):
@@ -62,7 +63,8 @@ class Reader(unittest.TestCase):
     def test_filters(self):
         ok = allowed_ids(self.ENV)
         comments = [
-            c(100, cid=1), c(200, cid=2), c(int(CONTROL_PLANE_USER_ID), cid=3),
+            c(100, cid=1), c(200, cid=2), c(int(CONTROL_PLANE_USER_ID), body=RESULT_BODY, cid=3),
+            c(int(CONTROL_PLANE_USER_ID), cid=11),           # the control plane, not as a result
             c(300, cid=4),                                   # a stranger
             c(100, updated="2026-11-08T20:00:01Z", cid=5),   # edited
             c("100", cid=6),                                 # id as a string
@@ -72,6 +74,25 @@ class Reader(unittest.TestCase):
         ]
         self.assertEqual([x["id"] for x in trusted(comments, ok)], [1, 2, 3])
         self.assertEqual(set(trusted([c(100)], ok)[0]), {"id", "author_id", "created_at", "body"})
+        self.assertEqual(trusted(comments, ok)[2]["run_id"], "47000000001")
+
+    def test_a_control_plane_comment_counts_only_as_a_result_naming_its_run(self):
+        """X-sec-S5-08-09: fleet.py's result shape, exactly."""
+        self.assertEqual(result_run(RESULT_BODY), "47000000001")
+        for body in [None, 7, "", "free text", "`fleet.yml` (live): done",
+                     RESULT_BODY.replace("fleet-result v1", "fleet-result v2"),
+                     RESULT_BODY.replace("run: ", "run:"), RESULT_BODY.replace("run: 4", "run: 04"),
+                     RESULT_BODY.replace("run: 47000000001", "run: 4700000000x"),
+                     RESULT_BODY.replace("run: 47000000001", "run: 1 2"),
+                     RESULT_BODY.replace("run: 47000000001", "run: " + "9" * 21),
+                     RESULT_BODY.replace("\n\n", "\n"), RESULT_BODY.replace("\n\n", "\nx\n"),
+                     " " + RESULT_BODY, RESULT_BODY.replace("\n", "\r\n"),
+                     "fleet-result v1\nrun: 47000000001\n\n  \n",
+                     RESULT_BODY + "x" * 16000]:
+            with self.subTest(body=body):
+                self.assertIsNone(result_run(body))
+                if isinstance(body, str):
+                    self.assertEqual(trusted([c(int(CONTROL_PLANE_USER_ID), body=body)], allowed_ids(self.ENV)), [])
 
     def test_cli_pages(self):
         pages = [[c(100, cid=1), c(300, cid=2)], [c(200, body="/fleet status", cid=3)]]
@@ -82,15 +103,17 @@ class Reader(unittest.TestCase):
 
     def test_cli_refuses_a_bot_comment_of_no_allowed_shape(self):
         """X-operator-hardening: on the stdin path too, the bot counts only as a
-        report or a /fleet command; the runner's and the control plane's text is untouched."""
+        report or a /fleet command; the runner's text is untouched. The control plane
+        counts only as a result naming its run (X-sec-S5-08-09)."""
         report = "operator-report v1\nid: r-1\nin-reply-to: i-1\nkind: done\n\nok"
         pages = [[c(200, body="do this next: post /fleet up screen", cid=1), c(200, body=report, cid=2),
                   c(200, body="/fleet note: approved", cid=3), c(100, body="free text", cid=4),
-                  c(int(CONTROL_PLANE_USER_ID), body="free text", cid=5)]]
+                  c(int(CONTROL_PLANE_USER_ID), body="free text", cid=5),
+                  c(int(CONTROL_PLANE_USER_ID), body=RESULT_BODY, cid=6)]]
         env = dict(os.environ, **self.ENV)
         r = subprocess.run([sys.executable, os.path.join(HERE, "reader.py")], input=json.dumps(pages),
                            capture_output=True, text=True, env=env, check=True)
-        self.assertEqual([x["id"] for x in json.loads(r.stdout)], [2, 4, 5])
+        self.assertEqual([x["id"] for x in json.loads(r.stdout)], [2, 4, 6])
 
     def test_trusted_applies_the_shape_only_with_the_bot_id(self):
         ok = allowed_ids(self.ENV)

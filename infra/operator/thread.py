@@ -7,8 +7,12 @@
 first) and keeps only what the reader helper (infra/fleet/reader.py, mounted
 beside this file) trusts: unedited, from the runner, the operator App's bot or
 the control plane. A comment by the operator's bot counts only in a shape the
-bot may post (channel_shape); any other is dropped. Past MAX_PAGES pages it
-prints what it read, newest included, then exits non-zero (X-operator-hardening).
+bot may post (channel_shape); any other is dropped. A control-plane comment
+counts only as a `fleet-result v1` whose run this checks against the Actions
+API (verified_runs): fleet.yml's, on main, by this repository, for a comment
+event, and the comment posted while that run ran (X-sec-S5-08-09). Past
+MAX_PAGES pages it prints what it read, newest included, then exits non-zero
+(X-operator-hardening).
 `post` refuses
 anything but an `operator-report v1` or a one-line `/fleet` command; the PR
 number is the agent's to pass (the system prompt names the channel PR, and the
@@ -23,6 +27,7 @@ import json
 import os
 import sys
 import urllib.request
+from datetime import datetime, timedelta
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -36,6 +41,14 @@ REPORT = "operator-report v1\n"
 MAX_BODY = 16000
 MAX_PAGES = 30
 CAPPED = 3  # read's exit code past MAX_PAGES: a helper failure, which the prompt escalates
+# The control plane's run (X-sec-S5-08-09). FLEET_EVENTS is fleet.yml's `on:`
+# (test_thread pins it); RUN_GRACE allows for the gap between the comment's
+# stamp and the run's last update; MAX_RUNS bounds the API calls one read makes.
+FLEET_WORKFLOW = ".github/workflows/fleet.yml"
+FLEET_EVENTS = ("issue_comment",)
+FLEET_BRANCH = "main"
+RUN_GRACE = timedelta(minutes=2)
+MAX_RUNS = 50
 
 
 def _call(method: str, path: str, body=None):  # pragma: no cover - network
@@ -84,19 +97,74 @@ def read(pr: int, runner: str, bot: str, call=_call) -> tuple[list[dict], bool]:
         got[page] = _page(call, pr, page)
         page -= 1
     capped = full or min(got) > 1
-    return keep([c for n in sorted(got) for c in got[n]], allowed, bot), capped
+    return keep([c for n in sorted(got) for c in got[n]], allowed, bot, call), capped
 
 
-def keep(items: list, allowed: frozenset[str], bot: str) -> list[dict]:
+def keep(items: list, allowed: frozenset[str], bot: str, call=_call) -> list[dict]:
     """reader.trusted (which drops any bot comment of no shape the bot may
-    post), less a repeat: a comment deleted between page reads shifts the pages."""
+    post, and any control-plane comment not naming its run), less a repeat (a
+    comment deleted between page reads shifts the pages) and less a
+    control-plane comment whose run verified_runs doesn't confirm."""
     seen, out = set(), []
     for c in reader.trusted(items, allowed, bot):
         if c["id"] in seen:
             continue
         seen.add(c["id"])
         out.append(c)
-    return out
+    runs = verified_runs([c for c in out if "run_id" in c], call)
+    return [c for c in out if "run_id" not in c or c["id"] in runs]
+
+
+def _stamp(value):
+    """A REST timestamp (`2026-11-11T12:01:00Z`) as an aware datetime, or None."""
+    if not isinstance(value, str) or not value.endswith("Z"):
+        return None
+    try:
+        return datetime.fromisoformat(value[:-1] + "+00:00")
+    except ValueError:
+        return None
+
+
+def run_confirms(run, run_id: str, created: str) -> bool:
+    """Whether the Actions API's answer for run `run_id` confirms a comment
+    stamped `created` as its result: fleet.yml's run, on main, in this
+    repository, for one of fleet.yml's events, and the comment posted after the
+    run (this attempt) started and, once it has completed, before it ended."""
+    if not isinstance(run, dict) or str(run.get("id")) != run_id:
+        return False
+    repo = run.get("repository")
+    if not isinstance(repo, dict) or repo.get("full_name") != REPO:
+        return False
+    if (run.get("path"), run.get("head_branch")) != (FLEET_WORKFLOW, FLEET_BRANCH):
+        return False
+    if run.get("event") not in FLEET_EVENTS:
+        return False
+    at, started = _stamp(created), _stamp(run.get("run_started_at"))
+    if at is None or started is None or at < started:
+        return False
+    if run.get("status") != "completed":
+        return True
+    ended = _stamp(run.get("updated_at"))
+    return ended is not None and at <= ended + RUN_GRACE
+
+
+def verified_runs(comments: list[dict], call=_call) -> set:
+    """The IDs of the control-plane comments whose run confirms them. Each run
+    is asked for once, newest comments first, at most MAX_RUNS runs; a run the
+    API doesn't answer for (missing, an error) confirms nothing."""
+    answers, ok = {}, set()
+    for c in reversed(comments):
+        run_id = c["run_id"]
+        if run_id not in answers:
+            if len(answers) >= MAX_RUNS:
+                continue
+            try:
+                answers[run_id] = call("GET", f"/repos/{REPO}/actions/runs/{run_id}")
+            except SystemExit:
+                answers[run_id] = None
+        if run_confirms(answers[run_id], run_id, c["created_at"]):
+            ok.add(c["id"])
+    return ok
 
 
 def check_post(body: str) -> str:

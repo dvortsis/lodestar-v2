@@ -36,11 +36,41 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # A GitHub-hosted check of the ref before anything reaches the machine:
+  # main, or a release line by its exact shape (X-sec-S5-08-09).
+  # runner-guard pins this step's script.
+  gate:
+    name: trusted ref
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - name: check the ref
+        shell: bash
+        env:
+          REF: ${{ github.ref }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$REF" =~ ^refs/heads/(main|release/v[0-9]+\.[0-9]+(\.[0-9]+)?)$ ]]; then
+            echo "::error::Bench 10M runs only on main or a release line (release/v1.0, release/v0.5.1)"
+            exit 1
+          fi
+          case "$EVENT" in
+            schedule) [[ "$REF" == refs/heads/main ]] || { echo "::error::A scheduled run is main's only"; exit 1; } ;;
+            push) [[ "$REF" != refs/heads/main ]] || { echo "::error::A push runs on a release line only"; exit 1; } ;;
+            workflow_dispatch) ;;
+            *) echo "::error::Event $EVENT isn't one Bench 10M runs on"; exit 1 ;;
+          esac
+          echo "ref ok"
+
   bench:
     name: bench 10M (dedicated runner)
+    needs: gate
     # Schedule: main only. Push: release lines. Dispatch: main or a release
     # line. Not a barrier: a branch can edit this out (OQ1). The machine and
-    # the fork-PR setting are.
+    # the fork-PR setting are. The gate job checks the exact ref first.
     if: (github.event_name == 'schedule' && github.ref == 'refs/heads/main') || (github.event_name == 'push' && (startsWith(github.ref, 'refs/heads/release/v') && contains(github.ref_name, '.') && !contains(github.ref_name, '-'))) || (github.event_name == 'workflow_dispatch' && (github.ref == 'refs/heads/main' || (startsWith(github.ref, 'refs/heads/release/v') && contains(github.ref_name, '.') && !contains(github.ref_name, '-'))))
     runs-on: lodestar-bench-10m
     permissions:
@@ -54,8 +84,11 @@ jobs:
       CARGO_TERM_COLOR: always
       CARGO_INCREMENTAL: 0
       # The dataset disk (bench-runner.md step 1): the one thing a job leaves
-      # behind. Built once, reused while its key holds.
+      # behind. Reused only when it matches DIGEST (X-sec-S5-08-09).
       DATASET: /bench/dataset-10m
+      # The digest line of a dataset a trusted run built, committed by a
+      # later PR. Until it exists, every run builds a fresh dataset.
+      DIGEST: bench/datasets/10m.digest
       TORRENTS: "10000000"
       SMOKE_TORRENTS: "20000"
       # Empty on schedule and push, "true" or "false" on a dispatch. Read
@@ -78,7 +111,7 @@ jobs:
           df -h "$(dirname "$DATASET")"
 
       - name: build
-        run: cargo build --release --locked -p lodestar-bench --bin size-report --bin search-bench
+        run: cargo build --release --locked -p lodestar-bench --bin size-report --bin search-bench --bin dataset-digest
 
       # A small dataset in the job's own temporary folder: proves the machine,
       # the build and both tools work before the long runs. ext:bench-runner
@@ -92,11 +125,13 @@ jobs:
           target/release/search-bench --dataset "$smoke" --torrents "$SMOKE_TORRENTS" --json reports/smoke-search.json
           rm -rf "$smoke"
 
-      # Builds the dataset on the first run (hours) and resumes an interrupted
-      # build. A dataset built with another key or store schema is refused;
-      # then the folder is emptied and rebuilt once. Any other refusal (not a
-      # dataset, unreadable manifest) stops the job: never delete what this
-      # tool didn't build.
+      # Reuses the dataset only when its digest line matches DIGEST; otherwise
+      # (no DIGEST yet, another key or store schema, other content, an
+      # unfinished build) it empties the folder and builds a fresh one
+      # (hours). A folder this tool didn't build (not a dataset, unreadable
+      # manifest) stops the job: never delete what this tool didn't build.
+      # The digest line of what was measured is printed and kept with the
+      # reports, never committed here (X-sec-S5-08-09).
       - name: size-report (10M)
         if: env.SMOKE_ONLY != 'true'
         run: |
@@ -104,26 +139,29 @@ jobs:
           # A rebuild moves the old dataset aside first, so an interrupted
           # delete never leaves a half-empty folder the next run refuses.
           rm -rf -- "$DATASET.old"
-          run() {
+          reuse=0
+          if [ -f "$DIGEST" ]; then
             status=0
-            target/release/size-report --dataset "$DATASET" --torrents "$TORRENTS" --json reports/size.json 2> "$RUNNER_TEMP/size.err" || status=$?
-            cat "$RUNNER_TEMP/size.err" >&2
-            return "$status"
-          }
-          if ! run; then
-            # Only the two refusals of a dataset this tool built: another key
-            # ("delete this one to rebuild") or store schema ("never migrated in
-            # place"). A damaged index or anything else stops the job.
-            if grep -qE "delete this one to rebuild|never migrated in place" "$RUNNER_TEMP/size.err"; then
-              echo "::warning::The dataset's key or store schema changed: rebuilding it"
-              echo "rebuilt" > reports/dataset-rebuilt.txt
-              mv -- "$DATASET" "$DATASET.old"
-              rm -rf -- "$DATASET.old"
-              run
-            else
-              exit 1
-            fi
+            target/release/dataset-digest --dataset "$DATASET" --torrents "$TORRENTS" --expect "$DIGEST" || status=$?
+            case "$status" in
+              0) reuse=1 ;;
+              1) echo "::warning::The dataset doesn't match $DIGEST: building a fresh one" ;;
+              *) exit 1 ;;
+            esac
+          elif [ -e "$DATASET" ] && [ ! -f "$DATASET/dataset.json" ] && [ -n "$(ls -A -- "$DATASET")" ]; then
+            echo "::error::$DATASET holds something other than a bench dataset; it's never deleted"
+            exit 1
+          else
+            echo "No $DIGEST yet: building a fresh dataset"
           fi
+          if [ "$reuse" = 0 ] && [ -e "$DATASET" ]; then
+            echo "rebuilt" > reports/dataset-rebuilt.txt
+            mv -- "$DATASET" "$DATASET.old"
+            rm -rf -- "$DATASET.old"
+          fi
+          target/release/size-report --dataset "$DATASET" --torrents "$TORRENTS" --json reports/size.json
+          target/release/dataset-digest --dataset "$DATASET" --torrents "$TORRENTS" > reports/dataset-digest.txt
+          echo "Dataset digest line: $(cat reports/dataset-digest.txt)"
           target/release/size-report --dataset "$DATASET" --torrents "$TORRENTS" --json reports/size-low.json --low-resource
 
       # A fresh process, so cold start and steady-state RSS are measured (the
@@ -171,7 +209,10 @@ jobs:
                   failed = True
           out = ["## Bench 10M", "", f"Commit `{os.environ['GITHUB_SHA'][:12]}`, ref `{os.environ['GITHUB_REF_NAME']}`.", ""]
           if pathlib.Path("reports/dataset-rebuilt.txt").exists():
-              out += ["The dataset was rebuilt in this run (its key or store schema changed).", ""]
+              out += ["The dataset was rebuilt in this run (no committed digest, or it didn't match).", ""]
+          digest = pathlib.Path("reports/dataset-digest.txt")
+          if digest.exists():
+              out += [f"Dataset digest line: `{digest.read_text().strip()}`", ""]
           out += ["| Report | Tool, mode | Verdict | Failing rows |", "|---|---|---|---|", *rows]
           out += ["", "`incomplete` passes: some rows stay unavailable until their features land. Smoke verdicts are not gated. G-v1-10m reads the full reports."]
           with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as f:
