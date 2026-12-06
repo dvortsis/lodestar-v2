@@ -164,7 +164,7 @@ impl PreDb {
         self.not_held()?;
         let res = self.answer(kit.http.send(&search_request(&want, query.year())?).await)?;
         let found = predb::parse_search(&res.body, &SEARCH_LIMITS);
-        self.usable(&found.page, &res)?;
+        self.usable(kit, &found.page, &res)?;
         Ok(found.releases)
     }
 }
@@ -257,7 +257,7 @@ impl PreDb {
     /// error object on a 200, which the host limiter doesn't see, holds
     /// the plugin for its `Retry-After`, or [`API_ERROR_WAIT`], at most
     /// [`MAX_API_ERROR_WAIT`].
-    fn usable(&self, page: &Page, res: &Response) -> Result<(), PluginError> {
+    fn usable(&self, kit: &Kit, page: &Page, res: &Response) -> Result<(), PluginError> {
         if page.error {
             let wait = res
                 .header("retry-after")
@@ -266,6 +266,7 @@ impl PreDb {
                 .clamp(MIN_INTERVAL, MAX_API_ERROR_WAIT);
             *self.not_before.lock().unwrap_or_else(|e| e.into_inner()) =
                 Some(Instant::now() + wait);
+            kit.http.hold(HOST, wait);
             return Err(fail(API_ERROR));
         }
         if !page.whole() {

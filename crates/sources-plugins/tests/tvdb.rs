@@ -431,6 +431,14 @@ async fn an_api_error_holds_for_its_retry_after() {
     let t = with_key();
     let q = series(BB, None);
     assert_eq!(t.lookup(&k, &q).await.unwrap_err().0, tvdb::API_ERROR);
+    // Recorded in the client's limiter too, so the enrichment runtime
+    // waits for it rather than pass items over (SRC-03).
+    assert!(matches!(
+        k.http
+            .limiter()
+            .state(tvdb::HOST, tokio::time::Instant::now()),
+        lodestar_sources::HostState::Blocked { .. }
+    ));
     tokio::time::advance(Duration::from_secs(4)).await;
     assert_eq!(t.lookup(&k, &q).await.unwrap_err().0, tvdb::HELD);
     assert_eq!(r.requests().len(), 2, "nothing sent while held");

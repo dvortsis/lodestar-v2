@@ -288,7 +288,7 @@ impl Identifier for Discogs {
             let request = search_request(&want, &token)?;
             drop(token);
             let res = answer(kit.http.send(&request).await)?;
-            self.note_remaining(&res);
+            self.note_remaining(kit, &res);
             let found = discogs::parse_search(&res.body, &LIMITS);
             if !found.page.whole() {
                 return Err(fail(BAD_ANSWER));
@@ -312,13 +312,17 @@ impl Discogs {
     /// says how many remain (`X-Discogs-Ratelimit-Remaining`). At none
     /// left, the plugin waits out the [`WINDOW`] before it sends again,
     /// rather than earn a 429.
-    fn note_remaining(&self, res: &Response) {
+    /// The wait is recorded in the client's limiter too, so the
+    /// enrichment runtime waits for it rather than pass items over
+    /// (SRC-03).
+    fn note_remaining(&self, kit: &Kit, res: &Response) {
         let none_left = res
             .header("x-discogs-ratelimit-remaining")
             .is_some_and(|v| v.trim() == "0");
         if none_left {
             *self.not_before.lock().unwrap_or_else(|e| e.into_inner()) =
                 Some(Instant::now() + WINDOW);
+            kit.http.hold(HOST, WINDOW);
         }
     }
 }

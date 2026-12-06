@@ -337,7 +337,7 @@ impl Identifier for Tvdb {
                 s => return Err(status_error(s)),
             }
             let found = tvdb::parse_search(&res.body, &SEARCH_LIMITS);
-            self.usable(&found.page, &res)?;
+            self.usable(kit, &found.page, &res)?;
             Ok(choose(query, &found.results))
         })
     }
@@ -376,7 +376,7 @@ impl Tvdb {
             return Err(status_error(res.status));
         }
         let got = tvdb::parse_login(&res.body, &LOGIN_LIMITS);
-        self.usable(&got.page, &res)?;
+        self.usable(kit, &got.page, &res)?;
         let token = got.token.ok_or_else(|| fail(BAD_ANSWER))?;
         let secret = Secret::new(token.into_inner());
         self.state().token = Some(Token {
@@ -392,7 +392,7 @@ impl Tvdb {
     /// API error on a 200 (which the host limiter doesn't see) holds the
     /// plugin for its `Retry-After`, or [`API_ERROR_WAIT`], at most
     /// [`MAX_API_ERROR_WAIT`].
-    fn usable(&self, page: &Page, res: &Response) -> Result<(), PluginError> {
+    fn usable(&self, kit: &Kit, page: &Page, res: &Response) -> Result<(), PluginError> {
         if page.failed {
             let wait = res
                 .header("retry-after")
@@ -400,6 +400,7 @@ impl Tvdb {
                 .unwrap_or(API_ERROR_WAIT)
                 .clamp(MIN_INTERVAL, MAX_API_ERROR_WAIT);
             self.state().not_before = Some(Instant::now() + wait);
+            kit.http.hold(HOST, wait);
             return Err(fail(API_ERROR));
         }
         if !page.whole() {
