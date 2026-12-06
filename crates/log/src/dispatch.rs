@@ -16,7 +16,7 @@ const SETUP_TOKEN_EVENT: &str = "auth.setup_token";
 
 /// One event occurrence on its way to the outputs. Its `Debug` names the
 /// event and the fields' kinds, never their values.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug)]
 pub struct Record<'a> {
     pub event: &'static Event,
     pub fields: &'a [(&'static str, Value<'a>)],
