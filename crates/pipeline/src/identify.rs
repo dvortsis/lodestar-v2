@@ -536,9 +536,13 @@ pub struct IdentifyStats {
     /// Items the runtime finished with, whatever the outcome.
     pub done: AtomicU64,
     /// Turns where nothing could go: a plugin-wide condition, the day's
-    /// count spent, or the store couldn't answer. The item waits (or, if
-    /// opened while a condition failed, is dropped); it isn't done.
+    /// count spent, the plugin's host held, or the store couldn't answer.
+    /// The item waits (or, if opened while a condition failed, is
+    /// dropped); it isn't done.
     pub deferred: AtomicU64,
+    /// Turns where the plugin's host was held (blocked by the source, or
+    /// backing off): nothing was sent or counted, and the item waited.
+    pub held: AtomicU64,
     /// Background items passed over because the store failed on them
     /// [`MAX_TRIES`] times in a row, or the gate panicked: tried again next
     /// round.
@@ -792,7 +796,9 @@ impl IdentifySource {
                     },
                 },
             };
-            match self.one(&mut ctx, &kit, &*state, id, rnow).await {
+            let step = self.one(&mut ctx, &kit, &*state, id, rnow).await;
+            let asked = matches!(step, Step::Asked);
+            match step {
                 Step::Asked => last = Some(Instant::now()),
                 Step::Skipped if !user => tokio::select! {
                     biased;
@@ -806,7 +812,7 @@ impl IdentifySource {
                     stuck = (0, 0);
                     bump(&self.stats.unreadable);
                 }
-                step @ (Step::Wait | Step::Spent | Step::Unreadable) => {
+                step @ (Step::Wait | Step::Spent | Step::Held(_) | Step::Unreadable) => {
                     if matches!(step, Step::Unreadable) && !user {
                         stuck = if stuck.0 == id {
                             (id, stuck.1 + 1)
@@ -821,24 +827,34 @@ impl IdentifySource {
                     // when it's tried; one opened while a plugin-wide
                     // condition fails, or while the store can't answer, is
                     // dropped, never sent later.
+                    // A held host keeps an opened item too: nothing about
+                    // the item stopped it, only the host's wait (SRC-03).
                     if !user {
                         background.queue.push_front(id);
-                    } else if matches!(step, Step::Spent) {
+                    } else if matches!(step, Step::Spent | Step::Held(_)) {
                         waiting = Some(id);
                     }
                     bump(&self.stats.deferred);
+                    // A held host is waited out to the end of its hold:
+                    // asked sooner, it would only be held again.
+                    let wait = match step {
+                        Step::Held(until) => until
+                            .saturating_duration_since(Instant::now())
+                            .max(MIN_IDLE),
+                        _ => self.config.idle,
+                    };
                     tokio::select! {
                         biased;
                         _ = ctx.shutdown.requested() => return Ok(()),
                         Some(id) = interest.recv(), if waiting.is_none() => waiting = Some(id),
-                        _ = tokio::time::sleep(self.config.idle) => {}
+                        _ = tokio::time::sleep(wait) => {}
                     }
                     continue;
                 }
                 Step::Shutdown => return Ok(()),
             }
             if !user {
-                background.done(&*state, id).await;
+                background.done(&*state, id, asked).await;
             }
             bump(&self.stats.done);
         }
@@ -961,6 +977,14 @@ impl IdentifySource {
                 return Step::Skipped;
             }
         }
+        // A held host would send nothing, or keep the lookup waiting in
+        // its client until it timed out: the item and the day's count wait
+        // for it (SRC-03).
+        let manifest = self.plugin.manifest();
+        if let Some(until) = crate::presend::held_until(kit, manifest, Instant::now()) {
+            bump(&self.stats.held);
+            return Step::Held(until);
+        }
         let gate: crate::presend::Gate<Candidate, Ineligible> = Arc::new(self.gate(ctx.source));
         let candidate = gate(id, now).await;
         let candidate = match candidate {
@@ -1015,6 +1039,8 @@ impl IdentifySource {
             if sent {
                 return Step::Asked;
             }
+            // Nothing went: the count goes back.
+            Budget::give_back(state, now).await;
             return why.map_or(Step::Wait, step_for);
         }
         // A lookup that took too long failed: dropped, as on shutdown.
@@ -1024,6 +1050,13 @@ impl IdentifySource {
             // backs off as any failing one does (rv-750 N7).
             timed_out(kit, self.plugin.manifest());
             bump(&self.stats.failed);
+            // Nothing went (it waited in the client, or the plugin hung):
+            // the count goes back. The item is passed over as before, so a
+            // lookup that hangs on it can't hold up the rest; a host the
+            // timeout set backing off holds the next item instead.
+            if !outcome.sent() {
+                Budget::give_back(state, now).await;
+            }
             return Step::Asked;
         };
         // An answer its terms refuse for the adult marker is a miss.
@@ -1065,9 +1098,31 @@ impl IdentifySource {
                 }
                 Cache::remember(state, id, now.saturating_add(MISS_TTL_SECS), now).await;
             }
-            Err(_) => bump(&self.stats.failed),
+            Err(_) => {
+                bump(&self.stats.failed);
+                if !outcome.sent() {
+                    return self.sent_nothing(kit, state, now).await;
+                }
+            }
         }
         Step::Asked
+    }
+
+    /// A lookup failed before any of its requests went: its count goes
+    /// back. Its host held now (the lookup met a block in the client, or a
+    /// plugin's own hold), the item waits for it, as it would have before the lookup. Otherwise
+    /// it's passed over, paced as a lookup: an error the plugin meets
+    /// before sending is the item's own, and repeats.
+    async fn sent_nothing(&self, kit: &Kit, state: &dyn PluginState, now: i64) -> Step {
+        Budget::give_back(state, now).await;
+        let manifest = self.plugin.manifest();
+        match crate::presend::held_until(kit, manifest, Instant::now()) {
+            Some(until) => {
+                bump(&self.stats.held);
+                Step::Held(until)
+            }
+            None => Step::Asked,
+        }
     }
 }
 
@@ -1119,6 +1174,10 @@ enum Step {
     /// The day's count is spent, or can't be written (fail closed): wait,
     /// keeping the item's place, an opened one included.
     Spent,
+    /// The plugin's host is held until then (blocked by the source, or
+    /// backing off): nothing was sent or counted. Wait for it, keeping the
+    /// item's place, an opened one included (SRC-03).
+    Held(Instant),
     /// The store failed on this item: wait as for [`Step::Wait`], and pass
     /// a background item over after [`MAX_TRIES`] in a row.
     Unreadable,
@@ -1388,7 +1447,13 @@ struct Background {
     after: i64,
     resume_at: i64,
     queue: VecDeque<i64>,
+    /// When `done` last saved the cursor.
+    saved: Option<Instant>,
 }
+
+/// The longest a background cursor goes unsaved while items are passed
+/// over without a lookup.
+const CURSOR_EVERY: Duration = Duration::from_secs(30);
 
 impl Background {
     async fn load(state: &dyn PluginState) -> Background {
@@ -1402,6 +1467,7 @@ impl Background {
             after: i64_at(&v, 0).unwrap_or(0),
             resume_at: i64_at(&v, 8).unwrap_or(0),
             queue: VecDeque::new(),
+            saved: None,
         }
     }
 
@@ -1414,14 +1480,25 @@ impl Background {
         let _ = state.set(CURSOR_KEY, v).await;
     }
 
-    /// `id` is dealt with.
-    async fn done(&self, state: &dyn PluginState, id: i64) {
+    /// `id` is dealt with (`asked`: the plugin was called for it). The
+    /// cursor is saved after a lookup, which the interval paces, at the
+    /// end of a page, and otherwise at most every [`CURSOR_EVERY`]: a run
+    /// of items passed over (cached, ineligible) doesn't write a row each
+    /// to the store the pipeline writes to. A restart then goes back at
+    /// most that far, over items passed over without a lookup.
+    async fn done(&mut self, state: &dyn PluginState, id: i64, asked: bool) {
         let through = if self.queue.is_empty() {
             self.after
         } else {
             id
         };
-        self.save(state, through).await;
+        let due = asked
+            || self.queue.is_empty()
+            || self.saved.is_none_or(|at| at.elapsed() >= CURSOR_EVERY);
+        if due {
+            self.save(state, through).await;
+            self.saved = Some(Instant::now());
+        }
     }
 }
 
@@ -1484,7 +1561,46 @@ impl Budget {
             .await
             .is_ok()
     }
+
+    /// Gives back one lookup [`take`](Self::take) took at `now`: it sent
+    /// nothing. Only from that UTC day's count, and never below 0. A
+    /// compare-and-set, so a count written meanwhile is read again rather
+    /// than overwritten; one that can't be read or written stays as it is
+    /// (the lookup stays counted: fail closed).
+    async fn give_back(state: &dyn PluginState, now: i64) {
+        let day = now.div_euclid(86_400);
+        for _ in 0..GIVE_BACK_TRIES {
+            let Ok(Some(v)) = state.get(BUDGET_KEY).await else {
+                return;
+            };
+            let used = v
+                .get(8..12)
+                .and_then(|b| b.try_into().ok())
+                .map(u32::from_be_bytes);
+            let (Some(stored), Some(used)) = (i64_at(&v, 0), used) else {
+                return;
+            };
+            if stored != day || used == 0 {
+                return;
+            }
+            let back = Budget {
+                day,
+                used: used - 1,
+            };
+            match state
+                .compare_and_set(BUDGET_KEY, Some(&v), Some(back.encode()))
+                .await
+            {
+                Ok(false) => continue,
+                Ok(true) | Err(_) => return,
+            }
+        }
+    }
 }
+
+/// Times [`Budget::give_back`] reads the count again after it changed
+/// under it.
+const GIVE_BACK_TRIES: usize = 3;
 
 /// Hits and misses, in [`BUCKETS`] `source_state` values keyed by torrent
 /// id: each entry is the id and when it expires. A full bucket drops the

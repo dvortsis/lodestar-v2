@@ -21,7 +21,7 @@
 //!
 //! No fixed sleeps: every wait is for a condition, with a 10 s deadline.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -43,8 +43,8 @@ use lodestar_sources::identify::{
     Identification, Identifier, Lookup, MediaKind, Query, Retention, Terms,
 };
 use lodestar_sources::{
-    BoxFuture, Consent, Discovery, Emitter, Fetch, Found, HostLimiter, HttpError, Kind, Kit,
-    Manifest, MemoryState, Network, PluginError, PluginState as _, Policy, Priority, Request,
+    BoxFuture, Consent, Discovery, Emitter, Endpoint, Fetch, Found, HostLimiter, HttpError, Kind,
+    Kit, Manifest, MemoryState, Network, PluginError, PluginState as _, Policy, Priority, Request,
     Response, Risk, Shutdown, SourceCtx, SourcePlugin,
 };
 use lodestar_store::unverified::{Network as Net, NewUnverified};
@@ -339,20 +339,20 @@ impl Identifier for Recorder {
     }
 }
 
-/// A [`Fetch`] that records every request and answers 200.
+/// A [`Fetch`] that records every request and answers 200, or the next
+/// of the answers a test queued.
 #[derive(Default)]
-struct Wire(Mutex<Vec<Request>>);
+struct Wire(Mutex<Vec<Request>>, Mutex<VecDeque<Response>>);
 
 impl Fetch for Wire {
     fn fetch<'a>(&'a self, req: &'a Request) -> BoxFuture<'a, Result<Response, HttpError>> {
         self.0.lock().unwrap().push(req.clone());
-        Box::pin(async {
-            Ok(Response {
-                status: 200,
-                headers: Vec::new(),
-                body: b"{}".to_vec(),
-            })
-        })
+        let res = self.1.lock().unwrap().pop_front().unwrap_or(Response {
+            status: 200,
+            headers: Vec::new(),
+            body: b"{}".to_vec(),
+        });
+        Box::pin(async { Ok(res) })
     }
 }
 
@@ -376,7 +376,7 @@ impl Running {
 
 #[allow(clippy::too_many_arguments)]
 fn run(
-    plugin: Arc<Recorder>,
+    plugin: Arc<dyn Identifier>,
     store: Arc<Mutex<Store>>,
     filter: Arc<Handle>,
     adult: AdultSources,
@@ -395,7 +395,7 @@ fn run(
 /// when recording its terms marks torrents.
 #[allow(clippy::too_many_arguments)]
 fn run_rearming(
-    plugin: Arc<Recorder>,
+    plugin: Arc<dyn Identifier>,
     store: Arc<Mutex<Store>>,
     filter: Arc<Handle>,
     adult: AdultSources,
@@ -2188,4 +2188,218 @@ fn no_identification_is_stored_on_an_adult_item() {
             "{id}"
         );
     }
+}
+
+// ---- A held host (SRC-03) ----
+
+/// The plugin of [`MANIFEST`] on one host, as TMDB or Wikidata is: one
+/// request a lookup, an error when it fails. With `own_hold`, a lookup
+/// instead holds its own host in its client's limiter and fails before
+/// it sends, as Wikidata's `maxlag` wait does.
+struct OnHost {
+    lookups: AtomicU64,
+    own_hold: bool,
+}
+
+const HOST: &str = "api.example.test";
+
+static ON_HOST: Manifest = Manifest {
+    id: "test-identify",
+    name: "Test identification",
+    version: "1",
+    kinds: &[Kind::Enrichment],
+    networks: &[Network::Bt],
+    endpoints: &[Endpoint {
+        protocol: "https",
+        host: HOST,
+    }],
+    risk: Risk::Low,
+    consent: Consent::Account,
+    default_priority: Priority::Normal,
+    enabled_by_default: false,
+    always_adult: false,
+    finds_private: false,
+};
+
+impl Identifier for OnHost {
+    fn manifest(&self) -> &Manifest {
+        &ON_HOST
+    }
+
+    fn terms(&self) -> &Terms {
+        &OPEN
+    }
+
+    fn kinds(&self) -> &[MediaKind] {
+        &MediaKind::ALL
+    }
+
+    fn min_interval(&self) -> Duration {
+        Duration::ZERO
+    }
+
+    fn policy(&self) -> &Policy {
+        static FAST: std::sync::OnceLock<Policy> = std::sync::OnceLock::new();
+        FAST.get_or_init(fast)
+    }
+
+    fn lookup<'a>(
+        &'a self,
+        kit: &'a Kit,
+        _query: &'a Query,
+    ) -> BoxFuture<'a, Result<Lookup, PluginError>> {
+        Box::pin(async move {
+            self.lookups.fetch_add(1, Ordering::SeqCst);
+            if self.own_hold {
+                let now = tokio::time::Instant::now();
+                kit.http
+                    .limiter()
+                    .block(HOST, now + Duration::from_secs(3600), now);
+                return Err(PluginError("held".into()));
+            }
+            let res = kit
+                .http
+                .send(&Request::get(&format!("https://{HOST}/search")))
+                .await
+                .map_err(|e| PluginError(e.to_string()))?;
+            match res.status {
+                200 => Ok(Lookup::NoMatch),
+                _ => Err(PluginError("refused".into())),
+            }
+        })
+    }
+}
+
+/// The day's count the runtime keeps, and its cursor's position.
+async fn used_and_cursor(state: &MemoryState) -> (u32, i64) {
+    let b = state
+        .get(identify::BUDGET_KEY)
+        .await
+        .unwrap()
+        .unwrap_or_default();
+    let used = b
+        .get(8..12)
+        .map_or(0, |b| u32::from_be_bytes(b.try_into().unwrap()));
+    let c = state
+        .get(identify::CURSOR_KEY)
+        .await
+        .unwrap()
+        .unwrap_or_default();
+    let at = c
+        .get(..8)
+        .map_or(0, |b| i64::from_be_bytes(b.try_into().unwrap()));
+    (used, at)
+}
+
+/// A 429 with `Retry-After: 3600` blocks the host: the items after it
+/// wait for the hold, keeping their place, and spend none of the day's
+/// count (SRC-03).
+#[tokio::test]
+async fn a_blocked_host_spends_nothing() {
+    let (mut s, dht, src) = store();
+    let ids: Vec<i64> = (0..5)
+        .map(|i| put(&mut s, &movie(i, "Plain"), dht, 0, false).0)
+        .collect();
+    let plugin = Arc::new(OnHost {
+        lookups: AtomicU64::new(0),
+        own_hold: false,
+    });
+    let state = Arc::new(MemoryState::new());
+    let r = run(
+        plugin.clone(),
+        Arc::new(Mutex::new(s)),
+        stand_in(),
+        AdultSources::default(),
+        Arc::default(),
+        src,
+        interest_only(),
+        state.clone(),
+        &[],
+    );
+    r.wire.1.lock().unwrap().push_back(Response {
+        status: 429,
+        headers: vec![("Retry-After".into(), "3600".into())],
+        body: Vec::new(),
+    });
+    for &id in &ids {
+        assert!(r.interest.opened(id));
+    }
+    until("the held host", || n(&r.stats.held) >= 1).await;
+    assert_eq!(r.wire.0.lock().unwrap().len(), 1, "one request went");
+    assert_eq!(n(&plugin.lookups), 1, "one lookup");
+    assert_eq!(n(&r.stats.looked_up), 1);
+    assert_eq!(used_and_cursor(&state).await.0, 1, "only what went counts");
+    r.stop().await;
+    assert_eq!(used_and_cursor(&state).await.0, 1);
+}
+
+/// The background keeps its place while the host is held: the cursor
+/// stays before the items that wait, and their count isn't spent.
+#[tokio::test]
+async fn a_blocked_host_keeps_the_backfills_place() {
+    let (mut s, dht, src) = store();
+    let ids: Vec<i64> = (0..5)
+        .map(|i| put(&mut s, &movie(i, "Plain"), dht, 0, false).0)
+        .collect();
+    let plugin = Arc::new(OnHost {
+        lookups: AtomicU64::new(0),
+        own_hold: false,
+    });
+    let state = Arc::new(MemoryState::new());
+    let r = run(
+        plugin.clone(),
+        Arc::new(Mutex::new(s)),
+        stand_in(),
+        AdultSources::default(),
+        Arc::default(),
+        src,
+        Config {
+            interval: Duration::ZERO,
+            ..background()
+        },
+        state.clone(),
+        &[],
+    );
+    r.wire.1.lock().unwrap().push_back(Response {
+        status: 503,
+        headers: vec![("Retry-After".into(), "3600".into())],
+        body: Vec::new(),
+    });
+    until("the held host", || n(&r.stats.held) >= 1).await;
+    r.stop().await;
+    let (used, cursor) = used_and_cursor(&state).await;
+    assert_eq!(n(&plugin.lookups), 1);
+    assert_eq!(used, 1);
+    assert!(cursor < ids[1], "{cursor} vs {ids:?}");
+}
+
+/// A lookup that fails having sent nothing, met by a hold it set itself,
+/// gives its count back and waits for the hold.
+#[tokio::test]
+async fn a_lookup_that_sent_nothing_gives_its_count_back() {
+    let (mut s, dht, src) = store();
+    let (id, _) = put(&mut s, &movie(0, "Plain"), dht, 0, false);
+    let plugin = Arc::new(OnHost {
+        lookups: AtomicU64::new(0),
+        own_hold: true,
+    });
+    let state = Arc::new(MemoryState::new());
+    let r = run(
+        plugin.clone(),
+        Arc::new(Mutex::new(s)),
+        stand_in(),
+        AdultSources::default(),
+        Arc::default(),
+        src,
+        interest_only(),
+        state.clone(),
+        &[id],
+    );
+    until("the held host", || n(&r.stats.held) >= 1).await;
+    let (stats, wire) = (r.stats.clone(), r.wire.clone());
+    r.stop().await;
+    assert_eq!(n(&stats.failed), 1);
+    assert_eq!(n(&plugin.lookups), 1);
+    assert_eq!(used_and_cursor(&state).await.0, 0, "nothing went");
+    assert!(wire.0.lock().unwrap().is_empty());
 }

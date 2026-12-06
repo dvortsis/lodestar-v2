@@ -746,6 +746,22 @@ impl Pipeline {
         .await
         .map_err(Error::Join)?;
         let upload_source = upload_source?;
+        // The plugins' state (SRC-01): kept in the store's `source_state`,
+        // so what a plugin keeps "so a restart doesn't reset it" is kept.
+        // One connection of their own beside the writer's, shared by every
+        // plugin: each state call is one small transaction under the same
+        // busy timeout as the writer's, so neither fails the other. A store
+        // in memory (tests) has no file to open again: its plugins keep
+        // their state in memory, as every plugin did before.
+        let plugin_state = match store.reopen_args() {
+            Some((path, cfg)) => {
+                let conn = tokio::task::spawn_blocking(move || Store::open(&path, cfg))
+                    .await
+                    .map_err(Error::Join)??;
+                Some(Arc::new(std::sync::Mutex::new(conn)))
+            }
+            None => None,
+        };
         // The sources SP-3 counts, with a publisher or without (RP-4).
         let flood = writer::Flooding::for_sources(
             registered
@@ -999,14 +1015,25 @@ impl Pipeline {
                     own_shutdown.clone(),
                 ));
             }
+            let state: Arc<dyn lodestar_sources::PluginState> = match &plugin_state {
+                Some(conn) => Arc::new(lodestar_sources::enrich::StoreState::new(
+                    Arc::clone(conn),
+                    id,
+                )),
+                None => Arc::new(lodestar_sources::MemoryState::new()),
+            };
             let kit = match &egress {
                 Some(b) => lodestar_sources::Kit::for_plugin(
                     &*plugin,
-                    Arc::new(lodestar_sources::MemoryState::new()),
+                    state,
                     Arc::clone(&b.egress) as Arc<dyn lodestar_sources::Fetch>,
                     &lodestar_sources::UserLimits::default(),
                 ),
-                None => lodestar_sources::Kit::default(),
+                // No egress: every request fails, but the state is kept.
+                None => lodestar_sources::Kit {
+                    state,
+                    ..lodestar_sources::Kit::default()
+                },
             }
             .with_parses(parses.clone());
             if trusted_for_hints(m.id) {

@@ -22,9 +22,10 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use tokio::time::Instant;
 
 use lodestar_sources::http::Admit;
-use lodestar_sources::{BoxFuture, Kit};
+use lodestar_sources::{BoxFuture, HostState, Kit, Manifest};
 
 /// A runtime's gate (its `check_with`, run on the blocking pool) for item
 /// `id` at time `now`.
@@ -63,6 +64,12 @@ impl<W: Copy> Outcome<W> {
         })
     }
 
+    /// Whether any request of the lookup went: the gate let it through
+    /// after the client's waits, so it was handed to the egress.
+    pub(crate) fn sent(&self) -> bool {
+        self.sent.load(Ordering::Acquire)
+    }
+
     /// Records a refusal for `why`, keeping the first reason.
     fn refuse(&self, why: W) {
         self.why
@@ -97,6 +104,30 @@ fn sticky<W: Copy + Send + Sync + 'static>(
             true
         })
     })
+}
+
+/// When the plugin's hosts (its manifest's endpoints) may next be asked,
+/// if any is held now: blocked by the source (a 401 or 403, a 429 or 503
+/// with `Retry-After`, a plugin's own hold recorded in the limiter) or
+/// backing off after failures. `None` while every one is ready.
+///
+/// The runtimes read it before they take a lookup from the day's budget:
+/// a lookup now would fail at once with nothing sent (blocked), or spend
+/// its time waiting in the client (backing off), and either way the count
+/// and the item would be spent on a request that never left (SRC-03).
+pub(crate) fn held_until(kit: &Kit, manifest: &Manifest, now: Instant) -> Option<Instant> {
+    let limiter = kit.http.limiter();
+    manifest
+        .endpoints
+        .iter()
+        .filter_map(|e| lodestar_sources::http::host_key(&format!("{}://{}", e.protocol, e.host)))
+        .filter_map(|host| match limiter.state(&host, now) {
+            HostState::Ready => None,
+            HostState::BackingOff { until, .. } | HostState::Blocked { until } => {
+                (until > now).then_some(until)
+            }
+        })
+        .max()
 }
 
 /// The kit for a lookup of item `id`, whose gate passed `expected`: `base`'s
