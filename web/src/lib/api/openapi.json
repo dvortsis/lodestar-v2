@@ -2901,7 +2901,7 @@
           "events"
         ],
         "summary": "The live event stream.",
-        "description": "Each frame is `id: <epoch>-<seq>` (none on `resync`), `event: <name>`\nand `data: <json>`, the payload of the `Event` variant of that name.\nSend the last id back as `Last-Event-ID` (`EventSource` does) to\nreplay what was missed; when that can't be done exactly (a restart,\ntoo long ago, or an id that isn't ours), a `resync` comes first. A\nclient that falls behind gets a `resync` and carries on from live. A\ncomment every 15 s keeps the connection open; `retry:` is 5 s. A\nsession holds up to 4 streams: a fifth ends its oldest, which sees a\nplain end of stream and reconnects with `Last-Event-ID` as after any\nother. A stream that can't take a frame for 30 s (the client stopped\nreading) ends too.",
+        "description": "Each frame is `id: <epoch>-<seq>` (none on `resync`), `event: <name>`\nand `data: <json>`, the payload of the `Event` variant of that name.\nSend the last id back as `Last-Event-ID` (`EventSource` does) to\nreplay what was missed; when that can't be done exactly (a restart,\ntoo long ago, or an id that isn't ours), a `resync` comes first. A\nclient that falls behind gets a `resync` and carries on from live. A\ncomment every 15 s keeps the connection open; `retry:` is 5 s. A\nsession holds up to 4 streams: a fifth ends its oldest, whose last\nframe is `retry: 30000` and the comment `: replaced`, so it waits\nlonger before reconnecting with `Last-Event-ID`. A stream that can't\ntake a frame for 30 s (the client stopped reading) ends too.",
         "operationId": "getEvents",
         "parameters": [
           {

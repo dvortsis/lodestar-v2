@@ -756,10 +756,10 @@ export interface paths {
          *     too long ago, or an id that isn't ours), a `resync` comes first. A
          *     client that falls behind gets a `resync` and carries on from live. A
          *     comment every 15 s keeps the connection open; `retry:` is 5 s. A
-         *     session holds up to 4 streams: a fifth ends its oldest, which sees a
-         *     plain end of stream and reconnects with `Last-Event-ID` as after any
-         *     other. A stream that can't take a frame for 30 s (the client stopped
-         *     reading) ends too.
+         *     session holds up to 4 streams: a fifth ends its oldest, whose last
+         *     frame is `retry: 30000` and the comment `: replaced`, so it waits
+         *     longer before reconnecting with `Last-Event-ID`. A stream that can't
+         *     take a frame for 30 s (the client stopped reading) ends too.
          */
         get: operations["getEvents"];
         put?: never;
