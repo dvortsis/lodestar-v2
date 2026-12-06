@@ -39,6 +39,9 @@ for (const width of [700, 768, 900, 1000]) {
 		await expect
 			.poll(async () => (await box(banner)).y - (await box(filters)).bottom, { timeout: 10_000 })
 			.toBeGreaterThanOrEqual(0);
+		// The controls share the button's top, not the row's middle (the row is taller than they are).
+		const sort = await box(page.getByRole('combobox', { name: 'Sort' }));
+		expect(Math.abs(sort.y - (await box(filters)).y)).toBeLessThanOrEqual(1);
 		// The first row is below the button too.
 		const first = await box(row(page, 1));
 		expect(first.y).toBeGreaterThanOrEqual((await box(filters)).bottom);
@@ -62,34 +65,37 @@ test('with no banner the rows keep the space the panel keeps without a toolbar a
 	expect(first.y - (await box(filters)).bottom).toBeGreaterThanOrEqual(24);
 });
 
-test('at 320 px the toolbar is two lines: controls, then the count with More at its end', async ({
-	page,
-	go,
-	mock
-}) => {
-	await page.setViewportSize({ width: 320, height: 900 });
-	growing(mock);
-	await open(page, go, '/search?q=lantern');
-	const filters = await box(page.locator('#search-rail').getByRole('button', { name: 'Filters' }));
-	const sort = await box(page.getByRole('combobox', { name: 'Sort' }));
-	const view = await box(page.getByTestId('view-select'));
-	const count = await box(page.getByTestId('results-count'));
-	const more = await box(
-		page.getByTestId('results-toolbar').getByRole('button', { name: 'More', exact: true })
-	);
-	// Line 1: Filters, Sort and View share it.
-	for (const b of [sort, view])
-		expect(Math.abs(b.y + b.height / 2 - (filters.y + filters.height / 2))).toBeLessThan(10);
-	expect(view.right).toBeGreaterThanOrEqual(320 - 16 - 1);
-	expect(view.right).toBeLessThanOrEqual(320 - 16 + 1);
-	// Line 2: the count from the left edge, More at the end of the same line, below the button.
-	expect(count.x).toBeLessThanOrEqual(16 + 1);
-	expect(count.y).toBeGreaterThanOrEqual(filters.bottom);
-	expect(Math.abs(more.y + more.height / 2 - (count.y + count.height / 2))).toBeLessThan(10);
-	expect(more.right).toBeGreaterThanOrEqual(320 - 16 - 1);
-	// The first result starts higher than the 365 px of three lines.
-	expect((await box(row(page, 1))).y).toBeLessThanOrEqual(349);
-});
+for (const width of [320, 360])
+	test(`at ${width} px the toolbar is two lines: controls, then the count with More at its end`, async ({
+		page,
+		go,
+		mock
+	}) => {
+		await page.setViewportSize({ width, height: 900 });
+		growing(mock);
+		await open(page, go, '/search?q=lantern');
+		const filters = await box(
+			page.locator('#search-rail').getByRole('button', { name: 'Filters' })
+		);
+		const sort = await box(page.getByRole('combobox', { name: 'Sort' }));
+		const view = await box(page.getByTestId('view-select'));
+		const count = await box(page.getByTestId('results-count'));
+		const more = await box(
+			page.getByTestId('results-toolbar').getByRole('button', { name: 'More', exact: true })
+		);
+		// Line 1: Filters, Sort and View share it.
+		for (const b of [sort, view])
+			expect(Math.abs(b.y + b.height / 2 - (filters.y + filters.height / 2))).toBeLessThan(10);
+		expect(view.right).toBeGreaterThanOrEqual(width - 16 - 1);
+		expect(view.right).toBeLessThanOrEqual(width - 16 + 1);
+		// Line 2: the count from the left edge, More at the end of the same line, below the button.
+		expect(count.x).toBeLessThanOrEqual(16 + 1);
+		expect(count.y).toBeGreaterThanOrEqual(filters.bottom);
+		expect(Math.abs(more.y + more.height / 2 - (count.y + count.height / 2))).toBeLessThan(10);
+		expect(more.right).toBeGreaterThanOrEqual(width - 16 - 1);
+		// The first result starts higher than the 365 px of three lines.
+		expect((await box(row(page, 1))).y).toBeLessThanOrEqual(349);
+	});
 
 test('browse with nothing set has no Clear all; a filter brings it back', async ({
 	page,
@@ -114,7 +120,7 @@ test('the growing banner says the count is the whole index, in words for a scree
 	await open(page, go, '/search?q=lantern');
 	await expect(page.getByTestId('results-cold-start')).toContainText('2,208 searchable in all');
 	await expect(page.getByTestId('results-growing-note')).toContainText(
-		"Includes torrents a search leaves out: unverified ones, and Adult while it's hidden"
+		"Includes torrents a search leaves out: unverified ones, ones a filter rule hid, and Adult while it's hidden"
 	);
 });
 

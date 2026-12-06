@@ -47,8 +47,10 @@ it('says in words that the "in all" count includes torrents a search leaves out'
 	});
 	const note = screen.getByTestId('results-growing-note');
 	expect(note.textContent).toBe(
-		"Includes torrents a search leaves out: unverified ones, and Adult while it's hidden."
+		"Includes torrents a search leaves out: unverified ones, ones a filter rule hid, and Adult while it's hidden."
 	);
 	expect(note.className).toContain('sr-only');
+	expect(screen.getByTestId('results-cold-start').getAttribute('aria-describedby')).toBe(note.id);
+	expect(note.closest('[role="status"]')).toBeNull();
 	unmount();
 });

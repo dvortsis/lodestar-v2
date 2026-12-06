@@ -126,8 +126,11 @@
 	</EmptyState>
 {:else if banner?.kind === 'growing' && results.status !== 'empty'}
 	<Banner kind="info" class="rp-banner rp-growing">
-		<span data-testid="results-cold-start">{line}</span>
-		<!-- What "in all" counts, for a screen reader: the figure is the whole index, so a search can show fewer. -->
-		<span class="sr-only" data-testid="results-growing-note">{m.search_state_growing_note()}</span>
+		<span data-testid="results-cold-start" aria-describedby="rp-growing-note">{line}</span>
 	</Banner>
+	<!-- What "in all" counts: the figure is the whole index, so a search can show fewer. Outside the
+	     banner's live text, so it is the line's description and not re-read with each new count. -->
+	<span id="rp-growing-note" class="sr-only" data-testid="results-growing-note"
+		>{m.search_state_growing_note()}</span
+	>
 {/if}

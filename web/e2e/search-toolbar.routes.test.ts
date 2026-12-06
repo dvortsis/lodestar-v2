@@ -794,6 +794,13 @@ for (const { lang, label, extra, text } of GROUPED) {
 					return `box ${w(el)}, count ${Math.round(r.getBoundingClientRect().width * 10) / 10}, controls ${w(el.querySelector('.tb-controls')!)}`;
 				});
 				expect(before?.height, widths).toBe(Math.max(sort?.height ?? 0, width < 1024 ? rail : 0));
+				// One line, not two: the count's middle is Sort's (the toolbar's height alone can't say,
+				// since below 64rem it is the Filters button's row).
+				const line = await page.getByTestId('results-count').boundingBox();
+				expect(
+					Math.abs(line!.y + line!.height / 2 - (sort!.y + sort!.height / 2)),
+					widths
+				).toBeLessThan(10);
 				release();
 				const show = page.getByTestId('results-hidden-show');
 				await expect(show).toHaveCount(1);

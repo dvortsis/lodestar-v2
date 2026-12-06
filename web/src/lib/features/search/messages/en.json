@@ -214,5 +214,5 @@
 	"search_rescue_chips_ready_one": "1 filter found in your words. Apply it or change the search.",
 	"search_rescue_chips_ready_other": "{count} filters found in your words. Apply them or change the search.",
 	"search_rescue_apply": "Apply",
-	"search_state_growing_note": "Includes torrents a search leaves out: unverified ones, and Adult while it's hidden."
+	"search_state_growing_note": "Includes torrents a search leaves out: unverified ones, ones a filter rule hid, and Adult while it's hidden."
 }
