@@ -207,9 +207,6 @@
    left edge with More at the end of that same line. Line 1 is as tall as the button, so line 2 starts
    below it. The controls' box goes (`display: contents`) so its children take these places. */
 @media (width < 22.5rem) {
-	#results > .tb:first-child {
-		margin-inline-start: 0;
-	}
 	.tb {
 		display: grid;
 		grid-template: var(--target-min) auto / auto auto;
@@ -218,13 +215,12 @@
 	.tb-controls {
 		display: contents;
 	}
-	.tb-lbl:first-of-type {
-		margin-inline-start: var(--tb-inset, 0);
-	}
-	/* The count and More share line 2: the count takes the whole width less More's, which sits at the end. */
+	/* The count and More share line 2: the count takes the whole width less More's, which sits at the
+	   end; line 2 starts at the left edge, under the Filters button's inset. */
 	.tb-count,
 	.tb-narrow {
 		grid-area: 2 / 1 / 3 / 3;
+		margin-inline-start: calc(var(--tb-inset, 0px) * -1);
 	}
 	.tb-count {
 		padding-inline-end: 4.5rem;
