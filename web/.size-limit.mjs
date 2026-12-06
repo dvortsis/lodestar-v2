@@ -2247,7 +2247,9 @@ export default [
 	// Measures differ: "Welcome route" is in the stream measure (X-size-own-modules), "Wizard steps"
 	// and "Blocklist wizard step" in the per-file one, so their figures don't add up.
 	// UX-start: 12.08 -> 12.18 KB, measured 12,165 B: the new how-it-works text, and the lazy load of the live counts.
-	routeEntry('Welcome route (own JS + CSS)', wizardFirst, '12.18 KB'),
+	// X-flake-welcome-cls (runner grant, 2026-12-06): 12.18 KB → 12,246 B, measured 12,246 B (+66 B): the
+	// wizard waits for the font (2 s cap) before it mounts.
+	routeEntry('Welcome route (own JS + CSS)', wizardFirst, '12246 B'),
 	// runner §2.26, UP-1: measured 53603 B, the watch labels.
 	// X-session-draft-keep (runner §2.26): 53.7 → 54.4 KB, measured 54.32: the wizard embeds
 	// SettingsForm, so it carries that code too, until X-settings-leave-guard-split.
