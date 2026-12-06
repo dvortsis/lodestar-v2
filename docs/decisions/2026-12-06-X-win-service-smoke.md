@@ -59,7 +59,11 @@ One Windows CI job, `windows-service-smoke` in `ci.yml`, installs the real Lodes
 - **A push to main is filtered from its `before` to its head,** unlike the other jobs, which a push always runs. A push it can't tell runs the job: no `before`, a new branch's zero SHA, or a commit missing from the clone. The nightly, a manual run and the `full-ci` label always run it.
 - **Not on `Cargo.lock`:** a dependency bump reaches the smoke at the next filtered push or the nightly.
 - **In `ci-ok`,** where a skip passes.
-- **Cost:** COST_PLACEHOLDER
+- **Cost, measured on the first run** (PR #1351's run 47635264197, job 146037323423): 35.1 min cold.
+  - The three builds and their MSIs took 21.1 min.
+  - The test's own build and the scenario took 12.2 min, the scenario itself 8.6.
+  - Installing cargo-wix took 1.2 min.
+  - Every pull request runs cold until main has saved the job's cache. A warm run is measured after main's first run saves it.
 
 ## When it's red
 - The test prints each step's state as it goes. A failed assertion prints the service's state and the program on disk, the store's schema, `result.json`, the journal, `skipped`, the rollback marker and both update folders.
