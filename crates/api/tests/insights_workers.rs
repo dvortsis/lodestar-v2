@@ -34,6 +34,8 @@ const NOW: i64 = NOW_H * 3600 + 1800;
 const REDISCOVERED: u32 = 2;
 const DROPPED: u32 = 3;
 const STORED: u32 = 4;
+const SEARCHES: u32 = 8;
+const SEARCH_LATENCY: u32 = 9;
 const COVERAGE: u32 = 12;
 const BY_WORKER: u32 = 17;
 const LEASES: u32 = 18;
@@ -432,7 +434,8 @@ async fn discover_and_fetch_break_down_by_worker() {
 }
 
 /// A sealed day read live, then from the sealed-day cache, then compacted
-/// into `rollup_day`, gives the same per-worker numbers.
+/// into `rollup_day`, gives the same per-worker numbers, and the same
+/// Serve numbers on its page and the overview.
 #[tokio::test]
 async fn sealed_cached_and_compacted_days_read_alike() {
     let f = fixture(None);
@@ -440,6 +443,12 @@ async fn sealed_cached_and_compacted_days_read_alike() {
     let hours: Vec<i64> = [12, 40].iter().map(|d| (NOW_H / 24 - d) * 24 + 5).collect();
     for &h in &hours {
         f.write(&fleet_hour(h));
+        // 25 searches, 4 with none, each in [4, 8) ms.
+        f.write(&[
+            c(h, SEARCHES, 0, 0, 21),
+            c(h, SEARCHES, 0, 1, 4),
+            c(h, SEARCH_LATENCY, 0, 3, 25),
+        ]);
     }
     let cookie = f.session().await;
     let read = |label: &'static str| {
@@ -452,6 +461,13 @@ async fn sealed_cached_and_compacted_days_read_alike() {
             let (wd, wf) = expected(2);
             assert_eq!(d["by_worker"], wd, "{label}");
             assert_eq!(fe["by_worker"], wf, "{label}");
+            let sv = f.get(cookie, "/insights/serve?range=all").await;
+            assert_eq!(sv["kpi"]["searches"], 50, "{label}");
+            assert_eq!(sv["kpi"]["zero_result_rate"], 0.16, "{label}");
+            assert_eq!(sv["kpi"]["latency_p95_ms"], 5.7, "{label}");
+            let o = f.get(cookie, "/insights/overview?range=all").await;
+            assert_eq!(o["stages"]["serve"], 50, "{label}");
+            assert_eq!(o["serve"]["latency_p95_ms"], 5.7, "{label}");
         }
     };
     read("live").await;

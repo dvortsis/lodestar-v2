@@ -1401,9 +1401,13 @@ struct SocketTuning {
 
 /// A client that vanished without a FIN or RST (a phone leaving Wi-Fi, a
 /// dropped NAT mapping) is found within about two minutes on Linux.
-/// Elsewhere keepalive covers idle sockets, and the event hub's own send
-/// deadline and per-session replacement cover the rest. A healthy client
-/// ACKs the 15 s event-stream heartbeat, so it never comes near these.
+/// Elsewhere keepalive covers idle sockets, and the event hub's
+/// per-session replacement covers a dead event stream (its heartbeats
+/// never fill the send buffer, so the send deadline doesn't). A healthy
+/// client ACKs the 15 s event-stream heartbeat, so it never comes near
+/// these. The trade-off: on Linux 5.11 and later, a download whose reader
+/// holds the window shut for over 2 minutes (a paused browser download of
+/// an export, backup or log) is cut too, and has to be restarted.
 const API_SOCKETS: SocketTuning = SocketTuning {
     keepalive_idle: Duration::from_secs(60),
     keepalive_interval: Duration::from_secs(15),
@@ -1435,6 +1439,9 @@ mod socket_tests {
         (server, client)
     }
 
+    /// The options read back as set. What they do (probe an idle peer,
+    /// drop one that leaves sent data unacknowledged) is the kernel's, and
+    /// loopback ACKs everything at once, so a test here couldn't fail.
     #[tokio::test]
     async fn accepted_sockets_get_keepalive_and_a_user_timeout() {
         let (mut server, _client) = pair().await;
@@ -1453,49 +1460,6 @@ mod socket_tests {
             s.tcp_user_timeout().unwrap(),
             Some(Duration::from_secs(120))
         );
-    }
-
-    /// A healthy connection outlives the user timeout: it only bounds how
-    /// long sent data may go unacknowledged, and a live client ACKs.
-    /// Kernel timers don't follow tokio's paused clock, so this runs on
-    /// real time with the timeout shortened to 1 s: a heartbeat paced
-    /// every 200 ms for 3 s, then 2.5 s idle (keepalive probes, acked),
-    /// then one more frame each way.
-    #[cfg(target_os = "linux")]
-    #[tokio::test]
-    async fn a_healthy_connection_outlives_the_user_timeout() {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        let short = SocketTuning {
-            keepalive_idle: Duration::from_secs(1),
-            keepalive_interval: Duration::from_secs(1),
-            user_timeout: Duration::from_secs(1),
-        };
-        let (mut server, mut client) = pair().await;
-        tune_api_socket(&mut server, short);
-        let mut buf = [0u8; 16];
-        let deadline = Duration::from_secs(10);
-        for _ in 0..15 {
-            server.write_all(b": beat\n\n").await.unwrap();
-            tokio::time::timeout(deadline, client.read_exact(&mut buf[..8]))
-                .await
-                .expect("the beat arrives")
-                .unwrap();
-            // Paces the writer.
-            tokio::time::sleep(Duration::from_millis(200)).await;
-        }
-        // Idle past the user timeout: the duration under test.
-        tokio::time::sleep(Duration::from_millis(2500)).await;
-        server.write_all(b"after\n\n\n").await.unwrap();
-        tokio::time::timeout(deadline, client.read_exact(&mut buf[..8]))
-            .await
-            .expect("still open")
-            .unwrap();
-        assert_eq!(&buf[..8], b"after\n\n\n");
-        client.write_all(b"x").await.unwrap();
-        tokio::time::timeout(deadline, server.read_exact(&mut buf[..1]))
-            .await
-            .expect("still open both ways")
-            .unwrap();
     }
 }
 

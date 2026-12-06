@@ -17,8 +17,9 @@
 //!
 //! **Per client,** a bounded broadcast receiver (shared buffer of
 //! [`EventsConfig::lag`] events) and a small queue to the socket. A client
-//! that falls behind gets one `resync` and carries on from live: it's
-//! never disconnected for it, and nothing grows per client.
+//! that falls behind the broadcast gets one `resync` and carries on from
+//! live: it's never disconnected for that, and nothing grows per client.
+//! A client that stops reading its socket is: see the caps.
 //!
 //! **Caps:** [`EventsConfig::max_streams`] in all, past which a 429 with
 //! `Retry-After`, and [`EventsConfig::max_per_session`] per session, past
@@ -753,72 +754,88 @@ impl EventHub {
                 async move {
                     tokio::select! {
                         biased;
-                        _ = closed.wait_for(|c| *c) => false,
-                        () = slot.replaced() => false,
+                        _ = closed.wait_for(|c| *c) => Sent::Stop,
+                        () = slot.replaced() => Sent::Replaced,
                         sent = tokio::time::timeout(send_timeout, out.send(frame)) => {
-                            matches!(sent, Ok(Ok(())))
+                            match sent {
+                                Ok(Ok(())) => Sent::Ok,
+                                _ => Sent::Stop,
+                            }
                         }
                     }
                 }
             };
-            if !send(retry, &closed).await {
-                return;
-            }
-            let start = tokio::time::Instant::now() + heartbeat;
-            let mut beat = tokio::time::interval_at(start, heartbeat);
-            beat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-            // Live counts: a change marks them due; they go out no sooner
-            // than `next_live`, so counts in between are combined.
-            // Due at once: a count may have grown before this connection.
-            let mut live_due = live_rx.is_some();
-            let mut next_live = tokio::time::Instant::now();
-            let mut sent = HashMap::new();
-            loop {
-                let frames = tokio::select! {
-                    biased;
-                    _ = closed.wait_for(|c| *c) => break,
-                    () = slot.replaced() => break,
-                    () = out.closed() => break,
-                    item = sub.next() => match item {
-                        Some(Item::Event(s)) => vec![s.frame.clone()],
-                        Some(Item::Resync(reason)) => {
-                            vec![frame(None, &Event::Resync(ResyncEvent { reason }))]
-                        }
-                        None => break,
-                    },
-                    changed = changed(&mut live_rx), if live_rx.is_some() && !live_due => {
-                        match changed {
-                            true => live_due = true,
-                            false => live_rx = None,
-                        }
-                        continue;
-                    }
-                    () = tokio::time::sleep_until(next_live), if live_due => {
-                        live_due = false;
-                        let events = hub.live.updates(session, &mut sent);
-                        if events.is_empty() {
+            // True when a newer stream of the session took the slot.
+            let replaced = 'run: {
+                match send(retry, &closed).await {
+                    Sent::Ok => {}
+                    Sent::Stop => break 'run false,
+                    Sent::Replaced => break 'run true,
+                }
+                let start = tokio::time::Instant::now() + heartbeat;
+                let mut beat = tokio::time::interval_at(start, heartbeat);
+                beat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+                // Live counts: a change marks them due; they go out no sooner
+                // than `next_live`, so counts in between are combined.
+                // Due at once: a count may have grown before this connection.
+                let mut live_due = live_rx.is_some();
+                let mut next_live = tokio::time::Instant::now();
+                let mut sent = HashMap::new();
+                loop {
+                    let frames = tokio::select! {
+                        biased;
+                        _ = closed.wait_for(|c| *c) => break 'run false,
+                        () = slot.replaced() => break 'run true,
+                        () = out.closed() => break 'run false,
+                        item = sub.next() => match item {
+                            Some(Item::Event(s)) => vec![s.frame.clone()],
+                            Some(Item::Resync(reason)) => {
+                                vec![frame(None, &Event::Resync(ResyncEvent { reason }))]
+                            }
+                            None => break 'run false,
+                        },
+                        changed = changed(&mut live_rx), if live_rx.is_some() && !live_due => {
+                            match changed {
+                                true => live_due = true,
+                                false => live_rx = None,
+                            }
                             continue;
                         }
-                        next_live = tokio::time::Instant::now() + every;
-                        events
-                            .into_iter()
-                            .map(|e| frame(None, &Event::SearchLive(e)))
-                            .collect()
-                    }
-                    _ = beat.tick() => {
-                        // Expired, or the password changed (which ends
-                        // every other session): the stream ends with it.
-                        if !signed_in() {
-                            break;
+                        () = tokio::time::sleep_until(next_live), if live_due => {
+                            live_due = false;
+                            let events = hub.live.updates(session, &mut sent);
+                            if events.is_empty() {
+                                continue;
+                            }
+                            next_live = tokio::time::Instant::now() + every;
+                            events
+                                .into_iter()
+                                .map(|e| frame(None, &Event::SearchLive(e)))
+                                .collect()
                         }
-                        vec![Bytes::from_static(b": keep-alive\n\n")]
-                    }
-                };
-                for frame in frames {
-                    if !send(frame, &closed).await {
-                        return;
+                        _ = beat.tick() => {
+                            // Expired, or the password changed (which ends
+                            // every other session): the stream ends with it.
+                            if !signed_in() {
+                                break 'run false;
+                            }
+                            vec![Bytes::from_static(b": keep-alive\n\n")]
+                        }
+                    };
+                    for frame in frames {
+                        match send(frame, &closed).await {
+                            Sent::Ok => {}
+                            Sent::Stop => break 'run false,
+                            Sent::Replaced => break 'run true,
+                        }
                     }
                 }
+            };
+            // Tells the client to wait longer before it reconnects (and
+            // takes a slot back), if there's room: one that isn't reading
+            // gets nothing. Its next stream's `retry:` resets the wait.
+            if replaced {
+                let _ = out.try_send(Bytes::from_static(REPLACED_FRAME));
             }
         });
         Body::from_stream(Frames { rx })
@@ -856,6 +873,21 @@ fn frame(id: Option<&str>, event: &Event) -> Bytes {
     s.push_str("\n\n");
     Bytes::from(s)
 }
+
+/// What a send into the client's queue came to.
+enum Sent {
+    Ok,
+    /// The client went away or stopped reading, or the hub closed.
+    Stop,
+    /// A newer stream of the session took the slot.
+    Replaced,
+}
+
+/// The last frame of a replaced stream: a `retry:` of 30 s, so with more
+/// streams than the session's cap they take turns every 15–30 s (the web
+/// client's jittered backoff from that base) rather than every few
+/// seconds, and a comment saying why.
+const REPLACED_FRAME: &[u8] = b"retry: 30000\n: replaced\n\n";
 
 /// The response body: frames from the client's task, which holds the
 /// slot. It ends when the task does.
@@ -1095,10 +1127,10 @@ pub(crate) fn session_of(auth: &Auth, headers: &HeaderMap, peer: IpAddr) -> u64 
 /// too long ago, or an id that isn't ours), a `resync` comes first. A
 /// client that falls behind gets a `resync` and carries on from live. A
 /// comment every 15 s keeps the connection open; `retry:` is 5 s. A
-/// session holds up to 4 streams: a fifth ends its oldest, which sees a
-/// plain end of stream and reconnects with `Last-Event-ID` as after any
-/// other. A stream that can't take a frame for 30 s (the client stopped
-/// reading) ends too.
+/// session holds up to 4 streams: a fifth ends its oldest, whose last
+/// frame is `retry: 30000` and the comment `: replaced`, so it waits
+/// longer before reconnecting with `Last-Event-ID`. A stream that can't
+/// take a frame for 30 s (the client stopped reading) ends too.
 #[utoipa::path(
     operation_id = "getEvents",
     get,
@@ -1349,6 +1381,7 @@ mod tests {
         // Its slot went to the newcomer: dropping it frees nothing.
         drop(a1);
         assert_eq!(h.streams(), 2);
+        assert!(h.live().watch(1).is_some(), "live queries: still open");
         let _b = h.acquire(2).unwrap();
         assert_eq!(h.acquire(3).err(), Some(Refused::Full), "past all");
         // A full session still replaces its own, even with the hub full.
@@ -1361,6 +1394,8 @@ mod tests {
         let _c = h.acquire(3).unwrap();
         drop(a4);
         assert!(!lock(&h.slots).per_session.contains_key(&1));
+        // Every acquire's `opened` met its drop's `closed`, replaced or not.
+        assert!(h.live().watch(1).is_none(), "live queries: all closed");
         h.close();
         assert_eq!(h.acquire(4).err(), Some(Refused::Closed));
         let none = hub(EventsConfig {
@@ -1409,7 +1444,7 @@ mod tests {
             .stream(h.acquire(1).unwrap(), all(), None, || true)
             .into_data_stream();
         let rest = until_ended(&mut old, Duration::from_secs(10)).await;
-        assert_eq!(rest, "", "a plain end of stream");
+        assert_eq!(rest, "retry: 30000\n: replaced\n\n", "wait longer, and why");
         assert_eq!(h.streams(), 2);
         let id = h.publish(&torrents(1)).unwrap();
         let mut seen = String::new();

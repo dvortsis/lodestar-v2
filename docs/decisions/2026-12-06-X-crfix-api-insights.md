@@ -36,8 +36,12 @@ Fixes for APIFEAT-03, APIFEAT-04 and APIFEAT-06 from the 2026-11-13 code review.
   - **Past the session's cap, the session's oldest stream is now closed and the new one admitted.** The counts don't move.
   - Past the global cap, the answer is still the 429, with `Retry-After: 5`. A full session still replaces its own oldest even when the hub is full, because the total doesn't grow.
   - Why: a client that vanishes without a FIN or RST holds its slot until the kernel gives up on the socket, about 15 minutes. Four such streams locked their session out of live updates for that long, and every reconnecting tab got "close a tab" 429s. Live queries already handle their own cap this way.
-- **What a replaced stream's client sees:** a plain end of stream, with no new event type. The web client (`events.svelte.ts`) treats it like any clean close: it reconnects with backoff and `Last-Event-ID`, and the ring replays what it missed.
-  - With more than four visible tabs on one session, the tabs take turns rather than one being shut out. Hidden tabs already close their streams after 10 s.
+- **What a replaced stream's client sees:** its last frame is `retry: 30000` with the comment `: replaced`, then the stream ends. There's no new event type. The frame goes out only if the client's queue has room, so a client that has stopped reading gets nothing.
+  - The web client (`events.svelte.ts`) treats it like any clean close. It shows `offline`, then reconnects with `Last-Event-ID`, and the ring replays what it missed.
+  - The client takes the `retry:` value as its backoff base, so it waits 15–30 s (jittered) before reconnecting, not 2.5–5 s. The next stream's own `retry: 5000` resets the base.
+  - **With more streams than the cap on one session, the churn never stops.** That means five or more visible tabs, or five or more devices under one proxy user at one address. Each reconnect replaces the next-oldest stream, so each extra tab costs one replacement every 15–30 s, and the replaced tab shows `offline` until it gets back in.
+    - Hidden tabs close their streams after 10 s, so this needs five or more visible windows.
+    - **For a later web brief:** treat `: replaced` like a 429, showing `busy` with the slow retry rather than `offline`. The runner has been told.
   - Sessions are per cookie, or per proxy user and client address, so a session only ever replaces its own streams.
 - **The client's task holds the slot, not the response body.** Once the server can't write to a socket, it stops polling that response's body, so a slot held by the body lasted as long as the socket did. The task releases it when:
   - the client goes away;
@@ -52,7 +56,10 @@ Fixes for APIFEAT-03, APIFEAT-04 and APIFEAT-06 from the 2026-11-13 code review.
   - `SO_KEEPALIVE`: first probe after 60 s idle, then every 15 s.
   - On Linux, `TCP_USER_TIMEOUT` of 120 s. Keepalive alone doesn't help while a heartbeat is waiting for its ACK, because the retransmission timer governs then. The user timeout caps that wait.
   - A healthy client ACKs each 15 s heartbeat, so it never comes near either limit.
-  - On Windows and macOS, keepalive covers idle sockets, and the deadline and replacement above cover the rest.
+  - **Trade-off, on every API response, not just event streams.** On Linux 5.11 and later, the user timeout also cuts a peer that keeps its receive window shut for over 120 s, even though it answers probes. So a download whose reader pauses for over 2 minutes is cut and has to be restarted: for example a paused browser download of a search export, a settings backup or a logs download.
+    - The options are set when the connection is accepted, before the route is known, so they can't be scoped to `/events` alone.
+    - The runner has been told.
+  - On Windows and macOS, keepalive covers idle sockets. A dead event stream there is covered by per-session replacement, not the send deadline: its heartbeats (about 24 B every 15 s) never fill the kernel's send buffer, so a send never waits. Its slot counts against the global cap until the OS gives up retransmitting.
   - Setting the options is best effort: a socket that refuses one keeps the system's value.
 - **Dependency:** `socket2 =0.6.5` with `all` in `crates/lodestar` (runner grant). It was already in the lockfile, and `network-policy` already enables `all`. The lockfile changes by one dependency line. `cargo deny check advisories` passes, and its bans, licenses and sources findings are the same as on `main`.
 
@@ -66,16 +73,15 @@ Fixes for APIFEAT-03, APIFEAT-04 and APIFEAT-06 from the 2026-11-13 code review.
   - `serve_reads_the_search_counters`: the page, previous, the overview and its previous, the gap rule, day buckets;
   - updated assertions in `goldens`, `stage_goldens` and `insights_events_go_out_only_while_someone_listens`;
   - the story now has latency rows beside its 77 searches;
+  - `tests/insights_workers.rs`, `sealed_cached_and_compacted_days_read_alike`: Serve on its page and the overview read the same live, from the sealed-day cache and from compacted days;
   - goldens: the overview's 24h, 30d and 7d-compare, Serve 24h, and the Serve trend CSV.
 - **`services::search_counter_tests`:** the API's metric codes and bucket scheme match what `searched` writes.
 - **`events` unit tests:**
-  - `caps_replace_a_sessions_oldest_and_refuse_past_all`;
-  - `a_replaced_stream_ends_and_its_successor_carries_on`;
+  - `caps_replace_a_sessions_oldest_and_refuse_past_all`, including the live-query registry closing once every slot has dropped, replaced ones included;
+  - `a_replaced_stream_ends_and_its_successor_carries_on`, including the `retry: 30000` / `: replaced` last frame;
   - `a_stream_that_is_not_read_ends_after_the_send_timeout`: paused clock. It fails both without the timeout and with the slot back in the body.
 - **`tests/events.rs`:**
   - `past_all_streams_429_and_a_session_replaces_its_oldest`, replacing `caps_answer_429_and_free_on_disconnect`;
   - `made_up_cookies_beside_a_proxy_user_share_one_cap`, now by replacement;
   - the thousand-cycle test waits for the release with a deadline.
-- **`services::socket_tests`:**
-  - `accepted_sockets_get_keepalive_and_a_user_timeout` reads the options back.
-  - `a_healthy_connection_outlives_the_user_timeout` (Linux) guards against a setting that's too aggressive, so it passes without the change too. Kernel timers don't follow tokio's paused clock, so it runs on real time with a 1 s user timeout: a heartbeat paced every 200 ms for 3 s, 2.5 s idle, then a frame each way.
+- **`services::socket_tests::accepted_sockets_get_keepalive_and_a_user_timeout`** reads the options back. That's the only test of the socket options, and enough: what they do (probe an idle peer, drop one that leaves data unacknowledged) is the kernel's job. Kernel timers don't follow tokio's paused clock, and loopback ACKs everything at once, so a test that a healthy stream outlives the timeout couldn't fail.
