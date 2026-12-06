@@ -340,10 +340,10 @@ async fn serve_as(
     // both take the same graceful shutdown. A signal wins, even during a
     // restart's shutdown.
     let restart = system::Restart::global();
-    let (signalled, mut stopped) = tokio::sync::watch::channel(false);
+    let (signalled, mut stopped) = tokio::sync::watch::channel(None);
     tokio::spawn(async move {
-        shutdown_signal().await;
-        let _ = signalled.send(true);
+        let kind = stop_signal().await;
+        let _ = signalled.send(Some(kind));
     });
     let mut signal = stopped.clone();
     // `LODESTAR_EXIT_ON_NETWORK_LOSS`: the network this container shares
@@ -351,12 +351,14 @@ async fn serve_as(
     let network_lost = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let lost_flag = network_lost.clone();
     let watch = config.exit_on_network_loss;
+    // A Windows console closing takes the short stop (PLAT-04).
     let stop = async move {
         tokio::select! {
-            _ = signal.changed() => {}
-            () = restart.requested() => {}
+            _ = signal.changed() => (*signal.borrow()).unwrap_or(services::StopKind::Full),
+            () = restart.requested() => services::StopKind::Full,
             () = net_watch::lost(watch) => {
                 lost_flag.store(true, std::sync::atomic::Ordering::SeqCst);
+                services::StopKind::Full
             }
         }
     };
@@ -385,7 +387,7 @@ async fn serve_as(
             lock,
         )
     });
-    services.run(stop).await?;
+    services.run_until(stop).await?;
     // A graceful stop before the self-test decided gives its attempt
     // back; the verdict and this never run at once (`portable::Verdict`).
     #[cfg(windows)]
@@ -401,10 +403,12 @@ async fn serve_as(
         }
     }
     // A signal during the stop still wins: then it's a plain stop.
-    if network_lost.load(std::sync::atomic::Ordering::SeqCst) && !*stopped.borrow_and_update() {
+    if network_lost.load(std::sync::atomic::Ordering::SeqCst)
+        && stopped.borrow_and_update().is_none()
+    {
         return Ok(Some(net_watch::EXIT_CODE));
     }
-    if restart.was_requested() && !*stopped.borrow_and_update() {
+    if restart.was_requested() && stopped.borrow_and_update().is_none() {
         // Under the supervisor: the request, then its reserved code.
         #[cfg(unix)]
         if let Some(c) = child.filter(|c| c.supervised) {
@@ -428,11 +432,51 @@ fn unix_now() -> i64 {
         .map_or(0, |d| d.as_secs() as i64)
 }
 
+/// What asked the process to stop.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(dead_code, reason = "each platform receives only its own")]
+enum Signal {
+    /// Ctrl+C, everywhere.
+    Interrupt,
+    /// `SIGTERM` (Unix: `docker stop`, systemd).
+    Terminate,
+    /// Windows: Ctrl+Break.
+    Break,
+    /// Windows: the console window was closed.
+    Close,
+    /// Windows: the user is signing out.
+    Logoff,
+    /// Windows: the system is shutting down.
+    Shutdown,
+}
+
+impl Signal {
+    /// How the stop goes: Windows ends the process a few seconds after a
+    /// close, log-off or shutdown event, so those take the short stop
+    /// (PLAT-04). Ctrl+C and Ctrl+Break wait for the full stop.
+    fn stop_kind(self) -> services::StopKind {
+        match self {
+            Signal::Close | Signal::Logoff | Signal::Shutdown => services::StopKind::Short,
+            Signal::Interrupt | Signal::Terminate | Signal::Break => services::StopKind::Full,
+        }
+    }
+}
+
+/// The next stop signal (the worker's stop: `cli/worker.rs`).
 async fn shutdown_signal() {
+    received_signal().await;
+}
+
+/// The next stop signal, and how serving stops for it.
+async fn stop_signal() -> services::StopKind {
+    received_signal().await.stop_kind()
+}
+
+#[cfg(unix)]
+async fn received_signal() -> Signal {
     let ctrl_c = async {
         let _ = tokio::signal::ctrl_c().await;
     };
-    #[cfg(unix)]
     let term = async {
         match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
             Ok(mut s) => {
@@ -441,11 +485,67 @@ async fn shutdown_signal() {
             Err(_) => std::future::pending().await,
         }
     };
-    #[cfg(not(unix))]
-    let term = std::future::pending::<()>();
     tokio::select! {
-        _ = ctrl_c => {}
-        _ = term => {}
+        _ = ctrl_c => Signal::Interrupt,
+        _ = term => Signal::Terminate,
+    }
+}
+
+/// Every console event Windows sends: without a handler for close,
+/// log-off and shutdown, the process was ended with no stop at all
+/// (PLAT-04). One that can't be registered is never waited for; Ctrl+C
+/// still is.
+#[cfg(windows)]
+async fn received_signal() -> Signal {
+    match console_events() {
+        Ok(mut events) => events.recv().await,
+        Err(_) => {
+            let _ = tokio::signal::ctrl_c().await;
+            Signal::Interrupt
+        }
+    }
+}
+
+#[cfg(not(any(unix, windows)))]
+async fn received_signal() -> Signal {
+    let _ = tokio::signal::ctrl_c().await;
+    Signal::Interrupt
+}
+
+/// The console's five events, registered together. tokio's handler keeps
+/// Windows from ending the process at a close, log-off or shutdown event
+/// until the stop has run or Windows' own timeout has passed.
+#[cfg(windows)]
+struct ConsoleEvents {
+    ctrl_c: tokio::signal::windows::CtrlC,
+    ctrl_break: tokio::signal::windows::CtrlBreak,
+    close: tokio::signal::windows::CtrlClose,
+    logoff: tokio::signal::windows::CtrlLogoff,
+    shutdown: tokio::signal::windows::CtrlShutdown,
+}
+
+#[cfg(windows)]
+fn console_events() -> std::io::Result<ConsoleEvents> {
+    use tokio::signal::windows;
+    Ok(ConsoleEvents {
+        ctrl_c: windows::ctrl_c()?,
+        ctrl_break: windows::ctrl_break()?,
+        close: windows::ctrl_close()?,
+        logoff: windows::ctrl_logoff()?,
+        shutdown: windows::ctrl_shutdown()?,
+    })
+}
+
+#[cfg(windows)]
+impl ConsoleEvents {
+    async fn recv(&mut self) -> Signal {
+        tokio::select! {
+            _ = self.ctrl_c.recv() => Signal::Interrupt,
+            _ = self.ctrl_break.recv() => Signal::Break,
+            _ = self.close.recv() => Signal::Close,
+            _ = self.logoff.recv() => Signal::Logoff,
+            _ = self.shutdown.recv() => Signal::Shutdown,
+        }
     }
 }
 
@@ -650,6 +750,35 @@ pub(crate) fn failure_kind(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// PLAT-04: Windows ends the process a few seconds after a console
+    /// close, log-off or shutdown event, so those take the short stop;
+    /// Ctrl+C, Ctrl+Break and `SIGTERM` keep the full one.
+    #[test]
+    fn closing_logging_off_and_shutting_down_take_the_short_stop() {
+        use services::StopKind::{Full, Short};
+        for (signal, kind) in [
+            (Signal::Interrupt, Full),
+            (Signal::Terminate, Full),
+            (Signal::Break, Full),
+            (Signal::Close, Short),
+            (Signal::Logoff, Short),
+            (Signal::Shutdown, Short),
+        ] {
+            assert_eq!(signal.stop_kind(), kind, "{signal:?}");
+        }
+    }
+
+    /// PLAT-04, on the Windows CI runner: all five console events register,
+    /// so the close, log-off and shutdown events reach the stop rather
+    /// than end the process. Delivering one needs `GenerateConsoleCtrlEvent`,
+    /// which the workspace's no-`unsafe` rule leaves out.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn every_console_event_registers() {
+        let events = console_events();
+        assert!(events.is_ok(), "{:?}", events.err());
+    }
 
     /// The WAL refusal is named wherever it sits in the chain; any other
     /// failure keeps the caller's label.

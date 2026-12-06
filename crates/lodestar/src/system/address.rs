@@ -533,7 +533,9 @@ pub async fn bind(
             (listener, None)
         }
     };
-    Restart::global().listening();
+    // `Restart::listening` is marked by `Services::start` once the start
+    // has finished, not here: the listener binds before anything else
+    // starts (PLAT-01).
     let serving = listener.local_addr()?;
     Ok((
         listener,

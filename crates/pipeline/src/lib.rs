@@ -1517,7 +1517,19 @@ impl Pipeline {
     /// have worked too, and only if nothing in [`Stopped::failed`] failed:
     /// a stop with a failed save is then unclean, and the next start runs
     /// the repair (X-stop-clean-on-save-fail).
-    pub async fn stop(mut self) -> Result<Stopped, Error> {
+    pub async fn stop(self) -> Result<Stopped, Error> {
+        let wait = self.monitor.stop_timeout;
+        self.stop_within(wait).await
+    }
+
+    /// Stops like [`Pipeline::stop`], but waits at most `wait` for each
+    /// plugin and egress monitor to end before it's aborted, instead of
+    /// [`PipelineConfig::plugin_stop_timeout`] (never longer). For a stop
+    /// that Windows ends a few seconds after it begins (X-crfix-platform):
+    /// a plugin that ignores the stop can't use up the time the queue's
+    /// and the writer's saves need. An aborted plugin counts as for any
+    /// stop that timed out ([`SourcePlugin::saved_at_stop`]).
+    pub async fn stop_within(mut self, wait: Duration) -> Result<Stopped, Error> {
         let mut failed = Vec::new();
         // The writer first: a batch it holds back while the store fails
         // gets one last try, and it reads again, so nothing upstream stays
@@ -1546,7 +1558,7 @@ impl Pipeline {
         // then in the pool's queue or in the remote rows below, once.
         self.heartbeat.abort();
         let _ = (&mut self.heartbeat).await;
-        let stop_timeout = self.monitor.stop_timeout;
+        let stop_timeout = wait.min(self.monitor.stop_timeout);
         let sources = self.monitor.sources.iter().zip(self.tasks).zip(running);
         for ((s, mut task), was_running) in sources {
             let id = s.plugin.manifest().id;

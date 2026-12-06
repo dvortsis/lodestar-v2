@@ -174,6 +174,7 @@ The portable ZIP installs nothing: no service, no firewall rules, no changes to 
    **Result:** Lodestar keeps its database and settings in the `data` folder beside `lodestar.exe`.
 4. To stop, press **Ctrl+C** in the console and wait for shutdown to finish. Windows may ask "Terminate batch job (Y/N)?"; answer **N**. The window then prints "Lodestar stopped." and waits for a key; press any key to close it.
    **Result:** Lodestar saves its database and index before exiting.
+   **(Newer than v0.5.1)** Closing the window also stops Lodestar. Windows gives it only a few seconds, so it saves its crawl state first. If time runs out, the next start repairs what wasn't saved, which makes that start slower. **Ctrl+C** is still the safer way, because it waits for every save.
 
 How it differs from the service:
 

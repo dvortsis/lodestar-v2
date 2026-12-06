@@ -261,3 +261,48 @@ async fn the_dht_has_saved_only_while_no_node_runs() {
     assert!(state.exists(), "routing state saved");
     assert!(dht.saved_at_stop(), "saved by the node's shutdown");
 }
+
+/// A short stop (X-crfix-platform, a Windows console closing) cuts each
+/// plugin's wait to its own: two plugins that ignore their stop are
+/// aborted after it, not after the configured 15 s each, and count as for
+/// any stop that timed out. A longer wait never extends the configured one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn stop_within_cuts_each_plugins_wait_and_never_extends_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("t.db");
+    let hanging = || {
+        vec![
+            failing("saved", Fails::Hangs { saved: true }),
+            failing("unsaved", Fails::Hangs { saved: false }),
+        ]
+    };
+    // (the configured wait, the stop's): each ends well inside 10 s,
+    // where the configured 15 s would take 30 s.
+    let waits = [
+        (
+            lodestar_pipeline::PLUGIN_STOP_TIMEOUT,
+            Duration::from_millis(200),
+        ),
+        (Duration::from_millis(200), Duration::from_secs(60)),
+    ];
+    for (configured, wait) in waits {
+        let store = Store::open(&db, StoreConfig::default()).unwrap();
+        let config = PipelineConfig {
+            plugin_stop_timeout: configured,
+            ..PipelineConfig::default()
+        };
+        let pipeline = Pipeline::start_with(config, store, hanging(), Arc::new(NoFetch))
+            .await
+            .unwrap();
+        let running = || pipeline.sources().iter().all(|s| s.running);
+        until("the sources run", running).await;
+        let began = std::time::Instant::now();
+        let stopped = pipeline.stop_within(wait).await.unwrap();
+        assert!(
+            began.elapsed() < Duration::from_secs(10),
+            "{configured:?}, {wait:?}: took {:?}",
+            began.elapsed()
+        );
+        assert_eq!(stopped.failed, ["unsaved"]);
+    }
+}
