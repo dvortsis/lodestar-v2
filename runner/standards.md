@@ -99,6 +99,8 @@ Every UI slice reads the skills listed in its brief, so it fills gaps consistent
 1. **Scope:** only owned paths changed, and nothing is missing from the brief's "Do" list.
 2. **Correctness against the spec sections the brief cites.** Any contradiction is blocking.
 3. **Checks:** the reviewer re-runs §1 itself and doesn't trust the PR text.
+   - **Claims:** the review checks the PR's claims against the code and tests (runner records r45, blocker B-7). A named test must exist, run in CI and fail without its change; an "equivalent" or "same as before" claim needs a test or oracle that covers the cases; a number must match its measurement. A claim without evidence is a finding.
+   - **Pre-existing:** a review finding is reproduced on `main` before it's called pre-existing.
 4. **Tests:** they cover the behaviour, including edge cases and failure paths, not only the happy path.
 5. **Standards:** §2, §4 and §4b above.
 6. **UI slices: the design.**

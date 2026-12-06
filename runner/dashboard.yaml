@@ -519,6 +519,7 @@ placement:
   - X-win-upd-manual-rollback
   - X-win-upd-first-rollback
   - X-win-auto-install
+  - X-win-install-at-window
   - X-win-upd-post-install-notice
   - X-win-upd-manual-rollback-2
   - X-smoke-polish
@@ -1011,6 +1012,7 @@ placement:
   - M8-PURGE
   - M8-DR
   - M8-DR-a
+  - X-dra-*
 - ws: ws-m8-docs
   match:
   - M8-DOC-*
@@ -1107,6 +1109,7 @@ placement:
   - X-crfix-dht
   - X-crfix-store-import
   - X-crfix-enrich
+  - X-crfix-enrich-b
   - X-crfix-sources
   - X-crfix-api-keys
   - X-crfix-api-insights
