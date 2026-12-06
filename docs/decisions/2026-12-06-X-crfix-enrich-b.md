@@ -28,6 +28,7 @@ PIPE-03 (important, pipeline), from the 2026-11-13 full code review. The runner 
 
   The next try writes the rest, and a promotion is never counted twice.
 - **A cache batch's claims follow its files.** A torrent-cache file's claims go in only once the file is stored, whichever try stores it.
+- **A cache file's private mark is read again on every try** (§18.7). A private source may store the file's key while the batch waits; the try that stores the file then keeps it private, and its claims go in as private. Before PIPE-03 judging and writing came back to back, so the mark read at judging held at the write.
 
 ## Back-pressure
 - **While a batch waits, the writer reads no new results, cache files, touches or scrapes.** Its other jobs go on: the sweeps, the hold retry, claims from intake, the queue snapshots and the verification cursor.
@@ -66,6 +67,7 @@ Each fails with its part of the change taken out. Failures are real SQLite error
   - `a_failed_write_is_kept_and_lands_once_with_its_counts`: kept, nothing counted lost, a longer wait after a second failure, then stored with its cohort and rollup counts written once.
   - `a_result_whose_lease_moved_is_not_written_on_retry`: a remote worker's lease expires while the batch waits. The result isn't written and is counted as a duplicate, and a drop it carried goes to the hold retry.
   - `a_kept_cache_file_keeps_its_claims`: a cache file kept for a retry has its claims stored once, with the file.
+  - `a_kept_cache_file_never_makes_a_private_key_public`: a private source reports the key while the batch waits; the stored torrent and the cache's claims are private.
   - `a_waiting_batch_keeps_healthz_reporting`: ten failed tries, each within 60 s of the last, and `/healthz` still reports the failure.
   - `a_rule_added_while_a_batch_waits_applies_to_it`: a drop rule added meanwhile holds the batch's torrent on the next try.
   - `a_waiting_batch_stops_reading_new_results`: the results channel stays full across a retry, and all three results are stored once writes work.

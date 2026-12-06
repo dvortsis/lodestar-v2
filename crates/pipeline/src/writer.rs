@@ -8748,8 +8748,13 @@ mod tests {
             fail(&w, "torrents");
             w.commit_cache(vec![c], &retry).await;
             assert!(w.retained.is_some(), "kept");
-            // Meanwhile a private source reports the key.
-            w.store
+            // Meanwhile a private source reports the key, with a name.
+            let named = lodestar_store::claims::Claims {
+                name: Some("Sintel 2010".into()),
+                ..Default::default()
+            };
+            let put = w
+                .store
                 .as_mut()
                 .unwrap()
                 .put_unverified(&[NewUnverified {
@@ -8757,10 +8762,14 @@ mod tests {
                     key: &key.0,
                     source: private,
                     private_source: true,
-                    claims: None,
+                    claims: Some(&named),
                     at: 100,
                 }])
                 .unwrap();
+            assert!(
+                matches!(put[0], lodestar_store::unverified::Put::New(_)),
+                "{put:?}"
+            );
             clear(&w);
             w.retry_retained(&retry).await;
             assert!(w.retained.is_none());
