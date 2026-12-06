@@ -112,7 +112,7 @@
 		data-testid="status-pill"
 		data-state={state.kind}
 		data-reason={state.reason}
-		class="inline-flex min-h-(--control-height-dense) items-center gap-2 pill-w rounded-field px-2 text-small whitespace-nowrap hover:bg-hover {FOCUS_RING} {TARGET_MIN} {tone}"
+		class="inline-flex min-h-(--control-height-dense) items-center gap-2 pw rounded-field px-2 text-small whitespace-nowrap hover:bg-hover {FOCUS_RING} {TARGET_MIN} {tone}"
 	>
 		<Icon class="size-(--icon-size-row) shrink-0" aria-hidden="true" />
 		<span class="sr-only large:not-sr-only">

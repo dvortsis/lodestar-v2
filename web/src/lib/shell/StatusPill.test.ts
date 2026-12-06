@@ -84,9 +84,9 @@ describe('StatusPill', () => {
 
 	it('keeps the same reserved width as the stand-in (X-shell-pill-width)', () => {
 		pill({ kind: 'paused', ...none, searchable: 2500 });
-		expect(screen.getByTestId('status-pill').classList.contains('pill-w')).toBe(true);
+		expect(screen.getByTestId('status-pill').classList.contains('pw')).toBe(true);
 		// The class is what holds the width: 200 px from `large` (640 px) up.
 		const css = readFileSync(resolve(process.cwd(), 'src/app.css'), 'utf8');
-		expect(css).toMatch(/@media \(min-width: 640px\)\s*\{\s*\.pill-w\s*\{\s*min-width: 200px;/);
+		expect(css).toMatch(/@media \(min-width: 640px\)\s*\{\s*\.pw\s*\{\s*min-width: 200px;/);
 	});
 });
