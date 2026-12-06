@@ -16,7 +16,11 @@
 	/* Overlays are in-house on Bits UI (src/lib/ui/overlays), so daisyUI's menu, modal, drawer and
 	   footer components are never used; without this Tailwind matches the bare words (a `footer`
 	   prop, `--drawer-*` token names) and ships ~1.4 kB of their CSS. */
-	exclude: menu, modal, drawer, footer;
+	/* Also the components no class in src uses (X-first-view-headroom: ~4.7 kB off Search's first
+	   view). app-css-excludes.test.ts fails if a class of one of them appears in src. */
+	exclude:
+		menu, modal, drawer, footer, countdown, steps, swap, stat, tab, collapse, join, kbd, list,
+		tooltip, card, filter;
 }
 @import './lib/theme/tokens.css';
 @import './lib/theme/critical.css';

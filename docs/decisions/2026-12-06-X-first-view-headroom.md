@@ -1,0 +1,9 @@
+# X-first-view-headroom decisions
+
+From the blocker register, B-10. No owner number or decision changes: no gate is lowered or loosened and no budget is raised.
+
+- **The daisyUI `exclude` list grows** by countdown, steps, swap, stat, tab, collapse, join, kbd, list, tooltip, card and filter (`web/src/app.css`). No class of these appears in a `class` attribute anywhere in `web/src` (non-test files, `src/dev-routes` included, class strings built in `class={…}` and `class:` directives read too), so nothing renders differently. Tailwind's own `filter`, `collapse` and `list-disc` utilities are unaffected: the exclusion removes daisyUI's component CSS only.
+- **Measured on Search's first view** (Lighthouse total-byte-weight, both configs, same value): 102,385 B before, 97,721 B after, so 4,664 B saved and 2,679 B of room under the 102,400 B budget (goal: 1,024 B). The global stylesheet fell from 118 KB to 87 KB raw; the "CSS" size entry from 19,824 B to 15,179 B gzipped. The saving is CSS, so it is the same in en and zh.
+- **A guard test** (`web/src/lib/app-css-excludes.test.ts`) reads the `exclude` list and fails when a class of an excluded component appears in a `class` attribute in src, so a later use fails CI instead of shipping unstyled. It needs the component added to its class table, and fails if an excluded name has no entry.
+- **Size entries:** "CSS" tightened to the measured 15,179 B. New "Toaster (on demand)" entry (the shell's lazy chunk, loaded with the first toast): measured 5,955 B beyond Search's first view, limit 6.1 KB. The Toaster file alone is about 107 B; the entry counts what it pulls in with it (icons and messages).
+- **Not done:** the two small stylesheets the first view fetches (ResultsPanel.css, VirtualList.css, 1.1 KB) stay, by the runner's decision: moving them risks layout shift.
