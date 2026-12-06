@@ -36,7 +36,8 @@ pub use dispatch::{
 pub use event::{Catalogue, Component, Event, FieldKind, Kind, Level, Mask};
 pub use value::{
     Client, Count, Detail, Error, HIDDEN, IntoValue, Listen, Location, Name, Path, Peer,
-    PlainError, Query, Reference, Rendered, SetupToken, Torrent, Url, Value, kind, pairs_torrent,
+    PlainError, Query, Reference, Rendered, Secret, SetupToken, Torrent, Url, Value, kind,
+    pairs_torrent,
 };
 
 /// Declares a crate's events and its `CATALOGUE`.
@@ -221,6 +222,47 @@ mod tests {
             message: "peers",
             fields: { torrent: Hash, peer: Peer },
         }
+    }
+
+    /// The setup token's event, and another declaring the same field.
+    mod secret_events {
+        catalogue! {
+            "lodestar-log-secret-tests";
+            SETUP {
+                id: "auth.setup_token",
+                component: Auth,
+                level: Warn,
+                message: "setup token",
+                fields: { token: SetupToken },
+            }
+            COPIED {
+                id: "test.copied",
+                component: Auth,
+                level: Warn,
+                message: "copied",
+                fields: { token: SetupToken },
+            }
+        }
+    }
+
+    #[test]
+    fn the_setup_token_shows_only_in_its_own_event() {
+        use secret_events::{COPIED, SETUP};
+        check_ids(&[&secret_events::CATALOGUE]).unwrap();
+        let token = [("token", SETUP::fields::token(SetupToken("ZqTok9")))];
+        let own = Record {
+            event: &SETUP::EVENT,
+            fields: &token,
+        };
+        assert!(own.text(Mask::PRIVATE, None).ends_with("token=ZqTok9"));
+        let copied = Record {
+            event: &COPIED::EVENT,
+            fields: &token,
+        };
+        assert_eq!(
+            copied.text(Mask(u32::MAX), None),
+            format!("copied token={HIDDEN}")
+        );
     }
 
     #[test]

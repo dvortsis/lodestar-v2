@@ -169,7 +169,10 @@ fn the_setup_token_never_enters_the_ring_or_history() {
     let dir = tempfile::tempdir().unwrap();
     let (rt, console) = runtime(&section(dir.path(), |_| {}), None, true);
     let fields = [
-        ("token", Value::Secret("TOKEN-ABCD-1234")),
+        (
+            "token",
+            lodestar_log::IntoValue::into_value(lodestar_log::SetupToken("TOKEN-ABCD-1234")),
+        ),
         ("address", Value::Label("http://x")),
     ];
     rt.record(&Record {
@@ -208,6 +211,7 @@ fn the_setup_token_never_enters_the_ring_or_history() {
         component: "system",
         message: "filler".into(),
         fields: vec![],
+        truncated: false,
     });
     let page = logs(rt2)
         .history(&query("setup token", 1000, None))
@@ -573,6 +577,7 @@ fn the_seam_holds_while_the_ring_evicts_during_a_walk() {
                     component: "system",
                     message: format!("noise {i}"),
                     fields: vec![],
+                    truncated: false,
                 });
                 i += 1;
             }

@@ -11,6 +11,9 @@ use std::time::Instant;
 use crate::event::{Catalogue, Event, Kind, Level, Mask};
 use crate::value::{Reference, Value, pairs_torrent};
 
+/// The id of the one event that may carry the setup token.
+const SETUP_TOKEN_EVENT: &str = "auth.setup_token";
+
 /// One event occurrence on its way to the outputs. Its `Debug` names the
 /// event and the fields' kinds, never their values.
 #[derive(Debug, Clone, Copy)]
@@ -25,12 +28,19 @@ impl Record<'_> {
         pairs_torrent(self.fields)
     }
 
-    /// The message and its fields as one text line, under `mask`.
+    /// The message and its fields as one text line, under `mask`. The
+    /// setup token shows only in the event declared for it.
     pub fn text(&self, mask: Mask, reference: Option<Reference<'_>>) -> String {
         let pairs = self.pairs_torrent();
         let mut line = String::from(self.event.message);
         for (name, value) in self.fields {
-            let _ = write!(line, " {name}={}", value.render(mask, pairs, reference));
+            let rendered = match value {
+                Value::Secret(_) if self.event.id != SETUP_TOKEN_EVENT => {
+                    crate::value::HIDDEN.to_string()
+                }
+                _ => value.render(mask, pairs, reference).to_string(),
+            };
+            let _ = write!(line, " {name}={rendered}");
         }
         line
     }
@@ -49,9 +59,16 @@ pub fn set_sink(sink: &'static dyn Sink) -> Result<(), &'static str> {
         .map_err(|_| "a log sink is already installed")
 }
 
-/// Sends an event that's on to the outputs. [`crate::log_event!`] calls
-/// it after the switch and the counter.
+/// Sends an event that's on to the outputs. Only [`crate::log_event!`]
+/// calls it, after the switch and the counter; it's public only so the
+/// macro can (the log lint refuses any other caller).
+#[doc(hidden)]
 pub fn emit(event: &'static Event, fields: &[(&'static str, Value<'_>)]) {
+    // Its own switch too, so a call from anywhere else can't write an event
+    // that's off.
+    if !event.is_on() {
+        return;
+    }
     let record = Record { event, fields };
     match SINK.get() {
         Some(sink) => sink.record(&record),

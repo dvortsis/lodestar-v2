@@ -186,7 +186,16 @@ impl Entry {
                         FieldKind::Label => FieldType::Label,
                     },
                 };
-                let rendered = v.render(mask, pairs, refs);
+                // The setup token shows only in its own event: a secret in
+                // any other is hidden, however it got there.
+                let rendered = match kind {
+                    FieldType::Secret
+                        if !std::ptr::eq(r.event, &super::events::AUTH_SETUP_TOKEN::EVENT) =>
+                    {
+                        Rendered::Hidden
+                    }
+                    _ => v.render(mask, pairs, refs),
+                };
                 let shown_as = match (kind, &rendered) {
                     (_, Rendered::Hidden | Rendered::Reference(_)) => None,
                     (FieldType::Data(Kind::Peer), _) if pairs => Some(Kind::PeerActivity),
@@ -250,7 +259,7 @@ impl Entry {
                 .collect(),
             shown: Mask::NONE,
             opt_in: None,
-            truncated: false,
+            truncated: u.truncated,
             repeated: None,
         }
     }
@@ -639,9 +648,12 @@ mod tests {
 
     #[test]
     fn the_ring_never_keeps_the_setup_token() {
-        let fields = [("token", Value::Secret("ABCD-EFGH-IJKL"))];
+        let fields = [(
+            "token",
+            lodestar_log::IntoValue::into_value(lodestar_log::SetupToken("ABCD-EFGH-IJKL")),
+        )];
         let r = Record {
-            event: &TOKEN::EVENT,
+            event: &crate::logging::events::AUTH_SETUP_TOKEN::EVENT,
             fields: &fields,
         };
         let e = Entry::typed(Stamp { millis: 0 }, &r, Mask::PRIVATE, None);
@@ -649,6 +661,17 @@ mod tests {
             e.text().contains("setup token ABCD-EFGH-IJKL"),
             "the console has it"
         );
+        // Any other event, even one declaring the field, shows it hidden.
+        let other = Entry::typed(
+            Stamp { millis: 0 },
+            &Record {
+                event: &TOKEN::EVENT,
+                fields: &fields,
+            },
+            Mask(u32::MAX),
+            None,
+        );
+        assert!(!format!("{other:?}").contains("ABCD") && !other.text().contains("ABCD"));
         let ring = e.ring_copy().unwrap();
         assert!(!format!("{ring:?}").contains("ABCD"));
         assert_eq!(ring.fields[0].value, Shown::Text(REDACTED.into()));
@@ -672,6 +695,7 @@ mod tests {
             component: "libraries",
             message: "m".into(),
             fields: (0..2000).map(|i| (format!("f{i}"), "v".into())).collect(),
+            truncated: false,
         };
         let ring = Entry::untyped(Stamp { millis: 0 }, &u).ring_copy().unwrap();
         assert!(ring.truncated && ring.accounted() <= MAX_ENTRY);
@@ -696,6 +720,7 @@ mod tests {
             component: "libraries",
             message: "m".repeat(10_000),
             fields: vec![("a".into(), "é".repeat(20_000))],
+            truncated: false,
         };
         let e = Entry::untyped(Stamp { millis: 0 }, &u);
         assert!(e.accounted() > MAX_ENTRY);

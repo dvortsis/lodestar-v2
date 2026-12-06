@@ -78,8 +78,21 @@ pub enum Value<'a> {
     Count(u64),
     Location(&'a str, u32),
     Listen(SocketAddr),
-    /// The setup token, shown until setup completes.
-    Secret(&'a str),
+    /// The setup token, shown until setup completes. Only
+    /// [`SetupToken`] makes one.
+    Secret(Secret<'a>),
+}
+
+/// The setup token as a [`Value`] carries it. Only this crate makes one
+/// (from a [`SetupToken`]), so nothing else can hand a secret to the
+/// outputs.
+#[derive(Clone, Copy)]
+pub struct Secret<'a>(&'a str);
+
+impl fmt::Debug for Secret<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Secret([hidden])")
+    }
 }
 
 // Its kind only: a `{:?}` of a record must never print what it carries.
@@ -191,7 +204,7 @@ impl Value<'_> {
             Value::Count(n) => Rendered::Number(n),
             Value::Location(file, line) => Rendered::Text(format!("{file}:{line}")),
             Value::Listen(addr) => Rendered::Text(addr.to_string()),
-            Value::Secret(s) => Rendered::Text(s.to_string()),
+            Value::Secret(s) => Rendered::Text(s.0.to_string()),
         }
     }
 }
@@ -389,7 +402,7 @@ pub struct SetupToken<'a>(pub &'a str);
 
 impl<'a> IntoValue<'a, kind::SetupToken> for SetupToken<'a> {
     fn into_value(self) -> Value<'a> {
-        Value::Secret(self.0)
+        Value::Secret(Secret(self.0))
     }
 }
 

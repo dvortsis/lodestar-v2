@@ -15,7 +15,13 @@ tests. It refuses:
   `err` or `ret`, which record the error or the return value;
 - any `%` / `?` error field (`%e`, `?err`, `error = %e`, `reason = %e`), by
   syntax, whatever the type: errors reach a line only through
-  `lodestar_log::Error`.
+  `lodestar_log::Error`;
+- outside `crates/log`, a direct `lodestar_log::emit` (only `log_event!`
+  calls it, after the switch and the counter), an import of it (by name,
+  by `*`, or a rename of `lodestar_log`), a `SetupToken` made anywhere but
+  in a `log_event!` of the setup-token event (or imported under another
+  name), and a `SetupToken` field kind declared anywhere but that event's
+  catalogue.
 
 NOT_YET_SWEPT names the files whose plain macros the follow-up sweep
 (B-log1b) converts; the other rules apply to them already. It may only
@@ -231,6 +237,68 @@ def plain_macros(rel: str, clean: str) -> list[str]:
     return found
 
 
+# The one event that may carry the setup token: where it's declared, and
+# the path its `log_event!` names.
+SECRET_EVENT = r"(?:crate|lodestar)\s*::\s*logging\s*::\s*events\s*::\s*AUTH_SETUP_TOKEN"
+SECRET_DECLARED_IN = "crates/lodestar/src/logging/events.rs"
+
+
+def call_span(clean: str, open_at: int) -> int:
+    """Where the bracketed group opening at `open_at` ends."""
+    depth = 0
+    for j in range(open_at, len(clean)):
+        if clean[j] in "([{":
+            depth += 1
+        elif clean[j] in ")]}":
+            depth -= 1
+            if depth == 0:
+                return j
+    return len(clean)
+
+
+def secret_paths(rel: str, clean: str) -> list[str]:
+    """The ways around `log_event!` to the outputs, or to the one secret a
+    line may carry, outside `crates/log`."""
+    line_of = lambda pos: clean.count("\n", 0, pos) + 1
+    found = []
+    renames = [m.group(1) for m in re.finditer(r"\bextern\s+crate\s+lodestar_log\s+as\s+(\w+)", clean)]
+    uses = []
+    for m in re.finditer(r"\buse\b", clean):
+        end = clean.find(";", m.end())
+        end = end if end >= 0 else len(clean)
+        uses.append((m.start(), end))
+        paths, _ = flatten(USE_TOKEN.findall(clean[m.end() : end]))
+        for segs, alias in paths:
+            segs = [s for s in segs if s != "::"]
+            if not segs or segs[0] != "lodestar_log":
+                continue
+            rest = segs[1:]
+            if not rest and alias:
+                renames.append(alias)
+            elif rest[-1:] in (["emit"], ["*"]):
+                found.append(f"{rel}:{line_of(m.start())}: imports `lodestar_log::emit`: use `log_event!`")
+            elif rest[-1:] == ["SetupToken"] and alias:
+                found.append(f"{rel}:{line_of(m.start())}: renames `SetupToken`: only `auth.setup_token` carries it")
+    roots = "|".join(["lodestar_log"] + [re.escape(r) for r in renames])
+    for m in re.finditer(rf"\b(?:{roots})\s*::\s*(?:r#)?emit\b", clean):
+        found.append(f"{rel}:{line_of(m.start())}: a direct `lodestar_log::emit`: use `log_event!`")
+    # `SetupToken` anywhere but an import, the event's declaration, and a
+    # `log_event!` of that event.
+    allowed = list(uses)
+    for m in re.finditer(r"\blog_event\s*!\s*\(", clean):
+        close = call_span(clean, m.end() - 1)
+        first = clean[m.end() : close].split(",", 1)[0]
+        if re.fullmatch(rf"\s*(?:::)?{SECRET_EVENT}\s*", first):
+            allowed.append((m.end(), close))
+    for m in re.finditer(r"\bSetupToken\b", clean):
+        if any(a <= m.start() < b for a, b in allowed):
+            continue
+        declared = rel == SECRET_DECLARED_IN and re.search(r"\w+\s*:\s*$", clean[: m.start()])
+        if not declared:
+            found.append(f"{rel}:{line_of(m.start())}: a `SetupToken` outside `log_event!(AUTH_SETUP_TOKEN, …)`")
+    return found
+
+
 def check_source(rel: str, code: str, swept: bool = True) -> list[str]:
     """Every finding in one file's source, as `path:line: message`.
     `swept`: the plain-macro rules apply (the file isn't in NOT_YET_SWEPT)."""
@@ -248,6 +316,8 @@ def check_source(rel: str, code: str, swept: bool = True) -> list[str]:
             findings.append(f"{rel}:{line_of(start)}: `#[instrument(err)]` / `ret` records an error or a return value")
     for m in ERROR_FIELD.finditer(clean):
         findings.append(f"{rel}:{line_of(m.start())}: an untyped error field: use `lodestar_log::Error`")
+    if not rel.startswith("crates/log/"):
+        findings.extend(secret_paths(rel, clean))
     return findings
 
 

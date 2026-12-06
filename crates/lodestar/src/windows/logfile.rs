@@ -536,7 +536,12 @@ mod tests {
         );
         rt.open_file();
         let fields = [
-            ("token", Value::Secret("ABCD-1234-EFGH-5678")),
+            (
+                "token",
+                lodestar_log::IntoValue::into_value(lodestar_log::SetupToken(
+                    "ABCD-1234-EFGH-5678",
+                )),
+            ),
             ("address", Value::Listen("0.0.0.0:8191".parse().unwrap())),
         ];
         rt.record(&Record {
