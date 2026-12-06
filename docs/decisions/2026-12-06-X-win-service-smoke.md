@@ -1,4 +1,4 @@
-# X-win-service-smoke decisions (#PR)
+# X-win-service-smoke decisions (#1351)
 
 One Windows CI job, `windows-service-smoke` in `ci.yml`, installs the real Lodestar service from an MSI and drives its update, a failed probation and its rollback. It uses the real update helper, the service control manager (SCM) and `msiexec` (§12.2, R-v1-cut's path). It changes no product code. The runner approved the plan on 2026-12-06, with the guards below.
 
