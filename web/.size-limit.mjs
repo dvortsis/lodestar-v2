@@ -1524,7 +1524,9 @@ export default [
 	// (grid-cols-2, col-span-2, gap-x-4) of three label | value lists; +9 B over main.
 	// runner §2.26 (X-hidden-count): 19.80 → 19.82 KB, measured 19,816 B: the 44 px touch target on
 	// "N hidden by filters · Show" (pointer-coarse padding, negative margin, min-height reset).
-	entry('CSS', search.css, '19.82 KB'),
+	// X-shell-pill-width (runner §2.26, 2026-12-06Z): 19,820 → 19,824 B measured (+4 B): the stand-in pill's
+	// reserved width (CLS margin, B-9).
+	entry('CSS', search.css, '19824 B'),
 	...(appEntry
 		? [entry('Route table (app.js)', [appEntry], `${(1.26 + 0.04 * routeCount).toFixed(2)} KB`)]
 		: []),
