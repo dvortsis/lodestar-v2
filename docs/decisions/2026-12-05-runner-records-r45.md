@@ -1,6 +1,6 @@
 # Runner records r45 (2026-12-05)
 
-The build runner's records for 2026-12-05, after r44 (#1328). The calls below are the runner's under `docs/owner-decisions.md` §2.19 and §2.26, and the ones listed under "Flags for the owner" go to the owner, who can veto them. No owner decision changes.
+The build runner's records for 2026-12-05, after r44 (#1328). The calls below are the runner's under `docs/owner-decisions.md` §2.19 and §2.26, and the ones listed under "Flags for the owner" go to the owner, who can veto them (the dashboard's "Runner calls flagged to you (2026-12-05, records r45)" note). No owner decision changes.
 
 ## New slices: the M8-DR-a fixes
 - **Source:** M8-DR-a (#1330, `docs/review/v1/early/findings.md`) found 3 blocking, 4 important and 14 polish findings. The runner grouped them into slices by screen and owned files, then adjusted the grouping: **X-dra-blockers** replaces its X-dra-swarm-table and X-dra-logs-narrow, so DR-a-01 and DR-a-03 (both blocking) go in one PR (#1334, open).
