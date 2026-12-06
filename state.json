@@ -11428,7 +11428,7 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-06T18:38:44Z",
+    "updated": "2026-12-06T20:00:16Z",
     "items": [
       {
         "slot": 1,
@@ -11478,12 +11478,12 @@
       },
       {
         "slot": 6,
-        "session": "",
-        "status": "idle",
-        "slice": "",
+        "session": "session_01MMjhnD7mM1K6gkkgZDUQVs",
+        "slice": "X-tunnel-watch-cn",
         "role": "build",
         "agent": "claude",
-        "doing": "idle: paused for testing"
+        "doing": "step 0; a round-1 tooling fix",
+        "since": "2026-12-06T20:00:16Z"
       }
     ],
     "compacted": "2026-11-15T05:18Z: owner asked (via the dashboard session) to reorganize; 26 archived/retired/idle rows dropped, active rows renumbered 1-4 (old 7->1, 15->2, 30->3, 32->4). Cloud-testing and the Fable slot are tracked in `extra`, not here (slices.yaml limits.extra_shared).",
@@ -11679,7 +11679,14 @@
       "round1_fix_session": "yes: one fix session if round 1 finds a Lodestar bug",
       "resume": "automatically when the seven-day limit resets (about 2026-12-10), or when the owner says so, whichever is first"
     },
-    "resume_check": "2026-12-11T00:15Z, a one-shot reminder in this session (the limit resets 2026-12-11T00:00Z)"
+    "resume_check": "2026-12-11T00:15Z, a one-shot reminder in this session (the limit resets 2026-12-11T00:00Z)",
+    "exceptions": [
+      {
+        "slice": "X-tunnel-watch-cn",
+        "why": "round-1 step-12 hold; the owner's answer (a)",
+        "at": "2026-12-06T20:00:16Z"
+      }
+    ]
   },
   "owner_queue_pending": [
     {
