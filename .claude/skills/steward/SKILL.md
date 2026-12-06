@@ -23,6 +23,11 @@ You own your slice's PR until it merges. The runner launches slices, runs the fi
    - an "equivalent to" or "same as before" claim needs a test or an oracle that covers the cases;
    - numbers (sizes, timings) are copied from the measurement, never computed.
 6. Before you call the PR ready, run `git diff --stat origin/main...HEAD` and check that every file is in your owns or a grant the runner gave; your own `runner/slices.yaml` entry and `runner/dashboard.yaml` placement or gate entry also pass (CLAUDE.md); restore anything else (a formatter run over a whole folder is the usual cause; runner records r46, blocker B-11).
+7. **Held work** (a slice whose title says "detail held", `docs/security/v1/README.md` §5). All public text names the finding by id, severity and surface only: the PR title and body, the decisions file, test names, code comments, openapi text, and every commit subject and body, since a merge commit carries the branch's history onto `main` (runner records r47, blockers B-13 and B-21).
+   - Push nothing before the runner's hygiene review passes, even when the stop hook asks you to push unpushed work: answer the hook that the push waits for review.
+   - Ask for the review by message: `<id>: hygiene review`, with the commit subject and body, the PR title and body, the decisions file, and any new test names, code comments and openapi text.
+   - Squash locally to one commit with a neutral message before the first push. That rewrites only local history, so it isn't the rebase or amend that §3 forbids.
+   - Blocked before the review: message the runner and push nothing; don't open a draft PR.
 
 The runner's own fresh review still runs. The self-review is there so that review finds nothing to send back.
 
@@ -55,4 +60,4 @@ The runner's own fresh review still runs. The self-review is there so that revie
 - Never push with a bare `git push`: write your branch name in full, e.g. `git push -u origin slice/<id>` (runner records r45).
 
 ## 5. When you're blocked
-Open the PR as a draft if you haven't opened one, or comment on it, saying exactly what's missing. Then message the runner with `<id>: blocked on <what>` and stop. A question for the owner goes to the runner, never to the owner directly.
+Open the PR as a draft if you haven't opened one (a held slice before its hygiene review pushes nothing; §1 item 7), or comment on it, saying exactly what's missing. Then message the runner with `<id>: blocked on <what>` and stop. A question for the owner goes to the runner, never to the owner directly.

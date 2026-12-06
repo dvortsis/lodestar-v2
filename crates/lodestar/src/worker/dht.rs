@@ -20,6 +20,12 @@
 //! - A node that fails to bind is started again after a back-off (1 s
 //!   doubling to 60 s), and one that stops by itself likewise: its step
 //!   resets only once a node has run for a minute.
+//! - **A worker's node serves no stored content** (S4-09): no peers, no
+//!   BEP 33 filters and no samples in its answers, and no announce is
+//!   stored ([`serves_nothing`]). It still answers as a node (ping,
+//!   find_node, get_peers with nodes and a token), stays routable, samples,
+//!   looks up and harvests as before. The coordinator's node serves as
+//!   it always has.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -46,6 +52,13 @@ const ADDRESS_EVERY: Duration = Duration::from_secs(60);
 /// Harvests waiting for the claims' queue; the node drops and counts the
 /// rest, so the DHT never blocks.
 const HARVEST_QUEUE: usize = 4096;
+
+/// The policy every worker node runs with ([`dht::Config::held`]): it
+/// holds every hash, so the node gives out nothing it stores. Set
+/// explicitly on each node's config, overriding any the base carries.
+fn serves_nothing() -> dht::HeldFilter {
+    dht::HeldFilter::new(|_| true)
+}
 
 /// What the node should run with.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -292,6 +305,7 @@ impl Driver {
             shard: shard.filter(|s| !s.is_full()),
             intensity: dht_intensity(t.intensity),
             sample_interval_scale: t.sample_scale,
+            held: Some(serves_nothing()),
             ..self.base.clone()
         };
         let (tx, harvests) = mpsc::channel(HARVEST_QUEUE);
@@ -524,6 +538,274 @@ mod tests {
             .expect("started once the port was free")
             .unwrap();
         assert!(counts.starts.load(Ordering::Relaxed) == 1);
+    }
+
+    /// What a worker node's answer to one query carried, owned.
+    #[derive(Debug, Default)]
+    struct Answer {
+        values: Vec<std::net::SocketAddr>,
+        token: Option<Vec<u8>>,
+        blooms: bool,
+        samples: Option<usize>,
+        num: Option<u32>,
+    }
+
+    /// A loopback peer that queries a worker's node over KRPC.
+    struct Asker {
+        sock: tokio::net::UdpSocket,
+        to: std::net::SocketAddr,
+        tid: u16,
+    }
+
+    impl Asker {
+        async fn new(to: std::net::SocketAddr) -> Asker {
+            Asker {
+                sock: tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap(),
+                to,
+                tid: 0,
+            }
+        }
+
+        /// Sends `method`; the reply with its transaction id. The node's own
+        /// queries to us (its verification ping) are answered meanwhile, so
+        /// this peer counts as one that answered: a node that served would
+        /// send it BEP 33 filters.
+        async fn ask(&mut self, method: lodestar_dht::krpc::Method<'_>) -> Answer {
+            use lodestar_dht::krpc::{self, Body, Message, Query};
+            self.tid += 1;
+            let tid = self.tid.to_be_bytes();
+            let msg = Message {
+                transaction_id: &tid,
+                version: None,
+                ip: None,
+                read_only: false,
+                body: Body::Query(Query {
+                    id: lodestar_dht::NodeId([0x5a; 20]),
+                    method,
+                }),
+            };
+            self.sock.send_to(&msg.encode(), self.to).await.unwrap();
+            let mut buf = vec![0u8; 4096];
+            let answer = async {
+                loop {
+                    let (n, from) = self.sock.recv_from(&mut buf).await.unwrap();
+                    let Ok(m) = krpc::parse(&buf[..n]) else {
+                        continue;
+                    };
+                    if let Body::Query(_) = m.body {
+                        let pong = Message {
+                            transaction_id: m.transaction_id,
+                            version: None,
+                            ip: None,
+                            read_only: false,
+                            body: Body::Response(krpc::Response {
+                                id: lodestar_dht::NodeId([0x5a; 20]),
+                                ..krpc::Response::default()
+                            }),
+                        };
+                        self.sock.send_to(&pong.encode(), from).await.unwrap();
+                        continue;
+                    }
+                    let (Body::Response(r), true) = (m.body, m.transaction_id == tid) else {
+                        continue;
+                    };
+                    return Answer {
+                        values: r.values,
+                        token: r.token.map(<[u8]>::to_vec),
+                        blooms: r.seeds_bloom.is_some() || r.peers_bloom.is_some(),
+                        samples: r.samples.map(|s| s.len()),
+                        num: r.num,
+                    };
+                }
+            };
+            tokio::time::timeout(Duration::from_secs(10), answer)
+                .await
+                .expect("an answer within 10 s")
+        }
+
+        fn get_peers(h: InfoHash) -> lodestar_dht::krpc::Method<'static> {
+            lodestar_dht::krpc::Method::GetPeers {
+                info_hash: h,
+                want: Default::default(),
+                scrape: true,
+                noseed: false,
+            }
+        }
+
+        /// Announces itself for `h` (a token first), then asks for `h`'s
+        /// peers and for samples: what the node gives out.
+        async fn announce_then_look(&mut self, h: InfoHash) -> (Answer, Answer) {
+            let token = self.ask(Self::get_peers(h)).await.token.expect("a token");
+            self.ask(lodestar_dht::krpc::Method::AnnouncePeer {
+                info_hash: h,
+                port: 6881,
+                implied_port: false,
+                token: &token,
+                seed: true,
+            })
+            .await;
+            let peers = self.ask(Self::get_peers(h)).await;
+            let samples = self
+                .ask(lodestar_dht::krpc::Method::SampleInfohashes {
+                    target: lodestar_dht::NodeId([0x70; 20]),
+                    want: Default::default(),
+                })
+                .await;
+            (peers, samples)
+        }
+    }
+
+    /// Gives out nothing: no peers or filters for `h`, but nodes' worth
+    /// of an answer and a token, and no samples.
+    fn serves_nothing_for(peers: &Answer, samples: &Answer) {
+        assert!(peers.values.is_empty(), "no peers: {peers:?}");
+        assert!(!peers.blooms, "no BEP 33 filters: {peers:?}");
+        assert!(peers.token.is_some(), "still answers as a node");
+        assert_eq!(samples.samples, Some(0), "no samples: {samples:?}");
+        assert_eq!(samples.num, Some(0));
+    }
+
+    /// A worker's DHT task on a loopback port of its own, running `shard`.
+    struct OnLoopback {
+        want: watch::Sender<Desired>,
+        running: Running,
+        found: mpsc::Receiver<Found>,
+        counts: Arc<DhtCounts>,
+        addr: std::net::SocketAddr,
+        _task: tokio::task::JoinHandle<()>,
+    }
+
+    impl OnLoopback {
+        async fn start(base: dht::Config, shard: ShardSpec) -> OnLoopback {
+            let addr = std::net::UdpSocket::bind("127.0.0.1:0")
+                .unwrap()
+                .local_addr()
+                .unwrap();
+            let base = dht::Config {
+                bind: vec![addr],
+                bootstrap: Vec::new(),
+                state_path: None,
+                allow_private: true,
+                ..base
+            };
+            let (want, rx) = watch::channel(Desired::Stop);
+            let (finds, found) = mpsc::channel(64);
+            let (_requests, req_rx) = mpsc::channel(4);
+            let counts = Arc::new(DhtCounts::default());
+            let (task, running) = spawn(base, rx, finds, req_rx, counts.clone(), LINGER);
+            let mut n = OnLoopback {
+                want,
+                running,
+                found,
+                counts,
+                addr,
+                _task: task,
+            };
+            n.run(shard).await;
+            n
+        }
+
+        async fn run(&mut self, shard: ShardSpec) {
+            self.want.send_replace(Desired::Run(Want {
+                shard,
+                intensity: Intensity::Balanced,
+                sample_scale: 1,
+            }));
+            tokio::time::timeout(
+                Duration::from_secs(20),
+                self.running.wait_for(|r| *r == Some(shard)),
+            )
+            .await
+            .expect("the node runs")
+            .unwrap();
+        }
+
+        /// The next find of `h`, within 10 s.
+        async fn found(&mut self, h: InfoHash) -> Found {
+            let wait = async {
+                loop {
+                    let f = self.found.recv().await.expect("the finds stay open");
+                    if f.key == h {
+                        return f;
+                    }
+                }
+            };
+            tokio::time::timeout(Duration::from_secs(10), wait)
+                .await
+                .expect("found within 10 s")
+        }
+    }
+
+    fn key(i: u8) -> InfoHash {
+        InfoHash([i; 20])
+    }
+
+    /// S4-09: a worker's node gives out nothing it stores, from its first
+    /// start: after a peer announces a hash to it, asking for that hash's
+    /// peers gets nodes and a token but no peers or filters, and its
+    /// samples are empty. What it learns still reaches the claims: the
+    /// announce and the get_peers each as a find of their own.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_worker_node_follows_the_policy() {
+        let shard = ShardSpec::new(0..256, 0xff).unwrap();
+        let mut n = OnLoopback::start(dht::Config::default(), shard).await;
+        let mut peer = Asker::new(n.addr).await;
+        let (peers, samples) = peer.announce_then_look(key(1)).await;
+        serves_nothing_for(&peers, &samples);
+        // The first get_peers was a passive find, the announce another.
+        let first = n.found(key(1)).await;
+        assert_eq!(first.strategy, strategy::GET_PEERS);
+        let announced = n.found(key(1)).await;
+        assert_eq!(announced.strategy, strategy::ANNOUNCE);
+        assert_eq!(announced.peers.len(), 1, "with the announcing peer");
+        // A get_peers for a hash it never saw: found too, nothing given.
+        let other = peer.ask(Asker::get_peers(key(2))).await;
+        assert!(other.values.is_empty() && other.token.is_some());
+        assert_eq!(n.found(key(2)).await.strategy, strategy::GET_PEERS);
+    }
+
+    /// The same after the node is restarted for a new shard, and while it
+    /// is paused.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_worker_node_follows_the_policy_across_restarts_and_while_paused() {
+        let mut n = OnLoopback::start(
+            dht::Config::default(),
+            ShardSpec::new(0..128, 0xff).unwrap(),
+        )
+        .await;
+        // A new shard: a new node on the same port.
+        n.run(ShardSpec::new(128..256, 0xff).unwrap()).await;
+        assert_eq!(n.counts.starts.load(Ordering::Relaxed), 2);
+        let mut peer = Asker::new(n.addr).await;
+        let (peers, samples) = peer.announce_then_look(key(3)).await;
+        serves_nothing_for(&peers, &samples);
+        // Paused (as for a lost session): the node lingers, and still answers
+        // with nothing it stored. (The counter moves as the pause is sent,
+        // so the ask can reach the node just before it pauses; the answer is
+        // the same either way, since a pause doesn't change what it serves.)
+        n.want.send_replace(Desired::Pause);
+        let start = Instant::now();
+        while n.counts.pauses.load(Ordering::Relaxed) == 0 {
+            assert!(start.elapsed() < Duration::from_secs(10), "paused");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let paused = peer.ask(Asker::get_peers(key(3))).await;
+        assert!(paused.values.is_empty() && !paused.blooms, "{paused:?}");
+        assert!(paused.token.is_some());
+    }
+
+    /// No base can turn the policy off: one that carries a filter of its
+    /// own (here, one that holds nothing) is overridden.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_worker_nodes_policy_overrides_its_base() {
+        let base = dht::Config {
+            held: Some(dht::HeldFilter::new(|_| false)),
+            ..dht::Config::default()
+        };
+        let n = OnLoopback::start(base, ShardSpec::new(0..256, 0xff).unwrap()).await;
+        let mut peer = Asker::new(n.addr).await;
+        let (peers, samples) = peer.announce_then_look(key(4)).await;
+        serves_nothing_for(&peers, &samples);
     }
 
     #[test]
