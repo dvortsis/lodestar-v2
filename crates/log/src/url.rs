@@ -3309,29 +3309,26 @@ mod wide {
                 || b[j.min(b.len())..].starts_with(b"%3"))
     }
 
-    /// Whether a separator's start in `b`, perhaps after a few intermediate
-    /// bytes, follows what an ESC, raw or escaped, ends with: a reference's
-    /// `27;` or `1b;`, a hex `1b` or `1b}`, an octal `033`, or `\e`. Only a
-    /// few bytes before each, so the check stays linear however long the
-    /// escape.
+    /// Whether a separator's start in `b` (or an escape that may stand for
+    /// one) follows what an ESC, raw or escaped, ends with (a reference's
+    /// `27;` or `1b;`, a hex `1b` or `1b}`, an octal `033`, or `\e`), with
+    /// only an introducer, parameter and intermediate bytes between them. One
+    /// pass, looking a few bytes back at each, so it stays linear however
+    /// long the escape or the run.
     fn esc_before_separator(b: &[u8]) -> bool {
-        (1..b.len()).any(|k| {
-            // A separator, or an escape that may stand for one; before it, up
-            // to 8 of a control sequence's introducer, parameter and
-            // intermediate bytes.
-            matches!(b[k], b':' | b'=' | b'-' | b'%' | b'&' | b'\\') && {
-                let mut at = k;
-                while at + 8 > k
-                    && at > 0
-                    && ((0x20..=0x3f).contains(&b[at - 1])
-                        || matches!(b[at - 1], b'[' | b'(' | b')'))
-                    && !after_esc(b, at)
-                {
-                    at -= 1;
-                }
-                after_esc(b, at)
+        // Whether the bytes since the last ESC's end could all belong to a
+        // control sequence: an introducer, parameter and intermediate bytes.
+        let mut run = false;
+        for k in 0..b.len() {
+            if (run || after_esc(b, k)) && matches!(b[k], b':' | b'=' | b'-' | b'%' | b'&' | b'\\')
+            {
+                return true;
             }
-        })
+            run = b[k] == 0x1b
+                || ((run || after_esc(b, k))
+                    && ((0x20..=0x3f).contains(&b[k]) || matches!(b[k], b'[' | b'(' | b')')));
+        }
+        false
     }
 
     /// Whether what stands before `k` in `b` is how an ESC, raw or escaped,
@@ -4018,6 +4015,11 @@ mod wide {
             _ => {
                 let mut j = k1 + 1;
                 while b.get(j).is_some_and(|c| (0x20..=0x2f).contains(c)) {
+                    // At level 5, as in a CSI, a reference isn't taken as
+                    // intermediates and a final byte.
+                    if fifth() && b[j] == b'&' && escape_at(b, j).0 > 0 {
+                        return 0;
+                    }
                     j += 1;
                 }
                 match b.get(j) {
@@ -4195,7 +4197,7 @@ mod wide {
                 continue;
             }
             // At level 5, an 8-bit CSI, or an ESC (raw, or escaped within 16
-            // bytes) and its `[`, that opens no sequence.
+            // bytes) and its `[`, `(` or `)`, that opens no sequence.
             if fifth() {
                 if b[k..].starts_with(&[0xc2, 0x9b]) {
                     k += 2;
@@ -4203,7 +4205,14 @@ mod wide {
                 }
                 let n = esc_len(&b[..(k + 16).min(b.len())], k);
                 if n > 0 {
-                    k += n + usize::from(b.get(k + n) == Some(&b'['));
+                    k += n + usize::from(matches!(b.get(k + n), Some(b'[' | b'(' | b')')));
+                    // And escapes for the intermediate bytes it may take.
+                    while let (m, v) = escape_at(&b[..(k + 16).min(b.len())], k)
+                        && m > 0
+                        && (0x20..=0x2f).contains(&v)
+                    {
+                        k += m;
+                    }
                     continue;
                 }
             }
@@ -4368,13 +4377,12 @@ mod wide {
                 _ => match esc_len(&b[..bound], k) {
                     0 => break,
                     // An ESC may open a control sequence, unless a separator
-                    // or another ESC stands in it; then, or with none, it's
-                    // one on its own, with what follows it.
+                    // stands in it; then, or with none, it's one on its own,
+                    // with what follows it.
                     n => match control_len(b, k) {
                         c if c > 0
-                            && !(k + n..(k + c).min(bound)).any(|p| {
-                                joint_len(text, p, bound - p) > 0 || esc_len(&b[..bound], p) > 0
-                            }) =>
+                            && !(k + n..(k + c).min(bound))
+                                .any(|p| joint_len(text, p, bound - p) > 0) =>
                         {
                             c
                         }
@@ -4388,8 +4396,9 @@ mod wide {
 
     /// After an ESC or 8-bit CSI at `from` in `text` that opens no control
     /// sequence, where what a viewer may take with it ends: an introducer
-    /// (`[`, `(`, `)`), then parameter and intermediate bytes and escapes
-    /// for space, up to a separator or another ESC, within `bound`.
+    /// (`[`, `(`, `)`), then parameter and intermediate bytes, escaped or
+    /// not, and escapes for space, up to a separator or another ESC, within
+    /// `bound`.
     fn no_sequence(text: &str, from: usize, bound: usize) -> usize {
         let b = text.as_bytes();
         let mut q = from;
@@ -4398,8 +4407,13 @@ mod wide {
         }
         while q < bound && joint_len(text, q, bound - q) == 0 && esc_len(&b[..bound], q) == 0 {
             q += match escape_at(&b[..bound], q) {
-                // An escape for space.
-                (n, v) if n > 0 && (v.is_ascii_whitespace() || v == 0xa0) => n,
+                // An escape for space or for such a byte.
+                (n, v)
+                    if n > 0
+                        && (v.is_ascii_whitespace() || v == 0xa0 || (0x20..=0x3f).contains(&v)) =>
+                {
+                    n
+                }
                 _ if (0x20..=0x3f).contains(&b[q]) => 1,
                 _ => break,
             };
@@ -7261,7 +7275,8 @@ pass:"S3CRET"#,
             ]),
             // What may stand between the ESC and the separator.
             between in proptest::sample::select(vec![
-                "", "", " ", "\"", "+", ")", "&#27;", "\u{1b}", "[", "(", "[1;", "[0;&#32;",
+                "", "", " ", "\"", "+", ")", "&#27;", "\u{1b}", "[", "(", "[1;", "[0;&#32;", "&#32;", "&nbsp;", "(&#32;",
+                "&quot;",
             ]),
             reference in (0usize..4, 0usize..6, proptest::bool::ANY, proptest::bool::ANY)
                 .prop_map(|(nest, zeros, hex, semicolon)| {
@@ -7280,7 +7295,7 @@ pass:"S3CRET"#,
             ]),
             lead in proptest::sample::select(vec![
                 "", " ", "+", "%20", "+ ", "\u{9b}&nbsp;", "&nbsp;", "\u{1b}[0m", "\u{1b}[&#32;", "\u{1b}[&nbsp;",
-                " --> ", "------------> ",
+                " --> ", "------------> ", "\u{1b}&#32;", "\u{1b}(&nbsp;", "&#27;&#32;", "\u{1b}&quot;",
             ]),
             value in proptest::prop_oneof![
                 proptest::sample::select(vec!["ZqSecret9", "\"ZqSecret9\"", "'ZqSecret9'"]).prop_map(String::from),
@@ -7329,8 +7344,10 @@ pass:"S3CRET"#,
             esc in proptest::sample::select(vec!["\u{1b}", "&#27;", "\\u001b", "\\x1b", "%1B", "\\033"]),
             // A CSI's introducer and parameters, or only intermediates.
             bytes in proptest::prop_oneof![
-                proptest::strategy::Strategy::boxed("\\[[0-9;?<]{0,4}[ \"+)]{0,2}"),
-                proptest::strategy::Strategy::boxed("[ \"+)]{0,2}"),
+                proptest::strategy::Strategy::boxed("\\[[0-9;?<]{0,12}[ \"+)]{0,2}"),
+                proptest::strategy::Strategy::boxed("[ \"+)(]{0,12}"),
+                // References for space or for such bytes, with no `[`.
+                proptest::strategy::Strategy::boxed("\\(?(&#32;|&nbsp;|&#x20;|&#34;|&quot;|&amp;|&#43;){1,2}"),
             ],
             sep in proptest::sample::select(vec!["=", ":", "->", "&#61;", "%3A"]),
         ) {
