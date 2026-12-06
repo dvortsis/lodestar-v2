@@ -8,3 +8,9 @@ export function trackerHost(url: string): string | null {
 		return null;
 	}
 }
+
+/** A host split after each dot, so the cell can offer a line break there and nowhere else. The
+ * parts are plain text: the template puts a `<wbr>` between them, never markup in a string. */
+export function hostParts(host: string): string[] {
+	return host.split(/(?<=\.)/);
+}
