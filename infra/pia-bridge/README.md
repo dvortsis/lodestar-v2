@@ -23,7 +23,14 @@ PIA can stop accepting a WireGuard key at any time. gluetun reads `wg0.conf` onl
   - It rewrites `wg0.conf` to match.
 - **The record:** each event and an hourly summary go to the arm's `tunnel-events-<arm>.jsonl` in the day folder. They carry times, outcomes and gaps, never an address, key, token or PIA reply.
 
-Decisions: `docs/decisions/2026-12-04-X-cr-round1-tunnel.md`.
+- **The server's name:** every start needs the certificate name of the arm's PIA server, which it pins in each re-registration.
+  - **Retries:** PIA's server list shows only some of its servers on each fetch, so a start fetches it up to 12 times, 10 s apart, and starts no fetch after 2 min. A start can therefore take about 2 min. If no fetch lists the server, the start fails as before (exit 3).
+  - **`watch` retries:** a `watch` start that fails this way tries again after 10 s, then 20 s, doubling up to 5 min, with a whole lookup each time.
+  - **The kept name:** a name found in the list is kept in the stack's `secrets/.tunnel-watch-cn` (root 0600). It holds no address: it's tied to `wg0.conf`'s server by a keyed hash. Later starts use it without the list, so `drill` after `check` and every restart of `watch` skip the lookup.
+  - **When it's looked up again:** a `wg0.conf` for another server, or a kept file that's changed or unreadable, means a fresh lookup. A kept name that fails PIA's certificate check is refused before the token goes out, and deleted.
+  - **The record:** the `start` record says where the name came from (`cn_source`) and how many fetches it took (`cn_fetches`).
+
+Decisions: `docs/decisions/2026-12-04-X-cr-round1-tunnel.md`, `docs/decisions/2026-12-06-X-tunnel-watch-cn.md`.
 
 | Command | What it does |
 |---|---|

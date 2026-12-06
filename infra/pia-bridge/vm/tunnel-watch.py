@@ -24,6 +24,11 @@ never leaves its tunnel: the only packets it sends from the arm's namespace go t
 127.0.0.1. Each event, and a summary each hour, goes to the events file as one JSON line:
 times, outcomes, gaps, field names. Never an address, key, token or PIA reply.
 
+The server's certificate name comes from PIA's server list, which shows only some servers on
+each fetch: a start fetches it up to CN_LOOKUP_TRIES times within CN_LOOKUP_BOUND_S, and keeps
+the name in the stack's secrets/.tunnel-watch-cn, tied to wg0.conf's endpoint by an HMAC keyed
+with the control-server key, for later starts (X-tunnel-watch-cn).
+
   tunnel-watch.py auth-file --stack DIR        writes DIR/secrets/gluetun-auth.toml
   tunnel-watch.py check --arm A --stack DIR (--login F | --token F)
   tunnel-watch.py drill --arm A --stack DIR (--login F | --token F) --events F
@@ -37,6 +42,7 @@ loop starts the watch again); 1 a drill that didn't restore the tunnel, or a cra
 import argparse
 import fcntl
 import hashlib
+import hmac
 import http.client
 import ipaddress
 import json
@@ -67,6 +73,12 @@ MAX_NEW_KEYS = 3  # fresh keys per outage; after that the last one is re-registe
 GONE_AFTER_S = 15  # `docker inspect` failing this long means the container is gone
 TOKEN_MAX_AGE_S = 12 * 3600  # PIA publishes no lifetime; refreshed sooner on a refusal
 PREFLIGHT_BACKOFF_MAX_S = 300  # `watch` retries a passing problem at start up to this far apart
+# PIA's server list returns a varying subset of its servers (round 1, 2026-12-06): the arm's
+# server's name is looked up in up to this many fetches, this far apart, with no new fetch
+# started past the bound (X-tunnel-watch-cn). A start-up lookup can so take about 2 min.
+CN_LOOKUP_TRIES = 12
+CN_LOOKUP_GAP_S = 10
+CN_LOOKUP_BOUND_S = 120
 PROBE_SLOT_S = 10  # the sampler's tunnel probe: one per 10 s slot (CR-SPEC-R1 §7)
 CLAUSE1_S = 180  # CR-SPEC-R1 §8 class 1: "a tunnel without a handshake for more than 180 s"
 # The runner's proposed reading of class 1's "handshake gaps on 2 or more tunnels" (R2, the
@@ -83,6 +95,9 @@ CONTROL_PORT = 8000  # gluetun's control server, inside the arm's namespace
 INTERFACE = "wg0"  # gluetun's VPN_INTERFACE in round 1's stacks
 HTTP_TIMEOUT_S = 10
 MAX_REPLY = 65536
+CN_FILE = ".tunnel-watch-cn"  # the kept server name, in the stack's secrets folder
+CN_FILE_MAX = 1024
+CN_TIE_TAG = b"lodestar tunnel-watch kept-cn v1\0"
 
 WGKEY = re.compile(r"[A-Za-z0-9+/]{43}=")
 IPV4 = re.compile(r"(?:[0-9]{1,3}\.){3}[0-9]{1,3}")
@@ -173,12 +188,18 @@ def parse_conf(text):
 def write_conf(path, conf):
     """wg0.conf replaced atomically, root-only. The running gluetun keeps the file it was
     started with (a bind mount holds the old inode); a recreated one reads this."""
+    write_private(path, CONF.format(**conf))
+
+
+def write_private(path, text):
+    """`text` written to a new root-only file, synced, then renamed over `path` (a link at
+    `path` is replaced, never followed)."""
     p = Path(path)
     tmp = p.with_name(f".{p.name}.{secrets.token_hex(6)}")
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as f:
-            f.write(CONF.format(**conf))
+            f.write(text)
             f.flush()
             os.fsync(f.fileno())
         if os.geteuid() == 0:
@@ -203,6 +224,42 @@ def read_apikey(path):
     if not (m and APIKEY.fullmatch(m[1])):
         raise Fail("gluetun-auth.toml: no apikey line in auth-file's form")
     return m[1]
+
+
+# ------------------------------------------------------------------ the kept server name
+def valid_cn(cn):
+    return isinstance(cn, str) and len(cn) <= 253 and HOSTNAME.fullmatch(cn) is not None
+
+
+def cn_tie(apikey, ip, cn):
+    """What ties a kept name to its server: an HMAC of the endpoint address and the name,
+    keyed with the stack's control-server key. No address is kept in clear, and without the
+    key the file can't be matched against PIA's public list of addresses."""
+    return hmac.new(apikey.encode(), CN_TIE_TAG + ip.encode() + b"\0" + cn.encode(), hashlib.sha256).hexdigest()
+
+
+def read_kept_cn(path, apikey, ip):
+    """(name, None) when the kept file holds a name for the server at `ip`; (None, reason)
+    otherwise, the reason a word (None when there's no file). Never raises on its contents."""
+    if not os.path.lexists(path):
+        return None, None
+    try:
+        text = read_private(path, "kept server name", limit=CN_FILE_MAX)
+    except Fail as e:
+        msg = str(e)
+        return None, "mode" if "0600" in msg else "size" if "too large" in msg else "file"
+    data = loads(text)
+    if not (isinstance(data, dict) and set(data) == {"v", "cn", "tie"} and data["v"] == 1
+            and not isinstance(data["v"], bool) and valid_cn(data["cn"]) and isinstance(data["tie"], str)
+            and re.fullmatch(r"[0-9a-f]{64}", data["tie"])):
+        return None, "form"
+    if not hmac.compare_digest(data["tie"], cn_tie(apikey, ip, data["cn"])):
+        return None, "tie"  # another server's name (a new wg0.conf), or an edited file
+    return data["cn"], None
+
+
+def write_kept_cn(path, apikey, ip, cn):
+    write_private(path, json.dumps({"v": 1, "cn": cn, "tie": cn_tie(apikey, ip, cn)}, sort_keys=True) + "\n")
 
 
 def auth_toml(key):
@@ -565,9 +622,12 @@ class Watcher:
         self.arm, self.container, self.host, self.pia, self.events = arm, container, host, pia, events
         self.conf_path = Path(stack) / "secrets" / "wg0.conf"
         self.auth_path = Path(stack) / "secrets" / "gluetun-auth.toml"
+        self.kept_path = Path(stack) / "secrets" / CN_FILE
         self.login, self.token_file = login, token_file
         self.token, self.token_at = None, None
         self.cn = None
+        self.cn_source = None  # "kept" or "list"; "dropped" once a kept name failed addKey's name check
+        self.cn_info = {}  # the start record's fields: where the name came from, fetches, seconds
         self.pid = None
         self.stop = False
         # what wg0 last showed
@@ -618,11 +678,7 @@ class Watcher:
             raise Fail(f"{INTERFACE}'s handshakes can't be read inside {self.container}'s namespace", 3, transient=True,
                        local=True)
         conf = parse_conf(read_private(self.conf_path, "wg0.conf"))
-        read_apikey(self.auth_path)
-        self.cn = self.pia.server_name(conf["ip"])
-        if self.cn is None:
-            raise Fail("this arm's server isn't in PIA's server list (or the list couldn't be read): "
-                       "its key can't be re-registered", 3, transient=True)
+        self.cn = self.find_cn(conf["ip"], read_apikey(self.auth_path))
         r = self.put({})  # an empty change: proves the key works, changes nothing
         if r is None or r[0] == 0:
             raise Fail("gluetun's control server didn't answer", 3, transient=True, local=True)
@@ -633,6 +689,58 @@ class Watcher:
             raise Fail("no PIA token from the login source", 3, transient=True)
         self.live = conf
         return conf
+
+    def find_cn(self, ip, apikey):
+        """The server's certificate name: the kept one when it's tied to this endpoint,
+        otherwise PIA's list (several fetches), kept for next time. A kept name gets no
+        more trust than a listed one: addKey still pins PIA's CA and the name, so a wrong
+        name can only make a registration fail."""
+        kept, ignored = read_kept_cn(self.kept_path, apikey, ip)
+        if kept is not None:
+            self.cn_source = "kept"
+            self.cn_info = {"cn_source": "kept", "cn_fetches": 0, "cn_lookup_s": 0.0, "cn_kept_ignored": None}
+            return kept
+        cn, fetches, took = self.lookup_cn(ip)
+        if cn is None:
+            raise Fail("this arm's server isn't in PIA's server list (or the list couldn't be read): "
+                       "its key can't be re-registered", 3, transient=True)
+        try:
+            write_kept_cn(self.kept_path, apikey, ip, cn)
+        except OSError as e:  # next start looks it up again: no reason to stop
+            print(f"tunnel-watch: the server name couldn't be kept ({type(e).__name__})", file=sys.stderr)
+        self.cn_source = "list"
+        self.cn_info = {"cn_source": "list", "cn_fetches": fetches, "cn_lookup_s": round(took, 1),
+                        "cn_kept_ignored": ignored}
+        return cn
+
+    def lookup_cn(self, ip):
+        """(name, fetches, seconds): PIA's list fetched until one lists `ip`, at most
+        CN_LOOKUP_TRIES times, CN_LOOKUP_GAP_S apart, none started past CN_LOOKUP_BOUND_S.
+        The name is None when none did, or on a stop."""
+        h = self.host
+        start, n = h.mono(), 0
+        while not self.stop:
+            n += 1
+            cn = self.pia.server_name(ip)
+            if cn is not None:
+                return cn, n, h.mono() - start
+            if n >= CN_LOOKUP_TRIES or h.mono() + CN_LOOKUP_GAP_S > start + CN_LOOKUP_BOUND_S:
+                break
+            end = h.mono() + CN_LOOKUP_GAP_S
+            while not self.stop and h.mono() < end:
+                h.sleep(min(POLL_S, end - h.mono()))
+        return None, n, h.mono() - start
+
+    def drop_kept_cn(self):
+        """A kept name that failed addKey's certificate check: removed, so the next start
+        looks the name up again. This run keeps failing closed on it."""
+        if self.cn_source != "kept":
+            return
+        self.cn_source = "dropped"
+        try:
+            os.unlink(self.kept_path)
+        except OSError:
+            pass
 
     def presence(self, now):
         """"ok", "paused", "replaced", "gone", "unknown" or "lost". Docker saying the container
@@ -779,6 +887,8 @@ class Watcher:
             if tok is None:
                 return Reply(False, code="token_failed")
             r = self.pia.addkey(conf["ip"], self.cn, tok, pub)
+        if not r.ok and r.code == "certificate_name":
+            self.drop_kept_cn()
         return r
 
     @staticmethod
@@ -1145,7 +1255,7 @@ def cmd_drill(args, host=None, pia=None, out=sys.stdout):
         w.events.check()
         original = w.preflight()
         now = w.host.now()
-        w.events.write(now, "start", strict=True, mode="drill", watcher_sha256=own_sha256())
+        w.events.write(now, "start", strict=True, mode="drill", watcher_sha256=own_sha256(), **w.cn_info)
         w.start_state(now)
         w.observe(now, w.pid)
         ok = w.restore("drill", force_new_key=True)
@@ -1196,7 +1306,7 @@ def cmd_watch(args, host=None, pia=None, out=sys.stdout):
                 return 0
     w.events.write(w.host.now(), "start", strict=True, mode="watch", watcher_sha256=own_sha256(), poll_s=POLL_S,
                    rx_stall_s=RX_STALL_S, handshake_backstop_s=HANDSHAKE_BACKSTOP_S,
-                   restored_within_s=RESTORED_WITHIN_S)
+                   restored_within_s=RESTORED_WITHIN_S, **w.cn_info)
     w.run()
     if w.stop:
         w.events.write(w.host.now(), "stop", reason="signal")
