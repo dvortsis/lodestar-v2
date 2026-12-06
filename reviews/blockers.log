@@ -13,3 +13,4 @@
 2026-12-06T15:4xZ B-17: runner dispatched Release on main 9a5723d8 (includes #1353) to verify sooner than the next nightly.
 2026-12-06T16:4xZ B-16: #1355 review FIX (records + spec strength); 0.00924 not fully explained by the font-swap cause; X-welcome-network-step queued for slot 4.
 2026-12-06T17:0xZ B-21 new: held slice pushed before hygiene review (stop hook); fixed forward on a fresh branch; rule goes to r47.
+2026-12-06T17:1xZ B-16: #1355 merged 6d45be8a; stays fixing (watched) until a clean week of E2E; Network-step residual -> X-welcome-network-step (slot 4).
