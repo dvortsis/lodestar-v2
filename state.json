@@ -11433,7 +11433,7 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-06T21:13Z",
+    "updated": "2026-12-06T21:25Z",
     "items": [
       {
         "slot": 1,
@@ -11450,7 +11450,7 @@
         "slice": "X-logscrub-anchored",
         "role": "build",
         "agent": "claude",
-        "doing": "fix round, rebuilding as one commit; pauses after merge",
+        "doing": "PR #1365 in review; pauses after merge",
         "session": "session_01MMjhnBJYSUyjcyWSQrPYwS",
         "since": "2026-12-06T15:37Z"
       },
@@ -11465,12 +11465,8 @@
       },
       {
         "slot": 4,
-        "slice": "X-welcome-network-step",
-        "role": "build",
-        "agent": "claude",
-        "doing": "building after step 0; pauses after merge",
-        "since": "2026-12-06T17:10Z",
-        "session": "session_01MMjhnAEPdcrma74Lh3yAX7"
+        "status": "idle",
+        "doing": "paused (owner, 2026-12-06)"
       },
       {
         "slot": 5,
