@@ -78,8 +78,9 @@ fn the_fixture_keys_are_test_trusts_and_never_the_real_ones() {
 
 #[cfg_attr(not(windows), allow(dead_code))]
 mod smoke {
+    use std::io::{Read, Write};
     use std::path::{Path, PathBuf};
-    use std::process::Command;
+    use std::process::{Command, Stdio};
     use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
     use lodestar_update::testing::{TestTrust, bytes, envelope, manifest, release};
@@ -94,6 +95,10 @@ mod smoke {
     const HELPER_RUN: Duration = Duration::from_secs(20 * 60);
     /// How long the service may take to come up after an install.
     const SERVICE_UP: Duration = Duration::from_secs(5 * 60);
+    /// How long the install by hand may take.
+    const MSIEXEC: Duration = Duration::from_secs(10 * 60);
+    /// Where the service answers (its default bind, `0.0.0.0:8090`).
+    const HEALTHZ: (&str, u16) = ("127.0.0.1", 8090);
 
     /// Polls `check` every 500 ms until it returns `Some`, failing with the
     /// machine's state after `limit` (never under 10 s).
@@ -134,6 +139,42 @@ mod smoke {
         )
     }
 
+    /// Runs `program` to its end, killing it (and failing) after `limit`.
+    pub fn run_within(program: &str, args: &[&str], limit: Duration) -> i32 {
+        let mut child = Command::new(program)
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap_or_else(|e| panic!("{program}: {e}"));
+        let start = Instant::now();
+        loop {
+            if let Some(status) = child.try_wait().unwrap() {
+                return status.code().unwrap_or(-1);
+            }
+            if start.elapsed() > limit {
+                let _ = child.kill();
+                panic!("SMOKE FAILED: {program} didn't finish in {limit:?}");
+            }
+            std::thread::sleep(Duration::from_millis(500));
+        }
+    }
+
+    /// Whether the service answers `GET /healthz` with `ok`.
+    pub fn healthz() -> bool {
+        let get = || -> std::io::Result<String> {
+            let addr = (HEALTHZ.0, HEALTHZ.1);
+            let mut s = std::net::TcpStream::connect(addr)?;
+            s.set_read_timeout(Some(Duration::from_secs(5)))?;
+            s.write_all(b"GET /healthz HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")?;
+            let mut out = String::new();
+            s.read_to_string(&mut out)?;
+            Ok(out)
+        };
+        get().is_ok_and(|r| r.starts_with("HTTP/1.1 200") && r.trim_end().ends_with("ok"))
+    }
+
     /// `NAME : value` in `sc.exe`'s output.
     pub fn field(text: &str, name: &str) -> Option<String> {
         text.lines().find_map(|l| {
@@ -172,6 +213,11 @@ mod smoke {
         if code != 0 {
             return None;
         }
+        task_status_of(&out)
+    }
+
+    /// The status in `schtasks /query /fo csv /nh`'s line.
+    pub fn task_status_of(out: &str) -> Option<String> {
         let line = out.lines().find(|l| !l.trim().is_empty())?;
         Some(
             line.rsplit(',')
@@ -298,6 +344,15 @@ mod smoke {
             (found.len() == 1).then(|| found[0].clone())
         }
 
+        /// When the store file was created: the same store across a
+        /// rollback that restores no snapshot.
+        pub fn store_created(&self) -> Option<SystemTime> {
+            std::fs::metadata(self.data.join("lodestar.db"))
+                .ok()?
+                .created()
+                .ok()
+        }
+
         /// The store's schema version, read-only, beside the running
         /// service.
         pub fn schema(&self) -> Option<i64> {
@@ -376,12 +431,19 @@ mod smoke {
             )
         }
 
-        /// `version` running, at the store's schema, with the MSI's start
-        /// type, no journal and no rollback marker.
+        /// `version` running and answering `/healthz`, at the store's
+        /// schema, with the MSI's start type, no journal and no rollback
+        /// marker.
         pub fn settled(&self, version: &str) {
             wait_for(self, &format!("{version} running"), SERVICE_UP, || {
                 (service_state()? == "RUNNING" && self.on_disk()? == version).then_some(())
             });
+            wait_for(
+                self,
+                &format!("{version} answering /healthz"),
+                SERVICE_UP,
+                || healthz().then_some(()),
+            );
             let latest = lodestar_store::latest_schema_version();
             wait_for(self, "the store at this build's schema", SERVICE_UP, || {
                 (self.schema()? == latest).then_some(())
@@ -402,7 +464,7 @@ mod smoke {
                 "SMOKE FAILED: the rollback marker is left\n{}",
                 self.state()
             );
-            println!("ok: {version} running, start type {start}, schema {latest}");
+            println!("ok: {version} running and healthy, start type {start}, schema {latest}");
         }
 
         /// Lays out `<data>\updates\` as `msi::hand_over` does: what an
@@ -486,7 +548,7 @@ mod smoke {
 
         println!("== 1. {v1} installed by hand");
         let log = msis.dir.join("msi-install.log");
-        let (code, out) = run(
+        let code = run_within(
             "msiexec.exe",
             &[
                 "/i",
@@ -496,8 +558,14 @@ mod smoke {
                 "/l*v",
                 log.to_str().unwrap(),
             ],
+            MSIEXEC,
         );
-        assert_eq!(code, 0, "SMOKE FAILED: msiexec {v1}: {out}");
+        assert_eq!(
+            code,
+            0,
+            "SMOKE FAILED: msiexec {v1} (log: {})",
+            log.display()
+        );
         p.settled(v1);
 
         println!("== 2. {v2} through the helper: installed, passes probation");
@@ -513,9 +581,15 @@ mod smoke {
         p.settled(v2);
         assert_eq!(p.kept("current").as_deref(), Some(v2), "{}", p.state());
         assert_eq!(p.kept("previous").as_deref(), Some(v1), "{}", p.state());
+        let none = p.skipped().as_array().is_none_or(Vec::is_empty);
+        assert!(none, "SMOKE FAILED: something is skipped\n{}", p.state());
+        // The store `.2` opened, to tell after the rollback that it's the same.
+        let store = p.store_created().expect("the store's creation time");
 
         println!("== 3. {v3} through the helper: killed in probation, rolled back to {v2}");
-        let id = p.stage(&msis, v3, None);
+        // With `.2`'s MSI beside it, as the service hands over (staging keeps
+        // it as `current` already, so the helper doesn't need it).
+        let id = p.stage(&msis, v3, Some(v2));
         p.start_task();
         // Installed and judged: the journal has no pending msiexec and the
         // rollback hasn't begun, the service runs, and it's `.3` on disk.
@@ -528,7 +602,10 @@ mod smoke {
             HELPER_RUN,
             || {
                 let j = p.journal()?;
-                let judging = j["to"] == v3 && j["msi"].is_null() && j["touched"] != true;
+                let judging = j["to"] == v3
+                    && j["state"]["step"] == "installing"
+                    && j["msi"].is_null()
+                    && j["touched"] != true;
                 (judging && service_state()? == "RUNNING" && p.on_disk()? == v3).then_some(())?;
                 service_pid()
             },
@@ -554,6 +631,35 @@ mod smoke {
             "SMOKE FAILED: {v3} isn't skipped as failed\n{}",
             p.state()
         );
-        println!("ok: {v3} rolled back to {v2} and skipped");
+        // `.2`'s MSI is staging's `current` again, and `.2` runs on the store
+        // it opened before (no snapshot to restore: nothing migrated).
+        assert_eq!(p.kept("current").as_deref(), Some(v2), "{}", p.state());
+        assert_eq!(
+            p.store_created(),
+            Some(store),
+            "SMOKE FAILED: not the same store\n{}",
+            p.state()
+        );
+        println!("ok: {v3} rolled back to {v2} on the same store, and skipped");
+    }
+
+    /// What the smoke reads from `sc.exe` and `schtasks.exe`, on every
+    /// platform (the commands themselves run on Windows only).
+    #[test]
+    fn it_reads_sc_and_schtasks_output() {
+        let queryex = "SERVICE_NAME: Lodestar\r\n        TYPE               : 10  WIN32_OWN_PROCESS\r\n        \
+                       STATE              : 4  RUNNING\r\n        PID                : 4892\r\n";
+        let state = field(queryex, "STATE").unwrap();
+        assert_eq!(state.split_whitespace().nth(1), Some("RUNNING"));
+        assert_eq!(field(queryex, "PID").as_deref(), Some("4892"));
+        assert_eq!(field(queryex, "START_TYPE"), None);
+        let qc = "        START_TYPE         : 2   AUTO_START  (DELAYED)\r\n";
+        assert_eq!(
+            field(qc, "START_TYPE").as_deref(),
+            Some("2   AUTO_START  (DELAYED)")
+        );
+        let csv = "\r\n\"\\Lodestar update helper\",\"N/A\",\"Ready\"\r\n";
+        assert_eq!(task_status_of(csv).as_deref(), Some("Ready"));
+        assert_eq!(task_status_of(""), None);
     }
 }

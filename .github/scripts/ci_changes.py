@@ -38,11 +38,15 @@ request gets:
   so an advisory published against a crate already locked turns main red the
   next night;
 - the Windows service smoke (X-win-service-smoke: the real service's update
-  and rollback through the helper, about 45 minutes) only if it touches the
-  Windows update or service code, the update crate, `packaging/windows/`, the
-  smoke's own files or this workflow (WINDOWS_SMOKE below). Unlike the other
-  jobs, a push to main is filtered the same way, from the push's `before` to
-  its head; the nightly, a manual run and the `full-ci` label always run it;
+  and rollback through the helper, about 35 minutes cold) only if it touches
+  the Windows update or service code, what builds and dispatches it, the
+  update crate, the store's snapshots, `packaging/windows/`, the smoke's own
+  files or this workflow (WINDOWS_SMOKE below). Unlike the other jobs, a push
+  to main is filtered the same way, from the push's `before` to its head. When
+  a newer push's run replaces a pending one (main's runs share one concurrency
+  group), the replaced push's changes aren't in the newer push's diff: the
+  nightly, which always runs it, covers them. A manual run and the `full-ci`
+  label always run it too;
 - `web` and `e2e` for web.yml / e2e.yml (see WEB_INPUTS below). Those two
   workflows always run on a pull request and use these outputs to skip their
   heavy jobs, so their `web-ok` / `e2e-ok` aggregates can be required.
@@ -185,6 +189,11 @@ UNRAID = re.compile(r"^packaging/unraid/")
 # filtered push or the nightly.
 WINDOWS_SMOKE = re.compile(
     r"^(crates/lodestar/src/update/|crates/lodestar/src/windows/|crates/lodestar/src/cli/update_helper\.rs$"
+    # What builds it (build.rs embeds LODESTAR_VERSION, the smoke's versions) and
+    # dispatches it (`update-helper` and the service), and the store snapshots the
+    # helper lists and restores.
+    r"|crates/lodestar/build\.rs$|crates/lodestar/src/cli/mod\.rs$|crates/lodestar/src/main\.rs$"
+    r"|crates/store/src/snapshots(\.rs$|/)"
     r"|crates/update/|packaging/windows/"
     r"|crates/lodestar/tests/windows_service_smoke\.rs$|crates/lodestar/tests/fixtures/service-smoke/"
     r"|\.github/scripts/windows_service_smoke_dump\.ps1$"

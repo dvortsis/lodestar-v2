@@ -537,11 +537,16 @@ jobs:
       !startsWith(github.ref, 'refs/tags/') &&
       !startsWith(github.ref, 'refs/heads/release/')
     runs-on: windows-latest
-    timeout-minutes: 120
+    # About 35 min cold; the test's own deadlines can add up to about 100 in the
+    # worst case, which this leaves room for, so its failure message isn't lost.
+    timeout-minutes: 150
     permissions:
       contents: read
     env:
       CARGO_PROFILE_RELEASE_DEBUG: "false"
+      # A stable release's channel (release.yml sets it for a tag), so the
+      # helper applies the build-date trust floor a stable build applies.
+      LODESTAR_CHANNEL: stable
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -627,12 +632,18 @@ jobs:
         shell: pwsh
         run: .github/scripts/windows_service_smoke_dump.ps1
 
-      # Belt and braces: the TEST ONLY keys go, and the checkout's keys are the
-      # committed ones again (they are never committed: nothing here commits).
+      # Belt and braces: nothing was committed (HEAD is still the commit this
+      # run checked out), then the TEST ONLY keys go and the checkout's keys are
+      # the committed ones again. The real guards are above: no artifact upload,
+      # and rust-cache keeps no workspace crate's build.
       - name: The committed keys are back
         if: always()
         shell: pwsh
+        env:
+          CHECKED_OUT: ${{ github.sha }}
         run: |
+          $head = git rev-parse HEAD
+          if ($head -ne $env:CHECKED_OUT) { throw "HEAD moved from $($env:CHECKED_OUT) to $head: something committed" }
           git checkout -- crates/update/keys
           $left = git status --porcelain -- crates/update/keys
           if ($left) { throw "crates/update/keys still differs from the commit: $left" }

@@ -474,6 +474,8 @@ class WindowsSmoke(unittest.TestCase):
     def test_what_it_installs_and_drives_and_its_own_files_apply(self):
         for f in ["crates/lodestar/src/update/windows/helper.rs", "crates/lodestar/src/update/mod.rs",
                   "crates/lodestar/src/windows/service.rs", "crates/lodestar/src/cli/update_helper.rs",
+                  "crates/lodestar/build.rs", "crates/lodestar/src/cli/mod.rs", "crates/lodestar/src/main.rs",
+                  "crates/store/src/snapshots.rs", "crates/store/src/snapshots/claims.rs",
                   "crates/update/src/verify.rs", "crates/update/keys/lodestar-release.pub",
                   "packaging/windows/main.wxs", "packaging/windows/build-msi.ps1",
                   "crates/lodestar/tests/windows_service_smoke.rs",
@@ -484,6 +486,8 @@ class WindowsSmoke(unittest.TestCase):
 
     def test_near_misses_dont(self):
         for f in ["crates/lodestar/src/updates.rs", "crates/lodestar/src/cli/update_helper.rs.bak",
+                  "crates/lodestar/build.rs.bak", "crates/store/src/snapshots_x.rs", "crates/store/src/open.rs",
+                  "crates/lodestar/src/cli/serve/mod.rs",
                   "crates/lodestar/src/cli/serve.rs", "crates/updater/src/lib.rs", "packaging/linux/smoke.sh",
                   "crates/lodestar/tests/update_windows.rs", "crates/lodestar/tests/fixtures/other/x",
                   "Cargo.lock", ".github/workflows/release.yml", "docs/decisions/x-X-win-service-smoke.md",
