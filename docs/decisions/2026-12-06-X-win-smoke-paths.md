@@ -1,4 +1,4 @@
-# X-win-smoke-paths decisions (#PR)
+# X-win-smoke-paths decisions (#1358)
 
 Follow-ups from the runner's review of #1351 (X-win-service-smoke, merged as 25ce49c5).
 
