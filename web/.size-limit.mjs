@@ -2035,7 +2035,9 @@ export default [
 	// RX-2 (runner §2.26): 4,116 → 4,401 B measured (+285 B): the "Stopped after {seconds} s" banner,
 	// its formatted seconds and its two messages (en, zh). Limit at measured + 26 B (the limit set at
 	// 4,395 + 32 B before the zh wording changed).
-	entry('Search index-state banners (on demand)', indexStateLazy, '4427 B'),
+	// X-dra-search-toolbar (runner §2.26, 2026-12-06): 4,427 → 4,637 B, measured 4,637 B (+210 B):
+	// the banner's "in all" and its full screen-reader sentence (en, zh), DR-a-05.
+	entry('Search index-state banners (on demand)', indexStateLazy, '4637 B'),
 	entry('Search Block settle (on demand)', settleLazy, '0.6 KB'),
 	// X-zero-rescue: measured 2,162 B (the chunk with the modules only it reaches), rounded up to 0.01 KB.
 	entry('Search zero-result rescue (on demand)', rescueLazy, '2.17 KB'),
@@ -2068,7 +2070,9 @@ export default [
 	// runner §2.26 (X-hidden-count-drawer-wrap): 5.65 → 5.66 KB, measured 5,658 B: the toolbar's
 	// 43rem step (Select and Save into More, a container query in toolbar.css) that keeps the longest
 	// count from wrapping the toolbar where the drawer narrows it.
-	entry('Results toolbar (lazy)', toolbarLazy, '5.66 KB'),
+	// X-dra-search-toolbar (runner §2.26, 2026-12-06): 5.66 KB → 5,808 B, measured 5,808 B (+148 B):
+	// the toolbar row's button-height rule (DR-a-02) and the two-line layout below 360 px (DR-a-08).
+	entry('Results toolbar (lazy)', toolbarLazy, '5808 B'),
 	// X-ui-guards (runner §2.26): 2,938 → 2,576 B with Bold icons (its glyphs moved to the results
 	// chunk); the limit falls to the measured size, rounded up at 0.01 kB, so the bytes aren't respent.
 	// GS-5 (runner §2.26): +1 B of shared-chunk noise (no live-banner code changed), rounded up to 0.01 KB.
