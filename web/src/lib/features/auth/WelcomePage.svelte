@@ -32,6 +32,14 @@
 		}
 		if (status.setup_required) return toSetup();
 		if (!status.logged_in) return toLoginFrom('/welcome');
+		// The step list is a row of text that reflows when Atkinson replaces the fallback face, which
+		// is a layout shift. The wizard shows once the font is in (or after 2 s: it must not wait on a
+		// font that never comes).
+		await Promise.race([
+			document.fonts?.load("600 14px 'Atkinson Hyperlegible Next'").catch(() => {}),
+			new Promise((done) => setTimeout(done, 2000))
+		]);
+		if (!live) return;
 		ready = true;
 		await tick();
 		if (!live) return;
