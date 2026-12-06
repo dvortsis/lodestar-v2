@@ -206,7 +206,7 @@ describe('the list page', () => {
 		render(AlertsListPage);
 		await screen.findByTestId('alerts-row-1');
 		await fireEvent.click(screen.getByTestId('alerts-new'));
-		expect(nav.goto).toHaveBeenCalledWith('/search?create-alert=1');
+		expect(nav.goto).toHaveBeenCalledWith('/search?browse=1&create-alert=1');
 		expect(screen.queryByRole('dialog')).toBeNull();
 	});
 	it('keeps the rows and shows a Retry when a refresh fails', async () => {

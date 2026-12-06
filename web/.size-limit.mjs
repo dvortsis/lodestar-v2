@@ -1149,7 +1149,11 @@ const rescueOnDemand = [/search\/results\/Rescue\.svelte$/, /search\/assist\/res
 const settleOnDemand = [/search\/results\/settle\.ts$/];
 // GS-5: a group's rows and their logic load when a group is first opened ("+N other versions").
 const collapseOnDemand = [/search\/collapse\/rows\.ts$/];
+// X-alert-noun: the "Create alert from this search" bar loads only with `create-alert` in the URL
+// (ResultsPanel mounts it); its loader and the dialog behind it are beyond it.
+const alertBarOnDemand = [/features\/alerts\/AlertFromSearchBar\.svelte$/];
 const resultsOnDemand = [
+	...alertBarOnDemand,
 	/features\/detail\//,
 	/features\/search\/(live|cards)\//,
 	/^chunk:magnet$/,
@@ -1514,8 +1518,7 @@ if (flowsCarried.length)
 
 export default [
 	// X-zero-rescue (runner §2.26): 45,000 → 45,056 B, measured 45,002 B (+2 B), rounded up to 64 B: the bar reports the caret to the error line while its suggestions are open.
-	// X-alert-noun (runner grant, 2026-12-05): 45,056 → 45,125 B, measured 45,125 B (+69 B): the lazy import of the Create alert bar (create-alert=1).
-	entry('Search route JS (initial)', search.js, '45125 B'),
+	entry('Search route JS (initial)', search.js, '45056 B'),
 	// LEGAL-1 (runner §2.26): +64 B for the Legal Notice's box and its token (measured 19.67 KB on
 	// the tree with main merged, residue 16 B, rounded up to 64 B). Still under the §10.1 20 KB.
 	// X-results-drawer-adaptive (runner §2.26): +2 B for --results-min-width-drawer (19,722 B).
@@ -1615,8 +1618,8 @@ export default [
 	// X-import-verified-no (runner §2.26): 35.10 → 35.39 KB, measured 35,390 B (+290 B): the Imported badge and its help.
 	// X-row-rail (runner §2.26, 2026-11-28): 35.39 KB → 35,584 B, measured 35,547 B (+0.16 kB: the row chunk), rounded up to 64 B.
 	// X-crfix-web (runner §2.26, 2026-12-05): +116 B measured, the slow retry of a rejected /events stream (WEBCORE-03) in the shared events chunk.
-	// X-alert-noun (runner grant, 2026-12-05): 35.75 KB → 35,833 B, measured 35,833 B (+83 B): DR-a-18's action row and the hidden notifications link.
-	routeEntry('Alert route (own JS + CSS)', alertView, '35833 B'),
+	// X-alert-noun (runner grant, 2026-12-05): 35.75 KB → 35,839 B, measured 35,839 B (+89 B): DR-a-18's action row and the hidden notifications link.
+	routeEntry('Alert route (own JS + CSS)', alertView, '35839 B'),
 	routeEntry(
 		'Settings overview (own JS + CSS)',
 		own('/settings', { onDemand: [...settingsFirstView, ...settingsAbout] }),
@@ -1978,14 +1981,13 @@ export default [
 	// RX-2 (runner §2.26): 44,941 → 44,990 B measured (+49 B, after a trim round that keeps the
 	// banners chunk mounted once loaded, as it shows only what applies): the results' `stopped` and its
 	// seconds, and the banners chunk loading with a query that holds a `/`. Limit at the 45.0 kB ceiling.
-	// X-alert-noun (runner grant, 2026-12-05): 45,000 → 45,014 B, measured 45,014 B (+14 B): shared chunk layout after the Create alert bar's lazy import.
-	entry('Search results (lazy)', resultsFirst, '45014 B'),
+	// X-alert-noun (runner grant, 2026-12-05): 45,000 → 45,094 B, measured 45,094 B (+94 B): ResultsPanel mounts the Create alert bar (create-alert), loaded only then.
+	entry('Search results (lazy)', resultsFirst, '45094 B'),
 	// RX-2 (runner §2.26): the query bar's lazy part (Live, the editor and the tokenizer, and what only
 	// they load), gated from now on at measured + 32 B: 22,517 B on main, 22,875 B with the pattern token,
 	// the caret-in-a-pattern check autocomplete and the error line share, and the held error (+358 B).
 	// A URL with a query engages it at once.
-	// X-alert-noun (runner grant, 2026-12-05): 22,907 → 22,977 B, measured 22,977 B (+70 B): shared chunk layout after the Create alert bar's lazy import.
-	entry('Search query bar (lazy)', engagedSearch, '22977 B'),
+	entry('Search query bar (lazy)', engagedSearch, '22907 B'),
 	// X-shell-home (runner r14): measured 2.704 KB (the chunk, with the modules only it reaches), rounded up to 0.01 KB. The home loads on the results path too (the page's Promise.all), so every entry that loads after the results counts it as already loaded.
 	// runner §2.26 (X-hidden-count): 2.71 → 2.72 KB, measured 2,717 B: "Search {count} searchable
 	// torrents" (en, zh).
@@ -2010,8 +2012,7 @@ export default [
 	entry('Search index-state banners (on demand)', indexStateLazy, '4427 B'),
 	entry('Search Block settle (on demand)', settleLazy, '0.6 KB'),
 	// X-zero-rescue: measured 2,162 B (the chunk with the modules only it reaches), rounded up to 0.01 KB.
-	// X-alert-noun (runner grant, 2026-12-05): 2.17 KB → 2,175 B, measured 2,175 B (+5 B): the messages index grows by this slice's new keys.
-	entry('Search zero-result rescue (on demand)', rescueLazy, '2175 B'),
+	entry('Search zero-result rescue (on demand)', rescueLazy, '2.17 KB'),
 	// runner §2.26, SRC-17: the Source facet and Show unverified (16,800 B → 17,696 B, the measured 831 B over rounded up to 64 B).
 	// X-labels (runner §2.26): 17,635 → 18,825 B, the value names (codecs, HDR, languages, types),
 	// and Find matching the code as well as the label (review).
@@ -2041,8 +2042,7 @@ export default [
 	// runner §2.26 (X-hidden-count-drawer-wrap): 5.65 → 5.66 KB, measured 5,658 B: the toolbar's
 	// 43rem step (Select and Save into More, a container query in toolbar.css) that keeps the longest
 	// count from wrapping the toolbar where the drawer narrows it.
-	// X-alert-noun (runner grant, 2026-12-05): 5.66 KB → 5,671 B, measured 5,671 B (+11 B): the Create alert label.
-	entry('Results toolbar (lazy)', toolbarLazy, '5671 B'),
+	entry('Results toolbar (lazy)', toolbarLazy, '5.66 KB'),
 	// X-ui-guards (runner §2.26): 2,938 → 2,576 B with Bold icons (its glyphs moved to the results
 	// chunk); the limit falls to the measured size, rounded up at 0.01 kB, so the bytes aren't respent.
 	// GS-5 (runner §2.26): +1 B of shared-chunk noise (no live-banner code changed), rounded up to 0.01 KB.
@@ -2059,8 +2059,7 @@ export default [
 	// GS-5 (runner §2.26): 8.01 → 8.15 KB, a grouped card's "+N other versions" fact.
 	// X-import-verified-no (runner §2.26): 8.15 → 8.17 KB, measured 8,162 B (+12 B): the Imported badge and its help.
 	// X-row-rail (runner §2.26, 2026-11-28): 8.17 KB → 8,960 B, measured 8,929 B (+0.42 kB): the row chunk, counted here because the card imports its helpers; one shared chunk, not copied (checked).
-	// X-alert-noun (runner grant, 2026-12-05): 8,960 → 8,963 B, measured 8,963 B (+3 B): the messages index grows by this slice's new keys.
-	entry('Search cards (lazy)', cardsLazy, '8963 B'),
+	entry('Search cards (lazy)', cardsLazy, '8960 B'),
 	// X-row-rail (runner §2.26, 2026-11-28): 6.5 KB → 6,784 B, measured 6,725 B (+0.40 kB): the row chunk, as the cards.
 	entry('Search table mode (on demand)', tableLazy, '6784 B'),
 	// GS-5: measured 3.01 KB (the rows, their logic, styles and messages), rounded up to 0.01 KB.

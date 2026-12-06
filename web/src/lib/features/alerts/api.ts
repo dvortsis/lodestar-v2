@@ -76,7 +76,7 @@ export function searchPath(s: Pick<SavedSearch, 'q' | 'sort'>): string {
 export const feedPath = (id: number) => `/api/v1/feeds/${Math.trunc(id)}`;
 
 /** Search with the "Create alert from this search" bar (U18). */
-export const createAlertPath = () => plain('/search?create-alert=1');
+export const createAlertPath = () => plain('/search?browse=1&create-alert=1');
 
 export const alertsPath = () => plain('/alerts');
 export const settingsSecurityPath = () => plain('/settings/security');
