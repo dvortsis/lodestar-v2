@@ -1,6 +1,6 @@
 {
   "runner_session": "session_01EYhgh4JX3AmHzKXPjYCoUg",
-  "updated_at": "2026-12-06T00:39:00Z",
+  "updated_at": "2026-12-06T03:04:37Z",
   "launches": {
     "date": "2026-10-22",
     "count": 45
@@ -11428,7 +11428,7 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-06T00:39:00Z",
+    "updated": "2026-12-06T03:04:37Z",
     "items": [
       {
         "slot": 1,
@@ -11444,18 +11444,18 @@
         "slice": "X-logscrub-fix-6",
         "role": "build",
         "agent": "claude",
-        "doing": "log redaction fix: review round",
+        "doing": "log redaction fix: review fixes",
         "session": "session_01MMjhnBJYSUyjcyWSQrPYwS",
         "since": "2026-12-05T17:18:56Z"
       },
       {
         "slot": 3,
-        "slice": "X-crfix-api-insights",
+        "slice": "X-filter12-fix",
         "role": "build",
         "agent": "claude",
-        "doing": "building insights, digest and events fixes",
-        "session": "session_01MMjhnCsRtcwL2euttfzJ3H",
-        "since": "2026-12-05T23:40:05Z"
+        "doing": "step 0: plan for child-safety core fixes",
+        "session": "session_01MMjhnCvbtcGXqbhVNVofZQ",
+        "since": "2026-12-06T03:04:37Z"
       },
       {
         "slot": 4,
@@ -11480,7 +11480,7 @@
         "slice": "X-crfix-enrich",
         "role": "build",
         "agent": "claude",
-        "doing": "building pipeline and sources fixes, part 1",
+        "doing": "pipeline and sources fixes, part 1: review fixes",
         "since": "2026-12-05T23:47:50Z",
         "session": "session_01MMjhnA57XnqLLYp1ZU3Gts"
       }
