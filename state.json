@@ -1,6 +1,6 @@
 {
   "runner_session": "session_01EYhgh4JX3AmHzKXPjYCoUg",
-  "updated_at": "2026-12-05T21:38Z",
+  "updated_at": "2026-12-06T00:39:00Z",
   "launches": {
     "date": "2026-10-22",
     "count": 45
@@ -4262,7 +4262,7 @@
   },
   "blocked_on_owner": [],
   "launches_today": 34,
-  "last_heartbeat": "2026-12-05T21:38Z",
+  "last_heartbeat": "2026-12-06T00:39:00Z",
   "owner_questions": [],
   "last_owner_push": "2026-10-22T14:19Z F1b sign-off reminder (blocks W6, X-email)",
   "runner_prs_open": [
@@ -11428,14 +11428,14 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-06T00:17:30Z",
+    "updated": "2026-12-06T00:39:00Z",
     "items": [
       {
         "slot": 1,
         "slice": "X-dra-status-pill",
         "role": "build",
         "agent": "claude",
-        "doing": "step 0: status pill wording plan",
+        "doing": "building status pill wording",
         "since": "2026-12-06T00:16:46Z",
         "session": "session_01MMjhn8V6ruveAddRBEH2kk"
       },
@@ -11444,7 +11444,7 @@
         "slice": "X-logscrub-fix-6",
         "role": "build",
         "agent": "claude",
-        "doing": "log redaction fix: CI running",
+        "doing": "log redaction fix: review round",
         "session": "session_01MMjhnBJYSUyjcyWSQrPYwS",
         "since": "2026-12-05T17:18:56Z"
       },
@@ -11453,7 +11453,7 @@
         "slice": "X-crfix-api-insights",
         "role": "build",
         "agent": "claude",
-        "doing": "step 0: plan for insights, digest and events",
+        "doing": "building insights, digest and events fixes",
         "session": "session_01MMjhnCsRtcwL2euttfzJ3H",
         "since": "2026-12-05T23:40:05Z"
       },
@@ -11462,7 +11462,7 @@
         "slice": "X-alert-noun",
         "role": "build",
         "agent": "claude",
-        "doing": "step 0: alert wording plan",
+        "doing": "building alert wording",
         "since": "2026-12-05T23:41:32Z",
         "session": "session_01MMjhnAEPdcrma74Lh3yAX7"
       },
@@ -11471,7 +11471,7 @@
         "slice": "X-win-auto-install",
         "role": "build",
         "agent": "claude",
-        "doing": "step 0: plan for Windows auto-install",
+        "doing": "building Windows auto-install",
         "since": "2026-12-05T23:25:44Z",
         "session": "session_01MMjhnBReahBj8kr4xFuQrg"
       },
@@ -11480,7 +11480,7 @@
         "slice": "X-crfix-enrich",
         "role": "build",
         "agent": "claude",
-        "doing": "step 0: plan for pipeline and sources fixes",
+        "doing": "building pipeline and sources fixes, part 1",
         "since": "2026-12-05T23:47:50Z",
         "session": "session_01MMjhnA57XnqLLYp1ZU3Gts"
       }
@@ -11652,7 +11652,7 @@
       "effect": "AWS stop = 90% of the lower of $130.56 and $133.72 = $117.50 of new AWS spend from 2026-11-23T00:31Z (r15 rule; conservative: spend since 00:31Z already counts against it). Replaces the interim $100 stop."
     }
   ],
-  "heartbeat": "2026-12-05T21:38Z",
+  "heartbeat": "2026-12-06T00:39:00Z",
   "updated": "2026-12-04T02:47Z",
   "pause": {
     "active": false,
