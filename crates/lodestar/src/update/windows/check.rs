@@ -550,8 +550,9 @@ const LOST_FOR: Duration = Duration::from_secs(30);
 /// How often a Roll back looks for the helper's answer, until it comes.
 const ANSWER_EVERY: Duration = Duration::from_secs(2);
 
-/// Torrents in the store at `live` stored since `snapshot` was taken: ids
-/// above the snapshot's highest. The snapshot is opened immutable, so
+/// Torrents in the store at `live` stored since `snapshot` was taken, as
+/// served: ids above the snapshot's highest, without
+/// `flags::UNSERVED`. The snapshot is opened immutable, so
 /// nothing (no `-wal`, `-shm` or `-journal`) is written beside it; `None`
 /// when either can't be read.
 fn count_lost(live: &Path, snapshot: &Path) -> Option<u64> {
@@ -560,11 +561,15 @@ fn count_lost(live: &Path, snapshot: &Path) -> Option<u64> {
         .ok()?
         .query_row("SELECT ifnull(max(id), 0) FROM torrents", [], |r| r.get(0))
         .ok()?;
+    // As served: one still waiting for its lists (`flags::UNSERVED`) was
+    // never shown, so isn't one the dialog's count says is lost.
     let lost: i64 = open_file(live, Access::ReadOnly, Duration::from_secs(1))
         .ok()?
-        .query_row("SELECT count(*) FROM torrents WHERE id > ?1", [base], |r| {
-            r.get(0)
-        })
+        .query_row(
+            "SELECT count(*) FROM torrents WHERE id > ?1 AND flags & ?2 = 0",
+            [base, lodestar_store::flags::UNSERVED],
+            |r| r.get(0),
+        )
         .ok()?;
     u64::try_from(lost).ok()
 }

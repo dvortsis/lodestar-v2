@@ -44,7 +44,7 @@ The second part of X-win-upd-manual-rollback: Windows' manual Roll back, wired f
   - Otherwise `reason` is `no_previous_version`, `snapshot_missing` or `busy`.
   - `to_version` is `from`; `restores_store` is whether there's a snapshot.
   - The portable build, and a kind that isn't known, keep `not_built_yet`.
-- **`lost_torrents`:** the live store's torrents with an id above the snapshot's highest, the torrents stored since the snapshot was taken.
+- **`lost_torrents`:** the live store's torrents with an id above the snapshot's highest: the torrents stored since the snapshot was taken, as served. One still waiting for its lists (`flags::UNSERVED`) was never shown, so it isn't counted, and the read meets the store's rule for raw SQL on `torrents` (`store/tests/serving_reads.rs`).
   - The snapshot is opened **immutable** (`lodestar_store::open::open_immutable`, `mode=ro&immutable=1`; runner's ruling and grant of `crates/store/src/open.rs`). Nothing is written to it or beside it (no `-wal`, `-shm` or `-journal`), so the helper's scrub, hash and rename find it as it was.
   - The live store opens read-only as everywhere else.
   - The count is reused for 30 s. It's null when the store is kept, or on any open or query error. Roll back stays offered.
