@@ -635,6 +635,17 @@ const NET_ANSWERS: Record<string, object> = {
 		unsolicited_queries: 4,
 		unsolicited_sources: 1
 	},
+	// The widest an IPv4 address and port can be: the address line must not wrap at 320 px.
+	'reachable with the widest address': {
+		...NET_BASE,
+		external: { ip: '255.255.255.255', port: 65535 },
+		inbound_queries: 40,
+		measured_s: 120,
+		reachable: true,
+		reason: 'unsolicited_queries',
+		unsolicited_queries: 30,
+		unsolicited_sources: 9
+	},
 	bootstrapping: {
 		...NET_BASE,
 		external: NET_NONE,
@@ -671,51 +682,67 @@ const NET_ANSWERS: Record<string, object> = {
 
 test.describe('the Network step keeps its buttons still whatever the check answers', () => {
 	const cases = [
-		...Object.keys(NET_ANSWERS).flatMap((name) => [390, 1280].map((width) => ({ name, width }))),
-		{ name: 'measuring', width: 320 }
+		...Object.keys(NET_ANSWERS).flatMap((name) =>
+			[390, 1280].map((width) => ({ name, width, lang: 'en' }))
+		),
+		{ name: 'measuring', width: 320, lang: 'en' },
+		...['en', 'zh-CN'].flatMap((lang) =>
+			[320, 360].map((width) => ({ name: 'reachable with the widest address', width, lang }))
+		)
 	];
-	for (const { name, width } of cases) {
-		test(`${name} at ${width}px`, async ({ page, mock }) => {
-			await page.setViewportSize({ width, height: 844 });
-			mock.on('getAuthStatus', { logged_in: true, notice_required: false, setup_required: false });
-			let release!: () => void;
-			const gate = new Promise<void>((resolve) => (release = resolve));
-			mock.on('getNetworkCheck', (async () => {
-				await gate;
-				return NET_ANSWERS[name];
-			}) as never);
-			await watchShift(page);
-			const painted = () =>
-				page.evaluate(
-					() =>
-						new Promise<void>((resolve) =>
-							requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
-						)
-				);
-			const continueY = async () =>
-				Math.round((await page.getByRole('button', { name: 'Continue' }).boundingBox())!.y);
-			try {
-				await page.goto('/welcome');
-				await expect(page.getByTestId('wizard-net')).toBeVisible({ timeout: 10_000 });
-				await expect(page.getByRole('button', { name: 'Continue' })).toBeVisible();
-				await painted();
-				const before = await continueY();
-				const answered = page.waitForResponse((r) =>
-					new URL(r.url()).pathname.endsWith('/network/check')
-				);
-				release();
-				await answered;
-				// The answer is on screen once the loading line has gone.
-				await expect(
-					page.getByTestId('wizard-net').getByText('Reading the network check…')
-				).toHaveCount(0);
-				await painted();
-				expect(await continueY(), 'Continue moved when the answer arrived').toBe(before);
-				const shift = await cumulativeShift(page);
-				expect(shift, lastShifts).toBeLessThan(0.001);
-			} finally {
-				release();
-			}
+	const words: Record<string, { go: string; loading: string }> = {
+		en: { go: 'Continue', loading: 'Reading the network check…' },
+		'zh-CN': { go: '继续', loading: '正在读取网络检查…' }
+	};
+	for (const { name, width, lang } of cases) {
+		test.describe(lang, () => {
+			test.use({ locale: lang });
+			test(`${name} at ${width}px`, async ({ page, mock }) => {
+				await page.setViewportSize({ width, height: 844 });
+				mock.on('getAuthStatus', {
+					logged_in: true,
+					notice_required: false,
+					setup_required: false
+				});
+				let release!: () => void;
+				const gate = new Promise<void>((resolve) => (release = resolve));
+				mock.on('getNetworkCheck', (async () => {
+					await gate;
+					return NET_ANSWERS[name];
+				}) as never);
+				await watchShift(page);
+				const painted = () =>
+					page.evaluate(
+						() =>
+							new Promise<void>((resolve) =>
+								requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
+							)
+					);
+				const continueY = async () =>
+					Math.round((await page.getByRole('button', { name: words[lang]!.go }).boundingBox())!.y);
+				try {
+					await page.goto('/welcome');
+					await expect(page.getByTestId('wizard-net')).toBeVisible({ timeout: 10_000 });
+					await expect(page.getByRole('button', { name: words[lang]!.go })).toBeVisible();
+					await painted();
+					const before = await continueY();
+					const answered = page.waitForResponse((r) =>
+						new URL(r.url()).pathname.endsWith('/network/check')
+					);
+					release();
+					await answered;
+					// The answer is on screen once the loading line has gone.
+					await expect(page.getByTestId('wizard-net').getByText(words[lang]!.loading)).toHaveCount(
+						0
+					);
+					await painted();
+					expect(await continueY(), 'Continue moved when the answer arrived').toBe(before);
+					const shift = await cumulativeShift(page);
+					expect(shift, lastShifts).toBeLessThan(0.001);
+				} finally {
+					release();
+				}
+			});
 		});
 	}
 });

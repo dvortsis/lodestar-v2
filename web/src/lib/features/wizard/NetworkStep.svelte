@@ -96,13 +96,17 @@
 				{/each}
 			</div>
 		</Banner>
-		{#if check?.external.ip && check.external.port !== null}
-			<p class="text-body text-muted-text" data-testid="wizard-net-address">
-				{m.wizard_net_address({ ip: check.external.ip, port: String(check.external.port) })}
+		<!-- The address line is stacked like the answer: the widest an IPv4 address and port can be, hidden. -->
+		<div class="answer text-body text-muted-text">
+			{#if check?.external.ip && check.external.port !== null}
+				<p class="cell" data-testid="wizard-net-address">
+					{m.wizard_net_address({ ip: check.external.ip, port: String(check.external.port) })}
+				</p>
+			{/if}
+			<p class="cell" aria-hidden="true">
+				{m.wizard_net_address({ ip: '255.255.255.255', port: '65535' })}
 			</p>
-		{:else}
-			<p class="text-body" aria-hidden="true">&nbsp;</p>
-		{/if}
+		</div>
 		{#if check && net.failed}<Banner kind="warning">{m.wizard_net_error()}</Banner>{/if}
 		{#if check && net.stopped}<p class="text-muted-text">{m.wizard_net_stopped()}</p>{/if}
 	{/if}

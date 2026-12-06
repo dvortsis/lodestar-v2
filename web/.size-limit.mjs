@@ -2261,9 +2261,9 @@ export default [
 	// qBittorrent step's downloads folder (CMP-02), its sentences and the field it imports.
 	// X-sec-S7-01-04 (runner §2.26): 57.25 -> 58.62 KB, measured 58,612 B: the download client's card
 	// gains the plain-http choice and its messages, and the cards load with the wizard's steps.
-	// X-welcome-network-step (runner §2.26): 58.62 -> 58.89 KB, measured 58,882 B (+270 B): the Network step
-	// sizes its answer line with every text it can show, so the answer moves nothing below it.
-	entry('Wizard steps (on demand)', wizardLazy, '58.89 KB'),
+	// X-welcome-network-step (runner §2.26): 58.62 -> 58.93 KB, measured 58,926 B (+314 B): the Network step
+	// sizes its answer and address lines with every text they can show, so the answer moves nothing below it.
+	entry('Wizard steps (on demand)', wizardLazy, '58.93 KB'),
 	// S-blocklists: the wizard's blocklist step, measured separately so the limit above stays.
 	entry('Blocklist wizard step (on demand)', blocklistStepLazy, '8.3 KB')
 	// Placeholders for later slices. Fill `path` from the manifest when the chunk exists:
