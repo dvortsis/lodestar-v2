@@ -26,6 +26,7 @@
 	import {
 		alertsPath,
 		feedPath,
+		notificationsPath,
 		searchPath,
 		settingsSecurityPath,
 		torrentPath,
@@ -39,6 +40,7 @@
 	import RelativeTime from '$lib/ui/labels/RelativeTime.svelte';
 	import { defaultRowHeight, tokenPx } from '$lib/ui/overlays/motion';
 	import ChannelBadges from './ChannelBadges.svelte';
+	import { NOTIFICATIONS_LINK_ENABLED } from './notifications-link';
 	import PauseToggle from './PauseToggle.svelte';
 
 	let { id }: { id: number } = $props();
@@ -234,6 +236,9 @@
 							>{m.alerts_new_count({ count: formatCount(d.opened, locale) })}</span
 						>
 						<ChannelBadges search={s} />
+					</div>
+					<!-- Active and Delete together, under the query (DR-a-18). -->
+					<div class="al-actions" data-testid="alert-actions">
 						<PauseToggle search={s} onUpdated={(u) => d.replace(u)} />
 						<Button
 							variant="quiet"
@@ -245,6 +250,15 @@
 							<IconTrash class="size-4" aria-hidden="true" />{m.alerts_delete()}
 						</Button>
 					</div>
+					{#if NOTIFICATIONS_LINK_ENABLED}
+						<!-- eslint-disable svelte/no-navigation-without-resolve -- notificationsPath() resolves -->
+						<a
+							class="link ls-focus target w-fit text-small"
+							href={notificationsPath()}
+							data-testid="alert-notifications-link">{m.alerts_notify_phone()}</a
+						>
+						<!-- eslint-enable svelte/no-navigation-without-resolve -->
+					{/if}
 					{#if feed}
 						<div class="al-feed">
 							<label class="al-feed-label" for="alert-feed">{m.alerts_feed_label()}</label>
@@ -373,13 +387,15 @@
 		gap: calc(var(--spacing) * 3);
 	}
 	.al-query,
+	.al-actions,
 	.al-meta {
 		display: flex;
 		flex-wrap: wrap;
 		align-items: center;
 		gap: calc(var(--spacing) * 3);
 	}
-	.al-meta {
+	.al-meta,
+	.al-actions {
 		align-items: flex-start;
 	}
 	.al-feed {

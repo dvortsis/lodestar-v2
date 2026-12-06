@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { PAGE_BODY_WIDE, PAGE_FRAME, PAGE_H1, PAGE_HEADER } from '$lib/ui/layout/classes';
 	import { resolve } from '$app/paths';
+	import { goto } from '$app/navigation';
 	// The Alerts list (§10.8): one row per saved search, in the server's order, with the server's
 	// counts. A table from `large` up, a stacked list below, from one data path. Live: an `alerts`
 	// event refetches the list, and the rows change in place (no reordering, no animation).
@@ -20,7 +21,7 @@
 	import EmptyState from '$lib/ui/feedback/EmptyState.svelte';
 	import Skeleton from '$lib/ui/feedback/Skeleton.svelte';
 	import { toast } from '$lib/ui/feedback/toasts.svelte';
-	import { alertPath, type SavedSearch } from './api';
+	import { alertPath, createAlertPath, type SavedSearch } from './api';
 	import { createAlertsList } from './list.svelte';
 	import ChannelBadges from './ChannelBadges.svelte';
 	import PauseToggle from './PauseToggle.svelte';
@@ -52,20 +53,14 @@
 	});
 
 	// --- dialogs, loaded on first use -------------------------------------------------------
-	let SaveDialog = $state<typeof import('./SaveSearchDialog.svelte').default>();
 	let DeleteDialog = $state<typeof import('./DeleteAlertDialog.svelte').default>();
-	let saveOpen = $state(false);
 	let deleteOpen = $state(false);
 	let toDelete = $state<SavedSearch>();
 
-	async function openCreate() {
-		try {
-			SaveDialog ??= (await import('./SaveSearchDialog.svelte')).default;
-		} catch {
-			toast.push({ kind: 'error', text: m.alerts_error_load() });
-			return;
-		}
-		saveOpen = true;
+	// "Create alert" starts from a search, so there is a query and a match count to see first (U18).
+	function openCreate() {
+		// eslint-disable-next-line svelte/no-navigation-without-resolve -- createAlertPath() resolves
+		void goto(createAlertPath());
 	}
 	async function openDelete(search: SavedSearch) {
 		try {
@@ -102,7 +97,7 @@
 		let gone = false;
 		void import('./commands').then(
 			({ registerAlertsListCommands }) => {
-				if (!gone) off = registerAlertsListCommands(() => void openCreate());
+				if (!gone) off = registerAlertsListCommands(openCreate);
 			},
 			() => {}
 		); // Shortcuts only: the page works without them.
@@ -281,9 +276,6 @@
 	</section>
 </div>
 
-{#if SaveDialog}
-	<SaveDialog bind:open={saveOpen} />
-{/if}
 {#if DeleteDialog && toDelete}
 	<DeleteDialog bind:open={deleteOpen} search={toDelete} onDeleted={deleted} />
 {/if}

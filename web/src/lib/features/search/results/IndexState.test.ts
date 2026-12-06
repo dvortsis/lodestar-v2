@@ -35,6 +35,22 @@ it('shows the rate from 1 per hour', () => {
 });
 
 it('says the count is of searchable torrents, the index total (X-hidden-count)', () => {
-	expect(shown(null)).toBe('Index still growing: 5,000 searchable.');
-	expect(shown(2104.5)).toMatch(/^Index still growing: 5,000 searchable, \+/);
+	expect(shown(null)).toBe('Index still growing: 5,000 searchable in all.');
+	expect(shown(2104.5)).toMatch(/^Index still growing: 5,000 searchable in all, \+/);
+});
+
+it('says in words that the "in all" count includes torrents a search leaves out', () => {
+	const { unmount } = render(IndexState, {
+		banner: { kind: 'growing' } as never,
+		state: figures(null),
+		focusBar: () => {}
+	});
+	const note = screen.getByTestId('results-growing-note');
+	expect(note.textContent).toBe(
+		"Includes torrents a search leaves out: unverified ones, ones a filter rule hid, and Adult while it's hidden."
+	);
+	expect(note.className).toContain('sr-only');
+	expect(screen.getByTestId('results-cold-start').getAttribute('aria-describedby')).toBe(note.id);
+	expect(note.closest('[role="status"]')).toBeNull();
+	unmount();
 });

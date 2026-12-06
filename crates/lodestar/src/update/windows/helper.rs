@@ -710,6 +710,16 @@ fn attempt(
         request.channel,
     );
     if let Running::Unavailable(why) = &kept {
+        // An automatic install needs a way back (owner §2.13, the runner's
+        // ruling for X-win-auto-install): refused before anything changes.
+        // Install now goes ahead and warns.
+        if request.unattended {
+            eprintln!(
+                "lodestar update-helper: an automatic install refused, with no way back: {}",
+                why.detail
+            );
+            return Err(Refusal::NoWayBack);
+        }
         *unkept = Some(why.detail.clone());
     }
 
@@ -1327,9 +1337,10 @@ impl Unkept {
 /// either kept or not, and [`kept_as_current`] checks the MSI against
 /// them. The install's own `keep` then moves it to `previous\`.
 ///
-/// Nothing here refuses the install: without a kept MSI the install goes
-/// on, and once it's committed [`no_way_back_warning`] says so in the
-/// Event Log.
+/// Nothing here refuses the install: without a kept MSI, Install now's
+/// install goes on, and once it's committed [`no_way_back_warning`] says
+/// so in the Event Log. An automatic one (`unattended`) is refused by the
+/// caller instead ([`msi::Refusal::NoWayBack`]).
 #[allow(clippy::too_many_arguments)]
 fn keep_running(
     ctx: &Context,
@@ -6599,6 +6610,59 @@ mod tests {
         };
         assert!(env.run(&fake).is_err());
         assert!(fake.warnings.lock().unwrap().is_empty());
+    }
+
+    /// An automatic install (`unattended`) with no MSI of the running
+    /// version to keep is refused before the service stops: nothing
+    /// changes and no Warning is written. With one, it installs as Install
+    /// now does.
+    #[test]
+    fn an_unattended_install_with_no_way_back_is_refused() {
+        let env = hand_installed();
+        offer_with_running(&env, None);
+        unattended(&env);
+        let fake = Fake::default();
+        assert_eq!(refused(env.run(&fake)), "rollback_unavailable");
+        assert!(
+            !fake.calls().contains(&"stop".to_string()),
+            "{:?}",
+            fake.calls()
+        );
+        assert!(fake.ran.lock().unwrap().is_none());
+        assert!(fake.warnings.lock().unwrap().is_empty());
+        let a = env.answer();
+        assert_eq!(
+            (a.outcome.as_str(), a.code.as_deref()),
+            ("refused", Some("rollback_unavailable"))
+        );
+        // Answered once: a boot run doesn't repeat it.
+        assert_eq!(env.run(&fake).unwrap(), Outcome::Nothing);
+
+        let env = hand_installed();
+        offer_with_running(&env, Some(OLD_MSI));
+        unattended(&env);
+        assert_eq!(env.run(&Fake::default()).unwrap().code(), "installed");
+        assert_eq!(kept_pins(&env.ctx.staging.previous()), Some(old_pins()));
+    }
+
+    /// Install now's request (no `unattended`) with no way back still
+    /// installs, with the Warning, as before.
+    #[test]
+    fn install_now_with_no_way_back_still_installs() {
+        let env = hand_installed();
+        offer_with_running(&env, None);
+        let fake = Fake::default();
+        assert_eq!(env.run(&fake).unwrap().code(), "installed");
+        assert_eq!(fake.warnings.lock().unwrap().len(), 1);
+    }
+
+    /// Marks the request waiting in `updates\` as an automatic install's.
+    fn unattended(env: &Env) {
+        let path = env.updates(REQUEST);
+        let mut req: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        req["unattended"] = json!(true);
+        std::fs::write(&path, bytes(&req)).unwrap();
     }
 
     /// A link in place of the running version's MSI is refused, never

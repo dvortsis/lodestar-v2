@@ -190,11 +190,10 @@
 	});
 	const clauses = $derived(chipClauses(shown));
 	const hidden = $derived(s.hidden);
-	const browse = $derived(s.browse);
 
 	let Strip = $state<typeof import('./FilterStrip.svelte').default>();
 	$effect(() => {
-		if ((clauses.length || hidden || browse) && !Strip)
+		if ((clauses.length || hidden) && !Strip)
 			void import('./FilterStrip.svelte').then((mod) => (Strip = mod.default));
 	});
 
@@ -298,17 +297,16 @@
 		{/snippet}
 	</Banner>
 {/if}
-{#if Strip && (clauses.length || hidden || browse)}
+{#if Strip && (clauses.length || hidden)}
 	<Strip
 		{clauses}
 		{hidden}
-		{browse}
 		{el}
 		onremove={remove}
 		onremovehidden={removeHidden}
 		onclear={clearAll}
 	/>
-{:else if clauses.length || hidden || browse}
+{:else if clauses.length || hidden}
 	<!-- The strip's first line, held while its chunk loads (a pasted link with filters): the results
 	     below don't move when it arrives (§10.1, no layout shift). An unseen, inert chip and "Clear
 	     all", so the height is the strip's own, a coarse pointer's 44 px targets included. -->

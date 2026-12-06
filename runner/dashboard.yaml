@@ -638,6 +638,7 @@ placement:
   - X-ci-fuzz-pack
   - X-docker-build-date
   - X-guard-startup
+  - X-ci-main-concurrency
   - X-win-service-smoke
   - X-ci-shard-followups
   - X-torrent-fixture-baseline
@@ -1013,6 +1014,8 @@ placement:
   - M8-DR
   - M8-DR-a
   - X-dra-*
+  - X-shell-pill-width
+  - X-first-view-headroom
 - ws: ws-m8-docs
   match:
   - M8-DOC-*
@@ -1069,6 +1072,9 @@ placement:
   - X-filter-budget-flood-commit
   - X-filter-dicp-doc
   - X-filter12-fix
+  - X-filter12-fix-b
+  - X-filter16-fix
+  - X-filter12-fix-web
   - X-sec-S4-15-17-18
   - X-sec-link-inputs
   - X-filter05-fix
@@ -1079,6 +1085,7 @@ placement:
   - X-logscrub-fix-4
   - X-logscrub-fix-5
   - X-logscrub-fix-6
+  - X-logscrub-anchored
   - X-sec-S7-01-04
   - X-sec-S7-05
   - X-sec-S7-06

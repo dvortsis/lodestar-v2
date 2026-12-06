@@ -155,6 +155,9 @@ async function cumulativeShift(page: Page) {
 	});
 	return page.evaluate(() => (window as unknown as { __cls: number }).__cls);
 }
+/** Half the 0.001 guard (X-shell-pill-width): the pill's reserved width removed the biggest shift,
+ *  so the handoff keeps a margin on a slow runner. Main measured 0.00086 (en) and 0.00094 (zh). */
+const SHIFT_MARGIN = 0.0005;
 async function watchShift(page: Page) {
 	await page.addInitScript(() => {
 		const state = window as unknown as { __cls: number; __shifts: unknown[] };
@@ -191,7 +194,7 @@ test('adds no layout shift: CLS stays 0 across the swap', async ({ page, go }) =
 	await liveEvents(page);
 	await go('/search');
 	await expect(page.getByTestId('status-pill')).toHaveAttribute('data-state', 'crawling');
-	expect(await cumulativeShift(page)).toBeLessThan(0.001);
+	expect(await cumulativeShift(page)).toBeLessThan(SHIFT_MARGIN);
 });
 
 test('no layout shift on the sign-in and setup screens, where the shell is dropped', async ({
@@ -299,7 +302,7 @@ test.describe('another language', () => {
 		await go('/search');
 		await expect(page.locator('#boot')).toHaveCount(0);
 		await expect(page.getByTestId('status-pill')).toHaveAttribute('data-state', 'crawling');
-		expect(await cumulativeShift(page)).toBeLessThan(0.001);
+		expect(await cumulativeShift(page)).toBeLessThan(SHIFT_MARGIN);
 	});
 });
 

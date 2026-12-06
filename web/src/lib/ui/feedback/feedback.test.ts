@@ -59,14 +59,14 @@ describe('Skeleton', () => {
 describe('EmptyState', () => {
 	it('has a title, text, one action and an optional illustration', () => {
 		render(EmptyState, {
-			title: 'No saved searches',
-			text: 'Save a search to get alerts.',
-			action: html('<button>Save search</button>'),
+			title: 'No alerts',
+			text: 'Create an alert to get alerts.',
+			action: html('<button>Create alert</button>'),
 			illustration: html('<svg data-testid="art"></svg>')
 		});
-		expect(screen.getByRole('heading', { level: 2, name: 'No saved searches' })).toBeTruthy();
-		expect(screen.getByText('Save a search to get alerts.')).toBeTruthy();
-		expect(screen.getByRole('button', { name: 'Save search' })).toBeTruthy();
+		expect(screen.getByRole('heading', { level: 2, name: 'No alerts' })).toBeTruthy();
+		expect(screen.getByText('Create an alert to get alerts.')).toBeTruthy();
+		expect(screen.getByRole('button', { name: 'Create alert' })).toBeTruthy();
 		expect(screen.getByTestId('art').parentElement!.getAttribute('aria-hidden')).toBe('true');
 	});
 
@@ -116,6 +116,24 @@ describe('Toaster', () => {
 		expect(screen.getAllByTestId('toast')).toHaveLength(2);
 		expect(screen.getByText('Saved').parentElement!.textContent).toContain('Success:\u00a0Saved');
 		expect(document.activeElement).toBe(before);
+	});
+
+	it('shows an action as a link by role and name', () => {
+		render(Toaster);
+		toast.push({ text: 'Alert created', action: { label: 'View', href: '/alerts/7' } });
+		flushSync();
+		expect(screen.getByRole('link', { name: 'View' }).getAttribute('href')).toBe('/alerts/7');
+	});
+
+	it('keeps a toast with an action until dismissed, unless it names a timeout (WCAG 2.2.1)', () => {
+		render(Toaster);
+		toast.push({ text: 'Alert created', action: { label: 'View', href: '/alerts/7' } });
+		toast.push({ text: 'Soon', timeout: 1000, action: { label: 'Open', href: '/x' } });
+		flushSync();
+		vi.advanceTimersByTime(60_000);
+		flushSync();
+		expect(screen.getAllByTestId('toast')).toHaveLength(1);
+		expect(screen.getByRole('link', { name: 'View' })).toBeTruthy();
 	});
 
 	it('dismiss button has a name and removes the toast', async () => {

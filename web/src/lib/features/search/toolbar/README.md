@@ -6,7 +6,7 @@ The results toolbar (architecture §10.4, S-search-3): parameters, kept apart fr
   - **Count:** the rows' count from the results store, `formatCount` ("1,284 results"), or `formatCompact` with "≈" when the server marks it approximate (`docs/metrics.md`, "Result count"). Visual only: the panel's polite region announces it (§10.13).
   - **Sort:** a native select over `SORTS` (`toolbar.ts`), written through W5's `setSort`, so it's a history entry.
   - **Density:** Comfortable/Compact, the `density` URL parameter the rows read. It replaces the entry: Back walks searches, not views.
-  - **Save search:** the alerts' `SaveSearchDialog` (`features/alerts/README.md`), loaded on the first press, with the shown query and sort. It stays on the page and toasts.
+  - **Create alert:** the alerts' `SaveSearchDialog` (`features/alerts/README.md`), loaded on the first press, with the shown query and sort. It stays on the page and toasts.
   - Every write calls `ensureSearchPath()` first (`query/path.ts`), so a change made with the drawer open closes it instead of navigating to the detail page.
 - **`toolbar.ts`:** the sorts and the density link, pure and unit-tested.
 - **`toolbar.css`:** its styles, loaded with it (tokens only).

@@ -1,5 +1,6 @@
-// §10.17's "save alert" flow, keyboard only, and deleting by keyboard with focus restored.
+// §10.17's "create alert" flow, keyboard only, and deleting by keyboard with focus restored.
 import type { components } from '../src/lib/api/schema';
+import { body, hits, server } from './search-results.fixtures';
 import { dialogSettled } from './support/dialog';
 import { expect, test } from './support/test';
 
@@ -23,7 +24,7 @@ const saved = (over: Partial<Saved> & Pick<Saved, 'id' | 'name'>): Saved => ({
 
 test.use({ viewport: { width: 1366, height: 800 } });
 
-test('save alert: New alert, name, query, channels, Enter saves and opens it', async ({
+test('create alert: bar, name, query, channels, Enter creates, View opens it', async ({
 	page,
 	go,
 	kbd,
@@ -37,23 +38,30 @@ test('save alert: New alert, name, query, channels, Enter saves and opens it', a
 	mock.on('getSavedSearch', saved({ id: 9, name: 'Nature docs', rss: true }));
 	mock.on('listAlerts', { items: [], next_cursor: null });
 
-	await go('/alerts');
-	await expect(page.getByTestId('alerts-name-1')).toBeVisible();
-	await kbd.tabTo(page.getByTestId('alerts-new'));
+	server(mock, () => body(hits(3)));
+	await go('/search?q=nature+4k&create-alert=1');
+	const create = page
+		.getByTestId('alert-from-search')
+		.getByRole('button', { name: 'Create alert' });
+	await expect(create).toBeEnabled();
+	await kbd.tabTo(create);
 	await kbd.press('Enter');
-	const dialog = page.getByRole('dialog', { name: 'Save search' });
-	await dialogSettled(page, 'Save search');
+	const dialog = page.getByRole('dialog', { name: 'Create alert' });
+	await dialogSettled(page, 'Create alert');
 	await expect(dialog.getByLabel('Name')).toBeFocused({ timeout: 10_000 });
 	await page.keyboard.type('Nature docs');
 	await kbd.press('Tab');
 	await expect(dialog.getByLabel('Query')).toBeFocused();
-	await page.keyboard.type('nature 4k');
+	await expect(dialog.getByLabel('Query')).toHaveValue('nature 4k');
 	await kbd.press('Tab');
 	await expect(dialog.getByRole('checkbox', { name: 'In the app' })).toBeFocused();
 	await kbd.press('Tab');
 	await expect(dialog.getByRole('checkbox', { name: 'RSS feed' })).toBeFocused();
 	await kbd.press('Space');
 	await expect(dialog.getByRole('checkbox', { name: 'RSS feed' })).toBeChecked();
+	await kbd.press('Enter');
+	await expect(page.getByTestId('toast')).toContainText('Alert created');
+	await kbd.tabTo(page.getByRole('link', { name: 'View' }), 150);
 	await kbd.press('Enter');
 	await expect(page).toHaveURL(/\/alerts\/9/);
 	await expect(page.getByRole('heading', { level: 1, name: 'Nature docs' })).toBeVisible();
@@ -67,21 +75,24 @@ test('save alert: New alert, name, query, channels, Enter saves and opens it', a
 	expect(await kbd.pointerEvents()).toEqual([]);
 });
 
-test('Escape closes the save dialog and returns focus to New alert', async ({
+test('Escape closes the Create alert dialog and returns focus to the bar button', async ({
 	page,
 	go,
 	kbd,
 	mock
 }) => {
-	mock.on('listSavedSearches', [saved({ id: 1, name: 'Existing' })]);
-	await go('/alerts');
-	await expect(page.getByTestId('alerts-name-1')).toBeVisible();
-	await kbd.tabTo(page.getByTestId('alerts-new'));
+	server(mock, () => body(hits(3)));
+	await go('/search?q=nature+4k&create-alert=1');
+	const create = page
+		.getByTestId('alert-from-search')
+		.getByRole('button', { name: 'Create alert' });
+	await expect(create).toBeEnabled();
+	await kbd.tabTo(create);
 	await kbd.press('Enter');
-	await dialogSettled(page, 'Save search');
+	await dialogSettled(page, 'Create alert');
 	await kbd.press('Escape');
 	await expect(page.getByRole('dialog')).toHaveCount(0);
-	await expect(page.getByTestId('alerts-new')).toBeFocused({ timeout: 10_000 });
+	await expect(create).toBeFocused({ timeout: 10_000 });
 });
 
 test('delete: Cancel has focus, Escape restores it, Enter on Delete removes the row', async ({

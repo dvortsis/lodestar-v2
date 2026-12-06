@@ -1,7 +1,7 @@
 <script lang="ts">
 	// The results toolbar (§10.4): parameters, kept apart from the filters, each one in the URL.
 	// The count is visual only (2a's panel announces it); sort goes through W5, density is the
-	// `density` parameter the rows read; Save search opens the alerts' dialog, loaded on first use.
+	// `density` parameter the rows read; Create alert opens the alerts' dialog, loaded on first use.
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
 	import Select from '$lib/ui/fields/Select.svelte';
