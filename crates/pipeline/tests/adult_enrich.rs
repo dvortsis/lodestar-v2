@@ -334,6 +334,8 @@ struct Running {
     interest: Interest,
     stats: Arc<adult_enrich::EnrichStats>,
     wire: Arc<Wire>,
+    /// The kit's limiter (clones share its hosts).
+    limiter: HostLimiter,
 }
 
 fn run(
@@ -369,11 +371,8 @@ fn run_with_state(
     let (tx, found) = mpsc::channel(64);
     let (stop, shutdown) = Shutdown::new();
     let wire = Arc::new(Wire::default());
-    let kit = Kit::with_limiter(
-        state,
-        wire.clone(),
-        HostLimiter::new(Policy::STRICT.limits(&Default::default())),
-    );
+    let limiter = HostLimiter::new(Policy::STRICT.limits(&Default::default()));
+    let kit = Kit::with_limiter(state, wire.clone(), limiter.clone());
     let ctx = SourceCtx {
         source,
         emitter: Emitter::new(source, tx),
@@ -390,6 +389,7 @@ fn run_with_state(
         interest,
         stats,
         wire,
+        limiter,
     }
 }
 
@@ -2282,6 +2282,8 @@ struct OnHost {
     lookups: AtomicUsize,
     own_hold: bool,
     fail_first: bool,
+    /// The names it was asked about, in order.
+    names: Mutex<Vec<String>>,
 }
 
 impl OnHost {
@@ -2290,6 +2292,7 @@ impl OnHost {
             lookups: AtomicUsize::new(0),
             own_hold: false,
             fail_first: false,
+            names: Mutex::default(),
         }
     }
 }
@@ -2326,10 +2329,11 @@ impl AdultEnricher for OnHost {
     fn lookup<'a>(
         &'a self,
         kit: &'a Kit,
-        _query: &'a Query,
+        query: &'a Query,
     ) -> BoxFuture<'a, Result<Lookup, PluginError>> {
         Box::pin(async move {
             self.lookups.fetch_add(1, Ordering::SeqCst);
+            self.names.lock().unwrap().push(query.text().join(" "));
             if self.own_hold {
                 let now = tokio::time::Instant::now();
                 kit.http
@@ -2342,7 +2346,7 @@ impl AdultEnricher for OnHost {
             }
             let res = kit
                 .http
-                .send(&Request::get(&format!("https://{HOST}/scenes")))
+                .send(&Request::get(format!("https://{HOST}/scenes")))
                 .await
                 .map_err(|e| PluginError(e.to_string()))?;
             match res.status {
@@ -2409,8 +2413,14 @@ async fn a_blocked_host_spends_nothing() {
         "the cursor stays before the items that wait: {cursor} vs {ids:?}"
     );
     // An item opened meanwhile waits too: nothing is sent for it.
+    let held = r.stats.held.load(Ordering::SeqCst);
     assert!(r.interest.opened(ids[4]));
+    until("the opened item held", || {
+        r.stats.held.load(Ordering::SeqCst) > held
+    })
+    .await;
     assert_eq!(r.wire.0.lock().unwrap().len(), 1);
+    assert_eq!(plugin.lookups.load(Ordering::SeqCst), 1);
     let _ = r.stop.send(true);
     r.task.await.unwrap().unwrap();
     assert_eq!(used_and_cursor(&state).await.0, 1);
@@ -2643,5 +2653,60 @@ async fn the_writer_commits_while_plugins_write_state() {
     assert!(
         (counted..=counted + 1).contains(&last),
         "every write landed in the store: {last} vs {counted}"
+    );
+}
+
+/// An item opened while the kill switch is on and the host is held is
+/// dropped, as one opened while any plugin-wide condition fails is
+/// (ENR-1c): the gate is asked before the host, so the hold can't keep it
+/// to be sent once the switch is off.
+#[tokio::test]
+async fn an_item_opened_while_held_and_switched_off_is_never_sent() {
+    let (mut s, dht, enr) = store();
+    let (first, _) = put(&mut s, "Garden Scene", dht, 0, true);
+    let (second, _) = put(&mut s, "Other Scene", dht, 0, true);
+    let plugin = Arc::new(OnHost::new());
+    let flags = on();
+    let config = Config {
+        idle: Duration::from_millis(20),
+        ..interest_only()
+    };
+    let r = run(
+        plugin.clone(),
+        Arc::new(Mutex::new(s)),
+        stand_in(),
+        AdultSources::default(),
+        flags.clone(),
+        enr,
+        config,
+    );
+    let now = tokio::time::Instant::now();
+    r.limiter.block(HOST, now + Duration::from_millis(300), now);
+    flags.tripped.store(true, Ordering::SeqCst);
+    assert!(r.interest.opened(first));
+    until("the refusal", || {
+        r.stats.ineligible.load(Ordering::SeqCst) >= 1
+    })
+    .await;
+    assert_eq!(r.stats.held.load(Ordering::SeqCst), 0, "dropped, not held");
+    flags.tripped.store(false, Ordering::SeqCst);
+    // Opened again once the switch is off: this one goes, once the hold
+    // is over, and is the only one that does.
+    assert!(r.interest.opened(second));
+    until("the second lookup", || {
+        plugin
+            .names
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|n| n.contains("Other"))
+    })
+    .await;
+    let _ = r.stop.send(true);
+    r.task.await.unwrap().unwrap();
+    let names = plugin.names.lock().unwrap().clone();
+    assert!(
+        names.len() == 1 && names[0].contains("Other"),
+        "only the second was asked: {names:?}"
     );
 }

@@ -485,6 +485,9 @@ pub struct Config {
     /// The clock, in Unix seconds (the day's count, the cache, the round's
     /// rest). Tests pin it.
     pub clock: fn() -> i64,
+    /// How often the retention sweep runs; never longer than
+    /// [`SWEEP_EVERY`]. Tests shorten it.
+    pub sweep_every: Duration,
 }
 
 impl Default for Config {
@@ -498,6 +501,7 @@ impl Default for Config {
             idle: IDLE,
             lookup_timeout: LOOKUP_TIMEOUT,
             clock: crate::unix_now,
+            sweep_every: SWEEP_EVERY,
         }
     }
 }
@@ -648,6 +652,8 @@ impl IdentifySource {
                 interval,
                 // No busy loop, whatever the host sets.
                 idle: config.idle.max(MIN_IDLE),
+                // Never longer than the terms' margin allows (ENR-terms).
+                sweep_every: config.sweep_every.clamp(MIN_IDLE, SWEEP_EVERY),
                 // Never so short that a lookup can't get its host's token,
                 // never so long that a hung plugin stalls the runtime.
                 lookup_timeout: config.lookup_timeout.clamp(min_timeout, MAX_LOOKUP_TIMEOUT),
@@ -752,7 +758,7 @@ impl IdentifySource {
                 .await;
                 // A full step leaves more: the next turn sweeps again. An
                 // error waits the interval and tries again.
-                sweep_at = Instant::now() + SWEEP_EVERY;
+                sweep_at = Instant::now() + self.config.sweep_every;
                 if let Ok(Ok(swept)) = swept {
                     retention = Some((swept.now, Instant::now()));
                     // `rnow` already carries the mark: compare with the wall.
@@ -836,9 +842,12 @@ impl IdentifySource {
                     }
                     bump(&self.stats.deferred);
                     // A held host is waited out to the end of its hold:
-                    // asked sooner, it would only be held again.
+                    // asked sooner, it would only be held again. Never past
+                    // the next retention sweep, which runs whether or not
+                    // anything may be looked up (ENR-terms).
                     let wait = match step {
                         Step::Held(until) => until
+                            .min(sweep_at)
                             .saturating_duration_since(Instant::now())
                             .max(MIN_IDLE),
                         _ => self.config.idle,
@@ -977,14 +986,6 @@ impl IdentifySource {
                 return Step::Skipped;
             }
         }
-        // A held host would send nothing, or keep the lookup waiting in
-        // its client until it timed out: the item and the day's count wait
-        // for it (SRC-03).
-        let manifest = self.plugin.manifest();
-        if let Some(until) = crate::presend::held_until(kit, manifest, Instant::now()) {
-            bump(&self.stats.held);
-            return Step::Held(until);
-        }
         let gate: crate::presend::Gate<Candidate, Ineligible> = Arc::new(self.gate(ctx.source));
         let candidate = gate(id, now).await;
         let candidate = match candidate {
@@ -1005,6 +1006,15 @@ impl IdentifySource {
                 return Step::Skipped;
             }
         };
+        // A held host would send nothing, or keep the lookup waiting in
+        // its client until it timed out: the item and the day's count wait
+        // for it (SRC-03). After the gate, so an item opened while a
+        // plugin-wide condition fails is dropped, never kept for the hold.
+        let manifest = self.plugin.manifest();
+        if let Some(until) = crate::presend::held_until(kit, manifest, Instant::now()) {
+            bump(&self.stats.held);
+            return Step::Held(until);
+        }
         // One cap for both (Q12, stricter than "after user interest"): an
         // opened item jumps the queue, within the same day's count.
         if !Budget::take(state, now, self.config.per_day).await {
@@ -1758,6 +1768,115 @@ mod tests {
     use super::*;
     use lodestar_sources::MemoryState;
     use proptest::prelude::*;
+
+    /// A state that counts its writes.
+    #[derive(Debug, Default)]
+    struct Counting(MemoryState, std::sync::atomic::AtomicUsize);
+
+    impl PluginState for Counting {
+        fn get<'a>(
+            &'a self,
+            key: &'a str,
+        ) -> BoxFuture<'a, Result<Option<Vec<u8>>, lodestar_sources::StateError>> {
+            self.0.get(key)
+        }
+        fn set<'a>(
+            &'a self,
+            key: &'a str,
+            value: Vec<u8>,
+        ) -> BoxFuture<'a, Result<(), lodestar_sources::StateError>> {
+            self.1.fetch_add(1, Ordering::SeqCst);
+            self.0.set(key, value)
+        }
+        fn remove<'a>(
+            &'a self,
+            key: &'a str,
+        ) -> BoxFuture<'a, Result<(), lodestar_sources::StateError>> {
+            self.1.fetch_add(1, Ordering::SeqCst);
+            self.0.remove(key)
+        }
+        fn compare_and_set<'a>(
+            &'a self,
+            key: &'a str,
+            expected: Option<&'a [u8]>,
+            new: Option<Vec<u8>>,
+        ) -> BoxFuture<'a, Result<bool, lodestar_sources::StateError>> {
+            self.1.fetch_add(1, Ordering::SeqCst);
+            self.0.compare_and_set(key, expected, new)
+        }
+    }
+
+    impl Counting {
+        fn writes(&self) -> usize {
+            self.1.load(Ordering::SeqCst)
+        }
+
+        async fn cursor(&self) -> i64 {
+            let v = self.0.get(CURSOR_KEY).await.unwrap().unwrap();
+            i64_at(&v, 0).unwrap()
+        }
+    }
+
+    /// The cursor is saved after a lookup and at the end of a page, and
+    /// otherwise at most every [`CURSOR_EVERY`]: items passed over without
+    /// a lookup don't write a row each. It never moves past an item still
+    /// queued.
+    #[tokio::test(start_paused = true)]
+    async fn the_cursor_is_saved_after_a_lookup_a_page_or_a_while() {
+        let s = Counting::default();
+        let mut bg = Background {
+            after: 10,
+            queue: VecDeque::from([3, 4, 5]),
+            ..Background::default()
+        };
+        // The first is saved: nothing has been yet.
+        bg.done(&s, 2, false).await;
+        assert_eq!((s.writes(), s.cursor().await), (1, 2));
+        // Passed over: not saved.
+        bg.queue.pop_front();
+        bg.done(&s, 3, false).await;
+        assert_eq!((s.writes(), s.cursor().await), (1, 2));
+        // Asked: saved.
+        bg.queue.pop_front();
+        bg.done(&s, 4, true).await;
+        assert_eq!((s.writes(), s.cursor().await), (2, 4));
+        // The page's last: saved at the page's end.
+        bg.queue.pop_front();
+        bg.done(&s, 5, false).await;
+        assert_eq!((s.writes(), s.cursor().await), (3, 10));
+        // A new page passed over: saved once a while has gone by.
+        bg.after = 20;
+        bg.queue = VecDeque::from([12, 13]);
+        bg.done(&s, 11, false).await;
+        assert_eq!(s.writes(), 3);
+        tokio::time::advance(CURSOR_EVERY).await;
+        bg.queue.pop_front();
+        bg.done(&s, 12, false).await;
+        assert_eq!((s.writes(), s.cursor().await), (4, 12));
+    }
+
+    /// A count given back comes off that day's count only, never below
+    /// 0, by compare-and-set.
+    #[tokio::test]
+    async fn a_count_is_given_back_from_its_own_day_only() {
+        let s = MemoryState::new();
+        let day = 20_000 * 86_400;
+        // Nothing stored: nothing to give back.
+        Budget::give_back(&s, day).await;
+        assert_eq!(s.get(BUDGET_KEY).await.unwrap(), None);
+        assert!(Budget::take(&s, day, 5).await);
+        assert!(Budget::take(&s, day, 5).await);
+        Budget::give_back(&s, day + 10).await;
+        assert_eq!(Budget::load(&s, day).await.unwrap().used, 1);
+        // Another day's lookup gives nothing back from this one.
+        Budget::give_back(&s, day - 86_400).await;
+        Budget::give_back(&s, day + 86_400).await;
+        assert_eq!(Budget::load(&s, day).await.unwrap().used, 1);
+        // Never below 0.
+        Budget::give_back(&s, day).await;
+        Budget::give_back(&s, day).await;
+        assert_eq!(Budget::load(&s, day).await.unwrap().used, 0);
+    }
 
     fn gate() -> impl Strategy<Value = Gate> {
         proptest::collection::vec(any::<bool>(), 9).prop_map(|b| Gate {

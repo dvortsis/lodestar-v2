@@ -310,8 +310,7 @@ impl Wikidata {
                 .clamp(MIN_INTERVAL, MAX_API_ERROR_WAIT);
             *self.not_before.lock().unwrap_or_else(|e| e.into_inner()) =
                 Some(Instant::now() + wait);
-            let now = Instant::now();
-            kit.http.limiter().block(HOST, now + wait, now);
+            kit.http.hold(HOST, wait);
             return Err(fail(API_ERROR));
         }
         if !page.whole() {

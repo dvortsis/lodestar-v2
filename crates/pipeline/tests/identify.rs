@@ -364,6 +364,8 @@ struct Running {
     interest: Interest,
     stats: Arc<IdentifyStats>,
     wire: Arc<Wire>,
+    /// The kit's limiter (clones share its hosts).
+    limiter: HostLimiter,
 }
 
 impl Running {
@@ -419,12 +421,9 @@ fn run_rearming(
     let (tx, found) = mpsc::channel(256);
     let (stop, shutdown) = Shutdown::new();
     let wire = Arc::new(Wire::default());
-    let kit = Kit::with_limiter(
-        state,
-        wire.clone(),
-        // Fast enough for tests; the runtime's own pacing is what's tested.
-        HostLimiter::new(fast().limits(&Default::default())),
-    );
+    // Fast enough for tests; the runtime's own pacing is what's tested.
+    let limiter = HostLimiter::new(fast().limits(&Default::default()));
+    let kit = Kit::with_limiter(state, wire.clone(), limiter.clone());
     let ctx = SourceCtx {
         source,
         emitter: Emitter::new(source, tx),
@@ -441,6 +440,7 @@ fn run_rearming(
         interest,
         stats,
         wire,
+        limiter,
     }
 }
 
@@ -2199,6 +2199,18 @@ fn no_identification_is_stored_on_an_adult_item() {
 struct OnHost {
     lookups: AtomicU64,
     own_hold: bool,
+    /// The titles it was asked about, in order.
+    titles: Mutex<Vec<String>>,
+}
+
+impl OnHost {
+    fn new(own_hold: bool) -> Arc<OnHost> {
+        Arc::new(OnHost {
+            lookups: AtomicU64::new(0),
+            own_hold,
+            titles: Mutex::default(),
+        })
+    }
 }
 
 const HOST: &str = "api.example.test";
@@ -2246,10 +2258,11 @@ impl Identifier for OnHost {
     fn lookup<'a>(
         &'a self,
         kit: &'a Kit,
-        _query: &'a Query,
+        query: &'a Query,
     ) -> BoxFuture<'a, Result<Lookup, PluginError>> {
         Box::pin(async move {
             self.lookups.fetch_add(1, Ordering::SeqCst);
+            self.titles.lock().unwrap().push(query.title().to_owned());
             if self.own_hold {
                 let now = tokio::time::Instant::now();
                 kit.http
@@ -2259,7 +2272,7 @@ impl Identifier for OnHost {
             }
             let res = kit
                 .http
-                .send(&Request::get(&format!("https://{HOST}/search")))
+                .send(&Request::get(format!("https://{HOST}/search")))
                 .await
                 .map_err(|e| PluginError(e.to_string()))?;
             match res.status {
@@ -2300,10 +2313,7 @@ async fn a_blocked_host_spends_nothing() {
     let ids: Vec<i64> = (0..5)
         .map(|i| put(&mut s, &movie(i, "Plain"), dht, 0, false).0)
         .collect();
-    let plugin = Arc::new(OnHost {
-        lookups: AtomicU64::new(0),
-        own_hold: false,
-    });
+    let plugin = OnHost::new(false);
     let state = Arc::new(MemoryState::new());
     let r = run(
         plugin.clone(),
@@ -2341,10 +2351,7 @@ async fn a_blocked_host_keeps_the_backfills_place() {
     let ids: Vec<i64> = (0..5)
         .map(|i| put(&mut s, &movie(i, "Plain"), dht, 0, false).0)
         .collect();
-    let plugin = Arc::new(OnHost {
-        lookups: AtomicU64::new(0),
-        own_hold: false,
-    });
+    let plugin = OnHost::new(false);
     let state = Arc::new(MemoryState::new());
     let r = run(
         plugin.clone(),
@@ -2379,10 +2386,7 @@ async fn a_blocked_host_keeps_the_backfills_place() {
 async fn a_lookup_that_sent_nothing_gives_its_count_back() {
     let (mut s, dht, src) = store();
     let (id, _) = put(&mut s, &movie(0, "Plain"), dht, 0, false);
-    let plugin = Arc::new(OnHost {
-        lookups: AtomicU64::new(0),
-        own_hold: true,
-    });
+    let plugin = OnHost::new(true);
     let state = Arc::new(MemoryState::new());
     let r = run(
         plugin.clone(),
@@ -2402,4 +2406,83 @@ async fn a_lookup_that_sent_nothing_gives_its_count_back() {
     assert_eq!(n(&plugin.lookups), 1);
     assert_eq!(used_and_cursor(&state).await.0, 0, "nothing went");
     assert!(wire.0.lock().unwrap().is_empty());
+}
+
+/// An item opened while the kill switch is on and the host is held is
+/// dropped, as one opened while any plugin-wide condition fails is: the
+/// gate is asked before the host, so the hold can't keep it to be sent
+/// once the switch is off.
+#[tokio::test]
+async fn an_item_opened_while_held_and_switched_off_is_never_sent() {
+    let (mut s, dht, src) = store();
+    let (first, _) = put(&mut s, &movie(0, "Plain"), dht, 0, false);
+    let (second, _) = put(&mut s, &movie(1, "Plain"), dht, 0, false);
+    let plugin = OnHost::new(false);
+    let flags = Arc::new(Flags::default());
+    let r = run(
+        plugin.clone(),
+        Arc::new(Mutex::new(s)),
+        stand_in(),
+        AdultSources::default(),
+        flags.clone(),
+        src,
+        interest_only(),
+        Arc::new(MemoryState::new()),
+        &[],
+    );
+    let now = tokio::time::Instant::now();
+    r.limiter.block(HOST, now + Duration::from_millis(300), now);
+    flags.tripped.store(true, Ordering::SeqCst);
+    assert!(r.interest.opened(first));
+    until("the refusal", || n(&r.stats.ineligible) >= 1).await;
+    assert_eq!(n(&r.stats.held), 0, "dropped, not held");
+    flags.tripped.store(false, Ordering::SeqCst);
+    // Opened again once the switch is off: this one goes, once the hold
+    // is over, and is the only one that does.
+    assert!(r.interest.opened(second));
+    until("the second lookup", || n(&plugin.lookups) >= 1).await;
+    r.stop().await;
+    assert_eq!(*plugin.titles.lock().unwrap(), ["Item1 Plain Film"]);
+}
+
+/// A long hold doesn't put off the retention sweep: it runs on its own
+/// schedule whether or not anything may be looked up (ENR-terms), so a
+/// source that keeps answering `Retry-After` can't hold claims past their
+/// limit.
+#[tokio::test]
+async fn the_retention_sweep_runs_while_the_host_is_held() {
+    let (mut s, dht, src) = store();
+    let (id, _) = put(&mut s, &movie(0, "Plain"), dht, 0, false);
+    let (old, _) = put(&mut s, &movie(1, "Plain"), dht, 0, false);
+    let store = Arc::new(Mutex::new(s));
+    let plugin = OnHost::new(false);
+    let r = run(
+        plugin.clone(),
+        store.clone(),
+        stand_in(),
+        AdultSources::default(),
+        Arc::default(),
+        src,
+        Config {
+            sweep_every: Duration::from_millis(50),
+            ..interest_only()
+        },
+        Arc::new(MemoryState::new()),
+        &[],
+    );
+    r.wire.1.lock().unwrap().push_back(Response {
+        status: 429,
+        headers: vec![("Retry-After".into(), "3600".into())],
+        body: Vec::new(),
+    });
+    assert!(r.interest.opened(id));
+    until("the held host", || n(&r.stats.held) >= 1).await;
+    // Due once the runtime is waiting out the hold.
+    claim_at(&mut store.lock().unwrap(), old, src, noon() - 400 * DAY);
+    until("the sweep", || n(&r.stats.expired) >= 1).await;
+    r.stop().await;
+    assert_eq!(
+        store.lock().unwrap().claims_stored_at(old, src).unwrap(),
+        None
+    );
 }
