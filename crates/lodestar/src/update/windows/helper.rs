@@ -426,9 +426,18 @@ pub fn run(ctx: &Context, sys: &dyn System) -> Result<Outcome, Refusal> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Outcome::Nothing),
         r => r.map_err(|e| Refusal::UncheckedBin(e.to_string()))?,
     };
-    let Some(bytes) = (match updates_pin.open_file(REQUEST) {
+    // With the file's time, which bounds a `rollback` request.
+    let Some((bytes, written)) = (match updates_pin.open_file(REQUEST) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => None,
-        r => Some(r.and_then(|f| take_capped(f, msi::MAX_REQUEST))),
+        r => Some(r.and_then(|f| {
+            let written = f
+                .metadata()
+                .and_then(|m| m.modified())
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_secs());
+            take_capped(f, msi::MAX_REQUEST).map(|b| (b, written))
+        })),
     })
     .transpose()
     .map_err(io_refusal("request"))?
@@ -468,7 +477,7 @@ pub fn run(ctx: &Context, sys: &dyn System) -> Result<Outcome, Refusal> {
             &version,
             &mut unkept,
         ),
-        msi::Action::Rollback => manual_rollback(ctx, sys, &running, &request, &version),
+        msi::Action::Rollback => manual_rollback(ctx, sys, &running, &request, &version, written),
     };
     publish_plan(ctx, &updates_pin, &running);
     answer(
@@ -483,33 +492,58 @@ pub fn run(ctx: &Context, sys: &dyn System) -> Result<Outcome, Refusal> {
     result
 }
 
+/// How long a `rollback` request stays one the helper acts on, by its
+/// file's time: Roll back is asked for now or not at all, so one the
+/// helper didn't get to (a task start that never ran) can't restore a
+/// weeks-old snapshot at a later boot. The service can set the file's
+/// time, but only to have its own request refused, or to make one it
+/// could write again anyway look fresh.
+pub const ROLLBACK_FRESH: u64 = 60 * 60;
+
 /// A `rollback` request: the running version's manual Roll back
 /// ([`rollback::manual`]), from the record in staging alone. The request
 /// only says it's wanted, for the version it names, which must be the
-/// running one. A refusal is a Warning in the Event Log as well as the
-/// answer, so an administrator sees why without the web page.
+/// running one, within [`ROLLBACK_FRESH`] of its writing. A refusal is a
+/// Warning in the Event Log as well as the answer, so an administrator
+/// sees it without the web page: the Warning has fixed text and the code
+/// only (X-event-log-followups), the answer's `detail` the reason.
 fn manual_rollback(
     ctx: &Context,
     sys: &dyn System,
     running: &Version,
     request: &msi::Request,
     version: &Version,
+    written: Option<u64>,
 ) -> Result<Outcome, Refusal> {
     let refused = |r: Refusal| {
-        sys.event_warning(&format!(
-            "Lodestar's update helper didn't roll back {running} by hand: {r}"
-        ));
+        sys.event_warning(&manual_refusal_event(running, r.code()));
         r
     };
     if version != running {
         return Err(refused(Refusal::Request("request_version")));
     }
+    if written.is_none_or(|at| ctx.now.saturating_sub(at) > ROLLBACK_FRESH) {
+        return Err(refused(Refusal::Request("request_stale")));
+    }
     rollback::manual(ctx, sys, running, &request.id)
         .map_err(|r| refused(Refusal::ManualRollback(r.code(), r.to_string())))
 }
 
+/// The Warning a refused manual Roll back writes: fixed text, the running
+/// version and the refusal's code; the reason is in the answer.
+pub(super) fn manual_refusal_event(running: &Version, code: &str) -> String {
+    format!(
+        "Lodestar's update helper didn't roll back {running} by hand ({code}). Nothing was \
+         changed, and {running} keeps running. The reason is in {}\\{} in Lodestar's data \
+         folder.",
+        msi::UPDATES,
+        msi::RESULT
+    )
+}
+
 /// Copies what a manual Roll back of `running` would do
-/// ([`rollback::manual_plan`]) to `<data>\updates\` ([`msi::PLAN`]), for
+/// ([`rollback::manual_plan`], which hashes the kept MSI: once per answer,
+/// which a run that answers can afford) to `<data>\updates\` ([`msi::PLAN`]), for
 /// the service's Roll back availability; removes the copy when there's
 /// nothing to roll back (no record, a journal under way, the MSI or the
 /// snapshot gone). Written beneath the pinned `updates` folder's handle,
@@ -571,6 +605,8 @@ fn answer(
             Ok(_) => unkept.map(|why| {
                 format!("No installer for the version installed before could be kept: {why}")
             }),
+            // A refused manual Roll back: why, which the Event Log doesn't say.
+            Err(Refusal::ManualRollback(_, why)) => Some(why.clone()),
             Err(_) => None,
         },
         at: ctx.now,
@@ -5214,6 +5250,34 @@ mod tests {
         let e = got.unwrap_err();
         assert_eq!(e.kind(), io::ErrorKind::TimedOut);
         assert!(started_then_failed(&e) && ended);
+    }
+
+    /// A refused manual Roll back's Warning (X-event-log-followups): fixed
+    /// text, the running version and the refusal's code, and a pointer to
+    /// the answer; never a path or a reason, whatever the refusal held.
+    #[test]
+    fn a_refused_manual_rollbacks_warning_has_a_fixed_shape() {
+        let v = Version::parse("0.7.0").unwrap();
+        for code in [
+            "request_version",
+            "request_stale",
+            "busy",
+            "no_previous_version",
+            "snapshot_missing",
+            "io",
+        ] {
+            let text = manual_refusal_event(&v, code);
+            assert!(text.contains("0.7.0") && text.contains(code), "{text}");
+            assert!(
+                text.contains(r"updates\result.json in Lodestar's data folder"),
+                "{text}"
+            );
+            assert!(!text.contains('/') && !text.contains(':'), "{text}");
+            assert!(
+                text.chars().all(|c| c.is_ascii_graphic() || c == ' '),
+                "{text}"
+            );
+        }
     }
 
     /// The Event Log reasons hold fixed text and Lodestar's parsed values

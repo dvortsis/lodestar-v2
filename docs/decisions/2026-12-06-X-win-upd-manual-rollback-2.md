@@ -21,9 +21,11 @@ The second part of X-win-upd-manual-rollback: Windows' manual Roll back, wired f
 - **The helper's run** (`helper::run`): after `resume` and the once-only check (`handled.json`), a rollback request goes to `rollback::manual`.
   - It's refused (`request_version`) unless `version` is the running version.
   - Nothing else in the request is used. What's rolled back, the MSI and the snapshot come from staging alone (`installed.json`, the pins), which only SYSTEM and Administrators can write (PK-win-upd-3).
+- **Only a fresh request is acted on.** A rollback request whose file is older than an hour (`helper::ROLLBACK_FRESH`) is refused (`request_stale`). Roll back is asked for now or not at all, so one the helper never got to (a task start that never ran) can't restore a weeks-old snapshot at a later boot.
+  - The service can set the file's time. That only gets its own request refused, or makes fresh one it could write again anyway.
 - **A refusal is answered and logged.** `manual`'s refusals become `msi::Refusal::ManualRollback`, with the codes `busy`, `no_previous_version`, `snapshot_missing` and `io`.
-  - `result.json` says `refused` with that code.
-  - A **Warning** (event 901) says the reason, so an administrator sees it without the web page.
+  - `result.json` says `refused` with that code, and its `detail` gives the reason.
+  - A **Warning** (event 901) says the version and the code, with fixed text and a pointer to `updates\result.json` (`manual_refusal_event`). Never a path or a reason: the Event Log rule (X-event-log-followups), since the store's reasons hold staging paths.
   - Halts keep part 1's manual wording (event 900, "Lodestar's manual rollback from X to Y …").
 - **The answer's id is the journal's,** `manual-<request id>`, however the run ends (a resume answers with the journal's id too). The service matches its request to the answer by that id (`Request::answer_id`).
 - **The history records a manual Roll back as Unix does:** `rolled_back`, reason `manual`. Before, `windows::history::entry_for` dropped any answer whose id failed `msi::valid_id`, and `manual-…` does. It now strips the prefix and checks the rest.
@@ -47,6 +49,7 @@ The second part of X-win-upd-manual-rollback: Windows' manual Roll back, wired f
   - The live store opens read-only as everywhere else.
   - The count is reused for 30 s. It's null when the store is kept, or on any open or query error. Roll back stays offered.
   - Immutable reads take no lock, so a snapshot another connection holds is still counted. Nothing writes a snapshot outside a rollback, and the marker makes a rollback `busy`.
+  - It differs from Unix, which counts the highest id since the update less the one before it, deletions included. Windows counts the rows still there, which matches the dialog's "removes N torrents". Ids are `AUTOINCREMENT`, so none is reused.
 - **`POST /updates/rollback`:**
   1. checks it's offered;
   2. takes the one-check lock and checks again;
@@ -56,8 +59,17 @@ The second part of X-win-upd-manual-rollback: Windows' manual Roll back, wired f
   6. publishes `restarting` with the version it goes to.
   - If the task won't start, the request is taken back (`helper_unavailable`): Roll back is asked for now or not at all.
   - Until the helper answers, Roll back is `busy`, and installs wait as for any request (`helper_busy`).
+  - It looks for the answer every 2 s. A rollback that goes ahead stops the service, and the look with it. A refused one is published at once as `failed`, with its code, so the screen doesn't stay at `restarting`.
+  - A request the helper never answers is taken back, not left for a later boot: once the hand-over guard lifts (30 minutes) or the request counts as stale (24 hours). The helper refuses one over an hour old anyway.
 - **A switch to Off or a pause leaves a rollback request.** It isn't an install. Before, `withdraw` removed whatever request was waiting.
 - **The Updates screen needs no change.** Roll back's confirmation already says what comes back and what's lost (`to_version`, `restores_store`, `lost_torrents`).
+
+## 3b. `lodestar rollback --update` on Windows
+- **It asks for the same rollback** (`check::rollback_offline`, called by `cli/rollback.rs` on Windows). It runs from a command prompt an administrator opens, against the MSI's data folder.
+  - It reads the plan copy as the service does (`plan_copy`, shared with the service's Roll back), and is refused while a request waits or a rollback's marker is there.
+  - It shows where it goes and what's lost, asks (or `--yes`), then writes the request and starts the helper's task (`schtasks /Run`).
+  - If the task won't start, it takes the request back.
+- **The helper decides as for any request.** The command only asks; it adds no right.
 
 ## 4. Accepted residual: who can ask for a Roll back (runner's ruling, for the owner under §2.19)
 - **The trigger.** Anything that can write `<data>\updates\request.json` and start the task can ask for a Roll back without the user: the service's account, or something running as it. The web page asks for the password; the request file doesn't.
@@ -69,10 +81,13 @@ The second part of X-win-upd-manual-rollback: Windows' manual Roll back, wired f
 
 ## 5. What else changed
 - **`crates/store/src/open.rs`: `open_immutable`** (the runner's grant: one self-contained function after the module's others, and its test). It uses a `file:` URI with `?`, `#` and `%` escaped, `READ_ONLY | URI`, the store's settings (`harden`), and `open_file`'s split for a newer schema.
+  - A path that isn't Unicode is refused, never opened as another file.
+  - Its doc says it's only for display-only reads of a file nothing writes meanwhile, never the live store (runner's condition).
 - **Comments** in `update/mod.rs` (runner's grant, one line), `windows/mod.rs` and `windows/check.rs`: only the portable build's Roll back is still `not_built_yet`.
-- **The user guide** (§4.8, user-docs skill): Roll back by hand on the MSI service, when it's offered, what it restores and removes, and event 901 when the helper won't roll back. The portable ZIP has no Roll back yet. `docs/user/revisions.md` 3.20.
+- **The user guide** (§4.8, user-docs skill): Roll back by hand on the MSI service, when it's offered (with or without a snapshot), what it restores and removes, `lodestar rollback --update` for an administrator, and event 901 when the helper won't roll back. The portable ZIP has no Roll back yet. `docs/user/revisions.md` 3.20.
 - **Left as it is:**
   - `cli/update_helper.rs` exits with a failure code after any rollback, a manual one included. It's Task Scheduler's last result only.
+  - A refused `snapshot_missing` also removes the plan copy, so Roll back then shows `no_previous_version`; the `failed` event said why.
   - The API's `not_built_yet` reason stays documented: the portable build still gives it.
 
 ## 6. Tests
@@ -80,16 +95,19 @@ Each fails with its part of the change taken out. All run in CI's Windows job to
 - `crates/lodestar/src/update/windows/msi.rs`: `a_rollback_request_says_only_rollback`.
 - `crates/lodestar/src/update/windows/rollback.rs`, through the helper's run:
   - `a_rollback_request_rolls_back_once`;
-  - `a_rollback_request_is_refused_with_its_reason`;
+  - `a_rollback_request_is_refused_with_its_reason`: each refusal, including a stale request; the Warning is the fixed text, and the reason is in the answer;
   - `a_rollback_request_whose_scrub_fails_halts_with_the_store_kept`;
   - `a_rollback_request_restores_a_scrubbed_store`: a purged source's credentials and consent, and hashes deleted since, don't come back (`restore_scrub::fixture`);
   - `the_plan_copy_is_written_for_the_service_and_never_read`;
-  - `the_helper_never_reads_the_plan_copy`.
+  - `a_resumed_install_that_passes_publishes_the_plan_copy`: on Windows the run that passes probation is a resume (the install ran in the helper's copy);
+  - `the_helper_never_reads_the_plan_copy`: in the helper's modules, the copy's name appears only where it's written or removed (CRLF-safe, for the Windows checkout).
+- `crates/lodestar/src/update/windows/helper.rs`: `a_refused_manual_rollbacks_warning_has_a_fixed_shape`.
   - (`busy` can't reach a request, because a journal is finished first; part 1's `manual_rollback_refuses_what_it_cant_do_safely` has it.)
 - `crates/lodestar/src/update/windows/history.rs`: `a_manual_rollbacks_answer_is_recorded_as_manual`.
 - `crates/lodestar/src/update/windows/check.rs`:
   - `roll_back_is_offered_from_the_helpers_plan`, with real stores, and no file appearing beside the snapshot;
   - `roll_back_says_why_it_isnt_offered`;
-  - `roll_back_asks_the_helper`.
-- `crates/store/src/open.rs`: `an_immutable_open_writes_nothing_beside_the_file` (a WAL-mode store; bytes, mtime and the folder unchanged).
+  - `roll_back_asks_the_helper`: the request, busy until answered, Off leaving it, a refusal published once, and a request never taken taken back;
+  - `the_command_line_roll_back_asks_the_helper_once_confirmed`.
+- `crates/store/src/open.rs`: `an_immutable_open_writes_nothing_beside_the_file` (a WAL-mode store; bytes, mtime and the folder unchanged; a path with `#` and `%`, and `?` off Windows).
 - **The owner's manual M6 check,** on a real service: the steps are in the PR description. Nothing was run on the owner's machines.

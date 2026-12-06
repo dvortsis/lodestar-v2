@@ -155,9 +155,16 @@ pub fn open_immutable(path: &Path, busy: Duration) -> Result<Connection> {
         )
         .into());
     }
-    // A URI's own characters, escaped; the rest of the path as it is.
-    let escaped: String = path
-        .to_string_lossy()
+    // A URI's own characters, escaped; the rest of the path as it is. A
+    // path that isn't Unicode is refused, never opened as another one.
+    let Some(text) = path.to_str() else {
+        return Err(rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CANTOPEN),
+            Some("the path isn't Unicode".into()),
+        )
+        .into());
+    };
+    let escaped: String = text
         .chars()
         .map(|c| match c {
             '?' | '#' | '%' => format!("%{:02X}", c as u32),
@@ -198,7 +205,13 @@ mod tests {
     #[test]
     fn an_immutable_open_writes_nothing_beside_the_file() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("snap #1 ?50%.db");
+        // `?` isn't allowed in a Windows file name.
+        let name = if cfg!(windows) {
+            "snap #1 50%.db"
+        } else {
+            "snap #1 ?50%.db"
+        };
+        let path = dir.path().join(name);
         {
             let mut store = Store::open(&path, StoreConfig::default()).unwrap();
             store.set_setting_i64("probe", 7).unwrap();

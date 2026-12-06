@@ -2895,11 +2895,24 @@ mod tests {
     // --- The `rollback` request (X-win-upd-manual-rollback-2) ---------------
 
     /// Asks the helper for a Roll back as the service does: the request in
-    /// `<data>\updates\`. Its id.
+    /// `<data>\updates\`, written at the helper's clock. Its id.
     fn ask_rollback(env: &Env, version: &str) -> String {
-        msi::request_rollback(&env.ctx.data_dir, &v(version), Channel::Stable)
+        let id = msi::request_rollback(&env.ctx.data_dir, &v(version), Channel::Stable)
             .unwrap()
-            .id
+            .id;
+        written_at(env, env.ctx.now);
+        id
+    }
+
+    /// Sets the request file's time.
+    fn written_at(env: &Env, at: u64) {
+        let path = env.ctx.data_dir.join(msi::UPDATES).join(msi::REQUEST);
+        std::fs::File::options()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_modified(std::time::UNIX_EPOCH + Duration::from_secs(at))
+            .unwrap();
     }
 
     /// The helper's answer, as the service reads it.
@@ -2957,8 +2970,10 @@ mod tests {
         type Setup = fn(&Env);
         // (`busy` can't reach a request: a journal is finished first, by
         // `resume`; `manual_rollback_refuses_what_it_cant_do_safely` has it.)
-        let cases: [(&str, &str, Setup); 4] = [
+        let cases: [(&str, &str, Setup); 5] = [
             ("0.6.0", "request_version", installed_and_passed),
+            // Written longer ago than a Roll back waits for the helper.
+            ("0.7.0", "request_stale", installed_and_passed),
             ("0.7.0", "no_previous_version", |_| {}),
             ("0.7.0", "snapshot_missing", |env| {
                 installed_and_passed(env);
@@ -2974,6 +2989,9 @@ mod tests {
             setup(&env);
             let store = std::fs::read(env.ctx.data_dir.join(STORE)).ok();
             ask_rollback(&env, version);
+            if code == "request_stale" {
+                written_at(&env, env.ctx.now - helper::ROLLBACK_FRESH - 1);
+            }
             let fake = Fake::new(Start::Auto);
             let err = helper::run(&env.ctx, &fake).unwrap_err();
             assert_eq!(err.code(), code, "{err}");
@@ -2982,13 +3000,18 @@ mod tests {
                 (a.outcome.as_str(), a.code.as_deref()),
                 ("refused", Some(code))
             );
+            // The reason is in the answer (the store's own refusals), and
+            // the Warning holds fixed text and the code alone.
+            let manual = !code.starts_with("request_");
+            assert_eq!(a.detail.is_some(), manual, "{code}: {:?}", a.detail);
             let calls = fake.calls();
-            assert!(
-                calls.len() == 1
-                    && calls[0].starts_with(
-                        "event Lodestar's update helper didn't roll back 0.7.0 by hand: "
-                    ),
-                "{code}: {calls:?}"
+            assert_eq!(
+                calls,
+                [format!(
+                    "event {}",
+                    helper::manual_refusal_event(&v("0.7.0"), code)
+                )],
+                "{code}"
             );
             assert_eq!(
                 std::fs::read(env.ctx.data_dir.join(STORE)).ok(),
@@ -3162,29 +3185,60 @@ mod tests {
         assert!(fake.calls().contains(&format!("scrub {SNAP}")));
     }
 
-    /// The helper's code never reads the plan copy: `msi::PLAN` is named
-    /// only where it's written or removed.
+    /// On Windows every install hands `msiexec` to the helper's copy, so
+    /// the run that passes probation is the one that resumes the journal:
+    /// it publishes the plan copy too, or Roll back would never be offered.
+    #[test]
+    fn a_resumed_install_that_passes_publishes_the_plan_copy() {
+        let env = env();
+        let j = installing(&env.ctx, "0123abcd", &v("0.6.0"), &v("0.7.0")).unwrap();
+        write(&env.ctx, &j).unwrap();
+        std::fs::write(env.ctx.data_dir.join(SNAP), b"old store").unwrap();
+        std::fs::write(env.ctx.data_dir.join(STORE), b"new store").unwrap();
+        std::fs::create_dir_all(env.ctx.data_dir.join(msi::UPDATES)).unwrap();
+        let out = helper::run(&env.ctx, &Fake::new(Start::Auto)).unwrap();
+        assert!(matches!(out, Outcome::Installed { .. }), "{out:?}");
+        assert_eq!(
+            plan_copy(&env),
+            Some(msi::PlanCopy {
+                format: 1,
+                from: "0.6.0".into(),
+                to: "0.7.0".into(),
+                snapshot: Some(SNAP.into()),
+            })
+        );
+    }
+
+    /// The helper's code never reads the plan copy: in its modules, the
+    /// copy's name (`PLAN`) appears only where it's written or removed;
+    /// only the service (`check.rs`) and `msi.rs`, which defines it, name
+    /// it otherwise.
     #[test]
     fn the_helper_never_reads_the_plan_copy() {
-        let src = include_str!("helper.rs")
-            .split("\n#[cfg(test)]\nmod tests")
-            .next()
-            .unwrap();
-        let uses: Vec<&str> = src
-            .lines()
-            .filter(|l| l.contains("msi::PLAN") && !l.trim_start().starts_with("//"))
-            .collect();
-        assert!(!uses.is_empty());
-        for l in &uses {
+        // Before each module's tests; CRLF on a Windows checkout.
+        let code = |src: &str| {
+            let src = src.replace("\r\n", "\n");
+            let code = src.split("\n#[cfg(test)]\nmod tests").next().unwrap();
+            code.lines()
+                .filter(|l| l.contains("PLAN") && !l.trim_start().starts_with("//"))
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        };
+        let helper = code(include_str!("helper.rs"));
+        assert!(!helper.is_empty(), "{helper:?}");
+        for l in &helper {
             assert!(
                 l.contains("write_atomic(msi::PLAN") || l.contains("remove(msi::PLAN"),
                 "{l}"
             );
         }
-        let rollback = include_str!("rollback.rs")
-            .split("\n#[cfg(test)]\nmod tests")
-            .next()
-            .unwrap();
-        assert!(!rollback.contains("PLAN"), "rollback.rs never names it");
+        for (name, src) in [
+            ("rollback.rs", include_str!("rollback.rs")),
+            ("history.rs", include_str!("history.rs")),
+            ("portable.rs", include_str!("portable.rs")),
+            ("mod.rs", include_str!("mod.rs")),
+        ] {
+            assert_eq!(code(src), Vec::<String>::new(), "{name} never names it");
+        }
     }
 }

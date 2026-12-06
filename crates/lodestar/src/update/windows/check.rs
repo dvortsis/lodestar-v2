@@ -426,8 +426,129 @@ fn pending_request(data_dir: &Path) -> Option<super::msi::Request> {
     super::msi::parse_request(&bytes).ok().map(|(r, _)| r)
 }
 
+/// What a manual Roll back of `running` would roll back, from the
+/// helper's copy of its plan in `data_dir` ([`super::msi::PLAN`]), with
+/// the store at `db`; or why not: `no_previous_version` (no copy, one for
+/// another version, not older, damaged, or naming anything but a
+/// pre-migration snapshot beside the store) or `snapshot_missing`. The
+/// copy is display only: it decides what's offered, never what's done.
+pub fn plan_copy(
+    data_dir: &Path,
+    db: &Path,
+    running: &Version,
+) -> Result<super::msi::PlanCopy, &'static str> {
+    use super::rollback::STEM;
+    use lodestar_store::snapshots::{self, Kind};
+    let none = "no_previous_version";
+    let path = data_dir.join(super::msi::UPDATES).join(super::msi::PLAN);
+    let copy: super::msi::PlanCopy = crate::update::layout::read_json(&path)
+        .ok()
+        .flatten()
+        .ok_or(none)?;
+    let parse = crate::update::layout::parse_version;
+    let (Some(from), Some(to)) = (parse(&copy.from), parse(&copy.to)) else {
+        return Err(none);
+    };
+    if copy.format != 1 || &to != running || from >= to {
+        return Err(none);
+    }
+    if let Some(name) = &copy.snapshot {
+        let beside = !name.contains(['/', '\\', ':'])
+            && matches!(
+                snapshots::parse_name(STEM, name),
+                Some(Kind::PreMigration { .. })
+            );
+        if !beside {
+            return Err(none);
+        }
+        if !std::fs::symlink_metadata(db.with_file_name(name)).is_ok_and(|m| m.is_file()) {
+            return Err("snapshot_missing");
+        }
+    }
+    Ok(copy)
+}
+
+/// `lodestar rollback --update` on Windows, the MSI service's: what Roll
+/// back in Settings → Updates does, from a command prompt an
+/// administrator runs. `confirm` is shown what it would do and says
+/// whether to go ahead; then the `rollback` request is written
+/// ([`super::msi::request_rollback`]) and `start` starts the helper's
+/// task, which stops the service and decides from staging alone. `None`
+/// when it wasn't confirmed; otherwise what to tell the administrator.
+/// Refused while an update or a rollback is under way or waiting for the
+/// helper, and when Roll back isn't offered.
+#[cfg_attr(not(windows), allow(dead_code, reason = "the Windows CLI's"))]
+pub fn rollback_offline(
+    data_dir: &Path,
+    db: &Path,
+    running: &Version,
+    channel: lodestar_update::Channel,
+    confirm: impl FnOnce(&str) -> Result<bool, String>,
+    start: impl FnOnce() -> std::io::Result<()>,
+) -> Result<Option<String>, String> {
+    let marker = data_dir.join("bin").join(super::rollback::MARKER);
+    if std::fs::symlink_metadata(marker).is_ok() || pending_request(data_dir).is_some() {
+        return Err(
+            "an update or a rollback is under way, or waiting for the update helper; try \
+             again once it's done"
+                .into(),
+        );
+    }
+    let copy = plan_copy(data_dir, db, running).map_err(|reason| match reason {
+        "snapshot_missing" => {
+            "the snapshot of your data from before the update is gone, so it can't be rolled \
+             back"
+                .to_string()
+        }
+        _ => format!(
+            "there's no previous version to go back to: Roll back is offered only for the last \
+             update the update helper installed, which isn't {running}"
+        ),
+    })?;
+    let summary = match &copy.snapshot {
+        Some(name) => {
+            let lost = match count_lost(db, &db.with_file_name(name)) {
+                Some(1) => "1 torrent".to_string(),
+                Some(n) => format!("{n} torrents"),
+                None => "an unknown number of torrents".to_string(),
+            };
+            format!(
+                "Roll back Lodestar {running} to {from}: your data goes back to the snapshot \
+                 {name}, taken before the update, and {lost} found since then are removed. The \
+                 service stops, and starts again on {from}.",
+                from = copy.from
+            )
+        }
+        None => format!(
+            "Roll back Lodestar {running} to {from}: your data stays as it is. The service \
+             stops, and starts again on {from}.",
+            from = copy.from
+        ),
+    };
+    if !confirm(&summary)? {
+        return Ok(None);
+    }
+    super::msi::request_rollback(data_dir, running, channel)
+        .map_err(|e| format!("writing the request for the update helper: {e}"))?;
+    if let Err(e) = start() {
+        let _ = std::fs::remove_file(data_dir.join(super::msi::UPDATES).join(super::msi::REQUEST));
+        return Err(format!(
+            "starting the update helper's task: {e}. Nothing was changed"
+        ));
+    }
+    Ok(Some(format!(
+        "Asked the update helper to roll back to {}. It stops the service, rolls back and \
+         starts it again, which takes a few minutes. Settings → Updates, and the Event Log if it \
+         can't, say how it went.",
+        copy.from
+    )))
+}
+
 /// How long Roll back's count of lost torrents is reused.
 const LOST_FOR: Duration = Duration::from_secs(30);
+
+/// How often a Roll back looks for the helper's answer, until it comes.
+const ANSWER_EVERY: Duration = Duration::from_secs(2);
 
 /// Torrents in the store at `live` stored since `snapshot` was taken: ids
 /// above the snapshot's highest. The snapshot is opened immutable, so
@@ -907,16 +1028,41 @@ impl Notifier {
         let Some((id, at)) = handed.as_ref() else {
             return false;
         };
-        if super::msi::answer(&self.inner.ctx.data_dir).is_some_and(|a| a.id == *id) {
+        let rollback = id.starts_with(super::rollback::MANUAL_ID);
+        if let Some(a) = super::msi::answer(&self.inner.ctx.data_dir).filter(|a| a.id == *id) {
             *handed = None;
+            drop(handed);
+            // A refused Roll back: the screen, left at `restarting`, says
+            // so (the service keeps running; nothing else would).
+            if rollback && a.outcome == "refused" {
+                let code = a.code.unwrap_or_else(|| "refused".into());
+                log_event!(UPDATE_INSTALL_FAILED, error = "rollback_refused");
+                self.publish(UpdatesState::Failed, Some(a.version), Some(code));
+            }
             return false;
         }
         if (self.inner.clock)().saturating_sub(*at) > HANDED_FOR {
             log_event!(UPDATE_INSTALL_FAILED, error = "helper_unanswered");
             *handed = None;
+            drop(handed);
+            // Roll back is asked for now or not at all: one the helper
+            // never took isn't left for a later boot.
+            if rollback {
+                self.remove_rollback_request();
+            }
             return false;
         }
         true
+    }
+
+    /// Takes back a `rollback` request waiting in `updates\`, and nothing
+    /// else (an install's request stays, as before).
+    fn remove_rollback_request(&self) {
+        if pending_request(&self.inner.ctx.data_dir)
+            .is_some_and(|r| r.action == super::msi::Action::Rollback)
+        {
+            self.remove_request();
+        }
     }
 
     /// Whether `updates\` holds a request the helper will still act on:
@@ -933,11 +1079,17 @@ impl Notifier {
             Some(a) if a.id == request.answer_id() => a.outcome == INSTALL_BLOCKED,
             _ => {
                 let path = data.join(super::msi::UPDATES).join(super::msi::REQUEST);
-                std::fs::symlink_metadata(path)
+                let fresh = std::fs::symlink_metadata(path)
                     .and_then(|m| m.modified())
                     .ok()
                     .and_then(|t| t.elapsed().ok())
-                    .is_none_or(|age| age < REQUEST_FRESH)
+                    .is_none_or(|age| age < REQUEST_FRESH);
+                // A stale Roll back is taken back, not left for a boot run
+                // (the helper refuses one this old anyway).
+                if !fresh && request.action == super::msi::Action::Rollback {
+                    self.remove_request();
+                }
+                fresh
             }
         }
     }
@@ -2016,8 +2168,7 @@ impl Notifier {
     /// wouldn't do. MSI installs only; the portable build's Roll back
     /// isn't built (`not_built_yet`).
     fn rollback_target(&self) -> Result<super::msi::PlanCopy, &'static str> {
-        use super::rollback::{MARKER, STEM};
-        use lodestar_store::snapshots::{self, Kind};
+        use super::rollback::MARKER;
         let ctx = &self.inner.ctx;
         if ctx.kind != InstallKind::Msi || self.inner.installer.is_none() {
             return Err(NOT_BUILT_YET.code());
@@ -2031,37 +2182,7 @@ impl Notifier {
         {
             return Err("busy");
         }
-        let none = "no_previous_version";
-        let path = ctx
-            .data_dir
-            .join(super::msi::UPDATES)
-            .join(super::msi::PLAN);
-        let copy: super::msi::PlanCopy = crate::update::layout::read_json(&path)
-            .ok()
-            .flatten()
-            .ok_or(none)?;
-        let parse = crate::update::layout::parse_version;
-        let (Some(from), Some(to)) = (parse(&copy.from), parse(&copy.to)) else {
-            return Err(none);
-        };
-        if copy.format != 1 || to != ctx.running || from >= to {
-            return Err(none);
-        }
-        if let Some(name) = &copy.snapshot {
-            let beside = !name.contains(['/', '\\', ':'])
-                && matches!(
-                    snapshots::parse_name(STEM, name),
-                    Some(Kind::PreMigration { .. })
-                );
-            if !beside {
-                return Err(none);
-            }
-            let snapshot = ctx.db.with_file_name(name);
-            if !std::fs::symlink_metadata(snapshot).is_ok_and(|m| m.is_file()) {
-                return Err("snapshot_missing");
-            }
-        }
-        Ok(copy)
+        plan_copy(&ctx.data_dir, &ctx.db, &ctx.running)
     }
 
     /// `rollback` in `GET /updates`: whether Roll back is offered now, why
@@ -2154,6 +2275,20 @@ impl Notifier {
         }
         *lock(&self.inner.handed) = Some((request.answer_id(), (self.inner.clock)()));
         self.publish(UpdatesState::Restarting, Some(copy.from), None);
+        // Until the helper answers: a refusal is published at once
+        // (`handed_unanswered`), not at the next status. A rollback that
+        // goes ahead stops this service, and the task with it.
+        let n = self.clone();
+        tokio::spawn(async move {
+            let mut every = tokio::time::interval(ANSWER_EVERY);
+            loop {
+                every.tick().await;
+                let w = n.clone();
+                if !blocking(move || w.handed_unanswered()).await {
+                    break;
+                }
+            }
+        });
         let n = self.clone();
         Ok(blocking(move || n.status()).await)
     }
@@ -5386,5 +5521,99 @@ mod tests {
         )
         .unwrap();
         assert_eq!(e.status()["rollback"]["available"], true);
+        // The refusal reaches the screen, left at `restarting`, once.
+        let failed = |e: &Env| {
+            lock(&e.events)
+                .iter()
+                .filter(|ev| ev.state == UpdatesState::Failed)
+                .map(|ev| (ev.version.clone(), ev.error.clone()))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            failed(&e),
+            [(Some("0.5.3".into()), Some("snapshot_missing".into()))]
+        );
+        e.status();
+        assert_eq!(failed(&e).len(), 1);
+        // One the helper never takes is taken back once the guard lifts:
+        // Roll back is asked for now or not at all.
+        UpdatesApi::rollback(n).await.unwrap();
+        assert!(request.exists());
+        e.now.fetch_add(HANDED_FOR + 1, SeqCst);
+        assert_eq!(e.status()["rollback"]["available"], true);
+        assert!(!request.exists(), "taken back");
+    }
+
+    /// `lodestar rollback --update` on Windows: refused when Roll back
+    /// isn't offered or something's under way; otherwise it shows what it
+    /// would do (where it goes, the torrents lost), asks, and only once
+    /// confirmed writes the `rollback` request and starts the helper's
+    /// task. A task that won't start leaves no request behind.
+    #[test]
+    fn the_command_line_roll_back_asks_the_helper_once_confirmed() {
+        use std::cell::Cell;
+        let e = Env::installing();
+        let (data, db) = (e.dir.path(), e.dir.path().join("lodestar.db"));
+        let running = Version::new(0, 5, 3);
+        let request = data
+            .join(super::super::msi::UPDATES)
+            .join(super::super::msi::REQUEST);
+        let started = Cell::new(0);
+        let start = || {
+            started.set(started.get() + 1);
+            Ok(())
+        };
+        let ask = |answer: bool, start: &dyn Fn() -> std::io::Result<()>| {
+            let shown = std::cell::RefCell::new(String::new());
+            let got = rollback_offline(
+                data,
+                &db,
+                &running,
+                Channel::Stable,
+                |summary| {
+                    *shown.borrow_mut() = summary.to_string();
+                    Ok(answer)
+                },
+                start,
+            );
+            (got, shown.into_inner())
+        };
+        let (got, _) = ask(true, &start);
+        assert!(got.unwrap_err().contains("no previous version"));
+        stores(&e);
+        plan(&e, "0.5.2", "0.5.3", Some(SNAP));
+        let (got, shown) = ask(false, &start);
+        assert_eq!(got, Ok(None));
+        assert!(
+            shown.contains("to 0.5.2") && shown.contains("2 torrents"),
+            "{shown}"
+        );
+        assert!(!request.exists() && started.get() == 0, "not confirmed");
+        let fails = || Err(std::io::Error::other("schtasks failed"));
+        let (got, _) = ask(true, &fails);
+        assert!(got.unwrap_err().contains("Nothing was changed"));
+        assert!(!request.exists(), "taken back");
+        let (got, _) = ask(true, &start);
+        assert!(got.unwrap().unwrap().contains("roll back to 0.5.2"));
+        assert_eq!(started.get(), 1);
+        let (r, _) = super::super::msi::parse_request(&std::fs::read(&request).unwrap()).unwrap();
+        assert_eq!(r.action, super::super::msi::Action::Rollback);
+        let (got, _) = ask(true, &start);
+        assert!(
+            got.unwrap_err().contains("under way"),
+            "a request is waiting"
+        );
+        std::fs::remove_file(&request).unwrap();
+        std::fs::write(e.bin_file(super::super::rollback::MARKER), b"{}").unwrap();
+        let (got, _) = ask(true, &start);
+        assert!(
+            got.unwrap_err().contains("under way"),
+            "a rollback's marker"
+        );
+        assert_eq!(started.get(), 1);
+        std::fs::remove_file(e.bin_file(super::super::rollback::MARKER)).unwrap();
+        std::fs::remove_file(data.join(SNAP)).unwrap();
+        let (got, _) = ask(true, &start);
+        assert!(got.unwrap_err().contains("snapshot"));
     }
 }

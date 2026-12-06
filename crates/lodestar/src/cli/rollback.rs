@@ -125,9 +125,11 @@ pub fn run(config: &Config, options: Options<'_>) -> Outcome {
             }
             Ok(confirm_from(&mut stdin.lock(), &mut std::io::stdout()))
         });
-        #[cfg(not(unix))]
+        #[cfg(windows)]
+        return windows_update_rollback(config, options.yes);
+        #[cfg(not(any(unix, windows)))]
         return Err(Failure::Failed(
-            "rolling an update back this way isn't available on Windows yet".into(),
+            "rolling an update back this way isn't available here".into(),
         ));
     }
     refuse_during_update_rollback(&config.data_dir)?;
@@ -244,6 +246,47 @@ fn age(taken: Option<i64>, now: i64) -> String {
 }
 
 /// `true` only for an explicit "yes".
+/// `--update` on Windows, the MSI service's (X-win-upd-manual-rollback-2):
+/// what Roll back in Settings → Updates does. The update helper runs it,
+/// from what it keeps in its staging folder; this only asks for it.
+#[cfg(windows)]
+fn windows_update_rollback(config: &Config, yes: bool) -> Outcome {
+    use crate::config::UpdateChannel;
+    use lodestar_update::Channel;
+    let running = lodestar_update::semver::Version::parse(env!("LODESTAR_BUILD_VERSION"))
+        .map_err(|_| Failure::Failed("this build's version is unknown".into()))?;
+    let channel = match config.updates.channel {
+        UpdateChannel::Stable => Channel::Stable,
+        UpdateChannel::Beta => Channel::Beta,
+        UpdateChannel::Nightly => Channel::Nightly,
+    };
+    let stdin = std::io::stdin();
+    let asked = crate::update::windows::check::rollback_offline(
+        &config.data_dir,
+        &config.db_path(),
+        &running,
+        channel,
+        |summary| {
+            println!("{summary}");
+            if yes {
+                return Ok(true);
+            }
+            if !stdin.is_terminal() {
+                return Err(
+                    "no terminal to confirm on; add --yes to roll back without asking".into(),
+                );
+            }
+            Ok(confirm_from(&mut stdin.lock(), &mut std::io::stdout()))
+        },
+        crate::update::windows::msi::start_task,
+    )
+    .map_err(Failure::Refused)?;
+    if let Some(told) = asked {
+        println!("{told}");
+    }
+    Ok(())
+}
+
 fn confirm_from(input: &mut impl BufRead, output: &mut impl Write) -> bool {
     let _ = write!(output, "Type yes to restore: ");
     let _ = output.flush();
