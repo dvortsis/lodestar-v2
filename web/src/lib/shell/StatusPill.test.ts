@@ -60,7 +60,7 @@ describe('StatusPill', () => {
 	});
 
 	it.each([
-		['unknown', 'Connecting…'],
+		['unknown', 'Crawler status'],
 		['connecting', 'Connecting…'],
 		['reconnecting', 'Reconnecting'],
 		['busy', 'Server busy'],

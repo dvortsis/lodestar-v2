@@ -23,7 +23,6 @@
 	"shell_palette_listbox": "命令",
 	"shell_palette_close": "关闭命令面板",
 	"shell_status_label": "爬虫状态。打开洞察。",
-	"shell_status_unknown": "正在连接…",
 	"shell_status_connecting": "正在连接…",
 	"shell_status_placeholder": "爬虫状态…",
 	"shell_status_reconnecting": "正在重新连接",

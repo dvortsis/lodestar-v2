@@ -39,9 +39,11 @@ test('the stand-in pill says "Crawler status", never "Connecting…", while the 
 		timeout: 10_000
 	});
 	const seen = await page.evaluate(() => window.__pillSeen ?? []);
-	// The stand-in was on screen at some point, with the neutral word, and never said "Connecting…".
+	// The stand-in was on screen at some point, with the neutral word. "Connecting…" only ever
+	// belongs to the loaded pill's real `connecting` state: not the stand-in, not `unknown` (stream
+	// live, no snapshot yet).
 	expect(seen).toContain('pending|Crawler status');
 	expect(
-		seen.filter((entry) => entry.startsWith('pending|') && entry.includes('Connecting'))
+		seen.filter((entry) => !entry.startsWith('connecting|') && entry.includes('Connecting'))
 	).toEqual([]);
 });

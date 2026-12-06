@@ -23,7 +23,6 @@
 	"shell_palette_listbox": "Commands",
 	"shell_palette_close": "Close command palette",
 	"shell_status_label": "Crawler status. Open Insights.",
-	"shell_status_unknown": "Connecting…",
 	"shell_status_connecting": "Connecting…",
 	"shell_status_placeholder": "Crawler status",
 	"shell_status_reconnecting": "Reconnecting",
