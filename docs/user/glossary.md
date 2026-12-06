@@ -76,7 +76,7 @@ A service that apps such as Sonarr and Radarr search for torrents. Lodestar acts
 
 ## Install window
 
-A daily time range, in the PC's local time, when automatic updates may install. **Install now** ignores it. Windows installs nothing automatically.
+A daily time range, in the PC's local time, when automatic updates may install. On Windows this covers the MSI service and the portable ZIP. **Install now** ignores it.
 
 ## Join token
 

@@ -400,7 +400,7 @@ Some releases never install by themselves:
 - **On the MSI service, a release that couldn't be rolled back.** A rollback reinstalls the installer of the version you run now. Sometimes that installer isn't offered for download, and Lodestar doesn't keep it already. The screen then shows **An update can't be rolled back**, and the release waits for **Install now**. Take a [backup](03-keep-lodestar-safe.md#37-back-up-and-restore) first. The update helper checks this again before it installs. If it still finds no installer to keep, it installs nothing, and Lodestar downloads that installer at the next try.
 - **A release you skipped, or one that failed here before.**
 
-Each release on the Updates screen says when it installs. If an automatic install fails, Lodestar tries again only after its next check, at the next install window.
+Each release on the Updates screen says when it installs. If an automatic install fails, Lodestar tries it again only after its next check, and only inside the install window. A check runs every 6 hours, or when you select **Check now**.
 
 A setting locked by a `LODESTAR_UPDATES*` variable shows "Set by …" and can't be changed in the app.
 

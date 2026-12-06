@@ -26,7 +26,8 @@ Install automatically and Always install security fixes on Windows, for the MSI 
 - **During the downloads:** the automatic install gives them up at once. Nothing is handed over, nothing counts as failed, and it's tried again at a later window. The `.part` file and `running-msi.keep` go at the next install, as before. The log line is `update.install_stopped`.
 - **After the hand-over, before the helper starts:** an automatic install takes its request back and starts nothing (`stopping`). Install now's request stays for the helper's next run, unchanged. The same check runs for the portable build after its download, before it touches the program.
 - **A helper that won't start** (`schtasks` fails, `helper_unavailable`): an automatic install takes its request back too, so the helper's boot run can't act on it outside the window. It's made again after the next check. Install now's request stays, as before.
-- **A switch to Off or a pause after the plan said the install was due** takes its request back (`withdrawn`). The withdrawals count is read before the last look at the plan, under the one-check lock.
+- **A switch to Off or a pause after the plan said the install was due** takes its request back (`withdrawn`). The withdrawals count is read before the last look at the plan, under the one-check lock. The portable build checks it after its download, before it touches the program, and stops with `withdrawn` too.
+- **`withdrawn` publishes `Failed`,** as Install now's withdrawal already does on `main`. A neutral state would read better for the user's own pause or Off, but it's a new state for the screen and for Install now as well, so it's left for a later slice. The version isn't skipped, and the next check clears the failure.
 - **The remaining window:** the service's 2 s `UPDATES_STOP_WAIT` abort can land while the blocking hand-over itself runs. A request can then survive, and the helper's next run (at boot) acts on it once (`handled.json`). That's the same as an Install now handed over just before a reboot, and the request was within the policy when it was made. The helper verifies it as it verifies any request, and refuses it without a way back.
 - **A machine restart mid-install:**
   - during the download, nothing durable is left, and the new process installs after its first check;
@@ -34,7 +35,7 @@ Install automatically and Always install security fixes on Windows, for the MSI 
   - with the helper already running, the existing journal, probation and rollback resume (PK-win-upd-3, unchanged).
 
 ## Pauses
-- **A pause that can't be saved holds automatic installs in this process** (`held`, DUR-26, as on Unix) until a pause or resume is saved. It also takes a waiting request back, as a saved pause does. Before, the Windows pause said "nothing installs automatically here, so a failed pause holds nothing".
+- **A pause that can't be saved holds automatic installs in this process** (`held`, DUR-26, as on Unix) until a pause or resume is saved. That includes a pause that fails because `bin` won't open (`bin_unavailable`), so automatic installs don't resume once it opens. It also takes a waiting request back, as a saved pause does. Before, the Windows pause said "nothing installs automatically here, so a failed pause holds nothing".
 - **An `updater.json` that can't be read holds them too** (it may hold a pause; it fails closed, as on Unix, `2026-10-30-F-updater.md`) until a pause or resume is saved over it. `/updates` reports both as `policy.held_in_process`, which the screen shows.
 
 ## Not built here
@@ -48,7 +49,7 @@ Install automatically and Always install security fixes on Windows, for the MSI 
 ## Tests
 Each test of new behaviour fails without its change, which was checked by reverting each change in turn. `install_now_with_no_way_back_still_installs` and the Install now half of the request-format test are guards that Install now is unchanged, so they pass either way. None sleeps for a fixed time; the clock is the tests' own.
 - `update::windows::check` covers:
-  - the decision table through the notifier's own plan: mode × level × release level × security × Always install security fixes × manual steps (288 rows), eligibility and whether anything is due;
+  - the decision table through the notifier's own plan: mode × level × release level × security × Always install security fixes (on, off and auto) × manual steps (432 rows, asserted), eligibility and whether anything is due;
   - waiting for the window, then the check loop handing over once, unattended, with the running MSI beside it;
   - the wait for a fix, and none for a security fix;
   - a release with manual steps never installing, even when asked;
@@ -59,11 +60,11 @@ Each test of new behaviour fails without its change, which was checked by revert
   - a running-MSI download failure stopping the automatic install;
   - a failure waiting for the next check;
   - the refusal answer making the next install fetch the running MSI;
-  - a failed pause, and an unreadable `updater.json`, holding automatic installs (and `held_in_process` reported);
+  - a failed pause (including one with `bin` unavailable), and an unreadable `updater.json`, holding automatic installs (and `held_in_process` reported);
   - a pause after the plan said the install was due taking its request back;
   - a helper that won't start leaving no automatic request (Install now's stays);
   - the guard lifting after 30 minutes unanswered, and a day-old unanswered request no longer blocking;
-  - the portable build installing through its own steps, and the stop after its download leaving the program untouched.
+  - the portable build: a failed download not retried before the next check; the stop, and a withdrawal, after its download leaving the program untouched; and the release's own zip replacing the program with one relaunch.
 - `update::windows::helper` covers the unattended refusal with no way back (nothing stops, no Warning, answered once) and with one (installs), and Install now's request with no way back still installing with Warning 901.
 - `update::windows::msi` covers Install now's request bytes unchanged, an automatic one marked, and a request without the field read as not unattended.
 - `update::policy` covers a platform reason blocking with its own code.

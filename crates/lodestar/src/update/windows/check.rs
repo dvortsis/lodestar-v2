@@ -1893,6 +1893,17 @@ impl Notifier {
             if unattended && self.stopping() {
                 return Err(STOPPING);
             }
+            // Updates went Off or a pause started during the download: the
+            // program isn't touched (as the MSI path takes its request back).
+            if unattended
+                && self
+                    .inner
+                    .withdrawals
+                    .load(std::sync::atomic::Ordering::SeqCst)
+                    != epoch
+            {
+                return Err("withdrawn");
+            }
             // The new program in place, then this run restarts into it
             // (Restart now's relaunch), or the old one goes back.
             let (sys, data, pin) = (sys.clone(), self.inner.ctx.data_dir.clone(), pin.clone());
@@ -2039,7 +2050,9 @@ impl Notifier {
                 state.durable = u;
                 state.unreadable = false;
                 self.inner.held.store(false, SeqCst);
-            } else if days > 0 && bin.is_some() {
+            } else if days > 0 {
+                // Held whether or not `bin` opened, as on Unix: else
+                // automatic installs could resume once it opens.
                 self.inner.held.store(true, SeqCst);
             }
             saved
@@ -4282,7 +4295,7 @@ mod tests {
         let mut rows = 0;
         for mode in [Mode::Off, Mode::Notify, Mode::Auto, Mode::Image] {
             for setting in [Level::Fixes, Level::Features, Level::All] {
-                for always in [Security::On, Security::Off] {
+                for always in [Security::On, Security::Off, Security::Auto] {
                     e.settings.send_modify(|s| {
                         s.mode = mode;
                         s.level = setting;
@@ -4303,7 +4316,14 @@ mod tests {
                             "feature" => setting >= Level::Features,
                             _ => setting == Level::All,
                         };
-                        let security = *security && always == Security::On;
+                        // `Auto` resolves by the mode: on with Install
+                        // automatically, off otherwise.
+                        let security = *security
+                            && match always {
+                                Security::On => true,
+                                Security::Off => false,
+                                Security::Auto => mode == Mode::Auto,
+                            };
                         let want = !manual
                             && match mode {
                                 Mode::Auto => security || level_ok,
@@ -4328,7 +4348,7 @@ mod tests {
                 }
             }
         }
-        assert_eq!(rows, 288);
+        assert_eq!(rows, 432);
     }
 
     /// A due automatic install waits for the window, then the check loop
@@ -4765,6 +4785,28 @@ mod tests {
         assert_eq!(e.status()["policy"]["held_in_process"], false);
     }
 
+    /// A pause that can't be saved because `bin` won't open (another
+    /// process holds its lock) holds automatic installs too, so they don't
+    /// resume once it opens.
+    #[tokio::test]
+    async fn a_pause_without_bin_holds_automatic_installs() {
+        let mut e = offered_a_fix().await;
+        e.n = None;
+        let other = crate::update::layout::Bin::open(e.dir.path()).unwrap();
+        let held = other.lock().unwrap().unwrap();
+        e.n = Some(e.open(InstallKind::Msi));
+        assert!(e.n().bin().is_none());
+        assert!(matches!(e.n().pause(3), Err(UpdatesError::BinUnavailable)));
+        assert!(e.n().held());
+        drop(held);
+        e.check().await;
+        e.now.store(WINDOW, std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(e.status()["policy"]["held_in_process"], true);
+        assert_eq!(e.n().due_install(), None);
+        e.n().pause(0).unwrap();
+        assert_eq!(e.n().due_install(), Some(v("0.5.4")));
+    }
+
     /// An `updater.json` that can't be read may hold a pause: automatic
     /// installs are held (fails closed, as on Unix) until a pause or
     /// resume is saved over it.
@@ -4835,8 +4877,11 @@ mod tests {
     }
 
     /// The portable build installs automatically through its own steps
-    /// (it always has a way back: the old program is renamed back); a
-    /// failure there isn't tried again before the next check.
+    /// (it always has a way back: the old program is renamed back): a
+    /// failed download isn't tried again before the next check; the
+    /// service's stop or a withdrawal after the download leaves the
+    /// program untouched; the release's own zip replaces the program and
+    /// relaunches once.
     #[tokio::test]
     async fn the_portable_build_installs_automatically_through_its_own_steps() {
         let mut e = Env::new(Mode::Auto, InstallKind::Portable);
@@ -4854,23 +4899,37 @@ mod tests {
         e.data = Some(app.join("data"));
         e.n = None;
         e.n = Some(e.open(InstallKind::Portable));
+        // The release pins its own zip; a download that doesn't match the
+        // pin fails first.
+        let zip = super::super::portable::tests::zip(&[(
+            "lodestar-0.5.5-x86_64-windows-portable/lodestar.exe",
+            b"new",
+        )]);
         let mut r = release_with("0.5.5", &["portable"]);
         r["date"] = json!(NOW - 10 * DAY);
+        r["artifacts"][0]["sha256"] = json!(lodestar_update::Sha256::of(&zip).to_hex());
+        r["artifacts"][0]["size"] = json!(zip.len());
         e.serve(Channel::Stable, vec![r]);
         let url = "https://github.com/dvortsis/lodestar-v2/releases/download/v0.5.5/lodestar.zip";
-        e.downloads.serve(url, 200, None, b"x");
+        e.downloads.serve(url, 200, None, &vec![0; zip.len()]);
         let status = e.check().await;
         assert_eq!(status["releases"][0]["eligible"], true, "{status}");
         e.now.store(WINDOW, std::sync::atomic::Ordering::SeqCst);
         assert_eq!(e.n().due_install(), Some(v("0.5.5")));
         auto_install(&e, "0.5.5").await;
         assert_eq!(asked(&e), [url], "the zip alone");
-        assert!(failed_with(&e, "0.5.5", "zip_refused"), "{:?}", e.states());
+        assert!(
+            failed_with(&e, "0.5.5", "download_mismatch"),
+            "{:?}",
+            e.states()
+        );
         assert_eq!(std::fs::read(app.join("lodestar.exe")).unwrap(), b"old");
         assert_eq!(sys.restarts.load(std::sync::atomic::Ordering::SeqCst), 0);
         assert_eq!(e.n().due_install(), None, "not before the next check");
-        // The stop after the download: the program isn't touched, nothing
-        // fails, and it's tried again later.
+        // The stop after the download (of the release's own zip from here
+        // on): the program isn't touched, nothing fails, and it's tried
+        // again later.
+        e.downloads.serve(url, 200, None, &zip);
         let one = e.n().inner.checking.clone().lock_owned().await;
         e.n().run_check(one).await;
         let (stop, stopped) = watch::channel(false);
@@ -4891,5 +4950,32 @@ mod tests {
         assert_eq!(after, failures, "{:?}", e.states());
         assert_eq!(std::fs::read(app.join("lodestar.exe")).unwrap(), b"old");
         assert_eq!(e.n().due_install(), Some(v("0.5.5")), "not held back");
+        *lock(&e.n().inner.stop) = None;
+        // A switch to Off or a pause during the download: the program isn't
+        // touched, and the outcome is `withdrawn`.
+        assert_eq!(e.n().due_install(), Some(v("0.5.5")));
+        let n = e.n().clone();
+        *lock(&e.n().inner.before_start) = Some(Box::new(move || n.withdraw()));
+        auto_install(&e, "0.5.5").await;
+        *lock(&e.n().inner.before_start) = None;
+        assert!(failed_with(&e, "0.5.5", "withdrawn"), "{:?}", e.states());
+        assert_eq!(std::fs::read(app.join("lodestar.exe")).unwrap(), b"old");
+        assert!(!app.join("data").join("bin").join("portable.json").exists());
+        assert_eq!(sys.restarts.load(std::sync::atomic::Ordering::SeqCst), 0);
+        // Installed: the new program in place, and one relaunch into it.
+        let one = e.n().inner.checking.clone().lock_owned().await;
+        e.n().run_check(one).await;
+        assert_eq!(e.n().due_install(), Some(v("0.5.5")));
+        auto_install(&e, "0.5.5").await;
+        assert_eq!(std::fs::read(app.join("lodestar.exe")).unwrap(), b"new");
+        assert_eq!(sys.restarts.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert!(lock(&e.n().inner.installing).is_none());
+        let last = lock(&e.events).last().cloned();
+        assert_eq!(
+            last.map(|ev| ev.state),
+            Some(UpdatesState::Installing),
+            "{:?}",
+            e.states()
+        );
     }
 }
