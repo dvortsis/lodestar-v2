@@ -12695,5 +12695,10 @@
       "slice": "X-filter02-fix",
       "since": "2026-12-04T04:24Z"
     }
+  },
+  "owner_desk": {
+    "session": "session_01MMjhnCq2mqNNR4ZvHK7DLG",
+    "since": "2026-12-06T16:29Z",
+    "role": "owner communication only; not a build slot"
   }
 }
