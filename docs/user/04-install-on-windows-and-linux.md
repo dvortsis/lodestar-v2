@@ -174,6 +174,7 @@ The portable ZIP installs nothing: no service, no firewall rules, no changes to 
    **Result:** Lodestar keeps its database and settings in the `data` folder beside `lodestar.exe`.
 4. To stop, press **Ctrl+C** in the console and wait for shutdown to finish. Windows may ask "Terminate batch job (Y/N)?"; answer **N**. The window then prints "Lodestar stopped." and waits for a key; press any key to close it.
    **Result:** Lodestar saves its database and index before exiting.
+   **(Newer than v0.5.1)** Closing the window also stops Lodestar. Windows gives it only a few seconds, so it saves its crawl state first. If time runs out, the next start repairs what wasn't saved, which makes that start slower. **Ctrl+C** is still the safer way, because it waits for every save.
 
 How it differs from the service:
 
@@ -532,7 +533,7 @@ What to expect once a restart is offered:
 | The page says the update is waiting | Windows wouldn't start the service at the end of the install, so nothing changed. Lodestar tries again at the next Windows start unless you switch updates **Off** or pause them first. |
 | An update didn't install by itself | Open **Settings → Updates** and read the release's line. It shows when it installs, if it will. A release that needs manual steps, a level above **Which releases**, a pause, or **An update can't be rolled back** keeps it waiting for **Install now**. Check that the PC is on during the install window. |
 | The update rolled back | The failed version is skipped, so **Install now** refuses it. Keep running the old version and wait for the next release. Report the failure ([section 6.3](06-troubleshooting.md#63-get-help)), and don't install the failed build by hand. |
-| The portable window says "Lodestar stopped." but it still runs | An older **Start Lodestar.cmd**, from a ZIP made before the fix, prints this after a restart while the new copy keeps running in the window. Open `http://localhost:8090/`: if the page answers, Lodestar is running, and **Ctrl+C** in that window stops it. Closing the window kills it without a clean shutdown. Use the newer ZIP's launcher. |
+| The portable window says "Lodestar stopped." but it still runs | An older **Start Lodestar.cmd**, from a ZIP made before the fix, prints this after a restart while the new copy keeps running in the window. Open `http://localhost:8090/`: if the page answers, Lodestar is running, and **Ctrl+C** in that window stops it. On v0.5.1 and older, closing the window kills it without a clean shutdown; newer versions get only the few seconds Windows allows to stop, so **Ctrl+C** is still safer. Use the newer ZIP's launcher. |
 | The service stays stopped after a rollback | Follow "If a service rollback fails" above. If there's no Error 900, the rollback is waiting to try again. Restart Windows and the helper finishes it. |
 
 ## 4.9 Check your understanding
