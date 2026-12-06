@@ -196,7 +196,7 @@ async fn drops_stay_on_the_worker_and_quarantine_goes_sealed() {
     let keys: Vec<InfoHash> = raws.iter().map(|r| key_of(r)).collect();
     let files = {
         let i = Info::parse(&repost).unwrap();
-        lodestar_classify::file_infos(&i.files, i.path_encoding)
+        lodestar_classify::file_infos(&i.files, i.path_encoding, i.piece_length)
     };
     let sig = lodestar_filter::payload_sig(&files).unwrap();
     assert!(sig.specific);

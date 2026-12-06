@@ -424,7 +424,7 @@ fn fixture_with(interest: bool) -> Fixture {
     for (i, id) in ids.iter().enumerate() {
         let row = store.torrent(*id).unwrap().unwrap();
         let tree = store.files(*id).unwrap().unwrap();
-        let files = lodestar_classify::file_infos(&tree.files, tree.encoding);
+        let files = lodestar_classify::file_infos(&tree.files, tree.encoding, row.piece_len);
         let fix = Correction {
             adult: (i == item::ADULT).then_some(true),
             not_junk: false,
@@ -480,7 +480,7 @@ fn fixture_with(interest: bool) -> Fixture {
         let id = ids[item::PLUGIN];
         let row = store.torrent(id).unwrap().unwrap();
         let tree = store.files(id).unwrap().unwrap();
-        let files = lodestar_classify::file_infos(&tree.files, tree.encoding);
+        let files = lodestar_classify::file_infos(&tree.files, tree.encoding, row.piece_len);
         let class = lodestar_classify::classify(&row.name, &files);
         let before = store.enrichment(id).unwrap().unwrap();
         let after =

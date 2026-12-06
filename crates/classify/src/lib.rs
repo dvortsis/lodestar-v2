@@ -49,7 +49,8 @@ pub use structure::Structure;
 
 /// Bumped whenever a change alters any classification, so stored
 /// results can be re-derived (§6 "Re-derivation without the raw dict").
-pub const CLASSIFY_VERSION: u32 = 4;
+/// 5: X-filter12-fix part 2.
+pub const CLASSIFY_VERSION: u32 = 5;
 
 /// One file of a torrent, with its path decoded to text. A single-file
 /// torrent is one entry whose path is the torrent name.
@@ -58,8 +59,11 @@ pub struct FileInfo {
     /// Path segments below the torrent's root. Never empty.
     pub path: Vec<String>,
     pub size: u64,
-    /// A BEP 47 padding file: not content.
+    /// A padding file: not content ([`payload::honoured_padding`]).
     pub padding: bool,
+    /// The torrent flags it as padding (BEP 47's attribute, or a padding
+    /// file's usual name).
+    pub claims_padding: bool,
 }
 
 impl FileInfo {
@@ -68,6 +72,7 @@ impl FileInfo {
             path,
             size,
             padding: false,
+            claims_padding: false,
         }
     }
 
@@ -122,13 +127,18 @@ pub struct Correction {
 }
 
 /// The file list of a parsed info dict, paths decoded with `encoding`.
+/// `piece_len` is the torrent's piece length, which decides which flagged
+/// files count as padding ([`payload::honoured_padding`]).
 pub fn file_infos(
     files: &[lodestar_metainfo::File],
     encoding: lodestar_metainfo::TextEncoding,
+    piece_len: u64,
 ) -> Vec<FileInfo> {
+    let padding = payload::honoured_padding(files, piece_len);
     files
         .iter()
-        .map(|f| FileInfo {
+        .zip(padding)
+        .map(|(f, padding)| FileInfo {
             path: f
                 .path
                 .iter()
@@ -142,7 +152,8 @@ pub fn file_infos(
                 })
                 .collect(),
             size: f.size,
-            padding: f.is_padding(),
+            padding,
+            claims_padding: f.is_padding(),
         })
         .collect()
 }

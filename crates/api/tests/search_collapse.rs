@@ -92,7 +92,8 @@ impl Fixture {
             .map(|&id| {
                 let row = self.store.torrent(id).unwrap().unwrap();
                 let tree = self.store.files(id).unwrap().unwrap();
-                let files = lodestar_classify::file_infos(&tree.files, tree.encoding);
+                let files =
+                    lodestar_classify::file_infos(&tree.files, tree.encoding, row.piece_len);
                 let c = lodestar_classify::classify(&row.name, &files);
                 let e = Enriched {
                     version: lodestar_classify::ENRICHMENT_VERSION,

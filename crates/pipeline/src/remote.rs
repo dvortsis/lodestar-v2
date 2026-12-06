@@ -1042,12 +1042,14 @@ impl RemoteIntake {
             let tree = lodestar_store::filetree::decode(&raw).map_err(|_| Refusal::Blob)?;
             drop(raw);
             let derived = derived_flags(&tree.files);
-            let infos = crate::enrich::file_infos(&tree.files, tree.encoding);
+            let infos = crate::enrich::file_infos(&tree.files, tree.encoding, torrent.piece_len);
             // The tree goes here: only the file list is kept.
             drop(tree);
             (infos, derived)
         };
-        let content = files.iter().filter(|f| !f.padding);
+        // The store counts size and files over every file not flagged as
+        // padding (`Store::prepare`): compared the same way.
+        let content = files.iter().filter(|f| !f.claims_padding);
         let size = content
             .clone()
             .try_fold(0u64, |s, f| s.checked_add(f.size))

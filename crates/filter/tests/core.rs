@@ -92,6 +92,74 @@ fn floor_payload_only_when_specific() {
     assert_eq!(check(&files(&[("b.txt", 1 << 20)])), None);
 }
 
+/// CS-8a keys over either view of a torrent's files, over generated
+/// lists with one file flagged.
+#[test]
+fn either_key_view() {
+    let mut seed: u64 = 0x5eed;
+    let mut next = |n: u64| {
+        seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+        (seed >> 33) % n
+    };
+    for _ in 0..16 {
+        let n = 2 + next(4) as usize;
+        let paths: Vec<String> = (0..n).map(|i| format!("d/f{i}")).collect();
+        let sizes: Vec<u64> = (0..n).map(|_| (1 << 26) + next(1 << 28)).collect();
+        let entries: Vec<(&str, u64)> = paths
+            .iter()
+            .map(String::as_str)
+            .zip(sizes.iter().copied())
+            .collect();
+        let mut flagged = files(&entries);
+        let at = 1 + next(n as u64 - 1) as usize;
+        flagged[at].claims_padding = true;
+        let by_flags = lodestar_filter::payload_sig_by_flags(&flagged).unwrap();
+        let counted = payload_sig(&flagged).unwrap();
+        assert!(by_flags.specific && counted.specific);
+        let check = |c: &Core| {
+            c.verdict(&Item {
+                hashes: &[H2],
+                name: "t0",
+                files: &flagged,
+                content_type: ContentType::Movie,
+            })
+            .map(|h| h.rule)
+        };
+        for key in [by_flags.sig, counted.sig] {
+            let mut c = core();
+            c.cs.add_sig(key);
+            assert_eq!(check(&c), Some(CoreRule::Cs8a), "{key:016x}");
+        }
+        // Where every flagged file counts as padding the two views are one.
+        let mut padded = flagged.clone();
+        padded[at].padding = true;
+        assert_eq!(lodestar_filter::payload_sig_by_flags(&padded), None);
+        assert_eq!(payload_sig(&padded), Some(by_flags));
+        // A key for neither view doesn't match.
+        let mut c = core();
+        c.cs.add_sig(payload_sig(&files(&[("d/g", 3 << 30)])).unwrap().sig);
+        assert_eq!(check(&c), None);
+    }
+}
+
+/// Version 1 of the core's reading of a torrent with a flagged file.
+#[test]
+fn v1_reading() {
+    let plain = files(&[("a.mkv", 1)]);
+    let read = |f: &[FileInfo]| {
+        lodestar_filter::read_whole_by_v1(&Item {
+            hashes: &[H2],
+            name: "Name",
+            files: f,
+            content_type: ContentType::Movie,
+        })
+    };
+    assert!(read(&plain));
+    let mut flagged = plain.clone();
+    flagged[0].claims_padding = true;
+    assert!(!read(&flagged));
+}
+
 #[test]
 fn locked_rules_cannot_be_switched_off() {
     let mut s = Switches::default();

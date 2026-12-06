@@ -769,24 +769,34 @@ fn judge_torrent(
     now: i64,
 ) -> Judged {
     let hashes: Vec<[u8; 20]> = p.swarm_hashes().map(|h| h.0).collect();
-    let files = file_infos(&info.files, info.path_encoding);
+    let files = file_infos(&info.files, info.path_encoding, info.piece_length);
     let (enriched, class) = enrich_corrected(&p.name, &files, Correction::default());
     p.enrichment = Some(enriched);
-    let source_at = rec
-        .torrent(
-            p,
-            Decision {
-                hits: &[],
-                marks: 0,
-                matched: None,
-            },
-        )
-        .and_then(|t| t.source_at);
+    let import = rec.torrent(
+        p,
+        Decision {
+            hits: &[],
+            marks: 0,
+            matched: None,
+        },
+    );
+    let source_at = import.as_ref().and_then(|t| t.source_at);
+    // Judged as the commit will store it: a partial record's list is
+    // marked partial (`lodestar_store::import`).
+    let partial = import
+        .as_ref()
+        .is_some_and(|t| t.completeness == lodestar_store::import::Completeness::Partial);
+    let flags = p.flags
+        | if partial {
+            lodestar_store::flags::FILES_PARTIAL
+        } else {
+            0
+        };
     let facts = Facts {
         class: &class,
         size: p.size,
         piece_len: p.piece_len,
-        flags: p.flags,
+        flags,
         discovered_at: source_at.filter(|at| (1..=now).contains(at)).unwrap_or(now),
         now,
     };

@@ -72,7 +72,7 @@ fn info(name: &str, size: u64) -> Vec<u8> {
 fn prepared(store: &Store, raw: &[u8]) -> Prepared {
     let info = Info::parse(raw).unwrap();
     let mut p = store.preparer().prepare(&info, Some(raw)).unwrap();
-    let files = lodestar_classify::file_infos(&info.files, info.path_encoding);
+    let files = lodestar_classify::file_infos(&info.files, info.path_encoding, info.piece_length);
     p.enrichment = Some(lodestar_pipeline::enrich::enrich_infos(&p.name, &files).0);
     p
 }
@@ -404,6 +404,48 @@ async fn provenance_comes_from_the_lease_and_counts_from_the_blob() {
     assert!(rig.stored(&keys[1]).is_none() && rig.stored(&keys[2]).is_none());
     // Counted once each, as invalid: a report under the old token is stale.
     assert!(authority.report(W, &keys[1], tokens[1], Some(6)).is_none());
+    rig.pipeline.shutdown().await.unwrap();
+}
+
+/// A two-file info dict, the second file flagged as padding.
+fn flagged_info(name: &str, sizes: (u64, u64)) -> Vec<u8> {
+    format!(
+        "d5:filesld6:lengthi{}e4:pathl{}eed4:attr1:p6:lengthi{}e4:pathl{}eee4:name{}12:piece lengthi1048576e6:pieces20:{}e",
+        sizes.0,
+        bytes("f0"),
+        sizes.1,
+        bytes("f1"),
+        bytes(name),
+        "\0".repeat(20)
+    )
+    .into_bytes()
+}
+
+/// A worker's results are checked against the counts the store takes,
+/// over generated lists with a flagged file: each is stored.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn remote_counts_match_store() {
+    let rig = Rig::new(&[], 0).await;
+    let mut seed: u64 = 0x5eed;
+    let mut next = |n: u64| {
+        seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+        (seed >> 33) % n
+    };
+    let mut records = Vec::new();
+    let mut keys = Vec::new();
+    for i in 0..4 {
+        let raw = flagged_info(&format!("t{i}"), (1 + next(GIB), 1 + next(GIB)));
+        let t = prepared(&rig.worker_store, &raw);
+        let key = t.info_hash;
+        let token = rig.lease(W, key, 4);
+        keys.push(key);
+        records.push(record(t, token));
+    }
+    assert!(rig.sink.results(W, payload(2, records)));
+    for key in &keys {
+        rig.wait_stored(key).await;
+    }
+    assert_eq!(stat(&rig.remote(), |s| &s.refused), 0);
     rig.pipeline.shutdown().await.unwrap();
 }
 

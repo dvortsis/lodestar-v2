@@ -764,7 +764,8 @@ fn judge_text(
         class: &class,
         size,
         piece_len: 0,
-        flags: 0,
+        // A claimed file list is judged as a partial one.
+        flags: lodestar_store::flags::FILES_PARTIAL,
         discovered_at: now,
         now,
     };
@@ -1671,6 +1672,48 @@ mod tests {
         assert_eq!(segments("/x//y/"), vec!["x", "y"]);
         assert_eq!(segments(""), vec![""]);
         assert_eq!(segments("//"), vec!["//"]);
+    }
+
+    /// An exception by payload on claimed files.
+    #[test]
+    fn exception_scope_on_claims() {
+        use lodestar_filter::{
+            Core, CoreRule, CsList, Exception, Lists, Match, RuleRef, Switches, TermSet,
+        };
+        let files = [("d/f0", 100_001u64), ("d/f1", 200_003u64)];
+        let infos: Vec<FileInfo> = files
+            .iter()
+            .map(|(p, s)| FileInfo::new(vec![(*p).to_owned()], *s))
+            .collect();
+        let sig = lodestar_filter::payload_sig(&infos).unwrap();
+        assert!(sig.specific);
+        let mut engine = Engine::new(Core::new(
+            Lists {
+                sexual: TermSet::of(&["lexa"]),
+                child_roles: TermSet::of(&["rolea"]),
+                codes: TermSet::of(&["codex"]),
+            },
+            CsList::default(),
+            Switches::default(),
+        ));
+        engine.exceptions.push(Exception {
+            id: 1,
+            rule: RuleRef::Core(CoreRule::Cs4a),
+            what: Match::Payload(sig.sig),
+        });
+        let c = Claims {
+            name: Some("Series rolea lexa".into()),
+            files: files
+                .iter()
+                .map(|(p, s)| claims::ClaimedFile {
+                    path: (*p).to_owned(),
+                    size: Some(*s),
+                })
+                .collect(),
+            ..Default::default()
+        };
+        let hold = judge(&engine, [3; 20], &c, None, false, 1_700_000_000).expect("held");
+        assert_eq!(hold.rule, "CS-4a");
     }
 
     #[test]

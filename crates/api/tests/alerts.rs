@@ -127,7 +127,7 @@ fn fixture() -> Fixture {
     for (id, t) in ids.iter().zip(&CATALOGUE) {
         let row = store.torrent(*id).unwrap().unwrap();
         let tree = store.files(*id).unwrap().unwrap();
-        let files = lodestar_classify::file_infos(&tree.files, tree.encoding);
+        let files = lodestar_classify::file_infos(&tree.files, tree.encoding, row.piece_len);
         let correction = Correction {
             adult: t.adult.then_some(true),
             not_junk: false,

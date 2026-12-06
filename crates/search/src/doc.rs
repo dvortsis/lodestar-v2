@@ -350,7 +350,9 @@ impl TorrentDoc {
         let mut names = Vec::new();
         let mut largest = 0;
         let mut sizes = Vec::with_capacity(tree.files.len());
-        for f in tree.files.iter().filter(|f| !f.is_padding()) {
+        let padding = lodestar_classify::payload::honoured_padding(&tree.files, row.piece_len);
+        let content = tree.files.iter().zip(padding).filter(|(_, p)| !p);
+        for (f, _) in content {
             largest = largest.max(f.size);
             sizes.push(f.size);
             let segments: Vec<String> = f

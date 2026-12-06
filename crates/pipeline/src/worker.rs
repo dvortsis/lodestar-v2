@@ -636,7 +636,7 @@ fn prepare_one(
             Loss::Invalid
         })?;
     // Enrichment runs here, on the worker side (§19.4).
-    let files = crate::enrich::file_infos(&info.files, info.path_encoding);
+    let files = crate::enrich::file_infos(&info.files, info.path_encoding, info.piece_length);
     let (enriched, class) = crate::enrich::enrich_infos(&prepared.name, &files);
     prepared.enrichment = Some(enriched);
     let hashes: Vec<[u8; 20]> = prepared.swarm_hashes().map(|h| h.0).collect();

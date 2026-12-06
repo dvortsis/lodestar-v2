@@ -487,7 +487,9 @@ fn key_of(t: &Listed) -> Option<InfoHash> {
 /// claims (strategy [`STRATEGY_EXPORT`]) only when its info dict's hash is
 /// the listed key. Otherwise the list's name and size are the claims
 /// (strategy [`STRATEGY_LIST`]). Sizes outside 1 B to 1 PiB are dropped;
-/// padding files are left out. `None` for a hash that isn't one.
+/// files that count as padding are left out
+/// (`lodestar_classify::payload::honoured_padding`). `None` for a hash
+/// that isn't one.
 ///
 /// The export is parsed within `parses`, the node's parse pool, its room
 /// held until the claims are built; with no room in time, the list's own
@@ -503,10 +505,14 @@ pub fn to_found(t: &Listed, exported: Option<&[u8]>, parses: &Parses) -> Option<
     let (claims, strategy) = match verified {
         Some(file) => {
             let info = &file.info;
+            let padding =
+                lodestar_classify::payload::honoured_padding(&info.files, info.piece_length);
             let files = info
                 .files
                 .iter()
-                .filter(|f| !f.is_padding())
+                .zip(padding)
+                .filter(|(_, padding)| !padding)
+                .map(|(f, _)| f)
                 .take(claims::MAX_FILES)
                 .map(|f| ClaimedFile {
                     path: info.path_string(f),
