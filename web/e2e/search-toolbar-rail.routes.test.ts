@@ -45,7 +45,7 @@ for (const width of [700, 768, 900, 1000]) {
 	});
 }
 
-test('the rows start at the same place with and without the banner at 768 px', async ({
+test('with no banner the rows keep the space the panel keeps without a toolbar at 768 px', async ({
 	page,
 	go,
 	mock
@@ -57,9 +57,9 @@ test('the rows start at the same place with and without the banner at 768 px', a
 	await expect(row(page, 1)).toBeVisible({ timeout: 30_000 });
 	const filters = page.locator('#search-rail').getByRole('button', { name: 'Filters' });
 	await expect(page.locator('.rp-growing')).toHaveCount(0);
-	// With no banner the row sits below the button, one gap away (the toolbar row is its height).
+	// The button's height and the 24 px gap above the first row, as without a toolbar.
 	const first = await box(row(page, 1));
-	expect(first.y).toBeGreaterThanOrEqual((await box(filters)).bottom);
+	expect(first.y - (await box(filters)).bottom).toBeGreaterThanOrEqual(24);
 });
 
 test('at 320 px the toolbar is two lines: controls, then the count with More at its end', async ({
@@ -80,6 +80,7 @@ test('at 320 px the toolbar is two lines: controls, then the count with More at 
 	// Line 1: Filters, Sort and View share it.
 	for (const b of [sort, view])
 		expect(Math.abs(b.y + b.height / 2 - (filters.y + filters.height / 2))).toBeLessThan(10);
+	expect(view.right).toBeGreaterThanOrEqual(320 - 16 - 1);
 	expect(view.right).toBeLessThanOrEqual(320 - 16 + 1);
 	// Line 2: the count from the left edge, More at the end of the same line, below the button.
 	expect(count.x).toBeLessThanOrEqual(16 + 1);
