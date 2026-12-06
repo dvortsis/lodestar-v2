@@ -11433,7 +11433,7 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-06T21:25Z",
+    "updated": "2026-12-06T21:40Z",
     "items": [
       {
         "slot": 1,
@@ -11470,12 +11470,8 @@
       },
       {
         "slot": 5,
-        "slice": "X-sec-S5-08-09",
-        "role": "build",
-        "agent": "claude",
-        "doing": "PR #1362 fix round; pauses after merge",
-        "since": "2026-12-06T16:48Z",
-        "session": "session_01MMjhnBReahBj8kr4xFuQrg"
+        "status": "idle",
+        "doing": "paused (owner, 2026-12-06)"
       },
       {
         "slot": 6,
