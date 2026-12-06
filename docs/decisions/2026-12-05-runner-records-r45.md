@@ -1,4 +1,4 @@
-# Runner records r45 (2026-12-05)
+# Runner records r45 (#1335)
 
 The build runner's records for 2026-12-05, after r44 (#1328). The calls below are the runner's under `docs/owner-decisions.md` §2.19 and §2.26, and the ones listed under "Flags for the owner" go to the owner, who can veto them (the dashboard's "Runner calls flagged to you (2026-12-05, records r45)" note). No owner decision changes.
 
@@ -8,9 +8,9 @@ The build runner's records for 2026-12-05, after r44 (#1328). The calls below ar
   - **X-dra-blockers:** DR-a-01 and DR-a-03 (blocking): the detail swarm table and Logs at 320 px.
   - **X-dra-search-toolbar:** DR-a-02 (blocking), DR-a-05 (important), DR-a-08 and DR-a-09 (polish). DR-a-05 includes a small check of what the 7 unexplained results are; no API change. After X-alert-noun, which owns the search strings.
   - **X-dra-status-pill:** DR-a-04 and DR-a-06 (important). The first-load budget of W9 and S-search-1 has about 0.8 KB left, so the lazy load stays and the pill gets a neutral placeholder only.
-  - **X-dra-results-rows:** DR-a-19 (important), DR-a-10 and DR-a-11 (polish). After X-alert-noun; never beside X-dra-search-toolbar, because `IndexState.svelte` is under `search/results/`. The drawer host joins its owns at step 0 if it's separate.
+  - **X-dra-results-rows:** DR-a-19 (important), DR-a-10 and DR-a-11 (polish). After X-alert-noun; never beside X-dra-search-toolbar, because `IndexState.svelte` is under `search/results/`. At step 0 it may take the drawer host, `features/detail/DetailHost.svelte` and `host.css`.
 - **Track U fill work (polish only, not in R-v1-cut's deps):**
-  - **X-dra-detail-compare:** DR-a-13, DR-a-14 and DR-a-15. It owns `features/detail/**` except `swarm/`, and runs after X-dra-blockers, which shares `features/detail`.
+  - **X-dra-detail-compare:** DR-a-13, DR-a-14 and DR-a-15. It owns `features/detail/**` except `swarm/`, and except the drawer host (`DetailHost.svelte`, `host.css`) if X-dra-results-rows takes it. It runs after X-dra-blockers, which shares `features/detail`.
   - **X-dra-discover-tabs:** DR-a-17.
   - **X-dra-updates-wording:** DR-a-20, with the settings About screen (owns refined at step 0). After X-win-auto-install: it edits the `settings/updates` messages, and hiding Pause when automatic installs are off depends on Windows auto-install.
   - **X-dra-companions-nav:** DR-a-22, in the settings navigation (owns refined at step 0).
@@ -72,7 +72,8 @@ Granted today:
 - **From #1333 (X-sec-S5-05-07, merged):**
   - the published image is a cold rebuild of the smoke-tested commit (the publish timeout goes from 60 to 90 min);
   - tag releases wait for the owner's approval at publish;
-  - packaging PRs start release caches cold.
+  - packaging PRs start release caches cold;
+  - cutting a release line (`release/vX.Y[.Z]`) is owner-only, so the owner cuts `release/v1.0`; sessions write branch names out in full when pushing.
 - **From open slices, flagged when they merge:**
   - X-win-auto-install: no unattended install without a way back;
   - X-crfix-api-insights: the per-session event stream cap replaces the oldest stream.

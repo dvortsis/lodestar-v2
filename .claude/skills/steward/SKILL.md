@@ -18,7 +18,7 @@ You own your slice's PR until it merges. The runner launches slices, runs the fi
    Don't give it your own opinion of the code. Ask it for blocking, important and polish findings, as `runner/standards.md` §5 defines them.
 3. Fix every blocking and important finding, then re-run the checks. Do the same for polish findings that are plainly right and in your owned paths.
 4. Open the PR to `main`, titled `<id>: <title>` (the roadmap dashboard reads progress from that title and from a `slice/<id>` branch). If the PR adds a slice or epic, add a `placement` rule for it in `runner/dashboard.yaml`; if it completes a gate's slice, update that gate's entry; edit nothing else in that file (the runner alone edits `notes`, `owner_queue` and `conditions`). Then run `cd tools/status-connector && npm test` (CLAUDE.md "Keeping the dashboard current"). Write the description the standing instructions ask for, and add one line on the self-review: how many findings it raised, what you fixed, and what you left and why.
-5. **Check every claim against the code** before you tell the runner the PR is ready. This covers the PR description and your decisions file (runner records r45, blocker B-7):
+5. After opening the PR, and after each round of fixes, before you message the runner, **check every claim against the code** in the PR description and your decisions file (runner records r45, blocker B-7):
    - every test you name exists, runs in CI and fails without its change: cite the test, or file:line;
    - an "equivalent to" or "same as before" claim needs a test or an oracle that covers the cases;
    - numbers (sizes, timings) are copied from the measurement, never computed.
@@ -49,7 +49,7 @@ The runner's own fresh review still runs. The self-review is there so that revie
 - Never skip, disable or quarantine a test to get green, and never push an empty commit to re-run CI.
 - Never push to another session's branch; message that session instead.
 - Never push once per commit. One push per round of fixes keeps the shared CI queue moving.
-- Never push with a bare `git push`. Write the branch out in full: `git push -u origin slice/<id>` (runner records r45).
+- Never push with a bare `git push`: write your branch name in full, e.g. `git push -u origin slice/<id>` (runner records r45).
 
 ## 5. When you're blocked
 Open the PR as a draft if you haven't opened one, or comment on it, saying exactly what's missing. Then message the runner with `<id>: blocked on <what>` and stop. A question for the owner goes to the runner, never to the owner directly.
