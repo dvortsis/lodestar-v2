@@ -640,6 +640,11 @@ placement:
   - X-guard-startup
   - X-ci-main-concurrency
   - X-win-service-smoke
+  - X-win-smoke-paths
+  - X-flake-normalize-tpdb
+  - X-docker-cache-lock
+  - X-flake-welcome-cls
+  - X-welcome-network-step
   - X-ci-shard-followups
   - X-torrent-fixture-baseline
   - X-flake-timing-1184
@@ -1073,6 +1078,7 @@ placement:
   - X-filter-dicp-doc
   - X-filter12-fix
   - X-filter12-fix-b
+  - X-filter12-fix-c
   - X-filter16-fix
   - X-filter12-fix-web
   - X-sec-S4-15-17-18
@@ -1086,6 +1092,7 @@ placement:
   - X-logscrub-fix-5
   - X-logscrub-fix-6
   - X-logscrub-anchored
+  - X-logscrub-cut
   - X-sec-S7-01-04
   - X-sec-S7-05
   - X-sec-S7-06
@@ -1655,7 +1662,7 @@ roadmap:
     members: []
   - id: crr1
     label: Round 1 (two days)
-    plain: 'After a rehearsal, day 1 starts at least 12 h after the comparator''s window ended, so no earlier than 2026-11-29T06:00:52Z, then day 2 on swapped VPN exits; the verdict date follows round 1''s start (queue item 63), and the crawler gate is likely 2026-12-12 (estimates as of 2026-12-06T00:03Z). All-on Balanced first, Aggressive as the fallback you authorized, an all-off control (plan §6).'
+    plain: 'After a rehearsal, day 1 starts at least 12 h after the comparator''s window ended, so no earlier than 2026-11-29T06:00:52Z, then day 2 on swapped VPN exits; the verdict date follows round 1''s start (queue item 63), and the crawler gate is likely 2026-12-12 (estimates as of 2026-12-06T06:03Z). All-on Balanced first, Aggressive as the fallback you authorized, an all-off control (plan §6).'
     col: 6
     row: 0
     members:
@@ -2501,8 +2508,10 @@ soak:
   start: '2026-11-06T13:12:25Z'
   end: '2026-11-06T13:12:25Z'
 notes:
-  updated: '2026-12-06T00:03Z'
+  updated: '2026-12-06T17:40Z'
   now:
+  - label: Building paused to save usage for testing (your call, 2026-12-06)
+    text: 'By your decision of about 2026-12-06T17:10Z, the slices already in flight finish and merge (four security and content-safety fixes, a setup-wizard layout fix and the runner''s records), then the build sessions pause and no new slice starts. Testing goes on: round 1 on lodestar-host, then the crawler defaults and the crawler gate. About 45 slices on the 1.0 path wait, so the release cut and the estimates below stand still until building resumes. The 6-hourly throughput and blocker reviews are off meanwhile.'
   - label: No start wait (§2.77)
     text: 'CR-0w (#1134, merged 2026-11-27) removes the sampling wait after any start and the gate a restart carried, and turns safe restart on by default. X-split-resume-gate (#1118) had already shortened the sampler split''s hold after a restart. Round 1 observes a clean restart of each candidate after day 2 (plan §6.6). The Legal Notice''s safe-restart line is corrected, with a new notice version, by your 2026-11-27 answer (§2.87; X-legal-safe-restart).'
   - label: The runner decides the owner queue, except the filters (§2.69)
@@ -2522,7 +2531,7 @@ notes:
       controls and the Internet Archive reader are next. Your answers on terms of service, private sources, caches and
       the Sukebei feed are recorded, so the main plug-in can start once its foundations land.
   - label: Estimates
-    text: 'As of 2026-12-06T00:03Z, from the runner''s 6-hourly review (runner-state tools/estimate.py). They use how long slices actually took from launch to merge over the last 14 days (median 5.7 h, 10.6 h when slow), six build slots, and the live crawls and soaks at their fixed lengths. The crawler at 100 a minute (the v0.6 gate): likely 2026-12-12, 2026-12-12 when slow. 1.0 feature-complete (release/v1.0 cut): likely 2026-12-12, 2026-12-13 when slow (the 2026-12-05T18:03Z review gave 2026-12-12). 1.0 ready to tag: likely 2026-12-15, 2026-12-15 when slow. Each is a day later than the 2026-12-04 review''s. Why: after your answers of 2026-12-04 (§2.103) the runner owed you round 1''s next run-sheet steps and sent them only on 2026-12-05T18:14Z. Round 1 now restarts with a repeat of day 1 inside its first attempt, on the same image, which uses 1 of the round''s 2 repeats (day 1 was lost to VPN key drops, an infrastructure cause). The crawler chain still sets the tag date: round 1 (day 1 repeated, then day 2), the change of defaults and its two-day acceptance, the v0.6 gate, the documentation steps, then the 1.0 cut and the side-by-side bitmagnet run on the release candidate. The longest chain is the crawler''s, eight steps to the tag. Round 1 waits on your start time (queue item 63). The dates assume each of your steps is on time. The biggest risk: if no round-1 candidate qualifies, round 2 needs your yes and adds about 4 days or more.'
+    text: 'As of 2026-12-06T06:03Z, from the runner''s 6-hourly review (runner-state tools/estimate.py). They use how long slices actually took from launch to merge over the last 14 days (median 5.7 h, 10.6 h when slow), six build slots, and the live crawls and soaks at their fixed lengths. The crawler at 100 a minute (the v0.6 gate): likely 2026-12-12, 2026-12-12 when slow. 1.0 feature-complete (release/v1.0 cut): likely 2026-12-13, 2026-12-13 when slow. 1.0 ready to tag: likely 2026-12-15, 2026-12-16 when slow. The cut is a day later than the 2026-12-06T00:03Z review''s likely date, and the tag a day later when slow, because round 1 has not started yet and every step after it moves with it; the build work beside the chain keeps pace (42 merges in the last 24 h). Why: after your answers of 2026-12-04 (§2.103) the runner owed you round 1''s next run-sheet steps and sent them only on 2026-12-05T18:14Z. Round 1 now restarts with a repeat of day 1 inside its first attempt, on the same image, which uses 1 of the round''s 2 repeats (day 1 was lost to VPN key drops, an infrastructure cause). The crawler chain still sets the tag date: round 1 (day 1 repeated, then day 2), the change of defaults and its two-day acceptance, the v0.6 gate, the documentation steps, then the 1.0 cut and the side-by-side bitmagnet run on the release candidate. The longest chain is the crawler''s, eight steps to the tag. Round 1 waits on your start time (queue item 63). The dates assume each of your steps is on time. The biggest risk: if no round-1 candidate qualifies, round 2 needs your yes and adds about 4 days or more.'
   - label: Six build sessions and two test sessions
     text: 'By your yes of 2026-11-28 (§2.91), six build sessions run at once, up from D6''s four (§2.85), with the two test sessions beside them, filled only when ready work fits the plan. The two extra slots take low-risk work first, and the runner steps back if CI queues grow. A review runs every 6 h to keep throughput up without lowering the bar, and updates this page''s plan and estimates (§2.92). The runner approves best-practice UX and performance decisions itself, flagged to you (§2.19, §2.26). Since 2026-12-04 (§2.102) the runner session runs all six again, and reviews and merges every PR. The runner keeps the current list in its state file, shown on the slots view.'
   you:
