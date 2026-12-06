@@ -11428,7 +11428,7 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-06T09:40:12Z",
+    "updated": "2026-12-06T10:06:49Z",
     "items": [
       {
         "slot": 1,
@@ -11481,7 +11481,7 @@
         "slice": "X-flake-normalize-tpdb",
         "role": "build",
         "agent": "claude",
-        "doing": "Two test-only fixes for main lib and fuzz failures",
+        "doing": "#1352 in review",
         "since": "2026-12-06T09:39:04Z",
         "session": "session_01MMjhnA57XnqLLYp1ZU3Gts"
       }
