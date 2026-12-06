@@ -545,6 +545,10 @@ struct Inner {
     /// The service's stop, once `spawn` has it: an automatic install
     /// looks at it during its downloads and before the helper starts.
     stop: Mutex<Option<watch::Receiver<bool>>>,
+    /// Runs once a request is handed over, before the stop is looked at,
+    /// for the tests.
+    #[cfg(test)]
+    after_hand_over: Mutex<Option<Box<dyn Fn() + Send + Sync>>>,
 }
 
 impl Notifier {
@@ -622,6 +626,8 @@ impl Notifier {
                 handed: Mutex::new(None),
                 held: std::sync::atomic::AtomicBool::new(false),
                 stop: Mutex::new(None),
+                #[cfg(test)]
+                after_hand_over: Mutex::new(None),
             }),
         };
         let _ = n.bin();
@@ -1884,6 +1890,10 @@ impl Notifier {
             blocking(move || n.remove_request()).await;
             return Err("withdrawn");
         }
+        #[cfg(test)]
+        if let Some(f) = lock(&self.inner.after_hand_over).as_ref() {
+            f();
+        }
         // The service is stopping: an automatic install's request is taken
         // back too, and made again at a later window. (Install now's stays,
         // for the helper's next run.)
@@ -2393,6 +2403,30 @@ mod tests {
         /// The test keys' build time, and this build's channel.
         built: u64,
         build_channel: &'static str,
+        /// The clock (NOW unless a test moves it).
+        now: Arc<std::sync::atomic::AtomicI64>,
+        /// When set, every download waits for a permit once it's opened.
+        gate: Option<Arc<tokio::sync::Semaphore>>,
+    }
+
+    /// A download source that waits for a permit once it has opened (see
+    /// `Env::gate`): an install held in the middle of its download.
+    struct Gated {
+        inner: Arc<crate::update::download::tests::Fake>,
+        gate: Arc<tokio::sync::Semaphore>,
+    }
+
+    impl crate::update::download::Source for Gated {
+        fn open<'a>(
+            &'a self,
+            url: &'a reqwest::Url,
+        ) -> BoxFuture<'a, Result<crate::update::download::Opened, CheckError>> {
+            Box::pin(async move {
+                let opened = self.inner.open(url).await;
+                self.gate.acquire().await.unwrap().forget();
+                opened
+            })
+        }
     }
 
     /// A download source that withdraws when it's opened (see
@@ -2433,6 +2467,8 @@ mod tests {
                 portable: None,
                 data: None,
                 mid_download: None,
+                now: Arc::new(NOW.into()),
+                gate: None,
                 built: 0,
                 build_channel: "dev",
                 n: None,
@@ -2478,7 +2514,10 @@ mod tests {
                 self.fake.clone(),
                 (jiff::tz::TimeZone::UTC, "UTC".into()),
                 Seams {
-                    clock: Box::new(|| NOW),
+                    clock: {
+                        let now = self.now.clone();
+                        Box::new(move || now.load(std::sync::atomic::Ordering::SeqCst))
+                    },
                     keys: Box::new(move || Ok(keys.embedded(vec![]).built_at(built))),
                     fault: Box::new(move |step| match *lock(&fail) {
                         Some(f) if f == step => Err(std::io::Error::other("injected")),
@@ -2487,12 +2526,16 @@ mod tests {
                     installer: self.installer.then(|| {
                         let started = self.started.clone();
                         let source: Arc<dyn crate::update::download::Source> =
-                            match &self.mid_download {
-                                Some(n) => Arc::new(Hooked {
+                            match (&self.mid_download, &self.gate) {
+                                (Some(n), _) => Arc::new(Hooked {
                                     inner: self.downloads.clone(),
                                     notifier: n.clone(),
                                 }),
-                                None => self.downloads.clone(),
+                                (None, Some(gate)) => Arc::new(Gated {
+                                    inner: self.downloads.clone(),
+                                    gate: gate.clone(),
+                                }),
+                                (None, None) => self.downloads.clone(),
                             };
                         super::super::msi::Installer {
                             source,
@@ -4032,5 +4075,620 @@ mod tests {
                 assert!(json["status"]["error"].is_null(), "{build}: {json}");
             }
         }
+    }
+
+    // ---- Install automatically (X-win-auto-install) ----
+
+    const DAY: i64 = 86_400;
+    /// The install window's next opening after NOW (08:00 UTC): 03:00 UTC
+    /// the next day, with the default window and the tests' UTC zone.
+    const WINDOW: i64 = NOW - 8 * 3600 + DAY + 3 * 3600;
+
+    fn msi_url(version: &str) -> String {
+        format!("https://github.com/dvortsis/lodestar-v2/releases/download/v{version}/lodestar.msi")
+    }
+
+    fn v(s: &str) -> Version {
+        Version::parse(s).unwrap()
+    }
+
+    /// An MSI fix released ten days ago, with `f`'s changes.
+    fn fix(version: &str, f: impl FnOnce(&mut Value)) -> Value {
+        let mut r = release_with(version, &["msi"]);
+        r["date"] = json!(NOW - 10 * DAY);
+        f(&mut r);
+        r
+    }
+
+    /// Install automatically, at every level the test sets, with no wait.
+    fn auto(e: &Env) {
+        e.settings.send_modify(|s| {
+            s.mode = Mode::Auto;
+            s.wait_days = 0;
+        });
+    }
+
+    /// The MSI service set to install automatically, offered 0.5.4 (a
+    /// fix) and the running 0.5.3's MSI, both downloadable, checked.
+    async fn offered_a_fix() -> Env {
+        let e = Env::installing();
+        auto(&e);
+        e.serve(
+            Channel::Stable,
+            vec![fix("0.5.4", |_| {}), release_with("0.5.3", &["msi"])],
+        );
+        e.downloads.serve(&msi_url("0.5.4"), 200, None, b"x");
+        e.downloads.serve(&msi_url("0.5.3"), 200, None, b"x");
+        e.check().await;
+        e
+    }
+
+    /// An automatic install of `version`, as the schedule makes it.
+    async fn auto_install(e: &Env, version: &str) {
+        let one = e.n().inner.checking.clone().lock_owned().await;
+        e.n().run_auto(one, v(version)).await;
+    }
+
+    fn started(e: &Env) -> usize {
+        e.started.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    fn asked(e: &Env) -> Vec<String> {
+        e.downloads.asked.lock().unwrap().clone()
+    }
+
+    /// The request waiting for the helper, if any.
+    fn request_of(e: &Env) -> Option<super::super::msi::Request> {
+        let path = e
+            .dir
+            .path()
+            .join(super::super::msi::UPDATES)
+            .join(super::super::msi::REQUEST);
+        let bytes = std::fs::read(path).ok()?;
+        Some(super::super::msi::parse_request(&bytes).unwrap().0)
+    }
+
+    fn failed_with(e: &Env, version: &str, code: &str) -> bool {
+        lock(&e.events).iter().any(|ev| {
+            ev.state == UpdatesState::Failed
+                && ev.version.as_deref() == Some(version)
+                && ev.error.as_deref() == Some(code)
+        })
+    }
+
+    /// The release's `blocked_by` as codes, a capability with its reason.
+    fn blocks(r: &Value) -> Vec<String> {
+        r["blocked_by"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|b| match b["reason"].as_str() {
+                Some(reason) => format!("{}:{reason}", b["code"].as_str().unwrap()),
+                None => b["code"].as_str().unwrap().to_string(),
+            })
+            .collect()
+    }
+
+    /// Waits for `cond`, with a deadline.
+    async fn until(what: &str, cond: impl Fn() -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !cond() {
+            assert!(Instant::now() < deadline, "timed out waiting for {what}");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
+    /// The decision rule on Windows: mode × level × the release's level ×
+    /// security × Always install security fixes × manual steps, through
+    /// the notifier's own plan. Before X-win-auto-install every row was
+    /// blocked (`not_built_yet`).
+    #[tokio::test]
+    async fn the_decision_table_on_windows() {
+        use crate::settings::updates::Security;
+        let e = Env::installing();
+        let mut releases = vec![release_with("0.5.3", &["msi"])];
+        let mut kinds = vec![];
+        let mut patch = 10;
+        for level in ["fix", "feature", "major"] {
+            for security in [false, true] {
+                for manual in [false, true] {
+                    let version = format!("0.5.{patch}");
+                    patch += 1;
+                    releases.push(fix(&version, |r| {
+                        r["level"] = json!(level);
+                        r["security"] = json!(security);
+                        r["manual_steps"] = json!(manual);
+                    }));
+                    kinds.push((version, level, security, manual));
+                }
+            }
+        }
+        e.serve(Channel::Stable, releases);
+        e.check().await;
+        for mode in [Mode::Off, Mode::Notify, Mode::Auto, Mode::Image] {
+            for setting in [Level::Fixes, Level::Features, Level::All] {
+                for always in [Security::On, Security::Off] {
+                    e.settings.send_modify(|s| {
+                        s.mode = mode;
+                        s.level = setting;
+                        s.security_fixes = always;
+                        s.wait_days = 0;
+                    });
+                    let status = e.status();
+                    let mut eligible = 0;
+                    for (version, level, security, manual) in &kinds {
+                        let r = status["releases"]
+                            .as_array()
+                            .unwrap()
+                            .iter()
+                            .find(|r| r["version"] == version.as_str())
+                            .unwrap();
+                        let level_ok = match *level {
+                            "fix" => true,
+                            "feature" => setting >= Level::Features,
+                            _ => setting == Level::All,
+                        };
+                        let security = *security && always == Security::On;
+                        let want = !manual
+                            && match mode {
+                                Mode::Auto => security || level_ok,
+                                Mode::Notify => security,
+                                Mode::Off | Mode::Image => false,
+                            };
+                        eligible += usize::from(want);
+                        assert_eq!(
+                            r["eligible"], want,
+                            "{mode:?} {setting:?} {always:?}: {version} {level} security {security} manual {manual}: {r}"
+                        );
+                        assert_eq!(!r["installs_at"].is_null(), want, "{r}");
+                        if *manual {
+                            assert!(blocks(r).contains(&"manual_steps".into()), "{r}");
+                        }
+                    }
+                    // Something installs exactly when a row is eligible.
+                    e.now.store(WINDOW, std::sync::atomic::Ordering::SeqCst);
+                    assert_eq!(e.n().due_install().is_some(), eligible > 0);
+                    e.now.store(NOW, std::sync::atomic::Ordering::SeqCst);
+                }
+            }
+        }
+    }
+
+    /// A due automatic install waits for the window, then the check loop
+    /// hands it to the helper once, as unattended, with the running
+    /// version's MSI beside it.
+    #[tokio::test]
+    async fn an_automatic_install_waits_for_the_window_then_hands_over() {
+        let e = offered_a_fix().await;
+        let status = e.status();
+        assert_eq!(status["releases"][0]["eligible"], true, "{status}");
+        assert_eq!(status["releases"][0]["installs_at"], WINDOW);
+        assert_eq!(status["policy"]["next_window_at"], WINDOW);
+        assert_eq!(e.n().install_at(), Some((v("0.5.4"), WINDOW)));
+        assert_eq!(e.n().due_install(), None, "not before the window");
+        e.now.store(WINDOW, std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(e.n().due_install(), Some(v("0.5.4")));
+        // The loop looks every millisecond, so its turns can be counted.
+        e.n()
+            .inner
+            .look_every
+            .store(1, std::sync::atomic::Ordering::Relaxed);
+        let (stop, stopped) = watch::channel(false);
+        let task = e.n().spawn(stopped);
+        until("the helper's start", || started(&e) == 1).await;
+        let r = request_of(&e).unwrap();
+        assert_eq!(r.version, "0.5.4");
+        assert!(r.unattended);
+        let updates = e.dir.path().join(super::super::msi::UPDATES);
+        assert!(updates.join("lodestar-0.5.3.msi").exists());
+        assert!(updates.join("lodestar-0.5.4.msi").exists());
+        assert!(
+            e.states()
+                .contains(&(UpdatesState::Installing, Some("0.5.4".into())))
+        );
+        // The loop goes on, and hands nothing over again.
+        let looks = e.n().inner.looks.load(std::sync::atomic::Ordering::SeqCst);
+        until("two more turns of the loop", || {
+            e.n().inner.looks.load(std::sync::atomic::Ordering::SeqCst) >= looks + 2
+        })
+        .await;
+        stop.send(true).unwrap();
+        task.await.unwrap();
+        assert_eq!(started(&e), 1);
+    }
+
+    /// Days to wait hold a fix back from its date; a security fix goes at
+    /// the next window.
+    #[tokio::test]
+    async fn the_wait_holds_a_fix_but_not_a_security_fix() {
+        for security in [false, true] {
+            let e = Env::installing();
+            e.settings.send_modify(|s| {
+                s.mode = Mode::Auto;
+                s.wait_days = 3;
+            });
+            e.serve(
+                Channel::Stable,
+                vec![
+                    fix("0.5.4", |r| {
+                        r["date"] = json!(NOW);
+                        r["security"] = json!(security);
+                    }),
+                    release_with("0.5.3", &["msi"]),
+                ],
+            );
+            let status = e.check().await;
+            let at = if security { WINDOW } else { WINDOW + 3 * DAY };
+            assert_eq!(status["releases"][0]["installs_at"], at, "{status}");
+            e.now.store(at - 1, std::sync::atomic::Ordering::SeqCst);
+            assert_eq!(e.n().due_install(), None);
+            e.now.store(at, std::sync::atomic::Ordering::SeqCst);
+            assert_eq!(e.n().due_install(), Some(v("0.5.4")));
+        }
+    }
+
+    /// A release with manual steps never installs by itself, even a
+    /// security fix at All releases; and were the schedule to ask, Install
+    /// now's rules with nothing confirmed refuse it before any download.
+    #[tokio::test]
+    async fn a_release_with_manual_steps_never_installs_by_itself() {
+        let e = Env::installing();
+        e.settings.send_modify(|s| {
+            s.mode = Mode::Auto;
+            s.level = Level::All;
+            s.security_fixes = crate::settings::updates::Security::On;
+            s.wait_days = 0;
+        });
+        let manual = fix("0.5.4", |r| {
+            r["security"] = json!(true);
+            r["manual_steps"] = json!(true);
+        });
+        e.serve(
+            Channel::Stable,
+            vec![manual, release_with("0.5.3", &["msi"])],
+        );
+        e.downloads.serve(&msi_url("0.5.4"), 200, None, b"x");
+        e.downloads.serve(&msi_url("0.5.3"), 200, None, b"x");
+        let status = e.check().await;
+        assert_eq!(blocks(&status["releases"][0]), ["manual_steps"]);
+        e.now.store(WINDOW, std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(e.n().due_install(), None);
+        auto_install(&e, "0.5.4").await;
+        assert!(failed_with(&e, "0.5.4", "manual_steps"), "{:?}", e.states());
+        assert!(asked(&e).is_empty());
+        assert_eq!(request_of(&e), None);
+        assert_eq!(started(&e), 0);
+    }
+
+    /// One install at a time: during an automatic install's download,
+    /// Install now is busy. Once the helper is started, nothing is handed
+    /// over again (automatic or Install now), even after a new check, until
+    /// `result.json` answers that request.
+    #[tokio::test]
+    async fn one_install_at_a_time_and_none_until_the_helper_answers() {
+        let gate = Arc::new(tokio::sync::Semaphore::new(0));
+        let mut e = offered_a_fix().await;
+        e.gate = Some(gate.clone());
+        let checked = lock(&e.n().inner.found).checked.take();
+        let envelope = lock(&e.n().inner.found).envelope.take();
+        e.n = Some(e.open(InstallKind::Msi));
+        {
+            let mut f = lock(&e.n().inner.found);
+            f.checked = checked;
+            f.envelope = envelope;
+        }
+        e.now.store(WINDOW, std::sync::atomic::Ordering::SeqCst);
+        let n = e.n().clone();
+        let one = n.inner.checking.clone().lock_owned().await;
+        let task = tokio::spawn({
+            let n = n.clone();
+            async move { n.run_auto(one, v("0.5.4")).await }
+        });
+        until("the download", || !asked(&e).is_empty()).await;
+        assert_eq!(e.status()["installing"]["when"], "window");
+        assert_eq!(
+            n.install_request("0.5.4".into(), InstallWhen::Now, false)
+                .await
+                .unwrap_err(),
+            UpdatesError::InstallUnavailable("busy")
+        );
+        gate.add_permits(8);
+        task.await.unwrap();
+        assert_eq!(started(&e), 1);
+        // As a new check would allow it again.
+        *lock(&n.inner.failed) = None;
+        assert_eq!(n.due_install(), None, "handed over, unanswered");
+        assert_eq!(
+            n.install_request("0.5.4".into(), InstallWhen::Now, false)
+                .await
+                .unwrap_err(),
+            UpdatesError::InstallUnavailable("busy")
+        );
+        let id = request_of(&e).unwrap().id;
+        answered_to(&e, &id, "install_failed", "0.5.4", NOW);
+        assert_eq!(n.due_install(), Some(v("0.5.4")));
+        n.install_request("0.5.4".into(), InstallWhen::Now, false)
+            .await
+            .unwrap();
+        until("Install now's start", || started(&e) == 2).await;
+        // Install now's start guards the same way.
+        let id = request_of(&e).unwrap().id;
+        assert!(!request_of(&e).unwrap().unattended);
+        assert_eq!(n.due_install(), None);
+        answered_to(&e, &id, "install_failed", "0.5.4", NOW);
+        assert_eq!(n.due_install(), Some(v("0.5.4")));
+    }
+
+    /// A request the helper will still act on (unanswered, as one handed
+    /// over before a restart; or a blocked install it retries) is never
+    /// replaced by an automatic install. Answered, it no longer counts.
+    #[tokio::test]
+    async fn a_request_the_helper_will_act_on_blocks_an_automatic_install() {
+        let mut e = offered_a_fix().await;
+        e.now.store(WINDOW, std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(e.n().due_install(), Some(v("0.5.4")));
+        let id = "cd".repeat(16);
+        let updates = e.dir.path().join(super::super::msi::UPDATES);
+        std::fs::create_dir_all(&updates).unwrap();
+        std::fs::write(
+            updates.join(super::super::msi::REQUEST),
+            json!({"format": 1, "id": id, "version": "0.5.4", "channel": "stable"}).to_string(),
+        )
+        .unwrap();
+        assert_eq!(e.n().due_install(), None);
+        // The next start too, after its first check.
+        restart(&mut e);
+        e.now.store(NOW, std::sync::atomic::Ordering::SeqCst);
+        e.check().await;
+        e.now.store(WINDOW, std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(e.n().due_install(), None);
+        answered_to(&e, &id, INSTALL_BLOCKED, "0.5.4", NOW);
+        assert_eq!(e.n().due_install(), None, "the helper retries it");
+        answered_to(&e, &id, "install_failed", "0.5.4", NOW);
+        assert_eq!(e.n().due_install(), Some(v("0.5.4")));
+    }
+
+    /// The service's stop during an automatic install's download abandons
+    /// it: no request, no failure, not held back. The next start tries
+    /// again after its first check.
+    #[tokio::test]
+    async fn the_stop_abandons_an_automatic_install_during_its_download() {
+        let gate = Arc::new(tokio::sync::Semaphore::new(0));
+        let mut e = offered_a_fix().await;
+        e.gate = Some(gate.clone());
+        e.n = None;
+        e.n = Some(e.open(InstallKind::Msi));
+        e.check().await;
+        e.now.store(WINDOW, std::sync::atomic::Ordering::SeqCst);
+        let (stop, stopped) = watch::channel(false);
+        *lock(&e.n().inner.stop) = Some(stopped);
+        let n = e.n().clone();
+        let one = n.inner.checking.clone().lock_owned().await;
+        let task = tokio::spawn({
+            let n = n.clone();
+            async move { n.run_auto(one, v("0.5.4")).await }
+        });
+        until("the download", || !asked(&e).is_empty()).await;
+        stop.send(true).unwrap();
+        task.await.unwrap();
+        assert_eq!(started(&e), 0);
+        assert_eq!(request_of(&e), None);
+        assert!(
+            !lock(&e.events)
+                .iter()
+                .any(|ev| ev.state == UpdatesState::Failed),
+            "{:?}",
+            e.states()
+        );
+        assert!(lock(&n.inner.installing).is_none());
+        assert_eq!(n.due_install(), Some(v("0.5.4")), "not held back");
+        drop(n);
+        e.gate = None;
+        restart(&mut e);
+        assert_eq!(e.n().due_install(), None, "nothing checked yet");
+        e.check().await;
+        assert_eq!(e.n().due_install(), Some(v("0.5.4")));
+    }
+
+    /// The stop after the hand-over, before the helper starts: an
+    /// automatic install takes its request back and starts nothing; Install
+    /// now's stays and starts the helper, as before.
+    #[tokio::test]
+    async fn the_stop_before_the_helper_starts_takes_an_automatic_request_back() {
+        let e = offered_a_fix().await;
+        e.now.store(WINDOW, std::sync::atomic::Ordering::SeqCst);
+        let (stop, stopped) = watch::channel(false);
+        *lock(&e.n().inner.stop) = Some(stopped);
+        let handed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        *lock(&e.n().inner.after_hand_over) = Some(Box::new({
+            let handed = handed.clone();
+            move || {
+                handed.store(true, std::sync::atomic::Ordering::SeqCst);
+                let _ = stop.send(true);
+            }
+        }));
+        auto_install(&e, "0.5.4").await;
+        assert!(handed.load(std::sync::atomic::Ordering::SeqCst));
+        assert_eq!(started(&e), 0);
+        assert_eq!(request_of(&e), None);
+        assert!(!failed_with(&e, "0.5.4", "stopping"), "{:?}", e.states());
+        assert_eq!(e.n().due_install(), Some(v("0.5.4")), "not held back");
+        e.n()
+            .install_request("0.5.4".into(), InstallWhen::Now, false)
+            .await
+            .unwrap();
+        until("Install now's start", || started(&e) == 1).await;
+        assert!(request_of(&e).is_some());
+    }
+
+    /// An MSI with no way back (the signed list has no MSI for the running
+    /// version, and the helper keeps none) isn't installed automatically,
+    /// security fixes included; Install now still offers it.
+    #[tokio::test]
+    async fn an_msi_with_no_way_back_installs_only_through_install_now() {
+        let e = Env::installing();
+        e.settings.send_modify(|s| {
+            s.mode = Mode::Auto;
+            s.wait_days = 0;
+            s.security_fixes = crate::settings::updates::Security::On;
+        });
+        e.serve(
+            Channel::Stable,
+            vec![fix("0.5.4", |r| r["security"] = json!(true))],
+        );
+        e.downloads.serve(&msi_url("0.5.4"), 200, None, b"x");
+        let status = e.check().await;
+        let r = &status["releases"][0];
+        assert_eq!(blocks(r), ["capability:rollback_unavailable"], "{r}");
+        assert_eq!(status["capability"]["can_install"], true);
+        assert!(Env::notices(&status).contains(&ROLLBACK_UNAVAILABLE));
+        e.now.store(WINDOW, std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(e.n().due_install(), None);
+        // Asked anyway, it stops before any download.
+        auto_install(&e, "0.5.4").await;
+        assert!(failed_with(&e, "0.5.4", ROLLBACK_UNAVAILABLE));
+        assert!(asked(&e).is_empty());
+        e.n()
+            .install_request("0.5.4".into(), InstallWhen::Now, false)
+            .await
+            .unwrap();
+        until("Install now's start", || started(&e) == 1).await;
+        assert!(!request_of(&e).unwrap().unattended);
+    }
+
+    /// The running version's MSI is listed but its download fails: the
+    /// automatic install stops there (Install now would go ahead), and
+    /// isn't tried again before the next check.
+    #[tokio::test]
+    async fn an_automatic_install_stops_when_the_running_msi_cant_be_fetched() {
+        let e = Env::installing();
+        auto(&e);
+        e.serve(
+            Channel::Stable,
+            vec![fix("0.5.4", |_| {}), release_with("0.5.3", &["msi"])],
+        );
+        e.downloads.serve(&msi_url("0.5.4"), 200, None, b"x");
+        e.downloads.serve(&msi_url("0.5.3"), 404, None, b"");
+        e.check().await;
+        e.now.store(WINDOW, std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(e.n().due_install(), Some(v("0.5.4")));
+        auto_install(&e, "0.5.4").await;
+        assert!(
+            failed_with(&e, "0.5.4", ROLLBACK_UNAVAILABLE),
+            "{:?}",
+            e.states()
+        );
+        assert_eq!(asked(&e), [msi_url("0.5.3")]);
+        assert_eq!(request_of(&e), None);
+        assert!(!e.bin_file("running-msi.keep").exists());
+        assert_eq!(started(&e), 0);
+        assert_eq!(e.n().due_install(), None, "not before the next check");
+        let one = e.n().inner.checking.clone().lock_owned().await;
+        e.n().run_check(one).await;
+        assert_eq!(e.n().due_install(), Some(v("0.5.4")));
+    }
+
+    /// A failed automatic install (here the update's own download) isn't
+    /// tried again until the next check.
+    #[tokio::test]
+    async fn a_failed_automatic_install_waits_for_the_next_check() {
+        let e = Env::installing();
+        auto(&e);
+        e.serve(
+            Channel::Stable,
+            vec![fix("0.5.4", |_| {}), release_with("0.5.3", &["msi"])],
+        );
+        e.downloads.serve(&msi_url("0.5.3"), 200, None, b"x");
+        e.check().await;
+        e.now.store(WINDOW, std::sync::atomic::Ordering::SeqCst);
+        auto_install(&e, "0.5.4").await;
+        assert!(
+            lock(&e.events)
+                .iter()
+                .any(|ev| ev.state == UpdatesState::Failed),
+            "{:?}",
+            e.states()
+        );
+        assert_eq!(started(&e), 0);
+        assert!(!e.bin_file("running-msi.keep").exists());
+        assert_eq!(e.n().due_install(), None);
+        let one = e.n().inner.checking.clone().lock_owned().await;
+        e.n().run_check(one).await;
+        assert_eq!(e.n().due_install(), Some(v("0.5.4")));
+    }
+
+    /// The helper's refusal of an automatic install with no way back makes
+    /// the next one fetch the running version's MSI, whatever the history
+    /// guessed; Install now's history-based guess is otherwise unchanged.
+    #[tokio::test]
+    async fn a_refusal_for_no_way_back_fetches_the_running_msi_next_time() {
+        let e = offered_a_fix().await;
+        // The helper installed 0.5.3: the history says it keeps its MSI.
+        answered(&e, "installed", "0.5.3", NOW - 10);
+        e.n().look();
+        let pins = |e: &Env| e.n().may_install(&v("0.5.4"), false).unwrap().0;
+        assert_eq!(pins(&e).running, None);
+        let updates = e.dir.path().join(super::super::msi::UPDATES);
+        std::fs::write(
+            updates.join(super::super::msi::RESULT),
+            json!({"format": 1, "id": "ef".repeat(16), "version": "0.5.4",
+                "outcome": "refused", "code": ROLLBACK_UNAVAILABLE, "at": NOW})
+            .to_string(),
+        )
+        .unwrap();
+        assert_eq!(pins(&e).running.unwrap().version, v("0.5.3"));
+    }
+
+    /// A pause that can't be saved holds automatic installs in this
+    /// process; a saved resume lifts the hold.
+    #[tokio::test]
+    async fn a_pause_that_cant_be_saved_holds_automatic_installs() {
+        let e = offered_a_fix().await;
+        e.now.store(WINDOW, std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(e.n().due_install(), Some(v("0.5.4")));
+        *lock(&e.fail) = Some(Step::Rename);
+        assert!(matches!(e.n().pause(3), Err(UpdatesError::NotSaved)));
+        assert_eq!(e.n().due_install(), None);
+        assert!(blocks(&e.status()["releases"][0]).contains(&"held".into()));
+        *lock(&e.fail) = None;
+        e.n().pause(0).unwrap();
+        assert_eq!(e.n().due_install(), Some(v("0.5.4")));
+    }
+
+    /// The portable build installs automatically through its own steps
+    /// (it always has a way back: the old program is renamed back); a
+    /// failure there isn't tried again before the next check.
+    #[tokio::test]
+    async fn the_portable_build_installs_automatically_through_its_own_steps() {
+        let mut e = Env::new(Mode::Auto, InstallKind::Portable);
+        e.settings.send_modify(|s| s.wait_days = 0);
+        let app = e.dir.path().join("app");
+        std::fs::create_dir_all(app.join("data")).unwrap();
+        std::fs::write(app.join("lodestar.exe"), b"old").unwrap();
+        let sys = Arc::new(PortableSys {
+            program: app.join("lodestar.exe"),
+            private: true.into(),
+            restarts: Default::default(),
+        });
+        e.installer = true;
+        e.portable = Some(sys.clone());
+        e.data = Some(app.join("data"));
+        e.n = None;
+        e.n = Some(e.open(InstallKind::Portable));
+        let mut r = release_with("0.5.5", &["portable"]);
+        r["date"] = json!(NOW - 10 * DAY);
+        e.serve(Channel::Stable, vec![r]);
+        let url = "https://github.com/dvortsis/lodestar-v2/releases/download/v0.5.5/lodestar.zip";
+        e.downloads.serve(url, 200, None, b"x");
+        let status = e.check().await;
+        assert_eq!(status["releases"][0]["eligible"], true, "{status}");
+        e.now.store(WINDOW, std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(e.n().due_install(), Some(v("0.5.5")));
+        auto_install(&e, "0.5.5").await;
+        assert_eq!(asked(&e), [url], "the zip alone");
+        assert!(failed_with(&e, "0.5.5", "zip_refused"), "{:?}", e.states());
+        assert_eq!(std::fs::read(app.join("lodestar.exe")).unwrap(), b"old");
+        assert_eq!(sys.restarts.load(std::sync::atomic::Ordering::SeqCst), 0);
+        assert_eq!(e.n().due_install(), None, "not before the next check");
     }
 }
