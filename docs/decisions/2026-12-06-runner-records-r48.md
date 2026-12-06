@@ -1,4 +1,4 @@
-# Runner records r48
+# Runner records r48 (#1367)
 
 The build runner's records for the evening of 2026-12-06, after r47 (#1346). The calls below are the runner's under `docs/owner-decisions.md` §2.19 and §2.26. The §2.19 flags were sent to the owner before this PR. No owner decision changes.
 
@@ -33,7 +33,7 @@ The build runner's records for the evening of 2026-12-06, after r47 (#1346). The
   - The run sheet's day steps say so (this PR), including that a server the list never shows is looked up again about every 7 min.
 
 ## Size raises (§2.26)
-- **#1363 (X-welcome-network-step):** the first view is unchanged.
+- **#1363 (X-welcome-network-step):** Search's first view is unchanged.
   - `Welcome route (own JS + CSS)`: 12,246 → 12,316 B (+70 B).
   - `Wizard steps (on demand)`: 58,612 → 58,926 B (+314 B), under the +330 B the runner allowed. The answer and address lines reserve room for every text they can show.
 
@@ -42,7 +42,7 @@ The build runner's records for the evening of 2026-12-06, after r47 (#1346). The
   - The lookup loop lives in `Watcher.lookup_cn`, which has the clock and the stop flag. `PIA.server_name` stays one fetch.
   - `check` now writes the kept name file. That's its only write, and it's what lets the drill use the name `check` found.
 - **X-sec-S5-08-09 (#1362):** one refinement (detail held until disclosure).
-- **Settings for the owner:** the runner sent the owner six GitHub settings steps that finish S5-08 (detail held). S5-08 stays open in substance until two of them are done.
+- **S5-08 (important, CI):** the runner sent the owner the settings steps that finish it (detail held).
 
 ## Fixed forward in this PR
 - **`runner/slices.yaml`:**
@@ -52,10 +52,10 @@ The build runner's records for the evening of 2026-12-06, after r47 (#1346). The
 - **`docs/soak/runsheets/host-round1-runsheet.md`:** the drill step and the watcher step describe the new lookup and its timing.
 
 ## Process
-- **Every round of a held fix gets a hygiene review before its push, not only the first.** The steward skill's §1 item 7 already says so, but one rebuilt branch was pushed before its review. Its text turned out neutral, and the session was reminded.
+- **Every round of a held fix gets a hygiene review before its push, not only the first.** One rebuilt branch was pushed before its review. Its text turned out neutral, and the session was reminded. `runner/standards.md` §5 item 9 and the steward skill's §1 item 7 now say so (this PR).
 - **A held branch's later rounds are further neutral commits on the same branch**, with the same subject. The branch is never force-pushed or squashed once pushed. A branch whose history says too much is rebuilt on a fresh `-r2` branch instead.
-- **The runner reproduces a blocking finding before ruling on it** wherever a probe exists. This round it confirmed a "hides less than `main`" finding on #1365 that the PR's own oracle couldn't see. The fix pinned that test to `main`'s behaviour.
+- **The runner reproduces a blocking finding before ruling on it** wherever a probe exists. This round it confirmed a blocking finding on #1365 that the PR's own tests couldn't see.
 - **A slice session's own permission check refused a push.** The runner asked the owner rather than pushing the commit another way.
 
 ## Candidates for later (no slice yet)
-- **Once the owner finishes the control-plane settings step (S5-08):** a small PR that sets the App's bot user ID in `infra/fleet/reader.py`. The runner opens it during the pause, as an exception.
+- **A small follow-up PR for S5-08** (detail held), once the owner's settings step is done. The runner opens it during the pause, as an exception.
