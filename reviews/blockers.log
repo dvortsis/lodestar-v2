@@ -15,3 +15,4 @@
 2026-12-06T17:0xZ B-21 new: held slice pushed before hygiene review (stop hook); fixed forward on a fresh branch; rule goes to r47.
 2026-12-06T17:1xZ B-16: #1355 merged 6d45be8a; stays fixing (watched) until a clean week of E2E; Network-step residual -> X-welcome-network-step (slot 4).
 2026-12-06T17:2xZ B-17 fixed: main Release publish green on 9a5723d8. B-22 new: Windows smoke Repair ACL walk races SQLite side files (third time); runner fix in r47, proven by next main Release.
+2026-12-06T18:40Z heartbeat sweep: main:Release (15:35Z dispatch on 9a5723d8) is B-22, the Windows smoke race; B-22's key set to main:Release so the sweep matches it; fix in #1346.
