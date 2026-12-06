@@ -1,6 +1,6 @@
 {
   "runner_session": "session_01EYhgh4JX3AmHzKXPjYCoUg",
-  "updated_at": "2026-12-06T03:38:47Z",
+  "updated_at": "2026-12-06T03:44:19Z",
   "launches": {
     "date": "2026-10-22",
     "count": 45
@@ -11428,15 +11428,15 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-06T03:38:47Z",
+    "updated": "2026-12-06T03:44:19Z",
     "items": [
       {
         "slot": 1,
-        "slice": "X-dra-status-pill",
+        "slice": "X-shell-pill-width",
         "role": "build",
         "agent": "claude",
-        "doing": "status pill wording: review fixes",
-        "since": "2026-12-06T00:16:46Z",
+        "doing": "step 0: status pill width plan",
+        "since": "2026-12-06T03:44:19Z",
         "session": "session_01MMjhn8V6ruveAddRBEH2kk"
       },
       {
