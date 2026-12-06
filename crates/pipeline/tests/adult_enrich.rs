@@ -2607,6 +2607,9 @@ async fn the_writer_commits_while_plugins_write_state() {
     })
     .await;
     let keys: Vec<InfoHash> = (0..20u8).map(|i| InfoHash([i + 1; 20])).collect();
+    // Counted from before the first discovery goes in: the writer's flush
+    // can store them all before the wait below starts.
+    let before = keeper.writes.load(Ordering::SeqCst);
     for (i, key) in keys.iter().enumerate() {
         let named = lodestar_sources::Claims {
             name: Some(format!("Other Release {i} 2024")),
@@ -2619,7 +2622,6 @@ async fn the_writer_commits_while_plugins_write_state() {
     }
     let reader = Store::open_reader(&db, StoreConfig::default()).unwrap();
     let deadline = tokio::time::Instant::now() + DEADLINE;
-    let before = keeper.writes.load(Ordering::SeqCst);
     while !keys
         .iter()
         .all(|k| reader.unverified(Net::Bt, &k.0).unwrap().is_some())

@@ -9,7 +9,13 @@ SRC-01 and SRC-03 (important, sources), from the 2026-11-13 full code review. Th
   - AniDB's dump time and Steam's warning and sightings;
   - the enrichment runtimes' cursor, the day's count and their hit and miss caches.
 
-  This is what `2026-11-05-ENR-1.md` already said the host does. Purging a source still deletes its state with it.
+  This is what `2026-11-05-ENR-1.md` already said the host does.
+- **A purge leaves no state** (§18.1). A plugin's state write can come after its source's purge began: aborting the plugin doesn't cancel a write already queued on the blocking pool.
+  - From the moment a purge begins until the source is enabled again, a state write writes nothing. The check runs in the write's own transaction.
+  - The purge's end (`finish_source_purge`) also deletes whatever state is left, in its own transaction.
+- **AniDB after a restart.** Its last dump time is now kept, but its titles index is still in memory only. So after a restart AniDB has no titles until a day after its last dump, which is as often as AniDB allows the dump to be fetched.
+  - Meanwhile it holds the dump's host (`anidb.net`) in its client's limiter until the next fetch is allowed. The identification runtime keeps AniDB's items waiting for that (SRC-03) instead of passing each one over.
+  - What a user sees: AniDB identifies nothing for up to a day after a restart, and then catches up.
 - **One connection for every plugin's state.** It opens beside the writer's when the pipeline starts.
   - Each state call is one small transaction (one row) under the same busy timeout as the writer's (5 s). A plugin's write takes the lock for milliseconds, far inside the writer's wait, so plugin state can't fail or starve the pipeline's writes.
   - The other way round can happen: a write that holds the lock past 5 s (a long purge step, say) fails the state calls waiting behind it. Every plugin's calls share the one connection, so they all wait behind that one. Callers fail closed: the day's count reads as spent, a cursor or cache entry isn't saved and is tried again, and a plugin's own count (AniDB) refuses the request.
@@ -62,6 +68,8 @@ SRC-01 and SRC-03 (important, sources), from the 2026-11-13 full code review. Th
 
 ## Tests
 Each fails with its part of the change taken out.
+- `crates/store/src/sources.rs`: `a_purge_leaves_no_plugin_state`. A late write and a compare-and-set after the purge began write nothing; state left over is gone after the purge's end; another source's state is untouched.
+- `crates/sources-plugins/tests/anidb.rs`: `a_restart_within_the_day_never_fetches_the_dump_again` now also checks that the dump's host is held until the next fetch is allowed.
 - `crates/pipeline/src/adult_enrich.rs` and `identify.rs`, unit tests:
   - `the_cursor_is_saved_after_a_lookup_a_page_or_a_while`.
   - `a_count_is_given_back_from_its_own_day_only`: never below 0, and not from another day's count.

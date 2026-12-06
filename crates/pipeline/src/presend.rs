@@ -109,7 +109,9 @@ fn sticky<W: Copy + Send + Sync + 'static>(
 /// When the plugin's hosts (its manifest's endpoints) may next be asked,
 /// if any is held now: blocked by the source (a 401 or 403, a 429 or 503
 /// with `Retry-After`, a plugin's own hold recorded in the limiter) or
-/// backing off after failures. `None` while every one is ready.
+/// backing off after failures. `None` while every one is ready. With
+/// several hosts held, the latest of their holds: a lookup may need any of
+/// them, so the item waits until all are ready.
 ///
 /// The runtimes read it before they take a lookup from the day's budget:
 /// a lookup now would fail at once with nothing sent (blocked), or spend

@@ -184,6 +184,32 @@ fn plugin_of(conn: &Connection, id: SourceId) -> Result<String> {
     .ok_or(Error::NotFound("source"))
 }
 
+/// Whether a source's purge has begun or ended: its plugin state is gone
+/// or going, and no state write may land (X-crfix-enrich).
+pub(crate) fn purging_or_purged(conn: &Connection, id: SourceId) -> Result<bool> {
+    let Some((state, plugin)) = conn
+        .query_row(
+            "SELECT state, plugin FROM sources WHERE id = ?1",
+            [id.0],
+            |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)),
+        )
+        .optional()?
+    else {
+        return Ok(false);
+    };
+    if state == SourceState::Purged as i64 {
+        return Ok(true);
+    }
+    Ok(conn
+        .query_row(
+            "SELECT 1 FROM settings WHERE key = ?1",
+            [format!("{PURGING_KEY}{plugin}")],
+            |_| Ok(()),
+        )
+        .optional()?
+        .is_some())
+}
+
 /// The `settings` keys of a source's consent record and own settings: what
 /// a purge drops besides its credentials (under [`secret_prefix`]).
 pub(crate) fn record_keys(plugin: &str) -> Vec<String> {
@@ -316,7 +342,8 @@ impl Store {
     /// source Purged, drops its consent record, credentials and own
     /// settings, clears the purge under way and records when it ended,
     /// all in one transaction. A credential or setting written while the
-    /// purge ran goes with them.
+    /// purge ran goes with them, and so does any plugin state left (a
+    /// plugin's write queued before it was stopped).
     pub fn finish_source_purge(&mut self, id: SourceId, now: i64) -> Result<()> {
         let tx = crate::begin_write(&mut self.conn)?;
         let plugin = plugin_of(&tx, id)?;
@@ -325,6 +352,7 @@ impl Store {
             params![id.0, SourceState::Purged as i64],
         )?;
         drop_records(&tx, &plugin)?;
+        tx.execute("DELETE FROM source_state WHERE source_id = ?1", [id.0])?;
         tx.execute(
             "DELETE FROM settings WHERE key = ?1",
             [format!("{PURGING_KEY}{plugin}")],
@@ -597,6 +625,58 @@ pub(crate) fn secret_names_of(conn: &Connection, plugin: &str) -> Result<Vec<Str
 mod tests {
     use super::*;
     use crate::StoreConfig;
+
+    /// A plugin's state write that lands late, after its source's purge
+    /// began (one queued before the plugin was stopped), writes nothing,
+    /// and the purge's end drops any state left: a purged source keeps no
+    /// state (§18.1, X-crfix-enrich).
+    #[test]
+    fn a_purge_leaves_no_plugin_state() {
+        let mut s = Store::open_in_memory(StoreConfig::default()).unwrap();
+        let a = s.register_source("feed", "1", 0).unwrap();
+        let b = s.register_source("feed2", "1", 0).unwrap();
+        s.set_plugin_state(a, "cursor", Some(b"1")).unwrap();
+        s.set_plugin_state(b, "cursor", Some(b"1")).unwrap();
+        s.begin_source_purge(a, 10).unwrap();
+        // A late write: refused, as a compare-and-set is.
+        s.set_plugin_state(a, "late", Some(b"x")).unwrap();
+        assert_eq!(s.plugin_state(a, "late").unwrap(), None);
+        assert!(
+            !s.compare_and_set_plugin_state(a, "cursor", Some(b"1"), Some(b"2"))
+                .unwrap()
+        );
+        assert_eq!(
+            s.plugin_state(a, "cursor").unwrap().as_deref(),
+            Some(&b"1"[..])
+        );
+        // One that landed past the purge's state step.
+        s.connection()
+            .execute(
+                "INSERT INTO source_state (source_id, key, value) VALUES (?1, 'stray', x'00')",
+                [a.0],
+            )
+            .unwrap();
+        s.finish_source_purge(a, 20).unwrap();
+        let left: i64 = s
+            .connection()
+            .query_row(
+                "SELECT count(*) FROM source_state WHERE source_id = ?1",
+                [a.0],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(left, 0, "none left");
+        // Purged: still refused.
+        s.set_plugin_state(a, "after", Some(b"x")).unwrap();
+        assert_eq!(s.plugin_state(a, "after").unwrap(), None);
+        // Another source's state is untouched.
+        assert_eq!(
+            s.plugin_state(b, "cursor").unwrap().as_deref(),
+            Some(&b"1"[..])
+        );
+        s.set_plugin_state(b, "more", Some(b"y")).unwrap();
+        assert!(s.plugin_state(b, "more").unwrap().is_some());
+    }
 
     #[test]
     fn source_settings_set_reset_and_purge() {

@@ -1711,7 +1711,8 @@ impl Store {
 
     /// Sets (or with `None` removes) a plugin's state value.
     /// `Error::Invalid` for a key or value over the limits, or a new key
-    /// past [`STATE_MAX_KEYS`].
+    /// past [`STATE_MAX_KEYS`]. Writes nothing once the source's purge has
+    /// begun.
     pub fn set_plugin_state(
         &mut self,
         source: SourceId,
@@ -1745,6 +1746,12 @@ impl Store {
     ) -> Result<bool> {
         check_state(key, new)?;
         let tx = begin_write(&mut self.conn)?;
+        // Once its purge has begun, a source's state is going: a plugin's
+        // write that comes late (queued before the plugin was stopped)
+        // writes nothing (§18.1).
+        if crate::sources::purging_or_purged(&tx, source)? {
+            return Ok(false);
+        }
         if !put_state(&tx, source, key, expected, new, compare)? {
             return Ok(false);
         }

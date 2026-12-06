@@ -1120,9 +1120,9 @@ impl IdentifySource {
 
     /// A lookup failed before any of its requests went: its count goes
     /// back. Its host held now (the lookup met a block in the client, or a
-    /// plugin's own hold), the item waits for it, as it would have before the lookup. Otherwise
-    /// it's passed over, paced as a lookup: an error the plugin meets
-    /// before sending is the item's own, and repeats.
+    /// plugin's own hold), the item waits for it, as it would have before
+    /// the lookup. Otherwise it's passed over, paced as a lookup: an error
+    /// the plugin meets before sending is the item's own, and repeats.
     async fn sent_nothing(&self, kit: &Kit, state: &dyn PluginState, now: i64) -> Step {
         Budget::give_back(state, now).await;
         let manifest = self.plugin.manifest();
