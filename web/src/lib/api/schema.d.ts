@@ -5389,6 +5389,11 @@ export interface components {
             /** Format: int64 */
             id: number;
             keyword?: string;
+            /**
+             * @description An exception that never applies. It's kept, not removed. Left out
+             *     when false.
+             */
+            never_applies?: boolean;
             payload?: string;
             query?: string;
             /** @description The rule it releases from. */

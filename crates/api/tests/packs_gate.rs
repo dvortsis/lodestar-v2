@@ -243,6 +243,12 @@ async fn apply(
 /// applied with the password and what the preview asks to be confirmed
 /// (`base` for an override, `versions` for an acceptance).
 async fn gated(f: &Fixture, c: &str, change: Value) {
+    gated_then(f, c, change, None).await;
+}
+
+/// [`gated`], where the right password then gets `refused` (an error
+/// code) instead of applying: the password is asked for first.
+async fn gated_then(f: &Fixture, c: &str, change: Value, refused: Option<&str>) {
     let p = preview(f, c, &change).await;
     assert_eq!(p["weakening"], json!(true), "{change}: {p}");
     assert_eq!(p["confirm"], json!(true), "{change}: {p}");
@@ -286,8 +292,17 @@ async fn gated(f: &Fixture, c: &str, change: Value) {
     );
     assert_eq!(f.api.engine.current().version, version, "{change}");
     let (status, body) = apply(f, c, &confirmed, Some(PASSWORD)).await;
-    assert_eq!(status, StatusCode::OK, "{confirmed}: {body}");
-    assert_ne!(rule_set(f), before, "{change}: applied with it");
+    match refused {
+        None => {
+            assert_eq!(status, StatusCode::OK, "{confirmed}: {body}");
+            assert_ne!(rule_set(f), before, "{change}: applied with it");
+        }
+        Some(code) => {
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{confirmed}: {body}");
+            assert_eq!(body["error"]["code"], json!(code), "{change}");
+            assert_eq!(rule_set(f), before, "{change}: refused with it");
+        }
+    }
 }
 
 /// Writes an override row directly (no password spent), then reloads.
@@ -371,8 +386,13 @@ async fn every_new_op_that_weakens_needs_the_password() {
     }
     let off = json!({ "op": "pack_switch", "id": "unauthorised-copy", "on": false });
     run(false, &none, off).await;
+    // A payload exception: the password is asked for before its payload
+    // is looked up. This fixture stores no torrent with it, so the right
+    // password then gets `payload_unknown`.
     let exception = json!({ "op": "add_exception", "rule": "SP-4", "payload": "00ff00ff00ff00f8" });
-    run(false, &none, exception).await;
+    let f = fixture(false);
+    let c = logged_in(&f).await;
+    gated_then(&f, &c, exception, Some("payload_unknown")).await;
 
     // Every new operation is covered.
     let all = [

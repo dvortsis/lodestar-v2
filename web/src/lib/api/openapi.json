@@ -16221,6 +16221,10 @@
           "keyword": {
             "type": "string"
           },
+          "never_applies": {
+            "type": "boolean",
+            "description": "An exception that never applies. It's kept, not removed. Left out\nwhen false."
+          },
           "payload": {
             "type": "string"
           },

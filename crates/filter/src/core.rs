@@ -591,7 +591,8 @@ pub const BUDGET: u64 = 9_000_000;
 /// built-in exceptions as §20.5.4 states them ([`exception_words`]). 5
 /// reads a torrent the classifier would class as Adult but for counter
 /// words by the Adult rules ([`lodestar_classify::counters_lowered`]).
-pub const CORE_VERSION: i64 = 5;
+/// 6: X-filter12-fix part 1.
+pub const CORE_VERSION: i64 = 6;
 
 /// Version 1 of the core's limits (detail held, docs/security/v1 §5).
 const V1_TOKENS: usize = 128;
