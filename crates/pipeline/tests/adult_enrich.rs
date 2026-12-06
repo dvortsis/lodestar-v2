@@ -14,7 +14,7 @@
 //!
 //! No fixed sleeps: every wait is for a condition, with a 10 s deadline.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -36,9 +36,9 @@ use lodestar_sources::PluginState as _;
 use lodestar_sources::claims::{AdultEnrichment, AdultKind as Kind2};
 use lodestar_sources::enrich::{AdultEnricher, Lookup, Query, QueryForm};
 use lodestar_sources::{
-    BoxFuture, Consent, Discovery, Emitter, Fetch, HostLimiter, HttpError, Kind, Kit, Manifest,
-    MemoryState, Network, PluginError, Policy, Priority, Request, Response, Risk, Shutdown,
-    SourceCtx, SourcePlugin,
+    BoxFuture, Consent, Discovery, Emitter, Endpoint, Fetch, HostLimiter, HttpError, Kind, Kit,
+    Manifest, MemoryState, Network, PluginError, Policy, Priority, Request, Response, Risk,
+    Shutdown, SourceCtx, SourcePlugin,
 };
 use lodestar_store::claims::Claims;
 use lodestar_store::unverified::{Network as Net, NewUnverified};
@@ -309,20 +309,20 @@ impl AdultEnricher for Recorder {
     }
 }
 
-/// A [`Fetch`] that records every request and answers 200.
+/// A [`Fetch`] that records every request and answers 200, or the next
+/// of the answers a test queued.
 #[derive(Default)]
-struct Wire(Mutex<Vec<Request>>);
+struct Wire(Mutex<Vec<Request>>, Mutex<VecDeque<Response>>);
 
 impl Fetch for Wire {
     fn fetch<'a>(&'a self, req: &'a Request) -> BoxFuture<'a, Result<Response, HttpError>> {
         self.0.lock().unwrap().push(req.clone());
-        Box::pin(async {
-            Ok(Response {
-                status: 200,
-                headers: Vec::new(),
-                body: b"{}".to_vec(),
-            })
-        })
+        let res = self.1.lock().unwrap().pop_front().unwrap_or(Response {
+            status: 200,
+            headers: Vec::new(),
+            body: b"{}".to_vec(),
+        });
+        Box::pin(async { Ok(res) })
     }
 }
 
@@ -334,10 +334,12 @@ struct Running {
     interest: Interest,
     stats: Arc<adult_enrich::EnrichStats>,
     wire: Arc<Wire>,
+    /// The kit's limiter (clones share its hosts).
+    limiter: HostLimiter,
 }
 
 fn run(
-    plugin: Arc<Recorder>,
+    plugin: Arc<dyn AdultEnricher>,
     store: Arc<Mutex<Store>>,
     filter: Arc<Handle>,
     adult: AdultSources,
@@ -354,7 +356,7 @@ fn run(
 /// [`run`], with the plugin's `source_state` in `state`.
 #[allow(clippy::too_many_arguments)]
 fn run_with_state(
-    plugin: Arc<Recorder>,
+    plugin: Arc<dyn AdultEnricher>,
     store: Arc<Mutex<Store>>,
     filter: Arc<Handle>,
     adult: AdultSources,
@@ -369,11 +371,8 @@ fn run_with_state(
     let (tx, found) = mpsc::channel(64);
     let (stop, shutdown) = Shutdown::new();
     let wire = Arc::new(Wire::default());
-    let kit = Kit::with_limiter(
-        state,
-        wire.clone(),
-        HostLimiter::new(Policy::STRICT.limits(&Default::default())),
-    );
+    let limiter = HostLimiter::new(Policy::STRICT.limits(&Default::default()));
+    let kit = Kit::with_limiter(state, wire.clone(), limiter.clone());
     let ctx = SourceCtx {
         source,
         emitter: Emitter::new(source, tx),
@@ -390,6 +389,7 @@ fn run_with_state(
         interest,
         stats,
         wire,
+        limiter,
     }
 }
 
@@ -2269,4 +2269,446 @@ async fn the_gate_is_asked_again_when_the_request_goes() {
             assert_eq!(state.get(&bucket).await.unwrap(), None, "{change:?}");
         }
     }
+}
+
+// ---- A held host (SRC-03) ----
+
+/// The plugin of [`MANIFEST`] on one host, as ThePornDB and StashDB are:
+/// one request a lookup, an error when it fails. With `own_hold`, a
+/// lookup instead holds its own host in its client's limiter and fails
+/// before it sends, as a plugin's own wait (Wikidata's `maxlag`) does;
+/// with `fail_first`, it fails before it sends with the host left ready.
+struct OnHost {
+    lookups: AtomicUsize,
+    own_hold: bool,
+    fail_first: bool,
+    /// The names it was asked about, in order.
+    names: Mutex<Vec<String>>,
+}
+
+impl OnHost {
+    fn new() -> OnHost {
+        OnHost {
+            lookups: AtomicUsize::new(0),
+            own_hold: false,
+            fail_first: false,
+            names: Mutex::default(),
+        }
+    }
+}
+
+const HOST: &str = "api.example.test";
+
+static ON_HOST: Manifest = Manifest {
+    id: "test-enrich",
+    name: "Test enrichment",
+    version: "1",
+    kinds: &[Kind::Enrichment],
+    networks: &[Network::Bt],
+    endpoints: &[Endpoint {
+        protocol: "https",
+        host: HOST,
+    }],
+    risk: Risk::Medium,
+    consent: Consent::Account,
+    default_priority: Priority::Normal,
+    enabled_by_default: false,
+    always_adult: false,
+    finds_private: false,
+};
+
+impl AdultEnricher for OnHost {
+    fn manifest(&self) -> &Manifest {
+        &ON_HOST
+    }
+
+    fn query_form(&self) -> QueryForm {
+        QueryForm::Name
+    }
+
+    fn lookup<'a>(
+        &'a self,
+        kit: &'a Kit,
+        query: &'a Query,
+    ) -> BoxFuture<'a, Result<Lookup, PluginError>> {
+        Box::pin(async move {
+            self.lookups.fetch_add(1, Ordering::SeqCst);
+            self.names.lock().unwrap().push(query.text().join(" "));
+            if self.own_hold {
+                let now = tokio::time::Instant::now();
+                kit.http
+                    .limiter()
+                    .block(HOST, now + Duration::from_secs(3600), now);
+                return Err(PluginError("held".into()));
+            }
+            if self.fail_first {
+                return Err(PluginError("no query".into()));
+            }
+            let res = kit
+                .http
+                .send(&Request::get(format!("https://{HOST}/scenes")))
+                .await
+                .map_err(|e| PluginError(e.to_string()))?;
+            match res.status {
+                200 => Ok(Lookup::NoMatch),
+                _ => Err(PluginError("refused".into())),
+            }
+        })
+    }
+}
+
+/// The day's count the runtime keeps, and its cursor's position.
+async fn used_and_cursor(state: &MemoryState) -> (u32, i64) {
+    let b = state.get("enr1/budget").await.unwrap().unwrap_or_default();
+    let used = b
+        .get(8..12)
+        .map_or(0, |b| u32::from_be_bytes(b.try_into().unwrap()));
+    let c = state.get("enr1/cursor").await.unwrap().unwrap_or_default();
+    let at = c
+        .get(..8)
+        .map_or(0, |b| i64::from_be_bytes(b.try_into().unwrap()));
+    (used, at)
+}
+
+/// A 429 with `Retry-After: 3600` blocks the host: the items after it
+/// wait for the hold, keeping their place, and spend none of the day's
+/// count. Before SRC-03 each was "asked" a second, passed over, and
+/// counted, with nothing sent.
+#[tokio::test]
+async fn a_blocked_host_spends_nothing() {
+    let (mut s, dht, enr) = store();
+    let ids: Vec<i64> = (0..5)
+        .map(|i| put(&mut s, &format!("Garden Scene {i}"), dht, 0, true).0)
+        .collect();
+    let plugin = Arc::new(OnHost::new());
+    let state = Arc::new(MemoryState::new());
+    let config = Config {
+        per_day: 100,
+        interval: Duration::ZERO,
+        ..Config::default()
+    };
+    let r = run_with_state(
+        plugin.clone(),
+        Arc::new(Mutex::new(s)),
+        stand_in(),
+        AdultSources::default(),
+        on(),
+        enr,
+        config,
+        state.clone(),
+    );
+    r.wire.1.lock().unwrap().push_back(Response {
+        status: 429,
+        headers: vec![("Retry-After".into(), "3600".into())],
+        body: Vec::new(),
+    });
+    until("the held host", || r.stats.held.load(Ordering::SeqCst) >= 1).await;
+    assert_eq!(r.wire.0.lock().unwrap().len(), 1, "one request went");
+    assert_eq!(plugin.lookups.load(Ordering::SeqCst), 1, "one lookup");
+    assert_eq!(r.stats.looked_up.load(Ordering::SeqCst), 1);
+    let (used, cursor) = used_and_cursor(&state).await;
+    assert_eq!(used, 1, "only the request that went is counted");
+    assert!(
+        cursor < ids[1],
+        "the cursor stays before the items that wait: {cursor} vs {ids:?}"
+    );
+    // An item opened meanwhile waits too: nothing is sent for it.
+    let held = r.stats.held.load(Ordering::SeqCst);
+    assert!(r.interest.opened(ids[4]));
+    until("the opened item held", || {
+        r.stats.held.load(Ordering::SeqCst) > held
+    })
+    .await;
+    assert_eq!(r.wire.0.lock().unwrap().len(), 1);
+    assert_eq!(plugin.lookups.load(Ordering::SeqCst), 1);
+    let _ = r.stop.send(true);
+    r.task.await.unwrap().unwrap();
+    assert_eq!(used_and_cursor(&state).await.0, 1);
+}
+
+/// A lookup that fails having sent nothing gives its count back: met by
+/// a hold it set itself, it waits for the hold and keeps its place;
+/// failing with its host ready, it's passed over as a lookup is.
+#[tokio::test]
+async fn a_lookup_that_sent_nothing_gives_its_count_back() {
+    for own_hold in [true, false] {
+        let (mut s, dht, enr) = store();
+        let (id, _) = put(&mut s, "Garden Scene", dht, 0, true);
+        let plugin = Arc::new(OnHost {
+            own_hold,
+            fail_first: !own_hold,
+            ..OnHost::new()
+        });
+        let state = Arc::new(MemoryState::new());
+        let r = run_with_state(
+            plugin.clone(),
+            Arc::new(Mutex::new(s)),
+            stand_in(),
+            AdultSources::default(),
+            on(),
+            enr,
+            interest_only(),
+            state.clone(),
+        );
+        assert!(r.interest.opened(id));
+        until("the failed lookup", || {
+            r.stats.failed.load(Ordering::SeqCst) == 1
+        })
+        .await;
+        if own_hold {
+            until("the held host", || r.stats.held.load(Ordering::SeqCst) >= 1).await;
+        } else {
+            until("the item done", || r.stats.done.load(Ordering::SeqCst) >= 1).await;
+            assert_eq!(r.stats.held.load(Ordering::SeqCst), 0);
+        }
+        let _ = r.stop.send(true);
+        r.task.await.unwrap().unwrap();
+        assert_eq!(r.stats.looked_up.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            used_and_cursor(&state).await.0,
+            0,
+            "nothing went, so nothing is counted (own hold: {own_hold})"
+        );
+        assert!(r.wire.0.lock().unwrap().is_empty());
+    }
+}
+
+// ---- Plugin state in the store (SRC-01) ----
+
+/// A source that keeps state through its kit: at start it reads `seen`
+/// and reports it, then writes `seen` = `run`. With `hammer`, it then
+/// writes a key as fast as it can until shutdown, counting its writes.
+struct Keeper {
+    manifest: Manifest,
+    run: Vec<u8>,
+    read: Arc<Mutex<Vec<Option<Vec<u8>>>>>,
+    hammer: bool,
+    writes: Arc<AtomicUsize>,
+    failed: Arc<AtomicUsize>,
+}
+
+impl Keeper {
+    fn new(run: &[u8], hammer: bool) -> Arc<Keeper> {
+        Arc::new(Keeper {
+            manifest: Manifest {
+                id: "test-keeper",
+                name: "test-keeper",
+                kinds: &[Kind::Discovery],
+                consent: Consent::None,
+                enabled_by_default: true,
+                ..MANIFEST.clone()
+            },
+            run: run.to_vec(),
+            read: Arc::default(),
+            hammer,
+            writes: Arc::default(),
+            failed: Arc::default(),
+        })
+    }
+}
+
+impl SourcePlugin for Keeper {
+    fn manifest(&self) -> &Manifest {
+        &self.manifest
+    }
+
+    fn run(&self, ctx: SourceCtx) -> BoxFuture<'_, Result<(), PluginError>> {
+        Box::pin(async move {
+            let seen = ctx.kit.state.get("seen").await.unwrap();
+            ctx.kit.state.set("seen", self.run.clone()).await.unwrap();
+            self.read.lock().unwrap().push(seen);
+            let mut i = 0u64;
+            while self.hammer && !ctx.shutdown.is_requested() {
+                i += 1;
+                match ctx.kit.state.set("count", i.to_be_bytes().to_vec()).await {
+                    Ok(()) => self.writes.fetch_add(1, Ordering::SeqCst),
+                    Err(_) => self.failed.fetch_add(1, Ordering::SeqCst),
+                };
+            }
+            let mut stop = ctx.shutdown;
+            stop.requested().await;
+            Ok(())
+        })
+    }
+}
+
+fn pipeline_config() -> lodestar_pipeline::PipelineConfig {
+    lodestar_pipeline::PipelineConfig {
+        flush_every: Duration::from_millis(100),
+        filter: stand_in(),
+        ..lodestar_pipeline::PipelineConfig::default()
+    }
+}
+
+/// A plugin's state is kept in the store's `source_state` and read back
+/// after the pipeline restarts. Before SRC-01 every plugin got state in
+/// memory, so whatever it kept "so a restart doesn't reset it" was lost.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn plugin_state_survives_a_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("lodestar.db");
+    drop(Store::open(&db, StoreConfig::default()).unwrap());
+    let mut reads = Vec::new();
+    for run in [b"first".as_slice(), b"second"] {
+        let keeper = Keeper::new(run, false);
+        let pipeline = lodestar_pipeline::Pipeline::start(
+            pipeline_config(),
+            Store::open(&db, StoreConfig::default()).unwrap(),
+            vec![keeper.clone()],
+        )
+        .await
+        .unwrap();
+        until("the plugin's read", || {
+            !keeper.read.lock().unwrap().is_empty()
+        })
+        .await;
+        reads.push(keeper.read.lock().unwrap()[0].clone());
+        let store = pipeline.shutdown().await.unwrap();
+        let id = store
+            .sources()
+            .unwrap()
+            .into_iter()
+            .find(|r| r.plugin == "test-keeper")
+            .unwrap()
+            .id;
+        assert_eq!(
+            store.plugin_state(id, "seen").unwrap().as_deref(),
+            Some(run),
+            "in the store's source_state"
+        );
+    }
+    assert_eq!(
+        reads,
+        [None, Some(b"first".to_vec())],
+        "read back after the restart"
+    );
+}
+
+/// The plugins' state connection is a second writer beside the
+/// pipeline's: a plugin writing its state without pause neither fails
+/// nor stalls the writer, which stores every discovery meanwhile, and the
+/// plugin's writes all land.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_writer_commits_while_plugins_write_state() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("lodestar.db");
+    drop(Store::open(&db, StoreConfig::default()).unwrap());
+    let keeper = Keeper::new(b"on", true);
+    let (feed, feed_tx) = scripted("test-feed", &[Kind::Discovery]);
+    let pipeline = lodestar_pipeline::Pipeline::start(
+        pipeline_config(),
+        Store::open(&db, StoreConfig::default()).unwrap(),
+        vec![keeper.clone(), feed],
+    )
+    .await
+    .unwrap();
+    until("the plugin writing", || {
+        keeper.writes.load(Ordering::SeqCst) >= 10
+    })
+    .await;
+    let keys: Vec<InfoHash> = (0..20u8).map(|i| InfoHash([i + 1; 20])).collect();
+    // Counted from before the first discovery goes in: the writer's flush
+    // can store them all before the wait below starts.
+    let before = keeper.writes.load(Ordering::SeqCst);
+    for (i, key) in keys.iter().enumerate() {
+        let named = lodestar_sources::Claims {
+            name: Some(format!("Other Release {i} 2024")),
+            ..Default::default()
+        };
+        feed_tx
+            .send(lodestar_sources::Found::key(*key, 0).with_claims(named))
+            .await
+            .unwrap();
+    }
+    let reader = Store::open_reader(&db, StoreConfig::default()).unwrap();
+    let deadline = tokio::time::Instant::now() + DEADLINE;
+    while !keys
+        .iter()
+        .all(|k| reader.unverified(Net::Bt, &k.0).unwrap().is_some())
+    {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "timed out waiting for the writer"
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    let during = keeper.writes.load(Ordering::SeqCst) - before;
+    assert_eq!(pipeline.writer_stats().errors.load(Ordering::SeqCst), 0);
+    let store = pipeline.shutdown().await.unwrap();
+    assert!(during > 0, "the plugin wrote while the writer committed");
+    assert_eq!(
+        keeper.failed.load(Ordering::SeqCst),
+        0,
+        "no state write failed"
+    );
+    let id = store
+        .sources()
+        .unwrap()
+        .into_iter()
+        .find(|r| r.plugin == "test-keeper")
+        .unwrap()
+        .id;
+    // The last write may land as the plugin stops, before it's counted.
+    let last = store.plugin_state(id, "count").unwrap().unwrap();
+    let last = u64::from_be_bytes(last.try_into().unwrap());
+    let counted = keeper.writes.load(Ordering::SeqCst) as u64;
+    assert!(
+        (counted..=counted + 1).contains(&last),
+        "every write landed in the store: {last} vs {counted}"
+    );
+}
+
+/// An item opened while the kill switch is on and the host is held is
+/// dropped, as one opened while any plugin-wide condition fails is
+/// (ENR-1c): the gate is asked before the host, so the hold can't keep it
+/// to be sent once the switch is off.
+#[tokio::test]
+async fn an_item_opened_while_held_and_switched_off_is_never_sent() {
+    let (mut s, dht, enr) = store();
+    let (first, _) = put(&mut s, "Garden Scene", dht, 0, true);
+    let (second, _) = put(&mut s, "Other Scene", dht, 0, true);
+    let plugin = Arc::new(OnHost::new());
+    let flags = on();
+    let config = Config {
+        idle: Duration::from_millis(20),
+        ..interest_only()
+    };
+    let r = run(
+        plugin.clone(),
+        Arc::new(Mutex::new(s)),
+        stand_in(),
+        AdultSources::default(),
+        flags.clone(),
+        enr,
+        config,
+    );
+    let now = tokio::time::Instant::now();
+    r.limiter.block(HOST, now + Duration::from_millis(300), now);
+    flags.tripped.store(true, Ordering::SeqCst);
+    assert!(r.interest.opened(first));
+    until("the refusal", || {
+        r.stats.ineligible.load(Ordering::SeqCst) >= 1
+    })
+    .await;
+    assert_eq!(r.stats.held.load(Ordering::SeqCst), 0, "dropped, not held");
+    flags.tripped.store(false, Ordering::SeqCst);
+    // Opened again once the switch is off: this one goes, once the hold
+    // is over, and is the only one that does.
+    assert!(r.interest.opened(second));
+    until("the second lookup", || {
+        plugin
+            .names
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|n| n.contains("Other"))
+    })
+    .await;
+    let _ = r.stop.send(true);
+    r.task.await.unwrap().unwrap();
+    let names = plugin.names.lock().unwrap().clone();
+    assert!(
+        names.len() == 1 && names[0].contains("Other"),
+        "only the second was asked: {names:?}"
+    );
 }

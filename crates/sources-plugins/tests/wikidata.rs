@@ -287,6 +287,40 @@ async fn an_api_error_holds_for_its_retry_after() {
     replayer.finish().unwrap();
 }
 
+/// The API error's hold is recorded in the client's limiter as a block on
+/// the host, so the enrichment runtime sees it before it takes the next
+/// lookup from the day's count (SRC-03): a second plugin on the same
+/// client, with no hold of its own, sends nothing either.
+#[tokio::test(start_paused = true)]
+async fn an_api_error_holds_the_host_in_its_limiter() {
+    let replayer = Arc::new(Replayer::load(&fixture("wikidata_maxlag_then_match")).unwrap());
+    let k = kit(replayer.clone());
+    let q = movie(SHAWSHANK, Some(1994));
+    assert_eq!(
+        Wikidata::new().lookup(&k, &q).await.unwrap_err().0,
+        wikidata::API_ERROR
+    );
+    let now = tokio::time::Instant::now();
+    match k.http.limiter().state(wikidata::HOST, now) {
+        lodestar_sources::HostState::Blocked { until } => {
+            assert_eq!(until, now + Duration::from_secs(5), "its Retry-After");
+        }
+        other => panic!("the host isn't held: {other:?}"),
+    }
+    assert_eq!(
+        Wikidata::new().lookup(&k, &q).await.unwrap_err().0,
+        wikidata::HELD
+    );
+    assert_eq!(replayer.requests().len(), 1, "nothing sent while held");
+    tokio::time::advance(Duration::from_secs(6)).await;
+    assert_eq!(
+        k.http
+            .limiter()
+            .state(wikidata::HOST, tokio::time::Instant::now()),
+        lodestar_sources::HostState::Ready
+    );
+}
+
 #[tokio::test(start_paused = true)]
 async fn errors_are_never_a_miss_and_hold_no_service_text() {
     let q = movie(SHAWSHANK, Some(1994));

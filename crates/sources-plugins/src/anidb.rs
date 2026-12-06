@@ -55,6 +55,10 @@ use crate::Credentials;
 pub const ID: &str = "anidb";
 /// The titles dump: every anime's id and titles, gzip XML.
 pub const DUMP_URL: &str = "https://anidb.net/api/anime-titles.xml.gz";
+/// The HTTP API's host, as the client's limiter keys it (no port).
+const API_HOST: &str = "api.anidb.net";
+/// The titles dump's host ([`DUMP_URL`]).
+const DUMP_HOST: &str = "anidb.net";
 /// The HTTP API. AniDB serves it over plain HTTP on port 9001 only.
 pub const API_URL: &str = "http://api.anidb.net:9001/httpapi";
 /// The credential that holds your registered client's name.
@@ -353,8 +357,11 @@ impl AniDb {
         }
     }
 
-    fn hold(&self, wait: Duration) {
+    /// Holds the plugin for `wait`, and its host in the client's limiter,
+    /// so the enrichment runtime waits for it too (SRC-03).
+    fn hold(&self, kit: &Kit, wait: Duration) {
         *lock(&self.not_before) = Some(Instant::now() + wait);
+        kit.http.hold(API_HOST, wait);
     }
 
     /// The titles index: in memory while under [`REFRESH_AFTER`] old;
@@ -379,11 +386,23 @@ impl AniDb {
         {
             // A record from the future (the clock was set back) restarts
             // the wait from now, so it can't hold the plugin forever.
-            if at > now {
+            let at = if at > now {
                 kit.state
                     .set(STATE_DUMP_AT, now.to_string().into_bytes())
                     .await
                     .map_err(|_| fail(NO_STATE))?;
+                now
+            } else {
+                at
+            };
+            // No titles until the next fetch (after a restart, the index
+            // isn't kept): the dump's host is held until then, so the
+            // enrichment runtime keeps its items waiting rather than
+            // passing each one over (SRC-03).
+            if slot.is_none() {
+                let left = at.saturating_add(secs(DUMP_EVERY)).saturating_sub(now);
+                kit.http
+                    .hold(DUMP_HOST, Duration::from_secs(left.max(1) as u64));
             }
             return slot.clone().ok_or_else(|| fail(WAITING));
         }
@@ -428,11 +447,11 @@ impl AniDb {
                 .map_err(|_| fail(BAD_ANSWER))?;
         match page.error {
             Some(ApiError::Banned) => {
-                self.hold(BANNED_WAIT);
+                self.hold(kit, BANNED_WAIT);
                 return Err(fail(BANNED));
             }
             Some(ApiError::Other) => {
-                self.hold(API_ERROR_WAIT);
+                self.hold(kit, API_ERROR_WAIT);
                 return Err(fail(API_ERROR));
             }
             None => {}

@@ -372,9 +372,19 @@ async fn a_refusal_or_429_backs_off_and_the_next_lookup_waits() {
 async fn no_requests_remaining_waits_out_the_minute() {
     let p = plugin();
     let q = music(TITLE, Some(1998));
-    let (got, r) = lookup_with(&p, "discogs_none_remaining", &q).await;
+    let r = Arc::new(Replayer::load(&fixture("discogs_none_remaining")).unwrap());
+    let k = kit(r.clone());
+    let got = p.lookup(&k, &q).await.map_err(|e| e.0);
     r.finish().unwrap();
     matched(got);
+    // Recorded in the client's limiter too, so the enrichment runtime
+    // waits for it rather than pass items over (SRC-03).
+    assert!(matches!(
+        k.http
+            .limiter()
+            .state(discogs::HOST, tokio::time::Instant::now()),
+        lodestar_sources::HostState::Blocked { .. }
+    ));
     let wire = Arc::new(Silent::default());
     let e = p.lookup(&kit(wire.clone()), &q).await.unwrap_err().0;
     assert_eq!(e, discogs::HELD);

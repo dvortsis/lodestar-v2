@@ -221,7 +221,7 @@ impl Identifier for Wikidata {
             self.not_held()?;
             let res = self.answer(kit.http.send(&search_request(query.title())?).await)?;
             let found = wikidata::parse_search(&res.body, &SEARCH_LIMITS);
-            self.usable(&found.page, &res)?;
+            self.usable(kit, &found.page, &res)?;
             // Only results that matched on the title itself are fetched,
             // once each: a search also finds items by words in a longer
             // title, and every entity fetched is up to megabytes.
@@ -245,6 +245,7 @@ impl Identifier for Wikidata {
             .await
             .map_err(|_| fail(BAD_ANSWER))?;
             self.usable(
+                kit,
                 &got.page,
                 &Response {
                     status: res.status,
@@ -296,7 +297,11 @@ impl Wikidata {
     /// API error (such as `maxlag`, which comes as a 200 the host limiter
     /// doesn't see) holds the plugin for its `Retry-After`, or
     /// [`API_ERROR_WAIT`], at most [`MAX_API_ERROR_WAIT`].
-    fn usable(&self, page: &Page, res: &Response) -> Result<(), PluginError> {
+    ///
+    /// The hold is also recorded in the client's limiter, as a block on the
+    /// host, so the enrichment runtime sees it before it takes the next
+    /// lookup from the day's count and waits instead (SRC-03).
+    fn usable(&self, kit: &Kit, page: &Page, res: &Response) -> Result<(), PluginError> {
         if page.error {
             let wait = res
                 .header("retry-after")
@@ -305,6 +310,7 @@ impl Wikidata {
                 .clamp(MIN_INTERVAL, MAX_API_ERROR_WAIT);
             *self.not_before.lock().unwrap_or_else(|e| e.into_inner()) =
                 Some(Instant::now() + wait);
+            kit.http.hold(HOST, wait);
             return Err(fail(API_ERROR));
         }
         if !page.whole() {
