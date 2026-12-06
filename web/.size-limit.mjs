@@ -1533,13 +1533,13 @@ export default [
 	// X-first-view-headroom: 19,824 → 15,179 B, measured 15,179 B (-4,645 B): the global sheet no longer
 	// carries the daisyUI components nothing uses (`exclude` in app.css).
 	entry('CSS', search.css, '15179 B'),
-	// X-first-view-headroom: the Toaster is the shell's lazy chunk (Chrome loads it with the first
-	// toast), so it had no entry. What it brings beyond Search's first view: measured 5,955 B (its icons
-	// and messages included); limit measured + 2%.
+	// X-first-view-headroom: the Toaster is the shell's lazy chunk (Chrome fetches it right after
+	// mount, outside the first-view JS), so it had no entry. What it brings beyond Search's first
+	// view: measured 5,955 B (its icons and messages included); limit measured + 2%.
 	entry(
 		'Toaster (on demand)',
 		requireMeasuredJs('Toaster (on demand)', ownChunk('src/lib/ui/feedback/Toaster.svelte')),
-		'6.1 KB'
+		'6074 B'
 	),
 	...(appEntry
 		? [entry('Route table (app.js)', [appEntry], `${(1.26 + 0.04 * routeCount).toFixed(2)} KB`)]
