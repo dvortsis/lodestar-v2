@@ -1,6 +1,6 @@
 {
   "runner_session": "session_01EYhgh4JX3AmHzKXPjYCoUg",
-  "updated_at": "2026-12-06T06:46:13Z",
+  "updated_at": "2026-12-06T07:07:47Z",
   "launches": {
     "date": "2026-10-22",
     "count": 45
@@ -11428,7 +11428,7 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-06T06:46:13Z",
+    "updated": "2026-12-06T07:07:47Z",
     "items": [
       {
         "slot": 1,
@@ -11472,7 +11472,7 @@
         "slice": "X-win-auto-install",
         "role": "build",
         "agent": "claude",
-        "doing": "Building X-win-auto-install",
+        "doing": "#1344 ready; fresh review running",
         "since": "2026-12-05T23:25:44Z",
         "session": "session_01MMjhnBReahBj8kr4xFuQrg"
       },
@@ -11481,7 +11481,7 @@
         "slice": "X-crfix-platform",
         "role": "build",
         "agent": "claude",
-        "doing": "Step 0 for X-crfix-platform",
+        "doing": "Building X-crfix-platform",
         "since": "2026-12-06T06:46:13Z",
         "session": "session_01MMjhnA57XnqLLYp1ZU3Gts"
       }
