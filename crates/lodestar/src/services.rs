@@ -222,9 +222,9 @@ impl Services {
         // The HTTP listener binds before anything runs (PLAT-01): a port
         // that's taken (a second copy, a mistyped `http.bind`) fails the
         // start before the hot columns open or the pipeline starts, so
-        // nothing is crawled and nothing needs saving.
-        let (listener, bound) =
-            system::address::bind(address, config, &control, &system::address::SystemClock).await?;
+        // nothing is crawled and nothing needs saving. A pending address
+        // change is armed (`arm`, below) only once the start has run.
+        let (listener, listening) = system::address::listen(address, config).await?;
         // The scrape scheduler opens its own connection (below).
         let (db2, store_config2, hot_dir2) = (db.clone(), store_config.clone(), hot_dir.clone());
         let block_control = control.clone();
@@ -872,6 +872,9 @@ impl Services {
             );
             (stop, task)
         });
+        // A pending address change's window to confirm starts now.
+        let bound =
+            system::address::arm(listening, config, &control, &system::address::SystemClock).await;
         let served = bound.serving;
         // The update engine (B-update): none for a fixture.
         let rebuilding = search.clone();
@@ -1059,16 +1062,7 @@ impl Services {
         // its task in the same place as before: on Unix with no wait, an
         // abort at once; on Windows after `UPDATES_STOP_WAIT`.
         let updates_stop = early_updates_stop(handles.updates.as_ref().map(|(s, _)| s));
-        // How to stop, set when the signal fires; a serve that ends by
-        // itself (an error) takes the full stop.
-        let kind = Arc::new(std::sync::OnceLock::new());
-        let signal = {
-            let kind = kind.clone();
-            async move {
-                let _ = kind.set(signal.await);
-            }
-        };
-        let kind_now = move || kind.get().copied().unwrap_or(StopKind::Full);
+        let (signal, kind_now) = remember_kind(signal);
         let signal = on_shutdown(signal, updates_stop, move || {
             if let Some(t) = &requeue_stop {
                 t.cancel();
@@ -1203,6 +1197,37 @@ impl StopKind {
     }
 }
 
+/// `signal` as the server waits for it, and how to stop: the kind it
+/// resolved to once it has, else [`StopKind::Full`] (a serve that ended by
+/// itself, with an error).
+fn remember_kind(
+    signal: impl Future<Output = StopKind> + Send + 'static,
+) -> (
+    impl Future<Output = ()> + Send + 'static,
+    impl Fn() -> StopKind + Send + Sync + 'static,
+) {
+    let kind = Arc::new(std::sync::OnceLock::new());
+    let set = kind.clone();
+    let signal = async move {
+        let _ = set.set(signal.await);
+    };
+    (signal, move || {
+        kind.get().copied().unwrap_or(StopKind::Full)
+    })
+}
+
+/// The pipeline's stop for `kind`: a short stop waits at most
+/// [`SHORT_PLUGIN_WAIT`] for each plugin.
+async fn stop_pipeline(
+    pipeline: Pipeline,
+    kind: StopKind,
+) -> Result<lodestar_pipeline::Stopped, lodestar_pipeline::Error> {
+    match kind {
+        StopKind::Full => pipeline.stop().await,
+        StopKind::Short => pipeline.stop_within(SHORT_PLUGIN_WAIT).await,
+    }
+}
+
 /// A short stop's drain of open connections, in place of
 /// [`SHUTDOWN_GRACE`]: a request still running is cut off after it.
 pub const SHORT_STOP_GRACE: Duration = Duration::from_secs(1);
@@ -1326,10 +1351,7 @@ impl Handles {
         }
         // No remote session outlives the pipeline's save.
         self.cluster.shutdown().await;
-        let pipeline = match kind {
-            StopKind::Full => self.pipeline.stop().await,
-            StopKind::Short => self.pipeline.stop_within(SHORT_PLUGIN_WAIT).await,
-        };
+        let pipeline = stop_pipeline(self.pipeline, kind).await;
         // After the plugins that use them, even if the pipeline's stop
         // failed; each companion's stop is bounded. A short stop saves
         // first: the companions come last.
@@ -1393,13 +1415,14 @@ struct StartedAfter {
 }
 
 impl Abandon {
-    /// The pipeline never ran (it failed to start, or a step before it
-    /// did): the companions stop, the hot snapshot is saved again, so the
-    /// next start loads it, and the indexer stops. No stop event: a
+    /// The pipeline isn't running (it failed to start, or a step before
+    /// it did): the companions stop, the hot snapshot is saved again, so
+    /// the next start loads it, and the indexer stops. No stop event: a
     /// pipeline that failed part-way through its start may have written
-    /// its start event, and then the next start runs the repair.
+    /// its start event, and then the next start runs the repair. Nor
+    /// `app.stopping`, whose queue and DHT state aren't saved here: the
+    /// start's error is logged (`app.command_failed`).
     async fn before_pipeline(self, error: BoxError) -> BoxError {
-        lodestar_log::log_event!(crate::logging::events::APP_STOPPING);
         if let Some(c) = self.companions {
             c.shutdown().await;
         }
@@ -1996,6 +2019,44 @@ mod bounded_tests {
         assert_eq!(got, Some(7));
     }
 
+    /// The bound is read when the signal fires, not before (PLAT-04): a
+    /// short stop's grace, chosen by the signal, is the one waited.
+    #[tokio::test]
+    async fn the_bound_is_read_when_the_signal_fires() {
+        let (tx, rx) = watch::channel(false);
+        let short = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let read = short.clone();
+        let grace = move || {
+            if read.load(std::sync::atomic::Ordering::SeqCst) {
+                Duration::from_millis(50)
+            } else {
+                DEADLINE * 10
+            }
+        };
+        let race = tokio::spawn(bounded(std::future::pending::<()>(), rx, grace));
+        short.store(true, std::sync::atomic::Ordering::SeqCst);
+        tx.send(true).unwrap();
+        let got = tokio::time::timeout(DEADLINE, race)
+            .await
+            .expect("the short bound ended it")
+            .unwrap();
+        assert_eq!(got, None);
+    }
+
+    /// The stop's kind is the one the signal resolved to, and the full
+    /// stop until it has (PLAT-04).
+    #[tokio::test]
+    async fn the_signal_says_how_to_stop() {
+        let (fire, fired) = tokio::sync::oneshot::channel();
+        let (signal, kind) = remember_kind(async move { fired.await.unwrap() });
+        assert_eq!(kind(), StopKind::Full, "a serve that ends by itself");
+        fire.send(StopKind::Short).unwrap();
+        tokio::time::timeout(DEADLINE, signal).await.unwrap();
+        assert_eq!(kind(), StopKind::Short);
+        assert_eq!(StopKind::Short.grace(), SHORT_STOP_GRACE);
+        assert_eq!(StopKind::Full.grace(), SHUTDOWN_GRACE);
+    }
+
     /// Before the signal the bound never runs, even at zero: only `serve`
     /// can end the race.
     #[tokio::test]
@@ -2294,6 +2355,66 @@ mod stop_tests {
         stop
     }
 
+    /// A plugin that ignores its stop, with its saves at the stop landed.
+    struct IgnoresStop(lodestar_sources::Manifest);
+
+    impl lodestar_sources::SourcePlugin for IgnoresStop {
+        fn manifest(&self) -> &lodestar_sources::Manifest {
+            &self.0
+        }
+
+        fn run(
+            &self,
+            _ctx: lodestar_sources::SourceCtx,
+        ) -> BoxFuture<'_, Result<(), lodestar_sources::PluginError>> {
+            Box::pin(std::future::pending())
+        }
+    }
+
+    /// PLAT-04: a short stop waits [`SHORT_PLUGIN_WAIT`] for a plugin that
+    /// ignores its stop, not the configured 15 s, and is still clean once
+    /// its saves have landed.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_short_stop_cuts_a_hanging_plugins_wait() {
+        use lodestar_sources::{Consent, Kind, Manifest, Network, Priority, Risk};
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path().join("t.db"), StoreConfig::default()).unwrap();
+        let plugin = IgnoresStop(Manifest {
+            id: "hangs",
+            name: "hangs",
+            version: "1",
+            kinds: &[Kind::Discovery],
+            networks: &[Network::Bt],
+            endpoints: &[],
+            risk: Risk::High,
+            consent: Consent::None,
+            default_priority: Priority::Low,
+            enabled_by_default: true,
+            always_adult: false,
+            finds_private: false,
+        });
+        let config = PipelineConfig::default();
+        assert_eq!(config.plugin_stop_timeout, Duration::from_secs(15));
+        let pipeline =
+            Pipeline::start_with(config, store, vec![Arc::new(plugin)], Arc::new(NoFetch))
+                .await
+                .unwrap();
+        let running = || pipeline.sources().iter().all(|s| s.running);
+        let deadline = std::time::Instant::now() + Duration::from_secs(20);
+        while !running() {
+            assert!(std::time::Instant::now() < deadline, "the plugin never ran");
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        let began = std::time::Instant::now();
+        let stopped = stop_pipeline(pipeline, StopKind::Short).await.unwrap();
+        assert!(
+            began.elapsed() < Duration::from_secs(10),
+            "{:?}",
+            began.elapsed()
+        );
+        assert!(stopped.failed.is_empty(), "{:?}", stopped.failed);
+    }
+
     /// A service that, once told to stop, notes the kind of the store's
     /// newest start/stop event in `seen`.
     fn notes_the_newest_event(
@@ -2526,7 +2647,11 @@ mod start_failure_tests {
         let mut config = config(&dir.path().join("data"));
         config.cluster.enabled = true;
         config.cluster.listen = taken.local_addr().unwrap();
-        assert!(Services::start(&config).await.is_err(), "the port is taken");
+        let Err(e) = Services::start(&config).await else {
+            panic!("the cluster port is taken");
+        };
+        let bind = format!("binding cluster.listen {}: ", config.cluster.listen);
+        assert!(e.to_string().contains(&bind), "{e}");
         assert_eq!(next_start_finds(&config), (Some(STOP), true));
         assert!(!marked_listening(), "a failure after the bind is at start");
     }

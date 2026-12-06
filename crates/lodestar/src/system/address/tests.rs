@@ -331,6 +331,75 @@ async fn armed_only_once_serving_on_the_new_address_and_kept() {
     assert_eq!(run.address.revert(), Err(SystemError::NoAddressChange));
 }
 
+/// PLAT-01: the listener binds early in the start, but the window to
+/// confirm counts from `arm`, once the rest of the start has run. A slow
+/// start (a repair after a crash) no longer eats into the five minutes,
+/// and nothing is armed before then.
+#[tokio::test]
+async fn the_window_to_confirm_counts_from_arm_not_the_bind() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = config(dir.path(), local(free_port()), &[]);
+    let new = local(free_port());
+    save_bind(&registry(&config), json!(new.to_string()));
+    put(
+        &config,
+        &pending(new, Previous::Reset, Pending::AwaitingRestart, None),
+    );
+    let clock = FakeClock::at(T0);
+    let prepared = prepare(&config, clock.as_ref()).await;
+    let store = store(&config);
+    let registry = Arc::new(Registry::load(&config, store.clone()).unwrap());
+    let effective = registry.effective_config(&config);
+    let (listener, listening) = listen(prepared, &effective).await.unwrap();
+    assert_eq!(listener.local_addr().unwrap(), new);
+    // The rest of the start takes ten minutes: nothing armed meanwhile.
+    clock.advance(600);
+    assert_eq!(stored(&config).and_then(|r| r.deadline), None);
+    let bound = arm(listening, &effective, &store, clock.as_ref()).await;
+    assert_eq!(bound.serving, new);
+    let deadline = Some(T0 + 600 + WINDOW_SECS);
+    assert_eq!(
+        stored(&config),
+        Some(pending(
+            new,
+            Previous::Reset,
+            Pending::AwaitingConfirmation,
+            deadline
+        ))
+    );
+}
+
+/// PLAT-01: a start that fails between `listen` and `arm` arms nothing.
+/// The record stays as `prepare` left it, with no deadline (`prepare`
+/// marks it awaiting confirmation before the registry loads, as it always
+/// has), so the next start arms it with the whole window. `listen` logs
+/// nothing; `address.confirm_needed` is `arm`'s alone.
+#[tokio::test]
+async fn a_start_that_fails_before_arm_arms_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = config(dir.path(), local(free_port()), &[]);
+    let new = local(free_port());
+    save_bind(&registry(&config), json!(new.to_string()));
+    put(
+        &config,
+        &pending(new, Previous::Reset, Pending::AwaitingRestart, None),
+    );
+    let clock = FakeClock::at(T0);
+    let prepared = prepare(&config, clock.as_ref()).await;
+    let effective = registry(&config).effective_config(&config);
+    let (listener, listening) = listen(prepared, &effective).await.unwrap();
+    // The start fails: the listener and what `listen` found are dropped.
+    drop((listener, listening));
+    let unarmed = pending(new, Previous::Reset, Pending::AwaitingConfirmation, None);
+    assert_eq!(stored(&config), Some(unarmed));
+    // The next start, an hour on, gets the whole window.
+    clock.advance(3600);
+    let run = start(&config, clock.clone(), RestartMethod::Reexec).await;
+    let change = run.address.change().unwrap();
+    assert_eq!(change.state, AddressState::AwaitingConfirmation);
+    assert_eq!(change.deadline, Some(T0 + 3600 + WINDOW_SECS));
+}
+
 #[tokio::test]
 async fn awaiting_the_restart_there_is_nothing_to_keep() {
     let dir = tempfile::tempdir().unwrap();

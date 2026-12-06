@@ -452,7 +452,7 @@ fn save_previous(
     Ok(())
 }
 
-/// What [`bind`] bound, for [`Address::new`].
+/// What [`listen`] bound and [`arm`] armed, for [`Address::new`].
 #[derive(Debug)]
 pub struct Bound {
     base: SocketAddr,
@@ -464,24 +464,88 @@ pub struct Bound {
     reverted: Option<(SocketAddr, SocketAddr)>,
 }
 
-/// Replaces `TcpListener::bind(config.http.bind)`: the listener
-/// [`prepare`] bound on the pending address (its deadline set from now
-/// and stored), or the configured address.
-pub async fn bind(
+/// What [`listen`] bound, for [`arm`].
+#[derive(Debug)]
+pub struct Listening {
+    base: SocketAddr,
+    serving: SocketAddr,
+    /// The pending address's record, when its listener is the one bound.
+    confirm: Option<Record>,
+    /// Bound on a pending address the registry has since disagreed with:
+    /// its record is cleared.
+    dropped: bool,
+    reverted: Option<(SocketAddr, SocketAddr)>,
+    /// Served in place of the registry's address (the revert couldn't be
+    /// saved).
+    fallback: Option<SocketAddr>,
+}
+
+/// Replaces `TcpListener::bind(config.http.bind)`, early in the start
+/// (PLAT-01): the listener [`prepare`] bound on the pending address, or
+/// the configured address bound now. Only the socket: nothing is stored or
+/// logged until [`arm`], once the rest of the start has run, so a pending
+/// change's window to confirm counts from when the server can serve.
+pub async fn listen(
     prepared: Prepared,
     config: &Config,
-    store: &Arc<Mutex<Store>>,
-    clock: &dyn Clock,
-) -> Result<(TcpListener, Bound), BoxError> {
+) -> Result<(TcpListener, Listening), BoxError> {
     let Prepared {
         base,
         listener,
         reverted,
         fallback,
     } = prepared;
-    let mut stored = true;
-    let (listener, record) = match listener {
+    let (listener, confirm, dropped) = match listener {
         Some((listener, record)) if record.new_addr() == Some(config.http.bind) => {
+            (listener, Some(record), false)
+        }
+        other => {
+            // A pending listener the registry has since disagreed with is
+            // closed before the configured address binds.
+            let dropped = other.is_some();
+            drop(other);
+            let addr = fallback.unwrap_or(config.http.bind);
+            let listener = TcpListener::bind(addr)
+                .await
+                .map_err(|e| format!("binding {addr}: {e}"))?;
+            (listener, None, dropped)
+        }
+    };
+    let serving = listener.local_addr()?;
+    Ok((
+        listener,
+        Listening {
+            base,
+            serving,
+            confirm,
+            dropped,
+            reverted,
+            fallback,
+        },
+    ))
+}
+
+/// After the rest of the start: a pending address being served gets its
+/// deadline, from now, and is stored; one that no longer applies is
+/// cleared. Logs as the bind used to. A store write that fails (or whose
+/// task panicked) leaves the record unstored: it won't survive a restart.
+pub async fn arm(
+    listening: Listening,
+    config: &Config,
+    store: &Arc<Mutex<Store>>,
+    clock: &dyn Clock,
+) -> Bound {
+    let Listening {
+        base,
+        serving,
+        confirm,
+        dropped,
+        reverted,
+        fallback,
+    } = listening;
+    let mut stored = true;
+    let record = match confirm {
+        Some(record) => {
             let latest = clock.now() + WINDOW_SECS;
             let record = Record {
                 deadline: Some(record.deadline.map_or(latest, |d| d.min(latest))),
@@ -496,17 +560,18 @@ pub async fn bind(
                     Some(&copy),
                 )
             })
-            .await?;
+            .await
+            .unwrap_or(false);
             lodestar_log::log_event!(
                 crate::logging::events::ADDRESS_CONFIRM_NEEDED,
                 address = lodestar_log::Listen(config.http.bind),
                 minutes = lodestar_log::Count(WINDOW_SECS / 60),
                 previous = lodestar_log::Listen(record.previous_addr(base))
             );
-            (listener, Some(record))
+            Some(record)
         }
-        other => {
-            if other.is_some() {
+        None => {
+            if dropped {
                 // Bound on the pending address, but the registry has since
                 // disagreed: nothing to confirm.
                 lodestar_log::log_event!(
@@ -514,39 +579,42 @@ pub async fn bind(
                     reason = "no longer applies"
                 );
                 let store = store.clone();
-                tokio::task::spawn_blocking(move || {
+                let _ = tokio::task::spawn_blocking(move || {
                     write(&mut store.lock().expect("store lock"), Kind::HttpBind, None)
                 })
-                .await?;
+                .await;
             }
-            let addr = fallback.unwrap_or(config.http.bind);
-            if fallback.is_some() {
+            if let Some(addr) = fallback {
                 lodestar_log::log_event!(
                     crate::logging::events::ADDRESS_SERVING_FALLBACK,
                     address = lodestar_log::Listen(addr),
                     saved = lodestar_log::Listen(config.http.bind)
                 );
             }
-            let listener = TcpListener::bind(addr)
-                .await
-                .map_err(|e| format!("binding {addr}: {e}"))?;
-            (listener, None)
+            None
         }
     };
     // `Restart::listening` is marked by `Services::start` once the start
-    // has finished, not here: the listener binds before anything else
-    // starts (PLAT-01).
-    let serving = listener.local_addr()?;
-    Ok((
-        listener,
-        Bound {
-            base,
-            serving,
-            record,
-            reverted,
-            stored,
-        },
-    ))
+    // has finished, not here (PLAT-01).
+    Bound {
+        base,
+        serving,
+        record,
+        reverted,
+        stored,
+    }
+}
+
+/// [`listen`] then [`arm`] at once, as the tests start a server.
+#[cfg(test)]
+pub async fn bind(
+    prepared: Prepared,
+    config: &Config,
+    store: &Arc<Mutex<Store>>,
+    clock: &dyn Clock,
+) -> Result<(TcpListener, Bound), BoxError> {
+    let (listener, listening) = listen(prepared, config).await?;
+    Ok((listener, arm(listening, config, store, clock).await))
 }
 
 /// The running timer: records changes, keeps, reverts.

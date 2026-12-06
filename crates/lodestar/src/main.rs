@@ -493,16 +493,17 @@ async fn received_signal() -> Signal {
 
 /// Every console event Windows sends: without a handler for close,
 /// log-off and shutdown, the process was ended with no stop at all
-/// (PLAT-04). One that can't be registered is never waited for; Ctrl+C
-/// still is.
+/// (PLAT-04). If they can't be registered, nothing is waited for: Windows'
+/// own handling ends the process, as it did before.
 #[cfg(windows)]
 async fn received_signal() -> Signal {
     match console_events() {
-        Ok(mut events) => events.recv().await,
-        Err(_) => {
-            let _ = tokio::signal::ctrl_c().await;
-            Signal::Interrupt
+        Ok(mut events) => {
+            let signal = events.recv().await;
+            events.keep_terminating();
+            signal
         }
+        Err(_) => std::future::pending().await,
     }
 }
 
@@ -538,6 +539,31 @@ fn console_events() -> std::io::Result<ConsoleEvents> {
 
 #[cfg(windows)]
 impl ConsoleEvents {
+    /// After the first event, keeps listening for close, log-off and
+    /// shutdown for the rest of the run. tokio's handler holds the process
+    /// for Windows' timeout only while one of these is listened for: a
+    /// window closed during a stop already under way (after Ctrl+C) then
+    /// lets that stop run on for those few seconds, instead of ending the
+    /// process at once. Ctrl+C and Ctrl+Break are let go, so a second
+    /// Ctrl+C still ends the process at once, as before.
+    fn keep_terminating(self) {
+        let ConsoleEvents {
+            mut close,
+            mut logoff,
+            mut shutdown,
+            ..
+        } = self;
+        tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    _ = close.recv() => {}
+                    _ = logoff.recv() => {}
+                    _ = shutdown.recv() => {}
+                }
+            }
+        });
+    }
+
     async fn recv(&mut self) -> Signal {
         tokio::select! {
             _ = self.ctrl_c.recv() => Signal::Interrupt,
