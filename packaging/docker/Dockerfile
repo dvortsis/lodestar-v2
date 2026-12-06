@@ -60,8 +60,8 @@ RUN case "$BUILDARCH" in \
     && rm /tmp/ziglang.whl \
     && zig version
 
-RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
-    --mount=type=cache,target=/usr/local/cargo/git,sharing=locked \
+RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=private \
+    --mount=type=cache,target=/usr/local/cargo/git,sharing=private \
     CARGO_TARGET_DIR=/tmp/zigbuild-target cargo install --locked cargo-zigbuild@0.24.0
 
 RUN rustup target add --toolchain "$RUSTUP_TOOLCHAIN" x86_64-unknown-linux-musl aarch64-unknown-linux-musl
@@ -88,8 +88,8 @@ ARG LODESTAR_CHANNEL=
 ARG LODESTAR_BUILD_EPOCH
 
 # The target dir is a cache mount, so the binary is copied out in the same RUN.
-RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
-    --mount=type=cache,target=/usr/local/cargo/git,sharing=locked \
+RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=private \
+    --mount=type=cache,target=/usr/local/cargo/git,sharing=private \
     --mount=type=cache,target=/src/target,id=lodestar-target-${TARGETARCH} \
     case "$TARGETARCH" in \
       amd64) triple=x86_64-unknown-linux-musl ;; \
