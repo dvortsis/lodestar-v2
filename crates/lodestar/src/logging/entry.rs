@@ -186,7 +186,14 @@ impl Entry {
                         FieldKind::Label => FieldType::Label,
                     },
                 };
-                let rendered = v.render(mask, pairs, refs);
+                let rendered = match kind {
+                    FieldType::Secret
+                        if !std::ptr::eq(r.event, &super::events::AUTH_SETUP_TOKEN::EVENT) =>
+                    {
+                        Rendered::Hidden
+                    }
+                    _ => v.render(mask, pairs, refs),
+                };
                 let shown_as = match (kind, &rendered) {
                     (_, Rendered::Hidden | Rendered::Reference(_)) => None,
                     (FieldType::Data(Kind::Peer), _) if pairs => Some(Kind::PeerActivity),
@@ -638,10 +645,13 @@ mod tests {
     }
 
     #[test]
-    fn the_ring_never_keeps_the_setup_token() {
-        let fields = [("token", Value::Secret("ABCD-EFGH-IJKL"))];
+    fn the_ring_keeps_only_permitted_fields() {
+        let fields = [(
+            "token",
+            lodestar_log::IntoValue::into_value(lodestar_log::SetupToken("ABCD-EFGH-IJKL")),
+        )];
         let r = Record {
-            event: &TOKEN::EVENT,
+            event: &crate::logging::events::AUTH_SETUP_TOKEN::EVENT,
             fields: &fields,
         };
         let e = Entry::typed(Stamp { millis: 0 }, &r, Mask::PRIVATE, None);
@@ -649,6 +659,16 @@ mod tests {
             e.text().contains("setup token ABCD-EFGH-IJKL"),
             "the console has it"
         );
+        let other = Entry::typed(
+            Stamp { millis: 0 },
+            &Record {
+                event: &TOKEN::EVENT,
+                fields: &fields,
+            },
+            Mask(u32::MAX),
+            None,
+        );
+        assert!(!format!("{other:?}").contains("ABCD") && !other.text().contains("ABCD"));
         let ring = e.ring_copy().unwrap();
         assert!(!format!("{ring:?}").contains("ABCD"));
         assert_eq!(ring.fields[0].value, Shown::Text(REDACTED.into()));

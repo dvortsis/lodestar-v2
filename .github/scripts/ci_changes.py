@@ -37,12 +37,23 @@ request gets:
   deny.toml, this workflow or this file (ADVISORIES below). Main and the nightly always run it,
   so an advisory published against a crate already locked turns main red the
   next night;
+- the Windows service smoke (X-win-service-smoke: the real service's update
+  and rollback through the helper, about 35 minutes cold) only if it touches
+  the Windows update or service code, what builds and dispatches it, the
+  update crate, the store's snapshots, `packaging/windows/`, the smoke's own
+  files or this workflow (WINDOWS_SMOKE below). Unlike the other jobs, a push
+  to main is filtered the same way, from the push's `before` to its head. When
+  a newer push's run replaces a pending one (main's runs share one concurrency
+  group), the replaced push's changes aren't in the newer push's diff: the
+  nightly, which always runs it, covers them. A manual run and the `full-ci`
+  label always run it too;
 - `web` and `e2e` for web.yml / e2e.yml (see WEB_INPUTS below). Those two
   workflows always run on a pull request and use these outputs to skip their
   heavy jobs, so their `web-ok` / `e2e-ok` aggregates can be required.
 
 Prints `key=value` lines for $GITHUB_OUTPUT. Usage:
     ci_changes.py <event> <base-sha> <head-sha> [<labels as JSON>]
+(on a push, <base-sha> is the push's `before` and <head-sha> its head).
 """
 
 import json
@@ -171,6 +182,29 @@ ADVISORIES = re.compile(r"^(Cargo\.lock|fuzz/Cargo\.lock|deny\.toml|\.github/wor
 # the templates, so one prefix covers all of them.
 UNRAID = re.compile(r"^packaging/unraid/")
 
+# The Windows service smoke (X-win-service-smoke): what it installs and drives
+# (the Windows service, its update helper and rollback, the update crate's
+# verifier, the MSI), its own test, fixtures and failure dump, and what decides
+# and runs it. Not Cargo.lock: a dependency bump runs it on main's next
+# filtered push or the nightly.
+WINDOWS_SMOKE = re.compile(
+    r"^(crates/lodestar/src/update/|crates/lodestar/src/windows/|crates/lodestar/src/cli/update_helper\.rs$"
+    # What builds it (build.rs embeds LODESTAR_VERSION, the smoke's versions) and
+    # dispatches it (`update-helper` and the service), and the store snapshots the
+    # helper lists and restores.
+    r"|crates/lodestar/build\.rs$|crates/lodestar/src/cli/mod\.rs$|crates/lodestar/src/main\.rs$"
+    # The binary's manifest, whose `cfg(windows)` dependencies (windows-service
+    # among them) a bump changes alone; the data folder's `ensure`, which every
+    # start runs; and lodestar-winfs, the helper's pinned-handle writes as
+    # SYSTEM (X-win-smoke-paths).
+    r"|crates/lodestar/Cargo\.toml$|crates/lodestar/src/data_dir\.rs$|crates/winfs/"
+    r"|crates/store/src/snapshots(\.rs$|/)"
+    r"|crates/update/|packaging/windows/"
+    r"|crates/lodestar/tests/windows_service_smoke\.rs$|crates/lodestar/tests/fixtures/service-smoke/"
+    r"|\.github/scripts/windows_service_smoke_dump\.ps1$"
+    r"|\.github/workflows/ci\.yml$|\.github/scripts/ci_changes\.py$)"
+)
+
 EVERYTHING = re.compile(
     r"^(Cargo\.(toml|lock)|rust-toolchain(\.toml)?|\.cargo/|\.github/workflows/ci\.yml"
     r"|\.github/scripts/ci_changes\.py)"
@@ -242,6 +276,33 @@ def parse_changed(raw: str) -> list[str]:
     return [f for f in raw.split("\0") if f]
 
 
+def diff(base: str, head: str) -> list[str]:
+    return parse_changed(
+        subprocess.run(
+            # --no-renames: a file moved out of a crate must list its old path too.
+            # -z: NUL-separated and unquoted, so a path with a space stays one path.
+            ["git", "diff", "--no-renames", "--name-only", "-z", f"{base}...{head}"],
+            cwd=ROOT,
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout
+    )
+
+
+def windows_smoke_on_push(base: str, head: str) -> bool:
+    """Whether a push to main runs the Windows service smoke: what it
+    changed since `before`. A push this can't tell (no `before`, a new
+    branch's zero SHA, a commit missing from the clone) runs it."""
+    if not base or not head or set(base) == {"0"}:
+        return True
+    try:
+        changed = diff(base, head)
+    except subprocess.CalledProcessError:
+        return True
+    return any(WINDOWS_SMOKE.match(f) for f in changed)
+
+
 def main() -> None:
     event, base, head = sys.argv[1], sys.argv[2], sys.argv[3]
     try:
@@ -271,20 +332,12 @@ def main() -> None:
         out["fuzz"] = json.dumps(FUZZ)
         out["fuzz_shards"] = json.dumps(fuzz_shards(FUZZ))
         out["test_os"] = json.dumps(["ubuntu-latest", "windows-latest", "macos-latest"])
+        smoke = event != "push" or windows_smoke_on_push(base, head)
+        out["windows_smoke"] = str(smoke).lower()
         emit(out)
         return
 
-    changed = parse_changed(
-        subprocess.run(
-            # --no-renames: a file moved out of a crate must list its old path too.
-            # -z: NUL-separated and unquoted, so a path with a space stays one path.
-            ["git", "diff", "--no-renames", "--name-only", "-z", f"{base}...{head}"],
-            cwd=ROOT,
-            check=True,
-            capture_output=True,
-            text=True,
-        ).stdout
-    )
+    changed = diff(base, head)
 
     out["web"] = str(any(WEB.match(f) for f in changed)).lower()
     out["e2e"] = str(any(E2E.match(f) for f in changed)).lower()
@@ -323,6 +376,7 @@ def main() -> None:
     out["infra"] = str(everything or any(INFRA.match(f) for f in changed)).lower()
     out["update_manifest"] = str(everything or any(UPDATE_MANIFEST.match(f) for f in changed)).lower()
     out["advisories"] = str(any(ADVISORIES.match(f) for f in changed)).lower()
+    out["windows_smoke"] = str(any(WINDOWS_SMOKE.match(f) for f in changed)).lower()
     # The mmap-cache retention test (X-mmap-cache-prune): the bench crate
     # that holds it, or anything it builds (the search crate among them).
     out["mmap_retention"] = str(needs({"lodestar-bench"}, tested=True)).lower()

@@ -20,9 +20,9 @@ These are in **Settings → Updates**. Each can also be set in `config.toml` or 
 
 | Setting (key) | Label | Default | Recommended | Notes | Value in a variable |
 |---|---|---|---|---|---|
-| `updates.mode` (`LODESTAR_UPDATES`) | How to update | Off | Check and notify | Install automatically behaves like Check and notify on Windows. Container image updates is for Docker and Unraid. | `off`, `notify`, `auto` or `image` |
-| `updates.level` (`LODESTAR_UPDATES_LEVEL`) | Which releases | Fixes only | Fixes only | Used by automatic installs, which Windows doesn't run yet. | `fixes`, `features` or `all` |
-| `updates.security_fixes` (`LODESTAR_UPDATES_SECURITY_FIXES`) | Always install security fixes | On under Install automatically, off under Check and notify | Leave as it is | Nothing installs unattended on Windows, so it changes nothing there yet. | `auto`, `on` or `off` |
+| `updates.mode` (`LODESTAR_UPDATES`) | How to update | Off | Install automatically, with Fixes only, once you choose to turn updates on | Install automatically installs inside the install window. It never installs a release that needs manual steps. The MSI service installs by itself only when a failed update can be rolled back. Container image updates is for Docker and Unraid. | `off`, `notify`, `auto` or `image` |
+| `updates.level` (`LODESTAR_UPDATES_LEVEL`) | Which releases | Fixes only | Fixes only | Which releases Install automatically installs. **Install now** installs any release you pick. | `fixes`, `features` or `all` |
+| `updates.security_fixes` (`LODESTAR_UPDATES_SECURITY_FIXES`) | Always install security fixes | On under Install automatically, off under Check and notify | On | Installs a security release at the next install window, whatever the level, without the days to wait. Under Check and notify it is the one thing that installs without you. | `auto`, `on` or `off` |
 | `updates.channel` (`LODESTAR_UPDATES_CHANNEL`) | Channel | Stable | Stable | Nightly is for testing only. | `stable`, `beta` or `nightly` |
 | `updates.wait_days` (`LODESTAR_UPDATES_WAIT_DAYS`) | Days to wait after a release | 3 | 3 | 0 to 14. **Install now** ignores it. | A whole number, `0` to `14` |
 | `updates.window` (`LODESTAR_UPDATES_WINDOW`) | Install window | `03:00-05:00` | Leave as it is | Local time. Automatic installs only; **Install now** ignores it. | A range like `03:00-05:00` |

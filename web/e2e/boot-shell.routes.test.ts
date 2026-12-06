@@ -144,17 +144,24 @@ test.describe('where the static shell must not show', () => {
 	});
 });
 
+/** The sources of the last `cumulativeShift` read, for a guard's failure message. */
+let lastShifts = '';
 async function cumulativeShift(page: Page) {
+	const sources = await page.evaluate(
+		() => (window as unknown as { __shifts: unknown[] }).__shifts
+	);
 	await test.info().attach('layout-shift-sources', {
-		body: JSON.stringify(
-			await page.evaluate(() => (window as unknown as { __shifts: unknown[] }).__shifts),
-			null,
-			2
-		),
+		body: JSON.stringify(sources, null, 2),
 		contentType: 'application/json'
 	});
+	// A failing guard names what moved, so a timing flake explains itself.
+	lastShifts = JSON.stringify(sources);
 	return page.evaluate(() => (window as unknown as { __cls: number }).__cls);
 }
+
+/** Half the 0.001 guard (X-shell-pill-width): the pill's reserved width removed the biggest shift,
+ *  so the handoff keeps a margin on a slow runner. Main measured 0.00086 (en) and 0.00094 (zh). */
+const SHIFT_MARGIN = 0.0005;
 async function watchShift(page: Page) {
 	await page.addInitScript(() => {
 		const state = window as unknown as { __cls: number; __shifts: unknown[] };
@@ -191,7 +198,7 @@ test('adds no layout shift: CLS stays 0 across the swap', async ({ page, go }) =
 	await liveEvents(page);
 	await go('/search');
 	await expect(page.getByTestId('status-pill')).toHaveAttribute('data-state', 'crawling');
-	expect(await cumulativeShift(page)).toBeLessThan(0.001);
+	expect(await cumulativeShift(page)).toBeLessThan(SHIFT_MARGIN);
 });
 
 test('no layout shift on the sign-in and setup screens, where the shell is dropped', async ({
@@ -211,7 +218,53 @@ test('no layout shift on the sign-in and setup screens, where the shell is dropp
 		await expect(page.getByRole('main')).toBeVisible();
 		await page.waitForLoadState('networkidle');
 		expect(new URL(page.url()).pathname).toBe(path);
-		expect(await cumulativeShift(page), path).toBeLessThan(0.001);
+		const shift = await cumulativeShift(page);
+		expect(shift, `${path}: ${lastShifts}`).toBeLessThan(0.001);
+	}
+});
+
+// /welcome's step list is a row of text: it must not reflow when Atkinson replaces the fallback face
+// after the wizard is up (X-flake-welcome-cls). The font is held until the screen has had its chance
+// to paint, then released (well inside the screen's 2 s wait for it); the guard is the same 0.001.
+test('the welcome wizard keeps its layout when the font arrives late at 768px', async ({
+	page,
+	mock
+}) => {
+	await page.setViewportSize({ width: 768, height: 844 });
+	mock.on('getAuthStatus', { logged_in: true, notice_required: false, setup_required: false });
+	let releaseFont!: () => void;
+	let blockedFonts = 0;
+	const fontReady = new Promise<void>((resolve) => (releaseFont = resolve));
+	await page.route('**/fonts/*.woff2', async (route) => {
+		blockedFonts++;
+		await fontReady;
+		await route.continue();
+	});
+	await watchShift(page);
+	// The auth answer has to be in before the font is released: otherwise the wizard mounts after
+	// the font and nothing shifts, with or without the wait.
+	const authAnswered = page.waitForResponse((r) => new URL(r.url()).pathname.endsWith('/auth'));
+	const painted = () =>
+		page.evaluate(
+			() =>
+				new Promise<void>((resolve) =>
+					requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
+				)
+		);
+	try {
+		await page.goto('/welcome', { waitUntil: 'domcontentloaded' });
+		await expect.poll(() => blockedFonts, { timeout: 10_000 }).toBeGreaterThan(0);
+		await authAnswered;
+		await painted();
+		releaseFont();
+		await page.evaluate(() => document.fonts.ready);
+		await expect(page.getByTestId('wizard')).toBeVisible({ timeout: 10_000 });
+		await page.waitForLoadState('networkidle');
+		await painted();
+		const shift = await cumulativeShift(page);
+		expect(shift, lastShifts).toBeLessThan(0.001);
+	} finally {
+		releaseFont();
 	}
 });
 
@@ -299,7 +352,7 @@ test.describe('another language', () => {
 		await go('/search');
 		await expect(page.locator('#boot')).toHaveCount(0);
 		await expect(page.getByTestId('status-pill')).toHaveAttribute('data-state', 'crawling');
-		expect(await cumulativeShift(page)).toBeLessThan(0.001);
+		expect(await cumulativeShift(page)).toBeLessThan(SHIFT_MARGIN);
 	});
 });
 

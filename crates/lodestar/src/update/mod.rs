@@ -18,9 +18,8 @@
 //! **Windows** ([`windows`]): the same [`window`], [`policy`], [`check`]
 //! request and [`trust_file`] (over a Windows [`layout`]) drive the check
 //! and notification; Install installs the MSI through the update helper
-//! or the portable zip itself, and a failed probation rolls back. Two
-//! things still answer `not_built_yet` there: installing automatically
-//! (X-win-auto-install) and a manual Roll back (X-win-manual-rollback).
+//! or the portable zip itself, and a failed probation rolls back. The
+//! portable build's manual Roll back still answers `not_built_yet` there.
 //! Off Unix only those, [`log_events`] and [`unavailable`] (a fixture)
 //! compile.
 

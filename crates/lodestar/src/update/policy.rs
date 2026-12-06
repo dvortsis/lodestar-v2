@@ -57,6 +57,11 @@ pub enum Reason {
     /// Installing isn't built for this platform yet (Windows, until
     /// PK-win-upd-2 and PK-win-portable-upd).
     NotBuiltYet,
+    /// A platform's own reason, by its API code (Windows: the data folder
+    /// isn't the checked one, the portable build's `bin` isn't private,
+    /// an MSI with no way back for an automatic install, and so on;
+    /// X-win-auto-install).
+    Platform(&'static str),
 }
 
 impl Reason {
@@ -73,6 +78,7 @@ impl Reason {
             Reason::SkippedUnreadable => "skipped_unreadable",
             Reason::ChannelUnavailable => "channel_unavailable",
             Reason::NotBuiltYet => "not_built_yet",
+            Reason::Platform(code) => code,
         }
     }
 }
@@ -813,6 +819,35 @@ mod tests {
         assert_eq!(
             install_now(&c.inputs(), &Version::new(0, 6, 0)),
             Err(Refusal::Incapable(Reason::ImageMode))
+        );
+    }
+
+    /// A platform's own reason blocks like any other and keeps its code
+    /// (X-win-auto-install: Windows passes its capability codes in).
+    #[test]
+    fn a_platform_reason_blocks_with_its_own_code() {
+        let mut c = Case::new(
+            Mode::Auto,
+            vec![release("0.6.0", NOW - 10 * DAY, ReleaseLevel::Fix)],
+        );
+        c.incapable = Some(Reason::Platform("data_folder_unchecked"));
+        let a = &c.plan().releases[0];
+        assert_eq!(
+            a.blocked_by,
+            [Block::Capability {
+                reason: Reason::Platform("data_folder_unchecked")
+            }]
+        );
+        assert_eq!(
+            Reason::Platform("rollback_unavailable").code(),
+            "rollback_unavailable"
+        );
+        assert!(c.plan().next.is_none());
+        assert_eq!(
+            install_now(&c.inputs(), &Version::new(0, 6, 0)),
+            Err(Refusal::Incapable(Reason::Platform(
+                "data_folder_unchecked"
+            )))
         );
     }
 

@@ -204,8 +204,8 @@
 	"search_results_regex_stopped_title": "Stopped after {seconds} s",
 	"search_results_regex_stopped_body": "Showing what matched so far. Narrow the pattern for a full count.",
 	"search_state_cold_title": "The index is still growing",
-	"search_state_growing": "Index still growing: {count} searchable.",
-	"search_state_growing_rate": "Index still growing: {count} searchable, +{rate}.",
+	"search_state_growing": "Index still growing: {count} searchable in all.",
+	"search_state_growing_rate": "Index still growing: {count} searchable in all, +{rate}.",
 	"search_state_cold_body": "{count} searchable torrents so far. Older content appears over time.",
 	"search_state_cold_body_rate": "{count} searchable torrents so far, +{rate}. Older content appears over time.",
 	"search_rescue_didyoumean": "Did you mean {query}?",
@@ -213,5 +213,6 @@
 	"search_rescue_chips": "Filters these words mean",
 	"search_rescue_chips_ready_one": "1 filter found in your words. Apply it or change the search.",
 	"search_rescue_chips_ready_other": "{count} filters found in your words. Apply them or change the search.",
-	"search_rescue_apply": "Apply"
+	"search_rescue_apply": "Apply",
+	"search_state_growing_note": "Includes torrents a search leaves out: unverified ones, ones a filter rule hid, and Adult while it's hidden."
 }

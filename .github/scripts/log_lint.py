@@ -15,7 +15,11 @@ tests. It refuses:
   `err` or `ret`, which record the error or the return value;
 - any `%` / `?` error field (`%e`, `?err`, `error = %e`, `reason = %e`), by
   syntax, whatever the type: errors reach a line only through
-  `lodestar_log::Error`.
+  `lodestar_log::Error`;
+- outside `crates/log`, a direct `lodestar_log::emit` (a call, a `use` of
+  it or a glob import, through any name of the crate), and a
+  `SetupToken` anywhere but the `token` field of a `log_event!` of the
+  setup-token event and that event's declared fields.
 
 NOT_YET_SWEPT names the files whose plain macros the follow-up sweep
 (B-log1b) converts; the other rules apply to them already. It may only
@@ -231,6 +235,110 @@ def plain_macros(rel: str, clean: str) -> list[str]:
     return found
 
 
+# The setup-token event: the path its `log_event!` names, and the file that
+# declares it.
+SECRET_EVENT = r"(?:crate|lodestar)\s*::\s*logging\s*::\s*events\s*::\s*AUTH_SETUP_TOKEN"
+SECRET_DECLARED_IN = "crates/lodestar/src/logging/events.rs"
+
+
+def call_span(clean: str, open_at: int) -> int:
+    """Where the bracketed group opening at `open_at` ends."""
+    depth = 0
+    for j in range(open_at, len(clean)):
+        if clean[j] in "([{":
+            depth += 1
+        elif clean[j] in ")]}":
+            depth -= 1
+            if depth == 0:
+                return j
+    return len(clean)
+
+
+def top_level_args(clean: str, start: int, end: int) -> list[tuple[int, int]]:
+    """The spans of the comma-separated arguments in `clean[start:end]`,
+    commas inside brackets left alone."""
+    spans, depth, at = [], 0, start
+    for j in range(start, end):
+        c = clean[j]
+        if c in "([{":
+            depth += 1
+        elif c in ")]}":
+            depth -= 1
+        elif c == "," and depth == 0:
+            spans.append((at, j))
+            at = j + 1
+    if clean[at:end].strip():
+        spans.append((at, end))
+    return spans
+
+
+def secret_paths(rel: str, clean: str) -> list[str]:
+    """A direct `emit`, and a `SetupToken` outside its allowed places,
+    outside `crates/log`."""
+    line_of = lambda pos: clean.count("\n", 0, pos) + 1
+    found = []
+    renames = [m.group(1) for m in re.finditer(r"\bextern\s+crate\s+lodestar_log\s+as\s+(\w+)", clean)]
+    uses = []
+    for m in re.finditer(r"\buse\b", clean):
+        end = clean.find(";", m.end())
+        end = end if end >= 0 else len(clean)
+        paths, _ = flatten(USE_TOKEN.findall(clean[m.end() : end]))
+        uses.append((m.start(), end, paths))
+    # The crate's other names first, so an import through one is read as
+    # through the crate, wherever in the file it stands.
+    grew = True
+    while grew:
+        grew = False
+        for _, _, paths in uses:
+            for segs, alias in paths:
+                segs = [s for s in segs if s != "::"]
+                if len(segs) == 1 and alias and alias not in renames and segs[0] in ["lodestar_log"] + renames:
+                    renames.append(alias)
+                    grew = True
+    for start, _, paths in uses:
+        for segs, alias in paths:
+            segs = [s for s in segs if s != "::"]
+            if not segs or segs[0] not in ["lodestar_log"] + renames:
+                continue
+            rest = segs[1:]
+            if not rest:
+                continue
+            if rest[-1:] == ["emit"]:
+                found.append(f"{rel}:{line_of(start)}: imports `lodestar_log::emit`: use `log_event!`")
+            elif rest == ["*"]:
+                found.append(f"{rel}:{line_of(start)}: a glob import of `lodestar_log` brings in `emit`: name what's used")
+            elif rest[-1:] == ["SetupToken"] and alias:
+                found.append(f"{rel}:{line_of(start)}: renames `SetupToken`: only `auth.setup_token` carries it")
+    uses = [(a, b) for a, b, _ in uses]
+    roots = "|".join(["lodestar_log"] + [re.escape(r) for r in renames])
+    for m in re.finditer(rf"\b(?:{roots})\s*::\s*(?:r#)?emit\b", clean):
+        found.append(f"{rel}:{line_of(m.start())}: a direct `lodestar_log::emit`: use `log_event!`")
+    # `SetupToken` anywhere but an import, the event's declaration, and a
+    # `log_event!` of that event.
+    allowed = list(uses)
+    # In a `log_event!` of the setup-token event, the `token` field's value.
+    for m in re.finditer(r"\blog_event\s*!\s*\(", clean):
+        close = call_span(clean, m.end() - 1)
+        args = top_level_args(clean, m.end(), close)
+        if not args or not re.fullmatch(rf"\s*(?:::)?{SECRET_EVENT}\s*", clean[args[0][0] : args[0][1]]):
+            continue
+        for a, b in args[1:]:
+            field = re.match(r"\s*token\s*=(?!=)", clean[a:b])
+            if field:
+                allowed.append((a + field.end(), b))
+    # In the file that declares it, the setup-token event's declared fields.
+    if rel == SECRET_DECLARED_IN:
+        for m in re.finditer(r"\bAUTH_SETUP_TOKEN\s*\{", clean):
+            block_end = call_span(clean, m.end() - 1)
+            fields = re.compile(r"\bfields\s*:\s*\{").search(clean, m.end(), block_end)
+            if fields:
+                allowed.append((fields.end(), call_span(clean, fields.end() - 1)))
+    for m in re.finditer(r"\bSetupToken\b", clean):
+        if not any(a <= m.start() < b for a, b in allowed):
+            found.append(f"{rel}:{line_of(m.start())}: a `SetupToken` outside `log_event!(AUTH_SETUP_TOKEN, token = …)`")
+    return found
+
+
 def check_source(rel: str, code: str, swept: bool = True) -> list[str]:
     """Every finding in one file's source, as `path:line: message`.
     `swept`: the plain-macro rules apply (the file isn't in NOT_YET_SWEPT)."""
@@ -248,6 +356,8 @@ def check_source(rel: str, code: str, swept: bool = True) -> list[str]:
             findings.append(f"{rel}:{line_of(start)}: `#[instrument(err)]` / `ret` records an error or a return value")
     for m in ERROR_FIELD.finditer(clean):
         findings.append(f"{rel}:{line_of(m.start())}: an untyped error field: use `lodestar_log::Error`")
+    if not rel.startswith("crates/log/"):
+        findings.extend(secret_paths(rel, clean))
     return findings
 
 

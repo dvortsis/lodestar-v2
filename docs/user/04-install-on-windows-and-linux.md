@@ -174,6 +174,7 @@ The portable ZIP installs nothing: no service, no firewall rules, no changes to 
    **Result:** Lodestar keeps its database and settings in the `data` folder beside `lodestar.exe`.
 4. To stop, press **Ctrl+C** in the console and wait for shutdown to finish. Windows may ask "Terminate batch job (Y/N)?"; answer **N**. The window then prints "Lodestar stopped." and waits for a key; press any key to close it.
    **Result:** Lodestar saves its database and index before exiting.
+   **(Newer than v0.5.1)** Closing the window also stops Lodestar. Windows gives it only a few seconds, so it saves its crawl state first. If time runs out, the next start repairs what wasn't saved, which makes that start slower. **Ctrl+C** is still the safer way, because it waits for every save.
 
 How it differs from the service:
 
@@ -368,7 +369,7 @@ Then restart Lodestar, because the change applies at the next start:
 > [!NOTE]
 > **(Newer than v0.5.1)** v0.5.1 has no in-app update engine. To update it, install the newer MSI over the old one by hand. For the portable ZIP, replace everything in its folder except `data`. Take a [backup](03-keep-lodestar-safe.md#37-back-up-and-restore) first. Everything in this section needs a newer version.
 
-A newer Lodestar can check for updates and install one when you press **Install now**. It goes back by itself if the new version doesn't start properly. This works for the MSI service and the portable ZIP. A Windows install never updates unattended, so you always press **Install now**. For the Docker and Linux ways of updating, and the command line, see [Upgrades and Backups](../operations.md#7-upgrades-and-backups).
+A newer Lodestar can check for updates and install one, either when you press **Install now** or by itself inside the [install window](glossary.md#install-window). It goes back by itself if the new version doesn't start properly. This works for the MSI service and the portable ZIP. For the Docker and Linux ways of updating, and the command line, see [Upgrades and Backups](../operations.md#7-upgrades-and-backups).
 
 ### Choose the update setting
 
@@ -377,11 +378,30 @@ Open **Settings → Updates** in the **System** group. Under **How to update**, 
 | Choice | What it does | Windows |
 |---|---|---|
 | **Off** | Lodestar never contacts GitHub. **Check now** still works when you press it. | The default until you choose. |
-| **Check and notify** (recommended) | Lodestar checks every 6 hours and tells you about new releases. Nothing installs unless you press **Install now**. | Safe choice. |
-| **Install automatically** | Installs by itself at the level you pick, inside the [install window](glossary.md#install-window). | You can select it, but on Windows it installs nothing by itself. It behaves like **Check and notify**. |
+| **Check and notify** | Lodestar checks every 6 hours and tells you about new releases. Nothing installs unless you press **Install now**, or turn on **Always install security fixes**. | For when you want to choose each update yourself. |
+| **Install automatically** (recommended) | Installs by itself at the level you pick, inside the [install window](glossary.md#install-window). | Works for the MSI service and the portable ZIP. |
 | **Container image updates** | For Docker and Unraid. | Not shown on Windows. |
 
-**Recommended:** **Check and notify**. You see each release, read its notes, and choose when the service is down. Checking contacts GitHub and sends nothing about you beyond what any download shows, your IP address. Turn it on only if you accept that. Leave **Off** if you would rather update by hand.
+**Recommended:** **Install automatically** with **Fixes only**, and leave **Always install security fixes** on. Fixes and security releases then install at night, and a failed one goes back on its own. Checking contacts GitHub and sends nothing about you beyond what any download shows, your IP address. Turn updates on only if you accept that. Leave **Off** if you would rather update by hand.
+
+### Choose what installs by itself
+
+These settings are on the same screen. They apply to **Install automatically**, and the security setting to **Check and notify** too.
+
+| Setting | Choices | Recommended |
+|---|---|---|
+| **Which releases** | **Fixes only**: bug and security fixes, no changes to your library's format. **Fixes and features**: may also update your library's format, after a snapshot, or rebuild the search index in the background. **All releases**: major releases too. | **Fixes only** |
+| **Always install security fixes** | On or off. On, a security release installs at the next install window, whatever you chose under **Which releases**, without the days to wait. | On |
+| **Days to wait after a release** | 0 to 14. A release that turns out bad can be withdrawn before it reaches you. Security releases don't wait. | 3 |
+| **Install window** | A daily time range in the PC's local time. | `03:00-05:00` |
+
+Some releases never install by themselves:
+
+- **A release that needs manual steps** waits for you at every level. Read its notes, then select **Install now**.
+- **On the MSI service, a release that couldn't be rolled back.** A rollback reinstalls the installer of the version you run now. Sometimes that installer isn't offered for download, and Lodestar doesn't keep it already. The screen then shows **An update can't be rolled back**, and the release waits for **Install now**. Take a [backup](03-keep-lodestar-safe.md#37-back-up-and-restore) first. The update helper checks this again before it installs. If it still finds no installer to keep, it installs nothing, and Lodestar downloads that installer at the next try.
+- **A release you skipped, or one that failed here before.**
+
+Each release on the Updates screen says when it installs. If an automatic install fails, Lodestar tries it again only after its next check, and only inside the install window. A check runs every 6 hours, or when you select **Check now**.
 
 A setting locked by a `LODESTAR_UPDATES*` variable shows "Set by …" and can't be changed in the app.
 
@@ -416,16 +436,22 @@ Keep secrets out of service variables: anyone who can sign in to this PC can rea
 
 Two things don't stop **Install now**.
 
-- **The install window** is a daily time range in the PC's local time, `03:00-05:00` by default. It holds back automatic installs. A Windows install is never automatic. So **Install now** ignores the window and the **Days to wait** setting.
+- **The install window** is a daily time range in the PC's local time, `03:00-05:00` by default. It holds back automatic installs. **Install now** ignores the window and the **Days to wait** setting.
 - **Updates Off or paused.** **Check now** and **Install now** both work while updates are **Off** or paused: they are your own request. Switching to **Off**, or starting a pause, withdraws an **Install now** that still waits for the update helper. An example is one waiting for Windows to restart. That install then doesn't happen. To pause updates, use **Pause automatic updates** on the same screen.
 
 If an **Install now** is waiting and you would rather it didn't run, switch updates to **Off** or start a pause. If they are already **Off**, switch to **Check and notify** and back to **Off**.
+
+A pause also stops automatic installs until it ends. If Lodestar couldn't save the pause, it says so, and nothing installs by itself until Lodestar restarts or you pause or resume again.
+
+An automatic install that the PC's shutdown interrupts doesn't count as a failure. Lodestar tries it again at the next install window after it starts.
 
 ### What Lodestar checks before it installs
 
 Lodestar installs a release only if the project's key signed its list of releases. The download must also match the size and SHA-256 [checksum](glossary.md#checksum) that list gives. A file that doesn't match is thrown away, so nobody can swap an update on the way to you. The Windows files carry no publisher signature yet, so the signed list is the check ([section 4.1](#41-understand-the-smartscreen-warning)).
 
 ### Update the MSI service
+
+With **Install automatically**, these steps run without you inside the install window. The page then shows the same states. To update now, follow them yourself.
 
 1. Open **Settings → Updates**. If the status card says a version is available, read its notes.
 2. Take a [backup](03-keep-lodestar-safe.md#37-back-up-and-restore). **Recommended** before every update, and above all before the first one. If the screen shows **An update can't be rolled back**, the backup is your only way back. A failed update can't put your version back on its own, because its installer isn't available to download.
@@ -444,6 +470,8 @@ Sometimes Windows needs a restart to put the new files in place. Nothing asks yo
 *Figure 4.3: The Updates status card. Illustration, not a live screenshot.*
 
 ### Update the portable ZIP
+
+With **Install automatically**, these steps run without you inside the install window, while the console window is open. To update now, follow them yourself.
 
 1. Open **Settings → Updates** and select **Install now**. A portable copy installs only when it sits in a normal folder with a `data` folder beside `lodestar.exe`, as the ZIP lays it out.
 2. Wait. Lodestar downloads the new ZIP, checks it, swaps its own program for the new one and restarts.
@@ -467,9 +495,21 @@ What you see:
 - Portable: the screen shows nothing. The old version runs again. The console window and `data\logs\lodestar.jsonl` record it.
 - In **Event Viewer**, under **Windows Logs → Application**, the service writes a **Warning** from the source **Lodestar**, event ID 4, while the rollback runs. It says the service is waiting because an update is being undone in its data folder. The service carries on by itself afterwards. Until then it stays idle, so nothing opens a half-restored library. Older versions don't write this Warning.
 
-Manual rollback isn't available on Windows. To go back to an older version on purpose, install that version's MSI by hand. If the newer version changed your library's format, the older one can't open it. Restore the backup you took before the update ([section 3.7](03-keep-lodestar-safe.md#37-back-up-and-restore)).
+**Roll back by hand (newer than v0.5.1).** On the MSI service, an update that passed its health check can be undone. **Settings → Updates** then offers **Roll back to** the version you ran before, in the **Danger zone**.
 
-**If an update goes ahead without a way back,** the **Lodestar update helper** writes a **Warning**, event ID 901 **(newer than v0.5.1)**. It goes to the Application log. Its source is **Lodestar update helper**. The text says why no installer for your version could be kept.
+1. Take a [backup](03-keep-lodestar-safe.md#37-back-up-and-restore) first.
+2. Select **Roll back to** *version* and confirm with your password. The dialog says whether your library goes back to its state from before the update, and how many torrents found since then that removes.
+   **Result:** the page stops answering while the update helper stops the service. It restores your library from the snapshot the update took, if it took one, reinstalls the previous version and starts the service again. This takes a few minutes. The update history then says the update was rolled back by hand, if the version you went back to also has Roll back (newer than v0.5.1); an older one's history leaves the rollback out. The version you left isn't offered again until a newer release.
+
+Roll back is offered only for the last update the update helper installed, while the previous version's installer is kept. If that update changed your library's format, its snapshot (kept for 90 days) must still be there too. Otherwise the screen says why not. Before a snapshot is restored, Lodestar removes from it what you deleted, held back or purged since the update, so nothing you removed comes back.
+
+The portable ZIP has no **Roll back** yet. To go back to an older version on purpose, install that version's ZIP or MSI by hand. If the newer version changed your library's format, the older one can't open it. Restore the backup you took before the update ([section 3.7](03-keep-lodestar-safe.md#37-back-up-and-restore)).
+
+An administrator can ask for the same rollback from a command prompt opened with **Run as administrator**: `"C:\Program Files\Lodestar\lodestar.exe" rollback --update`. It says what it would do and asks before it goes ahead.
+
+**If the update helper won't roll back,** **Settings → Updates** says why. The helper also writes a **Warning**, event ID 901, to the Application log, with a short code. Its source is **Lodestar update helper**. The full reason is in `updates\result.json` in Lodestar's data folder. Nothing was changed, and the service keeps running.
+
+**If an update goes ahead without a way back,** the **Lodestar update helper** writes a **Warning**, event ID 901 **(newer than v0.5.1)**. Only **Install now** goes ahead like that. An automatic install with no way back installs nothing. It goes to the Application log. Its source is **Lodestar update helper**. The text says why no installer for your version could be kept.
 
 - If it says a file in Lodestar's updates folder was thrown away and you didn't put it there, check who can change `C:\ProgramData\Lodestar`.
 - If the update then fails its health check, restore your backup or install your old version's MSI by hand.
@@ -503,8 +543,9 @@ What to expect once a restart is offered:
 |---|---|
 | **Install now** is missing or does nothing | The button shows only while a newer release is offered, it hasn't been skipped, and this install can update itself. If the last check is out of date, it refuses. Select **Check now**. For a service, the data folder must be `C:\ProgramData\Lodestar`. The portable folder must hold `lodestar.exe` with `data` beside it. The reason shows beside **Install automatically** under **How to update**. |
 | The page says the update is waiting | Windows wouldn't start the service at the end of the install, so nothing changed. Lodestar tries again at the next Windows start unless you switch updates **Off** or pause them first. |
+| An update didn't install by itself | Open **Settings → Updates** and read the release's line. It shows when it installs, if it will. A release that needs manual steps, a level above **Which releases**, a pause, or **An update can't be rolled back** keeps it waiting for **Install now**. Check that the PC is on during the install window. |
 | The update rolled back | The failed version is skipped, so **Install now** refuses it. Keep running the old version and wait for the next release. Report the failure ([section 6.3](06-troubleshooting.md#63-get-help)), and don't install the failed build by hand. |
-| The portable window says "Lodestar stopped." but it still runs | An older **Start Lodestar.cmd**, from a ZIP made before the fix, prints this after a restart while the new copy keeps running in the window. Open `http://localhost:8090/`: if the page answers, Lodestar is running, and **Ctrl+C** in that window stops it. Closing the window kills it without a clean shutdown. Use the newer ZIP's launcher. |
+| The portable window says "Lodestar stopped." but it still runs | An older **Start Lodestar.cmd**, from a ZIP made before the fix, prints this after a restart while the new copy keeps running in the window. Open `http://localhost:8090/`: if the page answers, Lodestar is running, and **Ctrl+C** in that window stops it. On v0.5.1 and older, closing the window kills it without a clean shutdown; newer versions get only the few seconds Windows allows to stop, so **Ctrl+C** is still safer. Use the newer ZIP's launcher. |
 | The service stays stopped after a rollback | Follow "If a service rollback fails" above. If there's no Error 900, the rollback is waiting to try again. Restart Windows and the helper finishes it. |
 
 ## 4.9 Check your understanding
@@ -521,7 +562,7 @@ Answers are in [Appendix A](appendix-a-answers.md#chapter-4-install-on-windows-a
 > - Windows builds are unsigned, so SmartScreen warns. Compare the `Get-FileHash` value with the checksum, and if they differ, don't run the file.
 > - The MSI is the recommended Windows install; uninstalling keeps your data unless you ask otherwise.
 > - A data folder on a share or FUSE filesystem belongs on a local disk.
-> - On Windows, **Check and notify** is the safe update setting **(newer than v0.5.1)**. You press **Install now**, a failed update rolls back on its own, and a failed rollback means reading the log before you reinstall.
+> - On Windows, **Install automatically** with **Fixes only** and **Always install security fixes** on is the recommended update setting **(newer than v0.5.1)**. Updates install inside the install window, a failed update rolls back on its own, and one that couldn't be rolled back waits for you.
 
 <!-- nav:start -->
 ---

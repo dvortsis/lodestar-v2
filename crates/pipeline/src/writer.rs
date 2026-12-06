@@ -204,6 +204,10 @@ pub(crate) struct WriterIo {
     /// Torrent-cache files, judged (SRC-13b): verified metadata that came
     /// through no lease, committed by [`Writer::commit_cache`].
     pub cache: mpsc::Receiver<crate::torrent_cache::ToCommit>,
+    /// Set first thing at the pipeline's stop (or dropped): a batch that
+    /// waits gets one last try, and the writer reads every channel again,
+    /// so producers blocked on a full one can finish (PIPE-03).
+    pub stop: lodestar_sources::Shutdown,
 }
 
 pub(crate) struct Writer {
@@ -254,6 +258,15 @@ pub(crate) struct Writer {
     /// Holds a commit decided but couldn't write: written again until they
     /// are, never dropped.
     pub hold_retry: HoldRetry,
+    /// The batch whose write failed, tried again until it lands. While
+    /// it waits, the writer reads no new results, cache files, touches or
+    /// scrapes, so the fetch pool stops on its full channel (PIPE-03).
+    pub retained: Option<Retained>,
+    /// The retained batch's wait between tries.
+    pub ingest_backoff: Backoff,
+    /// The stop has begun: a write that fails is lost at once, as before
+    /// PIPE-03, so the stop never waits on a store that doesn't recover.
+    pub stopping: bool,
     /// The unverified-item and claims refile sweep (SRC-2).
     pub sweep: unverified::Sweep,
     /// The verification cursor (`sources.verify_unverified`).
@@ -270,6 +283,9 @@ pub(crate) struct Writer {
     /// commit, in every arm (`2026-10-31-B-held-precommit.md`).
     #[cfg(test)]
     pub(crate) marked: Option<MarkedHook>,
+    /// Fails a commit's write while it returns `Some` ([`FailHook`]).
+    #[cfg(test)]
+    pub(crate) fail_writes: Option<FailHook>,
 }
 
 /// A test hook run with the hashes a batch just marked pending.
@@ -322,6 +338,12 @@ impl Backoff {
             .saturating_mul(1 << (self.failures - 1).min(10))
             .min(RETRY_MAX);
         self.retry_at = Some(now.saturating_add(backoff));
+    }
+
+    /// [`Backoff::failed`], never waiting longer than `max` seconds.
+    pub(crate) fn failed_within(&mut self, now: i64, max: i64) {
+        self.failed(now);
+        self.retry_at = self.retry_at.map(|at| at.min(now.saturating_add(max)));
     }
 
     /// A batch went through: the next error waits the shortest time.
@@ -544,6 +566,106 @@ impl Committing {
     }
 }
 
+/// A judged batch, ready for its transaction: what one commit writes,
+/// with the funnel's and rollups' counts drained for it. A write that
+/// fails keeps it whole ([`Writer::retained`]) until it lands (PIPE-03).
+pub(crate) struct Ingest {
+    committing: Vec<Committing>,
+    /// Where the cache files start in `committing`: the leased results
+    /// come first.
+    first_cache: usize,
+    /// Each cache file's index in the cache batch it came in, in order.
+    cache_ids: Vec<usize>,
+    touches: Vec<Discovery>,
+    swarm: Vec<SwarmUpdate>,
+    events: Vec<Event>,
+    cohorts: Vec<CohortCount>,
+    /// The rollups drained for the batch, with the funnel's transitions
+    /// by event time already added ([`crate::rollups::funnel_events`]), so
+    /// a retry never counts them twice.
+    counters: Vec<Counter>,
+    class_gen: Option<i64>,
+    lists_epoch: i64,
+    /// The filter's version the batch was judged under: a try under
+    /// newer rules judges it again first ([`judge_again`]).
+    judged_under: u64,
+    /// A cache batch's claims, by the file's index there, taken once the
+    /// file is stored ([`Writer::found_cached`]).
+    cache_claims: Vec<Option<Discovery>>,
+}
+
+impl Ingest {
+    /// The batch without the entries at `written`, in order: what's left
+    /// to write after a partial write.
+    fn unwritten(self, written: &[usize]) -> Ingest {
+        let first_cache = self.first_cache;
+        let mut committing = Vec::new();
+        let mut cache_ids = Vec::new();
+        let mut leased = 0;
+        for (i, c) in self.committing.into_iter().enumerate() {
+            if written.contains(&i) {
+                continue;
+            }
+            if i < first_cache {
+                leased += 1;
+            } else {
+                cache_ids.push(self.cache_ids[i - first_cache]);
+            }
+            committing.push(c);
+        }
+        Ingest {
+            committing,
+            first_cache: leased,
+            cache_ids,
+            ..self
+        }
+    }
+
+    /// Results under a lease, and cache files.
+    fn counts(&self) -> (u64, u64) {
+        let cache = self.committing.iter().filter(|c| !c.leased).count() as u64;
+        (self.committing.len() as u64 - cache, cache)
+    }
+}
+
+/// A batch whose write failed, waiting to be tried again (PIPE-03).
+pub(crate) struct Retained {
+    batch: Ingest,
+}
+
+/// A write that didn't land: what's left of the batch, and whether the
+/// error is one a later try can get past ([`transient`]).
+pub(crate) struct Failed {
+    batch: Box<Ingest>,
+    transient: bool,
+}
+
+/// A store error worth trying the same batch again for (PIPE-03): the
+/// lock held past the busy timeout, a full disk, an I/O error. Anything
+/// else (a value the store refuses, a row it can't read, a constraint)
+/// would fail the same way on every try: that batch is lost at once, as
+/// before, so one batch can't stop ingest until a restart.
+fn transient(e: &lodestar_store::Error) -> bool {
+    use lodestar_store::rusqlite::ErrorCode;
+    matches!(
+        e,
+        lodestar_store::Error::Sqlite(s) if matches!(
+            s.sqlite_error_code(),
+            Some(
+                ErrorCode::DatabaseBusy
+                    | ErrorCode::DatabaseLocked
+                    | ErrorCode::DiskFull
+                    | ErrorCode::SystemIoFailure
+            )
+        )
+    )
+}
+
+/// A test hook run in the write's own task just before the transaction:
+/// `Some` fails the write with that error, as a busy or full store would.
+#[cfg(test)]
+pub(crate) type FailHook = Arc<dyn Fn(&mut Store) -> Option<lodestar_store::Error> + Send + Sync>;
+
 /// What a transaction did, for the async side to account.
 struct Outcome {
     /// Per stored or already-stored result: (index, new?, swarm hashes).
@@ -580,17 +702,30 @@ impl Writer {
         self.arm_adult_mark();
         let start = Instant::now() + self.cfg.flush_every;
         let mut flush = interval_at(start, self.cfg.flush_every);
+        // `errors` when the stop began: a batch the stop loses from then
+        // on leaves it unclean.
+        let mut at_stop: Option<u64> = None;
         loop {
             // Unbiased, so a steady stream of fetches can't starve the
-            // rediscoveries or the flush.
+            // rediscoveries or the flush. While a failed batch waits to be
+            // written again, no new results, cache files, touches or
+            // scrapes are read: their channels fill, and the fetch pool
+            // starts no fetch while a result waits for a slot (PIPE-03).
+            let open = self.retained.is_none();
+            let stopping = self.stopping;
             tokio::select! {
-                first = io.results.recv() => {
+                () = io.stop.requested(), if !stopping => {
+                    at_stop = Some(self.stats.errors.load(Ordering::Relaxed));
+                    self.stopping = true;
+                    self.last_try(&io.retry).await;
+                }
+                first = io.results.recv(), if open => {
                     let Some(first) = first else { break };
                     let batch =
                         collect(first, &mut io.results, self.cfg.batch_max, self.cfg.batch_wait).await;
                     self.commit(batch, Vec::new(), Vec::new(), Vec::new(), &io.retry).await;
                 }
-                Some(first) = io.touches.recv() => {
+                Some(first) = io.touches.recv(), if open => {
                     let mut touches = vec![first];
                     while touches.len() < 4 * self.cfg.batch_max {
                         match io.touches.try_recv() {
@@ -600,7 +735,7 @@ impl Writer {
                     }
                     self.commit(Vec::new(), touches, Vec::new(), Vec::new(), &io.retry).await;
                 }
-                Some(swarm) = io.swarm.recv() => {
+                Some(swarm) = io.swarm.recv(), if open => {
                     self.commit(Vec::new(), Vec::new(), swarm, Vec::new(), &io.retry).await;
                 }
                 Some(first) = io.claims.recv() => {
@@ -621,7 +756,7 @@ impl Writer {
                     }
                     self.ingest_claims(batch).await;
                 }
-                Some(first) = io.cache.recv() => {
+                Some(first) = io.cache.recv(), if open => {
                     let mut batch = vec![first];
                     while batch.len() < self.cfg.batch_max {
                         match io.cache.try_recv() {
@@ -657,8 +792,14 @@ impl Writer {
                     self.sweep.backoff.retry_due(unix_now());
                     self.backfill_backoff.retry_due(unix_now());
                     self.hold_retry.backoff.retry_due(unix_now());
+                    self.ingest_backoff.retry_due(unix_now());
                     self.verify(&io.retry).await;
-                    self.commit(Vec::new(), Vec::new(), Vec::new(), Vec::new(), &io.retry).await;
+                    if self.retained.is_none() {
+                        self.commit(Vec::new(), Vec::new(), Vec::new(), Vec::new(), &io.retry).await;
+                    } else if self.ingest_backoff.ready() {
+                        self.retry_retained(&io.retry).await;
+                    }
+
                     self.note_judged().await;
                     if unix_now() - self.last_purge >= PURGE_EVERY {
                         self.purge().await;
@@ -667,9 +808,14 @@ impl Writer {
                 }
             }
         }
-        // A batch from here on that fails to commit bumps `errors`: the
-        // stop's commits then didn't all land.
-        let errors = self.stats.errors.load(Ordering::Relaxed);
+        // A batch from here on (or from the stop's signal) that fails to
+        // commit bumps `errors`: the stop's commits then didn't all land.
+        let errors = at_stop.unwrap_or_else(|| self.stats.errors.load(Ordering::Relaxed));
+        // From here on a write that fails is lost, as before PIPE-03; a
+        // batch still waiting (the loop ended without the stop's signal)
+        // gets its last try.
+        self.stopping = true;
+        self.last_try(&io.retry).await;
         let mut failed = Vec::new();
         // Claims already handed over are judged and kept: intake stopped
         // before the writer, so this is bounded by its channel.
@@ -989,14 +1135,27 @@ impl Writer {
         events: Vec<Event>,
         retry: &mpsc::Sender<Discovery>,
     ) {
-        self.commit_all(results, Vec::new(), touches, swarm, events, retry)
-            .await;
+        self.commit_all(
+            results,
+            Vec::new(),
+            touches,
+            swarm,
+            events,
+            Vec::new(),
+            retry,
+        )
+        .await;
     }
 
     /// [`Writer::commit`], with `cache`'s lease-free files committed in the
     /// same transaction. Returns those of them it stored: the index in
     /// `cache`, the torrent's id, whether it's a new row, and whether it
     /// was committed as `private_source` (read from the store at judging).
+    /// `None` when the write failed: the batch is kept
+    /// ([`Writer::retained`]) and tried again (PIPE-03).
+    // `claims` are `cache`'s, one each, carried with the batch until its
+    // files are stored.
+    #[allow(clippy::too_many_arguments)]
     async fn commit_all(
         &mut self,
         results: Vec<Results>,
@@ -1004,8 +1163,38 @@ impl Writer {
         touches: Vec<Discovery>,
         swarm: Vec<SwarmUpdate>,
         events: Vec<Event>,
+        claims: Vec<Discovery>,
         retry: &mpsc::Sender<Discovery>,
-    ) -> Vec<(usize, i64, bool, bool)> {
+    ) -> Option<Vec<(usize, i64, bool, bool)>> {
+        debug_assert!(
+            self.retained.is_none(),
+            "nothing new is committed while a batch waits"
+        );
+        let Some(mut batch) = self.prepare(results, cache, touches, swarm, events).await else {
+            return Some(Vec::new());
+        };
+        batch.cache_claims = claims.into_iter().map(Some).collect();
+        match self.write(batch, retry).await {
+            Ok(stored) => Some(stored),
+            Err(failed) => {
+                self.retain(failed);
+                None
+            }
+        }
+    }
+
+    /// Fences, judges and drains what a commit writes: its results, under
+    /// current leases only; a cache's files after them; and the funnel's
+    /// and rollups' counts since the last flush. `None` when there is
+    /// nothing to write.
+    async fn prepare(
+        &mut self,
+        results: Vec<Results>,
+        cache: Vec<Committing>,
+        touches: Vec<Discovery>,
+        swarm: Vec<SwarmUpdate>,
+        events: Vec<Event>,
+    ) -> Option<Ingest> {
         // Fencing (§19.3): only results under a current lease count. A
         // stale one comes from a holder whose lease expired; the key's new
         // holder will deliver it.
@@ -1041,6 +1230,9 @@ impl Writer {
         // The lists epoch before the rules that judge the batch: what they
         // judged is put aside when the store's lists moved past it.
         let lists_epoch = self.filter.current().lists_epoch;
+        // Read before judging: a change in between judges it again on
+        // its first try, which costs nothing but a second look.
+        let judged_under = self.filter.current().version;
         let committing = self.judge(committing).await;
         let cohorts = self.funnel.drain();
         let mut counters = self.rollups.drain();
@@ -1053,26 +1245,60 @@ impl Writer {
             && cohorts.is_empty()
             && counters.is_empty()
         {
-            return Vec::new();
+            return None;
         }
+        let cache_ids = (0..committing.len() - first_cache).collect();
+        Some(Ingest {
+            committing,
+            first_cache,
+            cache_ids,
+            touches,
+            swarm,
+            events,
+            cohorts,
+            counters,
+            class_gen,
+            lists_epoch,
+            judged_under,
+            cache_claims: Vec::new(),
+        })
+    }
+
+    /// One try at writing `batch`. The leases are checked again first, in
+    /// the write's own task: a result whose lease moved while the batch
+    /// waited is dropped, as the fence drops any stale result. On a
+    /// failed write the batch comes back whole (`Err`), its counts
+    /// included; on a partial one (its promotions committed, the rest
+    /// not), what was written is accounted and the rest comes back. `Ok`:
+    /// the cache files stored, as [`Writer::commit_all`] returns them.
+    async fn write(
+        &mut self,
+        batch: Ingest,
+        retry: &mpsc::Sender<Discovery>,
+    ) -> Result<Vec<(usize, i64, bool, bool)>, Failed> {
+        let Ingest {
+            committing,
+            first_cache,
+            cache_ids,
+            touches,
+            swarm,
+            events,
+            cohorts,
+            counters,
+            class_gen,
+            lists_epoch,
+            judged_under,
+            cache_claims,
+        } = batch;
         let mut store = self.store.take().expect("store");
         let now = unix_now();
         let quarantine_until = now + self.cfg.quarantine_secs;
         let backfill_until = self.cfg.backfill_until;
-        // Marked before the commit, so intake refuses them from before the
-        // store holds them (`2026-10-31-B-held-precommit.md`).
-        let holding: Vec<[u8; 20]> = committing
-            .iter()
-            .filter(|c| {
-                matches!(
-                    c.verdict.as_ref().map(|h| h.action),
-                    Some(Action::Drop | Action::Quarantine)
-                )
-            })
-            .flat_map(|c| c.results.torrent.swarm_hashes().map(|h| h.0))
-            .collect();
         let held = self.held.clone();
         let stats = self.stats.clone();
+        let coordinator = self.coordinator.clone();
+        #[cfg(test)]
+        let fail_write = self.fail_writes.clone();
         // Promotion judges the item's stored claims again under these rules.
         let engine = self.filter.current();
         let sealer = self.sealer.clone();
@@ -1080,7 +1306,44 @@ impl Writer {
         let adult = self.adult;
         #[cfg(test)]
         let (between, marked, filter) = (self.between, self.marked, self.filter.clone());
-        let (store, committing, touches, swarm, result) = tokio::task::spawn_blocking(move || {
+        let joined = tokio::task::spawn_blocking(move || {
+            // Fencing again (§19.3), on every try: a remote worker's lease
+            // may have expired, and the key gone to another holder, while
+            // the batch waited. Only cache files (no lease) follow the
+            // results, so `first_cache` moves down by what's dropped.
+            let (committing, fenced): (Vec<Committing>, Vec<Committing>) =
+                committing.into_iter().partition(|c| {
+                    !c.leased
+                        || coordinator
+                            .current(&c.results.key, c.results.token)
+                            .is_some_and(|l| l.holder == c.results.worker)
+                });
+            let first_cache = first_cache - fenced.len();
+            // A cache file's private mark, read again on every try: a
+            // private source may have stored its key while the batch
+            // waited, and the commit must never make it public (§18.7).
+            let mut committing = committing;
+            for c in committing.iter_mut().filter(|c| !c.leased) {
+                c.results.private_source |= stored_private(&store, &c.results);
+            }
+            // Judged under rules that changed while it waited: a rule added
+            // since applies to it (PIPE-03).
+            if engine.version != judged_under {
+                judge_again(&engine, sealer.as_deref(), &mut committing);
+            }
+            let judged_under = engine.version;
+            // Marked before the commit, so intake refuses them from before
+            // the store holds them (`2026-10-31-B-held-precommit.md`).
+            let holding: Vec<[u8; 20]> = committing
+                .iter()
+                .filter(|c| {
+                    matches!(
+                        c.verdict.as_ref().map(|h| h.action),
+                        Some(Action::Drop | Action::Quarantine)
+                    )
+                })
+                .flat_map(|c| c.results.torrent.swarm_hashes().map(|h| h.0))
+                .collect();
             // Held since it was judged, before this batch marks its own: a
             // claim's hold (SRC-2), a report, a list. Its verified metadata
             // passed, but nothing is stored under a held hash.
@@ -1120,21 +1383,28 @@ impl Writer {
             if let (Some(f), Some(_)) = (marked, &pending) {
                 f(&store, &held, &filter, &holding);
             }
-            let result = transaction(
-                &mut store,
-                &committing,
-                &touches,
-                &swarm,
-                &cohorts,
-                &counters,
-                &events,
-                backfill_until,
-                now,
-                quarantine_until,
-                class_gen,
-                &refused,
-                &promo,
-            );
+            #[cfg(test)]
+            let injected = fail_write.as_ref().and_then(|f| f(&mut store));
+            #[cfg(not(test))]
+            let injected: Option<lodestar_store::Error> = None;
+            let result = match injected {
+                Some(e) => Err(e),
+                None => transaction(
+                    &mut store,
+                    &committing,
+                    &touches,
+                    &swarm,
+                    &cohorts,
+                    &counters,
+                    &events,
+                    backfill_until,
+                    now,
+                    quarantine_until,
+                    class_gen,
+                    &refused,
+                    &promo,
+                ),
+            };
             // SP-4's signatures this batch added (RP-5), in one row: after
             // the batch, whether or not it committed, so the set in memory
             // and the store agree. A failed write stays pending for the
@@ -1167,38 +1437,67 @@ impl Writer {
             for p in promo_pending {
                 hold_committed(&store, Some(p), true);
             }
-            (store, committing, touches, swarm, result)
+            (
+                store,
+                Ingest {
+                    committing,
+                    first_cache,
+                    cache_ids,
+                    touches,
+                    swarm,
+                    events,
+                    cohorts,
+                    counters,
+                    class_gen,
+                    lists_epoch,
+                    judged_under,
+                    cache_claims: Vec::new(),
+                },
+                fenced,
+                result,
+            )
         })
         .await
         .expect("writer transaction task");
+        let (store, mut batch, fenced, result) = joined;
+        batch.cache_claims = cache_claims;
         self.store = Some(store);
+        // Their lease moved while the batch waited: the key's new holder
+        // delivers it. Never written, so their holds go to the retry.
+        if !fenced.is_empty() {
+            self.gate.exclude(Excluded::Duplicate, fenced.len() as u64);
+            self.hold_retry.queue(commit_holds(&fenced, &[]));
+        }
         let outcome = match result {
             Ok(mut o) => {
                 if let Some(e) = o.failed.take() {
-                    // The batch is lost but its promotions committed in
-                    // their own transactions: they're accounted below.
-                    // Its holds are written again until they are, but
-                    // not a promotion's, written in its own transaction.
-                    self.hold_retry.queue(commit_holds(&committing, &o.blocked));
+                    // Its promotions committed in their own transactions:
+                    // they're accounted below. The rest, the batch's
+                    // touches, scrapes, events and counts included, waits
+                    // to be tried again (PIPE-03), if the error allows.
                     self.stats.errors.fetch_add(1, Ordering::Relaxed);
                     self.stats.write_failures.failed(unix_now());
-                    let lost = |leased: bool| {
-                        (0..committing.len())
-                            .filter(|i| committing[*i].leased == leased)
-                            .filter(|i| !o.stored.iter().any(|s| s.0 == *i))
-                            .filter(|i| !o.blocked.contains(i))
-                            .count() as u64
-                    };
-                    self.gate.exclude(Excluded::StoreFailed, lost(true));
-                    self.stats
-                        .torrent_cache
-                        .errors
-                        .fetch_add(lost(false), Ordering::Relaxed);
                     lodestar_log::log_event!(
                         crate::log_events::STORE_WRITE_FAILED,
                         error = crate::log_events::store_error(&e)
                     );
-                } else if !committing.is_empty() {
+                    let written: Vec<usize> = o
+                        .stored
+                        .iter()
+                        .map(|s| s.0)
+                        .chain(o.blocked.iter().copied())
+                        .collect();
+                    let (mut batch, stored) =
+                        self.finish(batch, Vec::new(), Vec::new(), o, retry).await;
+                    let mut claims = std::mem::take(&mut batch.cache_claims);
+                    self.found_cached(&mut claims, stored).await;
+                    let mut rest = batch.unwritten(&written);
+                    rest.cache_claims = claims;
+                    return Err(Failed {
+                        batch: Box::new(rest),
+                        transient: transient(&e),
+                    });
+                } else if !batch.committing.is_empty() {
                     // A batch of torrents went through. A transaction of
                     // touches, swarm updates or counters alone doesn't end
                     // the run: on a nearly full disk it can fit where a
@@ -1208,26 +1507,42 @@ impl Writer {
                 o
             }
             Err(e) => {
-                // The batch and its counters are lost; keep going. Its
-                // leases stay held, so the keys aren't fetched again in
-                // this run. Its holds are written again until they are.
-                self.hold_retry.queue(commit_holds(&committing, &[]));
+                // Nothing written; the batch and its counts wait to be
+                // tried again, if the error allows, and its leases stay
+                // held (PIPE-03).
                 self.stats.errors.fetch_add(1, Ordering::Relaxed);
                 self.stats.write_failures.failed(unix_now());
-                let cache = committing.iter().filter(|c| !c.leased).count() as u64;
-                self.gate
-                    .exclude(Excluded::StoreFailed, committing.len() as u64 - cache);
-                self.stats
-                    .torrent_cache
-                    .errors
-                    .fetch_add(cache, Ordering::Relaxed);
                 lodestar_log::log_event!(
                     crate::log_events::STORE_WRITE_FAILED,
                     error = crate::log_events::store_error(&e)
                 );
-                return Vec::new();
+                return Err(Failed {
+                    batch: Box::new(batch),
+                    transient: transient(&e),
+                });
             }
         };
+        let touches = std::mem::take(&mut batch.touches);
+        let swarm = std::mem::take(&mut batch.swarm);
+        let (mut batch, stored) = self.finish(batch, touches, swarm, outcome, retry).await;
+        let mut claims = std::mem::take(&mut batch.cache_claims);
+        Ok(self.found_cached(&mut claims, stored).await)
+    }
+
+    /// Accounts a write's `outcome` for `batch`: the have-filter, the
+    /// gate, the funnel, the leases, holds, rediscoveries and scrapes.
+    /// Hands `batch` back with the cache files stored, by their index in
+    /// the cache batch they came in.
+    async fn finish(
+        &mut self,
+        batch: Ingest,
+        touches: Vec<Discovery>,
+        swarm: Vec<SwarmUpdate>,
+        outcome: Outcome,
+        retry: &mpsc::Sender<Discovery>,
+    ) -> (Ingest, Vec<(usize, i64, bool, bool)>) {
+        let committing = &batch.committing;
+        let first_cache = batch.first_cache;
         self.stats.transactions.fetch_add(1, Ordering::Relaxed);
         if outcome.stale_class {
             // Its torrents are marked: enrich them in another pass.
@@ -1293,7 +1608,12 @@ impl Writer {
                 } else {
                     cs.existing.fetch_add(1, Ordering::Relaxed);
                 }
-                cache_stored.push((i - first_cache, id, new, c.results.private_source));
+                cache_stored.push((
+                    batch.cache_ids[i - first_cache],
+                    id,
+                    new,
+                    c.results.private_source,
+                ));
                 continue;
             }
             // The gate counts what the store says, whether or not the
@@ -1438,14 +1758,104 @@ impl Writer {
         }
         #[cfg(test)]
         if self.crash_before_adult {
-            return cache_stored;
+            return (batch, cache_stored);
         }
         self.adult_by_source(adult_ids).await;
         self.mark_rewritten(rewritten).await;
         if self.have.is_full() {
             self.rebuild_have().await;
         }
-        cache_stored
+        (batch, cache_stored)
+    }
+
+    /// The claims of the cache files `stored` (by their index in the
+    /// cache batch), taken from `claims` and ingested as the plugin's
+    /// claims on what it stored: never on what was held or refused.
+    /// Marked private as the commit was: storing them must never make a
+    /// torrent public that the commit kept private (`put_one` clears the
+    /// mark for a public sighting).
+    async fn found_cached(
+        &mut self,
+        claims: &mut [Option<Discovery>],
+        stored: Vec<(usize, i64, bool, bool)>,
+    ) -> Vec<(usize, i64, bool, bool)> {
+        let mut found = Vec::new();
+        for &(j, _, _, private) in &stored {
+            if let Some(mut d) = claims.get_mut(j).and_then(Option::take) {
+                d.found.private_source = private;
+                found.push(d);
+            }
+        }
+        if !found.is_empty() {
+            self.ingest_found(found, false).await;
+        }
+        stored
+    }
+
+    /// Keeps a batch whose write failed, to try again after the backoff.
+    /// It's lost at once instead, as before PIPE-03 ([`Writer::lose`]),
+    /// when the error would only repeat ([`transient`]), once the stop has
+    /// begun, or should a batch already wait.
+    fn retain(&mut self, failed: Failed) {
+        let Failed { batch, transient } = failed;
+        if !transient || self.stopping || self.retained.is_some() {
+            self.lose(*batch);
+            return;
+        }
+        let now = unix_now();
+        self.ingest_backoff.failed_within(now, INGEST_RETRY_MAX);
+        self.retained = Some(Retained { batch: *batch });
+    }
+
+    /// Tries the retained batch again. Landed, the writer reads new work
+    /// again; failed, it waits longer (up to [`INGEST_RETRY_MAX`]), or is
+    /// lost at once on an error that would only repeat.
+    async fn retry_retained(&mut self, retry: &mpsc::Sender<Discovery>) {
+        let Some(Retained { batch }) = self.retained.take() else {
+            return;
+        };
+        match self.write(batch, retry).await {
+            Ok(_) => self.ingest_backoff.succeeded(),
+            Err(Failed { batch, transient }) if transient && !self.stopping => {
+                self.ingest_backoff
+                    .failed_within(unix_now(), INGEST_RETRY_MAX);
+                self.retained = Some(Retained { batch: *batch });
+            }
+            Err(Failed { batch, .. }) => {
+                self.ingest_backoff.succeeded();
+                self.lose(*batch);
+            }
+        }
+    }
+
+    /// The stop: one last try at the retained batch, whatever its backoff.
+    /// Failing that, it's lost, as every failed batch was before PIPE-03:
+    /// its results counted as store failures, its holds written again
+    /// until they are, its leases left held. Returns whether it was lost.
+    async fn last_try(&mut self, retry: &mpsc::Sender<Discovery>) -> bool {
+        if self.retained.is_none() {
+            return false;
+        }
+        self.retry_retained(retry).await;
+        let Some(Retained { batch, .. }) = self.retained.take() else {
+            return false;
+        };
+        self.lose(batch);
+        true
+    }
+
+    /// A batch no try will write: its results counted as store failures
+    /// (a cache file as the cache's error), its holds written again until
+    /// they are, its leases left held, so its keys aren't fetched again
+    /// this run. Its counts are lost.
+    fn lose(&mut self, batch: Ingest) {
+        self.hold_retry.queue(commit_holds(&batch.committing, &[]));
+        let (leased, cache) = batch.counts();
+        self.gate.exclude(Excluded::StoreFailed, leased);
+        self.stats
+            .torrent_cache
+            .errors
+            .fetch_add(cache, Ordering::Relaxed);
     }
 
     /// Ends a leased result's lease, committed (`None`) or lost: a remote
@@ -1549,36 +1959,18 @@ impl Writer {
         if admitted.is_empty() {
             return;
         }
-        let stored = self
-            .commit_all(
-                Vec::new(),
-                admitted,
-                Vec::new(),
-                Vec::new(),
-                Vec::new(),
-                retry,
-            )
-            .await;
-        // The fields outside the info dict, as the plugin's claims on what
-        // it stored: never on what was held or refused.
-        // Marked private as the commit was: storing them must never make a
-        // torrent public that the commit kept private (`put_one` clears
-        // the mark for a public sighting).
-        let mut keep: Vec<Option<bool>> = vec![None; claims.len()];
-        for (j, _, _, private) in stored {
-            keep[j] = Some(private);
-        }
-        let found: Vec<Discovery> = claims
-            .into_iter()
-            .zip(keep)
-            .filter_map(|(mut d, k)| {
-                d.found.private_source = k?;
-                Some(d)
-            })
-            .collect();
-        if !found.is_empty() {
-            self.ingest_found(found, false).await;
-        }
+        // The fields outside the info dict go in as the plugin's claims
+        // on what it stored, when the write lands ([`Writer::found_cached`]).
+        self.commit_all(
+            Vec::new(),
+            admitted,
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            claims,
+            retry,
+        )
+        .await;
     }
 
     /// Judges again, on the blocking pool and under the current rules,
@@ -2667,6 +3059,32 @@ fn source_adult(store: &Store, adult: AdultSources, c: &Committing, unverified: 
     })
 }
 
+/// A waiting batch judged again under rules that changed since it was
+/// judged (PIPE-03): each result keeps the stricter of its verdict and
+/// what the rules say now, so a rule added while it waited applies, and
+/// one removed never loosens what was judged (fail closed). Only the
+/// rules: the at-commit counts (SP-3's rate, SP-4's signatures) were
+/// taken when it was judged, and aren't taken twice.
+fn judge_again(engine: &Engine, sealer: Option<&Sealer>, committing: &mut [Committing]) {
+    for c in committing {
+        let then = Verdict {
+            decision: c.verdict.take(),
+            shadow: std::mem::take(&mut c.shadow),
+        };
+        let now = rejudge(engine, &mut c.results, c.lease.discovered_at, unix_now());
+        let v = crate::source_adult::stricter(then, now);
+        c.verdict = v.decision;
+        c.shadow = v.shadow;
+        if c.sealed.is_none()
+            && c.verdict
+                .as_ref()
+                .is_some_and(|h| h.action == Action::Quarantine)
+        {
+            c.sealed = sealer.and_then(|s| s.seal(&c.results.torrent.name).ok());
+        }
+    }
+}
+
 /// Judges a torrent again at commit (a remote worker's, one prepared
 /// under an older rule set, or one an always-adult source found that its
 /// worker didn't see), and stores what the classification rules (and the
@@ -2976,6 +3394,11 @@ const CORE_REJUDGE_SINGLE: u32 = 3;
 /// each further one up to the cap (seconds).
 const RETRY_FIRST: i64 = 5;
 const RETRY_MAX: i64 = 300;
+/// The longest a waiting ingest batch goes between tries (PIPE-03), in
+/// seconds: under [`WriteFailures::RECENT`], so a store that keeps failing
+/// keeps `/healthz` reporting it, as the flush's commit did every 5 s.
+const INGEST_RETRY_MAX: i64 = 60;
+const _: () = assert!(INGEST_RETRY_MAX < WriteFailures::RECENT);
 /// The first wait before stalled core re-judge ranges are tried again,
 /// doubling after each try the breaker stops again up to the cap
 /// (seconds).
@@ -3555,6 +3978,33 @@ mod tests {
         }
     }
 
+    /// Makes every write that inserts into `table` fail as a full disk
+    /// does (`SQLITE_FULL`, an error a later try can get past): a trigger
+    /// writes a large blob into a database capped just above its size.
+    /// Undone by [`disk_freed`].
+    fn disk_full_on(store: &Store, table: &str) {
+        let conn = store.connection();
+        conn.execute_batch("CREATE TABLE IF NOT EXISTS main.fill_up (b BLOB)")
+            .unwrap();
+        let pages: i64 = conn
+            .query_row("PRAGMA page_count", [], |r| r.get(0))
+            .unwrap();
+        conn.pragma_update(None, "max_page_count", pages + 256)
+            .unwrap();
+        conn.execute_batch(&format!(
+            "CREATE TEMP TRIGGER fail_write BEFORE INSERT ON main.{table}
+             BEGIN INSERT INTO main.fill_up VALUES (zeroblob(16777216)); END"
+        ))
+        .unwrap();
+    }
+
+    fn disk_freed(store: &Store) {
+        let conn = store.connection();
+        conn.execute_batch("DROP TRIGGER fail_write").unwrap();
+        conn.pragma_update(None, "max_page_count", 1_073_741_823i64)
+            .unwrap();
+    }
+
     fn writer(store: Store, coordinator: Arc<Coordinator>, gate: Arc<GateStats>) -> Writer {
         Writer {
             store: Some(store),
@@ -3595,6 +4045,9 @@ mod tests {
             },
             list_pending: Default::default(),
             hold_retry: Default::default(),
+            retained: None,
+            ingest_backoff: Default::default(),
+            stopping: false,
             sweep: unverified::Sweep {
                 done: true,
                 ..Default::default()
@@ -3603,6 +4056,7 @@ mod tests {
             between: None,
             marked: None,
             crash_before_adult: false,
+            fail_writes: None,
         }
     }
 
@@ -5000,6 +5454,7 @@ mod tests {
             swarm,
             claims,
             cache: mpsc::channel(1).1,
+            stop: lodestar_sources::Shutdown::new().1,
         }));
         drop((results_tx, touches_tx, queues_tx, swarm_tx, claims_tx));
         finish_tx.send(Vec::new()).unwrap();
@@ -5035,6 +5490,7 @@ mod tests {
                 swarm,
                 claims,
                 cache: mpsc::channel(1).1,
+                stop: lodestar_sources::Shutdown::new().1,
             }));
             finish_tx.send(queue).unwrap();
             tokio::time::timeout(Duration::from_secs(10), run)
@@ -5272,6 +5728,61 @@ mod tests {
             assert_eq!(store.held_among(&[key.0]).unwrap(), [true]);
         }
 
+        /// A write that fails after its promotions committed (their own
+        /// transactions) accounts the promotions and keeps the rest, the
+        /// counts drained for the batch included; the next try writes the
+        /// rest, and the promotion is never counted twice (PIPE-03).
+        #[tokio::test]
+        async fn a_partial_write_keeps_what_it_did_not_write() {
+            let funnel = Arc::new(FunnelCounts::default());
+            let coordinator = Arc::new(Coordinator::new(1, 600, funnel));
+            let gate = Arc::new(GateStats::new(0));
+            let r = results();
+            let key = r.key;
+            let (store, id) = with_item(key.0);
+            let mut w = writer(store, coordinator.clone(), gate.clone());
+            let (retry, _rx) = mpsc::channel(4);
+            let other = results_named("Big Buck Bunny");
+            let other_key = other.key;
+            // Only the batch's own write stores cohort rows: it fails, the
+            // promotion before it doesn't.
+            w.funnel
+                .record(7200, SourceId::new(1).unwrap(), Stage::Harvested, None);
+            disk_full_on(w.store.as_ref().unwrap(), "cohort_hour");
+            w.commit(
+                vec![leased(&coordinator, r), leased(&coordinator, other)],
+                vec![],
+                vec![],
+                vec![],
+                &retry,
+            )
+            .await;
+            let promoted = || w.stats.unverified.promoted.load(Ordering::Relaxed);
+            assert_eq!(promoted(), 1, "the promotion committed");
+            let store = w.store.as_ref().unwrap();
+            assert_eq!(store.find(&key).unwrap(), Some(id));
+            assert_eq!(store.find(&other_key).unwrap(), None, "the rest failed");
+            let kept = w.retained.as_ref().expect("the rest is kept");
+            assert_eq!(kept.batch.committing.len(), 1);
+            assert_eq!(kept.batch.committing[0].results.key, other_key);
+            assert_eq!(gate.excluded(Excluded::StoreFailed), 0);
+            disk_freed(w.store.as_ref().unwrap());
+            w.retry_retained(&retry).await;
+            assert!(w.retained.is_none());
+            let store = w.store.as_ref().unwrap();
+            assert!(store.find(&other_key).unwrap().is_some(), "written");
+            assert_eq!(w.stats.unverified.promoted.load(Ordering::Relaxed), 1);
+            assert_eq!(w.stats.stored.load(Ordering::Relaxed), 2);
+            let harvested: i64 = store
+                .cohorts(0, i64::MAX)
+                .unwrap()
+                .iter()
+                .filter(|c| c.stage == Stage::Harvested as u8)
+                .map(|c| c.count)
+                .sum();
+            assert_eq!(harvested, 1, "the cohort, once");
+        }
+
         /// The duplicate-insert gate (plan SRC-2): the crawler (or a
         /// verification fetch) delivers the hash a source found first. It
         /// promotes the item under the item's id, never a second row; the
@@ -5487,6 +5998,7 @@ mod tests {
                 swarm,
                 claims: claims_rx,
                 cache: mpsc::channel(1).1,
+                stop: lodestar_sources::Shutdown::new().1,
             }));
             // The sweep runs between inputs; wait for it with a deadline.
             let deadline = Instant::now() + Duration::from_secs(10);
@@ -5770,6 +6282,7 @@ mod tests {
                     swarm,
                     claims,
                     cache: mpsc::channel(1).1,
+                    stop: lodestar_sources::Shutdown::new().1,
                 })),
             )
             .await
@@ -7847,8 +8360,16 @@ mod tests {
                 shadow: Vec::new(),
             };
             let r = leased(&c, r);
-            w.commit_all(vec![r], vec![from_cache], vec![], vec![], vec![], &retry)
-                .await;
+            w.commit_all(
+                vec![r],
+                vec![from_cache],
+                vec![],
+                vec![],
+                vec![],
+                vec![],
+                &retry,
+            )
+            .await;
             assert_eq!(find(&w, key), None);
             assert!(!w.have.contains(&key), "the have-filter never learnt it");
             let cs = &w.stats.torrent_cache;
@@ -8072,6 +8593,528 @@ mod tests {
             w.retry_holds().await;
             assert!(w.hold_retry.holds.is_empty());
             held_not_stored(&w, key, id);
+        }
+    }
+
+    /// A batch whose write fails is kept and written again (PIPE-03).
+    mod retained {
+        use super::*;
+        use lodestar_store::unverified::NewUnverified;
+
+        fn conn(w: &Writer, sql: &str) {
+            w.store
+                .as_ref()
+                .unwrap()
+                .connection()
+                .execute_batch(sql)
+                .unwrap();
+        }
+
+        /// Fails every insert into `table` as a full disk does, until
+        /// [`clear`].
+        fn fail(w: &Writer, table: &str) {
+            disk_full_on(w.store.as_ref().unwrap(), table);
+        }
+
+        fn clear(w: &Writer) {
+            disk_freed(w.store.as_ref().unwrap());
+        }
+
+        fn parts() -> (
+            Writer,
+            Arc<Coordinator>,
+            Arc<GateStats>,
+            mpsc::Sender<Discovery>,
+        ) {
+            let funnel = Arc::new(FunnelCounts::default());
+            let coordinator = Arc::new(Coordinator::new(1, 600, funnel));
+            let gate = Arc::new(GateStats::new(0));
+            let store = Store::open_in_memory(StoreConfig::default()).unwrap();
+            let w = writer(store, coordinator.clone(), gate.clone());
+            let (retry, rx) = mpsc::channel(64);
+            std::mem::forget(rx);
+            (w, coordinator, gate, retry)
+        }
+
+        fn find(w: &Writer, key: InfoHash) -> Option<i64> {
+            w.store.as_ref().unwrap().find(&key).unwrap()
+        }
+
+        /// The cohort rows and the `DROPPED` rollups stored.
+        fn counted(w: &Writer) -> (i64, i64) {
+            let store = w.store.as_ref().unwrap();
+            let cohorts = store
+                .cohorts(0, i64::MAX)
+                .unwrap()
+                .iter()
+                .filter(|c| c.stage == Stage::Harvested as u8)
+                .map(|c| c.count)
+                .sum();
+            let dropped = store
+                .rollup(metric::DROPPED, 0, i64::MAX)
+                .unwrap()
+                .iter()
+                .map(|c| c.value)
+                .sum();
+            (cohorts, dropped)
+        }
+
+        /// A failed write keeps its batch and the counts drained for it:
+        /// nothing is counted lost, the next tries wait longer, and once a
+        /// try lands the batch is stored and its counts written once.
+        /// Before PIPE-03 the batch and its counts were dropped.
+        #[tokio::test]
+        async fn a_failed_write_is_kept_and_lands_once_with_its_counts() {
+            let (mut w, c, gate, retry) = parts();
+            let source = SourceId::new(1).unwrap();
+            w.funnel.record(7200, source, Stage::Harvested, None);
+            w.rollups.add(7200, metric::DROPPED, source, 0, 1);
+            let r = results_named("Big Buck Bunny");
+            let key = r.key;
+            fail(&w, "torrents");
+            w.commit(vec![leased(&c, r)], vec![], vec![], vec![], &retry)
+                .await;
+            assert_eq!(find(&w, key), None, "the write failed");
+            assert!(w.retained.is_some(), "kept");
+            assert_eq!(gate.excluded(Excluded::StoreFailed), 0, "not lost");
+            assert_eq!(w.stats.errors.load(Ordering::Relaxed), 1);
+            assert_eq!(counted(&w), (0, 0));
+            assert!(!w.ingest_backoff.ready(), "waits before the next try");
+            // Fails again: still kept, and waits longer.
+            w.retry_retained(&retry).await;
+            assert!(w.retained.is_some());
+            assert_eq!(w.ingest_backoff.failures, 2);
+            clear(&w);
+            w.retry_retained(&retry).await;
+            assert!(w.retained.is_none(), "written");
+            assert_eq!(w.ingest_backoff.failures, 0);
+            assert!(find(&w, key).is_some(), "stored");
+            assert_eq!(w.stats.stored.load(Ordering::Relaxed), 1);
+            assert_eq!(gate.new_verified(Origin::Network), 1);
+            assert_eq!(counted(&w), (1, 1), "the counts, once");
+        }
+
+        /// The leases are checked again on every try: a result whose lease
+        /// moved on while its batch waited (a remote worker's expired) is
+        /// never written, counted as the fence counts a stale result, and a
+        /// hold it carried is written again on its own.
+        #[tokio::test]
+        async fn a_result_whose_lease_moved_is_not_written_on_retry() {
+            for drop_it in [false, true] {
+                let (mut w, c, gate, retry) = parts();
+                if drop_it {
+                    drop_rule(&w.filter, "bunny");
+                }
+                let r = results_named("Big Buck Bunny");
+                let key = r.key;
+                assert_ne!(r.worker, WorkerId::LOCAL, "a remote worker's");
+                fail(&w, if drop_it { "tombstones" } else { "torrents" });
+                w.commit(vec![leased(&c, r)], vec![], vec![], vec![], &retry)
+                    .await;
+                assert!(w.retained.is_some());
+                assert_eq!(c.expire(601), 1, "the lease expired meanwhile");
+                clear(&w);
+                let duplicates = gate.excluded(Excluded::Duplicate);
+                w.retry_retained(&retry).await;
+                assert!(w.retained.is_none());
+                assert_eq!(find(&w, key), None, "never written");
+                assert_eq!(gate.excluded(Excluded::Duplicate), duplicates + 1);
+                assert_eq!(gate.excluded(Excluded::StoreFailed), 0);
+                assert_eq!(w.stats.stored.load(Ordering::Relaxed), 0);
+                assert_eq!(
+                    w.hold_retry.holds.len(),
+                    usize::from(drop_it),
+                    "its hold, written on its own (drop: {drop_it})"
+                );
+            }
+        }
+
+        /// A cache file whose write fails waits with its claims: the try
+        /// that stores the file stores its claims too, once (PIPE-03).
+        #[tokio::test]
+        async fn a_kept_cache_file_keeps_its_claims() {
+            let funnel = Arc::new(FunnelCounts::default());
+            let coordinator = Arc::new(Coordinator::new(1, 600, funnel));
+            let mut store = Store::open_in_memory(StoreConfig::default()).unwrap();
+            let cache = store.register_source("torrent_cache", "1", 1).unwrap();
+            let mut w = writer(store, coordinator, Arc::new(GateStats::new(0)));
+            let (retry, rx) = mpsc::channel(4);
+            std::mem::forget(rx);
+            let mut c = cached(&w, "Sintel 2010", cache);
+            let key = c.key;
+            c.claims.trackers = vec!["udp://tracker.example:1337/announce".into()];
+            fail(&w, "torrents");
+            w.commit_cache(vec![c], &retry).await;
+            assert!(w.retained.is_some(), "kept");
+            let on_torrent = || w.stats.unverified.on_torrent.load(Ordering::Relaxed);
+            assert_eq!(on_torrent(), 0);
+            clear(&w);
+            w.retry_retained(&retry).await;
+            assert!(w.retained.is_none());
+            assert_eq!(w.stats.torrent_cache.stored.load(Ordering::Relaxed), 1);
+            assert_eq!(w.stats.unverified.on_torrent.load(Ordering::Relaxed), 1);
+            let id = find(&w, InfoHash(key.0)).expect("stored");
+            let claims = w.store.as_ref().unwrap().torrent_claims(id).unwrap();
+            let mine: Vec<_> = claims.iter().filter(|c| c.source == cache).collect();
+            assert_eq!(mine.len(), 1, "the claims, once");
+            assert!(!mine[0].private_source);
+        }
+
+        /// A private source stores a cache file's key while its batch
+        /// waits: the try that stores the file reads the mark again, so the
+        /// torrent stays private and the cache's claims go in as private
+        /// (§18.7).
+        #[tokio::test]
+        async fn a_kept_cache_file_never_makes_a_private_key_public() {
+            let funnel = Arc::new(FunnelCounts::default());
+            let coordinator = Arc::new(Coordinator::new(1, 600, funnel));
+            let mut store = Store::open_in_memory(StoreConfig::default()).unwrap();
+            let cache = store.register_source("torrent_cache", "1", 1).unwrap();
+            let private = store.register_source("private_feed", "1", 1).unwrap();
+            let mut w = writer(store, coordinator, Arc::new(GateStats::new(0)));
+            let (retry, rx) = mpsc::channel(4);
+            std::mem::forget(rx);
+            let mut c = cached(&w, "Sintel 2010", cache);
+            let key = c.key;
+            c.claims.trackers = vec!["udp://tracker.example:1337/announce".into()];
+            fail(&w, "torrents");
+            w.commit_cache(vec![c], &retry).await;
+            assert!(w.retained.is_some(), "kept");
+            // Meanwhile a private source reports the key, with a name.
+            let named = lodestar_store::claims::Claims {
+                name: Some("Sintel 2010".into()),
+                ..Default::default()
+            };
+            let put = w
+                .store
+                .as_mut()
+                .unwrap()
+                .put_unverified(&[NewUnverified {
+                    network: Network::Bt,
+                    key: &key.0,
+                    source: private,
+                    private_source: true,
+                    claims: Some(&named),
+                    at: 100,
+                }])
+                .unwrap();
+            assert!(
+                matches!(put[0], lodestar_store::unverified::Put::New(_)),
+                "{put:?}"
+            );
+            clear(&w);
+            w.retry_retained(&retry).await;
+            assert!(w.retained.is_none());
+            let id = find(&w, InfoHash(key.0)).expect("stored");
+            let store = w.store.as_ref().unwrap();
+            let row = store.torrent(id).unwrap().unwrap();
+            assert_ne!(row.flags & flags::PRIVATE_SOURCE, 0, "still private");
+            let claims = store.torrent_claims(id).unwrap();
+            let mine = claims.iter().find(|c| c.source == cache).expect("claims");
+            assert!(mine.private_source);
+        }
+
+        /// While a batch waits on a store that keeps failing, tries come
+        /// at most a minute apart, under `/healthz`'s reach for the latest
+        /// failure, so it keeps reporting the failing writes
+        /// (`2026-11-30-X-healthz-store-writes.md`).
+        #[tokio::test]
+        async fn a_waiting_batch_keeps_healthz_reporting() {
+            let (mut w, c, _gate, retry) = parts();
+            fail(&w, "torrents");
+            w.commit(
+                vec![leased(&c, results_named("Big Buck Bunny"))],
+                vec![],
+                vec![],
+                vec![],
+                &retry,
+            )
+            .await;
+            for _ in 0..10 {
+                let at = w.ingest_backoff.retry_at.expect("waiting");
+                assert!(at - unix_now() <= INGEST_RETRY_MAX, "{at}");
+                w.ingest_backoff.retry_due(i64::MAX);
+                w.retry_retained(&retry).await;
+            }
+            assert_eq!(w.ingest_backoff.failures, 11);
+            assert!(w.retained.is_some());
+            let now = unix_now() + WriteFailures::FAILING_AFTER;
+            assert!(w.stats.write_failures.failing_since(now).is_some());
+        }
+
+        /// A drop rule added while a batch waits applies to it: the try
+        /// judges it again and holds it, never stored (PIPE-03).
+        #[tokio::test]
+        async fn a_rule_added_while_a_batch_waits_applies_to_it() {
+            let (mut w, c, gate, retry) = parts();
+            let r = results_named("Big Buck Bunny");
+            let key = r.key;
+            fail(&w, "torrents");
+            w.commit(vec![leased(&c, r)], vec![], vec![], vec![], &retry)
+                .await;
+            assert!(w.retained.is_some());
+            drop_rule(&w.filter, "bunny");
+            clear(&w);
+            w.retry_retained(&retry).await;
+            assert!(w.retained.is_none());
+            assert_eq!(find(&w, key), None, "never stored");
+            let store = w.store.as_ref().unwrap();
+            assert_eq!(store.held_among(&[key.0]).unwrap(), [true], "held");
+            assert_eq!(gate.excluded(Excluded::Filtered), 1);
+        }
+
+        /// A test hook that fails every write while `on` holds.
+        fn failing(on: &Arc<AtomicBool>) -> FailHook {
+            let on = on.clone();
+            Arc::new(move |_| on.load(Ordering::SeqCst).then(busy))
+        }
+
+        /// `SQLITE_BUSY`: another connection held the lock past the busy
+        /// timeout.
+        fn busy() -> lodestar_store::Error {
+            use lodestar_store::rusqlite::{Error, ffi};
+            lodestar_store::Error::Sqlite(Error::SqliteFailure(
+                ffi::Error::new(ffi::SQLITE_BUSY),
+                None,
+            ))
+        }
+
+        /// A store error a later try can get past is retried; one that would
+        /// only repeat isn't.
+        #[test]
+        fn only_errors_a_later_try_can_get_past_are_retried() {
+            use lodestar_store::rusqlite::{Error, ffi};
+            let sqlite = |code| {
+                lodestar_store::Error::Sqlite(Error::SqliteFailure(ffi::Error::new(code), None))
+            };
+            for code in [
+                ffi::SQLITE_BUSY,
+                ffi::SQLITE_LOCKED,
+                ffi::SQLITE_FULL,
+                ffi::SQLITE_IOERR,
+            ] {
+                assert!(transient(&sqlite(code)), "{code}");
+            }
+            for code in [
+                ffi::SQLITE_CONSTRAINT,
+                ffi::SQLITE_READONLY,
+                ffi::SQLITE_CORRUPT,
+                ffi::SQLITE_MISMATCH,
+            ] {
+                assert!(!transient(&sqlite(code)), "{code}");
+            }
+            for e in [
+                lodestar_store::Error::Invalid("test"),
+                lodestar_store::Error::Corrupt("test"),
+                lodestar_store::Error::FileListRefused,
+            ] {
+                assert!(!transient(&e), "{e:?}");
+            }
+        }
+
+        /// A batch whose write fails with an error that would only repeat
+        /// (a constraint, here) is lost at once, as before PIPE-03: counted
+        /// as a store failure, its hold written on its own, and ingest goes
+        /// on with the next batch rather than waiting on this one forever.
+        #[tokio::test]
+        async fn a_batch_that_would_only_fail_again_is_lost_at_once() {
+            let (mut w, c, gate, retry) = parts();
+            drop_rule(&w.filter, "bunny");
+            conn(
+                &w,
+                "CREATE TEMP TRIGGER refuse BEFORE INSERT ON tombstones
+                 BEGIN SELECT RAISE(ABORT, 'test'); END",
+            );
+            w.commit(
+                vec![leased(&c, results_named("Big Buck Bunny"))],
+                vec![],
+                vec![],
+                vec![],
+                &retry,
+            )
+            .await;
+            assert!(w.retained.is_none(), "not kept");
+            assert_eq!(gate.excluded(Excluded::StoreFailed), 1, "lost");
+            assert_eq!(w.hold_retry.holds.len(), 1, "its hold, written on its own");
+            assert!(w.ingest_backoff.ready());
+            let other = results_named("Sintel 2010");
+            let key = other.key;
+            w.commit(vec![leased(&c, other)], vec![], vec![], vec![], &retry)
+                .await;
+            assert!(find(&w, key).is_some(), "the next batch is written");
+        }
+
+        struct Io {
+            results: mpsc::Sender<Results>,
+            touches: mpsc::Sender<Discovery>,
+            queues: mpsc::Sender<Vec<QueuedKey>>,
+            swarm: mpsc::Sender<Vec<SwarmUpdate>>,
+            claims: mpsc::Sender<unverified::Claimed>,
+            finish: oneshot::Sender<Vec<QueuedKey>>,
+            stop: tokio::sync::watch::Sender<bool>,
+            run: tokio::task::JoinHandle<Stopped>,
+        }
+
+        /// Runs `w`, its results on a channel of `capacity`.
+        fn run(mut w: Writer, capacity: usize) -> Io {
+            w.cfg.flush_every = Duration::from_millis(20);
+            let (results_tx, results) = mpsc::channel(capacity);
+            let (touches_tx, touches) = mpsc::channel(1);
+            let (queues_tx, queues) = mpsc::channel(1);
+            let (swarm_tx, swarm) = mpsc::channel(1);
+            let (retry, rx) = mpsc::channel(64);
+            std::mem::forget(rx);
+            let (finish_tx, finish) = oneshot::channel();
+            let (claims_tx, claims) = mpsc::channel(1);
+            let (stop_tx, stop) = lodestar_sources::Shutdown::new();
+            let run = tokio::spawn(w.run(WriterIo {
+                results,
+                touches,
+                queues,
+                retry,
+                finish,
+                swarm,
+                claims,
+                cache: mpsc::channel(1).1,
+                stop,
+            }));
+            Io {
+                results: results_tx,
+                touches: touches_tx,
+                queues: queues_tx,
+                swarm: swarm_tx,
+                claims: claims_tx,
+                finish: finish_tx,
+                stop: stop_tx,
+                run,
+            }
+        }
+
+        async fn until(what: &str, deadline: Duration, cond: impl Fn() -> bool) {
+            let end = tokio::time::Instant::now() + deadline;
+            while !cond() {
+                assert!(tokio::time::Instant::now() < end, "timed out: {what}");
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        }
+
+        /// While a batch waits to be written again, the writer reads no new
+        /// results: their channel stays full, so the fetch pool upstream
+        /// starts no fetch. Once the write lands, it reads them again.
+        #[tokio::test]
+        async fn a_waiting_batch_stops_reading_new_results() {
+            let (mut w, c, _gate, _retry) = parts();
+            let on = Arc::new(AtomicBool::new(true));
+            w.fail_writes = Some(failing(&on));
+            let stats = w.stats.clone();
+            let io = run(w, 2);
+            let named = |n: &str| leased(&c, results_named(n));
+            io.results.send(named("First Film")).await.unwrap();
+            until("the first failure", Duration::from_secs(10), || {
+                stats.errors.load(Ordering::Relaxed) >= 1
+            })
+            .await;
+            io.results.send(named("Second Film")).await.unwrap();
+            io.results.send(named("Third Film")).await.unwrap();
+            // A try after the first backoff (5 s): many flush ticks went
+            // by, and the channel is still full.
+            until("a second try", Duration::from_secs(20), || {
+                stats.errors.load(Ordering::Relaxed) >= 2
+            })
+            .await;
+            assert_eq!(io.results.capacity(), 0, "nothing more was read");
+            assert_eq!(stats.stored.load(Ordering::Relaxed), 0);
+            on.store(false, Ordering::SeqCst);
+            until("all three stored", Duration::from_secs(30), || {
+                stats.stored.load(Ordering::Relaxed) == 3
+            })
+            .await;
+            io.stop.send(true).unwrap();
+            drop((io.results, io.touches, io.queues, io.swarm, io.claims));
+            io.finish.send(Vec::new()).unwrap();
+            let stopped = tokio::time::timeout(Duration::from_secs(10), io.run)
+                .await
+                .expect("the stop ends")
+                .unwrap();
+            assert!(stopped.failed.is_empty(), "{:?}", stopped.failed);
+        }
+
+        /// The stop begins while a batch waits on a store that never
+        /// recovers, with producers blocked on the full results and scrape
+        /// channels, as the fetch stage and the health scheduler block:
+        /// the writer takes the stop's signal, gives the batch one last
+        /// try, loses it as before PIPE-03 (its hold written on its own),
+        /// reads again so the producers finish, and the stop ends.
+        #[tokio::test]
+        async fn a_stop_while_writes_fail_ends_and_keeps_the_holds() {
+            let (mut w, c, gate, _retry) = parts();
+            drop_rule(&w.filter, "bunny");
+            let on = Arc::new(AtomicBool::new(true));
+            w.fail_writes = Some(failing(&on));
+            let stats = w.stats.clone();
+            let io = run(w, 1);
+            let dropped = results_named("Big Buck Bunny");
+            let key = dropped.key;
+            io.results.send(leased(&c, dropped)).await.unwrap();
+            until("the first failure", Duration::from_secs(10), || {
+                stats.errors.load(Ordering::Relaxed) >= 1
+            })
+            .await;
+            // The channels fill, and a producer of each blocks on them.
+            io.results
+                .send(leased(&c, results_named("Second Film")))
+                .await
+                .unwrap();
+            let results = io.results.clone();
+            let third = leased(&c, results_named("Third Film"));
+            let blocked = tokio::spawn(async move { results.send(third).await.is_ok() });
+            io.swarm.send(Vec::new()).await.unwrap();
+            let swarm = io.swarm.clone();
+            let scrapes = tokio::spawn(async move { swarm.send(Vec::new()).await.is_ok() });
+            // Let both producers run up to their send: each finds its
+            // channel full and waits.
+            for _ in 0..10 {
+                tokio::task::yield_now().await;
+            }
+            assert_eq!(io.results.capacity(), 0, "the results channel is full");
+            assert_eq!(io.swarm.capacity(), 0, "the scrape channel is full");
+            assert!(
+                !blocked.is_finished() && !scrapes.is_finished(),
+                "both wait"
+            );
+            io.stop.send(true).unwrap();
+            let deadline = Duration::from_secs(10);
+            assert!(
+                tokio::time::timeout(deadline, blocked)
+                    .await
+                    .unwrap()
+                    .unwrap()
+            );
+            assert!(
+                tokio::time::timeout(deadline, scrapes)
+                    .await
+                    .unwrap()
+                    .unwrap()
+            );
+            drop((io.results, io.touches, io.queues, io.swarm, io.claims));
+            io.finish.send(Vec::new()).unwrap();
+            let stopped = tokio::time::timeout(deadline, io.run)
+                .await
+                .expect("the stop ends")
+                .unwrap();
+            assert!(stopped.failed.contains(&stop_save::COMMIT));
+            assert!(
+                !stopped.failed.contains(&stop_save::HOLDS),
+                "{:?}",
+                stopped.failed
+            );
+            assert_eq!(gate.excluded(Excluded::StoreFailed), 3, "all three lost");
+            assert_eq!(stats.stored.load(Ordering::Relaxed), 0);
+            assert_eq!(
+                stopped.store.held_among(&[key.0]).unwrap(),
+                [true],
+                "the drop's hold, written on its own"
+            );
         }
     }
 }

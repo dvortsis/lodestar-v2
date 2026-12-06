@@ -358,6 +358,25 @@ describe('the active-filter strip', { timeout: 20_000 }, () => {
 		await wait(() => expect(navCalls.at(-1)).toEqual({ url: '/search', push: true }));
 	});
 
+	it('browse with nothing set has no Clear all, strip or reserve line (DR-a-09)', async () => {
+		visit('/search?browse=1');
+		setup();
+		await wait(() => expect(screen.queryByTestId('filter-strip')).toBeNull());
+		expect(screen.queryByTestId('filter-strip-reserve')).toBeNull();
+		expect(screen.queryByRole('button', { name: 'Clear all' })).toBeNull();
+	});
+
+	it('browse with a filter still has Clear all, which leaves browse', async () => {
+		visit('/search?browse=1&q=res%3A2160p');
+		const { state, editor } = setup();
+		const reset = vi.spyOn(state, 'reset');
+		await screen.findByRole('button', { name: 'Remove filter: Resolution: 2160p' }, LAZY);
+		await fireEvent.click(screen.getByRole('button', { name: 'Clear all' }));
+		expect(reset).toHaveBeenCalled();
+		// The button goes with the strip: focus lands on the editor, not on <body>.
+		await wait(() => expect(document.activeElement).toBe(editor));
+	});
+
 	it('Clear all keeps the free text and clears hidden', async () => {
 		visit('/search?q=lantern+res%3A1080p+res%3A2160p&hidden=1');
 		const { editor } = setup();

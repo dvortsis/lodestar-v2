@@ -12,6 +12,11 @@
 	z-index: 20;
 	max-width: 100%;
 }
+/* x-large (DR-a-19): below the results toolbar, so its count and controls stay in view.
+   DetailHostBody measures the toolbar and sets the variable. */
+.ls-detail-host[data-mode='overlay'] {
+	inset-block-start: var(--detail-overlay-top, 0);
+}
 .ls-detail-host[data-mode='full'] {
 	display: block;
 	position: fixed;

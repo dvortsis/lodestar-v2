@@ -61,6 +61,25 @@ describe('ResultRow, Comfortable', () => {
 		expect(text('r-files')).toBe('1 file');
 	});
 
+	// DR-a-11: a bare "—" didn't say which fact was missing. The seeders arrow comes before it, at
+	// every density and width; the screen reader hears "Seeders: Never scraped", and only that.
+	for (const density of ['comfortable', 'compact'] as const)
+		it(`shows the seeders arrow before a never-scraped "—" (${density})`, () => {
+			render(ResultRow, {
+				hit: hit(8, { seeders: null, leechers: null }),
+				density,
+				testid: 'r'
+			});
+			const swarm = screen.getByTestId('r-swarm');
+			const never = screen.getByTestId('r-never-scraped');
+			const arrow = swarm.querySelector('svg.rr-icon');
+			expect(arrow?.getAttribute('aria-hidden')).toBe('true');
+			expect(arrow?.compareDocumentPosition(never)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+			expect(never.textContent).toBe('—');
+			expect(screen.getByRole('img', { name: 'Never scraped' })).toBe(never);
+			expect(swarm.querySelector('.sr-only')?.textContent?.trim()).toBe('Seeders:');
+		});
+
 	it('says one seeder in the singular and marks an estimate with ≈ (also for one)', () => {
 		const { unmount } = render(ResultRow, {
 			hit: hit(9, { seeders: 1 }),

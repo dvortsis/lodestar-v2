@@ -1528,7 +1528,19 @@ export default [
 	// (grid-cols-2, col-span-2, gap-x-4) of three label | value lists; +9 B over main.
 	// runner §2.26 (X-hidden-count): 19.80 → 19.82 KB, measured 19,816 B: the 44 px touch target on
 	// "N hidden by filters · Show" (pointer-coarse padding, negative margin, min-height reset).
-	entry('CSS', search.css, '19.82 KB'),
+	// X-shell-pill-width (runner §2.26, 2026-12-06Z): 19,820 → 19,824 B measured (+4 B): the stand-in pill's
+	// reserved width (CLS margin, B-9).
+	// X-first-view-headroom: 19,824 → 15,179 B, measured 15,179 B (-4,645 B): the global sheet no longer
+	// carries the daisyUI components nothing uses (`exclude` in app.css).
+	entry('CSS', search.css, '15179 B'),
+	// X-first-view-headroom: the Toaster is the shell's lazy chunk (Chrome fetches it right after
+	// mount, outside the first-view JS), so it had no entry. What it brings beyond Search's first
+	// view: measured 5,955 B (its icons and messages included); limit measured + 2%.
+	entry(
+		'Toaster (on demand)',
+		requireMeasuredJs('Toaster (on demand)', ownChunk('src/lib/ui/feedback/Toaster.svelte')),
+		'6074 B'
+	),
 	...(appEntry
 		? [entry('Route table (app.js)', [appEntry], `${(1.26 + 0.04 * routeCount).toFixed(2)} KB`)]
 		: []),
@@ -1619,7 +1631,9 @@ export default [
 	// X-row-rail (runner §2.26, 2026-11-28): 35.39 KB → 35,584 B, measured 35,547 B (+0.16 kB: the row chunk), rounded up to 64 B.
 	// X-crfix-web (runner §2.26, 2026-12-05): +116 B measured, the slow retry of a rejected /events stream (WEBCORE-03) in the shared events chunk.
 	// X-alert-noun (runner grant, 2026-12-05): 35.75 KB → 35,844 B, measured 35,844 B (+94 B): DR-a-18's action row and the hidden notifications link.
-	routeEntry('Alert route (own JS + CSS)', alertView, '35844 B'),
+	// X-dra-results-rows (runner §2.26, 2026-12-06): 35,844 → 35,912 B, measured 35,912 B (+68 B, after one trim round): the shared row's
+	// narrow-tier actions rule (DR-a-10) and the seeders arrow before a never-scraped "—" (DR-a-11).
+	routeEntry('Alert route (own JS + CSS)', alertView, '35912 B'),
 	routeEntry(
 		'Settings overview (own JS + CSS)',
 		own('/settings', { onDemand: [...settingsFirstView, ...settingsAbout] }),
@@ -1996,7 +2010,9 @@ export default [
 	// banners chunk mounted once loaded, as it shows only what applies): the results' `stopped` and its
 	// seconds, and the banners chunk loading with a query that holds a `/`. Limit at the 45.0 kB ceiling.
 	// X-alert-noun (runner grant, 2026-12-05): 45,000 → 45,127 B, measured 45,127 B (+127 B): ResultsPanel mounts the Create alert bar only while create-alert is in the URL, loaded only then.
-	entry('Search results (lazy)', resultsFirst, '45127 B'),
+	// X-dra-results-rows (runner §2.26, 2026-12-06): 45,127 → 45,221 B, measured 45,221 B (+94 B, after one trim round): the panel
+	// ending at the x-large overlay drawer's edge (DR-a-19), the row's narrow-tier actions rule (DR-a-10) and the arrow (DR-a-11).
+	entry('Search results (lazy)', resultsFirst, '45221 B'),
 	// RX-2 (runner §2.26): the query bar's lazy part (Live, the editor and the tokenizer, and what only
 	// they load), gated from now on at measured + 32 B: 22,517 B on main, 22,875 B with the pattern token,
 	// the caret-in-a-pattern check autocomplete and the error line share, and the held error (+358 B).
@@ -2023,7 +2039,9 @@ export default [
 	// RX-2 (runner §2.26): 4,116 → 4,401 B measured (+285 B): the "Stopped after {seconds} s" banner,
 	// its formatted seconds and its two messages (en, zh). Limit at measured + 26 B (the limit set at
 	// 4,395 + 32 B before the zh wording changed).
-	entry('Search index-state banners (on demand)', indexStateLazy, '4427 B'),
+	// X-dra-search-toolbar (runner §2.26, 2026-12-06): 4,427 → 4,637 B, measured 4,637 B (+210 B):
+	// the banner's "in all" and its full screen-reader sentence (en, zh), DR-a-05.
+	entry('Search index-state banners (on demand)', indexStateLazy, '4637 B'),
 	entry('Search Block settle (on demand)', settleLazy, '0.6 KB'),
 	// X-zero-rescue: measured 2,162 B (the chunk with the modules only it reaches), rounded up to 0.01 KB.
 	entry('Search zero-result rescue (on demand)', rescueLazy, '2.17 KB'),
@@ -2056,7 +2074,9 @@ export default [
 	// runner §2.26 (X-hidden-count-drawer-wrap): 5.65 → 5.66 KB, measured 5,658 B: the toolbar's
 	// 43rem step (Select and Save into More, a container query in toolbar.css) that keeps the longest
 	// count from wrapping the toolbar where the drawer narrows it.
-	entry('Results toolbar (lazy)', toolbarLazy, '5.66 KB'),
+	// X-dra-search-toolbar (runner §2.26, 2026-12-06): 5.66 KB → 5,808 B, measured 5,808 B (+148 B):
+	// the toolbar row's button-height rule (DR-a-02) and the two-line layout below 360 px (DR-a-08).
+	entry('Results toolbar (lazy)', toolbarLazy, '5808 B'),
 	// X-ui-guards (runner §2.26): 2,938 → 2,576 B with Bold icons (its glyphs moved to the results
 	// chunk); the limit falls to the measured size, rounded up at 0.01 kB, so the bytes aren't respent.
 	// GS-5 (runner §2.26): +1 B of shared-chunk noise (no live-banner code changed), rounded up to 0.01 KB.
@@ -2118,7 +2138,9 @@ export default [
 	// focus step itself is in Related, which loads on demand.
 	// X-detail-attributes-ui (runner §2.26): 28.27 → 28,352 B, measured 28,301 B (+32 B: the attributes and level props and
 	// the larger message barrel); rounded up to 64 B.
-	entry('Detail drawer (own JS + CSS)', drawerView, '28352 B'),
+	// X-dra-results-rows (runner §2.26, 2026-12-06): 28,352 → 28,476 B, measured 28,476 B (+124 B, after one trim round): the
+	// x-large overlay starts below the measured results toolbar (DR-a-19).
+	entry('Detail drawer (own JS + CSS)', drawerView, '28476 B'),
 	// Raised by the runner (§2.26): +~40 B gzip noise from re-hashed chunk names, no code change in the route (#275).
 	// Raised by the runner (§2.26): +35 B from the chunk re-split when /logs was added (S-logs-1).
 	// runner §2.26, S-send: Send to client, the §10.5 primary action (+~0.16 KB)
@@ -2225,7 +2247,9 @@ export default [
 	// Measures differ: "Welcome route" is in the stream measure (X-size-own-modules), "Wizard steps"
 	// and "Blocklist wizard step" in the per-file one, so their figures don't add up.
 	// UX-start: 12.08 -> 12.18 KB, measured 12,165 B: the new how-it-works text, and the lazy load of the live counts.
-	routeEntry('Welcome route (own JS + CSS)', wizardFirst, '12.18 KB'),
+	// X-flake-welcome-cls (runner grant, 2026-12-06): 12.18 KB → 12,246 B, measured 12,246 B (+66 B): the
+	// wizard waits for the font (2 s cap) before it mounts.
+	routeEntry('Welcome route (own JS + CSS)', wizardFirst, '12246 B'),
 	// runner §2.26, UP-1: measured 53603 B, the watch labels.
 	// X-session-draft-keep (runner §2.26): 53.7 → 54.4 KB, measured 54.32: the wizard embeds
 	// SettingsForm, so it carries that code too, until X-settings-leave-guard-split.

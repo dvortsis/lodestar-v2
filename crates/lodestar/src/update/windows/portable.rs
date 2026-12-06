@@ -1401,6 +1401,13 @@ pub mod serve {
     }
 }
 
+/// A zip of stored entries, for the notifier's tests of an automatic
+/// install.
+#[cfg(test)]
+pub(super) fn test_zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
+    tests::zip(entries)
+}
+
 #[cfg(test)]
 mod tests {
     use std::cell::{Cell, RefCell};
@@ -1584,7 +1591,7 @@ mod tests {
     }
 
     /// A zip of stored entries, as `Compress-Archive` would hold them.
-    fn zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
+    pub(super) fn zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
         let mut out = Vec::new();
         let mut central = Vec::new();
         for (name, body) in entries {

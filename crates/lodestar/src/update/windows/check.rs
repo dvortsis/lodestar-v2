@@ -20,9 +20,24 @@
 //!   ([`super::msi::hand_over`], [`super::helper`]). The portable build
 //!   downloads its zip and installs it itself, then restarts into the new
 //!   program ([`super::portable`]). A failed probation rolls back by
-//!   itself; a manual Roll back answers `not_built_yet` until
-//!   X-win-manual-rollback. Nothing installs automatically yet: the
-//!   policy treats `auto` as Check and notify until X-win-auto-install.
+//!   itself; `when: window` answers `not_built_yet` until its own
+//!   follow-up.
+//! - **Roll back** (the MSI, X-win-upd-manual-rollback-2): offered from the
+//!   helper's display-only copy of its plan ([`super::msi::PLAN`]);
+//!   `POST /updates/rollback` writes a `rollback` request and starts the
+//!   helper, which decides from staging alone ([`super::rollback::manual`]).
+//!   The portable build's answers `not_built_yet`.
+//! - **Install automatically** (X-win-auto-install): the check loop makes
+//!   the policy's next automatic install at its time (the level, Always
+//!   install security fixes, the wait, the pause and the window, as on
+//!   Unix), through the same steps as Install now with nothing confirmed,
+//!   so a release with manual steps never installs by itself. An MSI
+//!   installs automatically only with a way back ([`ROLLBACK_UNAVAILABLE`]),
+//!   and says so in its request so the helper checks that too. One at a
+//!   time: never during a check or another install, never while the
+//!   helper has a request to act on, and a version tried since the last
+//!   check isn't tried again. The service's stop abandons its downloads
+//!   and takes its request back before the helper starts.
 //! - **The one writer:** the notifier holds `<data>\bin\.lock` for its
 //!   whole life. If another process holds it, nothing is fetched or
 //!   written (`bin_unavailable`).
@@ -57,7 +72,7 @@ use crate::update::check::{self, CheckError, Fetch};
 use crate::update::layout::{Bin, Lock, Step};
 use crate::update::log_events::{
     UPDATE_AVAILABLE, UPDATE_CHECK_FAILED, UPDATE_HISTORY_UNREADABLE, UPDATE_INSTALL_FAILED,
-    UPDATE_STATE_UNREADABLE, UPDATE_STATE_UNSAVED,
+    UPDATE_INSTALL_STOPPED, UPDATE_STATE_UNREADABLE, UPDATE_STATE_UNSAVED,
 };
 use crate::update::policy::{self, Block, Reason};
 use crate::update::trust_file;
@@ -79,8 +94,25 @@ pub const INSTALL_BLOCKED: &str = "install_blocked";
 pub const INSTALL_BLOCKED_OFF: &str = "install_blocked_off";
 /// The notice that an MSI update is offered but a failed one couldn't be
 /// rolled back: the signed list has no MSI for the running version, and
-/// `history.json` doesn't show the helper keeping one (display only).
-pub const ROLLBACK_UNAVAILABLE: &str = "rollback_unavailable";
+/// `history.json` doesn't show the helper keeping one (display only). Also
+/// why an MSI installs nothing automatically then (X-win-auto-install),
+/// and the helper's refusal of an automatic install it can't roll back.
+pub const ROLLBACK_UNAVAILABLE: &str = super::msi::NO_WAY_BACK;
+/// An automatic install's code when the service's stop came before the
+/// helper was started: not a failure, tried again at a later window.
+const STOPPING: &str = "stopping";
+/// Why nothing installs automatically while the helper has a request to
+/// act on ([`Notifier::helper_busy`]).
+const HELPER_BUSY: &str = "helper_busy";
+/// How long a request this process handed over blocks other installs
+/// while the helper doesn't answer it: the helper stops the service within
+/// minutes, so past this it isn't coming (its task didn't run, or it
+/// ended without an answer) and the guard lifts.
+const HANDED_FOR: i64 = 30 * 60;
+/// How long an unanswered request in `updates\` counts as one the helper
+/// will still act on (its boot run, say). An older one is stale (a helper
+/// that ended without answering) and no longer blocks automatic installs.
+const REQUEST_FRESH: Duration = Duration::from_secs(24 * 3600);
 /// Why Install and Roll back refuse until they're built on Windows (the
 /// one place to change).
 pub const NOT_BUILT_YET: Reason = Reason::NotBuiltYet;
@@ -248,10 +280,12 @@ fn keep_path(bin: &Bin) -> PathBuf {
 ///
 /// A guess, and safe either way. A wrong "kept" (staging was emptied,
 /// say by an uninstall and a reinstall of the same version) means the
-/// running MSI isn't downloaded: the helper finds none, installs anyway
-/// and says in the Event Log that there's no way back, as for any MSI it
-/// can't obtain. A wrong "not kept" costs one download: the helper sees
-/// its own copy and leaves the file unused.
+/// running MSI isn't downloaded: the helper finds none. For Install now
+/// it installs anyway and says in the Event Log that there's no way back,
+/// as for any MSI it can't obtain; an automatic install it refuses
+/// (`rollback_unavailable`), and the next one fetches the MSI
+/// ([`Notifier::kept`]). A wrong "not kept" costs one download: the
+/// helper sees its own copy and leaves the file unused.
 fn helper_keeps(history: &[HistoryEntry], running: &Version) -> bool {
     let is = |s: &str| crate::update::layout::parse_version(s).as_ref() == Some(running);
     history
@@ -378,9 +412,9 @@ pub struct Context {
     pub build_channel: String,
 }
 
-/// The id of the request waiting for the update helper, if one is there
-/// and readable (capped, parsed as the helper does).
-fn pending_request(data_dir: &Path) -> Option<String> {
+/// The request waiting for the update helper, if one is there and
+/// readable (capped, parsed as the helper does).
+fn pending_request(data_dir: &Path) -> Option<super::msi::Request> {
     let path = data_dir.join(super::msi::UPDATES).join(super::msi::REQUEST);
     let file = crate::update::layout::open_nofollow(&path).ok()?;
     let mut bytes = Vec::new();
@@ -389,7 +423,218 @@ fn pending_request(data_dir: &Path) -> Option<String> {
         &mut bytes,
     )
     .ok()?;
-    super::msi::parse_request(&bytes).ok().map(|(r, _)| r.id)
+    super::msi::parse_request(&bytes).ok().map(|(r, _)| r)
+}
+
+/// Where the request in `updates\` stands ([`waiting`]).
+#[derive(Debug, PartialEq)]
+pub(super) enum Pending {
+    /// None there (or none readable), or the helper answered it.
+    Nothing,
+    /// One the helper will still act on.
+    Waiting,
+    /// Unanswered, but older than [`REQUEST_FRESH`]: it doesn't count.
+    Stale(super::msi::Request),
+}
+
+/// Whether `updates\` holds a request the helper will still act on: no
+/// answer has its id yet ([`super::msi::Request::answer_id`]), or the
+/// answer is a blocked install it retries at its next run, and the file
+/// is younger than [`REQUEST_FRESH`], or a Roll back's than
+/// [`super::helper::ROLLBACK_FRESH`], past which the helper refuses it (by
+/// the file's own time, the system's clock). The one rule for the service ([`Notifier::request_waiting`])
+/// and the command line ([`rollback_offline`]): an answered request stays
+/// in place until the next one replaces it, so its presence alone says
+/// nothing.
+pub(super) fn waiting(data_dir: &Path) -> Pending {
+    let Some(request) = pending_request(data_dir) else {
+        return Pending::Nothing;
+    };
+    if let Some(a) = super::msi::answer(data_dir).filter(|a| a.id == request.answer_id()) {
+        return if a.outcome == INSTALL_BLOCKED {
+            Pending::Waiting
+        } else {
+            Pending::Nothing
+        };
+    }
+    let path = data_dir.join(super::msi::UPDATES).join(super::msi::REQUEST);
+    let fresh = std::fs::symlink_metadata(path)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.elapsed().ok())
+        .is_none_or(|age| {
+            age < match request.action {
+                super::msi::Action::Install => REQUEST_FRESH,
+                super::msi::Action::Rollback => Duration::from_secs(super::helper::ROLLBACK_FRESH),
+            }
+        });
+    if fresh {
+        Pending::Waiting
+    } else {
+        Pending::Stale(request)
+    }
+}
+
+/// What a manual Roll back of `running` would roll back, from the
+/// helper's copy of its plan in `data_dir` ([`super::msi::PLAN`]), with
+/// the store at `db`; or why not: `no_previous_version` (no copy, one for
+/// another version, not older, damaged, or naming anything but a
+/// pre-migration snapshot beside the store) or `snapshot_missing`. The
+/// copy is display only: it decides what's offered, never what's done.
+pub fn plan_copy(
+    data_dir: &Path,
+    db: &Path,
+    running: &Version,
+) -> Result<super::msi::PlanCopy, &'static str> {
+    use super::rollback::STEM;
+    use lodestar_store::snapshots::{self, Kind};
+    let none = "no_previous_version";
+    let path = data_dir.join(super::msi::UPDATES).join(super::msi::PLAN);
+    let copy: super::msi::PlanCopy = crate::update::layout::read_json(&path)
+        .ok()
+        .flatten()
+        .ok_or(none)?;
+    let parse = crate::update::layout::parse_version;
+    let (Some(from), Some(to)) = (parse(&copy.from), parse(&copy.to)) else {
+        return Err(none);
+    };
+    if copy.format != 1 || &to != running || from >= to {
+        return Err(none);
+    }
+    if let Some(name) = &copy.snapshot {
+        let beside = !name.contains(['/', '\\', ':'])
+            && matches!(
+                snapshots::parse_name(STEM, name),
+                Some(Kind::PreMigration { .. })
+            );
+        if !beside {
+            return Err(none);
+        }
+        if !std::fs::symlink_metadata(db.with_file_name(name)).is_ok_and(|m| m.is_file()) {
+            return Err("snapshot_missing");
+        }
+    }
+    Ok(copy)
+}
+
+/// `lodestar rollback --update` on Windows, the MSI service's: what Roll
+/// back in Settings → Updates does, from a command prompt an
+/// administrator runs. `confirm` is shown what it would do and says
+/// whether to go ahead; then the `rollback` request is written
+/// ([`super::msi::request_rollback`]) and `start` starts the helper's
+/// task, which stops the service and decides from staging alone. `None`
+/// when it wasn't confirmed; otherwise what to tell the administrator.
+/// Refused while an update or a rollback is under way or waiting for the
+/// helper, and when Roll back isn't offered.
+#[cfg_attr(not(windows), allow(dead_code, reason = "the Windows CLI's"))]
+pub fn rollback_offline(
+    data_dir: &Path,
+    db: &Path,
+    running: &Version,
+    channel: lodestar_update::Channel,
+    confirm: impl FnOnce(&str) -> Result<bool, String>,
+    start: impl FnOnce() -> std::io::Result<()>,
+) -> Result<Option<String>, String> {
+    // Under way: a rollback's marker, or a request the helper will still
+    // act on (the service's rule, so one it handed for an install, not yet
+    // answered, isn't replaced). Asked again after the confirmation, which
+    // waits on the administrator. The service takes no lock this could
+    // share: a hand-over in the moment between that check and the write
+    // below would lose its request, and the service then takes its
+    // install up again at its next check.
+    let busy = || {
+        std::fs::symlink_metadata(data_dir.join("bin").join(super::rollback::MARKER)).is_ok()
+            || waiting(data_dir) == Pending::Waiting
+    };
+    let under_way = || {
+        "an update or a rollback is under way, or waiting for the update helper; try again \
+         once it's done"
+            .to_string()
+    };
+    if busy() {
+        return Err(under_way());
+    }
+    let copy = plan_copy(data_dir, db, running).map_err(|reason| match reason {
+        "snapshot_missing" => {
+            "the snapshot of your data from before the update is gone, so it can't be rolled \
+             back"
+                .to_string()
+        }
+        _ => format!(
+            "there's no previous version to go back to: Roll back is offered only for the last \
+             update the update helper installed, which isn't {running}"
+        ),
+    })?;
+    let summary = match &copy.snapshot {
+        Some(name) => {
+            let lost = match count_lost(db, &db.with_file_name(name)) {
+                Some(1) => "1 torrent".to_string(),
+                Some(n) => format!("{n} torrents"),
+                None => "an unknown number of torrents".to_string(),
+            };
+            format!(
+                "Roll back Lodestar {running} to {from}: your data goes back to the snapshot \
+                 {name}, taken before the update, and {lost} found since then are removed. The \
+                 service stops, and starts again on {from}.",
+                from = copy.from
+            )
+        }
+        None => format!(
+            "Roll back Lodestar {running} to {from}: your data stays as it is. The service \
+             stops, and starts again on {from}.",
+            from = copy.from
+        ),
+    };
+    if !confirm(&summary)? {
+        return Ok(None);
+    }
+    if busy() {
+        return Err(under_way());
+    }
+    super::msi::request_rollback(data_dir, running, channel)
+        .map_err(|e| format!("writing the request for the update helper: {e}"))?;
+    if let Err(e) = start() {
+        let _ = std::fs::remove_file(data_dir.join(super::msi::UPDATES).join(super::msi::REQUEST));
+        return Err(format!(
+            "starting the update helper's task: {e}. Nothing was changed"
+        ));
+    }
+    Ok(Some(format!(
+        "Asked the update helper to roll back to {}. It stops the service, rolls back and \
+         starts it again, which takes a few minutes. Settings → Updates, and the Event Log if it \
+         can't, say how it went.",
+        copy.from
+    )))
+}
+
+/// How long Roll back's count of lost torrents is reused.
+const LOST_FOR: Duration = Duration::from_secs(30);
+
+/// How often a Roll back looks for the helper's answer, until it comes.
+const ANSWER_EVERY: Duration = Duration::from_secs(2);
+
+/// Torrents in the store at `live` stored since `snapshot` was taken, as
+/// served: ids above the snapshot's highest, without
+/// `flags::UNSERVED`. The snapshot is opened immutable, so
+/// nothing (no `-wal`, `-shm` or `-journal`) is written beside it; `None`
+/// when either can't be read.
+fn count_lost(live: &Path, snapshot: &Path) -> Option<u64> {
+    use lodestar_store::open::{Access, open_file, open_immutable};
+    let base: i64 = open_immutable(snapshot, Duration::ZERO)
+        .ok()?
+        .query_row("SELECT ifnull(max(id), 0) FROM torrents", [], |r| r.get(0))
+        .ok()?;
+    // As served: one still waiting for its lists (`flags::UNSERVED`) was
+    // never shown, so isn't one the dialog's count says is lost.
+    let lost: i64 = open_file(live, Access::ReadOnly, Duration::from_secs(1))
+        .ok()?
+        .query_row(
+            "SELECT count(*) FROM torrents WHERE id > ?1 AND flags & ?2 = 0",
+            [base, lodestar_store::flags::UNSERVED],
+            |r| r.get(0),
+        )
+        .ok()?;
+    u64::try_from(lost).ok()
 }
 
 /// Aborts the task when dropped.
@@ -511,8 +756,33 @@ struct Inner {
     /// How long the check loop sleeps at most, for a look even with
     /// updates Off, in milliseconds: [`MAX_SLEEP`], shorter in tests.
     look_every: std::sync::atomic::AtomicU64,
-    /// The version being downloaded for the helper.
-    installing: Mutex<Option<Version>>,
+    /// The version being downloaded for the helper, and whether it's
+    /// Install now's (`Now`) or an automatic install (`Window`).
+    installing: Mutex<Option<(Version, InstallWhen)>>,
+    /// The version an automatic install was last made for, failed or
+    /// handed over: the schedule doesn't try it again until the next
+    /// check (as on Unix).
+    failed: Mutex<Option<Version>>,
+    /// The id of the request this process last handed to the helper and
+    /// started it for, until `result.json` answers it: no other install
+    /// (automatic or Install now) hands over meanwhile, so nothing cleans
+    /// `updates\` under a helper that's at work. With the clock's time it
+    /// was handed over: the guard lifts after [`HANDED_FOR`] unanswered.
+    handed: Mutex<Option<(String, i64)>>,
+    /// Roll back's count of the torrents it would lose, for a snapshot (by
+    /// name), when it was counted: reused for [`LOST_FOR`].
+    lost: Mutex<Option<(String, Instant, Option<u64>)>>,
+    /// A pause failed to save: automatic installs are held in this
+    /// process until a pause or resume is saved (DUR-26, as on Unix).
+    held: std::sync::atomic::AtomicBool,
+    /// The service's stop, once `spawn` has it: an automatic install
+    /// looks at it during its downloads and before the helper starts.
+    stop: Mutex<Option<watch::Receiver<bool>>>,
+    /// Runs just before an automatic install looks at the stop for the
+    /// last time (after the MSI's hand-over, or before the portable
+    /// build's install), for the tests.
+    #[cfg(test)]
+    before_start: Mutex<Option<Box<dyn Fn() + Send + Sync>>>,
 }
 
 impl Notifier {
@@ -586,6 +856,13 @@ impl Notifier {
                 unrecorded: Mutex::new(None),
                 look_every: std::sync::atomic::AtomicU64::new(MAX_SLEEP.as_millis() as u64),
                 installing: Mutex::new(None),
+                failed: Mutex::new(None),
+                handed: Mutex::new(None),
+                lost: Mutex::new(None),
+                held: std::sync::atomic::AtomicBool::new(false),
+                stop: Mutex::new(None),
+                #[cfg(test)]
+                before_start: Mutex::new(None),
             }),
         };
         let _ = n.bin();
@@ -614,6 +891,12 @@ impl Notifier {
                 Err(e) => {
                     log_event!(UPDATE_STATE_UNREADABLE, error = lodestar_log::Error::io(&e));
                     state.unreadable = true;
+                    // A pause in it is unknown: automatic installs are held
+                    // until a pause or resume is saved over it (fails
+                    // closed, as on Unix; F-updater).
+                    self.inner
+                        .held
+                        .store(true, std::sync::atomic::Ordering::SeqCst);
                 }
             }
             *held = Some((bin, l));
@@ -623,6 +906,7 @@ impl Notifier {
 
     /// The scheduled checks, until `stop` is set.
     pub fn spawn(&self, mut stop: watch::Receiver<bool>) -> tokio::task::JoinHandle<()> {
+        *lock(&self.inner.stop) = Some(stop.clone());
         let n = self.clone();
         let mut settings = self.inner.settings.clone();
         // A switch to Off is acted on at once, by a task of its own, never
@@ -686,7 +970,10 @@ impl Notifier {
                         let n = n.clone();
                         blocking(move || n.look()).await;
                     }
-                    let wait = n.until_scheduled();
+                    let wait = {
+                        let n = n.clone();
+                        blocking(move || n.until_next()).await
+                    };
                     // Off has no check to wait for, but still wakes to look
                     // at the helper's answer.
                     let nap = wait.map_or(n.look_every(), |w| w.min(n.look_every()));
@@ -718,6 +1005,34 @@ impl Notifier {
                             n.run_check(one).await;
                         }
                     }
+                    // Install automatically: the policy's next install, at
+                    // its time (X-win-auto-install).
+                    let due = {
+                        let n = n.clone();
+                        blocking(move || n.due_install().is_some()).await
+                    };
+                    if due {
+                        let one = tokio::select! {
+                            biased;
+                            _ = stop.changed() => return,
+                            one = n.inner.checking.clone().lock_owned() => one,
+                        };
+                        // Read before the last look at the plan: a switch to
+                        // Off or a pause from here on takes the request back.
+                        let epoch = n
+                            .inner
+                            .withdrawals
+                            .load(std::sync::atomic::Ordering::SeqCst);
+                        // Still due once the lock is ours (an Install now or
+                        // a check may have run meanwhile).
+                        let next = {
+                            let n = n.clone();
+                            blocking(move || n.due_install()).await
+                        };
+                        if let Some(v) = next {
+                            n.run_auto(one, v, epoch).await;
+                        }
+                    }
                 }
             };
             checks.await;
@@ -744,6 +1059,109 @@ impl Notifier {
         self.until_scheduled().is_some_and(|d| d.is_zero())
     }
 
+    /// How long until the next check or automatic install, whichever
+    /// comes first; `None` when there's neither.
+    fn until_next(&self) -> Option<Duration> {
+        let install = self.install_at().map(|(_, at)| {
+            Duration::from_secs(at.saturating_sub((self.inner.clock)()).max(0) as u64)
+        });
+        match (self.until_scheduled(), install) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        }
+    }
+
+    /// The automatic install due now, if there's one.
+    fn due_install(&self) -> Option<Version> {
+        let (v, at) = self.install_at()?;
+        (at <= (self.inner.clock)()).then_some(v)
+    }
+
+    /// The policy's next automatic install and when (never while the
+    /// helper has a request to act on: [`Self::helper_busy`]), and never a
+    /// version that failed or was handed over since the last check.
+    fn install_at(&self) -> Option<(Version, i64)> {
+        let settings = self.inner.settings.borrow().clone();
+        let now = (self.inner.clock)();
+        let bin = self.bin();
+        let (v, at) = self.plan(bin.as_ref(), &settings, now).next?;
+        (lock(&self.inner.failed).as_ref() != Some(&v)).then_some((v, at))
+    }
+
+    /// Whether a request this process handed to the helper (and started
+    /// it for) is still unanswered; the guard lifts once `result.json`
+    /// answers its id, or after [`HANDED_FOR`] without an answer (logged).
+    fn handed_unanswered(&self) -> bool {
+        let mut handed = lock(&self.inner.handed);
+        let Some((id, at)) = handed.as_ref() else {
+            return false;
+        };
+        let rollback = id.starts_with(super::rollback::MANUAL_ID);
+        if let Some(a) = super::msi::answer(&self.inner.ctx.data_dir).filter(|a| a.id == *id) {
+            *handed = None;
+            drop(handed);
+            // A refused Roll back: the screen, left at `restarting`, says
+            // so (the service keeps running; nothing else would).
+            if rollback && a.outcome == "refused" {
+                let code = a.code.unwrap_or_else(|| "refused".into());
+                log_event!(UPDATE_INSTALL_FAILED, error = "rollback_refused");
+                self.publish(UpdatesState::Failed, Some(a.version), Some(code));
+            }
+            return false;
+        }
+        if (self.inner.clock)().saturating_sub(*at) > HANDED_FOR {
+            log_event!(UPDATE_INSTALL_FAILED, error = "helper_unanswered");
+            *handed = None;
+            drop(handed);
+            // Roll back is asked for now or not at all: one the helper
+            // never took isn't left for a later boot.
+            if rollback {
+                self.remove_rollback_request();
+            }
+            return false;
+        }
+        true
+    }
+
+    /// Takes back a `rollback` request waiting in `updates\`, and nothing
+    /// else (an install's request stays, as before).
+    fn remove_rollback_request(&self) {
+        if pending_request(&self.inner.ctx.data_dir)
+            .is_some_and(|r| r.action == super::msi::Action::Rollback)
+        {
+            self.remove_request();
+        }
+    }
+
+    /// Whether `updates\` holds a request the helper will still act on
+    /// ([`waiting`]). An automatic install never replaces it. A stale
+    /// Roll back is taken back, not left for a boot run (the helper
+    /// refuses one this old anyway): only if the file still holds that
+    /// request, so one written since stays.
+    fn request_waiting(&self) -> bool {
+        let data = &self.inner.ctx.data_dir;
+        match waiting(data) {
+            Pending::Waiting => true,
+            Pending::Stale(r) => {
+                if r.action == super::msi::Action::Rollback
+                    && pending_request(data).is_some_and(|now| now.id == r.id)
+                {
+                    self.remove_request();
+                }
+                false
+            }
+            Pending::Nothing => false,
+        }
+    }
+
+    /// Why nothing installs automatically now because of the helper: a
+    /// request it will still act on ([`Self::handed_unanswered`],
+    /// [`Self::request_waiting`]), shown as `helper_busy`.
+    fn helper_busy(&self) -> Option<Reason> {
+        (self.handed_unanswered() || self.request_waiting())
+            .then_some(Reason::Platform(HELPER_BUSY))
+    }
+
     /// After a settings change: a switch to Off (not Off staying Off, nor
     /// any other setting) withdraws.
     fn settings_changed(&self, was_off: &mut bool) {
@@ -765,6 +1183,12 @@ impl Notifier {
     fn withdraw(&self) {
         use std::sync::atomic::Ordering::SeqCst;
         self.inner.withdrawals.fetch_add(1, SeqCst);
+        // A Roll back isn't an install: Off and a pause leave it.
+        if pending_request(&self.inner.ctx.data_dir)
+            .is_some_and(|r| r.action == super::msi::Action::Rollback)
+        {
+            return;
+        }
         self.remove_request();
     }
 
@@ -989,6 +1413,8 @@ impl Notifier {
         lock(&self.inner.found).state = Some(CheckState::Checking);
         self.publish(UpdatesState::Checking, None, None);
         let result = self.check_once(settings.channel.update()).await;
+        // A new check gives an automatic install that failed another try.
+        *lock(&self.inner.failed) = None;
         let now = (self.inner.clock)();
         let next = now + EVERY.as_secs() as i64 + jitter();
         let error = result.err().map(str::to_string);
@@ -1122,53 +1548,55 @@ impl Notifier {
         )
     }
 
-    /// Why this installation can't install itself automatically: always
-    /// something here, since nothing installs on its own on Windows yet.
-    fn incapable(&self, skipped_ok: bool) -> Reason {
-        if !skipped_ok {
-            Reason::SkippedUnreadable
-        } else if self.inner.ctx.dev {
-            Reason::DevBuild
-        } else {
-            NOT_BUILT_YET
-        }
-    }
-
-    /// Why Install isn't offered, or `None` when it is: the MSI, through
-    /// the update helper (PK-win-upd-2), from the checked data folder; the
-    /// portable build through its own steps, with a private `<data>\bin`
-    /// ([`super::portable::cannot_install`]).
-    fn cannot_install(&self, skipped_ok: bool) -> Option<&'static str> {
+    /// Why this installation can't install itself, or `None` when it can:
+    /// the MSI, through the update helper (PK-win-upd-2), from the checked
+    /// data folder; the portable build through its own steps, with a
+    /// private `<data>\bin` ([`super::portable::cannot_install`]). The one
+    /// rule for Install now and automatic installs alike.
+    fn incapable(&self, skipped_ok: bool) -> Option<Reason> {
         let ctx = &self.inner.ctx;
-        match self.incapable(skipped_ok) {
-            NOT_BUILT_YET => {}
-            r => return Some(r.code()),
+        if !skipped_ok {
+            return Some(Reason::SkippedUnreadable);
+        }
+        if ctx.dev {
+            return Some(Reason::DevBuild);
         }
         match ctx.kind {
             InstallKind::Msi => {}
-            InstallKind::Unknown => return Some(NoArtifact::UnknownKind.code()),
+            InstallKind::Unknown => return Some(Reason::Platform(NoArtifact::UnknownKind.code())),
             InstallKind::Portable => {
                 let (Some(sys), Some(_)) = (&self.inner.portable, &self.inner.installer) else {
-                    return Some(NOT_BUILT_YET.code());
+                    return Some(NOT_BUILT_YET);
                 };
                 let Some(bin) = self.bin() else {
-                    return Some("bin_unavailable");
+                    return Some(Reason::Platform("bin_unavailable"));
                 };
-                return super::portable::cannot_install(&**sys, &ctx.data_dir, &bin);
+                return super::portable::cannot_install(&**sys, &ctx.data_dir, &bin)
+                    .map(Reason::Platform);
             }
         }
         if !ctx.checked_data {
-            return Some("data_folder_unchecked");
+            return Some(Reason::Platform("data_folder_unchecked"));
         }
         if self.inner.installer.is_none() {
-            return Some(NOT_BUILT_YET.code());
+            return Some(NOT_BUILT_YET);
         }
         None
+    }
+
+    /// Why Install isn't offered, or `None` when it is ([`Self::incapable`]).
+    fn cannot_install(&self, skipped_ok: bool) -> Option<&'static str> {
+        self.incapable(skipped_ok).map(Reason::code)
     }
 
     /// The policy's plan over the releases offered here.
     fn plan(&self, bin: Option<&Bin>, settings: &Updates, now: i64) -> policy::Plan {
         let paused_until = self.updater().paused_until;
+        let history = Self::history(bin);
+        let skipped = Notifier::skipped(bin);
+        let incapable_now = self
+            .incapable(skipped.is_some())
+            .or_else(|| self.helper_busy());
         let found = lock(&self.inner.found);
         let Some(c) = found.checked.as_ref() else {
             return policy::Plan::default();
@@ -1187,8 +1615,9 @@ impl Notifier {
             Some(When::Open { .. }) | None => t,
             Some(When::Opens(at)) => at,
         };
-        let skipped = Notifier::skipped(bin);
-        let incapable = self.incapable(skipped.is_some());
+        let incapable = incapable_now.or_else(|| {
+            (!self.way_back(c, &history)).then_some(Reason::Platform(ROLLBACK_UNAVAILABLE))
+        });
         let skipped: Vec<String> = skipped
             .unwrap_or_default()
             .into_iter()
@@ -1201,10 +1630,10 @@ impl Notifier {
             running: &ctx.running,
             skipped: &skipped,
             paused_until,
-            held_in_process: false,
+            held_in_process: self.held(),
             now,
             window_from: &window_from,
-            incapable: Some(incapable),
+            incapable,
         })
     }
 
@@ -1249,8 +1678,8 @@ impl Notifier {
         if let Some(a) = missed {
             // "Tries again" is true only while the request the helper will
             // retry is still there (Off or a pause takes it back).
-            let retry =
-                a.outcome == INSTALL_BLOCKED && pending_request(&ctx.data_dir) == Some(a.id);
+            let retry = a.outcome == INSTALL_BLOCKED
+                && pending_request(&ctx.data_dir).is_some_and(|r| r.answer_id() == a.id);
             notices.push(if retry && settings.mode == Mode::Off {
                 // Already Off: the way to cancel is a switch to Off.
                 INSTALL_BLOCKED_OFF.into()
@@ -1320,22 +1749,16 @@ impl Notifier {
                 window_zone: self.inner.zone.1.clone(),
                 next_window_at,
                 paused_until: updater.paused_until.filter(|&p| p > now),
-                held_in_process: false,
+                held_in_process: self.held(),
                 allow_reindex: settings.allow_reindex,
             },
             releases,
             pending: None,
-            installing: installing.map(|v| lodestar_api::updates::Installing {
+            installing: installing.map(|(v, when)| lodestar_api::updates::Installing {
                 version: v.to_string(),
-                when: InstallWhen::Now,
+                when,
             }),
-            rollback: RollbackInfo {
-                available: false,
-                reason: Some(NOT_BUILT_YET.code().into()),
-                to_version: None,
-                lost_torrents: None,
-                restores_store: None,
-            },
+            rollback: self.rollback_info(),
             notices,
             history,
         }
@@ -1344,7 +1767,8 @@ impl Notifier {
     /// `POST /updates/install` (the MSI): checks Install now's rules as
     /// the engine does, then downloads the MSI and hands it to the update
     /// helper in the background, answering at once. Only `when: now`:
-    /// nothing installs at a window on Windows yet.
+    /// installing a chosen version at the next window isn't built on
+    /// Windows yet (automatic installs are).
     pub async fn install_request(
         &self,
         version: String,
@@ -1375,12 +1799,19 @@ impl Notifier {
         let Ok(one) = self.inner.checking.clone().try_lock_owned() else {
             return Err(UpdatesError::InstallUnavailable("busy"));
         };
+        // Nor while the helper has yet to answer the request this process
+        // last started it for.
+        let n = self.clone();
+        if blocking(move || n.handed_unanswered()).await {
+            return Err(UpdatesError::InstallUnavailable("busy"));
+        }
         let (n, w) = (self.clone(), v.clone());
         let (pins, envelope, channel) = blocking(move || n.may_install(&w, confirm_manual)).await?;
-        *lock(&self.inner.installing) = Some(v.clone());
+        *lock(&self.inner.installing) = Some((v.clone(), InstallWhen::Now));
         let n = self.clone();
         tokio::spawn(async move {
-            n.run_install(one, v, pins, envelope, channel, epoch).await;
+            n.run_install(one, v, pins, envelope, channel, epoch, false)
+                .await;
         });
         let n = self.clone();
         Ok(blocking(move || n.status()).await)
@@ -1464,16 +1895,48 @@ impl Notifier {
     }
 
     /// The running version's MSI pin from `c`, for the helper to keep so a
-    /// rollback can reinstall it, unless `history.json` shows the helper
-    /// keeps it already ([`helper_keeps`]). `None` too when the signed list
-    /// has no MSI for it (unlisted, withdrawn, past the releases it carries
-    /// forward, or another target).
+    /// rollback can reinstall it, unless the helper keeps it already
+    /// ([`Self::kept`]). `None` too when the signed list has no MSI for it
+    /// (unlisted, withdrawn, past the releases it carries forward, or
+    /// another target).
     fn running_pin(&self, c: &Checked, bin: Option<&Bin>) -> Option<lodestar_update::Pin> {
         let ctx = &self.inner.ctx;
-        if helper_keeps(&Self::history(bin), &ctx.running) {
+        if self.kept(&Self::history(bin)) {
             return None;
         }
         lodestar_update::install(c, &ctx.running, ctx.target?, ArtifactKind::Msi).ok()
+    }
+
+    /// Whether the helper keeps the running version's MSI: [`helper_keeps`]
+    /// from the history, unless the helper's last answer refused an
+    /// automatic install for having no way back. Then it isn't kept,
+    /// whatever the history says, and the next install fetches it, so a
+    /// wrong guess costs one refused attempt, never a loop of them. The
+    /// answer is display only (this account can write it), and here it can
+    /// only add a download.
+    fn kept(&self, history: &[HistoryEntry]) -> bool {
+        helper_keeps(history, &self.inner.ctx.running)
+            && !super::msi::answer(&self.inner.ctx.data_dir).is_some_and(|a| {
+                a.outcome == "refused" && a.code.as_deref() == Some(ROLLBACK_UNAVAILABLE)
+            })
+    }
+
+    /// Whether a failed install here could be rolled back: always for the
+    /// portable build (the old program is renamed back); for the MSI when
+    /// the helper keeps the running version's MSI ([`Self::kept`]) or the
+    /// signed list has one to fetch.
+    fn way_back(&self, c: &Checked, history: &[HistoryEntry]) -> bool {
+        let ctx = &self.inner.ctx;
+        ctx.kind != InstallKind::Msi
+            || self.kept(history)
+            || ctx.target.is_some_and(|t| {
+                lodestar_update::install(c, &ctx.running, t, ArtifactKind::Msi).is_ok()
+            })
+    }
+
+    /// A pause failed to save and holds automatic installs.
+    fn held(&self) -> bool {
+        self.inner.held.load(std::sync::atomic::Ordering::SeqCst)
     }
 
     /// Whether an MSI update is offered that the helper couldn't roll
@@ -1491,12 +1954,49 @@ impl Notifier {
                     && !r.withdrawn
                     && lodestar_update::install(c, &r.version, target, ArtifactKind::Msi).is_ok()
             })
-            && !helper_keeps(history, &ctx.running)
-            && lodestar_update::install(c, &ctx.running, target, ArtifactKind::Msi).is_err()
+            && !self.way_back(c, history)
+    }
+
+    /// An automatic install of `v`, due now, holding the one-check lock:
+    /// Install now's rules with nothing confirmed (a release with manual
+    /// steps is refused here too, whatever the policy said), then
+    /// [`Self::run_install`] as unattended. Whatever happens, `v` isn't
+    /// tried again before the next check, unless the service's stop cut
+    /// it short.
+    /// `epoch` is the withdrawals read before the plan last said `v` is
+    /// due: a switch to Off or a pause since takes its request back.
+    async fn run_auto(&self, one: tokio::sync::OwnedMutexGuard<()>, v: Version, epoch: u64) {
+        *lock(&self.inner.installing) = Some((v.clone(), InstallWhen::Window));
+        let (n, w) = (self.clone(), v.clone());
+        match blocking(move || n.may_install(&w, false)).await {
+            Ok((pins, envelope, channel)) => {
+                self.run_install(one, v, pins, envelope, channel, epoch, true)
+                    .await;
+            }
+            Err(e) => {
+                *lock(&self.inner.installing) = None;
+                *lock(&self.inner.failed) = Some(v.clone());
+                let code = match e {
+                    UpdatesError::ManualConfirmationRequired => "manual_steps",
+                    UpdatesError::VersionSkipped => "version_skipped",
+                    UpdatesError::InstallUnavailable(r) => r,
+                    _ => "unknown_version",
+                };
+                log_event!(UPDATE_INSTALL_FAILED, error = code);
+                self.publish(
+                    UpdatesState::Failed,
+                    Some(v.to_string()),
+                    Some(code.to_string()),
+                );
+            }
+        }
     }
 
     /// The background half of an install, holding the one-check lock: its
-    /// events, and on failure the log line and the `failed` event.
+    /// events, and on failure the log line and the `failed` event. An
+    /// automatic one (`unattended`) that the service's stop cut short is
+    /// logged as stopped and publishes nothing.
+    #[allow(clippy::too_many_arguments)]
     async fn run_install(
         &self,
         _one: tokio::sync::OwnedMutexGuard<()>,
@@ -1505,10 +2005,22 @@ impl Notifier {
         envelope: Vec<u8>,
         channel: lodestar_update::Channel,
         epoch: u64,
+        unattended: bool,
     ) {
         let result = self
-            .install_steps(&v, &pins, envelope, channel, epoch)
+            .install_steps(&v, &pins, envelope, channel, epoch, unattended)
             .await;
+        if result == Err(STOPPING) {
+            // Not a failure of this version: it's tried again at a later
+            // window. Logged before `installing` clears, so a test that
+            // waits on that sees the line.
+            log_event!(UPDATE_INSTALL_STOPPED);
+            *lock(&self.inner.installing) = None;
+            return;
+        }
+        if unattended {
+            *lock(&self.inner.failed) = Some(v.clone());
+        }
         *lock(&self.inner.installing) = None;
         match result {
             // The helper stops this service: what follows is the MSI's.
@@ -1530,6 +2042,13 @@ impl Notifier {
     /// failed download of that one doesn't stop the install, and the
     /// helper says in the Event Log that there's no way back.
     /// The service has no other rights: the helper trusts none of this.
+    ///
+    /// An automatic install (`unattended`) differs in four ways: an MSI
+    /// goes ahead only with a way back (the running version's MSI kept by
+    /// the helper, or downloaded now, else `rollback_unavailable`), and
+    /// its request says it's unattended so the helper refuses it too
+    /// without one; the service's stop abandons its downloads, and takes
+    /// its request back if it comes before the helper starts (`stopping`).
     async fn install_steps(
         &self,
         v: &Version,
@@ -1537,18 +2056,36 @@ impl Notifier {
         envelope: Vec<u8>,
         channel: lodestar_update::Channel,
         epoch: u64,
+        unattended: bool,
     ) -> Result<(), &'static str> {
         let pin = &pins.pin;
         let installer = self.inner.installer.as_ref().ok_or(NOT_BUILT_YET.code())?;
         let bin = self.bin().ok_or("bin_unavailable")?;
+        let msi = self.inner.ctx.kind == InstallKind::Msi;
+        if unattended && msi && pins.running.is_none() {
+            let n = self.clone();
+            if !blocking(move || n.kept(&Notifier::history(n.bin().as_ref()))).await {
+                return Err(ROLLBACK_UNAVAILABLE);
+            }
+        }
         // First, as each download removes every `.part` it finds: set aside
         // under a name the next one leaves alone.
         let keep = match &pins.running {
             Some(running) => {
                 let aside = keep_path(&bin);
                 let _ = std::fs::remove_file(&aside);
-                crate::update::download::download(&*installer.source, &bin, running, &mut |_| {})
-                    .await
+                let got = self
+                    .unless_stopped(
+                        unattended,
+                        crate::update::download::download(
+                            &*installer.source,
+                            &bin,
+                            running,
+                            &mut |_| {},
+                        ),
+                    )
+                    .await?;
+                let kept = got
                     .ok()
                     .and_then(|part| {
                         crate::update::layout::rename_retrying(&part, &aside)
@@ -1557,9 +2094,21 @@ impl Notifier {
                             })
                             .ok()
                     })
-                    .map(|()| (aside, running.version.clone()))
+                    .map(|()| (aside, running.version.clone()));
+                // Unattended, no way back means no install: tried again
+                // after the next check.
+                if unattended && kept.is_none() {
+                    return Err(ROLLBACK_UNAVAILABLE);
+                }
+                kept
             }
             None => None,
+        };
+        // Nothing to hand over: the set-aside MSI goes too.
+        let drop_keep = |keep: &Option<(PathBuf, Version)>| {
+            if let Some((aside, _)) = keep {
+                let _ = std::fs::remove_file(aside);
+            }
         };
         (self.inner.publish)(UpdatesEvent {
             state: UpdatesState::Downloading,
@@ -1568,16 +2117,36 @@ impl Notifier {
             bytes_total: Some(pin.size),
             error: None,
         });
-        let part = crate::update::download::download(&*installer.source, &bin, pin, &mut |_| {})
+        let downloaded = self
+            .unless_stopped(
+                unattended,
+                crate::update::download::download(&*installer.source, &bin, pin, &mut |_| {}),
+            )
             .await
-            .map_err(|e| {
-                // Nothing to hand over: the set-aside MSI goes too.
-                if let Some((aside, _)) = &keep {
-                    let _ = std::fs::remove_file(aside);
-                }
-                e.code()
-            })?;
+            .inspect_err(|_| drop_keep(&keep))?;
+        let part = downloaded.map_err(|e| {
+            drop_keep(&keep);
+            e.code()
+        })?;
         if let (InstallKind::Portable, Some(sys)) = (self.inner.ctx.kind, &self.inner.portable) {
+            #[cfg(test)]
+            if let Some(f) = lock(&self.inner.before_start).as_ref() {
+                f();
+            }
+            if unattended && self.stopping() {
+                return Err(STOPPING);
+            }
+            // Updates went Off or a pause started during the download: the
+            // program isn't touched (as the MSI path takes its request back).
+            if unattended
+                && self
+                    .inner
+                    .withdrawals
+                    .load(std::sync::atomic::Ordering::SeqCst)
+                    != epoch
+            {
+                return Err("withdrawn");
+            }
             // The new program in place, then this run restarts into it
             // (Restart now's relaunch), or the old one goes back.
             let (sys, data, pin) = (sys.clone(), self.inner.ctx.data_dir.clone(), pin.clone());
@@ -1596,21 +2165,23 @@ impl Notifier {
         blocking(move || n.look()).await;
         let (data, w) = (self.inner.ctx.data_dir.clone(), v.clone());
         let aside = keep.as_ref().map(|(aside, _)| aside.clone());
-        blocking(move || super::msi::hand_over(&data, &part, keep, &envelope, &w, channel))
-            .await
-            .map_err(|e| {
-                // A hand-over that stopped before placing it leaves the
-                // set-aside MSI in `bin`: it goes too.
-                if let Some(aside) = &aside {
-                    let _ = std::fs::remove_file(aside);
-                }
-                log_event!(
-                    UPDATE_STATE_UNSAVED,
-                    file = super::msi::REQUEST,
-                    error = lodestar_log::Error::io(&e)
-                );
-                "handover_failed"
-            })?;
+        let id = blocking(move || {
+            super::msi::hand_over(&data, &part, keep, &envelope, &w, channel, unattended)
+        })
+        .await
+        .map_err(|e| {
+            // A hand-over that stopped before placing it leaves the
+            // set-aside MSI in `bin`: it goes too.
+            if let Some(aside) = &aside {
+                let _ = std::fs::remove_file(aside);
+            }
+            log_event!(
+                UPDATE_STATE_UNSAVED,
+                file = super::msi::REQUEST,
+                error = lodestar_log::Error::io(&e)
+            );
+            "handover_failed"
+        })?;
         // Updates went Off or a pause started while this install ran: the
         // request is taken back rather than left for the helper.
         if self
@@ -1623,7 +2194,187 @@ impl Notifier {
             blocking(move || n.remove_request()).await;
             return Err("withdrawn");
         }
-        (installer.start)().map_err(|_| "helper_unavailable")
+        #[cfg(test)]
+        if let Some(f) = lock(&self.inner.before_start).as_ref() {
+            f();
+        }
+        // The service is stopping: an automatic install's request is taken
+        // back too, and made again at a later window. (Install now's stays,
+        // for the helper's next run.)
+        if unattended && self.stopping() {
+            let n = self.clone();
+            blocking(move || n.remove_request()).await;
+            return Err(STOPPING);
+        }
+        if (installer.start)().is_err() {
+            // An automatic install's request isn't left for the helper's
+            // boot run, which could act on it outside the window; it's made
+            // again after the next check. (Install now's stays, as before.)
+            if unattended {
+                let n = self.clone();
+                blocking(move || n.remove_request()).await;
+            }
+            return Err("helper_unavailable");
+        }
+        *lock(&self.inner.handed) = Some((id, (self.inner.clock)()));
+        Ok(())
+    }
+
+    /// What a manual Roll back would roll back, from the helper's copy of
+    /// its plan ([`super::msi::PLAN`]), or why it can't now: the
+    /// `rollback_unavailable` reasons. The copy is display only (this
+    /// account can write it): it decides what's offered, never what's
+    /// done. The helper decides from staging alone, and refuses what it
+    /// wouldn't do. MSI installs only; the portable build's Roll back
+    /// isn't built (`not_built_yet`).
+    fn rollback_target(&self) -> Result<super::msi::PlanCopy, &'static str> {
+        use super::rollback::MARKER;
+        let ctx = &self.inner.ctx;
+        if ctx.kind != InstallKind::Msi || self.inner.installer.is_none() {
+            return Err(NOT_BUILT_YET.code());
+        }
+        // An install handed over, or one being downloaded, or a rollback
+        // under way (its marker, which the helper leaves until it's done).
+        let marker = ctx.data_dir.join("bin").join(MARKER);
+        if self.helper_busy().is_some()
+            || lock(&self.inner.installing).is_some()
+            || std::fs::symlink_metadata(marker).is_ok()
+        {
+            return Err("busy");
+        }
+        plan_copy(&ctx.data_dir, &ctx.db, &ctx.running)
+    }
+
+    /// `rollback` in `GET /updates`: whether Roll back is offered now, why
+    /// not, where it goes, and what it would lose.
+    fn rollback_info(&self) -> RollbackInfo {
+        let target = self.rollback_target();
+        let reason = match &target {
+            // A check or an install holds the lock: it waits for that.
+            Ok(_) if self.inner.checking.try_lock().is_err() => Some("busy"),
+            Ok(_) => None,
+            Err(r) => Some(*r),
+        };
+        let copy = target.ok();
+        RollbackInfo {
+            available: reason.is_none(),
+            reason: reason.map(str::to_string),
+            to_version: copy.as_ref().map(|c| c.from.clone()),
+            lost_torrents: copy.as_ref().and_then(|c| self.lost_torrents(c)),
+            restores_store: copy.as_ref().map(|c| c.snapshot.is_some()),
+        }
+    }
+
+    /// The torrents a Roll back that restores the snapshot would lose:
+    /// those stored since it was taken (the live store's ids above the
+    /// snapshot's highest). `None` when the store is kept, or it can't be
+    /// counted (the snapshot in use, either file unreadable). The snapshot
+    /// is opened immutable, read-only: nothing is written beside it, so the
+    /// helper's scrub, hash and rename find it as it was. Reused for
+    /// [`LOST_FOR`].
+    fn lost_torrents(&self, copy: &super::msi::PlanCopy) -> Option<u64> {
+        let name = copy.snapshot.as_ref()?;
+        if let Some((n, at, lost)) = lock(&self.inner.lost).as_ref()
+            && n == name
+            && at.elapsed() < LOST_FOR
+        {
+            return *lost;
+        }
+        let db = &self.inner.ctx.db;
+        let lost = count_lost(db, &db.with_file_name(name));
+        *lock(&self.inner.lost) = Some((name.clone(), Instant::now(), lost));
+        lost
+    }
+
+    /// `POST /updates/rollback` (the MSI): checks Roll back is offered,
+    /// takes the one-check lock (nothing checks or installs before the
+    /// helper stops this service), checks again, then writes the
+    /// `rollback` request in `<data>\updates\` and starts the helper's
+    /// task. The helper stops the service and runs the rollback; the
+    /// previous version answers after it.
+    pub async fn rollback_request(&self) -> Result<UpdatesStatus, UpdatesError> {
+        let n = self.clone();
+        blocking(move || n.rollback_target())
+            .await
+            .map_err(UpdatesError::RollbackUnavailable)?;
+        let Ok(_one) = self.inner.checking.clone().try_lock_owned() else {
+            return Err(UpdatesError::RollbackUnavailable("busy"));
+        };
+        // Again with the lock held: an install may have handed over since.
+        let n = self.clone();
+        let copy = blocking(move || n.rollback_target())
+            .await
+            .map_err(UpdatesError::RollbackUnavailable)?;
+        let installer = self
+            .inner
+            .installer
+            .as_ref()
+            .ok_or(UpdatesError::RollbackUnavailable(NOT_BUILT_YET.code()))?;
+        // The request removes the helper's last answer: recorded first.
+        let n = self.clone();
+        blocking(move || n.look()).await;
+        let data = self.inner.ctx.data_dir.clone();
+        let running = self.inner.ctx.running.clone();
+        let channel = self.inner.settings.borrow().channel.update();
+        let request = blocking(move || super::msi::request_rollback(&data, &running, channel))
+            .await
+            .map_err(|e| {
+                log_event!(
+                    UPDATE_STATE_UNSAVED,
+                    file = super::msi::REQUEST,
+                    error = lodestar_log::Error::io(&e)
+                );
+                UpdatesError::RollbackUnavailable("io")
+            })?;
+        if (installer.start)().is_err() {
+            // Not left for the helper's boot run: Roll back is asked for
+            // now or not at all.
+            let n = self.clone();
+            blocking(move || n.remove_request()).await;
+            return Err(UpdatesError::RollbackUnavailable("helper_unavailable"));
+        }
+        *lock(&self.inner.handed) = Some((request.answer_id(), (self.inner.clock)()));
+        self.publish(UpdatesState::Restarting, Some(copy.from), None);
+        // Until the helper answers: a refusal is published at once
+        // (`handed_unanswered`), not at the next status. A rollback that
+        // goes ahead stops this service, and the task with it.
+        let n = self.clone();
+        tokio::spawn(async move {
+            let mut every = tokio::time::interval(ANSWER_EVERY);
+            loop {
+                every.tick().await;
+                let w = n.clone();
+                if !blocking(move || w.handed_unanswered()).await {
+                    break;
+                }
+            }
+        });
+        let n = self.clone();
+        Ok(blocking(move || n.status()).await)
+    }
+
+    /// The service's stop has been sent.
+    fn stopping(&self) -> bool {
+        lock(&self.inner.stop).as_ref().is_some_and(|r| *r.borrow())
+    }
+
+    /// `f`, given up for [`STOPPING`] once the service's stop is sent when
+    /// it's for an automatic install (`unattended`); Install now's runs to
+    /// its end.
+    async fn unless_stopped<T>(
+        &self,
+        unattended: bool,
+        f: impl std::future::Future<Output = T>,
+    ) -> Result<T, &'static str> {
+        let stop = lock(&self.inner.stop).clone();
+        let Some(mut stop) = stop.filter(|_| unattended) else {
+            return Ok(f.await);
+        };
+        tokio::select! {
+            biased;
+            _ = stop.wait_for(|s| *s) => Err(STOPPING),
+            v = f => Ok(v),
+        }
     }
 
     /// `POST /updates/skip`: hides a version a check found, as on Unix
@@ -1657,23 +2408,35 @@ impl Notifier {
     }
 
     /// `POST /updates/pause`: `days` 0 resumes. Acknowledged only once
-    /// it's durable; a saved one replaces an unreadable file. Nothing
-    /// installs automatically here, so a failed pause holds nothing.
+    /// it's durable; a saved one replaces an unreadable file. A pause that
+    /// can't be saved holds automatic installs in this process instead
+    /// (and takes a waiting request back, as a saved one does); a resume
+    /// that can't be saved leaves the pause and any hold as they were.
     pub fn pause(&self, days: u32) -> Result<UpdatesStatus, UpdatesError> {
+        use std::sync::atomic::Ordering::SeqCst;
         let now = (self.inner.clock)();
         let bin = self.bin();
-        {
+        let saved = {
             let mut state = lock(&self.inner.state);
             let mut u = state.durable.clone();
             u.format = 1;
             u.paused_until = (days > 0).then(|| now + i64::from(days) * 86_400);
-            self.write(bin.as_ref(), UPDATER_FILE, &u)?;
-            state.durable = u;
-            state.unreadable = false;
-        }
-        if days > 0 {
+            let saved = self.write(bin.as_ref(), UPDATER_FILE, &u);
+            if saved.is_ok() {
+                state.durable = u;
+                state.unreadable = false;
+                self.inner.held.store(false, SeqCst);
+            } else if days > 0 {
+                // Held whether or not `bin` opened, as on Unix: else
+                // automatic installs could resume once it opens.
+                self.inner.held.store(true, SeqCst);
+            }
+            saved
+        };
+        if days > 0 && (saved.is_ok() || self.held()) {
             self.withdraw();
         }
+        saved?;
         Ok(self.status())
     }
 }
@@ -1839,7 +2602,7 @@ impl UpdatesApi for Notifier {
     }
 
     fn rollback(&self) -> BoxFuture<'_, Result<UpdatesStatus, UpdatesError>> {
-        Box::pin(async { Err(UpdatesError::RollbackUnavailable(NOT_BUILT_YET.code())) })
+        Box::pin(self.rollback_request())
     }
 }
 
@@ -2088,6 +2851,32 @@ mod tests {
         /// The test keys' build time, and this build's channel.
         built: u64,
         build_channel: &'static str,
+        /// The clock (NOW unless a test moves it).
+        now: Arc<std::sync::atomic::AtomicI64>,
+        /// When set, every download waits for a permit once it's opened.
+        gate: Option<Arc<tokio::sync::Semaphore>>,
+        /// The helper's task doesn't start.
+        start_fails: Arc<std::sync::atomic::AtomicBool>,
+    }
+
+    /// A download source that waits for a permit once it has opened (see
+    /// `Env::gate`): an install held in the middle of its download.
+    struct Gated {
+        inner: Arc<crate::update::download::tests::Fake>,
+        gate: Arc<tokio::sync::Semaphore>,
+    }
+
+    impl crate::update::download::Source for Gated {
+        fn open<'a>(
+            &'a self,
+            url: &'a reqwest::Url,
+        ) -> BoxFuture<'a, Result<crate::update::download::Opened, CheckError>> {
+            Box::pin(async move {
+                let opened = self.inner.open(url).await;
+                self.gate.acquire().await.unwrap().forget();
+                opened
+            })
+        }
     }
 
     /// A download source that withdraws when it's opened (see
@@ -2128,6 +2917,9 @@ mod tests {
                 portable: None,
                 data: None,
                 mid_download: None,
+                now: Arc::new(NOW.into()),
+                gate: None,
+                start_fails: Arc::default(),
                 built: 0,
                 build_channel: "dev",
                 n: None,
@@ -2173,7 +2965,10 @@ mod tests {
                 self.fake.clone(),
                 (jiff::tz::TimeZone::UTC, "UTC".into()),
                 Seams {
-                    clock: Box::new(|| NOW),
+                    clock: {
+                        let now = self.now.clone();
+                        Box::new(move || now.load(std::sync::atomic::Ordering::SeqCst))
+                    },
                     keys: Box::new(move || Ok(keys.embedded(vec![]).built_at(built))),
                     fault: Box::new(move |step| match *lock(&fail) {
                         Some(f) if f == step => Err(std::io::Error::other("injected")),
@@ -2181,17 +2976,25 @@ mod tests {
                     }),
                     installer: self.installer.then(|| {
                         let started = self.started.clone();
+                        let fails = self.start_fails.clone();
                         let source: Arc<dyn crate::update::download::Source> =
-                            match &self.mid_download {
-                                Some(n) => Arc::new(Hooked {
+                            match (&self.mid_download, &self.gate) {
+                                (Some(n), _) => Arc::new(Hooked {
                                     inner: self.downloads.clone(),
                                     notifier: n.clone(),
                                 }),
-                                None => self.downloads.clone(),
+                                (None, Some(gate)) => Arc::new(Gated {
+                                    inner: self.downloads.clone(),
+                                    gate: gate.clone(),
+                                }),
+                                (None, None) => self.downloads.clone(),
                             };
                         super::super::msi::Installer {
                             source,
                             start: Box::new(move || {
+                                if fails.load(std::sync::atomic::Ordering::SeqCst) {
+                                    return Err(std::io::Error::other("schtasks failed"));
+                                }
                                 started.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                                 Ok(())
                             }),
@@ -3727,5 +4530,1275 @@ mod tests {
                 assert!(json["status"]["error"].is_null(), "{build}: {json}");
             }
         }
+    }
+
+    // ---- Install automatically (X-win-auto-install) ----
+
+    const DAY: i64 = 86_400;
+    /// The install window's next opening after NOW (08:00 UTC): 03:00 UTC
+    /// the next day, with the default window and the tests' UTC zone.
+    const WINDOW: i64 = NOW - 8 * 3600 + DAY + 3 * 3600;
+
+    fn msi_url(version: &str) -> String {
+        format!("https://github.com/dvortsis/lodestar-v2/releases/download/v{version}/lodestar.msi")
+    }
+
+    fn v(s: &str) -> Version {
+        Version::parse(s).unwrap()
+    }
+
+    /// An MSI fix released ten days ago, with `f`'s changes.
+    fn fix(version: &str, f: impl FnOnce(&mut Value)) -> Value {
+        let mut r = release_with(version, &["msi"]);
+        r["date"] = json!(NOW - 10 * DAY);
+        f(&mut r);
+        r
+    }
+
+    /// Install automatically, at every level the test sets, with no wait.
+    fn auto(e: &Env) {
+        e.settings.send_modify(|s| {
+            s.mode = Mode::Auto;
+            s.wait_days = 0;
+        });
+    }
+
+    /// The MSI service set to install automatically, offered 0.5.4 (a
+    /// fix) and the running 0.5.3's MSI, both downloadable, checked.
+    async fn offered_a_fix() -> Env {
+        let e = Env::installing();
+        auto(&e);
+        e.serve(
+            Channel::Stable,
+            vec![fix("0.5.4", |_| {}), release_with("0.5.3", &["msi"])],
+        );
+        e.downloads.serve(&msi_url("0.5.4"), 200, None, b"x");
+        e.downloads.serve(&msi_url("0.5.3"), 200, None, b"x");
+        e.check().await;
+        e
+    }
+
+    /// An automatic install of `version`, as the schedule makes it.
+    async fn auto_install(e: &Env, version: &str) {
+        let one = e.n().inner.checking.clone().lock_owned().await;
+        let epoch = epoch(e);
+        e.n().run_auto(one, v(version), epoch).await;
+    }
+
+    fn epoch(e: &Env) -> u64 {
+        e.n()
+            .inner
+            .withdrawals
+            .load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    fn started(e: &Env) -> usize {
+        e.started.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    fn asked(e: &Env) -> Vec<String> {
+        e.downloads.asked.lock().unwrap().clone()
+    }
+
+    /// The request waiting for the helper, if any.
+    fn request_of(e: &Env) -> Option<super::super::msi::Request> {
+        let path = e
+            .dir
+            .path()
+            .join(super::super::msi::UPDATES)
+            .join(super::super::msi::REQUEST);
+        let bytes = std::fs::read(path).ok()?;
+        Some(super::super::msi::parse_request(&bytes).unwrap().0)
+    }
+
+    fn failed_with(e: &Env, version: &str, code: &str) -> bool {
+        lock(&e.events).iter().any(|ev| {
+            ev.state == UpdatesState::Failed
+                && ev.version.as_deref() == Some(version)
+                && ev.error.as_deref() == Some(code)
+        })
+    }
+
+    /// The release's `blocked_by` as codes, a capability with its reason.
+    fn blocks(r: &Value) -> Vec<String> {
+        r["blocked_by"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|b| match b["reason"].as_str() {
+                Some(reason) => format!("{}:{reason}", b["code"].as_str().unwrap()),
+                None => b["code"].as_str().unwrap().to_string(),
+            })
+            .collect()
+    }
+
+    /// Waits for `cond`, with a deadline.
+    async fn until(what: &str, cond: impl Fn() -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !cond() {
+            assert!(Instant::now() < deadline, "timed out waiting for {what}");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
+    /// The decision rule on Windows: mode × level × the release's level ×
+    /// security × Always install security fixes × manual steps, through
+    /// the notifier's own plan. Before X-win-auto-install every row was
+    /// blocked (`not_built_yet`).
+    #[tokio::test]
+    async fn the_decision_table_on_windows() {
+        use crate::settings::updates::Security;
+        let e = Env::installing();
+        let mut releases = vec![release_with("0.5.3", &["msi"])];
+        let mut kinds = vec![];
+        let mut patch = 10;
+        for level in ["fix", "feature", "major"] {
+            for security in [false, true] {
+                for manual in [false, true] {
+                    let version = format!("0.5.{patch}");
+                    patch += 1;
+                    releases.push(fix(&version, |r| {
+                        r["level"] = json!(level);
+                        r["security"] = json!(security);
+                        r["manual_steps"] = json!(manual);
+                    }));
+                    kinds.push((version, level, security, manual));
+                }
+            }
+        }
+        e.serve(Channel::Stable, releases);
+        e.check().await;
+        let mut rows = 0;
+        for mode in [Mode::Off, Mode::Notify, Mode::Auto, Mode::Image] {
+            for setting in [Level::Fixes, Level::Features, Level::All] {
+                for always in [Security::On, Security::Off, Security::Auto] {
+                    e.settings.send_modify(|s| {
+                        s.mode = mode;
+                        s.level = setting;
+                        s.security_fixes = always;
+                        s.wait_days = 0;
+                    });
+                    let status = e.status();
+                    let mut eligible = 0;
+                    for (version, level, security, manual) in &kinds {
+                        let r = status["releases"]
+                            .as_array()
+                            .unwrap()
+                            .iter()
+                            .find(|r| r["version"] == version.as_str())
+                            .unwrap();
+                        let level_ok = match *level {
+                            "fix" => true,
+                            "feature" => setting >= Level::Features,
+                            _ => setting == Level::All,
+                        };
+                        // `Auto` resolves by the mode: on with Install
+                        // automatically, off otherwise.
+                        let security = *security
+                            && match always {
+                                Security::On => true,
+                                Security::Off => false,
+                                Security::Auto => mode == Mode::Auto,
+                            };
+                        let want = !manual
+                            && match mode {
+                                Mode::Auto => security || level_ok,
+                                Mode::Notify => security,
+                                Mode::Off | Mode::Image => false,
+                            };
+                        eligible += usize::from(want);
+                        rows += 1;
+                        assert_eq!(
+                            r["eligible"], want,
+                            "{mode:?} {setting:?} {always:?}: {version} {level} security {security} manual {manual}: {r}"
+                        );
+                        assert_eq!(!r["installs_at"].is_null(), want, "{r}");
+                        if *manual {
+                            assert!(blocks(r).contains(&"manual_steps".into()), "{r}");
+                        }
+                    }
+                    // Something installs exactly when a row is eligible.
+                    e.now.store(WINDOW, std::sync::atomic::Ordering::SeqCst);
+                    assert_eq!(e.n().due_install().is_some(), eligible > 0);
+                    e.now.store(NOW, std::sync::atomic::Ordering::SeqCst);
+                }
+            }
+        }
+        assert_eq!(rows, 432);
+    }
+
+    /// A due automatic install waits for the window, then the check loop
+    /// hands it to the helper once, as unattended, with the running
+    /// version's MSI beside it.
+    #[tokio::test]
+    async fn an_automatic_install_waits_for_the_window_then_hands_over() {
+        let e = offered_a_fix().await;
+        let status = e.status();
+        assert_eq!(status["releases"][0]["eligible"], true, "{status}");
+        assert_eq!(status["releases"][0]["installs_at"], WINDOW);
+        assert_eq!(status["policy"]["next_window_at"], WINDOW);
+        assert_eq!(e.n().install_at(), Some((v("0.5.4"), WINDOW)));
+        assert_eq!(e.n().due_install(), None, "not before the window");
+        e.now.store(WINDOW, std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(e.n().due_install(), Some(v("0.5.4")));
+        // The loop looks every millisecond, so its turns can be counted.
+        e.n()
+            .inner
+            .look_every
+            .store(1, std::sync::atomic::Ordering::Relaxed);
+        let (stop, stopped) = watch::channel(false);
+        let task = e.n().spawn(stopped);
+        until("the helper's start", || started(&e) == 1).await;
+        let r = request_of(&e).unwrap();
+        assert_eq!(r.version, "0.5.4");
+        assert!(r.unattended);
+        let updates = e.dir.path().join(super::super::msi::UPDATES);
+        assert!(updates.join("lodestar-0.5.3.msi").exists());
+        assert!(updates.join("lodestar-0.5.4.msi").exists());
+        assert!(
+            e.states()
+                .contains(&(UpdatesState::Installing, Some("0.5.4".into())))
+        );
+        // The loop goes on, and hands nothing over again.
+        let looks = e.n().inner.looks.load(std::sync::atomic::Ordering::SeqCst);
+        until("two more turns of the loop", || {
+            e.n().inner.looks.load(std::sync::atomic::Ordering::SeqCst) >= looks + 2
+        })
+        .await;
+        stop.send(true).unwrap();
+        task.await.unwrap();
+        assert_eq!(started(&e), 1);
+    }
+
+    /// Days to wait hold a fix back from its date; a security fix goes at
+    /// the next window.
+    #[tokio::test]
+    async fn the_wait_holds_a_fix_but_not_a_security_fix() {
+        for security in [false, true] {
+            let e = Env::installing();
+            e.settings.send_modify(|s| {
+                s.mode = Mode::Auto;
+                s.wait_days = 3;
+            });
+            e.serve(
+                Channel::Stable,
+                vec![
+                    fix("0.5.4", |r| {
+                        r["date"] = json!(NOW);
+                        r["security"] = json!(security);
+                    }),
+                    release_with("0.5.3", &["msi"]),
+                ],
+            );
+            let status = e.check().await;
+            let at = if security { WINDOW } else { WINDOW + 3 * DAY };
+            assert_eq!(status["releases"][0]["installs_at"], at, "{status}");
+            e.now.store(at - 1, std::sync::atomic::Ordering::SeqCst);
+            assert_eq!(e.n().due_install(), None);
+            e.now.store(at, std::sync::atomic::Ordering::SeqCst);
+            assert_eq!(e.n().due_install(), Some(v("0.5.4")));
+        }
+    }
+
+    /// A release with manual steps never installs by itself, even a
+    /// security fix at All releases; and were the schedule to ask, Install
+    /// now's rules with nothing confirmed refuse it before any download.
+    #[tokio::test]
+    async fn a_release_with_manual_steps_never_installs_by_itself() {
+        let e = Env::installing();
+        e.settings.send_modify(|s| {
+            s.mode = Mode::Auto;
+            s.level = Level::All;
+            s.security_fixes = crate::settings::updates::Security::On;
+            s.wait_days = 0;
+        });
+        let manual = fix("0.5.4", |r| {
+            r["security"] = json!(true);
+            r["manual_steps"] = json!(true);
+        });
+        e.serve(
+            Channel::Stable,
+            vec![manual, release_with("0.5.3", &["msi"])],
+        );
+        e.downloads.serve(&msi_url("0.5.4"), 200, None, b"x");
+        e.downloads.serve(&msi_url("0.5.3"), 200, None, b"x");
+        let status = e.check().await;
+        assert_eq!(blocks(&status["releases"][0]), ["manual_steps"]);
+        e.now.store(WINDOW, std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(e.n().due_install(), None);
+        auto_install(&e, "0.5.4").await;
+        assert!(failed_with(&e, "0.5.4", "manual_steps"), "{:?}", e.states());
+        assert!(asked(&e).is_empty());
+        assert_eq!(request_of(&e), None);
+        assert_eq!(started(&e), 0);
+    }
+
+    /// One install at a time: during an automatic install's download,
+    /// Install now is busy. Once the helper is started, nothing is handed
+    /// over again (automatic or Install now), even after a new check, until
+    /// `result.json` answers that request.
+    #[tokio::test]
+    async fn one_install_at_a_time_and_none_until_the_helper_answers() {
+        let gate = Arc::new(tokio::sync::Semaphore::new(0));
+        let mut e = offered_a_fix().await;
+        e.gate = Some(gate.clone());
+        let checked = lock(&e.n().inner.found).checked.take();
+        let envelope = lock(&e.n().inner.found).envelope.take();
+        e.n = Some(e.open(InstallKind::Msi));
+        {
+            let mut f = lock(&e.n().inner.found);
+            f.checked = checked;
+            f.envelope = envelope;
+        }
+        e.now.store(WINDOW, std::sync::atomic::Ordering::SeqCst);
+        let n = e.n().clone();
+        let one = n.inner.checking.clone().lock_owned().await;
+        let task = tokio::spawn({
+            let n = n.clone();
+            async move { n.run_auto(one, v("0.5.4"), 0).await }
+        });
+        until("the download", || !asked(&e).is_empty()).await;
+        assert_eq!(e.status()["installing"]["when"], "window");
+        assert_eq!(
+            n.install_request("0.5.4".into(), InstallWhen::Now, false)
+                .await
+                .unwrap_err(),
+            UpdatesError::InstallUnavailable("busy")
+        );
+        gate.add_permits(8);
+        task.await.unwrap();
+        assert_eq!(started(&e), 1);
+        // As a new check would allow it again.
+        *lock(&n.inner.failed) = None;
+        assert_eq!(n.due_install(), None, "handed over, unanswered");
+        assert!(
+            blocks(&e.status()["releases"][0]).contains(&"capability:helper_busy".into()),
+            "{}",
+            e.status()
+        );
+        assert_eq!(
+            n.install_request("0.5.4".into(), InstallWhen::Now, false)
+                .await
+                .unwrap_err(),
+            UpdatesError::InstallUnavailable("busy")
+        );
+        let id = request_of(&e).unwrap().id;
+        // The guard holds by itself, with the request gone (taken back).
+        n.remove_request();
+        assert_eq!(n.due_install(), None, "handed over, unanswered");
+        // Until the helper answers, or for HANDED_FOR without an answer.
+        e.now
+            .store(WINDOW + HANDED_FOR, std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(n.due_install(), None);
+        e.now
+            .store(WINDOW + HANDED_FOR + 1, std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(n.due_install(), Some(v("0.5.4")), "the helper isn't coming");
+        e.now.store(WINDOW, std::sync::atomic::Ordering::SeqCst);
+        *lock(&n.inner.handed) = Some((id.clone(), WINDOW));
+        answered_to(&e, &id, "install_failed", "0.5.4", NOW);
+        assert_eq!(n.due_install(), Some(v("0.5.4")));
+        n.install_request("0.5.4".into(), InstallWhen::Now, false)
+            .await
+            .unwrap();
+        until("Install now's start", || started(&e) == 2).await;
+        // Install now's start guards the same way.
+        let id = request_of(&e).unwrap().id;
+        assert!(!request_of(&e).unwrap().unattended);
+        assert_eq!(n.due_install(), None);
+        answered_to(&e, &id, "install_failed", "0.5.4", NOW);
+        assert_eq!(n.due_install(), Some(v("0.5.4")));
+    }
+
+    /// A request the helper will still act on (unanswered, as one handed
+    /// over before a restart; or a blocked install it retries) is never
+    /// replaced by an automatic install. Answered, it no longer counts.
+    #[tokio::test]
+    async fn a_request_the_helper_will_act_on_blocks_an_automatic_install() {
+        let mut e = offered_a_fix().await;
+        e.now.store(WINDOW, std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(e.n().due_install(), Some(v("0.5.4")));
+        let id = "cd".repeat(16);
+        let updates = e.dir.path().join(super::super::msi::UPDATES);
+        std::fs::create_dir_all(&updates).unwrap();
+        std::fs::write(
+            updates.join(super::super::msi::REQUEST),
+            json!({"format": 1, "id": id, "version": "0.5.4", "channel": "stable"}).to_string(),
+        )
+        .unwrap();
+        assert_eq!(e.n().due_install(), None);
+        // The next start too, after its first check.
+        restart(&mut e);
+        e.now.store(NOW, std::sync::atomic::Ordering::SeqCst);
+        e.check().await;
+        e.now.store(WINDOW, std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(e.n().due_install(), None);
+        assert!(blocks(&e.status()["releases"][0]).contains(&"capability:helper_busy".into()));
+        answered_to(&e, &id, INSTALL_BLOCKED, "0.5.4", NOW);
+        assert_eq!(e.n().due_install(), None, "the helper retries it");
+        answered_to(&e, &id, "install_failed", "0.5.4", NOW);
+        assert_eq!(e.n().due_install(), Some(v("0.5.4")));
+        // Unanswered but a day old: stale (a helper that ended without an
+        // answer), so it no longer blocks.
+        std::fs::remove_file(updates.join(super::super::msi::RESULT)).unwrap();
+        assert_eq!(e.n().due_install(), None);
+        let request = std::fs::File::options()
+            .write(true)
+            .open(updates.join(super::super::msi::REQUEST))
+            .unwrap();
+        request
+            .set_modified(std::time::SystemTime::now() - REQUEST_FRESH - Duration::from_secs(60))
+            .unwrap();
+        drop(request);
+        assert_eq!(e.n().due_install(), Some(v("0.5.4")));
+    }
+
+    /// The service's stop during an automatic install's download abandons
+    /// it: no request, no failure, not held back. The next start tries
+    /// again after its first check.
+    #[tokio::test]
+    async fn the_stop_abandons_an_automatic_install_during_its_download() {
+        let gate = Arc::new(tokio::sync::Semaphore::new(0));
+        let mut e = offered_a_fix().await;
+        e.gate = Some(gate.clone());
+        e.n = None;
+        e.n = Some(e.open(InstallKind::Msi));
+        e.check().await;
+        e.now.store(WINDOW, std::sync::atomic::Ordering::SeqCst);
+        let (stop, stopped) = watch::channel(false);
+        *lock(&e.n().inner.stop) = Some(stopped);
+        let n = e.n().clone();
+        let one = n.inner.checking.clone().lock_owned().await;
+        let task = tokio::spawn({
+            let n = n.clone();
+            async move { n.run_auto(one, v("0.5.4"), 0).await }
+        });
+        until("the download", || !asked(&e).is_empty()).await;
+        stop.send(true).unwrap();
+        task.await.unwrap();
+        assert_eq!(started(&e), 0);
+        assert_eq!(request_of(&e), None);
+        assert!(
+            !lock(&e.events)
+                .iter()
+                .any(|ev| ev.state == UpdatesState::Failed),
+            "{:?}",
+            e.states()
+        );
+        assert!(lock(&n.inner.installing).is_none());
+        assert_eq!(n.due_install(), Some(v("0.5.4")), "not held back");
+        drop(n);
+        e.gate = None;
+        restart(&mut e);
+        assert_eq!(e.n().due_install(), None, "nothing checked yet");
+        e.check().await;
+        assert_eq!(e.n().due_install(), Some(v("0.5.4")));
+    }
+
+    /// The stop after the hand-over, before the helper starts: an
+    /// automatic install takes its request back and starts nothing; Install
+    /// now's stays and starts the helper, as before.
+    #[tokio::test]
+    async fn the_stop_before_the_helper_starts_takes_an_automatic_request_back() {
+        let e = offered_a_fix().await;
+        e.now.store(WINDOW, std::sync::atomic::Ordering::SeqCst);
+        let (stop, stopped) = watch::channel(false);
+        *lock(&e.n().inner.stop) = Some(stopped);
+        let handed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        *lock(&e.n().inner.before_start) = Some(Box::new({
+            let handed = handed.clone();
+            move || {
+                handed.store(true, std::sync::atomic::Ordering::SeqCst);
+                let _ = stop.send(true);
+            }
+        }));
+        auto_install(&e, "0.5.4").await;
+        assert!(handed.load(std::sync::atomic::Ordering::SeqCst));
+        assert_eq!(started(&e), 0);
+        assert_eq!(request_of(&e), None);
+        assert!(!failed_with(&e, "0.5.4", "stopping"), "{:?}", e.states());
+        assert_eq!(e.n().due_install(), Some(v("0.5.4")), "not held back");
+        e.n()
+            .install_request("0.5.4".into(), InstallWhen::Now, false)
+            .await
+            .unwrap();
+        until("Install now's start", || started(&e) == 1).await;
+        assert!(request_of(&e).is_some());
+    }
+
+    /// An MSI with no way back (the signed list has no MSI for the running
+    /// version, and the helper keeps none) isn't installed automatically,
+    /// security fixes included; Install now still offers it.
+    #[tokio::test]
+    async fn an_msi_with_no_way_back_installs_only_through_install_now() {
+        let e = Env::installing();
+        e.settings.send_modify(|s| {
+            s.mode = Mode::Auto;
+            s.wait_days = 0;
+            s.security_fixes = crate::settings::updates::Security::On;
+        });
+        e.serve(
+            Channel::Stable,
+            vec![fix("0.5.4", |r| r["security"] = json!(true))],
+        );
+        e.downloads.serve(&msi_url("0.5.4"), 200, None, b"x");
+        let status = e.check().await;
+        let r = &status["releases"][0];
+        assert_eq!(blocks(r), ["capability:rollback_unavailable"], "{r}");
+        assert_eq!(status["capability"]["can_install"], true);
+        assert!(Env::notices(&status).contains(&ROLLBACK_UNAVAILABLE));
+        e.now.store(WINDOW, std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(e.n().due_install(), None);
+        // Asked anyway, it stops before any download.
+        auto_install(&e, "0.5.4").await;
+        assert!(failed_with(&e, "0.5.4", ROLLBACK_UNAVAILABLE));
+        assert!(asked(&e).is_empty());
+        e.n()
+            .install_request("0.5.4".into(), InstallWhen::Now, false)
+            .await
+            .unwrap();
+        until("Install now's start", || started(&e) == 1).await;
+        assert!(!request_of(&e).unwrap().unattended);
+    }
+
+    /// The running version's MSI is listed but its download fails: the
+    /// automatic install stops there (Install now would go ahead), and
+    /// isn't tried again before the next check.
+    #[tokio::test]
+    async fn an_automatic_install_stops_when_the_running_msi_cant_be_fetched() {
+        let e = Env::installing();
+        auto(&e);
+        e.serve(
+            Channel::Stable,
+            vec![fix("0.5.4", |_| {}), release_with("0.5.3", &["msi"])],
+        );
+        e.downloads.serve(&msi_url("0.5.4"), 200, None, b"x");
+        e.downloads.serve(&msi_url("0.5.3"), 404, None, b"");
+        e.check().await;
+        e.now.store(WINDOW, std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(e.n().due_install(), Some(v("0.5.4")));
+        auto_install(&e, "0.5.4").await;
+        assert!(
+            failed_with(&e, "0.5.4", ROLLBACK_UNAVAILABLE),
+            "{:?}",
+            e.states()
+        );
+        assert_eq!(asked(&e), [msi_url("0.5.3")]);
+        assert_eq!(request_of(&e), None);
+        assert!(!e.bin_file("running-msi.keep").exists());
+        assert_eq!(started(&e), 0);
+        assert_eq!(e.n().due_install(), None, "not before the next check");
+        let one = e.n().inner.checking.clone().lock_owned().await;
+        e.n().run_check(one).await;
+        assert_eq!(e.n().due_install(), Some(v("0.5.4")));
+    }
+
+    /// A failed automatic install (here the update's own download) isn't
+    /// tried again until the next check.
+    #[tokio::test]
+    async fn a_failed_automatic_install_waits_for_the_next_check() {
+        let e = Env::installing();
+        auto(&e);
+        e.serve(
+            Channel::Stable,
+            vec![fix("0.5.4", |_| {}), release_with("0.5.3", &["msi"])],
+        );
+        e.downloads.serve(&msi_url("0.5.3"), 200, None, b"x");
+        e.check().await;
+        e.now.store(WINDOW, std::sync::atomic::Ordering::SeqCst);
+        auto_install(&e, "0.5.4").await;
+        assert!(
+            lock(&e.events)
+                .iter()
+                .any(|ev| ev.state == UpdatesState::Failed),
+            "{:?}",
+            e.states()
+        );
+        assert_eq!(started(&e), 0);
+        assert!(!e.bin_file("running-msi.keep").exists());
+        assert_eq!(e.n().due_install(), None);
+        let one = e.n().inner.checking.clone().lock_owned().await;
+        e.n().run_check(one).await;
+        assert_eq!(e.n().due_install(), Some(v("0.5.4")));
+    }
+
+    /// The helper's refusal of an automatic install with no way back makes
+    /// the next one fetch the running version's MSI, whatever the history
+    /// guessed; Install now's history-based guess is otherwise unchanged.
+    #[tokio::test]
+    async fn a_refusal_for_no_way_back_fetches_the_running_msi_next_time() {
+        let e = offered_a_fix().await;
+        // The helper installed 0.5.3: the history says it keeps its MSI.
+        answered(&e, "installed", "0.5.3", NOW - 10);
+        e.n().look();
+        let pins = |e: &Env| e.n().may_install(&v("0.5.4"), false).unwrap().0;
+        assert_eq!(pins(&e).running, None);
+        let updates = e.dir.path().join(super::super::msi::UPDATES);
+        std::fs::write(
+            updates.join(super::super::msi::RESULT),
+            json!({"format": 1, "id": "ef".repeat(16), "version": "0.5.4",
+                "outcome": "refused", "code": ROLLBACK_UNAVAILABLE, "at": NOW})
+            .to_string(),
+        )
+        .unwrap();
+        assert_eq!(pins(&e).running.unwrap().version, v("0.5.3"));
+    }
+
+    /// A pause that can't be saved holds automatic installs in this
+    /// process; a saved resume lifts the hold.
+    #[tokio::test]
+    async fn a_pause_that_cant_be_saved_holds_automatic_installs() {
+        let e = offered_a_fix().await;
+        e.now.store(WINDOW, std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(e.n().due_install(), Some(v("0.5.4")));
+        *lock(&e.fail) = Some(Step::Rename);
+        assert!(matches!(e.n().pause(3), Err(UpdatesError::NotSaved)));
+        assert_eq!(e.n().due_install(), None);
+        assert!(blocks(&e.status()["releases"][0]).contains(&"held".into()));
+        assert_eq!(e.status()["policy"]["held_in_process"], true);
+        *lock(&e.fail) = None;
+        e.n().pause(0).unwrap();
+        assert_eq!(e.n().due_install(), Some(v("0.5.4")));
+        assert_eq!(e.status()["policy"]["held_in_process"], false);
+    }
+
+    /// A pause that can't be saved because `bin` won't open (another
+    /// process holds its lock) holds automatic installs too, so they don't
+    /// resume once it opens.
+    #[tokio::test]
+    async fn a_pause_without_bin_holds_automatic_installs() {
+        let mut e = offered_a_fix().await;
+        e.n = None;
+        let other = crate::update::layout::Bin::open(e.dir.path()).unwrap();
+        let held = other.lock().unwrap().unwrap();
+        e.n = Some(e.open(InstallKind::Msi));
+        assert!(e.n().bin().is_none());
+        assert!(matches!(e.n().pause(3), Err(UpdatesError::BinUnavailable)));
+        assert!(e.n().held());
+        drop(held);
+        e.check().await;
+        e.now.store(WINDOW, std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(e.status()["policy"]["held_in_process"], true);
+        assert_eq!(e.n().due_install(), None);
+        e.n().pause(0).unwrap();
+        assert_eq!(e.n().due_install(), Some(v("0.5.4")));
+    }
+
+    /// An `updater.json` that can't be read may hold a pause: automatic
+    /// installs are held (fails closed, as on Unix) until a pause or
+    /// resume is saved over it.
+    #[tokio::test]
+    async fn an_unreadable_updater_json_holds_automatic_installs() {
+        let mut e = offered_a_fix().await;
+        e.n = None;
+        std::fs::write(e.bin_file(UPDATER_FILE), b"{not json").unwrap();
+        e.n = Some(e.open(InstallKind::Msi));
+        e.check().await;
+        e.now.store(WINDOW, std::sync::atomic::Ordering::SeqCst);
+        let status = e.status();
+        assert!(Env::notices(&status).contains(&"updater_unreadable"));
+        assert_eq!(status["policy"]["held_in_process"], true);
+        assert!(blocks(&status["releases"][0]).contains(&"held".into()));
+        assert_eq!(e.n().due_install(), None);
+        e.n().pause(0).unwrap();
+        assert_eq!(e.n().due_install(), Some(v("0.5.4")));
+    }
+
+    /// A switch to Off or a pause after the plan said the install is due
+    /// takes its request back (`withdrawn`), never leaving it for the
+    /// helper.
+    #[tokio::test]
+    async fn a_pause_during_an_automatic_install_takes_its_request_back() {
+        let e = offered_a_fix().await;
+        e.now.store(WINDOW, std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(e.n().due_install(), Some(v("0.5.4")));
+        let before = epoch(&e);
+        e.n().pause(3).unwrap();
+        let one = e.n().inner.checking.clone().lock_owned().await;
+        e.n().run_auto(one, v("0.5.4"), before).await;
+        assert!(failed_with(&e, "0.5.4", "withdrawn"), "{:?}", e.states());
+        assert_eq!(request_of(&e), None);
+        assert_eq!(started(&e), 0);
+    }
+
+    /// The helper's task won't start: an automatic install's request is
+    /// taken back (the helper's boot run would act on it outside the
+    /// window); Install now's stays for that run, as before.
+    #[tokio::test]
+    async fn a_helper_that_wont_start_leaves_no_automatic_request() {
+        let e = offered_a_fix().await;
+        e.start_fails
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        e.now.store(WINDOW, std::sync::atomic::Ordering::SeqCst);
+        auto_install(&e, "0.5.4").await;
+        assert!(
+            failed_with(&e, "0.5.4", "helper_unavailable"),
+            "{:?}",
+            e.states()
+        );
+        assert_eq!(request_of(&e), None);
+        assert!(!e.n().handed_unanswered());
+        e.n()
+            .install_request("0.5.4".into(), InstallWhen::Now, false)
+            .await
+            .unwrap();
+        until("Install now's failure", || {
+            lock(&e.events)
+                .iter()
+                .filter(|ev| ev.error.as_deref() == Some("helper_unavailable"))
+                .count()
+                == 2
+        })
+        .await;
+        assert!(request_of(&e).is_some());
+    }
+
+    /// The portable build installs automatically through its own steps
+    /// (it always has a way back: the old program is renamed back): a
+    /// failed download isn't tried again before the next check; the
+    /// service's stop or a withdrawal after the download leaves the
+    /// program untouched; the release's own zip replaces the program and
+    /// relaunches once.
+    #[tokio::test]
+    async fn the_portable_build_installs_automatically_through_its_own_steps() {
+        let mut e = Env::new(Mode::Auto, InstallKind::Portable);
+        e.settings.send_modify(|s| s.wait_days = 0);
+        let app = e.dir.path().join("app");
+        std::fs::create_dir_all(app.join("data")).unwrap();
+        std::fs::write(app.join("lodestar.exe"), b"old").unwrap();
+        let sys = Arc::new(PortableSys {
+            program: app.join("lodestar.exe"),
+            private: true.into(),
+            restarts: Default::default(),
+        });
+        e.installer = true;
+        e.portable = Some(sys.clone());
+        e.data = Some(app.join("data"));
+        e.n = None;
+        e.n = Some(e.open(InstallKind::Portable));
+        // The release pins its own zip; a download that doesn't match the
+        // pin fails first.
+        let zip = super::super::portable::test_zip(&[(
+            "lodestar-0.5.5-x86_64-windows-portable/lodestar.exe",
+            b"new",
+        )]);
+        let mut r = release_with("0.5.5", &["portable"]);
+        r["date"] = json!(NOW - 10 * DAY);
+        r["artifacts"][0]["sha256"] = json!(lodestar_update::Sha256::of(&zip).to_hex());
+        r["artifacts"][0]["size"] = json!(zip.len());
+        e.serve(Channel::Stable, vec![r]);
+        let url = "https://github.com/dvortsis/lodestar-v2/releases/download/v0.5.5/lodestar.zip";
+        e.downloads.serve(url, 200, None, &vec![0; zip.len()]);
+        let status = e.check().await;
+        assert_eq!(status["releases"][0]["eligible"], true, "{status}");
+        e.now.store(WINDOW, std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(e.n().due_install(), Some(v("0.5.5")));
+        auto_install(&e, "0.5.5").await;
+        assert_eq!(asked(&e), [url], "the zip alone");
+        assert!(
+            failed_with(&e, "0.5.5", "download_mismatch"),
+            "{:?}",
+            e.states()
+        );
+        assert_eq!(std::fs::read(app.join("lodestar.exe")).unwrap(), b"old");
+        assert_eq!(sys.restarts.load(std::sync::atomic::Ordering::SeqCst), 0);
+        assert_eq!(e.n().due_install(), None, "not before the next check");
+        // The stop after the download (of the release's own zip from here
+        // on): the program isn't touched, nothing fails, and it's tried
+        // again later.
+        e.downloads.serve(url, 200, None, &zip);
+        let one = e.n().inner.checking.clone().lock_owned().await;
+        e.n().run_check(one).await;
+        let (stop, stopped) = watch::channel(false);
+        *lock(&e.n().inner.stop) = Some(stopped);
+        *lock(&e.n().inner.before_start) = Some(Box::new(move || {
+            let _ = stop.send(true);
+        }));
+        let failures = lock(&e.events)
+            .iter()
+            .filter(|ev| ev.state == UpdatesState::Failed)
+            .count();
+        auto_install(&e, "0.5.5").await;
+        // Counted first: the guard mustn't live into `e.states()`.
+        let after = lock(&e.events)
+            .iter()
+            .filter(|ev| ev.state == UpdatesState::Failed)
+            .count();
+        assert_eq!(after, failures, "{:?}", e.states());
+        assert_eq!(std::fs::read(app.join("lodestar.exe")).unwrap(), b"old");
+        assert_eq!(e.n().due_install(), Some(v("0.5.5")), "not held back");
+        *lock(&e.n().inner.stop) = None;
+        // A switch to Off or a pause during the download: the program isn't
+        // touched, and the outcome is `withdrawn`.
+        assert_eq!(e.n().due_install(), Some(v("0.5.5")));
+        let n = e.n().clone();
+        *lock(&e.n().inner.before_start) = Some(Box::new(move || n.withdraw()));
+        auto_install(&e, "0.5.5").await;
+        *lock(&e.n().inner.before_start) = None;
+        assert!(failed_with(&e, "0.5.5", "withdrawn"), "{:?}", e.states());
+        assert_eq!(std::fs::read(app.join("lodestar.exe")).unwrap(), b"old");
+        assert!(!app.join("data").join("bin").join("portable.json").exists());
+        assert_eq!(sys.restarts.load(std::sync::atomic::Ordering::SeqCst), 0);
+        // Installed: the new program in place, and one relaunch into it.
+        let one = e.n().inner.checking.clone().lock_owned().await;
+        e.n().run_check(one).await;
+        assert_eq!(e.n().due_install(), Some(v("0.5.5")));
+        auto_install(&e, "0.5.5").await;
+        assert_eq!(std::fs::read(app.join("lodestar.exe")).unwrap(), b"new");
+        assert_eq!(sys.restarts.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert!(lock(&e.n().inner.installing).is_none());
+        let last = lock(&e.events).last().cloned();
+        assert_eq!(
+            last.map(|ev| ev.state),
+            Some(UpdatesState::Installing),
+            "{:?}",
+            e.states()
+        );
+    }
+
+    // --- Roll back (X-win-upd-manual-rollback-2) ----------------------------
+
+    /// A pre-migration snapshot's name beside the store.
+    const SNAP: &str = "lodestar.pre-v8.db";
+
+    /// Adds `n` torrents to the store at `db`, after those it has.
+    fn add_torrents(db: &Path, n: usize) {
+        let conn = lodestar_store::rusqlite::Connection::open(db).unwrap();
+        let have: i64 = conn
+            .query_row("SELECT count(*) FROM torrents", [], |r| r.get(0))
+            .unwrap();
+        for i in 0..n {
+            let mut hash = [0u8; 20];
+            hash[..8].copy_from_slice(&(have as u64 + i as u64 + 1).to_be_bytes());
+            conn.execute(
+                "INSERT INTO torrents (info_hash, name, size, piece_len, piece_count, \
+                 file_count, info_size, flags, discovered_at, metadata_at, last_seen_at) \
+                 VALUES (?1, 't', 1, 16384, 1, 1, 1, 0, 1, 1, 1)",
+                [&hash[..]],
+            )
+            .unwrap();
+        }
+    }
+
+    /// A store with 3 torrents, its snapshot `SNAP` (in WAL mode, like the
+    /// store), then 2 more torrents: a Roll back would lose 2.
+    fn stores(e: &Env) -> PathBuf {
+        let db = e.dir.path().join("lodestar.db");
+        drop(lodestar_store::Store::open(&db, lodestar_store::StoreConfig::default()).unwrap());
+        add_torrents(&db, 3);
+        let snap = e.dir.path().join(SNAP);
+        let conn = lodestar_store::rusqlite::Connection::open(&db).unwrap();
+        conn.execute("VACUUM INTO ?1", [snap.to_str().unwrap()])
+            .unwrap();
+        drop(conn);
+        let conn = lodestar_store::rusqlite::Connection::open(&snap).unwrap();
+        let mode: String = conn
+            .query_row("PRAGMA journal_mode = WAL", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(mode, "wal");
+        drop(conn);
+        add_torrents(&db, 2);
+        snap
+    }
+
+    /// The helper's copy of its plan, as it writes it.
+    fn plan(e: &Env, from: &str, to: &str, snapshot: Option<&str>) {
+        let updates = e.dir.path().join(super::super::msi::UPDATES);
+        std::fs::create_dir_all(&updates).unwrap();
+        let copy = super::super::msi::PlanCopy {
+            format: 1,
+            from: from.into(),
+            to: to.into(),
+            snapshot: snapshot.map(String::from),
+        };
+        std::fs::write(
+            updates.join(super::super::msi::PLAN),
+            serde_json::to_vec(&copy).unwrap(),
+        )
+        .unwrap();
+    }
+
+    /// The files beside the snapshot, and its bytes.
+    fn around(snap: &Path) -> (Vec<String>, Vec<u8>) {
+        let dir = snap.parent().unwrap();
+        let mut names: Vec<String> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|n| n.starts_with("lodestar.pre-v8.db"))
+            .collect();
+        names.sort();
+        (names, std::fs::read(snap).unwrap())
+    }
+
+    /// Roll back is offered from the helper's copy of its plan: where it
+    /// goes, whether it restores the store, and the torrents stored since
+    /// the snapshot, which it would lose. The snapshot is counted without
+    /// a write to it or beside it (no `-wal`, `-shm` or `-journal`).
+    #[test]
+    fn roll_back_is_offered_from_the_helpers_plan() {
+        let e = Env::installing();
+        let rollback = |e: &Env| e.status()["rollback"].clone();
+        assert_eq!(rollback(&e)["reason"], "no_previous_version");
+        let snap = stores(&e);
+        plan(&e, "0.5.2", "0.5.3", Some(SNAP));
+        let before = around(&snap);
+        let r = rollback(&e);
+        assert_eq!(r["available"], true, "{r}");
+        assert_eq!(r["reason"], Value::Null, "{r}");
+        assert_eq!(r["to_version"], "0.5.2");
+        assert_eq!(r["restores_store"], true);
+        assert_eq!(r["lost_torrents"], 2);
+        assert_eq!(around(&snap), before, "nothing written to it or beside it");
+        assert_eq!(before.0, [SNAP], "{:?}", before.0);
+        // The snapshot locked by its own writer: still offered, uncounted.
+        *lock(&e.n().inner.lost) = None;
+        let held = lodestar_store::rusqlite::Connection::open(&snap).unwrap();
+        held.execute_batch("PRAGMA locking_mode = EXCLUSIVE; BEGIN EXCLUSIVE;")
+            .unwrap();
+        let r = rollback(&e);
+        assert_eq!(r["available"], true, "{r}");
+        drop(held);
+        // The store kept: offered, nothing lost to count.
+        plan(&e, "0.5.2", "0.5.3", None);
+        let r = rollback(&e);
+        assert_eq!(
+            (&r["available"], &r["restores_store"], &r["lost_torrents"]),
+            (&Value::Bool(true), &Value::Bool(false), &Value::Null),
+            "{r}"
+        );
+    }
+
+    /// Each reason Roll back isn't offered: no copy, or one for another
+    /// version, not older, damaged or naming something that isn't a
+    /// snapshot beside the store (`no_previous_version`); its snapshot gone
+    /// (`snapshot_missing`); a request the helper hasn't answered, or a
+    /// rollback's marker (`busy`). The portable build's isn't built.
+    #[test]
+    fn roll_back_says_why_it_isnt_offered() {
+        let reason = |e: &Env| e.status()["rollback"]["reason"].clone();
+        let e = Env::installing();
+        stores(&e);
+        for (from, to, snapshot) in [
+            ("0.5.2", "0.5.4", Some(SNAP)),
+            ("0.5.3", "0.5.3", Some(SNAP)),
+            ("0.5.4", "0.5.3", None),
+            ("0.5.2", "0.5.3", Some("lodestar.db")),
+            ("0.5.2", "0.5.3", Some("..\\lodestar.pre-v8.db")),
+            ("0.5.2", "0.5.3", Some("other.pre-v8.db")),
+            ("x", "0.5.3", None),
+        ] {
+            plan(&e, from, to, snapshot);
+            assert_eq!(
+                reason(&e),
+                "no_previous_version",
+                "{from} {to} {snapshot:?}"
+            );
+        }
+        std::fs::write(
+            e.dir
+                .path()
+                .join(super::super::msi::UPDATES)
+                .join(super::super::msi::PLAN),
+            b"{",
+        )
+        .unwrap();
+        assert_eq!(reason(&e), "no_previous_version");
+        plan(&e, "0.5.2", "0.5.3", Some("lodestar.pre-v9.db"));
+        assert_eq!(reason(&e), "snapshot_missing");
+        plan(&e, "0.5.2", "0.5.3", Some(SNAP));
+        assert_eq!(reason(&e), Value::Null);
+        std::fs::write(e.bin_file(super::super::rollback::MARKER), b"{}").unwrap();
+        assert_eq!(reason(&e), "busy");
+        std::fs::remove_file(e.bin_file(super::super::rollback::MARKER)).unwrap();
+        super::super::msi::request_rollback(e.dir.path(), &Version::new(0, 5, 3), Channel::Stable)
+            .unwrap();
+        assert_eq!(reason(&e), "busy", "a request the helper hasn't answered");
+        let p = Env::new(Mode::Notify, InstallKind::Portable);
+        plan(&p, "0.5.2", "0.5.3", None);
+        assert_eq!(reason(&p), NOT_BUILT_YET.code());
+    }
+
+    /// `POST /updates/rollback` writes the `rollback` request and starts
+    /// the helper's task once; while the helper hasn't answered, Roll back
+    /// is busy, and a switch to Off doesn't take the request back (it
+    /// isn't an install). Refused when it isn't offered, and when the task
+    /// won't start, with the request taken back.
+    #[tokio::test]
+    async fn roll_back_asks_the_helper() {
+        use std::sync::atomic::Ordering::SeqCst;
+        let e = Env::installing();
+        let n = e.n();
+        assert_eq!(
+            UpdatesApi::rollback(n).await.unwrap_err(),
+            UpdatesError::RollbackUnavailable("no_previous_version")
+        );
+        let request = e
+            .dir
+            .path()
+            .join(super::super::msi::UPDATES)
+            .join(super::super::msi::REQUEST);
+        assert!(!request.exists());
+        plan(&e, "0.5.2", "0.5.3", None);
+        e.start_fails.store(true, SeqCst);
+        assert_eq!(
+            UpdatesApi::rollback(n).await.unwrap_err(),
+            UpdatesError::RollbackUnavailable("helper_unavailable")
+        );
+        assert!(!request.exists(), "taken back");
+        e.start_fails.store(false, SeqCst);
+        let status = serde_json::to_value(UpdatesApi::rollback(n).await.unwrap()).unwrap();
+        assert_eq!(e.started.load(SeqCst), 1);
+        let (r, v) = super::super::msi::parse_request(&std::fs::read(&request).unwrap()).unwrap();
+        assert_eq!(
+            (r.action, v),
+            (super::super::msi::Action::Rollback, Version::new(0, 5, 3))
+        );
+        assert!(
+            e.states()
+                .contains(&(UpdatesState::Restarting, Some("0.5.2".into())))
+        );
+        assert_eq!(status["rollback"]["reason"], "busy", "{status}");
+        assert_eq!(
+            UpdatesApi::rollback(n).await.unwrap_err(),
+            UpdatesError::RollbackUnavailable("busy")
+        );
+        assert_eq!(e.started.load(SeqCst), 1);
+        n.withdraw();
+        assert!(request.exists(), "Off doesn't take a Roll back back");
+        // Answered: offered again, from the next copy.
+        let answer = super::super::msi::Answer {
+            format: 1,
+            id: r.answer_id(),
+            version: "0.5.3".into(),
+            outcome: "refused".into(),
+            code: Some("snapshot_missing".into()),
+            restart: false,
+            detail: None,
+            at: NOW as u64,
+        };
+        std::fs::write(
+            request.with_file_name(super::super::msi::RESULT),
+            serde_json::to_vec(&answer).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(e.status()["rollback"]["available"], true);
+        // The refusal reaches the screen, left at `restarting`, once.
+        let failed = |e: &Env| {
+            lock(&e.events)
+                .iter()
+                .filter(|ev| ev.state == UpdatesState::Failed)
+                .map(|ev| (ev.version.clone(), ev.error.clone()))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            failed(&e),
+            [(Some("0.5.3".into()), Some("snapshot_missing".into()))]
+        );
+        e.status();
+        assert_eq!(failed(&e).len(), 1);
+        // One the helper never takes is taken back once the guard lifts:
+        // Roll back is asked for now or not at all.
+        UpdatesApi::rollback(n).await.unwrap();
+        assert!(request.exists());
+        e.now.fetch_add(HANDED_FOR + 1, SeqCst);
+        assert_eq!(e.status()["rollback"]["available"], true);
+        assert!(!request.exists(), "taken back");
+    }
+
+    /// Review B1: an answered request stays in `updates\` until the next
+    /// one replaces it. The command line asks the service's rule
+    /// ([`waiting`]), not whether a file is there: after an update that
+    /// passed, and after a refused Roll back, Roll back is offered.
+    #[test]
+    fn the_command_line_roll_back_isnt_blocked_by_an_answered_request() {
+        let e = Env::installing();
+        let (data, db) = (e.dir.path(), e.dir.path().join("lodestar.db"));
+        let running = Version::new(0, 5, 3);
+        let request = data
+            .join(super::super::msi::UPDATES)
+            .join(super::super::msi::REQUEST);
+        stores(&e);
+        plan(&e, "0.5.2", "0.5.3", Some(SNAP));
+        let offered = || {
+            let asked = std::cell::Cell::new(false);
+            let got = rollback_offline(
+                data,
+                &db,
+                &running,
+                Channel::Stable,
+                |_| {
+                    asked.set(true);
+                    Ok(false)
+                },
+                || Ok(()),
+            );
+            (got, asked.get())
+        };
+        // The install of 0.5.3, answered `installed` (probation passed).
+        let id = "cd".repeat(16);
+        let install = json!({"format": 1, "id": id, "version": "0.5.3", "channel": "stable"});
+        std::fs::write(&request, install.to_string()).unwrap();
+        assert_eq!(waiting(data), Pending::Waiting, "unanswered");
+        assert!(offered().0.unwrap_err().contains("under way"));
+        answered_to(&e, &id, "installed", "0.5.3", NOW);
+        assert_eq!(waiting(data), Pending::Nothing);
+        assert_eq!(
+            offered(),
+            (Ok(None), true),
+            "offered after the update passed"
+        );
+        // Blocked (1920): the helper retries it, so it still waits.
+        answered_to(&e, &id, INSTALL_BLOCKED, "0.5.3", NOW);
+        assert!(offered().0.unwrap_err().contains("under way"));
+        // A Roll back the helper refused: offered again.
+        let r = super::super::msi::request_rollback(data, &running, Channel::Stable).unwrap();
+        assert!(
+            offered().0.unwrap_err().contains("under way"),
+            "not answered yet"
+        );
+        answered_to(&e, &r.answer_id(), "refused", "0.5.3", NOW);
+        assert_eq!(offered(), (Ok(None), true), "offered again after a refusal");
+        // An answer to the plain id doesn't answer the Roll back (`manual-`).
+        answered_to(&e, &r.id, "refused", "0.5.3", NOW);
+        assert_eq!(waiting(data), Pending::Waiting);
+        // Unanswered but stale: it doesn't count either.
+        std::fs::File::options()
+            .write(true)
+            .open(&request)
+            .unwrap()
+            .set_modified(std::time::SystemTime::now() - REQUEST_FRESH - Duration::from_secs(60))
+            .unwrap();
+        assert!(matches!(waiting(data), Pending::Stale(s) if s.id == r.id));
+        assert_eq!(offered(), (Ok(None), true), "a stale request");
+        // A Roll back's is stale after an hour (the helper refuses it then),
+        // an install's after a day.
+        let aged = |secs: u64| {
+            std::fs::File::options()
+                .write(true)
+                .open(&request)
+                .unwrap()
+                .set_modified(std::time::SystemTime::now() - Duration::from_secs(secs))
+                .unwrap();
+        };
+        let r = super::super::msi::request_rollback(data, &running, Channel::Stable).unwrap();
+        aged(super::super::helper::ROLLBACK_FRESH - 60);
+        assert_eq!(waiting(data), Pending::Waiting);
+        aged(super::super::helper::ROLLBACK_FRESH + 60);
+        assert!(
+            matches!(waiting(data), Pending::Stale(s) if s.id == r.id),
+            "a Roll back's hour"
+        );
+        std::fs::write(&request, install.to_string()).unwrap();
+        aged(super::super::helper::ROLLBACK_FRESH + 60);
+        assert_eq!(waiting(data), Pending::Waiting, "an install's day");
+    }
+
+    /// Review P2: the confirmation waits on the administrator, so the
+    /// command line asks again before it writes: a request handed to the
+    /// helper meanwhile isn't replaced.
+    #[test]
+    fn the_command_line_roll_back_asks_again_after_the_confirmation() {
+        let e = Env::installing();
+        let (data, db) = (e.dir.path(), e.dir.path().join("lodestar.db"));
+        let running = Version::new(0, 5, 3);
+        let request = data
+            .join(super::super::msi::UPDATES)
+            .join(super::super::msi::REQUEST);
+        stores(&e);
+        plan(&e, "0.5.2", "0.5.3", Some(SNAP));
+        let install = json!({"format": 1, "id": "ef".repeat(16), "version": "0.5.4",
+            "channel": "stable"});
+        let got = rollback_offline(
+            data,
+            &db,
+            &running,
+            Channel::Stable,
+            |_| {
+                // The service hands an install over while the prompt is up.
+                std::fs::write(&request, install.to_string()).unwrap();
+                Ok(true)
+            },
+            || panic!("not started"),
+        );
+        assert!(got.unwrap_err().contains("under way"));
+        let (kept, _) =
+            super::super::msi::parse_request(&std::fs::read(&request).unwrap()).unwrap();
+        assert_eq!(
+            kept.action,
+            super::super::msi::Action::Install,
+            "the install's request stays"
+        );
+    }
+
+    /// `lodestar rollback --update` on Windows: refused when Roll back
+    /// isn't offered or something's under way; otherwise it shows what it
+    /// would do (where it goes, the torrents lost), asks, and only once
+    /// confirmed writes the `rollback` request and starts the helper's
+    /// task. A task that won't start leaves no request behind.
+    #[test]
+    fn the_command_line_roll_back_asks_the_helper_once_confirmed() {
+        use std::cell::Cell;
+        let e = Env::installing();
+        let (data, db) = (e.dir.path(), e.dir.path().join("lodestar.db"));
+        let running = Version::new(0, 5, 3);
+        let request = data
+            .join(super::super::msi::UPDATES)
+            .join(super::super::msi::REQUEST);
+        let started = Cell::new(0);
+        let start = || {
+            started.set(started.get() + 1);
+            Ok(())
+        };
+        let ask = |answer: bool, start: &dyn Fn() -> std::io::Result<()>| {
+            let shown = std::cell::RefCell::new(String::new());
+            let got = rollback_offline(
+                data,
+                &db,
+                &running,
+                Channel::Stable,
+                |summary| {
+                    *shown.borrow_mut() = summary.to_string();
+                    Ok(answer)
+                },
+                start,
+            );
+            (got, shown.into_inner())
+        };
+        let (got, _) = ask(true, &start);
+        assert!(got.unwrap_err().contains("no previous version"));
+        stores(&e);
+        plan(&e, "0.5.2", "0.5.3", Some(SNAP));
+        let (got, shown) = ask(false, &start);
+        assert_eq!(got, Ok(None));
+        assert!(
+            shown.contains("to 0.5.2") && shown.contains("2 torrents"),
+            "{shown}"
+        );
+        assert!(!request.exists() && started.get() == 0, "not confirmed");
+        let fails = || Err(std::io::Error::other("schtasks failed"));
+        let (got, _) = ask(true, &fails);
+        assert!(got.unwrap_err().contains("Nothing was changed"));
+        assert!(!request.exists(), "taken back");
+        let (got, _) = ask(true, &start);
+        assert!(got.unwrap().unwrap().contains("roll back to 0.5.2"));
+        assert_eq!(started.get(), 1);
+        let (r, _) = super::super::msi::parse_request(&std::fs::read(&request).unwrap()).unwrap();
+        assert_eq!(r.action, super::super::msi::Action::Rollback);
+        let (got, _) = ask(true, &start);
+        assert!(
+            got.unwrap_err().contains("under way"),
+            "a request is waiting"
+        );
+        std::fs::remove_file(&request).unwrap();
+        std::fs::write(e.bin_file(super::super::rollback::MARKER), b"{}").unwrap();
+        let (got, _) = ask(true, &start);
+        assert!(
+            got.unwrap_err().contains("under way"),
+            "a rollback's marker"
+        );
+        assert_eq!(started.get(), 1);
+        std::fs::remove_file(e.bin_file(super::super::rollback::MARKER)).unwrap();
+        std::fs::remove_file(data.join(SNAP)).unwrap();
+        let (got, _) = ask(true, &start);
+        assert!(got.unwrap_err().contains("snapshot"));
     }
 }

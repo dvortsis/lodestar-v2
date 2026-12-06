@@ -211,9 +211,24 @@ impl Services {
         let hot_dir = config.data_dir.join("hot");
         let weights = config.ranking.weights();
         let suspect_penalty = config.ranking.suspect.clamp(0.0, 1.0);
+        // Settings and lists change through a second connection, so they
+        // never wait behind the ingest writer for long. Opened first: a
+        // pending HTTP-address change is armed through it (`arm`, below).
+        let control = {
+            let (db, store_config) = (db.clone(), store_config.clone());
+            tokio::task::spawn_blocking(move || Store::open(&db, store_config)).await??
+        };
+        let control = Arc::new(Mutex::new(control));
+        // The HTTP listener binds before anything runs (PLAT-01): a port
+        // that's taken (a second copy, a mistyped `http.bind`) fails the
+        // start before the hot columns open or the pipeline starts, so
+        // nothing is crawled and nothing needs saving. A pending address
+        // change is armed (`arm`, below) only once the start has run.
+        let (listener, listening) = system::address::listen(address, config).await?;
         // The scrape scheduler opens its own connection (below).
         let (db2, store_config2, hot_dir2) = (db.clone(), store_config.clone(), hot_dir.clone());
-        let (store, control, user_data, reader, serving, percolation, hot) =
+        let block_control = control.clone();
+        let (store, user_data, reader, serving, percolation, hot) =
             tokio::task::spawn_blocking(move || {
                 let (db, store_config) = (db2, store_config2);
                 let mut store = Store::open(&db, store_config.clone())?;
@@ -245,11 +260,9 @@ impl Services {
                         error = lodestar_log::Error::new(&e)
                     ),
                 }
-                // Settings and lists change through a second connection, so
-                // they never wait behind the ingest writer for long.
-                let mut control = Store::open(&db, store_config.clone())?;
                 // The pipeline loads the rest of the filter at its start
                 // (`filter_load`, shared with `lodestar import`).
+                let mut control = block_control.lock().unwrap_or_else(|e| e.into_inner());
                 crate::filter_load::sync_sources(
                     &mut control,
                     &subs_config,
@@ -259,6 +272,7 @@ impl Services {
                     crate::unix_now(),
                 )?;
                 floor::report(&control)?;
+                drop(control);
                 // Swarm stats for search and the writer (§7): last run's
                 // snapshot, or rebuilt from SQLite after a crash.
                 let started = std::time::Instant::now();
@@ -270,52 +284,84 @@ impl Services {
                     from = if from_snapshot { "snapshot" } else { "store" }
                 );
                 let hot = Arc::new(hot);
-                // Before the percolator compiles any saved search
-                // (X-saved-verified-rewrite).
-                let (user_data, _) = open_user_data(&db, store_config.clone())?;
-                let reader = Store::open_reader(&db, store_config.clone())?;
-                // The percolator records alerts through its own connection.
-                let percolation = search
-                    .then(|| Store::open(&db, store_config.clone()))
-                    .transpose()?;
-                // The index this build serves (rebuilt in the background from
-                // an older one if need be); its indexer follows the store
-                // through its own connection. Every index it serves ranks
-                // with the swarm stats.
-                let serving = if search {
-                    let suspect = hot.clone();
-                    let ranking = Ranking {
-                        hot: Some(hot.clone()),
-                        weights,
-                        // §8: a fake-seeding swarm ranks well below its claim.
-                        penalty: Some(Arc::new(move |id| {
-                            if suspect.flags(id) & hot::flags::SUSPECT != 0 {
-                                suspect_penalty
-                            } else {
-                                1.0
-                            }
-                        })),
+                // `open_hot` cleared the snapshot's stamp: a failure from
+                // here saves the snapshot again, so the next start loads
+                // it rather than rebuilding (PLAT-01).
+                let rest = (|| {
+                    // Before the percolator compiles any saved search
+                    // (X-saved-verified-rewrite).
+                    let (user_data, _) = open_user_data(&db, store_config.clone())?;
+                    let reader = Store::open_reader(&db, store_config.clone())?;
+                    // The percolator records alerts through its own connection.
+                    let percolation = search
+                        .then(|| Store::open(&db, store_config.clone()))
+                        .transpose()?;
+                    // The index this build serves (rebuilt in the background from
+                    // an older one if need be); its indexer follows the store
+                    // through its own connection. Every index it serves ranks
+                    // with the swarm stats.
+                    let serving = if search {
+                        let suspect = hot.clone();
+                        let ranking = Ranking {
+                            hot: Some(hot.clone()),
+                            weights,
+                            // §8: a fake-seeding swarm ranks well below its claim.
+                            penalty: Some(Arc::new(move |id| {
+                                if suspect.flags(id) & hot::flags::SUSPECT != 0 {
+                                    suspect_penalty
+                                } else {
+                                    1.0
+                                }
+                            })),
+                        };
+                        let config = ServingConfig {
+                            live: LiveConfig {
+                                heap_bytes: heap,
+                                ..LiveConfig::default()
+                            },
+                            store: store_config,
+                            ranking,
+                            ..ServingConfig::default()
+                        };
+                        Some(Arc::new(Serving::open_or_rebuild(
+                            &index_root,
+                            &db,
+                            config,
+                        )?))
+                    } else {
+                        None
                     };
-                    let config = ServingConfig {
-                        live: LiveConfig {
-                            heap_bytes: heap,
-                            ..LiveConfig::default()
-                        },
-                        store: store_config,
-                        ranking,
-                        ..ServingConfig::default()
-                    };
-                    Some(Arc::new(Serving::open_or_rebuild(
-                        &index_root,
-                        &db,
-                        config,
-                    )?))
-                } else {
-                    None
-                };
-                Ok::<_, BoxError>((store, control, user_data, reader, serving, percolation, hot))
+                    Ok::<_, BoxError>((user_data, reader, serving, percolation))
+                })();
+                match rest {
+                    Ok((user_data, reader, serving, percolation)) => {
+                        Ok((store, user_data, reader, serving, percolation, hot))
+                    }
+                    Err(e) => {
+                        save_hot_again(&mut store, &hot, &hot_dir2);
+                        Err(e)
+                    }
+                }
             })
             .await??;
+        // From here a failure stops whatever has started before the start
+        // returns its error, as a stop would (PLAT-01, [`Abandon`]).
+        let mut abandon = Abandon {
+            hot: hot.clone(),
+            hot_dir: hot_dir.clone(),
+            control: control.clone(),
+            search: serving.clone(),
+            companions: None,
+        };
+        // Before the pipeline runs: the snapshot is saved again.
+        macro_rules! before_pipeline {
+            ($e:expr) => {
+                match $e {
+                    Ok(v) => v,
+                    Err(e) => return Err(abandon.before_pipeline(BoxError::from(e)).await),
+                }
+            };
+        }
 
         let mut plugins: Vec<Arc<dyn SourcePlugin>> = Vec::new();
         let mut dht_stats = None;
@@ -356,11 +402,17 @@ impl Services {
         }
         // The torrent cache (SRC-13b): registered from its saved settings,
         // off until you enable it, and its consent covers its listed hosts.
-        let (control, cache_config) = tokio::task::spawn_blocking(move || {
-            let c = crate::torrent_cache::saved_config(&control);
-            (control, c)
-        })
-        .await?;
+        let cache_config = {
+            let control = control.clone();
+            before_pipeline!(
+                tokio::task::spawn_blocking(move || {
+                    crate::torrent_cache::saved_config(
+                        &control.lock().unwrap_or_else(|e| e.into_inner()),
+                    )
+                })
+                .await
+            )
+        };
         let cache = crate::torrent_cache::build(cache_config);
         plugins.push(cache.plugin.clone());
         pipeline_config.torrent_cache = Some(crate::torrent_cache::ID);
@@ -388,13 +440,13 @@ impl Services {
             dht: dht_node.clone(),
         });
         let dht_ops_node = dht_node.clone();
-        let auth = Arc::new(
+        let auth = Arc::new(before_pipeline!(
             lodestar_api::Auth::load(
                 &config.data_dir.join("auth.json"),
                 config.http.secure_cookies,
             )
-            .map_err(|e| format!("loading auth: {e}"))?,
-        );
+            .map_err(|e| format!("loading auth: {e}"))
+        ));
         // The way back in after a proxy change locks you out (§12).
         let proxy_env = std::env::var(lodestar_api::auth::PROXY_AUTH_ENV).ok();
         if auth.apply_proxy_override(proxy_env.as_deref()) {
@@ -416,7 +468,6 @@ impl Services {
         let sealer = pipeline_config.sealer.clone();
         let reenrich = pipeline_config.reenrich.clone();
         let quarantine_secs = pipeline_config.quarantine.as_secs() as i64;
-        let control = Arc::new(Mutex::new(control));
         // Prowlarr / Jackett (SRC-7, X-prowlarr-register): an Account
         // source, registered off. The consent gate keeps it off in this
         // build (`consent_text_approved` refuses Account and External, so
@@ -427,13 +478,13 @@ impl Services {
         let prowlarr = {
             use lodestar_sources_plugins::prowlarr::{self, Prowlarr};
             let store = control.clone();
-            let saved = prowlarr_saved(
+            let saved = before_pipeline!(prowlarr_saved(before_pipeline!(
                 tokio::task::spawn_blocking(move || {
                     let store = store.lock().unwrap_or_else(|e| e.into_inner());
                     store.source_setting(prowlarr::ID, lodestar_store::SourceSetting::Config)
                 })
-                .await?,
-            )?;
+                .await
+            )));
             let credentials = Arc::new(lodestar_sources::consent::SourceCredentials::new(
                 control.clone(),
                 config.data_dir.clone(),
@@ -451,7 +502,7 @@ impl Services {
                 settings.subscribe(),
                 // Companions follow the crawl interface too
                 // (X-vpn-companions, owner §1.7.2).
-                config.dht.crawl_interface()?.map(|i| i.name().to_owned()),
+                before_pipeline!(config.dht.crawl_interface()).map(|i| i.name().to_owned()),
             )
             .await
         };
@@ -459,6 +510,8 @@ impl Services {
         // ops exist. Until then it holds `Unknown`, so nothing gated starts.
         let (gate_tx, gate_rx) = crate::companion_wiring::gate(companions.as_ref());
         pipeline_config.companions = gate_rx;
+        // Stopped if the start fails from here on; handed back below.
+        abandon.companions = companions;
         // Each enabled plugin's HTTP client is built on its egress
         // setting, with its SOCKS5 credentials from the per-source store
         // (SRC-4, SRC-5). A fixture is served offline: plugins get no
@@ -470,8 +523,9 @@ impl Services {
             None
         } else {
             let (db, store_config) = (config.db_path(), config.store_config());
-            let states =
-                tokio::task::spawn_blocking(move || Store::open_reader(db, store_config)).await??;
+            let states = before_pipeline!(before_pipeline!(
+                tokio::task::spawn_blocking(move || Store::open_reader(db, store_config)).await
+            ));
             Some(lodestar_sources::EgressFactory::new(Arc::new(
                 lodestar_sources::consent::SourceCredentials::new(
                     control.clone(),
@@ -487,7 +541,26 @@ impl Services {
         pipeline_config.setup_done = Some(auth.watch_set_up());
         // Late results need the queue this run starts from (plan Q7).
         pipeline_config.remote_workers = config.cluster.enabled;
-        let pipeline = Pipeline::start(pipeline_config, store, plugins).await?;
+        let pipeline = before_pipeline!(Pipeline::start(pipeline_config, store, plugins).await);
+        // Once it runs: the pipeline stops as at a stop, then the same tail
+        // (the snapshot, the indexer, the stop event), with whatever else
+        // had started (`cluster`, the blocklist refresher).
+        macro_rules! after_pipeline {
+            ($e:expr, $cluster:expr, $subscriptions:expr) => {
+                match $e {
+                    Ok(v) => v,
+                    Err(e) => {
+                        let started = StartedAfter {
+                            cluster: $cluster,
+                            subscriptions: $subscriptions,
+                        };
+                        return Err(abandon
+                            .after_pipeline(pipeline, started, BoxError::from(e))
+                            .await);
+                    }
+                }
+            };
+        }
         // The one planner (WK-14): the cluster tick syncs it (WK-10), and
         // `/workers` saves pins and budgets into it.
         let placement = Arc::new(crate::cluster::placement::Placement::new(
@@ -524,7 +597,8 @@ impl Services {
                 seal_key: key,
             }),
         })
-        .await?;
+        .await;
+        let cluster = after_pipeline!(cluster, None, None);
         // `/workers` (WK-14): the planner WK-10's tick syncs, with saved
         // pins, budgets and pauses re-applied.
         let workers = crate::cluster::ops::Workers::open(
@@ -532,7 +606,8 @@ impl Services {
             placement,
             &config.db_path(),
             config.store_config(),
-        )?;
+        );
+        let workers = after_pipeline!(workers, Some(cluster), None);
         // Fed and drained only while it's enabled at this start with a
         // cache listed: with none, it stops at "needs setup".
         let cache_feed = pipeline
@@ -547,7 +622,8 @@ impl Services {
             crawl_settings.paused,
             crawl_settings.intensity.into(),
         )
-        .await?;
+        .await;
+        let crawl = after_pipeline!(crawl, Some(cluster), None);
         settings::crawler::follow_control(settings.subscribe(), crawl.clone());
         // The watch folder (UP-1): its files go the uploads' way.
         crate::watch::follow(
@@ -589,8 +665,16 @@ impl Services {
                 // wait on the API's.
                 let (db, store_config) = (config.db_path(), config.store_config());
                 let cache_reader =
-                    tokio::task::spawn_blocking(move || Store::open_reader(db, store_config))
-                        .await??;
+                    tokio::task::spawn_blocking(move || Store::open_reader(db, store_config)).await;
+                let cache_reader = after_pipeline!(
+                    after_pipeline!(
+                        cache_reader,
+                        Some(cluster),
+                        Some((stop_subscriptions, refresher))
+                    ),
+                    Some(cluster),
+                    Some((stop_subscriptions, refresher))
+                );
                 let (hints, interest) = crate::torrent_cache::InterestHints::new();
                 let (stop, stopped) = watch::channel(false);
                 let task = crate::torrent_cache::run(
@@ -610,6 +694,9 @@ impl Services {
             }
             None => (None, None),
         };
+        // Nothing fails from here on (the listener is already bound).
+        let companions = abandon.companions.take();
+        drop(abandon);
         let search_state = serving.as_ref().map(|s| http::SearchState {
             index: SearchHandle::serving(s.clone()),
             stats: s.stats(),
@@ -785,8 +872,9 @@ impl Services {
             );
             (stop, task)
         });
-        let (listener, bound) =
-            system::address::bind(address, config, &control, &system::address::SystemClock).await?;
+        // A pending address change's window to confirm starts now.
+        let bound =
+            system::address::arm(listening, config, &control, &system::address::SystemClock).await;
         let served = bound.serving;
         // The update engine (B-update): none for a fixture.
         let rebuilding = search.clone();
@@ -817,6 +905,10 @@ impl Services {
         let companions_api = companions
             .as_ref()
             .map(|c| c.api.clone() as Arc<dyn lodestar_api::companions::CompanionsApi>);
+        // The start is done: a failure from here on isn't a failure at
+        // start (a relaunch's window doesn't wait), and the time to here is
+        // what a restart costs. Not at the bind, which now comes first.
+        system::Restart::global().listening();
         lodestar_log::log_event!(
             crate::logging::events::APP_SERVING,
             address = lodestar_log::Listen(served),
@@ -890,9 +982,24 @@ impl Services {
     }
 
     /// Serves HTTP until `signal` resolves, then shuts everything down.
+    #[cfg_attr(not(windows), allow(dead_code, reason = "the Windows service's"))]
     pub async fn run(
         self,
         signal: impl Future<Output = ()> + Send + 'static,
+    ) -> Result<(), BoxError> {
+        self.run_until(async move {
+            signal.await;
+            StopKind::Full
+        })
+        .await
+    }
+
+    /// Serves like [`Services::run`] until `signal` resolves, then stops
+    /// as it says: [`StopKind::Short`] when Windows ends the process a few
+    /// seconds after (PLAT-04).
+    pub async fn run_until(
+        self,
+        signal: impl Future<Output = StopKind> + Send + 'static,
     ) -> Result<(), BoxError> {
         let Services {
             api,
@@ -955,6 +1062,7 @@ impl Services {
         // its task in the same place as before: on Unix with no wait, an
         // abort at once; on Windows after `UPDATES_STOP_WAIT`.
         let updates_stop = early_updates_stop(handles.updates.as_ref().map(|(s, _)| s));
+        let (signal, kind_now) = remember_kind(signal);
         let signal = on_shutdown(signal, updates_stop, move || {
             if let Some(t) = &requeue_stop {
                 t.cancel();
@@ -975,13 +1083,13 @@ impl Services {
         // Past the bound its connections are dropped: the tasks axum
         // spawned for them run on, detached, until the runtime ends, and
         // hold only the router's state, nothing `shutdown` waits on.
-        let served = bounded(serve, stopping, SHUTDOWN_GRACE)
+        let served = bounded(serve, stopping, || kind_now().grace())
             .await
             .unwrap_or(Ok(()));
         // Saved and logged whatever `serve` returned: no error skips the
         // save or the required `app.stop`.
         events.close();
-        let stopped = handles.shutdown().await;
+        let stopped = handles.shutdown(kind_now()).await;
         // Required, and last: pending fold summaries are written first.
         // Unclean too when a save failed, though the stop itself carried
         // on and the exit stays 0 (X-stop-clean-on-save-fail).
@@ -1062,6 +1170,75 @@ async fn on_shutdown(
 /// signal fires (B-log1b, §2.19).
 pub const SHUTDOWN_GRACE: Duration = Duration::from_secs(10);
 
+/// How a stop goes (PLAT-04).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StopKind {
+    /// Every other stop: Ctrl+C, Ctrl+Break, `SIGTERM`, the service's
+    /// stop, Restart now, a lost network.
+    Full,
+    /// The Windows console's close, log-off and shutdown events: Windows
+    /// ends the process a few seconds after (about 5 s for a closed
+    /// window). The same saves in the same order, with the slow waits cut
+    /// ([`SHORT_STOP_GRACE`], [`SHORT_PLUGIN_WAIT`]) and the companions
+    /// stopped after the saves, so the queue, the DHT state and the hot
+    /// snapshot are saved first. If Windows ends it before the stop event
+    /// is written, the next start runs the unclean-stop repair, as after
+    /// any crash.
+    Short,
+}
+
+impl StopKind {
+    /// How long serving drains open connections.
+    fn grace(self) -> Duration {
+        match self {
+            StopKind::Full => SHUTDOWN_GRACE,
+            StopKind::Short => SHORT_STOP_GRACE,
+        }
+    }
+}
+
+/// `signal` as the server waits for it, and how to stop: the kind it
+/// resolved to once it has, else [`StopKind::Full`] (a serve that ended by
+/// itself, with an error).
+fn remember_kind(
+    signal: impl Future<Output = StopKind> + Send + 'static,
+) -> (
+    impl Future<Output = ()> + Send + 'static,
+    impl Fn() -> StopKind + Send + Sync + 'static,
+) {
+    let kind = Arc::new(std::sync::OnceLock::new());
+    let set = kind.clone();
+    let signal = async move {
+        let _ = set.set(signal.await);
+    };
+    (signal, move || {
+        kind.get().copied().unwrap_or(StopKind::Full)
+    })
+}
+
+/// The pipeline's stop for `kind`: a short stop waits at most
+/// [`SHORT_PLUGIN_WAIT`] for all the plugins together.
+async fn stop_pipeline(
+    pipeline: Pipeline,
+    kind: StopKind,
+) -> Result<lodestar_pipeline::Stopped, lodestar_pipeline::Error> {
+    match kind {
+        StopKind::Full => pipeline.stop().await,
+        StopKind::Short => pipeline.stop_within(SHORT_PLUGIN_WAIT).await,
+    }
+}
+
+/// A short stop's drain of open connections, in place of
+/// [`SHUTDOWN_GRACE`]: a request still running is cut off after it.
+pub const SHORT_STOP_GRACE: Duration = Duration::from_secs(1);
+
+/// A short stop's one deadline for all the plugins to end, after which
+/// whatever is left is aborted ([`Pipeline::stop_within`]), in place of
+/// the configured 15 s for each in turn. The DHT saves its state in well
+/// under it; plugins that ignore their stop, however many, can no longer
+/// use up the time the queue's and the writer's saves need.
+pub const SHORT_PLUGIN_WAIT: Duration = Duration::from_secs(1);
+
 /// How long the stop waits for the updates task to end by itself before
 /// it's aborted: time for its last work at a stop. On Windows that's
 /// taking back a waiting install when updates were just switched Off
@@ -1100,34 +1277,40 @@ pub(crate) async fn stop_updates(
 /// SCM's 30 s.
 pub const RUNTIME_GRACE: Duration = Duration::from_secs(5);
 
-/// `serve`'s result, or `None` once `grace` has passed since `stopping`
-/// turned true: the future is dropped then, and `app.shutdown_forced` is
-/// logged.
+/// `serve`'s result, or `None` once `grace` (read when `stopping` turns
+/// true) has passed since: the future is dropped then, and
+/// `app.shutdown_forced` is logged.
 async fn bounded<T>(
     serve: impl Future<Output = T>,
     stopping: watch::Receiver<bool>,
-    grace: Duration,
+    grace: impl FnOnce() -> Duration,
 ) -> Option<T> {
     tokio::select! {
         served = serve => Some(served),
-        () = forced_after(stopping, grace) => {
+        waited = forced_after(stopping, grace) => {
             lodestar_log::log_event!(
                 crate::logging::events::APP_SHUTDOWN_FORCED,
-                waited_s = grace.as_secs()
+                waited_s = waited.as_secs()
             );
             None
         }
     }
 }
 
-/// Resolves `grace` after `stopping` turns true; never if it doesn't.
-async fn forced_after(mut stopping: watch::Receiver<bool>, grace: Duration) {
+/// Resolves `grace()` after `stopping` turns true, with the time it
+/// waited; never if it doesn't turn true.
+async fn forced_after(
+    mut stopping: watch::Receiver<bool>,
+    grace: impl FnOnce() -> Duration,
+) -> Duration {
     while !*stopping.borrow_and_update() {
         if stopping.changed().await.is_err() {
             std::future::pending::<()>().await;
         }
     }
+    let grace = grace();
     tokio::time::sleep(grace).await;
+    grace
 }
 
 /// How a stop that ran to its end went.
@@ -1147,8 +1330,10 @@ impl Handles {
     /// batch), then the indexer, then the percolator. The stop event is
     /// the last write, and only when every save before it worked: a failed
     /// save never stops the rest, but leaves the stop unclean, so the next
-    /// start runs the repair (X-stop-clean-on-save-fail).
-    pub async fn shutdown(self) -> Result<Stop, BoxError> {
+    /// start runs the repair (X-stop-clean-on-save-fail). A
+    /// [`StopKind::Short`] stop gives the plugins one shared deadline,
+    /// [`SHORT_PLUGIN_WAIT`], and stops the companions after the saves.
+    pub async fn shutdown(self, kind: StopKind) -> Result<Stop, BoxError> {
         lodestar_log::log_event!(crate::logging::events::APP_STOPPING);
         // First, and never waits on a sample under way.
         let (stop, sampler) = self.storage;
@@ -1167,20 +1352,31 @@ impl Handles {
         }
         // No remote session outlives the pipeline's save.
         self.cluster.shutdown().await;
-        let pipeline = self.pipeline.stop().await;
+        let pipeline = stop_pipeline(self.pipeline, kind).await;
         // After the plugins that use them, even if the pipeline's stop
-        // failed; each companion's stop is bounded.
-        if let Some(c) = self.companions {
+        // failed; each companion's stop is bounded. A short stop saves
+        // first: the companions come last.
+        let mut companions = self.companions;
+        if kind == StopKind::Full
+            && let Some(c) = companions.take()
+        {
             c.shutdown().await;
         }
         let tail = StopTail {
             hot: self.hot,
             hot_dir: self.hot_dir,
             search: self.search,
-            insights: self.insights,
+            insights: Some(self.insights),
             percolator: self.percolator,
         };
-        stop_after_pipeline(pipeline?, tail).await
+        let stopped = match pipeline {
+            Ok(pipeline) => stop_after_pipeline(pipeline, tail).await,
+            Err(e) => Err(e.into()),
+        };
+        if let Some(c) = companions {
+            c.shutdown().await;
+        }
+        stopped
     }
 }
 
@@ -1189,8 +1385,118 @@ struct StopTail {
     hot: Arc<HotColumns>,
     hot_dir: std::path::PathBuf,
     search: Option<Arc<Serving>>,
-    insights: (watch::Sender<bool>, JoinHandle<()>),
+    /// None when a start failed before it was spawned ([`Abandon`]).
+    insights: Option<(watch::Sender<bool>, JoinHandle<()>)>,
     percolator: Option<(watch::Sender<bool>, JoinHandle<()>)>,
+}
+
+/// What a start that fails part-way stops before it returns its error
+/// (PLAT-01): whatever has started, in [`Handles::shutdown`]'s order, so a
+/// failed start saves what a stop saves. Without it the running pipeline,
+/// index and tasks were dropped: no queue, DHT state or hot snapshot
+/// saved, and the next start rebuilt the hot columns from SQLite and ran
+/// the unclean-stop repair. The start's own error is returned unchanged
+/// (exit 1, `app.command_failed`); a failure while stopping is logged
+/// where it happens, as at a stop.
+struct Abandon {
+    hot: Arc<HotColumns>,
+    hot_dir: std::path::PathBuf,
+    /// The settings connection: the snapshot's stamp is written through it
+    /// when the pipeline (which holds the writer's) never ran.
+    control: Arc<Mutex<Store>>,
+    search: Option<Arc<Serving>>,
+    companions: Option<crate::companions::Companions>,
+}
+
+/// What had started after the pipeline when the start failed.
+struct StartedAfter {
+    cluster: Option<crate::cluster::Cluster>,
+    /// The blocklist refresher and its stop.
+    subscriptions: Option<(watch::Sender<bool>, JoinHandle<()>)>,
+}
+
+impl Abandon {
+    /// The pipeline isn't running (it failed to start, or a step before
+    /// it did): the companions stop, the hot snapshot is saved again, so
+    /// the next start loads it, and the indexer stops. No stop event: a
+    /// pipeline that failed part-way through its start may have written
+    /// its start event, and then the next start runs the repair. Nor
+    /// `app.stopping`, whose queue and DHT state aren't saved here: the
+    /// start's error is logged (`app.command_failed`).
+    async fn before_pipeline(self, error: BoxError) -> BoxError {
+        if let Some(c) = self.companions {
+            c.shutdown().await;
+        }
+        let (hot, dir, control) = (self.hot, self.hot_dir, self.control);
+        let saved = tokio::task::spawn_blocking(move || {
+            let mut store = control.lock().unwrap_or_else(|e| e.into_inner());
+            save_hot_again(&mut store, &hot, &dir);
+        })
+        .await;
+        if let Err(e) = saved {
+            lodestar_log::log_event!(
+                crate::logging::events::APP_HOT_SAVE_FAILED,
+                error = lodestar_log::Error::new(&e)
+            );
+        }
+        if let Some(search) = self.search {
+            // A failure is the search crate's to log; the start's error
+            // is the one returned.
+            let _ = tokio::task::spawn_blocking(move || search.stop()).await;
+        }
+        error
+    }
+
+    /// The pipeline ran: what started after it stops first, then the
+    /// pipeline (its queue, DHT state and last commit saved), the
+    /// companions, and the same tail as a stop ([`stop_after_pipeline`]):
+    /// the hot snapshot, the indexer, and the stop event last, only when
+    /// every save worked. So the next start finds a clean stop.
+    async fn after_pipeline(
+        self,
+        pipeline: Pipeline,
+        started: StartedAfter,
+        error: BoxError,
+    ) -> BoxError {
+        lodestar_log::log_event!(crate::logging::events::APP_STOPPING);
+        if let Some((stop, refresher)) = started.subscriptions {
+            let _ = stop.send(true);
+            let _ = refresher.await;
+        }
+        if let Some(cluster) = started.cluster {
+            cluster.shutdown().await;
+        }
+        let stopped = pipeline.stop().await;
+        if let Some(c) = self.companions {
+            c.shutdown().await;
+        }
+        // A pipeline whose stop failed (a task that panicked) has no store
+        // to save through: no stop event, so the next start repairs.
+        if let Ok(stopped) = stopped {
+            let tail = StopTail {
+                hot: self.hot,
+                hot_dir: self.hot_dir,
+                search: self.search,
+                insights: None,
+                percolator: None,
+            };
+            let _ = stop_after_pipeline(stopped, tail).await;
+        }
+        error
+    }
+}
+
+/// Saves the hot snapshot again after a start failed before the pipeline
+/// ran (blocking): `open_hot` cleared its stamp, and nothing has changed
+/// the columns since. A failure is logged, and costs the next start a
+/// rebuild from SQLite, as before.
+fn save_hot_again(store: &mut Store, hot: &HotColumns, dir: &Path) {
+    if let Err(e) = lodestar_pipeline::save_hot(store, hot, dir) {
+        lodestar_log::log_event!(
+            crate::logging::events::APP_HOT_SAVE_FAILED,
+            error = lodestar_log::Error::new(&e)
+        );
+    }
 }
 
 /// The end of [`Handles::shutdown`], once the pipeline has stopped: the
@@ -1216,9 +1522,10 @@ async fn stop_after_pipeline(
         tokio::task::spawn_blocking(move || search.stop()).await??;
     }
     // After the indexer's last commit, which it then records.
-    let (stop, recorder) = tail.insights;
-    let _ = stop.send(true);
-    let _ = recorder.await;
+    if let Some((stop, recorder)) = tail.insights {
+        let _ = stop.send(true);
+        let _ = recorder.await;
+    }
     if let Some((stop, task)) = tail.percolator {
         // After the indexer, whose last commit it may still record.
         let _ = stop.send(true);
@@ -1693,7 +2000,9 @@ mod bounded_tests {
         tx.send(true).unwrap();
         let got = tokio::time::timeout(
             DEADLINE,
-            bounded(std::future::pending::<()>(), rx, Duration::from_millis(50)),
+            bounded(std::future::pending::<()>(), rx, || {
+                Duration::from_millis(50)
+            }),
         )
         .await
         .expect("the bound ended it");
@@ -1705,10 +2014,53 @@ mod bounded_tests {
     async fn a_serve_that_ends_returns_its_result() {
         let (tx, rx) = watch::channel(false);
         tx.send(true).unwrap();
-        let got = tokio::time::timeout(DEADLINE, bounded(async { 7 }, rx, DEADLINE * 2))
+        let got = tokio::time::timeout(DEADLINE, bounded(async { 7 }, rx, || DEADLINE * 2))
             .await
             .unwrap();
         assert_eq!(got, Some(7));
+    }
+
+    /// The bound is read when the signal fires, not before (PLAT-04): a
+    /// short stop's grace, chosen by the signal, is the one waited.
+    #[tokio::test]
+    async fn the_bound_is_read_when_the_signal_fires() {
+        let (tx, rx) = watch::channel(false);
+        let short = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let read = short.clone();
+        let grace = move || {
+            if read.load(std::sync::atomic::Ordering::SeqCst) {
+                Duration::from_millis(50)
+            } else {
+                DEADLINE * 10
+            }
+        };
+        let race = tokio::spawn(bounded(std::future::pending::<()>(), rx, grace));
+        // Polled first (this test's runtime has one thread), so a bound
+        // read up front would be the long one.
+        for _ in 0..10 {
+            tokio::task::yield_now().await;
+        }
+        short.store(true, std::sync::atomic::Ordering::SeqCst);
+        tx.send(true).unwrap();
+        let got = tokio::time::timeout(DEADLINE, race)
+            .await
+            .expect("the short bound ended it")
+            .unwrap();
+        assert_eq!(got, None);
+    }
+
+    /// The stop's kind is the one the signal resolved to, and the full
+    /// stop until it has (PLAT-04).
+    #[tokio::test]
+    async fn the_signal_says_how_to_stop() {
+        let (fire, fired) = tokio::sync::oneshot::channel();
+        let (signal, kind) = remember_kind(async move { fired.await.unwrap() });
+        assert_eq!(kind(), StopKind::Full, "a serve that ends by itself");
+        fire.send(StopKind::Short).unwrap();
+        tokio::time::timeout(DEADLINE, signal).await.unwrap();
+        assert_eq!(kind(), StopKind::Short);
+        assert_eq!(StopKind::Short.grace(), SHORT_STOP_GRACE);
+        assert_eq!(StopKind::Full.grace(), SHUTDOWN_GRACE);
     }
 
     /// Before the signal the bound never runs, even at zero: only `serve`
@@ -1718,7 +2070,7 @@ mod bounded_tests {
         let (_tx, rx) = watch::channel(false);
         let (done, ended) = tokio::sync::oneshot::channel();
         let serve = async move { ended.await.unwrap() };
-        let race = tokio::spawn(bounded(serve, rx, Duration::ZERO));
+        let race = tokio::spawn(bounded(serve, rx, || Duration::ZERO));
         for _ in 0..10 {
             tokio::task::yield_now().await;
         }
@@ -1892,7 +2244,7 @@ mod tests {
             let _ = held.await;
             d.store(true, Ordering::SeqCst);
         };
-        let serving = tokio::spawn(bounded(serve, stopping, DEADLINE * 2));
+        let serving = tokio::spawn(bounded(serve, stopping, || DEADLINE * 2));
         fire.send(()).unwrap();
         // The engine hears the stop while the drain is still held open.
         tokio::time::timeout(DEADLINE, engine.wait_for(|stopped| *stopped))
@@ -1999,7 +2351,7 @@ mod stop_tests {
             hot: Arc::new(HotColumns::new()),
             hot_dir,
             search: None,
-            insights: notes_the_newest_event(db, &seen),
+            insights: Some(notes_the_newest_event(db, &seen)),
             percolator: Some(notes_the_newest_event(db, &seen)),
         };
         let stop = stop_after_pipeline(stopped, tail).await.unwrap();
@@ -2007,6 +2359,66 @@ mod stop_tests {
         let start = Some(event::START);
         assert_eq!(*seen.lock().unwrap(), [start, start]);
         stop
+    }
+
+    /// A plugin that ignores its stop, with its saves at the stop landed.
+    struct IgnoresStop(lodestar_sources::Manifest);
+
+    impl lodestar_sources::SourcePlugin for IgnoresStop {
+        fn manifest(&self) -> &lodestar_sources::Manifest {
+            &self.0
+        }
+
+        fn run(
+            &self,
+            _ctx: lodestar_sources::SourceCtx,
+        ) -> BoxFuture<'_, Result<(), lodestar_sources::PluginError>> {
+            Box::pin(std::future::pending())
+        }
+    }
+
+    /// PLAT-04: a short stop waits [`SHORT_PLUGIN_WAIT`] for a plugin that
+    /// ignores its stop, not the configured 15 s, and is still clean once
+    /// its saves have landed.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_short_stop_cuts_a_hanging_plugins_wait() {
+        use lodestar_sources::{Consent, Kind, Manifest, Network, Priority, Risk};
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path().join("t.db"), StoreConfig::default()).unwrap();
+        let plugin = IgnoresStop(Manifest {
+            id: "hangs",
+            name: "hangs",
+            version: "1",
+            kinds: &[Kind::Discovery],
+            networks: &[Network::Bt],
+            endpoints: &[],
+            risk: Risk::High,
+            consent: Consent::None,
+            default_priority: Priority::Low,
+            enabled_by_default: true,
+            always_adult: false,
+            finds_private: false,
+        });
+        let config = PipelineConfig::default();
+        assert_eq!(config.plugin_stop_timeout, Duration::from_secs(15));
+        let pipeline =
+            Pipeline::start_with(config, store, vec![Arc::new(plugin)], Arc::new(NoFetch))
+                .await
+                .unwrap();
+        let running = || pipeline.sources().iter().all(|s| s.running);
+        let deadline = std::time::Instant::now() + Duration::from_secs(20);
+        while !running() {
+            assert!(std::time::Instant::now() < deadline, "the plugin never ran");
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        let began = std::time::Instant::now();
+        let stopped = stop_pipeline(pipeline, StopKind::Short).await.unwrap();
+        assert!(
+            began.elapsed() < Duration::from_secs(10),
+            "{:?}",
+            began.elapsed()
+        );
+        assert!(stopped.failed.is_empty(), "{:?}", stopped.failed);
     }
 
     /// A service that, once told to stop, notes the kind of the store's
@@ -2160,5 +2572,110 @@ mod stop_tests {
         assert_eq!(stop, Stop::SavesFailed(vec!["zq7_save_a", "zq7_save_b"]));
         assert_eq!((warned("zq7_save_a"), warned("zq7_save_b")), (1, 1));
         assert_eq!(stop_outcome(Vec::new()), Stop::Clean);
+    }
+}
+
+/// PLAT-01: a start that fails part-way stops what it started. A taken
+/// HTTP port fails before anything runs; a failure after the pipeline
+/// started stops it as a stop does; one before it saves the hot snapshot
+/// again. Each reads the store afterwards as the next start would.
+#[cfg(test)]
+mod start_failure_tests {
+    use super::*;
+    use lodestar_pipeline::event::{START, STOP};
+
+    /// Lodestar's config over `data`, the DHT off and the API on any port.
+    fn config(data: &Path) -> Config {
+        let mut config = Config {
+            data_dir: data.to_path_buf(),
+            ..Config::default()
+        };
+        config.http.bind = SocketAddr::from(([127, 0, 0, 1], 0));
+        config.dht.enabled = false;
+        config
+    }
+
+    /// The hot snapshot a clean stop leaves: saved, its stamp recorded.
+    fn save_a_snapshot(config: &Config) {
+        std::fs::create_dir_all(&config.data_dir).unwrap();
+        let mut store = Store::open(config.db_path(), config.store_config()).unwrap();
+        let hot_dir = config.data_dir.join("hot");
+        lodestar_pipeline::save_hot(&mut store, &HotColumns::new(), &hot_dir).unwrap();
+    }
+
+    /// Whether this process's start is marked done (`Restart::listening`):
+    /// a failure after the bind must leave it unmarked, so a relaunch that
+    /// fails still holds its window (`hold_if_relaunch_failed`). Global, so
+    /// it holds only while no test in this binary starts successfully.
+    fn marked_listening() -> bool {
+        system::Restart::global().has_listened()
+    }
+
+    /// What the next start finds: the newest start or stop event's kind,
+    /// and whether the hot columns load from the snapshot.
+    fn next_start_finds(config: &Config) -> (Option<u32>, bool) {
+        let mut store = Store::open(config.db_path(), config.store_config()).unwrap();
+        let last = store.last_event(&[START, STOP]).unwrap().map(|e| e.kind);
+        let hot_dir = config.data_dir.join("hot");
+        let (_, from_snapshot) = lodestar_pipeline::open_hot(&mut store, &hot_dir).unwrap();
+        (last, from_snapshot)
+    }
+
+    /// The review's case: the HTTP port is taken (a second copy, a
+    /// mistyped `http.bind`). The start fails with the bind's error before
+    /// the hot columns open or the pipeline starts: no start event, and
+    /// the snapshot's stamp is untouched. Before, the pipeline had started
+    /// and was dropped, its start event left with no stop.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_taken_http_port_fails_the_start_before_anything_runs() {
+        let dir = tempfile::tempdir().unwrap();
+        let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = taken.local_addr().unwrap();
+        let mut config = config(&dir.path().join("data"));
+        config.http.bind = addr;
+        save_a_snapshot(&config);
+        let Err(e) = Services::start(&config).await else {
+            panic!("the port is taken");
+        };
+        let text = e.to_string();
+        assert!(text.starts_with(&format!("binding {addr}: ")), "{text}");
+        assert_eq!(next_start_finds(&config), (None, true));
+    }
+
+    /// The cluster port is taken with workers allowed: `Cluster::start`
+    /// fails after the pipeline started. The pipeline stops as at a stop:
+    /// the hot snapshot is saved and the stop event written last, so the
+    /// next start loads the snapshot and runs no repair.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_failure_after_the_pipeline_started_stops_it_cleanly() {
+        let dir = tempfile::tempdir().unwrap();
+        let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut config = config(&dir.path().join("data"));
+        config.cluster.enabled = true;
+        config.cluster.listen = taken.local_addr().unwrap();
+        let Err(e) = Services::start(&config).await else {
+            panic!("the cluster port is taken");
+        };
+        let bind = format!("binding cluster.listen {}: ", config.cluster.listen);
+        assert!(e.to_string().contains(&bind), "{e}");
+        assert_eq!(next_start_finds(&config), (Some(STOP), true));
+        assert!(!marked_listening(), "a failure after the bind is at start");
+    }
+
+    /// `auth.json` can't be read: the start fails after the hot columns
+    /// opened (which cleared the snapshot's stamp) and before the pipeline
+    /// ran. The snapshot is saved again, so the next start loads it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_failure_before_the_pipeline_saves_the_hot_snapshot_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = config(&dir.path().join("data"));
+        save_a_snapshot(&config);
+        std::fs::write(config.data_dir.join("auth.json"), "not json").unwrap();
+        let Err(e) = Services::start(&config).await else {
+            panic!("auth.json is unreadable");
+        };
+        assert!(e.to_string().starts_with("loading auth: "), "{e}");
+        assert_eq!(next_start_finds(&config), (None, true));
+        assert!(!marked_listening(), "a failure after the bind is at start");
     }
 }
