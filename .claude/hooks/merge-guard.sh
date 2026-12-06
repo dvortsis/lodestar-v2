@@ -238,13 +238,17 @@ INSTRUCTION_REFUSAL = (COMMENT, "this session may not post an operator instructi
 UNREAD_REFUSAL = (COMMENT, "this session may not post a comment whose body the guard can't read.")
 
 
-def file_text(name):
+def file_text(name, whole=""):
     """A body file's text, or None when it can't be read (stdin, missing,
     not a regular file, under /dev or /proc). A relative path is read from the
-    session's folder (the hook's `cwd`)."""
+    session's folder (the hook's `cwd`), and only when the command changes no
+    folder (`cd`, `pushd`)."""
     if not name or name == "-" or unreadable(name):
         return None
-    path = os.path.join(os.environ.get("HOOK_CWD", ""), os.path.expanduser(name))
+    name = os.path.expanduser(name)
+    if not os.path.isabs(name) and re.search(r"(^|[\s;&|(])(cd|pushd)(\s|$)", whole):
+        return None
+    path = os.path.join(os.environ.get("HOOK_CWD", ""), name)
     real = os.path.realpath(path)
     if not os.path.isfile(real) or real.startswith(("/dev/", "/proc/")):
         return None
@@ -290,25 +294,28 @@ def json_body(text):
 
 def single_quoted(value, whole, flag):
     """Whether `value` was written as one single-quoted word after `flag`
-    ("field": a `body=` field; "body": gh's --body or -b), so the shell passed
-    it on as written."""
+    ("field": a `body=` field; "body": gh's --body or -b), and nowhere else in
+    the command, so the shell passed it on as written."""
     v = re.escape(value)
     if flag == "field":
-        return bool(re.search(r"body='" + v + "'", whole) or re.search(r"'body=" + v + "'", whole))
-    return bool(re.search(r"(--body=|--body[ \t]+|-b[ \t]+)'" + v + "'", whole))
+        quoted = len(re.findall(r"body='" + v + "'", whole)) + len(re.findall(r"'body=" + v + "'", whole))
+    else:
+        quoted = len(re.findall(r"(--body=|--body[ \t]+|-b[ \t]*=?)'" + v + "'", whole))
+    # Every copy of the value is that quoted word: one elsewhere doesn't vouch for it.
+    return quoted > 0 and quoted == len(re.findall(v, whole))
 
 
 def attached_heredoc(whole):
     """The text one inline heredoc feeds the gh command on its line, or None
     when the command's stdin can't be read here: no heredoc or more than one,
-    a `<` redirect, a pipe into gh, or an unquoted heredoc with an expansion."""
+    a `<` redirect, a heredoc on another command, or an unquoted heredoc with
+    an expansion."""
     doc = heredoc(whole)
     if doc is None:
         return None
     text, quoted = doc
     outside = whole.replace(text, "", 1)
-    if (outside.count("<<") != 1 or re.search(r"(?<!<)<(?!<)", outside)
-            or re.search(r"\|[ \t]*(\S*/)?gh[ \t]", outside)):
+    if outside.count("<<") != 1 or re.search(r"(?<!<)<(?!<)", outside):
         return None
     line = outside[:outside.index("<<")].rsplit("\n", 1)[-1]
     if not re.search(r"(^|[\s;&(])(\S*/)?gh[ \t]", line):
@@ -334,7 +341,7 @@ def check_comment(sources, whole):
                 if text is None:
                     return UNREAD_REFUSAL
             else:
-                text = file_text(value)
+                text = file_text(value, whole)
                 if text is None:
                     return UNREAD_REFUSAL
             body = json_body(text) if kind == "json" else text
@@ -400,10 +407,14 @@ def check_gh(args, whole):
                 sources.append(("text", value, "body"))
             elif a.startswith("--body="):
                 sources.append(("text", a[len("--body="):], "body"))
+            elif a.startswith("-b"):
+                sources.append(("text", a[3:] if a.startswith("-b=") else a[2:], "body"))
             elif a in ("-F", "--body-file"):
                 sources.append(("file", value))
             elif a.startswith("--body-file="):
                 sources.append(("file", a[len("--body-file="):]))
+            elif a.startswith("-F"):
+                sources.append(("file", a[3:] if a.startswith("-F=") else a[2:]))
             elif a in ("-e", "--editor"):
                 return UNREAD_REFUSAL
         return check_comment(sources, whole)

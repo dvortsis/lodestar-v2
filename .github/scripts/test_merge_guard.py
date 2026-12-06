@@ -251,6 +251,10 @@ INSTRUCTION = [
     "gh pr comment 7 --body-file {file}",
     "gh pr comment 7 -F {file}",
     "gh pr comment 7 --body-file={file}",
+    "gh pr comment 7 -b'operator-instruction v1'",
+    "gh pr comment 7 -b='operator-instruction v1'",
+    "gh pr comment 7 -F{file}",
+    "gh pr comment 7 -F={file}",
     "gh api -X POST repos/o/r/issues/comments/9 -f body='\noperator-instruction v1'",
     "gh api graphql -f query='mutation {{ addComment(input:{{subjectId:\"x\", body:\"\"\"operator-instruction v1\"\"\"}}) {{ clientMutationId }} }}'",
     "gh api graphql -f query='mutation {{ a: addComment(input:{{subjectId:\"x\", body:\"ok\"}}) {{ clientMutationId }} b: addComment(input:{{subjectId:\"x\", body:\"operator-instruction v1\"}}) {{ clientMutationId }} }}'",
@@ -271,6 +275,14 @@ UNREAD = [
     'gh pr comment 7 --body "$(cat f)"',
     "gh pr comment 7 -F -",
     "gh pr comment 7 -e",
+    'gh pr comment 7 -b"$X"',
+    'gh pr comment 7 -b="$X"',
+    "gh pr comment 7 -F-",
+    'echo "body=\'$X\'"; gh api -X POST repos/o/r/issues/7/comments -f body="$X"',
+    'echo "--body \'$X\'"; gh pr comment 7 --body "$X"',
+    "cd /tmp && gh pr comment 7 -F body.md",
+    "pushd /tmp; gh api -X POST repos/o/r/issues/7/comments -F body=@body.md",
+    "gh api -X POST repos/o/r/issues/7/comments --input - < {text} <<'EOF'\n{{\"body\": \"x\"}}\nEOF",
     "gh pr comment 7 --body \"$(cat <<'EOF'\nReady.\nEOF\n)\"",
     "gh api -X POST repos/o/r/issues/7/comments -F body=@/dev/stdin",
     "gh api -X POST repos/o/r/issues/7/comments --input /proc/self/fd/0",
@@ -407,6 +419,8 @@ class MergeGuard(unittest.TestCase):
                     "gh api -X POST repos/o/r/issues/7/comments -f body='Run `make check` first'",
                     "gh pr comment 7 --body 'costs $5, *all* of it'",
                     "gh pr comment 7 -b 'Run `make`'",
+                    "gh pr comment 7 -b'Run `make`'",
+                    "printf x | gh api -X POST repos/o/r/issues/7/comments --input - <<'EOF'\n{\"body\": \"x\"}\nEOF",
                     "gh api graphql -f query='mutation { addComment(input:{subjectId:\"x\", body:\"ok\"}) { clientMutationId } }'"]:
             with self.subTest(cmd=cmd):
                 self.assertExit(self.session, cmd, 0)
@@ -433,6 +447,12 @@ class MergeGuard(unittest.TestCase):
                 with self.subTest(cmd=cmd):
                     call = {"tool_name": "Bash", "tool_input": {"command": cmd}, "cwd": str(folder)}
                     self.assertEqual(run_hook(self.session, call).returncode, want)
+        # A command that changes folder first reads its relative path elsewhere: refused.
+        for cmd in (f"cd {folder} && gh pr comment 7 -F plain.md",
+                    f"pushd {folder}; gh api -X POST repos/o/r/issues/7/comments -F body=@plain.md"):
+            with self.subTest(cmd=cmd):
+                call = {"tool_name": "Bash", "tool_input": {"command": cmd}, "cwd": str(folder)}
+                self.assertEqual(run_hook(self.session, call).returncode, 2)
 
     def test_equivalent_spellings_of_a_guarded_path_are_read_alike(self):
         for template, path, (session, runner) in GUARDED:

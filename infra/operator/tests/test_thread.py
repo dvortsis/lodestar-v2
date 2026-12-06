@@ -268,6 +268,33 @@ class ControlPlaneRun(unittest.TestCase):
         self.assertEqual(got, [1, *range(12, 62)])
         self.assertFalse(self.kept(results[:50], runs)[1])
 
+    def test_deliver_pia_keeps_up_to_its_count_inside_its_window(self):
+        jobs = [job("act"), job("deliver-pia", started_at="2026-11-11T12:00:30Z", completed_at="2026-11-11T12:05:00Z")]
+        late_run = run(updated_at="2026-11-11T12:05:30Z")
+        lines = [self.at(i, f"2026-11-11T12:0{i}:00Z", "deliver-pia") for i in range(1, 6)]
+        # Two roles' lines, the firewall rule's and an unexpected error's: kept. A fifth drops the run.
+        got, cut, _ = self.kept(lines[:4], {RUN_ID: late_run}, {RUN_ID: jobs})
+        self.assertEqual((got, cut), ([1, 2, 3, 4], None))
+        got, cut, _ = self.kept(lines, {RUN_ID: late_run}, {RUN_ID: jobs})
+        self.assertEqual((got, cut), ([], "excess"))
+        # Before deliver-pia started, a line of it is dropped.
+        early = self.at(9, "2026-11-11T12:00:10Z", "deliver-pia")
+        self.assertEqual(self.kept([early], {RUN_ID: late_run}, {RUN_ID: jobs})[0], [])
+
+    def test_report_jobs_match_fleet_yml_and_the_presets(self):
+        from pathlib import Path
+
+        import yaml
+        root = Path(thread.__file__).resolve().parents[2]
+        wf = yaml.safe_load((root / thread.FLEET_WORKFLOW).read_text())
+        for name in thread.REPORT_JOBS:
+            self.assertIn(name, wf["jobs"])
+            self.assertNotIn("name", wf["jobs"][name])  # the API names a job by its key
+        # deliver-pia posts a line per role, one for its firewall rule and one on an unexpected error.
+        limits = yaml.safe_load((root / "infra" / "fleet" / "limits.yaml").read_text())
+        most = max(len(p["roles"]) for p in limits["presets"].values())
+        self.assertGreaterEqual(thread.REPORT_JOBS["deliver-pia"], most + 2)
+
     def test_the_events_and_jobs_are_fleet_ymls_own(self):
         from pathlib import Path
 
