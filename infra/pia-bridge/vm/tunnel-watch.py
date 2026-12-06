@@ -737,14 +737,16 @@ class Watcher:
     def drop_kept_cn(self):
         """A name (kept or just listed and kept) that failed addKey's certificate check: the
         file is removed, so the next start looks the name up again. This run keeps failing
-        closed on it."""
+        closed on it. A file that holds another name by now (a later `check` wrote it) stays."""
         if self.cn_source == "dropped":
             return
         self.cn_source = "dropped"
         try:
-            os.unlink(self.kept_path)
-        except OSError:
-            pass
+            data = loads(read_private(self.kept_path, "kept server name", limit=CN_FILE_MAX))
+            if isinstance(data, dict) and data.get("cn") == self.cn:
+                os.unlink(self.kept_path)
+        except (Fail, OSError):
+            pass  # unreadable: the next start ignores it and looks the name up anyway
 
     def presence(self, now):
         """"ok", "paused", "replaced", "gone", "unknown" or "lost". Docker saying the container

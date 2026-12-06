@@ -930,6 +930,31 @@ class KeptNameTest(RestoresSignals):
         self.assertEqual([round(x - t) for x in n], [0, 25, 50, 75, 100])
         self.assertLessEqual(s.clock.t - t, tw.CN_LOOKUP_BOUND_S + 15)
 
+    def test_a_stop_during_the_lookup_ends_it_at_once(self):
+        s = Sim(self)
+        n = []
+
+        def unlisted(ip):  # never listed; a stop arrives with the 2nd fetch
+            n.append(s.clock.t)
+            s.w.stop = len(n) >= 2
+        s.pia.server_name = unlisted
+        t = s.clock.t
+        with self.assertRaises(tw.Fail):
+            s.w.preflight()
+        self.assertEqual(len(n), 2)  # not CN_LOOKUP_TRIES
+        self.assertLessEqual(s.clock.t - t, tw.CN_LOOKUP_GAP_S)  # the fake clock didn't run on to the bound
+
+    def test_a_signal_mid_lookup_ends_a_watch_start_with_0(self):
+        s = Sim(self)
+        n = []
+        s.pia.server_name = lambda ip: n.append(s.clock.t)  # never listed
+        s.host.pending = [(T0 + 15, lambda: os.kill(os.getpid(), signal.SIGTERM))]  # between the 2nd and 3rd fetch
+        t = s.clock.t
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(tw.cmd_watch(s.args, s.host, s.pia, io.StringIO()), 0)
+        self.assertEqual(len(n), 2)
+        self.assertLess(s.clock.t - t, 2 * tw.CN_LOOKUP_GAP_S)
+
     def test_the_kept_name_is_reused_by_check_then_drill_then_watch(self):
         s = Sim(self)
         out = io.StringIO()
@@ -986,6 +1011,14 @@ class KeptNameTest(RestoresSignals):
         r = s.w.register(s.w.live, PRIV, pub_of(PRIV))
         self.assertEqual(r.code, "certificate_name")
         self.assertFalse(self.kept(s).exists())  # the next start doesn't reuse it
+
+    def test_a_kept_file_rewritten_since_with_another_name_is_left(self):
+        s = Sim(self)
+        s.pia.server_name = lambda ip: "catest999"
+        s.w.preflight()
+        tw.write_kept_cn(self.kept(s), "k" * 43, ENDPOINT, CN)  # a later `check` found the right name
+        self.assertEqual(s.w.register(s.w.live, PRIV, pub_of(PRIV)).code, "certificate_name")
+        self.assertEqual(tw.read_kept_cn(self.kept(s), "k" * 43, ENDPOINT), (CN, None))
 
     def test_a_new_wg0_conf_ignores_the_kept_name(self):
         s = Sim(self, keep_cn=True)
