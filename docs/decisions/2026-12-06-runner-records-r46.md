@@ -30,13 +30,17 @@ The runner's blocker review registered five new entries, B-8 to B-12, in its blo
   - It includes a store migration, which takes the next free number. The runner gives the session the detail by message.
   - After X-filter12-fix-b. It joins R-v1-cut's and G-v1-security's deps.
 
+## Folds
+- **X-glossary-drift** also brings the user guide's "saved search" wording in line with Create alert, now that X-alert-noun (#1336) has changed the app. It gains X-alert-noun as a dependency.
+- **X-ci-main-concurrency** owns `web.yml` as well as `ci.yml`, since both run on every push to main.
+
 ## Step-0 rulings (2026-12-06)
 - **X-filter12-fix is split in two PRs.** It keeps its id and title; this PR fixes S4-16, and its owns narrow to the filter crate, the classify payload and its tests, the filters API and its tests, and the API schema. **X-filter12-fix-b** (core, Opus) takes FILTER-12 as part 2:
   - after X-filter12-fix and X-crfix-enrich;
   - the runner gives the session the detail by message and grants the exact files;
   - it joins R-v1-cut's and G-v1-security's deps next to X-filter12-fix;
   - `/security-review` and a fresh second read.
-- **X-crfix-enrich-b and X-filter12-fix-b share pipeline call sites.** They never run side by side; whichever merges second resolves.
+- **X-crfix-enrich-b and X-filter12-fix-b share pipeline call sites.** They may run side by side only on those call-site lines; whichever merges second resolves.
 - **X-sec-S7-06:** brief 2026-12-06, after X-logscrub-fix-6 (#1332), which joins its deps.
   - Granted: `.github/scripts/log_lint.py`, `.github/scripts/test_log_lint.py` and one test line in `crates/lodestar/src/windows/logfile.rs`.
   - The file log drops a line's text past 16 KiB, as the ring and the stream already do.
