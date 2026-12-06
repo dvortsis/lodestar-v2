@@ -20,10 +20,14 @@
 //! that falls behind gets one `resync` and carries on from live: it's
 //! never disconnected for it, and nothing grows per client.
 //!
-//! **Caps:** [`EventsConfig::max_streams`] in all and
-//! [`EventsConfig::max_per_session`] per session; past either, a 429
-//! with `Retry-After`. A slot is released when the response body is
-//! dropped (the client went away).
+//! **Caps:** [`EventsConfig::max_streams`] in all, past which a 429 with
+//! `Retry-After`, and [`EventsConfig::max_per_session`] per session, past
+//! which the session's oldest stream is closed to admit the new one (a
+//! client that vanished without closing its socket would otherwise hold
+//! its slots until the kernel gave up on it). A slot is held by the
+//! client's task: it's released when the client goes away, its stream is
+//! replaced, or a frame can't be queued within
+//! [`EventsConfig::send_timeout`] (a client that stopped reading).
 //!
 //! **Transport:** `text/event-stream`, `Cache-Control: no-store`,
 //! `X-Accel-Buffering: no`, `retry:` first, an SSE comment as a heartbeat.
@@ -101,10 +105,14 @@ pub struct EventsConfig {
     /// An `insights` event this often, while anyone subscribes (§10.9.6:
     /// every 30 s).
     pub insights_every: Duration,
-    /// Concurrent streams in all...
+    /// Concurrent streams in all: past it, a 429...
     pub max_streams: usize,
-    /// ...and per session (the UI opens one per tab).
+    /// ...and per session (the UI opens one per tab): past it, the
+    /// session's oldest stream is replaced.
     pub max_per_session: usize,
+    /// How long a frame may wait for room in the client's queue before
+    /// its stream ends (two heartbeats).
+    pub send_timeout: Duration,
     /// Live queries (`search_live`).
     pub live: LiveConfig,
 }
@@ -122,6 +130,7 @@ impl Default for EventsConfig {
             insights_every: Duration::from_secs(30),
             max_streams: 64,
             max_per_session: 4,
+            send_timeout: Duration::from_secs(30),
             live: LiveConfig::default(),
         }
     }
@@ -190,8 +199,12 @@ struct Ring {
 
 #[derive(Debug, Default)]
 struct Slots {
+    /// Streams counted against the caps: the sum of `per_session`'s
+    /// lengths.
     total: usize,
-    per_session: HashMap<u64, usize>,
+    /// Each session's streams, oldest first: (slot id, its replace signal).
+    per_session: HashMap<u64, VecDeque<(u64, Arc<Notify>)>>,
+    next_id: u64,
 }
 
 /// Commits reported by the indexer thread, coalesced: the sink adds to
@@ -397,7 +410,7 @@ impl Subscription {
 pub enum Refused {
     /// Past [`EventsConfig::max_streams`].
     Full,
-    /// Past [`EventsConfig::max_per_session`].
+    /// [`EventsConfig::max_per_session`] is 0.
     SessionFull,
     /// Shutting down.
     Closed,
@@ -408,18 +421,32 @@ pub enum Refused {
 pub struct Slot {
     hub: Arc<EventHub>,
     session: u64,
+    id: u64,
+    /// Notified when a newer stream of the session takes this slot.
+    replaced: Arc<Notify>,
+}
+
+impl Slot {
+    /// Resolves once a newer stream of the session has taken this slot
+    /// (at once if that already happened).
+    pub async fn replaced(&self) {
+        self.replaced.notified().await;
+    }
 }
 
 impl Drop for Slot {
     fn drop(&mut self) {
         {
             let mut slots = lock(&self.hub.slots);
-            slots.total -= 1;
-            if let Some(n) = slots.per_session.get_mut(&self.session) {
-                *n -= 1;
-                if *n == 0 {
+            // A replaced slot was already handed to its successor.
+            if let Some(q) = slots.per_session.get_mut(&self.session)
+                && let Some(i) = q.iter().position(|(id, _)| *id == self.id)
+            {
+                q.remove(i);
+                if q.is_empty() {
                     slots.per_session.remove(&self.session);
                 }
+                slots.total -= 1;
             }
         }
         // Outside the slots' lock: the registry has its own.
@@ -579,26 +606,47 @@ impl EventHub {
         self.publish_tagged(&Event::Alerts(event), adult_shown)
     }
 
-    /// Takes a stream slot for `session`.
+    /// Takes a stream slot for `session`. At the session's cap its
+    /// oldest stream is told to end ([`Slot::replaced`]) and its slot is
+    /// handed over, so the counts don't change; past the global cap with
+    /// room in the session, [`Refused::Full`].
     pub fn acquire(self: &Arc<Self>, session: u64) -> Result<Slot, Refused> {
         if self.is_closed() {
             return Err(Refused::Closed);
         }
-        let mut slots = lock(&self.slots);
-        if slots.total >= self.config.max_streams {
-            return Err(Refused::Full);
-        }
-        let mine = slots.per_session.entry(session).or_insert(0);
-        if *mine >= self.config.max_per_session {
+        let cap = self.config.max_per_session;
+        if cap == 0 {
             return Err(Refused::SessionFull);
         }
-        *mine += 1;
-        slots.total += 1;
-        drop(slots);
+        let mut guard = lock(&self.slots);
+        let slots = &mut *guard;
+        let at_cap = slots
+            .per_session
+            .get(&session)
+            .is_some_and(|q| q.len() >= cap);
+        if !at_cap && slots.total >= self.config.max_streams {
+            return Err(Refused::Full);
+        }
+        let id = slots.next_id;
+        slots.next_id += 1;
+        let replaced = Arc::new(Notify::new());
+        let q = slots.per_session.entry(session).or_default();
+        if at_cap {
+            if let Some((_, oldest)) = q.pop_front() {
+                // Stored if its task isn't waiting yet.
+                oldest.notify_one();
+            }
+        } else {
+            slots.total += 1;
+        }
+        q.push_back((id, replaced.clone()));
+        drop(guard);
         self.live.opened(session);
         Ok(Slot {
             hub: self.clone(),
             session,
+            id,
+            replaced,
         })
     }
 
@@ -666,9 +714,12 @@ impl EventHub {
     }
 
     /// The response body for one client: `retry:`, then its subscription's
-    /// frames with heartbeats between, until it goes away, the hub closes
-    /// or `signed_in` (asked at each heartbeat) says its session has
-    /// ended. `slot` is released when the body is dropped.
+    /// frames with heartbeats between, until it goes away, the hub closes,
+    /// a newer stream of its session replaces it, a frame waits longer
+    /// than [`EventsConfig::send_timeout`] for room, or `signed_in` (asked
+    /// at each heartbeat) says its session has ended. The client's task
+    /// holds `slot`, so it's released when the task ends, whether or not
+    /// the server still holds the body.
     fn stream(
         self: &Arc<Self>,
         slot: Slot,
@@ -687,17 +738,26 @@ impl EventHub {
         let (out, rx) = mpsc::channel::<Bytes>(self.config.queue.max(1));
         let mut closed = self.closed.subscribe();
         let heartbeat = self.config.heartbeat;
+        let send_timeout = self.config.send_timeout;
         let retry = Bytes::from(format!("retry: {}\n\n", self.config.retry.as_millis()));
         tokio::spawn(async move {
-            // Gives up when the hub closes while the socket is full.
+            // Held here, not by the body: a server that can't write to the
+            // socket stops polling the body, and would hold the slot with it.
+            let slot = slot;
+            // Gives up when the hub closes, the stream is replaced, or the
+            // client hasn't made room within `send_timeout`.
             let send = |frame: Bytes, closed: &watch::Receiver<bool>| {
                 let out = out.clone();
                 let mut closed = closed.clone();
+                let slot = &slot;
                 async move {
                     tokio::select! {
                         biased;
                         _ = closed.wait_for(|c| *c) => false,
-                        sent = out.send(frame) => sent.is_ok(),
+                        () = slot.replaced() => false,
+                        sent = tokio::time::timeout(send_timeout, out.send(frame)) => {
+                            matches!(sent, Ok(Ok(())))
+                        }
                     }
                 }
             };
@@ -717,6 +777,7 @@ impl EventHub {
                 let frames = tokio::select! {
                     biased;
                     _ = closed.wait_for(|c| *c) => break,
+                    () = slot.replaced() => break,
                     () = out.closed() => break,
                     item = sub.next() => match item {
                         Some(Item::Event(s)) => vec![s.frame.clone()],
@@ -760,7 +821,7 @@ impl EventHub {
                 }
             }
         });
-        Body::from_stream(Frames { rx, _slot: slot })
+        Body::from_stream(Frames { rx })
     }
 }
 
@@ -796,10 +857,10 @@ fn frame(id: Option<&str>, event: &Event) -> Bytes {
     Bytes::from(s)
 }
 
-/// The response body: frames from the client's task, holding its slot.
+/// The response body: frames from the client's task, which holds the
+/// slot. It ends when the task does.
 struct Frames {
     rx: mpsc::Receiver<Bytes>,
-    _slot: Slot,
 }
 
 impl futures_core::Stream for Frames {
@@ -1033,7 +1094,11 @@ pub(crate) fn session_of(auth: &Auth, headers: &HeaderMap, peer: IpAddr) -> u64 
 /// replay what was missed; when that can't be done exactly (a restart,
 /// too long ago, or an id that isn't ours), a `resync` comes first. A
 /// client that falls behind gets a `resync` and carries on from live. A
-/// comment every 15 s keeps the connection open; `retry:` is 5 s.
+/// comment every 15 s keeps the connection open; `retry:` is 5 s. A
+/// session holds up to 4 streams: a fifth ends its oldest, which sees a
+/// plain end of stream and reconnects with `Last-Event-ID` as after any
+/// other. A stream that can't take a frame for 30 s (the client stopped
+/// reading) ends too.
 #[utoipa::path(
     operation_id = "getEvents",
     get,
@@ -1058,7 +1123,7 @@ pub(crate) fn session_of(auth: &Auth, headers: &HeaderMap, peer: IpAddr) -> u64 
         (status = 401, description = "No session (`login_required`).", body = ErrorEnvelope),
         (
             status = 429,
-            description = "Too many open streams, in all or for this session (`too_many_streams`).",
+            description = "Too many open streams on the server (`too_many_streams`). A session at its own cap isn't refused: its oldest stream ends and the new one opens.",
             body = ErrorEnvelope,
             headers(("Retry-After" = u32, description = "Seconds to wait."))
         ),
@@ -1091,7 +1156,7 @@ pub(crate) async fn events(
             let mut res = ApiError::new(
                 StatusCode::TOO_MANY_REQUESTS,
                 "too_many_streams",
-                "Too many live connections are open; close a tab or try again shortly.",
+                "Too many live connections are open on this server; try again shortly.",
             )
             .into_response();
             res.headers_mut()
@@ -1261,22 +1326,133 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn caps_hold_and_slots_come_back() {
+    async fn caps_replace_a_sessions_oldest_and_refuse_past_all() {
         let h = hub(EventsConfig {
             max_streams: 3,
             max_per_session: 2,
             ..EventsConfig::default()
         });
+        let told = |slot: &Slot| {
+            let mut f = std::pin::pin!(slot.replaced());
+            let waker = std::task::Waker::noop();
+            f.as_mut()
+                .poll(&mut std::task::Context::from_waker(waker))
+                .is_ready()
+        };
         let a1 = h.acquire(1).unwrap();
-        let _a2 = h.acquire(1).unwrap();
-        assert_eq!(h.acquire(1).err(), Some(Refused::SessionFull));
-        let _b = h.acquire(2).unwrap();
-        assert_eq!(h.acquire(3).err(), Some(Refused::Full));
+        let a2 = h.acquire(1).unwrap();
+        // At the session's cap: its oldest is told to go, the counts stay.
+        let a3 = h.acquire(1).unwrap();
+        assert_eq!(h.streams(), 2);
+        assert!(told(&a1), "the oldest is replaced");
+        assert!(!told(&a2) && !told(&a3));
+        // Its slot went to the newcomer: dropping it frees nothing.
         drop(a1);
-        let _a = h.acquire(1).unwrap();
+        assert_eq!(h.streams(), 2);
+        let _b = h.acquire(2).unwrap();
+        assert_eq!(h.acquire(3).err(), Some(Refused::Full), "past all");
+        // A full session still replaces its own, even with the hub full.
+        let a4 = h.acquire(1).unwrap();
+        assert!(told(&a2));
         assert_eq!(h.streams(), 3);
+        drop(a2);
+        drop(a3);
+        assert_eq!(h.streams(), 2, "a3 was still counted");
+        let _c = h.acquire(3).unwrap();
+        drop(a4);
+        assert!(!lock(&h.slots).per_session.contains_key(&1));
         h.close();
         assert_eq!(h.acquire(4).err(), Some(Refused::Closed));
+        let none = hub(EventsConfig {
+            max_per_session: 0,
+            ..EventsConfig::default()
+        });
+        assert_eq!(none.acquire(1).err(), Some(Refused::SessionFull));
+    }
+
+    async fn next_chunk(body: &mut axum::body::BodyDataStream) -> Option<Bytes> {
+        use futures_core::Stream;
+        std::future::poll_fn(|cx| Pin::new(&mut *body).poll_next(cx))
+            .await
+            .map(Result::unwrap)
+    }
+
+    /// Reads `body` until it ends, or panics after `wait`.
+    async fn until_ended(body: &mut axum::body::BodyDataStream, wait: Duration) -> String {
+        let mut text = String::new();
+        tokio::time::timeout(wait, async {
+            while let Some(chunk) = next_chunk(body).await {
+                text.push_str(std::str::from_utf8(&chunk).unwrap());
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("still open after {wait:?}"));
+        text
+    }
+
+    #[tokio::test]
+    async fn a_replaced_stream_ends_and_its_successor_carries_on() {
+        let h = hub(EventsConfig {
+            max_per_session: 2,
+            ..EventsConfig::default()
+        });
+        let mut old = h
+            .stream(h.acquire(1).unwrap(), all(), None, || true)
+            .into_data_stream();
+        let _kept = h.stream(h.acquire(1).unwrap(), all(), None, || true);
+        let first = tokio::time::timeout(Duration::from_secs(10), next_chunk(&mut old))
+            .await
+            .expect("open")
+            .expect("a first frame");
+        assert!(first.starts_with(b"retry:"));
+        let mut new = h
+            .stream(h.acquire(1).unwrap(), all(), None, || true)
+            .into_data_stream();
+        let rest = until_ended(&mut old, Duration::from_secs(10)).await;
+        assert_eq!(rest, "", "a plain end of stream");
+        assert_eq!(h.streams(), 2);
+        let id = h.publish(&torrents(1)).unwrap();
+        let mut seen = String::new();
+        while !seen.contains(&id) {
+            let chunk = tokio::time::timeout(Duration::from_secs(10), next_chunk(&mut new))
+                .await
+                .expect("the successor gets events")
+                .expect("the successor stays open");
+            seen.push_str(std::str::from_utf8(&chunk).unwrap());
+        }
+    }
+
+    /// A client that stops reading: once a frame has waited
+    /// `send_timeout` for room, its stream ends and the slot comes back,
+    /// though the body is never polled (or dropped).
+    #[tokio::test(start_paused = true)]
+    async fn a_stream_that_is_not_read_ends_after_the_send_timeout() {
+        let config = EventsConfig {
+            queue: 1,
+            ..EventsConfig::default()
+        };
+        let timeout = config.send_timeout;
+        let h = hub(config);
+        let body = h.stream(h.acquire(1).unwrap(), all(), None, || true);
+        let start = tokio::time::Instant::now();
+        // `retry:` fills the queue; the first event waits for room.
+        h.publish(&torrents(1)).unwrap();
+        let deadline = start + timeout * 4;
+        while h.streams() != 0 {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "still held after {:?}",
+                start.elapsed()
+            );
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        assert!(
+            start.elapsed() >= timeout,
+            "not before: {:?}",
+            start.elapsed()
+        );
+        assert!(lock(&h.slots).per_session.is_empty());
+        drop(body);
     }
 
     #[tokio::test]

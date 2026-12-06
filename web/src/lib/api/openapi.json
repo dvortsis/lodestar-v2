@@ -2901,7 +2901,7 @@
           "events"
         ],
         "summary": "The live event stream.",
-        "description": "Each frame is `id: <epoch>-<seq>` (none on `resync`), `event: <name>`\nand `data: <json>`, the payload of the `Event` variant of that name.\nSend the last id back as `Last-Event-ID` (`EventSource` does) to\nreplay what was missed; when that can't be done exactly (a restart,\ntoo long ago, or an id that isn't ours), a `resync` comes first. A\nclient that falls behind gets a `resync` and carries on from live. A\ncomment every 15 s keeps the connection open; `retry:` is 5 s.",
+        "description": "Each frame is `id: <epoch>-<seq>` (none on `resync`), `event: <name>`\nand `data: <json>`, the payload of the `Event` variant of that name.\nSend the last id back as `Last-Event-ID` (`EventSource` does) to\nreplay what was missed; when that can't be done exactly (a restart,\ntoo long ago, or an id that isn't ours), a `resync` comes first. A\nclient that falls behind gets a `resync` and carries on from live. A\ncomment every 15 s keeps the connection open; `retry:` is 5 s. A\nsession holds up to 4 streams: a fifth ends its oldest, which sees a\nplain end of stream and reconnects with `Last-Event-ID` as after any\nother. A stream that can't take a frame for 30 s (the client stopped\nreading) ends too.",
         "operationId": "getEvents",
         "parameters": [
           {
@@ -2977,7 +2977,7 @@
             }
           },
           "429": {
-            "description": "Too many open streams, in all or for this session (`too_many_streams`).",
+            "description": "Too many open streams on the server (`too_many_streams`). A session at its own cap isn't refused: its oldest stream ends and the new one opens.",
             "headers": {
               "Retry-After": {
                 "schema": {
@@ -4556,7 +4556,7 @@
         "tags": [
           "insights"
         ],
-        "summary": "Serve (§10.9.5): searches, latency, zero-result and cancel rates, alerts, notifications and sends. Every count is null until its counter exists.",
+        "summary": "Serve (§10.9.5): searches, latency, zero-result and cancel rates, alerts, notifications and sends. Searches, the zero-result rate and latency are counted; every other count is null until its counter exists.",
         "operationId": "getInsightsServe",
         "parameters": [
           {
@@ -24063,7 +24063,7 @@
       },
       "Serve": {
         "type": "object",
-        "description": "Serve (§10.9.2 level 6). Every field is null until its counter exists:\nsearches and latency with #48, alerts with B9, sends with the\nintegrations' counters.",
+        "description": "Serve (§10.9.2 level 6). Searches, the zero-result rate and latency\nare read from #48's counters; alerts (B9) and sends (the integrations'\ncounters) are null until their counters exist.",
         "required": [
           "alerts_fired",
           "latency_p95_ms",
@@ -24086,7 +24086,7 @@
               "null"
             ],
             "format": "double",
-            "description": "Always approximate (log buckets)."
+            "description": "Always approximate (log buckets); null under 20 searches."
           },
           "searches": {
             "type": [
@@ -24094,6 +24094,7 @@
               "null"
             ],
             "format": "int64",
+            "description": "Searches answered, failed ones included.",
             "minimum": 0
           },
           "sends": {
@@ -24110,7 +24111,7 @@
               "null"
             ],
             "format": "double",
-            "description": "Searches that found nothing ÷ searches, 0–1; null with no searches."
+            "description": "Searches that found nothing ÷ searches that answered with a total\n(a failed one has none), 0–1; null when none did."
           }
         }
       },
@@ -24156,14 +24157,16 @@
               "number",
               "null"
             ],
-            "format": "double"
+            "format": "double",
+            "description": "Always approximate (log buckets); null with no searches."
           },
           "latency_p95_ms": {
             "type": [
               "number",
               "null"
             ],
-            "format": "double"
+            "format": "double",
+            "description": "Always approximate (log buckets); null under 20 searches."
           },
           "notification_failures": {
             "type": [
@@ -24187,6 +24190,7 @@
               "null"
             ],
             "format": "int64",
+            "description": "Searches answered, failed ones included.",
             "minimum": 0
           },
           "sends": {
@@ -24202,7 +24206,8 @@
               "number",
               "null"
             ],
-            "format": "double"
+            "format": "double",
+            "description": "Searches that found nothing ÷ searches that answered with a total,\n0–1; null when none did."
           }
         }
       },
@@ -25825,7 +25830,7 @@
               "null"
             ],
             "format": "int64",
-            "description": "Searches answered in the range; null until search counters exist\n(#48).",
+            "description": "Searches answered in the range, failed ones included (`serve`'s\n`searches`). Event time.",
             "minimum": 0
           },
           "understand": {

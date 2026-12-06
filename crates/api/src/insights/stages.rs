@@ -137,8 +137,10 @@ fn sealed_metric(
 }
 
 /// The metrics the stage pages read by day: summed, and gauges.
-const SUMMED: [u32; 9] = [
+const SUMMED: [u32; 11] = [
     codes::metric::WORKER_LEASES,
+    codes::metric::SEARCHES,
+    codes::metric::SEARCH_LATENCY,
     codes::metric::COVERAGE,
     codes::metric::HARVESTED,
     codes::metric::REDISCOVERED,
@@ -744,32 +746,160 @@ fn index(c: &Ctx<'_>) -> lodestar_store::Result<(IndexKpi, Vec<IndexPoint>, Vec<
     Ok((kpi, trend, by_type))
 }
 
-fn serve_kpi() -> ServeKpi {
-    ServeKpi {
-        alerts_fired: None,
-        cancel_rate: None,
-        facet_sampling_rate: None,
-        latency_p50_ms: None,
-        latency_p95_ms: None,
-        notification_failures: None,
-        notifications_delivered: None,
-        searches: None,
-        sends: None,
-        zero_result_rate: None,
+/// One window's searches (`metric::SEARCHES`, by outcome) and their
+/// latency (`metric::SEARCH_LATENCY`, by log bucket).
+#[derive(Debug, Default)]
+struct Searches {
+    /// Per window bucket: answered with results, with none, failed.
+    by_bucket: BTreeMap<i64, [u64; 3]>,
+    /// Searches per latency bucket, over the whole window.
+    latency: BTreeMap<i64, u64>,
+}
+
+/// p95 needs this many searches: with fewer, its rank is the slowest
+/// search alone.
+const P95_MIN_SEARCHES: u64 = 20;
+
+impl Searches {
+    fn all(&self) -> [u64; 3] {
+        let mut out = [0; 3];
+        for a in self.by_bucket.values() {
+            for (o, n) in out.iter_mut().zip(a) {
+                *o += n;
+            }
+        }
+        out
+    }
+
+    /// Every search answered, failures included.
+    fn total(&self) -> u64 {
+        self.all().iter().sum()
+    }
+
+    /// Searches that found nothing ÷ searches that answered (a failed
+    /// search has no total); null when none answered.
+    fn zero_result_rate(&self) -> Option<f64> {
+        let [some, none, _] = self.all();
+        super::ratio(none, some + none)
+    }
+
+    fn p50_ms(&self) -> Option<f64> {
+        latency_percentile(&self.latency, 50, 1)
+    }
+
+    fn p95_ms(&self) -> Option<f64> {
+        latency_percentile(&self.latency, 95, P95_MIN_SEARCHES)
     }
 }
 
-/// One window of Serve: every count is null until its counter exists.
-fn serve(c: &Ctx<'_>) -> (ServeKpi, Vec<ServePoint>) {
+/// A `metric::latency_bucket` as milliseconds: the geometric midpoint of
+/// `[2^(b-1), 2^b)` ms, 0.5 for bucket 0 (under 1 ms) and the lower bound
+/// of the open last bucket (16: 32,768 ms and over). Rounded to 0.1 ms.
+fn latency_ms(bucket: i64) -> f64 {
+    let ms = match bucket {
+        ..=0 => 0.5,
+        16.. => 32_768.0,
+        b => 2f64.powi(b as i32 - 1) * std::f64::consts::SQRT_2,
+    };
+    (ms * 10.0).round() / 10.0
+}
+
+/// The `pct`th percentile of a latency histogram, in ms: the rank is
+/// ceil(pct% of n), its value the midpoint of the bucket holding it
+/// ([`latency_ms`]). Null with fewer than `min` searches (or none).
+fn latency_percentile(hist: &BTreeMap<i64, u64>, pct: u64, min: u64) -> Option<f64> {
+    let n: u64 = hist.values().sum();
+    if n == 0 || n < min {
+        return None;
+    }
+    let rank = (n * pct).div_ceil(100).max(1);
+    let mut seen = 0;
+    for (&bucket, &k) in hist {
+        seen += k;
+        if seen >= rank {
+            return Some(latency_ms(bucket));
+        }
+    }
+    None
+}
+
+fn searches(c: &Ctx<'_>) -> lodestar_store::Result<Searches> {
+    use codes::metric;
+    let mut out = Searches::default();
+    for ((b, _, key), v) in read_metric(c, metric::SEARCHES)? {
+        if let Ok(i @ 0..=2) = usize::try_from(key) {
+            out.by_bucket.entry(b).or_default()[i] += v.max(0) as u64;
+        }
+    }
+    for ((_, _, key), v) in read_metric(c, metric::SEARCH_LATENCY)? {
+        *out.latency.entry(key).or_default() += v.max(0) as u64;
+    }
+    Ok(out)
+}
+
+/// One window of Serve. Searches, the zero-result rate and latency come
+/// from #48's counters; the rest stays null until its counter exists. A
+/// trend bucket with no searches is 0 where the crawler measured it and
+/// null where it didn't (the gap rule).
+fn serve(c: &Ctx<'_>) -> lodestar_store::Result<(ServeKpi, Vec<ServePoint>)> {
+    let s = searches(c)?;
+    let cov = c.coverage()?;
     let trend =
         c.w.buckets()
-            .map(|b| ServePoint {
-                at: b * 3600,
-                searches: None,
-                zero_results: None,
+            .map(|b| {
+                let m = measured(&cov, b, codes::metric::COVERAGE_CRAWL);
+                let row = s.by_bucket.get(&b);
+                ServePoint {
+                    at: b * 3600,
+                    searches: row.map(|a| a.iter().sum()).or(m.then_some(0)),
+                    zero_results: row.map(|a| a[1]).or(m.then_some(0)),
+                }
             })
             .collect();
-    (serve_kpi(), trend)
+    let kpi = ServeKpi {
+        alerts_fired: None,
+        cancel_rate: None,
+        facet_sampling_rate: None,
+        latency_p50_ms: s.p50_ms(),
+        latency_p95_ms: s.p95_ms(),
+        notification_failures: None,
+        notifications_delivered: None,
+        searches: Some(s.total()),
+        sends: None,
+        zero_result_rate: s.zero_result_rate(),
+    };
+    Ok((kpi, trend))
+}
+
+/// The overview's `serve` for one window, in the caller's snapshot
+/// (`stages.serve` is its `searches`).
+pub(super) fn overview_serve(
+    store: &Store,
+    st: &InsightsState,
+    w: Window,
+    now_h: i64,
+    sealed: Sealed<'_>,
+) -> lodestar_store::Result<crate::dto::insights::Serve> {
+    let names = BTreeMap::new();
+    let c = Ctx {
+        store,
+        w,
+        now_h,
+        st,
+        compacted: st.compacted_before_day * 24,
+        adult: false,
+        names: &names,
+        sealed,
+        reason: None,
+    };
+    let s = searches(&c)?;
+    Ok(crate::dto::insights::Serve {
+        alerts_fired: None,
+        latency_p95_ms: s.p95_ms(),
+        searches: Some(s.total()),
+        sends: None,
+        zero_result_rate: s.zero_result_rate(),
+    })
 }
 
 /// A stage page without its snapshot fields, inside the caller's read
@@ -911,15 +1041,17 @@ fn build(
             })
         }
         Stage::Serve => {
-            let (kpi, trend) = serve(&cur);
-            let previous = prev.map(|p| {
-                let (kpi, trend) = serve(&ctx(p));
-                ServePrevious {
-                    kpi,
-                    range: p.dto(),
-                    trend,
-                }
-            });
+            let (kpi, trend) = serve(&cur)?;
+            let previous = prev
+                .map(|p| -> lodestar_store::Result<_> {
+                    let (kpi, trend) = serve(&ctx(p))?;
+                    Ok(ServePrevious {
+                        kpi,
+                        range: p.dto(),
+                        trend,
+                    })
+                })
+                .transpose()?;
             StagePage::Serve(ServeResponse {
                 kpi,
                 previous,
@@ -1193,7 +1325,7 @@ stage_route!(
     ServeResponse,
     "getInsightsServe",
     "/insights/serve",
-    "Serve (§10.9.5): searches, latency, zero-result and cancel rates, alerts, notifications and sends. Every count is null until its counter exists."
+    "Serve (§10.9.5): searches, latency, zero-result and cancel rates, alerts, notifications and sends. Searches, the zero-result rate and latency are counted; every other count is null until its counter exists."
 );
 
 #[cfg(test)]
@@ -1216,5 +1348,56 @@ mod tests {
         assert_eq!(point(&rows, 10, false), Some(4), "rows win");
         assert_eq!(point(&rows, 11, true), Some(0));
         assert_eq!(point(&rows, 11, false), None, "a gap");
+    }
+
+    #[test]
+    fn latency_buckets_read_as_their_midpoints() {
+        assert_eq!(latency_ms(0), 0.5, "under 1 ms");
+        assert_eq!(latency_ms(1), 1.4, "[1, 2) ms");
+        assert_eq!(latency_ms(3), 5.7, "[4, 8) ms");
+        assert_eq!(latency_ms(10), 724.1, "[512, 1024) ms");
+        assert_eq!(latency_ms(15), 23_170.5);
+        assert_eq!(latency_ms(16), 32_768.0, "open: its lower bound");
+    }
+
+    #[test]
+    fn latency_percentiles_take_the_bucket_holding_the_rank() {
+        let hist: BTreeMap<i64, u64> = [(3, 41), (10, 6)].into();
+        // n = 47: p50's rank is 24, p95's 45.
+        assert_eq!(latency_percentile(&hist, 50, 1), Some(5.7));
+        assert_eq!(latency_percentile(&hist, 95, 20), Some(724.1));
+        // A rank exactly on a bucket's last search stays in it.
+        let hist: BTreeMap<i64, u64> = [(3, 19), (10, 1)].into();
+        assert_eq!(latency_percentile(&hist, 95, 20), Some(5.7));
+        assert_eq!(latency_percentile(&BTreeMap::new(), 50, 1), None);
+    }
+
+    #[test]
+    fn p95_needs_twenty_searches() {
+        let s = |n: u64| Searches {
+            by_bucket: [(0, [n, 0, 0])].into(),
+            latency: [(4, n)].into(),
+        };
+        assert_eq!(s(19).p95_ms(), None, "the slowest search alone");
+        assert_eq!(s(19).p50_ms(), Some(11.3));
+        assert_eq!(s(20).p95_ms(), Some(11.3));
+        assert_eq!(s(1).p50_ms(), Some(11.3));
+        assert_eq!(Searches::default().p50_ms(), None);
+    }
+
+    #[test]
+    fn failed_searches_count_but_have_no_zero_result_rate() {
+        let s = Searches {
+            by_bucket: [(0, [3, 1, 2]), (24, [0, 1, 0])].into(),
+            latency: BTreeMap::new(),
+        };
+        assert_eq!(s.total(), 7);
+        assert_eq!(s.zero_result_rate(), Some(2.0 / 6.0));
+        let failed_only = Searches {
+            by_bucket: [(0, [0, 0, 4])].into(),
+            latency: BTreeMap::new(),
+        };
+        assert_eq!(failed_only.total(), 4);
+        assert_eq!(failed_only.zero_result_rate(), None);
     }
 }
