@@ -1,4 +1,4 @@
-# X-win-auto-install decisions (#PR)
+# X-win-auto-install decisions (#1344)
 
 Install automatically and Always install security fixes on Windows, for the MSI service and the portable ZIP (owner §2.13, architecture §12.2). The runner approved the plan on 2026-12-05 and ruled on its three open questions.
 
