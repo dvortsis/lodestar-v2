@@ -350,7 +350,10 @@ impl TorrentDoc {
         let mut names = Vec::new();
         let mut largest = 0;
         let mut sizes = Vec::with_capacity(tree.files.len());
-        let padding = lodestar_classify::payload::honoured_padding(&tree.files, row.piece_len);
+        let padding = lodestar_classify::payload::honoured_padding(
+            &tree.files,
+            lodestar_store::hold_sig::layout(row.piece_len, row.flags),
+        );
         let content = tree.files.iter().zip(padding).filter(|(_, p)| !p);
         for (f, _) in content {
             largest = largest.max(f.size);

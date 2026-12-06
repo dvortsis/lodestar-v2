@@ -387,7 +387,11 @@ fn fixture(interest: bool) -> Fixture {
     for (i, id) in ids.iter().enumerate() {
         let row = store.torrent(*id).unwrap().unwrap();
         let tree = store.files(*id).unwrap().unwrap();
-        let files = lodestar_classify::file_infos(&tree.files, tree.encoding, row.piece_len);
+        let files = lodestar_classify::file_infos(
+            &tree.files,
+            tree.encoding,
+            lodestar_store::hold_sig::layout(row.piece_len, row.flags),
+        );
         let fix = Correction {
             adult: Some(
                 ![

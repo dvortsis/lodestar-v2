@@ -164,10 +164,12 @@ proptest! {
     #[test]
     fn the_two_copies_agree_on_parsed_lists(
         (files, piece_len) in prop_oneof![arbitrary_list(), aligned_list()],
+        pure_v2 in any::<bool>(),
     ) {
-        let infos = lodestar_classify::file_infos(&files, lodestar_metainfo::TextEncoding::UTF8, piece_len);
+        let layout = lodestar_classify::payload::Layout::new(piece_len, pure_v2);
+        let infos = lodestar_classify::file_infos(&files, lodestar_metainfo::TextEncoding::UTF8, layout);
         prop_assert_eq!(
-            lodestar_store::hold_sig::of_files(&files, piece_len),
+            lodestar_store::hold_sig::of_files(&files, layout),
             filter_key(&infos)
         );
     }

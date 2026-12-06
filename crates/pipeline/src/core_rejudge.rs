@@ -991,7 +991,11 @@ fn judge_row(
         return Ok(Row::Gone);
     };
     let files = match store.files_bounded(id, &FILES_BOUND)? {
-        Some(tree) => file_infos(&tree.files, tree.encoding, row.piece_len),
+        Some(tree) => file_infos(
+            &tree.files,
+            tree.encoding,
+            lodestar_store::hold_sig::layout(row.piece_len, row.flags),
+        ),
         // No file list: nothing to judge it by.
         None => return Err(Error::Corrupt("no file list")),
     };

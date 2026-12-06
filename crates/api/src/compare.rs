@@ -11,6 +11,7 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use lodestar_classify::Record;
+use lodestar_classify::payload::Layout;
 use lodestar_metainfo::{FileAttrs, InfoHash, Text};
 use lodestar_search::query::{NumField, TextField};
 use lodestar_search::{CancelToken, Node, Sort, TitleIdentityParts, title_identity_parts};
@@ -223,7 +224,7 @@ pub(crate) async fn siblings(
         let payload = lodestar_filter::payload_sig(&lodestar_classify::file_infos(
             &own.files,
             own.encoding,
-            row.piece_len,
+            lodestar_store::hold_sig::layout(row.piece_len, row.flags),
         ));
         let partial_list = row.flags & flags::FILES_PARTIAL != 0;
         let (identical_payload, identical_payload_partial) = match (&s.index, payload) {
@@ -239,11 +240,11 @@ pub(crate) async fn siblings(
             ),
             (None, Some(_)) => (HitGroup::unavailable(Unavailable::SearchDisabled), false),
             (Some(index), Some(p)) => {
-                let sizes = content_sizes(&own, row.piece_len);
+                let sizes = content_sizes(&own, stored_layout(&row));
                 identical_payload(&s, index, &row, p.sig, sizes, adult, &cancel)?
             }
         };
-        let sizes = content_sizes(&own, row.piece_len);
+        let sizes = content_sizes(&own, stored_layout(&row));
         let major = lodestar_classify::group::major_sizes(&sizes);
         // The same rules as identical payload first (a payload that isn't
         // its own, or isn't specific, matches nothing), then the major-file
@@ -269,7 +270,7 @@ pub(crate) async fn siblings(
         };
         let roots = file_roots(
             &own,
-            row.piece_len,
+            stored_layout(&row),
             row.flags & (flags::V2 | flags::HYBRID) != 0,
         );
         let (same_file, same_file_partial, same_file_capped) = match (&s.index, &roots) {
@@ -399,10 +400,15 @@ fn other_versions(
     Ok(HitGroup::available(hits, truncated))
 }
 
-/// A tree's files that aren't padding, for a torrent of `piece_len`
+/// A stored torrent's padding layout ([`lodestar_store::hold_sig::layout`]).
+fn stored_layout(row: &TorrentRow) -> Layout {
+    lodestar_store::hold_sig::layout(row.piece_len, row.flags)
+}
+
+/// A tree's files that aren't padding, by `layout`
 /// ([`lodestar_classify::payload::honoured_padding`]).
-fn content(tree: &FileTree, piece_len: u64) -> impl Iterator<Item = &lodestar_metainfo::File> {
-    let padding = lodestar_classify::payload::honoured_padding(&tree.files, piece_len);
+fn content(tree: &FileTree, layout: Layout) -> impl Iterator<Item = &lodestar_metainfo::File> {
+    let padding = lodestar_classify::payload::honoured_padding(&tree.files, layout);
     tree.files
         .iter()
         .zip(padding)
@@ -412,8 +418,8 @@ fn content(tree: &FileTree, piece_len: u64) -> impl Iterator<Item = &lodestar_me
 
 /// A tree's content file sizes (padding left out), sorted: what the
 /// payload signature hashes, and what confirms a clone.
-fn content_sizes(tree: &FileTree, piece_len: u64) -> Vec<u64> {
-    let mut sizes: Vec<u64> = content(tree, piece_len).map(|f| f.size).collect();
+fn content_sizes(tree: &FileTree, layout: Layout) -> Vec<u64> {
+    let mut sizes: Vec<u64> = content(tree, layout).map(|f| f.size).collect();
     sizes.sort_unstable();
     sizes
 }
@@ -470,15 +476,15 @@ fn identical_payload(
         // A candidate whose stored list is partial isn't its payload; one
         // with another count or total can't match: its tree isn't read.
         |row| row.flags & flags::FILES_PARTIAL == 0 && row.file_count == count && row.size == total,
-        |row, tree| same_payload(tree, row.piece_len, &sizes),
+        |row, tree| same_payload(tree, stored_layout(row), &sizes),
     )?;
     Ok((group, partial))
 }
 
 /// Whether a candidate's stored files are the payload `sizes` describe:
 /// equal signatures with other sizes are a collision, never a clone.
-fn same_payload(tree: &FileTree, piece_len: u64, sizes: &[u64]) -> bool {
-    content_sizes(tree, piece_len) == sizes
+fn same_payload(tree: &FileTree, layout: Layout, sizes: &[u64]) -> bool {
+    content_sizes(tree, layout) == sizes
 }
 
 /// Similar payloads (§6 "Grouping/dedup", plan Q9): torrents that share
@@ -536,7 +542,7 @@ fn similar_payload(
         cancel,
         // A partial stored list isn't its payload.
         |row| row.flags & flags::FILES_PARTIAL == 0,
-        |row, tree| similar_to(tree, row.piece_len, sizes, major),
+        |row, tree| similar_to(tree, stored_layout(row), sizes, major),
     )?;
     // More visible candidates than the window holds: some similar
     // payloads may not have been read, however short the list. The
@@ -551,8 +557,8 @@ fn similar_payload(
 /// the major sizes reaches the threshold
 /// ([`lodestar_classify::group::similar`]), and it isn't an identical
 /// clone.
-fn similar_to(tree: &FileTree, piece_len: u64, sizes: &[u64], major: &[u64]) -> bool {
-    let theirs = content_sizes(tree, piece_len);
+fn similar_to(tree: &FileTree, layout: Layout, sizes: &[u64], major: &[u64]) -> bool {
+    let theirs = content_sizes(tree, layout);
     theirs != sizes
         && lodestar_classify::group::similar(major, &lodestar_classify::group::major_sizes(&theirs))
 }
@@ -574,10 +580,10 @@ enum Roots {
     },
 }
 
-/// `tree`'s files to look up, for a torrent of `piece_len`; `v2` when the
-/// torrent is v2 or hybrid.
-fn file_roots(tree: &FileTree, piece_len: u64, v2: bool) -> Roots {
-    let content: Vec<&lodestar_metainfo::File> = content(tree, piece_len).collect();
+/// `tree`'s files to look up, by `layout`; `v2` when the torrent is v2 or
+/// hybrid.
+fn file_roots(tree: &FileTree, layout: Layout, v2: bool) -> Roots {
+    let content: Vec<&lodestar_metainfo::File> = content(tree, layout).collect();
     if content.is_empty() {
         return Roots::NoContent;
     }
@@ -644,7 +650,7 @@ fn same_file(
         cancel,
         |_| true,
         |row, tree| {
-            content(tree, row.piece_len)
+            content(tree, stored_layout(row))
                 .any(|f| f.pieces_root.is_some_and(|r| pairs.contains(&(f.size, r))))
         },
     )?;
@@ -1075,7 +1081,11 @@ mod tests {
         for (id, e) in ids.iter().zip(entries) {
             let row = store.torrent(*id).unwrap().unwrap();
             let tree = store.files(*id).unwrap().unwrap();
-            let files = lodestar_classify::file_infos(&tree.files, tree.encoding, row.piece_len);
+            let files = lodestar_classify::file_infos(
+                &tree.files,
+                tree.encoding,
+                lodestar_store::hold_sig::layout(row.piece_len, row.flags),
+            );
             let correction = lodestar_classify::Correction {
                 adult: e.adult.then_some(true),
                 ..Default::default()
@@ -1512,6 +1522,11 @@ mod tests {
 
     /// The piece length the trees here are read with.
     const PL: u64 = 1 << 20;
+    /// The layout the trees here are read with.
+    const LAYOUT: Layout = Layout {
+        piece_len: PL,
+        pure_v2: false,
+    };
 
     /// A padding file after `files`, up to the next piece boundary.
     fn pad_after(files: &[lodestar_metainfo::File]) -> lodestar_metainfo::File {
@@ -1535,13 +1550,13 @@ mod tests {
         let mut files = vec![file(30, None, false)];
         files.push(pad_after(&files));
         files.push(file(10, None, false));
-        assert_eq!(content_sizes(&tree_of(files), PL), [10, 30]);
-        assert!(content_sizes(&tree_of(vec![pad_after(&[])]), PL).is_empty());
+        assert_eq!(content_sizes(&tree_of(files), LAYOUT), [10, 30]);
+        assert!(content_sizes(&tree_of(vec![pad_after(&[])]), LAYOUT).is_empty());
         // A flagged file that doesn't count as padding is content.
         assert_eq!(
             content_sizes(
                 &tree_of(vec![file(30, None, false), file(7, None, true)]),
-                PL
+                LAYOUT
             ),
             [7, 30]
         );
@@ -1551,28 +1566,28 @@ mod tests {
     fn file_roots_say_what_a_torrent_can_be_looked_up_by() {
         const MB: u64 = SAME_FILE_MIN_BYTES;
         assert!(matches!(
-            file_roots(&tree_of(vec![]), PL, true),
+            file_roots(&tree_of(vec![]), LAYOUT, true),
             Roots::NoContent
         ));
         assert!(matches!(
-            file_roots(&tree_of(vec![pad_after(&[])]), PL, true),
+            file_roots(&tree_of(vec![pad_after(&[])]), LAYOUT, true),
             Roots::NoContent
         ));
         // No root and not v2: v1 only. A v2 torrent without a usable root
         // (empty or small files, or roots missing) isn't called v1.
         assert!(matches!(
-            file_roots(&tree_of(vec![file(5 * MB, None, false)]), PL, false),
+            file_roots(&tree_of(vec![file(5 * MB, None, false)]), LAYOUT, false),
             Roots::V1Only
         ));
         assert!(matches!(
-            file_roots(&tree_of(vec![file(5 * MB, None, false)]), PL, true),
+            file_roots(&tree_of(vec![file(5 * MB, None, false)]), LAYOUT, true),
             Roots::NotSpecific
         ));
         // Only small files: nothing distinctive to look up.
         assert!(matches!(
             file_roots(
                 &tree_of(vec![file(MB - 1, Some(1), false), file(0, None, false)]),
-                PL,
+                LAYOUT,
                 true
             ),
             Roots::NotSpecific
@@ -1588,7 +1603,7 @@ mod tests {
         listed.push(pad_after(&listed));
         listed.push(file(4 * MB, None, false));
         let t = tree_of(listed);
-        let Roots::Some { files, capped } = file_roots(&t, PL, true) else {
+        let Roots::Some { files, capped } = file_roots(&t, LAYOUT, true) else {
             panic!("roots");
         };
         assert_eq!(files, [(3 * MB, [2; 32]), (2 * MB, [1; 32])]);
@@ -1597,7 +1612,7 @@ mod tests {
         let many: Vec<_> = (0..SAME_FILE_ROOTS as u64 + 5)
             .map(|i| file(MB + i, Some(i as u8), false))
             .collect();
-        let Roots::Some { files, capped } = file_roots(&tree_of(many), PL, true) else {
+        let Roots::Some { files, capped } = file_roots(&tree_of(many), LAYOUT, true) else {
             panic!("roots");
         };
         assert_eq!(files.len(), SAME_FILE_ROOTS);
@@ -1608,7 +1623,7 @@ mod tests {
     fn payload_of(s: &ApiState, id: i64, cancel: &CancelToken) -> ApiResult<(HitGroup, bool)> {
         let tree = tree(&s.reader, id).unwrap();
         let row = s.reader.lock().unwrap().torrent(id).unwrap().unwrap();
-        let sizes = content_sizes(&tree, row.piece_len);
+        let sizes = content_sizes(&tree, stored_layout(&row));
         let sig = lodestar_classify::payload::payload_sig_of_sizes(sizes.clone()).unwrap();
         identical_payload(
             s,
@@ -1667,7 +1682,7 @@ mod tests {
     #[test]
     fn a_signature_collision_is_never_confirmed() {
         let (s, ids, _dir) = corpus(&[entry("Clone.A"), entry("Clone.B")], None);
-        let real = content_sizes(&tree(&s.reader, ids[0]).unwrap(), PL);
+        let real = content_sizes(&tree(&s.reader, ids[0]).unwrap(), LAYOUT);
         let collided = vec![real[0] + 1];
         let run = |sizes: &[u64]| {
             let forged = std::iter::once((ids[1], 1.0));
@@ -1678,7 +1693,7 @@ mod tests {
                 false,
                 &CancelToken::new(),
                 |_| true,
-                |row, t| same_payload(t, row.piece_len, sizes),
+                |row, t| same_payload(t, stored_layout(row), sizes),
             )
             .unwrap()
         };
@@ -1767,20 +1782,20 @@ mod tests {
         let with = |sizes: &[u64]| tree_of(sizes.iter().map(|&s| file(s, None, false)).collect());
         let mut plus = ours.clone();
         plus.push(2 * GB);
-        assert!(similar_to(&with(&plus), PL, &ours, &major));
-        assert!(!similar_to(&with(&ours), PL, &ours, &major), "a clone");
+        assert!(similar_to(&with(&plus), LAYOUT, &ours, &major));
+        assert!(!similar_to(&with(&ours), LAYOUT, &ours, &major), "a clone");
         // 8 of 12: a band could match, the sizes don't.
         let mut near: Vec<u64> = ours[..8].to_vec();
         near.extend([3 * GB, 3 * GB + 1]);
-        assert!(!similar_to(&with(&near), PL, &ours, &major));
+        assert!(!similar_to(&with(&near), LAYOUT, &ours, &major));
         // Small files and padding don't count.
         let mut noisy = with(&plus);
         noisy.files.push(file(4_000, None, false));
         let pad = pad_after(&noisy.files);
         noisy.files.push(pad);
-        assert!(similar_to(&noisy, PL, &ours, &major));
+        assert!(similar_to(&noisy, LAYOUT, &ours, &major));
         // A candidate with too few major files is similar to nothing.
-        assert!(!similar_to(&with(&ours[..2]), PL, &ours, &major));
+        assert!(!similar_to(&with(&ours[..2]), LAYOUT, &ours, &major));
     }
 
     /// A candidate the index offers whose stored files aren't similar (a
@@ -1805,7 +1820,7 @@ mod tests {
             false,
             &CancelToken::new(),
             |_| true,
-            |row, t| similar_to(t, row.piece_len, &ours, &major),
+            |row, t| similar_to(t, stored_layout(row), &ours, &major),
         )
         .unwrap();
         assert!(g.hits.is_empty(), "{g:?}");

@@ -110,7 +110,11 @@ fn store(root: &Path) -> (Store, Vec<Info>) {
 /// parsed info dict (the function filter's CS-8a reads too).
 fn sig_of(infos: &[Info], g: usize) -> u64 {
     let info = &infos[g];
-    let files = lodestar_classify::file_infos(&info.files, info.path_encoding, info.piece_length);
+    let files = lodestar_classify::file_infos(
+        &info.files,
+        info.path_encoding,
+        lodestar_classify::payload::Layout::of(info),
+    );
     lodestar_classify::payload::payload_sig(&files).unwrap()
 }
 

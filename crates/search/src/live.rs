@@ -1554,7 +1554,7 @@ mod tests {
             &prepared.name,
             &info.files,
             info.path_encoding,
-            info.piece_length,
+            lodestar_classify::payload::Layout::of(&info),
         ));
         store
             .write(&lodestar_store::WriteBatch {

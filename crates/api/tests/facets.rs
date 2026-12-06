@@ -135,7 +135,11 @@ impl Fixture {
         for id in ids {
             let row = self.store.torrent(id).unwrap().unwrap();
             let tree = self.store.files(id).unwrap().unwrap();
-            let files = lodestar_classify::file_infos(&tree.files, tree.encoding, row.piece_len);
+            let files = lodestar_classify::file_infos(
+                &tree.files,
+                tree.encoding,
+                lodestar_store::hold_sig::layout(row.piece_len, row.flags),
+            );
             let (e, _) = lodestar_filter::reclassify::enrich_corrected(
                 &row.name,
                 &files,

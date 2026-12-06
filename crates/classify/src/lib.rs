@@ -127,14 +127,14 @@ pub struct Correction {
 }
 
 /// The file list of a parsed info dict, paths decoded with `encoding`.
-/// `piece_len` is the torrent's piece length, which decides which flagged
-/// files count as padding ([`payload::honoured_padding`]).
+/// `layout` decides which flagged files count as padding
+/// ([`payload::honoured_padding`]).
 pub fn file_infos(
     files: &[lodestar_metainfo::File],
     encoding: lodestar_metainfo::TextEncoding,
-    piece_len: u64,
+    layout: payload::Layout,
 ) -> Vec<FileInfo> {
-    let padding = payload::honoured_padding(files, piece_len);
+    let padding = payload::honoured_padding(files, layout);
     files
         .iter()
         .zip(padding)

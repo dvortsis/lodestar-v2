@@ -562,7 +562,11 @@ fn put(store: &mut Store, name: &str, source: SourceId, extra: i64) -> (i64, Inf
     if extra & flags::REMOTE_UNVERIFIED != 0 {
         harness::mark_remote_unverified(store, id);
     }
-    let files = file_infos(&info.files, info.path_encoding, info.piece_length);
+    let files = file_infos(
+        &info.files,
+        info.path_encoding,
+        lodestar_classify::payload::Layout::of(&info),
+    );
     store
         .set_enrichments(&[(id, enrich_with_rule(name, &files, None))])
         .unwrap();

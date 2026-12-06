@@ -72,7 +72,11 @@ fn info(name: &str, size: u64) -> Vec<u8> {
 fn prepared(store: &Store, raw: &[u8]) -> Prepared {
     let info = Info::parse(raw).unwrap();
     let mut p = store.preparer().prepare(&info, Some(raw)).unwrap();
-    let files = lodestar_classify::file_infos(&info.files, info.path_encoding, info.piece_length);
+    let files = lodestar_classify::file_infos(
+        &info.files,
+        info.path_encoding,
+        lodestar_classify::payload::Layout::of(&info),
+    );
     p.enrichment = Some(lodestar_pipeline::enrich::enrich_infos(&p.name, &files).0);
     p
 }

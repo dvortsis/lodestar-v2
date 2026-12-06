@@ -769,7 +769,11 @@ fn judge_torrent(
     now: i64,
 ) -> Judged {
     let hashes: Vec<[u8; 20]> = p.swarm_hashes().map(|h| h.0).collect();
-    let files = file_infos(&info.files, info.path_encoding, info.piece_length);
+    let files = file_infos(
+        &info.files,
+        info.path_encoding,
+        lodestar_classify::payload::Layout::of(info),
+    );
     let (enriched, class) = enrich_corrected(&p.name, &files, Correction::default());
     p.enrichment = Some(enriched);
     let import = rec.torrent(

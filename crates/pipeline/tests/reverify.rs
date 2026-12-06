@@ -62,7 +62,11 @@ fn prepared(store: &Store, raw: &[u8]) -> (Prepared, Vec<FileInfo>) {
     let p = store.preparer().prepare(&info, Some(raw)).unwrap();
     (
         p,
-        file_infos(&info.files, info.path_encoding, info.piece_length),
+        file_infos(
+            &info.files,
+            info.path_encoding,
+            lodestar_classify::payload::Layout::of(&info),
+        ),
     )
 }
 

@@ -505,8 +505,10 @@ pub fn to_found(t: &Listed, exported: Option<&[u8]>, parses: &Parses) -> Option<
     let (claims, strategy) = match verified {
         Some(file) => {
             let info = &file.info;
-            let padding =
-                lodestar_classify::payload::honoured_padding(&info.files, info.piece_length);
+            let padding = lodestar_classify::payload::honoured_padding(
+                &info.files,
+                lodestar_classify::payload::Layout::of(info),
+            );
             let files = info
                 .files
                 .iter()

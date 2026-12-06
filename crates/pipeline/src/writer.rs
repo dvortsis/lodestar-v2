@@ -3957,7 +3957,11 @@ mod tests {
         let info = Info::parse(&raw).unwrap();
         let store = Store::open_in_memory(StoreConfig::default()).unwrap();
         let mut torrent = store.preparer().prepare(&info, None).unwrap();
-        let files = crate::enrich::file_infos(&info.files, info.path_encoding, info.piece_length);
+        let files = crate::enrich::file_infos(
+            &info.files,
+            info.path_encoding,
+            lodestar_classify::payload::Layout::of(&info),
+        );
         let (enriched, class) = crate::enrich::enrich_infos(&torrent.name, &files);
         torrent.enrichment = Some(enriched);
         Results {

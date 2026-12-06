@@ -54,11 +54,21 @@ pub fn specific_sig(sizes: Vec<u64>) -> Option<u64> {
     lodestar_classify::payload::payload_sig_of_sizes(sizes)
 }
 
-/// [`specific_sig`] of a file list, for a torrent of `piece_len`: the
-/// files [`lodestar_classify::payload::honoured_padding`] counts as
-/// padding left out.
-pub fn of_files(files: &[File], piece_len: u64) -> Option<u64> {
-    let padding = lodestar_classify::payload::honoured_padding(files, piece_len);
+/// What decides which of a stored torrent's flagged files count as
+/// padding, from its row: its piece length, and whether it's a pure v2
+/// torrent ([`crate::flags::V2`] without [`crate::flags::HYBRID`]).
+pub fn layout(piece_len: u64, flags: i64) -> lodestar_classify::payload::Layout {
+    lodestar_classify::payload::Layout::new(
+        piece_len,
+        flags & crate::flags::V2 != 0 && flags & crate::flags::HYBRID == 0,
+    )
+}
+
+/// [`specific_sig`] of a file list: the files
+/// [`lodestar_classify::payload::honoured_padding`] counts as padding, by
+/// `layout`, left out.
+pub fn of_files(files: &[File], layout: lodestar_classify::payload::Layout) -> Option<u64> {
+    let padding = lodestar_classify::payload::honoured_padding(files, layout);
     specific_sig(
         files
             .iter()
@@ -88,19 +98,19 @@ pub fn unreadable_lists() -> u64 {
 /// without a signature. A database error is returned.
 pub(crate) fn of_stored(tx: &Transaction<'_>, codec: &BlobCodec, id: i64) -> Result<Option<u64>> {
     // A row already gone has nothing to read.
-    let piece_len: Option<i64> = tx
-        .prepare_cached("SELECT piece_len FROM torrents WHERE id = ?1")?
-        .query_row([id], |r| r.get(0))
+    let row: Option<(i64, i64)> = tx
+        .prepare_cached("SELECT piece_len, flags FROM torrents WHERE id = ?1")?
+        .query_row([id], |r| Ok((r.get(0)?, r.get(1)?)))
         .optional()?;
-    let Some(piece_len) = piece_len else {
+    let Some((piece_len, flags)) = row else {
         return Ok(None);
     };
     if !crate::import::verified_whole(tx, id)? {
         return Ok(None);
     }
-    let piece_len = u64::try_from(piece_len).unwrap_or(0);
+    let layout = layout(u64::try_from(piece_len).unwrap_or(0), flags);
     match crate::filter::files_bounded_in(tx, codec, id, &BOUND) {
-        Ok(tree) => Ok(tree.and_then(|t| of_files(&t.files, piece_len))),
+        Ok(tree) => Ok(tree.and_then(|t| of_files(&t.files, layout))),
         Err(Error::Sqlite(e)) => Err(Error::Sqlite(e)),
         Err(_) => {
             UNREADABLE.fetch_add(1, Ordering::Relaxed);
@@ -151,7 +161,10 @@ mod tests {
             file(".pad/1", pad, true),
             file("f1", 81_233, false),
         ];
-        assert_eq!(of_files(&padded, PL), specific_sig(vec![a, 81_233]));
+        assert_eq!(
+            of_files(&padded, layout(PL, 0)),
+            specific_sig(vec![a, 81_233])
+        );
         // Generated lists with a flagged file under another name.
         let mut seed: u64 = 0x5eed;
         let mut next = |n: u64| {
@@ -161,7 +174,10 @@ mod tests {
         for _ in 0..16 {
             let sizes = [1 + next(1 << 30), 1 + next(1 << 30)];
             let flagged = [file("f0", sizes[0], false), file("f1", sizes[1], true)];
-            assert_eq!(of_files(&flagged, PL), specific_sig(sizes.to_vec()));
+            assert_eq!(
+                of_files(&flagged, layout(PL, 0)),
+                specific_sig(sizes.to_vec())
+            );
         }
     }
 

@@ -346,7 +346,11 @@ fn a_store_judged_by_core_5_is_judged_again_with_its_exceptions() {
     store.finish_core_rejudge(5).unwrap();
     let mut sig = |id: i64| {
         let tree = store.files(id).unwrap().unwrap();
-        let files = lodestar_classify::file_infos(&tree.files, tree.encoding, 1 << 20);
+        let files = lodestar_classify::file_infos(
+            &tree.files,
+            tree.encoding,
+            lodestar_classify::payload::Layout::new(1 << 20, false),
+        );
         lodestar_filter::payload_sig(&files).unwrap()
     };
     let (small_sig, big_sig) = (sig(small), sig(big));

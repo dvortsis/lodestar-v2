@@ -891,7 +891,11 @@ fn stored_payloads(store: &mut Store, hashes: &[[u8; 20]]) -> ApiResult<Vec<Stor
         ) else {
             continue;
         };
-        let files = lodestar_classify::file_infos(&tree.files, tree.encoding, row.piece_len);
+        let files = lodestar_classify::file_infos(
+            &tree.files,
+            tree.encoding,
+            lodestar_store::hold_sig::layout(row.piece_len, row.flags),
+        );
         if let Some(sig) = lodestar_filter::spam_sigs::usable(lodestar_filter::payload_sig(&files))
         {
             out.push(StoredPayload {
@@ -1385,7 +1389,11 @@ impl FiltersApi {
             let Ok(Some(tree)) = store.files(id) else {
                 continue;
             };
-            let files = lodestar_classify::file_infos(&tree.files, tree.encoding, row.piece_len);
+            let files = lodestar_classify::file_infos(
+                &tree.files,
+                tree.encoding,
+                lodestar_store::hold_sig::layout(row.piece_len, row.flags),
+            );
             if let Some(p) = lodestar_filter::payload_sig(&files).filter(|p| p.sig == sig) {
                 return Ok(Some(p.specific));
             }
@@ -3468,7 +3476,11 @@ impl FiltersApi {
         // correction or setting only Not junk never un-adults it. Only the
         // classification uses it: the stored correction is yours alone.
         let fix = lodestar_filter::reclassify::source_adult(fix, row.sources, self.adult_sources);
-        let files = lodestar_classify::file_infos(&tree.files, tree.encoding, row.piece_len);
+        let files = lodestar_classify::file_infos(
+            &tree.files,
+            tree.encoding,
+            lodestar_store::hold_sig::layout(row.piece_len, row.flags),
+        );
         // Under the lock, the generation can't move between reading it and
         // the write; the check still guards the order (§20.9).
         let generation = store.class_gen().map_err(internal)?;
@@ -3554,8 +3566,11 @@ impl FiltersApi {
             let (n, last, rows) = chunk;
             seen += n;
             for (adult, row, tree) in rows {
-                let files =
-                    lodestar_classify::file_infos(&tree.files, tree.encoding, row.piece_len);
+                let files = lodestar_classify::file_infos(
+                    &tree.files,
+                    tree.encoding,
+                    lodestar_store::hold_sig::layout(row.piece_len, row.flags),
+                );
                 let detected = lodestar_classify::classify(&row.name, &files).content_type
                     == ContentType::Adult;
                 checked += 1;
@@ -4498,8 +4513,11 @@ mod tests {
                 ..Default::default()
             })
             .unwrap();
-        let files =
-            lodestar_classify::file_infos(&info.files, info.path_encoding, info.piece_length);
+        let files = lodestar_classify::file_infos(
+            &info.files,
+            info.path_encoding,
+            lodestar_classify::payload::Layout::of(&info),
+        );
         let sig = lodestar_filter::spam_sigs::usable(lodestar_filter::payload_sig(&files)).unwrap();
         let api = test_api(store);
         if let Some(o) = in_set {
@@ -4771,8 +4789,11 @@ mod tests {
                     source: lodestar_store::SourceId::new(0).unwrap(),
                 }])
                 .unwrap();
-            let files =
-                lodestar_classify::file_infos(&info.files, info.path_encoding, info.piece_length);
+            let files = lodestar_classify::file_infos(
+                &info.files,
+                info.path_encoding,
+                lodestar_classify::payload::Layout::of(&info),
+            );
             sigs.push(lodestar_filter::payload_sig(&files).unwrap());
         }
         let mut api = test_api(store);
@@ -4899,8 +4920,11 @@ mod tests {
                     source: lodestar_store::SourceId::new(0).unwrap(),
                 }])
                 .unwrap();
-            let files =
-                lodestar_classify::file_infos(&info.files, info.path_encoding, info.piece_length);
+            let files = lodestar_classify::file_infos(
+                &info.files,
+                info.path_encoding,
+                lodestar_classify::payload::Layout::of(&info),
+            );
             views.push((
                 lodestar_filter::payload_sig(&files).unwrap(),
                 lodestar_filter::payload_sig_by_flags(&files),

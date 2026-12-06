@@ -15,21 +15,45 @@ use crate::FileInfo;
 /// The largest piece length whose padding files count as padding.
 pub const MAX_PADDED_PIECE: u64 = 1 << 28;
 
-/// Which of `files` count as padding, in order: a file the torrent flags
-/// as padding ([`lodestar_metainfo::File::is_padding`]) that is also
-/// named as one ([`padding_named`]), has no v2 Merkle root (so is in no v2
-/// file tree), is smaller than the piece length, which is a power of two
-/// of at most [`MAX_PADDED_PIECE`], and ends on a piece boundary, counting
-/// every file before it. Any other file, flagged or not, is content: in a
-/// pure v2 torrent every file with any bytes has a root, so none counts as
-/// padding.
-pub fn honoured_padding(files: &[lodestar_metainfo::File], piece_len: u64) -> Vec<bool> {
+/// What decides which flagged files count as padding
+/// ([`honoured_padding`]): the torrent's piece length, and whether it's a
+/// pure v2 torrent (BEP 52 with no v1 file list), where none does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Layout {
+    pub piece_len: u64,
+    pub pure_v2: bool,
+}
+
+impl Layout {
+    pub fn new(piece_len: u64, pure_v2: bool) -> Layout {
+        Layout { piece_len, pure_v2 }
+    }
+
+    /// A parsed info dict's.
+    pub fn of(info: &lodestar_metainfo::Info) -> Layout {
+        Layout::new(
+            info.piece_length,
+            info.version == lodestar_metainfo::MetaVersion::V2,
+        )
+    }
+}
+
+/// Which of `files` count as padding, in order: none in a pure v2
+/// torrent; otherwise a file the torrent flags as padding
+/// ([`lodestar_metainfo::File::is_padding`]) that is also named as one
+/// ([`padding_named`]), has no v2 Merkle root (so is in no v2 file tree),
+/// is smaller than the piece length, which is a power of two of at most
+/// [`MAX_PADDED_PIECE`], and ends on a piece boundary, counting every file
+/// before it. Any other file, flagged or not, is content.
+pub fn honoured_padding(files: &[lodestar_metainfo::File], layout: Layout) -> Vec<bool> {
+    let piece_len = layout.piece_len;
     let mut end: u128 = 0;
     files
         .iter()
         .map(|f| {
             end += u128::from(f.size);
-            f.is_padding()
+            !layout.pure_v2
+                && f.is_padding()
                 && f.pieces_root.is_none()
                 && padding_named(&f.path)
                 && piece_len.is_power_of_two()
@@ -40,16 +64,30 @@ pub fn honoured_padding(files: &[lodestar_metainfo::File], piece_len: u64) -> Ve
         .collect()
 }
 
+/// The text BitComet's padding file names end with.
+const BITCOMET_TAIL: &[u8] = b"if you see this file, please update to BitComet 0.85 or above____";
+
 /// A padding file's usual path: `.pad/<digits>`, `.pad/padding` (what
-/// metainfo names one given none), or a single `_____padding_file_…`.
+/// metainfo names one given none), or a single `_____padding_file_<digits>_`,
+/// followed by nothing, by `____` or by BitComet's notice.
 fn padding_named(path: &[Vec<u8>]) -> bool {
     match path {
-        [dir, name] if dir == b".pad" => {
-            name == b"padding" || (!name.is_empty() && name.iter().all(u8::is_ascii_digit))
-        }
-        [name] => name.starts_with(b"_____padding_file_"),
+        [dir, name] if dir == b".pad" => name == b"padding" || digits(name),
+        [name] => name
+            .strip_prefix(b"_____padding_file_".as_slice())
+            .and_then(|rest| {
+                let n = rest.iter().take_while(|b| b.is_ascii_digit()).count();
+                (n > 0).then(|| &rest[n..])
+            })
+            .and_then(|rest| rest.strip_prefix(b"_".as_slice()))
+            .is_some_and(|tail| tail.is_empty() || tail == b"____" || tail == BITCOMET_TAIL),
         _ => false,
     }
+}
+
+/// Whether `s` is one or more ASCII digits.
+fn digits(s: &[u8]) -> bool {
+    !s.is_empty() && s.iter().all(u8::is_ascii_digit)
 }
 
 /// The signature of a torrent's files: `None` when it has no content
@@ -201,7 +239,7 @@ mod tests {
     /// The sizes of the files that aren't padding, sorted: by the rule,
     /// and by the flags alone.
     fn content(files: &[File], piece_len: u64) -> (Vec<u64>, Vec<u64>) {
-        let honoured = honoured_padding(files, piece_len);
+        let honoured = honoured_padding(files, Layout::new(piece_len, false));
         let mut by_rule: Vec<u64> = files
             .iter()
             .zip(&honoured)
@@ -338,9 +376,39 @@ mod tests {
             ),
         ];
         for (files, piece_len, want) in cases {
-            assert_eq!(honoured_padding(&files, piece_len), want, "{files:?}");
+            assert_eq!(
+                honoured_padding(&files, Layout::new(piece_len, false)),
+                want,
+                "{files:?}"
+            );
         }
-        assert!(honoured_padding(&[], PL).is_empty());
+        // Single-segment name shapes, each after a file that leaves it on
+        // a boundary.
+        for (name, want) in [
+            ("_____padding_file_0_", true),
+            ("_____padding_file_12_____", true),
+            (long, true),
+            ("_____padding_file__", false),
+            ("_____padding_file_x_", false),
+            ("_____padding_file_0_f1", false),
+            ("_____padding_file_0_f1.bin", false),
+            ("_____padding_file_0______", false),
+            ("_____padding_file_0_if you see this file", false),
+        ] {
+            let files = [mfile("f0", 1000, false), mfile(name, PL - 1000, true)];
+            let got = honoured_padding(&files, Layout::new(PL, false));
+            assert_eq!(got, vec![false, want], "{name}");
+        }
+        // A pure v2 layout counts nothing as padding, roots or none.
+        let layout = [
+            mfile("f0", 1000, false),
+            mfile(".pad/64536", PL - 1000, true),
+        ];
+        assert_eq!(
+            honoured_padding(&layout, Layout::new(PL, true)),
+            vec![false, false]
+        );
+        assert!(honoured_padding(&[], Layout::new(PL, false)).is_empty());
     }
 
     #[test]
@@ -350,7 +418,11 @@ mod tests {
             mfile("f1", 9, true),
             mfile(".pad/1", PL - 1009, true),
         ];
-        let infos = crate::file_infos(&files, lodestar_metainfo::TextEncoding::UTF8, PL);
+        let infos = crate::file_infos(
+            &files,
+            lodestar_metainfo::TextEncoding::UTF8,
+            Layout::new(PL, false),
+        );
         let got: Vec<(bool, bool)> = infos
             .iter()
             .map(|f| (f.padding, f.claims_padding))
@@ -416,10 +488,10 @@ mod tests {
         #[test]
         fn ordinary_layouts((files, piece_len) in ordinary_layout()) {
             let flagged: Vec<bool> = files.iter().map(|f| f.is_padding()).collect();
-            prop_assert_eq!(honoured_padding(&files, piece_len), flagged);
+            prop_assert_eq!(honoured_padding(&files, Layout::new(piece_len, false)), flagged);
             let (by_rule, by_flags) = content(&files, piece_len);
             prop_assert_eq!(&by_rule, &by_flags);
-            let infos = crate::file_infos(&files, lodestar_metainfo::TextEncoding::UTF8, piece_len);
+            let infos = crate::file_infos(&files, lodestar_metainfo::TextEncoding::UTF8, Layout::new(piece_len, false));
             prop_assert_eq!(payload_sig(&infos), payload_sig_of_sizes(by_flags));
         }
 
@@ -433,8 +505,8 @@ mod tests {
                 _ => format!("_____padding_file_0_{size}"),
             };
             let files = [mfile(&path, size, true)];
-            prop_assert_eq!(honoured_padding(&files, piece_len), vec![false]);
-            let infos = crate::file_infos(&files, lodestar_metainfo::TextEncoding::UTF8, piece_len);
+            prop_assert_eq!(honoured_padding(&files, Layout::new(piece_len, false)), vec![false]);
+            let infos = crate::file_infos(&files, lodestar_metainfo::TextEncoding::UTF8, Layout::new(piece_len, false));
             prop_assert_eq!(payload_sig(&infos), payload_sig_of_sizes(vec![size]));
         }
 

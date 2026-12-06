@@ -1042,7 +1042,11 @@ impl RemoteIntake {
             let tree = lodestar_store::filetree::decode(&raw).map_err(|_| Refusal::Blob)?;
             drop(raw);
             let derived = derived_flags(&tree.files);
-            let infos = crate::enrich::file_infos(&tree.files, tree.encoding, torrent.piece_len);
+            let infos = crate::enrich::file_infos(
+                &tree.files,
+                tree.encoding,
+                lodestar_store::hold_sig::layout(torrent.piece_len, torrent.flags),
+            );
             // The tree goes here: only the file list is kept.
             drop(tree);
             (infos, derived)
