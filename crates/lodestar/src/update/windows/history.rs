@@ -89,8 +89,12 @@ pub struct History {
 /// doesn't check out. `running` is this build's version; `now` the clock.
 pub fn entry_for(answer: &Answer, running: &Version, now: u64) -> Option<Entry> {
     let version = parse_version(&answer.version)?;
-    if !super::msi::valid_id(&answer.id) || answer.at == 0 || answer.at > now.saturating_add(AHEAD)
-    {
+    // A manual Roll back answers as its journal: `manual-<request id>`.
+    let (manual, id) = match answer.id.strip_prefix(super::rollback::MANUAL_ID) {
+        Some(id) => (true, id),
+        None => (false, answer.id.as_str()),
+    };
+    if !super::msi::valid_id(id) || answer.at == 0 || answer.at > now.saturating_add(AHEAD) {
         return None;
     }
     let (result, reason) = match answer.outcome.as_str() {
@@ -99,6 +103,8 @@ pub fn entry_for(answer: &Answer, running: &Version, now: u64) -> Option<Entry> 
         "installed" if answer.restart => return None,
         "installed" => (Outcome::Installed, None),
         "install_failed" => (Outcome::Failed, Some("install_failed")),
+        // Rolled back by hand (Roll back), as Unix records it.
+        "rolled_back" if manual => (Outcome::RolledBack, Some("manual")),
         // The new version failed its health check, and the old one is back.
         "rolled_back" => (Outcome::RolledBack, Some("selftest")),
         "rollback_halted" => (Outcome::Failed, Some("rollback_halted")),
@@ -241,6 +247,32 @@ mod tests {
             "outcome": outcome, "at": at,
         }))
         .unwrap()
+    }
+
+    /// A manual Roll back answers as its journal (`manual-<request id>`):
+    /// recorded as `rolled_back`, reason `manual`, as Unix records one. Its
+    /// halt is a halt as any other's, and the id behind the prefix is
+    /// checked as any request's.
+    #[test]
+    fn a_manual_rollbacks_answer_is_recorded_as_manual() {
+        let manual = |outcome: &str, id: &str| {
+            let mut a = answer(outcome, "0.5.4", NOW + 60);
+            a.id = id.to_string();
+            entry_for(&a, &Version::new(0, 5, 3), NOW)
+        };
+        let id = format!("manual-{}", "ab".repeat(16));
+        let rb = manual("rolled_back", &id).unwrap();
+        assert_eq!(
+            (rb.result, rb.reason.as_deref()),
+            (Outcome::RolledBack, Some("manual"))
+        );
+        let halted = manual("rollback_halted", &id).unwrap();
+        assert_eq!(halted.reason.as_deref(), Some("rollback_halted"));
+        assert!(manual("rolled_back", "manual-xyz").is_none());
+        assert!(manual("rolled_back", "manual-").is_none());
+        // Without the prefix it's the health check's.
+        let auto = manual("rolled_back", &"ab".repeat(16)).unwrap();
+        assert_eq!(auto.reason.as_deref(), Some("selftest"));
     }
 
     fn bin() -> (tempfile::TempDir, Bin) {

@@ -54,6 +54,29 @@ pub const REQUEST_FORMAT: u32 = 1;
 /// The helper's refusal of an automatic install it couldn't roll back,
 /// and the notice's and capability's code for the same (one spelling).
 pub const NO_WAY_BACK: &str = "rollback_unavailable";
+/// `<data>\updates\rollback-plan.json`: the helper's display-only copy
+/// of what a manual Roll back would do ([`PlanCopy`]), for the service,
+/// which may not read staging. The helper writes it and never reads it.
+pub const PLAN: &str = "rollback-plan.json";
+
+/// What a request asks for.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Action {
+    /// Install `version` (the signed manifest decides everything).
+    #[default]
+    Install,
+    /// Roll the running version back to the one before it, as the record
+    /// the helper keeps in staging says (`rollback::manual`). `version`
+    /// must be the running version; nothing else in the request is used.
+    Rollback,
+}
+
+impl Action {
+    fn is_install(&self) -> bool {
+        *self == Action::Install
+    }
+}
 
 /// `<data>\updates\request.json`: the version the service asks for.
 /// Every field is checked again against the signed manifest; the channel
@@ -73,6 +96,38 @@ pub struct Request {
     /// or from before this field) means it isn't one.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub unattended: bool,
+    /// Absent (a request from before this field) means an install.
+    #[serde(default, skip_serializing_if = "Action::is_install")]
+    pub action: Action,
+}
+
+impl Request {
+    /// The id the helper's answer to this request carries: a manual Roll
+    /// back answers as its journal (`manual-<id>`), however its run ends.
+    pub fn answer_id(&self) -> String {
+        match self.action {
+            Action::Install => self.id.clone(),
+            Action::Rollback => format!("{}{}", super::rollback::MANUAL_ID, self.id),
+        }
+    }
+}
+
+/// `<data>\updates\rollback-plan.json`: what the record in staging says a
+/// manual Roll back would do, copied where the service can read it.
+/// Display only: the service offers Roll back from it, and the helper,
+/// which decides from staging alone, never reads it back.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PlanCopy {
+    pub format: u32,
+    /// The version a rollback reinstalls.
+    pub from: String,
+    /// The version it rolls back: the one the record is for.
+    pub to: String,
+    /// The snapshot restored over the store (by name), or `None` when the
+    /// store is kept.
+    #[serde(default)]
+    pub snapshot: Option<String>,
 }
 
 /// `<data>\updates\result.json`: what became of request `id`.
@@ -132,6 +187,9 @@ pub enum Refusal {
     /// An automatic install, and no MSI of the running version could be
     /// kept for a rollback ([`Request::unattended`]).
     NoWayBack,
+    /// A manual Roll back the helper won't run: its code
+    /// (`rollback::ManualRefusal::code`) and why.
+    ManualRollback(&'static str, String),
 }
 
 impl Refusal {
@@ -148,6 +206,7 @@ impl Refusal {
             Refusal::Authenticode(_) => "authenticode",
             Refusal::Io(_) => "io",
             Refusal::NoWayBack => NO_WAY_BACK,
+            Refusal::ManualRollback(code, _) => code,
         }
     }
 }
@@ -158,7 +217,8 @@ impl std::fmt::Display for Refusal {
             Refusal::UncheckedBin(why)
             | Refusal::Staging(why)
             | Refusal::Authenticode(why)
-            | Refusal::Io(why) => write!(f, "{}: {why}", self.code()),
+            | Refusal::Io(why)
+            | Refusal::ManualRollback(_, why) => write!(f, "{}: {why}", self.code()),
             _ => f.write_str(self.code()),
         }
     }
@@ -181,6 +241,11 @@ pub fn parse_request(bytes: &[u8]) -> Result<(Request, Version), Refusal> {
     let v = super::super::layout::parse_version(&r.version)
         .filter(|v| v.to_string() == r.version)
         .ok_or(Refusal::Request("request_version"))?;
+    // A rollback carries nothing else: an install's fields set on one are
+    // refused, never silently ignored.
+    if r.action == Action::Rollback && r.unattended {
+        return Err(Refusal::Request("request_fields"));
+    }
     Ok((r, v))
 }
 
@@ -488,19 +553,54 @@ pub fn hand_over(
         let _ = std::fs::remove_file(&kept);
     }
     layout::rename_retrying(part, &updates.join(msi_name(version)))?;
-    let mut b = [0u8; 16];
-    getrandom::fill(&mut b).map_err(|_| io::Error::other("no randomness"))?;
-    let id: String = b.iter().map(|x| format!("{x:02x}")).collect();
+    let id = new_id()?;
     let request = Request {
         format: REQUEST_FORMAT,
         id: id.clone(),
         version: version.to_string(),
         channel,
         unattended,
+        action: Action::Install,
     };
     let bytes = serde_json::to_vec(&request).map_err(io::Error::other)?;
     layout::write_atomic(&updates, REQUEST, &bytes)?;
     Ok(id)
+}
+
+/// Asks the helper for a manual Roll back of `running`: what an earlier
+/// install left in `<data>\updates\` goes first, then the request (a new
+/// id), as [`hand_over`] does. Returns the request.
+pub fn request_rollback(
+    data_dir: &Path,
+    running: &Version,
+    channel: Channel,
+) -> io::Result<Request> {
+    use crate::update::layout;
+    let updates = data_dir.join(UPDATES);
+    match std::fs::create_dir(&updates) {
+        Err(e) if e.kind() != io::ErrorKind::AlreadyExists => return Err(e),
+        _ => {}
+    }
+    let _pin = layout::pin_dir(&updates)?;
+    clean(&updates);
+    let request = Request {
+        format: REQUEST_FORMAT,
+        id: new_id()?,
+        version: running.to_string(),
+        channel,
+        unattended: false,
+        action: Action::Rollback,
+    };
+    let bytes = serde_json::to_vec(&request).map_err(io::Error::other)?;
+    layout::write_atomic(&updates, REQUEST, &bytes)?;
+    Ok(request)
+}
+
+/// A new request id: 32 lowercase hex digits.
+fn new_id() -> io::Result<String> {
+    let mut b = [0u8; 16];
+    getrandom::fill(&mut b).map_err(|_| io::Error::other("no randomness"))?;
+    Ok(b.iter().map(|x| format!("{x:02x}")).collect())
 }
 
 /// Removes what an earlier install left in `updates\`: the request, its
@@ -1019,6 +1119,72 @@ $t.SecurityDescriptor",
         assert_eq!(
             parse_request(odd.as_bytes()).unwrap_err(),
             Refusal::Request("request_unreadable")
+        );
+    }
+
+    /// A Roll back's request (X-win-upd-manual-rollback-2): what an earlier
+    /// install left goes first, then a request that says only `rollback`,
+    /// for the running version, with a new id. It parses as a rollback, and
+    /// its answer carries the journal's id (`manual-<id>`). An install's
+    /// request never says `action`, and one that says something else, or
+    /// sets an install's field on a rollback, is refused.
+    #[test]
+    fn a_rollback_request_says_only_rollback() {
+        let data = tempfile::tempdir().unwrap();
+        let updates = data.path().join(UPDATES);
+        std::fs::create_dir(&updates).unwrap();
+        for name in [RESULT, ENVELOPE, "lodestar-0.6.0.msi"] {
+            std::fs::write(updates.join(name), b"old").unwrap();
+        }
+        std::fs::write(updates.join(PLAN), b"kept").unwrap();
+        let running = Version::new(0, 7, 0);
+        let request = request_rollback(data.path(), &running, Channel::Beta).unwrap();
+        assert!(valid_id(&request.id));
+        let bytes = std::fs::read(updates.join(REQUEST)).unwrap();
+        assert_eq!(
+            String::from_utf8(bytes.clone()).unwrap(),
+            format!(
+                r#"{{"format":1,"id":"{}","version":"0.7.0","channel":"beta","action":"rollback"}}"#,
+                request.id
+            )
+        );
+        let (parsed, v) = parse_request(&bytes).unwrap();
+        assert_eq!((parsed.action, v), (Action::Rollback, running.clone()));
+        assert_eq!(parsed.answer_id(), format!("manual-{}", request.id));
+        let mut left: Vec<String> = std::fs::read_dir(&updates)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        left.sort();
+        assert_eq!(left, [REQUEST, PLAN], "the earlier install's files went");
+        // A second request has a new id.
+        let again = request_rollback(data.path(), &running, Channel::Beta).unwrap();
+        assert_ne!(again.id, request.id);
+
+        let id = &request.id;
+        let install = format!(r#"{{"format":1,"id":"{id}","version":"0.7.0","channel":"stable"}}"#);
+        let (r, _) = parse_request(install.as_bytes()).unwrap();
+        assert_eq!((r.action, r.answer_id()), (Action::Install, id.clone()));
+        for odd in [
+            format!(
+                r#"{{"format":1,"id":"{id}","version":"0.7.0","channel":"stable","action":"reinstall"}}"#
+            ),
+            format!(
+                r#"{{"format":1,"id":"{id}","version":"0.7.0","channel":"stable","action":"rollback","to":"0.6.0"}}"#
+            ),
+        ] {
+            assert_eq!(
+                parse_request(odd.as_bytes()).unwrap_err(),
+                Refusal::Request("request_unreadable"),
+                "{odd}"
+            );
+        }
+        let unattended = format!(
+            r#"{{"format":1,"id":"{id}","version":"0.7.0","channel":"stable","unattended":true,"action":"rollback"}}"#
+        );
+        assert_eq!(
+            parse_request(unattended.as_bytes()).unwrap_err(),
+            Refusal::Request("request_fields")
         );
     }
 

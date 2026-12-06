@@ -462,9 +462,6 @@ pub struct Installed {
 
 /// Why a manual Roll back can't run, as the API's `rollback_unavailable`
 /// reasons name it ([`ManualRefusal::code`]).
-// Not wired to a request yet (the helper's request and the API are
-// X-win-upd-manual-rollback's follow-up): only tests call it.
-#[cfg_attr(all(windows, not(test)), allow(dead_code))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ManualRefusal {
     /// A journal is in place: an install, its probation or a rollback.
@@ -479,8 +476,20 @@ pub enum ManualRefusal {
     Io(String),
 }
 
+impl std::fmt::Display for ManualRefusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ManualRefusal::Busy => {
+                f.write_str("an install, its health check or a rollback is under way")
+            }
+            ManualRefusal::NoPreviousVersion(why)
+            | ManualRefusal::SnapshotMissing(why)
+            | ManualRefusal::Io(why) => f.write_str(why),
+        }
+    }
+}
+
 impl ManualRefusal {
-    #[cfg_attr(all(windows, not(test)), allow(dead_code))]
     pub fn code(&self) -> &'static str {
         match self {
             ManualRefusal::Busy => "busy",
@@ -546,9 +555,8 @@ fn keep_installed(ctx: &Context, j: &Journal) {
 /// Reads staging and lists the store's folder; writes nothing. Fails
 /// closed: a record it can't read, a version that doesn't parse or isn't
 /// older, a missing or mismatched MSI and a missing snapshot all refuse.
-// Not wired yet: the service's availability check (the follow-up slice)
-// calls it; only tests do now.
-#[cfg_attr(all(windows, not(test)), allow(dead_code))]
+/// The helper copies it where the service can read it, for Roll back's
+/// availability (`helper::publish_plan`).
 pub fn manual_plan(ctx: &Context, running: &Version) -> Result<ManualPlan, ManualRefusal> {
     plan_with_record(ctx, running).map(|(plan, _)| plan)
 }
@@ -701,14 +709,12 @@ pub fn manual_journal(
 
 /// A manual Roll back of `running` (architecture §12.2: "Roll back in
 /// Settings → Updates, the previous version, while its snapshot is
-/// kept"), run by the helper for a request, after [`resume`]. The journal
-/// is written first, then the same five steps a failed probation's
-/// rollback takes, so a crash or restart is finished the same way. The
-/// start type it puts back is the one now (`start_before` when it can't
-/// be read or is disabled).
-// Not wired to a request yet (the helper's request and the API are
-// X-win-upd-manual-rollback's follow-up): only tests call it.
-#[cfg_attr(all(windows, not(test)), allow(dead_code))]
+/// kept"), run by the helper for a `rollback` request
+/// (`helper::run`), after [`resume`]. The journal is written first, then
+/// the same five steps a failed probation's rollback takes, so a crash or
+/// restart is finished the same way; step 2 has the service scrub the
+/// snapshot before it's hashed ([`choose`]). The start type it puts back
+/// is the one now (`start_before` when it can't be read or is disabled).
 pub fn manual(
     ctx: &Context,
     sys: &dyn System,
@@ -1202,6 +1208,11 @@ fn steps(ctx: &Context, sys: &dyn System, j: &mut Journal) -> Result<(), Stop> {
             super::check::SKIP_FAILED
         };
         let _ = super::check::add_skip(&bin, &j.to, reason);
+        // The service is stopped and the marker is there: a manual Roll
+        // back's request can go (not before, review I-new).
+        if is_manual(j) {
+            helper::remove_manual_request(ctx, &j.id);
+        }
         drop(lock);
         done = 1;
         save(j, &snapshot, done)?;
@@ -1857,6 +1868,8 @@ mod tests {
         /// The service is running (only a late scrub's start leaves it so).
         running: Mutex<bool>,
         calls: Mutex<Vec<String>>,
+        /// Called at each stop, before it.
+        at_stop: Option<Box<dyn Fn() + Send + Sync>>,
     }
 
     impl Fake {
@@ -1867,6 +1880,7 @@ mod tests {
                 scrub: Scrub::Pass,
                 running: Mutex::new(false),
                 calls: Mutex::new(Vec::new()),
+                at_stop: None,
             }
         }
         fn note(&self, s: impl Into<String>) {
@@ -1888,6 +1902,9 @@ mod tests {
             Ok(())
         }
         fn stop_service(&self) -> io::Result<()> {
+            if let Some(f) = &self.at_stop {
+                f();
+            }
             self.note("stop");
             if matches!(self.scrub, Scrub::Stuck | Scrub::DoneStuck)
                 && *self.running.lock().unwrap()
@@ -2884,5 +2901,419 @@ mod tests {
         assert!(recovery_event(&failed, 2, Cause::Step).starts_with(
             "Lodestar 0.7.0 failed its health check, and the rollback to 0.6.0 stopped after step 2 of 5."
         ));
+    }
+
+    // --- The `rollback` request (X-win-upd-manual-rollback-2) ---------------
+
+    /// Asks the helper for a Roll back as the service does: the request in
+    /// `<data>\updates\`, written at the helper's clock. Its id.
+    fn ask_rollback(env: &Env, version: &str) -> String {
+        let id = msi::request_rollback(&env.ctx.data_dir, &v(version), Channel::Stable)
+            .unwrap()
+            .id;
+        written_at(env, env.ctx.now);
+        id
+    }
+
+    /// Sets the request file's time.
+    fn written_at(env: &Env, at: u64) {
+        let path = env.ctx.data_dir.join(msi::UPDATES).join(msi::REQUEST);
+        std::fs::File::options()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_modified(std::time::UNIX_EPOCH + Duration::from_secs(at))
+            .unwrap();
+    }
+
+    /// The helper's answer, as the service reads it.
+    fn answered(env: &Env) -> msi::Answer {
+        msi::answer(&env.ctx.data_dir).expect("an answer")
+    }
+
+    fn plan_copy(env: &Env) -> Option<msi::PlanCopy> {
+        layout::read_json(&env.ctx.data_dir.join(msi::UPDATES).join(msi::PLAN)).unwrap()
+    }
+
+    /// The helper's run takes a `rollback` request to `manual`: the store
+    /// restored, the previous MSI reinstalled, and the answer carries the
+    /// journal's id (`manual-<id>`), so the history records it as a manual
+    /// Roll back. The request is acted on once: a second run does nothing.
+    #[test]
+    fn a_rollback_request_rolls_back_once() {
+        let env = env();
+        installed_and_passed(&env);
+        let id = ask_rollback(&env, "0.7.0");
+        let request = env.ctx.data_dir.join(msi::UPDATES).join(msi::REQUEST);
+        let asked = std::fs::read(&request).unwrap();
+        let fake = Fake::new(Start::Auto);
+        let out = helper::run(&env.ctx, &fake).unwrap();
+        assert_eq!(
+            out,
+            Outcome::RolledBack {
+                failed: "0.7.0".into(),
+                to: "0.6.0".into(),
+                healthy: true,
+            }
+        );
+        assert_eq!(
+            std::fs::read(env.ctx.data_dir.join(STORE)).unwrap(),
+            b"old store"
+        );
+        assert!(fake.calls().contains(&format!("scrub {SNAP}")));
+        let a = answered(&env);
+        assert_eq!(
+            (a.id.as_str(), a.version.as_str(), a.outcome.as_str()),
+            (format!("manual-{id}").as_str(), "0.7.0", "rolled_back")
+        );
+        let entry = super::super::history::entry_for(&a, &v("0.6.0"), env.ctx.now).unwrap();
+        assert_eq!(entry.reason.as_deref(), Some("manual"));
+        assert_eq!(plan_copy(&env), None, "nothing left to roll back");
+        // Review P5: the request is gone, so the version rolled back to,
+        // which may predate `action`, never meets it at a boot.
+        assert!(!request.exists(), "the handled request is removed");
+        // And acted on once even if it came back (`handled.json`), which
+        // removes it again.
+        std::fs::write(&request, &asked).unwrap();
+        written_at(&env, env.ctx.now);
+        let again = Fake::new(Start::Auto);
+        assert_eq!(helper::run(&env.ctx, &again).unwrap(), Outcome::Nothing);
+        assert!(again.calls().is_empty(), "{:?}", again.calls());
+        assert!(!request.exists(), "a handled one found again goes");
+    }
+
+    /// Review I-new: until the service is stopped and the marker written,
+    /// the Roll back's request stays, unanswered, so the service hands no
+    /// install over (it would survive the rollback, and the older helper
+    /// would install it) and the command line can't ask again; it goes once
+    /// the marker is there, before the reinstall.
+    #[test]
+    fn a_rollback_requests_file_stays_until_the_service_is_stopped() {
+        use super::super::check::{Pending, waiting};
+        let env = env();
+        installed_and_passed(&env);
+        ask_rollback(&env, "0.7.0");
+        let data = env.ctx.data_dir.clone();
+        let seen = std::sync::Arc::new(Mutex::new(Vec::new()));
+        let mut fake = Fake::new(Start::Auto);
+        let at = seen.clone();
+        fake.at_stop = Some(Box::new(move || {
+            // An install falling due now: the service's rule says wait, and
+            // the command line's (the same, plus the marker) refuses.
+            let marker = data.join("bin").join(MARKER).exists();
+            at.lock().unwrap().push((waiting(&data), marker));
+        }));
+        let out = helper::run(&env.ctx, &fake).unwrap();
+        assert!(matches!(out, Outcome::RolledBack { .. }), "{out:?}");
+        let seen = seen.lock().unwrap();
+        assert_eq!(
+            seen.first(),
+            Some(&(Pending::Waiting, false)),
+            "at the stop"
+        );
+        let request = env.ctx.data_dir.join(msi::UPDATES).join(msi::REQUEST);
+        assert!(!request.exists(), "gone once the marker was written");
+        // Gone before the reinstall: removed with the marker in place.
+        let calls = fake.calls();
+        let msiexec = calls.iter().position(|c| c.starts_with("msiexec")).unwrap();
+        let stop = calls.iter().position(|c| c == "stop").unwrap();
+        assert!(stop < msiexec, "{calls:?}");
+    }
+
+    /// A request that isn't the Roll back the journal names stays: one
+    /// written since (it can't be, while the service is stopped and the
+    /// marker is there) is never removed by mistake.
+    #[test]
+    fn only_the_journals_own_request_is_removed() {
+        let env = env();
+        let request = env.ctx.data_dir.join(msi::UPDATES).join(msi::REQUEST);
+        let r = msi::request_rollback(&env.ctx.data_dir, &v("0.7.0"), Channel::Stable).unwrap();
+        helper::remove_manual_request(&env.ctx, &format!("manual-{}", "ab".repeat(16)));
+        assert!(request.exists(), "another id");
+        helper::remove_manual_request(&env.ctx, &r.id);
+        assert!(request.exists(), "the plain id isn't the journal's");
+        helper::remove_manual_request(&env.ctx, &r.answer_id());
+        assert!(!request.exists());
+    }
+
+    /// The helper takes nothing from the request but the wish: one for a
+    /// version that isn't running is refused, and so is each case
+    /// `manual` won't run, with its code in the answer and a Warning in the
+    /// Event Log. Nothing is touched.
+    #[test]
+    fn a_rollback_request_is_refused_with_its_reason() {
+        type Setup = fn(&Env);
+        // (`busy` can't reach a request: a journal is finished first, by
+        // `resume`; `manual_rollback_refuses_what_it_cant_do_safely` has it.)
+        let cases: [(&str, &str, Setup); 5] = [
+            ("0.6.0", "request_version", installed_and_passed),
+            // Written longer ago than a Roll back waits for the helper.
+            ("0.7.0", "request_stale", installed_and_passed),
+            ("0.7.0", "no_previous_version", |_| {}),
+            ("0.7.0", "snapshot_missing", |env| {
+                installed_and_passed(env);
+                std::fs::remove_file(env.ctx.data_dir.join(SNAP)).unwrap();
+            }),
+            ("0.7.0", "io", |env| {
+                installed_and_passed(env);
+                std::fs::write(env.ctx.staging.dir.join(INSTALLED), b"{not json").unwrap();
+            }),
+        ];
+        for (version, code, setup) in cases {
+            let env = env();
+            setup(&env);
+            let store = std::fs::read(env.ctx.data_dir.join(STORE)).ok();
+            ask_rollback(&env, version);
+            if code == "request_stale" {
+                written_at(&env, env.ctx.now - helper::ROLLBACK_FRESH - 1);
+            }
+            let fake = Fake::new(Start::Auto);
+            let err = helper::run(&env.ctx, &fake).unwrap_err();
+            assert_eq!(err.code(), code, "{err}");
+            let a = answered(&env);
+            assert_eq!(
+                (a.outcome.as_str(), a.code.as_deref()),
+                ("refused", Some(code))
+            );
+            // The reason is in the answer (the store's own refusals), and
+            // the Warning holds fixed text and the code alone.
+            let manual = !code.starts_with("request_");
+            assert_eq!(a.detail.is_some(), manual, "{code}: {:?}", a.detail);
+            let calls = fake.calls();
+            assert_eq!(
+                calls,
+                [format!(
+                    "event {}",
+                    helper::manual_refusal_event(&v("0.7.0"), code)
+                )],
+                "{code}"
+            );
+            assert_eq!(
+                std::fs::read(env.ctx.data_dir.join(STORE)).ok(),
+                store,
+                "{code}"
+            );
+            assert!(read(&env.ctx).unwrap().is_none(), "{code}: no journal");
+        }
+    }
+
+    /// A Roll back whose scrub doesn't finish halts with the store kept as
+    /// it is, and its answer and Event Log entry say it was a manual
+    /// rollback, with the recovery steps.
+    #[test]
+    fn a_rollback_request_whose_scrub_fails_halts_with_the_store_kept() {
+        let env = env();
+        installed_and_passed(&env);
+        let id = ask_rollback(&env, "0.7.0");
+        let fake = Fake {
+            scrub: Scrub::Fail,
+            ..Fake::new(Start::Auto)
+        };
+        let out = helper::run(&env.ctx, &fake).unwrap();
+        assert!(matches!(out, Outcome::RollbackHalted { .. }), "{out:?}");
+        assert_eq!(
+            std::fs::read(env.ctx.data_dir.join(STORE)).unwrap(),
+            b"new store",
+            "the store is kept"
+        );
+        assert!(env.ctx.data_dir.join(SNAP).exists(), "the snapshot is kept");
+        let a = answered(&env);
+        assert_eq!(
+            (a.id, a.outcome.as_str()),
+            (format!("manual-{id}"), "rollback_halted")
+        );
+        assert!(a.detail.is_some(), "the recovery steps");
+        let calls = fake.calls();
+        assert!(
+            calls
+                .iter()
+                .any(|c| c.starts_with("event Lodestar's manual rollback from 0.7.0 to 0.6.0")),
+            "{calls:?}"
+        );
+    }
+
+    /// Through the request too, the restored store keeps every deletion
+    /// and hold the live store had, and a source purged since the update
+    /// comes back without its credentials or consent: the service scrubbed
+    /// the snapshot before the helper hashed and renamed it (S8-28's order).
+    #[test]
+    fn a_rollback_request_restores_a_scrubbed_store() {
+        use lodestar_store::{SourceState, Store, StoreConfig};
+        let env = env();
+        let j = installing(&env.ctx, "0123abcd", &v("0.6.0"), &v("0.7.0")).unwrap();
+        write(&env.ctx, &j).unwrap();
+        let data = &env.ctx.data_dir;
+        let store = data.join(STORE);
+        std::fs::remove_file(&store).unwrap();
+        drop(Store::open(&store, StoreConfig::default()).unwrap());
+        seed(&store);
+        let now = crate::cli::util::unix_now();
+        // A source with a sealed credential and a consent record, in the
+        // snapshot the update takes.
+        let source = {
+            let mut s = Store::open(&store, StoreConfig::default()).unwrap();
+            let id = s
+                .register_source_as("nyaa", "1", SourceState::Disabled, now - 60)
+                .unwrap();
+            s.update_source_secrets(id, &[("api_key", b"SEALED-SECRET-1")], &[], None)
+                .unwrap();
+            s.enable_source(id, Some("CONSENT-ACK-1")).unwrap();
+            id
+        };
+        let conn = lodestar_store::rusqlite::Connection::open(&store).unwrap();
+        conn.execute("VACUUM INTO ?1", [data.join(SNAP).to_str().unwrap()])
+            .unwrap();
+        drop(conn);
+        let snapshot = std::fs::read(data.join(SNAP)).unwrap();
+        let holds_secret = |b: &[u8]| b.windows(15).any(|w| w == b"SEALED-SECRET-1");
+        assert!(holds_secret(&snapshot));
+        // Since the update: deletions and holds, and the source purged.
+        change_live(&store, now);
+        {
+            let mut s = Store::open(&store, StoreConfig::default()).unwrap();
+            s.begin_source_purge(source, now).unwrap();
+            let mut at = Some(lodestar_store::unverified::PurgeCursor::START);
+            while let Some(c) = at {
+                at = s.purge_source(source, c, 100).unwrap().next;
+            }
+            s.finish_source_purge(source, now).unwrap();
+        }
+        let conn = lodestar_store::rusqlite::Connection::open(&store).unwrap();
+        conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")
+            .unwrap();
+        drop(conn);
+        let holds = Holds::read(&store, now);
+        let fake = Fake {
+            scrub: Scrub::Real,
+            ..Fake::new(Start::Auto)
+        };
+        let out = probation(&env.ctx, &fake, j, false);
+        assert!(matches!(out, Outcome::Installed { .. }), "{out:?}");
+        ask_rollback(&env, "0.7.0");
+        let out = helper::run(&env.ctx, &fake).unwrap();
+        assert!(matches!(out, Outcome::RolledBack { .. }), "{out:?}");
+        assert!(fake.calls().contains(&format!("scrub {SNAP}")));
+        holds.assert_in(&store);
+        let restored = std::fs::read(&store).unwrap();
+        assert!(!holds_secret(&restored), "the purged source's credential");
+        assert!(
+            !restored.windows(13).any(|w| w == b"CONSENT-ACK-1"),
+            "the purged source's consent"
+        );
+        let conn = lodestar_store::rusqlite::Connection::open(&store).unwrap();
+        let keys: Vec<String> = conn
+            .prepare("SELECT key FROM settings WHERE key LIKE 'sources.%' ORDER BY key")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        assert_eq!(keys, ["sources.purged.nyaa"], "the purge's record survives");
+    }
+
+    /// The helper copies its plan where the service can read it, and
+    /// removes the copy when there's nothing to roll back. It never reads
+    /// the copy: a copy that names another version, or is damaged, changes
+    /// nothing the helper does.
+    #[test]
+    fn the_plan_copy_is_written_for_the_service_and_never_read() {
+        let env = env();
+        let updates = env.ctx.data_dir.join(msi::UPDATES);
+        std::fs::create_dir_all(&updates).unwrap();
+        let pin = layout::pin_dir(&updates).unwrap();
+        helper::publish_plan(&env.ctx, &pin, &v("0.7.0"));
+        assert_eq!(plan_copy(&env), None, "no record yet");
+        installed_and_passed(&env);
+        helper::publish_plan(&env.ctx, &pin, &v("0.7.0"));
+        assert_eq!(
+            plan_copy(&env),
+            Some(msi::PlanCopy {
+                format: 1,
+                from: "0.6.0".into(),
+                to: "0.7.0".into(),
+                snapshot: Some(SNAP.into()),
+            })
+        );
+        // Another version runs: nothing to roll back, the copy goes.
+        helper::publish_plan(&env.ctx, &pin, &v("0.6.0"));
+        assert_eq!(plan_copy(&env), None);
+        // A copy that lies changes nothing: the record in staging decides.
+        let lie = msi::PlanCopy {
+            format: 1,
+            from: "0.1.0".into(),
+            to: "0.7.0".into(),
+            snapshot: Some("lodestar.pre-v1.db".into()),
+        };
+        std::fs::write(updates.join(msi::PLAN), serde_json::to_vec(&lie).unwrap()).unwrap();
+        drop(pin);
+        ask_rollback(&env, "0.7.0");
+        let fake = Fake::new(Start::Auto);
+        let out = helper::run(&env.ctx, &fake).unwrap();
+        assert_eq!(
+            out,
+            Outcome::RolledBack {
+                failed: "0.7.0".into(),
+                to: "0.6.0".into(),
+                healthy: true,
+            }
+        );
+        assert!(fake.calls().contains(&format!("scrub {SNAP}")));
+    }
+
+    /// On Windows every install hands `msiexec` to the helper's copy, so
+    /// the run that passes probation is the one that resumes the journal:
+    /// it publishes the plan copy too, or Roll back would never be offered.
+    #[test]
+    fn a_resumed_install_that_passes_publishes_the_plan_copy() {
+        let env = env();
+        let j = installing(&env.ctx, "0123abcd", &v("0.6.0"), &v("0.7.0")).unwrap();
+        write(&env.ctx, &j).unwrap();
+        std::fs::write(env.ctx.data_dir.join(SNAP), b"old store").unwrap();
+        std::fs::write(env.ctx.data_dir.join(STORE), b"new store").unwrap();
+        std::fs::create_dir_all(env.ctx.data_dir.join(msi::UPDATES)).unwrap();
+        let out = helper::run(&env.ctx, &Fake::new(Start::Auto)).unwrap();
+        assert!(matches!(out, Outcome::Installed { .. }), "{out:?}");
+        assert_eq!(
+            plan_copy(&env),
+            Some(msi::PlanCopy {
+                format: 1,
+                from: "0.6.0".into(),
+                to: "0.7.0".into(),
+                snapshot: Some(SNAP.into()),
+            })
+        );
+    }
+
+    /// The helper's code never reads the plan copy: in its modules, the
+    /// copy's name (`PLAN`) appears only where it's written or removed;
+    /// only the service (`check.rs`) and `msi.rs`, which defines it, name
+    /// it otherwise.
+    #[test]
+    fn the_helper_never_reads_the_plan_copy() {
+        // Before each module's tests; CRLF on a Windows checkout.
+        let code = |src: &str| {
+            let src = src.replace("\r\n", "\n");
+            let code = src.split("\n#[cfg(test)]\nmod tests").next().unwrap();
+            code.lines()
+                .filter(|l| l.contains("PLAN") && !l.trim_start().starts_with("//"))
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        };
+        let helper = code(include_str!("helper.rs"));
+        assert!(!helper.is_empty(), "{helper:?}");
+        for l in &helper {
+            assert!(
+                l.contains("write_atomic(msi::PLAN") || l.contains("remove(msi::PLAN"),
+                "{l}"
+            );
+        }
+        for (name, src) in [
+            ("rollback.rs", include_str!("rollback.rs")),
+            ("history.rs", include_str!("history.rs")),
+            ("portable.rs", include_str!("portable.rs")),
+            ("mod.rs", include_str!("mod.rs")),
+        ] {
+            assert_eq!(code(src), Vec::<String>::new(), "{name} never names it");
+        }
     }
 }

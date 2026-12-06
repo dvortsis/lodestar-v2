@@ -169,7 +169,10 @@ fn the_setup_token_never_enters_the_ring_or_history() {
     let dir = tempfile::tempdir().unwrap();
     let (rt, console) = runtime(&section(dir.path(), |_| {}), None, true);
     let fields = [
-        ("token", Value::Secret("TOKEN-ABCD-1234")),
+        (
+            "token",
+            lodestar_log::IntoValue::into_value(lodestar_log::SetupToken("TOKEN-ABCD-1234")),
+        ),
         ("address", Value::Label("http://x")),
     ];
     rt.record(&Record {

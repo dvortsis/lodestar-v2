@@ -414,6 +414,7 @@ pub fn run(ctx: &Context, sys: &dyn System) -> Result<Outcome, Refusal> {
             result => {
                 let result = result.map(|o| o.unwrap_or(Outcome::Nothing));
                 if let Ok(updates_pin) = data_pin.beneath(UPDATES) {
+                    publish_plan(ctx, &updates_pin, &running);
                     answer(ctx, &updates_pin, &journal.id, &journal.to, &result, None);
                 }
                 drop(data_pin);
@@ -425,9 +426,18 @@ pub fn run(ctx: &Context, sys: &dyn System) -> Result<Outcome, Refusal> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Outcome::Nothing),
         r => r.map_err(|e| Refusal::UncheckedBin(e.to_string()))?,
     };
-    let Some(bytes) = (match updates_pin.open_file(REQUEST) {
+    // With the file's time, which bounds a `rollback` request.
+    let Some((bytes, written)) = (match updates_pin.open_file(REQUEST) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => None,
-        r => Some(r.and_then(|f| take_capped(f, msi::MAX_REQUEST))),
+        r => Some(r.and_then(|f| {
+            let written = f
+                .metadata()
+                .and_then(|m| m.modified())
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_secs());
+            take_capped(f, msi::MAX_REQUEST).map(|b| (b, written))
+        })),
     })
     .transpose()
     .map_err(io_refusal("request"))?
@@ -440,6 +450,11 @@ pub fn run(ctx: &Context, sys: &dyn System) -> Result<Outcome, Refusal> {
         .flatten();
     // Handled once, unless its install was blocked (1920) and is due again.
     if handled.is_some_and(|h| h.id == request.id) {
+        // A Roll back's is never retried: it goes (`remove_manual_request`).
+        if request.action == msi::Action::Rollback {
+            let _ = updates_pin.remove(REQUEST);
+            return Ok(Outcome::Nothing);
+        }
         if !blocked_retry(ctx, &request.id, &version) {
             return Ok(Outcome::Nothing);
         }
@@ -457,25 +472,127 @@ pub fn run(ctx: &Context, sys: &dyn System) -> Result<Outcome, Refusal> {
     .map_err(|e| Refusal::Io(e.to_string()))?;
     layout::write_atomic(&staging.dir, msi::HANDLED, &bytes).map_err(io_refusal("handled"))?;
     let mut unkept = None;
-    let result = attempt(
-        ctx,
-        sys,
-        &updates_pin,
-        &running,
-        &request,
-        &version,
-        &mut unkept,
-    );
+    let result = match request.action {
+        msi::Action::Install => attempt(
+            ctx,
+            sys,
+            &updates_pin,
+            &running,
+            &request,
+            &version,
+            &mut unkept,
+        ),
+        msi::Action::Rollback => manual_rollback(ctx, sys, &running, &request, &version, written),
+    };
+    publish_plan(ctx, &updates_pin, &running);
     answer(
         ctx,
         &updates_pin,
-        &request.id,
+        &request.answer_id(),
         &version.to_string(),
         &result,
         unkept,
     );
     drop((updates_pin, data_pin));
     result
+}
+
+/// How long a `rollback` request stays one the helper acts on, by its
+/// file's time: Roll back is asked for now or not at all, so one the
+/// helper didn't get to (a task start that never ran) can't restore a
+/// weeks-old snapshot at a later boot. The service can set the file's
+/// time, but only to have its own request refused, or to make one it
+/// could write again anyway look fresh.
+pub const ROLLBACK_FRESH: u64 = 60 * 60;
+
+/// A `rollback` request: the running version's manual Roll back
+/// ([`rollback::manual`]), from the record in staging alone. The request
+/// only says it's wanted, for the version it names, which must be the
+/// running one, within [`ROLLBACK_FRESH`] of its writing. A refusal is a
+/// Warning in the Event Log as well as the answer, so an administrator
+/// sees it without the web page: the Warning has fixed text and the code
+/// only (X-event-log-followups), the answer's `detail` the reason.
+fn manual_rollback(
+    ctx: &Context,
+    sys: &dyn System,
+    running: &Version,
+    request: &msi::Request,
+    version: &Version,
+    written: Option<u64>,
+) -> Result<Outcome, Refusal> {
+    let refused = |r: Refusal| {
+        sys.event_warning(&manual_refusal_event(running, r.code()));
+        r
+    };
+    if version != running {
+        return Err(refused(Refusal::Request("request_version")));
+    }
+    if written.is_none_or(|at| ctx.now.saturating_sub(at) > ROLLBACK_FRESH) {
+        return Err(refused(Refusal::Request("request_stale")));
+    }
+    rollback::manual(ctx, sys, running, &request.id)
+        .map_err(|r| refused(Refusal::ManualRollback(r.code(), r.to_string())))
+}
+
+/// Removes the manual Roll back's request (journal `id`, `manual-<id>`)
+/// from `<data>\updates\`, through the pinned folder's handle, if the file
+/// still holds it. Called once the service is stopped and the marker
+/// written (`rollback::steps`): until then the unanswered request is what
+/// keeps the service from handing an install over and the command line
+/// from asking again (`check::waiting`). After it, the version rolled back
+/// to, which may predate `action`, never meets it at a boot. Best effort.
+pub(super) fn remove_manual_request(ctx: &Context, id: &str) {
+    let Ok(updates) = layout::pin_dir(&ctx.data_dir).and_then(|d| d.beneath(UPDATES)) else {
+        return;
+    };
+    let ours = updates
+        .open_file(REQUEST)
+        .and_then(|f| take_capped(f, msi::MAX_REQUEST))
+        .ok()
+        .and_then(|b| msi::parse_request(&b).ok())
+        .is_some_and(|(r, _)| r.action == msi::Action::Rollback && r.answer_id() == id);
+    if ours {
+        let _ = updates.remove(REQUEST);
+    }
+}
+
+/// The Warning a refused manual Roll back writes: fixed text, the running
+/// version and the refusal's code; the reason is in the answer.
+pub(super) fn manual_refusal_event(running: &Version, code: &str) -> String {
+    format!(
+        "Lodestar's update helper didn't roll back {running} by hand ({code}). Nothing was \
+         changed, and {running} keeps running. The reason is in {}\\{} in Lodestar's data \
+         folder.",
+        msi::UPDATES,
+        msi::RESULT
+    )
+}
+
+/// Copies what a manual Roll back of `running` would do
+/// ([`rollback::manual_plan`], which hashes the kept MSI: once per answer,
+/// which a run that answers can afford) to `<data>\updates\` ([`msi::PLAN`]), for
+/// the service's Roll back availability; removes the copy when there's
+/// nothing to roll back (no record, a journal under way, the MSI or the
+/// snapshot gone). Written beneath the pinned `updates` folder's handle,
+/// as the answer is. Display only: the helper never reads it back, and
+/// decides a rollback from staging alone. Best effort.
+pub(super) fn publish_plan(ctx: &Context, updates: &layout::Pin, running: &Version) {
+    let Ok(plan) = rollback::manual_plan(ctx, running) else {
+        let _ = updates.remove(msi::PLAN);
+        return;
+    };
+    let copy = msi::PlanCopy {
+        format: 1,
+        from: plan.from,
+        to: plan.to,
+        snapshot: plan.snapshot,
+    };
+    match serde_json::to_vec_pretty(&copy) {
+        Ok(bytes) if updates.write_atomic(msi::PLAN, &bytes).is_ok() => {}
+        _ => {
+            let _ = updates.remove(msi::PLAN);
+        }
+    }
 }
 
 /// Writes the answer to request `id` in `result.json`, beneath the pinned
@@ -515,6 +632,8 @@ fn answer(
             Ok(_) => unkept.map(|why| {
                 format!("No installer for the version installed before could be kept: {why}")
             }),
+            // A refused manual Roll back: why, which the Event Log doesn't say.
+            Err(Refusal::ManualRollback(_, why)) => Some(why.clone()),
             Err(_) => None,
         },
         at: ctx.now,
@@ -5158,6 +5277,34 @@ mod tests {
         let e = got.unwrap_err();
         assert_eq!(e.kind(), io::ErrorKind::TimedOut);
         assert!(started_then_failed(&e) && ended);
+    }
+
+    /// A refused manual Roll back's Warning (X-event-log-followups): fixed
+    /// text, the running version and the refusal's code, and a pointer to
+    /// the answer; never a path or a reason, whatever the refusal held.
+    #[test]
+    fn a_refused_manual_rollbacks_warning_has_a_fixed_shape() {
+        let v = Version::parse("0.7.0").unwrap();
+        for code in [
+            "request_version",
+            "request_stale",
+            "busy",
+            "no_previous_version",
+            "snapshot_missing",
+            "io",
+        ] {
+            let text = manual_refusal_event(&v, code);
+            assert!(text.contains("0.7.0") && text.contains(code), "{text}");
+            assert!(
+                text.contains(r"updates\result.json in Lodestar's data folder"),
+                "{text}"
+            );
+            assert!(!text.contains('/') && !text.contains(':'), "{text}");
+            assert!(
+                text.chars().all(|c| c.is_ascii_graphic() || c == ' '),
+                "{text}"
+            );
+        }
     }
 
     /// The Event Log reasons hold fixed text and Lodestar's parsed values

@@ -495,7 +495,19 @@ What you see:
 - Portable: the screen shows nothing. The old version runs again. The console window and `data\logs\lodestar.jsonl` record it.
 - In **Event Viewer**, under **Windows Logs → Application**, the service writes a **Warning** from the source **Lodestar**, event ID 4, while the rollback runs. It says the service is waiting because an update is being undone in its data folder. The service carries on by itself afterwards. Until then it stays idle, so nothing opens a half-restored library. Older versions don't write this Warning.
 
-Manual rollback isn't available on Windows. To go back to an older version on purpose, install that version's MSI by hand. If the newer version changed your library's format, the older one can't open it. Restore the backup you took before the update ([section 3.7](03-keep-lodestar-safe.md#37-back-up-and-restore)).
+**Roll back by hand (newer than v0.5.1).** On the MSI service, an update that passed its health check can be undone. **Settings → Updates** then offers **Roll back to** the version you ran before, in the **Danger zone**.
+
+1. Take a [backup](03-keep-lodestar-safe.md#37-back-up-and-restore) first.
+2. Select **Roll back to** *version* and confirm with your password. The dialog says whether your library goes back to its state from before the update, and how many torrents found since then that removes.
+   **Result:** the page stops answering while the update helper stops the service. It restores your library from the snapshot the update took, if it took one, reinstalls the previous version and starts the service again. This takes a few minutes. The update history then says the update was rolled back by hand, if the version you went back to also has Roll back (newer than v0.5.1); an older one's history leaves the rollback out. The version you left isn't offered again until a newer release.
+
+Roll back is offered only for the last update the update helper installed, while the previous version's installer is kept. If that update changed your library's format, its snapshot (kept for 90 days) must still be there too. Otherwise the screen says why not. Before a snapshot is restored, Lodestar removes from it what you deleted, held back or purged since the update, so nothing you removed comes back.
+
+The portable ZIP has no **Roll back** yet. To go back to an older version on purpose, install that version's ZIP or MSI by hand. If the newer version changed your library's format, the older one can't open it. Restore the backup you took before the update ([section 3.7](03-keep-lodestar-safe.md#37-back-up-and-restore)).
+
+An administrator can ask for the same rollback from a command prompt opened with **Run as administrator**: `"C:\Program Files\Lodestar\lodestar.exe" rollback --update`. It says what it would do and asks before it goes ahead.
+
+**If the update helper won't roll back,** **Settings → Updates** says why. The helper also writes a **Warning**, event ID 901, to the Application log, with a short code. Its source is **Lodestar update helper**. The full reason is in `updates\result.json` in Lodestar's data folder. Nothing was changed, and the service keeps running.
 
 **If an update goes ahead without a way back,** the **Lodestar update helper** writes a **Warning**, event ID 901 **(newer than v0.5.1)**. Only **Install now** goes ahead like that. An automatic install with no way back installs nothing. It goes to the Application log. Its source is **Lodestar update helper**. The text says why no installer for your version could be kept.
 
