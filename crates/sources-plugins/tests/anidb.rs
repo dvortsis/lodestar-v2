@@ -416,6 +416,14 @@ async fn an_api_error_holds_for_an_hour() {
     let p = plugin();
     let q = tv("Star Fragments", None);
     assert_eq!(p.lookup(&k, &q).await.unwrap_err().0, anidb::API_ERROR);
+    // Recorded in the client's limiter too, so the enrichment runtime
+    // waits for it rather than pass items over (SRC-03).
+    assert!(matches!(
+        k.http
+            .limiter()
+            .state("api.anidb.net", tokio::time::Instant::now()),
+        lodestar_sources::HostState::Blocked { .. }
+    ));
     tokio::time::advance(Duration::from_secs(3599)).await;
     assert_eq!(p.lookup(&k, &q).await.unwrap_err().0, anidb::HELD);
     assert_eq!(r.requests().len(), 2);

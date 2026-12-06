@@ -47,7 +47,12 @@ SRC-01 and SRC-03 (important, sources), from the 2026-11-13 full code review. Th
   - Otherwise it is passed over, paced as a lookup. An error a plugin meets before sending is the item's own and would repeat, so it can't hold up the queue. The pacing keeps a plugin that fails at once from racing through a whole round. This refines step 0's "Skipped": the item is passed over and paced, not skipped unpaced. It is flagged to the runner.
   - A lookup the pre-send gate refused before anything went gives its count back too.
   - An identification lookup that times out with nothing sent gives its count back. It is still passed over, so a plugin that hangs on one item can't hold up the rest. The back-off the timeout charges to the host holds the next item.
-- **Wikidata records its API-error hold in its client's limiter** (`maxlag` comes as a 200 the limiter doesn't see). It records the hold as a block on its host for the same time, so the runtime's check sees it. The plugin's own `not_before` stays as a second guard.
+- **A plugin's own hold is recorded in its client's limiter** (`Client::hold`, a block on the host for the same time), so the runtime's check sees it. Nine identifiers keep such a hold, for a wait the limiter can't see in a status:
+  - Wikidata, MusicBrainz, AniList, Open Library, PreDB, srrDB and TVDB: an API error on a 200 (Wikidata's `maxlag`, say), for its `Retry-After` or the plugin's default, capped as before;
+  - AniDB: an API error (an hour) or a ban (a day), on its HTTP API's host;
+  - Discogs: no requests left in the minute (`X-Discogs-Ratelimit-Remaining: 0`), for the minute.
+
+  Each plugin's own `not_before` stays as a second guard. A later hold only ever extends an earlier one. Before this, a plugin's hold made each lookup fail at once with nothing sent, and the runtime passed the item over.
 - **A host blocked for a day.** Possible causes are a wrong API key (a 401 blocks for the back-off ceiling, 6 h, and again after each refusal) or a `Retry-After` of up to 24 h.
   - Items wait for the whole of it, and none of the day's count is spent.
   - The runtime checks the host again when each hold ends. A day's 5,000 lookups (Q15) can no longer go in 83 minutes on requests that never left.
@@ -74,5 +79,6 @@ Each fails with its part of the change taken out.
   - `the_retention_sweep_runs_while_the_host_is_held`: a 429 with `Retry-After: 3600`, and a claim falling due meanwhile is swept.
 - `crates/sources-plugins/tests/wikidata.rs`:
   - `an_api_error_holds_the_host_in_its_limiter`: the host is blocked for the answer's `Retry-After`, and a second plugin on the same client sends nothing; ready again after it.
+- The other eight plugins' hold tests now also check the host is blocked in the client's limiter: `an_api_error_holds_for_its_retry_after` (MusicBrainz, AniList, Open Library, PreDB, srrDB, TVDB), `an_api_error_holds_for_an_hour` (AniDB) and `no_requests_remaining_waits_out_the_minute` (Discogs).
 - The runtime tests wait for conditions with a 10 s deadline. The Wikidata test and the cursor test run on tokio's paused clock, which the limiter's clock follows.
 - Identification's retention sweep interval is a `Config` field now (`sweep_every`), so the test can shorten it. It is clamped to at most the 10 minutes ENR-terms relies on.

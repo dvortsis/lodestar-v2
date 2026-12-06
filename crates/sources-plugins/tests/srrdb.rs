@@ -372,6 +372,14 @@ async fn an_api_error_holds_for_its_retry_after() {
     let m = Srrdb::new();
     let q = film(TITLE, Some(2004));
     assert_eq!(m.lookup(&k, &q).await.unwrap_err().0, srrdb::API_ERROR);
+    // Recorded in the client's limiter too, so the enrichment runtime
+    // waits for it rather than pass items over (SRC-03).
+    assert!(matches!(
+        k.http
+            .limiter()
+            .state(srrdb::HOST, tokio::time::Instant::now()),
+        lodestar_sources::HostState::Blocked { .. }
+    ));
     tokio::time::advance(Duration::from_secs(14)).await;
     assert_eq!(m.lookup(&k, &q).await.unwrap_err().0, srrdb::HELD);
     assert_eq!(replayer.requests().len(), 1, "nothing sent while held");
