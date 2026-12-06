@@ -122,6 +122,7 @@ class FakePIA:
         self.server, self.clock = server, clock
         self.token_calls = 0
         self.token_values = [TOKEN]
+        self.list_calls = []  # when the server list was fetched (virtual time)
 
     def token(self, user, password):
         self.token_calls += 1
@@ -130,14 +131,17 @@ class FakePIA:
         return self.token_values[min(self.token_calls, len(self.token_values)) - 1]
 
     def server_name(self, ip):
+        self.list_calls.append(self.clock.t)
         return CN if ip == ENDPOINT else None
 
     def addkey(self, ip, cn, token, pubkey):
         s = self.server
         s.calls.append((self.clock.t, pubkey))
         self.clock.t += 1.5  # PIA's answer takes a moment
-        if (ip, cn) != (ENDPOINT, CN):
+        if ip != ENDPOINT:
             return tw.Reply(False, code="no_reply")
+        if cn != CN:  # PIA's certificate doesn't carry that name: the token never goes out
+            return tw.Reply(False, code="certificate_name")
         if s.mode == "down":
             return tw.Reply(False, code="no_reply")
         if token not in s.tokens:
@@ -287,7 +291,7 @@ class SimHost:
 
 
 class Sim:
-    def __init__(self, test, token_file=False):
+    def __init__(self, test, token_file=False, keep_cn=False):
         self.test = test
         self.stack = stack_dir(test)
         if token_file:
@@ -307,7 +311,13 @@ class Sim:
         self.w = tw.make_watcher(self.args, self.host, self.pia, self.out)
         self.host.watcher = self.w
         self.w.preflight()
+        if not keep_cn:  # each test starts as a host did before X-tunnel-watch-cn: no kept name
+            self.forget_cn()
         self.w.start_state(self.clock.t)
+
+    def forget_cn(self):
+        (self.stack / "secrets" / tw.CN_FILE).unlink(missing_ok=True)
+        self.pia.list_calls.clear()
 
     def run_until(self, t_end, actions=()):
         """The shipped loop (Watcher.run) until virtual time t_end; actions are (time, fn)
@@ -723,15 +733,19 @@ class RunnerReReviewTest(RestoresSignals):
     def test_n2_watch_retries_a_passing_start_problem_with_back_off(self):
         s = Sim(self)
         real, n = s.pia.server_name, []
-        s.pia.server_name = lambda ip: (n.append(s.clock.t), None)[1] if len(n) < 3 else real(ip)
+        # Three whole start-up lookups fail (each its CN_LOOKUP_TRIES fetches), then one passes.
+        s.pia.server_name = lambda ip: (n.append(s.clock.t), None)[1] if len(n) < 3 * tw.CN_LOOKUP_TRIES else real(ip)
         saved = {sig: signal.getsignal(sig) for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)}
         self.addCleanup(lambda: [signal.signal(k, v) for k, v in saved.items()])
-        s.host.pending = [(T0 + 200, lambda: setattr(s.g, "running", False))]
+        s.host.pending = [(T0 + 600, lambda: setattr(s.g, "running", False))]  # 3 lookups of 110 s, waits of 70 s
         err = io.StringIO()
         with contextlib.redirect_stderr(err):
             self.assertEqual(tw.cmd_watch(s.args, s.host, s.pia, io.StringIO()), 0)
         self.assertEqual(err.getvalue().count("trying again"), 3)
-        self.assertEqual([round(b - a) for a, b in zip(n, n[1:])], [10, 20])  # doubling
+        gaps = [round(b - a) for a, b in zip(n, n[1:])]
+        k = tw.CN_LOOKUP_TRIES
+        self.assertEqual(gaps[:k - 1], [tw.CN_LOOKUP_GAP_S] * (k - 1))  # inside one lookup
+        self.assertEqual([gaps[k - 1], gaps[2 * k - 1]], [10, 20])  # between start attempts: doubling
         self.assertLessEqual(s.pia.token_calls, 3)  # the shared login, at most once per try that got that far
 
     def test_n2_a_fatal_start_problem_still_exits_3(self):
@@ -856,6 +870,232 @@ class CommandTest(RestoresSignals):
         self.assertEqual(signal.getsignal(signal.SIGHUP), signal.SIG_IGN)
 
 
+class KeptNameTest(RestoresSignals):
+    """X-tunnel-watch-cn: PIA's server list returns a varying subset, so the start-up lookup
+    retries within a bound, and a found name is kept beside the stack's secrets."""
+
+    def kept(self, s):
+        return s.stack / "secrets" / tw.CN_FILE
+
+    def check_kept_file(self, s, ip=ENDPOINT, cn=CN):
+        path = self.kept(s)
+        self.assertEqual(stat.S_IMODE(path.lstat().st_mode), 0o600)
+        text = path.read_text()
+        assert_clean(self, text, extra=(ip,))  # the endpoint is never kept in clear
+        self.assertEqual(tw.read_kept_cn(path, "k" * 43, ip), (cn, None))
+        self.assertEqual(sorted(os.listdir(s.stack / "secrets")),
+                         sorted([tw.CN_FILE, "gluetun-auth.toml", "wg0.conf"]))  # no temp left
+
+    def events_text(self, s):
+        text = s.events_path.read_text()
+        self.assertNotIn(CN, text)  # times, counts and words only: never the name
+        return text
+
+    def test_a_server_listed_only_on_the_kth_fetch_is_found(self):
+        s = Sim(self)
+        real, n = s.pia.server_name, []
+        s.pia.server_name = lambda ip: (n.append(s.clock.t), None)[1] if len(n) < 4 else real(ip)
+        t = s.clock.t
+        s.w.preflight()
+        self.assertEqual(s.w.cn, CN)
+        self.assertEqual(len(n) + len(s.pia.list_calls), 5)
+        self.assertEqual(round(s.clock.t - t), 4 * tw.CN_LOOKUP_GAP_S)
+        self.assertEqual(s.w.cn_info, {"cn_source": "list", "cn_fetches": 5, "cn_lookup_s": 40.0,
+                                       "cn_kept_ignored": None})
+        self.check_kept_file(s)
+
+    def test_a_server_never_listed_fails_as_before_within_the_bound(self):
+        s = Sim(self)
+        n = []
+        s.pia.server_name = lambda ip: n.append(s.clock.t)  # None: never listed
+        t = s.clock.t
+        with self.assertRaisesRegex(tw.Fail, "isn't in PIA's server list") as e:
+            s.w.preflight()
+        self.assertEqual((e.exception.code, e.exception.transient, e.exception.local), (3, True, False))
+        self.assertEqual(len(n), 12)  # the brief's bound: about 12 fetches over at most about 2 min
+        self.assertLessEqual(n[-1] - t, 120)
+        self.assertFalse(self.kept(s).exists())
+
+    def test_slow_fetches_start_no_new_fetch_past_the_bound(self):
+        s = Sim(self)
+        n = []
+
+        def slow(ip):
+            n.append(s.clock.t)
+            s.clock.t += 15  # each fetch runs into its timeout
+        s.pia.server_name = slow
+        t = s.clock.t
+        with self.assertRaises(tw.Fail):
+            s.w.preflight()
+        self.assertEqual([round(x - t) for x in n], [0, 25, 50, 75, 100])
+        self.assertLessEqual(s.clock.t - t, tw.CN_LOOKUP_BOUND_S + 15)
+
+    def test_a_stop_during_the_lookup_ends_it_at_once(self):
+        s = Sim(self)
+        n = []
+
+        def unlisted(ip):  # never listed; a stop arrives with the 2nd fetch
+            n.append(s.clock.t)
+            s.w.stop = len(n) >= 2
+        s.pia.server_name = unlisted
+        t = s.clock.t
+        with self.assertRaises(tw.Fail):
+            s.w.preflight()
+        self.assertEqual(len(n), 2)  # not CN_LOOKUP_TRIES
+        self.assertLessEqual(s.clock.t - t, tw.CN_LOOKUP_GAP_S)  # the fake clock didn't run on to the bound
+
+    def test_a_signal_mid_lookup_ends_a_watch_start_with_0(self):
+        s = Sim(self)
+        n = []
+        s.pia.server_name = lambda ip: n.append(s.clock.t)  # never listed
+        s.host.pending = [(T0 + 15, lambda: os.kill(os.getpid(), signal.SIGTERM))]  # between the 2nd and 3rd fetch
+        t = s.clock.t
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(tw.cmd_watch(s.args, s.host, s.pia, io.StringIO()), 0)
+        self.assertEqual(len(n), 2)
+        self.assertLess(s.clock.t - t, 2 * tw.CN_LOOKUP_GAP_S)
+
+    def test_the_kept_name_is_reused_by_check_then_drill_then_watch(self):
+        s = Sim(self)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(tw.cmd_check(s.args, s.host, s.pia), 0)
+        self.assertEqual(out.getvalue(), "OK: arm A: kernel WireGuard readable, server listed, gluetun's control key "
+                                         "accepted, PIA token obtained\n")  # unchanged
+        self.assertEqual(len(s.pia.list_calls), 1)
+        self.check_kept_file(s)
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(tw.cmd_drill(s.args, s.host, s.pia, io.StringIO()), 0)
+        s.host.pending = [(s.clock.t + 50, lambda: setattr(s.g, "running", False))]
+        self.assertEqual(tw.cmd_watch(s.args, s.host, s.pia, io.StringIO()), 0)
+        self.assertEqual(len(s.pia.list_calls), 1)  # neither looked the list up again
+        drill, watch = s.records("start")
+        kept = {"cn_source": "kept", "cn_fetches": 0, "cn_lookup_s": 0.0, "cn_kept_ignored": None}
+        self.assertEqual({k: drill[k] for k in kept}, kept)
+        self.assertEqual({k: watch[k] for k in kept}, kept)
+        # The fields are added; the start records' existing fields are as before.
+        self.assertEqual(drill["mode"], "drill")
+        self.assertEqual(watch["mode"], "watch")
+        self.assertEqual((watch["poll_s"], watch["rx_stall_s"]), (tw.POLL_S, tw.RX_STALL_S))
+        self.assertIn("watcher_sha256", drill)
+        self.events_text(s)
+
+    def test_a_start_that_looked_the_list_up_records_its_fetches(self):
+        s = Sim(self)
+        real, n = s.pia.server_name, []
+        s.pia.server_name = lambda ip: (n.append(1), None)[1] if len(n) < 2 else real(ip)
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(tw.cmd_drill(s.args, s.host, s.pia, io.StringIO()), 0)
+        start, = s.records("start")
+        self.assertEqual((start["cn_source"], start["cn_fetches"], start["cn_lookup_s"]), ("list", 3, 20.0))
+        self.events_text(s)
+
+    def test_a_watch_start_retried_after_its_lookup_keeps_the_lookups_record(self):
+        s = Sim(self)
+        real, n = s.pia.server_name, []
+        s.pia.server_name = lambda ip: (n.append(1), None)[1] if len(n) < 2 else real(ip)
+        s.pia.token_calls, s.pia.token_values = 0, [None, TOKEN]  # the first start fails at the token
+        s.host.pending = [(s.clock.t + 200, lambda: setattr(s.g, "running", False))]
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(tw.cmd_watch(s.args, s.host, s.pia, io.StringIO()), 0)
+        self.assertEqual(err.getvalue().count("trying again"), 1)
+        start, = s.records("start")  # the second start used the kept name; the lookup stays recorded
+        self.assertEqual((start["cn_source"], start["cn_fetches"], start["cn_lookup_s"]), ("list", 3, 20.0))
+
+    def test_a_just_listed_name_that_fails_the_certificate_check_is_dropped(self):
+        s = Sim(self)
+        s.pia.server_name = lambda ip: "catest999"  # the list's name, not the certificate's
+        s.w.preflight()
+        self.assertEqual(s.w.cn_source, "list")
+        self.assertTrue(self.kept(s).exists())
+        r = s.w.register(s.w.live, PRIV, pub_of(PRIV))
+        self.assertEqual(r.code, "certificate_name")
+        self.assertFalse(self.kept(s).exists())  # the next start doesn't reuse it
+
+    def test_a_kept_file_rewritten_since_with_another_name_is_left(self):
+        s = Sim(self)
+        s.pia.server_name = lambda ip: "catest999"
+        s.w.preflight()
+        tw.write_kept_cn(self.kept(s), "k" * 43, ENDPOINT, CN)  # a later `check` found the right name
+        self.assertEqual(s.w.register(s.w.live, PRIV, pub_of(PRIV)).code, "certificate_name")
+        self.assertEqual(tw.read_kept_cn(self.kept(s), "k" * 43, ENDPOINT), (CN, None))
+
+    def test_a_new_wg0_conf_ignores_the_kept_name(self):
+        s = Sim(self, keep_cn=True)
+        other = "192.0.2.11"
+        (s.stack / "secrets" / "wg0.conf").write_text(
+            tw.CONF.format(priv=PRIV, peer_ip=PEER_IP, server_key=SERVER_KEY, ip=other, port=1337))
+        s.pia.list_calls.clear()
+        s.pia.server_name = lambda ip: (s.pia.list_calls.append(s.clock.t), "catest402" if ip == other else None)[1]
+        s.w.preflight()
+        self.assertEqual(s.w.cn, "catest402")
+        self.assertEqual((s.w.cn_info["cn_source"], s.w.cn_info["cn_kept_ignored"]), ("list", "tie"))
+        self.check_kept_file(s, ip=other, cn="catest402")
+        s.w.preflight()  # and that one is kept in turn
+        self.assertEqual((s.w.cn, s.w.cn_source, len(s.pia.list_calls)), ("catest402", "kept", 1))
+
+    def test_a_bad_kept_file_means_a_fresh_lookup(self):
+        s = Sim(self, keep_cn=True)
+        path = self.kept(s)
+        good = json.loads(path.read_text())
+
+        def text(**kw):
+            return json.dumps({**good, **kw})
+
+        cases = [
+            ("another name, the tie kept", text(cn="catest999"), 0o600, "tie"),
+            ("an edited tie", text(tie="0" * 64), 0o600, "tie"),
+            ("too large", text() + " " * tw.CN_FILE_MAX, 0o600, "size"),
+            ("readable by others", text(), 0o644, "mode"),
+            ("not JSON", "{", 0o600, "form"),
+            ("an extra key", json.dumps({**good, "ip": "x"}), 0o600, "form"),
+            ("v true", text(v=True), 0o600, "form"),
+            ("v a float", text(v=1.0), 0o600, "form"),
+            ("another version", text(v=2), 0o600, "form"),
+            ("not a hostname", text(cn="Bad_Name!"), 0o600, "form"),
+            ("a list", "[]", 0o600, "form"),
+            ("not UTF-8", b"\xff\xfe", 0o600, "file"),
+            ("a link", None, None, "file"),
+        ]
+        for what, body, mode, reason in cases:
+            with self.subTest(what):
+                path.unlink()
+                if body is None:
+                    real = s.stack / "kept-copy"
+                    real.write_text(text())
+                    os.chmod(real, 0o600)
+                    path.symlink_to(real)
+                else:
+                    path.write_bytes(body if isinstance(body, bytes) else body.encode())
+                    os.chmod(path, mode)
+                s.pia.list_calls.clear()
+                s.w.preflight()  # never a crash
+                self.assertEqual(s.w.cn, CN)
+                self.assertEqual(len(s.pia.list_calls), 1)
+                self.assertEqual(s.w.cn_info["cn_kept_ignored"], reason)
+                self.assertFalse(path.is_symlink())  # replaced, not followed
+                self.assertEqual(tw.read_kept_cn(path, "k" * 43, ENDPOINT), (CN, None))
+                self.assertEqual(stat.S_IMODE(path.lstat().st_mode), 0o600)
+
+    def test_a_kept_name_that_fails_the_certificate_check_fails_closed(self):
+        s = Sim(self)
+        tw.write_kept_cn(self.kept(s), "k" * 43, ENDPOINT, "catest999")  # tied right, but not the server's name
+        s.w.preflight()
+        self.assertEqual((s.w.cn, s.w.cn_source), ("catest999", "kept"))
+        keys = dict(s.server.keys)
+        s.run_until(T0 + 300, actions=[(T0 + 100, s.drop)])
+        self.assertEqual(s.records("restored"), [])  # never registered against a name PIA's certificate lacks
+        outcomes = {a["outcome"] for a in s.records("attempt")}
+        self.assertEqual(outcomes - {"not_back_after_register"}, {"addkey_certificate_name"})
+        self.assertEqual(len(s.server.keys), len(keys) - 1)  # PIA took no key
+        self.assertFalse(self.kept(s).exists())  # dropped: the next start looks it up again
+        self.assertEqual(s.w.cn_source, "dropped")
+        s.w.stop = False  # run_until stopped it at its limit
+        s.w.preflight()
+        self.assertEqual((s.w.cn, s.w.cn_source), (CN, "list"))
+        self.check_kept_file(s)
+
+
 class ParserPropertyTest(unittest.TestCase):
     """The two parsers of PIA's untrusted replies never raise, and accept only well-formed
     answers (standards §2: parsers of untrusted input get property tests)."""
@@ -876,6 +1116,38 @@ class ParserPropertyTest(unittest.TestCase):
                     "servers", "wg", "ip", "cn", "id"]
             return {rng.choice(keys): ParserPropertyTest.garbage(rng, depth + 1) for _ in range(rng.randrange(6))}
         return [ParserPropertyTest.garbage(rng, depth + 1) for _ in range(rng.randrange(4))]
+
+    def test_the_kept_name_reader_never_raises_and_accepts_only_its_own_form(self):
+        """The kept server-name file is untrusted input too (X-tunnel-watch-cn): random bytes,
+        random JSON and near-misses of its form never raise, and only a file tied to this
+        endpoint with the stack's key gives a name."""
+        import random
+        rng = random.Random(20261206)
+        d = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, d, True)
+        path, key = d / tw.CN_FILE, "k" * 43
+        good = {"v": 1, "cn": CN, "tie": tw.cn_tie(key, ENDPOINT, CN)}
+        for i in range(1500):
+            pick = i % 4
+            if pick == 0:
+                body = bytes(rng.randrange(256) for _ in range(rng.randrange(80)))
+            elif pick == 1:
+                body = json.dumps(self.garbage(rng)).encode()
+            elif pick == 2:  # a near-miss: one field replaced with garbage, or one more key
+                doc = dict(good)
+                doc[rng.choice(["v", "cn", "tie", "extra"])] = self.garbage(rng)
+                body = json.dumps(doc).encode()
+            else:
+                body = json.dumps(good).encode()
+            path.write_bytes(body)
+            os.chmod(path, 0o600)
+            cn, reason = tw.read_kept_cn(path, key, ENDPOINT)
+            self.assertTrue((cn is None) != (reason is None), body)
+            if cn is not None:
+                self.assertEqual(json.loads(body), good)
+                self.assertEqual(cn, CN)
+            self.assertEqual(tw.read_kept_cn(path, "j" * 43, ENDPOINT)[0], None)  # another stack's key
+            self.assertEqual(tw.read_kept_cn(path, key, "192.0.2.99")[0], None)  # another server
 
     def test_addkey_and_server_list_never_raise(self):
         import random
@@ -1400,6 +1672,25 @@ class LiveTest(unittest.TestCase):
         conf = tw.parse_conf((rig.stack / "secrets" / "wg0.conf").read_text())
         self.assertEqual(conf["priv"], put["wireguard"]["private_key"])
         print(f"\n  new key: restored {took:.1f} s after the drop (outage_s {r['outage_s']})", file=sys.stderr)
+
+    def test_a_kept_name_failing_pias_certificate_fails_closed_over_tls(self):
+        """addKey pins PIA's CA and the name whichever way the name came: a kept name the
+        server's certificate doesn't carry is refused before the token goes out."""
+        rig = LiveRig(self, self.certs)
+        tw.CONTROL_PORT = rig.ctl.server_address[1]
+        kept = rig.stack / "secrets" / tw.CN_FILE
+        tw.write_kept_cn(kept, "k" * 43, ENDPOINT, "other401")
+        w = rig.watcher()
+        w.preflight()
+        self.assertEqual((w.cn, w.cn_source), ("other401", "kept"))
+        r = w.register(w.live, PRIV, pub_of(PRIV))
+        self.assertEqual((r.ok, r.code), (False, "certificate_name"))
+        self.assertEqual(rig.pia_srv.queries, [])  # the token never went out
+        self.assertFalse(kept.exists())
+        w2 = rig.watcher()
+        w2.preflight()  # looked up again, and the server's own name passes
+        self.assertEqual((w2.cn, w2.cn_source), (CN, "list"))
+        self.assertTrue(w2.register(w2.live, PRIV, pub_of(PRIV)).ok)
 
     def test_check_command_and_its_output(self):
         rig = LiveRig(self, self.certs)
