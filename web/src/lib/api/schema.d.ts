@@ -5389,6 +5389,12 @@ export interface components {
             /** Format: int64 */
             id: number;
             keyword?: string;
+            /**
+             * @description A payload exception that never applies: a stored torrent shows its
+             *     payload is too common to except, so judging passes it over. It's
+             *     kept, not removed. Left out when false.
+             */
+            never_applies?: boolean;
             payload?: string;
             query?: string;
             /** @description The rule it releases from. */

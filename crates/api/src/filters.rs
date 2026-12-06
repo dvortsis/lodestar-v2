@@ -122,6 +122,13 @@ pub struct FiltersApi {
 
 /// The replay window (§20.10).
 const REPLAY_SECS: i64 = 30 * 86_400;
+/// Stored torrents a payload's signature is looked up in, at most
+/// ([`FiltersApi::payload_specific`]): more than one only to pass over a
+/// partial or unreadable list.
+const PAYLOAD_CANDIDATES: usize = 16;
+/// Distinct payloads the overview looks up per request, at most
+/// ([`FiltersApi::payload_exceptions_never_applying`]).
+const MAX_PAYLOAD_LOOKUPS: usize = 256;
 /// Rows read for a preview.
 const PREVIEW_ROWS: usize = 100_000;
 /// Quarantine rows per review-queue page, at most and by default.
@@ -1340,6 +1347,77 @@ impl FiltersApi {
         self.store.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    /// Whether the payload `sig` names is specific (CS-8a's test), read
+    /// from a stored torrent with that signature: found by `sig:` in the
+    /// index, whatever its visibility, and confirmed on its own stored
+    /// files. `None` when no stored torrent has it (or there's no search
+    /// index to find one by). Every torrent with a signature has the same
+    /// file sizes, so the first one confirmed decides. The search runs
+    /// without the store lock.
+    fn payload_specific(&self, sig: u64) -> ApiResult<Option<bool>> {
+        let Some(search) = &self.index else {
+            return Ok(None);
+        };
+        let index = search.index();
+        let node = Node::Sig {
+            sig: lodestar_search::query::sig_hex(sig),
+        };
+        let compiled = index.query(&node, crate::unix_now());
+        let hits = index
+            .search_page(
+                &compiled,
+                lodestar_search::Sort::Relevance,
+                PAYLOAD_CANDIDATES,
+                0,
+            )
+            .map_err(internal)?
+            .hits;
+        let mut store = self.store();
+        for h in hits {
+            let id = h.id as i64;
+            let Some(row) = store.torrent_any(id).map_err(internal)? else {
+                continue;
+            };
+            // A partial list isn't the payload.
+            if row.flags & lodestar_store::flags::FILES_PARTIAL != 0 {
+                continue;
+            }
+            // A list the store won't read is passed over, not an error.
+            let Ok(Some(tree)) = store.files(id) else {
+                continue;
+            };
+            let files = lodestar_classify::file_infos(&tree.files, tree.encoding);
+            if let Some(p) = lodestar_filter::payload_sig(&files).filter(|p| p.sig == sig) {
+                return Ok(Some(p.specific));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Refuses a payload exception unless its payload is specific
+    /// (S4-16): one on a payload that isn't would never apply, and one on
+    /// a payload no stored torrent has can't be checked.
+    fn check_payload_exception(&self, what: &MatchInput) -> ApiResult<()> {
+        let Match::Payload(sig) = what.to_match()? else {
+            return Ok(());
+        };
+        match self.payload_specific(sig)? {
+            Some(true) => Ok(()),
+            Some(false) => Err(bad(
+                "payload_not_specific",
+                "This payload is too common to make an exception for: other torrents can share \
+                 its file sizes by chance. Make the exception for the torrent or a query instead.",
+            )
+            .field("payload")),
+            None => Err(bad(
+                "payload_unknown",
+                "Lodestar has no torrent with this payload yet, so it can't check that the \
+                 payload is specific enough to make an exception for.",
+            )
+            .field("payload")),
+        }
+    }
+
     /// What `change` would do, without doing it.
     pub fn assess(&self, change: &Change, now: i64) -> ApiResult<Assessment> {
         self.assess_tracked(change, now, &Progress::default())
@@ -1587,6 +1665,8 @@ impl FiltersApi {
                 }
             }
             Change::AddException { rule, what } => {
+                // The payload is looked up only in apply, once the password
+                // is checked: the answer says whether a torrent is stored.
                 let e = exception_entry(rule, what)?;
                 a.weakening = true;
                 a.loosens_child_safety = child_safety(rule);
@@ -2132,6 +2212,16 @@ impl FiltersApi {
         assessment: Assessment,
         now: i64,
     ) -> ApiResult<ApplyResponse> {
+        // Before the store lock: the check searches the index. The entry
+        // is validated first, as the assessment does. Never in the
+        // assessment: an exception always needs the password, and the
+        // caller checks it before calling this, so the lookup's answer
+        // (whether a torrent with the payload is stored) goes only to
+        // someone who gave it.
+        if let Change::AddException { rule, what } = change {
+            exception_entry(rule, what)?;
+            self.check_payload_exception(what)?;
+        }
         let mut guard = self.store();
         let store = &mut *guard;
         let out = self.apply_locked(store, change, assessment, now);
@@ -2800,9 +2890,43 @@ impl FiltersApi {
         n.map_err(internal)
     }
 
+    /// The saved payload exceptions that never apply (S4-16): those whose
+    /// payload a stored torrent shows isn't specific. They're kept, not
+    /// removed: judging passes them over. One whose payload no stored
+    /// torrent has isn't listed, since a torrent may still bring it.
+    /// Best effort: a lookup that fails leaves its exception unmarked, so
+    /// the overview never depends on the search index. At most
+    /// [`MAX_PAYLOAD_LOOKUPS`] distinct payloads are looked up.
+    fn payload_exceptions_never_applying(&self) -> HashSet<i64> {
+        let Ok(set) = self.store().rule_set() else {
+            return HashSet::new();
+        };
+        let mut known: HashMap<u64, Option<bool>> = HashMap::new();
+        let mut out = HashSet::new();
+        for e in &set.exceptions {
+            let Some(Match::Payload(sig)) = decode_match(e.kind, &e.value) else {
+                continue;
+            };
+            let specific = match known.get(&sig) {
+                Some(&s) => s,
+                None if known.len() >= MAX_PAYLOAD_LOOKUPS => None,
+                None => {
+                    let s = self.payload_specific(sig).ok().flatten();
+                    known.insert(sig, s);
+                    s
+                }
+            };
+            if specific == Some(false) {
+                out.insert(e.id);
+            }
+        }
+        out
+    }
+
     /// The rule set, switches and lists, as the Filters & Safety screens
     /// show them.
     pub fn overview(&self) -> ApiResult<Overview> {
+        let never_applies = self.payload_exceptions_never_applying();
         let engine = self.engine.current();
         let store = self.store();
         let set = store.rule_set().map_err(internal)?;
@@ -2858,6 +2982,7 @@ impl FiltersApi {
                         hashes: m.hashes,
                         id: e.id,
                         keyword: m.keyword,
+                        never_applies: never_applies.contains(&e.id),
                         payload: m.payload,
                         query: m.query,
                         rule: e.rule.clone(),
@@ -4411,20 +4536,14 @@ mod tests {
             action: Action::Hide,
         };
         for how in ["hashes", "payload", "release", "another rule", "undo"] {
-            let (_dir, api, hash, sig) = sp4_stored("SP-2", Action::Hide, Some(HID));
+            let (_dir, mut api, hash, sig) = sp4_stored("SP-2", Action::Hide, Some(HID));
             let sigs = api.engine.current().spam_sigs.clone();
             match how {
                 "hashes" => apply_change(&api, sp4_exception("SP-2", &hash)),
-                "payload" => apply_change(
-                    &api,
-                    Change::AddException {
-                        rule: "SP-2".into(),
-                        what: MatchInput {
-                            payload: Some(format!("{sig:016x}")),
-                            ..MatchInput::default()
-                        },
-                    },
-                ),
+                "payload" => {
+                    index_store(&mut api);
+                    apply_change(&api, payload_exception("SP-2", sig));
+                }
                 "release" => apply_change(&api, Change::Release { hash: hex(&hash) }),
                 "undo" => {
                     apply_change(&api, sp4_exception("SP-2", &hash));
@@ -4604,6 +4723,164 @@ mod tests {
     fn apply_change(api: &FiltersApi, change: Change) {
         let a = api.assess(&change, 1_000).unwrap();
         api.apply(&change, a, 1_000).unwrap();
+    }
+
+    /// Gives `api` a search index of everything its store holds, so a
+    /// payload can be found by its signature.
+    fn index_store(api: &mut FiltersApi) {
+        let index = lodestar_search::SearchIndex::in_memory().unwrap();
+        let mut w = index.writer(30 << 20).unwrap();
+        while w.catch_up(&mut api.store(), 1000).unwrap() > 0 {}
+        w.commit().unwrap();
+        drop(w);
+        api.index = Some(index.into());
+    }
+
+    /// An API whose store holds a single-file torrent per `(size, flags)`,
+    /// indexed, and each torrent's payload signature.
+    fn stored_payloads(
+        torrents: &[(i64, i64)],
+    ) -> (
+        tempfile::TempDir,
+        FiltersApi,
+        Vec<lodestar_filter::PayloadSig>,
+    ) {
+        use lodestar_bencode::{OwnedValue, to_vec};
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::open(dir.path().join("t.db"), Default::default()).unwrap();
+        let mut sigs = Vec::new();
+        for (i, &(size, flags)) in torrents.iter().enumerate() {
+            let dict: std::collections::BTreeMap<Vec<u8>, OwnedValue> = [
+                (b"length".to_vec(), OwnedValue::Int(size)),
+                (
+                    b"name".to_vec(),
+                    OwnedValue::Bytes(format!("file{i}.mkv").into_bytes()),
+                ),
+                (b"piece length".to_vec(), OwnedValue::Int(1 << 20)),
+                (b"pieces".to_vec(), OwnedValue::Bytes(vec![0; 20])),
+            ]
+            .into_iter()
+            .collect();
+            let raw = to_vec(&OwnedValue::Dict(dict.into_iter().collect()));
+            let info = lodestar_metainfo::Info::parse(&raw).unwrap();
+            store
+                .insert(&[lodestar_store::NewTorrent {
+                    info: &info,
+                    raw_info: Some(&raw),
+                    discovered_at: 1,
+                    metadata_at: 1,
+                    extra_flags: flags,
+                    source: lodestar_store::SourceId::new(0).unwrap(),
+                }])
+                .unwrap();
+            let files = lodestar_classify::file_infos(&info.files, info.path_encoding);
+            sigs.push(lodestar_filter::payload_sig(&files).unwrap());
+        }
+        let mut api = test_api(store);
+        index_store(&mut api);
+        (dir, api, sigs)
+    }
+
+    fn payload_exception(rule: &str, sig: u64) -> Change {
+        Change::AddException {
+            rule: rule.into(),
+            what: MatchInput {
+                payload: Some(format!("{sig:016x}")),
+                ..MatchInput::default()
+            },
+        }
+    }
+
+    /// S4-16: a payload exception is saved only for a payload a stored
+    /// torrent shows is specific, hidden or not. One that isn't, or one
+    /// no stored torrent has, is refused when applied, with its own code,
+    /// and nothing is saved. The assessment, which needs no password,
+    /// doesn't look the payload up, so it answers the same for all.
+    #[test]
+    fn a_payload_exception_needs_a_known_specific_payload() {
+        let hidden = lodestar_store::flags::HIDDEN;
+        let (_dir, mut api, sigs) =
+            stored_payloads(&[(10_000, 0), (1_234_567_891, 0), (987_654_321, hidden)]);
+        let (small, big, big_hidden) = (sigs[0], sigs[1], sigs[2]);
+        assert!(!small.specific && big.specific && big_hidden.specific);
+        let unknown = big.sig ^ 1;
+        let mut saved = 0;
+        for (sig, code) in [
+            (small.sig, Some("payload_not_specific")),
+            (unknown, Some("payload_unknown")),
+            (big.sig, None),
+            (big_hidden.sig, None),
+        ] {
+            let change = payload_exception("CS-4a", sig);
+            let assessed = api.assess(&change, 1_000);
+            let applied = api.apply(&change, Assessment::default(), 1_000);
+            let a = assessed.unwrap();
+            assert!(a.weakening && a.confirm, "{sig:016x}");
+            match code {
+                Some(code) => assert_eq!(applied.unwrap_err().code(), code, "{sig:016x}"),
+                None => {
+                    applied.unwrap();
+                    saved += 1;
+                }
+            }
+            let rows = api.store().rule_set().unwrap().exceptions.len();
+            assert_eq!(rows, saved, "{sig:016x}");
+        }
+        // With no search index nothing can be found: refused.
+        api.index = None;
+        let err = api
+            .apply(
+                &payload_exception("CS-4a", big.sig),
+                Assessment::default(),
+                1_000,
+            )
+            .unwrap_err();
+        assert_eq!(err.code(), "payload_unknown");
+    }
+
+    /// S4-16: payload exceptions saved before the check are kept, and the
+    /// overview marks one whose payload a stored torrent shows isn't
+    /// specific. One on a specific payload, one no stored torrent has,
+    /// and other kinds aren't marked, and the field is left out of the
+    /// response for them. Without a search index the overview still
+    /// works, marking nothing.
+    #[test]
+    fn the_overview_marks_a_saved_payload_exception_that_never_applies() {
+        let (_dir, mut api, sigs) = stored_payloads(&[(10_000, 0), (1_234_567_891, 0)]);
+        let ids: Vec<i64> = {
+            let mut store = api.store();
+            [
+                (KIND_PAYLOAD, sigs[0].sig.to_be_bytes().to_vec()),
+                (KIND_PAYLOAD, sigs[1].sig.to_be_bytes().to_vec()),
+                (KIND_PAYLOAD, (sigs[1].sig ^ 1).to_be_bytes().to_vec()),
+                (KIND_HASHES, vec![9; 20]),
+            ]
+            .iter()
+            .map(|(k, v)| store.add_exception("CS-4a", *k, v).unwrap())
+            .collect()
+        };
+        let marked = |api: &FiltersApi| -> Vec<(i64, bool)> {
+            let o = api.overview().unwrap();
+            o.exceptions
+                .iter()
+                .map(|e| (e.id, e.never_applies))
+                .collect()
+        };
+        let want: Vec<(i64, bool)> = ids.iter().map(|&id| (id, id == ids[0])).collect();
+        assert_eq!(marked(&api), want);
+        let o = api.overview().unwrap();
+        let json = serde_json::to_value(&o.exceptions).unwrap();
+        let fields: Vec<bool> = json
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| e.get("never_applies").is_some())
+            .collect();
+        assert_eq!(fields, vec![true, false, false, false]);
+        assert_eq!(api.store().rule_set().unwrap().exceptions.len(), 4, "kept");
+        api.index = None;
+        let none: Vec<(i64, bool)> = ids.iter().map(|&id| (id, false)).collect();
+        assert_eq!(marked(&api), none);
     }
 
     fn version_rows(api: &FiltersApi) -> Vec<Option<String>> {

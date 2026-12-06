@@ -662,6 +662,11 @@ pub struct ExceptionEntry {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub keyword: Option<String>,
+    /// A payload exception that never applies: a stored torrent shows its
+    /// payload is too common to except, so judging passes it over. It's
+    /// kept, not removed. Left out when false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub never_applies: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub payload: Option<String>,

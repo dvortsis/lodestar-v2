@@ -467,3 +467,71 @@ fn the_stricter_verdict_wins_and_the_newest_class_rule_decides() {
     // Rules nothing matches never decide.
     assert_eq!(classified(&e, "Other Holiday Film", 900 << 20).1, None);
 }
+
+/// S4-16: a payload exception releases only a specific payload. Every
+/// torrent with a signature has the same file sizes, so one on a payload
+/// that isn't specific never applies, whatever a stored row says.
+#[test]
+fn a_payload_exception_applies_only_to_a_specific_payload() {
+    let name = "Series rolea lexa";
+    let sig = |paths: &[(&str, u64)]| {
+        let f: Vec<FileInfo> = paths
+            .iter()
+            .map(|(p, s)| FileInfo::new(vec![(*p).to_owned()], *s))
+            .collect();
+        lodestar_filter::payload_sig(&f).unwrap()
+    };
+    let small: &[(&str, u64)] = &[("a.mkv", 10_000)];
+    assert!(!sig(small).specific);
+    assert!(sig(VIDEO).specific);
+    let held = Some(RuleRef::Core(CoreRule::Cs4a));
+    for (paths, released) in [(small, false), (VIDEO, true)] {
+        let mut e = engine();
+        assert_eq!(rule(&e, name, paths), held);
+        e.exceptions.push(Exception {
+            id: 1,
+            rule: RuleRef::Core(CoreRule::Cs4a),
+            what: Match::Payload(sig(paths).sig),
+        });
+        let want = if released { None } else { held };
+        assert_eq!(rule(&e, name, paths), want, "{paths:?}");
+    }
+}
+
+mod payload_exception_props {
+    use super::*;
+    use proptest::prelude::*;
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(64))]
+
+        /// An exception on a torrent's own payload releases it from
+        /// CS-4a exactly when that payload is specific.
+        #[test]
+        fn releases_exactly_when_specific(
+            sizes in proptest::collection::vec(
+                prop_oneof![1u64..1 << 16, 1u64..1 << 22, (1u64 << 16)..(1 << 30)],
+                1..6,
+            ),
+        ) {
+            let name = "Series rolea lexa";
+            let names: Vec<String> = (0..sizes.len()).map(|i| format!("f{i}.mkv")).collect();
+            let paths: Vec<(&str, u64)> =
+                names.iter().map(String::as_str).zip(sizes.iter().copied()).collect();
+            let f: Vec<FileInfo> = paths
+                .iter()
+                .map(|(p, s)| FileInfo::new(vec![(*p).to_owned()], *s))
+                .collect();
+            let p = lodestar_filter::payload_sig(&f).unwrap();
+            let mut e = engine();
+            prop_assume!(rule(&e, name, &paths) == Some(RuleRef::Core(CoreRule::Cs4a)));
+            e.exceptions.push(Exception {
+                id: 1,
+                rule: RuleRef::Core(CoreRule::Cs4a),
+                what: Match::Payload(p.sig),
+            });
+            let released = rule(&e, name, &paths).is_none();
+            prop_assert_eq!(released, p.specific);
+        }
+    }
+}

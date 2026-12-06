@@ -16221,6 +16221,10 @@
           "keyword": {
             "type": "string"
           },
+          "never_applies": {
+            "type": "boolean",
+            "description": "A payload exception that never applies: a stored torrent shows its\npayload is too common to except, so judging passes it over. It's\nkept, not removed. Left out when false."
+          },
           "payload": {
             "type": "string"
           },
