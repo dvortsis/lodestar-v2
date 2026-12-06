@@ -4797,18 +4797,29 @@ mod tests {
         let (small, big, big_hidden) = (sigs[0], sigs[1], sigs[2]);
         assert!(!small.specific && big.specific && big_hidden.specific);
         let unknown = big.sig ^ 1;
-        let mut saved = 0;
-        for (sig, code) in [
+        let cases = [
             (small.sig, Some("payload_not_specific")),
             (unknown, Some("payload_unknown")),
             (big.sig, None),
             (big_hidden.sig, None),
-        ] {
-            let change = payload_exception("CS-4a", sig);
-            let assessed = api.assess(&change, 1_000);
-            let applied = api.apply(&change, Assessment::default(), 1_000);
-            let a = assessed.unwrap();
-            assert!(a.weakening && a.confirm, "{sig:016x}");
+        ];
+        // Assessed before anything is saved, all four read the same.
+        let assessments: Vec<serde_json::Value> = cases
+            .iter()
+            .map(|&(sig, _)| {
+                let a = api.assess(&payload_exception("CS-4a", sig), 1_000).unwrap();
+                assert!(a.weakening && a.confirm, "{sig:016x}");
+                serde_json::to_value(&a).unwrap()
+            })
+            .collect();
+        assert!(assessments.iter().all(|a| *a == assessments[0]));
+        let mut saved = 0;
+        for (sig, code) in cases {
+            let applied = api.apply(
+                &payload_exception("CS-4a", sig),
+                Assessment::default(),
+                1_000,
+            );
             match code {
                 Some(code) => assert_eq!(applied.unwrap_err().code(), code, "{sig:016x}"),
                 None => {

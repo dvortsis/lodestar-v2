@@ -494,6 +494,26 @@ fn exception_scope() {
         let want = if released { None } else { held };
         assert_eq!(rule(&e, name, paths), want, "{paths:?}");
     }
+    // The same for a pack rule.
+    let spam = "www.example-site.com - Some Movie 2019";
+    let renamed = |paths: &[(&str, u64)]| -> Vec<(&'static str, u64)> {
+        paths
+            .iter()
+            .map(|&(_, s)| ("Some.Movie.2019.mkv", s))
+            .collect()
+    };
+    for (paths, released) in [(renamed(small), false), (renamed(VIDEO), true)] {
+        let mut e = engine();
+        let by = rule(&e, spam, &paths);
+        assert!(matches!(by, Some(RuleRef::Pack(_))), "{by:?}");
+        e.exceptions.push(Exception {
+            id: 1,
+            rule: by.unwrap(),
+            what: Match::Payload(sig(&paths).sig),
+        });
+        let after = rule(&e, spam, &paths);
+        assert_eq!(after == by, !released, "{paths:?}: {after:?}");
+    }
 }
 
 mod exception_scope_props {

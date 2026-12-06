@@ -393,8 +393,8 @@ pub(crate) fn matches(what: &Match, item: &Item, doc: &Doc, reading: Reading) ->
     }
 }
 
-/// Whether exception `e` covers the torrent in one [`Reading`]. One on a
-/// payload covers a specific payload (CS-8a's test).
+/// Whether exception `e` covers the torrent in one [`Reading`]. Payload
+/// exceptions follow CS-8a's payload rules.
 pub(crate) fn exception_matches(e: &Exception, item: &Item, doc: &Doc, reading: Reading) -> bool {
     match &e.what {
         Match::Payload(sig) => payload_sig(item.files).is_some_and(|p| p.specific && p.sig == *sig),

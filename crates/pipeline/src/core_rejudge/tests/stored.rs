@@ -335,6 +335,42 @@ fn another_versions_pass_starts_again() {
     assert!(!stored(&store, pair));
 }
 
+/// A store judged by core 5 is judged again by today's, exceptions
+/// included: a stored torrent an exception by payload no longer releases
+/// is held, and one it still releases stays (X-filter12-fix part 1).
+#[test]
+fn a_store_judged_by_core_5_is_judged_again_with_its_exceptions() {
+    use lodestar_filter::{CoreRule, Exception, Match, RuleRef};
+    let mut store = Store::open_in_memory(StoreConfig::default()).unwrap();
+    let (small, small_hash) = add_pack(&mut store, "rolea lexa", &["a.mkv".to_owned()]);
+    let (big, _) = add(&mut store, "rolea lexa.mkv");
+    store.finish_core_rejudge(5).unwrap();
+    let mut sig = |id: i64| {
+        let tree = store.files(id).unwrap().unwrap();
+        let files = lodestar_classify::file_infos(&tree.files, tree.encoding);
+        lodestar_filter::payload_sig(&files).unwrap()
+    };
+    let (small_sig, big_sig) = (sig(small), sig(big));
+    assert!(!small_sig.specific && big_sig.specific);
+    let mut engine = stand_in().current().as_ref().clone();
+    for (id, s) in [(1, small_sig), (2, big_sig)] {
+        engine.exceptions.push(Exception {
+            id,
+            rule: RuleRef::Core(CoreRule::Cs4a),
+            what: Match::Payload(s.sig),
+        });
+    }
+    let filter = Handle::new(engine);
+    assert_eq!(pass(&mut store), Some(CorePass::starting(0)), "due");
+    run(&mut store, &filter, &Sealer::new(&[9; 32]), 10);
+    assert!(!stored(&store, small) && stored(&store, big));
+    assert_eq!(
+        store.quarantine_rule(&small_hash).unwrap().as_deref(),
+        Some("CS-4a")
+    );
+    assert_eq!(pass(&mut store), None);
+}
+
 /// Every torrent up to the high-water id was judged by today's core:
 /// nothing is judged again, and the marker stays.
 #[test]
