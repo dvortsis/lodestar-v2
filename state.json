@@ -11428,7 +11428,7 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-06T04:37:39Z",
+    "updated": "2026-12-06T04:50:50Z",
     "items": [
       {
         "slot": 1,
@@ -11459,11 +11459,11 @@
       },
       {
         "slot": 4,
-        "slice": "X-alert-noun",
+        "slice": "X-first-view-headroom",
         "role": "build",
         "agent": "claude",
-        "doing": "alert wording: in review",
-        "since": "2026-12-05T23:41:32Z",
+        "doing": "step 0: measuring first-view bytes",
+        "since": "2026-12-06T04:50:50Z",
         "session": "session_01MMjhnAEPdcrma74Lh3yAX7"
       },
       {
@@ -11480,7 +11480,7 @@
         "slice": "X-crfix-enrich-b",
         "role": "build",
         "agent": "claude",
-        "doing": "PR #1340 in review",
+        "doing": "fix round after review",
         "since": "2026-12-06T03:58:34Z",
         "session": "session_01MMjhnA57XnqLLYp1ZU3Gts"
       }
