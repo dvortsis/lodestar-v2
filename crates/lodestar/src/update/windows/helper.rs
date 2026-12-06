@@ -414,6 +414,7 @@ pub fn run(ctx: &Context, sys: &dyn System) -> Result<Outcome, Refusal> {
             result => {
                 let result = result.map(|o| o.unwrap_or(Outcome::Nothing));
                 if let Ok(updates_pin) = data_pin.beneath(UPDATES) {
+                    publish_plan(ctx, &updates_pin, &running);
                     answer(ctx, &updates_pin, &journal.id, &journal.to, &result, None);
                 }
                 drop(data_pin);
@@ -457,25 +458,80 @@ pub fn run(ctx: &Context, sys: &dyn System) -> Result<Outcome, Refusal> {
     .map_err(|e| Refusal::Io(e.to_string()))?;
     layout::write_atomic(&staging.dir, msi::HANDLED, &bytes).map_err(io_refusal("handled"))?;
     let mut unkept = None;
-    let result = attempt(
-        ctx,
-        sys,
-        &updates_pin,
-        &running,
-        &request,
-        &version,
-        &mut unkept,
-    );
+    let result = match request.action {
+        msi::Action::Install => attempt(
+            ctx,
+            sys,
+            &updates_pin,
+            &running,
+            &request,
+            &version,
+            &mut unkept,
+        ),
+        msi::Action::Rollback => manual_rollback(ctx, sys, &running, &request, &version),
+    };
+    publish_plan(ctx, &updates_pin, &running);
     answer(
         ctx,
         &updates_pin,
-        &request.id,
+        &request.answer_id(),
         &version.to_string(),
         &result,
         unkept,
     );
     drop((updates_pin, data_pin));
     result
+}
+
+/// A `rollback` request: the running version's manual Roll back
+/// ([`rollback::manual`]), from the record in staging alone. The request
+/// only says it's wanted, for the version it names, which must be the
+/// running one. A refusal is a Warning in the Event Log as well as the
+/// answer, so an administrator sees why without the web page.
+fn manual_rollback(
+    ctx: &Context,
+    sys: &dyn System,
+    running: &Version,
+    request: &msi::Request,
+    version: &Version,
+) -> Result<Outcome, Refusal> {
+    let refused = |r: Refusal| {
+        sys.event_warning(&format!(
+            "Lodestar's update helper didn't roll back {running} by hand: {r}"
+        ));
+        r
+    };
+    if version != running {
+        return Err(refused(Refusal::Request("request_version")));
+    }
+    rollback::manual(ctx, sys, running, &request.id)
+        .map_err(|r| refused(Refusal::ManualRollback(r.code(), r.to_string())))
+}
+
+/// Copies what a manual Roll back of `running` would do
+/// ([`rollback::manual_plan`]) to `<data>\updates\` ([`msi::PLAN`]), for
+/// the service's Roll back availability; removes the copy when there's
+/// nothing to roll back (no record, a journal under way, the MSI or the
+/// snapshot gone). Written beneath the pinned `updates` folder's handle,
+/// as the answer is. Display only: the helper never reads it back, and
+/// decides a rollback from staging alone. Best effort.
+pub(super) fn publish_plan(ctx: &Context, updates: &layout::Pin, running: &Version) {
+    let Ok(plan) = rollback::manual_plan(ctx, running) else {
+        let _ = updates.remove(msi::PLAN);
+        return;
+    };
+    let copy = msi::PlanCopy {
+        format: 1,
+        from: plan.from,
+        to: plan.to,
+        snapshot: plan.snapshot,
+    };
+    match serde_json::to_vec_pretty(&copy) {
+        Ok(bytes) if updates.write_atomic(msi::PLAN, &bytes).is_ok() => {}
+        _ => {
+            let _ = updates.remove(msi::PLAN);
+        }
+    }
 }
 
 /// Writes the answer to request `id` in `result.json`, beneath the pinned
