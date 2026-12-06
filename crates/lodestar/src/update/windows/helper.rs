@@ -466,6 +466,12 @@ pub fn run(ctx: &Context, sys: &dyn System) -> Result<Outcome, Refusal> {
     })
     .map_err(|e| Refusal::Io(e.to_string()))?;
     layout::write_atomic(&staging.dir, msi::HANDLED, &bytes).map_err(io_refusal("handled"))?;
+    // A Roll back's request goes now that it's handled: the version rolled
+    // back to may predate `action` and would refuse to parse it at every
+    // boot. The answer still carries its id.
+    if request.action == msi::Action::Rollback {
+        let _ = updates_pin.remove(REQUEST);
+    }
     let mut unkept = None;
     let result = match request.action {
         msi::Action::Install => attempt(

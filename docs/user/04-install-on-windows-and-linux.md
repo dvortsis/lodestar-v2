@@ -499,7 +499,7 @@ What you see:
 
 1. Take a [backup](03-keep-lodestar-safe.md#37-back-up-and-restore) first.
 2. Select **Roll back to** *version* and confirm with your password. The dialog says whether your library goes back to its state from before the update, and how many torrents found since then that removes.
-   **Result:** the page stops answering while the update helper stops the service. It restores your library from the snapshot the update took, if it took one, reinstalls the previous version and starts the service again. This takes a few minutes. The update history then says the update was rolled back by hand, and the version you left isn't offered again until a newer release.
+   **Result:** the page stops answering while the update helper stops the service. It restores your library from the snapshot the update took, if it took one, reinstalls the previous version and starts the service again. This takes a few minutes. The update history then says the update was rolled back by hand, if the version you went back to also has Roll back (newer than v0.5.1); an older one's history leaves the rollback out. The version you left isn't offered again until a newer release.
 
 Roll back is offered only for the last update the update helper installed, while the previous version's installer is kept. If that update changed your library's format, its snapshot (kept for 90 days) must still be there too. Otherwise the screen says why not. Before a snapshot is restored, Lodestar removes from it what you deleted, held back or purged since the update, so nothing you removed comes back.
 

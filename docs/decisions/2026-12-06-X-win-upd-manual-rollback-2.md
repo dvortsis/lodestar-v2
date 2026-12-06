@@ -29,6 +29,8 @@ The second part of X-win-upd-manual-rollback: Windows' manual Roll back, wired f
   - Halts keep part 1's manual wording (event 900, "Lodestar's manual rollback from X to Y …").
 - **The answer's id is the journal's,** `manual-<request id>`, however the run ends (a resume answers with the journal's id too). The service matches its request to the answer by that id (`Request::answer_id`).
 - **The history records a manual Roll back as Unix does:** `rolled_back`, reason `manual`. Before, `windows::history::entry_for` dropped any answer whose id failed `msi::valid_id`, and `manual-…` does. It now strips the prefix and checks the rest.
+  - **Only from this version on** (review I1): the history is read by the version rolled back to. One that predates this change still drops `manual-` answers, so its history leaves the rollback out. The guide says so; the version left stays skipped either way: the helper that rolls back writes `skipped` itself (`check::add_skip`).
+- **The helper removes a Roll back's request once it's handled** (review P5), before it rolls back. The version rolled back to may predate `action`, and its helper would refuse to parse the request at every boot. The answer still carries the id, and `handled.json` the request's.
 
 ## 3. The service's Roll back
 - **The helper publishes a display-only copy of its plan**, `<data>\updates\rollback-plan.json` (`msi::PlanCopy`: `from`, `to`, `snapshot`).
@@ -60,13 +62,15 @@ The second part of X-win-upd-manual-rollback: Windows' manual Roll back, wired f
   - If the task won't start, the request is taken back (`helper_unavailable`): Roll back is asked for now or not at all.
   - Until the helper answers, Roll back is `busy`, and installs wait as for any request (`helper_busy`).
   - It looks for the answer every 2 s. A rollback that goes ahead stops the service, and the look with it. A refused one is published at once as `failed`, with its code, so the screen doesn't stay at `restarting`.
-  - A request the helper never answers is taken back, not left for a later boot: once the hand-over guard lifts (30 minutes) or the request counts as stale (24 hours). The helper refuses one over an hour old anyway.
+  - A request the helper never answers is taken back, not left for a later boot: once the hand-over guard lifts (30 minutes) or the request counts as stale (24 hours). The helper refuses one over an hour old anyway. A stale one is removed only if the file still holds that request (review P3), so one written since stays.
 - **A switch to Off or a pause leaves a rollback request.** It isn't an install. Before, `withdraw` removed whatever request was waiting.
 - **The Updates screen needs no change.** Roll back's confirmation already says what comes back and what's lost (`to_version`, `restores_store`, `lost_torrents`).
 
 ## 3b. `lodestar rollback --update` on Windows
 - **It asks for the same rollback** (`check::rollback_offline`, called by `cli/rollback.rs` on Windows). It runs from a command prompt an administrator opens, against the MSI's data folder.
   - It reads the plan copy as the service does (`plan_copy`, shared with the service's Roll back), and is refused while a request waits or a rollback's marker is there.
+  - **"A request waits" is the service's rule, one free function (`check::waiting`), used by both** (runner's review, B1): no answer with the request's `answer_id()` yet, or a blocked install's answer (the helper retries it), and the file younger than 24 hours. An answered request stays in `updates\` until the next one replaces it, so the file being there says nothing. The first build refused right after any update that passed.
+  - **It asks again after the confirmation** (review P2), which waits on the administrator: an install the service handed over meanwhile isn't replaced. The service takes no lock it could share. A hand-over in the moment between that check and the write would lose its request; the service then takes the install up again at its next check. Cheap enough to leave.
   - It shows where it goes and what's lost, asks (or `--yes`), then writes the request and starts the helper's task (`schtasks /Run`).
   - If the task won't start, it takes the request back.
 - **The helper decides as for any request.** The command only asks; it adds no right.

@@ -245,7 +245,6 @@ fn age(taken: Option<i64>, now: i64) -> String {
     format!("taken {} ({ago}), {until}", format_time(taken))
 }
 
-/// `true` only for an explicit "yes".
 /// `--update` on Windows, the MSI service's (X-win-upd-manual-rollback-2):
 /// what Roll back in Settings → Updates does. The update helper runs it,
 /// from what it keeps in its staging folder; this only asks for it.
@@ -287,6 +286,7 @@ fn windows_update_rollback(config: &Config, yes: bool) -> Outcome {
     Ok(())
 }
 
+/// `true` only for an explicit "yes".
 fn confirm_from(input: &mut impl BufRead, output: &mut impl Write) -> bool {
     let _ = write!(output, "Type yes to restore: ");
     let _ = output.flush();

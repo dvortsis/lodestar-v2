@@ -2933,6 +2933,8 @@ mod tests {
         let env = env();
         installed_and_passed(&env);
         let id = ask_rollback(&env, "0.7.0");
+        let request = env.ctx.data_dir.join(msi::UPDATES).join(msi::REQUEST);
+        let asked = std::fs::read(&request).unwrap();
         let fake = Fake::new(Start::Auto);
         let out = helper::run(&env.ctx, &fake).unwrap();
         assert_eq!(
@@ -2956,6 +2958,12 @@ mod tests {
         let entry = super::super::history::entry_for(&a, &v("0.6.0"), env.ctx.now).unwrap();
         assert_eq!(entry.reason.as_deref(), Some("manual"));
         assert_eq!(plan_copy(&env), None, "nothing left to roll back");
+        // Review P5: the request is gone, so the version rolled back to,
+        // which may predate `action`, never meets it at a boot.
+        assert!(!request.exists(), "the handled request is removed");
+        // And acted on once even if it came back (`handled.json`).
+        std::fs::write(&request, &asked).unwrap();
+        written_at(&env, env.ctx.now);
         let again = Fake::new(Start::Auto);
         assert_eq!(helper::run(&env.ctx, &again).unwrap(), Outcome::Nothing);
         assert!(again.calls().is_empty(), "{:?}", again.calls());

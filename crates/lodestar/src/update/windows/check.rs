@@ -426,6 +426,49 @@ fn pending_request(data_dir: &Path) -> Option<super::msi::Request> {
     super::msi::parse_request(&bytes).ok().map(|(r, _)| r)
 }
 
+/// Where the request in `updates\` stands ([`waiting`]).
+#[derive(Debug, PartialEq)]
+enum Pending {
+    /// None there (or none readable), or the helper answered it.
+    Nothing,
+    /// One the helper will still act on.
+    Waiting,
+    /// Unanswered, but older than [`REQUEST_FRESH`]: it doesn't count.
+    Stale(super::msi::Request),
+}
+
+/// Whether `updates\` holds a request the helper will still act on: no
+/// answer has its id yet ([`super::msi::Request::answer_id`]), or the
+/// answer is a blocked install it retries at its next run, and the file
+/// is younger than [`REQUEST_FRESH`] (by its own time, the system's
+/// clock). The one rule for the service ([`Notifier::request_waiting`])
+/// and the command line ([`rollback_offline`]): an answered request stays
+/// in place until the next one replaces it, so its presence alone says
+/// nothing.
+fn waiting(data_dir: &Path) -> Pending {
+    let Some(request) = pending_request(data_dir) else {
+        return Pending::Nothing;
+    };
+    if let Some(a) = super::msi::answer(data_dir).filter(|a| a.id == request.answer_id()) {
+        return if a.outcome == INSTALL_BLOCKED {
+            Pending::Waiting
+        } else {
+            Pending::Nothing
+        };
+    }
+    let path = data_dir.join(super::msi::UPDATES).join(super::msi::REQUEST);
+    let fresh = std::fs::symlink_metadata(path)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.elapsed().ok())
+        .is_none_or(|age| age < REQUEST_FRESH);
+    if fresh {
+        Pending::Waiting
+    } else {
+        Pending::Stale(request)
+    }
+}
+
 /// What a manual Roll back of `running` would roll back, from the
 /// helper's copy of its plan in `data_dir` ([`super::msi::PLAN`]), with
 /// the store at `db`; or why not: `no_previous_version` (no copy, one for
@@ -486,13 +529,24 @@ pub fn rollback_offline(
     confirm: impl FnOnce(&str) -> Result<bool, String>,
     start: impl FnOnce() -> std::io::Result<()>,
 ) -> Result<Option<String>, String> {
-    let marker = data_dir.join("bin").join(super::rollback::MARKER);
-    if std::fs::symlink_metadata(marker).is_ok() || pending_request(data_dir).is_some() {
-        return Err(
-            "an update or a rollback is under way, or waiting for the update helper; try \
-             again once it's done"
-                .into(),
-        );
+    // Under way: a rollback's marker, or a request the helper will still
+    // act on (the service's rule, so one it handed for an install, not yet
+    // answered, isn't replaced). Asked again after the confirmation, which
+    // waits on the administrator. The service takes no lock this could
+    // share: a hand-over in the moment between that check and the write
+    // below would lose its request, and the service then takes its
+    // install up again at its next check.
+    let busy = || {
+        std::fs::symlink_metadata(data_dir.join("bin").join(super::rollback::MARKER)).is_ok()
+            || waiting(data_dir) == Pending::Waiting
+    };
+    let under_way = || {
+        "an update or a rollback is under way, or waiting for the update helper; try again \
+         once it's done"
+            .to_string()
+    };
+    if busy() {
+        return Err(under_way());
     }
     let copy = plan_copy(data_dir, db, running).map_err(|reason| match reason {
         "snapshot_missing" => {
@@ -527,6 +581,9 @@ pub fn rollback_offline(
     };
     if !confirm(&summary)? {
         return Ok(None);
+    }
+    if busy() {
+        return Err(under_way());
     }
     super::msi::request_rollback(data_dir, running, channel)
         .map_err(|e| format!("writing the request for the update helper: {e}"))?;
@@ -1070,32 +1127,24 @@ impl Notifier {
         }
     }
 
-    /// Whether `updates\` holds a request the helper will still act on:
-    /// none answers it yet, or its answer is a blocked install it retries
-    /// at its next run. An automatic install never replaces it. An
-    /// unanswered one older than [`REQUEST_FRESH`] (by the file's own time,
-    /// the system's clock) is stale and doesn't count.
+    /// Whether `updates\` holds a request the helper will still act on
+    /// ([`waiting`]). An automatic install never replaces it. A stale
+    /// Roll back is taken back, not left for a boot run (the helper
+    /// refuses one this old anyway): only if the file still holds that
+    /// request, so one written since stays.
     fn request_waiting(&self) -> bool {
         let data = &self.inner.ctx.data_dir;
-        let Some(request) = pending_request(data) else {
-            return false;
-        };
-        match super::msi::answer(data) {
-            Some(a) if a.id == request.answer_id() => a.outcome == INSTALL_BLOCKED,
-            _ => {
-                let path = data.join(super::msi::UPDATES).join(super::msi::REQUEST);
-                let fresh = std::fs::symlink_metadata(path)
-                    .and_then(|m| m.modified())
-                    .ok()
-                    .and_then(|t| t.elapsed().ok())
-                    .is_none_or(|age| age < REQUEST_FRESH);
-                // A stale Roll back is taken back, not left for a boot run
-                // (the helper refuses one this old anyway).
-                if !fresh && request.action == super::msi::Action::Rollback {
+        match waiting(data) {
+            Pending::Waiting => true,
+            Pending::Stale(r) => {
+                if r.action == super::msi::Action::Rollback
+                    && pending_request(data).is_some_and(|now| now.id == r.id)
+                {
                     self.remove_request();
                 }
-                fresh
+                false
             }
+            Pending::Nothing => false,
         }
     }
 
@@ -5554,6 +5603,110 @@ mod tests {
     /// would do (where it goes, the torrents lost), asks, and only once
     /// confirmed writes the `rollback` request and starts the helper's
     /// task. A task that won't start leaves no request behind.
+    /// Review B1: an answered request stays in `updates\` until the next
+    /// one replaces it. The command line asks the service's rule
+    /// ([`waiting`]), not whether a file is there: after an update that
+    /// passed, and after a refused Roll back, Roll back is offered.
+    #[test]
+    fn the_command_line_roll_back_isnt_blocked_by_an_answered_request() {
+        let e = Env::installing();
+        let (data, db) = (e.dir.path(), e.dir.path().join("lodestar.db"));
+        let running = Version::new(0, 5, 3);
+        let request = data
+            .join(super::super::msi::UPDATES)
+            .join(super::super::msi::REQUEST);
+        stores(&e);
+        plan(&e, "0.5.2", "0.5.3", Some(SNAP));
+        let offered = || {
+            let asked = std::cell::Cell::new(false);
+            let got = rollback_offline(
+                data,
+                &db,
+                &running,
+                Channel::Stable,
+                |_| {
+                    asked.set(true);
+                    Ok(false)
+                },
+                || Ok(()),
+            );
+            (got, asked.get())
+        };
+        // The install of 0.5.3, answered `installed` (probation passed).
+        let id = "cd".repeat(16);
+        let install = json!({"format": 1, "id": id, "version": "0.5.3", "channel": "stable"});
+        std::fs::write(&request, install.to_string()).unwrap();
+        assert_eq!(waiting(data), Pending::Waiting, "unanswered");
+        assert!(offered().0.unwrap_err().contains("under way"));
+        answered_to(&e, &id, "installed", "0.5.3", NOW);
+        assert_eq!(waiting(data), Pending::Nothing);
+        assert_eq!(
+            offered(),
+            (Ok(None), true),
+            "offered after the update passed"
+        );
+        // Blocked (1920): the helper retries it, so it still waits.
+        answered_to(&e, &id, INSTALL_BLOCKED, "0.5.3", NOW);
+        assert!(offered().0.unwrap_err().contains("under way"));
+        // A Roll back the helper refused: offered again.
+        let r = super::super::msi::request_rollback(data, &running, Channel::Stable).unwrap();
+        assert!(
+            offered().0.unwrap_err().contains("under way"),
+            "not answered yet"
+        );
+        answered_to(&e, &r.answer_id(), "refused", "0.5.3", NOW);
+        assert_eq!(offered(), (Ok(None), true), "offered again after a refusal");
+        // An answer to the plain id doesn't answer the Roll back (`manual-`).
+        answered_to(&e, &r.id, "refused", "0.5.3", NOW);
+        assert_eq!(waiting(data), Pending::Waiting);
+        // Unanswered but stale: it doesn't count either.
+        std::fs::File::options()
+            .write(true)
+            .open(&request)
+            .unwrap()
+            .set_modified(std::time::SystemTime::now() - REQUEST_FRESH - Duration::from_secs(60))
+            .unwrap();
+        assert!(matches!(waiting(data), Pending::Stale(s) if s.id == r.id));
+        assert_eq!(offered(), (Ok(None), true), "a stale request");
+    }
+
+    /// Review P2: the confirmation waits on the administrator, so the
+    /// command line asks again before it writes: a request handed to the
+    /// helper meanwhile isn't replaced.
+    #[test]
+    fn the_command_line_roll_back_asks_again_after_the_confirmation() {
+        let e = Env::installing();
+        let (data, db) = (e.dir.path(), e.dir.path().join("lodestar.db"));
+        let running = Version::new(0, 5, 3);
+        let request = data
+            .join(super::super::msi::UPDATES)
+            .join(super::super::msi::REQUEST);
+        stores(&e);
+        plan(&e, "0.5.2", "0.5.3", Some(SNAP));
+        let install = json!({"format": 1, "id": "ef".repeat(16), "version": "0.5.4",
+            "channel": "stable"});
+        let got = rollback_offline(
+            data,
+            &db,
+            &running,
+            Channel::Stable,
+            |_| {
+                // The service hands an install over while the prompt is up.
+                std::fs::write(&request, install.to_string()).unwrap();
+                Ok(true)
+            },
+            || panic!("not started"),
+        );
+        assert!(got.unwrap_err().contains("under way"));
+        let (kept, _) =
+            super::super::msi::parse_request(&std::fs::read(&request).unwrap()).unwrap();
+        assert_eq!(
+            kept.action,
+            super::super::msi::Action::Install,
+            "the install's request stays"
+        );
+    }
+
     #[test]
     fn the_command_line_roll_back_asks_the_helper_once_confirmed() {
         use std::cell::Cell;
