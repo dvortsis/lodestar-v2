@@ -12,3 +12,4 @@
 2026-12-06T15:4xZ review: 4 new (B-18 parked, B-19 known, B-20 fixing; main:Release = B-17 status corrected to fixing), 3 known. Merged since last: #1353 #1356 #1351 #1345.
 2026-12-06T15:4xZ B-17: runner dispatched Release on main 9a5723d8 (includes #1353) to verify sooner than the next nightly.
 2026-12-06T16:4xZ B-16: #1355 review FIX (records + spec strength); 0.00924 not fully explained by the font-swap cause; X-welcome-network-step queued for slot 4.
+2026-12-06T17:0xZ B-21 new: held slice pushed before hygiene review (stop hook); fixed forward on a fresh branch; rule goes to r47.
