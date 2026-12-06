@@ -30,6 +30,12 @@
 	#results > :first-child {
 		margin-inline-start: var(--tb-inset, 0);
 	}
+	/* The row is as tall as the Filters button beside it (and the gap under it), so the button never
+	   reaches the banner or the first row below (DR-a-02), and the same space is kept without a
+	   toolbar (the .rp rule below). */
+	.tb {
+		min-block-size: var(--tb-rail-h, var(--control-height-dense));
+	}
 	#results > .rp:first-child {
 		margin-inline-start: 0;
 		margin-block-start: var(--tb-rail-h, 0);
@@ -194,5 +200,50 @@
 		width: 1px;
 		height: 1px;
 		clip-path: inset(50%);
+	}
+}
+/* Below 360 px the controls and More don't fit one line beside the Filters button (DR-a-08): line 1
+   is Filters, Sort and View (the inset keeps Sort clear of the button), line 2 is the count from the
+   left edge with More at the end of that same line. Line 1 is as tall as the button, so line 2 starts
+   below it. The controls' box goes (`display: contents`) so its children take these places. */
+@media (width < 22.5rem) {
+	#results > .tb:first-child {
+		margin-inline-start: 0;
+	}
+	.tb {
+		display: grid;
+		grid-template-columns: auto auto;
+		grid-template-rows: var(--control-height) auto;
+		align-items: center;
+		column-gap: calc(var(--spacing) * 2);
+	}
+	@media (pointer: coarse) {
+		.tb {
+			grid-template-rows: var(--target-min) auto;
+		}
+	}
+	.tb-controls {
+		display: contents;
+	}
+	.tb-lbl:nth-of-type(1) {
+		grid-area: 1 / 1;
+		margin-inline-start: var(--tb-inset, 0);
+	}
+	.tb-lbl:nth-of-type(2) {
+		grid-area: 1 / 2;
+	}
+	/* The count and More share line 2: the count takes the whole width less More's, which sits at the end. */
+	.tb-count,
+	.tb-narrow {
+		grid-area: 2 / 1 / 3 / 3;
+	}
+	.tb-count {
+		padding-inline-end: 4.5rem;
+	}
+	.tb-narrow {
+		justify-self: end;
+	}
+	.tb > :where(p.basis-full) {
+		grid-column: 1 / -1;
 	}
 }

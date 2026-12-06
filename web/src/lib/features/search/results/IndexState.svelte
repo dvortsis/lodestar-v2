@@ -127,5 +127,7 @@
 {:else if banner?.kind === 'growing' && results.status !== 'empty'}
 	<Banner kind="info" class="rp-banner rp-growing">
 		<span data-testid="results-cold-start">{line}</span>
+		<!-- What "in all" counts, for a screen reader: the figure is the whole index, so a search can show fewer. -->
+		<span class="sr-only" data-testid="results-growing-note">{m.search_state_growing_note()}</span>
 	</Banner>
 {/if}
