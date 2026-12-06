@@ -226,45 +226,47 @@ test('no layout shift on the sign-in and setup screens, where the shell is dropp
 // /welcome's step list is a row of text: it must not reflow when Atkinson replaces the fallback face
 // after the wizard is up (X-flake-welcome-cls). The font is held until the screen has had its chance
 // to paint, then released (well inside the screen's 2 s wait for it); the guard is the same 0.001.
-for (const width of [768]) {
-	test(`the welcome wizard keeps its layout when the font arrives late at ${width}px`, async ({
-		page,
-		mock
-	}) => {
-		await page.setViewportSize({ width, height: 844 });
-		mock.on('getAuthStatus', { logged_in: true, notice_required: false, setup_required: false });
-		let releaseFont!: () => void;
-		let blockedFonts = 0;
-		const fontReady = new Promise<void>((resolve) => (releaseFont = resolve));
-		await page.route('**/fonts/*.woff2', async (route) => {
-			blockedFonts++;
-			await fontReady;
-			await route.continue();
-		});
-		await watchShift(page);
-		const painted = () =>
-			page.evaluate(
-				() =>
-					new Promise<void>((resolve) =>
-						requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
-					)
-			);
-		try {
-			await page.goto('/welcome', { waitUntil: 'domcontentloaded' });
-			await expect.poll(() => blockedFonts, { timeout: 10_000 }).toBeGreaterThan(0);
-			await painted();
-			releaseFont();
-			await page.evaluate(() => document.fonts.ready);
-			await expect(page.getByTestId('wizard')).toBeVisible({ timeout: 10_000 });
-			await page.waitForLoadState('networkidle');
-			await painted();
-			const shift = await cumulativeShift(page);
-			expect(shift, lastShifts).toBeLessThan(0.001);
-		} finally {
-			releaseFont();
-		}
+test('the welcome wizard keeps its layout when the font arrives late at 768px', async ({
+	page,
+	mock
+}) => {
+	await page.setViewportSize({ width: 768, height: 844 });
+	mock.on('getAuthStatus', { logged_in: true, notice_required: false, setup_required: false });
+	let releaseFont!: () => void;
+	let blockedFonts = 0;
+	const fontReady = new Promise<void>((resolve) => (releaseFont = resolve));
+	await page.route('**/fonts/*.woff2', async (route) => {
+		blockedFonts++;
+		await fontReady;
+		await route.continue();
 	});
-}
+	await watchShift(page);
+	// The auth answer has to be in before the font is released: otherwise the wizard mounts after
+	// the font and nothing shifts, with or without the wait.
+	const authAnswered = page.waitForResponse((r) => new URL(r.url()).pathname.endsWith('/auth'));
+	const painted = () =>
+		page.evaluate(
+			() =>
+				new Promise<void>((resolve) =>
+					requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
+				)
+		);
+	try {
+		await page.goto('/welcome', { waitUntil: 'domcontentloaded' });
+		await expect.poll(() => blockedFonts, { timeout: 10_000 }).toBeGreaterThan(0);
+		await authAnswered;
+		await painted();
+		releaseFont();
+		await page.evaluate(() => document.fonts.ready);
+		await expect(page.getByTestId('wizard')).toBeVisible({ timeout: 10_000 });
+		await page.waitForLoadState('networkidle');
+		await painted();
+		const shift = await cumulativeShift(page);
+		expect(shift, lastShifts).toBeLessThan(0.001);
+	} finally {
+		releaseFont();
+	}
+});
 
 for (const path of ['/login', '/setup']) {
 	test(`a delayed auth check reserves the form without exposing its controls at ${path}`, async ({
