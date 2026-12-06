@@ -11673,7 +11673,12 @@
     "triggers_off": [
       "throughput",
       "blocker review"
-    ]
+    ],
+    "owner_answers": {
+      "at": "2026-12-06T18:40Z",
+      "round1_fix_session": "yes: one fix session if round 1 finds a Lodestar bug",
+      "resume": "automatically when the seven-day limit resets (about 2026-12-10), or when the owner says so, whichever is first"
+    }
   },
   "owner_queue_pending": [
     {
