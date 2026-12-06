@@ -1,6 +1,7 @@
 # runner-records-r14 decisions (#1084)
 
 The runner's records PR after r13 (#1074). It records:
+
 - the runner's calls from 2026-11-22T16:40Z to 2026-11-23T01:00Z for #1073 and #1075 to #1080;
 - the four slices running now;
 - the owner's crawler and cloud-testing decisions of 2026-11-23;
@@ -9,6 +10,7 @@ The runner's records PR after r13 (#1074). It records:
 Each runner call is flagged to the owner, who can veto it (§2.19). Size calls are the runner's under §2.26: performance and UX changes to owner-set numbers. The slices' own decisions files hold the detail.
 
 ## The owner's decisions, 2026-11-23 (owner-decisions §2.82)
+
 - **What the owner said.** The runner checked each message against the events of the session it was typed in (session_01MMjhn9MXEK8UMf3V5DqJ7M):
   - 00:26Z: "Let's go with whatever the runner recommends";
   - 00:27Z: "Unfortunately, the unraid box is still down. Can the test be run on the cloud machine first?";
@@ -20,13 +22,13 @@ Each runner call is flagged to the owner, who can veto it (§2.19). Size calls a
      - stored per minute rises;
      - stored per DHT query doesn't fall;
      - the memory bound holds.
-     Stored per slot-second is no longer a condition for a change whose purpose is more slots, because each extra lookup reaches lower-value hashes by design. Per query (politeness) and memory are the bounds that protect the network and the host.
+       Stored per slot-second is no longer a condition for a change whose purpose is more slots, because each extra lookup reaches lower-value hashes by design. Per query (politeness) and memory are the bounds that protect the network and the host.
      - **This loosens build-plan §0.5's screen for CR-1c only** (per query "doesn't fall" instead of "rises", per slot-second dropped). The owner accepted the recommendation that said so (00:26Z); this PR amends the plan's screen row to match, and it's flagged (§2.19). Every other switch keeps the standing rule: per slot-second and per query both rise.
   2. **New slice CR-SOFT-TIMEOUT** (core, Opus, `/security-review`). It is build-plan §0.5's "bounded soft timeout", built now rather than waiting for CR-5:
      - a lookup stops waiting on an unanswered DHT query sooner;
      - behind its own switch, off by default;
      - screened in the calibrated CR-SIM scenario first, under §0.5's standing rule (stored per slot-second and per query both rise), not item 32's CR-1c rule.
-     It only shortens waits. It never lengthens one, never raises the rate or outstanding caps, and never loosens a bound against slow peers (those stay the owner's). It takes the next free build slot.
+       It only shortens waits. It never lengthens one, never raises the rate or outstanding caps, and never loosens a bound against slow peers (those stay the owner's). It takes the next free build slot.
   3. **Experiment-host runs wait until the owner says the box is back.** The box is down, and "soon" isn't "up". The `experiment-host` condition stays met: it's the standing permission (§2.68), and only the box is missing.
   4. **Cloud first, provisional (below).**
 - **Cloud spend (runner's reading).**
@@ -39,6 +41,7 @@ Each runner call is flagged to the owner, who can veto it (§2.19). Size calls a
   - **What counts:** all AWS spend from 00:31Z counts against the new limit, including the remaining hours of the three lanes that started about 2026-11-22T21:20Z.
 
 ## Cloud-first provisional A/B (runner's design)
+
 - **Stage 1 runs in parallel, as independent treatments.**
   - Each treatment gets its own fixed instance and public IP. All use the same region, instance type, build, preset and run length, and CR-SPEC's ABBA/BAAB order within each instance.
   - **Instance 1, CR-AB-ADM:** B is `dht.coordinated_admission`; A is the shipped defaults.
@@ -60,7 +63,7 @@ Each runner call is flagged to the owner, who can veto it (§2.19). Size calls a
   - backup set to excluded;
   - §2.68's parity and backup pause, with a restore step that always runs;
   - the pinned image and the collector hash.
-  It is docs only, and nothing touches the box.
+    It is docs only, and nothing touches the box.
 - **X-test-vm's lanes on 85125f73** (base, utp2, esc2, started about 2026-11-22T21:20Z, about $7.70):
   - base and utp2 go ahead as planned;
   - esc2 counts only with the cooldown split on; otherwise it stops at a safe point.
@@ -70,6 +73,7 @@ Each runner call is flagged to the owner, who can veto it (§2.19). Size calls a
     - #1054's uTP screen was re-confirmed, plus one control lane, all switches off, for L1's anonymous-memory drift.
 
 ## Calls in merged slices
+
 - **X-insights-story (#1073):**
   - The review fixes were checked by the runner, and the regenerated `state-insights-*` PNGs were kept.
   - **Owns gain** `web/e2e/states.test.ts` (the paused fixture).
@@ -144,6 +148,7 @@ Each runner call is flagged to the owner, who can veto it (§2.19). Size calls a
   - **The contrast failure was mid-fade.** The e2e now waits until no animation is running (15 s deadline) before axe.
 
 ## Calls in running slices
+
 - **X-detail-depth (#1081), split in two:**
   - PR 1 is the drawer and `/t`: I16, U13, U14, I28, I26, 02 §5.5 and Swarm.
   - PR 2, X-detail-depth-compare, is Compare Differences only, on its own branch.
@@ -198,14 +203,17 @@ Each runner call is flagged to the owner, who can veto it (§2.19). Size calls a
   - **Deferred:** Newest's width jump becomes a requirement on whichever slice ships Rising, which decides the layout before paint.
 
 ## Size measurement
+
 - size-limit's `own()` credits a route by chunk partition. So a shared chunk moving between routes, or a renamed lazy chunk's hashed filename, moves a route's figure without its code changing (Compare +0.25 kB, Results +3 B).
 - **X-size-own-modules** measures a route by its module set and ignores hashed import specifiers. It runs once `web/.size-limit.mjs` is handed to it.
 
 ## Follow-ups tracked in runner-state, not new slices
+
 - **The `?browse=1` layout shift** of 0.012–0.013 at 320–360 px, which predates X-search-toolbar (its decisions file names it a runner follow-up). Tracked in runner-state `followups`; it rides the next slice that owns the search layout.
 - **A back link on `/alerts`**, from X-detail-depth's step 0. Tracked in runner-state `followups`; it rides the next alerts slice.
 
 ## New slices
+
 - **Crawler (core, Opus):**
   - CR-SOFT-TIMEOUT (above);
   - X-sampler-streak-metrics: export the sampler's failure, streak and known-node counters;

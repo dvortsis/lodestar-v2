@@ -3,6 +3,7 @@
 This file records the owner's answers of 2026-11-28 (owner-decisions §2.89 to §2.93), the D1 rewiring of `runner/slices.yaml` and `runner/dashboard.yaml`, and the runner's calls since r23 (#1170). The rulings are the runner's, under §2.26 and its reading of §2.85 to §2.93, except where they apply an owner answer. A ruling that only grants owns or records a slice isn't flagged. The owner can veto any flagged call.
 
 ## The owner's answers
+
 - **§2.89, the night rule.** No CPU load tests at night; soaks may run unsupervised. The runner reads "night" as 06:00Z–15:00Z (05:00Z–14:00Z from 2027-03-14T09:00Z to 2027-11-07T08:00Z). The test VM shares the owner's uplink ("Yes, same internet connection"), so (runner's reading) the X-test-vm Aggressive screen is barred at night and during every measured window: the comparator, the rehearsal, CR-R1 days 1 and 2, and the drills.
 - **§2.90, the Windows VPN binding: "Yes".** One small Windows-only `unsafe` `setsockopt` (`IP_UNICAST_IF` / `IPV6_UNICAST_IF`) in `crates/network-policy`, like the store exception (§2.35). The new slice X-vpn-bind-win needs a fresh Opus review and a `/security-review`.
 - **§2.91, six slots: "Yes, increase to 6 slots".** `limits.phase_total` goes from 4 to 6 in `runner/slices.yaml`, with a comment. The runner's speed-up commitments don't change the bar:
@@ -20,9 +21,11 @@ This file records the owner's answers of 2026-11-28 (owner-decisions §2.89 to �
   - **Next:** the next Lodestar start is the rehearsal, then CR-R1 day 1. Day 1 starts no earlier than 2026-11-29T06:00:52Z, the window's end plus 12 h.
 
 ## The D1 rewiring, node by node
+
 **Pattern.** This follows r19's CR moves under §2.86. Each moved slice stays in `runner/slices.yaml` with a note ("moved to 1.1 by the owner's D1 … runner records r24") and is `held` on the dashboard. Its dependants on the 1.0 path stop waiting on it. The moved slices are grouped in a new roadmap step, "Moved to 1.1 (your D1)", after the 1.0 step, as "Per-switch attribution (1.1)" follows the crawler gate.
 
 **Moved to 1.1 (held, with a note):**
+
 - the v0.7 tails: OUT-1, OUT-3, UN-3, UN-4, IRC-2, IRC-3, SRC-3b, ENR-13b and the gate G-v07-scale;
 - every unmerged v0.8 slice: PL-0, PL-1, PL-2, PL-3, PL-4, PL-5, PL-6, PL-7a, PL-7b, PL-8, CW-0, CW-1, CW-2, CW-3, NOS-3, LEM-1, ADH-0, DOC-v08 and the gate G-v08.
 - The merged v0.8 parsers (NOS-0, NOS-1, NOS-2a, NOS-2b and LEM-0) ship switched off. They stay in the roadmap's v0.8 step, now labelled "v0.8 parsers (the rest in 1.1)".
@@ -30,6 +33,7 @@ This file records the owner's answers of 2026-11-28 (owner-decisions §2.89 to �
 **Kept for 1.0:** WK-12, WK-13, WK-16, WK-19 and WK-G; Track Q; all of M8; RX-2. Track U is fill work: its roadmap step says that what isn't merged at the cut moves to 1.1.
 
 **Changed nodes in `runner/slices.yaml`:**
+
 - **G-v07:** its deps drop OUT-1, OUT-3, IRC-2, IRC-3, UN-3, UN-4 and G-v07-scale. Its note says its checks fold into G-v1-audits. It's `closed` on the dashboard (`state_override`), since no separate v0.7 gate runs.
 - **G-v1-audits:** the title adds "and G-v07's v0.7 safety checks". The deps add G-v07's remaining 23 deps: the shipped outputs, upload, enrichment, usenet storage and IRC slices, all merged. A note names the checks.
 - **M8-POL:** E-v06-sources, SRC-G, RP-G and ENR-G. It no longer waits on E-M7, E-v08, G-v07 or G-v08. Every plugin that ships in 1.0 is merged.
@@ -52,6 +56,7 @@ This file records the owner's answers of 2026-11-28 (owner-decisions §2.89 to �
 - **X-tokio-1541-v052:** `closed` on the dashboard, with a note. No v0.5.2 tag means this pre-tag PR isn't needed. P-v052-cut and X-consent-gate-052 were already merged.
 
 **The dashboard:**
+
 - The `held` list adds the 28 moved ids.
 - `state_override` sets G-v07 and X-tokio-1541-v052 to `closed`, and CR-AB-COMP to `done`.
 - The roadmap:
@@ -79,6 +84,7 @@ This file records the owner's answers of 2026-11-28 (owner-decisions §2.89 to �
   - The v0.5.1 entry no longer promises rule packs in v0.5.2.
 
 ## New slice entries
+
 - **Merged since r23, never entered:**
   - X-filter-budget-drift (#1175);
   - X-drawer-detach-flake (#1177);
@@ -98,6 +104,7 @@ This file records the owner's answers of 2026-11-28 (owner-decisions §2.89 to �
 - Each new id has a placement rule.
 
 ## Doc fixes carried from reviews
+
 - **#1181:**
   - `docs/decisions/2026-11-28-X-healthz-count-async.md` gains its PR number in the heading.
   - Its suite count goes from 266 to 268 tests.
@@ -115,6 +122,7 @@ This file records the owner's answers of 2026-11-28 (owner-decisions §2.89 to �
 - **#1186** merged while this PR was being written, so its decisions heading is left for the runner's next records PR.
 
 ## Runner refinements since r23 (§2.19)
+
 1. **X-row-rail's size grants (§2.26):**
    - The step-0 limits are measured plus at most 64 B, with Search results (lazy) at most 45.0 kB and Facet rail (lazy) at most 20.2 kB.
    - The 18:31Z grants: Search cards 8.17 → about 8.95 kB (+735 B), the table 6.50 → about 6.75 kB, the Alert route 35.39 → about 35.45 kB, and a shared chunk 15.74 → about 15.76 kB, each at measured plus at most 64 B. Search results is 44.60 kB and Facet rail 20.14 kB.

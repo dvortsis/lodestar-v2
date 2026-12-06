@@ -3,6 +3,7 @@
 Finishes the rail that `2026-11-28-WK-12.md` ("Rail: partial until X-wk12-rail-full") left partial. After this, no path writes a `REMOTE_UNVERIFIED` row without the remote worker that wrote it. Purge-by-worker reaches every such row, and one pass of `Store::purge_unattributed_remote_step` stays complete (architecture §18.5, §19.7; WK-9's privacy gates). It supersedes that file's "Not yet refused" list. The runner approved the plan at step 0 (2026-11-29T00:28Z).
 
 ## The full refusal
+
 - **Five paths can write a torrent row's flags, and each refuses a remote one without its worker:**
   1. `Store::write`;
   2. `Store::insert`, through `Store::write`;
@@ -29,6 +30,7 @@ Finishes the rail that `2026-11-28-WK-12.md` ("Rail: partial until X-wk12-rail-f
 - **Usenet and a remote record:** `promote_from` refuses a remote record before it looks for a usenet item, so a remote usenet record gets `Invalid`, not `NeverVerified`. That was already so under WK-12. Nothing produces such a record.
 
 ## Tests that wrote remote rows without a worker
+
 - **The true list.** The full refusal was run over the whole workspace, the `lodestar` crate included (2026-11-29). It found 27 tests in 22 targets:
   - api: `src/alerts.rs`, `tests/{export_bitmagnet,provenance,torznab}.rs`;
   - pipeline: `tests/{adult_enrich,health,identify,refetch_private,torrent_cache}.rs`;
@@ -37,6 +39,7 @@ Finishes the rail that `2026-11-28-WK-12.md` ("Rail: partial until X-wk12-rail-f
   - store: `tests/{partial_privacy,swarm}.rs`.
 
   The `lodestar` crate, `api/tests/{send,alerts}.rs` and `api/src/torrents.rs` already passed: they set the bit with SQL or test pure rows.
+
 - **A gate test writes an ordinary row, then sets the bit with SQL.** It uses one test-only helper per crate, `mark_remote_unverified(store, id)`, which asserts that exactly one row changed:
   - `crates/{api,pipeline,store}/tests/support/remote.rs`, `#[path]`-included. `api/src/alerts.rs` includes it in a `#[cfg(test)]` module.
   - `sources-plugins/tests/support/harness.rs`, which all ten plugin tests already include.
@@ -45,6 +48,7 @@ Finishes the rail that `2026-11-28-WK-12.md` ("Rail: partial until X-wk12-rail-f
 - **The legacy-row SQL in `store/tests/workers.rs`** moves to the shared helper.
 
 ## Rail tests
+
 - **`the_rail_covers_every_write_path`** (`crates/store/tests/workers.rs`) checks each newly refused path, with nothing written:
   - a batch that names no workers, carrying the commit's bit or the dict's;
   - an import row carrying the bit, both alone and beside attributed prepared rows;
@@ -55,4 +59,5 @@ Finishes the rail that `2026-11-28-WK-12.md` ("Rail: partial until X-wk12-rail-f
   - a refused batch's touches, which aren't applied.
 
   It then checks that an ordinary import, a local row, a local promotion and an attributed remote row still go through, and that only the remote row is attributed.
+
 - **Checked against the old rail:** with `main`'s partial rail, or without the import-batch check, the test fails.

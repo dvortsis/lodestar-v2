@@ -12,6 +12,7 @@ import {
 } from '../../src/lib/features/settings/form/testing/e2e-backend';
 import type { components } from '../../src/lib/api/schema';
 import type { OpenApiMock } from '../mock/openapi-mock';
+import { body, hits, server } from '../search-results.fixtures';
 import { dialogSettled } from '../support/dialog';
 import { liveEvents } from '../support/events-server';
 import { expect as baseExpect, test } from '../support/test';
@@ -51,6 +52,16 @@ interface Case {
 }
 
 const CASES: Case[] = [
+	{
+		name: 'Search, Create alert from this search',
+		path: '/search?q=nature+4k&create-alert=1',
+		mocks: (mock) => server(mock, () => body(hits(3))),
+		trigger: (page) =>
+			page.getByTestId('alert-from-search').getByRole('button', { name: 'Create alert' }),
+		dialog: (page) => dialogSettled(page),
+		cancel: (page) => page.getByRole('dialog').getByRole('button', { name: 'Cancel' }),
+		escCovered: true // alerts.keyboard.test.ts: "Escape closes the Create alert dialog ..."
+	},
 	{
 		name: 'Settings → Companions, the update offer',
 		path: '/settings/companions',

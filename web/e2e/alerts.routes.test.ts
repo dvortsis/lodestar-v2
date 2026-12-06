@@ -484,6 +484,19 @@ test.describe('Create alert from a search (X-alert-noun)', () => {
 		await expect(bar.getByRole('button', { name: 'Create alert' })).toBeEnabled();
 	});
 
+	test('the bar stays while you type another query', async ({ page, go, mock }) => {
+		server(mock, () => resultsBody(hits(3)));
+		await go('/search?q=lantern&create-alert=1');
+		const bar = page.getByTestId('alert-from-search');
+		await expect(bar.getByText('lantern')).toBeVisible();
+		const input = page.getByRole('combobox').first();
+		await input.fill('nature 4k');
+		await input.press('Enter');
+		await expect(page).toHaveURL(/q=nature/);
+		await expect(page).toHaveURL(/create-alert=1/);
+		await expect(bar.getByText('nature 4k')).toBeVisible();
+	});
+
 	test('no bar without the parameter', async ({ page, go, mock }) => {
 		server(mock, () => resultsBody(hits(3)));
 		await go('/search?q=lantern');

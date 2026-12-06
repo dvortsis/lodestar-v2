@@ -3,6 +3,7 @@
 FILTER-03, blocking, child-safety core, part 2: stored torrents follow the other dropping lists' changes and the rules' marks. The detail stays held under `docs/security/v1/README.md` §5. Calls were made by message.
 
 ## Calls
+
 - **What's stored under a hash another dropping list adds waits to be judged, from the list change's own transaction.** It applies to every enabled content list that isn't part of the floor, whose additions delete instead (`2026-11-29-X-filter03-fix.md`).
   - The paths: a list's new version (what it adds over the last), a held version once it's accepted, and a list switched on again (what it holds).
   - Each stored torrent under an added hash, as its v1 hash or its truncated v2 hash, gets `flags::LIST_PENDING` and a `list_pending` row, and is logged for the search indexer. A failure keeps neither change.
@@ -61,6 +62,7 @@ FILTER-03, blocking, child-safety core, part 2: stored torrents follow the other
   - The snapshot purge's plan for V18 is V17's.
 
 ## Tests
+
 - **Store:**
   - `list_pending_tests.rs`:
     - each add path waits under either hash form, and a held version only once it's accepted;

@@ -3,6 +3,7 @@
 This file records the owner's split of the build slots with Claude Duet (owner-decisions §2.94), the slice entries and plan changes since r24 (#1188), the runner's first 6-hourly review after the six-slot yes, and the runner's calls since r24. The rulings are the runner's, under §2.19 and §2.26, except where they apply an owner answer. A ruling that only grants owns or records a slice isn't flagged. The owner can veto any flagged call.
 
 ## The owner's answers
+
 - **§2.94, Claude Duet takes four of the six slots** (2026-11-28T21:44:54Z and 21:46:45Z). As each of the runner's slices merges, its slot goes to Duet until the runner runs 2 and Duet 4.
   - **Handed over so far:** slot 5, M8-REL-2 (2026-11-28T22:02:51Z, freed by X-ci-test-shard, #1189), and slot 3, X-flake-adult-visibility (2026-11-28T22:27:00Z, freed by X-row-rail, #1187).
   - **Next:** slot 1 when X-flake-trio (#1195) merges, then slot 4 when X-help (#1192) merges. Duet's queue starts with X-ci-fuzz-pack and X-flake-pool-pause.
@@ -11,7 +12,9 @@ This file records the owner's split of the build slots with Claude Duet (owner-d
 - **Not yet answered:** whether the rehearsal image's revision label is right (queue item 49). The runner had recorded it in `runner-state` as confirmed by the owner. That was wrong: no owner message confirmed it. The record now says it's unconfirmed.
 
 ## New slice entries
+
 **To build:**
+
 - **Duet's queue:**
   - X-ci-fuzz-pack (Sonnet, CI): the fix for the CI queue. It doesn't own `runner_guard.py` or its test (flag 11).
   - X-flake-pool-pause (Opus): the sources pool's pause race that turned `main` red at 2026-11-28T19:11Z.
@@ -28,6 +31,7 @@ This file records the owner's split of the build slots with Claude Duet (owner-d
 - Each has a placement rule.
 
 **Changed entries:**
+
 - **X-flake-trio:** `owns` names `crates/pipeline/src/core_rejudge/tests/stored.rs`, where the moved tests live, instead of `crates/pipeline/tests/core_rejudge.rs`.
 - **WK-13:** adds X-wk12-rail-full.
 - **R-v1-cut:** adds X-vpn-companions.
@@ -37,10 +41,12 @@ This file records the owner's split of the build slots with Claude Duet (owner-d
 **Not entered:** X-operator-cap-60 (#920). The operator is stood down, and that PR is left as it is.
 
 ## Doc fixes carried from reviews
+
 - `docs/decisions/2026-11-28-X-row-rail.md` and `-X-vpn-bind-ui.md` gain their PR numbers (#1187, #1191).
 - `docs/decisions/2026-11-28-M8-PERF-3.md` already has #1186.
 
 ## The 6-hourly review, 2026-11-29T00:20Z (runner-state `reviews/throughput.log`)
+
 - **Merges:** 42 in the last 24 h. Open to merge: median 1.3 h, 90th percentile 3.0 h.
 - **The CI queue:** the 90th percentile of a job's wait rose to about 48–53 min, from about 0.2 min.
   - **The cause:** the fuzz matrix. A PR that touches the store or the filter starts 35 to 58 one-target jobs. Each spends about 3 min on set-up for 1 min of fuzzing, and `ci-ok` waits for all of them.
@@ -57,6 +63,7 @@ This file records the owner's split of the build slots with Claude Duet (owner-d
   - 1.0 tag: 2026-12-08 in both cases.
 
 ## Runner refinements since r24 (§2.19): flags for the owner
+
 1. **WK-12 (#1190): purging a worker deletes the owner imports it upgraded.**
    - A remote worker's result can upgrade a row the owner imported. That row then carries the worker's attribution, so a purge by worker removes it too.
    - The runner's call: that's the safe side, since the row's content came from the worker. WK-13's purge preview must say so, in plain words, before the purge runs.
@@ -109,4 +116,5 @@ This file records the owner's split of the build slots with Claude Duet (owner-d
     - It shares `ci.yml` with M8-REL-2's one relevance step. Whichever lands second merges `main`.
 
 ## Also in the owner queue
+
 - **Item 52, the 10M benchmark runner:** the runner asks for it to be set up before the cut, so G-v1-10m doesn't wait for registration after it. The steps are `docs/operations/bench-runner.md` 1 to 4. The fork-run rule and the ruleset patterns come from M8-PERF-3 (r24, flag 6).

@@ -1,6 +1,7 @@
 # runner-records-r16 decisions
 
 The runner's records PR after r15 (#1087). It records:
+
 - the owner's instruction of 2026-11-23T06:09Z and the two balances (owner-decisions §2.83);
 - the runner's calls from 2026-11-23T03:00Z to 09:45Z, in the cloud's stage 1, in running slices and on the API lane's PRs;
 - new held-finding ids, by id, severity and surface only;
@@ -9,12 +10,14 @@ The runner's records PR after r15 (#1087). It records:
 Apart from §2.83, everything here is the runner's, under the owner's 2026-11-23 delegation (§2.82) and §2.26 (performance and UX). Each call is flagged to the owner, who can veto it (§2.19). The slices' own decisions files hold the detail.
 
 ## The owner's instruction (§2.83)
+
 - **Build slices:** the four running at 06:09Z (CR-SOFT-TIMEOUT, X-detail-depth-compare, X-index-banner-late and X-hit-resolution-nits) finished and merged (#1091, #1094, #1093 and #1095). Their slots stay empty.
 - **Queued follow-ups wait,** including the new ones below. Their entries go in now, so nothing is lost.
 - **The one new slice since then is RX-1-fixes** (below). The API lane needed it.
 - **Spend:** the AWS stop is $117.50 of new spend from 2026-11-23T00:31Z (90% of $130.56). This replaces r15's provisional figure.
 
 ## The cloud's stage 1 (X-test-vm)
+
 - **The sampler's table fills on the shipped defaults.** The base lane reached its 200k cap about 35 min after suppression; samples then fell to about 0, and stored per minute fell from 16 to 10. That matches the 2026-11-16 AWS crawl behind X-sampler-cooldown-split.
   - **Runner's call:** stage 1 continues unchanged. The split is stage 3's treatment under the stacked order (r5.1 A2), and changing the control mid-stage would break the design.
   - Each segment's report adds `table_filled_after_seconds` and the stall minutes. Effects are reported for stalled and unstalled time where the data allows.
@@ -28,6 +31,7 @@ Apart from §2.83, everything here is the runner's, under the owner's 2026-11-23
 - **The AWS connector's sign-in lapsed at about 06:45Z** for every session. The owner signed in again at about 07:05Z. Teardowns that need the connector are tracked by X-test-vm.
 
 ## Calls in running slices
+
 - **CR-SOFT-TIMEOUT (#1091, merged 60768bb0). The design became A-window; this amends r15's section.**
   - **What changed:** the slice showed that r15's design (a Slow query frees its lane, the 3/4 headroom rule) can't meet the runner's per-scenario dominance ruling. The runner withdrew that ruling.
   - **The merged design:** a Slow query keeps its lane and drops out of the K closest when the lookup picks whom to ask next. The leg stops waiting on it once K others have answered. A leg has at most `ALPHA` queries out, Slow ones included, so there are no extra queries and no cap changes. `SOFT_TIMEOUT` is 1 s, and the switch `dht.soft_timeout` is off by default.
@@ -58,6 +62,7 @@ Apart from §2.83, everything here is the runner's, under the owner's 2026-11-23
 - **X-hit-resolution-nits (#1095, merged 37dafb32):** the API sends a stored resolution only when it's one of `Resolution::ALL`, and null otherwise. So `openapi.json`'s closed enum holds after an MSI rollback or a snapshot restored from a newer build.
 
 ## The API lane
+
 - **RX-1 Q10 (on #1082): option (c), re-split the 1,536 B.** The index is at most 560 B and the store at most 976 B per torrent; the total is unchanged. Owner-decisions §2.46 gives (a) to (c) to the runner.
   - The 96-byte prefix is kept. Both gates and architecture §3's line change in #1082, which hasn't merged; until it does, main's gates stay 512 B and 1,024 B.
   - At 8c4ee3bb the index measured 549.8 B and the store 948.6 B.
@@ -81,7 +86,9 @@ Apart from §2.83, everything here is the runner's, under the owner's 2026-11-23
   - Moving the other entries to the new measure is **X-size-own-modules-2**.
 
 ## Held findings (ids only)
+
 The detail of each is held outside the repository until it is fixed. Ids are never reused.
+
 - **S8-09:** low, pre-existing. The DHT lookup's bootstrap-router reply path.
 - **S8-10:** blocking. Search regex memory (#1082).
 - **S8-11:** important. The regex CPU budget (#1082).
@@ -91,6 +98,7 @@ The detail of each is held outside the repository until it is fixed. Ids are nev
 S8-10 to S8-13 are being fixed in RX-1-fixes.
 
 ## New slices
+
 - **X-soft-lane-free:** parked. CR-SOFT-TIMEOUT's lane-freeing design, behind its own switch and screened under the distribution rule.
 - **X-trigram-switch:** a `search.trigram` setting to turn the trigram index off. API lane.
 - **X-regex-lazy-verify:** before G-v07-scale. API lane.
@@ -101,10 +109,12 @@ S8-10 to S8-13 are being fixed in RX-1-fixes.
   - `Retry-After`'s date form.
 
   API lane.
+
 - **X-querybar-static-q:** the static query bar shows the query. It must save the bytes it adds to the Search route.
 - **X-shell-nav-cls:** the shell's nav links shift at boot (about 9e-5, seen on main too).
 - **X-size-own-modules-2:** the remaining size entries move to the module-set measure, at the same tightness. API lane.
 - **X-fleet-baab-tails:** rv1089's optional findings (goldens, a BAAB copy-off test, the Linux lane doc).
 
 ## Owner queue
+
 - **Item 36:** may the experiment-host operator move Unraid's mover schedule for a host stage, then restore it? The runner recommends yes.

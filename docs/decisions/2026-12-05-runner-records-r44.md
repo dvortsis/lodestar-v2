@@ -3,6 +3,7 @@
 The build runner's records for 2026-12-05, after r43 (#1323).
 
 ## The pull_request_target block (owner-decisions §2.104)
+
 - **What happened:** from 2026-12-04, every pull-request run of `unsafe-policy-guard` and `operator-tripwire` ended in startup_failure. The tripwire's scheduled and comment runs were fine (the guard has no other trigger), and neither file had changed. The first failure came at the first pull-request event after a quiet spell from 2026-11-30T15:14Z to 2026-12-04T00:33Z (the tripwire's first failure; the guard's came at 01:04Z), which is why it shows from 12-04, not 12-02.
 - **The cause:** the owner read it on a failed run's page, and the runner proposed options. Since 2026-12-02, GitHub blocks the `pull_request_target` trigger in public repositories unless an Actions event policy allows it.
 - **Decision:** keep both designs.
@@ -22,6 +23,7 @@ The build runner's records for 2026-12-05, after r43 (#1323).
 - **Principles:** no gate is lowered and no test is skipped. This keeps a security decision rather than loosening it.
 
 ## A standing blocker review (owner-decisions §2.105)
+
 - The owner asked for "a process to review and assess any blockers or issues to development, root cause, identify, and implement solutions".
 - The rules are on `runner-state`, in `reviews/blockers.md`: find, assess and root-cause, fix and verify, learn, record. `runner/README.md` gains a "Standing reviews" section that points to them and to the throughput review.
 - **Sweep:** `tools/blockers.py`, on `runner-state`, is read-only and uses public API data. It reports:
@@ -33,6 +35,7 @@ The build runner's records for 2026-12-05, after r43 (#1323).
   - idle or long-running slots.
 
   Signals already in the register print as known.
+
 - **Schedule:** every 6 h at :33 past 03, 09, 15 and 21 UTC (about 3 h off the throughput review), as a scheduled task in the runner session, and at once on a P1 seen on any wake.
 - **First run, 2026-12-05T20:0xZ, five entries:**
   - B-1 and B-2 are the block above, known;
@@ -43,4 +46,5 @@ The build runner's records for 2026-12-05, after r43 (#1323).
 - **Principles:** the review never lowers a gate, skips a test, loosens an owner or security decision, or works around a permission. Those go to the owner with a recommendation. The register is public, so held findings appear by id, severity and surface only.
 
 ## Flags for the owner (§2.19, §2.26)
+
 - **The pull_request_target call is the runner's reading of "Go with what you think is the best strategy".** It keeps a security design and asks the owner for one GitHub setting, rather than rebuilding two workflows in a way that would weaken it. A rebuild would go to the owner first.

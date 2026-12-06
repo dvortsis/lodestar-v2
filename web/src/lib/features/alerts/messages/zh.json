@@ -66,7 +66,7 @@
 	"alerts_saved": "提醒已创建",
 	"alerts_err_name": "请输入 1 到 200 个字符的名称。",
 	"alerts_err_query": "此查询无效。请修改高亮部分，然后重试。",
-	"alerts_err_query_value": "Lodestar 无法使用此查询。请修改后重新保存。",
+	"alerts_err_query_value": "Lodestar 无法使用此查询。请修改后重试。",
 	"alerts_err_too_many": "你已有 {count} 个提醒，这是 Lodestar 保留的上限。删除一个后才能添加新的。",
 	"alerts_err_generic": "无法创建提醒。请重试；如果仍然失败，请报告问题。",
 	"alerts_err_network": "无法连接 Lodestar。你输入的内容仍保留：请检查网络连接，然后重试。",
@@ -77,5 +77,6 @@
 	"alerts_bar_empty": "请先在上方输入搜索，再据此创建提醒。",
 	"alerts_bar_matches": "目前有 {count} 个种子匹配",
 	"alerts_bar_matches_approx": "目前约有 {count} 个种子匹配",
-	"alerts_notify_phone": "在手机上接收：设置通知"
+	"alerts_notify_phone": "在手机上接收：设置通知",
+	"alerts_bar_matches_one": "目前有 1 个种子匹配"
 }

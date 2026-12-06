@@ -61,7 +61,7 @@ test('create alert: bar, name, query, channels, Enter creates, View opens it', a
 	await expect(dialog.getByRole('checkbox', { name: 'RSS feed' })).toBeChecked();
 	await kbd.press('Enter');
 	await expect(page.getByTestId('toast')).toContainText('Alert created');
-	await kbd.tabTo(page.getByRole('link', { name: 'View' }));
+	await kbd.tabTo(page.getByRole('link', { name: 'View' }), 150);
 	await kbd.press('Enter');
 	await expect(page).toHaveURL(/\/alerts\/9/);
 	await expect(page.getByRole('heading', { level: 1, name: 'Nature docs' })).toBeVisible();

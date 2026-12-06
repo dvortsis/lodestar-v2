@@ -2,7 +2,7 @@
 	// "Create alert from this search" (U18): Search shows this bar when the Alerts page sends you
 	// here (`?create-alert=1`). It shows the query and how many torrents match now, and opens the
 	// Create alert dialog with that query. The page imports it only when the parameter is present.
-	import { formatCount } from '$lib/format';
+	import { formatCompact, formatCount } from '$lib/format';
 	import { currentLocale } from '$lib/i18n/locale.svelte';
 	import { m } from '$lib/paraglide/messages.js';
 	import Button from '$lib/ui/controls/Button.svelte';
@@ -18,10 +18,13 @@
 
 	const matches = $derived.by(() => {
 		if (q === '' || results.status !== 'ready') return '';
-		const count = formatCount(results.hits.length === 0 ? 0 : results.total, currentLocale());
-		return results.totalApprox
-			? m.alerts_bar_matches_approx({ count })
-			: m.alerts_bar_matches({ count });
+		const n = results.hits.length === 0 ? 0 : results.total;
+		const locale = currentLocale();
+		if (results.totalApprox)
+			return m.alerts_bar_matches_approx({ count: formatCompact(n, locale) });
+		return n === 1
+			? m.alerts_bar_matches_one()
+			: m.alerts_bar_matches({ count: formatCount(n, locale) });
 	});
 
 	async function create() {
@@ -49,7 +52,7 @@
 			<p class="text-small" data-testid="alert-bar-empty">{m.alerts_bar_empty()}</p>
 		{:else}
 			<p class="text-small"><Mono wrap>{q}</Mono></p>
-			<p class="text-small" data-testid="alert-bar-matches" aria-live="polite">{matches}</p>
+			<p class="text-small" data-testid="alert-bar-matches">{matches}</p>
 		{/if}
 	</div>
 	<Button variant="primary" disabled={q === ''} {loading} onclick={() => void create()}>

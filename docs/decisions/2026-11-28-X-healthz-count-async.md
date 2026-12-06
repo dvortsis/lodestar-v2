@@ -20,6 +20,7 @@ X-healthz-cold-start (#1159) took the have-filter's scan off the start, but `cou
   - An absent value is unknown, never 0 and never a pass: `gate-round` still needs `fresh_store` to be true.
 
   Tests in `test_gate_round.py` cover the value present at the first scrape, absent then present within an interval, and absent past one. The default round-1 fixture still reads as before, and the committed golden verdict is unchanged. The soak tools' suites pass (520 and 268 tests).
+
 - **Every soak tool that reads `torrents` was checked; each one that misread an absent value is fixed in this PR** (runner: granted, since the rehearsal pins the collector from this commit). `analyze_cr.py` was not the only reader outside the slice:
   - **`linux/collect.py`:** `torrents` stays in `REQUIRED`, but it's `NULLABLE`. An absent series is recorded as null and the sample keeps `metrics_ok`. A series that's present but unreadable still fails the sample. Before this, a lost count would have failed every sample and stopped the soak after three (`three_consecutive_metrics_failures`).
   - **`cr0-soak.ps1`:** the same rule, through `Read-SoakOptionalMetric` in `cr0-common.ps1`.
@@ -32,18 +33,20 @@ X-healthz-cold-start (#1159) took the have-filter's scan off the start, but `cou
 - **`PipelineConfig::count_gate`** (hidden, tests only) runs on the fill thread before the count, so a test can hold the null window.
 
 ## Measured (`bench/examples/cold-start.rs`, 10M)
+
 A synthetic store of 10,000,000 torrents (one in eight hybrid; 1.36 GB) in a cloud container (4 cores, 15 GB). It's the largest size the container's free disk allowed beside the build. "Cold" means the page cache was dropped before the run. Before is `origin/main` at 46d7f463; each cell is two runs.
 
-| | Start (first `/healthz`) | Count lands (`stored_torrents` non-null) | Fill done (crawling starts) |
-|---|---|---|---|
-| Before, cold | 1,032–1,127 ms | the same: in the start | 6,237–6,454 ms |
-| Before, warm | 71–85 ms | the same | 4,870–5,058 ms |
-| After, cold | 9–10 ms | 1,162–1,262 ms | 6,148–6,420 ms |
-| After, warm | 4 ms | 85–109 ms | 4,745–5,039 ms |
+|              | Start (first `/healthz`) | Count lands (`stored_torrents` non-null) | Fill done (crawling starts) |
+| ------------ | ------------------------ | ---------------------------------------- | --------------------------- |
+| Before, cold | 1,032–1,127 ms           | the same: in the start                   | 6,237–6,454 ms              |
+| Before, warm | 71–85 ms                 | the same                                 | 4,870–5,058 ms              |
+| After, cold  | 9–10 ms                  | 1,162–1,262 ms                           | 6,148–6,420 ms              |
+| After, warm  | 4 ms                     | 85–109 ms                                | 4,745–5,039 ms              |
 
 - **The start no longer reads the torrents table at all.** On the test VM, where X-healthz-cold-start measured about 3–4× this container, the first `/healthz` should now take well under the ~2 s goal. The runner's 10M re-check there reads `start_ms`, `counted_ms` and `filled_ms` from the second run.
 - **The WAL while the fill holds its snapshot (runner 2a).** A side connection wrote 1,000 rows of 1 KiB a second (a heavy import's rate) into a scratch table during the fill. The WAL peaked at 69–84 MB after, against 71–76 MB before: about 14 KB of WAL per row with 16 KiB pages, for as long as the snapshot is held. Before this slice the scan already held one snapshot for its whole length. The pin adds the count's time to that, about 1 s cold and 0.1 s warm at 10M, so at that write rate about 14 MB more WAL on a cold start, given back at the first checkpoint after the fill. At the crawler's own rate (tens of rows a second) it's under a megabyte.
 - **Memory is unchanged:** the filter is `capacity_for(count)`, 25 MB at 10M, as before. The placeholder is one word.
 
 ## Owns
+
 `crates/pipeline/src/lib.rs` (`prepare()`, the fill, `Monitor::torrents()`), `crates/pipeline/src/have.rs`, `crates/pipeline/src/log_events.rs`, `crates/pipeline/tests/cold_start.rs`, `crates/api/src/dto/ops.rs`, `crates/api/src/dto/events.rs`, the DTO literals in `crates/api/tests/*`, `crates/lodestar/src/{metrics.rs,status.html,ops/tests.rs}`, `crates/lodestar/tests/serve.rs`, the logs catalog golden, the web event-name and messages files, `web/src/lib/api/{openapi.json,schema.d.ts}`, `docs/metrics.md`, `bench/examples/{cold-start.rs,reporting-overhead.rs}`, `bench/README.md` and this file. The runner granted everything outside the slice's first owns at step 0.

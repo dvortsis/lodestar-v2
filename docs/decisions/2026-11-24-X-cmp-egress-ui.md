@@ -21,7 +21,7 @@ Settings → Companions gets the route editor, the restart answer, "where it run
   - on Prowlarr's row while its saved route is SOCKS5: email notifications connect directly (MailKit), a FlareSolverr pairing leaves directly, and per-indexer proxies bypass the route;
   - on Prowlarr's row while SOCKS5 is chosen in its editor and not saved yet ("If you save a SOCKS5 proxy for Prowlarr"), gone again when another kind is chosen or the panel closes;
   - on FlareSolverr's row, only the pairing warning, while Prowlarr's saved route is SOCKS5.
-  They no longer show for a companion with no SOCKS5 route.
+    They no longer show for a companion with no SOCKS5 route.
 - **Size (§10.1; runner's calls under §2.26, 2026-11-24T13:02Z).** The runner flags the raises to the owner.
   - `Route.svelte` stops the Companions first view (32.98 of 33 kB) and has its own entry, "Settings companions route editor (on demand)", capped at 6 kB (measured 5.3 kB: mostly its sentences). "Settings companions parts (on demand)" leaves it out, so nothing is counted twice.
   - Both entries stop at Security's password dialog, which "Settings security parts" already measures.

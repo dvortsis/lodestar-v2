@@ -1,6 +1,7 @@
 # runner-records-r20 decisions
 
 The runner's records PR after r19 (#1144). It records:
+
 - the runner's rulings since r19 that no merged PR's own decisions file holds;
 - ten new slice entries, and owns, deps or notes on fifteen existing ones;
 - the `runner/slices.yaml` and dashboard changes that owner-decisions §2.85's D1 to D13 still needed after #1144;
@@ -9,7 +10,9 @@ The runner's records PR after r19 (#1144). It records:
 Everything here is the runner's, under §2.82, §2.84 and §2.26 (performance and UX), or its reading of §2.85 and §2.86. Each call is listed under "Flags for the owner (§2.19)" at the end, and the owner can veto any of them.
 
 ## Already recorded in a merged PR's decisions file
+
 These rulings are cited here, not repeated:
+
 - **`docs/decisions/2026-11-27-X-cr-round1-gate.md` (#1147):**
   - a fresh attempt after a layout change doesn't count against the retry budget, and layouts only shrink;
   - `attempt_ends` lists only the days an attempt actually ran;
@@ -37,6 +40,7 @@ These rulings are cited here, not repeated:
 - **`docs/decisions/2026-11-27-X-import-hot-stamp.md` (#1154):** the invariant, the writer audit and the order test.
 
 ## Rulings recorded here
+
 - **X-healthz-cold-start (in flight):**
   - The have-filter fills on a background thread, and intake waits for the fill (the runner's default in its brief, §2.26). It's sized from the exact count, since the id range follows a shared sequence and can be several times larger. The id-range bound is kept for X-healthz-count-async.
   - **The start-up `count(*)` stays in `prepare()` for now.** At 10M a cold start fell from about 5.3 s to 0.9 s with it kept. Moving it to the fill thread makes `stats.stored_torrents` null while the fill runs, which changes a documented contract (`docs/metrics.md`, the API and the web schema). So it's a follow-up of its own, X-healthz-count-async, not part of this PR.
@@ -66,7 +70,9 @@ These rulings are cited here, not repeated:
 - **No entry for X-import-drain-memory.** Its own PR added it.
 
 ## §2.85's D1 to D13
+
 **Already done by #1144:**
+
 - D2's note on `ext:experiment-host`;
 - D3, through CR-SPEC-R1;
 - D6, `limits.extra_shared` 2;
@@ -74,6 +80,7 @@ These rulings are cited here, not repeated:
 - D10's VM size, recorded in §2.85.
 
 **Added here:**
+
 - **D1, the scope freeze:**
   - G-v1's note says 1.0 is frozen as plan 2026-11-26 §3.
   - The plan leaves the exact list to the runner, "for a yes" from the owner. It isn't drawn here, and nothing is held for D1 until the owner says yes to it.
@@ -102,6 +109,7 @@ These rulings are cited here, not repeated:
   - It has a gates entry, and it's added to the roadmap's 1.0 step.
 
 ## New slices
+
 - **X-cr-round1-collect-fixes** (Opus, merged as #1151): X-cr-round1-collect's owns, plus the granted analyzer files.
 - **X-cr-round1-spec-fixes** (Opus, in flight): the owns in its brief.
 - **X-cr-round1-1p1** (Opus, held for 1.1): the pool-name check.
@@ -114,10 +122,13 @@ These rulings are cited here, not repeated:
 - **X-vpn-bind** (Opus), **D-vpn-guide** (Sonnet, docs) and **G-v1-vs-bitmagnet** (gate), all from §2.85.
 
 ## Owner queue
+
 - **Item 42:** the calls below, open to the owner's veto.
 
 ## Flags for the owner (§2.19)
+
 Runner refinements recorded in other files, flagged again here so the list is complete:
+
 1. A fresh attempt after a layout change doesn't count against the retry budget (X-cr-round1-gate).
 2. A leak-test failure before the day's collectors start is a day note, not an infrastructure event (X-cr-round1-collect; CR-SPEC-R1 §4).
 3. The comparator is bound after its window, which is weaker than an hourly check (X-cr-round1-collect; CR-SPEC-R1 §10).

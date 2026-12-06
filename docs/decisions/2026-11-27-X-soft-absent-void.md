@@ -3,6 +3,7 @@
 The runner launched this slice on 2026-11-27 (runner records r17, `docs/decisions/2026-11-24-runner-records-r17.md`). A soft block run on an image without CR-SOFT-TIMEOUT (#1091) is an A/A run, because the switch does nothing there, yet `analyze_cr.py effect` still decided it. This slice makes such a treatment segment void. It changes no crawler code and no switch default.
 
 ## A soft treatment arm with no soft counter is void (§2.19 refinement)
+
 - **This reverses X-soft-key's recorded "no check, no warning" call** (`docs/decisions/2026-11-23-X-soft-key.md`, "Reported, never decided on") for one case. It's a refinement of a runner decision, not of an owner decision: no owner-set number moves and nothing is loosened. The runner flags it to the owner (`docs/owner-decisions.md` §2.19).
 - **The rule.** In a segment whose treatment is `soft` and whose `soft_timeout` switch is on, `dht_soft_timeouts_total` absent at any scrape of the window fails rule 5's check `soft_timeout_counter_rendered`, and the segment is void with that reason.
   - In practice that's absence throughout the window: a counter that drops out at one scrape of a #1091 binary reads as a counter reset (rule 6.5), so the segment is invalid first.
@@ -17,10 +18,12 @@ The runner launched this slice on 2026-11-27 (runner records r17, `docs/decision
 - **`effect` refuses the pair through the existing path.** The void segment makes its block invalid (`segment_void`, rule 6.7), so the run lacks two valid paired blocks and `effect` reads `not_decidable` with no fit. The block's segment view names the reason.
 
 ## Owns
+
 - **Widened to `docs/soak/tools/linux/README.md`** (the runner's call, 2026-11-27T01:45Z), for the stage-3 sentence that said the soft report is never decided on. It now names the void.
 - **The decisions file X-soft-key wrote is `2026-11-23-X-soft-key.md`**, not `2026-11-24-…` as the brief named it. Its heading now carries "(#1102)", the brief's one-line edit, and nothing else in it changed.
 
 ## Tests
+
 - **The analyzer** (`test_analyze_cr_soft.py`), on segments written as the collector writes them:
   - the soft counter missing in the treatment arm voids with `soft_timeout_counter_rendered`, with winners and alone;
   - a count of 0 in the treatment arm is valid;

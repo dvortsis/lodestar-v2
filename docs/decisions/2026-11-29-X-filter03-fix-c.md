@@ -3,6 +3,7 @@
 FILTER-03, blocking, child-safety core, part 3: a hybrid swarm's two hashes are held as one, the floor-marked lists' per-connection copy follows additions by what they add, and the re-judge classifies with your Not junk correction. The detail stays held under `docs/security/v1/README.md` §5. Calls were made by message.
 
 ## Scope
+
 - The runner granted, beside the slice's owns:
   - `crates/sources-importers/src/**`: an import's decision carries the hash a hash rule matched, and the test constants;
   - `crates/search/tests/import_verified.rs`, `crates/store/tests/import.rs`, `crates/store/tests/workers.rs` and `crates/store/tests/import_insights.rs`: their test constants;
@@ -10,6 +11,7 @@ FILTER-03, blocking, child-safety core, part 3: a hybrid swarm's two hashes are 
 - One schema version (V19) holds the pairing record and the floor-list sync, with their tests, in one PR (the runner's call).
 
 ## Calls
+
 - **A hybrid's v1 hash and truncated v2 hash are recorded as one swarm (`swarm_pairs`) when proven:** an info dict verified on this node, in the write's own transaction (`Store::write` of a torrent with its dict's bytes, `commit_live` for a fetched result, and `promote_from`). A remote worker's result, a torrent without its dict's bytes, a partial file list and a single hash record nothing.
   - `swarm_pairs` holds one row per hybrid verified on this node, whether or not it's still stored, and isn't pruned: hashes only, two per row.
 - **A hold under either hash of a pair holds the other.** One store-side check (`pairs::held_hashes`) reads a write's hashes and the hashes paired with them against the floor's hash entries, what floor-marked lists hold, tombstones and quarantine. Every write path asks it: fetched results, imports, promotions and the torrent cache's hand-off.
@@ -46,6 +48,7 @@ FILTER-03, blocking, child-safety core, part 3: a hybrid swarm's two hashes are 
   - The snapshot purge's plan for V19 is V18's.
 
 ## Tests
+
 - **Store:**
   - `pair_tests.rs`:
     - only a dict verified here records a pair;

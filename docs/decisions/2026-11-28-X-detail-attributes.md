@@ -13,30 +13,30 @@
   - Search and compare don't apply that per-torrent gate yet. A slice that makes plugin resolution real gates them the same way.
 - **UI not in this slice** (runner, 2026-11-28). Showing these needs a human label per key and en/zh strings, which is design work. The runner queues X-detail-attributes-ui. The keys it starts from, in `Release::fields` order, and their values:
 
-| Key | Values |
-|---|---|
-| `title` | The title as written, dots and underscores turned into spaces |
-| `alt` | Other titles, comma-joined |
-| `year` | A year or span: `2008`, `1990-1999` |
-| `season`, `episode`, `absolute` | A number or span: `2`, `1-10` |
-| `date` | `YYYY-MM-DD` |
-| `res` | `480p` `576p` `720p` `1080i` `1080p` `1440p` `2160p` `4320p` |
-| `source` | `cam` `telesync` `telecine` `screener` `workprint` `vhs` `tv` `dvd` `hdrip` `bluray` `remux` `web-dl` `webrip` |
-| `service` | `amzn` `nf` `dsnp` `hmax` `max` `atvp` `hulu` `pcok` `pmtp` `cr` `ip` `stan` `crav` `funi` `hidi` `mubi` (`lexicon.rs`) |
-| `vcodec` | `h264` `h265` `av1` `vp9` `xvid` `divx` `mpeg2` `vc1` |
-| `bits` | Bit depth: `8` `10` `12` for video, `16` `24` `32` for music |
-| `hdr` | Comma-joined from `hdr` `hdr10` `hdr10+` `dv` `hlg` |
-| `acodec` | Comma-joined from `aac` `ac3` `eac3` `dts` `dts-hd` `dts-hd-ma` `dts-x` `truehd` `atmos` `flac` `mp3` `opus` `lpcm` `alac` `vorbis` |
-| `channels` | `5.1`, `2.0`, … |
-| `lang`, `subs` | Comma-joined ISO 639-1 codes, plus `multi` |
-| `edition` | Comma-joined from `extended` `directors-cut` `unrated` `uncut` `uncensored` `remastered` `theatrical` `imax` `criterion` `special` `collectors` `anniversary` `ultimate` `final-cut` `open-matte` `deluxe` `goty` `definitive` |
-| `flags` | Comma-joined from `proper` `repack` `real` `internal` `limited` `3d` `dubbed` `hardsub` `retail` `portable` `cracked` `hybrid` |
-| `pack` | `yes` (a season pack, complete series, collection or discography) |
-| `group` | The release group as written |
-| `container` | A file format: one of `lexicon.rs`'s format words (`mkv` `mp4` `avi` `epub` `mobi` `azw` `azw3` `pdf` `djvu` `fb2` `cbz` `cbr` `iso` `m4b` `nsp` `xci`) or of the file extensions it strips (`flac`, …; its extension list) |
-| `artist`, `album`, `author` | As written |
-| `bitrate` | `<N>kbps` (N from 32 to 1411), or a LAME VBR preset `v0` `v1` `v2` |
-| `sample` | `22.0kHz` (22,050 Hz) `32kHz` `44.1kHz` `48kHz` `88.2kHz` `96kHz` `176.4kHz` `192kHz` `384kHz` |
-| `version` | As written |
-| `platform` | Comma-joined from `windows` `macos` `linux` `android` `ios` `ps5` `ps4` `ps3` `ps2` `psx` `psp` `vita` `switch` `xbox360` `xboxone` `xbox` `wii` `wiiu` `3ds` `nds` `gba` `n64` `snes` `nes` `gamecube` `dreamcast` `pc` |
-| `arch` | Comma-joined from `x64` `x86` `arm64` |
+| Key                             | Values                                                                                                                                                                                                                         |
+| ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `title`                         | The title as written, dots and underscores turned into spaces                                                                                                                                                                  |
+| `alt`                           | Other titles, comma-joined                                                                                                                                                                                                     |
+| `year`                          | A year or span: `2008`, `1990-1999`                                                                                                                                                                                            |
+| `season`, `episode`, `absolute` | A number or span: `2`, `1-10`                                                                                                                                                                                                  |
+| `date`                          | `YYYY-MM-DD`                                                                                                                                                                                                                   |
+| `res`                           | `480p` `576p` `720p` `1080i` `1080p` `1440p` `2160p` `4320p`                                                                                                                                                                   |
+| `source`                        | `cam` `telesync` `telecine` `screener` `workprint` `vhs` `tv` `dvd` `hdrip` `bluray` `remux` `web-dl` `webrip`                                                                                                                 |
+| `service`                       | `amzn` `nf` `dsnp` `hmax` `max` `atvp` `hulu` `pcok` `pmtp` `cr` `ip` `stan` `crav` `funi` `hidi` `mubi` (`lexicon.rs`)                                                                                                        |
+| `vcodec`                        | `h264` `h265` `av1` `vp9` `xvid` `divx` `mpeg2` `vc1`                                                                                                                                                                          |
+| `bits`                          | Bit depth: `8` `10` `12` for video, `16` `24` `32` for music                                                                                                                                                                   |
+| `hdr`                           | Comma-joined from `hdr` `hdr10` `hdr10+` `dv` `hlg`                                                                                                                                                                            |
+| `acodec`                        | Comma-joined from `aac` `ac3` `eac3` `dts` `dts-hd` `dts-hd-ma` `dts-x` `truehd` `atmos` `flac` `mp3` `opus` `lpcm` `alac` `vorbis`                                                                                            |
+| `channels`                      | `5.1`, `2.0`, …                                                                                                                                                                                                                |
+| `lang`, `subs`                  | Comma-joined ISO 639-1 codes, plus `multi`                                                                                                                                                                                     |
+| `edition`                       | Comma-joined from `extended` `directors-cut` `unrated` `uncut` `uncensored` `remastered` `theatrical` `imax` `criterion` `special` `collectors` `anniversary` `ultimate` `final-cut` `open-matte` `deluxe` `goty` `definitive` |
+| `flags`                         | Comma-joined from `proper` `repack` `real` `internal` `limited` `3d` `dubbed` `hardsub` `retail` `portable` `cracked` `hybrid`                                                                                                 |
+| `pack`                          | `yes` (a season pack, complete series, collection or discography)                                                                                                                                                              |
+| `group`                         | The release group as written                                                                                                                                                                                                   |
+| `container`                     | A file format: one of `lexicon.rs`'s format words (`mkv` `mp4` `avi` `epub` `mobi` `azw` `azw3` `pdf` `djvu` `fb2` `cbz` `cbr` `iso` `m4b` `nsp` `xci`) or of the file extensions it strips (`flac`, …; its extension list)    |
+| `artist`, `album`, `author`     | As written                                                                                                                                                                                                                     |
+| `bitrate`                       | `<N>kbps` (N from 32 to 1411), or a LAME VBR preset `v0` `v1` `v2`                                                                                                                                                             |
+| `sample`                        | `22.0kHz` (22,050 Hz) `32kHz` `44.1kHz` `48kHz` `88.2kHz` `96kHz` `176.4kHz` `192kHz` `384kHz`                                                                                                                                 |
+| `version`                       | As written                                                                                                                                                                                                                     |
+| `platform`                      | Comma-joined from `windows` `macos` `linux` `android` `ios` `ps5` `ps4` `ps3` `ps2` `psx` `psp` `vita` `switch` `xbox360` `xboxone` `xbox` `wii` `wiiu` `3ds` `nds` `gba` `n64` `snes` `nes` `gamecube` `dreamcast` `pc`       |
+| `arch`                          | Comma-joined from `x64` `x86` `arm64`                                                                                                                                                                                          |

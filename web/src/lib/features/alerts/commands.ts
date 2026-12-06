@@ -1,4 +1,4 @@
-// The Alerts pages' keys (§10.16), in the `alerts` scope: the list's New alert command, and j/k
+// The Alerts pages' keys (§10.16), in the `alerts` scope: the list's Create alert command, and j/k
 // stepping through an alert's matches. Loaded after mount with the key registry, so neither page's
 // first view carries them (as Detail's commands).
 import { keys } from '$lib/keys';

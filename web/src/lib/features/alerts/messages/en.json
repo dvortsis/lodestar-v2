@@ -64,9 +64,9 @@
 	"alerts_notify_rss": "RSS feed",
 	"alerts_save": "Create alert",
 	"alerts_saved": "Alert created",
-	"alerts_err_name": "Give the search a name of 1 to 200 characters.",
+	"alerts_err_name": "Give the alert a name of 1 to 200 characters.",
 	"alerts_err_query": "This query isn't valid. Fix the highlighted part, then try again.",
-	"alerts_err_query_value": "Lodestar can't use this query. Change it, then save again.",
+	"alerts_err_query_value": "Lodestar can't use this query. Change it, then try again.",
 	"alerts_err_too_many": "You have {count} alerts, the most Lodestar keeps. Delete one to add another.",
 	"alerts_err_generic": "Couldn't create the alert. Try again. If it keeps failing, report a bug.",
 	"alerts_err_network": "Couldn't reach Lodestar. What you typed is still here: check the connection, then try again.",
@@ -77,5 +77,6 @@
 	"alerts_bar_empty": "Type a search above to create an alert from it.",
 	"alerts_bar_matches": "{count} torrents match now",
 	"alerts_bar_matches_approx": "About {count} torrents match now",
-	"alerts_notify_phone": "Get these on your phone: set up notifications"
+	"alerts_notify_phone": "Get these on your phone: set up notifications",
+	"alerts_bar_matches_one": "1 torrent matches now"
 }

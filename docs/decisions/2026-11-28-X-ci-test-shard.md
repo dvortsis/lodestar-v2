@@ -3,12 +3,14 @@
 Date: 2026-11-28 (UTC). CI only; refines no owner-set number. The runner approved the step 0 design and the rulings below on 2026-11-28.
 
 ## Why
+
 - **The Rust test jobs set the pace of every Rust PR.** The medians of 8 green runs (2026-11-26 to 28) were 46:00 on Linux and 72:42 on Windows.
   - The `cargo test --workspace` step was 78% and 96% of those times.
   - Measured locally on 4 cores, the same as the Linux runner: compiling with warm dependencies took 971 s, and the serial test run took 1,250 s (lib unit tests 331 s, bin unit tests 88 s, integration tests 824 s, doc tests 7 s).
   - Windows runs the tests about 2.2× slower.
 
 ## Calls
+
 - **Shards are whole cargo targets, and every shard keeps `--workspace`** (runner).
   - Each shard runs `cargo test --workspace --no-fail-fast <target filters>`. Cargo resolves features from the package selection, and target filters don't change that selection, so each shard builds the same binaries a whole run would.
   - **Checked locally:** the four shards' `--no-run` builds produce the 342 test executables of a plain `cargo test --workspace --no-run`. None is missing or duplicated, and cargo reports every one fresh, so none was rebuilt differently.

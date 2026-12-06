@@ -3,6 +3,7 @@
 Slice session, 2026-11-24. Spec: architecture §18.1, §20.5 and §20.9; `docs/decisions/2026-11-05-X-source-adult.md`; `docs/decisions/2026-11-24-ENR-G.md`; the runner's brief `briefs/X-purge-rederive.md` (2026-11-24T20:40Z) and the review notes it came from (rv-1117, rv-1117b). Baseline: `main` at 182d49fe.
 
 ## Decisions
+
 - **A purge re-derives a torrent that only the purged always-adult source made Adult.** An always-adult source (X-source-adult) makes every torrent it finds Adult. Before this, the purge's Torrents stage cleared the source's bit on a torrent others also found and left the stored type alone, so a torrent Sukebei alone made Adult stayed Adult, and hidden, after Sukebei was purged. Now the same step marks it for the backfill (`parser_ver = 0`) when no always-adult finder is left and it's stored Adult. The backfill derives it as it derives any torrent: detection, your Is adult or Not adult correction, then your classification rules. So your Is adult still wins, a torrent detection or a rule calls Adult stays Adult, and one that becomes Adult that way is judged as adult by the core, as any relabelled torrent is (§20.9).
   - **The generation moves in the same transaction** (`class_gen`, the §20.9 guard ENR-G used for the Claims stage). A backfill batch, or the writer's adult step, that read the torrent's old sources would otherwise store it Adult again over the mark. It moves for every such torrent, marked or not: one not enriched yet has nothing to mark, but a batch in flight for it still has to rerun.
   - **The generation moves once per purge step** that kept such a torrent (up to 4,096 rows a step), so a large always-adult purge refuses in-flight backfill batches about once a step while it runs. That's correct (each refused batch reruns under the new sources) and ends with the purge.
@@ -18,9 +19,11 @@ Slice session, 2026-11-24. Spec: architecture §18.1, §20.5 and §20.9; `docs/d
 - **The consent check at ingest has a race test** (rv-1117b should-fix). `crates/pipeline/tests/adult_enrich.rs::consent_withdrawn_between_the_check_and_the_write_stores_nothing` withdraws consent on another connection between ingest's early check and its write (from `mark`, which runs between them when the batch earns a hold) and checks nothing is stored. With ingest storing through the unchecked `put_claims_at` it fails, so it pins that ingest uses the consented write.
 
 ## Tests
+
 - `crates/store/tests/unverified.rs`: `a_purge_rederives_what_only_an_always_adult_source_made_adult` (at one row a step and at a hundred: only the right torrents marked, a stale batch refused, a plain source's purge marks nothing and keeps the generation), `a_purge_without_the_adult_mark_marks_nothing`, `a_purge_never_changes_the_stored_type_itself`, `a_kept_unenriched_torrent_moves_the_generation_without_a_mark` (one row a step: the generation moves with nothing marked, and a stale batch is refused), `a_claims_purge_moves_the_generation_only_for_claims_that_shape_the_record`.
 - `crates/pipeline/tests/control.rs::a_purge_of_an_always_adult_source_derives_its_torrents_again`: on a running server, both torrents stop being Adult with no restart; the flagged one keeps its mark, and an item only the source found is purged while the Adult-only core's adult hold on its hash stays.
 - `crates/pipeline/tests/adult_enrich.rs::consent_withdrawn_between_the_check_and_the_write_stores_nothing`.
 
 ## For the owner (§2.19)
+
 - **Plain feed purges keep today's behaviour** (no re-derivation), for the reasons and numbers above. It loosens nothing: nothing a plain source decided is left behind.

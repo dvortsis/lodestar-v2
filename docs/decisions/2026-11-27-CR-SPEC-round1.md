@@ -1,6 +1,7 @@
 # CR-SPEC-R1 decisions: the measurement rules for round 1
 
 This amends `docs/decisions/2026-11-02-CR-SPEC.md` (CR-SPEC) for round 1 of `docs/plan/2026-11-27-revised-path-to-100.md` (revision 6, "the plan"). It's the single decisions file the plan's §8 asks for, and it's merged before the rehearsal. Rule numbers such as 1.1, 2.2, 5.3, 5.5, 6, 6.1, 6.8 and 6.11 are CR-SPEC's. Each rule says what the tools enforce and where:
+
 - `docs/soak/tools/analyze_cr.py` ("analyzer");
 - `docs/soak/tools/linux/collect.py` ("collector");
 - `docs/soak/tools/linux/host_samples.py` ("sampler");
@@ -8,11 +9,13 @@ This amends `docs/decisions/2026-11-02-CR-SPEC.md` (CR-SPEC) for round 1 of `doc
 - `docs/soak/runsheets/host-round1-runsheet.md` ("run sheet").
 
 **Line numbers** refer to `main` at e174bcf7 (the merge of #1151); run sheet line numbers refer to this PR's version.
+
 - A rule tagged **(X-cr-round1-collect-fixes, #1151)** was added or changed by that slice to meet this file. `docs/decisions/2026-11-27-X-cr-round1-collect.md` (lines 100–120) records its items A–L.
 - A rule tagged **(X-cr-round1-spec-fixes)** lands in that slice, which answers this PR's review. Its reason names are used here.
 - The runner ruled on every mismatch the draft found (2026-11-27). §14 records each ruling.
 
 ## 1. Status and scope
+
 - **The owner approved this design.** Recorded in `docs/owner-decisions.md` §2.86 (lines 834–848), 2026-11-27T17:52:16Z: "I approve", for O1–O4 as the plan's §10 recommends.
   - **O1:** round 1 replaces CR-AB-ADM, CR-AB-4, CR-CP1, CR-AB-LC, CR-AB-1 and CR-5 before the gate. The round-1 report replaces Checkpoint 1.
   - **O2:** Aggressive (A) is the authorized fallback. Balanced (B) goes first.
@@ -48,9 +51,11 @@ This amends `docs/decisions/2026-11-02-CR-SPEC.md` (CR-SPEC) for round 1 of `doc
   - `gate` and `effect` keep their behaviour for those runs. `segment` without `--declaration` is unchanged.
 
 ## 2. Declarations (rule 5.5 as amended)
+
 A Lodestar segment runs the preset and switch values its declaration names (plan §8 item 1).
 
 **The declaration:** a JSON file, `schema` 1, `kind` `cr_round1_declaration`, validated by `check_declaration` (analyzer:1824–1922). A malformed declaration is an error (exit 2), never a verdict. It holds:
+
 - `round` (an integer ≥ 1), `spec_commit` and `image_digest` (§12);
 - `host_identity`, and `network_identity` {`uplink_hash`, `provider`, `protocol`}. The hashes match `HASH` = `^[0-9a-f]{16,128}$` (1806);
 - `backing_device` (the `/data` device's kernel name);
@@ -62,17 +67,18 @@ A Lodestar segment runs the preset and switch values its declaration names (plan
 
 **The three arms**, as `check_declaration`'s table enforces them (1886–1895) and as plan §6.1 (lines 321–333) sets them:
 
-| | **B** | **A** | **C** |
-|---|---|---|---|
-| Role | candidate, first choice | candidate (O2 authorized it; the code also allows `diagnostic`, 1889) | diagnostic: the box's baseline |
-| Preset | `balanced` | `aggressive` | `balanced` |
-| `LODESTAR_INTENSITY` | unset | `aggressive` | unset |
-| `coordinated_admission`, `responder_hints`, `streaming_peers`, `target_prefixes`, `utp`, `lookup_end`, `preset_slots`, `hint_first`, `sampler_cooldown_split`, `sample_backoff_escalate`, `soft_timeout` | true, each | true, each | false, each |
-| `route_backoff` | **false** (O3) | **false** (O3) | false |
-| Selection order | 1st (`SELECTION_ORDER`, 1798) | 2nd | never selected (diagnostic) |
-| `safe_restart` | true | true | true |
+|                                                                                                                                                                                                          | **B**                         | **A**                                                                 | **C**                          |
+| -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------- | --------------------------------------------------------------------- | ------------------------------ |
+| Role                                                                                                                                                                                                     | candidate, first choice       | candidate (O2 authorized it; the code also allows `diagnostic`, 1889) | diagnostic: the box's baseline |
+| Preset                                                                                                                                                                                                   | `balanced`                    | `aggressive`                                                          | `balanced`                     |
+| `LODESTAR_INTENSITY`                                                                                                                                                                                     | unset                         | `aggressive`                                                          | unset                          |
+| `coordinated_admission`, `responder_hints`, `streaming_peers`, `target_prefixes`, `utp`, `lookup_end`, `preset_slots`, `hint_first`, `sampler_cooldown_split`, `sample_backoff_escalate`, `soft_timeout` | true, each                    | true, each                                                            | false, each                    |
+| `route_backoff`                                                                                                                                                                                          | **false** (O3)                | **false** (O3)                                                        | false                          |
+| Selection order                                                                                                                                                                                          | 1st (`SELECTION_ORDER`, 1798) | 2nd                                                                   | never selected (diagnostic)    |
+| `safe_restart`                                                                                                                                                                                           | true                          | true                                                                  | true                           |
 
 **Where the values come from:**
+
 - **The 12 names** are `config::Dht::switches` (`crates/lodestar/src/config.rs`:295–311). They're also the collector's `SWITCH_ENV` without `safe_restart` (collect.py:1178–1196; analyzer `ROUND_SWITCHES`, 1785).
 - **Compiled defaults:** all 12 are off and `safe_restart` is on since CR-0w (config.rs:267–280). Settings stay explicit until a candidate qualifies (plan line 332).
 - **The coordinator sets every switch explicitly** (`arm_switch_env`, coordinator:537–544), in a scrubbed environment:
@@ -81,14 +87,15 @@ A Lodestar segment runs the preset and switch values its declaration names (plan
   - `LODESTAR_INTENSITY` only for a non-Balanced preset.
 - **Preset numbers** (`crates/dht/src/node/mod.rs`:66–98):
 
-  | Preset | Query rate | Outstanding cap | Slots with `preset_slots` | Analyzer constants |
-  |---|---|---|---|---|
-  | Balanced | 200 queries/s | 1,024 queries | 80 | `PRESET_QUERY_RATE` (73), `PRESET_OUTSTANDING` (80, from `analyze_cr0.OUTSTANDING_RPCS`, analyze_cr0.py:33), `PRESET_SLOTS` (81) |
-  | Aggressive | 1,000 queries/s | 4,096 queries | 256 | the same |
+  | Preset     | Query rate      | Outstanding cap | Slots with `preset_slots` | Analyzer constants                                                                                                               |
+  | ---------- | --------------- | --------------- | ------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
+  | Balanced   | 200 queries/s   | 1,024 queries   | 80                        | `PRESET_QUERY_RATE` (73), `PRESET_OUTSTANDING` (80, from `analyze_cr0.OUTSTANDING_RPCS`, analyze_cr0.py:33), `PRESET_SLOTS` (81) |
+  | Aggressive | 1,000 queries/s | 4,096 queries   | 256                       | the same                                                                                                                         |
 
 - **One role per arm for the whole round** (1896–1898). No arm other than B, A and C is accepted (1892).
 
 **Append-only (runner's ruling):**
+
 - **This file freezes the rules and the L3 attempt's entries.** The attempt is `r1-L3` (runner-confirmed), layout `L3`, round 1. It has six entries: B, A and C on days 1 and 2.
   - Roles, presets and switches are as in the table above.
   - The exits are L3's (§5).
@@ -100,6 +107,7 @@ A Lodestar segment runs the preset and switch values its declaration names (plan
 - **An existing entry never changes.** Any change to one means a new round.
 
 **Enforcement:**
+
 - **At start:** `segment RUN --declaration D` finds the entry by `run.json` `round1` (`declared_entry`, 674–680). An entry that isn't found makes the segment `invalid`. `declared_checks` (683–698) then checks:
   - `effective_switches_recorded`: the 13 values of `lodestar_dht_switch{switch}` (`docs/metrics.md`:883), read at the first scrape that has all 13. If they're missing, the segment is invalid;
   - `declared_preset`, the settings API's preset;
@@ -111,33 +119,36 @@ A Lodestar segment runs the preset and switch values its declaration names (plan
 - **Placement:** `gate-round` requires each report's embedded entry to equal the manifest's declaration entry (`report_judged_against_another_declaration`, 2251–2252). Because entries never change, an appended attempt leaves earlier reports matching.
 
 ## 3. The frozen §6.1 evidence table
+
 Bundle dispatch replaces the per-treatment dispatch for every round-1 window (plan §8 item 9):
+
 - `measure` calls `bundle_evidence` and `mechanism` whenever a declaration entry exists, whatever the run kind (analyzer:880–884).
 - A row that fails, or reads an absent series, voids the window (D7). The exception is where the "Absent" column says `missing`.
 - `gate-round` then gives `not_judged` (`segment_void` or `segment_invalid`, 2244–2245).
 - Deltas run over the window, from `t_s` to the end scrape (813–816).
 
-| Switch (on) | Series read | Test and threshold | Absent | Function (analyzer) |
-|---|---|---|---|---|
-| `coordinated_admission` | `fetch_admission_grants_total`; the permit identity (metrics.md:742) | Δgrants > 0, and the identity gap never stays non-zero for 3,600 s (`PERMIT_STRETCH`, 58) | `missing`: the segment is invalid, published as `segment_invalid` (`required_series`, 300–301) | `mechanism`, 1171–1196 (rule 5.1) |
-| `responder_hints` | `dht_hints_captured_total` | Δ > 0 | void | `bundle_evidence`, 758–764; `BUNDLE_COUNTERS`, 86 |
-| `streaming_peers` | `fetch_stream_batches_total` | **`fetch_stream_batches_total` > 0** (Δ over the window) | void | same, 87 |
-| `target_prefixes` | `dht_target_prefix_queries_total`, summed over `kind` | Δ > 0 | void | same, 88 |
-| `utp` | `dht_utp_in_total`, `fetch_attempts_total{transport="utp"}` | both Δ > 0 | `missing`, published as `segment_invalid` (302–304) | `mechanism`, 1201–1205 (rule 5.2) |
-| `lookup_end` | `dht_lookup_ended_total{reason="enough_values"}` and `{reason="values"}`, `dht_lookup_slots_occupied`, `dht_queries_out_total` | • **Δended on `enough_values` > 0** (`lookups_end_on_enough_values`, 768–772; X-cr-round1-collect-fixes, #1151);<br>• **the lookup-cost pair, whenever `lookup_end` is on** (called with `judged=lookup_end`, 767): Δended on values > 0, where values now counts `values` + `enough_values` (ledger, 951–955); the most occupied slots > 32 (`A1_SLOTS`, 76) at least once; and every scrape interval's queries ≤ rate × 1.05 × (interval s + 2 s) (`VERIFY_SHARE`, `RATE_SLACK_SECONDS`, 74–75) | void | `lookup_cost_pair`, 968–995 |
-| `preset_slots` | `dht_lookup_slots_capacity` | **capacity equals the preset count** (80 for Balanced, 256 for Aggressive) at every window scrape | void | `bundle_evidence`, 773–780 (`preset_slots_capacity`) |
-| `hint_first` | `dht_hint_first_marked_total`, `fetch_hint_lookups_total`, `fetch_hint_ignored_total`, `fetch_hint_keys_total` | Δmarked > 0, Δlookups > 0, and Δignored ≤ Δkeys | void | `hint_first`, 998–1023, called at 781 |
-| `sampler_cooldown_split` | `dht_sample_spill_slots`, `dht_sample_cooling` + `dht_sample_inflight`, `dht_sample_full_seconds_total` | If the table filled (≥ 200,000 entries, `SAMPLER_TABLE`, collect.py:222, or spill > 0), spill slots > 0 at some scrape from then on. If it never filled: `not_exercised`, reported | void (`sampler_split_series_present`, 783–784) | `sampler_split`, 1026–1063 |
-| `sample_backoff_escalate` | the gauge `dht_sample_cooling_reason{reason="first_failure"}` | **the max over the window's scrapes > 0** | void (if absent at any scrape) | `counter_row`, 715–721; `BUNDLE_COUNTERS`, 89 |
-| `soft_timeout` | `dht_soft_timeouts_total` | The counter is rendered in every interval. A count of 0 is a valid result | void | `bundle_evidence`, 785–789; `soft_timeout`, 1079–1117 |
-| `route_backoff` (off) | `fetch_route_skipped_total`, `fetch_route_probe_down_total` | When rendered at `t_s`: Δskipped = 0, and with `utp` off, Δprobe_down = 0 | not checked | `mechanism`, 1210–1218 (rule 5.3, unchanged) |
-| **Caps, every arm** | `dht_queries_out_total`, `dht_outstanding` | An interval over rate × 1.05 × (interval + 2 s) voids. So does **any scrape with `dht_outstanding` above the preset max** (1,024 or 4,096) | void (an unread value counts as over) | `preset_caps`, 724–750 |
+| Switch (on)               | Series read                                                                                                                    | Test and threshold                                                                                                                                                                                                                                                                                                                                                                                                                                                                                | Absent                                                                                         | Function (analyzer)                                   |
+| ------------------------- | ------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------- | ----------------------------------------------------- |
+| `coordinated_admission`   | `fetch_admission_grants_total`; the permit identity (metrics.md:742)                                                           | Δgrants > 0, and the identity gap never stays non-zero for 3,600 s (`PERMIT_STRETCH`, 58)                                                                                                                                                                                                                                                                                                                                                                                                         | `missing`: the segment is invalid, published as `segment_invalid` (`required_series`, 300–301) | `mechanism`, 1171–1196 (rule 5.1)                     |
+| `responder_hints`         | `dht_hints_captured_total`                                                                                                     | Δ > 0                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             | void                                                                                           | `bundle_evidence`, 758–764; `BUNDLE_COUNTERS`, 86     |
+| `streaming_peers`         | `fetch_stream_batches_total`                                                                                                   | **`fetch_stream_batches_total` > 0** (Δ over the window)                                                                                                                                                                                                                                                                                                                                                                                                                                          | void                                                                                           | same, 87                                              |
+| `target_prefixes`         | `dht_target_prefix_queries_total`, summed over `kind`                                                                          | Δ > 0                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             | void                                                                                           | same, 88                                              |
+| `utp`                     | `dht_utp_in_total`, `fetch_attempts_total{transport="utp"}`                                                                    | both Δ > 0                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        | `missing`, published as `segment_invalid` (302–304)                                            | `mechanism`, 1201–1205 (rule 5.2)                     |
+| `lookup_end`              | `dht_lookup_ended_total{reason="enough_values"}` and `{reason="values"}`, `dht_lookup_slots_occupied`, `dht_queries_out_total` | • **Δended on `enough_values` > 0** (`lookups_end_on_enough_values`, 768–772; X-cr-round1-collect-fixes, #1151);<br>• **the lookup-cost pair, whenever `lookup_end` is on** (called with `judged=lookup_end`, 767): Δended on values > 0, where values now counts `values` + `enough_values` (ledger, 951–955); the most occupied slots > 32 (`A1_SLOTS`, 76) at least once; and every scrape interval's queries ≤ rate × 1.05 × (interval s + 2 s) (`VERIFY_SHARE`, `RATE_SLACK_SECONDS`, 74–75) | void                                                                                           | `lookup_cost_pair`, 968–995                           |
+| `preset_slots`            | `dht_lookup_slots_capacity`                                                                                                    | **capacity equals the preset count** (80 for Balanced, 256 for Aggressive) at every window scrape                                                                                                                                                                                                                                                                                                                                                                                                 | void                                                                                           | `bundle_evidence`, 773–780 (`preset_slots_capacity`)  |
+| `hint_first`              | `dht_hint_first_marked_total`, `fetch_hint_lookups_total`, `fetch_hint_ignored_total`, `fetch_hint_keys_total`                 | Δmarked > 0, Δlookups > 0, and Δignored ≤ Δkeys                                                                                                                                                                                                                                                                                                                                                                                                                                                   | void                                                                                           | `hint_first`, 998–1023, called at 781                 |
+| `sampler_cooldown_split`  | `dht_sample_spill_slots`, `dht_sample_cooling` + `dht_sample_inflight`, `dht_sample_full_seconds_total`                        | If the table filled (≥ 200,000 entries, `SAMPLER_TABLE`, collect.py:222, or spill > 0), spill slots > 0 at some scrape from then on. If it never filled: `not_exercised`, reported                                                                                                                                                                                                                                                                                                                | void (`sampler_split_series_present`, 783–784)                                                 | `sampler_split`, 1026–1063                            |
+| `sample_backoff_escalate` | the gauge `dht_sample_cooling_reason{reason="first_failure"}`                                                                  | **the max over the window's scrapes > 0**                                                                                                                                                                                                                                                                                                                                                                                                                                                         | void (if absent at any scrape)                                                                 | `counter_row`, 715–721; `BUNDLE_COUNTERS`, 89         |
+| `soft_timeout`            | `dht_soft_timeouts_total`                                                                                                      | The counter is rendered in every interval. A count of 0 is a valid result                                                                                                                                                                                                                                                                                                                                                                                                                         | void                                                                                           | `bundle_evidence`, 785–789; `soft_timeout`, 1079–1117 |
+| `route_backoff` (off)     | `fetch_route_skipped_total`, `fetch_route_probe_down_total`                                                                    | When rendered at `t_s`: Δskipped = 0, and with `utp` off, Δprobe_down = 0                                                                                                                                                                                                                                                                                                                                                                                                                         | not checked                                                                                    | `mechanism`, 1210–1218 (rule 5.3, unchanged)          |
+| **Caps, every arm**       | `dht_queries_out_total`, `dht_outstanding`                                                                                     | An interval over rate × 1.05 × (interval + 2 s) voids. So does **any scrape with `dht_outstanding` above the preset max** (1,024 or 4,096)                                                                                                                                                                                                                                                                                                                                                        | void (an unread value counts as over)                                                          | `preset_caps`, 724–750                                |
 
 - **The collector keeps `enough_values`** among the ledger's end reasons (`LEDGER_END_REASONS`, collect.py:164–165; `LEDGER_EARLY_VALUES`, 167) (X-cr-round1-collect-fixes, #1151). The ledger's W, q and y count those lookups where the series is rendered. Older binaries don't render it, so it counts 0 there and their numbers are unchanged.
 - **The CR-ADM and uTP rows are stricter than the plan's wording,** and the stricter checks stand (runner's ruling). They're CR-SPEC's existing rules 5.1–5.2.
 - **C's off switches** are checked idle where CR-SPEC already checks them: `admission_idle_when_off`, `utp_idle_when_off` and `route_backoff_idle_when_off` (1197–1218). The other off rows are reported, not judged.
 
 ## 4. Parallel arms (plan §8 item 2)
+
 Up to three Lodestar arms run on the experiment host at once when every condition below holds.
 
 1. **Own containers, state, tunnel and Compose project:**
@@ -163,6 +174,7 @@ Up to three Lodestar arms run on the experiment host at once when every conditio
 4. **Concurrency fixed for the round.** Within an attempt, the roster must equal the declaration (`roster_differs_from_declaration`, 2271–2272). It changes only through a new attempt that drops an arm (§5).
 
 **A failed leak test** (runner's ruling, X-cr-round1-collect line 59, flagged to the owner under §2.19):
+
 - It stops that arm's Lodestar, or every arm's with `--host-level`.
 - It blocks `check-start`, `up` and `collect` for those arms until a `--phase retest` passes (coordinator:518–532, 415–416, 639–641).
 - **Before any collector has started:** nothing was measured. The failure goes in the day's `notes` in the archive (529), and the day runs as planned once a retest passes. It isn't repeated.
@@ -173,22 +185,25 @@ Up to three Lodestar arms run on the experiment host at once when every conditio
 - The run sheet says the same (lines 59, 160–162, 321) (X-cr-round1-collect-fixes, #1151).
 
 **Reboot rule:**
+
 - Round-1 stacks never restart by themselves. The coordinator sets `LODESTAR_GLUETUN_RESTART=no` (coordinator:266), and Lodestar's own policy is `"no"` (`compose.yaml`:111).
 - After a host reboot, the stacks stay down and the day is invalid.
 - The repeated day starts as any day does: leak tests, then `bring-up`, then `up` (run sheet line 324).
 
 ## 5. Layouts and attempts
+
 **The layouts** (`LAYOUTS`, analyzer:1788–1796; plan §6.3, lines 394–401; plan §8 item 11). `layout_problems` (2166–2177) requires each day's declared arms and exits to match exactly:
 
-| Layout | Day 1 | Day 2 | When |
-|---|---|---|---|
-| L3 | B–X, A–Y, C–Z | B–Y, A–Z, C–X | the rehearsal keeps C |
-| L2 | B–X, A–Y | B–Y, A–X | the drop-C rule fires, C times out in the rehearsal, or C fails |
-| L2b | B–X, C–Y | B–Y, C–X | A is dropped: a diagnostic A that times out or fails, or an authorized A out pending diagnosis |
-| L2c | A–X, C–Y | A–Y, C–X | B fails in L3 (plan line 470); A candidate, C diagnostic (1794; X-cr-round1-collect-fixes, #1151; run sheet lines 46–49) |
-| S | one arm, one exit | the same arm, a different exit | only as §5's attempts rules allow: a solo confirmation (O4), or the only arm left. At most one per candidate per round (X-cr-round1-spec-fixes) |
+| Layout | Day 1             | Day 2                          | When                                                                                                                                            |
+| ------ | ----------------- | ------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| L3     | B–X, A–Y, C–Z     | B–Y, A–Z, C–X                  | the rehearsal keeps C                                                                                                                           |
+| L2     | B–X, A–Y          | B–Y, A–X                       | the drop-C rule fires, C times out in the rehearsal, or C fails                                                                                 |
+| L2b    | B–X, C–Y          | B–Y, C–X                       | A is dropped: a diagnostic A that times out or fails, or an authorized A out pending diagnosis                                                  |
+| L2c    | A–X, C–Y          | A–Y, C–X                       | B fails in L3 (plan line 470); A candidate, C diagnostic (1794; X-cr-round1-collect-fixes, #1151; run sheet lines 46–49)                        |
+| S      | one arm, one exit | the same arm, a different exit | only as §5's attempts rules allow: a solo confirmation (O4), or the only arm left. At most one per candidate per round (X-cr-round1-spec-fixes) |
 
 **Attempts:**
+
 - **IDs:** each attempt has an `id` matching `^[A-Za-z0-9_.:-]{1,80}$` (`RUN_ID`, 1816), distinct within the declaration (1862–1865).
 - **Pairing:** a candidate's two days pair only within its latest attempt (`judge_candidate`, 2369–2374). The attempt must declare days 1 and 2 (`attempt_does_not_declare_two_days`, 2427–2429).
 - **Repeats:** each (attempt, day) runs repeats 0..k with no gap (`repeats_not_contiguous`, 2386–2388; coordinator `manifest`, 983–985).
@@ -222,6 +237,7 @@ Up to three Lodestar arms run on the experiment host at once when every conditio
   - An earlier attempt's declared days must all be listed, or its end recorded. Otherwise it's `earlier_attempt_incomplete` (2391–2394).
 
 **The drop-C rule,** frozen here (plan lines 430–432), computed by `analyze_cr.py drop-c SAMPLES --arm X=DIR …` (`drop_c`, 2585–2630; `DROP_C`, 2566) (X-cr-round1-collect-fixes, #1151):
+
 - **Crawling:** an arm is crawling from its first scrape that is sampling (`dht_sample_suppression_seconds` = 0) and whose store grew since a scrape at least 10 min earlier (`crawling_from`, 2569–2582).
 - **Interval:** the last 60 min of the rehearsal's host samples, starting no earlier than the latest arm's crawling start (2609).
 - **The rule:** C is dropped, and the layout is L2, if either of these holds:
@@ -239,6 +255,7 @@ Up to three Lodestar arms run on the experiment host at once when every conditio
   - **Still `not_judged` at the rehearsal's end** (§6): C is dropped (L2, or S with B alone if A is dropped too). C is only diagnostic, and keeping it unjudged would risk B's measurement. The reason is recorded in the round's archive.
 
 **Solo confirmation (S), O4:**
+
 - **When it's required:** a contention breach outside S makes that day `not_judged` with `solo_confirmation_required`, unless the day has a class 1 or class 2 event or an unknown event (§8; analyzer:2328–2337).
   - The candidate's next attempt is then its one S attempt (case (a) above). Every later verdict stays `not_judged` until that S attempt has run without a breach of its own (2479–2482).
 - **A failed solo is terminal:**
@@ -247,13 +264,16 @@ Up to three Lodestar arms run on the experiment host at once when every conditio
 - **A product failure blocks shipping on that digest,** diagnosed or pending (`product_failure_on_this_digest`, 2486–2490). A fix is a new candidate on a new digest, so a new round (§2, §12).
 
 ## 6. Spacing and the rehearsal (plan §8 item 5)
+
 **Spacing:**
+
 - **The rule:** every arm's process start and window start is at or after the comparator's `timeline.window_end_utc` + 12 h.
   - In the analyzer: `lodestar_before_comparator_end_plus_12h` (2450–2455), beside rule 2.2's `spacing` (1728–1750; `COMPARATOR_CLEAR` = 43,200 s, line 62).
   - It's measured from `timeline.window_end_utc`, never from `result.json` `ended`.
 - **The coordinator refuses an earlier start:** `check-start`, which `up` also runs, refuses before end + 12 h (`SPACING`, coordinator:63, 401–402).
 
 **The rehearsal:**
+
 - **When it starts:** only after X-cr-round1-spec-fixes has merged. That slice lands the 30 min warm-up and 3 h window, the gateway check (§7) and the gluetun logs (§8).
   - **Day 1 also waits** until the code for the S bound, the repeat rule and `declaration_checks_missing` is on `main`, whichever PR carries it, if the slice is split.
   - It also waits until the comparator's window has ended and the comparator is bound (§10). `check-start` reads `ended_utc` from the report's binding or from `comparator-binding.json` (coordinator:396–400). Rule 2.2's 12 h doesn't apply to it.
@@ -292,20 +312,22 @@ Up to three Lodestar arms run on the experiment host at once when every conditio
 - **It also records** each arm's median tunnel RTT (`host_samples.py median`, run sheet step 8, line 215), which is the network rule's base.
 
 ## 7. Contention, network included
+
 **`CONTENTION`** (analyzer:1803–1805). A declaration may only restate it (1847–1848), and every verdict echoes it.
 
-| Key | Value | Unit and meaning |
-|---|---|---|
-| `interval_seconds` | 10 | s per sample slot |
-| `coverage_min` | 0.98 | share of the window's slots each series must cover |
-| `cpu_p95_max` | 0.80 | busy share of the declared 8 vCPU; nearest-rank p95 |
-| `steal_p95_max` | 0.05 | steal share of the declared 8 vCPU; p95 |
-| `disk_write_p99_ms_max` | 50.0 | ms per completed write on `backing_device`; p99 |
-| `tunnel_loss_max` | 0.01 | share of the candidate's probes lost, in each window hour |
-| `tunnel_rtt_p95_over_rehearsal_max` | 2.0 | each hour's RTT p95 ÷ the arm's rehearsal median |
-| `uplink_drops_max` | 0 | frames dropped per window hour, rx + tx |
+| Key                                 | Value | Unit and meaning                                          |
+| ----------------------------------- | ----- | --------------------------------------------------------- |
+| `interval_seconds`                  | 10    | s per sample slot                                         |
+| `coverage_min`                      | 0.98  | share of the window's slots each series must cover        |
+| `cpu_p95_max`                       | 0.80  | busy share of the declared 8 vCPU; nearest-rank p95       |
+| `steal_p95_max`                     | 0.05  | steal share of the declared 8 vCPU; p95                   |
+| `disk_write_p99_ms_max`             | 50.0  | ms per completed write on `backing_device`; p99           |
+| `tunnel_loss_max`                   | 0.01  | share of the candidate's probes lost, in each window hour |
+| `tunnel_rtt_p95_over_rehearsal_max` | 2.0   | each hour's RTT p95 ÷ the arm's rehearsal median          |
+| `uplink_drops_max`                  | 0     | frames dropped per window hour, rx + tx                   |
 
 **How each input is measured** (sampler). There's one line per 10 s UTC slot. A late slot is skipped, never backfilled.
+
 - **vCPU** (X-cr-round1-collect-fixes, #1151):
   - The header records `vcpus` (host_samples.py:217).
   - `assemble` refuses a count that's missing or changed between sampler starts (315–317).
@@ -325,6 +347,7 @@ Up to three Lodestar arms run on the experiment host at once when every conditio
   - The noise from that rotation is accepted for round 1, and a per-exit base is a 1.1 item (runner's ruling).
 
 **How `contention` reads them** (analyzer:2020–2110), for the candidate's window `[window_start_utc, window_end_utc)`:
+
 - **Slots:** every slot that starts inside the window counts. A missing slot ranks over every value (`nearest_rank`, 2007–2013), and a missing probe counts as lost.
 - **Disk slots with no completed write:** excluded when nothing is in flight, counted as over when something is.
 - **Coverage:** each series (CPU, steal, disk, the candidate's tunnel, uplink) must cover at least 98 % of the window's slots (plan line 444). Below that, contention is `not_judged` (`coverage_below_98pct:<series>`, 2071–2078), and the day goes to the retry rule: a repeat (§5).
@@ -335,9 +358,11 @@ Up to three Lodestar arms run on the experiment host at once when every conditio
 - **A breach** is handled as §5 and §8 say.
 
 **Open item, recorded as written:** "gate-round sums rx and tx uplink drops (`uplink_drops_total`). virtio NICs can count unknown-protocol frames in rx_dropped. The rehearsal's `host_samples.py drops` output decides, before day 1, whether the drop rule reads rx+tx as now or a narrower series. If it must change, the analyzer change lands, and this file is amended, before day 1."
+
 - **A change needs the owner.** Any narrower series narrows the plan's "no uplink drops" (line 450), so it's a loosening. It needs the owner's approval before day 1, and until then the rule reads rx + tx as written.
 
 ## 8. Event classification (plan §6.3, lines 455–472)
+
 - **Where events are recorded:** in the day archive's `events` [{`class`, `arms`, `cause`, `diagnosis`}]. `arms: []` means every arm.
 - **Classes and diagnoses:**
   - `gate-round` accepts the classes `infrastructure` and `product`. `diagnosis` is absent, `pending`, `product` or `infrastructure` (`DIAGNOSES`, 1799).
@@ -353,15 +378,17 @@ Up to three Lodestar arms run on the experiment host at once when every conditio
   - A reclassification after that needs a fresh reviewer, and it's published.
   - A collector for handshakes is a 1.1 item.
 
-| Class | Evidence | That day | The round |
-|---|---|---|---|
-| **1. Infrastructure** | Evidence outside the Lodestar process:<br>• host, VM, `/data` or uplink faults;<br>• a tunnel without a handshake for more than 180 s, or handshake gaps on 2 or more tunnels;<br>• a failed leak test after the start (coordinator:525–527);<br>• a collector storage guard (`HOST_REASONS`, 76) | Every affected arm's day is invalid. The candidate's day is `not_judged` with `infrastructure_fault`, or `peer_infrastructure_fault` when only a peer was hit (2312–2313) | The whole concurrent day is repeated within the attempt, from fresh stores, with the same layout and exits. There's no solo confirmation. The repeat counts against the budget, and so does a recurrence after a repair |
-| **2. Product** | A panic, OOM kill, exit or failed health checks with no evidenced infrastructure fault. The collector reasons are `PRODUCT_REASONS` (coordinator:73–75), recorded as `pending` | Failing candidate: `product_failure_under_diagnosis`, then `product_failure` once diagnosed (2314–2316). Peers: `peer_product_failure` (2317–2318) | • The failing candidate's qualification is withheld on that digest, pending or diagnosed (2486–2490).<br>• `product` is terminal (`disposition`, 2512–2513); `pending` keeps the selection at `pending_retry`.<br>• A failed diagnostic arm (C, or a diagnostic A) is dropped on its first failure. The attempt ends, and the next attempt uses L2 without C, L2b without A, or S when one arm is left.<br>• A failed candidate: the other candidate continues in a fresh attempt with the remaining arms (L2b after A, L2c after B) |
-| **3. Demonstrated contention** | A CPU, steal, disk or network breach with neither of the above | `not_judged` and `solo_confirmation_required`; `solo_confirmation_failed` in S | Solo confirmation. A failed solo means `out_of_retries` and the round-1 report |
-| **4. None** | — | The day stands: `pass` or `fail` on the tests (2343) | A `fail` is a valid miss and ends the claim |
+| Class                          | Evidence                                                                                                                                                                                                                                                                                          | That day                                                                                                                                                                  | The round                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| **1. Infrastructure**          | Evidence outside the Lodestar process:<br>• host, VM, `/data` or uplink faults;<br>• a tunnel without a handshake for more than 180 s, or handshake gaps on 2 or more tunnels;<br>• a failed leak test after the start (coordinator:525–527);<br>• a collector storage guard (`HOST_REASONS`, 76) | Every affected arm's day is invalid. The candidate's day is `not_judged` with `infrastructure_fault`, or `peer_infrastructure_fault` when only a peer was hit (2312–2313) | The whole concurrent day is repeated within the attempt, from fresh stores, with the same layout and exits. There's no solo confirmation. The repeat counts against the budget, and so does a recurrence after a repair                                                                                                                                                                                                                                                                                                              |
+| **2. Product**                 | A panic, OOM kill, exit or failed health checks with no evidenced infrastructure fault. The collector reasons are `PRODUCT_REASONS` (coordinator:73–75), recorded as `pending`                                                                                                                    | Failing candidate: `product_failure_under_diagnosis`, then `product_failure` once diagnosed (2314–2316). Peers: `peer_product_failure` (2317–2318)                        | • The failing candidate's qualification is withheld on that digest, pending or diagnosed (2486–2490).<br>• `product` is terminal (`disposition`, 2512–2513); `pending` keeps the selection at `pending_retry`.<br>• A failed diagnostic arm (C, or a diagnostic A) is dropped on its first failure. The attempt ends, and the next attempt uses L2 without C, L2b without A, or S when one arm is left.<br>• A failed candidate: the other candidate continues in a fresh attempt with the remaining arms (L2b after A, L2c after B) |
+| **3. Demonstrated contention** | A CPU, steal, disk or network breach with neither of the above                                                                                                                                                                                                                                    | `not_judged` and `solo_confirmation_required`; `solo_confirmation_failed` in S                                                                                            | Solo confirmation. A failed solo means `out_of_retries` and the round-1 report                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| **4. None**                    | —                                                                                                                                                                                                                                                                                                 | The day stands: `pass` or `fail` on the tests (2343)                                                                                                                      | A `fail` is a valid miss and ends the claim                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 
 ## 9. Acceptance and transfer (plan §8 items 3 and 4, §6.4, §6.5)
+
 **Acceptance (rules 6, 6.1 and 6.8 as amended):**
+
 - CR-COMB's acceptance evidence may be a declared candidate's two round-1 windows, when `gate-round` gives that candidate `crawler` = `pass` and `shipping_eligible` = true.
 - When it ships, its day-1 window is CR-COMB's acceptance window and G-v06-crawler's evidence. `gate-round`'s output is the verdict of record (plan lines 505, 565).
 - The selection is `select` (2525–2544):
@@ -370,16 +397,19 @@ Up to three Lodestar arms run on the experiment host at once when every conditio
   - If both candidates are shipping-eligible, B ships.
 
 **Transfer: defaults only** (plan §6.5, lines 507–513):
+
 1. The CR-COMB defaults change is a commit on the qualified image's revision.
 2. Both digests are recorded.
 3. The diff only promotes the tested settings to defaults: `config.rs` defaults, their tests and docs.
    - The runner checks it, and a fresh reviewer confirms.
    - Any behaviour change, a dependency update included, needs fresh qualification.
 4. A fresh start of the shipping image, with no environment and no config file, must report the qualified preset, all 12 switch values and `safe_restart`, through the settings API and `lodestar_dht_switch`.
+
 - The order is: qualify, build and verify, then merge the defaults change.
 - Digests Q, D and R, and the remeasurement at R, follow the plan's items 5–7.
 
 **Memory:**
+
 - **The fit:** `memory_window` (794–799) calls `analyze_cr0.measured_window_fit` (analyze_cr0.py:656–677) over measured-window hours 12–24, clocked from `t_s` (rule 1.4). It fits the `anon` series, which Docker mode records as `private_bytes`.
 - **The bar:**
   - `meets_bar` is set only for a complete window: no gap over 180 s, and at least 30 samples (`MEMORY_FIT`, analyze_cr0.py:50–53).
@@ -389,46 +419,51 @@ Up to three Lodestar arms run on the experiment host at once when every conditio
 
 **The pass rule per candidate, fixed before day 1** (plan §6.4, lines 481–505). §6.4 governs where the plan's §3.4 differs; §3.4 describes reporting (runner's ruling):
 
-| Plan clause | Analyzer field or reason |
-|---|---|
-| Window mean ≥ 100/min, net of the carry-in bound | `tests.mean_passes` (`gate`, 1762–1764; `GATE_MEAN`, 64) |
-| Every one of the 24 net hours ≥ 70/min | `tests.every_hour_passes` (1765: exactly 24 hours, each ≥ `GATE_HOUR`) |
-| p95 ≤ 600 s, coverage ≥ 98 %, dropped samples charged. "Not measured" fails, as a valid miss | `tests.p95` = `pass`, `fail` or `not_measured` (1766), from `latency` (343–357: `COVERAGE_MIN` 0.98; Δbucket{le="600"} ≥ 0.95 × (Δcount + Δdropped)) |
-| All three pass on a day | day `status` = `pass` (2343). Otherwise `fail`, a valid miss (`valid_misses`, 2491–2492) |
-| A valid, non-rehearsal, 24 h comb window | `not_a_24h_comb_window`, `segment_<verdict>` (2242–2245) |
-| Rules 6.5–6.6 | `segment_invalid` |
-| The declared settings; §6.1's evidence; query rate and outstanding within the preset | `segment_void` (§2, §3) |
-| Egress and leak tests | `egress_*`, `leak_test_not_passed` |
-| Bound to the declared round, day, candidate, exit, host and spec commit, with distinct runs | `report_not_bound_to_its_declaration`, `spec_commit_differs`, `host_identity_differs`, `network_identity_differs`, `image_digest_differs`, `no_fresh_store_evidence`, `duplicate_run`, `run_id_reused` |
-| Fresh and separate | `windows_overlap_or_out_of_order`; `fresh_store_at_start` (701–703, 562–563) |
-| The layout held, and peers were active through the candidate's window | `layout_*`, `roster_differs_from_declaration`, `peer_report_missing`, `peer_not_active_through_candidate_window` |
-| Two different exits | `repeated_exit` (2441–2444) |
-| Contention `ok` on each day | `contention_not_judged`, `contention_breach` |
-| Spacing | `spacing` (2447–2458) |
-| Only an authorized candidate qualifies | `not_authorized` (2376–2377) |
-| Memory ≤ 2 MiB/h on both days, as an upper 95 % bound | `memory` = `pass`; `shipping_eligible` = crawler `pass` and memory `pass` (2506) |
+| Plan clause                                                                                  | Analyzer field or reason                                                                                                                                                                               |
+| -------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Window mean ≥ 100/min, net of the carry-in bound                                             | `tests.mean_passes` (`gate`, 1762–1764; `GATE_MEAN`, 64)                                                                                                                                               |
+| Every one of the 24 net hours ≥ 70/min                                                       | `tests.every_hour_passes` (1765: exactly 24 hours, each ≥ `GATE_HOUR`)                                                                                                                                 |
+| p95 ≤ 600 s, coverage ≥ 98 %, dropped samples charged. "Not measured" fails, as a valid miss | `tests.p95` = `pass`, `fail` or `not_measured` (1766), from `latency` (343–357: `COVERAGE_MIN` 0.98; Δbucket{le="600"} ≥ 0.95 × (Δcount + Δdropped))                                                   |
+| All three pass on a day                                                                      | day `status` = `pass` (2343). Otherwise `fail`, a valid miss (`valid_misses`, 2491–2492)                                                                                                               |
+| A valid, non-rehearsal, 24 h comb window                                                     | `not_a_24h_comb_window`, `segment_<verdict>` (2242–2245)                                                                                                                                               |
+| Rules 6.5–6.6                                                                                | `segment_invalid`                                                                                                                                                                                      |
+| The declared settings; §6.1's evidence; query rate and outstanding within the preset         | `segment_void` (§2, §3)                                                                                                                                                                                |
+| Egress and leak tests                                                                        | `egress_*`, `leak_test_not_passed`                                                                                                                                                                     |
+| Bound to the declared round, day, candidate, exit, host and spec commit, with distinct runs  | `report_not_bound_to_its_declaration`, `spec_commit_differs`, `host_identity_differs`, `network_identity_differs`, `image_digest_differs`, `no_fresh_store_evidence`, `duplicate_run`, `run_id_reused` |
+| Fresh and separate                                                                           | `windows_overlap_or_out_of_order`; `fresh_store_at_start` (701–703, 562–563)                                                                                                                           |
+| The layout held, and peers were active through the candidate's window                        | `layout_*`, `roster_differs_from_declaration`, `peer_report_missing`, `peer_not_active_through_candidate_window`                                                                                       |
+| Two different exits                                                                          | `repeated_exit` (2441–2444)                                                                                                                                                                            |
+| Contention `ok` on each day                                                                  | `contention_not_judged`, `contention_breach`                                                                                                                                                           |
+| Spacing                                                                                      | `spacing` (2447–2458)                                                                                                                                                                                  |
+| Only an authorized candidate qualifies                                                       | `not_authorized` (2376–2377)                                                                                                                                                                           |
+| Memory ≤ 2 MiB/h on both days, as an upper 95 % bound                                        | `memory` = `pass`; `shipping_eligible` = crawler `pass` and memory `pass` (2506)                                                                                                                       |
 
 **The per-IP guards and the 64-query cap** (plan line 494) aren't checked by the analyzer. They rest on the pinned digest (runner's ruling).
 
 **Precedence** (2494–2501):
+
 1. `UNJUDGEABLE` reasons (2358–2359) or a comparator problem give `not_judged`.
 2. Otherwise, a valid miss gives `fail`.
 3. Otherwise, any other reason gives `not_judged`.
 4. Two passing days give `pass`.
 
 ## 10. Comparator and network identity (plan §8 item 10)
+
 **Network identity:**
+
 - `uplink_hash`: the salted hash of the uplink's public IPv4, read outside any tunnel at each collector's launch (collect.py:2051–2058);
 - `provider` = `pia` and `protocol` = `wireguard`: the collector's defaults, which the coordinator never overrides (`collector_argv`, coordinator:607–622).
   - `bind-comparator` reads them from the coordinator file's `vpn_provider` and `vpn_protocol`, with the same defaults (1078–1079). Any other value there gives a binding that differs from the declaration, so the rule fails safe.
 - The declaration must name exactly these values. Every report's binding must equal them (`network_identity_differs`, 2258–2259), and so must the comparator's (`comparator_network_identity`, 2154–2155).
 
 **Changes:**
+
 - **Rotation between declared exits isn't a network change.** Egress hashes aren't part of the network identity.
 - **Any other change needs a new comparator** before the next acceptance window: a different uplink hash, provider or protocol. That includes an ISP changing the public address. The rule stays strict (runner's ruling).
 - **The hash is read at each collector's launch,** not hourly. An hourly check is a 1.1 item.
 
 **The comparator binding, after the window** (runner's ruling, flagged to the owner under §2.19) (`bind-comparator`, coordinator:1025–1083; X-cr-round1-collect-fixes, #1151):
+
 - **Why:** cr-ab-comp-2 began at 2026-11-27T17:00Z under the old collector, which writes no binding. Re-running it would cost about two days.
 - **The step:** once the comparator has finished, `bind-comparator --comparator-run DIR` writes `comparator-binding.json` into the round's folder, once (run sheet step 5a, lines 137–144). It holds:
   - `run_id` = `comparator-<run directory name>`, which the declaration's `comparator.run_id` must name;
@@ -449,6 +484,7 @@ Up to three Lodestar arms run on the experiment host at once when every conditio
   - A public-address change during that window is still caught where rule 6.11's `public_ip_change` note is recorded, since that note invalidates the comparator's segment.
 
 **The comparator itself must be** (`comparator_problems`, 2135–2159):
+
 - the booked run ID;
 - `kind` = `comparator`;
 - `valid`, not a rehearsal, with a 24 h window;
@@ -457,7 +493,9 @@ Up to three Lodestar arms run on the experiment host at once when every conditio
 - Anything else is `not_judged`, and the box slot isn't treated as open.
 
 ## 11. Host safety (plan §8 item 6, D3)
+
 X-cr-round1-collect-fixes, #1151 (analyzer:518–539; collect.py `note`, 1844–1881).
+
 - **The note:** an array operation is recorded with `collect.py note --category array_operation --kind mover|parity|other --pool P …`. That gives {`kind`, `pools`: [..]}, where `pools` lists every pool the operation touches; a mover run names both the cache pool and the array.
   - A round-1 run's `array_operation` note must carry `--kind` and `--pool` (collect.py:1870–1872).
   - The run sheet's line 325 says how.
@@ -474,7 +512,9 @@ X-cr-round1-collect-fixes, #1151 (analyzer:518–539; collect.py `note`, 1844–
 - **Contention still applies.** Any I/O a mover run puts on the backing device shows in the disk p99 (§7).
 
 ## 12. The pinned image digest
+
 **Which build:**
+
 - The `Release` workflow (`.github/workflows/release.yml`) builds and pushes `ghcr.io/dvortsis/lodestar-v2:nightly` from `main` (lines 321–322, 359).
   - It runs on the daily schedule (`17 3 * * *`, 03:17Z, line 21) or on a `workflow_dispatch` on `main`.
   - The image is a multi-arch index (amd64 and arm64, line 366).
@@ -483,11 +523,13 @@ X-cr-round1-collect-fixes, #1151 (analyzer:518–539; collect.py `note`, 1844–
 - **A locally built image can't be used.** It has no repo digest for the collector to record (collect.py:725–726).
 
 **How the digest is recorded, before the rehearsal:**
+
 1. The operator pulls the `nightly` tag once on the box. They check that the revision label is the chosen commit, and report `RepoDigests[0]` (runner-confirmed; run sheet step 1, lines 70–80). The tag moves daily, so the label check is what ties the digest to the commit.
 2. That value, in the form `ghcr.io/dvortsis/lodestar-v2@sha256:<64 hex>`, goes into the live declaration's `image_digest`, every arm entry's `image_digest`, and every attempt's `candidate_digests` for B and A (§2's records PR).
 3. From then on, the box runs by digest only. The coordinator file's `image` is the same value, and `commit` is the revision (run sheet lines 80, 104).
 
 **Enforcement** (X-cr-round1-collect-fixes, #1151, item K):
+
 - **The form:** `check_declaration` requires `name@sha256:<64 hex>` for `image_digest` and every entry's (`IMAGE_DIGEST`, analyzer:1809; 1832–1833, 1884–1885). It refuses any entry or `candidate_digests` value that differs from `image_digest` (1899–1905).
 - **Compared on the digest part:** the collector records the digest without the repository (collect.py:725–726).
   - So reports are compared on the part after the last `@`: `declared_image_digest` (698), `gate-round` (`digest_part`, 1812–1813; `image_digest_differs`, 2262–2265) and the coordinator's `manifest` (971–972).
@@ -497,10 +539,12 @@ X-cr-round1-collect-fixes, #1151 (analyzer:518–539; collect.py `note`, 1844–
 **A new digest means a new round,** declared before its first run (§2): a fix after a product failure, a memory fix (B′) or any rebuild. Days under different declarations never pair, and B′ starts its two-day count again (plan §6.2).
 
 **Naming the spec:**
+
 - `spec_commit` is the merge commit of this file's PR on `main`. The collector writes it (coordinator:611), and `gate-round` checks it (`spec_commit_differs`, 2254–2255).
 - Round-1 segment reports (`round1.round1_spec`, 415–416) and the verdict (`round1_spec`, 2552) name `docs/decisions/2026-11-27-CR-SPEC-round1.md` (`ROUND1_SPEC`, analyzer:45) (X-cr-round1-collect-fixes, #1151). `spec` stays CR-SPEC (`SPEC`, 44).
 
 ## 13. Unchanged (plan §8 item 7)
+
 - **Rule 1.1:** `ws = T_open + 60 min` (`WARMUP`, 48; analyze_segment 446–452). With `safe_restart` on, CR-0w opens `T_open` within seconds of the first start.
 - **Rule 2.2's spacing** (§6), from `timeline.window_end_utc`.
 - **Fresh stores** every day, the rehearsal included, with new data, state, witness and node identities. The coordinator (419–422) and the analyzer (`fresh_store_at_start`) both check this.
@@ -509,23 +553,26 @@ X-cr-round1-collect-fixes, #1151 (analyzer:518–539; collect.py `note`, 1844–
 - **The latency cohort and coverage rules** (rules 3.3, 4.1–4.5): carry-in samples are kept, dropped samples are charged above 600 s, and coverage must be ≥ 0.98.
 
 ## 14. Mismatches for the runner
+
 The draft listed 25. The runner ruled on all of them on 2026-11-27. Numbers are the draft's.
 
 **Fixed in code** (locations are `main` at e174bcf7):
+
 1. **The comparator had no binding:** a pre-round-1 collector writes none, and `gate-round` and the rehearsal gate needed one. → fixed in #1151: `bind-comparator` (coordinator:1025–1083), read by `load_manifest` (analyzer:1953–1967) and `check-start` (coordinator:396–400). §10.
 2. **D3's exemption:** every `array_operation` invalidated, against plan line 568 and owner-decisions.md:828. → fixed in #1151: `spares` (analyzer:518–539), `note --kind --pool` (collect.py:1844–1881), the pool map (analyzer:1849–1856). §11.
 3. **An exit re-check after a repair voided the day.** → fixed in #1151: `exit_in_force` and `egress_problems` (analyzer:2185–2225), and the check's stamp (coordinator:597–598). §4.
 4. **The run sheet's leak-test wording.** → fixed in #1151: run sheet lines 59 and 319. §4.
 5. **The classification order:** any breach set `solo_confirmation_required`, against plan lines 455 and 464. → fixed in #1151: `judge_day` (analyzer:2328–2337). §8.
-7. **`lookup_end`'s end reason:** only `values` was read, and the collector dropped `enough_values` (metrics.md:809; `crates/dht/src/node/ledger.rs`:52). → fixed in #1151: collect.py:164–167; analyzer:768–772, 951–955. §3.
-10. **The drop-C rule:** no tool computed it (plan lines 430–432). → fixed in #1151: `drop_c` (analyzer:2566–2630), run sheet step 8c (lines 239–251). §5.
-12. **The rehearsal's gauge check:** no `segment --declaration` step. → fixed in #1151: run sheet step 8b (lines 229–238). §6.
-14. **No layout for A with C** (plan line 470). → fixed in #1151: L2c (analyzer:1794, 1917–1918). §5.
-19. **The vCPU count** was never checked (plan lines 432, 447). → fixed in #1151: `vcpus` (analyzer:1858, 2029–2030, 2598–2599; host_samples.py:315–317). §7.
-23. **The digest's form and source:** any non-empty string passed, and `release.yml` records no digest (lines 361–372). → fixed in #1151: `IMAGE_DIGEST` and `digest_part` (analyzer:1809–1813), run sheet step 1 (lines 70–80). §12.
-24. **Reports didn't name this file.** → fixed in #1151: `ROUND1_SPEC` (analyzer:45, 415–416, 2552). §12.
+6. **`lookup_end`'s end reason:** only `values` was read, and the collector dropped `enough_values` (metrics.md:809; `crates/dht/src/node/ledger.rs`:52). → fixed in #1151: collect.py:164–167; analyzer:768–772, 951–955. §3.
+7. **The drop-C rule:** no tool computed it (plan lines 430–432). → fixed in #1151: `drop_c` (analyzer:2566–2630), run sheet step 8c (lines 239–251). §5.
+8. **The rehearsal's gauge check:** no `segment --declaration` step. → fixed in #1151: run sheet step 8b (lines 229–238). §6.
+9. **No layout for A with C** (plan line 470). → fixed in #1151: L2c (analyzer:1794, 1917–1918). §5.
+10. **The vCPU count** was never checked (plan lines 432, 447). → fixed in #1151: `vcpus` (analyzer:1858, 2029–2030, 2598–2599; host_samples.py:315–317). §7.
+11. **The digest's form and source:** any non-empty string passed, and `release.yml` records no digest (lines 361–372). → fixed in #1151: `IMAGE_DIGEST` and `digest_part` (analyzer:1809–1813), run sheet step 1 (lines 70–80). §12.
+12. **Reports didn't name this file.** → fixed in #1151: `ROUND1_SPEC` (analyzer:45, 415–416, 2552). §12.
 
 **Resolved by the runner** (no code change):
+
 - **6.** §6.4 governs: "not measured" fails, as a valid miss. §3.4's line 153 describes reporting.
 - **8.** Accepted. An absent CR-ADM or uTP series is `missing`, published as `segment_invalid`. Either way the result is `not_judged`.
 - **9.** Accepted. The stricter rule 5.1–5.2 checks stand.
@@ -541,4 +588,5 @@ The draft listed 25. The runner ruled on all of them on 2026-11-27. Numbers are 
 - **25.** Kept strict: a changed uplink hash needs a new comparator. The launch-only read is a 1.1 item (§10).
 
 **1.1 items from the check of #1151:**
+
 - check_declaration should hold pool names to the note pattern (§11).

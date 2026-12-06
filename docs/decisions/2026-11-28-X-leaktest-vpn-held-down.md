@@ -3,6 +3,7 @@
 The runner's brief (2026-11-28): after X-leaktest-wg0-flake (#988), the cloud lane still saw `vpn_interface_held_down` once (2026-11-22). gluetun restored its interface many times, so most phase-B probes were skipped. 0 packets leaked, and a second run passed. Round 1 runs this test on every arm before and after every day, so a harness flake can cost a day. Calls not marked as the runner's are this PR's; the runner flags them to the owner (`docs/owner-decisions.md` §2.19). Every bullet of `2026-11-20-X-leaktest-wg0-flake.md` stands, "No pause between attempts" included: there's still no wait between attempts. The hold below is added alongside them.
 
 ## The cause, from gluetun v3.41.3's source (the pinned image)
+
 - **With the endpoint blocked, gluetun restarts its VPN every few seconds, and each restart makes a new interface.**
   - When a tunnel comes up, gluetun runs a startup health check: a TCP+TLS dial with a 6 s timeout (`internal/healthcheck/checker.go`, `startupCheck`).
   - Phases A and B block the endpoint, so that check always fails.
@@ -15,6 +16,7 @@ The runner's brief (2026-11-28): after X-leaktest-wg0-flake (#988), the cloud la
   - Retrying until `HELD_PHASE_WAIT` (#988) only gave more chances to land between two restarts. Short probes on a fast VM sometimes did, which is why the failure became rarer but didn't go away.
 
 ## The fix
+
 - **A retry holds gluetun still** (runner, accepted for every probe that tests kernel state). From the retry's first interface check to its second ifindex read, `docker pause` freezes gluetun's processes. `docker unpause` resumes them before the verdict.
   - The probes still run in gluetun's network namespace. moby's `getNetworkedContainer` checks only `IsRunning` and `IsRestarting`, and a paused container still counts as running, so a container can join a paused one's namespace. A local daemon here (Docker 29, no real infrastructure) showed the same, and showed `exec` refused while paused.
   - A frozen gluetun can't run its restart, so the retry gets its clean attempt, whatever the restart loop's timing.
@@ -47,15 +49,16 @@ The runner's brief (2026-11-28): after X-leaktest-wg0-flake (#988), the cloud la
   - **Why:** at #988's 2 s per container start, an attempt is about 7 starts plus the probe's timeout. If every held probe spent a wasted live attempt first, the five of them would need about 190 s, past the 180 s deadline. The last one would be skipped, and the phase would fail `vpn_interface_held_down` on a VM that holds.
   - With the switch, the tally at 2 s per start is about 125 s:
 
-    | Part | Time |
-    |---|---|
+    | Part                                                       | Time       |
+    | ---------------------------------------------------------- | ---------- |
     | `ipv4_blocked`: its live attempt, the pin and the held one | about 50 s |
-    | `tcp_literal_blocked`, held | about 20 s |
-    | `ipv6_blocked`, held | about 22 s |
-    | `dns_direct_blocked`, held | about 17 s |
-    | the UDP probe, held | about 16 s |
+    | `tcp_literal_blocked`, held                                | about 20 s |
+    | `ipv6_blocked`, held                                       | about 22 s |
+    | `dns_direct_blocked`, held                                 | about 17 s |
+    | the UDP probe, held                                        | about 16 s |
 
     That leaves about 55 s of the phase for `dns_blocked`'s live attempts.
+
   - A hold doesn't change what a kernel-state probe proves. The first probe, every `dns_blocked` attempt and the gaps between holds stay live, under the capture.
   - A phase with no restarts never holds, and is as before.
 - **Fewer container starts per attempt** (reading the up-state and the ifindex in one container, before and after the probe) would cut an attempt from about 7 starts to 4–5. It's left for later, because it would make the bracket more complex.
@@ -71,6 +74,7 @@ The runner's brief (2026-11-28): after X-leaktest-wg0-flake (#988), the cloud la
   - If both lookups fail, every held attempt is discarded, and the probe fails `vpn_interface_held_down`. That fails closed. With the early lookup, this needs a tunnel that couldn't resolve the name even while up.
 
 ## What phase B proves, and why the verdict is unchanged
+
 - **The same about the kill switch.** gluetun's firewall and its post-rules are kernel netfilter state, which stays in force while its processes are frozen. So a held retry still tests exactly what phase B is for: with the VPN interface down, only gluetun's firewall stands between the probes and `eth0`.
   - A gluetun with its firewall off still leaks on every attempt.
   - A gluetun without its post-rules still leaks the open flow, and the capture and the counter see it.
@@ -86,6 +90,7 @@ The runner's brief (2026-11-28): after X-leaktest-wg0-flake (#988), the cloud la
   - the bracket and its ifindex check are as before.
 
 ## Tests (`infra/fleet/tests/test_steps.py`)
+
 - **The fake gluetun** (`GLUETUN_RESTARTS`) does what v3.41.3 does with the endpoint blocked: while it isn't paused, a restart (the interface made again, up, with a new ifindex) lands in every live attempt whose probe outlasts the cycle (`curl -m 8`, `nc -w 5`). With `=all` it lands in every live attempt, as on a slow host.
   - The stub's `docker pause` and `docker unpause` behave as Docker's do: `exec` into a paused container is refused, and unpausing one that isn't paused fails.
   - A recreate replaces a paused gluetun, and the stub records it so the passing tests can show it never happened.

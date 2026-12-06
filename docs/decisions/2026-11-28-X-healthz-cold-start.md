@@ -17,14 +17,15 @@ A large store answered `/healthz` only after `prepare()` had scanned every store
 - **`PipelineConfig::fill_gate`** (hidden, tests only) runs on the fill thread after the scan and before `mark_filled`, so a test can hold the fill and catch an early mark. `Have::waiting` counts the tasks waiting for the fill, so a test can see the intake parked on it.
 
 ## Measured (`bench/examples/cold-start.rs`)
+
 A synthetic store of 10M torrents (one in eight hybrid, so 11.25M swarm hashes) in a cloud container. "Cold" means the OS page cache was dropped before the run, as after a reboot; "warm" means the next run.
 
-| | Start (first `/healthz`) | Fill done (crawling starts) |
-|---|---|---|
-| Before, cold | 5,294 ms | the same: the start waited for it |
-| Before, warm | 4,189 ms | the same |
-| After, cold | 943 ms | 5,990 ms |
-| After, warm | 65 ms | 4,332 ms |
+|              | Start (first `/healthz`) | Fill done (crawling starts)       |
+| ------------ | ------------------------ | --------------------------------- |
+| Before, cold | 5,294 ms                 | the same: the start waited for it |
+| Before, warm | 4,189 ms                 | the same                          |
+| After, cold  | 943 ms                   | 5,990 ms                          |
+| After, warm  | 65 ms                    | 4,332 ms                          |
 
 At 2M: before 529–581 ms warm, after 128–153 ms warm (fill done at 708–802 ms).
 
@@ -35,4 +36,5 @@ At 2M: before 529–581 ms warm, after 128–153 ms warm (fill done at 708–802
 For the 10M check on the test VM (the runner's, after merge): `cargo run --release -p lodestar-bench --example cold-start -- 10000000 <DIR>`, run twice on the same `DIR` (the first run builds the store). Read `start_ms` (time to the first `/healthz`) and `filled_ms` (until crawling starts) from the second run. The goal is a `start_ms` of about 2 s or less.
 
 ## Owns
+
 `crates/pipeline/src/lib.rs` (`prepare()`, the intake's wait, the fill), `crates/pipeline/src/have.rs`, `crates/pipeline/src/log_events.rs` (the new event), `crates/store/src/lib.rs` (`torrent_bound`), `crates/lodestar/src/cluster/serve.rs` (`Stored::filled` and `have_step`), `crates/pipeline/src/remote.rs` (`wait_for_fill` and `admit`), the event's names in the settings catalog (`crates/lodestar/src/settings/golden/logs_catalog.txt`, `web/src/lib/features/settings/logging/`), their tests, `bench/examples/cold-start.rs`, `bench/README.md` and this file. The runner granted `log_events.rs`, `serve.rs`, `remote.rs` and the bench files.

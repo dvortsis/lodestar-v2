@@ -60,12 +60,12 @@ describe('EmptyState', () => {
 	it('has a title, text, one action and an optional illustration', () => {
 		render(EmptyState, {
 			title: 'No alerts',
-			text: 'Save a search to get alerts.',
+			text: 'Create an alert to get alerts.',
 			action: html('<button>Create alert</button>'),
 			illustration: html('<svg data-testid="art"></svg>')
 		});
 		expect(screen.getByRole('heading', { level: 2, name: 'No alerts' })).toBeTruthy();
-		expect(screen.getByText('Save a search to get alerts.')).toBeTruthy();
+		expect(screen.getByText('Create an alert to get alerts.')).toBeTruthy();
 		expect(screen.getByRole('button', { name: 'Create alert' })).toBeTruthy();
 		expect(screen.getByTestId('art').parentElement!.getAttribute('aria-hidden')).toBe('true');
 	});

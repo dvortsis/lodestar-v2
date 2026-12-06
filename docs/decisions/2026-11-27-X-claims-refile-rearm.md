@@ -12,6 +12,7 @@ Slice session, 2026-11-27. Spec: architecture §20.5 and §20.9; `docs/decisions
 - **The identify runtime's own drops re-arm too** (the self-review's finding; the runner extended the grant, 2026-11-27T11:31Z). A refresh that no longer matches (`drop_claims`) and the retention sweep (`sweep_expired`) mark the torrents they touch, now move the generation and log for the index, and raise the flag through the same `IdentifySource::rearm` as a terms change, so a dropped or expired answer's title leaves the record at once.
 
 ## Tests
+
 - `crates/store/tests/unverified.rs`:
   - `a_backfill_batch_that_read_an_answer_is_refused_after_it_leaves`: for a drop, an expiry and a terms change, a batch on a second connection reads the generation and the claims, waits on a channel (30 s deadline) while the main connection makes the change, then writes and is refused; the mark stays. Plain claims leave the generation.
   - `a_terms_change_logs_and_marks_together_or_not_at_all`: the answer's torrent is logged, a plain claim's and another source's aren't; an injected `reindex_log` failure rolls back the marks, the terms record and the generation.

@@ -3,6 +3,7 @@
 Part 1 of X-crfix-companions: findings CMP-03 and CMP-04 from the 2026-11-13 code review, and the route editor item from the runner's r36 review. Part 2 (CMP-02) and part 3 (CMP-05) follow, each with its own file. Runner calls are the runner's (2026-12-04Z).
 
 ## CMP-03: template folders and Lodestar's data folder (security)
+
 - **The gap:**
   - In a container, every template was built with no data folder and no taken folders (`DataFolders::none()`, `taken: Vec::new()`).
   - So `/srv`, or a folder inside a bind-mounted `/srv/lodestar`, could be given to a companion read-write, over `secrets.key`, the database and the auth file.
@@ -47,6 +48,7 @@ Part 1 of X-crfix-companions: findings CMP-03 and CMP-04 from the 2026-11-13 cod
   - So `template` calling `remember` after a successful build has no binary-level test until images are pinned. That a refused template keeps nothing is tested.
 
 ## CMP-04: the CLI's removal and Integrations
+
 - **The gap:** the CLI's manager used `Unwired`, whose `release` is the trait's default `Ok`. So `lodestar companion remove qbittorrent --yes` left `lodestar-qbittorrent` and its sealed password in Integrations, and a new install was then refused `managed_client_in_use`. This broke `2026-11-11-X-cmp-native-handover.md:38`.
 - **The fix:** the CLI loads the settings registry over the store, which needs no running server, and releases the entry as serve does (`forget_client`).
   - A failed save refuses the removal before anything is deleted.
@@ -59,6 +61,7 @@ Part 1 of X-crfix-companions: findings CMP-03 and CMP-04 from the 2026-11-13 cod
   Both were checked to fail without their change.
 
 ## The route editor follows the row (runner, r36)
+
 - With a VPN interface set and a direct route, the row said the companion follows the interface (or isn't started), while the route editor said "directly, outside any VPN" and warned so.
 - The editor now reads the row's `interface`:
   - with `follows`, the route line says it follows the interface, and choosing Direct says so instead of the outside-any-VPN warning;
@@ -66,10 +69,11 @@ Part 1 of X-crfix-companions: findings CMP-03 and CMP-04 from the 2026-11-13 cod
 - **Known, ruled safe (runner):** a companion whose saved route is SOCKS5 has no `interface` value (part 2 of X-vpn-companions), so choosing Direct in its editor still shows the outside-any-VPN warning. It over-warns and never leaks. A follow-up, where the API reports what Direct would do (follows or cant_follow), fixes it.
 
 ## Size budgets (runner §2.26)
-| Budget | Before | Measured | Limit |
-|---|---|---|---|
-| Settings companions parts (on demand) | 29.5 KB | 29.72 KB | 29.75 KB (raised) |
-| Settings companions route editor (on demand) | 6 KB | 5.57 KB | 6 KB |
-| Settings CompanionsScreen (first view) | 33.5 KB | 33.47 KB | 33.5 KB (unchanged) |
+
+| Budget                                       | Before  | Measured | Limit               |
+| -------------------------------------------- | ------- | -------- | ------------------- |
+| Settings companions parts (on demand)        | 29.5 KB | 29.72 KB | 29.75 KB (raised)   |
+| Settings companions route editor (on demand) | 6 KB    | 5.57 KB  | 6 KB                |
+| Settings CompanionsScreen (first view)       | 33.5 KB | 33.47 KB | 33.5 KB (unchanged) |
 
 The template form's data-folder field and its text (en and zh) are the parts' growth. They load only when the form opens; the first view doesn't change.

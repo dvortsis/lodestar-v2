@@ -1,6 +1,7 @@
 # runner-records-r15 decisions (#1087)
 
 The runner's records PR after r14 (#1084). It records:
+
 - the runner's calls from 2026-11-23T01:00Z to 03:00Z for #1081, #1085 and #1086;
 - the cloud's stage 1 as it started;
 - the calls at the step 0 of CR-SOFT-TIMEOUT and X-fleet-baab;
@@ -9,6 +10,7 @@ The runner's records PR after r14 (#1084). It records:
 There are no new owner decisions: everything here is the runner's, under the owner's 2026-11-23 delegation (owner-decisions §2.82) and §2.26 (performance and UX). Each call is flagged to the owner, who can veto it (§2.19). The slices' own decisions files hold the detail.
 
 ## The cloud's stage 1 (X-test-vm, 2026-11-23)
+
 - **Started 2026-11-23T01:02Z** on pinned main `0b736fd6`, with three lanes: CR-AB-ADM, CR-AB-4's uTP arm, and an A/A lane of the shipped defaults. Each lane has its own instance and IP, as r14 planned.
 - **Spend.**
   - Billing shows credits applied but not the remaining balance, and §2.82 asks for the balance first. **So the stop is §2.74's $100 cap until X-test-vm confirms a balance from billing.** Then it becomes 90% of the lower of the confirmed balance and the owner's stated $133.72, at most $120.35 of new AWS spend from 00:31Z.
@@ -27,6 +29,7 @@ There are no new owner decisions: everything here is the runner's, under the own
   - **Owner queue item 35** asks whether a cloud stage may keep one instance for up to 44 h, as the fleet does. Until the owner answers, the 24 h rule holds.
 
 ## Calls in running slices
+
 - **CR-SOFT-TIMEOUT (step 0, go about 2026-11-23T02:45Z). The design:**
   - **Both mechanisms.** A query unanswered after the soft timeout becomes Slow. A Slow query frees its `ALPHA` lane, so the next candidate is queried, and it no longer blocks the closest-set end.
   - **At most `ALPHA` Slow queries per leg.** So a leg has at most 2·`ALPHA` queries outstanding. A Slow query still counts against the global outstanding cap, the rate and the 64-query cap until it answers or reaches `query_timeout`, so none of those rises.
@@ -57,6 +60,7 @@ There are no new owner decisions: everything here is the runner's, under the own
   - **Never beside X-fleet-sudo-narrow,** which also edits `infra/fleet/steps/**`. Idle draft #920 also edits `cloud-fleet-runbook.md`.
 
 ## Calls in merged slices
+
 - **X-detail-depth (#1081):**
   - The review fixes were checked by the runner: the "Set up a download client…" menu item, Swarm's empty and "never scraped" states, ArrowDown before load, the back link's coarse-pointer target, and the null `from.url` guard.
   - **All 62 `/t` and drawer baselines were kept.** Every `/t` shot moves, and dropping the theme set would turn the nightly red.
@@ -68,7 +72,7 @@ There are no new owner decisions: everything here is the runner's, under the own
     - (b) the accessible name has number, name and status;
     - (c) from 640 px every step shows icon plus text;
     - (d) the current step's line isn't cut at 320 px.
-    The runner checked them rendered, including dark themes (9.19:1 and 14.2:1).
+      The runner checked them rendered, including dark themes (9.19:1 and 14.2:1).
   - **Owns corrected:** the alert detail list is `alerts/AlertDetailPage.svelte` (P9's file), not `AlertsListPage.svelte`.
   - **The alert list's 5 px scroll at 320 px:** a visually-hidden span escaped the row's clipping. The cells now clip, and the e2e runs at 320 and 390 px with 16 and 20 px root fonts.
   - **The mark row kept its ellipsis.** The runner rejected the round that removed it, and the bytes came from dropping an inherited `color` and a redundant `margin: 0`.
@@ -76,10 +80,13 @@ There are no new owner decisions: everything here is the runner's, under the own
   - **What ran prettier over `docs/decisions/` in #1080:** the session ran `prettier --write src e2e ../docs/decisions` by hand. **No guard:** the repo's own scripts never reach `docs/`, and the restore was caught in review. `runner/standards.md` §4 now says to format only with `npm run format` in `web/`.
 
 ## A note for every UI slice
+
 A bare word "divider" anywhere in a scanned source file, a code comment included, makes Tailwind emit DaisyUI's `.divider` into the global CSS (+162 B, over its limit, which takes no raise). Use another word. `runner/standards.md` §4 now carries the note.
 
 ## New slice
+
 - **X-fleet-baab** (testing tooling, Opus, a fresh Opus review): BAAB blocks and an A/A mode in the fleet tooling and analyze_cr (above). It runs in slot 3 now and is needed before the experiment host's block 2. It never runs beside X-host-ab-runsheet or X-fleet-sudo-narrow; the runner orders them.
 
 ## Follow-ups dropped
+
 - **X-test-vm-tighten,** proposed at 00:59Z for BAAB and a per-stage expiry setting: BAAB became X-fleet-baab, and the expiry is the owner's (item 35).

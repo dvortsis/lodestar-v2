@@ -41,11 +41,13 @@ describe('Create alert from this search (U18)', () => {
 		expect(screen.getByText('nature 4k')).toBeTruthy();
 		expect(screen.getByTestId('alert-bar-matches').textContent).toBe('1,234 torrents match now');
 		await fireEvent.click(screen.getByRole('button', { name: 'Create alert' }));
-		const dialog = await screen.findByRole('dialog', { name: 'Create alert' });
-		await waitFor(() =>
-			expect((dialog.querySelector('[name="q"]') as HTMLInputElement | null)?.value).toBe(
-				'nature 4k'
-			)
+		const dialog = await screen.findByRole('dialog', { name: 'Create alert' }, { timeout: 10_000 });
+		await waitFor(
+			() =>
+				expect((dialog.querySelector('[name="q"]') as HTMLInputElement | null)?.value).toBe(
+					'nature 4k'
+				),
+			{ timeout: 10_000 }
 		);
 	});
 
@@ -54,7 +56,14 @@ describe('Create alert from this search (U18)', () => {
 		state.results.totalApprox = true;
 		render(AlertFromSearchBar);
 		expect(screen.getByTestId('alert-bar-matches').textContent).toBe(
-			'About 1,234 torrents match now'
+			'About 1.2K torrents match now'
 		);
+	});
+
+	it('uses the singular for one match', () => {
+		state.search.q = 'a';
+		state.results.total = 1;
+		render(AlertFromSearchBar);
+		expect(screen.getByTestId('alert-bar-matches').textContent).toBe('1 torrent matches now');
 	});
 });
