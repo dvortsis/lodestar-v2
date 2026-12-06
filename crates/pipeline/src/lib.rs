@@ -1327,6 +1327,8 @@ impl Pipeline {
             core_rejudge: Default::default(),
             list_pending: Default::default(),
             hold_retry: Default::default(),
+            retained: None,
+            ingest_backoff: Default::default(),
             sweep: Default::default(),
             verify: unverified::Verify {
                 on: config.verify_unverified,
@@ -1338,6 +1340,8 @@ impl Pipeline {
             marked: None,
             #[cfg(test)]
             crash_before_adult: false,
+            #[cfg(test)]
+            fail_writes: None,
         };
         drop(pool_tx);
         let writer = tokio::spawn(writer.run(writer::WriterIo {
