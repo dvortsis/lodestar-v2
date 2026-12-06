@@ -1981,6 +1981,22 @@ mod tests {
         out
     }
 
+    /// `long_words_read_in_parts`' minimal failing case on main: a word
+    /// whose head and tail are the same reads as its three parts, the
+    /// repeated one at both ends (X-flake-normalize-tpdb).
+    #[test]
+    fn a_glued_word_whose_ends_repeat_reads_in_parts() {
+        let t = toks("y0y");
+        let y = term_hash("y");
+        let at = |pos| {
+            t.iter()
+                .find(|t| t.pos == pos && t.num.is_none() && t.hash == y)
+        };
+        assert!(at(0).is_some(), "{t:?}");
+        assert!(t.iter().any(|t| t.pos == 1 && t.num == Some(0)), "{t:?}");
+        assert!(at(2).is_some(), "{t:?}");
+    }
+
     proptest::proptest! {
         /// A word is read in parts at its letter/digit boundaries however
         /// long it is: the same parts, side by side, as with spaces
@@ -1998,9 +2014,16 @@ mod tests {
                 t.iter().find(|t| t.hash == h).map(|t| t.pos)
             };
             let n = t.iter().find(|t| t.num == Some(num)).map(|t| t.pos);
+            // The tail is looked for after the number: when it's the same
+            // word as the head (`y0y`), `at` finds the head first
+            // (X-flake-normalize-tpdb).
+            let after = |w: &str| {
+                let h = term_hash(w);
+                t.iter().find(|t| t.pos > 1 && t.hash == h).map(|t| t.pos)
+            };
             proptest::prop_assert_eq!(at(&head), Some(0), "{}", glued);
             proptest::prop_assert_eq!(n, Some(1), "{}", glued);
-            proptest::prop_assert_eq!(at(&tail), Some(2), "{}", glued);
+            proptest::prop_assert_eq!(after(&tail), Some(2), "{}", glued);
             // The whole word too, at the first part's position.
             proptest::prop_assert_eq!(at(&glued), Some(0), "{}", glued);
             if glued.len() > 32 {
