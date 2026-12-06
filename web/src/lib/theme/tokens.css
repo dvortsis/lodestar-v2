@@ -6,8 +6,8 @@
  * daisyUI's component CSS and the charts read them with var().
  */
 
-/* Fonts (§8). Latin loads on first paint (preloaded in app.html); Latin-Extended and Mono load
-   on demand. Subsets are built by scripts/fonts.mjs into static/fonts/. */
+/* Fonts (§8). Latin loads on first paint (requested by the first text that uses it, with no preload);
+   Latin-Extended and Mono load on demand. Subsets are built by scripts/fonts.mjs into static/fonts/. */
 @font-face {
 	font-family: 'Atkinson Hyperlegible Next';
 	font-style: normal;
