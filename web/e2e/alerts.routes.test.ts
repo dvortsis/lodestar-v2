@@ -497,6 +497,16 @@ test.describe('Create alert from a search (X-alert-noun)', () => {
 		await expect(bar.getByText('nature 4k')).toBeVisible();
 	});
 
+	test('the bar goes when you leave the flow inside the app', async ({ page, go, mock }) => {
+		server(mock, () => resultsBody(hits(3)));
+		await go('/search?q=lantern&create-alert=1');
+		const bar = page.getByTestId('alert-from-search');
+		await expect(bar).toBeVisible();
+		await page.getByRole('link', { name: 'Search', exact: true }).click();
+		await expect(page).not.toHaveURL(/create-alert/);
+		await expect(bar).toHaveCount(0);
+	});
+
 	test('no bar without the parameter', async ({ page, go, mock }) => {
 		server(mock, () => resultsBody(hits(3)));
 		await go('/search?q=lantern');
@@ -504,11 +514,7 @@ test.describe('Create alert from a search (X-alert-noun)', () => {
 		await expect(page.getByTestId('alert-from-search')).toHaveCount(0);
 	});
 
-	test('the toast says "Alert created" and View is a link to the alert', async ({
-		page,
-		go,
-		mock
-	}) => {
+	test('the toast says "Alert created" and View links to the alert', async ({ page, go, mock }) => {
 		listMocks(mock);
 		mock.on('createSavedSearch', (request) => ({
 			status: 201,

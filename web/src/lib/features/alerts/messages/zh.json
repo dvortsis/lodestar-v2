@@ -76,7 +76,8 @@
 	"alerts_bar_title": "从此搜索创建提醒",
 	"alerts_bar_empty": "请先在上方输入搜索，再据此创建提醒。",
 	"alerts_bar_matches": "目前有 {count} 个种子匹配",
-	"alerts_bar_matches_approx": "目前约有 {count} 个种子匹配",
+	"alerts_bar_matches_approx": "目前约有 {count} 个种子匹配",
 	"alerts_notify_phone": "在手机上接收：设置通知",
-	"alerts_bar_matches_one": "目前有 1 个种子匹配"
+	"alerts_bar_matches_one": "目前有 1 个种子匹配",
+	"alerts_bar_matches_zero": "目前没有匹配的种子"
 }

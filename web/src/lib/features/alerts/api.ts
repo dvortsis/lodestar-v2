@@ -79,6 +79,7 @@ export const feedPath = (id: number) => `/api/v1/feeds/${Math.trunc(id)}`;
 export const createAlertPath = () => plain('/search?browse=1&create-alert=1');
 
 export const alertsPath = () => plain('/alerts');
+export const notificationsPath = () => plain('/settings/notifications');
 export const settingsSecurityPath = () => plain('/settings/security');
 
 /** A positive integer route id, or null (`/alerts/abc`, `/alerts/1.5`, `/alerts/-1`). */
@@ -87,4 +88,3 @@ export function parseId(raw: string): number | null {
 	const n = Number(raw);
 	return n > 0 ? n : null;
 }
-export const notificationsPath = () => plain('/settings/notifications');

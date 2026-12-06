@@ -76,7 +76,8 @@
 	"alerts_bar_title": "Create alert from this search",
 	"alerts_bar_empty": "Type a search above to create an alert from it.",
 	"alerts_bar_matches": "{count} torrents match now",
-	"alerts_bar_matches_approx": "About {count} torrents match now",
+	"alerts_bar_matches_approx": "≈ {count} torrents match now",
 	"alerts_notify_phone": "Get these on your phone: set up notifications",
-	"alerts_bar_matches_one": "1 torrent matches now"
+	"alerts_bar_matches_one": "1 torrent matches now",
+	"alerts_bar_matches_zero": "No torrents match now"
 }

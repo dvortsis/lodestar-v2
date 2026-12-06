@@ -81,7 +81,6 @@
 			toast.push({
 				kind: 'success',
 				text: m.alerts_saved(),
-				timeout: 0, // View is last in the tab order: it stays until dismissed (WCAG 2.2.1)
 				action: { label: m.alerts_created_view(), href: alertPath(saved.id) }
 			});
 			if (onSaved) onSaved(saved);

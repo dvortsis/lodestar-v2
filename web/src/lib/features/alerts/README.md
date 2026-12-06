@@ -30,12 +30,12 @@ The Alerts list (`/alerts`), one alert (`/alerts/<id>`) and the dialogs that cre
 {/if}
 ```
 
-| Prop                                     | Meaning                                                                                                                                                      |
-| ---------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `open = $bindable(false)`                | Open state. Opening resets the form: empty name, `q` in the query field, "In the app" on, "RSS feed" off.                                                    |
-| `q?: string`                             | Prefills the query (the canonical text Search shows). Empty or absent: the saved search matches every new torrent.                                           |
-| `sort?: string \| null`                  | Search's sort, passed to the server as given. `null`/absent saves none (relevance).                                                                          |
-| `onSaved?: (s: SavedSearchView) => void` | Decides what happens next. Without it the dialog opens the new alert at `/alerts/<id>`. With it, the dialog only toasts "Alert created · View" and calls it. |
+| Prop                                     | Meaning                                                                                                                                                                 |
+| ---------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `open = $bindable(false)`                | Open state. Opening resets the form: empty name, `q` in the query field, "In the app" on, "RSS feed" off.                                                               |
+| `q?: string`                             | Prefills the query (the canonical text Search shows). Empty or absent: the saved search matches every new torrent.                                                      |
+| `sort?: string \| null`                  | Search's sort, passed to the server as given. `null`/absent saves none (relevance).                                                                                     |
+| `onSaved?: (s: SavedSearchView) => void` | Decides what happens next. Without it the dialog toasts "Alert created · View" and opens the new alert at `/alerts/<id>`. With it, the dialog only toasts and calls it. |
 
 Types come from `$lib/api/schema` (`components['schemas']['SavedSearchView']`). The dialog calls `POST /saved-searches` itself and maps every error (`query_syntax` onto the Query field with the span selected, `invalid_value` onto the field the server names, `too_many_saved_searches` and the rest into a form-level message). The opener keeps focus on close: the primitive restores it.
 
@@ -53,6 +53,6 @@ The dialog has no filter or AST input: Search's current query text is the whole 
 
 ## Create alert from a search (X-alert-noun)
 
-`AlertFromSearchBar.svelte` is the "Create alert from this search" bar. Search mounts it, loaded with `import()`, only when the URL has `create-alert`; the Alerts page's **Create alert** (and the palette's) goes to `/search?create-alert=1` (`createAlertPath()`). It shows the query and the match count, and opens the dialog through the toolbar's loader.
+`AlertFromSearchBar.svelte` is the "Create alert from this search" bar. `ResultsPanel` mounts it, loaded with `import()`, only while the URL has `create-alert` (browse mode loads the results; Search's first chunk stays flat); the Alerts page's **Create alert** (and the palette's) goes to `/search?browse=1&create-alert=1` (`createAlertPath()`). It shows the query and the match count, and opens the dialog through the toolbar's loader.
 
 `notifications-link.ts` holds `NOTIFICATIONS_LINK_ENABLED`, the one flag behind "Get these on your phone: set up notifications". X-notify-dispatch flips it.

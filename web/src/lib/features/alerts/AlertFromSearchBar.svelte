@@ -20,6 +20,7 @@
 		if (q === '' || results.status !== 'ready') return '';
 		const n = results.hits.length === 0 ? 0 : results.total;
 		const locale = currentLocale();
+		if (n === 0) return m.alerts_bar_matches_zero();
 		if (results.totalApprox)
 			return m.alerts_bar_matches_approx({ count: formatCompact(n, locale) });
 		return n === 1

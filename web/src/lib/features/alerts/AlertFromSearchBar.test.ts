@@ -56,8 +56,16 @@ describe('Create alert from this search (U18)', () => {
 		state.results.totalApprox = true;
 		render(AlertFromSearchBar);
 		expect(screen.getByTestId('alert-bar-matches').textContent).toBe(
-			'About 1.2K torrents match now'
+			'≈\u00a01.2K torrents match now'
 		);
+	});
+
+	it('says so when nothing matches', () => {
+		state.search.q = 'zzz';
+		state.results.hits = [];
+		state.results.total = 0;
+		render(AlertFromSearchBar);
+		expect(screen.getByTestId('alert-bar-matches').textContent).toBe('No torrents match now');
 	});
 
 	it('uses the singular for one match', () => {

@@ -118,25 +118,22 @@ describe('Toaster', () => {
 		expect(document.activeElement).toBe(before);
 	});
 
-	it('shows an action as a link by role and name, and keeps the toast while it has focus', async () => {
+	it('shows an action as a link by role and name', () => {
 		render(Toaster);
-		toast.push({
-			text: 'Alert created',
-			timeout: 1000,
-			action: { label: 'View', href: '/alerts/7' }
-		});
+		toast.push({ text: 'Alert created', action: { label: 'View', href: '/alerts/7' } });
 		flushSync();
-		const link = screen.getByRole('link', { name: 'View' });
-		expect(link.getAttribute('href')).toBe('/alerts/7');
-		link.focus();
-		await fireEvent.focusIn(link);
-		vi.advanceTimersByTime(5000);
+		expect(screen.getByRole('link', { name: 'View' }).getAttribute('href')).toBe('/alerts/7');
+	});
+
+	it('keeps a toast with an action until dismissed, unless it names a timeout (WCAG 2.2.1)', () => {
+		render(Toaster);
+		toast.push({ text: 'Alert created', action: { label: 'View', href: '/alerts/7' } });
+		toast.push({ text: 'Soon', timeout: 1000, action: { label: 'Open', href: '/x' } });
+		flushSync();
+		vi.advanceTimersByTime(60_000);
 		flushSync();
 		expect(screen.getAllByTestId('toast')).toHaveLength(1);
-		await fireEvent.focusOut(link);
-		vi.advanceTimersByTime(1000);
-		flushSync();
-		expect(screen.queryAllByTestId('toast')).toHaveLength(0);
+		expect(screen.getByRole('link', { name: 'View' })).toBeTruthy();
 	});
 
 	it('dismiss button has a name and removes the toast', async () => {

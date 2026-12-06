@@ -617,7 +617,7 @@
 
 	<p class="sr-only" aria-live="polite" data-testid="results-announce">{said}</p>
 
-	{#if AlertBar}<AlertBar />{/if}
+	{#if AlertBar && page.url.searchParams.has('create-alert')}<AlertBar />{/if}
 
 	<!-- It shows only what applies (each banner, the cold page), so it stays mounted once loaded. -->
 	{#if Index}<Index
