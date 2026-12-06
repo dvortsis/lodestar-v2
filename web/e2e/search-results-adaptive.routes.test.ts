@@ -340,3 +340,195 @@ test('Discover Newest leads with the discovered time', async ({ page, go, mock }
 	});
 	expect(leftmost).toBe(true);
 });
+
+// X-dra-results-rows (design review DR-a-19, DR-a-10, DR-a-11; §10.4, §10.12, §10.15).
+const LONG = 'Ilsa Marrowfield - The Lantern Keeper of the Northern Reach, Complete Series';
+const longHits = (n: number) => hits(n).map((h) => ({ ...h, title: `${LONG} ${h.id}` }));
+const toolbar = (page: Page) => page.getByTestId('results-toolbar');
+
+/** After the next two frames: whatever the observers set has painted. */
+const frames = (page: Page) =>
+	page.evaluate(
+		() =>
+			new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done())))
+	);
+
+/** The drawer's top edge against the toolbar's bottom edge, both on screen now. */
+const drawerBelowToolbar = (page: Page) =>
+	page.evaluate(() => {
+		const bar = document.querySelector('[data-testid="results-toolbar"]')!.getBoundingClientRect();
+		const drawer = document.querySelector('[data-testid="drawer"]')!.getBoundingClientRect();
+		return { bar: Math.round(bar.bottom), drawer: Math.round(drawer.top), height: bar.height };
+	});
+
+test.describe('the overlay at x-large keeps the list readable (DR-a-19)', () => {
+	test('at 1024 px the rows end at the drawer and the toolbar stays whole', async ({
+		page,
+		go,
+		mock
+	}) => {
+		await page.setViewportSize({ width: 1024, height: 900 });
+		server(mock, () => body(longHits(6)));
+		await go('/search?q=lantern');
+		await openRow(page, 2);
+		await expect(host(page)).toHaveAttribute('data-mode', 'overlay');
+		// B: the drawer starts below the toolbar, so the count and the controls are its own.
+		const at = await drawerBelowToolbar(page);
+		expect(at.drawer).toBe(at.bar);
+		await uncovered(page.getByTestId('results-count'));
+		for (const control of await toolbar(page).locator('select:visible, button:visible').all())
+			await uncovered(control);
+		// A: every row ends at the drawer's edge, in its narrow tier: a title that doesn't fit ends
+		// in an ellipsis inside the visible strip, and no fact is cut.
+		const d = await box(drawer(page));
+		const rows = await page.locator('.rr-row').evaluateAll((els) =>
+			els.map((el) => {
+				const title = el.querySelector<HTMLElement>('.rr-title')!;
+				return {
+					right: el.getBoundingClientRect().right,
+					title: title.getBoundingClientRect().right,
+					ellipsis: getComputedStyle(title).textOverflow,
+					clipped: title.scrollWidth > title.clientWidth
+				};
+			})
+		);
+		expect(rows.length).toBeGreaterThan(0);
+		for (const r of rows) {
+			expect(r.right).toBeLessThanOrEqual(d.x + 1);
+			expect(r.title).toBeLessThanOrEqual(d.x + 1);
+			expect(r.ellipsis).toBe('ellipsis');
+			expect(r.clipped).toBe(true);
+		}
+		expect(await factsWhole(page)).toBeGreaterThan(0);
+		// No scrim: the rows beside the drawer are still the page's to click (at the title's start;
+		// its end is where a hovered row's actions lie, DR-a-10).
+		const start = await page.getByTestId(`result-${hashOf(1)}-title`).evaluate((el) => {
+			const r = el.getBoundingClientRect();
+			const top = document.elementFromPoint(r.left + 8, r.top + r.height / 2);
+			return top === el || el.contains(top);
+		});
+		expect(start).toBe(true);
+		// Closed, the rows take the full width again.
+		await page.keyboard.press('Escape');
+		await expect(drawer(page)).toHaveCount(0);
+		await expect
+			.poll(async () => (await box(row(page, 1))).width, { timeout: 10_000 })
+			.toBeGreaterThan(d.x);
+	});
+
+	test('the drawer follows the toolbar when it wraps, with no frame at the old top', async ({
+		page,
+		go,
+		mock
+	}) => {
+		await page.setViewportSize({ width: 1365, height: 900 });
+		server(mock, () => body(longHits(6)));
+		await go('/search?q=lantern');
+		await openRow(page, 2);
+		await expect(host(page)).toHaveAttribute('data-mode', 'overlay');
+		const wide = await drawerBelowToolbar(page);
+		expect(wide.drawer).toBe(wide.bar);
+		// Across the toolbar's wrap point: narrower, its controls take a second line.
+		await page.setViewportSize({ width: 1024, height: 900 });
+		await frames(page);
+		const narrow = await drawerBelowToolbar(page);
+		expect(narrow.drawer).toBe(narrow.bar);
+		// A toolbar that grows while open (a wrap, or the text-spacing override) moves the drawer in
+		// the frame it grows in: two frames later, before any timer could, it already matches. A tall
+		// rail first, so the results column doesn't change size with it: the toolbar's own resize
+		// has to move the drawer.
+		await page.addStyleTag({ content: '#search-rail { min-height: 200rem; }' });
+		await frames(page);
+		await page.addStyleTag({
+			content: '[data-testid="results-toolbar"] { padding-block-end: 3rem !important; }'
+		});
+		await frames(page);
+		const grown = await drawerBelowToolbar(page);
+		expect(grown.height).toBeGreaterThan(narrow.height);
+		expect(grown.drawer).toBe(grown.bar);
+	});
+});
+
+test.describe('narrow rows give the title the width (DR-a-10)', () => {
+	const fullTitle = async (page: Page) =>
+		row(page, 1).evaluate((el) => {
+			const r = el.getBoundingClientRect();
+			const main = el.querySelector('.rr-main')!.getBoundingClientRect();
+			const pad = parseFloat(getComputedStyle(el).paddingRight);
+			return Math.round(r.right - pad - main.right);
+		});
+
+	for (const width of [320, 390]) {
+		test(`at ${width} px with a mouse the hidden actions hold no space`, async ({
+			page,
+			go,
+			mock
+		}) => {
+			await page.setViewportSize({ width, height: 844 });
+			server(mock, () => body(longHits(3)));
+			await go('/search?q=lantern');
+			await expect(row(page, 1)).toBeVisible();
+			expect(await page.evaluate(() => matchMedia('(pointer: coarse)').matches)).toBe(false);
+			// The text column reaches the row's padding: nothing is held for the actions.
+			expect(await fullTitle(page)).toBeLessThanOrEqual(1);
+			const actions = row(page, 1).locator('.rr-actions');
+			await expect(actions).toHaveCSS('opacity', '0');
+			// Keyboard focus shows them, as hover does, over the row's end, inside the row.
+			await rowOf(page, 1).focus();
+			await expect(actions).toHaveCSS('opacity', '1');
+			const a = await box(actions);
+			const r = await box(row(page, 1));
+			expect(a.x + a.width).toBeLessThanOrEqual(r.x + r.width + 1);
+			await uncovered(row(page, 1).getByRole('button', { name: /more/i }));
+			// Hover, too.
+			await rowOf(page, 1).blur();
+			await row(page, 2).hover();
+			await expect(row(page, 2).locator('.rr-actions')).toHaveCSS('opacity', '1');
+		});
+	}
+
+	test.describe('touch', () => {
+		test.use({ hasTouch: true, isMobile: true });
+		test('at 390 px under a coarse pointer the actions stay in the row', async ({
+			page,
+			go,
+			mock
+		}) => {
+			await page.setViewportSize({ width: 390, height: 844 });
+			server(mock, () => body(longHits(3)));
+			await go('/search?q=lantern');
+			await expect(row(page, 1)).toBeVisible();
+			expect(await page.evaluate(() => matchMedia('(pointer: coarse)').matches)).toBe(true);
+			// Always shown (§10.4), so in flow: the title ends before them, never under them.
+			const actions = row(page, 1).locator('.rr-actions');
+			await expect(actions).toHaveCSS('opacity', '1');
+			await expect(actions).toHaveCSS('position', 'static');
+			const a = await box(actions);
+			const title = await box(page.getByTestId(`result-${hashOf(1)}-title`));
+			expect(title.x + title.width).toBeLessThanOrEqual(a.x);
+		});
+	});
+});
+
+test('a never-scraped row shows the seeders arrow before its "—" (DR-a-11)', async ({
+	page,
+	go,
+	mock
+}) => {
+	const never = hits(2).map((h, i) =>
+		i === 0 ? { ...h, seeders: null, leechers: null, trackers_checked: null } : h
+	);
+	server(mock, () => body(never));
+	for (const width of [390, 1366]) {
+		await page.setViewportSize({ width, height: 900 });
+		await go('/search?q=lantern');
+		const id = `result-${hashOf(1)}`;
+		const dash = page.getByTestId(`${id}-never-scraped`);
+		await expect(dash).toHaveText('—');
+		await expect(dash).toHaveAccessibleName('Never scraped');
+		const arrow = page.getByTestId(`${id}-swarm`).locator('svg.rr-icon');
+		await expect(arrow).toBeVisible();
+		expect((await box(arrow)).x).toBeLessThan((await box(dash)).x);
+		await onLine(dash);
+	}
+});

@@ -189,7 +189,9 @@
 			{/if}
 			<span class="rr-fact rr-swarm" data-testid="{id}-swarm">
 				{#if hit.seeders === null}
-					<span class="sr-only">{m.seeders()}: </span>
+					<!-- Never scraped (§10.12: "—" in its labelled place). The arrow before it shows sighted
+					     readers which fact it is (DR-a-11); screen readers hear "Seeders: Never scraped". -->
+					<span class="sr-only">{m.seeders()}: </span><ArrowUp class="rr-icon" aria-hidden="true" />
 					<span role="img" aria-label={m.never_scraped()} data-testid="{id}-never-scraped">—</span>
 				{:else}
 					{@const count = formatCount({ value: hit.seeders, approx: hit.seeders_approx }, locale)}

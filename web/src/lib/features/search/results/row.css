@@ -5,6 +5,7 @@
 .rr-row {
 	container-type: inline-size;
 	container-name: result-row;
+	position: relative;
 	display: flex;
 	align-items: center;
 	gap: calc(var(--spacing) * 3);
@@ -211,5 +212,18 @@
 	}
 	.rr-action {
 		padding-inline: var(--spacing);
+	}
+	/* DR-a-10: with a fine pointer the actions show only on hover, focus or selection, so they
+	   hold no space while hidden: they lie over the row's end, on the page's surface that Search's
+	   rows sit on, and the title takes the width. Under a coarse pointer they always show (§10.4),
+	   so they stay in flow. */
+	@media not (pointer: coarse) {
+		.rr-actions {
+			position: absolute;
+			inset-block: 0;
+			inset-inline-end: 0;
+			padding-inline: calc(var(--spacing) * 2) calc(var(--spacing) * 3);
+			background: var(--color-base-200);
+		}
 	}
 }

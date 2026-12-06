@@ -22,6 +22,13 @@
 		grid-template-columns: var(--rail-width) minmax(var(--results-min-width-drawer), 1fr) auto;
 	}
 }
+/* x-large (DR-a-19): the drawer overlays the results without a scrim (§10.15). The panel ends at
+   its edge, so the rows beside it take their own narrow tier (row.css): titles end in an ellipsis
+   and facts drop whole instead of being cut by the drawer. The toolbar above stays whole: the
+   drawer starts below it (detail/host.css). */
+.search-grid:has([data-mode='overlay'] [data-testid='drawer']) .rp {
+	padding-inline-end: var(--drawer-overlay-width);
+}
 #search-drawer {
 	display: contents;
 }
