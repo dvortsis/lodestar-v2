@@ -11428,7 +11428,7 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-06T10:45:59Z",
+    "updated": "2026-12-06T11:11:18Z",
     "items": [
       {
         "slot": 1,
@@ -11478,11 +11478,11 @@
       },
       {
         "slot": 6,
-        "slice": "X-flake-normalize-tpdb",
+        "slice": "X-win-upd-manual-rollback-2",
         "role": "build",
         "agent": "claude",
-        "doing": "Building X-win-upd-manual-rollback-2; #1352 waits for CI",
-        "since": "2026-12-06T09:39:04Z",
+        "doing": "Building X-win-upd-manual-rollback-2",
+        "since": "2026-12-06T11:11:18Z",
         "session": "session_01MMjhnA57XnqLLYp1ZU3Gts"
       }
     ],
