@@ -36,9 +36,9 @@
 		// is a layout shift. The wizard shows once the font is in (or after 2 s: it must not wait on a
 		// font that never comes).
 		await Promise.race([
-			document.fonts?.load("600 14px 'Atkinson Hyperlegible Next'").catch(() => {}),
+			document.fonts?.load("600 14px 'Atkinson Hyperlegible Next'"),
 			new Promise((done) => setTimeout(done, 2000))
-		]);
+		]).catch(() => {});
 		if (!live) return;
 		ready = true;
 		await tick();

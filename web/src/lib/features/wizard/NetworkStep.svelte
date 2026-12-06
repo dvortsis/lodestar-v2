@@ -49,7 +49,7 @@
 		<!-- The reason under the title wraps to a second line on a phone: both lines are kept, so the
 		     answer arriving later moves nothing (X-flake-welcome-cls). -->
 		<Banner kind="info" title={m.wizard_net_loading()}
-			><span aria-hidden="true">&nbsp;<br class="large:hidden" />&nbsp;</span></Banner
+			><span aria-hidden="true">&nbsp;<br class="medium:hidden" />&nbsp;</span></Banner
 		>
 		<p class="text-body" aria-hidden="true">&nbsp;</p>
 	{:else}
