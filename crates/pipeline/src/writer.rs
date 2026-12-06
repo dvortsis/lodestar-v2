@@ -1127,6 +1127,9 @@ impl Writer {
     /// was committed as `private_source` (read from the store at judging).
     /// `None` when the write failed: the batch is kept
     /// ([`Writer::retained`]) and tried again (PIPE-03).
+    // `claims` are `cache`'s, one each, carried with the batch until its
+    // files are stored.
+    #[allow(clippy::too_many_arguments)]
     async fn commit_all(
         &mut self,
         results: Vec<Results>,
@@ -1290,9 +1293,15 @@ impl Writer {
                             .is_some_and(|l| l.holder == c.results.worker)
                 });
             let first_cache = first_cache - fenced.len();
+            // A cache file's private mark, read again on every try: a
+            // private source may have stored its key while the batch
+            // waited, and the commit must never make it public (§18.7).
+            let mut committing = committing;
+            for c in committing.iter_mut().filter(|c| !c.leased) {
+                c.results.private_source |= stored_private(&store, &c.results);
+            }
             // Judged under rules that changed while it waited: a rule added
             // since applies to it (PIPE-03).
-            let mut committing = committing;
             if engine.version != judged_under {
                 judge_again(&engine, sealer.as_deref(), &mut committing);
             }
@@ -8553,6 +8562,7 @@ mod tests {
     /// A batch whose write fails is kept and written again (PIPE-03).
     mod retained {
         use super::*;
+        use lodestar_store::unverified::NewUnverified;
 
         fn conn(w: &Writer, sql: &str) {
             w.store
@@ -8716,6 +8726,51 @@ mod tests {
             let mine: Vec<_> = claims.iter().filter(|c| c.source == cache).collect();
             assert_eq!(mine.len(), 1, "the claims, once");
             assert!(!mine[0].private_source);
+        }
+
+        /// A private source stores a cache file's key while its batch
+        /// waits: the try that stores the file reads the mark again, so the
+        /// torrent stays private and the cache's claims go in as private
+        /// (§18.7).
+        #[tokio::test]
+        async fn a_kept_cache_file_never_makes_a_private_key_public() {
+            let funnel = Arc::new(FunnelCounts::default());
+            let coordinator = Arc::new(Coordinator::new(1, 600, funnel));
+            let mut store = Store::open_in_memory(StoreConfig::default()).unwrap();
+            let cache = store.register_source("torrent_cache", "1", 1).unwrap();
+            let private = store.register_source("private_feed", "1", 1).unwrap();
+            let mut w = writer(store, coordinator, Arc::new(GateStats::new(0)));
+            let (retry, rx) = mpsc::channel(4);
+            std::mem::forget(rx);
+            let mut c = cached(&w, "Sintel 2010", cache);
+            let key = c.key;
+            c.claims.trackers = vec!["udp://tracker.example:1337/announce".into()];
+            fail(&w, "torrents");
+            w.commit_cache(vec![c], &retry).await;
+            assert!(w.retained.is_some(), "kept");
+            // Meanwhile a private source reports the key.
+            w.store
+                .as_mut()
+                .unwrap()
+                .put_unverified(&[NewUnverified {
+                    network: Network::Bt,
+                    key: &key.0,
+                    source: private,
+                    private_source: true,
+                    claims: None,
+                    at: 100,
+                }])
+                .unwrap();
+            clear(&w);
+            w.retry_retained(&retry).await;
+            assert!(w.retained.is_none());
+            let id = find(&w, InfoHash(key.0)).expect("stored");
+            let store = w.store.as_ref().unwrap();
+            let row = store.torrent(id).unwrap().unwrap();
+            assert_ne!(row.flags & flags::PRIVATE_SOURCE, 0, "still private");
+            let claims = store.torrent_claims(id).unwrap();
+            let mine = claims.iter().find(|c| c.source == cache).expect("claims");
+            assert!(mine.private_source);
         }
 
         /// While a batch waits on a store that keeps failing, tries come
