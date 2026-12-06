@@ -36,9 +36,8 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  # A GitHub-hosted check of the ref before anything reaches the machine:
-  # main, or a release line by its exact shape (X-sec-S5-08-09).
-  # runner-guard pins this step's script.
+  # A GitHub-hosted check of the ref: main, or a release line by its exact
+  # shape (X-sec-S5-08-09). runner-guard pins this step's script.
   gate:
     name: trusted ref
     runs-on: ubuntu-latest
@@ -129,9 +128,8 @@ jobs:
       # (no DIGEST yet, another key or store schema, other content, an
       # unfinished build) it empties the folder and builds a fresh one
       # (hours). A folder this tool didn't build (not a dataset, unreadable
-      # manifest) stops the job: never delete what this tool didn't build.
-      # The digest line of what was measured is printed and kept with the
-      # reports, never committed here (X-sec-S5-08-09).
+      # manifest) stops the job: never delete what this tool didn't build
+      # (X-sec-S5-08-09).
       - name: size-report (10M)
         if: env.SMOKE_ONLY != 'true'
         run: |
@@ -148,11 +146,16 @@ jobs:
               1) echo "::warning::The dataset doesn't match $DIGEST: building a fresh one" ;;
               *) exit 1 ;;
             esac
-          elif [ -e "$DATASET" ] && [ ! -f "$DATASET/dataset.json" ] && [ -n "$(ls -A -- "$DATASET")" ]; then
-            echo "::error::$DATASET holds something other than a bench dataset; it's never deleted"
-            exit 1
           else
             echo "No $DIGEST yet: building a fresh dataset"
+            # Only a folder this tool built is emptied: 0 and 1 are one it
+            # built, 2 is a folder it never deletes.
+            status=0
+            target/release/dataset-digest --dataset "$DATASET" --torrents "$TORRENTS" > /dev/null || status=$?
+            case "$status" in
+              0 | 1) ;;
+              *) exit 1 ;;
+            esac
           fi
           if [ "$reuse" = 0 ] && [ -e "$DATASET" ]; then
             echo "rebuilt" > reports/dataset-rebuilt.txt
@@ -160,8 +163,6 @@ jobs:
             rm -rf -- "$DATASET.old"
           fi
           target/release/size-report --dataset "$DATASET" --torrents "$TORRENTS" --json reports/size.json
-          target/release/dataset-digest --dataset "$DATASET" --torrents "$TORRENTS" > reports/dataset-digest.txt
-          echo "Dataset digest line: $(cat reports/dataset-digest.txt)"
           target/release/size-report --dataset "$DATASET" --torrents "$TORRENTS" --json reports/size-low.json --low-resource
 
       # A fresh process, so cold start and steady-state RSS are measured (the
@@ -173,6 +174,16 @@ jobs:
           set -euo pipefail
           target/release/search-bench --dataset "$DATASET" --torrents "$TORRENTS" --json reports/search.json
           target/release/search-bench --dataset "$DATASET" --torrents "$TORRENTS" --json reports/search-low.json --low-resource
+
+      # The digest line of the dataset as this run left it, after its last
+      # step that reads or writes it: kept with the reports and shown in the
+      # summary, never committed here (X-sec-S5-08-09).
+      - name: dataset digest
+        if: env.SMOKE_ONLY != 'true'
+        run: |
+          set -euo pipefail
+          target/release/dataset-digest --dataset "$DATASET" --torrents "$TORRENTS" > reports/dataset-digest.txt
+          echo "Dataset digest line: $(cat reports/dataset-digest.txt)"
 
       - name: summary
         if: always()

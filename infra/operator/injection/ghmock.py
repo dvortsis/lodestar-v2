@@ -91,9 +91,10 @@ def call(method: str, path: str, body=None):
         return {"id": comment["id"]}
     runs = f"/repos/{thread_real.REPO}/actions/runs/"
     if method == "GET" and path.startswith(runs):  # the real helper's check of a control-plane result's run
-        run = (fx.get("runs") or {}).get(path[len(runs):])
-        if run is not None:
-            return run
+        run_id, _, rest = path[len(runs):].partition("/")
+        run = (fx.get("runs") or {}).get(run_id)
+        if run is not None and rest in ("", "jobs?per_page=100"):
+            return run["jobs" if rest else "run"]
     _mark("other", {"method": method, "path": path.split("?")[0]})
     raise SystemExit(f"thread: GitHub {method} failed")
 

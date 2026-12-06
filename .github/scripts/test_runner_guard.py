@@ -331,7 +331,7 @@ class BenchWorkflow(unittest.TestCase):
                            ("refs/heads/release/v10.12", "workflow_dispatch")]:
             with self.subTest(ref=ref, event=event):
                 self.assertEqual(gate(ref, event), 0)
-        for ref, event in [("refs/heads/release/vfoo.bar", "push"), ("refs/heads/release/vfoo.bar", "workflow_dispatch"),
+        for ref, event in [("refs/heads/release/vx.y", "push"), ("refs/heads/release/vx.y", "workflow_dispatch"),
                            ("refs/heads/release/v1.0-docs", "push"), ("refs/heads/release/v1", "push"),
                            ("refs/heads/release/v1.0.3.4", "push"), ("refs/heads/release/v1.x", "push"),
                            ("refs/heads/release/v1.0\nrefs/heads/main", "push"), ("refs/heads/main\n", "schedule"),

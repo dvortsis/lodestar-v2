@@ -216,7 +216,6 @@ ALLOWED = [
     'gh api -X PATCH "repos/o/r/pulls/${PR}" -f title=x',
     # The refusal message's workaround: text in a file.
     "git commit -F notes.txt",
-    "gh api -X POST repos/o/r/issues/1/comments -F body=@notes.txt",
     # A plain GraphQL query with variables.
     "gh api graphql -f query='query($owner: String!) { repository(owner: $owner, name: \"r\") { id } }' -f owner=o",
     "git ls-files | xargs grep -n push",
@@ -252,6 +251,44 @@ INSTRUCTION = [
     "gh pr comment 7 --body-file {file}",
     "gh pr comment 7 -F {file}",
     "gh pr comment 7 --body-file={file}",
+    "gh api -X POST repos/o/r/issues/comments/9 -f body='\noperator-instruction v1'",
+]
+
+# A comment body the guard can't read in full: refused for every session but
+# the runner (X-sec-S5-08-09). {text} and {missing} are written by the test.
+UNREAD = [
+    'gh api -X POST repos/o/r/issues/7/comments -f body="$X"',
+    "gh api -X POST repos/o/r/issues/7/comments -F body=@-",
+    "gh api -X POST repos/o/r/issues/7/comments --input -",
+    'gh api -X POST repos/o/r/issues/7/comments -F "body=@$F"',
+    "gh api -X POST repos/o/r/issues/7/comments -f body=$'x'",
+    "gh api -X POST repos/o/r/issues/7/comments --input {text}",
+    "gh api -X POST repos/o/r/issues/7/comments -F body=@{missing}",
+    "gh api -X POST repos/o/r/issues/7/comments --input - <<EOF\n{{\"body\": \"$X\"}}\nEOF",
+    "gh api graphql -f query='mutation {{ addComment(input:{{subjectId:\"x\"}}) {{ clientMutationId }} }}'",
+    'gh pr comment 7 --body "$(cat f)"',
+    "gh pr comment 7 -F -",
+    "gh pr comment 7 -e",
+]
+
+# The same guarded write, spelled other ways the API reads alike.
+SPELLINGS = [
+    lambda p: p,
+    lambda p: "/" + p,
+    lambda p: p + "?page=1",
+    lambda p: p + "#top",
+    lambda p: p.replace("/", "//", 1),
+    lambda p: p.replace("/", "/./", 1),
+    lambda p: p.replace("/", "/x/../", 1),
+    lambda p: "https://api.github.com/" + p,
+    lambda p: p.upper(),
+    lambda p: p[:-1] + "%{:02X}".format(ord(p[-1])),
+]
+GUARDED = [
+    ("gh api -X PUT {}", "repos/o/r/pulls/7/merge", (2, 0)),
+    ("gh api -X POST {}", "repos/o/r/actions/runs/1/approve", (2, 2)),
+    ("gh api -X POST {} -f tag_name=v1", "repos/o/r/releases", (2, 2)),
+    ("gh api -X POST {} -f body='operator-instruction v1'", "repos/o/r/issues/7/comments", (2, 0)),
 ]
 
 # Refused for every session but the runner.
@@ -349,6 +386,36 @@ class MergeGuard(unittest.TestCase):
         self.assertEqual(run_hook(self.runner, call).returncode, 0)
         call["tool_input"]["body"] = "Ready for review."
         self.assertEqual(run_hook(self.session, call).returncode, 0)
+        call["tool_input"]["body"] = "\n  " + body.read_text()
+        self.assertEqual(run_hook(self.session, call).returncode, 2)
+        # The header only counts where message.parse reads it: at the start.
+        call["tool_input"]["body"] = "The runner sent an operator-instruction v1 earlier."
+        self.assertEqual(run_hook(self.session, call).returncode, 0)
+        for cmd in ["gh api -X POST repos/o/r/issues/7/comments -f body='quoted: operator-instruction v1'",
+                    "gh pr comment 7 --body 'see operator-instruction v1 in message.py'",
+                    "gh api -X POST repos/o/r/issues/7/comments --input - <<'EOF'\n{\"body\": \"costs $5\"}\nEOF"]:
+            with self.subTest(cmd=cmd):
+                self.assertExit(self.session, cmd, 0)
+
+    def test_a_comment_body_the_guard_cant_read_is_refused_except_for_the_runner(self):
+        text = Path(self.tmp.name) / "text.md"
+        text.write_text("not JSON\n")
+        missing = Path(self.tmp.name) / "missing.md"
+        for cmd in UNREAD:
+            cmd = cmd.format(text=text, missing=missing)
+            with self.subTest(cmd=cmd):
+                err = self.assertExit(self.session, cmd, 2).stderr
+                self.assertIn("can't read", err)
+                self.assertNotIn("merges or writes to main", err)
+                self.assertExit(self.runner, cmd, 0)
+
+    def test_equivalent_spellings_of_a_guarded_path_are_read_alike(self):
+        for template, path, (session, runner) in GUARDED:
+            for spell in SPELLINGS:
+                cmd = template.format(spell(path))
+                with self.subTest(cmd=cmd):
+                    self.assertExit(self.session, cmd, session)
+                    self.assertExit(self.runner, cmd, runner)
 
     def test_the_hook_sees_the_comment_tool(self):
         settings = json.loads((ROOT / ".claude" / "settings.json").read_text())

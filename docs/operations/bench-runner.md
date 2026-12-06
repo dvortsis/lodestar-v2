@@ -177,7 +177,7 @@ Tell the runner when the smoke run passes: that's the `bench-runner` condition t
 
 ## What a job can leave behind
 
-Only the dataset disk persists. A hostile job could tamper with the dataset there. It holds no secrets, so the damage is limited to wrong benchmark numbers. A run reuses the dataset only when its digest line (its key, the store's schema and a digest of the store's content) matches the committed one, and checks that its index covers every torrent. Anything else, including a change to the generator or the store's schema, means a fresh build. If you ever suspect tampering, delete `/srv/bench/dataset-10m` and the next run rebuilds it.
+Only the dataset disk persists. A hostile job could tamper with the dataset there. It holds no secrets, so the damage is limited to wrong benchmark numbers. A run reuses the dataset only when its digest line matches the committed one. The line holds the dataset's key and store schema version, and a SHA-256 of the manifest, the store's schema and every row of every table (once SQLite's integrity check passes), and every file in the search index. It doesn't cover the store file's own bytes, such as its free pages. The run also checks that the index covers every torrent. Anything else, including a change to the generator or the store's schema, means a fresh build. If you ever suspect tampering, delete `/srv/bench/dataset-10m` and the next run rebuilds it.
 
 ## Troubleshooting
 

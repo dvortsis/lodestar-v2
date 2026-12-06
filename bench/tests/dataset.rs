@@ -429,9 +429,10 @@ fn digest_tool(dir: &Path, extra: &[&str]) -> std::process::Output {
 }
 
 /// X-sec-S5-08-09: the digest line names a finished dataset's key, store
-/// schema and content; nothing else has one, and a folder this tool didn't
-/// build is told apart from one it may rebuild. The tool's exit status
-/// follows (0, 1 rebuild, 2 never delete), and it writes nothing.
+/// schema and content; nothing else has one, and a folder
+/// this tool didn't build is told apart from one it may rebuild. The tool's
+/// exit status follows (0, 1 rebuild, 2 never delete). Measuring the dataset
+/// with both bins leaves its line as it was.
 #[test]
 fn the_digest_line_names_a_finished_datasets_content() {
     use dataset::NoDigest;
@@ -453,7 +454,7 @@ fn the_digest_line_names_a_finished_datasets_content() {
     let schema = lodestar_store::latest_schema_version();
     assert!(
         line.starts_with(&format!(
-            "format={} generator={} seed=7 torrents={N} store_schema={schema} schema=",
+            "format={} generator={} seed=7 torrents={N} store_schema={schema} sha256=",
             dataset::FORMAT,
             lodestar_bench::synth::VERSION
         )),
@@ -476,6 +477,36 @@ fn the_digest_line_names_a_finished_datasets_content() {
         line,
         "reading writes nothing"
     );
+
+    // Both bins read the dataset without changing a byte of it.
+    let out = root.path().join("reports");
+    std::fs::create_dir(&out).unwrap();
+    size_report(&dir, &out.join("size.json"), &[]);
+    size_report(&dir, &out.join("size-low.json"), &["--low-resource"]);
+    let run = search_bench(&dir, &out.join("search.json"), &[]);
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(
+        dataset::digest_line(&dir, key).unwrap(),
+        line,
+        "measuring writes nothing"
+    );
+
+    // A file under the index, or a changed manifest, is another line.
+    std::fs::write(dir.join("index/extra.bin"), b"x").unwrap();
+    assert_ne!(dataset::digest_line(&dir, key).unwrap(), line);
+    std::fs::remove_file(dir.join("index/extra.bin")).unwrap();
+    let manifest = dir.join(dataset::MANIFEST);
+    let saved_manifest = std::fs::read(&manifest).unwrap();
+    let mut spaced = saved_manifest.clone();
+    spaced.push(b'\n');
+    std::fs::write(&manifest, &spaced).unwrap();
+    assert_ne!(dataset::digest_line(&dir, key).unwrap(), line);
+    std::fs::write(&manifest, &saved_manifest).unwrap();
+    assert_eq!(dataset::digest_line(&dir, key).unwrap(), line);
 
     // A changed row, or a trigger added to the store, is another line.
     let db = dir.join(dataset::DB);

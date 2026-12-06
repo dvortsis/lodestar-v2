@@ -993,10 +993,9 @@ impl fmt::Display for NoDigest {
 }
 
 /// The line `bench/datasets/10m.digest` holds for the finished dataset in
-/// `dir`: its key, the store schema, a digest of the store's schema
-/// (`sqlite_master`) and [`digest`] of its content (X-sec-S5-08-09). Bench
-/// 10M reuses a dataset only when this line equals the committed one. It
-/// opens the store read-only and writes nothing.
+/// `dir`: its key, the store schema and [`content_sha256`] (X-sec-S5-08-09).
+/// Bench 10M reuses a dataset only when this line equals the committed one.
+/// It opens the store read-only and writes nothing of the dataset's.
 pub fn digest_line(dir: &Path, key: Key) -> Result<String, NoDigest> {
     let phase = match check(dir, key) {
         Ok(Some((phase, _))) => phase,
@@ -1017,17 +1016,14 @@ pub fn digest_line(dir: &Path, key: Key) -> Result<String, NoDigest> {
             dir.display()
         )));
     }
-    let db = dir.join(DB);
-    let unreadable = |e: Box<dyn std::error::Error>| {
+    let sha = content_sha256(dir).map_err(|e| {
         NoDigest::Unusable(format!(
             "the dataset at {} can't be read: {e}",
             dir.display()
         ))
-    };
-    let schema = schema_digest(&db).map_err(unreadable)?;
-    let content = digest(&db).map_err(unreadable)?;
+    })?;
     Ok(format!(
-        "format={} generator={} seed={} torrents={} store_schema={} schema={schema:016x} digest={content:016x}",
+        "format={} generator={} seed={} torrents={} store_schema={} sha256={sha}",
         key.format,
         key.generator,
         key.seed,
@@ -1036,20 +1032,160 @@ pub fn digest_line(dir: &Path, key: Key) -> Result<String, NoDigest> {
     ))
 }
 
-/// A digest of every table, index, view and trigger the store defines.
-fn schema_digest(db: &Path) -> Result<u64, Box<dyn std::error::Error>> {
+/// SHA-256 over what the bins read of a dataset: the manifest's bytes;
+/// the store's schema (every table, index, view and trigger in
+/// `sqlite_master`) and every row of every table, in key order, once
+/// `PRAGMA integrity_check` has found every index consistent with its table;
+/// and every file under `index/` (its relative path, size and bytes, in path
+/// order). Not the store file's bytes: a read-only open leaves SQLite's side
+/// files beside it, so they aren't stable across runs. Anything under
+/// `index/` but a plain file or folder is an error.
+pub fn content_sha256(dir: &Path) -> Result<String, String> {
+    use lodestar_store::rusqlite::types::ValueRef;
     use lodestar_store::rusqlite::{Connection, OpenFlags};
-    let c = Connection::open_with_flags(db, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-    let mut s =
-        c.prepare("SELECT type, name, tbl_name, sql FROM sqlite_master ORDER BY type, name")?;
-    let mut rows = s.query([])?;
-    let mut h = Fnv::new();
-    while let Some(row) = rows.next()? {
-        for i in 0..4 {
-            h.value(row.get_ref(i)?);
+    use sha2::{Digest, Sha256};
+    let mut h = Sha256::new();
+    hash_file(&mut h, MANIFEST, &dir.join(MANIFEST))?;
+
+    let sql = |e: lodestar_store::rusqlite::Error| format!("{DB}: {e}");
+    let c =
+        Connection::open_with_flags(dir.join(DB), OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(sql)?;
+    let check: Vec<String> = c
+        .prepare("PRAGMA integrity_check")
+        .and_then(|mut s| s.query_map([], |r| r.get(0))?.collect())
+        .map_err(sql)?;
+    if check != ["ok"] {
+        return Err(format!(
+            "{DB} fails its integrity check: {}",
+            check.join("; ")
+        ));
+    }
+    let value = |h: &mut Sha256, v: ValueRef<'_>| {
+        let (tag, bytes): (u8, Vec<u8>) = match v {
+            ValueRef::Null => (b'N', Vec::new()),
+            ValueRef::Integer(i) => (b'I', i.to_le_bytes().to_vec()),
+            ValueRef::Real(r) => (b'R', r.to_le_bytes().to_vec()),
+            ValueRef::Text(t) => (b'T', t.to_vec()),
+            ValueRef::Blob(b) => (b'B', b.to_vec()),
+        };
+        h.update([tag]);
+        h.update((bytes.len() as u64).to_le_bytes());
+        h.update(&bytes);
+    };
+    let mut tables = Vec::new();
+    {
+        let mut s = c
+            .prepare("SELECT type, name, tbl_name, sql FROM sqlite_master ORDER BY type, name")
+            .map_err(sql)?;
+        let mut rows = s.query([]).map_err(sql)?;
+        while let Some(row) = rows.next().map_err(sql)? {
+            for i in 0..4 {
+                value(&mut h, row.get_ref(i).map_err(sql)?);
+            }
+            let (kind, name, text): (String, String, Option<String>) = (
+                row.get(0).map_err(sql)?,
+                row.get(1).map_err(sql)?,
+                row.get(3).map_err(sql)?,
+            );
+            let text = text.unwrap_or_default().to_ascii_uppercase();
+            if kind == "table" && !text.starts_with("CREATE VIRTUAL TABLE") {
+                tables.push((name, text.contains("WITHOUT ROWID")));
+            }
         }
     }
-    Ok(h.0)
+    for (table, without_rowid) in tables {
+        let quoted = format!("\"{}\"", table.replace('"', "\"\""));
+        let order = if without_rowid {
+            let mut s = c
+                .prepare(&format!(
+                    "SELECT name FROM pragma_table_info({}) WHERE pk > 0 ORDER BY pk",
+                    sql_text(&table)
+                ))
+                .map_err(sql)?;
+            let keys: Vec<String> = s
+                .query_map([], |r| r.get(0))
+                .map_err(sql)?
+                .collect::<Result<_, _>>()
+                .map_err(sql)?;
+            keys.iter()
+                .map(|k| format!("\"{}\"", k.replace('"', "\"\"")))
+                .collect::<Vec<_>>()
+                .join(", ")
+        } else {
+            "rowid".to_owned()
+        };
+        h.update(table.as_bytes());
+        h.update([0]);
+        let mut s = c
+            .prepare(&format!("SELECT * FROM {quoted} ORDER BY {order}"))
+            .map_err(sql)?;
+        let cols = s.column_count();
+        let mut rows = s.query([]).map_err(sql)?;
+        while let Some(row) = rows.next().map_err(sql)? {
+            for i in 0..cols {
+                value(&mut h, row.get_ref(i).map_err(sql)?);
+            }
+        }
+    }
+
+    let mut files = Vec::new();
+    let mut todo = vec![(dir.join("index"), "index".to_owned())];
+    while let Some((at, rel)) = todo.pop() {
+        let entries = std::fs::read_dir(&at).map_err(|e| format!("{rel}: {e}"))?;
+        for entry in entries {
+            let entry = entry.map_err(|e| format!("{rel}: {e}"))?;
+            let name = entry
+                .file_name()
+                .into_string()
+                .map_err(|n| format!("a file name that isn't UTF-8: {n:?}"))?;
+            let rel = format!("{rel}/{name}");
+            let kind = std::fs::symlink_metadata(entry.path())
+                .map_err(|e| format!("{rel}: {e}"))?
+                .file_type();
+            if kind.is_dir() {
+                todo.push((entry.path(), rel));
+            } else if kind.is_file() {
+                files.push((rel, entry.path()));
+            } else {
+                return Err(format!("{rel} is neither a file nor a folder"));
+            }
+        }
+    }
+    files.sort();
+    for (rel, path) in files {
+        hash_file(&mut h, &rel, &path)?;
+    }
+    Ok(h.finalize().iter().map(|b| format!("{b:02x}")).collect())
+}
+
+/// A string as an SQL literal.
+fn sql_text(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "''"))
+}
+
+/// One file into a digest: its name, a separator, its size and its bytes.
+fn hash_file(h: &mut sha2::Sha256, rel: &str, path: &Path) -> Result<(), String> {
+    use sha2::Digest;
+    use std::io::Read;
+    let mut f = std::fs::File::open(path).map_err(|e| format!("{rel}: {e}"))?;
+    let size = f.metadata().map_err(|e| format!("{rel}: {e}"))?.len();
+    h.update(rel.as_bytes());
+    h.update([0]);
+    h.update(size.to_le_bytes());
+    let mut buf = vec![0u8; 1 << 20];
+    let mut read = 0u64;
+    loop {
+        let n = f.read(&mut buf).map_err(|e| format!("{rel}: {e}"))?;
+        if n == 0 {
+            break;
+        }
+        h.update(&buf[..n]);
+        read += n as u64;
+    }
+    if read != size {
+        return Err(format!("{rel} changed while it was read"));
+    }
+    Ok(())
 }
 
 /// A row's first two columns as text, and each column's hash.

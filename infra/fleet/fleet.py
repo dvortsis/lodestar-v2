@@ -118,9 +118,9 @@ class Ctx:
             print("fleet: no run ID, so nothing was posted to the channel")
             return
         try:
-            # The reader trusts the control plane's comments only in this shape,
-            # naming the run that posted it, which the channel helper checks
-            # against the Actions API (X-sec-S5-08-09).
+            # The reader counts the control plane's comments only in this shape,
+            # with a run ID the channel helper checks against the Actions API
+            # (X-sec-S5-08-09).
             body = f"{RESULT}\nrun: {run}\n\n`fleet.yml` ({'live' if self.live else 'dry-run'}): {line}"
             if with_status:
                 # A fresh, never-edited copy of the status, which the reader

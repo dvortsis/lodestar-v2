@@ -14,10 +14,19 @@ RESULT = f"fleet-result v1\nrun: {RUN_ID}\n\n`fleet.yml` (live): run vm-status m
 
 
 def run(**over):
-    """fleet.yml's run as the Actions API answers for it, completed after the comment (T)."""
+    """fleet.yml's run as the Actions API answers for it: started by the bot
+    (555), completed after the comment (T)."""
     out = {"id": int(RUN_ID), "repository": {"full_name": "dvortsis/lodestar-v2"},
            "path": ".github/workflows/fleet.yml", "head_branch": "main", "event": "issue_comment",
-           "status": "completed", "run_started_at": "2026-11-11T11:58:00Z", "updated_at": "2026-11-11T12:00:30Z"}
+           "status": "completed", "conclusion": "success", "triggering_actor": {"id": 555},
+           "run_started_at": "2026-11-11T11:58:00Z", "updated_at": "2026-11-11T12:00:30Z"}
+    out.update(over)
+    return out
+
+
+def job(name="act", run_id=RUN_ID, **over):
+    out = {"name": name, "run_id": int(run_id), "status": "completed", "conclusion": "success",
+           "started_at": "2026-11-11T11:59:00Z"}
     out.update(over)
     return out
 
@@ -29,15 +38,19 @@ def comment(i, uid=111, body=None, updated=T):
 class Channel:
     """The channel PR: `n` comments by the runner, `extra` arriving after the count is read."""
 
-    def __init__(self, n, extra=0, page_of=None, runs=None):
-        self.n, self.extra, self.calls, self.page_of, self.runs = n, extra, [], page_of, runs or {}
+    def __init__(self, n, extra=0, page_of=None, runs=None, jobs=None):
+        self.n, self.extra, self.calls, self.page_of = n, extra, [], page_of
+        self.runs, self.jobs = runs or {}, jobs or {}
 
     def __call__(self, method, path, body=None):
         self.calls.append(path)
         if path.startswith(RUNS):
-            if path[len(RUNS):] not in self.runs:
+            run_id, _, rest = path[len(RUNS):].partition("/")
+            if run_id not in self.runs:
                 raise SystemExit("thread: GitHub GET failed")
-            return self.runs[path[len(RUNS):]]
+            if rest == "jobs?per_page=100":
+                return {"jobs": self.jobs.get(run_id, [job(run_id=run_id)])}
+            return self.runs[run_id]
         if path == BASE:
             return {"comments": self.n}
         page = int(path.rsplit("page=", 1)[1])
@@ -59,7 +72,8 @@ class Read(unittest.TestCase):
         got, capped = thread.read(700, "111", "555", ch)
         self.assertEqual([c["body"] for c in got], ["runner", RESULT])
         self.assertFalse(capped)
-        self.assertEqual(ch.calls, [BASE, f"{BASE}/comments?per_page=100&page=1", RUNS + RUN_ID])
+        self.assertEqual(ch.calls, [BASE, f"{BASE}/comments?per_page=100&page=1", RUNS + RUN_ID,
+                                    RUNS + RUN_ID + "/jobs?per_page=100"])
 
     def test_the_newest_pages_are_read_first(self):
         ch = Channel(450)
@@ -118,17 +132,24 @@ class Read(unittest.TestCase):
 
 class ControlPlaneRun(unittest.TestCase):
     """X-sec-S5-08-09: a control-plane result counts only once the Actions API
-    confirms the run it names posted it."""
+    confirms its run: fleet.yml's, started by the bot, with its act or refuse
+    job run; one result per run."""
 
-    def kept(self, comments, runs):
-        ch = Channel(len(comments), page_of=lambda p: comments if p == 1 else [], runs=runs)
-        return [c["id"] for c in thread.read(700, "111", "555", ch)[0]], ch
+    def kept(self, comments, runs, jobs=None):
+        ch = Channel(len(comments), page_of=lambda p: comments if p == 1 else [], runs=runs, jobs=jobs)
+        got, capped = thread.read(700, "111", "555", ch)
+        return [c["id"] for c in got], capped, ch
 
     def test_a_confirmed_run_keeps_its_result(self):
         self.assertEqual(self.kept([comment(1, 41898282, RESULT)], {RUN_ID: run()})[0], [1])
+        # A refusal's run: refuse ran, act was skipped.
+        self.assertEqual(self.kept([comment(1, 41898282, RESULT)], {RUN_ID: run()},
+                                   {RUN_ID: [job("act", conclusion="skipped"), job("refuse")]})[0], [1])
         # While the run is still going, its last update can be before the comment.
         self.assertEqual(self.kept([comment(1, 41898282, RESULT)],
-                                   {RUN_ID: run(status="in_progress", updated_at="2026-11-11T11:58:05Z")})[0], [1])
+                                   {RUN_ID: run(status="in_progress", conclusion=None,
+                                                updated_at="2026-11-11T11:58:05Z")},
+                                   {RUN_ID: [job(status="in_progress", conclusion=None)]})[0], [1])
         # Up to RUN_GRACE after a completed run's last update.
         self.assertEqual(self.kept([comment(1, 41898282, RESULT)], {RUN_ID: run(updated_at="2026-11-11T11:58:01Z")})[0],
                          [1])
@@ -138,12 +159,13 @@ class ControlPlaneRun(unittest.TestCase):
             "another workflow": run(path=".github/workflows/ci.yml"),
             "a workflow of the same name elsewhere": run(path=".github/workflows/sub/fleet.yml"),
             "another branch": run(head_branch="slice/x"),
-            "a pull request": run(event="pull_request"),
-            "a pull request target": run(event="pull_request_target"),
-            "a workflow run": run(event="workflow_run"),
+            "another event": run(event="push"),
             "another repository": run(repository={"full_name": "someone/lodestar-v2"}),
             "no repository": run(repository=None),
             "another run's answer": run(id=47000000002),
+            "a skipped run": run(conclusion="skipped"),
+            "started by someone else": run(triggering_actor={"id": 111}),
+            "started by no one known": run(triggering_actor=None),
             "started after the comment": run(run_started_at="2026-11-11T12:00:01Z"),
             "ended long before the comment": run(updated_at="2026-11-11T11:57:59Z"),
             "an unreadable start": run(run_started_at="soon"),
@@ -154,29 +176,57 @@ class ControlPlaneRun(unittest.TestCase):
             with self.subTest(name):
                 self.assertEqual(self.kept([comment(1, 41898282, RESULT)], {RUN_ID: answer})[0], [])
 
-    def test_a_run_the_api_doesnt_answer_for_drops_it_and_the_read_goes_on(self):
-        got, ch = self.kept([comment(1, 111, "runner"), comment(2, 41898282, RESULT)], {})
-        self.assertEqual(got, [1])
+    def test_a_run_whose_result_jobs_didnt_run_drops_it(self):
+        for name, jobs in {
+            "no jobs": [],
+            "only the gate": [job("gate")],
+            "both skipped": [job("act", conclusion="skipped"), job("refuse", conclusion="skipped")],
+            "queued": [job(status="queued", conclusion=None)],
+            "started after the comment": [job(started_at="2026-11-11T12:00:01Z")],
+            "no start": [job(started_at=None)],
+            "another run's job": [job(run_id="47000000002")],
+        }.items():
+            with self.subTest(name):
+                self.assertEqual(self.kept([comment(1, 41898282, RESULT)], {RUN_ID: run()}, {RUN_ID: jobs})[0], [])
+
+    def test_a_run_confirms_one_result(self):
+        later = {**comment(2, 41898282, RESULT), "created_at": "2026-11-11T12:00:10Z",
+                 "updated_at": "2026-11-11T12:00:10Z"}
+        self.assertEqual(self.kept([comment(1, 41898282, RESULT), later], {RUN_ID: run()})[0], [1])
+        # The oldest result the run confirms is the one kept.
+        early = {**comment(3, 41898282, RESULT), "created_at": "2026-11-11T11:57:00Z",
+                 "updated_at": "2026-11-11T11:57:00Z"}
+        self.assertEqual(self.kept([early, comment(1, 41898282, RESULT)], {RUN_ID: run()})[0], [1])
+
+    def test_a_lookup_the_api_refuses_fails_the_read(self):
+        ch = Channel(2, page_of=lambda p: [comment(1, 111, "runner"), comment(2, 41898282, RESULT)] if p == 1 else [])
+        with self.assertRaises(SystemExit):
+            thread.read(700, "111", "555", ch)
         self.assertIn(RUNS + RUN_ID, ch.calls)
 
-    def test_each_run_is_asked_for_once_and_at_most_max_runs(self):
+    def test_past_max_runs_the_newest_are_checked_and_it_says_so(self):
         results = [comment(i, 41898282, RESULT.replace(RUN_ID, str(47000000000 + i))) for i in range(1, 61)]
         results.append(comment(61, 41898282, RESULT))  # a second result of run 1
         runs = {str(47000000000 + i): run(id=47000000000 + i) for i in range(1, 61)}
-        got, ch = self.kept(results, runs)
-        asked = [p for p in ch.calls if p.startswith(RUNS)]
+        got, capped, ch = self.kept(results, runs)
+        asked = [p for p in ch.calls if p.startswith(RUNS) and not p.endswith("/jobs?per_page=100")]
         self.assertEqual(len(asked), thread.MAX_RUNS)
         self.assertEqual(len(set(asked)), len(asked))
-        # The newest comments' runs are asked for (run 1 first, from comment 61, then 60 down to 12),
-        # and run 1's answer counts for both its results.
-        self.assertEqual(got, [1, *range(12, 62)])
+        self.assertTrue(capped)
+        # The newest comments' runs are asked for (run 1 first, from comment 61, then 60 down to 12);
+        # run 1 confirms its oldest result only.
+        self.assertEqual(got, [1, *range(12, 61)])
+        self.assertFalse(self.kept(results[:50], runs)[1])
 
-    def test_the_events_are_fleet_ymls_own(self):
+    def test_the_events_and_jobs_are_fleet_ymls_own(self):
         from pathlib import Path
 
         import yaml
         wf = yaml.safe_load((Path(thread.__file__).resolve().parents[2] / thread.FLEET_WORKFLOW).read_text())
         self.assertEqual(tuple(wf.get("on", wf.get(True))), thread.FLEET_EVENTS)
+        for name in thread.RESULT_JOBS:
+            self.assertIn(name, wf["jobs"])
+            self.assertNotIn("name", wf["jobs"][name])  # the API names a job by its key
 
 
 class BotShape(unittest.TestCase):

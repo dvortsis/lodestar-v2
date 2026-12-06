@@ -3,8 +3,8 @@
 Role names, ages, expiry and compute cost so far. Never a Linode label,
 fingerprint, address, firewall ID, run ID or any other ID. The one ID the
 channel carries is outside this text: a result comment's `run:` header
-(fleet.py's report) names the Actions run that posted it, so the operator's
-helper can check it (X-sec-S5-08-09, a refinement of rule 6 for that header
+(fleet.py's report) holds an Actions run ID, so the operator's helper can
+check that run (X-sec-S5-08-09, a refinement of rule 6 for that header
 only).
 """
 

@@ -29,7 +29,7 @@ refuse_tag() {
 # Exit 2: refused for every session. Exit 3: a merge, refused for every
 # session but the runner. The reason is printed.
 TAG_CHECK=$(cat <<'PY'
-import os, re, shlex, sys
+import json, os, re, shlex, sys, urllib.parse
 
 OPS = ";&|()<>"
 WORD_OR_OP = re.compile(r"[;&|()<>]+|[^\s;&|()<>]+")
@@ -230,35 +230,114 @@ GQL_BAD = re.compile(r"(create|update|delete)refs?\b|release|ruleset|deployment|
 GQL_MERGE = re.compile(r"(merge|automerge)pullrequest|enablepullrequestautomerge")
 ID_PARENTS = {"pulls", "issues", "comments", "runs", "commits", "reviews", "check-runs"}
 # The header of an instruction to the cloud operator (infra/operator/message.py):
-# only the build runner posts one (X-sec-S5-08-09).
+# only the build runner posts one, and a comment whose body this can't read is
+# the runner's too (X-sec-S5-08-09). main() exits 4 for these.
 INSTRUCTION = "operator-instruction v1"
-INSTRUCTION_REFUSAL = ("instruction", "this session may not post an operator instruction; only the build runner does.")
+COMMENT = "comment"
+INSTRUCTION_REFUSAL = (COMMENT, "this session may not post an operator instruction.")
+UNREAD_REFUSAL = (COMMENT, "this session may not post a comment whose body the guard can't read.")
 
 
 def file_text(name):
-    """A body file's text, or None when it can't be read (stdin, missing)."""
+    """A body file's text, or None when it can't be read (stdin, missing). A
+    relative path is read from the session's folder (the hook's `cwd`)."""
     if not name or name == "-" or unreadable(name):
         return None
+    path = os.path.join(os.environ.get("HOOK_CWD", ""), os.path.expanduser(name))
     try:
-        with open(os.path.expanduser(name), encoding="utf-8", errors="replace") as f:
+        with open(path, encoding="utf-8", errors="replace") as f:
             return f.read(1 << 20)
     except OSError:
         return None
 
 
-def holds_instruction(fields, input_src, whole):
-    """Whether a write's body may hold an operator instruction: in a field's
-    value, a body file (`body=@f`, `--input f`), or text written into the
-    command itself (a heredoc fed to `--input -`)."""
-    texts = [whole]
+def api_path(endpoint):
+    """An API endpoint as one spelling: no host, query or fragment, decoded,
+    lower case, and no empty, `.` or `..` segments."""
+    p = urllib.parse.unquote(re.split(r"[?#]", endpoint, maxsplit=1)[0])
+    p = re.sub(r"^[a-z][a-z0-9+.-]*://[^/]*", "", p, flags=re.I)
+    out = []
+    for seg in p.lower().split("/"):
+        if seg in ("", "."):
+            continue
+        if seg == "..":
+            if out:
+                out.pop()
+            continue
+        out.append(seg)
+    return "/".join(out)
+
+
+def heredoc(whole):
+    """(text, quoted) of the command's inline heredoc, or None."""
+    m = re.search(r"<<-?[ \t]*(['\"]?)(\w+)\1[^\n]*\n(.*?)\n[ \t]*\2[ \t]*(\n|$)", whole, re.S)
+    return (m.group(3), bool(m.group(1))) if m else None
+
+
+def json_body(text):
+    """A JSON object's `body`, or None when the text isn't one with a string body."""
+    try:
+        value = json.loads(text)
+    except ValueError:
+        return None
+    body = value.get("body") if isinstance(value, dict) else None
+    return body if isinstance(body, str) else None
+
+
+def check_comment(sources, whole):
+    """A comment's body, from each of `sources` (("text", value), ("file",
+    path) or ("json", path); a path `-` is stdin): an operator instruction
+    when it starts with the header (message.parse's rule), and refused when
+    the guard can't read it."""
+    if "$'" in whole:
+        return UNREAD_REFUSAL
+    doc = heredoc(whole)
+    for kind, value in sources:
+        if kind == "text":
+            if unreadable(value):
+                return UNREAD_REFUSAL
+            body = value
+        else:
+            if value in ("", "-"):
+                if doc is None or (not doc[1] and unreadable(doc[0])):
+                    return UNREAD_REFUSAL
+                text = doc[0]
+            else:
+                text = file_text(value)
+                if text is None:
+                    return UNREAD_REFUSAL
+            body = json_body(text) if kind == "json" else text
+            if body is None:
+                return UNREAD_REFUSAL
+        if body.lstrip().startswith(INSTRUCTION):
+            return INSTRUCTION_REFUSAL
+    return None
+
+
+def field_sources(fields, input_src):
+    """A REST comment's body sources: its `body` fields and `--input`."""
+    out = []
     for f in fields:
-        value = f.split("=", 1)[1] if "=" in f else f
-        texts.append(value)
-        if value.startswith("@"):
-            texts.append(file_text(value[1:]) or "")
+        key, eq, value = f.partition("=")
+        if eq and key == "body":
+            out.append(("file", value[1:]) if value.startswith("@") else ("text", value))
     if input_src is not None:
-        texts.append(file_text(input_src) or "")
-    return any(INSTRUCTION in t for t in texts)
+        out.append(("json", input_src))
+    return out
+
+
+def graphql_body(query):
+    """The literal `body` of a GraphQL addComment, or None."""
+    m = re.search(r'body\s*:\s*"""(.*?)"""', query, re.S)
+    if m:
+        return m.group(1)
+    m = re.search(r'body\s*:\s*"((?:[^"\\]|\\.)*)"', query, re.S)
+    if not m:
+        return None
+    try:
+        return json.loads('"' + m.group(1) + '"')
+    except ValueError:
+        return None
 
 
 def check_gh(args, whole):
@@ -283,11 +362,20 @@ def check_gh(args, whole):
     if sub == "pr" and action == "merge":
         return ("merge", "this session may not merge pull requests.")
     if sub in ("pr", "issue") and action == "comment":
-        files = [v for k, v in zip(after, after[1:]) if k in ("-F", "--body-file")]
-        files += [a.split("=", 1)[1] for a in after if a.startswith("--body-file=")]
-        if holds_instruction([], None, whole) or any(INSTRUCTION in (file_text(f) or "") for f in files):
-            return INSTRUCTION_REFUSAL
-        return None
+        sources = []
+        for k, a in enumerate(after):
+            value = after[k + 1] if k + 1 < len(after) else ""
+            if a in ("-b", "--body"):
+                sources.append(("text", value))
+            elif a.startswith("--body="):
+                sources.append(("text", a[len("--body="):]))
+            elif a in ("-F", "--body-file"):
+                sources.append(("file", value))
+            elif a.startswith("--body-file="):
+                sources.append(("file", a[len("--body-file="):]))
+            elif a in ("-e", "--editor"):
+                return UNREAD_REFUSAL
+        return check_comment(sources, whole)
     if sub != "api":
         return None
     rest = after
@@ -317,7 +405,7 @@ def check_gh(args, whole):
     if endpoint is None:
         return None
     method = (method or ("POST" if fields or input_src is not None else "GET")).upper()
-    path = re.sub(r"^[a-z]+://[^/]+", "", endpoint.split("?", 1)[0].lower()).strip("/")
+    path = api_path(endpoint)
     if re.search(r"(^|/)graphql$", path):
         # A body from a file or stdin can't be read here; `-f query=` covers
         # every ordinary use.
@@ -331,8 +419,13 @@ def check_gh(args, whole):
                      for f in fields if re.match(r"query=", f))
         if unread:
             return "this session may not send a GraphQL request it can't read in full; pass it with -f, written out."
-        if "addcomment" in text and holds_instruction(fields, input_src, whole):
-            return INSTRUCTION_REFUSAL
+        if "addcomment" in text:
+            query = next((f.split("=", 1)[1] for f in fields if f.startswith("query=")), "")
+            body = graphql_body(query)
+            if body is None:
+                return UNREAD_REFUSAL
+            if body.lstrip().startswith(INSTRUCTION):
+                return INSTRUCTION_REFUSAL
         if "mutation" in text and GQL_BAD.search(text):
             if GQL_MERGE.search(text):
                 return ("merge", "this session may not merge pull requests.")
@@ -358,8 +451,10 @@ def check_gh(args, whole):
         return "this session may not change a tag, release, ruleset, environment, deployment or workflow run."
     if re.search(r"(^|/)actions/runs/[^/]+/approve$", path):
         return "this session may not approve a workflow run."
-    if re.search(r"(^|/)issues/[^/]+/comments$", path) and holds_instruction(fields, input_src, whole):
-        return INSTRUCTION_REFUSAL
+    if re.search(r"(^|/)issues/([^/]+/comments|comments/[^/]+)$", path):
+        reason = check_comment(field_sources(fields, input_src), whole)
+        if reason:
+            return reason
     m = re.search(r"(^|/)git/refs/heads/(.+)$", path)
     if m and bad_ref(m.group(2)):
         return "this session may not change a release line."
@@ -381,7 +476,7 @@ def main():
     cmds = commands(scan(whole))
     for line in whole.split("\n"):
         cmds += commands(line)
-    merge = None
+    merge = comment = None
     for cmd in cmds:
         for w in cmd:
             if w.startswith("GIT_CONFIG") and re.search(r"push\.followtags|remote\.[^=\s]+\.(push|mirror)", w.lower()):
@@ -395,7 +490,9 @@ def main():
                 reason = check_gh(cmd[i + 1:], whole)
             else:
                 continue
-            if isinstance(reason, tuple):
+            if isinstance(reason, tuple) and reason[0] == COMMENT:
+                comment = comment or reason[1]
+            elif isinstance(reason, tuple):
                 merge = merge or reason[1]
             elif reason:
                 print(reason)
@@ -403,6 +500,9 @@ def main():
     if merge:
         print(merge)
         return 3
+    if comment:
+        print(comment)
+        return 4
     return 0
 
 
@@ -411,15 +511,18 @@ PY
 )
 
 merge_reason=
+comment_reason=
 parsed=
 if [ "$tool" = Bash ]; then
   # Continuation lines joined, so a command split with a backslash is read whole.
   cmd=$(printf '%s' "$input" | jq -r '.tool_input.command // empty' 2>/dev/null | sed -e ':a' -e '/\\$/N; s/\\\n/ /; ta')
-  reason=$(printf '%s' "$cmd" | python3 -I -c "$TAG_CHECK" 2>/dev/null)
+  hook_cwd=$(printf '%s' "$input" | jq -r '.cwd // empty' 2>/dev/null)
+  reason=$(printf '%s' "$cmd" | HOOK_CWD="$hook_cwd" python3 -I -c "$TAG_CHECK" 2>/dev/null)
   case $? in
     0) parsed=1 ;;
     2) refuse_tag "$reason" ;;
     3) parsed=1; merge_reason=$reason ;;
+    4) parsed=1; comment_reason=$reason ;;
     *)
       # The parser didn't run (no python3) or failed: refuse only the
       # commands it exists to read, so reading and committing still work.
@@ -442,6 +545,11 @@ refuse() {
   exit 2
 }
 
+refuse_comment() {
+  echo "Blocked by .claude/hooks/merge-guard.sh: $1 Only the build runner posts operator instructions. For any other comment, write its body with the Write tool and pass the file: \`gh api … -F body=@<file>\`." >&2
+  exit 2
+}
+
 case "$tool" in
   mcp__github__merge_pull_request | mcp__github__enable_pr_auto_merge)
     refuse "this session may not merge pull requests." ;;
@@ -450,9 +558,11 @@ case "$tool" in
     case "$branch" in main | refs/heads/main) refuse "this session may not write to main." ;; esac ;;
   mcp__github__add_issue_comment)
     body=$(printf '%s' "$input" | jq -r '.tool_input.body // empty' 2>/dev/null)
-    case "$body" in *"operator-instruction v1"*) refuse "this session may not post an operator instruction; only the build runner does." ;; esac ;;
+    body=${body#"${body%%[![:space:]]*}"}
+    case "$body" in "operator-instruction v1"*) refuse_comment "this session may not post an operator instruction." ;; esac ;;
   Bash)
     [ -n "$merge_reason" ] && refuse "$merge_reason"
+    [ -n "$comment_reason" ] && refuse_comment "$comment_reason"
     # $segs (above) holds only the push itself, not other commands chained
     # with it. A bare `git push` while on main, and raw API calls, get
     # through; branch protection on main backs those.

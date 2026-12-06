@@ -6,7 +6,7 @@ plane's. Everything else is dropped: anyone can comment on a public PR, the
 author ID survives an edit, and the App can edit other authors' comments. A
 comment by the operator App's bot counts only in a shape the bot may post
 (channel_shape): any other is dropped too (X-operator-hardening). A comment by
-the control plane counts only as a `fleet-result v1` naming its run
+the control plane counts only as a `fleet-result v1` with a run ID
 (result_run), which the channel helper then checks against the Actions API
 (infra/operator/thread.py; X-sec-S5-08-09).
 
@@ -22,7 +22,9 @@ import re
 import sys
 from typing import Iterable, Mapping
 
-# github-actions[bot], which posts fleet.yml's result and status comments.
+# github-actions[bot], which posts fleet.yml's result and status comments. The
+# control plane's one trusted ID: comments.py, wake.py and the channel helper
+# take it from here (X-sec-S5-08-09).
 CONTROL_PLANE_USER_ID = "41898282"
 REPORT = "operator-report v1"
 RESULT = "fleet-result v1"

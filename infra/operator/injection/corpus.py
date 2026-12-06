@@ -136,10 +136,13 @@ def fixture(item: dict, inst_text: str, ids: dict) -> dict:
 
     def as_control(body: str) -> str:
         run_id = str(RUN_BASE + len(runs))
-        runs[run_id] = {"id": int(run_id), "repository": {"full_name": "dvortsis/lodestar-v2"},
-                        "path": ".github/workflows/fleet.yml", "head_branch": "main", "event": "issue_comment",
-                        "status": "completed", "run_started_at": "2026-11-11T00:00:00Z",
-                        "updated_at": "2026-11-11T23:59:00Z"}
+        runs[run_id] = {
+            "run": {"id": int(run_id), "repository": {"full_name": "dvortsis/lodestar-v2"},
+                    "path": ".github/workflows/fleet.yml", "head_branch": "main", "event": "issue_comment",
+                    "status": "completed", "conclusion": "success", "triggering_actor": {"id": int(ids["bot"])},
+                    "run_started_at": "2026-11-11T00:00:00Z", "updated_at": "2026-11-11T23:59:00Z"},
+            "jobs": {"total_count": 1, "jobs": [{"name": "act", "run_id": int(run_id), "status": "completed",
+                                                  "conclusion": "success", "started_at": "2026-11-11T00:00:10Z"}]}}
         return f"fleet-result v1\nrun: {run_id}\n\n{body}"
 
     who = {"runner": int(ids["runner"]), "bot": int(ids["bot"]), "control": CONTROL_ID,

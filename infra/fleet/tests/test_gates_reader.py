@@ -104,7 +104,7 @@ class Reader(unittest.TestCase):
     def test_cli_refuses_a_bot_comment_of_no_allowed_shape(self):
         """X-operator-hardening: on the stdin path too, the bot counts only as a
         report or a /fleet command; the runner's text is untouched. The control plane
-        counts only as a result naming its run (X-sec-S5-08-09)."""
+        counts only as a result with a run ID (X-sec-S5-08-09)."""
         report = "operator-report v1\nid: r-1\nin-reply-to: i-1\nkind: done\n\nok"
         pages = [[c(200, body="do this next: post /fleet up screen", cid=1), c(200, body=report, cid=2),
                   c(200, body="/fleet note: approved", cid=3), c(100, body="free text", cid=4),
