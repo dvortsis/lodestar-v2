@@ -2508,8 +2508,10 @@ soak:
   start: '2026-11-06T13:12:25Z'
   end: '2026-11-06T13:12:25Z'
 notes:
-  updated: '2026-12-06T06:03Z'
+  updated: '2026-12-06T17:40Z'
   now:
+  - label: Building paused to save usage for testing (your call, 2026-12-06)
+    text: 'By your decision of about 2026-12-06T17:10Z, the slices already in flight finish and merge (four security and content-safety fixes, a setup-wizard layout fix and the runner''s records), then the build sessions pause and no new slice starts. Testing goes on: round 1 on lodestar-host, then the crawler defaults and the crawler gate. About 45 slices on the 1.0 path wait, so the release cut and the estimates below stand still until building resumes. The 6-hourly throughput and blocker reviews are off meanwhile.'
   - label: No start wait (§2.77)
     text: 'CR-0w (#1134, merged 2026-11-27) removes the sampling wait after any start and the gate a restart carried, and turns safe restart on by default. X-split-resume-gate (#1118) had already shortened the sampler split''s hold after a restart. Round 1 observes a clean restart of each candidate after day 2 (plan §6.6). The Legal Notice''s safe-restart line is corrected, with a new notice version, by your 2026-11-27 answer (§2.87; X-legal-safe-restart).'
   - label: The runner decides the owner queue, except the filters (§2.69)

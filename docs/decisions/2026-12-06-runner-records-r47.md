@@ -47,6 +47,10 @@ The first view is unchanged in each case.
 - `docs/decisions/2026-12-06-X-docker-cache-lock.md`: `locked` could add up to about 11.5 min, less in practice, since both compiles share the runner's CPUs. It now cites §2.89 for the hours with no CPU load tests, and architecture §11. CI run ids removed.
 - `docs/decisions/2026-12-06-X-win-service-smoke.md`: CI run and job ids removed.
 
+## Building pauses (the owner, 2026-12-06)
+- The owner decided at about 17:10Z that the slices in flight finish and merge, then the build sessions pause to save usage for testing. No new slice starts: X-logscrub-cut was stopped before its step 0.
+- The runner keeps answering round 1, merges the in-flight PRs after review, and turns off its 6-hourly throughput and blocker reviews meanwhile. The dashboard's "now" notes say so.
+
 ## Process
 - **Held work** (B-13 and B-21): public text names a held finding by id, severity and surface only, and that includes every commit subject and body, which a merge commit carries onto `main`. A held branch's first push waits for the runner's hygiene review, whatever the stop hook asks (`runner/standards.md` §5 item 9; steward skill §1 item 7).
 
