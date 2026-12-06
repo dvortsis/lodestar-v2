@@ -48,7 +48,7 @@
 	"help_ch_insights_3": "A young index grows over days and weeks. Don't expect it to fill in the first hour.",
 	"help_ch_alerts_title": "Alerts",
 	"help_ch_alerts_lead": "An alert is a search Lodestar keeps running. It tells you when new torrents match.",
-	"help_ch_alerts_1": "Select Save search on Search, or New alert on Alerts, to make an alert.",
+	"help_ch_alerts_1": "Select Create alert on Search, or on Alerts, to make an alert.",
 	"help_ch_alerts_2": "An alert can show new matches in the app, in an RSS feed or on a notification channel.",
 	"help_ch_alerts_3": "A feed reader that can't sign in needs a feed token from Settings → Security, added to the feed address. The token reads every feed, so keep that address private and make one token per app.",
 	"help_ch_alerts_note": "The guide has no Alerts chapter yet. The Search chapter is the closest.",

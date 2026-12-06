@@ -270,14 +270,19 @@ async fn a_restart_within_the_day_never_fetches_the_dump_again() {
     let at = (NOW - 3600).to_string().into_bytes();
     state.set(anidb::STATE_DUMP_AT, at).await.unwrap();
     let wire = Arc::new(Silent::default());
-    let got = plugin()
-        .lookup(
-            &kit_with(wire.clone(), state.clone()),
-            &tv("Star Fragments", None),
-        )
-        .await;
+    let k = kit_with(wire.clone(), state.clone());
+    let got = plugin().lookup(&k, &tv("Star Fragments", None)).await;
     assert_eq!(got.unwrap_err().0, anidb::WAITING);
     assert_eq!(wire.count.load(Ordering::SeqCst), 0);
+    // The dump's host is held until the next fetch is allowed, so the
+    // enrichment runtime keeps its items waiting (SRC-03).
+    let now = tokio::time::Instant::now();
+    match k.http.limiter().state("anidb.net", now) {
+        lodestar_sources::HostState::Blocked { until } => {
+            assert_eq!(until, now + Duration::from_secs(23 * 3600));
+        }
+        other => panic!("not held: {other:?}"),
+    }
     // A day later it's fetched.
     let later = AniDb::with_clock(creds(), Arc::new(|| NOW + 23 * 3600));
     let r = replayer("anidb_no_match");
@@ -416,6 +421,14 @@ async fn an_api_error_holds_for_an_hour() {
     let p = plugin();
     let q = tv("Star Fragments", None);
     assert_eq!(p.lookup(&k, &q).await.unwrap_err().0, anidb::API_ERROR);
+    // Recorded in the client's limiter too, so the enrichment runtime
+    // waits for it rather than pass items over (SRC-03).
+    assert!(matches!(
+        k.http
+            .limiter()
+            .state("api.anidb.net", tokio::time::Instant::now()),
+        lodestar_sources::HostState::Blocked { .. }
+    ));
     tokio::time::advance(Duration::from_secs(3599)).await;
     assert_eq!(p.lookup(&k, &q).await.unwrap_err().0, anidb::HELD);
     assert_eq!(r.requests().len(), 2);

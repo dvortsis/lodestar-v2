@@ -1092,6 +1092,16 @@ impl<F: Fetch> Client<F> {
         &self.limiter
     }
 
+    /// A plugin's own wait on `host` for `wait` (an API error on a 200,
+    /// a quota the service names), which the limiter can't see in a
+    /// status: recorded as a block, so no request goes to the host before
+    /// it ends and the enrichment runtimes wait for it rather than pass
+    /// items over (SRC-03). A later hold only ever extends an earlier one.
+    pub fn hold(&self, host: &str, wait: Duration) {
+        let now = Instant::now();
+        self.limiter.block(host, later(now, wait), now);
+    }
+
     /// One poll of `unit` (a feed URL, an indexer id): waits out the
     /// unit's own back-off and the poll gate ([`HostLimiter::try_poll`]),
     /// then sends as [`send`](Self::send) does, but records the answer

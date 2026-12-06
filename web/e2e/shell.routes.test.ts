@@ -535,7 +535,7 @@ test.describe('skip link', () => {
 		await expect(skip).toBeAttached();
 		// Let the page's own request settle first: its content arriving between Tab and Enter
 		// (the Alerts page calls the API on load) made the focus on main flaky.
-		await expect(page.getByRole('heading', { name: 'No saved searches yet' })).toBeVisible();
+		await expect(page.getByRole('heading', { name: 'No alerts yet' })).toBeVisible();
 		await page.keyboard.press('Tab');
 		await expect(skip).toBeFocused();
 		await expect(skip).toBeInViewport();

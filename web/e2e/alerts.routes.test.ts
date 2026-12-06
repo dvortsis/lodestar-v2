@@ -7,6 +7,7 @@ import { expectNoA11yViolations } from './a11y';
 import { dialogSettled } from './support/dialog';
 import { liveEvents } from './support/events-server';
 import { heightAfterSettling, shifts, watchShifts } from './support/layout-shift';
+import { body as resultsBody, hits, server } from './search-results.fixtures';
 import { expect, test } from './support/test';
 import type { OpenApiMock } from './mock/openapi-mock';
 
@@ -216,11 +217,11 @@ test.describe('the list', () => {
 		).toBeVisible();
 	});
 
-	test('with no saved searches it offers one next step', async ({ page, go, mock }) => {
+	test('with no alerts it offers one next step', async ({ page, go, mock }) => {
 		listMocks(mock, []);
 		await go('/alerts');
-		await expect(page.getByRole('heading', { name: 'No saved searches yet' })).toBeVisible();
-		await expect(page.getByRole('button', { name: 'New alert' })).toHaveCount(1);
+		await expect(page.getByRole('heading', { name: 'No alerts yet' })).toBeVisible();
+		await expect(page.getByRole('button', { name: 'Create alert' })).toHaveCount(1);
 	});
 
 	test('a failed load shows a banner with Retry, and a retry recovers', async ({
@@ -452,10 +453,118 @@ test.describe('one alert', () => {
 	});
 });
 
+// Create alert starts on Search (U18): the list's button goes there with the bar, and the dialog
+// opens from the bar with the shown query.
+async function openCreate(page: Page, go: (path: string) => Promise<unknown>, mock: OpenApiMock) {
+	server(mock, () => resultsBody(hits(3)));
+	await go('/search?q=nature+4k&create-alert=1');
+	await page.getByTestId('alert-from-search').getByRole('button', { name: 'Create alert' }).click();
+}
+
+test.describe('Create alert from a search (X-alert-noun)', () => {
+	test.use({ viewport: { width: 1366, height: 800 } });
+
+	test('the list button opens Search with the bar, the query and its match count', async ({
+		page,
+		go,
+		mock
+	}) => {
+		listMocks(mock);
+		server(mock, () => resultsBody(hits(3)));
+		await go('/alerts');
+		await page.getByTestId('alerts-new').click();
+		await expect(page).toHaveURL(/\/search\?.*create-alert=1/);
+		const bar = page.getByTestId('alert-from-search');
+		await expect(bar.getByRole('heading', { name: 'Create alert from this search' })).toBeVisible();
+		await expect(bar.getByTestId('alert-bar-empty')).toBeVisible();
+		await expect(bar.getByRole('button', { name: 'Create alert' })).toBeDisabled();
+		await go('/search?q=lantern&create-alert=1');
+		await expect(bar.getByText('lantern')).toBeVisible();
+		await expect(bar.getByTestId('alert-bar-matches')).toContainText('torrents match now');
+		await expect(bar.getByRole('button', { name: 'Create alert' })).toBeEnabled();
+	});
+
+	test('the bar stays while you type another query', async ({ page, go, mock }) => {
+		server(mock, () => resultsBody(hits(3)));
+		await go('/search?q=lantern&create-alert=1');
+		const bar = page.getByTestId('alert-from-search');
+		await expect(bar.getByText('lantern')).toBeVisible();
+		const input = page.getByRole('combobox').first();
+		await input.fill('nature 4k');
+		await input.press('Enter');
+		await expect(page).toHaveURL(/q=nature/);
+		await expect(page).toHaveURL(/create-alert=1/);
+		await expect(bar.getByText('nature 4k')).toBeVisible();
+	});
+
+	test('the bar goes when you leave the flow inside the app', async ({ page, go, mock }) => {
+		server(mock, () => resultsBody(hits(3)));
+		await go('/search?q=lantern&create-alert=1');
+		const bar = page.getByTestId('alert-from-search');
+		await expect(bar).toBeVisible();
+		await page.getByRole('link', { name: 'Search', exact: true }).click();
+		await expect(page).not.toHaveURL(/create-alert/);
+		await expect(bar).toHaveCount(0);
+	});
+
+	test('no bar without the parameter', async ({ page, go, mock }) => {
+		server(mock, () => resultsBody(hits(3)));
+		await go('/search?q=lantern');
+		await expect(page.getByTestId('results-count')).toBeVisible();
+		await expect(page.getByTestId('alert-from-search')).toHaveCount(0);
+	});
+
+	test('the toast says "Alert created" and View links to the alert', async ({ page, go, mock }) => {
+		listMocks(mock);
+		mock.on('createSavedSearch', (request) => ({
+			status: 201,
+			body: saved({ id: 9, ...(body(request) as object), name: 'Nature docs' })
+		}));
+		mock.on('getSavedSearch', saved({ id: 9, name: 'Nature docs' }));
+		mock.on('listAlerts', { items: [], next_cursor: null });
+		await openCreate(page, go, mock);
+		const dialog = page.getByRole('dialog', { name: 'Create alert' });
+		await dialog.getByLabel('Name').fill('Nature docs');
+		await dialog.getByRole('button', { name: 'Create alert' }).click();
+		const toast = page.getByTestId('toast');
+		await expect(toast).toContainText('Alert created');
+		await toast.getByRole('link', { name: 'View' }).click();
+		await expect(page).toHaveURL(/\/alerts\/9/);
+	});
+});
+
+test.describe('the alert page header at 320 px (DR-a-18)', () => {
+	test.use({ viewport: { width: 320, height: 800 } });
+
+	test('Active and Delete share one row under the query', async ({ page, go, mock }) => {
+		detailMocks(mock);
+		await go('/alerts/1');
+		const actions = page.getByTestId('alert-actions');
+		await expect(actions).toBeVisible();
+		await expect(actions.getByTestId('alert-delete')).toBeVisible();
+		await expect
+			.poll(
+				async () => {
+					const [a, b] = await Promise.all([
+						actions.getByRole('switch').boundingBox(),
+						actions.getByTestId('alert-delete').boundingBox()
+					]);
+					return a && b ? Math.abs(a.y + a.height / 2 - (b.y + b.height / 2)) < 8 : null;
+				},
+				{ timeout: 10_000 }
+			)
+			.toBe(true);
+		expect(
+			await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)
+		).toBe(true);
+		await expect(page.getByTestId('alert-notifications-link')).toHaveCount(0);
+	});
+});
+
 test.describe('the dialogs', () => {
 	test.use({ viewport: { width: 1366, height: 800 } });
 
-	test('save: fields, defaults, and a created search opens its page', async ({
+	test('save: fields, defaults, and the toast’s View opens the new alert', async ({
 		page,
 		go,
 		mock
@@ -467,19 +576,17 @@ test.describe('the dialogs', () => {
 		}));
 		mock.on('getSavedSearch', saved({ id: 9, name: 'Nature docs', rss: true }));
 		mock.on('listAlerts', { items: [], next_cursor: null });
-		await go('/alerts');
-		await page.getByTestId('alerts-new').click();
-		const dialog = page.getByRole('dialog', { name: 'Save search' });
+		await openCreate(page, go, mock);
+		const dialog = page.getByRole('dialog', { name: 'Create alert' });
 		await expect(dialog.getByLabel('Name')).toBeVisible();
-		await expect(dialog.getByLabel('Query')).toHaveValue('');
+		await expect(dialog.getByLabel('Query')).toHaveValue('nature 4k');
 		await expect(dialog.getByText('Alerts cover torrents indexed from now on')).toBeVisible();
 		await expect(dialog.getByRole('checkbox', { name: 'In the app' })).toBeChecked();
 		await expect(dialog.getByRole('checkbox', { name: 'RSS feed' })).not.toBeChecked();
 		await dialog.getByLabel('Name').fill('Nature docs');
-		await dialog.getByLabel('Query').fill('nature 4k');
 		await dialog.getByRole('checkbox', { name: 'RSS feed' }).check();
-		await dialog.getByRole('button', { name: 'Save search' }).click();
-		await expect(page).toHaveURL(/\/alerts\/9/);
+		await dialog.getByRole('button', { name: 'Create alert' }).click();
+		await expect(page.getByTestId('toast-action')).toHaveAttribute('href', /^\/alerts\/9(\?|$)/);
 		expect(body(mock.calls('createSavedSearch')[0]!)).toEqual({
 			name: 'Nature docs',
 			q: 'nature 4k',
@@ -490,10 +597,9 @@ test.describe('the dialogs', () => {
 
 	test('save: an empty name is caught before sending', async ({ page, go, mock }) => {
 		listMocks(mock);
-		await go('/alerts');
-		await page.getByTestId('alerts-new').click();
-		const dialog = page.getByRole('dialog', { name: 'Save search' });
-		await dialog.getByRole('button', { name: 'Save search' }).click();
+		await openCreate(page, go, mock);
+		const dialog = page.getByRole('dialog', { name: 'Create alert' });
+		await dialog.getByRole('button', { name: 'Create alert' }).click();
 		await expect(dialog.getByTestId('field-error')).toContainText('1 to 200 characters');
 		expect(mock.calls('createSavedSearch')).toHaveLength(0);
 	});
@@ -508,12 +614,11 @@ test.describe('the dialogs', () => {
 			start: 6,
 			end: 7
 		});
-		await go('/alerts');
-		await page.getByTestId('alerts-new').click();
-		const dialog = page.getByRole('dialog', { name: 'Save search' });
+		await openCreate(page, go, mock);
+		const dialog = page.getByRole('dialog', { name: 'Create alert' });
 		await dialog.getByLabel('Name').fill('Broken');
 		await dialog.getByLabel('Query').fill('lantern) 1080p');
-		await dialog.getByRole('button', { name: 'Save search' }).click();
+		await dialog.getByRole('button', { name: 'Create alert' }).click();
 		await expect(dialog.getByTestId('field-error')).toContainText('Unmatched ")" at position 6.');
 		await expect(dialog.getByLabel('Query')).toBeFocused();
 		const sel = await dialog
@@ -526,13 +631,12 @@ test.describe('the dialogs', () => {
 	test('save: too many saved searches is a form-level message', async ({ page, go, mock }) => {
 		listMocks(mock);
 		mock.error('createSavedSearch', 409, 'too_many_saved_searches');
-		await go('/alerts');
-		await page.getByTestId('alerts-new').click();
-		const dialog = page.getByRole('dialog', { name: 'Save search' });
+		await openCreate(page, go, mock);
+		const dialog = page.getByRole('dialog', { name: 'Create alert' });
 		await dialog.getByLabel('Name').fill('One more');
-		await dialog.getByRole('button', { name: 'Save search' }).click();
+		await dialog.getByRole('button', { name: 'Create alert' }).click();
 		await expect(dialog.getByRole('alert')).toContainText(
-			'You have 1,000 saved searches, the most Lodestar keeps. Delete one to add another.'
+			'You have 1,000 alerts, the most Lodestar keeps. Delete one to add another.'
 		);
 		await expect(dialog.getByLabel('Name')).toHaveValue('One more');
 	});
@@ -588,7 +692,7 @@ for (const [name, themeId, colorMode] of [
 
 			listMocks(mock, []);
 			await go('/alerts');
-			await expect(page.getByRole('heading', { name: 'No saved searches yet' })).toBeVisible();
+			await expect(page.getByRole('heading', { name: 'No alerts yet' })).toBeVisible();
 			await expectNoA11yViolations(page);
 
 			mock.error('listSavedSearches', 500, 'internal', 'boom');
@@ -624,12 +728,13 @@ for (const [name, themeId, colorMode] of [
 
 		test('both dialogs open', async ({ page, go, mock }) => {
 			listMocks(mock);
-			await go('/alerts');
-			await page.getByTestId('alerts-new').click();
-			await dialogSettled(page, 'Save search');
+			await openCreate(page, go, mock);
+			await dialogSettled(page, 'Create alert');
 			await expectNoA11yViolations(page);
 			await page.keyboard.press('Escape');
 			await expect(page.getByRole('dialog')).toHaveCount(0);
+			listMocks(mock); // Search's mock answers the saved-search list too
+			await go('/alerts');
 			await page.getByTestId('alerts-delete-2').click();
 			await dialogSettled(page);
 			await expectNoA11yViolations(page);

@@ -598,6 +598,9 @@ pub struct EnrichStats {
     pub cached: AtomicU64,
     /// Items the runtime finished with, whatever the outcome.
     pub done: AtomicU64,
+    /// Turns where the plugin's host was held (blocked by the source, or
+    /// backing off): nothing was sent or counted, and the item waited.
+    pub held: AtomicU64,
 }
 
 fn bump(c: &AtomicU64) {
@@ -743,10 +746,12 @@ impl AdultEnrichSource {
                     },
                 },
             };
-            match self.one(&mut ctx, &kit, &*state, id).await {
+            let step = self.one(&mut ctx, &kit, &*state, id).await;
+            let asked = matches!(step, Step::Asked);
+            match step {
                 Step::Asked => last = Some(Instant::now()),
                 Step::Skipped => {}
-                step @ (Step::Wait | Step::Spent) => {
+                step @ (Step::Wait | Step::Spent | Step::Held(_)) => {
                     // Nothing can go now. No background item loses its
                     // place: it goes back to the front of the queue, not
                     // past the cursor. An opened item stays first in line
@@ -756,24 +761,34 @@ impl AdultEnrichSource {
                     // (Show adult content off, the kill switch, the source
                     // off or unconsented) or while the store can't answer is
                     // dropped, never sent later.
+                    // A held host keeps an opened item too: nothing about
+                    // the item stopped it, only the host's wait (SRC-03).
                     if !user {
                         background.queue.push_front(id);
-                    } else if matches!(step, Step::Spent) {
+                    } else if matches!(step, Step::Spent | Step::Held(_)) {
                         waiting = Some(id);
                     }
                     bump(&self.stats.done);
+                    // A held host is waited out to the end of its hold:
+                    // asked sooner, it would only be held again.
+                    let wait = match step {
+                        Step::Held(until) => until
+                            .saturating_duration_since(Instant::now())
+                            .max(MIN_IDLE),
+                        _ => self.config.idle,
+                    };
                     tokio::select! {
                         biased;
                         _ = ctx.shutdown.requested() => return Ok(()),
                         Some(id) = interest.recv(), if waiting.is_none() => waiting = Some(id),
-                        _ = tokio::time::sleep(self.config.idle) => {}
+                        _ = tokio::time::sleep(wait) => {}
                     }
                     continue;
                 }
                 Step::Shutdown => return Ok(()),
             }
             if !user {
-                background.done(&*state, id).await;
+                background.done(&*state, id, asked).await;
             }
             bump(&self.stats.done);
         }
@@ -890,8 +905,8 @@ impl AdultEnrichSource {
         }
     }
 
-    /// One item: the cache, the gate, the budget, then the plugin, whose
-    /// every request asks the gate again just before it goes
+    /// One item: the cache, the gate, the host, the budget, then the
+    /// plugin, whose every request asks the gate again just before it goes
     /// ([`crate::presend`]).
     async fn one(&self, ctx: &mut SourceCtx, kit: &Kit, state: &dyn PluginState, id: i64) -> Step {
         let now = crate::unix_now();
@@ -926,6 +941,14 @@ impl AdultEnrichSource {
             Ineligible::NoQuery,
             Ineligible::KillSwitch,
         );
+        // A held host would send nothing: the item and the day's count
+        // wait for it (SRC-03). After the gate, so an item opened while a
+        // plugin-wide condition fails is dropped, never kept for the hold.
+        let manifest = self.plugin.manifest();
+        if let Some(until) = crate::presend::held_until(&kit, manifest, Instant::now()) {
+            bump(&self.stats.held);
+            return Step::Held(until);
+        }
         // One cap for both (plan Q15): an opened item jumps the queue, but
         // within the same day's budget (ENR-1c).
         if !Budget::take(state, now, self.config.per_day).await {
@@ -946,6 +969,8 @@ impl AdultEnrichSource {
             if sent {
                 return Step::Asked;
             }
+            // Nothing went: the count goes back.
+            Budget::give_back(state, now).await;
             return why.map_or(Step::Wait, step_for);
         }
         match lookup {
@@ -980,9 +1005,31 @@ impl AdultEnrichSource {
                 bump(&self.stats.missed);
                 Cache::remember(state, id, now.saturating_add(MISS_TTL_SECS), now).await;
             }
-            Err(_) => bump(&self.stats.failed),
+            Err(_) => {
+                bump(&self.stats.failed);
+                if !outcome.sent() {
+                    return self.sent_nothing(&kit, state, now).await;
+                }
+            }
         }
         Step::Asked
+    }
+
+    /// A lookup failed before any of its requests went: its count goes
+    /// back. Its host held now (the lookup met a block in the client, or a
+    /// plugin's own hold), the item waits for it, as it would have before
+    /// the lookup. Otherwise it's passed over, paced as a lookup: an error
+    /// the plugin meets before sending is the item's own, and repeats.
+    async fn sent_nothing(&self, kit: &Kit, state: &dyn PluginState, now: i64) -> Step {
+        Budget::give_back(state, now).await;
+        let manifest = self.plugin.manifest();
+        match crate::presend::held_until(kit, manifest, Instant::now()) {
+            Some(until) => {
+                bump(&self.stats.held);
+                Step::Held(until)
+            }
+            None => Step::Asked,
+        }
     }
 }
 
@@ -1019,6 +1066,10 @@ enum Step {
     /// The day's budget is spent, or its count can't be written (fail
     /// closed): wait, keeping the item's place, an opened one included.
     Spent,
+    /// The plugin's host is held until then (blocked by the source, or
+    /// backing off): nothing was sent or counted. Wait for it, keeping the
+    /// item's place, an opened one included (SRC-03).
+    Held(Instant),
     Shutdown,
 }
 
@@ -1103,7 +1154,13 @@ struct Background {
     after: i64,
     resume_at: i64,
     queue: VecDeque<i64>,
+    /// When `done` last saved the cursor.
+    saved: Option<Instant>,
 }
+
+/// The longest a background cursor goes unsaved while items are passed
+/// over without a lookup.
+const CURSOR_EVERY: Duration = Duration::from_secs(30);
 
 const CURSOR_KEY: &str = "enr1/cursor";
 const BUDGET_KEY: &str = "enr1/budget";
@@ -1124,6 +1181,7 @@ impl Background {
             after: i64_at(&v, 0).unwrap_or(0),
             resume_at: i64_at(&v, 8).unwrap_or(0),
             queue: VecDeque::new(),
+            saved: None,
         }
     }
 
@@ -1136,14 +1194,25 @@ impl Background {
         let _ = state.set(CURSOR_KEY, v).await;
     }
 
-    /// `id` is dealt with.
-    async fn done(&self, state: &dyn PluginState, id: i64) {
+    /// `id` is dealt with (`asked`: the plugin was called for it). The
+    /// cursor is saved after a lookup, which the interval paces, at the
+    /// end of a page, and otherwise at most every [`CURSOR_EVERY`]: a run
+    /// of items passed over (cached, ineligible) doesn't write a row each
+    /// to the store the pipeline writes to. A restart then goes back at
+    /// most that far, over items passed over without a lookup.
+    async fn done(&mut self, state: &dyn PluginState, id: i64, asked: bool) {
         let through = if self.queue.is_empty() {
             self.after
         } else {
             id
         };
-        self.save(state, through).await;
+        let due = asked
+            || self.queue.is_empty()
+            || self.saved.is_none_or(|at| at.elapsed() >= CURSOR_EVERY);
+        if due {
+            self.save(state, through).await;
+            self.saved = Some(Instant::now());
+        }
     }
 }
 
@@ -1218,7 +1287,46 @@ impl Budget {
             .await
             .is_ok()
     }
+
+    /// Gives back one lookup [`take`](Self::take) took at `now`: it sent
+    /// nothing. Only from that UTC day's count, and never below 0. A
+    /// compare-and-set, so a count written meanwhile is read again rather
+    /// than overwritten; one that can't be read or written stays as it is
+    /// (the lookup stays counted: fail closed).
+    async fn give_back(state: &dyn PluginState, now: i64) {
+        let day = now.div_euclid(86_400);
+        for _ in 0..GIVE_BACK_TRIES {
+            let Ok(Some(v)) = state.get(BUDGET_KEY).await else {
+                return;
+            };
+            let used = v
+                .get(8..12)
+                .and_then(|b| b.try_into().ok())
+                .map(u32::from_be_bytes);
+            let (Some(stored), Some(used)) = (i64_at(&v, 0), used) else {
+                return;
+            };
+            if stored != day || used == 0 {
+                return;
+            }
+            let back = Budget {
+                day,
+                used: used - 1,
+            };
+            match state
+                .compare_and_set(BUDGET_KEY, Some(&v), Some(back.encode()))
+                .await
+            {
+                Ok(false) => continue,
+                Ok(true) | Err(_) => return,
+            }
+        }
+    }
 }
+
+/// Times [`Budget::give_back`] reads the count again after it changed
+/// under it.
+const GIVE_BACK_TRIES: usize = 3;
 
 /// Hits and misses (Q15), in [`BUCKETS`] `source_state` values keyed by
 /// torrent id: each entry is the id and when it expires, so a bucket holds
@@ -1278,6 +1386,115 @@ mod tests {
     use super::*;
     use lodestar_sources::MemoryState;
     use proptest::prelude::*;
+
+    /// A state that counts its writes.
+    #[derive(Debug, Default)]
+    struct Counting(MemoryState, std::sync::atomic::AtomicUsize);
+
+    impl PluginState for Counting {
+        fn get<'a>(
+            &'a self,
+            key: &'a str,
+        ) -> BoxFuture<'a, Result<Option<Vec<u8>>, lodestar_sources::StateError>> {
+            self.0.get(key)
+        }
+        fn set<'a>(
+            &'a self,
+            key: &'a str,
+            value: Vec<u8>,
+        ) -> BoxFuture<'a, Result<(), lodestar_sources::StateError>> {
+            self.1.fetch_add(1, Ordering::SeqCst);
+            self.0.set(key, value)
+        }
+        fn remove<'a>(
+            &'a self,
+            key: &'a str,
+        ) -> BoxFuture<'a, Result<(), lodestar_sources::StateError>> {
+            self.1.fetch_add(1, Ordering::SeqCst);
+            self.0.remove(key)
+        }
+        fn compare_and_set<'a>(
+            &'a self,
+            key: &'a str,
+            expected: Option<&'a [u8]>,
+            new: Option<Vec<u8>>,
+        ) -> BoxFuture<'a, Result<bool, lodestar_sources::StateError>> {
+            self.1.fetch_add(1, Ordering::SeqCst);
+            self.0.compare_and_set(key, expected, new)
+        }
+    }
+
+    impl Counting {
+        fn writes(&self) -> usize {
+            self.1.load(Ordering::SeqCst)
+        }
+
+        async fn cursor(&self) -> i64 {
+            let v = self.0.get(CURSOR_KEY).await.unwrap().unwrap();
+            i64_at(&v, 0).unwrap()
+        }
+    }
+
+    /// The cursor is saved after a lookup and at the end of a page, and
+    /// otherwise at most every [`CURSOR_EVERY`]: items passed over without
+    /// a lookup don't write a row each. It never moves past an item still
+    /// queued.
+    #[tokio::test(start_paused = true)]
+    async fn the_cursor_is_saved_after_a_lookup_a_page_or_a_while() {
+        let s = Counting::default();
+        let mut bg = Background {
+            after: 10,
+            queue: VecDeque::from([3, 4, 5]),
+            ..Background::default()
+        };
+        // The first is saved: nothing has been yet.
+        bg.done(&s, 2, false).await;
+        assert_eq!((s.writes(), s.cursor().await), (1, 2));
+        // Passed over: not saved.
+        bg.queue.pop_front();
+        bg.done(&s, 3, false).await;
+        assert_eq!((s.writes(), s.cursor().await), (1, 2));
+        // Asked: saved.
+        bg.queue.pop_front();
+        bg.done(&s, 4, true).await;
+        assert_eq!((s.writes(), s.cursor().await), (2, 4));
+        // The page's last: saved at the page's end.
+        bg.queue.pop_front();
+        bg.done(&s, 5, false).await;
+        assert_eq!((s.writes(), s.cursor().await), (3, 10));
+        // A new page passed over: saved once a while has gone by.
+        bg.after = 20;
+        bg.queue = VecDeque::from([12, 13]);
+        bg.done(&s, 11, false).await;
+        assert_eq!(s.writes(), 3);
+        tokio::time::advance(CURSOR_EVERY).await;
+        bg.queue.pop_front();
+        bg.done(&s, 12, false).await;
+        assert_eq!((s.writes(), s.cursor().await), (4, 12));
+    }
+
+    /// A count given back comes off that day's count only, never below
+    /// 0, by compare-and-set.
+    #[tokio::test]
+    async fn a_count_is_given_back_from_its_own_day_only() {
+        let s = MemoryState::new();
+        let day = 20_000 * 86_400;
+        // Nothing stored: nothing to give back.
+        Budget::give_back(&s, day).await;
+        assert_eq!(s.get(BUDGET_KEY).await.unwrap(), None);
+        assert!(Budget::take(&s, day, 5).await);
+        assert!(Budget::take(&s, day, 5).await);
+        Budget::give_back(&s, day + 10).await;
+        assert_eq!(Budget::load(&s, day).await.unwrap().used, 1);
+        // Another day's lookup gives nothing back from this one.
+        Budget::give_back(&s, day - 86_400).await;
+        Budget::give_back(&s, day + 86_400).await;
+        assert_eq!(Budget::load(&s, day).await.unwrap().used, 1);
+        // Never below 0.
+        Budget::give_back(&s, day).await;
+        Budget::give_back(&s, day).await;
+        assert_eq!(Budget::load(&s, day).await.unwrap().used, 0);
+    }
 
     fn gate() -> impl Strategy<Value = Gate> {
         proptest::collection::vec(any::<bool>(), 10).prop_map(|b| Gate {

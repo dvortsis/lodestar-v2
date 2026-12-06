@@ -60,7 +60,7 @@ describe('StatusPill', () => {
 	});
 
 	it.each([
-		['unknown', 'Connecting…'],
+		['unknown', 'Crawler status'],
 		['connecting', 'Connecting…'],
 		['reconnecting', 'Reconnecting'],
 		['busy', 'Server busy'],
@@ -70,5 +70,13 @@ describe('StatusPill', () => {
 		expect(screen.getByTestId('status-pill-text').textContent).toBe(words);
 		expect(screen.queryByTestId('status-pill-count')).toBeNull();
 		expect(screen.getByTestId('status-pill').getAttribute('data-state')).toBe(kind);
+	});
+
+	it('names the time base of the warming-up counts (DR-a-06)', () => {
+		pill({ kind: 'warming', ...none, searchable: 2208, found: 0, stored: 0 });
+		expect(screen.getByTestId('status-pill-text').textContent).toBe('Warming up');
+		expect(screen.getByTestId('status-pill-count').textContent).toBe(
+			'· since start: 0 harvested · 0 stored'
+		);
 	});
 });

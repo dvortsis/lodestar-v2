@@ -232,6 +232,7 @@ impl Identifier for MusicBrainz {
             .await
             .map_err(|_| fail(BAD_ANSWER))?;
             self.usable(
+                kit,
                 &found.page,
                 &Response {
                     status,
@@ -277,7 +278,7 @@ impl MusicBrainz {
     /// error object on a 200, which the host limiter doesn't see, holds
     /// the plugin for its `Retry-After`, or [`API_ERROR_WAIT`], at most
     /// [`MAX_API_ERROR_WAIT`].
-    fn usable(&self, page: &Page, res: &Response) -> Result<(), PluginError> {
+    fn usable(&self, kit: &Kit, page: &Page, res: &Response) -> Result<(), PluginError> {
         if page.error {
             let wait = res
                 .header("retry-after")
@@ -286,6 +287,7 @@ impl MusicBrainz {
                 .clamp(MIN_INTERVAL, MAX_API_ERROR_WAIT);
             *self.not_before.lock().unwrap_or_else(|e| e.into_inner()) =
                 Some(Instant::now() + wait);
+            kit.http.hold(HOST, wait);
             return Err(fail(API_ERROR));
         }
         if !page.whole() {

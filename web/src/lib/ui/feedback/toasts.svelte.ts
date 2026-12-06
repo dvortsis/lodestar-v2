@@ -4,12 +4,15 @@ export type ToastKind = 'info' | 'success' | 'warning' | 'error';
 export interface ToastInput {
 	kind?: ToastKind;
 	text: string;
-	/** Auto-dismiss after this many ms; 0 keeps it until dismissed. Default: 6000 (0 for errors). */
+	/** Auto-dismiss after this many ms; 0 keeps it until dismissed. Default: 6000 (0 for errors and for a toast with an action: its link is last in the tab order, WCAG 2.2.1). */
 	timeout?: number;
+	/** A link inside the toast (a real anchor, so keyboard and screen readers reach it). */
+	action?: { label: string; href: string };
 }
 
 export interface ToastItem extends Required<Pick<ToastInput, 'kind' | 'text' | 'timeout'>> {
 	id: number;
+	action?: ToastInput['action'];
 }
 
 const MAX_VISIBLE = 4;
@@ -24,7 +27,8 @@ export const toast = {
 			id: nextId++,
 			kind,
 			text: input.text,
-			timeout: input.timeout ?? (kind === 'error' ? 0 : 6000)
+			action: input.action,
+			timeout: input.timeout ?? (kind === 'error' || input.action ? 0 : 6000)
 		};
 		// Oldest drop first once the queue is full; errors are kept as long as possible.
 		const items = [...toasts.items, item];

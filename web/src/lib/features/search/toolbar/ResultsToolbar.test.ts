@@ -246,9 +246,9 @@ describe('ResultsToolbar', () => {
 		);
 	});
 
-	it('opens Save search with the query in its field', async () => {
+	it('opens Create alert with the query in its field', async () => {
 		render(ResultsToolbar);
-		await fireEvent.click(screen.getByRole('button', { name: 'Save search' }));
+		await fireEvent.click(screen.getByRole('button', { name: 'Create alert' }));
 		await waitFor(() => expect(screen.getByRole('dialog')).toBeTruthy(), WAIT);
 		expect((screen.getByLabelText('Query') as HTMLInputElement).value).toBe('lantern');
 	});
@@ -262,7 +262,7 @@ describe('the More popover (below 640 px)', () => {
 		expect(pop.getAttribute('popover')).toBe('auto');
 		expect([...pop.querySelectorAll('button')].map((b) => b.textContent?.trim())).toEqual([
 			'Select',
-			'Save search'
+			'Create alert'
 		]);
 	});
 });

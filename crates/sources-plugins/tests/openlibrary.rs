@@ -342,6 +342,14 @@ async fn an_api_error_holds_for_its_retry_after() {
         w.lookup(&k, &q).await.unwrap_err().0,
         openlibrary::API_ERROR
     );
+    // Recorded in the client's limiter too, so the enrichment runtime
+    // waits for it rather than pass items over (SRC-03).
+    assert!(matches!(
+        k.http
+            .limiter()
+            .state(openlibrary::HOST, tokio::time::Instant::now()),
+        lodestar_sources::HostState::Blocked { .. }
+    ));
     tokio::time::advance(Duration::from_secs(4)).await;
     assert_eq!(w.lookup(&k, &q).await.unwrap_err().0, openlibrary::HELD);
     assert_eq!(replayer.requests().len(), 1, "nothing sent while held");
