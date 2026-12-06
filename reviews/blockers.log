@@ -7,3 +7,4 @@
 2026-12-06T11:11Z #1352 merged 71542b3d: B-14, B-15 fixed
 2026-12-06T12:31Z #1350 merged f7e75d90; B-9 marked fixed (#1341, row was stale); B-16 new (/welcome CLS 0.009), routed to slot 4 as X-flake-welcome-cls
 2026-12-06T12:41Z heartbeat sweep: new P1 B-17 main:Release (Docker cache mount race), routed to slot 5 as X-docker-cache-lock
+2026-12-06T13:00Z B-8 recurred on #1347 (3 FIX rounds on one part); part moved to held slice X-logscrub-cut; #1347 keeps S7-06's own fix
