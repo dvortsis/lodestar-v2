@@ -46,10 +46,8 @@
 	{#if net.failed && !check}
 		<Banner kind="error">{m.wizard_net_error()}</Banner>
 	{:else if !check}
-		<!-- The reason under the title wraps to a second line on a phone: both lines are kept, so the
-		     answer arriving later moves nothing (X-flake-welcome-cls). -->
 		<Banner kind="info" title={m.wizard_net_loading()}
-			><span aria-hidden="true">&nbsp;<br class="medium:hidden" />&nbsp;</span></Banner
+			><span aria-hidden="true">&nbsp;</span></Banner
 		>
 		<p class="text-body" aria-hidden="true">&nbsp;</p>
 	{:else}

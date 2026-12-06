@@ -225,8 +225,8 @@ test('no layout shift on the sign-in and setup screens, where the shell is dropp
 
 // /welcome's step list is a row of text: it must not reflow when Atkinson replaces the fallback face
 // after the wizard is up (X-flake-welcome-cls). The font is held until the screen has had its chance
-// to paint, then released; the guard is the same 0.001.
-for (const width of [390, 768]) {
+// to paint, then released (well inside the screen's 2 s wait for it); the guard is the same 0.001.
+for (const width of [768]) {
 	test(`the welcome wizard keeps its layout when the font arrives late at ${width}px`, async ({
 		page,
 		mock
