@@ -1519,17 +1519,24 @@ impl Pipeline {
     /// the repair (X-stop-clean-on-save-fail).
     pub async fn stop(self) -> Result<Stopped, Error> {
         let wait = self.monitor.stop_timeout;
-        self.stop_within(wait).await
+        self.stop_waiting(wait, false).await
     }
 
-    /// Stops like [`Pipeline::stop`], but waits at most `wait` for each
-    /// plugin and egress monitor to end before it's aborted, instead of
-    /// [`PipelineConfig::plugin_stop_timeout`] (never longer). For a stop
-    /// that Windows ends a few seconds after it begins (X-crfix-platform):
-    /// a plugin that ignores the stop can't use up the time the queue's
-    /// and the writer's saves need. An aborted plugin counts as for any
-    /// stop that timed out ([`SourcePlugin::saved_at_stop`]).
-    pub async fn stop_within(mut self, wait: Duration) -> Result<Stopped, Error> {
+    /// Stops like [`Pipeline::stop`], but the plugins and egress monitors
+    /// share one deadline, `wait` after they're all told to stop (never
+    /// longer than [`PipelineConfig::plugin_stop_timeout`]); whatever is
+    /// still running then is aborted. For a stop that Windows ends a few
+    /// seconds after it begins (X-crfix-platform): plugins that ignore the
+    /// stop can't use up the time the queue's and the writer's saves need,
+    /// however many there are. An aborted plugin counts as for any stop
+    /// that timed out ([`SourcePlugin::saved_at_stop`]).
+    pub async fn stop_within(self, wait: Duration) -> Result<Stopped, Error> {
+        self.stop_waiting(wait, true).await
+    }
+
+    /// The stop: each plugin and egress monitor gets `wait` of its own, or,
+    /// `shared`, all of them one deadline `wait` from when they're told.
+    async fn stop_waiting(mut self, wait: Duration, shared: bool) -> Result<Stopped, Error> {
         let mut failed = Vec::new();
         // The writer first: a batch it holds back while the store fails
         // gets one last try, and it reads again, so nothing upstream stays
@@ -1559,13 +1566,18 @@ impl Pipeline {
         self.heartbeat.abort();
         let _ = (&mut self.heartbeat).await;
         let stop_timeout = wait.min(self.monitor.stop_timeout);
+        let deadline = shared.then(|| tokio::time::Instant::now() + stop_timeout);
+        // The shared deadline, or each task's own from when it's waited
+        // for. A finished task is still seen once the deadline has passed:
+        // `timeout_at` polls it before checking the time.
+        let until = || deadline.unwrap_or_else(|| tokio::time::Instant::now() + stop_timeout);
         let sources = self.monitor.sources.iter().zip(self.tasks).zip(running);
         for ((s, mut task), was_running) in sources {
             let id = s.plugin.manifest().id;
             // A plugin that ignores shutdown mustn't hold up the rest.
             // A plugin that didn't stop cleanly may not have saved its
             // state (the DHT's, for one).
-            match tokio::time::timeout(stop_timeout, &mut task).await {
+            match tokio::time::timeout_at(until(), &mut task).await {
                 Ok(Ok(Err(e))) => {
                     if was_running {
                         failed.push(id);
@@ -1613,7 +1625,7 @@ impl Pipeline {
         self.uploads.1.abort();
         // The egress monitors end at the same signal.
         for mut task in self.egress_tasks {
-            if tokio::time::timeout(stop_timeout, &mut task).await.is_err() {
+            if tokio::time::timeout_at(until(), &mut task).await.is_err() {
                 task.abort();
             }
         }

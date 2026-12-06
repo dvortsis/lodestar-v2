@@ -212,8 +212,8 @@ impl Services {
         let weights = config.ranking.weights();
         let suspect_penalty = config.ranking.suspect.clamp(0.0, 1.0);
         // Settings and lists change through a second connection, so they
-        // never wait behind the ingest writer for long. Opened first: the
-        // HTTP listener binds through it.
+        // never wait behind the ingest writer for long. Opened first: a
+        // pending HTTP-address change is armed through it (`arm`, below).
         let control = {
             let (db, store_config) = (db.clone(), store_config.clone());
             tokio::task::spawn_blocking(move || Store::open(&db, store_config)).await??
@@ -1217,7 +1217,7 @@ fn remember_kind(
 }
 
 /// The pipeline's stop for `kind`: a short stop waits at most
-/// [`SHORT_PLUGIN_WAIT`] for each plugin.
+/// [`SHORT_PLUGIN_WAIT`] for all the plugins together.
 async fn stop_pipeline(
     pipeline: Pipeline,
     kind: StopKind,
@@ -1232,10 +1232,11 @@ async fn stop_pipeline(
 /// [`SHUTDOWN_GRACE`]: a request still running is cut off after it.
 pub const SHORT_STOP_GRACE: Duration = Duration::from_secs(1);
 
-/// A short stop's wait for each plugin to end before it's aborted
-/// ([`Pipeline::stop_within`]), in place of the configured 15 s. The DHT
-/// saves its state in well under it; a plugin that ignores its stop can no
-/// longer use up the time the queue's and the writer's saves need.
+/// A short stop's one deadline for all the plugins to end, after which
+/// whatever is left is aborted ([`Pipeline::stop_within`]), in place of
+/// the configured 15 s for each in turn. The DHT saves its state in well
+/// under it; plugins that ignore their stop, however many, can no longer
+/// use up the time the queue's and the writer's saves need.
 pub const SHORT_PLUGIN_WAIT: Duration = Duration::from_secs(1);
 
 /// How long the stop waits for the updates task to end by itself before
@@ -1330,8 +1331,8 @@ impl Handles {
     /// the last write, and only when every save before it worked: a failed
     /// save never stops the rest, but leaves the stop unclean, so the next
     /// start runs the repair (X-stop-clean-on-save-fail). A
-    /// [`StopKind::Short`] stop cuts each plugin's wait to
-    /// [`SHORT_PLUGIN_WAIT`] and stops the companions after the saves.
+    /// [`StopKind::Short`] stop gives the plugins one shared deadline,
+    /// [`SHORT_PLUGIN_WAIT`], and stops the companions after the saves.
     pub async fn shutdown(self, kind: StopKind) -> Result<Stop, BoxError> {
         lodestar_log::log_event!(crate::logging::events::APP_STOPPING);
         // First, and never waits on a sample under way.

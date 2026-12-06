@@ -306,3 +306,29 @@ async fn stop_within_cuts_each_plugins_wait_and_never_extends_it() {
         assert_eq!(stopped.failed, ["unsaved"]);
     }
 }
+
+/// A short stop gives every plugin one shared deadline (the runner's
+/// review of X-crfix-platform): three plugins that ignore their stop end
+/// within one wait, not three in turn, and each counts as timed out.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn stop_within_shares_one_deadline_between_plugins() {
+    const WAIT: Duration = Duration::from_secs(4);
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path().join("t.db"), StoreConfig::default()).unwrap();
+    let plugins = vec![
+        failing("one", Fails::Hangs { saved: false }),
+        failing("two", Fails::Hangs { saved: false }),
+        failing("three", Fails::Hangs { saved: false }),
+    ];
+    let pipeline =
+        Pipeline::start_with(PipelineConfig::default(), store, plugins, Arc::new(NoFetch))
+            .await
+            .unwrap();
+    let running = || pipeline.sources().iter().all(|s| s.running);
+    until("the sources run", running).await;
+    let began = std::time::Instant::now();
+    let stopped = pipeline.stop_within(WAIT).await.unwrap();
+    // One wait, with room for a slow runner; three in turn would be 12 s.
+    assert!(began.elapsed() < WAIT * 2, "took {:?}", began.elapsed());
+    assert_eq!(stopped.failed, ["one", "two", "three"]);
+}

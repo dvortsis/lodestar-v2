@@ -3,7 +3,7 @@
 PLAT-01 and PLAT-04 (important, start-up and shutdown), from the 2026-11-13 full code review. The runner made these calls by message: option B plus the early HTTP bind for PLAT-01, and the short stop for PLAT-04.
 
 ## PLAT-01: a start that fails part-way stops what it started
-- **The HTTP listener binds before anything runs** (`Services::start`, architecture §12). It used to bind near the end, after the pipeline was crawling. It now binds right after the settings registry loads, through the settings connection, which opens first.
+- **The HTTP listener binds before anything runs** (`Services::start`, architecture §12). It used to bind near the end, after the pipeline was crawling. It now binds right after the settings registry loads. The settings connection opens first, and a pending HTTP-address change is armed through it later (`arm`, below).
   - What fails there: a taken port (a second copy, a stale process), or an address the machine doesn't have (a mistyped `http.bind`).
   - That failure now comes before the index repair, the hot columns and the pipeline. Nothing is crawled, and nothing needs saving. Under a restart policy, each failed start costs a store open.
   - While the rest of the start runs (an index repair, or the hot columns rebuilt from SQLite after a crash), a browser or health check that connects waits in the listener's queue until serving begins, instead of being refused. Either way it gets no page until then.
@@ -46,7 +46,7 @@ PLAT-01 and PLAT-04 (important, start-up and shutdown), from the 2026-11-13 full
   - If they can't be registered (they share one registration), nothing is waited for, and Windows' own handling ends the process, as it did before for anything but Ctrl+C. Before, a failed registration made the Ctrl+C wait end at once, so serving stopped right after it started.
 - **Close, log-off and shutdown take the short stop** (`StopKind::Short`). It makes the same saves in the same order, with the slow waits cut:
   - open connections drain for 1 s (`SHORT_STOP_GRACE`), not 10 s (`SHUTDOWN_GRACE`);
-  - each plugin gets 1 s to end before it's aborted (`SHORT_PLUGIN_WAIT`, through `Pipeline::stop_within`), not 15 s. The DHT saves its state well inside that. An aborted plugin counts as for any stop that timed out: unclean unless its saves had landed (`saved_at_stop`).
+  - the plugins share one 1 s deadline to end, all told at once, and whatever is left is aborted (`SHORT_PLUGIN_WAIT`, through `Pipeline::stop_within`). A full stop still gives each 15 s in turn. So plugins that ignore their stop, however many, can't push the saves past Windows' few seconds (runner's review). The DHT saves its state well inside that. An aborted plugin counts as for any stop that timed out: unclean unless its saves had landed (`saved_at_stop`).
   - the companions stop after the saves, not before them.
 - **The order of saves:**
   1. the pipeline: the writer's last commit, the fetch queue, the DHT state, the checkpoint;
@@ -81,13 +81,15 @@ Each fails with its part of the change taken out.
   - `a_start_that_fails_before_arm_arms_nothing`: a start that fails after `listen` leaves the record as `prepare` left it, with no deadline, and the next start arms it with the whole window.
     - `prepare` still marks the record awaiting confirmation (with no deadline) before the registry loads, as it did before this change, so a failed start can't leave "no `awaiting_confirmation`". What it no longer leaves is a running deadline.
     - `listen` has no log call, so `address.confirm_needed` comes only from `arm`. The test can't capture logs: the log sink is set once per process.
-- `crates/pipeline/tests/stop_saves.rs`, `stop_within_cuts_each_plugins_wait_and_never_extends_it`: two plugins that ignore their stop are aborted after the short wait, not 15 s each, and count as usual. A longer wait never extends the configured one.
+- `crates/pipeline/tests/stop_saves.rs`:
+  - `stop_within_cuts_each_plugins_wait_and_never_extends_it`: two plugins that ignore their stop are aborted after the short wait, not 15 s each, and count as usual. A longer wait never extends the configured one.
+  - `stop_within_shares_one_deadline_between_plugins`: three plugins that ignore their stop end within one 4 s wait, not three in turn.
 - `crates/lodestar/src/main.rs`:
   - `closing_logging_off_and_shutting_down_take_the_short_stop`: the event-to-stop mapping.
   - `every_console_event_registers` (Windows CI): all five listeners register. Delivering a real event needs `GenerateConsoleCtrlEvent`, which the workspace's no-`unsafe` rule leaves out.
 - `crates/lodestar/src/services.rs`, for the short stop's wiring:
   - `bounded_tests::the_bound_is_read_when_the_signal_fires`: the drain's bound is chosen when the signal fires.
   - `bounded_tests::the_signal_says_how_to_stop`: the kind is the signal's, and the full stop until it fires; each kind's drain.
-  - `stop_tests::a_short_stop_cuts_a_hanging_plugins_wait`: through `Handles::shutdown`'s pipeline step, a plugin that ignores its stop is let go after 1 s, not 15 s.
+  - `stop_tests::a_short_stop_cuts_a_hanging_plugins_wait`: through `Handles::shutdown`'s pipeline step, a plugin that ignores its stop is let go within the 1 s deadline, not 15 s.
   - Not tested: `run_until` and `Handles::shutdown` themselves, which need a whole running server, and the companions' place in a short stop.
 - The existing `bounded_tests` and the stop tests run through the changed `bounded` and `stop_after_pipeline`.
