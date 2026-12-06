@@ -11428,7 +11428,7 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-06T12:38:46Z",
+    "updated": "2026-12-06T12:56:52Z",
     "items": [
       {
         "slot": 1,
@@ -11481,7 +11481,7 @@
         "slice": "X-win-upd-manual-rollback-2",
         "role": "build",
         "agent": "claude",
-        "doing": "Building X-win-upd-manual-rollback-2",
+        "doing": "#1354 in review; building X-dra-results-rows",
         "since": "2026-12-06T11:11:18Z",
         "session": "session_01MMjhnA57XnqLLYp1ZU3Gts"
       }
