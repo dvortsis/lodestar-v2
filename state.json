@@ -11454,7 +11454,7 @@
         "slice": "X-filter12-fix",
         "role": "build",
         "agent": "claude",
-        "doing": "fix round, rebuilding as one commit; pauses after merge",
+        "doing": "PR #1364 in CI; pauses after merge",
         "session": "session_01MMjhnCvbtcGXqbhVNVofZQ",
         "since": "2026-12-06T03:04:37Z"
       },
