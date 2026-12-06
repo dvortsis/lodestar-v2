@@ -136,6 +136,55 @@ pub fn is_hardened(conn: &Connection) -> Result<bool> {
     Ok(defensive && !trusted && !pragma_trusted && !dqs && secure == 1)
 }
 
+/// Opens an existing store file read-only and **immutable** (SQLite's
+/// `mode=ro&immutable=1`): nothing is ever written to it or beside it (no
+/// `-wal`, `-shm` or `-journal`), and no lock is taken, so the file stays
+/// exactly as it was for whatever hashes or renames it next.
+///
+/// Immutable means SQLite assumes nothing changes the file while it's
+/// open: a change meanwhile can be misread, unnoticed. So it's only for
+/// display-only reads of a file nothing writes at that time, never for the
+/// live store: Roll back's count of the torrents it would lose, from a
+/// pre-migration snapshot (`update::windows::check`). The checks are
+/// [`open_file`]'s for reading; `busy` as there.
+pub fn open_immutable(path: &Path, busy: Duration) -> Result<Connection> {
+    if !std::fs::symlink_metadata(path).is_ok_and(|m| m.is_file()) {
+        return Err(rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CANTOPEN),
+            Some(format!("{} isn't a file", path.display())),
+        )
+        .into());
+    }
+    // A URI's own characters, escaped; the rest of the path as it is. A
+    // path that isn't Unicode is refused, never opened as another one.
+    let Some(text) = path.to_str() else {
+        return Err(rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CANTOPEN),
+            Some("the path isn't Unicode".into()),
+        )
+        .into());
+    };
+    let escaped: String = text
+        .chars()
+        .map(|c| match c {
+            '?' | '#' | '%' => format!("%{:02X}", c as u32),
+            c => c.to_string(),
+        })
+        .collect();
+    let conn = Connection::open_with_flags(
+        format!("file:{escaped}?mode=ro&immutable=1"),
+        OpenFlags::SQLITE_OPEN_READ_ONLY
+            | OpenFlags::SQLITE_OPEN_URI
+            | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )?;
+    conn.busy_timeout(busy)?;
+    harden(&conn)?;
+    if schema_check::recorded_version(&conn)? > crate::schema::latest_schema_version() {
+        return inert(conn);
+    }
+    checked(conn, Access::ReadOnly)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -146,6 +195,66 @@ mod tests {
         let path = dir.path().join("t.db");
         drop(Store::open(&path, StoreConfig::default()).unwrap());
         (dir, path)
+    }
+
+    /// An immutable open writes nothing to the file or beside it, even for
+    /// a store in WAL mode, and reads it with the store's settings
+    /// (X-win-upd-manual-rollback-2: Roll back counts against a snapshot
+    /// the update helper hashes and renames later). A path with a URI's
+    /// own characters in it opens as itself.
+    #[test]
+    fn an_immutable_open_writes_nothing_beside_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        // `?` isn't allowed in a Windows file name.
+        let name = if cfg!(windows) {
+            "snap #1 50%.db"
+        } else {
+            "snap #1 ?50%.db"
+        };
+        let path = dir.path().join(name);
+        {
+            let mut store = Store::open(&path, StoreConfig::default()).unwrap();
+            store.set_setting_i64("probe", 7).unwrap();
+        }
+        let wal: String = Connection::open(&path)
+            .unwrap()
+            .query_row("PRAGMA journal_mode", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(wal, "wal", "the store is in WAL mode");
+        let names = || -> Vec<String> {
+            let mut v: Vec<String> = std::fs::read_dir(dir.path())
+                .unwrap()
+                .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+                .collect();
+            v.sort();
+            v
+        };
+        let before = (std::fs::read(&path).unwrap(), names());
+        let modified = std::fs::metadata(&path).unwrap().modified().unwrap();
+        let conn = open_immutable(&path, Duration::ZERO).unwrap();
+        assert!(is_hardened(&conn).unwrap());
+        let probe: i64 = conn
+            .query_row("SELECT value FROM settings WHERE key = 'probe'", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(probe, 7);
+        assert!(
+            conn.execute("DELETE FROM settings", []).is_err(),
+            "read-only"
+        );
+        assert_eq!(names(), before.1, "nothing beside it while it's open");
+        drop(conn);
+        assert_eq!((std::fs::read(&path).unwrap(), names()), before);
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().modified().unwrap(),
+            modified
+        );
+        assert!(open_immutable(&dir.path().join("missing.db"), Duration::ZERO).is_err());
+        assert!(
+            open_immutable(dir.path(), Duration::ZERO).is_err(),
+            "a folder"
+        );
     }
 
     #[test]

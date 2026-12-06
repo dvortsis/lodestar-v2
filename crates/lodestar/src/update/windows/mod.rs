@@ -13,9 +13,10 @@
 //!   and rollback.
 //!
 //! Installing automatically (X-win-auto-install) runs in [`check`]'s loop,
-//! through the same install steps. Not built yet (`not_built_yet`): a
-//! manual Roll back, which comes with X-win-manual-rollback, and Install
-//! at the next window, its own follow-up.
+//! through the same install steps. A manual Roll back of the MSI
+//! (X-win-upd-manual-rollback-2) is a `rollback` request to the helper.
+//! Not built yet (`not_built_yet`): the portable build's manual Roll back,
+//! and Install at the next window, its own follow-up.
 //!
 //! It compiles and is tested on every OS; only the system side of
 //! [`check::signals`] is Windows-only.
