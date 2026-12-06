@@ -113,8 +113,11 @@
 		let bar: Element | null | undefined;
 		const measureTop = () => {
 			const now = results?.querySelector('[data-testid="results-toolbar"]');
-			if (now && now !== bar) observer.observe(now, { box: 'border-box' });
-			bar = now;
+			if (now !== bar) {
+				if (bar) observer.unobserve(bar);
+				if (now) observer.observe(now, { box: 'border-box' });
+				bar = now;
+			}
 			container.style.setProperty(
 				'--detail-overlay-top',
 				`${now && grid ? now.getBoundingClientRect().bottom - grid.getBoundingClientRect().top : 0}px`

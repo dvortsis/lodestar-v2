@@ -416,27 +416,41 @@ test.describe('the overlay at x-large keeps the list readable (DR-a-19)', () => 
 			.toBeGreaterThan(d.x);
 	});
 
-	test('the drawer follows the toolbar when it wraps, with no frame at the old top', async ({
+	test('the drawer follows the toolbar as it resizes, in the same frame', async ({
 		page,
 		go,
 		mock
 	}) => {
+		// The toolbar is built to stay on one line across x-large (toolbar.css): measured at 1024 to
+		// 1365 px, at 100% and 150% text, it doesn't wrap on width alone. It grows when a line joins
+		// it (the "came ungrouped" note, a longer translation), which the padding below stands in for.
 		await page.setViewportSize({ width: 1365, height: 900 });
 		server(mock, () => body(longHits(6)));
 		await go('/search?q=lantern');
 		await openRow(page, 2);
 		await expect(host(page)).toHaveAttribute('data-mode', 'overlay');
+		await frames(page);
 		const wide = await drawerBelowToolbar(page);
 		expect(wide.drawer).toBe(wide.bar);
-		// Across the toolbar's wrap point: narrower, its controls take a second line.
+		// Checked in the frame the toolbar resizes in: an observer registered after the drawer's runs
+		// after it in that frame, before paint, so the drawer must already be in place there.
+		await page.evaluate(() => {
+			const bar = document.querySelector('[data-testid="results-toolbar"]')!;
+			const seen: [number, number, number][] = [];
+			(window as unknown as { seen: typeof seen }).seen = seen;
+			new ResizeObserver(() => {
+				const d = document.querySelector('[data-testid="drawer"]')!.getBoundingClientRect();
+				const b = bar.getBoundingClientRect();
+				seen.push([Math.round(b.height), Math.round(b.bottom), Math.round(d.top)]);
+			}).observe(bar, { box: 'border-box' });
+		});
+		// Across x-large: the toolbar narrows with the window.
 		await page.setViewportSize({ width: 1024, height: 900 });
 		await frames(page);
 		const narrow = await drawerBelowToolbar(page);
 		expect(narrow.drawer).toBe(narrow.bar);
-		// A toolbar that grows while open (a wrap, or the text-spacing override) moves the drawer in
-		// the frame it grows in: two frames later, before any timer could, it already matches. A tall
-		// rail first, so the results column doesn't change size with it: the toolbar's own resize
-		// has to move the drawer.
+		// The toolbar grows again while open, with the results column held still (a tall rail), so
+		// only the toolbar's own resize can move the drawer.
 		await page.addStyleTag({ content: '#search-rail { min-height: 200rem; }' });
 		await frames(page);
 		await page.addStyleTag({
@@ -446,6 +460,13 @@ test.describe('the overlay at x-large keeps the list readable (DR-a-19)', () => 
 		const grown = await drawerBelowToolbar(page);
 		expect(grown.height).toBeGreaterThan(narrow.height);
 		expect(grown.drawer).toBe(grown.bar);
+		const seen = await page.evaluate(
+			() => (window as unknown as { seen: [number, number, number][] }).seen
+		);
+		// Seen at the narrower width and at the grown height, each time already in place.
+		expect(seen.map(([h]) => h)).toContain(grown.height);
+		expect(seen.length).toBeGreaterThanOrEqual(2);
+		for (const [, bottom, top] of seen) expect(top, 'no frame at the old top').toBe(bottom);
 	});
 });
 
@@ -480,6 +501,13 @@ test.describe('narrow rows give the title the width (DR-a-10)', () => {
 			const r = await box(row(page, 1));
 			expect(a.x + a.width).toBeLessThanOrEqual(r.x + r.width + 1);
 			await uncovered(row(page, 1).getByRole('button', { name: /more/i }));
+			// Inside the focused row's inset ring, never over it: the ring's corner is the row's.
+			const ring = await rowOf(page, 1).evaluate((wrap) => {
+				const r = wrap.getBoundingClientRect();
+				const at = document.elementFromPoint(r.right - 1, r.top + 1);
+				return at !== null && wrap.contains(at) && !at.closest('.rr-actions');
+			});
+			expect(ring).toBe(true);
 			// Hover, too.
 			await rowOf(page, 1).blur();
 			await row(page, 2).hover();
