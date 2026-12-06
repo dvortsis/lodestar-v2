@@ -58,7 +58,7 @@ describe('TopBar status pill before the status module loads', () => {
 		await open(false, false);
 		const pill = screen.getByTestId('status-pill');
 		const word = screen.getByTestId('status-pill-text');
-		expect(pill.hasAttribute('data-state')).toBe(false);
+		expect(pill.getAttribute('data-state')).toBe('pending');
 		expect(word.textContent).toBe('Crawler status');
 		expect(word.getAttribute('aria-hidden')).toBe('true');
 		expect(pill.textContent).not.toContain('Connecting');

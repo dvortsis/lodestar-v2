@@ -112,9 +112,10 @@
 				<a
 					href={resolve('/insights')}
 					data-testid="status-pill"
+					data-state="pending"
 					class="inline-flex min-h-(--control-height-dense) items-center gap-2 pill-w rounded-field px-2 text-small whitespace-nowrap hover:bg-hover {FOCUS_RING} {TARGET_MIN}"
 				>
-					<Glyph name="dots-three" class="size-(--icon-size-row)" />
+					<Glyph name="dots-three" class="size-(--icon-size-row) shrink-0" />
 					<span class="sr-only large:not-sr-only" data-testid="status-pill-text" aria-hidden="true"
 						>{m.shell_status_placeholder()}</span
 					>

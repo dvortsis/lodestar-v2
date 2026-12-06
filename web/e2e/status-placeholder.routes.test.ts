@@ -39,6 +39,7 @@ test('the stand-in pill says "Crawler status", never "Connecting…", while the 
 	await page.setViewportSize({ width: 1366, height: 800 });
 	await liveEvents(page, crawlerEvent());
 	await go('/search');
+	await page.evaluate(() => document.fonts.ready);
 	await engage(page);
 	await expect(page.getByTestId('status-pill')).toHaveAttribute('data-state', 'crawling', {
 		timeout: 10_000
@@ -47,7 +48,7 @@ test('the stand-in pill says "Crawler status", never "Connecting…", while the 
 	// The stand-in was on screen at some point, with the neutral word. "Connecting…" only ever
 	// belongs to the loaded pill's real `connecting` state: not the stand-in, not `unknown` (stream
 	// live, no snapshot yet).
-	expect(seen).toContain('null|Crawler status');
+	expect(seen).toContain('pending|Crawler status');
 	expect(
 		seen.filter((entry) => !entry.startsWith('connecting|') && entry.includes('Connecting'))
 	).toEqual([]);
