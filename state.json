@@ -11433,7 +11433,7 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-06T20:00:16Z",
+    "updated": "2026-12-06T21:13Z",
     "items": [
       {
         "slot": 1,
@@ -11483,12 +11483,8 @@
       },
       {
         "slot": 6,
-        "session": "session_01MMjhnD7mM1K6gkkgZDUQVs",
-        "slice": "X-tunnel-watch-cn",
-        "role": "build",
-        "agent": "claude",
-        "doing": "step 0; a round-1 tooling fix",
-        "since": "2026-12-06T20:00:16Z"
+        "status": "idle",
+        "doing": "paused (owner, 2026-12-06)"
       }
     ],
     "compacted": "2026-11-15T05:18Z: owner asked (via the dashboard session) to reorganize; 26 archived/retired/idle rows dropped, active rows renumbered 1-4 (old 7->1, 15->2, 30->3, 32->4). Cloud-testing and the Fable slot are tracked in `extra`, not here (slices.yaml limits.extra_shared).",
