@@ -11428,7 +11428,7 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-06T13:07:52Z",
+    "updated": "2026-12-06T15:13Z",
     "items": [
       {
         "slot": 1,
@@ -11469,11 +11469,11 @@
       },
       {
         "slot": 5,
-        "slice": "X-win-service-smoke",
+        "slice": "X-win-smoke-paths",
         "role": "build",
         "agent": "claude",
-        "doing": "#1351 smoke proof run",
-        "since": "2026-12-06T09:14:27Z",
+        "doing": "smoke path filter follow-up",
+        "since": "2026-12-06T15:13Z",
         "session": "session_01MMjhnBReahBj8kr4xFuQrg"
       },
       {
@@ -11481,7 +11481,7 @@
         "slice": "X-win-upd-manual-rollback-2",
         "role": "build",
         "agent": "claude",
-        "doing": "Fix round on #1354, then X-dra-results-rows",
+        "doing": "fix round on #1354",
         "since": "2026-12-06T11:11:18Z",
         "session": "session_01MMjhnA57XnqLLYp1ZU3Gts"
       }
