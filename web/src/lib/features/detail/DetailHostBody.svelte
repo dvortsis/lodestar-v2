@@ -105,9 +105,32 @@
 				(searchGrid ? 2 : 1) * (parseFloat(style.columnGap) || 0) -
 				(searchGrid ? tokenPx('--rail-width', 264) : 0);
 		};
-		const observer = new ResizeObserver(measure);
-		if (grid) observer.observe(grid);
+		// DR-a-19 (§10.15): an overlay starts below the results toolbar, so the count and its controls
+		// stay in view. Set on mount, before it's observed, so a drawer never paints at the grid's
+		// top first; the observer runs before paint, so a toolbar that wraps or mounts moves the
+		// drawer's top in the same frame.
+		const results = searchGrid?.querySelector('#results');
+		let bar: Element | null | undefined;
+		const measureTop = () => {
+			const now = results?.querySelector('[data-testid="results-toolbar"]');
+			if (now !== bar) {
+				if (bar) observer.unobserve(bar);
+				if (now) observer.observe(now, { box: 'border-box' });
+				bar = now;
+			}
+			container.style.setProperty(
+				'--detail-overlay-top',
+				`${now && grid ? now.getBoundingClientRect().bottom - grid.getBoundingClientRect().top : 0}px`
+			);
+		};
+		const observer = new ResizeObserver(() => {
+			measure();
+			measureTop();
+		});
 		measure();
+		measureTop();
+		if (grid) observer.observe(grid);
+		if (results) observer.observe(results);
 		update();
 		lists.forEach(([, l]) => l.addEventListener('change', update));
 		return () => {
