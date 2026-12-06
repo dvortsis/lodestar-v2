@@ -62,6 +62,7 @@ Granted today:
 
   `runner/standards.md` §5 gains the reviewer's side: a claim without evidence is a finding, and a review finding is reproduced on `main` before it's called pre-existing. The steward skill also says to write the branch out in full when pushing (`git push -u origin slice/<id>`), never a bare `git push`.
 - **The owner cuts `release/v1.0`.** Since #1333 the merge-guard hook refuses release-line pushes from every session. R-v1-cut's notes and `docs/build-plan.md` §0.2 say so.
+- **Estimates as of 2026-12-06T00:03Z** (the runner's throughput review): the dashboard's Estimates note and the round-1 roadmap step carry the new dates; the release cut is a day later when slow, and all three dates follow round 1's start.
 
 ## Flags for the owner (§2.19)
 - **From #1325 (X-crfix-search-index-b, merged):**
