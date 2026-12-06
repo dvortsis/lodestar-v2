@@ -428,7 +428,7 @@ fn pending_request(data_dir: &Path) -> Option<super::msi::Request> {
 
 /// Where the request in `updates\` stands ([`waiting`]).
 #[derive(Debug, PartialEq)]
-enum Pending {
+pub(super) enum Pending {
     /// None there (or none readable), or the helper answered it.
     Nothing,
     /// One the helper will still act on.
@@ -440,12 +440,13 @@ enum Pending {
 /// Whether `updates\` holds a request the helper will still act on: no
 /// answer has its id yet ([`super::msi::Request::answer_id`]), or the
 /// answer is a blocked install it retries at its next run, and the file
-/// is younger than [`REQUEST_FRESH`] (by its own time, the system's
-/// clock). The one rule for the service ([`Notifier::request_waiting`])
+/// is younger than [`REQUEST_FRESH`], or a Roll back's than
+/// [`super::helper::ROLLBACK_FRESH`], past which the helper refuses it (by
+/// the file's own time, the system's clock). The one rule for the service ([`Notifier::request_waiting`])
 /// and the command line ([`rollback_offline`]): an answered request stays
 /// in place until the next one replaces it, so its presence alone says
 /// nothing.
-fn waiting(data_dir: &Path) -> Pending {
+pub(super) fn waiting(data_dir: &Path) -> Pending {
     let Some(request) = pending_request(data_dir) else {
         return Pending::Nothing;
     };
@@ -461,7 +462,12 @@ fn waiting(data_dir: &Path) -> Pending {
         .and_then(|m| m.modified())
         .ok()
         .and_then(|t| t.elapsed().ok())
-        .is_none_or(|age| age < REQUEST_FRESH);
+        .is_none_or(|age| {
+            age < match request.action {
+                super::msi::Action::Install => REQUEST_FRESH,
+                super::msi::Action::Rollback => Duration::from_secs(super::helper::ROLLBACK_FRESH),
+            }
+        });
     if fresh {
         Pending::Waiting
     } else {
@@ -5598,11 +5604,6 @@ mod tests {
         assert!(!request.exists(), "taken back");
     }
 
-    /// `lodestar rollback --update` on Windows: refused when Roll back
-    /// isn't offered or something's under way; otherwise it shows what it
-    /// would do (where it goes, the torrents lost), asks, and only once
-    /// confirmed writes the `rollback` request and starts the helper's
-    /// task. A task that won't start leaves no request behind.
     /// Review B1: an answered request stays in `updates\` until the next
     /// one replaces it. The command line asks the service's rule
     /// ([`waiting`]), not whether a file is there: after an update that
@@ -5668,6 +5669,27 @@ mod tests {
             .unwrap();
         assert!(matches!(waiting(data), Pending::Stale(s) if s.id == r.id));
         assert_eq!(offered(), (Ok(None), true), "a stale request");
+        // A Roll back's is stale after an hour (the helper refuses it then),
+        // an install's after a day.
+        let aged = |secs: u64| {
+            std::fs::File::options()
+                .write(true)
+                .open(&request)
+                .unwrap()
+                .set_modified(std::time::SystemTime::now() - Duration::from_secs(secs))
+                .unwrap();
+        };
+        let r = super::super::msi::request_rollback(data, &running, Channel::Stable).unwrap();
+        aged(super::super::helper::ROLLBACK_FRESH - 60);
+        assert_eq!(waiting(data), Pending::Waiting);
+        aged(super::super::helper::ROLLBACK_FRESH + 60);
+        assert!(
+            matches!(waiting(data), Pending::Stale(s) if s.id == r.id),
+            "a Roll back's hour"
+        );
+        std::fs::write(&request, install.to_string()).unwrap();
+        aged(super::super::helper::ROLLBACK_FRESH + 60);
+        assert_eq!(waiting(data), Pending::Waiting, "an install's day");
     }
 
     /// Review P2: the confirmation waits on the administrator, so the
@@ -5707,6 +5729,11 @@ mod tests {
         );
     }
 
+    /// `lodestar rollback --update` on Windows: refused when Roll back
+    /// isn't offered or something's under way; otherwise it shows what it
+    /// would do (where it goes, the torrents lost), asks, and only once
+    /// confirmed writes the `rollback` request and starts the helper's
+    /// task. A task that won't start leaves no request behind.
     #[test]
     fn the_command_line_roll_back_asks_the_helper_once_confirmed() {
         use std::cell::Cell;

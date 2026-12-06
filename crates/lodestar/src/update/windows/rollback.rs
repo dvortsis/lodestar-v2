@@ -1208,6 +1208,11 @@ fn steps(ctx: &Context, sys: &dyn System, j: &mut Journal) -> Result<(), Stop> {
             super::check::SKIP_FAILED
         };
         let _ = super::check::add_skip(&bin, &j.to, reason);
+        // The service is stopped and the marker is there: a manual Roll
+        // back's request can go (not before, review I-new).
+        if is_manual(j) {
+            helper::remove_manual_request(ctx, &j.id);
+        }
         drop(lock);
         done = 1;
         save(j, &snapshot, done)?;
@@ -1863,6 +1868,8 @@ mod tests {
         /// The service is running (only a late scrub's start leaves it so).
         running: Mutex<bool>,
         calls: Mutex<Vec<String>>,
+        /// Called at each stop, before it.
+        at_stop: Option<Box<dyn Fn() + Send + Sync>>,
     }
 
     impl Fake {
@@ -1873,6 +1880,7 @@ mod tests {
                 scrub: Scrub::Pass,
                 running: Mutex::new(false),
                 calls: Mutex::new(Vec::new()),
+                at_stop: None,
             }
         }
         fn note(&self, s: impl Into<String>) {
@@ -1894,6 +1902,9 @@ mod tests {
             Ok(())
         }
         fn stop_service(&self) -> io::Result<()> {
+            if let Some(f) = &self.at_stop {
+                f();
+            }
             self.note("stop");
             if matches!(self.scrub, Scrub::Stuck | Scrub::DoneStuck)
                 && *self.running.lock().unwrap()
@@ -2961,12 +2972,68 @@ mod tests {
         // Review P5: the request is gone, so the version rolled back to,
         // which may predate `action`, never meets it at a boot.
         assert!(!request.exists(), "the handled request is removed");
-        // And acted on once even if it came back (`handled.json`).
+        // And acted on once even if it came back (`handled.json`), which
+        // removes it again.
         std::fs::write(&request, &asked).unwrap();
         written_at(&env, env.ctx.now);
         let again = Fake::new(Start::Auto);
         assert_eq!(helper::run(&env.ctx, &again).unwrap(), Outcome::Nothing);
         assert!(again.calls().is_empty(), "{:?}", again.calls());
+        assert!(!request.exists(), "a handled one found again goes");
+    }
+
+    /// Review I-new: until the service is stopped and the marker written,
+    /// the Roll back's request stays, unanswered, so the service hands no
+    /// install over (it would survive the rollback, and the older helper
+    /// would install it) and the command line can't ask again; it goes once
+    /// the marker is there, before the reinstall.
+    #[test]
+    fn a_rollback_requests_file_stays_until_the_service_is_stopped() {
+        use super::super::check::{Pending, waiting};
+        let env = env();
+        installed_and_passed(&env);
+        ask_rollback(&env, "0.7.0");
+        let data = env.ctx.data_dir.clone();
+        let seen = std::sync::Arc::new(Mutex::new(Vec::new()));
+        let mut fake = Fake::new(Start::Auto);
+        let at = seen.clone();
+        fake.at_stop = Some(Box::new(move || {
+            // An install falling due now: the service's rule says wait, and
+            // the command line's (the same, plus the marker) refuses.
+            let marker = data.join("bin").join(MARKER).exists();
+            at.lock().unwrap().push((waiting(&data), marker));
+        }));
+        let out = helper::run(&env.ctx, &fake).unwrap();
+        assert!(matches!(out, Outcome::RolledBack { .. }), "{out:?}");
+        let seen = seen.lock().unwrap();
+        assert_eq!(
+            seen.first(),
+            Some(&(Pending::Waiting, false)),
+            "at the stop"
+        );
+        let request = env.ctx.data_dir.join(msi::UPDATES).join(msi::REQUEST);
+        assert!(!request.exists(), "gone once the marker was written");
+        // Gone before the reinstall: removed with the marker in place.
+        let calls = fake.calls();
+        let msiexec = calls.iter().position(|c| c.starts_with("msiexec")).unwrap();
+        let stop = calls.iter().position(|c| c == "stop").unwrap();
+        assert!(stop < msiexec, "{calls:?}");
+    }
+
+    /// A request that isn't the Roll back the journal names stays: one
+    /// written since (it can't be, while the service is stopped and the
+    /// marker is there) is never removed by mistake.
+    #[test]
+    fn only_the_journals_own_request_is_removed() {
+        let env = env();
+        let request = env.ctx.data_dir.join(msi::UPDATES).join(msi::REQUEST);
+        let r = msi::request_rollback(&env.ctx.data_dir, &v("0.7.0"), Channel::Stable).unwrap();
+        helper::remove_manual_request(&env.ctx, &format!("manual-{}", "ab".repeat(16)));
+        assert!(request.exists(), "another id");
+        helper::remove_manual_request(&env.ctx, &r.id);
+        assert!(request.exists(), "the plain id isn't the journal's");
+        helper::remove_manual_request(&env.ctx, &r.answer_id());
+        assert!(!request.exists());
     }
 
     /// The helper takes nothing from the request but the wish: one for a

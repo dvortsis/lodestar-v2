@@ -450,6 +450,11 @@ pub fn run(ctx: &Context, sys: &dyn System) -> Result<Outcome, Refusal> {
         .flatten();
     // Handled once, unless its install was blocked (1920) and is due again.
     if handled.is_some_and(|h| h.id == request.id) {
+        // A Roll back's is never retried: it goes (`remove_manual_request`).
+        if request.action == msi::Action::Rollback {
+            let _ = updates_pin.remove(REQUEST);
+            return Ok(Outcome::Nothing);
+        }
         if !blocked_retry(ctx, &request.id, &version) {
             return Ok(Outcome::Nothing);
         }
@@ -466,12 +471,6 @@ pub fn run(ctx: &Context, sys: &dyn System) -> Result<Outcome, Refusal> {
     })
     .map_err(|e| Refusal::Io(e.to_string()))?;
     layout::write_atomic(&staging.dir, msi::HANDLED, &bytes).map_err(io_refusal("handled"))?;
-    // A Roll back's request goes now that it's handled: the version rolled
-    // back to may predate `action` and would refuse to parse it at every
-    // boot. The answer still carries its id.
-    if request.action == msi::Action::Rollback {
-        let _ = updates_pin.remove(REQUEST);
-    }
     let mut unkept = None;
     let result = match request.action {
         msi::Action::Install => attempt(
@@ -533,6 +532,28 @@ fn manual_rollback(
     }
     rollback::manual(ctx, sys, running, &request.id)
         .map_err(|r| refused(Refusal::ManualRollback(r.code(), r.to_string())))
+}
+
+/// Removes the manual Roll back's request (journal `id`, `manual-<id>`)
+/// from `<data>\updates\`, through the pinned folder's handle, if the file
+/// still holds it. Called once the service is stopped and the marker
+/// written (`rollback::steps`): until then the unanswered request is what
+/// keeps the service from handing an install over and the command line
+/// from asking again (`check::waiting`). After it, the version rolled back
+/// to, which may predate `action`, never meets it at a boot. Best effort.
+pub(super) fn remove_manual_request(ctx: &Context, id: &str) {
+    let Ok(updates) = layout::pin_dir(&ctx.data_dir).and_then(|d| d.beneath(UPDATES)) else {
+        return;
+    };
+    let ours = updates
+        .open_file(REQUEST)
+        .and_then(|f| take_capped(f, msi::MAX_REQUEST))
+        .ok()
+        .and_then(|b| msi::parse_request(&b).ok())
+        .is_some_and(|(r, _)| r.action == msi::Action::Rollback && r.answer_id() == id);
+    if ours {
+        let _ = updates.remove(REQUEST);
+    }
 }
 
 /// The Warning a refused manual Roll back writes: fixed text, the running
