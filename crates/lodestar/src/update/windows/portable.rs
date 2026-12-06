@@ -1401,8 +1401,15 @@ pub mod serve {
     }
 }
 
+/// A zip of stored entries, for the notifier's tests of an automatic
+/// install.
 #[cfg(test)]
-pub(super) mod tests {
+pub(super) fn test_zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
+    tests::zip(entries)
+}
+
+#[cfg(test)]
+mod tests {
     use std::cell::{Cell, RefCell};
 
     use lodestar_update::semver::Version;
@@ -1584,8 +1591,7 @@ pub(super) mod tests {
     }
 
     /// A zip of stored entries, as `Compress-Archive` would hold them.
-    /// (Also the notifier's tests' release zip.)
-    pub(in crate::update::windows) fn zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
+    pub(super) fn zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
         let mut out = Vec::new();
         let mut central = Vec::new();
         for (name, body) in entries {

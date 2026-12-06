@@ -4901,7 +4901,7 @@ mod tests {
         e.n = Some(e.open(InstallKind::Portable));
         // The release pins its own zip; a download that doesn't match the
         // pin fails first.
-        let zip = super::super::portable::tests::zip(&[(
+        let zip = super::super::portable::test_zip(&[(
             "lodestar-0.5.5-x86_64-windows-portable/lodestar.exe",
             b"new",
         )]);
