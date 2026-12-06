@@ -11428,7 +11428,7 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-06T17:45Z",
+    "updated": "2026-12-06T18:09Z",
     "items": [
       {
         "slot": 1,
@@ -11478,12 +11478,8 @@
       },
       {
         "slot": 6,
-        "slice": "X-sec-S4-09-b",
-        "role": "build",
-        "agent": "claude",
-        "doing": "PR #1361 waiting on CI; pauses after merge",
-        "since": "2026-12-06T16:48Z",
-        "session": "session_01MMjhnA57XnqLLYp1ZU3Gts"
+        "session": "session_01MMjhnA57XnqLLYp1ZU3Gts",
+        "status": "idle"
       }
     ],
     "compacted": "2026-11-15T05:18Z: owner asked (via the dashboard session) to reorganize; 26 archived/retired/idle rows dropped, active rows renumbered 1-4 (old 7->1, 15->2, 30->3, 32->4). Cloud-testing and the Fable slot are tracked in `extra`, not here (slices.yaml limits.extra_shared).",
