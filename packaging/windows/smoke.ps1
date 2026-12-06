@@ -338,6 +338,18 @@ if ($Msi) {
   & $icacls $dataDir /remove:g "*$other" /C /Q | Out-Null
   # Only the administrator's own entry: Repair removes it everywhere and the service starts.
   Invoke-Msiexec @('/fa', "`"$Msi`"", '/qn', '/norestart', '/l*v', "`"$logs\msi-repair.log`"") 'Repair of the administrator entry'
+  # Repair can start the service, which opens and closes SQLite's -shm,
+  # -wal and -journal files while the walk below reads their ACLs (a file
+  # can vanish and come back between the two reads). Stop it so the folder
+  # holds still; it is started again after the check.
+  Stop-Service Lodestar -ErrorAction SilentlyContinue
+  $deadline = (Get-Date).AddSeconds(60)
+  do {
+    $svc = Get-CimInstance Win32_Service -Filter "Name='Lodestar'"
+    if ($svc.State -eq 'Stopped') { break }
+    Start-Sleep -Milliseconds 500
+  } while ((Get-Date) -lt $deadline)
+  Assert ($svc.State -eq 'Stopped') "the service is $($svc.State) 60 s after asking it to stop for the ACL check"
   # SQLite's -shm, -wal and -journal files can go away between the listing
   # and the ACL read. Skip an item only when the error says it's missing and
   # it is still gone; any other error (access denied included) still fails.
