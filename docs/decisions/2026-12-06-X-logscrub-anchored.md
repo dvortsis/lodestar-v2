@@ -1,0 +1,24 @@
+# X-logscrub-anchored decisions (#1360)
+
+- **Follows up LOGSCRUB-09** (important, log redaction; the free-text URL and credential scrubber). Detail is held.
+- **A reading by credential names** joins the scrubber's readings. Its output is merged with `only_more`, as each level's is, so the output never hides less than `main`; levels 0 to 5 and their gates are unchanged. It stays linear in the line's length.
+- **What it adds, in general terms:**
+  - a credential's value is hidden however what stands between the name and the value is written, once something there sets the two apart;
+  - a credential-named element's text is hidden;
+  - a tracker's private path part is hidden in more forms;
+  - three more name parts count as a credential's (session and request-forgery names), at every level.
+- **What it leaves to the other readings:** a plain separator with nothing else unusual near it, and text with no separator in any form between a name and what follows. Lines in the generated sets where what stands between a name and a value is path- or prose-shaped, not a separator, are left as they are (runner).
+- **Over the 16,517 benign lines** (the event catalogues rendered as log lines, the golden fixtures and other crates' test strings), 6 lines hide more:
+  - four configuration files' key elements, whose text is a key;
+  - a test string of the form this reading hides;
+  - a source pattern that holds a credential name and a value-shaped run.
+- **Cost (release, against `main`):** plain lines about +0.05 µs; coloured lines about +0.46 µs and lines with non-Latin text about +0.25 µs. Over the worst lines measured (64 KiB and 1 MiB of repeated units) it stays linear and within 2 times `main`, but for two kinds of line `main` takes its fastest path on (about 9 to 15 ms per MiB there): one merge pass more brings them to about 33 to 73 ms per MiB.
+- **Checked against `main`:** across 3,481,277 lines (the benign set and the generated and random sets of earlier rounds), the output hides less on none and more on 499,133, and the strict reading's levels give `main`'s output on every line. The comparison was run outside the repository.
+- **The log check** (runner's grant) also refuses, outside the logging crate: another name for the crate declared in one file and used in another, a dependency that renames the crate, the crate named on its own (a macro's argument, a macro's path to its send step), and a record built by hand outside the logging runtime. Each has a passing and a refused case.
+- **Tests:**
+  - `a_credential_value_hides_however_it_is_written`, `a_credential_value_far_from_its_name_hides`, `a_credential_value_hides_with_written_punctuation_between`, `a_credential_value_hides_after_a_plain_separator_with_anything_odd_near_it`, `a_credential_value_after_a_closing_bracket_hides` (new)
+  - `words_after_a_credential_name_read_as_before`, `a_credential_name_in_code_reads_as_before`, `a_line_hides_no_less_than_before` (new)
+  - `a_tracker_path_hides_its_private_part`, `a_name_with_a_listed_part_hides_its_value` (new)
+  - `scrub_text_is_linear_with_names_close_together` (new)
+  - the log check's new `SecretPath` and `Paths` tests
+  - **Mutation-checked:** with each rule of the reading reverted on its own, a test fails (29 of 29).
