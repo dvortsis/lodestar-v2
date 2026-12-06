@@ -381,15 +381,6 @@ lodestar_log::catalogue! {
         message: "Store write failed",
         fields: { error: Error },
     }
-    /// A batch whose write failed was written on a later try (PIPE-03):
-    /// how many tries it took, and how long it waited.
-    STORE_WRITE_RECOVERED {
-        id: "pipeline.store_write_recovered",
-        component: Pipeline,
-        level: Info,
-        message: "Store write recovered",
-        fields: { tries: Size, held_secs: Size },
-    }
     /// The core re-judge (`crate::core_rejudge`) starts on this run, or
     /// resumes: its totals so far, counts only.
     CORE_REJUDGE_STARTED {

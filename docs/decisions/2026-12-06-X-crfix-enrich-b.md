@@ -9,18 +9,19 @@ PIPE-03 (important, pipeline), from the 2026-11-13 full code review. The runner 
   - the funnel cohorts and rollup counters drained for it.
 
   The batch's keys weren't fetched again that run (their leases stay held, `2026-11-02-R-mem-triage.md`), and the flush's counts never reached the cohort tables.
-- **It's kept as judged.** The verdicts, the funnel's transitions folded into the counters, and the class and lists generations stay as they were. Judging again would count the batch's judging stats and gate counts twice. The store's existing guards cover rules that changed while it waited:
-  - the class generation marks the batch for enriching again;
-  - the lists epoch puts aside what the rules judged;
-  - hashes held since are refused in the write's own transaction.
-
-  The write's time is taken again at each try.
-- **Tried again on the sweeps' backoff** (`Backoff`, `2026-11-01-X-pipeline-1101.md`): 5 s after the first failure, doubling, at most 5 minutes. The flush tick runs the try once the wait is over. A try that lands resets the backoff.
-- **No give-up while running.** A store that never recovers (a full disk) keeps one batch waiting, retried every 5 minutes, until a write lands or the node stops. Ingest and fetching stop meanwhile (next), `/healthz` reports the failing writes after 60 s (`2026-11-30-X-healthz-store-writes.md`), and a stop still ends cleanly (below).
+- **It's kept as judged.** The verdicts, the funnel's transitions folded into the counters, and the class and lists generations stay as they were, so nothing is counted twice. The write's time is taken again at each try. Changes while it waits are handled like this:
+  - **A filter rule** (a drop, a quarantine, a hide): a try under a newer filter judges the batch again first (`judge_again`). Each result keeps the stricter of its verdict and what the rules say now. A rule added while it waited applies; one removed never loosens what was judged (fail closed). It judges only the rules: SP-3's rate and SP-4's signatures were counted when the batch was judged, and aren't counted again. Without this, a drop or quarantine added while the batch waited would never reach it: retroactive re-evaluation (§20.3) re-applies only `flag`, `demote` and `hide`.
+  - **The class rules:** the class generation marks the batch for enriching again.
+  - **The lists:** the lists epoch puts aside what the rules judged.
+  - **A hash held since** is refused in the write's own transaction.
+- **Tried again on the sweeps' backoff** (`Backoff`, `2026-11-01-X-pipeline-1101.md`): 5 s after the first failure, doubling, but **at most 60 s** (`INGEST_RETRY_MAX`, not the sweeps' 5 minutes). The flush tick runs the try once the wait is over. A try that lands resets the backoff.
+  - Why 60 s: `/healthz` reports failing writes only while the latest failure is under 2 minutes old (`WriteFailures::RECENT`). The flush's commit used to fail every 5 s on a full disk; while a batch waits that commit doesn't run, so the batch's own tries must come often enough. A compile-time check keeps the cap under `RECENT`.
+- **No give-up while running.** A store that never recovers (a full disk) keeps one batch waiting, retried every minute, until a write lands or the node stops. Ingest and fetching stop meanwhile (next), `/healthz` keeps reporting the failing writes once they've lasted 60 s (`2026-11-30-X-healthz-store-writes.md`), and a stop still ends cleanly (below).
 - **The leases are checked again on every try,** in the write's own task, just before the transaction (runner's condition). A result whose lease moved on while its batch waited is never written. That happens when a remote worker's lease expired and the key may have gone to another holder.
   - It's dropped as the fence drops any stale result, and counted as a duplicate (`Excluded::Duplicate`): the key's new holder delivers it.
   - A hold its verdict carried (a drop or a quarantine) goes to the hold retry and is written on its own.
   - The built-in worker's leases never expire, so this only touches remote workers' results.
+  - The batch's own holds are worked out after this check, from what's left.
 - **A partial write keeps only what it didn't write.** Promotions commit in their own transactions before the batch's write. When that write fails:
   - the promotions are accounted as stored, as before;
   - the rest is kept with the batch's touches, scrapes, events and counts.
@@ -41,22 +42,21 @@ PIPE-03 (important, pipeline), from the 2026-11-13 full code review. The runner 
   - the one waiting batch: at most 256 results, or 1,024 touches, or one scrape round, with its counts;
   - the channels' contents, as before;
   - the funnel and rollup counts that keep adding up in memory meanwhile. They are keyed by cohort, source and stage, so they stay small.
-
-  No more leases are granted for fetching, because the pool starts nothing.
+- **Intake goes on.** It still leases newly found keys and hands them to the pool, which queues them. That stays bounded by the pool's queue and the channels, and the queue is saved at the stop, as before. Only fetching stops.
+- **One batch at most waits.** A second failure while one waits can't happen (nothing else commits ingest meanwhile). If it ever did, that batch would be lost as before rather than replace the waiting one.
 
 ## What a user sees
-- **`pipeline.store_write_failed` on each failed try:** every 5 s at first, then at most every 5 minutes.
-- **`/healthz` reports store writes failing** once they have failed for 60 s, as before.
-- **New: `pipeline.store_write_recovered`** (info) when a waiting batch lands, with the tries it took and how long it waited (`tries`, `held_secs`).
-- No metric changes. `docs/metrics.md` is unchanged.
+- **`pipeline.store_write_failed` on each failed try:** every 5 s at first, then once a minute.
+- **`/healthz` reports store writes failing** once they have failed for 60 s, as before, and keeps reporting it while the batch waits.
+- **When the store recovers,** the failures stop, `/healthz` clears, and the waiting batch's torrents appear.
+- No new log event and no metric change. `docs/metrics.md` and the log catalogue are unchanged.
 
 ## The stop
-- **A waiting batch gets one last try, whatever its backoff.** The pool has stopped by then.
-  - The writer isn't reading results while a batch waits, so the flush tick checks whether the results channel has closed and hands over to the stop.
-  - The results the pool handed over meanwhile are then written, one try each.
-- **What fails now is lost, as every failed batch was before:**
+- **The pipeline tells the writer first** (`Pipeline::stop` sets the writer's stop before anything else). That matters because producers block on full channels while a batch waits: the fetch stage on the results channel, the health scheduler on the scrape channel, a remote worker's feed. The stop waits for them, so without the signal it could never end on a full disk.
+- **On the signal, a waiting batch gets one last try, whatever its backoff.** Then the writer reads every channel again, so the blocked producers finish.
+- **From then on a write that fails is lost at once, as every failed batch was before PIPE-03:**
   - its results are counted as store failures (`Excluded::StoreFailed`, or the cache's errors);
-  - its holds go to the hold retry;
+  - its holds go to the hold retry, which the stop tries once more;
   - its leases stay held;
   - the stop names the commit as failed (`stop_save::COMMIT`), so it isn't recorded as clean.
 
@@ -65,8 +65,11 @@ Each fails with its part of the change taken out. Failures are real SQLite error
 - `crates/pipeline/src/writer.rs`, `tests::retained`:
   - `a_failed_write_is_kept_and_lands_once_with_its_counts`: kept, nothing counted lost, a longer wait after a second failure, then stored with its cohort and rollup counts written once.
   - `a_result_whose_lease_moved_is_not_written_on_retry`: a remote worker's lease expires while the batch waits. The result isn't written and is counted as a duplicate, and a drop it carried goes to the hold retry.
+  - `a_kept_cache_file_keeps_its_claims`: a cache file kept for a retry has its claims stored once, with the file.
+  - `a_waiting_batch_keeps_healthz_reporting`: ten failed tries, each within 60 s of the last, and `/healthz` still reports the failure.
+  - `a_rule_added_while_a_batch_waits_applies_to_it`: a drop rule added meanwhile holds the batch's torrent on the next try.
   - `a_waiting_batch_stops_reading_new_results`: the results channel stays full across a retry, and all three results are stored once writes work.
-  - `a_stop_while_writes_fail_ends_and_names_the_commit`: the stop ends while a batch waits, and counts it lost.
+  - `a_stop_while_writes_fail_ends_and_keeps_the_holds`: a store that never recovers, with producers blocked on the full results and scrape channels. The stop's signal lets them finish and the stop ends; the batches are counted lost, the commit is named, and a drop's hold is written.
 - `crates/pipeline/src/writer.rs`, `tests::promotion::a_partial_write_keeps_what_it_did_not_write`.
 - Four tests that pinned the old loss now pin the new behaviour:
   - `the_writer_commit_counts_each_gate_outcome`;
