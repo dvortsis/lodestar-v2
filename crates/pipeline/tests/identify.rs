@@ -2453,6 +2453,7 @@ async fn an_item_opened_while_held_and_switched_off_is_never_sent() {
 async fn the_retention_sweep_runs_while_the_host_is_held() {
     let (mut s, dht, src) = store();
     let (id, _) = put(&mut s, &movie(0, "Plain"), dht, 0, false);
+    let (next, _) = put(&mut s, &movie(2, "Plain"), dht, 0, false);
     let (old, _) = put(&mut s, &movie(1, "Plain"), dht, 0, false);
     let store = Arc::new(Mutex::new(s));
     let plugin = OnHost::new(false);
@@ -2475,7 +2476,9 @@ async fn the_retention_sweep_runs_while_the_host_is_held() {
         headers: vec![("Retry-After".into(), "3600".into())],
         body: Vec::new(),
     });
+    // The first is answered with the hold; the second waits for it.
     assert!(r.interest.opened(id));
+    assert!(r.interest.opened(next));
     until("the held host", || n(&r.stats.held) >= 1).await;
     // Due once the runtime is waiting out the hold.
     claim_at(&mut store.lock().unwrap(), old, src, noon() - 400 * DAY);
