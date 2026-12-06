@@ -133,8 +133,8 @@ pub struct Stages {
     /// Searchable torrents now; null when search is off.
     #[schema(required = true)]
     pub index: Option<u64>,
-    /// Searches answered in the range; null until search counters exist
-    /// (#48).
+    /// Searches answered in the range, failed ones included (`serve`'s
+    /// `searches`). Event time.
     #[schema(required = true)]
     pub serve: Option<u64>,
     /// Torrents newly stored in the range. Event time.
@@ -381,21 +381,23 @@ pub struct SegmentYield {
     pub yield_: Option<f64>,
 }
 
-/// Serve (§10.9.2 level 6). Every field is null until its counter exists:
-/// searches and latency with #48, alerts with B9, sends with the
-/// integrations' counters.
+/// Serve (§10.9.2 level 6). Searches, the zero-result rate and latency
+/// are read from #48's counters; alerts (B9) and sends (the integrations'
+/// counters) are null until their counters exist.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize, ToSchema)]
 pub struct Serve {
     #[schema(required = true)]
     pub alerts_fired: Option<u64>,
-    /// Always approximate (log buckets).
+    /// Always approximate (log buckets); null under 20 searches.
     #[schema(required = true)]
     pub latency_p95_ms: Option<f64>,
+    /// Searches answered, failed ones included.
     #[schema(required = true)]
     pub searches: Option<u64>,
     #[schema(required = true)]
     pub sends: Option<u64>,
-    /// Searches that found nothing ÷ searches, 0–1; null with no searches.
+    /// Searches that found nothing ÷ searches that answered with a total
+    /// (a failed one has none), 0–1; null when none did.
     #[schema(required = true)]
     pub zero_result_rate: Option<f64>,
 }
@@ -1104,18 +1106,23 @@ pub struct ServeKpi {
     pub cancel_rate: Option<f64>,
     #[schema(required = true)]
     pub facet_sampling_rate: Option<f64>,
+    /// Always approximate (log buckets); null with no searches.
     #[schema(required = true)]
     pub latency_p50_ms: Option<f64>,
+    /// Always approximate (log buckets); null under 20 searches.
     #[schema(required = true)]
     pub latency_p95_ms: Option<f64>,
     #[schema(required = true)]
     pub notification_failures: Option<u64>,
     #[schema(required = true)]
     pub notifications_delivered: Option<u64>,
+    /// Searches answered, failed ones included.
     #[schema(required = true)]
     pub searches: Option<u64>,
     #[schema(required = true)]
     pub sends: Option<u64>,
+    /// Searches that found nothing ÷ searches that answered with a total,
+    /// 0–1; null when none did.
     #[schema(required = true)]
     pub zero_result_rate: Option<f64>,
 }

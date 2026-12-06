@@ -108,16 +108,16 @@
 			{#if statusRef.Pill && statusRef.current}
 				<statusRef.Pill state={statusRef.current.pill} />
 			{:else}
-				<!-- Until the status module loads: the same pill, "Connecting". -->
+				<!-- Until the status module loads: the same pill with a neutral word. The server is not known to be unreachable, so it never says "Connecting" (DR-a-04). -->
 				<a
 					href={resolve('/insights')}
 					data-testid="status-pill"
-					data-state="connecting"
+					data-state="pending"
 					class="inline-flex min-h-(--control-height-dense) items-center gap-2 rounded-field px-2 text-small whitespace-nowrap hover:bg-hover {FOCUS_RING} {TARGET_MIN}"
 				>
 					<Glyph name="dots-three" class="size-(--icon-size-row) shrink-0" />
-					<span class="sr-only large:not-sr-only" data-testid="status-pill-text"
-						>{m.shell_status_connecting()}</span
+					<span class="sr-only large:not-sr-only" data-testid="status-pill-text" aria-hidden="true"
+						>{m.shell_status_placeholder()}</span
 					>
 					<span class="sr-only">{m.shell_status_label()}</span>
 				</a>

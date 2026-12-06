@@ -52,3 +52,16 @@ describe('TopBar palette button', () => {
 		expect(button.getAttribute('aria-label')).toBe('Search and commands');
 	});
 });
+
+describe('TopBar status pill before the status module loads', () => {
+	it('shows a neutral "Crawler status", not "Connecting…" (DR-a-04)', async () => {
+		await open(false, false);
+		const pill = screen.getByTestId('status-pill');
+		const word = screen.getByTestId('status-pill-text');
+		expect(pill.getAttribute('data-state')).toBe('pending');
+		expect(word.textContent).toBe('Crawler status');
+		expect(word.getAttribute('aria-hidden')).toBe('true');
+		expect(pill.textContent).not.toContain('Connecting');
+		expect(pill.textContent).toContain('Crawler status. Open Insights.');
+	});
+});

@@ -7,7 +7,6 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use axum::body::Body;
-use axum::extract::ConnectInfo;
 use axum::http::{Request, StatusCode, header};
 use axum::{Extension, Router};
 use lodestar_api::auth::ProxyConfig;
@@ -305,7 +304,7 @@ async fn last_event_id_replays_exactly_or_resyncs() {
 }
 
 #[tokio::test]
-async fn caps_answer_429_and_free_on_disconnect() {
+async fn past_all_streams_429_and_a_session_replaces_its_oldest() {
     let f = fixture(config());
     let a = session(&f.auth);
     let b = session(&f.auth);
@@ -319,25 +318,30 @@ async fn caps_answer_429_and_free_on_disconnect() {
         open.push(c);
     }
     assert_eq!(f.hub.streams(), 3);
-    // Past the session's cap, then past the global one.
-    for (cookie, code) in [(&a, "too_many_streams"), (&c, "too_many_streams")] {
-        let (status, headers, body) =
-            call(&f.app, get("/api/v1/events", &[("cookie", cookie)])).await;
-        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
-        assert_eq!(headers[header::RETRY_AFTER], "5");
-        assert_eq!(body["error"]["code"], code);
-    }
+    // Past the global cap: refused.
+    let (status, headers, body) = call(&f.app, get("/api/v1/events", &[("cookie", &c)])).await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(headers[header::RETRY_AFTER], "5");
+    assert_eq!(body["error"]["code"], "too_many_streams");
+    // Past the session's: its oldest stream ends and the new one opens,
+    // though the hub is full.
+    let mut newest = Conn::open(addr, "/api/v1/events", &[("Cookie", &a)]).await;
+    newest.until("retry:", SOON).await;
+    open[0].until_closed(SOON).await;
+    assert_eq!(f.hub.streams(), 3);
+    let id = f.hub.publish(&torrents(1)).unwrap();
+    newest.until(&format!("id: {id}\n"), SOON).await;
+    open[1].until(&format!("id: {id}\n"), SOON).await;
     // A client going away frees its slot.
-    drop(open.remove(0));
+    drop(open.remove(2));
     let start = Instant::now();
     while f.hub.streams() != 2 {
         assert!(start.elapsed() < SOON);
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
-    let mut c = Conn::open(addr, "/api/v1/events", &[("Cookie", &a)]).await;
+    let mut c = Conn::open(addr, "/api/v1/events", &[("Cookie", &c)]).await;
     c.until("retry:", SOON).await;
-    drop(c);
-    drop(open);
+    drop((c, newest, open));
     let start = Instant::now();
     while f.hub.streams() != 0 {
         assert!(start.elapsed() < SOON);
@@ -359,12 +363,13 @@ async fn a_thousand_connects_and_disconnects_leave_the_count_at_zero() {
         assert_eq!(resp.status(), StatusCode::OK);
         drop(resp);
     }
-    assert_eq!(f.hub.streams(), 0);
-    // The clients' tasks notice and let go of their subscriptions.
+    // The clients' tasks notice and let go of their slots and
+    // subscriptions.
     let start = Instant::now();
-    while lodestar_api::dto::events::Topic::ALL
-        .iter()
-        .any(|&t| f.hub.listeners(t) != 0)
+    while f.hub.streams() != 0
+        || lodestar_api::dto::events::Topic::ALL
+            .iter()
+            .any(|&t| f.hub.listeners(t) != 0)
     {
         assert!(start.elapsed() < SOON);
         tokio::time::sleep(Duration::from_millis(5)).await;
@@ -532,18 +537,23 @@ async fn made_up_cookies_beside_a_proxy_user_share_one_cap() {
         c.until("retry:", SOON).await;
         open.push(c);
     }
-    // A third invented cookie is still alice's session: refused.
-    let mut req = get(
+    // A third invented cookie is still alice's session: it replaces her
+    // oldest stream rather than opening a bucket of its own.
+    let mut third = Conn::open(
+        addr,
         "/api/v1/events",
-        &[("remote-user", "alice"), ("cookie", "lodestar=made-up-2")],
-    );
-    req.extensions_mut()
-        .insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 1))));
-    let (status, _, body) = call(&f.app, req).await;
-    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{body}");
+        &[("Remote-User", "alice"), ("Cookie", "lodestar=made-up-2")],
+    )
+    .await;
+    third.until("retry:", SOON).await;
+    open[0].until_closed(SOON).await;
+    assert_eq!(f.hub.streams(), 2);
     // Another user from the same address has a bucket of their own.
     let mut bob = Conn::open(addr, "/api/v1/events", &[("Remote-User", "bob")]).await;
     bob.until("retry:", SOON).await;
+    assert_eq!(f.hub.streams(), 3);
+    let id = f.hub.publish(&torrents(1)).unwrap();
+    open[1].until(&format!("id: {id}\n"), SOON).await;
 }
 
 #[tokio::test]

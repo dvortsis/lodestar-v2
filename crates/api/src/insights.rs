@@ -94,6 +94,11 @@ pub mod codes {
         pub const REDISCOVERED: u32 = 2;
         pub const DROPPED: u32 = 3;
         pub const STORED: u32 = 4;
+        /// Searches served (key = 0 with results, 1 with none, 2 failed).
+        pub const SEARCHES: u32 = 8;
+        /// Search latency, key = `lodestar_pipeline::metric::latency_bucket`:
+        /// 0 under 1 ms, `b` in `[2^(b-1), 2^b)` ms, 16 and over open.
+        pub const SEARCH_LATENCY: u32 = 9;
         pub const NEWLY_SEARCHABLE: u32 = 10;
         pub const TIME_TO_SEARCHABLE: u32 = 11;
         pub const COVERAGE: u32 = 12;
@@ -1627,6 +1632,10 @@ fn build(
         let prev_rows = prev
             .map(|p| read_period(store, &p, now_h, Some(sealed), compacted))
             .transpose()?;
+        let serve = stages::overview_serve(store, st, w, now_h, sealed)?;
+        let prev_serve = prev
+            .map(|p| stages::overview_serve(store, st, p, now_h, sealed))
+            .transpose()?;
         let now_rows = read_now(store, now_h)?;
         let events = store.events(w.from_h * 3600, w.to_h * 3600)?;
         let names: BTreeMap<u8, String> = store
@@ -1658,7 +1667,7 @@ fn build(
             Some(_) => searchable_before(store, w.from_h, compacted)?,
             None => None,
         };
-        let previous = prev.zip(prev_rows).map(|(pw, pr)| {
+        let previous = prev.zip(prev_rows).zip(prev_serve).map(|((pw, pr), ps)| {
             let q = period(&pw, now_h, &pr, st);
             PreviousPeriod {
                 segments: segments(&pr, &q.cohorts, &names, adult),
@@ -1671,13 +1680,13 @@ fn build(
                     yield_: q.yield_,
                 },
                 range: pw.dto(),
-                serve: Serve::default(),
                 stages: PreviousStages {
                     discover: q.stages.0,
                     fetch: q.fetch,
-                    serve: None,
+                    serve: ps.searches,
                     understand: q.stages.1,
                 },
+                serve: ps,
                 trend: q.trend,
             }
         });
@@ -1728,14 +1737,14 @@ fn build(
             privacy: None,
             range: w.dto(),
             segments: segments(&rows, &p.cohorts, &names, adult),
-            serve: Serve::default(),
             stages: Stages {
                 discover: p.stages.0,
                 fetch: p.fetch,
                 index: None,
-                serve: None,
+                serve: serve.searches,
                 understand: p.stages.1,
             },
+            serve,
             stale: None,
             trend: p.trend,
             updated_at: now,

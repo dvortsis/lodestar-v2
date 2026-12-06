@@ -45,7 +45,7 @@
 		restart: IconRestart
 	};
 	const words: Record<PillKind, () => string> = {
-		unknown: () => m.shell_status_unknown(),
+		unknown: () => m.shell_status_placeholder(),
 		connecting: () => m.shell_status_connecting(),
 		reconnecting: () => m.shell_status_reconnecting(),
 		busy: () => m.shell_status_busy(),
