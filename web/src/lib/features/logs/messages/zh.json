@@ -62,5 +62,7 @@
 	"logs_preset_normal": "正常",
 	"logs_preset_detailed": "详细",
 	"logs_preset_everything": "全部",
-	"logs_paused_short": "已暂停"
+	"logs_paused_short": "已暂停",
+	"logs_filters": "筛选",
+	"logs_filters_active": "筛选，{count} 个已启用"
 }

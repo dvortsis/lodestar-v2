@@ -9,7 +9,8 @@
 	import './swarm.css';
 	import type { TorrentDetail } from '../cache';
 	import SwarmChart from './SwarmChart.svelte';
-	import { trackerHost } from './tracker';
+	import { hostParts, trackerHost } from './tracker';
+	import { FOCUS_RING } from '$lib/ui/classes';
 
 	let { detail, level = 3 }: { detail: TorrentDetail; level?: number } = $props();
 	const id = $props.id();
@@ -59,9 +60,17 @@
 		<SwarmChart samples={series.samples} bucket={series.bucket} />
 	{/if}
 	{#if trackers.length > 0}
-		<div class="ls-detail-scroll">
+		<!-- A scroller takes focus itself, so a keyboard can reach what is off screen (WCAG 2.1.1,
+		     axe scrollable-region-focusable; design review DR-a-01). -->
+		<!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+		<div
+			class="ls-detail-scroll {FOCUS_RING}"
+			role="region"
+			tabindex="0"
+			aria-labelledby="{id}-trackers"
+		>
 			<table class="ls-detail-table" data-testid="detail-swarm-trackers">
-				<caption>{m.detail_swarm_trackers_caption()}</caption>
+				<caption id="{id}-trackers">{m.detail_swarm_trackers_caption()}</caption>
 				<thead>
 					<tr>
 						<th scope="col">{m.detail_swarm_col_tracker()}</th>
@@ -76,12 +85,17 @@
 						{@const host = trackerHost(t.url)}
 						<tr data-testid="detail-swarm-tracker">
 							<th scope="row" data-testid="detail-swarm-host"
-								>{host ?? m.detail_swarm_tracker_unknown()}</th
+								>{#if host}{#each hostParts(host) as part, n (n)}{#if n > 0}<wbr
+											/>{/if}{part}{/each}{:else}{m.detail_swarm_tracker_unknown()}{/if}</th
 							>
-							<td data-num>{formatCount(t.seeders, locale)}</td>
-							<td data-num>{formatCount(t.leechers, locale)}</td>
-							<td data-num>{formatCount(t.completed, locale)}</td>
-							<td data-when><RelativeTime seconds={t.at} /></td>
+							<td data-num data-label={m.seeders()}>{formatCount(t.seeders, locale)}</td>
+							<td data-num data-label={m.leechers()}>{formatCount(t.leechers, locale)}</td>
+							<td data-num data-label={m.detail_swarm_col_completed()}
+								>{formatCount(t.completed, locale)}</td
+							>
+							<td data-when data-label={m.detail_swarm_col_checked()}
+								><RelativeTime seconds={t.at} /></td
+							>
 						</tr>
 					{/each}
 				</tbody>
