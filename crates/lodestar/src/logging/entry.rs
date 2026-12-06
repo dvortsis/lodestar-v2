@@ -9,8 +9,7 @@
 //!   beside a torrent counting as peer activity, so turning a kind off
 //!   can find and rewrite exactly the fields that carry it.
 //! - **The ring's copy** has the setup token as `[redacted]` and values cut
-//!   to [`MAX_ENTRY`] accounted bytes. An untyped line arrives already cut
-//!   to that limit, so every output, the file line included, has it cut.
+//!   to [`MAX_ENTRY`] accounted bytes; the file line keeps the whole value.
 
 use std::borrow::Cow;
 use std::hash::{Hash, Hasher};
@@ -164,8 +163,7 @@ pub struct Entry {
     /// The event's opt-in, or peer activity when a peer showed beside a
     /// torrent: lines of an opt-in turned off are removed, not rewritten.
     pub opt_in: Option<Kind>,
-    /// A value was cut to fit [`MAX_ENTRY`]: an untyped line cut as it
-    /// arrived (every output), or a typed value cut for the ring.
+    /// A value was cut to fit [`MAX_ENTRY`] (ring, stream and history only).
     pub truncated: bool,
     pub repeated: Option<Repeated>,
 }
@@ -188,8 +186,7 @@ impl Entry {
                         FieldKind::Label => FieldType::Label,
                     },
                 };
-                // The setup token shows only in its own event: a secret in
-                // any other is hidden, however it got there.
+                // Shown only in the event declared for it.
                 let rendered = match kind {
                     FieldType::Secret
                         if !std::ptr::eq(r.event, &super::events::AUTH_SETUP_TOKEN::EVENT) =>
@@ -261,7 +258,7 @@ impl Entry {
                 .collect(),
             shown: Mask::NONE,
             opt_in: None,
-            truncated: u.truncated,
+            truncated: false,
             repeated: None,
         }
     }
@@ -663,7 +660,7 @@ mod tests {
             e.text().contains("setup token ABCD-EFGH-IJKL"),
             "the console has it"
         );
-        // Any other event, even one declaring the field, shows it hidden.
+        // Not in any other event.
         let other = Entry::typed(
             Stamp { millis: 0 },
             &Record {
@@ -697,7 +694,6 @@ mod tests {
             component: "libraries",
             message: "m".into(),
             fields: (0..2000).map(|i| (format!("f{i}"), "v".into())).collect(),
-            truncated: false,
         };
         let ring = Entry::untyped(Stamp { millis: 0 }, &u).ring_copy().unwrap();
         assert!(ring.truncated && ring.accounted() <= MAX_ENTRY);
@@ -722,7 +718,6 @@ mod tests {
             component: "libraries",
             message: "m".repeat(10_000),
             fields: vec![("a".into(), "é".repeat(20_000))],
-            truncated: false,
         };
         let e = Entry::untyped(Stamp { millis: 0 }, &u);
         assert!(e.accounted() > MAX_ENTRY);

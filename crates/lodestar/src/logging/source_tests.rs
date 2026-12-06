@@ -211,7 +211,6 @@ fn the_setup_token_never_enters_the_ring_or_history() {
         component: "system",
         message: "filler".into(),
         fields: vec![],
-        truncated: false,
     });
     let page = logs(rt2)
         .history(&query("setup token", 1000, None))
@@ -577,7 +576,6 @@ fn the_seam_holds_while_the_ring_evicts_during_a_walk() {
                     component: "system",
                     message: format!("noise {i}"),
                     fields: vec![],
-                    truncated: false,
                 });
                 i += 1;
             }

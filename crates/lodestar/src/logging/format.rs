@@ -175,8 +175,6 @@ pub struct Untyped {
     pub component: &'static str,
     pub message: String,
     pub fields: Vec<(String, String)>,
-    /// The message or a value was cut before it was scrubbed.
-    pub truncated: bool,
 }
 
 #[cfg(test)]
@@ -212,7 +210,6 @@ mod tests {
             component: "libraries",
             message: "bad\n2026-01-01T00:00:00.000Z ERROR forged: line".into(),
             fields: vec![("k".into(), "a\nb".into())],
-            truncated: false,
         };
         let line = super::super::entry::Entry::untyped(Stamp { millis: 0 }, &u).text();
         assert!(!line.contains('\n'), "{line}");

@@ -83,9 +83,7 @@ pub enum Value<'a> {
     Secret(Secret<'a>),
 }
 
-/// The setup token as a [`Value`] carries it. Only this crate makes one
-/// (from a [`SetupToken`]), so nothing else can hand a secret to the
-/// outputs.
+/// The setup token as a [`Value`] carries it, made from a [`SetupToken`].
 #[derive(Clone, Copy)]
 pub struct Secret<'a>(&'a str);
 

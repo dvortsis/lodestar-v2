@@ -9,16 +9,16 @@
 //! - a line of an opt-in event whose opt-in isn't in the mask is left out;
 //! - `client`, `size`, `error` and `label` fields follow the mask or stay
 //!   as written (errors and labels always stay);
-//! - untyped messages and values are cut and scrubbed again as new ones
-//!   are ([`super::layer::scrub_cut`]), so older lines get the newer URL
-//!   rules, and an unknown kind is hidden (fail closed);
+//! - untyped messages and values go through today's `url::scrub_text`, so
+//!   older lines get the newer URL rules, and an unknown kind is hidden
+//!   (fail closed);
 //! - the setup token reads `[redacted]`.
 
-use super::layer::scrub_cut;
 use lodestar_api::logs::{
     LineFilter, LogComponent, LogDataKind, LogField, LogFieldKind, LogLevel, LogLine, LogRepeated,
     LogValue,
 };
+use lodestar_log::url::scrub_text;
 use lodestar_log::{Component, Kind, Level, Mask};
 use serde_json::{Map, Value as Json};
 
@@ -231,15 +231,6 @@ pub fn matches(l: &LogLine, f: &LineFilter) -> bool {
 /// `None` shows it as written (an unredacted text download).
 #[allow(clippy::result_unit_err)]
 pub fn file_line(bytes: &[u8], mask: Option<Mask>) -> Result<Option<LogLine>, ()> {
-    // An untyped text cut as it's scrubbed again, or cut when written,
-    // marks the line truncated.
-    let was_cut = std::cell::Cell::new(false);
-    let rescrub = |t: &str| {
-        let (out, cut) = scrub_cut(t);
-        // Cut now, or cut when it was written.
-        was_cut.set(was_cut.get() || cut || t.ends_with('…'));
-        out
-    };
     let v: Json = serde_json::from_slice(bytes).map_err(|_| ())?;
     let o = v.as_object().ok_or(())?;
     let text = |k: &str| o.get(k).and_then(Json::as_str).ok_or(());
@@ -355,7 +346,7 @@ pub fn file_line(bytes: &[u8], mask: Option<Mask>) -> Result<Option<LogLine>, ()
                 }
                 (Some(_), None, "error" | "label") => value,
                 (Some(_), None, "untyped") => match value {
-                    LogValue::Text(t) => LogValue::Text(rescrub(&t)),
+                    LogValue::Text(t) => LogValue::Text(scrub_text(&t)),
                     other => other,
                 },
                 (Some(_), None, _) => LogValue::Text(HIDDEN.into()),
@@ -368,7 +359,7 @@ pub fn file_line(bytes: &[u8], mask: Option<Mask>) -> Result<Option<LogLine>, ()
         })
         .collect();
     let msg = match (mask, &target) {
-        (Some(_), Some(_)) => rescrub(msg),
+        (Some(_), Some(_)) => scrub_text(msg),
         _ => msg.to_string(),
     };
     let msg = match mask {
@@ -386,7 +377,7 @@ pub fn file_line(bytes: &[u8], mask: Option<Mask>) -> Result<Option<LogLine>, ()
         opt_in: opt_in.map(data_kind),
         repeated,
         target,
-        truncated: was_cut.get(),
+        truncated: false,
         ts,
     }))
 }
@@ -599,66 +590,6 @@ mod tests {
             "{text}"
         );
         assert!(!text.contains("secret1"), "{text}");
-    }
-
-    #[test]
-    fn a_long_untyped_line_read_back_is_cut_and_scrubbed() {
-        let long = format!("{} token=ZqLate9", "w ".repeat(1 << 19));
-        let untyped = line(
-            &format!(r#""v":{{"kind":"untyped","value":"token=ZqEarly9 {long}"}}"#),
-            r#""target":"hyper""#,
-        );
-        let untyped = String::from_utf8(untyped)
-            .unwrap()
-            .replace(r#""msg":"m""#, &format!(r#""msg":"{long}""#));
-        let l = file_line(untyped.as_bytes(), Some(REDACT))
-            .unwrap()
-            .unwrap();
-        let text = to_text(&l);
-        assert!(!text.contains("ZqEarly9") && !text.contains("ZqLate9"));
-        assert!(l.truncated);
-        assert!(l.msg.ends_with('…') && l.msg.len() <= super::super::entry::MAX_ENTRY + 3);
-        assert!(
-            text.len() < 3 * super::super::entry::MAX_ENTRY,
-            "{}",
-            text.len()
-        );
-    }
-
-    #[test]
-    fn a_long_line_read_back_shows_nothing_its_whole_scrub_hides() {
-        let head = "GET https%3A%2F%2Fzquser%3AHunter2,Secret9,";
-        let fill = super::super::entry::MAX_ENTRY - head.len();
-        let value = format!(
-            "{}{}{head}More7@tracker.example ok",
-            "w ".repeat(fill / 2),
-            " ".repeat(fill % 2)
-        );
-        let untyped = line(
-            &format!(r#""v":{{"kind":"untyped","value":"{value}"}}"#),
-            r#""target":"hyper""#,
-        );
-        let l = file_line(&untyped, Some(REDACT)).unwrap().unwrap();
-        let text = to_text(&l);
-        for word in ["zquser", "Hunter2", "Secret9", "More7"] {
-            assert!(!text.contains(word), "{word}");
-        }
-        assert!(l.truncated);
-    }
-
-    #[test]
-    fn a_text_cut_when_written_reads_back_as_truncated() {
-        let untyped = line(
-            r#""v":{"kind":"untyped","value":"some words …"}"#,
-            r#""target":"hyper""#,
-        );
-        let l = file_line(&untyped, Some(REDACT)).unwrap().unwrap();
-        assert!(l.truncated);
-        let whole = line(
-            r#""v":{"kind":"untyped","value":"some words"}"#,
-            r#""target":"hyper""#,
-        );
-        assert!(!file_line(&whole, Some(REDACT)).unwrap().unwrap().truncated);
     }
 
     #[test]

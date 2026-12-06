@@ -68,8 +68,7 @@ pub fn set_sink(sink: &'static dyn Sink) -> Result<(), &'static str> {
 /// macro can (the log lint refuses any other caller).
 #[doc(hidden)]
 pub fn emit(event: &'static Event, fields: &[(&'static str, Value<'_>)]) {
-    // Its own switch too, so a call from anywhere else can't write an event
-    // that's off.
+    // The event's switch, here as well.
     if !event.is_on() {
         return;
     }
