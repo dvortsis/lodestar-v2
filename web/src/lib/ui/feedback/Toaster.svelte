@@ -154,6 +154,12 @@
 			<p class="min-w-0 flex-1">
 				<span class="sr-only">{kindLabel[item.kind]()}:&nbsp;</span>{item.text}
 			</p>
+			{#if item.action}
+				<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- the caller resolves the href -->
+				<a href={item.action.href} class="link ls-focus target shrink-0" data-testid="toast-action"
+					>{item.action.label}</a
+				>
+			{/if}
 			<button
 				type="button"
 				aria-label={dismissLabel ?? m.common_dismiss()}

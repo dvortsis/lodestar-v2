@@ -1149,7 +1149,11 @@ const rescueOnDemand = [/search\/results\/Rescue\.svelte$/, /search\/assist\/res
 const settleOnDemand = [/search\/results\/settle\.ts$/];
 // GS-5: a group's rows and their logic load when a group is first opened ("+N other versions").
 const collapseOnDemand = [/search\/collapse\/rows\.ts$/];
+// X-alert-noun: the "Create alert from this search" bar loads only with `create-alert` in the URL
+// (ResultsPanel mounts it); its loader and the dialog behind it are beyond it.
+const alertBarOnDemand = [/features\/alerts\/AlertFromSearchBar\.svelte$/];
 const resultsOnDemand = [
+	...alertBarOnDemand,
 	/features\/detail\//,
 	/features\/search\/(live|cards)\//,
 	/^chunk:magnet$/,
@@ -1564,7 +1568,8 @@ export default [
 	// X-crfix-integrations (runner, 2026-12-05Z): 22.92 → 22.96 KB, measured 22,959 B (+40 B): Copy's
 	// `isMagnet` check and the "no link" toast (detail_magnet_unavailable, en and zh) for a torrent
 	// whose server magnet is empty.
-	routeEntry('Compare route (own JS + CSS)', own('/compare'), '22.96 KB'),
+	// X-alert-noun (runner grant, 2026-12-05): 22.96 KB → 22,967 B, measured 22,967 B (+7 B): the messages index grows by this slice's new keys.
+	routeEntry('Compare route (own JS + CSS)', own('/compare'), '22967 B'),
 	// X-help: the help landing (topics, term list, search box) and a topic (its text, the term popover
 	// and, on "Something's wrong", the logs and report sections): lazy routes, outside the Search budget.
 	// The popover ("What's this?", Bits UI) loads after the topic is shown: its own entry.
@@ -1613,7 +1618,8 @@ export default [
 	// X-import-verified-no (runner §2.26): 35.10 → 35.39 KB, measured 35,390 B (+290 B): the Imported badge and its help.
 	// X-row-rail (runner §2.26, 2026-11-28): 35.39 KB → 35,584 B, measured 35,547 B (+0.16 kB: the row chunk), rounded up to 64 B.
 	// X-crfix-web (runner §2.26, 2026-12-05): +116 B measured, the slow retry of a rejected /events stream (WEBCORE-03) in the shared events chunk.
-	routeEntry('Alert route (own JS + CSS)', alertView, '35.75 KB'),
+	// X-alert-noun (runner grant, 2026-12-05): 35.75 KB → 35,844 B, measured 35,844 B (+94 B): DR-a-18's action row and the hidden notifications link.
+	routeEntry('Alert route (own JS + CSS)', alertView, '35844 B'),
 	routeEntry(
 		'Settings overview (own JS + CSS)',
 		own('/settings', { onDemand: [...settingsFirstView, ...settingsAbout] }),
@@ -1900,7 +1906,7 @@ export default [
 				...onDemandOf('/alerts/[id]', alertDialogs)
 			])
 		],
-		'27 KB'
+		'22 KB' // measured 19.98 KB + 10% (X-alert-noun: Create alert's dialog now loads from Search, see below)
 	),
 	// The Alerts pages' key commands with the key registry, and Save search's one-hop loader
 	// (X-alert-search-headroom): loaded after mount or on the first press.
@@ -1924,6 +1930,20 @@ export default [
 			)
 		),
 		'0.55 KB' // measured 0.49 KB + 10%
+	),
+	// X-alert-noun: the Create alert bar, its loader and the dialog behind it, which load only with
+	// `create-alert` in the URL; beyond what the results panel has loaded.
+	entry(
+		'Create alert from Search (on demand)',
+		requireMeasuredJs(
+			'Create alert from Search (on demand)',
+			ownChunk('src/lib/features/alerts/AlertFromSearchBar.svelte', [], false, [
+				...engagedSearch,
+				...resultsLoaded,
+				...toolbarLazy
+			])
+		),
+		'30.1 KB' // measured 27.38 KB + 10%: the bar, the loader, the dialog and Bits UI's overlay code
 	),
 	// Limits are measured + 10%. Over the 15 KB target (§10.1) because the first view carries the
 	// Drawer primitive, ~40 messages, the Svelte runtime and key registry only this view uses so far, and
@@ -1975,7 +1995,8 @@ export default [
 	// RX-2 (runner §2.26): 44,941 → 44,990 B measured (+49 B, after a trim round that keeps the
 	// banners chunk mounted once loaded, as it shows only what applies): the results' `stopped` and its
 	// seconds, and the banners chunk loading with a query that holds a `/`. Limit at the 45.0 kB ceiling.
-	entry('Search results (lazy)', resultsFirst, '45000 B'),
+	// X-alert-noun (runner grant, 2026-12-05): 45,000 → 45,127 B, measured 45,127 B (+127 B): ResultsPanel mounts the Create alert bar only while create-alert is in the URL, loaded only then.
+	entry('Search results (lazy)', resultsFirst, '45127 B'),
 	// RX-2 (runner §2.26): the query bar's lazy part (Live, the editor and the tokenizer, and what only
 	// they load), gated from now on at measured + 32 B: 22,517 B on main, 22,875 B with the pattern token,
 	// the caret-in-a-pattern check autocomplete and the error line share, and the held error (+358 B).

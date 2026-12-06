@@ -1,4 +1,4 @@
-// S-search-3 against the OpenAPI mock: the results toolbar (count, sort, density, Save search),
+// S-search-3 against the OpenAPI mock: the results toolbar (count, sort, density, Create alert),
 // the "Load more" fallback and end line under the list, no layout shift on a pasted link, and axe.
 import type { Page } from '@playwright/test';
 import { expectNoA11yViolations } from './a11y';
@@ -110,7 +110,7 @@ test('the view switches the rows and stays in the URL', async ({ page, go, mock 
 	await expect(row(page, 1)).toHaveAttribute('data-density', 'comfortable');
 });
 
-test('Save search saves the shown query and sort, and stays on the page', async ({
+test('Create alert saves the shown query and sort, and stays on the page', async ({
 	page,
 	go,
 	mock
@@ -135,12 +135,12 @@ test('Save search saves the shown query and sort, and stays on the page', async 
 		}
 	}));
 	await go('/search?q=lantern&sort=-size');
-	await page.getByRole('button', { name: 'Save search' }).click();
-	const dialog = page.getByRole('dialog', { name: 'Save search' });
+	await page.getByRole('button', { name: 'Create alert' }).click();
+	const dialog = page.getByRole('dialog', { name: 'Create alert' });
 	await expect(dialog.getByLabel('Query')).toHaveValue('lantern');
 	await dialog.getByLabel('Name').fill('Lanterns');
-	await dialog.getByRole('button', { name: 'Save search' }).click();
-	await expect(page.getByText('Saved “Lanterns”')).toBeVisible();
+	await dialog.getByRole('button', { name: 'Create alert' }).click();
+	await expect(page.getByText('Alert created')).toBeVisible();
 	await expect(dialog).toHaveCount(0);
 	expect(mock.calls('createSavedSearch')[0]!.postDataJSON()).toMatchObject({
 		name: 'Lanterns',
@@ -339,9 +339,9 @@ test('on a phone the controls fit one row above the first result, and More is a 
 		.getByTestId('results-toolbar')
 		.getByRole('button', { name: 'More', exact: true });
 	await more.click();
-	await expect(page.getByRole('button', { name: 'Save search' })).toBeVisible();
+	await expect(page.getByRole('button', { name: 'Create alert' })).toBeVisible();
 	await page.keyboard.press('Escape');
-	await expect(page.getByRole('button', { name: 'Save search' })).toBeHidden();
+	await expect(page.getByRole('button', { name: 'Create alert' })).toBeHidden();
 	await expect(more).toBeFocused();
 	await expectNoA11yViolations(page);
 });
@@ -969,7 +969,7 @@ test('below 43rem of toolbar, Select and Save are in More', async ({ page, go, m
 	await toolbar.getByRole('button', { name: 'More' }).click();
 	const pop = toolbar.locator('.tb-pop');
 	await expect(pop).toBeVisible();
-	await expect(pop.getByRole('button', { name: 'Save search' })).toBeVisible();
+	await expect(pop.getByRole('button', { name: 'Create alert' })).toBeVisible();
 	const select = pop.getByRole('button', { name: 'Select', exact: true });
 	await expect(select).toHaveAttribute('aria-pressed', 'false');
 	await select.click();

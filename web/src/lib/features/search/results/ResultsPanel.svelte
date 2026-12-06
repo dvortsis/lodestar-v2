@@ -69,6 +69,15 @@
 
 	const tableView = $derived(new URLSearchParams(qs).get('view') === 'table');
 	// Table mode, the bulk bar and `x` load on demand (S-search-5): the list's first load is unchanged.
+	// "Create alert from this search" (U18): the Alerts page links here with `create-alert`. The bar
+	// loads only then, so no other search carries it.
+	let AlertBar = $state<typeof import('$lib/features/alerts/AlertFromSearchBar.svelte').default>();
+	$effect(() => {
+		if (page.url.searchParams.has('create-alert'))
+			void import('$lib/features/alerts/AlertFromSearchBar.svelte').then(
+				(mod) => (AlertBar = mod.default)
+			);
+	});
 	let Table = $state<typeof import('../table/ResultsTable.svelte').default>();
 	$effect(() => {
 		if (tableView && !Table)
@@ -607,6 +616,8 @@
 	{#if results.refining}<div class="rp-hairline" data-testid="results-refining"></div>{/if}
 
 	<p class="sr-only" aria-live="polite" data-testid="results-announce">{said}</p>
+
+	{#if AlertBar && page.url.searchParams.has('create-alert')}<AlertBar />{/if}
 
 	<!-- It shows only what applies (each banner, the cold page), so it stays mounted once loaded. -->
 	{#if Index}<Index

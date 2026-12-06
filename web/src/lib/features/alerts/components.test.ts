@@ -195,11 +195,19 @@ describe('the list page', () => {
 		expect(screen.queryByRole('table')).toBeNull();
 		expect(screen.getByTestId('alerts-stack')).toBeTruthy();
 	});
-	it('offers one next step (the header button) when there are no saved searches', async () => {
+	it('offers one next step (the header button) when there are no alerts', async () => {
 		api.listSavedSearches.mockResolvedValue([]);
 		render(AlertsListPage);
-		await screen.findByRole('heading', { level: 2, name: 'No saved searches yet' });
-		expect(screen.getAllByRole('button', { name: 'New alert' })).toHaveLength(1);
+		await screen.findByRole('heading', { level: 2, name: 'No alerts yet' });
+		expect(screen.getAllByRole('button', { name: 'Create alert' })).toHaveLength(1);
+	});
+	it('"Create alert" goes to Search with the bar, not to an empty dialog (U18)', async () => {
+		api.listSavedSearches.mockResolvedValue(three);
+		render(AlertsListPage);
+		await screen.findByTestId('alerts-row-1');
+		await fireEvent.click(screen.getByTestId('alerts-new'));
+		expect(nav.goto).toHaveBeenCalledWith('/search?browse=1&create-alert=1');
+		expect(screen.queryByRole('dialog')).toBeNull();
 	});
 	it('keeps the rows and shows a Retry when a refresh fails', async () => {
 		api.listSavedSearches.mockResolvedValueOnce(three);
@@ -233,7 +241,7 @@ describe('the list page', () => {
 		unmount();
 		expect(bus.off).toHaveBeenCalled();
 	});
-	it('registers "New alert…" in the palette while it is open, and removes it after', async () => {
+	it('registers "Create alert…" in the palette while it is open, and removes it after', async () => {
 		api.listSavedSearches.mockResolvedValue(three);
 		const { unmount } = render(AlertsListPage);
 		await screen.findByTestId('alerts-row-1');
@@ -242,7 +250,7 @@ describe('the list page', () => {
 		await waitFor(
 			() =>
 				expect(info()).toMatchObject({
-					title: 'New alert…',
+					title: 'Create alert…',
 					scope: 'alerts',
 					palette: true,
 					keys: []
@@ -276,14 +284,14 @@ describe('the list page', () => {
 describe('SaveSearchDialog', () => {
 	const open = async (props: Record<string, unknown> = {}) => {
 		render(SaveSearchDialog, { open: true, ...props });
-		return screen.findByRole('dialog', { name: 'Save search' });
+		return screen.findByRole('dialog', { name: 'Create alert' });
 	};
 	const fill = async (dialog: HTMLElement, name: string, q = '') => {
 		await fireEvent.input(within(dialog).getByLabelText(/^Name/), { target: { value: name } });
 		if (q) await fireEvent.input(within(dialog).getByLabelText('Query'), { target: { value: q } });
 	};
 	const submit = (dialog: HTMLElement) =>
-		fireEvent.click(within(dialog).getByRole('button', { name: 'Save search' }));
+		fireEvent.click(within(dialog).getByRole('button', { name: 'Create alert' }));
 
 	it('has visible labels, the defaults and the help text', async () => {
 		const dialog = await open({ q: 'ubuntu' });
@@ -307,7 +315,8 @@ describe('SaveSearchDialog', () => {
 			alert: true,
 			rss: true
 		});
-		expect(toasts.items[0]?.text).toBe('Saved “Nature”');
+		expect(toasts.items[0]?.text).toBe('Alert created');
+		expect(toasts.items[0]?.action).toEqual({ label: 'View', href: '/alerts/9' });
 	});
 	it('lets onSaved decide where to go', async () => {
 		const created = saved({ id: 9, name: 'Nature' });
@@ -359,7 +368,7 @@ describe('SaveSearchDialog', () => {
 		const dialog = await open();
 		await fill(dialog, 'One more', 'abc');
 		await submit(dialog);
-		await within(dialog).findByText(/You have 1,000 saved searches/);
+		await within(dialog).findByText(/You have 1,000 alerts/);
 		expect((within(dialog).getByLabelText(/^Name/) as HTMLInputElement).value).toBe('One more');
 		expect((within(dialog).getByLabelText('Query') as HTMLInputElement).value).toBe('abc');
 	});

@@ -1,4 +1,4 @@
-// Save search when the dialog's chunk can't load (offline, or a redeploy replaced it): an error
+// Create alert when the dialog's chunk can't load (offline, or a redeploy replaced it): an error
 // toast, and the button is usable again. A file of its own: the import has to fail from the start.
 import { fireEvent, render, screen, waitFor } from '@testing-library/svelte';
 import { expect, it, vi } from 'vitest';
@@ -28,13 +28,13 @@ const { default: ResultsToolbar } = await import('./ResultsToolbar.svelte');
 
 it('says so in a toast when the dialog can’t load, and the button works again', async () => {
 	render(ResultsToolbar);
-	const button = screen.getByRole('button', { name: 'Save search' });
+	const button = screen.getByRole('button', { name: 'Create alert' });
 	await fireEvent.click(button);
 	await waitFor(
 		() =>
 			expect(push).toHaveBeenCalledWith({
 				kind: 'error',
-				text: "Couldn't open Save search. Reload the page and try again."
+				text: "Couldn't open Create alert. Reload the page and try again."
 			}),
 		WAIT
 	);
