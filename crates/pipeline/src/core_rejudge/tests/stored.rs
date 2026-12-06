@@ -335,9 +335,8 @@ fn another_versions_pass_starts_again() {
     assert!(!stored(&store, pair));
 }
 
-/// A store judged by core 5 is judged again by today's, exceptions
-/// included: a stored torrent an exception by payload no longer releases
-/// is held, and one it still releases stays (X-filter12-fix part 1).
+/// A store judged by core 5 is judged again by today's core, its
+/// exceptions included (X-filter12-fix part 1).
 #[test]
 fn a_store_judged_by_core_5_is_judged_again_with_its_exceptions() {
     use lodestar_filter::{CoreRule, Exception, Match, RuleRef};
