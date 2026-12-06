@@ -1698,7 +1698,7 @@ impl Engine {
         }
         self.exceptions
             .iter()
-            .any(|e| e.rule == rule && rules::matches(&e.what, item, doc, reading))
+            .any(|e| e.rule == rule && rules::exception_matches(e, item, doc, reading))
     }
 
     /// The decision on bare hashes, before anything is fetched: the floor,
