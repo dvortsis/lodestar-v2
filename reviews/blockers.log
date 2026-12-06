@@ -9,3 +9,4 @@
 2026-12-06T12:41Z heartbeat sweep: new P1 B-17 main:Release (Docker cache mount race), routed to slot 5 as X-docker-cache-lock
 2026-12-06T13:00Z B-8 recurred on #1347 (3 FIX rounds on one part); part moved to held slice X-logscrub-cut; #1347 keeps S7-06's own fix
 2026-12-06T13:55Z B-17 #1353 merged (318148e3); verifying on next main Release run
+2026-12-06T15:4xZ review: 4 new (B-18 parked, B-19 known, B-20 fixing; main:Release = B-17 status corrected to fixing), 3 known. Merged since last: #1353 #1356 #1351 #1345.
