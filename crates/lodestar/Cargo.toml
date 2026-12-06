@@ -52,6 +52,10 @@ mimalloc = { version = "0.1", default-features = false, features = ["extended"] 
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.11.0"
+# Keepalive and TCP_USER_TIMEOUT on the API's accepted sockets
+# (X-crfix-api-insights, APIFEAT-06); already in the lock, and
+# network-policy already turns on "all".
+socket2 = { version = "=0.6.5", features = ["all"] }
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "net", "signal", "time", "sync"] }
 toml = { version = "0.9", default-features = false, features = ["parse", "serde"] }
 tracing = "0.1.44"

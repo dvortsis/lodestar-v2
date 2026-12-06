@@ -204,9 +204,9 @@ the metric they quote (e.g. "Index lag 42 s" → `formatSpan`; "Disk full in
 
 | Metric | Definition | Formatter | ≈ | Time base |
 |---|---|---|---|---|
-| Searches per hour | Search requests answered | `formatRate` | Exact | Event time |
-| Zero-result rate | Searches with total = 0 ÷ searches | `formatPercent` (f = 1) | Exact; null when 0 searches | Event time |
-| Search latency p95 | Server-measured, from log buckets | `formatLatency` | Always ≈ | Event time |
+| Searches per hour | Search requests answered, failed ones included (metric 8) | `formatRate` | Exact | Event time |
+| Zero-result rate | Searches with total = 0 ÷ searches that answered with a total (a failed search has none) | `formatPercent` (f = 1) | Exact; null when none answered | Event time |
+| Search latency p50, p95 | Server-measured, from metric 9's log buckets (bucket `b` is `[2^(b-1), 2^b)` ms): the rank is ⌈p % of n⌉ and its value the geometric midpoint of the bucket holding it, 0.5 ms for bucket 0 (under 1 ms) and 32,768 ms for the open last bucket, rounded to 0.1 ms ([X-crfix-api-insights](decisions/2026-12-06-X-crfix-api-insights.md)) | `formatLatency` | Always ≈. Null with no searches; p95 also null under 20 searches, where its rank is the slowest search alone | Event time |
 | Alerts fired | Saved-search alerts that fired | `formatCount` | Exact | Event time |
 | Sends to download clients | Successful sends | `formatCount` | Exact | Event time |
 | Notifications delivered (`notifications_delivered`) | Notifications a channel accepted, counted once per notification, after any retries | `formatCount` | Exact | Event time |
@@ -350,7 +350,7 @@ keeps; none from `torrents` or the index.
 | `stages.fetch` | integer | **yes: null when the range starts before fetches were counted by event time** (`insights_state.funnel_events_since_hour`, the first whole hour after the V11 upgrade): unknown, never 0 | Stage strip: metadata fetched in range (`metric::FUNNEL_EVENTS`, dim `Fetched`; B11b) | Event time (the writer's flush, within 5 s) |
 | `stages.understand` | integer | no | Stage strip: newly stored (`metric::STORED`) | Event time |
 | `stages.index` | integer | yes: null when search is off | Stage strip (= `kpi.searchable`) | Snapshot |
-| `stages.serve` | integer | **yes: null until #48's search counters are read** | Stage strip | Event time |
+| `stages.serve` | integer | nullable in the schema; filled since X-crfix-api-insights (0 with no searches) | Stage strip: `serve.searches` | Event time |
 | `kpi.searchable` | integer | yes: null when search is off | Searchable torrents (`/stats`'s `searchable_torrents`) | Snapshot |
 | `kpi.searchable_delta` | integer | yes: null without Compare, for `all`, with search off, or with no snapshot from the previous period's end | Δ: `kpi.searchable` less `previous.kpi.searchable` (removals included) | Snapshot |
 | `kpi.imported` | integer | yes: null until the recorder's first read at start | Imported total: searchable torrents that were imported (`insights_state.imported`, kept exact by the store since B11b) | Snapshot |
@@ -367,7 +367,7 @@ keeps; none from `torrents` or the index.
 | `annotations[]` | `{at: integer, kind: string, text: string, import: {job: integer, source: string, new: integer\|null, merged: integer\|null, removed: integer\|null}\|null}` | no | At most the oldest 1,000 (`/insights/events` sets `truncated` when there were more). `kind` ∈ `restart`, `stopped`, `paused`, `resumed`, `intensity`, `import_started`, `import_finished`, `import_removed`; other event codes are skipped. `text` is the event's detail (the version, the new intensity, an import's `key=value` words), possibly empty. `import` is null except on the import kinds (IMP-5): `import_started` when a job begins reading its source; `import_finished` when it stops writing (reading done, or cancelled or failed after it began), with `new` (novel records) and `merged` (records the store already had: the overlap, master plan H3); `import_removed` with `removed`, the torrents its removal deleted, summed over the removal's steps | Event time |
 | `funnel[]` | `{cohort: integer, final: boolean, stages: {harvested, peer_found, fetched, stored, searchable: integer}, conversion: {peer_found, fetched, stored, searchable: number\|null}, losses: {<reason>: integer}, in_progress: integer}` | no | Funnel by cohort (hours up to 7 days, UTC days beyond; a day is final when all its hours are), cohorts with any count only. `losses` lists every reason (§6.4), 0 where none. `conversion` is each stage ÷ the one before, null when that is 0. `in_progress` = harvested − stored − lost, at least 0 | Discovery cohort |
 | `funnel_total` | `{cohorts, final_cohorts, in_progress: integer, stages, conversion, losses, loss_share: {<reason>: number\|null}}` | no | The funnel over the whole range; `loss_share` is each reason's share of all losses, null when nothing was lost | Discovery cohort |
-| `serve` | `{searches: integer\|null, zero_result_rate: number\|null, latency_p95_ms: number\|null, alerts_fired: integer\|null, sends: integer\|null}` | no | Serve. **Every field null until its counter exists:** searches and latency with #48, alerts with B9, sends with the integrations' counters | Event time |
+| `serve` | `{searches: integer\|null, zero_result_rate: number\|null, latency_p95_ms: number\|null, alerts_fired: integer\|null, sends: integer\|null}` | no | Serve, as §6.7 defines it: `searches` (failures included, 0 with none), `zero_result_rate` and `latency_p95_ms` from metrics 8 and 9 (X-crfix-api-insights). `alerts_fired` and `sends` stay null until their counters exist (B9's alert counts, the integrations' send counters). Hours before #48's counters existed read as 0 searches where the crawler measured them: there's no "searches since" mark | Event time |
 | `ingest_per_hour` | integer | **yes: null when the last full hour wasn't measured and stored nothing** | Ingest rate: newly stored in the last full UTC hour | Event time |
 | `stale` | `{since: integer, reason: "paused"\|"writer_stalled"}` | yes: null = fresh | Stale banner: > 120 s since the writer's last flush (`since`; the pipeline's start when there was none) | — |
 | `segments` | object, below | no | Level 4 | — |
@@ -570,7 +570,8 @@ per-type list while hidden (totals count it, as on the overview).
 | Index | `kpi.new_searchable_imported`, `trend[].new_searchable_imported` | metric 10, key 1 (IMP-5) | Event time |
 | Index | `trend[].searchable` | metric 13, the bucket's last snapshot (null with none) | Snapshot per bucket |
 | Index | `kpi.sizes`, `.projection_days`, `.segments`, `.merges`, `.file_index_coverage`, `.scrape_coverage`, `.scrape_freshness_s`; `trackers` | **null** until per-part sizes, free space, index segment and merge counts, file-index coverage and swarm rollups are measured | — |
-| Serve | every `kpi` field, `trend[]`, `top_queries`, `top_zero_result_queries` | **null** until #48's search counters (searches, zero results, latency), cancel and facet-sampling counters, B9's alert counts, notification and send counters, and a query-logging setting (logging is off by default and nothing writes the log yet) | — |
+| Serve | `kpi.searches`, `.zero_result_rate`, `.latency_p50_ms`, `.latency_p95_ms`; `trend[].searches`, `.zero_results` | metrics 8 (key 0 with results, 1 with none, 2 failed) and 9 (latency buckets), as §6.7 and the overview's `serve` read them. A trend bucket with no searches is 0 where the crawler measured it and null where it didn't (the gap rule: a paused hour is a gap even if searches were possible). Hours before #48's counters read as 0, not null (X-crfix-api-insights) | Event time |
+| Serve | `kpi.cancel_rate`, `.facet_sampling_rate`, `.alerts_fired`, `.notifications_delivered`, `.notification_failures`, `.sends`; `top_queries`, `top_zero_result_queries` | **null** until cancel and facet-sampling counters, B9's alert counts, notification and send counters, and a query-logging setting (logging is off by default and nothing writes the log yet) | — |
 
 #### `GET /insights/workers/summary`
 

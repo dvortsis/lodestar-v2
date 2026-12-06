@@ -755,7 +755,11 @@ export interface paths {
          *     replay what was missed; when that can't be done exactly (a restart,
          *     too long ago, or an id that isn't ours), a `resync` comes first. A
          *     client that falls behind gets a `resync` and carries on from live. A
-         *     comment every 15 s keeps the connection open; `retry:` is 5 s.
+         *     comment every 15 s keeps the connection open; `retry:` is 5 s. A
+         *     session holds up to 4 streams: a fifth ends its oldest, whose last
+         *     frame is `retry: 30000` and the comment `: replaced`, so it waits
+         *     longer before reconnecting with `Last-Event-ID`. A stream that can't
+         *     take a frame for 30 s (the client stopped reading) ends too.
          */
         get: operations["getEvents"];
         put?: never;
@@ -1188,7 +1192,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Serve (§10.9.5): searches, latency, zero-result and cancel rates, alerts, notifications and sends. Every count is null until its counter exists. */
+        /** Serve (§10.9.5): searches, latency, zero-result and cancel rates, alerts, notifications and sends. Searches, the zero-result rate and latency are counted; every other count is null until its counter exists. */
         get: operations["getInsightsServe"];
         put?: never;
         post?: never;
@@ -9521,25 +9525,29 @@ export interface components {
             by_source: components["schemas"]["SourceYield"][];
         };
         /**
-         * @description Serve (§10.9.2 level 6). Every field is null until its counter exists:
-         *     searches and latency with #48, alerts with B9, sends with the
-         *     integrations' counters.
+         * @description Serve (§10.9.2 level 6). Searches, the zero-result rate and latency
+         *     are read from #48's counters; alerts (B9) and sends (the integrations'
+         *     counters) are null until their counters exist.
          */
         Serve: {
             /** Format: int64 */
             alerts_fired: number | null;
             /**
              * Format: double
-             * @description Always approximate (log buckets).
+             * @description Always approximate (log buckets); null under 20 searches.
              */
             latency_p95_ms: number | null;
-            /** Format: int64 */
+            /**
+             * Format: int64
+             * @description Searches answered, failed ones included.
+             */
             searches: number | null;
             /** Format: int64 */
             sends: number | null;
             /**
              * Format: double
-             * @description Searches that found nothing ÷ searches, 0–1; null with no searches.
+             * @description Searches that found nothing ÷ searches that answered with a total
+             *     (a failed one has none), 0–1; null when none did.
              */
             zero_result_rate: number | null;
         };
@@ -9550,19 +9558,32 @@ export interface components {
             cancel_rate: number | null;
             /** Format: double */
             facet_sampling_rate: number | null;
-            /** Format: double */
+            /**
+             * Format: double
+             * @description Always approximate (log buckets); null with no searches.
+             */
             latency_p50_ms: number | null;
-            /** Format: double */
+            /**
+             * Format: double
+             * @description Always approximate (log buckets); null under 20 searches.
+             */
             latency_p95_ms: number | null;
             /** Format: int64 */
             notification_failures: number | null;
             /** Format: int64 */
             notifications_delivered: number | null;
-            /** Format: int64 */
+            /**
+             * Format: int64
+             * @description Searches answered, failed ones included.
+             */
             searches: number | null;
             /** Format: int64 */
             sends: number | null;
-            /** Format: double */
+            /**
+             * Format: double
+             * @description Searches that found nothing ÷ searches that answered with a total,
+             *     0–1; null when none did.
+             */
             zero_result_rate: number | null;
         };
         ServePoint: {
@@ -10502,8 +10523,8 @@ export interface components {
             index: number | null;
             /**
              * Format: int64
-             * @description Searches answered in the range; null until search counters exist
-             *     (#48).
+             * @description Searches answered in the range, failed ones included (`serve`'s
+             *     `searches`). Event time.
              */
             serve: number | null;
             /**
@@ -14209,7 +14230,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description Too many open streams, in all or for this session (`too_many_streams`). */
+            /** @description Too many open streams on the server (`too_many_streams`). A session at its own cap isn't refused: its oldest stream ends and the new one opens. */
             429: {
                 headers: {
                     /** @description Seconds to wait. */

@@ -423,8 +423,10 @@ fn story(f: &Fixture) {
             counter(done, 4, 0, 0, 3),
             counter(done, 4, 1, 0, 1),
             counter(open, 4, 0, 0, 2),
-            // Searches (#48's metric 8): not read yet.
+            // Searches (#48's metric 8), all with results, each in
+            // [16, 32) ms (metric 9's bucket 5).
             counter(NOW_H - 1, 8, 0, 0, 77),
+            counter(NOW_H - 1, 9, 0, 5, 77),
             // Fetches by event time (metric 14, dim = the Fetched stage).
             counter(done, 14, u32::from(FETCHED), 0, 5),
             counter(open, 14, u32::from(FETCHED), 0, 2),
@@ -747,12 +749,10 @@ async fn goldens() {
         "before fetches were counted"
     );
     assert_eq!(week["previous"]["stages"]["fetch"], Value::Null);
-    assert_eq!(day["stages"]["serve"], Value::Null);
-    assert_eq!(
-        day["serve"]["searches"],
-        Value::Null,
-        "#48's counter isn't read yet"
-    );
+    assert_eq!(day["stages"]["serve"], 77);
+    assert_eq!(day["serve"]["searches"], 77);
+    assert_eq!(day["serve"]["zero_result_rate"], 0.0);
+    assert_eq!(day["serve"]["latency_p95_ms"], 22.6, "≈ [16, 32) ms");
     assert_eq!(day["stale"], Value::Null);
     assert_eq!(
         day["kpi"]["health"],
@@ -1714,19 +1714,18 @@ async fn stage_goldens() {
     assert_eq!(c["range"]["bucket"], "day");
     assert_eq!(c["previous"]["range"]["to"], c["range"]["from"]);
     let sv = &pages["serve_24h"];
-    assert_eq!(sv["kpi"]["searches"], Value::Null);
+    assert_eq!(sv["kpi"]["searches"], 77);
+    assert_eq!(sv["kpi"]["latency_p50_ms"], 22.6);
     assert_eq!(sv["top_queries"], Value::Null);
-    assert!(
-        sv["trend"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .all(|p| p["searches"].is_null())
-    );
+    assert_eq!(at(sv, 1)["searches"], 77);
+    assert_eq!(at(sv, 9)["searches"], Value::Null, "paused");
+    assert_eq!(at(sv, 12)["searches"], 0, "measured, nothing");
     // The pages agree with the overview's stage strip and KPIs.
     let o = json_get(&f, &cookie, "/api/v1/insights/overview?range=24h").await;
     assert_eq!(pages["fetch_24h"]["kpi"]["fetched"], o["stages"]["fetch"]);
     assert_eq!(u["kpi"]["stored"], o["stages"]["understand"]);
+    assert_eq!(sv["kpi"]["searches"], o["stages"]["serve"]);
+    assert_eq!(sv["kpi"]["latency_p95_ms"], o["serve"]["latency_p95_ms"]);
     assert_eq!(i["kpi"]["new_searchable"], o["kpi"]["new_searchable"]);
     // With Adult shown, it's listed.
     f.adult.store(true, Ordering::Relaxed);
@@ -1736,6 +1735,90 @@ async fn stage_goldens() {
         i["removed_by_type"],
         json!([{"key": "movie", "removed": 2}, {"key": "adult", "removed": 1}])
     );
+}
+
+const SEARCHES: u32 = 8;
+const SEARCH_LATENCY: u32 = 9;
+
+/// Serve reads #48's counters: searches by outcome and latency by log
+/// bucket, on the Serve page, the overview and the previous period, with
+/// the gap rule and p95's 20-search minimum.
+#[tokio::test]
+async fn serve_reads_the_search_counters() {
+    let f = fixture();
+    let mut s = f.store();
+    let mut counters = coverage(
+        (NOW_H - 47..=NOW_H).filter(|h| ![NOW_H - 10, NOW_H - 9].contains(h)),
+        &[COVER_CRAWL],
+    );
+    counters.extend([
+        // 30 with results, 10 with none, 2 failed.
+        counter(NOW_H - 5, SEARCHES, 0, 0, 30),
+        counter(NOW_H - 5, SEARCHES, 0, 1, 10),
+        counter(NOW_H - 5, SEARCHES, 0, 2, 2),
+        counter(NOW_H - 5, SEARCH_LATENCY, 0, 3, 36),
+        counter(NOW_H - 5, SEARCH_LATENCY, 0, 10, 6),
+        counter(NOW_H - 3, SEARCHES, 0, 0, 5),
+        counter(NOW_H - 3, SEARCH_LATENCY, 0, 3, 5),
+        // The day before: 3 searches, none with results.
+        counter(NOW_H - 30, SEARCHES, 0, 1, 3),
+        counter(NOW_H - 30, SEARCH_LATENCY, 0, 0, 3),
+    ]);
+    write(&mut s, &[], &counters, &[]);
+    let cookie = session(&f).await;
+    let v = json_get(&f, &cookie, "/api/v1/insights/serve?range=24h&compare=1").await;
+    let k = &v["kpi"];
+    assert_eq!(k["searches"], 47, "failures count as searches");
+    let rate = k["zero_result_rate"].as_f64().unwrap();
+    assert!(
+        (rate - 10.0 / 45.0).abs() < 1e-12,
+        "over answered ones: {rate}"
+    );
+    // n = 47 in [4, 8) ms ×41 and [512, 1024) ms ×6: ranks 24 and 45.
+    assert_eq!(k["latency_p50_ms"], 5.7);
+    assert_eq!(k["latency_p95_ms"], 724.1);
+    assert_eq!(k["alerts_fired"], Value::Null, "no counter yet");
+    let at = |v: &Value, h: i64| -> Value {
+        v["trend"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["at"] == (NOW_H - h) * 3600)
+            .cloned()
+            .unwrap()
+    };
+    assert_eq!(
+        at(&v, 5),
+        json!({"at": (NOW_H - 5) * 3600, "searches": 42, "zero_results": 10})
+    );
+    assert_eq!(at(&v, 3)["searches"], 5);
+    assert_eq!(at(&v, 3)["zero_results"], 0);
+    assert_eq!(at(&v, 4)["searches"], 0, "measured, none");
+    assert_eq!(at(&v, 9)["searches"], Value::Null, "paused: a gap");
+    assert_eq!(at(&v, 9)["zero_results"], Value::Null);
+    let p = &v["previous"]["kpi"];
+    assert_eq!(p["searches"], 3);
+    assert_eq!(p["zero_result_rate"], 1.0);
+    assert_eq!(p["latency_p50_ms"], 0.5, "under 1 ms");
+    assert_eq!(p["latency_p95_ms"], Value::Null, "under 20 searches");
+    // The overview, its previous period and the stage strip agree.
+    let o = json_get(&f, &cookie, "/api/v1/insights/overview?range=24h&compare=1").await;
+    assert_eq!(o["stages"]["serve"], 47);
+    assert_eq!(o["serve"]["searches"], 47);
+    assert_eq!(o["serve"]["zero_result_rate"], k["zero_result_rate"]);
+    assert_eq!(o["serve"]["latency_p95_ms"], 724.1);
+    assert_eq!(o["serve"]["sends"], Value::Null);
+    assert_eq!(o["previous"]["stages"]["serve"], 3);
+    assert_eq!(o["previous"]["serve"]["searches"], 3);
+    assert_eq!(o["previous"]["serve"]["latency_p95_ms"], Value::Null);
+    // By day: the sealed days and today sum the same rows.
+    let m = json_get(&f, &cookie, "/api/v1/insights/serve?range=30d").await;
+    assert_eq!(m["range"]["bucket"], "day");
+    assert_eq!(m["kpi"]["searches"], 50);
+    // n = 50: p95's rank is 48, in [512, 1024) ms.
+    assert_eq!(m["kpi"]["latency_p95_ms"], 724.1);
+    let o = json_get(&f, &cookie, "/api/v1/insights/overview?range=30d").await;
+    assert_eq!(o["stages"]["serve"], 50);
 }
 
 /// The overview's Compare deltas and previous segments.
@@ -2007,7 +2090,7 @@ async fn insights_events_go_out_only_while_someone_listens() {
     assert_eq!(v["updated_at"], NOW);
     // The 7-day range starts before fetches were counted: null, not 0.
     assert_eq!(v["stages"]["fetch"], Value::Null);
-    assert_eq!(v["stages"]["serve"], Value::Null);
+    assert_eq!(v["stages"]["serve"], 77, "the week's searches");
     assert_eq!(v["stages"]["index"], 1000);
     assert_eq!(v["stages"]["discover"], 27, "the week's first harvests");
     hub.close();

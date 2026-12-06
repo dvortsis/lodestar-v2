@@ -17,6 +17,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use axum::Extension;
+use axum::serve::ListenerExt;
 use lodestar_api::dto::events::CrawlerEvent;
 use lodestar_api::events::{EventHub, EventSources, EventsConfig};
 use lodestar_filter::Sealer;
@@ -963,6 +964,9 @@ impl Services {
             logs.close();
             let _ = stopping_tx.send(true);
         });
+        // Dead clients' sockets are found in minutes, not the kernel's
+        // quarter hour (APIFEAT-06): the API listener only.
+        let listener = listener.tap_io(|tcp| tune_api_socket(tcp, API_SOCKETS));
         let serve = axum::serve(listener, app)
             .with_graceful_shutdown(signal)
             .into_future();
@@ -1377,6 +1381,107 @@ impl lodestar_api::ApiEvents for Events {
             metric::latency_bucket(took),
             1,
         );
+    }
+}
+
+/// TCP options for a socket the API accepted.
+#[derive(Debug, Clone, Copy)]
+struct SocketTuning {
+    /// Idle time before the first keepalive probe.
+    keepalive_idle: Duration,
+    /// Between probes.
+    keepalive_interval: Duration,
+    /// How long sent data may stay unacknowledged before the kernel drops
+    /// the connection (Linux's `TCP_USER_TIMEOUT`). Keepalive alone never
+    /// fires while a heartbeat is waiting for its ACK: the retransmission
+    /// timer governs then, about 15 minutes by default.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    user_timeout: Duration,
+}
+
+/// A client that vanished without a FIN or RST (a phone leaving Wi-Fi, a
+/// dropped NAT mapping) is found within about two minutes on Linux.
+/// Elsewhere keepalive covers idle sockets, and the event hub's
+/// per-session replacement covers a dead event stream (its heartbeats
+/// never fill the send buffer, so the send deadline doesn't). A healthy
+/// client ACKs the 15 s event-stream heartbeat, so it never comes near
+/// these. The trade-off: on Linux 5.11 and later, a download whose reader
+/// holds the window shut for over 2 minutes (a paused browser download of
+/// an export, backup or log) is cut too, and has to be restarted.
+const API_SOCKETS: SocketTuning = SocketTuning {
+    keepalive_idle: Duration::from_secs(60),
+    keepalive_interval: Duration::from_secs(15),
+    user_timeout: Duration::from_secs(120),
+};
+
+/// Best effort: a socket that refuses an option keeps the system's.
+fn tune_api_socket(tcp: &mut tokio::net::TcpStream, t: SocketTuning) {
+    let s = socket2::SockRef::from(&*tcp);
+    let _ = s.set_tcp_keepalive(
+        &socket2::TcpKeepalive::new()
+            .with_time(t.keepalive_idle)
+            .with_interval(t.keepalive_interval),
+    );
+    #[cfg(target_os = "linux")]
+    let _ = s.set_tcp_user_timeout(Some(t.user_timeout));
+}
+
+#[cfg(test)]
+mod socket_tests {
+    use tokio::net::{TcpListener, TcpStream};
+
+    use super::*;
+
+    async fn pair() -> (TcpStream, TcpStream) {
+        let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let client = TcpStream::connect(l.local_addr().unwrap()).await.unwrap();
+        let (server, _) = l.accept().await.unwrap();
+        (server, client)
+    }
+
+    /// The options read back as set. What they do (probe an idle peer,
+    /// drop one that leaves sent data unacknowledged) is the kernel's, and
+    /// loopback ACKs everything at once, so a test here couldn't fail.
+    #[tokio::test]
+    async fn accepted_sockets_get_keepalive_and_a_user_timeout() {
+        let (mut server, _client) = pair().await;
+        let s = socket2::SockRef::from(&server);
+        assert!(!s.keepalive().unwrap(), "off by default");
+        tune_api_socket(&mut server, API_SOCKETS);
+        let s = socket2::SockRef::from(&server);
+        assert!(s.keepalive().unwrap());
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        {
+            assert_eq!(s.tcp_keepalive_time().unwrap(), Duration::from_secs(60));
+            assert_eq!(s.tcp_keepalive_interval().unwrap(), Duration::from_secs(15));
+        }
+        #[cfg(target_os = "linux")]
+        assert_eq!(
+            s.tcp_user_timeout().unwrap(),
+            Some(Duration::from_secs(120))
+        );
+    }
+}
+
+#[cfg(test)]
+mod search_counter_tests {
+    use super::*;
+
+    /// Insights' Serve reads what `searched` writes, by the same codes,
+    /// and its latency midpoints assume bucket `b` is `[2^(b-1), 2^b)` ms.
+    #[test]
+    fn insights_reads_the_search_counters_as_they_are_written() {
+        use lodestar_api::insights::codes::metric as read;
+        assert_eq!(read::SEARCHES, metric::SEARCHES);
+        assert_eq!(read::SEARCH_LATENCY, metric::SEARCH_LATENCY);
+        let b = |us: u64| metric::latency_bucket(Duration::from_micros(us));
+        assert_eq!(b(999), 0, "under 1 ms");
+        assert_eq!(b(1_000), 1);
+        assert_eq!((b(4_000), b(7_999)), (3, 3), "[4, 8) ms");
+        assert_eq!(b(8_000), 4);
+        assert_eq!(b(16_383_999), 14);
+        assert_eq!(b(32_768_000), 16, "the open last bucket");
+        assert_eq!(b(3_600_000_000), 16);
     }
 }
 
