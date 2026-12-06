@@ -2034,6 +2034,11 @@ mod bounded_tests {
             }
         };
         let race = tokio::spawn(bounded(std::future::pending::<()>(), rx, grace));
+        // Polled first (this test's runtime has one thread), so a bound
+        // read up front would be the long one.
+        for _ in 0..10 {
+            tokio::task::yield_now().await;
+        }
         short.store(true, std::sync::atomic::Ordering::SeqCst);
         tx.send(true).unwrap();
         let got = tokio::time::timeout(DEADLINE, race)
