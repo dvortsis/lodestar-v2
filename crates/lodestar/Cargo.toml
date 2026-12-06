@@ -85,10 +85,6 @@ base64 = "0.22.1"
 brotli = "9.0.0"
 flate2 = { version = "1.1.10", default-features = false, features = ["rust_backend"] }
 sha2 = "0.11.0"
-# Keepalive and TCP_USER_TIMEOUT on the API's accepted sockets
-# (X-crfix-api-insights, APIFEAT-06); already in the lock, and
-# network-policy already turns on "all".
-socket2 = { version = "=0.6.5", features = ["all"] }
 
 [lints]
 workspace = true
@@ -100,10 +96,6 @@ brotli = "9.0.0"
 flate2 = { version = "1.1.10", default-features = false, features = ["rust_backend"] }
 proptest = "1.11.0"
 sha2 = "0.11.0"
-# Keepalive and TCP_USER_TIMEOUT on the API's accepted sockets
-# (X-crfix-api-insights, APIFEAT-06); already in the lock, and
-# network-policy already turns on "all".
-socket2 = { version = "=0.6.5", features = ["all"] }
 tower = { version = "0.5.3", features = ["util"] }
 lodestar-classify.workspace = true
 lodestar-metainfo.workspace = true
