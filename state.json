@@ -11443,7 +11443,7 @@
       {
         "slot": 2,
         "slice": "X-sec-S7-06",
-        "role": "core",
+        "role": "build",
         "agent": "claude",
         "doing": "Building X-sec-S7-06",
         "session": "session_01MMjhnBJYSUyjcyWSQrPYwS",
