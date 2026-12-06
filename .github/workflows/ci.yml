@@ -60,6 +60,7 @@ jobs:
       infra: ${{ steps.c.outputs.infra }}
       update_manifest: ${{ steps.c.outputs.update_manifest }}
       advisories: ${{ steps.c.outputs.advisories }}
+      windows_smoke: ${{ steps.c.outputs.windows_smoke }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -94,8 +95,9 @@ jobs:
       - id: c
         env:
           EVENT: ${{ github.event_name }}
-          BASE: ${{ github.event.pull_request.base.sha }}
-          HEAD: ${{ github.event.pull_request.head.sha }}
+          # A push's `before` and head: only the Windows service smoke filters a push to main.
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
           LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
         # bash (not the default `bash -e`) sets pipefail, so a crash in the
         # script fails the job instead of leaving every output empty.
@@ -518,6 +520,135 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       # The test profile (opt-level 1): one cold build, no release build.
       - run: cargo test -p lodestar-search --test windows_gc_stress -- --test-threads=1 --nocapture
+
+  # X-win-service-smoke: the real Windows service's update and rollback steps,
+  # through the real helper, the SCM and msiexec (crates/lodestar/tests/
+  # windows_service_smoke.rs; docs/decisions/2026-12-06-X-win-service-smoke.md).
+  # It builds three MSIs of this head with TEST ONLY keys swapped in for the
+  # embedded ones: TestTrust's seeds are public, so a binary from this job must
+  # never leave it. Never on a tag or a release branch (the `if:` refuses them
+  # whatever the triggers say), its build cache has its own key and is saved
+  # only on main, and nothing but this log is kept: no artifact is uploaded.
+  windows-service-smoke:
+    name: windows service smoke (X-win-service-smoke)
+    needs: changes
+    if: >-
+      needs.changes.outputs.windows_smoke == 'true' &&
+      !startsWith(github.ref, 'refs/tags/') &&
+      !startsWith(github.ref, 'refs/heads/release/')
+    runs-on: windows-latest
+    # About 35 min cold; the test's own deadlines can add up to about 100 in the
+    # worst case, which this leaves room for, so its failure message isn't lost.
+    timeout-minutes: 150
+    permissions:
+      contents: read
+    env:
+      CARGO_PROFILE_RELEASE_DEBUG: "false"
+      # A stable release's channel (release.yml sets it for a tag), so the
+      # helper applies the build-date trust floor a stable build applies.
+      LODESTAR_CHANNEL: stable
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Before any build: the embedded keys become TestTrust's (release, recovery,
+      # freshness; no key statements). Only this job's checkout changes; the last
+      # step puts them back and checks.
+      - name: Swap in the TEST ONLY keys
+        shell: pwsh
+        run: |
+          $from = 'crates/lodestar/tests/fixtures/service-smoke'
+          foreach ($name in 'lodestar-recovery.pub', 'lodestar-release.pub', 'lodestar-freshness.pub', 'statements.json') {
+            Copy-Item -LiteralPath (Join-Path $from $name) -Destination (Join-Path 'crates/update/keys' $name) -Force
+          }
+          git status --short -- crates/update/keys
+
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      # Its own key ("test-keys"): no other job restores it. Saved on main only.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          key: windows-service-smoke-test-keys
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Install cargo-wix
+        shell: pwsh
+        run: |
+          if ((cargo wix --version 2>$null) -match '0\.3\.9') {
+            Write-Output 'cargo-wix 0.3.9 from the cache'
+          } else {
+            cargo install --locked --force cargo-wix --version 0.3.9
+            if ($LASTEXITCODE -ne 0) { throw 'installing cargo-wix failed' }
+          }
+
+      - name: WiX Toolset 3 is installed
+        shell: pwsh
+        run: |
+          $wix = Get-ChildItem 'C:\Program Files (x86)\WiX Toolset v3*\bin' -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $wix) { throw 'WiX Toolset 3 is not on this runner image' }
+          $wix.FullName | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      # <base>-smoke.1 to .3 (build.rs takes a pre-release of the crate's own
+      # version), each built as release.yml builds the MSI's binary. The MSIs
+      # share the base's ProductVersion, as a release's nightlies do.
+      - name: Build three MSIs
+        shell: pwsh
+        run: |
+          $base = (Select-String -Path Cargo.toml -Pattern '^version = "([0-9]+\.[0-9]+\.[0-9]+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
+          $dir = Join-Path $env:RUNNER_TEMP 'smoke'
+          New-Item -ItemType Directory -Force $dir | Out-Null
+          $versions = @()
+          foreach ($n in 1, 2, 3) {
+            $v = "$base-smoke.$n"
+            $env:LODESTAR_VERSION = $v
+            cargo build --locked --release -p lodestar --bin lodestar --no-default-features --features web --target x86_64-pc-windows-msvc
+            if ($LASTEXITCODE -ne 0) { throw "building $v failed" }
+            $exe = [IO.File]::ReadAllBytes('target/x86_64-pc-windows-msvc/release/lodestar.exe')
+            if (-not [Text.Encoding]::ASCII.GetString($exe).Contains($v)) { throw "lodestar.exe doesn't carry $v" }
+            packaging/windows/build-msi.ps1 -Version $base -OutDir (Join-Path $dir $n)
+            Move-Item (Join-Path $dir "$n/lodestar-$base-x86_64.msi") (Join-Path $dir "lodestar-$v.msi")
+            $versions += $v
+          }
+          Get-ChildItem $dir -Filter *.msi | Format-Table Name, Length
+          "LODESTAR_SMOKE_DIR=$dir" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "LODESTAR_SMOKE_VERSIONS=$($versions -join ',')" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      # The scenario: install .1, update to .2 through the helper, then .3 killed
+      # in probation and rolled back. Release profile, as the MSIs' binaries; the
+      # test's own build adds only the test harness and its dev-dependencies.
+      - name: Smoke (install, update, failed probation, rollback)
+        shell: pwsh
+        run: |
+          cargo test --locked --release -p lodestar --no-default-features --features web --target x86_64-pc-windows-msvc `
+            --test windows_service_smoke -- --ignored --nocapture --test-threads=1
+          if ($LASTEXITCODE -ne 0) { throw 'the smoke failed' }
+
+      # Always, red or green: a green run shows the dump itself works.
+      - name: What the smoke left
+        if: always()
+        shell: pwsh
+        run: .github/scripts/windows_service_smoke_dump.ps1
+
+      # Belt and braces: nothing was committed (HEAD is still the commit this
+      # run checked out), then the TEST ONLY keys go and the checkout's keys are
+      # the committed ones again. The real guards are above: no artifact upload,
+      # and rust-cache keeps no workspace crate's build.
+      - name: The committed keys are back
+        if: always()
+        shell: pwsh
+        env:
+          CHECKED_OUT: ${{ github.sha }}
+        run: |
+          $head = git rev-parse HEAD
+          if ($head -ne $env:CHECKED_OUT) { throw "HEAD moved from $($env:CHECKED_OUT) to $($head), so something committed" }
+          git checkout -- crates/update/keys
+          $left = git status --porcelain -- crates/update/keys
+          if ($left) { throw "crates/update/keys still differs from the commit: $left" }
+          git diff --exit-code HEAD -- crates/update/keys
+          if ($LASTEXITCODE -ne 0) { throw 'crates/update/keys differs from the commit' }
 
   importer:
     name: bitmagnet importer (PostgreSQL)
@@ -945,7 +1076,7 @@ jobs:
 
   ci-ok:
     name: ci-ok
-    needs: [changes, lint, openapi, test, size-budget, relevance, importer, fuzz, log-bench, mmap-retention, windows-gc-stress, soak-tools, soak-collector-windows, unraid-templates, companion-pins, update-manifest, infra, advisories, rust-docs]
+    needs: [changes, lint, openapi, test, size-budget, relevance, importer, fuzz, log-bench, mmap-retention, windows-gc-stress, windows-service-smoke, soak-tools, soak-collector-windows, unraid-templates, companion-pins, update-manifest, infra, advisories, rust-docs]
     if: always()
     runs-on: ubuntu-latest
     steps:

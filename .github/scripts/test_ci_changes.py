@@ -387,8 +387,10 @@ class EndToEnd(unittest.TestCase):
             kv = dict(line.split("=", 1) for line in out.splitlines())
             self.assertEqual(kv["advisories"], "true")
 
-    def run_pr(self, files: dict[str, str], labels: str = "[]") -> dict[str, str]:
-        """ci_changes.py on a throwaway repo whose PR adds `files`; no crates, so only the filters matter."""
+    def run_pr(self, files: dict[str, str], labels: str = "[]", event: str = "pull_request",
+               base: str | None = None) -> dict[str, str]:
+        """ci_changes.py on a throwaway repo whose PR (or push, with `event`) adds `files`; no crates,
+        so only the filters matter. `base` replaces the base commit's SHA (a push's `before`)."""
         with tempfile.TemporaryDirectory() as tmp:
             env = {**os.environ, "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1", "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t",
                    "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"}
@@ -398,7 +400,7 @@ class EndToEnd(unittest.TestCase):
 
             git("init", "-q")
             git("commit", "-q", "--allow-empty", "-m", "base")
-            base = git("rev-parse", "HEAD")
+            base_sha = git("rev-parse", "HEAD")
             for name, text in files.items():
                 path = Path(tmp) / name
                 path.parent.mkdir(parents=True, exist_ok=True)
@@ -411,7 +413,7 @@ class EndToEnd(unittest.TestCase):
                 f"ci_changes.ROOT = pathlib.Path({tmp!r}); ci_changes.packages = lambda: {{}}; "
                 "ci_changes.FUZZ = []; ci_changes.main()"
             )
-            out = subprocess.run([sys.executable, "-c", code, "pull_request", base, head, labels],
+            out = subprocess.run([sys.executable, "-c", code, event, base_sha if base is None else base, head, labels],
                                  check=True, capture_output=True, text=True, cwd=tmp).stdout
         return dict(line.split("=", 1) for line in out.splitlines())
 
@@ -457,11 +459,59 @@ class EndToEnd(unittest.TestCase):
         self.assertIn("update_manifest=true", out)
         self.assertIn("companion_pins=true", out)
         self.assertIn("unraid=true", out)
+        self.assertIn("windows_smoke=true", out)  # a push it can't tell (not commits here) runs it
 
     def test_the_full_ci_label_runs_the_advisory_check(self):
         out = subprocess.run([sys.executable, str(HERE / "ci_changes.py"), "pull_request", "a", "b", '["full-ci"]'],
                              check=True, capture_output=True, text=True).stdout
         self.assertIn("advisories=true", out)
+
+
+class WindowsSmoke(unittest.TestCase):
+    """The Windows service smoke (X-win-service-smoke): the update and service paths, on a PR and on
+    a push to main alike; the nightly, a manual run and full-ci always."""
+
+    def test_what_it_installs_and_drives_and_its_own_files_apply(self):
+        for f in ["crates/lodestar/src/update/windows/helper.rs", "crates/lodestar/src/update/mod.rs",
+                  "crates/lodestar/src/windows/service.rs", "crates/lodestar/src/cli/update_helper.rs",
+                  "crates/lodestar/build.rs", "crates/lodestar/src/cli/mod.rs", "crates/lodestar/src/main.rs",
+                  "crates/store/src/snapshots.rs", "crates/store/src/snapshots/claims.rs",
+                  "crates/update/src/verify.rs", "crates/update/keys/lodestar-release.pub",
+                  "packaging/windows/main.wxs", "packaging/windows/build-msi.ps1",
+                  "crates/lodestar/tests/windows_service_smoke.rs",
+                  "crates/lodestar/tests/fixtures/service-smoke/lodestar-release.pub",
+                  ".github/scripts/windows_service_smoke_dump.ps1", ".github/workflows/ci.yml",
+                  ".github/scripts/ci_changes.py"]:
+            self.assertTrue(ci_changes.WINDOWS_SMOKE.match(f), f)
+
+    def test_near_misses_dont(self):
+        for f in ["crates/lodestar/src/updates.rs", "crates/lodestar/src/cli/update_helper.rs.bak",
+                  "crates/lodestar/build.rs.bak", "crates/store/src/snapshots_x.rs", "crates/store/src/open.rs",
+                  "crates/lodestar/src/cli/serve/mod.rs",
+                  "crates/lodestar/src/cli/serve.rs", "crates/updater/src/lib.rs", "packaging/linux/smoke.sh",
+                  "crates/lodestar/tests/update_windows.rs", "crates/lodestar/tests/fixtures/other/x",
+                  "Cargo.lock", ".github/workflows/release.yml", "docs/decisions/x-X-win-service-smoke.md",
+                  "x/crates/update/src/lib.rs"]:
+            self.assertFalse(ci_changes.WINDOWS_SMOKE.match(f), f)
+
+    def test_a_pr_runs_it_only_for_its_paths(self):
+        self.assertEqual(EndToEnd.run_pr(self, {"crates/update/src/verify.rs": "x"})["windows_smoke"], "true")
+        self.assertEqual(EndToEnd.run_pr(self, {"docs/x.md": "x"})["windows_smoke"], "false")
+        self.assertEqual(EndToEnd.run_pr(self, {"docs/x.md": "x"}, labels='["full-ci"]')["windows_smoke"], "true")
+
+    def test_a_push_to_main_is_filtered_from_its_before(self):
+        push = lambda files, **kw: EndToEnd.run_pr(self, files, event="push", **kw)  # noqa: E731
+        self.assertEqual(push({"packaging/windows/main.wxs": "x"})["windows_smoke"], "true")
+        kv = push({"docs/x.md": "x"})
+        self.assertEqual(kv["windows_smoke"], "false")
+        self.assertEqual(kv["rust"], "true")  # every other job still runs on main
+        # A push it can't tell runs it: a new branch's zero SHA, or a commit missing from the clone.
+        self.assertEqual(push({"docs/x.md": "x"}, base="0" * 40)["windows_smoke"], "true")
+        self.assertEqual(push({"docs/x.md": "x"}, base="1" * 40)["windows_smoke"], "true")
+
+    def test_the_nightly_and_a_manual_run_always_run_it(self):
+        for event in ["schedule", "workflow_dispatch"]:
+            self.assertEqual(EndToEnd.run_pr(self, {"docs/x.md": "x"}, event=event)["windows_smoke"], "true", event)
 
 
 class FuzzShards(unittest.TestCase):

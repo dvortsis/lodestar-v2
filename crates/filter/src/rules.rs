@@ -93,7 +93,8 @@ pub struct UserRule {
 pub enum Match {
     /// Exact torrents: every hash form. Never their payload signature.
     Hashes(Vec<[u8; 20]>),
-    /// Identical payloads (false-positive exceptions only).
+    /// Identical payloads (false-positive exceptions only; see
+    /// [`exception_matches`]).
     Payload(u64),
     /// A word or phrase, normalized like the core's matching.
     Keyword(String),
@@ -389,6 +390,15 @@ pub(crate) fn matches(what: &Match, item: &Item, doc: &Doc, reading: Reading) ->
             keyword_in(&keyword_tokens(k), split.as_deref(), doc, reading)
         }
         _ => matches_prepared(what, &[], None, item, doc, reading),
+    }
+}
+
+/// Whether exception `e` covers the torrent in one [`Reading`]. Payload
+/// exceptions follow CS-8a's payload rules.
+pub(crate) fn exception_matches(e: &Exception, item: &Item, doc: &Doc, reading: Reading) -> bool {
+    match &e.what {
+        Match::Payload(sig) => payload_sig(item.files).is_some_and(|p| p.specific && p.sig == *sig),
+        what => matches(what, item, doc, reading),
     }
 }
 

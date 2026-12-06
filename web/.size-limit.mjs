@@ -1631,7 +1631,9 @@ export default [
 	// X-row-rail (runner §2.26, 2026-11-28): 35.39 KB → 35,584 B, measured 35,547 B (+0.16 kB: the row chunk), rounded up to 64 B.
 	// X-crfix-web (runner §2.26, 2026-12-05): +116 B measured, the slow retry of a rejected /events stream (WEBCORE-03) in the shared events chunk.
 	// X-alert-noun (runner grant, 2026-12-05): 35.75 KB → 35,844 B, measured 35,844 B (+94 B): DR-a-18's action row and the hidden notifications link.
-	routeEntry('Alert route (own JS + CSS)', alertView, '35844 B'),
+	// X-dra-results-rows (runner §2.26, 2026-12-06): 35,844 → 35,912 B, measured 35,912 B (+68 B, after one trim round): the shared row's
+	// narrow-tier actions rule (DR-a-10) and the seeders arrow before a never-scraped "—" (DR-a-11).
+	routeEntry('Alert route (own JS + CSS)', alertView, '35912 B'),
 	routeEntry(
 		'Settings overview (own JS + CSS)',
 		own('/settings', { onDemand: [...settingsFirstView, ...settingsAbout] }),
@@ -2008,7 +2010,9 @@ export default [
 	// banners chunk mounted once loaded, as it shows only what applies): the results' `stopped` and its
 	// seconds, and the banners chunk loading with a query that holds a `/`. Limit at the 45.0 kB ceiling.
 	// X-alert-noun (runner grant, 2026-12-05): 45,000 → 45,127 B, measured 45,127 B (+127 B): ResultsPanel mounts the Create alert bar only while create-alert is in the URL, loaded only then.
-	entry('Search results (lazy)', resultsFirst, '45127 B'),
+	// X-dra-results-rows (runner §2.26, 2026-12-06): 45,127 → 45,221 B, measured 45,221 B (+94 B, after one trim round): the panel
+	// ending at the x-large overlay drawer's edge (DR-a-19), the row's narrow-tier actions rule (DR-a-10) and the arrow (DR-a-11).
+	entry('Search results (lazy)', resultsFirst, '45221 B'),
 	// RX-2 (runner §2.26): the query bar's lazy part (Live, the editor and the tokenizer, and what only
 	// they load), gated from now on at measured + 32 B: 22,517 B on main, 22,875 B with the pattern token,
 	// the caret-in-a-pattern check autocomplete and the error line share, and the held error (+358 B).
@@ -2134,7 +2138,9 @@ export default [
 	// focus step itself is in Related, which loads on demand.
 	// X-detail-attributes-ui (runner §2.26): 28.27 → 28,352 B, measured 28,301 B (+32 B: the attributes and level props and
 	// the larger message barrel); rounded up to 64 B.
-	entry('Detail drawer (own JS + CSS)', drawerView, '28352 B'),
+	// X-dra-results-rows (runner §2.26, 2026-12-06): 28,352 → 28,476 B, measured 28,476 B (+124 B, after one trim round): the
+	// x-large overlay starts below the measured results toolbar (DR-a-19).
+	entry('Detail drawer (own JS + CSS)', drawerView, '28476 B'),
 	// Raised by the runner (§2.26): +~40 B gzip noise from re-hashed chunk names, no code change in the route (#275).
 	// Raised by the runner (§2.26): +35 B from the chunk re-split when /logs was added (S-logs-1).
 	// runner §2.26, S-send: Send to client, the §10.5 primary action (+~0.16 KB)
