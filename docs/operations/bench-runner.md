@@ -185,7 +185,7 @@ Only the dataset disk persists. A hostile job could tamper with the dataset ther
 |---|---|
 | The job waits with **Waiting for a runner to pick up this job** | Start a runner (step 2). Check that its label is exactly `lodestar-bench-10m`. |
 | `/bench isn't mounted` | Run the container with `-v /srv/bench:/bench`, and check `/srv/bench` is owned by uid 1001, the container's user (`sudo chown 1001:1001 /srv/bench`). |
-| `The dataset doesn't match bench/datasets/10m.digest: building a fresh one` | Expected after a generator or schema change, or once the committed digest line changes. The run takes many hours. |
+| `The dataset doesn't match bench/datasets/10m.digest: building a fresh one` | Expected after a generator or schema change, once the committed digest line changes, and after any rebuild until the runner commits the new dataset's line (each build has its own). The run takes many hours. |
 | `No bench/datasets/10m.digest yet: building a fresh dataset` | Expected until the runner commits the digest line. Every full run takes many hours until then. |
 | The build stops at `curl` with `404` | The version was typed with its leading `v`, or doesn't exist. Use the number alone, for example `2.330.0`. |
 | `config.sh` stops with `Couldn't find a valid ICU package` | The image was built without `installdependencies.sh`. Rebuild it from the Dockerfile above. |

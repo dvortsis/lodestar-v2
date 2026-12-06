@@ -10,7 +10,7 @@ BASE = "/repos/dvortsis/lodestar-v2/issues/700"
 REPORT = "operator-report v1\nid: r-1\nin-reply-to: i-1\nkind: done\n\nfinished"
 RUNS = "/repos/dvortsis/lodestar-v2/actions/runs/"
 RUN_ID = "47000000001"
-RESULT = f"fleet-result v1\nrun: {RUN_ID}\n\n`fleet.yml` (live): run vm-status main: done; 4 ok"
+RESULT = f"fleet-result v1\nrun: {RUN_ID}\njob: act\n\n`fleet.yml` (live): run vm-status main: done; 4 ok"
 
 
 def run(**over):
@@ -26,7 +26,7 @@ def run(**over):
 
 def job(name="act", run_id=RUN_ID, **over):
     out = {"name": name, "run_id": int(run_id), "status": "completed", "conclusion": "success",
-           "started_at": "2026-11-11T11:59:00Z"}
+           "started_at": "2026-11-11T11:59:00Z", "completed_at": "2026-11-11T12:00:20Z"}
     out.update(over)
     return out
 
@@ -143,7 +143,7 @@ class ControlPlaneRun(unittest.TestCase):
     def test_a_confirmed_run_keeps_its_result(self):
         self.assertEqual(self.kept([comment(1, 41898282, RESULT)], {RUN_ID: run()})[0], [1])
         # A refusal's run: refuse ran, act was skipped.
-        self.assertEqual(self.kept([comment(1, 41898282, RESULT)], {RUN_ID: run()},
+        self.assertEqual(self.kept([comment(1, 41898282, RESULT.replace("job: act", "job: refuse"))], {RUN_ID: run()},
                                    {RUN_ID: [job("act", conclusion="skipped"), job("refuse")]})[0], [1])
         # While the run is still going, its last update can be before the comment.
         self.assertEqual(self.kept([comment(1, 41898282, RESULT)],
@@ -189,14 +189,64 @@ class ControlPlaneRun(unittest.TestCase):
             with self.subTest(name):
                 self.assertEqual(self.kept([comment(1, 41898282, RESULT)], {RUN_ID: run()}, {RUN_ID: jobs})[0], [])
 
-    def test_a_run_confirms_one_result(self):
-        later = {**comment(2, 41898282, RESULT), "created_at": "2026-11-11T12:00:10Z",
-                 "updated_at": "2026-11-11T12:00:10Z"}
-        self.assertEqual(self.kept([comment(1, 41898282, RESULT), later], {RUN_ID: run()})[0], [1])
-        # The oldest result the run confirms is the one kept.
-        early = {**comment(3, 41898282, RESULT), "created_at": "2026-11-11T11:57:00Z",
-                 "updated_at": "2026-11-11T11:57:00Z"}
-        self.assertEqual(self.kept([early, comment(1, 41898282, RESULT)], {RUN_ID: run()})[0], [1])
+    def at(self, i, when, job_name="act"):
+        """A result of job `job_name`, stamped `when`."""
+        c = comment(i, 41898282, RESULT.replace("job: act", f"job: {job_name}"))
+        return {**c, "created_at": when, "updated_at": when}
+
+    def test_each_job_keeps_its_own_results(self):
+        jobs = [job("act"), job("pia-fence", started_at="2026-11-11T12:00:30Z", completed_at="2026-11-11T12:01:00Z")]
+        late_run = run(updated_at="2026-11-11T12:01:30Z")
+        # An `up` result, then the fence's escalation in the same run.
+        got, cut, _ = self.kept([self.at(1, T), self.at(2, "2026-11-11T12:00:40Z", "pia-fence")],
+                                {RUN_ID: late_run}, {RUN_ID: jobs})
+        self.assertEqual((got, cut), ([1, 2], None))
+        # act's lock-release failure, posted before its result.
+        got, cut, _ = self.kept([self.at(1, "2026-11-11T11:59:30Z"), self.at(2, T)], {RUN_ID: run()})
+        self.assertEqual((got, cut), ([1, 2], None))
+
+    def test_a_result_outside_its_own_jobs_window_is_dropped(self):
+        jobs = [job("act"), job("pia-fence", started_at="2026-11-11T12:00:30Z", completed_at="2026-11-11T12:01:00Z")]
+        late_run = run(updated_at="2026-11-11T12:10:00Z")
+        for name, result in {
+            "before its job started": self.at(1, T, "pia-fence"),
+            "long after its job ended": self.at(1, "2026-11-11T12:05:00Z", "pia-fence"),
+            "a job that didn't run": self.at(1, T, "pia-release"),
+            "a job that posts no results": self.at(1, T, "gate"),
+        }.items():
+            with self.subTest(name):
+                self.assertEqual(self.kept([result], {RUN_ID: late_run}, {RUN_ID: jobs + [job("gate")]})[0], [])
+
+    def test_more_results_than_a_job_posts_drop_the_run_and_fail_the_read(self):
+        results = [self.at(1, "2026-11-11T11:59:10Z"), self.at(2, "2026-11-11T11:59:30Z"), self.at(3, T)]
+        other = RESULT.replace(RUN_ID, "47000000002")
+        page = results + [comment(4, 41898282, other)]
+        runs = {RUN_ID: run(), "47000000002": run(id=47000000002)}
+        got, cut, _ = self.kept(page, runs)
+        self.assertEqual((got, cut), ([4], "excess"))  # another run's result still counts
+        ch = Channel(len(page), page_of=lambda p: page if p == 1 else [], runs=runs)
+        err = io.StringIO()
+        with redirect_stdout(io.StringIO()), redirect_stderr(err):
+            self.assertEqual(thread.main(["read", "--pr", "700", "--runner", "111", "--bot", "555"], call=ch),
+                             thread.CAPPED)
+        self.assertIn("more results than its jobs post", err.getvalue())
+
+    def test_a_bot_id_that_isnt_numeric_confirms_nothing(self):
+        ch = Channel(1, page_of=lambda p: [comment(1, 41898282, RESULT)] if p == 1 else [],
+                     runs={RUN_ID: run(triggering_actor={"id": "5x5"})})
+        self.assertEqual(thread.keep([comment(1, 41898282, RESULT)], frozenset({"41898282"}), "5x5", ch)[0], [])
+
+    def test_a_jobs_answer_that_isnt_a_list_fails_the_read(self):
+        page = [comment(1, 41898282, RESULT)]
+        for answer in (None, {"jobs": None}, {"jobs": "x"}, ["x"]):
+            with self.subTest(answer=answer):
+                ch = Channel(1, page_of=lambda p: page if p == 1 else [], runs={RUN_ID: run()})
+                real = ch.__call__
+
+                def call(method, path, body=None, real=real, answer=answer):
+                    return answer if path.endswith("/jobs?per_page=100") else real(method, path, body)
+                with self.assertRaises(SystemExit):
+                    thread.read(700, "111", "555", call)
 
     def test_a_lookup_the_api_refuses_fails_the_read(self):
         ch = Channel(2, page_of=lambda p: [comment(1, 111, "runner"), comment(2, 41898282, RESULT)] if p == 1 else [])
@@ -214,8 +264,8 @@ class ControlPlaneRun(unittest.TestCase):
         self.assertEqual(len(set(asked)), len(asked))
         self.assertTrue(capped)
         # The newest comments' runs are asked for (run 1 first, from comment 61, then 60 down to 12);
-        # run 1 confirms its oldest result only.
-        self.assertEqual(got, [1, *range(12, 61)])
+        # run 1's two results are both act's, within its count.
+        self.assertEqual(got, [1, *range(12, 62)])
         self.assertFalse(self.kept(results[:50], runs)[1])
 
     def test_the_events_and_jobs_are_fleet_ymls_own(self):

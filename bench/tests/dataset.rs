@@ -483,12 +483,17 @@ fn the_digest_line_names_a_finished_datasets_content() {
     std::fs::create_dir(&out).unwrap();
     size_report(&dir, &out.join("size.json"), &[]);
     size_report(&dir, &out.join("size-low.json"), &["--low-resource"]);
-    let run = search_bench(&dir, &out.join("search.json"), &[]);
-    assert!(
-        run.status.success(),
-        "{}",
-        String::from_utf8_lossy(&run.stderr)
-    );
+    for (json, extra) in [
+        ("search.json", &[][..]),
+        ("search-low.json", &["--low-resource"][..]),
+    ] {
+        let run = search_bench(&dir, &out.join(json), extra);
+        assert!(
+            run.status.success(),
+            "{}",
+            String::from_utf8_lossy(&run.stderr)
+        );
+    }
     assert_eq!(
         dataset::digest_line(&dir, key).unwrap(),
         line,
@@ -540,12 +545,46 @@ fn the_digest_line_names_a_finished_datasets_content() {
         Err(NoDigest::Foreign(Refused::NotADataset(_)))
     ));
     assert_eq!(digest_tool(&foreign, &expect).status.code(), Some(2));
+    assert_eq!(digest_tool(&foreign, &[]).status.code(), Some(2));
     assert_eq!(
         digest_tool(&dir, &["--expect", "/nonexistent/10m.digest"])
             .status
             .code(),
         Some(2)
     );
+
+    // A damaged index b-tree fails the integrity check, so there's no line.
+    let (page_size, root): (i64, i64) = {
+        use lodestar_store::rusqlite::{Connection, OpenFlags};
+        let c = Connection::open_with_flags(&db, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+        let page_size = c.query_row("PRAGMA page_size", [], |r| r.get(0)).unwrap();
+        let root = c
+            .query_row(
+                "SELECT rootpage FROM sqlite_master WHERE type = 'index' AND rootpage > 1 \
+                 ORDER BY name LIMIT 1",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        (page_size, root)
+    };
+    // Everything into the store file first, so the damage isn't read past.
+    lodestar_store::rusqlite::Connection::open(&db)
+        .unwrap()
+        .execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")
+        .unwrap();
+    {
+        use std::io::{Seek, SeekFrom, Write};
+        let mut f = std::fs::OpenOptions::new().write(true).open(&db).unwrap();
+        f.seek(SeekFrom::Start(((root - 1) * page_size) as u64))
+            .unwrap();
+        f.write_all(&vec![0xA5; page_size as usize]).unwrap();
+    }
+    match dataset::digest_line(&dir, key) {
+        Err(NoDigest::Unusable(why)) => assert!(why.contains("integrity check"), "{why}"),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(digest_tool(&dir, &expect).status.code(), Some(1));
 }
 
 #[test]

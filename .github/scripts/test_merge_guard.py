@@ -252,6 +252,8 @@ INSTRUCTION = [
     "gh pr comment 7 -F {file}",
     "gh pr comment 7 --body-file={file}",
     "gh api -X POST repos/o/r/issues/comments/9 -f body='\noperator-instruction v1'",
+    "gh api graphql -f query='mutation {{ addComment(input:{{subjectId:\"x\", body:\"\"\"operator-instruction v1\"\"\"}}) {{ clientMutationId }} }}'",
+    "gh api graphql -f query='mutation {{ a: addComment(input:{{subjectId:\"x\", body:\"ok\"}}) {{ clientMutationId }} b: addComment(input:{{subjectId:\"x\", body:\"operator-instruction v1\"}}) {{ clientMutationId }} }}'",
 ]
 
 # A comment body the guard can't read in full: refused for every session but
@@ -269,6 +271,14 @@ UNREAD = [
     'gh pr comment 7 --body "$(cat f)"',
     "gh pr comment 7 -F -",
     "gh pr comment 7 -e",
+    "gh pr comment 7 --body \"$(cat <<'EOF'\nReady.\nEOF\n)\"",
+    "gh api -X POST repos/o/r/issues/7/comments -F body=@/dev/stdin",
+    "gh api -X POST repos/o/r/issues/7/comments --input /proc/self/fd/0",
+    "cat <<'EOF' | gh api -X POST repos/o/r/issues/7/comments --input -\n{{\"body\": \"x\"}}\nEOF",
+    "gh api -X POST repos/o/r/issues/7/comments --input - < {text}",
+    "cat <<'EOF' > {missing}\n{{\"body\": \"x\"}}\nEOF\ngh api -X POST repos/o/r/issues/7/comments --input -",
+    "gh api -X POST repos/o/r/issues/7/comments --input - <<'A'\n{{\"body\": \"x\"}}\nA\ncat <<'B'\nx\nB",
+    "gh api graphql -f query='mutation {{ a: addComment(input:{{subjectId:\"x\", body:\"ok\"}}) {{ clientMutationId }} b: addComment(input:{{subjectId:\"y\"}}) {{ clientMutationId }} }}'",
 ]
 
 # The same guarded write, spelled other ways the API reads alike.
@@ -393,7 +403,11 @@ class MergeGuard(unittest.TestCase):
         self.assertEqual(run_hook(self.session, call).returncode, 0)
         for cmd in ["gh api -X POST repos/o/r/issues/7/comments -f body='quoted: operator-instruction v1'",
                     "gh pr comment 7 --body 'see operator-instruction v1 in message.py'",
-                    "gh api -X POST repos/o/r/issues/7/comments --input - <<'EOF'\n{\"body\": \"costs $5\"}\nEOF"]:
+                    "gh api -X POST repos/o/r/issues/7/comments --input - <<'EOF'\n{\"body\": \"costs $5\"}\nEOF",
+                    "gh api -X POST repos/o/r/issues/7/comments -f body='Run `make check` first'",
+                    "gh pr comment 7 --body 'costs $5, *all* of it'",
+                    "gh pr comment 7 -b 'Run `make`'",
+                    "gh api graphql -f query='mutation { addComment(input:{subjectId:\"x\", body:\"ok\"}) { clientMutationId } }'"]:
             with self.subTest(cmd=cmd):
                 self.assertExit(self.session, cmd, 0)
 
@@ -408,6 +422,17 @@ class MergeGuard(unittest.TestCase):
                 self.assertIn("can't read", err)
                 self.assertNotIn("merges or writes to main", err)
                 self.assertExit(self.runner, cmd, 0)
+
+    def test_a_relative_body_file_is_read_from_the_sessions_folder(self):
+        folder = Path(self.tmp.name) / "work"
+        folder.mkdir()
+        (folder / "body.md").write_text("operator-instruction v1\nid: a\nkind: run\n\ngo\n")
+        (folder / "plain.md").write_text("Ready.\n")
+        for name, want in (("body.md", 2), ("plain.md", 0)):
+            for cmd in (f"gh pr comment 7 -F {name}", f"gh api -X POST repos/o/r/issues/7/comments -F body=@{name}"):
+                with self.subTest(cmd=cmd):
+                    call = {"tool_name": "Bash", "tool_input": {"command": cmd}, "cwd": str(folder)}
+                    self.assertEqual(run_hook(self.session, call).returncode, want)
 
     def test_equivalent_spellings_of_a_guarded_path_are_read_alike(self):
         for template, path, (session, runner) in GUARDED:

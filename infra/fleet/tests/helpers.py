@@ -65,7 +65,7 @@ def event_env(body="/fleet status", **over) -> dict:
     env = {
         "EVENT_NAME": "issue_comment", "EVENT_ACTION": "created", "IS_PR": "true",
         "ISSUE_NUMBER": "700", "CHANNEL_PR": "700", "AUTHOR_ID": "555", "OPERATOR_BOT_USER_ID": "555",
-        "OPERATOR_STOP": "false", "COMMENT_BODY": body, "GITHUB_RUN_ID": "42", "GITHUB_RUN_ATTEMPT": "1",
+        "OPERATOR_STOP": "false", "COMMENT_BODY": body, "GITHUB_RUN_ID": "42", "GITHUB_RUN_ATTEMPT": "1", "GITHUB_JOB": "act",
         "GITHUB_REPOSITORY": "o/r", "FLEET_LIVE": "false",
     }
     env.update(over)

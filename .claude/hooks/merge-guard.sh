@@ -239,11 +239,15 @@ UNREAD_REFUSAL = (COMMENT, "this session may not post a comment whose body the g
 
 
 def file_text(name):
-    """A body file's text, or None when it can't be read (stdin, missing). A
-    relative path is read from the session's folder (the hook's `cwd`)."""
+    """A body file's text, or None when it can't be read (stdin, missing,
+    not a regular file, under /dev or /proc). A relative path is read from the
+    session's folder (the hook's `cwd`)."""
     if not name or name == "-" or unreadable(name):
         return None
     path = os.path.join(os.environ.get("HOOK_CWD", ""), os.path.expanduser(name))
+    real = os.path.realpath(path)
+    if not os.path.isfile(real) or real.startswith(("/dev/", "/proc/")):
+        return None
     try:
         with open(path, encoding="utf-8", errors="replace") as f:
             return f.read(1 << 20)
@@ -284,24 +288,51 @@ def json_body(text):
     return body if isinstance(body, str) else None
 
 
-def check_comment(sources, whole):
-    """A comment's body, from each of `sources` (("text", value), ("file",
-    path) or ("json", path); a path `-` is stdin): an operator instruction
-    when it starts with the header (message.parse's rule), and refused when
-    the guard can't read it."""
-    if "$'" in whole:
-        return UNREAD_REFUSAL
+def single_quoted(value, whole, flag):
+    """Whether `value` was written as one single-quoted word after `flag`
+    ("field": a `body=` field; "body": gh's --body or -b), so the shell passed
+    it on as written."""
+    v = re.escape(value)
+    if flag == "field":
+        return bool(re.search(r"body='" + v + "'", whole) or re.search(r"'body=" + v + "'", whole))
+    return bool(re.search(r"(--body=|--body[ \t]+|-b[ \t]+)'" + v + "'", whole))
+
+
+def attached_heredoc(whole):
+    """The text one inline heredoc feeds the gh command on its line, or None
+    when the command's stdin can't be read here: no heredoc or more than one,
+    a `<` redirect, a pipe into gh, or an unquoted heredoc with an expansion."""
     doc = heredoc(whole)
-    for kind, value in sources:
+    if doc is None:
+        return None
+    text, quoted = doc
+    outside = whole.replace(text, "", 1)
+    if (outside.count("<<") != 1 or re.search(r"(?<!<)<(?!<)", outside)
+            or re.search(r"\|[ \t]*(\S*/)?gh[ \t]", outside)):
+        return None
+    line = outside[:outside.index("<<")].rsplit("\n", 1)[-1]
+    if not re.search(r"(^|[\s;&(])(\S*/)?gh[ \t]", line):
+        return None
+    if not quoted and unreadable(text):
+        return None
+    return text
+
+
+def check_comment(sources, whole):
+    """A comment's body, from each of `sources` (("text", value, flag),
+    ("file", path) or ("json", path); a path `-` is stdin): an operator
+    instruction when it starts with the header (message.parse's rule), and
+    refused when the guard can't read it."""
+    for kind, value, *flag in sources:
         if kind == "text":
-            if unreadable(value):
+            if unreadable(value) and not single_quoted(value, whole, flag[0]):
                 return UNREAD_REFUSAL
             body = value
         else:
             if value in ("", "-"):
-                if doc is None or (not doc[1] and unreadable(doc[0])):
+                text = attached_heredoc(whole)
+                if text is None:
                     return UNREAD_REFUSAL
-                text = doc[0]
             else:
                 text = file_text(value)
                 if text is None:
@@ -320,24 +351,24 @@ def field_sources(fields, input_src):
     for f in fields:
         key, eq, value = f.partition("=")
         if eq and key == "body":
-            out.append(("file", value[1:]) if value.startswith("@") else ("text", value))
+            out.append(("file", value[1:]) if value.startswith("@") else ("text", value, "field"))
     if input_src is not None:
         out.append(("json", input_src))
     return out
 
 
-def graphql_body(query):
-    """The literal `body` of a GraphQL addComment, or None."""
-    m = re.search(r'body\s*:\s*"""(.*?)"""', query, re.S)
-    if m:
-        return m.group(1)
-    m = re.search(r'body\s*:\s*"((?:[^"\\]|\\.)*)"', query, re.S)
-    if not m:
-        return None
-    try:
-        return json.loads('"' + m.group(1) + '"')
-    except ValueError:
-        return None
+def graphql_bodies(query):
+    """Every literal `body` in a GraphQL query, in either string form, or
+    None when one can't be decoded."""
+    blocks = re.findall(r'body\s*:\s*"""(.*?)"""', query, re.S)
+    rest = re.sub(r'body\s*:\s*""".*?"""', "", query, flags=re.S)
+    out = list(blocks)
+    for m in re.finditer(r'body\s*:\s*"((?:[^"\\]|\\.)*)"', rest, re.S):
+        try:
+            out.append(json.loads('"' + m.group(1) + '"'))
+        except ValueError:
+            return None
+    return out
 
 
 def check_gh(args, whole):
@@ -366,9 +397,9 @@ def check_gh(args, whole):
         for k, a in enumerate(after):
             value = after[k + 1] if k + 1 < len(after) else ""
             if a in ("-b", "--body"):
-                sources.append(("text", value))
+                sources.append(("text", value, "body"))
             elif a.startswith("--body="):
-                sources.append(("text", a[len("--body="):]))
+                sources.append(("text", a[len("--body="):], "body"))
             elif a in ("-F", "--body-file"):
                 sources.append(("file", value))
             elif a.startswith("--body-file="):
@@ -421,10 +452,10 @@ def check_gh(args, whole):
             return "this session may not send a GraphQL request it can't read in full; pass it with -f, written out."
         if "addcomment" in text:
             query = next((f.split("=", 1)[1] for f in fields if f.startswith("query=")), "")
-            body = graphql_body(query)
-            if body is None:
+            bodies = graphql_bodies(query)
+            if bodies is None or len(bodies) < len(re.findall(r"addcomment", query, re.I)):
                 return UNREAD_REFUSAL
-            if body.lstrip().startswith(INSTRUCTION):
+            if any(b.lstrip().startswith(INSTRUCTION) for b in bodies):
                 return INSTRUCTION_REFUSAL
         if "mutation" in text and GQL_BAD.search(text):
             if GQL_MERGE.search(text):

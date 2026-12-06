@@ -13,7 +13,7 @@ from tests.helpers import event_env
 
 L = limits.load()
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-RESULT_BODY = "fleet-result v1\nrun: 47000000001\n\n`fleet.yml` (live): run vm-status main: done; 4 ok"
+RESULT_BODY = "fleet-result v1\nrun: 47000000001\njob: act\n\n`fleet.yml` (live): run vm-status main: done; 4 ok"
 
 
 class Gates(unittest.TestCase):
@@ -74,11 +74,12 @@ class Reader(unittest.TestCase):
         ]
         self.assertEqual([x["id"] for x in trusted(comments, ok)], [1, 2, 3])
         self.assertEqual(set(trusted([c(100)], ok)[0]), {"id", "author_id", "created_at", "body"})
-        self.assertEqual(trusted(comments, ok)[2]["run_id"], "47000000001")
+        self.assertEqual((trusted(comments, ok)[2]["run_id"], trusted(comments, ok)[2]["job"]), ("47000000001", "act"))
 
     def test_a_control_plane_comment_counts_only_as_a_result_naming_its_run(self):
         """X-sec-S5-08-09: fleet.py's result shape, exactly."""
-        self.assertEqual(result_run(RESULT_BODY), "47000000001")
+        self.assertEqual(result_run(RESULT_BODY), ("47000000001", "act"))
+        self.assertEqual(result_run(RESULT_BODY.replace("job: act", "job: pia-fence")), ("47000000001", "pia-fence"))
         for body in [None, 7, "", "free text", "`fleet.yml` (live): done",
                      RESULT_BODY.replace("fleet-result v1", "fleet-result v2"),
                      RESULT_BODY.replace("run: ", "run:"), RESULT_BODY.replace("run: 4", "run: 04"),
@@ -86,8 +87,11 @@ class Reader(unittest.TestCase):
                      RESULT_BODY.replace("run: 47000000001", "run: 1 2"),
                      RESULT_BODY.replace("run: 47000000001", "run: " + "9" * 21),
                      RESULT_BODY.replace("\n\n", "\n"), RESULT_BODY.replace("\n\n", "\nx\n"),
+                     RESULT_BODY.replace("job: act\n", ""), RESULT_BODY.replace("job: act", "job: Act"),
+                     RESULT_BODY.replace("job: act", "job:act"), RESULT_BODY.replace("job: act", "job: act x"),
+                     RESULT_BODY.replace("job: act", "job: " + "a" * 41),
                      " " + RESULT_BODY, RESULT_BODY.replace("\n", "\r\n"),
-                     "fleet-result v1\nrun: 47000000001\n\n  \n",
+                     "fleet-result v1\nrun: 47000000001\njob: act\n\n  \n",
                      RESULT_BODY + "x" * 16000]:
             with self.subTest(body=body):
                 self.assertIsNone(result_run(body))
