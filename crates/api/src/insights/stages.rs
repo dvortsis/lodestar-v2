@@ -1392,7 +1392,7 @@ mod tests {
             latency: BTreeMap::new(),
         };
         assert_eq!(s.total(), 7);
-        assert_eq!(s.zero_result_rate(), Some(2.0 / 6.0));
+        assert_eq!(s.zero_result_rate(), Some(2.0 / 5.0), "2 of 5 answered");
         let failed_only = Searches {
             by_bucket: [(0, [0, 0, 4])].into(),
             latency: BTreeMap::new(),
