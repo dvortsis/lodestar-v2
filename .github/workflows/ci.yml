@@ -621,8 +621,9 @@ jobs:
             --test windows_service_smoke -- --ignored --nocapture --test-threads=1
           if ($LASTEXITCODE -ne 0) { throw 'the smoke failed' }
 
-      - name: What the smoke left (on failure)
-        if: failure()
+      # Always, red or green: a green run shows the dump itself works.
+      - name: What the smoke left
+        if: always()
         shell: pwsh
         run: .github/scripts/windows_service_smoke_dump.ps1
 

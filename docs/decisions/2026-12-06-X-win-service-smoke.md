@@ -63,11 +63,11 @@ One Windows CI job, `windows-service-smoke` in `ci.yml`, installs the real Lodes
   - The three builds and their MSIs took 21.1 min.
   - The test's own build and the scenario took 12.2 min, the scenario itself 8.6.
   - Installing cargo-wix took 1.2 min.
-  - Every pull request runs cold until main has saved the job's cache. A warm run is measured after main's first run saves it.
+  - Every pull request runs cold until main has saved the job's cache. **Post-merge check (runner-accepted):** the warm minutes are measured on the first run after main's first run saves the cache, and reported to the runner.
 
 ## When it's red
 - The test prints each step's state as it goes. A failed assertion prints the service's state and the program on disk, the store's schema, `result.json`, the journal, `skipped`, the rollback marker and both update folders.
-- The failure step (`.github/scripts/windows_service_smoke_dump.ps1`) prints these in `::group::` blocks:
+- The dump step (`.github/scripts/windows_service_smoke_dump.ps1`) runs after every smoke, red or green, so a green run shows the dump works too. It prints these in `::group::` blocks:
   - `sc queryex`, `sc qc` and `sc qfailure`, and the task's state;
   - the helper's files;
   - the tail of every `msiexec` log;
@@ -81,3 +81,12 @@ One Windows CI job, `windows-service-smoke` in `ci.yml`, installs the real Lodes
 - An install that needs a restart (exit 3010) and the boot run.
 - The portable build.
 - Install at the next window and manual Roll back, which aren't built.
+
+## The deliberately broken run
+- On PR #1351's head 252c0420 (job 146053249673), a wrong assertion went in right after the first install (start type `DEMAND_START`). It was reverted in the next commit.
+- **What showed:**
+  - the test failed with its own state print (left `2   AUTO_START  (DELAYED)`, right `3   DEMAND_START`);
+  - the keys step passed.
+- **It found a bug in the dump.** Its helper function was named `Group`, and an alias wins over a function: `group` is Group-Object's alias, so every section errored.
+  - The functions are now `Write-Section` and `Write-File`.
+  - The dump runs on every smoke, so the next green run proves it.
