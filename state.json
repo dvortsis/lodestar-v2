@@ -1,6 +1,6 @@
 {
   "runner_session": "session_01EYhgh4JX3AmHzKXPjYCoUg",
-  "updated_at": "2026-12-06T09:40:12Z",
+  "updated_at": "2026-12-06T12:38:46Z",
   "launches": {
     "date": "2026-10-22",
     "count": 45
@@ -4262,7 +4262,7 @@
   },
   "blocked_on_owner": [],
   "launches_today": 34,
-  "last_heartbeat": "2026-12-06T09:40:12Z",
+  "last_heartbeat": "2026-12-06T12:38:46Z",
   "owner_questions": [],
   "last_owner_push": "2026-10-22T14:19Z F1b sign-off reminder (blocks W6, X-email)",
   "runner_prs_open": [
@@ -11428,7 +11428,7 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-06T12:31:13Z",
+    "updated": "2026-12-06T12:38:46Z",
     "items": [
       {
         "slot": 1,
@@ -11445,7 +11445,7 @@
         "slice": "X-sec-S7-06",
         "role": "build",
         "agent": "claude",
-        "doing": "Fix round 3 on #1347",
+        "doing": "#1347 round 3 in second read",
         "session": "session_01MMjhnBJYSUyjcyWSQrPYwS",
         "since": "2026-12-06T04:31:37Z"
       },
@@ -11454,7 +11454,7 @@
         "slice": "X-filter12-fix",
         "role": "build",
         "agent": "claude",
-        "doing": "#1345 waits for bench; X-filter12-fix-b building",
+        "doing": "#1345 waits for bench; X-filter12-fix-b built locally",
         "session": "session_01MMjhnCvbtcGXqbhVNVofZQ",
         "since": "2026-12-06T03:04:37Z"
       },
@@ -11472,7 +11472,7 @@
         "slice": "X-win-service-smoke",
         "role": "build",
         "agent": "claude",
-        "doing": "Step 0 for X-win-service-smoke",
+        "doing": "#1351 smoke proof run",
         "since": "2026-12-06T09:14:27Z",
         "session": "session_01MMjhnBReahBj8kr4xFuQrg"
       },
@@ -11653,7 +11653,7 @@
       "effect": "AWS stop = 90% of the lower of $130.56 and $133.72 = $117.50 of new AWS spend from 2026-11-23T00:31Z (r15 rule; conservative: spend since 00:31Z already counts against it). Replaces the interim $100 stop."
     }
   ],
-  "heartbeat": "2026-12-06T09:40:12Z",
+  "heartbeat": "2026-12-06T12:38:46Z",
   "updated": "2026-12-04T02:47Z",
   "pause": {
     "active": false,
