@@ -2035,8 +2035,8 @@ export default [
 	// RX-2 (runner §2.26): 4,116 → 4,401 B measured (+285 B): the "Stopped after {seconds} s" banner,
 	// its formatted seconds and its two messages (en, zh). Limit at measured + 26 B (the limit set at
 	// 4,395 + 32 B before the zh wording changed).
-	// X-dra-search-toolbar (runner §2.26, 2026-12-06): 4,427 → 4,550 B, measured 4,550 B (+123 B):
-	// the banner's "in all" and its screen-reader sentence (en, zh), DR-a-05.
+	// X-dra-search-toolbar (runner §2.26, 2026-12-06): 4,427 → 4,637 B, measured 4,637 B (+210 B):
+	// the banner's "in all" and its full screen-reader sentence (en, zh), DR-a-05.
 	entry('Search index-state banners (on demand)', indexStateLazy, '4637 B'),
 	entry('Search Block settle (on demand)', settleLazy, '0.6 KB'),
 	// X-zero-rescue: measured 2,162 B (the chunk with the modules only it reaches), rounded up to 0.01 KB.
