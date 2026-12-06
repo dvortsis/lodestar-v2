@@ -643,7 +643,7 @@ jobs:
           CHECKED_OUT: ${{ github.sha }}
         run: |
           $head = git rev-parse HEAD
-          if ($head -ne $env:CHECKED_OUT) { throw "HEAD moved from $($env:CHECKED_OUT) to $head: something committed" }
+          if ($head -ne $env:CHECKED_OUT) { throw "HEAD moved from $($env:CHECKED_OUT) to $($head), so something committed" }
           git checkout -- crates/update/keys
           $left = git status --porcelain -- crates/update/keys
           if ($left) { throw "crates/update/keys still differs from the commit: $left" }
