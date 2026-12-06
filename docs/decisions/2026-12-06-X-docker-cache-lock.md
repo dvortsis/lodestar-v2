@@ -1,4 +1,4 @@
-# X-docker-cache-lock decisions (#PR)
+# X-docker-cache-lock decisions (#1353)
 
 Fixes blocker B-17. Main's scheduled Release run on 71542b3d (2026-12-06T11:48Z, run 47645785914, job 146079939327) failed in "publish (amd64 + arm64)".
 
