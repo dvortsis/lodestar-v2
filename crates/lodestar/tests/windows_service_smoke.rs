@@ -499,6 +499,13 @@ mod smoke {
         );
         assert_eq!(code, 0, "SMOKE FAILED: msiexec {v1}: {out}");
         p.settled(v1);
+        // DELIBERATELY BROKEN (reverted before ready): shows how a red smoke reads.
+        assert_eq!(
+            start_type().as_deref(),
+            Some("3   DEMAND_START"),
+            "SMOKE FAILED: {}",
+            p.state()
+        );
 
         println!("== 2. {v2} through the helper: installed, passes probation");
         let id = p.stage(&msis, v2, Some(v1));
