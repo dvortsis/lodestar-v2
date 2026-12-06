@@ -1,4 +1,4 @@
-# X-dra-status-pill decisions (#PR): top bar status pill (DR-a-04, DR-a-06)
+# X-dra-status-pill decisions (#1337): top bar status pill (DR-a-04, DR-a-06)
 
 From the M8-DR-a design review. The W9 lazy load of the stream and pill (first interaction, or 30 s) is unchanged (`2026-10-22-W9.md`).
 
