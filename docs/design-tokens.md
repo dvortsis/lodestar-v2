@@ -240,6 +240,7 @@ No `rounded-full` on containers or primary buttons. Tailwind's default
 | `--compbar-max-width` | 120px | Composition bar in a row, maximum. |
 | `--compbar-gap` | 2px | Surface-coloured gap between composition segments. |
 | `--toast-width` | 384px | Toast region width from `large` up (full width minus gutters below). The toast fade reuses `--duration-banner` (0 under reduced motion). |
+| `.pw` (class in `app.css`, no CSS variable) | 200px from `large` up | Status pill minimum width. The stand-in and the live pill take the same room, so the top bar's right group doesn't move when the live pill replaces the stand-in (layout shift). 200 px is just above the live pill's usual width (about 193 px in en, 194 px in zh). It is a plain rule rather than a `--` token because a token plus its Tailwind utility cost 13 B more of the first-load budget. Off the §10.2 spacing ramp, which stops at 56 px, because it is a content width, not a gap. |
 | `--listbox-max-height` | 5 × `--row-height-comfortable` | Popup listboxes (Combobox, later Select/Menu) scroll beyond this. |
 | `--notice-max-height` | 50svh | The height of the Legal Notice's scrolling box on the setup and sign-in screens (LEGAL-1r). A fixed height since LEGAL-1, the same while it loads, so the notice arriving moves nothing; `svh` so a phone's address bar showing or hiding doesn't resize it mid-read. |
 | `--art-height-large` | 240px | Illustration height at large (art above text). |
