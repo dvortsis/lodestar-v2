@@ -11433,7 +11433,7 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-06T23:12Z",
+    "updated": "2026-12-06T23:13Z",
     "items": [
       {
         "slot": 1,
@@ -11447,12 +11447,8 @@
       },
       {
         "slot": 2,
-        "slice": "X-logscrub-anchored",
-        "role": "build",
-        "agent": "claude",
-        "doing": "merged; wrapping up before the pause",
-        "session": "session_01MMjhnBJYSUyjcyWSQrPYwS",
-        "since": "2026-12-06T15:37Z"
+        "status": "idle",
+        "doing": "paused (owner, 2026-12-06)"
       },
       {
         "slot": 3,
