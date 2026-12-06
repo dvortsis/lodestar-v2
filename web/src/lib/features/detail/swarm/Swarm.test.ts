@@ -60,6 +60,20 @@ describe('Swarm', () => {
 			expect(html, secret).not.toContain(secret);
 	});
 
+	it('breaks a host only after dots, with text nodes and <wbr>, whatever the host holds', () => {
+		const url = 'udp://a&amp;b.%3Cx%3E.example/announce';
+		render(Swarm, {
+			detail: torrentDetail({
+				swarm_trackers: [{ url, at: 1_700_000_000, seeders: 3, leechers: 1, completed: 9 }]
+			})
+		});
+		const cell = screen.getByTestId('detail-swarm-host');
+		const host = new URL(url).hostname;
+		expect(cell.textContent).toBe(host);
+		expect(cell.querySelectorAll('wbr')).toHaveLength(host.split('.').length - 1);
+		expect([...cell.children].every((c) => c.tagName === 'WBR')).toBe(true);
+	});
+
 	it('labels the DHT numbers as an estimate and says so when there is nothing', () => {
 		const { unmount } = render(Swarm, {
 			detail: torrentDetail({ dht_seeds: 40, dht_peers: 90, last_scrape_at: null })

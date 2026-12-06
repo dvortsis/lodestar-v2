@@ -3,6 +3,8 @@ name: Runner guard
 # M8-PERF-3, mitigation (c) of plan 2026-11-06 §5 OQ1 (docs/owner-decisions.md
 # §2.47): only bench-10m.yml may use the dedicated benchmark runner, and no
 # other job may reach a self-hosted runner (.github/scripts/runner_guard.py).
+# It also checks that every action is pinned to a commit and that publishing
+# and the status connector's deploy keep their protections (X-sec-S5-05-07).
 # It detects misuse after the fact, because a pushed branch runs its
 # workflows at the same time as this check. It runs on every push, so a
 # branch with no pull request is checked too. Made a required check in the

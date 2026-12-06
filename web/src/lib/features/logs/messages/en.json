@@ -62,5 +62,7 @@
 	"logs_preset_normal": "Normal",
 	"logs_preset_detailed": "Detailed",
 	"logs_preset_everything": "Everything",
-	"logs_paused_short": "Paused"
+	"logs_paused_short": "Paused",
+	"logs_filters": "Filters",
+	"logs_filters_active": "Filters, {count} active"
 }

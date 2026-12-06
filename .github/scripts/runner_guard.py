@@ -21,7 +21,14 @@ check fails when:
 - a job calls a reusable workflow from another repository (its jobs pick
   their own runners, out of sight of this check);
 - bench-10m.yml itself could run code from a pull request or a fork, or
-  holds more than it needs (see check_bench).
+  holds more than it needs (see check_bench);
+- a step in any workflow uses an action that isn't pinned to a full commit
+  SHA (a local `./` action and a `docker://` image pinned by digest are
+  fine), or a workflow has no top-level `permissions:` mapping;
+- a job other than release.yml's `publish` can hold `packages: write`;
+- release.yml or status-connector-deploy.yml loses one of the settings that
+  keep publishing and deploying on the reviewed path (see release_problems
+  and deploy_problems; X-sec-S5-05-07).
 
 Known limit: under pull_request a PR controls its own workflows and its own
 copy of this guard, so the guard is a tripwire, not a wall.
@@ -67,6 +74,30 @@ REF_IF = (
     f"(github.event_name == 'workflow_dispatch' && (github.ref == 'refs/heads/main' || {_REL}))"
 )
 PINNED = re.compile(r"^[\w.-]+/[\w.-]+(/[\w./-]+)?@[0-9a-f]{40}$")
+DOCKER_PINNED = re.compile(r"^docker://[^@\s]+@sha256:[0-9a-f]{64}$")
+
+RELEASE = "release.yml"
+PUBLISH_JOB = "publish"
+PUBLISH_ENV = "${{ startsWith(github.ref, 'refs/tags/v') && 'release' || 'nightly' }}"
+# publish's condition, whitespace collapsed: tags and main only, never a pull request.
+PUBLISH_IF = ("!cancelled() && needs.smoke.result == 'success' && needs.build-arm64.result == 'success' && "
+              "needs.package-gate.result == 'success' && github.event_name != 'pull_request' && "
+              "(startsWith(github.ref, 'refs/tags/v') || github.ref == 'refs/heads/main')")
+# The two guards that may let a pull request reuse its cached copy of a tool.
+TOOL_SHORTCUT_GUARDS = ('[ "$EVENT" = pull_request ] && ', "$env:EVENT -eq 'pull_request' -and ")
+# Reading every secret at once, or one by a computed name.
+DYNAMIC_SECRETS = re.compile(r"\btoJSON\s*\(\s*secrets\s*\)|\bsecrets\s*\[", re.I)
+PR_ONLY = "github.event_name == 'pull_request'"
+# A shared-cache input that's set on pull requests and empty everywhere else.
+PR_ONLY_VALUE = re.compile(r"^\$\{\{ github\.event_name == 'pull_request' && '[^']+' \|\| '' \}\}$")
+# Status functions that let a job run after a job it needs failed or was skipped.
+STATUS_FN = re.compile(r"\b(always|cancelled|failure)\s*\(")
+# release.yml jobs that build nothing and so needn't wait for package-gate.
+RELEASE_UNGATED = {"package-gate", "arm64-needed"}
+DEPLOY = "status-connector-deploy.yml"
+DEPLOY_IF = "github.ref == 'refs/heads/main'"
+DEPLOY_SECRETS = ("CLOUDFLARE_API_TOKEN", "CLOUDFLARE_ACCOUNT_ID")
+DEPLOY_ENV = "status-connector-deploy"
 
 
 def filter_matches(pattern, branch):
@@ -269,6 +300,185 @@ def check_bench(wf, text):
     return out
 
 
+def jobs_of(wf):
+    jobs = wf.get("jobs") or {}
+    return {k: v for k, v in jobs.items() if isinstance(v, dict)} if isinstance(jobs, dict) else {}
+
+
+def steps_of(job):
+    steps = job.get("steps") or []
+    return [s for s in steps if isinstance(s, dict)] if isinstance(steps, list) else []
+
+
+def pin_problems(name, wf):
+    """Every step's action is pinned to a commit (or is local, or an image by digest)."""
+    out = []
+    for job_id, job in jobs_of(wf).items():
+        for step in steps_of(job):
+            uses = step.get("uses")
+            if uses is None:
+                continue
+            uses = str(uses).strip()
+            if uses.startswith("./") or PINNED.match(uses) or DOCKER_PINNED.match(uses):
+                continue
+            out.append(f"{name}: job {job_id}: {uses} is not pinned to a full commit SHA")
+    return out
+
+
+def grants_packages_write(perms):
+    if isinstance(perms, str):
+        return perms.strip().lower() == "write-all"
+    if isinstance(perms, dict):
+        return any(str(k).strip().lower() == "packages" and str(v).strip().lower() == "write" for k, v in perms.items())
+    return False
+
+
+def permission_problems(name, wf):
+    """A top-level permissions mapping (so the repository default never
+    applies), and `packages: write` only in release.yml's publish job."""
+    out = []
+    top = wf.get("permissions")
+    if not isinstance(top, dict):
+        out.append(f"{name}: needs a top-level permissions mapping, not {top!r}")
+    elif grants_packages_write(top):
+        out.append(f"{name}: packages: write at the top level; only {RELEASE} job {PUBLISH_JOB} may hold it")
+    for job_id, job in jobs_of(wf).items():
+        if grants_packages_write(job.get("permissions")) and (name, job_id) != (RELEASE, PUBLISH_JOB):
+            out.append(f"{name}: job {job_id}: packages: write; only {RELEASE} job {PUBLISH_JOB} may hold it")
+    return out
+
+
+def needs_of(job):
+    n = job.get("needs") or []
+    return [n] if isinstance(n, str) else [str(x) for x in n] if isinstance(n, list) else []
+
+
+def release_problems(wf):
+    """The image and package jobs: a tag builds only a commit on a reviewed
+    line, publishing runs in its environment and from scratch, and no tag,
+    nightly or manual run restores a shared cache."""
+    name, out, jobs = RELEASE, [], jobs_of(wf)
+    gate = jobs.get("package-gate")
+    publish = jobs.get(PUBLISH_JOB)
+    if gate is None or publish is None:
+        return [f"{name}: needs the package-gate and {PUBLISH_JOB} jobs"]
+    # The tag check: in package-gate, on tags, before anything is built.
+    gate_steps = steps_of(gate)
+    tag_steps = [i for i, s in enumerate(gate_steps)
+                 if str(s.get("if", "")).strip() == "startsWith(github.ref, 'refs/tags/')"
+                 and "git merge-base --is-ancestor HEAD" in str(s.get("run", ""))]
+    if tag_steps != [1]:
+        out.append(f"{name}: package-gate's first step after checkout, on tags, checks the tag's commit is on "
+                   "main or a release line")
+    checkout = next((s for s in steps_of(gate) if str(s.get("uses", "")).startswith("actions/checkout@")), {})
+    if str((checkout.get("with") or {}).get("fetch-depth")) != "0":
+        out.append(f"{name}: package-gate's checkout needs fetch-depth: 0 (the tag check reads main and the release lines)")
+    # Every job that builds waits for package-gate.
+    def reaches_gate(job_id, seen=()):
+        if job_id in seen or job_id not in jobs:
+            return False
+        deps = needs_of(jobs[job_id])
+        return "package-gate" in deps or any(reaches_gate(d, seen + (job_id,)) for d in deps)
+    # A job whose `if` uses a status function runs even when a job it needs
+    # failed, so it must name the success of a need that is itself gated.
+    def gated_success(job_id, seen=()):
+        if job_id == "package-gate":
+            return True
+        if job_id in seen or job_id not in jobs:
+            return False
+        job = jobs[job_id]
+        cond = str(job.get("if", ""))
+        deps = needs_of(job)
+        if not STATUS_FN.search(cond):
+            return any(gated_success(d, seen + (job_id,)) for d in deps)
+        return any(re.search(rf"needs\.{re.escape(d)}\.result\s*==\s*'success'", cond)
+                   and gated_success(d, seen + (job_id,)) for d in deps)
+    for job_id in jobs:
+        if job_id in RELEASE_UNGATED:
+            continue
+        if not reaches_gate(job_id):
+            out.append(f"{name}: job {job_id} doesn't need package-gate")
+        elif not gated_success(job_id):
+            out.append(f"{name}: job {job_id} can run when package-gate didn't succeed (its if uses a status "
+                       "function without the success of a gated job it needs)")
+    # Publishing: tags and main only, in its environment, with no cache.
+    if " ".join(str(publish.get("if", "")).split()) != PUBLISH_IF:
+        out.append(f"{name}: job {PUBLISH_JOB} needs if: {PUBLISH_IF}")
+    if str(publish.get("environment", "")).strip() != PUBLISH_ENV:
+        out.append(f"{name}: job {PUBLISH_JOB} needs environment: {PUBLISH_ENV}")
+    for step in steps_of(publish):
+        if str(step.get("uses", "")).startswith("docker/build-push-action@"):
+            w = step.get("with") or {}
+            if "cache-from" in w or "cache-to" in w or w.get("no-cache") is not True:
+                out.append(f"{name}: job {PUBLISH_JOB} builds with no-cache: true and no cache-from or cache-to")
+    # Shared caches on pull requests only, everywhere else in the file.
+    for job_id, job in jobs.items():
+        for step in steps_of(job):
+            uses = str(step.get("uses", ""))
+            if uses.startswith("Swatinem/rust-cache@") and str(step.get("if", "")).strip() != PR_ONLY:
+                out.append(f"{name}: job {job_id}: rust-cache needs if: {PR_ONLY}")
+            if uses.startswith("docker/build-push-action@") and job_id != PUBLISH_JOB:
+                w = step.get("with") or {}
+                for key in ("cache-from", "cache-to"):
+                    if key in w and not PR_ONLY_VALUE.match(str(w[key]).strip()):
+                        out.append(f"{name}: job {job_id}: {key} must be on pull requests only")
+            if uses.startswith("actions/setup-node@"):
+                w = step.get("with") or {}
+                if "cache" in w and not PR_ONLY_VALUE.match(str(w["cache"]).strip()):
+                    out.append(f"{name}: job {job_id}: setup-node's cache must be on pull requests only")
+                if str(w.get("package-manager-cache", "")).strip() != "${{ " + PR_ONLY + " }}":
+                    out.append(f"{name}: job {job_id}: setup-node needs package-manager-cache: ${{{{ {PR_ONLY} }}}}")
+            run = str(step.get("run", ""))
+            if re.search(r"\bcargo\s+install\b", run):
+                env = step.get("env") or {}
+                # Each line that looks for a cached copy starts with a pull-request guard.
+                shortcuts = [ln for ln in run.splitlines() if "--version" in ln and "cargo install" not in ln]
+                if ("--locked --force" not in run or str(env.get("EVENT", "")).strip() != "${{ github.event_name }}"
+                        or not all(any(g in ln for g in TOOL_SHORTCUT_GUARDS) for ln in shortcuts)):
+                    out.append(f"{name}: job {job_id}: a tool install must use cargo install --locked --force, "
+                               "and may reuse a cached copy only on pull requests (EVENT)")
+    return out
+
+
+def deploy_problems(wf):
+    """The status connector deploys from main only, installs without package
+    scripts, keeps no git credential, and reads its secrets in one step."""
+    name, out = DEPLOY, []
+    on = triggers(wf)
+    push = on.get("push") if isinstance(on.get("push"), dict) else {}
+    if set(on) != {"push", "workflow_dispatch"} or push.get("branches") != ["main"] or "tags" in push:
+        out.append(f"{name}: triggers must be push to main and workflow_dispatch only")
+    def names_secret(value):
+        return any(sec in str(value) for sec in DEPLOY_SECRETS)
+
+    def only_existence_checks(value):
+        # `secrets.X != ''` says whether a secret is set, not what it is.
+        rest = re.sub(r"secrets\.(" + "|".join(DEPLOY_SECRETS) + r")\s*!=\s*''", "", str(value))
+        return not names_secret(rest)
+    if names_secret(wf.get("env", "")):
+        out.append(f"{name}: the workflow's env names a Cloudflare secret")
+    for job_id, job in jobs_of(wf).items():
+        where = f"{name}: job {job_id}"
+        if str(job.get("if", "")).strip() != DEPLOY_IF:
+            out.append(f"{where}: needs if: {DEPLOY_IF}")
+        if job.get("environment") != DEPLOY_ENV:
+            out.append(f"{where}: needs environment: {DEPLOY_ENV}")
+        env = job.get("env") or {}
+        if not isinstance(env, dict) or not all(only_existence_checks(v) for v in env.values()):
+            out.append(f"{where}: the job's env may only check whether the Cloudflare secrets are set")
+        for i, step in enumerate(steps_of(job)):
+            uses, run = str(step.get("uses", "")), str(step.get("run", ""))
+            if uses.startswith("actions/checkout@") and (step.get("with") or {}).get("persist-credentials") is not False:
+                out.append(f"{where}: actions/checkout needs persist-credentials: false")
+            if re.search(r"\bnpm\s+(ci|install|i)\b", run) and "--ignore-scripts" not in run:
+                out.append(f"{where}: npm installs need --ignore-scripts")
+            if names_secret(step.get("env", "")) and "wrangler deploy" not in run:
+                out.append(f"{where}: step {i} reads the Cloudflare secrets but isn't the deploy")
+            if "secrets." in run or "secrets." in str(step.get("with", "")):
+                out.append(f"{where}: step {i} reads a secret outside env:")
+    return out
+
+
 def check_workflow(name, text):
     """Problems in one workflow file, given its name (no folder) and text."""
     try:
@@ -277,9 +487,17 @@ def check_workflow(name, text):
         return [f"{name}: does not parse ({str(e).splitlines()[0]})"]
     if not isinstance(wf, dict):
         return [f"{name}: is not a workflow mapping"]
+    out = pin_problems(name, wf) + permission_problems(name, wf)
+    if DYNAMIC_SECRETS.search(text) or any(DYNAMIC_SECRETS.search(v) for v in walk_strings(wf)):
+        out.append(f"{name}: reads secrets all at once or by a computed name (toJSON(secrets), secrets[...])")
+    if name == RELEASE:
+        out += release_problems(wf)
+    if name == DEPLOY:
+        out += deploy_problems(wf)
+    elif any(sec in text for sec in DEPLOY_SECRETS):
+        out.append(f"{name}: names a Cloudflare deploy secret; only {DEPLOY} may")
     if name == BENCH:
-        return check_bench(wf, text)
-    out = []
+        return [p for p in check_bench(wf, text) if p not in out] + out
     # The raw text catches comments; the parsed strings catch YAML escapes
     # ("lodestar\x2dbench-10m") that the raw text hides.
     if LABEL in text.lower() or any(LABEL in v.lower() for v in walk_strings(wf)):
@@ -321,9 +539,32 @@ def shadow_problems(root):
     return out
 
 
+def action_problems(root):
+    """Local composite actions (.github/actions/**/action.y*ml): their steps
+    are pinned like a workflow's, and they read no secrets dynamically."""
+    out = []
+    folder = Path(root) / ".github" / "actions"
+    if not folder.is_dir():
+        return out
+    for path in sorted(p for p in folder.rglob("*") if p.is_file() and p.name.lower() in ("action.yml", "action.yaml")):
+        rel = path.relative_to(root).as_posix()
+        try:
+            text = path.read_text(encoding="utf-8")
+            action = yaml.safe_load(text)
+        except (UnicodeDecodeError, yaml.YAMLError) as e:
+            out.append(f"{rel}: can't be read ({str(e).splitlines()[0]})")
+            continue
+        runs = action.get("runs") if isinstance(action, dict) else None
+        steps = runs.get("steps") if isinstance(runs, dict) else None
+        out.extend(p.replace("job runs", "steps", 1) for p in pin_problems(rel, {"jobs": {"runs": {"steps": steps}}}))
+        if DYNAMIC_SECRETS.search(text):
+            out.append(f"{rel}: reads secrets all at once or by a computed name")
+    return out
+
+
 def check(root):
     root = Path(root)
-    out = shadow_problems(root)
+    out = shadow_problems(root) + action_problems(root)
     wf_dir = root / ".github" / "workflows"
     names = sorted(p.name for p in wf_dir.iterdir() if p.is_file() and p.suffix.lower() in {".yml", ".yaml"})
     if BENCH not in names:
@@ -356,7 +597,8 @@ def main(argv):
     if problems:
         print(f"runner-guard: {len(problems)} problem(s). See docs/operations/bench-runner.md.")
         return 1
-    print("runner-guard: only bench-10m.yml can reach the bench runner.")
+    print("runner-guard: only bench-10m.yml can reach the bench runner; every action is pinned; "
+          "publishing and deploying stay on the reviewed path.")
     return 0
 
 
