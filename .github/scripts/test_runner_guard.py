@@ -48,7 +48,7 @@ jobs:
 
 
 def job(runs_on, extra=""):
-    return f"name: x\non: push\njobs:\n  a:\n{extra}    runs-on: {runs_on}\n    steps: []\n"
+    return f"name: x\non: push\npermissions: {{}}\njobs:\n  a:\n{extra}    runs-on: {runs_on}\n    steps: []\n"
 
 
 class OtherWorkflows(unittest.TestCase):
@@ -113,14 +113,14 @@ class OtherWorkflows(unittest.TestCase):
     def test_no_dynamic_matrix_is_allowed_even_in_ci_yml(self):
         # ci.yml's test matrix was the one exception until X-ci-test-shard made it literal.
         for expr in ["${{ fromJSON(needs.changes.outputs.test_os) }}", "${{ fromJSON(inputs.os) }}"]:
-            text = (f"name: x\non: push\njobs:\n  test:\n    strategy:\n      matrix:\n        os: {expr}\n"
+            text = (f"name: x\non: push\npermissions: {{}}\njobs:\n  test:\n    strategy:\n      matrix:\n        os: {expr}\n"
                     "    runs-on: ${{ matrix.os }}\n    steps: []\n")
             for name in ["ci.yml", "other.yml"]:
                 with self.subTest(expr=expr, name=name):
                     self.bad(text, name)
 
     def test_exclude_may_be_an_expression_because_it_only_removes(self):
-        base = ("name: x\non: push\njobs:\n  test:\n    strategy:\n      matrix:\n"
+        base = ("name: x\non: push\npermissions: {}\njobs:\n  test:\n    strategy:\n      matrix:\n"
                 "        os: [ubuntu-latest, windows-latest, macos-latest]\n        shard: [a, b]\n{x}"
                 "    runs-on: ${{ matrix.os }}\n    steps: []\n")
         for x in ["        exclude:\n          - os: ${{ !contains(fromJSON(needs.c.outputs.os), 'macos-latest') && 'macos-latest' || 'none' }}\n",
@@ -129,7 +129,7 @@ class OtherWorkflows(unittest.TestCase):
                 self.ok(base.replace("{x}", x), "ci.yml")
 
     def test_matrix_keys_match_without_case(self):
-        base = ("name: x\non: push\njobs:\n  test:\n    strategy:\n      matrix:\n{m}"
+        base = ("name: x\non: push\npermissions: {}\njobs:\n  test:\n    strategy:\n      matrix:\n{m}"
                 "    runs-on: ${{ matrix.os }}\n    steps: []\n")
         for m in ["        os: [ubuntu-latest]\n        include:\n          - OS: self-hosted\n",
                   "        os: [ubuntu-latest]\n        include:\n          - OS: ${{ format('a{0}', 'b') }}\n",
@@ -145,7 +145,7 @@ class OtherWorkflows(unittest.TestCase):
         self.bad(job("${{ matrix.os }}", "    strategy: ${{ fromJSON(needs.a.outputs.s) }}\n"))
 
     def test_a_literal_matrix_still_checks_include(self):
-        base = ("name: x\non: push\njobs:\n  test:\n    strategy:\n      matrix:\n"
+        base = ("name: x\non: push\npermissions: {}\njobs:\n  test:\n    strategy:\n      matrix:\n"
                 "        os: [ubuntu-latest]\n{inc}    runs-on: ${{ matrix.os }}\n    steps: []\n")
         for inc in ["        include:\n          - os: ${{ format('lodestar-bench-{0}', '10m') }}\n",
                     '        include:\n          - os: "lodestar\\x2dbench-10m"\n',
@@ -173,7 +173,7 @@ class OtherWorkflows(unittest.TestCase):
 
     def test_label_anywhere_else_in_the_file(self):
         self.bad("name: x\non: push\n# lodestar-bench-10m\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps: []\n")
-        self.bad("name: x\non: push\njobs:\n  a:\n    runs-on: ubuntu-latest\n    env:\n      R: lodestar-bench-10m\n"
+        self.bad("name: x\non: push\npermissions: {}\njobs:\n  a:\n    runs-on: ubuntu-latest\n    env:\n      R: lodestar-bench-10m\n"
                  "    steps: []\n")
 
     def test_label_on_a_pull_request_job(self):
@@ -184,8 +184,8 @@ class OtherWorkflows(unittest.TestCase):
                 self.bad(text)
 
     def test_reusable_workflows(self):
-        self.ok("name: x\non: push\njobs:\n  a:\n    uses: ./.github/workflows/y.yml\n")
-        self.bad("name: x\non: push\njobs:\n  a:\n    uses: someone/repo/.github/workflows/y.yml@main\n")
+        self.ok("name: x\non: push\npermissions: {}\njobs:\n  a:\n    uses: ./.github/workflows/y.yml\n")
+        self.bad("name: x\non: push\npermissions: {}\njobs:\n  a:\n    uses: someone/repo/.github/workflows/y.yml@main\n")
 
     def test_a_file_that_does_not_parse_fails(self):
         self.bad("name: x\non: [push\n")
@@ -373,6 +373,19 @@ class Repo(unittest.TestCase):
                           ".github/actions/x/action.yml": "runs:\n  using: composite\n"})
         self.assertEqual(g.check(root), [".github/scripts/print_os.py: names the bench runner's label 'lodestar-bench-10m'"])
 
+    def test_local_actions_are_checked(self):
+        action = "runs:\n  using: composite\n  steps:\n      - uses: {u}\n      - run: echo ok\n        shell: bash\n"
+        root = self.tree({".github/workflows/bench-10m.yml": BENCH_OK,
+                          ".github/actions/x/action.yml": action.format(u="actions/checkout@v4"),
+                          ".github/actions/y/action.yaml": action.format(
+                              u="actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"),
+                          ".github/actions/z/action.yml": "runs:\n  using: composite\n  steps:\n"
+                                                          "      - run: echo '${{ toJSON(secrets) }}'\n"})
+        problems = g.check(root)
+        self.assertTrue(any(p.startswith(".github/actions/x/action.yml") and "not pinned" in p for p in problems), problems)
+        self.assertFalse(any(p.startswith(".github/actions/y/") for p in problems), problems)
+        self.assertTrue(any(p.startswith(".github/actions/z/action.yml") and "computed" in p for p in problems), problems)
+
     def test_main_exit_status(self):
         root = self.tree({".github/workflows/bench-10m.yml": BENCH_OK})
         with contextlib.redirect_stdout(io.StringIO()) as out:
@@ -382,6 +395,265 @@ class Repo(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()) as out:
             self.assertEqual(g.main(["x", str(root)]), 1)
         self.assertIn("b.yml: job a: runs-on names self-hosted", out.getvalue())
+
+
+def real(name):
+    return (ROOT / ".github/workflows" / name).read_text(encoding="utf-8")
+
+
+def swap(text, old, new, count=1):
+    assert text.count(old) == count, (old, text.count(old))
+    return text.replace(old, new)
+
+
+class Pinning(unittest.TestCase):
+    STEP = "name: x\non: push\npermissions: {{}}\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: {u}\n"
+
+    def test_tags_and_branches_fail(self):
+        for u in ["actions/checkout@v4", "dtolnay/rust-toolchain@stable", "Swatinem/rust-cache@v2",
+                  "actions/checkout@3d3c42e", "actions/checkout", "docker://alpine:3.20",
+                  "actions/checkout@3D3C42E5AAC5BA805825DA76410C181273BA90B1"]:
+            with self.subTest(uses=u):
+                self.assertTrue(any("not pinned" in p for p in g.check_workflow("x.yml", self.STEP.format(u=u))))
+
+    def test_commits_local_actions_and_image_digests_pass(self):
+        for u in ["actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+                  "github/codeql-action/init@3d3c42e5aac5ba805825da76410c181273ba90b1",
+                  "./.github/actions/x", "docker://alpine@sha256:" + "a" * 64]:
+            with self.subTest(uses=u):
+                self.assertEqual(g.check_workflow("x.yml", self.STEP.format(u=u)), [])
+
+    def test_every_real_workflow_is_checked(self):
+        # ci.yml and web.yml were the last with tags; one unpinned step in any file fails.
+        for name in ["ci.yml", "web.yml", "release.yml", "status-connector.yml"]:
+            with self.subTest(workflow=name):
+                text = real(name)
+                pin = "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"
+                self.assertIn(pin, text)
+                bad = text.replace(pin, "actions/checkout@v4", 1)
+                self.assertTrue(any("not pinned" in p for p in g.check_workflow(name, bad)))
+
+
+class Permissions(unittest.TestCase):
+    def wf(self, top="permissions: {}\n", job=""):
+        return f"name: x\non: push\n{top}jobs:\n  a:\n    runs-on: ubuntu-latest\n{job}    steps: []\n"
+
+    def test_a_top_level_mapping_is_required(self):
+        for top in ["", "permissions: write-all\n", "permissions: read-all\n"]:
+            with self.subTest(top=top):
+                self.assertTrue(g.check_workflow("x.yml", self.wf(top)))
+        self.assertEqual(g.check_workflow("x.yml", self.wf("permissions:\n  contents: read\n")), [])
+
+    def test_packages_write_only_in_the_publish_job(self):
+        grant = "    permissions:\n      contents: read\n      packages: write\n"
+        for name, job_id in [("x.yml", "a"), ("release.yml", "a"), ("x.yml", "publish")]:
+            text = self.wf(job=grant).replace("  a:\n", f"  {job_id}:\n")
+            with self.subTest(name=name, job=job_id):
+                self.assertTrue(any("packages: write" in p for p in g.check_workflow(name, text)))
+        self.assertTrue(any("packages: write" in p for p in g.check_workflow(
+            "x.yml", self.wf(job="    permissions: write-all\n"))))
+        self.assertTrue(any("packages: write" in p for p in g.check_workflow(
+            "x.yml", self.wf("permissions:\n  Packages: Write\n"))))
+        # The real publish job keeps it.
+        self.assertIn("      packages: write\n", real("release.yml"))
+        self.assertEqual(g.check_workflow("release.yml", real("release.yml")), [])
+
+    def test_secrets_read_all_at_once_or_by_a_computed_name(self):
+        for expr in ["${{ toJSON(secrets) }}", "${{ tojson( secrets ) }}", "${{ secrets[format('A{0}', 'B')] }}",
+                     "${{ secrets['X'] }}"]:
+            with self.subTest(expr=expr):
+                text = self.wf(job=f"    env:\n      ALL: \"{expr}\"\n")
+                self.assertTrue(any("computed name" in p for p in g.check_workflow("x.yml", text)))
+        self.assertEqual(g.check_workflow("x.yml", self.wf(job="    env:\n      T: ${{ secrets.X }}\n")), [])
+
+    def test_only_the_deploy_workflow_names_the_cloudflare_secrets(self):
+        text = self.wf(job="    env:\n      T: ${{ secrets.CLOUDFLARE_API_TOKEN }}\n")
+        self.assertTrue(any("Cloudflare" in p for p in g.check_workflow("x.yml", text)))
+
+
+class Release(unittest.TestCase):
+    def problems(self, text):
+        return g.check_workflow("release.yml", text)
+
+    def test_the_real_file_passes(self):
+        self.assertEqual(self.problems(real("release.yml")), [])
+
+    def test_publish_runs_in_its_environment(self):
+        text = real("release.yml")
+        env = f"    environment: {g.PUBLISH_ENV}\n    permissions:\n      contents: read\n      packages: write\n"
+        self.assertTrue(self.problems(swap(text, env, env.replace(g.PUBLISH_ENV, "release"))))
+        self.assertTrue(self.problems(swap(text, env, env.replace(f"    environment: {g.PUBLISH_ENV}\n", ""))))
+
+    def test_publish_runs_for_tags_and_main_only(self):
+        text = real("release.yml")
+        cond = "      (startsWith(github.ref, 'refs/tags/v') || github.ref == 'refs/heads/main')\n"
+        for new in ["      true\n", "      (startsWith(github.ref, 'refs/tags/') || true)\n",
+                    "      (startsWith(github.ref, 'refs/tags/v') || startsWith(github.ref, 'refs/heads/'))\n"]:
+            with self.subTest(new=new):
+                self.assertTrue(any("needs if" in p for p in self.problems(swap(text, cond, new))))
+        whole = text[text.index("  publish:\n"):]
+        old_if = whole[whole.index("    if: >-\n"):whole.index("    runs-on:")]
+        self.assertTrue(self.problems(swap(text, old_if, "    if: true\n")))
+        # Reflowing the same condition is fine.
+        self.assertEqual(self.problems(swap(text, cond, "      (startsWith(github.ref, 'refs/tags/v') ||\n"
+                                                         "       github.ref == 'refs/heads/main')\n")), [])
+
+    def test_publish_builds_without_a_cache(self):
+        text = real("release.yml")
+        self.assertTrue(self.problems(swap(text, "          no-cache: true\n", "")))
+        self.assertTrue(self.problems(swap(text, "          no-cache: true\n",
+                                           "          no-cache: true\n          cache-from: type=gha,scope=amd64\n")))
+
+    def test_shared_caches_only_on_pull_requests(self):
+        text = real("release.yml")
+        self.assertTrue(self.problems(swap(text, f"        if: {g.PR_ONLY}\n        with:\n          key: package-windows",
+                                           "        if: ${{ !startsWith(github.ref, 'refs/tags/') }}\n        with:\n          key: package-windows")))
+        old = "          cache-from: ${{ github.event_name == 'pull_request' && 'type=gha,scope=amd64' || '' }}\n"
+        self.assertTrue(self.problems(swap(text, old, "          cache-from: type=gha,scope=amd64\n")))
+
+    def test_shared_caches_only_on_pull_requests_everywhere(self):
+        text = real("release.yml")
+        # rust-cache in package-linux too.
+        self.assertTrue(self.problems(swap(text, f"        if: {g.PR_ONLY}\n        with:\n          key: package-${{{{ matrix.target }}}}",
+                                           "        with:\n          key: package-${{ matrix.target }}")))
+        # cache-to, and a value that's set on both sides of the expression.
+        old = "          cache-to: ${{ github.event_name == 'pull_request' && 'type=gha,scope=amd64,mode=max' || '' }}\n"
+        self.assertTrue(self.problems(swap(text, old, "          cache-to: type=gha,scope=amd64,mode=max\n")))
+        old = "${{ github.event_name == 'pull_request' && 'type=gha,scope=amd64' || '' }}"
+        self.assertTrue(self.problems(swap(
+            text, old, "${{ github.event_name == 'pull_request' && 'type=gha,scope=amd64' || 'type=gha,scope=amd64' }}")))
+        # The web build's npm cache, and setup-node's package-manager cache.
+        self.assertTrue(self.problems(swap(text, "          cache: ${{ github.event_name == 'pull_request' && 'npm' || '' }}\n",
+                                           "          cache: npm\n")))
+        pm = "          package-manager-cache: ${{ github.event_name == 'pull_request' }}\n"
+        for new in ["", "          package-manager-cache: true\n"]:
+            with self.subTest(package_manager_cache=new):
+                self.assertTrue(self.problems(swap(text, pm, new)))
+
+    def test_a_job_after_package_gate_needs_its_success(self):
+        text = real("release.yml")
+        old = "    if: >-\n      github.event_name != 'pull_request' &&\n      startsWith(github.ref, 'refs/tags/v') &&\n"
+        for fn in ["always() && ", "!cancelled() && ", "failure() || "]:
+            with self.subTest(fn=fn):
+                self.assertTrue(any("status function" in p for p in self.problems(
+                    swap(text, old, old.replace("      github.event_name", f"      {fn}github.event_name")))))
+        # publish keeps !cancelled() because it names the success of gated jobs it needs.
+        old = ("      needs.smoke.result == 'success' && needs.build-arm64.result == 'success' &&\n"
+               "      needs.package-gate.result == 'success' &&\n")
+        self.assertTrue(any("status function" in p for p in self.problems(swap(text, old, ""))))
+
+    def test_the_tag_check_comes_first_with_full_history(self):
+        text = real("release.yml")
+        gate = text[text.index("  package-gate:\n"):]
+        self.assertTrue(self.problems(swap(text, gate, gate.replace(
+            "          fetch-depth: 0\n          persist-credentials: false\n",
+            "          persist-credentials: false\n", 1))))
+        # Moved after the Gate step: no longer first.
+        step = gate[gate.index("      # A tag publishes only"):gate.index("      - name: Gate\n")]
+        gate_step = gate[gate.index("      - name: Gate\n"):gate.index("      - name: Version\n")]
+        moved = gate.replace(step + gate_step, gate_step + step, 1)
+        self.assertNotEqual(moved, gate)
+        self.assertTrue(any("first step" in p for p in self.problems(swap(text, gate, moved))))
+
+    def test_tool_installs_rebuild_outside_pull_requests(self):
+        text = real("release.yml")
+        self.assertTrue(self.problems(swap(text, "cargo install --locked --force cargo-zigbuild@0.24.0",
+                                           "cargo install --locked cargo-zigbuild@0.24.0")))
+        self.assertTrue(self.problems(swap(text, "if ($env:EVENT -eq 'pull_request' -and ", "if (")))
+        # The guard's sense matters, not only that it names pull_request.
+        self.assertTrue(self.problems(swap(text, '[ "$EVENT" = pull_request ] && ', '[ "$EVENT" != pull_request ] && ')))
+        self.assertTrue(self.problems(swap(text, "$env:EVENT -eq 'pull_request' -and ", "$env:EVENT -ne 'pull_request' -and ")))
+
+    def test_the_tag_check_stays_in_package_gate(self):
+        text = real("release.yml")
+        self.assertTrue(self.problems(swap(text, "git merge-base --is-ancestor HEAD", "true ||")))
+        self.assertTrue(self.problems(swap(text, "  smoke:\n    name: smoke (linux/amd64)\n    needs: package-gate\n",
+                                           "  smoke:\n    name: smoke (linux/amd64)\n")))
+
+
+class TagOnAReviewedLine(unittest.TestCase):
+    """Runs release.yml's own tag-check step against throwaway repositories."""
+
+    def setUp(self):
+        import shutil
+        import subprocess
+        import yaml
+        if not shutil.which("git"):
+            self.skipTest("needs git")
+        gate = yaml.safe_load(real("release.yml"))["jobs"]["package-gate"]
+        self.script = next(s["run"] for s in gate["steps"] if "--is-ancestor" in str(s.get("run", "")))
+        self.sp = subprocess
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        self.dir = Path(d.name)
+
+    def git(self, *args):
+        env = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t",
+               "GIT_COMMITTER_EMAIL": "t@t", "HOME": str(self.dir), "PATH": "/usr/local/bin:/usr/bin:/bin"}
+        return self.sp.run(["git", *args], cwd=self.dir, env=env, check=True, capture_output=True,
+                           text=True).stdout.strip()
+
+    def commit(self, msg):
+        self.git("commit", "-q", "--allow-empty", "-m", msg)
+        return self.git("rev-parse", "HEAD")
+
+    def run_step(self, head, remotes):
+        for ref in self.git("for-each-ref", "--format=%(refname)", "refs/remotes/").split():
+            self.git("update-ref", "-d", ref)
+        for branch, sha in remotes.items():
+            self.git("update-ref", f"refs/remotes/origin/{branch}", sha)
+        self.git("checkout", "-q", "--detach", head)
+        env = {"GITHUB_REF_NAME": "v1.2.3", "GITHUB_SHA": head, "PATH": "/usr/local/bin:/usr/bin:/bin",
+               "HOME": str(self.dir)}
+        return self.sp.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", self.script],
+                           cwd=self.dir, env=env, capture_output=True, text=True).returncode
+
+    def test_only_commits_on_main_or_a_release_line_pass(self):
+        self.git("init", "-q", "-b", "work")
+        base = self.commit("base")
+        on_main = self.commit("on main")
+        self.git("checkout", "-q", "-b", "side", base)
+        side = self.commit("unreviewed")
+        self.assertEqual(self.run_step(on_main, {"main": on_main}), 0)
+        self.assertEqual(self.run_step(base, {"main": on_main}), 0)
+        self.assertNotEqual(self.run_step(side, {"main": on_main}), 0)
+        # A release line counts; other branches under release/ and elsewhere don't.
+        self.assertEqual(self.run_step(side, {"main": on_main, "release/v0.5.1": side}), 0)
+        self.assertEqual(self.run_step(side, {"main": on_main, "release/v1.0": side}), 0)
+        for branch in ["release/v052-rc1", "release/v0.5.1-hotfix", "release/rc4-cut", "slice/x", "mainline"]:
+            with self.subTest(branch=branch):
+                self.assertNotEqual(self.run_step(side, {"main": on_main, branch: side}), 0)
+        # No origin/main at all: refused.
+        self.assertNotEqual(self.run_step(on_main, {"release/v0.5.1": on_main}), 0)
+
+
+class Deploy(unittest.TestCase):
+    def problems(self, text):
+        return g.check_workflow("status-connector-deploy.yml", text)
+
+    def test_the_real_file_passes(self):
+        self.assertEqual(self.problems(real("status-connector-deploy.yml")), [])
+
+    def test_each_setting_is_required(self):
+        text = real("status-connector-deploy.yml")
+        for old, new in [
+            (f"    if: {g.DEPLOY_IF}\n", ""),
+            (f"    if: {g.DEPLOY_IF}\n", "    if: true\n"),
+            ("        with:\n          persist-credentials: false\n", ""),
+            ("npm ci --ignore-scripts", "npm ci"),
+            ("  workflow_dispatch:\n", "  workflow_dispatch:\n  pull_request:\n"),
+            ("    branches: [main]\n", "    branches: [main, 'slice/**']\n"),
+            ("      - run: npm test\n",
+             "      - run: npm test\n        env:\n          T: ${{ secrets.CLOUDFLARE_API_TOKEN }}\n"),
+            ("      - run: npm test\n", "      - run: echo ${{ secrets.OTHER }} && npm test\n"),
+            ("    branches: [main]\n", "    branches: [main]\n    tags: ['v*']\n"),
+            ("    environment: status-connector-deploy\n", ""),
+            ("    env:\n      # Only whether", "    env:\n      T: ${{ secrets.CLOUDFLARE_API_TOKEN }}\n      # Only whether"),
+            ("permissions:\n  contents: read\n",
+             "permissions:\n  contents: read\nenv:\n  T: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}\n"),
+        ]:
+            with self.subTest(old=old, new=new):
+                self.assertTrue(self.problems(swap(text, old, new)))
 
 
 if __name__ == "__main__":

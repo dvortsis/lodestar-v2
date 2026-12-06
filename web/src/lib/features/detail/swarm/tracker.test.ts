@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { trackerHost } from './tracker';
+import { hostParts, trackerHost } from './tracker';
 
 describe('trackerHost', () => {
 	it('keeps only the host', () => {
@@ -12,5 +12,15 @@ describe('trackerHost', () => {
 	it('returns null for something that is not a URL', () => {
 		expect(trackerHost('not a url')).toBeNull();
 		expect(trackerHost('')).toBeNull();
+	});
+});
+
+describe('hostParts', () => {
+	it('splits after each dot and loses nothing', () => {
+		expect(hostParts('tracker.alpha.invalid')).toEqual(['tracker.', 'alpha.', 'invalid']);
+		expect(hostParts('localhost')).toEqual(['localhost']);
+		expect(hostParts('a.b').join('')).toBe('a.b');
+		const hostile = '<img src=x onerror=1>.&amp;."q\'.x';
+		expect(hostParts(hostile).join('')).toBe(hostile);
 	});
 });
