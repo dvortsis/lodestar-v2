@@ -9,7 +9,7 @@
 //! that reads it, correctly, as an ordinary key. A harness skips only its
 //! comparison through `Value` for such a document.
 //!
-//! The walk follows `Value`'s own rule (serde_json 1.0.154,
+//! The walk follows `Value`'s own rule (serde_json 1.0.157, unchanged since 1.0.154,
 //! `value/de.rs`: `visit_map` and `KeyClassifier`):
 //! - only an object's **first** key counts; a later key is an ordinary
 //!   map key to `Value`;
@@ -18,6 +18,9 @@
 //!   escaped root key tripped the harness);
 //! - `Number`'s token counts as well, in case `arbitrary_precision` is
 //!   ever unified into the fuzz build.
+//!
+//! From 1.0.157, `RawValue`'s own validation refuses the same first key by
+//! the same rule (decoded, first key only), so a `Box<RawValue>` read agrees.
 //!
 //! A first key found before `serde_json` fails on something later in the
 //! document still counts: `Value` reads that key first, and fails on it

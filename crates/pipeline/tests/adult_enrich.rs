@@ -2615,9 +2615,6 @@ async fn the_writer_commits_while_plugins_write_state() {
     })
     .await;
     let keys: Vec<InfoHash> = (0..20u8).map(|i| InfoHash([i + 1; 20])).collect();
-    // Counted from before the first discovery goes in: the writer's flush
-    // can store them all before the wait below starts.
-    let before = keeper.writes.load(Ordering::SeqCst);
     for (i, key) in keys.iter().enumerate() {
         let named = lodestar_sources::Claims {
             name: Some(format!("Other Release {i} 2024")),
@@ -2640,10 +2637,17 @@ async fn the_writer_commits_while_plugins_write_state() {
         );
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
-    let during = keeper.writes.load(Ordering::SeqCst) - before;
+    // The plugin isn't left stalled: another of its writes lands once the
+    // writer has stored every discovery. Waited for, not counted while the
+    // writer committed, because the writer can store all twenty within one
+    // of the plugin's writes (a slow fsync on macOS did), which is no stall.
+    let after = keeper.writes.load(Ordering::SeqCst);
+    until("a plugin write after the writer stored them", || {
+        keeper.writes.load(Ordering::SeqCst) > after
+    })
+    .await;
     assert_eq!(pipeline.writer_stats().errors.load(Ordering::SeqCst), 0);
     let store = pipeline.shutdown().await.unwrap();
-    assert!(during > 0, "the plugin wrote while the writer committed");
     assert_eq!(
         keeper.failed.load(Ordering::SeqCst),
         0,
