@@ -22,3 +22,4 @@
 2026-12-07T15:45Z B-24 and B-25 new (P1): nightly CI (serde_json advisories; macOS plugin-state test race) and E2E (stale fixture search baseline after #1350/#1356); one runner PR for all three.
 2026-12-07T17:29Z B-24, B-25: #1369 merged ff29a942 (review FIX then fixed, fixture run green on the branch, all gates); watched until the next nightly CI and E2E on main.
 2026-12-07T18:42Z B-26 new: main CI filter budget undecided on ff29a942 (noisy runner, self-reported); one re-run requested. main:E2E is B-25 (13:13Z nightly, before #1369), watched until the next nightly.
+2026-12-07T18:46Z B-26: re-run green (filter budget, ci-ok) on ff29a942; noisy-runner flake. A recurrence gets a test-design slice.
