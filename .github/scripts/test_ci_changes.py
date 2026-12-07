@@ -260,8 +260,14 @@ class Advisories(unittest.TestCase):
         for f in ["Cargo.lock", "fuzz/Cargo.lock", "deny.toml", ".github/workflows/ci.yml", ".github/scripts/ci_changes.py"]:
             self.assertTrue(ci_changes.ADVISORIES.match(f), f)
 
+    def test_every_manifest_applies(self):
+        # A crate's manifest can change what fuzz/Cargo.lock must hold while
+        # Cargo.lock stays as it was, so the job's --locked run must see it.
+        for f in ["Cargo.toml", "crates/store/Cargo.toml", "crates/sources-plugins/Cargo.toml", "fuzz/Cargo.toml", "bench/Cargo.toml"]:
+            self.assertTrue(ci_changes.ADVISORIES.match(f), f)
+
     def test_near_misses_dont(self):
-        for f in ["Cargo.toml", "crates/store/Cargo.toml", "fuzz/Cargo.toml", "fuzz/Cargo.lock.orig", "Cargo.lock.orig", "deny.toml.bak",
+        for f in ["crates/store/src/Cargo.toml", "docs/Cargo.toml", "Cargo.toml.orig", "fuzz/Cargo.lock.orig", "Cargo.lock.orig", "deny.toml.bak",
                   "docs/deny.toml", ".github/workflows/web.yml", ".github/scripts/test_ci_changes.py",
                   "crates/store/src/lib.rs", "docs/decisions/2026-11-13-X-ci-advisories.md"]:
             self.assertFalse(ci_changes.ADVISORIES.match(f), f)
