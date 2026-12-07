@@ -20,3 +20,4 @@
 2026-12-07T04:4xZ B-23: #1368 merged 79a1ff59 (review GO, all gates); fixed once main CI on 79a1ff59 is green.
 2026-12-07T05:02Z B-23 fixed: main CI (RustSec, ci-ok) green on 79a1ff59.
 2026-12-07T15:45Z B-24 and B-25 new (P1): nightly CI (serde_json advisories; macOS plugin-state test race) and E2E (stale fixture search baseline after #1350/#1356); one runner PR for all three.
+2026-12-07T17:29Z B-24, B-25: #1369 merged ff29a942 (review FIX then fixed, fixture run green on the branch, all gates); watched until the next nightly CI and E2E on main.
