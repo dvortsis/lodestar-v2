@@ -34,7 +34,7 @@ request gets:
 - the update-manifest round trip only if it touches the manifest builder,
   its tests, release.yml or `crates/update/` (UPDATE_MANIFEST below);
 - the RustSec advisory check only if it touches Cargo.lock, fuzz/Cargo.lock,
-  deny.toml, this workflow or this file (ADVISORIES below). Main and the nightly always run it,
+  a Cargo.toml, deny.toml, this workflow or this file (ADVISORIES below). Main and the nightly always run it,
   so an advisory published against a crate already locked turns main red the
   next night;
 - the Windows service smoke (X-win-service-smoke: the real service's update
@@ -173,10 +173,15 @@ COMPANION_PINS = re.compile(
 )
 
 # The RustSec advisory check (X-ci-advisories): what it reads (the lockfile and
-# deny.toml), and what decides how it runs. A Cargo.toml change that moves a
-# version also changes Cargo.lock. fuzz/ is its own workspace with its own
-# lockfile, and the same job checks it (X-fuzz-advisories).
-ADVISORIES = re.compile(r"^(Cargo\.lock|fuzz/Cargo\.lock|deny\.toml|\.github/workflows/ci\.yml|\.github/scripts/ci_changes\.py)$")
+# deny.toml), and what decides how it runs. fuzz/ is its own workspace with its
+# own lockfile, and the same job checks it with --locked (X-fuzz-advisories).
+# Any manifest applies too: a crate's dependency change can leave the main
+# Cargo.lock as it was (a dev-dependency becoming a normal one) yet change
+# what fuzz/Cargo.lock must hold, so the job's --locked run is what catches it.
+ADVISORIES = re.compile(
+    r"^(Cargo\.lock|fuzz/Cargo\.lock|deny\.toml|\.github/workflows/ci\.yml|\.github/scripts/ci_changes\.py"
+    r"|Cargo\.toml|fuzz/Cargo\.toml|bench/Cargo\.toml|crates/[^/]+/Cargo\.toml)$"
+)
 
 # The Unraid templates and their validator. The validator and its tests live beside
 # the templates, so one prefix covers all of them.
