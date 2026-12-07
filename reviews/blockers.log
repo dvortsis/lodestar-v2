@@ -17,3 +17,4 @@
 2026-12-06T17:2xZ B-17 fixed: main Release publish green on 9a5723d8. B-22 new: Windows smoke Repair ACL walk races SQLite side files (third time); runner fix in r47, proven by next main Release.
 2026-12-06T18:40Z heartbeat sweep: main:Release (15:35Z dispatch on 9a5723d8) is B-22, the Windows smoke race; B-22's key set to main:Release so the sweep matches it; fix in #1346.
 2026-12-07T04:0xZ B-23 new (P1): main RustSec red since #1364 (stale fuzz/Cargo.lock, filter gap); fix #1368 opened, in review.
+2026-12-07T04:4xZ B-23: #1368 merged 79a1ff59 (review GO, all gates); fixed once main CI on 79a1ff59 is green.
