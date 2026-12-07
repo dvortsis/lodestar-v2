@@ -19,3 +19,4 @@
 2026-12-07T04:0xZ B-23 new (P1): main RustSec red since #1364 (stale fuzz/Cargo.lock, filter gap); fix #1368 opened, in review.
 2026-12-07T04:4xZ B-23: #1368 merged 79a1ff59 (review GO, all gates); fixed once main CI on 79a1ff59 is green.
 2026-12-07T05:02Z B-23 fixed: main CI (RustSec, ci-ok) green on 79a1ff59.
+2026-12-07T15:45Z B-24 and B-25 new (P1): nightly CI (serde_json advisories; macOS plugin-state test race) and E2E (stale fixture search baseline after #1350/#1356); one runner PR for all three.
