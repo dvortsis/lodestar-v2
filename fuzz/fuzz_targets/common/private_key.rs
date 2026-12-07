@@ -19,6 +19,9 @@
 //! - `Number`'s token counts as well, in case `arbitrary_precision` is
 //!   ever unified into the fuzz build.
 //!
+//! From 1.0.157, `RawValue`'s own validation refuses the same first key by
+//! the same rule (decoded, first key only), so a `Box<RawValue>` read agrees.
+//!
 //! A first key found before `serde_json` fails on something later in the
 //! document still counts: `Value` reads that key first, and fails on it
 //! ("expected raw value") before it reaches the later error.
