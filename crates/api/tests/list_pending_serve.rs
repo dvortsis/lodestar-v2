@@ -80,7 +80,11 @@ fn fixture() -> Fixture {
     for id in ids {
         let row = store.torrent(id).unwrap().unwrap();
         let tree = store.files(id).unwrap().unwrap();
-        let files = lodestar_classify::file_infos(&tree.files, tree.encoding);
+        let files = lodestar_classify::file_infos(
+            &tree.files,
+            tree.encoding,
+            lodestar_store::hold_sig::layout(row.piece_len, row.flags),
+        );
         let (e, _) =
             lodestar_filter::reclassify::enrich_corrected(&row.name, &files, Correction::default());
         store.set_enrichments(&[(id, e)]).unwrap();

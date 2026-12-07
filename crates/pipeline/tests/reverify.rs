@@ -60,7 +60,14 @@ fn info_bytes(name: &str, private: bool) -> Vec<u8> {
 fn prepared(store: &Store, raw: &[u8]) -> (Prepared, Vec<FileInfo>) {
     let info = Info::parse(raw).unwrap();
     let p = store.preparer().prepare(&info, Some(raw)).unwrap();
-    (p, file_infos(&info.files, info.path_encoding))
+    (
+        p,
+        file_infos(
+            &info.files,
+            info.path_encoding,
+            lodestar_classify::payload::Layout::of(&info),
+        ),
+    )
 }
 
 /// A store on disk: one connection writes as the writer does, the

@@ -74,7 +74,11 @@ impl Fixture {
         let id = i as i64 + 1;
         let row = self.store.torrent(id).unwrap().unwrap();
         let tree = self.store.files(id).unwrap().unwrap();
-        let files = lodestar_classify::file_infos(&tree.files, tree.encoding);
+        let files = lodestar_classify::file_infos(
+            &tree.files,
+            tree.encoding,
+            lodestar_store::hold_sig::layout(row.piece_len, row.flags),
+        );
         let fix = Correction {
             adult: Some(adult),
             not_junk: false,
@@ -192,7 +196,11 @@ fn build(seeders: Option<[Option<u32>; 5]>, hidden: &[usize]) -> Fixture {
         let id = i as i64 + 1;
         let row = f.store.torrent(id).unwrap().unwrap();
         let tree = f.store.files(id).unwrap().unwrap();
-        let files = lodestar_classify::file_infos(&tree.files, tree.encoding);
+        let files = lodestar_classify::file_infos(
+            &tree.files,
+            tree.encoding,
+            lodestar_store::hold_sig::layout(row.piece_len, row.flags),
+        );
         let (e, _) =
             lodestar_filter::reclassify::enrich_corrected(&row.name, &files, Correction::default());
         f.store.set_enrichments(&[(id, e)]).unwrap();

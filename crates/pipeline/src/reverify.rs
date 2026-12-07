@@ -624,7 +624,11 @@ fn judge(
     let Ok(own) = preparer.prepare(&info, Some(raw)) else {
         return Found::Skip;
     };
-    let files = crate::enrich::file_infos(&info.files, info.path_encoding);
+    let files = crate::enrich::file_infos(
+        &info.files,
+        info.path_encoding,
+        lodestar_classify::payload::Layout::of(&info),
+    );
     match theirs.mismatch(&Facts::of(&own, &files, sampler)) {
         Some(m) => Found::Differs(m),
         None => Found::Matched,

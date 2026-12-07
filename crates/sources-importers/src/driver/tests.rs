@@ -1043,3 +1043,41 @@ fn a_claim_landing_before_the_commit_is_marked_and_the_backfill_makes_it_adult()
             .contains(&t)
     );
 }
+
+/// An exception by payload on complete and partial records.
+#[test]
+fn exception_scope_on_import() {
+    use lodestar_filter::{CoreRule, Exception, Match, RuleRef};
+    let dir = tempfile::tempdir().unwrap();
+    let files: &[(&str, i64)] = &[("d/f0", 100_001), ("d/f1", 200_003)];
+    let name = |r: TorrentRow| TorrentRow {
+        name: Value::Text("Series rolea lexa".to_owned()),
+        ..r
+    };
+    let complete = name(TorrentRow::good(1, files));
+    let partial = TorrentRow {
+        total_size: Value::Integer(300_011),
+        ..name(TorrentRow::good(2, files))
+    };
+    let path = fixture(dir.path(), "a.sqlite3", &[complete, partial]);
+    let infos: Vec<lodestar_classify::FileInfo> = files
+        .iter()
+        .map(|(p, s)| lodestar_classify::FileInfo::new(vec![(*p).to_owned()], *s as u64))
+        .collect();
+    let sig = lodestar_filter::payload_sig(&infos).unwrap();
+    assert!(sig.specific);
+    let mut engine = stand_in();
+    engine.exceptions.push(Exception {
+        id: 1,
+        rule: RuleRef::Core(CoreRule::Cs4a),
+        what: Match::Payload(sig.sig),
+    });
+    let (mut store, source) = mem();
+    let stop = AtomicBool::new(false);
+    let mut a = adapter(&path);
+    let id = create(&mut store, &a);
+    let r = block_on(run(&mut store, id, &mut a, &opts(source, &engine, &stop))).unwrap();
+    assert_eq!(r.ended, Ended::Exhausted);
+    assert!(stored(&store, 1).is_some(), "complete: released");
+    assert!(stored(&store, 2).is_none(), "partial: held");
+}

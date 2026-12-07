@@ -15,7 +15,7 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use lodestar_metainfo::File;
-use rusqlite::{Connection, Transaction};
+use rusqlite::{Connection, OptionalExtension, Transaction};
 
 use crate::compress::BlobCodec;
 use crate::{Error, FilesBound, Result};
@@ -54,13 +54,27 @@ pub fn specific_sig(sizes: Vec<u64>) -> Option<u64> {
     lodestar_classify::payload::payload_sig_of_sizes(sizes)
 }
 
-/// [`specific_sig`] of a file list.
-pub fn of_files(files: &[File]) -> Option<u64> {
+/// What decides which of a stored torrent's flagged files count as
+/// padding, from its row: its piece length, and whether it's a pure v2
+/// torrent ([`crate::flags::V2`] without [`crate::flags::HYBRID`]).
+pub fn layout(piece_len: u64, flags: i64) -> lodestar_classify::payload::Layout {
+    lodestar_classify::payload::Layout::new(
+        piece_len,
+        flags & crate::flags::V2 != 0 && flags & crate::flags::HYBRID == 0,
+    )
+}
+
+/// [`specific_sig`] of a file list: the files
+/// [`lodestar_classify::payload::honoured_padding`] counts as padding, by
+/// `layout`, left out.
+pub fn of_files(files: &[File], layout: lodestar_classify::payload::Layout) -> Option<u64> {
+    let padding = lodestar_classify::payload::honoured_padding(files, layout);
     specific_sig(
         files
             .iter()
-            .filter(|f| !f.is_padding())
-            .map(|f| f.size)
+            .zip(padding)
+            .filter(|(_, padding)| !padding)
+            .map(|(f, _)| f.size)
             .collect(),
     )
 }
@@ -84,14 +98,19 @@ pub fn unreadable_lists() -> u64 {
 /// without a signature. A database error is returned.
 pub(crate) fn of_stored(tx: &Transaction<'_>, codec: &BlobCodec, id: i64) -> Result<Option<u64>> {
     // A row already gone has nothing to read.
-    let stored: bool = tx
-        .prepare_cached("SELECT EXISTS (SELECT 1 FROM torrents WHERE id = ?1)")?
-        .query_row([id], |r| r.get(0))?;
-    if !stored || !crate::import::verified_whole(tx, id)? {
+    let row: Option<(i64, i64)> = tx
+        .prepare_cached("SELECT piece_len, flags FROM torrents WHERE id = ?1")?
+        .query_row([id], |r| Ok((r.get(0)?, r.get(1)?)))
+        .optional()?;
+    let Some((piece_len, flags)) = row else {
+        return Ok(None);
+    };
+    if !crate::import::verified_whole(tx, id)? {
         return Ok(None);
     }
+    let layout = layout(u64::try_from(piece_len).unwrap_or(0), flags);
     match crate::filter::files_bounded_in(tx, codec, id, &BOUND) {
-        Ok(tree) => Ok(tree.and_then(|t| of_files(&t.files))),
+        Ok(tree) => Ok(tree.and_then(|t| of_files(&t.files, layout))),
         Err(Error::Sqlite(e)) => Err(Error::Sqlite(e)),
         Err(_) => {
             UNREADABLE.fetch_add(1, Ordering::Relaxed);
@@ -113,6 +132,54 @@ pub(crate) fn has_column(conn: &Connection) -> rusqlite::Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A metainfo file at `path`, flagged as padding when `flag`.
+    fn file(path: &str, size: u64, flag: bool) -> File {
+        File {
+            path: path.split('/').map(|s| s.as_bytes().to_vec()).collect(),
+            size,
+            attrs: if flag {
+                lodestar_metainfo::FileAttrs::PADDING
+            } else {
+                lodestar_metainfo::FileAttrs::empty()
+            },
+            symlink_target: None,
+            pieces_root: None,
+            hashes: lodestar_metainfo::FileHashes::default(),
+        }
+    }
+
+    /// A file list's key over the files that aren't padding
+    /// (`lodestar_classify::payload::honoured_padding`).
+    #[test]
+    fn key_view() {
+        const PL: u64 = 1 << 20;
+        let a = 700_000_001;
+        let pad = PL - a % PL;
+        let padded = [
+            file("f0", a, false),
+            file(".pad/1", pad, true),
+            file("f1", 81_233, false),
+        ];
+        assert_eq!(
+            of_files(&padded, layout(PL, 0)),
+            specific_sig(vec![a, 81_233])
+        );
+        // Generated lists with a flagged file under another name.
+        let mut seed: u64 = 0x5eed;
+        let mut next = |n: u64| {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+            (seed >> 33) % n
+        };
+        for _ in 0..16 {
+            let sizes = [1 + next(1 << 30), 1 + next(1 << 30)];
+            let flagged = [file("f0", sizes[0], false), file("f1", sizes[1], true)];
+            assert_eq!(
+                of_files(&flagged, layout(PL, 0)),
+                specific_sig(sizes.to_vec())
+            );
+        }
+    }
 
     #[test]
     fn only_a_specific_payload_has_a_signature() {

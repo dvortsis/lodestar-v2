@@ -130,7 +130,11 @@ fn put_raw(
     if extra & flags::REMOTE_UNVERIFIED != 0 {
         remote::mark_remote_unverified(store, id);
     }
-    let files = file_infos(&info.files, info.path_encoding);
+    let files = file_infos(
+        &info.files,
+        info.path_encoding,
+        lodestar_classify::payload::Layout::of(&info),
+    );
     let e = enrich_with_rule(name, &files, adult.then_some(true));
     store.set_enrichments(&[(id, e)]).unwrap();
     (id, info.swarm_hashes().next().unwrap())
@@ -1554,7 +1558,11 @@ fn a_rewritten_match_is_marked_and_applied_again() {
     // The upgrade writes prepare's record, which knows no match.
     let raw = info_dict("Studiox Garden Scene XXX 1080p");
     let info = Info::parse(&raw).unwrap();
-    let files = file_infos(&info.files, info.path_encoding);
+    let files = file_infos(
+        &info.files,
+        info.path_encoding,
+        lodestar_classify::payload::Layout::of(&info),
+    );
     let plain = enrich_with_rule("Studiox Garden Scene XXX 1080p", &files, None);
     s.set_enrichments(&[(with, plain)]).unwrap();
     let kind = |s: &Store, id| {

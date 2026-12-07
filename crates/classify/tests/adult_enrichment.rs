@@ -257,6 +257,7 @@ fn files() -> impl Strategy<Value = Vec<FileInfo>> {
                 path,
                 size,
                 padding,
+                claims_padding: padding,
             }),
         0..12,
     )

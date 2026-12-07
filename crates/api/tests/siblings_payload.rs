@@ -228,7 +228,11 @@ fn build_with(
     for (id, t) in ids.iter().zip(torrents) {
         let row = store.torrent(*id).unwrap().unwrap();
         let tree = store.files(*id).unwrap().unwrap();
-        let files = lodestar_classify::file_infos(&tree.files, tree.encoding);
+        let files = lodestar_classify::file_infos(
+            &tree.files,
+            tree.encoding,
+            lodestar_store::hold_sig::layout(row.piece_len, row.flags),
+        );
         let correction = Correction {
             adult: t.adult.then_some(true),
             not_junk: false,
@@ -741,8 +745,8 @@ async fn a_payload_that_isnt_specific_is_never_matched() {
 #[tokio::test]
 async fn a_torrent_with_only_padding_files_matches_nothing() {
     let torrents = vec![
-        v1("Pad.Only.One", &[(".pad/16384", 16_384)]),
-        v1("Pad.Only.Two", &[(".pad/16384", 16_384)]),
+        v1("Pad.Only.One", &[(".pad/0", 0)]),
+        v1("Pad.Only.Two", &[(".pad/0", 0)]),
         v1("Payload.A", &[("a.mkv", 7_000_001), ("b.srt", 70_003)]),
     ];
     let f = plain(&torrents);
@@ -908,7 +912,7 @@ async fn too_few_major_files_say_so_and_match_nothing() {
     assert_eq!(names(&body["identical_payload"]), ["Film.Two.Copy"]);
     // The other groups' torrent-level reasons apply first.
     let torrents = vec![
-        v1("Pad.Only", &[(".pad/16384", 16_384)]),
+        v1("Pad.Only", &[(".pad/0", 0)]),
         v1("Small.One", &[("", 1 << 20)]),
     ];
     let f = plain(&torrents);

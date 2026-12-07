@@ -77,3 +77,101 @@ proptest! {
         prop_assert_eq!(store_key(&f), filter_key(&f));
     }
 }
+
+/// A metainfo file at `path`, flagged by BEP 47's attribute when `flag`.
+fn mfile(path: &str, size: u64, flag: bool) -> lodestar_metainfo::File {
+    lodestar_metainfo::File {
+        path: path.split('/').map(|s| s.as_bytes().to_vec()).collect(),
+        size,
+        attrs: if flag {
+            lodestar_metainfo::FileAttrs::PADDING
+        } else {
+            lodestar_metainfo::FileAttrs::empty()
+        },
+        symlink_target: None,
+        pieces_root: None,
+        hashes: lodestar_metainfo::FileHashes::default(),
+    }
+}
+
+/// Arbitrary parsed lists: any name, size and flag, any piece length.
+fn arbitrary_list() -> impl Strategy<Value = (Vec<lodestar_metainfo::File>, u64)> {
+    (
+        prop::collection::vec(
+            (
+                prop_oneof![
+                    Just(".pad/1"),
+                    Just(".pad/x"),
+                    Just("dir/a.bin"),
+                    Just("_____padding_file_0_")
+                ],
+                prop_oneof![0u64..(1 << 17), (40u64 << 20)..(60u64 << 20)],
+                any::<bool>(),
+            ),
+            0..10,
+        ),
+        prop_oneof![
+            (14u32..20).prop_map(|k| 1u64 << k),
+            Just(1u64 << 29),
+            1u64..(1 << 20)
+        ],
+    )
+        .prop_map(|(files, piece_len)| {
+            let files = files.into_iter().map(|(p, s, f)| mfile(p, s, f)).collect();
+            (files, piece_len)
+        })
+}
+
+/// Lists laid out to piece boundaries, with flagged files of varied names
+/// and sizes.
+fn aligned_list() -> impl Strategy<Value = (Vec<lodestar_metainfo::File>, u64)> {
+    (
+        14u32..=22,
+        prop::collection::vec(
+            (
+                prop_oneof![0u64..(1 << 16), (40u64 << 20)..(60u64 << 20)],
+                0u8..4,
+            ),
+            1..8,
+        ),
+    )
+        .prop_map(|(k, entries)| {
+            let piece_len = 1u64 << k;
+            let mut files = Vec::new();
+            let mut end = 0u64;
+            for (i, (size, after)) in entries.into_iter().enumerate() {
+                files.push(mfile(&format!("dir/f{i}.bin"), size, false));
+                end += size;
+                let pad = (piece_len - end % piece_len) % piece_len;
+                let next = match after {
+                    0 | 1 if pad > 0 => Some(mfile(&format!(".pad/{pad}"), pad, true)),
+                    2 => Some(mfile(&format!("dir/g{i}.bin"), pad.max(1), true)),
+                    3 => Some(mfile(".pad/1", pad + 1, true)),
+                    _ => None,
+                };
+                if let Some(f) = next {
+                    end += f.size;
+                    files.push(f);
+                }
+            }
+            (files, piece_len)
+        })
+}
+
+proptest! {
+    /// From a parsed file list and its piece length, the store's key and
+    /// the filter's read the same files as padding.
+    #[test]
+    fn the_two_copies_agree_on_parsed_lists(
+        (files, piece_len) in prop_oneof![arbitrary_list(), aligned_list()],
+        pure_v2 in any::<bool>(),
+    ) {
+        let layout = lodestar_classify::payload::Layout::new(piece_len, pure_v2);
+        let infos = lodestar_classify::file_infos(&files, lodestar_metainfo::TextEncoding::UTF8, layout);
+        prop_assert_eq!(
+            lodestar_store::hold_sig::of_files(&files, layout),
+            filter_key(&infos)
+        );
+    }
+
+}

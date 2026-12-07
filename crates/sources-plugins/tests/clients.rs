@@ -610,3 +610,51 @@ async fn an_export_refused_as_not_ready_is_not_a_try() {
         assert_eq!(found[0].found.strategy, STRATEGY_LIST);
     }
 }
+
+/// A `.torrent` of three files, the second a padding file to the piece
+/// boundary, the third flagged as padding too.
+fn padded_export() -> Vec<u8> {
+    let s = |x: &str| format!("{}:{x}", x.len());
+    let file = |path: &[&str], len: u64, attr: bool| {
+        let path: String = path.iter().map(|p| s(p)).collect();
+        let attr = if attr { "4:attr1:p" } else { "" };
+        format!("d{attr}6:lengthi{len}e4:pathl{path}ee")
+    };
+    let piece = 1u64 << 16;
+    let info = format!(
+        "d5:filesl{}{}{}e4:name{}12:piece lengthi{piece}e6:pieces{}e",
+        file(&["f0"], 1000, false),
+        file(&[".pad", "64536"], piece - 1000, true),
+        file(&["f1"], 5000, true),
+        s("Folder"),
+        s(&"\0".repeat(40)),
+    );
+    format!("d4:info{info}e").into_bytes()
+}
+
+/// An export's claims leave out the files that count as padding, and
+/// keep the others.
+#[test]
+fn export_claims_padding_view() {
+    let bytes = padded_export();
+    let key = lodestar_metainfo::TorrentFile::parse(&bytes)
+        .unwrap()
+        .info
+        .primary_hash()
+        .to_string();
+    let f = to_found(&listed(&key), Some(&bytes), &parses()).unwrap();
+    assert_eq!(f.strategy, STRATEGY_EXPORT);
+    let names: Vec<&str> = f
+        .claims
+        .as_deref()
+        .unwrap()
+        .files
+        .iter()
+        .map(|c| c.path.as_str())
+        .collect();
+    assert_eq!(names.len(), 2, "{names:?}");
+    assert!(
+        names[0].ends_with("f0") && names[1].ends_with("f1"),
+        "{names:?}"
+    );
+}

@@ -71,7 +71,9 @@ pub const GENERATIONS: [(&str, u32); 13] = [
     ("source", 1),
     ("network", 1),
     // GS-0: `lodestar_classify::payload::payload_sig`, the hash CS-8a reads.
-    ("payload_sig", 1),
+    // Generation 2: files that count as padding are those
+    // `lodestar_classify::payload::honoured_padding` names.
+    ("payload_sig", 2),
     // GS-2b: `doc::title_identity` in a fast column only (schema v8),
     // ~8 B per torrent, for collapse-by-group (GS-3). It holds the same
     // hash as `title_identity`: a change to that hash bumps both entries
@@ -445,7 +447,7 @@ mod tests {
         // An index built before GS-0 shipped the `payload_sig` producer.
         let mut s = PopState::fresh(&gens().with("payload_sig", 0), Side::Torrents);
         let shipped = gens();
-        assert_eq!(shipped.get("payload_sig"), Some(1));
+        assert_eq!(shipped.get("payload_sig"), Some(2));
         s.reconcile(&shipped, Side::Torrents, 500);
         let backfilling = |done| Some(Availability::Backfilling { done, upto: 500 });
         assert_eq!(s.availability("payload_sig"), backfilling(0));

@@ -189,7 +189,11 @@ fn fixture(client: Option<SavedClient>) -> Fixture {
     // Torrent 3 is classified Adult, as `/classify/correct` would.
     let row = store.torrent(3).unwrap().unwrap();
     let tree = store.files(3).unwrap().unwrap();
-    let files = lodestar_classify::file_infos(&tree.files, tree.encoding);
+    let files = lodestar_classify::file_infos(
+        &tree.files,
+        tree.encoding,
+        lodestar_store::hold_sig::layout(row.piece_len, row.flags),
+    );
     let fix = Correction {
         adult: Some(true),
         not_junk: false,

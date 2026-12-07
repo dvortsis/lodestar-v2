@@ -86,7 +86,11 @@ fn put(s: &mut Store, name: &str, source: SourceId, extra: i64) -> (i64, InfoHas
         }])
         .unwrap()[0]
         .id();
-    let files = file_infos(&info.files, info.path_encoding);
+    let files = file_infos(
+        &info.files,
+        info.path_encoding,
+        lodestar_classify::payload::Layout::of(&info),
+    );
     s.set_enrichments(&[(id, enrich_with_rule(name, &files, Some(true)))])
         .unwrap();
     (id, info.swarm_hashes().next().unwrap())

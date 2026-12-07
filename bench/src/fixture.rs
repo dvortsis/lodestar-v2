@@ -510,7 +510,11 @@ pub fn build(dir: &Path, anchor: i64) -> Result<Manifest, Error> {
             store.set_correction(ids[i], adult_fix)?;
             let row = store.torrent(ids[i])?.ok_or("stored")?;
             let tree = store.files(ids[i])?.ok_or("stored")?;
-            let files = file_infos(&tree.files, tree.encoding);
+            let files = file_infos(
+                &tree.files,
+                tree.encoding,
+                lodestar_store::hold_sig::layout(row.piece_len, row.flags),
+            );
             let (e, _) = enrich_corrected(&row.name, &files, correction(adult_fix));
             store.set_enrichments(&[(ids[i], e)])?;
         }
@@ -1937,7 +1941,11 @@ fn facts(
         } else {
             correction(ClassCorrection::default())
         };
-        let files = file_infos(&tree.files, tree.encoding);
+        let files = file_infos(
+            &tree.files,
+            tree.encoding,
+            lodestar_store::hold_sig::layout(row.piece_len, row.flags),
+        );
         let (_, class) = enrich_corrected(&row.name, &files, c);
         let ctype = class.content_type.as_str().to_owned();
         // Everything else from the specification and the info dict it

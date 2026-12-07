@@ -488,7 +488,11 @@ pub fn check_with(
     let Some(tree) = crate::enrich::stored_files(store, id)? else {
         return Ok(Err(Ineligible::NotStored));
     };
-    let files = crate::enrich::file_infos(&tree.files, tree.encoding);
+    let files = crate::enrich::file_infos(
+        &tree.files,
+        tree.encoding,
+        lodestar_store::hold_sig::layout(row.piece_len, row.flags),
+    );
     let class = classify_corrected(&row.name, &files, Correction::default());
     let facts = Facts {
         class: &class,
