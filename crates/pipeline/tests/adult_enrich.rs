@@ -2640,10 +2640,16 @@ async fn the_writer_commits_while_plugins_write_state() {
         );
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
-    let during = keeper.writes.load(Ordering::SeqCst) - before;
+    // The plugin keeps writing: a write lands after the discoveries went
+    // in. Waited for rather than counted at this point, because the writer
+    // can store all twenty within one of the plugin's writes (a slow fsync
+    // on macOS did), which is no stall.
+    until("a plugin write after the discoveries", || {
+        keeper.writes.load(Ordering::SeqCst) > before
+    })
+    .await;
     assert_eq!(pipeline.writer_stats().errors.load(Ordering::SeqCst), 0);
     let store = pipeline.shutdown().await.unwrap();
-    assert!(during > 0, "the plugin wrote while the writer committed");
     assert_eq!(
         keeper.failed.load(Ordering::SeqCst),
         0,

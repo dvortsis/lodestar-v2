@@ -40,7 +40,7 @@ semver = "=1.0.28"
 # `raw_value` (additive) lets `tpdb` read a numeric id's exact digits; not
 # `arbitrary_precision`, which would change how every crate here reads
 # numbers (X-fuzz-tpdb-harness).
-serde_json = { version = "1.0.154", features = ["raw_value"] }
+serde_json = { version = "1.0.157", features = ["raw_value"] }
 # `tpdb`'s reader of a repeated key (the first is kept, as the plugin does).
 serde = "1.0.229"
 sha2 = "0.11"

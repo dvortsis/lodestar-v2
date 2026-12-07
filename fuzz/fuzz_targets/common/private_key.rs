@@ -9,7 +9,7 @@
 //! that reads it, correctly, as an ordinary key. A harness skips only its
 //! comparison through `Value` for such a document.
 //!
-//! The walk follows `Value`'s own rule (serde_json 1.0.154,
+//! The walk follows `Value`'s own rule (serde_json 1.0.157, unchanged since 1.0.154,
 //! `value/de.rs`: `visit_map` and `KeyClassifier`):
 //! - only an object's **first** key counts; a later key is an ordinary
 //!   map key to `Value`;
