@@ -29,9 +29,9 @@ use super::tids::TxIds;
 use super::tokens::Tokens;
 use super::transport::{Map, MapEntry, RecvSocket, SendSocket, Set};
 use super::{
-    Command, Config, DhtEstimate, ExternalVotes, Harvest, HintFallback, HintFirstSkip, HintReject,
-    Intensity, PeerAdmission, PeerPermit, PermitReturn, QueuedDrop, Snapshot, Source, Stats,
-    TargetKind,
+    CapacitySource, Command, Config, DhtEstimate, ExternalVotes, Harvest, HintFallback,
+    HintFirstSkip, HintReject, Intensity, PeerAdmission, PeerPermit, PermitReturn, QueuedDrop,
+    Snapshot, Source, Stats, TargetKind,
 };
 use crate::compact::{self, CompactNodes, NodeId, NodeInfo};
 use crate::krpc::{self, Body, ErrorBody, Message, Method, Query, Response, Want, error_code};
@@ -518,6 +518,16 @@ impl Admit {
                 admit.send(Some(rx)).ok().map(|()| Reply::Final(tx))
             }
             Admit::Stream(admit) => Stream::admit(admit).map(|s| Reply::Stream(Box::new(s))),
+        }
+    }
+
+    /// The caller a capacity refusal is counted under.
+    fn capacity_source(&self, permitted: bool) -> CapacitySource {
+        match (self, permitted) {
+            (Admit::Final(_), false) => CapacitySource::Final,
+            (Admit::Final(_), true) => CapacitySource::FinalCoordinated,
+            (Admit::Stream(_), false) => CapacitySource::Stream,
+            (Admit::Stream(_), true) => CapacitySource::StreamCoordinated,
         }
     }
 
@@ -2549,6 +2559,7 @@ impl Actor {
                 Stats::inc(&self.stats.peer_rejected_paused);
             } else {
                 Stats::inc(&self.stats.peer_rejected_capacity);
+                admit.capacity_source(permit.is_some()).count(&self.stats);
             }
             // The refusal goes first: a caller woken by the returned
             // permit then already has it to read.
@@ -4827,6 +4838,106 @@ mod tests {
         assert_eq!(a.active_get_peers, 0);
         assert!(a.pending_addrs.is_empty());
         assert_eq!(a.sampler.cooling(), 1);
+    }
+
+    /// X-capacity-rejection-source: each caller's capacity refusal counts
+    /// under its own source and nowhere else, the sources sum to the
+    /// capacity reason, and paused or closed refusals count under none.
+    #[test]
+    fn capacity_rejections_count_under_their_callers_source() {
+        use super::super::stream::{LookupSession, SessionAdmission};
+        use tokio::sync::Semaphore;
+        let (mut a, _sockets) = fixture();
+        let sem = Arc::new(Semaphore::new(MAX_GET_PEERS + CapacitySource::ALL.len()));
+        let permit = || Some(sem.clone().try_acquire_owned().unwrap());
+        let by_source = |a: &Actor| a.stats.snapshot().peer_capacity_rejections;
+        let mut held = Vec::new();
+        for _ in 0..MAX_GET_PEERS {
+            let (tx, mut rx) = oneshot::channel();
+            a.on_command(Command::RequestPeers(InfoHash([1; 20]), tx, None));
+            held.push(rx.try_recv().unwrap().unwrap());
+        }
+        assert_eq!(by_source(&a), [0; CapacitySource::ALL.len()]);
+        for source in CapacitySource::ALL {
+            let before = by_source(&a);
+            let refused = match source {
+                CapacitySource::Final | CapacitySource::FinalCoordinated => {
+                    let p = if source == CapacitySource::Final {
+                        None
+                    } else {
+                        permit()
+                    };
+                    let (tx, mut rx) = oneshot::channel();
+                    a.on_command(Command::RequestPeers(InfoHash([2; 20]), tx, p));
+                    rx.try_recv().unwrap().is_none()
+                }
+                CapacitySource::Stream | CapacitySource::StreamCoordinated => {
+                    let p = if source == CapacitySource::Stream {
+                        None
+                    } else {
+                        permit()
+                    };
+                    let (tx, mut rx) = oneshot::channel::<Option<LookupSession>>();
+                    let admit: SessionAdmission = tx;
+                    a.on_command(Command::RequestSession(
+                        InfoHash([2; 20]),
+                        Box::new(admit),
+                        p,
+                    ));
+                    rx.try_recv().unwrap().is_none()
+                }
+            };
+            assert!(refused, "{source:?} was admitted past capacity");
+            let after = by_source(&a);
+            for other in CapacitySource::ALL {
+                let want = before[other as usize] + u64::from(other == source);
+                assert_eq!(
+                    after[other as usize], want,
+                    "{source:?} refused, {other:?} counted"
+                );
+            }
+        }
+        let snap = a.stats.snapshot();
+        assert_eq!(
+            snap.peer_rejected_capacity,
+            CapacitySource::ALL.len() as u64
+        );
+        assert_eq!(
+            snap.peer_capacity_rejections.iter().sum::<u64>(),
+            snap.peer_rejected_capacity
+        );
+        // Paused and caller-closed refusals keep their own reasons only,
+        // with and without a permit, at capacity as well.
+        let closed = || {
+            let (tx, rx) = oneshot::channel();
+            drop(rx);
+            tx
+        };
+        a.on_command(Command::RequestPeers(InfoHash([3; 20]), closed(), permit()));
+        a.on_command(Command::RequestPeers(InfoHash([3; 20]), closed(), None));
+        a.on_command(Command::SetPaused(true));
+        for p in [permit(), None] {
+            let (tx, mut rx) = oneshot::channel();
+            a.on_command(Command::RequestPeers(InfoHash([3; 20]), tx, p));
+            assert!(rx.try_recv().unwrap().is_none());
+        }
+        let snap = a.stats.snapshot();
+        assert_eq!(snap.peer_rejected_caller_closed, 2);
+        assert_eq!(snap.peer_rejected_paused, 2);
+        assert_eq!(
+            snap.peer_capacity_rejections,
+            [1; CapacitySource::ALL.len()]
+        );
+        // `ALL` is in declaration order, so `ALL[i] as usize == i`: the
+        // count and the render index the same slot.
+        for (i, source) in CapacitySource::ALL.into_iter().enumerate() {
+            assert_eq!(source as usize, i);
+        }
+        assert_eq!(
+            CapacitySource::ALL.map(CapacitySource::as_str),
+            ["final", "final_coordinated", "stream", "stream_coordinated"]
+        );
+        drop(held);
     }
 
     #[test]
