@@ -77,16 +77,46 @@ if [[ $mode == aws ]]; then
   require_root_only "$ca"
 fi
 
-# A region with WireGuard servers, in the US (PIA's US servers have no port
-# forwarding, as the test plan's ground rule 1 requires), whose first server's
-# name passes the step's own check (some PIA names don't, e.g. us-brooklyn's).
+# A WireGuard server's certificate name, checked as the step itself checks it
+# (infra/pia-bridge/vm/pia-wireguard.sh): ASCII letters, digits, '.' and '-'
+# only, 1-253 bytes; then lowercased (PIA's names carry capitals, and names
+# match without case); then a DNS hostname: labels of [a-z0-9-], 1-63 bytes,
+# no leading or trailing hyphen. Prints the lowercased name; fails otherwise.
+# LC_ALL=C, as in the step: byte-wise ranges, so [a-z] means ASCII only.
+server_name() {
+  local LC_ALL=C name
+  local label='[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?'
+  local hostname_re="^$label(\.$label)*\$"
+  [[ $1 =~ ^[A-Za-z0-9.-]{1,253}$ ]] || return 1
+  name=${1,,}
+  (( ${#name} <= 253 )) && [[ $name =~ $hostname_re ]] || return 1
+  printf '%s\n' "$name"
+}
+
+# The region ids in PIA's server list (on stdin), sorted, that have WireGuard
+# servers, are in the US (PIA's US servers have no port forwarding, as the test
+# plan's ground rule 1 requires), and whose first server's name passes the
+# step's own check above, so the step won't refuse it. jq's part is the step's
+# jq check; @tsv keeps each region on one line whatever the list holds.
+us_wg_regions() {
+  local rows id cn
+  local -a ids=()
+  rows=$(jq -r '.regions[] | select(.country == "US" and (.servers.wg | length) > 0 and (.offline | not) and (.port_forward | not))
+    | select((.id | type == "string") and (.servers.wg[0].cn | type == "string" and test("\\A[A-Za-z0-9.-]{1,253}\\z")))
+    | [.id, .servers.wg[0].cn] | @tsv' 2>/dev/null) || rows=""
+  while IFS=$'\t' read -r id cn; do
+    if server_name "$cn" >/dev/null; then ids+=("$id"); fi
+  done <<<"$rows"
+  if (( ${#ids[@]} > 0 )); then printf '%s\n' "${ids[@]}" | sort; fi
+}
+
 # Read the first line from a file: with pipefail, `curl | head -1` can fail
 # with curl's exit 23 when head closes the pipe early.
 list=$(mktemp)
 curl --fail --silent --show-error --max-time 30 --max-filesize 20000000 -o "$list" \
   https://serverlist.piaservers.net/vpninfo/servers/v6 || { rm -f -- "$list"; echo "can't fetch PIA's server list" >&2; exit 3; }
 servers=$(head -n 1 -- "$list"); rm -f -- "$list"
-mapfile -t regions < <(jq -r '.regions[] | select(.country == "US" and (.servers.wg | length) > 0 and (.offline | not) and (.port_forward | not)) | select(.servers.wg[0].cn | test("^[a-z0-9.-]{1,253}$")) | .id' <<<"$servers" | sort)
+mapfile -t regions < <(us_wg_regions <<<"$servers")
 [[ ${#regions[@]} -gt 0 ]] || { echo "no US WireGuard region found" >&2; exit 3; }
 if [[ -z $region ]]; then
   for r in "${regions[@]}"; do [[ $r =~ new_?york|new_?jersey ]] && { region=$r; break; }; done
