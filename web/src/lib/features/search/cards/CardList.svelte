@@ -12,6 +12,13 @@
 	import Card from './Card.svelte';
 	import { chunk, observeColumns } from './cards';
 	import './cards.css';
+	// Search's row actions, the chunk the rows use; the panel fetches it with the first results. Static:
+	// a dynamic import put that chunk's whole preload list in this one (about 0.6 kB). The status
+	// import before it changes nothing at run time (the results panel, which loads this list, already
+	// imports it): it keeps the bundler's module order, so the results chunk's imports don't swap
+	// places, which made that chunk 1 B larger (it is at its limit).
+	import '$lib/shell/status.svelte';
+	import Actions from '../results/RowActions.svelte';
 
 	interface Props {
 		open: (hit: SearchHit) => void;
@@ -20,17 +27,13 @@
 	}
 	let { open, active = $bindable(0) }: Props = $props();
 
-	// Search's row actions, the chunk the rows use.
-	let Actions = $state<typeof import('../results/RowActions.svelte').default>();
-	void import('../results/RowActions.svelte').then((mod) => (Actions = mod.default));
-
 	let host = $state<HTMLElement>();
 	let cols = $state(1);
 	let at = $state(0);
 	let vl = $state<{ moveTo: (i: number) => void }>();
 	const rows = $derived(chunk(results.hits, cols));
-	// Four comfortable rows tall: the title (two lines), the badges, the facts (they wrap on a narrow
-	// tile) and the actions, which are 44 px under a coarse pointer.
+	// Four comfortable rows tall: the title (two lines), the raw name (when it differs), the badges,
+	// the facts (they wrap on a narrow tile) and the actions, which are 44 px under a coarse pointer.
 	const height = tokenPx('--row-height-comfortable', 64) * 4;
 
 	// One tab stop: the list gives its active row tabindex 0, but the roving item here is the tile.
@@ -128,7 +131,7 @@
 							onfocusin={() => (active = r.start + i)}
 						>
 							{#snippet actions(h)}
-								{#if Actions}<Actions hit={h} density="comfortable" testid="result-{h.hash}" />{/if}
+								<Actions hit={h} density="comfortable" testid="result-{h.hash}" />
 							{/snippet}
 						</Card>
 					</div>
