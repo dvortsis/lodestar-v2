@@ -478,6 +478,48 @@ fn expected(range: &Value) -> Expected {
     }
 }
 
+/// Each range's window and previous window, in hours, as `insights::window`
+/// normalizes them at `NOW`, worked out apart from the server: `all` starts
+/// on the UTC day of the oldest cohort and has no previous period.
+fn windows(range: &str) -> ((i64, i64), Option<(i64, i64)>) {
+    let today_end = (NOW_H / 24 + 1) * 24;
+    let span = |from: i64, to: i64| ((from, to), Some((2 * from - to, from)));
+    match range {
+        "24h" => span(FROM_24H, NOW_H + 1),
+        "7d" => span(FROM_7D, NOW_H + 1),
+        "30d" => span(FROM_30D, today_end),
+        "all" => (((FROM_30D - 5).div_euclid(24) * 24, today_end), None),
+        _ => unreachable!("{range}"),
+    }
+}
+
+fn hours(range: &Value) -> Option<(i64, i64)> {
+    Some((range["from"].as_i64()? / 3600, range["to"].as_i64()? / 3600))
+}
+
+/// The seed's cohorts in `range`, by the range's bucket: (bucket start in
+/// unix seconds, [harvested, fetched, stored, searchable]).
+fn funnel_by_bucket(range: &Value) -> Vec<(i64, [i64; 4])> {
+    let (from_h, to_h) = hours(range).unwrap();
+    let grain = if range["bucket"] == "day" { 24 } else { 1 };
+    let mut out: std::collections::BTreeMap<i64, [i64; 4]> = Default::default();
+    for c in stories().iter().flat_map(Story::cohorts) {
+        if !(from_h..to_h).contains(&c.cohort) {
+            continue;
+        }
+        let slot = match c.stage {
+            HARVESTED => 0,
+            FETCHED => 1,
+            STORED_STAGE => 2,
+            SEARCHABLE_STAGE => 3,
+            _ => continue,
+        };
+        out.entry(c.cohort.div_euclid(grain) * grain * 3600)
+            .or_default()[slot] += c.count;
+    }
+    out.into_iter().collect()
+}
+
 /// One range's overview and its five stage pages, with Compare on.
 struct Readings {
     overview: Value,
@@ -586,6 +628,17 @@ fn reconcile(range: &str, r: &Readings) -> Result<(), String> {
             }
         })
     };
+    // The overview's range and previous range are the ones each range
+    // names (so a normalization bug the pages share is caught too), and
+    // Compare gives a previous period on every range but `all`.
+    let (want, want_previous) = windows(range);
+    let got = (hours(&o["range"]), hours(&o["previous"]["range"]));
+    if got != (Some(want), want_previous) {
+        return Err(format!(
+            "{range}: overview range {got:?}, expected {:?}",
+            (Some(want), want_previous)
+        ));
+    }
     // Every page reads the overview's range, normalized the same way.
     for (name, page) in [
         ("discover", &r.discover),
@@ -594,7 +647,12 @@ fn reconcile(range: &str, r: &Readings) -> Result<(), String> {
         ("index", &r.index),
         ("serve", &r.serve),
     ] {
-        // `all` has no previous period: then neither has any page.
+        // A page has a previous period exactly when the overview has one.
+        if o["previous"].is_null() != page["previous"].is_null() {
+            return Err(format!(
+                "{range}: {name}'s previous period isn't the overview's"
+            ));
+        }
         for at in ["range", "previous"] {
             let (want, got) = match at {
                 "range" => (&o["range"], &page["range"]),
@@ -648,6 +706,23 @@ fn reconcile(range: &str, r: &Readings) -> Result<(), String> {
         if *got != json!(want) {
             return Err(format!("{range}: funnel {name} {got}, seed {want}"));
         }
+    }
+    // And cohort by cohort, at the range's bucket.
+    let listed: Vec<(i64, [i64; 4])> = o["funnel"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| {
+            let n = |k: &str| f["stages"][k].as_i64().unwrap();
+            (
+                f["cohort"].as_i64().unwrap(),
+                [n("harvested"), n("fetched"), n("stored"), n("searchable")],
+            )
+        })
+        .collect();
+    let seeded = funnel_by_bucket(&o["range"]);
+    if listed != seeded {
+        return Err(format!("{range}: funnel {listed:?}, seed {seeded:?}"));
     }
     Ok(())
 }
