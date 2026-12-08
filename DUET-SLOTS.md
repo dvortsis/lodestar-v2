@@ -132,3 +132,15 @@ Duet's build threads can't message the runner. runner-state stays single-writer 
 3x. **(slot 1, 2026-11-30T13:16Z)** **X-worker-facts:** Opus, core (API). From WK-16 step 0: an optional app version in the worker Hello, connected_since, and display_name kept under workers prefs and editable through PATCH; regenerate openapi.json and schema.d.ts. Also the token-cancel follow-up if small. /security-review.
 - WK-13b (#1243) merged 2026-11-30; its three non-blocking follow-ups go with 3x or as X-wk13b-followups after it (slot 1).
 3y. **(slot 5, 2026-11-30T13:53Z)** **X-regex-permit:** Opus core, untrusted input, /security-review. Spec in runner/slices.yaml and records r17. Step 0 by message.
+
+## Duet builder (owner, 2026-12-08T17:00:39Z: "Take over as builder. Manage 4 build slices.")
+The Duet builder thread (session in state.json `slots[].session`) runs slots 1-4: launch, review and merge, by `runner/README.md` and the merge gates the runner listed on 2026-12-08T18:43Z. Slots 5-6 stay paused. The runner stood down from building; it keeps round 1 and the crawler run path, the X-test-vm inbox, the owner desk and held detail. Held `-fix` slices are confirmed with the runner first.
+
+| Slot | When (UTC) | Slice | Brief |
+|---|---|---|---|
+| 1 | 2026-12-08T18:55Z | X-start-wait-strings | `briefs/X-start-wait-strings.md` |
+| 2 | 2026-12-08T18:55Z | X-unverified-count-heal | `briefs/X-unverified-count-heal.md` |
+| 3 | 2026-12-08T18:55Z | X-pia-login-case | `briefs/X-pia-login-case.md` |
+| 4 | 2026-12-08T18:55Z | X-capacity-rejection-source | `briefs/X-capacity-rejection-source.md` |
+
+Builder queue after these (runner's order, 2026-12-08): X-sampler-streak-metrics (after X-capacity-rejection-source: shares metrics.rs and docs/metrics.md), X-insights-reconcile-test, X-cards-raw-name, X-rowactions-arrowdown, X-querybar-static-q, X-shell-nav-cls, X-alert-noun-text, X-setup-token-nits, X-regex-lazy-verify, X-ast-regex-roundtrip. Skipped: X-settings-leave-guard-split (dropped 2026-11-21), X-soft-lane-free (touches infra/fleet and docs/soak/tools during round 1).

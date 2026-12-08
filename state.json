@@ -11433,42 +11433,61 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-08T15:40:31Z",
+    "updated": "2026-12-08T18:55Z",
     "items": [
       {
         "slot": 1,
-        "slice": "",
+        "slice": "X-start-wait-strings",
         "role": "build",
         "agent": "claude",
-        "doing": "paused (owner, 2026-12-06)",
-        "since": "2026-12-06T06:38:11Z",
-        "session": "",
-        "status": "idle"
+        "owner": "duet",
+        "doing": "Sonnet helper; text only",
+        "since": "2026-12-08T18:55Z",
+        "session": "session_01MMjhnAnHmUW1HDWANtKXYi",
+        "status": "running"
       },
       {
         "slot": 2,
-        "status": "idle",
-        "doing": "paused (owner, 2026-12-06)"
+        "slice": "X-unverified-count-heal",
+        "role": "build",
+        "agent": "claude",
+        "owner": "duet",
+        "doing": "Opus core; store count heal, no migration",
+        "since": "2026-12-08T18:55Z",
+        "session": "session_01MMjhnAnHmUW1HDWANtKXYi",
+        "status": "running"
       },
       {
         "slot": 3,
-        "status": "idle",
-        "doing": "paused (owner, 2026-12-06)"
+        "slice": "X-pia-login-case",
+        "role": "build",
+        "agent": "claude",
+        "owner": "duet",
+        "doing": "Opus; untrusted input, /security-review",
+        "since": "2026-12-08T18:55Z",
+        "session": "session_01MMjhnAnHmUW1HDWANtKXYi",
+        "status": "running"
       },
       {
         "slot": 4,
-        "status": "idle",
-        "doing": "paused (owner, 2026-12-06)"
+        "slice": "X-capacity-rejection-source",
+        "role": "build",
+        "agent": "claude",
+        "owner": "duet",
+        "doing": "Opus core; DHT metrics, counts only",
+        "since": "2026-12-08T18:55Z",
+        "session": "session_01MMjhnAnHmUW1HDWANtKXYi",
+        "status": "running"
       },
       {
         "slot": 5,
         "status": "idle",
-        "doing": "paused (owner, 2026-12-06)"
+        "doing": "paused (owner, 2026-12-06); owner lifted 1-4 only on 2026-12-08"
       },
       {
         "slot": 6,
         "status": "idle",
-        "doing": "paused (owner, 2026-12-06)"
+        "doing": "paused (owner, 2026-12-06); owner lifted 1-4 only on 2026-12-08"
       }
     ],
     "compacted": "2026-11-15T05:18Z: owner asked (via the dashboard session) to reorganize; 26 archived/retired/idle rows dropped, active rows renumbered 1-4 (old 7->1, 15->2, 30->3, 32->4). Cloud-testing and the Fable slot are tracked in `extra`, not here (slices.yaml limits.extra_shared).",
@@ -11639,39 +11658,21 @@
     }
   ],
   "heartbeat": "2026-12-08T18:41:11Z",
-  "updated": "2026-12-04T02:47Z",
+  "updated": "2026-12-08T18:55Z",
   "pause": {
     "since": "2026-12-06T17:45Z",
-    "by": "owner (via owner desk), about 2026-12-06T17:10Z",
-    "rule": "in-flight slices finish and merge, then sessions pause; no new slices; usage saved for testing",
-    "in_flight": [
-      "#1359",
-      "#1360",
-      "#1361",
-      "#1362",
-      "X-welcome-network-step",
-      "#1346"
+    "partial": true,
+    "slots_paused": [
+      5,
+      6
     ],
-    "stopped": [
-      "X-logscrub-cut (before step 0)"
-    ],
-    "triggers_off": [
-      "throughput",
-      "blocker review"
-    ],
-    "owner_answers": {
-      "at": "2026-12-06T18:40Z",
-      "round1_fix_session": "yes: one fix session if round 1 finds a Lodestar bug",
-      "resume": "automatically when the seven-day limit resets (about 2026-12-10), or when the owner says so, whichever is first"
+    "lifted": {
+      "at": "2026-12-08T18:55Z",
+      "by": "owner, Claude Duet chat 2026-12-08T17:00:39Z: \"Take over as builder. Manage 4 build slices.\"",
+      "scope": "slots 1-4 only, run by the Duet builder (session in slots[].session); slots 5-6 stay paused",
+      "runner_ack": "runner stood down from building 2026-12-08T18:43Z (resume reminder disabled; heartbeat bumps time fields only)"
     },
-    "resume_check": "2026-12-11T00:15Z, a one-shot reminder in this session (the limit resets 2026-12-11T00:00Z)",
-    "exceptions": [
-      {
-        "slice": "X-tunnel-watch-cn",
-        "why": "round-1 step-12 hold; the owner's answer (a)",
-        "at": "2026-12-06T20:00:16Z"
-      }
-    ]
+    "rule": "slots 5-6 stay paused until the owner says otherwise"
   },
   "owner_queue_pending": [
     {
@@ -12529,6 +12530,45 @@
   },
   "pause_history": [
     {
+      "since": "2026-12-06T17:45Z",
+      "by": "owner (via owner desk), about 2026-12-06T17:10Z",
+      "rule": "in-flight slices finish and merge, then sessions pause; no new slices; usage saved for testing",
+      "in_flight": [
+        "#1359",
+        "#1360",
+        "#1361",
+        "#1362",
+        "X-welcome-network-step",
+        "#1346"
+      ],
+      "stopped": [
+        "X-logscrub-cut (before step 0)"
+      ],
+      "triggers_off": [
+        "throughput",
+        "blocker review"
+      ],
+      "owner_answers": {
+        "at": "2026-12-06T18:40Z",
+        "round1_fix_session": "yes: one fix session if round 1 finds a Lodestar bug",
+        "resume": "automatically when the seven-day limit resets (about 2026-12-10), or when the owner says so, whichever is first"
+      },
+      "resume_check": "2026-12-11T00:15Z, a one-shot reminder in this session (the limit resets 2026-12-11T00:00Z)",
+      "exceptions": [
+        {
+          "slice": "X-tunnel-watch-cn",
+          "why": "round-1 step-12 hold; the owner's answer (a)",
+          "at": "2026-12-06T20:00:16Z"
+        }
+      ],
+      "lifted": {
+        "at": "2026-12-08T18:55Z",
+        "by": "owner, Claude Duet chat 2026-12-08T17:00:39Z: \"Take over as builder. Manage 4 build slices.\"",
+        "scope": "slots 1-4 only, run by the Duet builder (session in slots[].session); slots 5-6 stay paused",
+        "runner_ack": "runner stood down from building 2026-12-08T18:43Z (resume reminder disabled; heartbeat bumps time fields only)"
+      }
+    },
+    {
       "since": "2026-11-25T00:16Z",
       "by": "owner, Claude Duet chat",
       "scope": "no new slices start; in-flight reviews and merges finish (#1120, #1119, #1122, slot 1 X-web-followups-1124); each slot stays empty when it frees",
@@ -12642,7 +12682,29 @@
     "Runner records PR: X-gs-followups slices.yaml owns gains web/e2e/search-results.fixtures.ts and web/e2e/search-results-adaptive.routes.test.ts-snapshots/search-drawer-1440-linux.png (rv-1121).",
     "metrics docs PR (held by owner pause): also docs/metrics.md:677 and crates/lodestar/src/metrics.rs:1643 help text: dht_sample_spill_slots now counts live cooldowns only (rv-1122)"
   ],
-  "owns_locks": {},
+  "owns_locks": {
+    "X-start-wait-strings": [
+      "crates/lodestar/src/logging/events.rs",
+      "packaging/docker/Dockerfile",
+      "web/src/lib/features/wizard/messages/en.json",
+      "web/src/lib/features/wizard/messages/zh.json",
+      "web/src/lib/features/wizard/WizardPage.test.ts"
+    ],
+    "X-unverified-count-heal": [
+      "crates/store/src/unverified.rs",
+      "crates/store/tests/unverified_cap_index.rs"
+    ],
+    "X-pia-login-case": [
+      "infra/dev-vm/pia-login.sh",
+      "infra/dev-vm/tests/**"
+    ],
+    "X-capacity-rejection-source": [
+      "crates/dht/src/node/actor.rs",
+      "crates/dht/src/node/mod.rs",
+      "crates/lodestar/src/metrics.rs",
+      "docs/metrics.md"
+    ]
+  },
   "next_pick": {
     "note": "2026-12-04T03:09Z: slot 5 -> X-filter03-leftovers (part 1 urgent); slot 1 (after #1258) -> X-filter02-fix; then X-crfix-search02, X-crfix-settings-logging, X-sec-cr-dht by lane",
     "unheld": true
@@ -12677,11 +12739,17 @@
     "coordinator_session": "session_01MMjhnA9BMSAietXp9hTR6j"
   },
   "orchestration": {
-    "by": "runner",
-    "since": "2026-11-30T15:10:00Z",
+    "by": "duet",
+    "since": "2026-12-08T18:55Z",
     "decided_by": "owner",
-    "note": "Build resumed by the owner 2026-12-04 with up to 6 sessions. Runner runs every slot; Duet's former slice sessions report to the runner.",
-    "previous": "duet 2026-11-30T05:14Z-15:10Z"
+    "note": "Owner 2026-12-08T17:00:39Z: Duet builder runs 4 build slots (launch, review, merge). Runner keeps round 1/crawler run path, X-test-vm inbox, owner desk, held detail.",
+    "previous": {
+      "by": "runner",
+      "since": "2026-11-30T15:10:00Z",
+      "decided_by": "owner",
+      "note": "Build resumed by the owner 2026-12-04 with up to 6 sessions. Runner runs every slot; Duet's former slice sessions report to the runner.",
+      "previous": "duet 2026-11-30T05:14Z-15:10Z"
+    }
   },
   "reservations": {
     "schema_V20": {
