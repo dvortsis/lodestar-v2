@@ -142,5 +142,7 @@ The Duet builder thread (session in state.json `slots[].session`) runs slots 1-4
 | 2 | 2026-12-08T18:55Z | X-unverified-count-heal | `briefs/X-unverified-count-heal.md` |
 | 3 | 2026-12-08T18:55Z | X-pia-login-case | `briefs/X-pia-login-case.md` |
 | 4 | 2026-12-08T18:55Z | X-capacity-rejection-source | `briefs/X-capacity-rejection-source.md` |
+| 3 | 2026-12-08T21:55Z | X-insights-reconcile-test | `briefs/X-insights-reconcile-test.md` (freed by X-pia-login-case, #1370 merged) |
+| 2 | 2026-12-08T21:55Z | X-cards-raw-name | `briefs/X-cards-raw-name.md` (freed by X-unverified-count-heal, #1373 merged) |
 
 Builder queue after these (runner's order, 2026-12-08): X-sampler-streak-metrics (after X-capacity-rejection-source: shares metrics.rs and docs/metrics.md), X-insights-reconcile-test, X-cards-raw-name, X-rowactions-arrowdown, X-querybar-static-q, X-shell-nav-cls, X-alert-noun-text, X-setup-token-nits, X-regex-lazy-verify, X-ast-regex-roundtrip. Skipped: X-settings-leave-guard-split (dropped 2026-11-21), X-soft-lane-free (touches infra/fleet and docs/soak/tools during round 1).

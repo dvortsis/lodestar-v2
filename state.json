@@ -11113,6 +11113,20 @@
       "at": "2026-12-04T03:24Z",
       "merge": "1dc6a512ab918cd8723c4ff18fa3f4b1171b90ed",
       "what": "X-cr-round1-tunnel"
+    },
+    {
+      "pr": 1370,
+      "slice": "X-pia-login-case",
+      "merge": "64c9793a",
+      "at": "2026-12-08T21:45Z",
+      "by": "duet builder"
+    },
+    {
+      "pr": 1373,
+      "slice": "X-unverified-count-heal",
+      "merge": "ce8df6e6",
+      "at": "2026-12-08T21:45Z",
+      "by": "duet builder"
     }
   ],
   "active_sessions": {
@@ -11433,7 +11447,7 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-08T18:55Z",
+    "updated": "2026-12-08T21:55Z",
     "items": [
       {
         "slot": 1,
@@ -11441,30 +11455,30 @@
         "role": "build",
         "agent": "claude",
         "owner": "duet",
-        "doing": "Sonnet helper; text only",
+        "doing": "X-start-wait-strings: #1371 reviewed MERGE; catching up on main",
         "since": "2026-12-08T18:55Z",
         "session": "session_01MMjhnAnHmUW1HDWANtKXYi",
         "status": "running"
       },
       {
         "slot": 2,
-        "slice": "X-unverified-count-heal",
+        "slice": "X-cards-raw-name",
         "role": "build",
         "agent": "claude",
         "owner": "duet",
-        "doing": "Opus core; store count heal, no migration",
-        "since": "2026-12-08T18:55Z",
+        "doing": "Sonnet UI; cards raw name, no size raise",
+        "since": "2026-12-08T21:55Z",
         "session": "session_01MMjhnAnHmUW1HDWANtKXYi",
         "status": "running"
       },
       {
         "slot": 3,
-        "slice": "X-pia-login-case",
+        "slice": "X-insights-reconcile-test",
         "role": "build",
         "agent": "claude",
         "owner": "duet",
-        "doing": "Opus; untrusted input, /security-review",
-        "since": "2026-12-08T18:55Z",
+        "doing": "Opus; API test only",
+        "since": "2026-12-08T21:55Z",
         "session": "session_01MMjhnAnHmUW1HDWANtKXYi",
         "status": "running"
       },
@@ -11474,7 +11488,7 @@
         "role": "build",
         "agent": "claude",
         "owner": "duet",
-        "doing": "Opus core; DHT metrics, counts only",
+        "doing": "X-capacity-rejection-source: #1372 reviewed MERGE; catching up on main",
         "since": "2026-12-08T18:55Z",
         "session": "session_01MMjhnAnHmUW1HDWANtKXYi",
         "status": "running"
@@ -11658,7 +11672,7 @@
     }
   ],
   "heartbeat": "2026-12-08T21:41:13Z",
-  "updated": "2026-12-08T18:55Z",
+  "updated": "2026-12-08T21:55Z",
   "pause": {
     "since": "2026-12-06T17:45Z",
     "partial": true,
@@ -12690,19 +12704,17 @@
       "web/src/lib/features/wizard/messages/zh.json",
       "web/src/lib/features/wizard/WizardPage.test.ts"
     ],
-    "X-unverified-count-heal": [
-      "crates/store/src/unverified.rs",
-      "crates/store/tests/unverified_cap_index.rs"
-    ],
-    "X-pia-login-case": [
-      "infra/dev-vm/pia-login.sh",
-      "infra/dev-vm/tests/**"
-    ],
     "X-capacity-rejection-source": [
       "crates/dht/src/node/actor.rs",
       "crates/dht/src/node/mod.rs",
       "crates/lodestar/src/metrics.rs",
       "docs/metrics.md"
+    ],
+    "X-insights-reconcile-test": [
+      "crates/api/tests/insights_reconcile.rs"
+    ],
+    "X-cards-raw-name": [
+      "web/src/lib/features/search/cards/**"
     ]
   },
   "next_pick": {
@@ -12761,5 +12773,11 @@
     "session": "session_01MMjhnCq2mqNNR4ZvHK7DLG",
     "since": "2026-12-06T16:29Z",
     "role": "owner communication only; not a build slot"
+  },
+  "builder_followups": {
+    "X-capacity-collect-allowlist": "docs/soak/tools/linux/collect.py LABELLED gains dht_peer_capacity_rejections_total{source} with a test_collect.py case (runner's crawler path; asked the runner)",
+    "X-capacity-source-by-pool-reason": "split capacity rejections by the pool's own reason (needs crates/sources plugin.rs PeerRequest, pool.rs, finders); from #1372 step 0",
+    "X-bt-count-heal": "the BitTorrent caps (cap_bt, cap_bt_source) trust kept counts as usenet did; same heal triggers; cost at the 2M cap is a \u00a72.26 call; from #1373",
+    "X-pia-region-id-check": "pia-login.sh: filter region ids in jq with the step's own region rule; one malformed US region now drops every region (fails closed); from #1370 review"
   }
 }
