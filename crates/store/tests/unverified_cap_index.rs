@@ -2,12 +2,17 @@
 //! the kept per-network count agrees with the rows through every path
 //! that adds or removes an unverified item. The query-plan test is beside
 //! the queries, in `src/unverified.rs`.
+//!
+//! X-unverified-count-heal (`docs/decisions/2026-12-08-X-unverified-count-heal.md`):
+//! a kept usenet count that drifted from the rows heals at the real cap,
+//! before it can evict below it.
 
 use lodestar_bencode::{OwnedValue, to_vec};
 use lodestar_metainfo::Info;
 use lodestar_store::claims::Claims;
 use lodestar_store::unverified::{
-    Network, NewUnverified, PurgeCursor, RefiledUnverified, UsenetKey,
+    Network, NewUnverified, PurgeCursor, Put, RECOUNT_EVERY, RefiledUnverified, USENET_CAP,
+    UsenetKey,
 };
 use lodestar_store::{
     Filtered, Held, Prepared, PreparedTorrent, SourceId, SourceState, Store, StoreConfig,
@@ -424,4 +429,149 @@ fn each_path_keeps_the_count() {
     }
     assert_eq!(counts(&store), (0, 0));
     assert_eq!(count(&store, "SELECT count(*) FROM unverified_items"), 0);
+}
+
+/// Usenet finds of `keys`, from `source`.
+fn usenet_finds<'a>(
+    keys: &'a [UsenetKey],
+    source: SourceId,
+    claims: &'a Claims,
+) -> Vec<NewUnverified<'a>> {
+    keys.iter()
+        .map(|k| NewUnverified {
+            network: Network::Usenet,
+            key: k.as_bytes(),
+            source,
+            private_source: true,
+            claims: Some(claims),
+            at: T,
+        })
+        .collect()
+}
+
+fn usenet_keys(range: std::ops::Range<u32>) -> Vec<UsenetKey> {
+    range
+        .map(|n| UsenetKey::new("7", &format!("heal-{n}")).unwrap())
+        .collect()
+}
+
+fn force_usenet_count(store: &Store, n: i64) {
+    store
+        .connection()
+        .execute(
+            "INSERT INTO unverified_counts (network, n) VALUES (4, ?1)
+             ON CONFLICT (network) DO UPDATE SET n = excluded.n",
+            [n],
+        )
+        .unwrap();
+}
+
+fn kept_usenet(store: &Store) -> i64 {
+    count(store, "SELECT n FROM unverified_counts WHERE network = 4")
+}
+
+fn usenet_rows(store: &Store) -> i64 {
+    count(
+        store,
+        "SELECT count(*) FROM unverified_items WHERE network = 4",
+    )
+}
+
+/// At the real cap: a kept usenet count that drifted over [`USENET_CAP`]
+/// (a write the triggers missed) is recounted by the next write that adds
+/// an item, before it evicts anything. Trusted, it would have evicted a
+/// whole step, the write's own item with it. BitTorrent's count is left
+/// alone.
+#[test]
+fn a_usenet_count_forced_over_the_cap_heals_before_it_evicts() {
+    let mut store = Store::open_in_memory(StoreConfig::default()).unwrap();
+    let src = store.register_source("prowlarr", "1", T).unwrap();
+    let nyaa = store.register_source("nyaa", "1", T).unwrap();
+    let claims = Claims {
+        name: Some("x".into()),
+        ..Claims::default()
+    };
+    let keys = usenet_keys(0..4);
+    let p = prepared(&store, 0);
+    store
+        .put_unverified(&[NewUnverified {
+            network: Network::Bt,
+            key: &p.info_hash.0,
+            source: nyaa,
+            private_source: false,
+            claims: Some(&claims),
+            at: T,
+        }])
+        .unwrap();
+    store
+        .put_unverified(&usenet_finds(&keys[..3], src, &claims))
+        .unwrap();
+    let over = USENET_CAP as i64 + 50;
+    force_usenet_count(&store, over);
+    // Seen again: nothing added, nothing evicted, nothing counted.
+    store
+        .put_unverified(&usenet_finds(&keys[..1], src, &claims))
+        .unwrap();
+    assert_eq!((kept_usenet(&store), usenet_rows(&store)), (over, 3));
+    let put = store
+        .put_unverified(&usenet_finds(&keys[3..], src, &claims))
+        .unwrap();
+    assert!(matches!(put[..], [Put::New(_)]), "{put:?}");
+    assert_eq!((kept_usenet(&store), usenet_rows(&store)), (4, 4));
+    assert_eq!(store.unverified_count(Network::Usenet).unwrap(), 4);
+    assert_eq!(store.unverified_count(Network::Bt).unwrap(), 1);
+}
+
+/// At the real cap: a drift that leaves the count under the cap (too high
+/// or too low) is left alone until a write's new usenet items pass a
+/// multiple of [`RECOUNT_EVERY`] in the store's id sequence; that write
+/// recounts. A correct count stays as it is across a mark.
+#[test]
+fn a_usenet_drift_under_the_cap_heals_at_a_recount_mark() {
+    let mut store = Store::open_in_memory(StoreConfig::default()).unwrap();
+    let src = store.register_source("prowlarr", "1", T).unwrap();
+    let claims = Claims {
+        name: Some("x".into()),
+        ..Claims::default()
+    };
+    let keys = usenet_keys(0..8);
+    let jump = |store: &Store| {
+        store
+            .connection()
+            .execute(
+                "UPDATE id_seq SET next = (next / ?1 + 1) * ?1",
+                [RECOUNT_EVERY],
+            )
+            .unwrap();
+    };
+    store
+        .put_unverified(&usenet_finds(&keys[..2], src, &claims))
+        .unwrap();
+    // A correct count across a mark: still the rows.
+    jump(&store);
+    store
+        .put_unverified(&usenet_finds(&keys[2..3], src, &claims))
+        .unwrap();
+    assert_eq!((kept_usenet(&store), usenet_rows(&store)), (3, 3));
+    for (forced, k) in [(1_000, 3), (-2, 5)] {
+        force_usenet_count(&store, forced);
+        let rows = usenet_rows(&store);
+        // No mark passed: left as it is.
+        store
+            .put_unverified(&usenet_finds(&keys[k..k + 1], src, &claims))
+            .unwrap();
+        assert_eq!(
+            (kept_usenet(&store), usenet_rows(&store)),
+            (forced + 1, rows + 1)
+        );
+        // The next new item passes a mark: the count is the rows again.
+        jump(&store);
+        store
+            .put_unverified(&usenet_finds(&keys[k + 1..k + 2], src, &claims))
+            .unwrap();
+        assert_eq!(
+            (kept_usenet(&store), usenet_rows(&store)),
+            (rows + 2, rows + 2)
+        );
+    }
 }
