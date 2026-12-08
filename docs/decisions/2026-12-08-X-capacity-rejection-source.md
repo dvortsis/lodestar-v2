@@ -3,7 +3,7 @@
 From `docs/decisions/2026-11-23-runner-records-r14.md` (lane L2): `dht_peer_rejection_reasons_total{reason="capacity"}` ran 3.8 to 6.1 M an hour on four lanes, and it isn't fetch admission. This slice lets the next lane say which caller is turned away. Counts only: no wait, rate, cap or bound changes.
 
 ## Where capacity refusals come from (step 0)
-- **One site.** `Actor::admit_request` (`crates/dht/src/node/actor.rs`) is the only place that counts `peer_rejected_capacity`. It refuses when the actor's queued and running owned requests already fill its slots (32, `PEER_REQUEST_CAPACITY`).
+- **One site.** `Actor::admit_request` (`crates/dht/src/node/actor.rs`) is the only place that counts `peer_rejected_capacity`. It refuses when the actor's queued and running owned requests already fill its slots: `Config::peer_slots()`, 32 (`PEER_REQUEST_CAPACITY`) by default, or the intensity preset's count with `dht.preset_slots` on.
 - **Two commands reach it:**
   - `Command::RequestPeers`, sent by `NodeHandle::request_peers_with`. Callers: the pipeline's finder (`crates/pipeline/src/dht.rs`, `forward`, a pool request without a session) and the cluster worker's finder (`crates/lodestar/src/worker/dht.rs`, `forward`, which never streams).
   - `Command::RequestSession`, sent by `NodeHandle::request_session`. Caller: the pipeline's finder, for a pool request with a session (`dht.streaming_peers` on).

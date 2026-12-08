@@ -4907,21 +4907,32 @@ mod tests {
             snap.peer_rejected_capacity
         );
         // Paused and caller-closed refusals keep their own reasons only,
-        // with and without a permit.
-        let (tx, rx) = oneshot::channel();
-        drop(rx);
-        a.on_command(Command::RequestPeers(InfoHash([3; 20]), tx, permit()));
+        // with and without a permit, at capacity as well.
+        let closed = || {
+            let (tx, rx) = oneshot::channel();
+            drop(rx);
+            tx
+        };
+        a.on_command(Command::RequestPeers(InfoHash([3; 20]), closed(), permit()));
+        a.on_command(Command::RequestPeers(InfoHash([3; 20]), closed(), None));
         a.on_command(Command::SetPaused(true));
-        let (tx, mut rx) = oneshot::channel();
-        a.on_command(Command::RequestPeers(InfoHash([3; 20]), tx, None));
-        assert!(rx.try_recv().unwrap().is_none());
+        for p in [permit(), None] {
+            let (tx, mut rx) = oneshot::channel();
+            a.on_command(Command::RequestPeers(InfoHash([3; 20]), tx, p));
+            assert!(rx.try_recv().unwrap().is_none());
+        }
         let snap = a.stats.snapshot();
-        assert_eq!(snap.peer_rejected_caller_closed, 1);
-        assert_eq!(snap.peer_rejected_paused, 1);
+        assert_eq!(snap.peer_rejected_caller_closed, 2);
+        assert_eq!(snap.peer_rejected_paused, 2);
         assert_eq!(
             snap.peer_capacity_rejections,
             [1; CapacitySource::ALL.len()]
         );
+        // `ALL` is in declaration order, so `ALL[i] as usize == i`: the
+        // count and the render index the same slot.
+        for (i, source) in CapacitySource::ALL.into_iter().enumerate() {
+            assert_eq!(source as usize, i);
+        }
         assert_eq!(
             CapacitySource::ALL.map(CapacitySource::as_str),
             ["final", "final_coordinated", "stream", "stream_coordinated"]

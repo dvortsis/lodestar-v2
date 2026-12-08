@@ -1078,7 +1078,8 @@ pub struct StatsSnapshot {
     pub peer_rejected_capacity: u64,
     pub peer_rejected_paused: u64,
     pub peer_rejected_caller_closed: u64,
-    /// By [`CapacitySource::ALL`]'s order.
+    /// Indexed by `CapacitySource as usize` ([`CapacitySource::ALL`]
+    /// lists them in that order).
     pub peer_capacity_rejections: [u64; CapacitySource::ALL.len()],
     pub peer_ack_failed: u64,
     pub peer_command_full: u64,

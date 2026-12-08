@@ -1291,9 +1291,6 @@ fn render_stream_pool(o: &mut Out, p: &lodestar_sources::PoolStats) {
     );
 }
 
-/// The routing tables' size, and how much of it is good: a node that
-/// stops answering keeps its slot, so only the second shows a network
-/// that has gone (X-routing-table-metric).
 /// X-capacity-rejection-source: the actor's capacity refusals by the
 /// caller's request (docs/metrics.md). A fixed set from the code; the
 /// values sum to `dht_peer_rejection_reasons_total{reason="capacity"}`.
@@ -1304,15 +1301,18 @@ fn render_capacity_sources(o: &mut Out, d: &StatsSnapshot) {
         "counter",
         "Capacity rejections by the caller's request: final or stream, with or without an admission permit.",
     );
-    for (i, source) in CapacitySource::ALL.iter().enumerate() {
+    for source in CapacitySource::ALL {
         o.value(
             "dht_peer_capacity_rejections_total",
             &format!("source=\"{}\"", source.as_str()),
-            d.peer_capacity_rejections[i],
+            d.peer_capacity_rejections[source as usize],
         );
     }
 }
 
+/// The routing tables' size, and how much of it is good: a node that
+/// stops answering keeps its slot, so only the second shows a network
+/// that has gone (X-routing-table-metric).
 fn render_routing(o: &mut Out, d: &StatsSnapshot) {
     o.one(
         "dht_routing_nodes",
