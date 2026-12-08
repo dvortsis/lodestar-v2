@@ -1,6 +1,6 @@
 {
   "runner_session": "session_01EYhgh4JX3AmHzKXPjYCoUg",
-  "updated_at": "2026-12-08T15:40:31Z",
+  "updated_at": "2026-12-08T18:41:11Z",
   "launches": {
     "date": "2026-10-22",
     "count": 45
@@ -4262,7 +4262,7 @@
   },
   "blocked_on_owner": [],
   "launches_today": 34,
-  "last_heartbeat": "2026-12-08T15:40:31Z",
+  "last_heartbeat": "2026-12-08T18:41:11Z",
   "owner_questions": [],
   "last_owner_push": "2026-10-22T14:19Z F1b sign-off reminder (blocks W6, X-email)",
   "runner_prs_open": [
@@ -11638,7 +11638,7 @@
       "effect": "AWS stop = 90% of the lower of $130.56 and $133.72 = $117.50 of new AWS spend from 2026-11-23T00:31Z (r15 rule; conservative: spend since 00:31Z already counts against it). Replaces the interim $100 stop."
     }
   ],
-  "heartbeat": "2026-12-08T15:40:31Z",
+  "heartbeat": "2026-12-08T18:41:11Z",
   "updated": "2026-12-04T02:47Z",
   "pause": {
     "since": "2026-12-06T17:45Z",
@@ -12609,10 +12609,10 @@
   ],
   "size_file_holder": {
     "path": "web/.size-limit.mjs",
-    "holder": "UP-2 (#1106, API lane)",
-    "since": "2026-11-24T06:47:24Z",
-    "scope": "securityLoader upload; WatchFolder on demand + bodyMaps.UploadScreen; UP-2 (runner 2.26) raises to measured, rounded up to 0.01 kB; stop if UploadScreen first view > 45 kB",
-    "next": "whichever running slice next needs it (GS-5 likely); none edits it until #1106 merges"
+    "holder": null,
+    "since": null,
+    "scope": "free: UP-2 (#1106) merged 2026-11-27; one holder at a time, the builder assigns it",
+    "next": "whichever slice next needs it"
   },
   "handover": {
     "file": "HANDOVER.md",
@@ -12642,26 +12642,7 @@
     "Runner records PR: X-gs-followups slices.yaml owns gains web/e2e/search-results.fixtures.ts and web/e2e/search-results-adaptive.routes.test.ts-snapshots/search-drawer-1440-linux.png (rv-1121).",
     "metrics docs PR (held by owner pause): also docs/metrics.md:677 and crates/lodestar/src/metrics.rs:1643 help text: dht_sample_spill_slots now counts live cooldowns only (rv-1122)"
   ],
-  "owns_locks": {
-    "X-sec-S8-25": [
-      "crates/sources/**",
-      "crates/sources-irc/**",
-      "crates/integrations/**",
-      "Cargo.lock (dep edges)",
-      "fuzz/Cargo.lock (edges)",
-      "web/licenses/rust.json (generated)",
-      "crates/tracker-scrape/**"
-    ],
-    "UP-2 (#1106, API lane)": [
-      "web/.size-limit.mjs"
-    ],
-    "X-sec-S8-27": [
-      "crates/dht/**",
-      "fuzz/fuzz_targets/dht_restart.rs",
-      "fuzz/seeds/dht_restart/**",
-      "docs/decisions/2026-11-27-X-sec-S8-27.md"
-    ]
-  },
+  "owns_locks": {},
   "next_pick": {
     "note": "2026-12-04T03:09Z: slot 5 -> X-filter03-leftovers (part 1 urgent); slot 1 (after #1258) -> X-filter02-fix; then X-crfix-search02, X-crfix-settings-logging, X-sec-cr-dht by lane",
     "unheld": true
