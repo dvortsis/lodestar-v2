@@ -465,6 +465,9 @@ pub struct Stats {
     pub peer_rejected_capacity: AtomicU64,
     pub peer_rejected_paused: AtomicU64,
     pub peer_rejected_caller_closed: AtomicU64,
+    /// `peer_rejected_capacity` by the caller's request, by
+    /// [`CapacitySource`].
+    pub peer_capacity_rejections: [AtomicU64; CapacitySource::ALL.len()],
     pub peer_ack_failed: AtomicU64,
     pub peer_command_full: AtomicU64,
     pub peer_command_closed: AtomicU64,
@@ -619,6 +622,7 @@ impl Stats {
             peer_rejected_capacity: g(&self.peer_rejected_capacity),
             peer_rejected_paused: g(&self.peer_rejected_paused),
             peer_rejected_caller_closed: g(&self.peer_rejected_caller_closed),
+            peer_capacity_rejections: std::array::from_fn(|i| g(&self.peer_capacity_rejections[i])),
             peer_ack_failed: g(&self.peer_ack_failed),
             peer_command_full: g(&self.peer_command_full),
             peer_command_closed: g(&self.peer_command_closed),
@@ -906,6 +910,49 @@ impl QueuedDrop {
     }
 }
 
+/// Which caller's owned request the actor refused for capacity
+/// (`dht_peer_capacity_rejections_total{source}`): the command it came in
+/// on and whether it carried an admission permit (CR-ADM). The set is
+/// fixed by the code, never by network input, and partitions
+/// `dht_peer_rejection_reasons_total{reason="capacity"}`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CapacitySource {
+    /// [`NodeHandle::request_peers_with`] without a permit: the pool's
+    /// lookups with coordinated admission off, or for a private key.
+    Final,
+    /// [`NodeHandle::request_peers_with`] holding a permit: the pool's
+    /// coordinated admission.
+    FinalCoordinated,
+    /// [`NodeHandle::request_session`] without a permit: the pool's
+    /// streaming lookups (CR-1a-S) with coordinated admission off, or for
+    /// a private key.
+    Stream,
+    /// [`NodeHandle::request_session`] holding a permit.
+    StreamCoordinated,
+}
+
+impl CapacitySource {
+    pub const ALL: [CapacitySource; 4] = [
+        CapacitySource::Final,
+        CapacitySource::FinalCoordinated,
+        CapacitySource::Stream,
+        CapacitySource::StreamCoordinated,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            CapacitySource::Final => "final",
+            CapacitySource::FinalCoordinated => "final_coordinated",
+            CapacitySource::Stream => "stream",
+            CapacitySource::StreamCoordinated => "stream_coordinated",
+        }
+    }
+
+    pub(crate) fn count(self, stats: &Stats) {
+        Stats::inc(&stats.peer_capacity_rejections[self as usize]);
+    }
+}
+
 /// Where an admission permit (CR-ADM) went back to its finder's pool
 /// (`dht_peer_permit_returns_total{boundary}`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1031,6 +1078,8 @@ pub struct StatsSnapshot {
     pub peer_rejected_capacity: u64,
     pub peer_rejected_paused: u64,
     pub peer_rejected_caller_closed: u64,
+    /// By [`CapacitySource::ALL`]'s order.
+    pub peer_capacity_rejections: [u64; CapacitySource::ALL.len()],
     pub peer_ack_failed: u64,
     pub peer_command_full: u64,
     pub peer_command_closed: u64,
