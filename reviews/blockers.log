@@ -24,3 +24,4 @@
 2026-12-07T18:42Z B-26 new: main CI filter budget undecided on ff29a942 (noisy runner, self-reported); one re-run requested. main:E2E is B-25 (13:13Z nightly, before #1369), watched until the next nightly.
 2026-12-07T18:46Z B-26: re-run green (filter budget, ci-ok) on ff29a942; noisy-runner flake. A recurrence gets a test-design slice.
 2026-12-08T14:35Z B-24, B-25 fixed: 2026-12-08 nightly on ff29a942 green for RustSec, macOS tests-b and E2E (fixture). Nightly CI's one red is test (macos, lib) cancelled with no runner assigned (no steps ran): GitHub capacity; one re-run requested.
+2026-12-08T14:56Z 2026-12-08 nightly CI on ff29a942 green after the one re-run (macos lib had no runner). Main fully green.
