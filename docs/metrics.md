@@ -713,6 +713,7 @@ New metrics preserve the existing scheduling and attempt definitions:
 | Metric | Meaning |
 | --- | --- |
 | `dht_peer_rejection_reasons_total{reason}` | Exclusive `caller_closed`, `paused`, `capacity` partition of actor rejection |
+| `dht_peer_capacity_rejections_total{source}` | The `capacity` reason above split by which request the caller made, a fixed set from the code: `final` (`request_peers_with` without a permit: the pool's lookups with `dht.coordinated_admission` off, or for a private key), `final_coordinated` (the same holding an admission permit), `stream` (`request_session` without a permit: the pool's streaming lookups, `dht.streaming_peers`) and `stream_coordinated` (the same holding a permit). The four sum to `dht_peer_rejection_reasons_total{reason="capacity"}`; a scrape taken while refusals are being counted can see them briefly differ. Paused and caller-closed refusals aren't counted here. All four are exported, at 0 until counted. ([X-capacity-rejection-source](decisions/2026-12-08-X-capacity-rejection-source.md)) |
 | `dht_peer_ack_failed_total` | Ownership acknowledgment lost before queue insertion |
 | `dht_peer_command_full_total`, `dht_peer_command_closed_total` | Handoff failed before actor admission |
 | `fetch_finder_full_total`, `fetch_finder_closed_total` | Pool-to-finder handoff failures |

@@ -580,6 +580,7 @@ pub fn render(m: &Monitor, dht: Option<&StatsSnapshot>, fetch: &FetchStats) -> S
                 value,
             );
         }
+        render_capacity_sources(&mut o, d);
         for (name, value) in [
             ("dht_peer_ack_failed_total", d.peer_ack_failed),
             ("dht_peer_command_full_total", d.peer_command_full),
@@ -1288,6 +1289,25 @@ fn render_stream_pool(o: &mut Out, p: &lodestar_sources::PoolStats) {
         "Keys whose first fetch followed a streamed batch.",
         get(&p.stream_first_fetches),
     );
+}
+
+/// X-capacity-rejection-source: the actor's capacity refusals by the
+/// caller's request (docs/metrics.md). A fixed set from the code; the
+/// values sum to `dht_peer_rejection_reasons_total{reason="capacity"}`.
+fn render_capacity_sources(o: &mut Out, d: &StatsSnapshot) {
+    use lodestar_dht::node::CapacitySource;
+    o.family(
+        "dht_peer_capacity_rejections_total",
+        "counter",
+        "Capacity rejections by the caller's request: final or stream, with or without an admission permit.",
+    );
+    for source in CapacitySource::ALL {
+        o.value(
+            "dht_peer_capacity_rejections_total",
+            &format!("source=\"{}\"", source.as_str()),
+            d.peer_capacity_rejections[source as usize],
+        );
+    }
 }
 
 /// The routing tables' size, and how much of it is good: a node that
@@ -2088,6 +2108,38 @@ mod tests {
                 "docs/metrics.md has no row for {family}"
             );
         }
+    }
+
+    /// X-capacity-rejection-source: each source renders its own value
+    /// under its own label, every source is exported at 0, and the family
+    /// has its row in docs/metrics.md.
+    #[test]
+    fn capacity_rejections_render_by_source() {
+        let d = StatsSnapshot {
+            peer_capacity_rejections: [3, 5, 7, 11],
+            ..StatsSnapshot::default()
+        };
+        let mut o = Out(String::new());
+        render_capacity_sources(&mut o, &d);
+        let out = o.0;
+        for line in [
+            "# TYPE lodestar_dht_peer_capacity_rejections_total counter\n",
+            "lodestar_dht_peer_capacity_rejections_total{source=\"final\"} 3\n",
+            "lodestar_dht_peer_capacity_rejections_total{source=\"final_coordinated\"} 5\n",
+            "lodestar_dht_peer_capacity_rejections_total{source=\"stream\"} 7\n",
+            "lodestar_dht_peer_capacity_rejections_total{source=\"stream_coordinated\"} 11\n",
+        ] {
+            assert_eq!(out.matches(line).count(), 1, "{line}: {out}");
+        }
+        let mut o = Out(String::new());
+        render_capacity_sources(&mut o, &StatsSnapshot::default());
+        assert_eq!(o.0.matches("} 0\n").count(), 4, "{}", o.0);
+        let doc = include_str!("../../../docs/metrics.md");
+        assert!(
+            doc.lines()
+                .any(|l| l.starts_with("| `dht_peer_capacity_rejections_total{source}`")),
+            "docs/metrics.md has no row for dht_peer_capacity_rejections_total"
+        );
     }
 
     /// The doc's tables name series without the `lodestar_` prefix that
