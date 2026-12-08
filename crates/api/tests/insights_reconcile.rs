@@ -729,10 +729,10 @@ fn reconcile(range: &str, r: &Readings) -> Result<(), String> {
 
 /// The strip and every stage page agree on each pair counted on the same
 /// time base, for the current period and the previous one (Compare; `all`
-/// has none), at
-/// hourly (24 h, 7 d) and daily (30 d, all) buckets. The funnel differs
-/// from the event-time pages as the decisions file says, and only by time
-/// base: it agrees with them once the range holds every cohort and event.
+/// has none), at hourly (24 h, 7 d) and daily (30 d, all) buckets. The
+/// funnel differs from the event-time pages as the decisions file says,
+/// and only by time base: it agrees with them once the range holds every
+/// cohort and event.
 #[tokio::test]
 async fn the_strip_and_the_stage_pages_agree() {
     let f = fixture();
