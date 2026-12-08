@@ -15,7 +15,7 @@
 ## Tests
 - `infra/dev-vm/tests/test_pia_login.py` runs both functions in bash on local server lists: no network, no root.
   - Capitalised names pass and come out lower case.
-  - The step's own list of bad names, plus capitalised forms of each, still fails.
+  - The step's own list of bad names still fails, with capitalised forms of most of them added. Names with a NUL byte, and names that aren't strings, go through the server list, since bash's arguments can't hold a NUL.
   - Region filtering is unchanged.
   - A hostile id stays on one line.
 - One test ties the copy to the step: the label pattern, the jq check and the lowercasing must match the step's text, so a change to either side shows.

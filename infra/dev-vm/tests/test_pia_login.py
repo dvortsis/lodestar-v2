@@ -5,7 +5,6 @@ Offline: the functions run in bash on a local server list, no network."""
 import json
 import pathlib
 import re
-import shutil
 import subprocess
 import unittest
 
@@ -53,7 +52,6 @@ BAD = ["", "a" * 64, "A" * 64, ".".join(["a" * 63] * 4), ".".join(["A" * 63] * 4
        "a,b", "a=b", "a~b", "a'b", 'a"b', "a`b", "Ａ"]
 
 
-@unittest.skipUnless(shutil.which("jq"), "jq is not installed")
 class RegionChoiceTest(unittest.TestCase):
     def test_capitalised_names_pass_and_come_out_lower_case(self):
         for cn in GOOD:
@@ -110,6 +108,9 @@ class RegionChoiceTest(unittest.TestCase):
             region("us_numcn", 401),
             region("us_nullcn", None),
             region("us_listcn", ["a"]),
+            # NUL bytes can't reach bash's argv, so they're tested here only.
+            region("us_nul", "a\x00b"),
+            region("us_nulport", "A\u0000:1.2.3.4:"),
         ] + [region(f"us_bad{i}", cn) for i, cn in enumerate(BAD)]}
         r = us_wg_regions(servers)
         self.assertEqual(r.returncode, 0, r)
