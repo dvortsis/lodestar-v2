@@ -988,6 +988,11 @@ Extracted the same way from the owner's messages and answers in the "M0 - M2 sta
      - **Each run:** find the blockers (CI on main and across pull requests, flakes, the CI queue, stale or conflicted pull requests, idle or stuck slots, refusals, repeat review findings, slices that can't launch). Confirm each in primary data and find its root cause. Fix the cause with the smallest change, and add a guard for anything that recurs. Route each fix to the runner, a slice, the session that owns the pull request, or the owner, and verify it on the next sweep.
      - **Unchanged:** the quality bar, the owner's numbers and security decisions, and §2.100. The owner hears only about what only they can do, or a P1 that lasts past one review.
 
+106. **The Duet builder runs the build; the runner session keeps round 1** (owner, 2026-12-08T17:00:39Z, through the Duet builder's thread: "Take over as builder. Manage 4 build slices."; the runner confirmed it and stood down at 18:40Z).
+     - **The Duet builder is "the runner" for building** wherever §2.102 named the runner session: slot assignments, launches, step-0 rulings, reviews, merges of slice PRs, and runner-state's `pause` and `slots`. It lifts the 2026-12-06 pause for slots 1 to 4 only; slots 5 and 6 stay paused.
+     - **The runner session keeps:** round 1 on lodestar-host and the crawler run path; the X-test-vm inbox; the owner desk; the blocker sweep and the unsafe-code guard on `main`, with findings for the builder; its records PRs; and custody of held detail. It sends each held fix session only its own part, by private message, to the session the builder names, and reviews each push of a held branch for hygiene.
+     - **Unchanged:** §2.89's night hours, §2.99, §2.100 and the held-findings rule. §2.91's six slots stay the limit; four run.
+
 ## 3. Points still open (not decided by the owner)
 - **The libtorrent interop harness.** A commit adding it was rejected *(M0–M2, 10-20 23:41:23)*, possibly as an interruption rather than a refusal. It isn't built.
 - **First-load budget.** The approved plan said JS < 200 KB gzipped; the later UI plan (§10.1) uses ≤ 100 KB total first load (JS ≤ 45 KB). The stricter §10.1 figures apply until the owner says otherwise.

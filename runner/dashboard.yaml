@@ -334,6 +334,7 @@ placement:
   - X-index-banner-late
   - X-querybar-static-q
   - X-shell-nav-cls
+  - X-shell-nav-cls-b
   - S-search-*
   - S-detail
   - S-compare

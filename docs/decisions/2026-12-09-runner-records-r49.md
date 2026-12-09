@@ -1,6 +1,6 @@
 # Runner records r49
 
-The build runner's records from 2026-12-07 to 2026-12-09, after r48 (#1367). The calls below are the runner's, under `docs/owner-decisions.md` §2.19 and §2.26. No owner decision changes.
+The build runner's records from 2026-12-07 to 2026-12-09, after r48 (#1367). The calls below are the runner's, under `docs/owner-decisions.md` §2.19 and §2.26. The owner's own decision moves building to the Duet builder; `docs/owner-decisions.md` §2.106 records it, and it changes who §2.102 names for building.
 
 ## Building moves to the Duet builder (the owner, 2026-12-08T17:00:39Z)
 - **The owner's decision:** "Take over as builder. Manage 4 build slices." The Duet builder now:
@@ -57,14 +57,15 @@ The build runner's records from 2026-12-07 to 2026-12-09, after r48 (#1367). The
 ## New slices (from the builder's follow-ups)
 | Slice | From | Note |
 |---|---|---|
-| X-sampler-streak-collect-allowlist | #1376 | collect.py keeps the sampler's three new series. After round 1 (CR-R1): collect.py's hash is in the round's record |
+| X-sampler-streak-collect-allowlist | #1376 | collect.py keeps the sampler's two new gauges and its streak-event counter. After round 1 (CR-R1): collect.py's hash is in the round's record |
 | X-capacity-collect-allowlist | #1372 | collect.py keeps the capacity rejections by source. After round 1, for the same reason |
 | X-capacity-source-by-pool-reason | #1372 | On the shipped defaults every refusal is `source="final"`; carry the pool's own reason |
 | X-bt-count-heal | #1373 | The BitTorrent caps heal as usenet's does; the recount cost at the 2M cap is a §2.26 call |
-| X-pia-region-id-check | #1370's review | One malformed region drops every region (fails closed). Test VM's login only; clear of any held slice, since X-sec-S5-08-09 merged as #1362 |
+| X-pia-region-id-check | #1370's review | A malformed region shape drops every region (fails closed). Test VM's login only; clear of any held slice, since X-sec-S5-08-09 merged as #1362. Built as #1386 |
 | X-rowactions-cards-arrowdown | #1377 | The loaded menu's ArrowDown in Cards |
 | X-alert-noun-rest | #1381 | API errors, OpenAPI text, the alert routing setting and code comments |
-| X-regex-percolate-scope | #1382 | Percolation uses the regex scope (r17) |
+| X-regex-percolate-scope | #1382 | A run's first search and a promoted row's first due take the unsealed path, so they don't narrow by the range yet (r17) |
+| X-shell-nav-cls-b | #1384 | The retry of X-shell-nav-cls under a fresh id, so the dashboard doesn't show it done |
 
 ## Refinements for the owner's flag list (§2.19), from the builder
 - #1373: the usenet heal's bounded window.
