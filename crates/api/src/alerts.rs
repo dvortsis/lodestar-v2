@@ -1,15 +1,15 @@
-//! Saved-search alerts (§8 "Saved searches → alerts", §9, §10.8): the
-//! list, the read marker, the nav badge, the `alerts` SSE event and the
-//! RSS feed per saved search.
+//! Alerts and their matches (§8 "Saved searches → alerts", §9, §10.8):
+//! the list, the read marker, the nav badge, the `alerts` SSE event and
+//! the RSS feed per alert.
 //!
-//! **Visibility (content safety):** the percolator stores an alert for
-//! every match (B8). Every way out of here shows only alerts on torrents
+//! **Visibility (content safety):** the percolator stores every match
+//! (B8). Every way out of here shows only matches on torrents
 //! search would show: none a filter rule hid ([`flags::HIDDEN`]), and no
 //! Adult while "Show adult content" is off (§20.9: left out entirely).
 //! The list, the feed and the badge apply it in SQL
-//! ([`Store::shown_alerts`], [`Store::unread_shown`]), so a search whose
+//! ([`Store::shown_alerts`], [`Store::unread_shown`]), so an alert whose
 //! matches are mostly withheld costs one index scan, not a lookup per
-//! row under the shared reader lock; the event checks each new alert
+//! row under the shared reader lock; the event checks each new match
 //! with [`shown_row`], and a test holds the SQL and the per-row rule
 //! together. No response carries a count of what was left out.
 //!
@@ -88,7 +88,7 @@ fn search_not_found() -> ApiError {
     ApiError::new(
         StatusCode::NOT_FOUND,
         "saved_search_not_found",
-        "There's no saved search with that id.",
+        "There's no alert with that id.",
     )
 }
 
@@ -116,10 +116,10 @@ fn hidden_type(adult: bool) -> Option<u8> {
 
 // ---- SSE -------------------------------------------------------------------
 
-/// Announces a percolation run's new alerts (`created`, from
-/// [`Store::record_percolation`]) as one `alerts` event per saved search,
-/// counting only alerts on torrents shown now. A search whose new alerts
-/// are all withheld sends nothing. Returns how many events it published.
+/// Announces a percolation run's new matches (`created`, from
+/// [`Store::record_percolation`]) as one `alerts` event per alert,
+/// counting only matches on torrents shown now. An alert whose new
+/// matches are all withheld sends nothing. Returns how many events it published.
 ///
 /// The events are tagged with the visibility they were counted under, so
 /// one counted while Adult was shown is withheld once it's hidden.
@@ -166,7 +166,7 @@ pub fn announce(
 
 // ---- handlers ----------------------------------------------------------------
 
-/// A saved search's alerts, newest first. Only alerts on torrents search
+/// One alert's matches, newest first. Only matches on torrents search
 /// would show: none a filter rule hid, and Adult only while "Show adult
 /// content" is on. A page is full unless the list ends: withheld rows are
 /// skipped, never counted.
@@ -175,7 +175,7 @@ pub fn announce(
     get,
     path = "/saved-searches/{id}/alerts",
     tag = "library",
-    params(("id" = i64, Path, description = "The saved search's id."), AlertsQuery),
+    params(("id" = i64, Path, description = "The alert's id."), AlertsQuery),
     responses(
         (status = 200, body = AlertsPage),
         (status = 400, body = ErrorEnvelope, description = "`repeated_parameter` (a parameter sent more than once), `bad_parameter` (`limit` isn't a whole number) or `bad_cursor` (a cursor this server didn't give out). Each names the parameter at fault in `field` where there is one."),
@@ -235,9 +235,9 @@ pub(crate) async fn list(
     .map_err(internal)?
 }
 
-/// Marks alerts read up to `through` (the highest alert id you saw), for
-/// one saved search or all of them. Alerts that arrived since stay unread.
-/// It returns no count: one would reveal alerts that are withheld.
+/// Marks matches read up to `through` (the highest match id you saw),
+/// for one alert or all of them. Matches that arrived since stay unread.
+/// It returns no count: one would reveal matches that are withheld.
 #[utoipa::path(
     operation_id = "markAlertsRead",
     post,
@@ -273,8 +273,8 @@ pub(crate) async fn mark_read(
     .map_err(internal)?
 }
 
-/// Unread alerts across every saved search, on torrents search would show:
-/// the nav badge, equal to the sum of the saved searches' `unread`.
+/// Unread matches across every alert, on torrents search would show:
+/// the nav badge, equal to the sum of the alerts' `unread`.
 #[utoipa::path(
     operation_id = "getUnreadAlerts",
     get,
@@ -406,18 +406,18 @@ fn not_modified(headers: &HeaderMap, tag: &str) -> bool {
         .any(|t| t == "*" || t.strip_prefix("W/").unwrap_or(t) == tag)
 }
 
-/// A saved search's alerts as RSS 2.0: the 50 newest on torrents search
+/// One alert's matches as RSS 2.0: the 50 newest on torrents search
 /// would show, each with a magnet enclosure. Feed readers that can't sign
 /// in pass a feed token as `?token=`; an API key with the `feeds` scope
 /// works too. Private-source torrents never appear. Anything the caller
-/// can't have (another search's token, a search without RSS, an unknown
+/// can't have (another alert's token, an alert without RSS, an unknown
 /// id) is the same `404 feed_not_found`.
 #[utoipa::path(
     operation_id = "getFeed",
     get,
     path = "/feeds/{id}",
     tag = "library",
-    params(("id" = i64, Path, description = "The saved search's id."), FeedQuery),
+    params(("id" = i64, Path, description = "The alert's id."), FeedQuery),
     responses(
         (status = 200, description = "The feed.", content_type = "application/rss+xml", body = String),
         (status = 304, description = "Unchanged since the `ETag` sent in `If-None-Match`."),
@@ -434,7 +434,7 @@ pub(crate) async fn feed(
     headers: HeaderMap,
     Path(id): Path<String>,
 ) -> ApiResult<Response> {
-    // Any id that isn't a saved search's is the one 404, whatever its shape.
+    // Any id that isn't an alert's is the one 404, whatever its shape.
     let id = id.parse::<i64>().map_err(|_| feed_not_found())?;
     if !access.reaches_feed(id) {
         return Err(feed_not_found());

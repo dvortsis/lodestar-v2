@@ -333,7 +333,7 @@ bytes:software<=5%
 
 Ages use `m` or `min` (minutes), `h`, `d`, `w`, `mo` (30 days) and `y` (365 days): `30m`, `6h`, `7d`, `2w`, `3mo`, `1y`.
 
-Ages stay relative. A saved search with `discovered:<7d` always means "the last 7 days from now", not the week you saved it. Dates are in UTC.
+Ages stay relative. An alert with `discovered:<7d` always means "the last 7 days from now", not the week you created it. Dates are in UTC.
 
 ```query
 discovered:<7d
@@ -443,7 +443,7 @@ sig:0123456789abcdef0123456789abcdef01234567
 - Give it a signature (16 hex digits) or the info hash of a torrent (40 hex digits, or a magnet link). With a hash, you get that torrent and every torrent with the same payload.
 - A torrent with no content files has no signature: by hash, it finds only itself.
 - After an upgrade, Lodestar fills in the signature of torrents it already had in the background. Until that's done, `sig:` finds only the torrents done so far, and the results say they may be incomplete.
-- A saved search with `sig:` and a pasted hash waits for that background work for new torrents, then catches up on the ones it missed. While the work runs, an unverified item that becomes a verified torrent alerts only if the pasted hash's torrent is already done. Otherwise that one alert is missed.
+- An alert with `sig:` and a pasted hash waits for that background work for new torrents, then catches up on the ones it missed. While the work runs, an unverified item that becomes a verified torrent is a new match only if the pasted hash's torrent is already done. Otherwise that one match is missed.
 
 A shortened signature is an error, so a typo never quietly finds nothing:
 
@@ -510,7 +510,7 @@ show /s\d\de\d\d/
 - **Limits** keep patterns from slowing every search: at most 4 patterns in one search, each at most 512 bytes, nested at most 16 deep, with repeat counts up to 100 and classes small enough to match quickly. A pattern over a limit is refused with the reason.
 - **Lodestar first narrows by the pattern's three-letter pieces and by the words next to it**, then checks each remaining name. A word or a quoted phrase in the same search means only names with it are checked, and a `-word` means names with that word aren't: `show /s\d\de\d\d/` checks only names with "show" in them. A word on the other side of `|` doesn't narrow (`show | /x/`), and neither do filters such as `res:`, `ext:`, `size:` or `seeders:` beside a pattern. A pattern with no such piece and no word beside it (`/.+/`, `/\d/`) checks every name, so it's slower. To make a pattern faster, add a word next to it or give it a longer piece of plain text.
 - **All the patterns in one search share 2 seconds**, planning included. The facet counts and the "try removing" suggestions for that search reuse what the search already checked, so they agree with its count however much later they load. For those suggestions, a search that finds nothing also checks the names the words next to the pattern ruled out, within the same 2 seconds. If that doesn't fit, the search's own answer is unchanged, and a suggestion that needs those names shows no count. When the 2 seconds run out, the search stops and shows what it had found by then. The results page then says "Stopped after 2 s", and the count and the filter counts are marked "≈": the count can be too low, or too high when the pattern excludes (`-/x/`). Narrow the pattern for a full count. Lodestar checks only a few pattern searches at a time, about half your processor's cores (up to 4), so other work keeps running. While others are being checked, yours waits its turn, and that wait counts toward its 2 seconds.
-- **Saved searches with a pattern** don't skip torrents when the pattern runs out of time. The alert check tries the same torrents again a minute later, then waits twice as long after each further stop, up to an hour, so their alerts arrive late. Other saved searches aren't held up. If it keeps running out of time, the log says so once an hour (the `search.percolate_regex_stopped` event). Narrow the pattern to fix it.
+- **Alerts with a pattern** don't skip torrents when the pattern runs out of time. The alert check tries the same torrents again a minute later, then waits twice as long after each further stop, up to an hour, so their new matches arrive late. Other alerts aren't held up. If it keeps running out of time, the log says so once an hour: "An alert's regex ran out of time; its new matches wait for the next check" (the `search.percolate_regex_stopped` event). Narrow the pattern to fix it.
 - **Exports never come out short:** exporting a search whose pattern runs out of time fails with "This search took too long to check every /regex/ match". Narrow the pattern and export again.
 - Filter rules can't use patterns: a rule with `/…/` is refused when you save it.
 

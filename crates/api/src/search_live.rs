@@ -14,7 +14,7 @@
 //!   count: the stored query carries the clauses that leave them out, and
 //!   quarantined or dropped torrents are never indexed (§20).
 //! - **Matching** is the percolator's: after each commit it runs these as
-//!   count-only entries ([`percolate_live`]) once the saved searches of
+//!   count-only entries ([`percolate_live`]) once the alerts of
 //!   that run are recorded and announced, on what's left of the same
 //!   budget, with the same range cap. Live queries never delay an alert.
 //! - **Delivery** is per session, never broadcast: each `/events`
@@ -517,9 +517,9 @@ pub struct LiveRun {
 
 /// Runs `live`'s registrations against `index` up to `through`, as
 /// count-only entries of [`percolate`], and adds their counts. The
-/// percolator calls it after a run's saved searches, with the same token,
+/// percolator calls it after a run's alerts, with the same token,
 /// so they share one budget and live queries only get what's left. After
-/// saved searches ran (`after_saved`), even the first can be stopped
+/// the alerts ran (`after_saved`), even the first can be stopped
 /// inside its scan, so a nearly spent budget isn't overrun; otherwise the
 /// first always completes, so a run that starts one finishes one.
 pub fn percolate_live(
@@ -551,7 +551,7 @@ pub fn percolate_live(
     let p = percolate(index, &entries, through, limits, now, cancel)?;
     let ran_keys: Vec<i64> = p.matched.iter().map(|m| m.id).collect();
     // A pattern the run's budget cut waits too: live entries get only what
-    // saved searches left of the budget, so it would otherwise be first,
+    // the alerts left of the budget, so it would otherwise be first,
     // and cut, every pass.
     live.regex_ran(&p.regex_stopped, &p.regex_cut, &ran_keys);
     let from: HashMap<i64, i64> = due.iter().map(|d| (d.key, d.watermark)).collect();
@@ -1206,7 +1206,7 @@ pub(crate) mod tests {
         assert!(l.lock().regs.iter().all(|r| r.regex_wait.is_none()));
     }
 
-    /// After saved searches ran, a live pattern gets only what's left of
+    /// After the alerts ran, a live pattern gets only what's left of
     /// the run's budget. Cut by that budget mid-verify, it waits too, and
     /// the pass doesn't report `more`.
     #[test]
