@@ -655,11 +655,10 @@ fn a_query_that_stopped_on_every_candidate_finishes_within_its_words() {
 
 /// X-regex-lazy-verify: a search that finds nothing verifies
 /// the candidates its words left out too, within its own budget, so its
-/// recovery counts, within the API's 20 ms, verify nothing and are those
-/// of verifying every candidate (as on `main`). Verifying the 20,000
-/// names `rarity` leaves out wouldn't fit in 20 ms, and a recovery count
-/// that verified even one would stop here: a work limit of none is set
-/// while they're counted.
+/// recovery counts verify nothing and are those of verifying every
+/// candidate (as on `main`), so they fit the API's 20 ms. A recovery
+/// count that verified even one of the 20,000 names `rarity` leaves out
+/// would stop here: a work limit of none is set while they're counted.
 #[test]
 fn recovery_counts_of_a_search_that_found_nothing_verify_nothing() {
     let _reset = Reset;
@@ -702,11 +701,13 @@ fn recovery_counts_of_a_search_that_found_nothing_verify_nothing() {
     assert_eq!(eager, [want(2), want(20_000)]);
     let lazy = lease(false);
     regex_verify::stop_after_candidates_on_this_thread(Some(0));
+    // A generous budget: `stop_after_candidates(Some(0))` is what proves
+    // nothing is verified, and the real 20 ms would flake on a loaded runner.
     let got = recovery::totals_on(
         &lazy,
         &removals,
         &CancelToken::new(),
-        recovery::RECOVERY_BUDGET,
+        Duration::from_secs(60),
     )
     .unwrap();
     assert_eq!(got, eager);
