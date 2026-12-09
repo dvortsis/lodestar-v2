@@ -295,7 +295,7 @@ mod tests {
         RssChannel {
             title: "Lodestar: 4K nature docs".into(),
             link: "http://lodestar.lan/searches/7".into(),
-            description: "New results for the saved search \"4K nature docs\".".into(),
+            description: "New results for the alert \"4K nature docs\".".into(),
             built_at: 1_761_134_400,
         }
     }
@@ -325,7 +325,7 @@ mod tests {
 <channel>
   <title>Lodestar: 4K nature docs</title>
   <link>http://lodestar.lan/searches/7</link>
-  <description>New results for the saved search &amp;quot;4K nature docs&amp;quot;.</description>
+  <description>New results for the alert &amp;quot;4K nature docs&amp;quot;.</description>
   <lastBuildDate>Wed, 22 Oct 2025 12:00:00 GMT</lastBuildDate>
   <item>
     <title>Planet.Earth.III.0.2160p</title>

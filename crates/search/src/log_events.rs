@@ -28,7 +28,7 @@ lodestar_log::catalogue! {
         id: "search.percolate_search_failed",
         component: Search,
         level: Warn,
-        message: "A saved search failed in the index while matching new torrents",
+        message: "An alert failed in the index while matching new torrents",
         fields: { saved_search: Label },
     }
     /// A saved search's `/…/` verify ran out of its time budget while
@@ -41,7 +41,7 @@ lodestar_log::catalogue! {
         id: "search.percolate_regex_stopped",
         component: Search,
         level: Warn,
-        message: "A saved search's regex ran out of time; its alerts wait for the next check",
+        message: "An alert's regex ran out of time; its new matches wait for the next check",
         fields: { saved_search: Label },
     }
     /// Renaming an index folder failed; trying again (`attempt`).
@@ -238,7 +238,7 @@ lodestar_log::catalogue! {
         id: "search.saved_verified_rewritten",
         component: Search,
         level: Info,
-        message: "Saved searches made with Show unverified now include imports",
+        message: "Alerts made with Show unverified now include imports",
         fields: { rewritten: Size, unparseable: Size, too_long: Size },
     }
 }

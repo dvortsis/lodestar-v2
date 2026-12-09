@@ -10,7 +10,7 @@ use lodestar_integrations::{Notification, NotificationItem, NotificationKind};
 
 fn channel() -> RssChannel {
     RssChannel {
-        title: "Lodestar: saved search".into(),
+        title: "Lodestar: alert".into(),
         link: "http://lodestar.lan/searches/7".into(),
         description: "New results".into(),
         built_at: 1_761_134_400,
