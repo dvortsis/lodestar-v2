@@ -97,7 +97,7 @@ pub struct ApiState {
     pub settings: Option<Arc<dyn settings::SettingsApi>>,
     /// `None` when no pipeline runs (tests, tools).
     pub ops: Option<Arc<dyn ops::OpsApi>>,
-    /// A read-write connection for user data: saved searches, user
+    /// A read-write connection for user data: alerts, user
     /// items, collections and API keys (§7, §12). `None` when not
     /// served (tests, tools).
     pub user_data: Option<Arc<Mutex<Store>>>,

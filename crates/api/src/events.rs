@@ -1,6 +1,6 @@
 //! `GET /events` (§9): the server-sent event stream. New torrents (from
 //! the live indexer's commit hook), crawler stats, rebuild progress,
-//! settings saves ([`EventHub::settings_saved`]) and saved-search alerts
+//! settings saves ([`EventHub::settings_saved`]) and alerts' new matches
 //! ([`EventHub::alerts`], from the percolator); Insights deltas (B11a)
 //! are typed and reserved.
 //!
@@ -599,7 +599,7 @@ impl EventHub {
         }))
     }
 
-    /// Publishes one saved search's `alerts` event. `adult_shown` says
+    /// Publishes one alert's `alerts` event. `adult_shown` says
     /// whether it was counted while Adult was shown: such an event is
     /// withheld from clients once Adult is hidden, replay included, as a
     /// `torrents` event is.

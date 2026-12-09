@@ -1,10 +1,12 @@
-//! `/saved-searches` (§8 "Saved searches → alerts", §10.8): a query kept
-//! under a name, with whether it alerts, serves RSS, or is paused.
+//! `/saved-searches` (§8 "Saved searches → alerts", §10.8): alerts, each
+//! a query kept under a name, with whether it notifies in the app, serves
+//! RSS, or is paused. The path keeps its old name; the noun is "alert"
+//! (`docs/ui-glossary.md`).
 //!
 //! The notifier's channels and the watermark are the store's and B9's:
 //! the DTOs don't carry them, and an edit keeps the channels it didn't
-//! touch. A saved search holds a query, not torrents, so no visibility
-//! rule applies here; its alerts (B9) do apply them.
+//! touch. An alert holds a query, not torrents, so no visibility rule
+//! applies here; its matches (B9) do apply them.
 
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
@@ -38,7 +40,7 @@ pub fn routes() -> Router<ApiState> {
     )
 }
 
-/// Saved searches kept, paused ones included: each one runs against
+/// Alerts kept, paused ones included: each one runs against
 /// every commit's new torrents (B9), so the count bounds that work.
 pub(crate) const MAX_SAVED_SEARCHES: u64 = 1_000;
 
@@ -46,7 +48,7 @@ fn not_found() -> ApiError {
     ApiError::new(
         StatusCode::NOT_FOUND,
         "saved_search_not_found",
-        "There's no saved search with that id.",
+        "There's no alert with that id.",
     )
 }
 
@@ -151,7 +153,7 @@ fn sort_of(sort: Option<String>) -> ApiResult<Option<String>> {
     .transpose()
 }
 
-/// Every saved search, oldest first, with its alert counts.
+/// Every alert, oldest first, with its match counts.
 #[utoipa::path(
     operation_id = "listSavedSearches",
     get,
@@ -175,7 +177,7 @@ pub(crate) async fn list(State(s): State<ApiState>) -> ApiResult<Json<Vec<SavedS
     .map_err(internal)?
 }
 
-/// Saves a search. It alerts only on torrents indexed from now on.
+/// Creates an alert. It matches only torrents indexed from now on.
 #[utoipa::path(
     operation_id = "createSavedSearch",
     post,
@@ -202,12 +204,12 @@ pub(crate) async fn create(
     let adult = s.adult.shown();
     tokio::task::spawn_blocking(move || {
         let mut store = writer.lock().expect("user data lock");
-        // Every saved search percolates after every commit (B9).
+        // Every alert percolates after every commit (B9).
         if store.saved_search_count().map_err(internal)? >= MAX_SAVED_SEARCHES {
             return Err(ApiError::new(
                 StatusCode::CONFLICT,
                 "too_many_saved_searches",
-                "You have the most saved searches Lodestar keeps (1,000); delete one first.",
+                "You have the most alerts Lodestar keeps (1,000); delete one first.",
             ));
         }
         let mark = watermark(&s, &store)?;
@@ -230,13 +232,13 @@ pub(crate) async fn create(
     .map_err(internal)?
 }
 
-/// One saved search.
+/// One alert.
 #[utoipa::path(
     operation_id = "getSavedSearch",
     get,
     path = "/saved-searches/{id}",
     tag = "library",
-    params(("id" = i64, Path, description = "The saved search's id.")),
+    params(("id" = i64, Path, description = "The alert's id.")),
     responses(
         (status = 200, body = SavedSearchView),
         (status = 404, body = ErrorEnvelope, description = "`saved_search_not_found`."),
@@ -255,8 +257,8 @@ pub(crate) async fn get_one(
     .map_err(internal)?
 }
 
-/// Changes a saved search. Any subset: a field not sent keeps its value,
-/// the notifier's channels included. Resuming a paused search skips what
+/// Changes an alert. Any subset: a field not sent keeps its value,
+/// the notifier's channels included. Resuming a paused alert skips what
 /// was indexed while it was paused; editing the query does not move
 /// where it left off.
 #[utoipa::path(
@@ -264,7 +266,7 @@ pub(crate) async fn get_one(
     patch,
     path = "/saved-searches/{id}",
     tag = "library",
-    params(("id" = i64, Path, description = "The saved search's id.")),
+    params(("id" = i64, Path, description = "The alert's id.")),
     request_body = SavedSearchPatch,
     responses(
         (status = 200, body = SavedSearchView),
@@ -321,13 +323,13 @@ pub(crate) async fn patch(
     .map_err(internal)?
 }
 
-/// Deletes a saved search with its alerts and feed tokens.
+/// Deletes an alert with its matches and feed tokens.
 #[utoipa::path(
     operation_id = "deleteSavedSearch",
     delete,
     path = "/saved-searches/{id}",
     tag = "library",
-    params(("id" = i64, Path, description = "The saved search's id.")),
+    params(("id" = i64, Path, description = "The alert's id.")),
     responses(
         (status = 200, body = OkResponse),
         (status = 404, body = ErrorEnvelope, description = "`saved_search_not_found`."),
