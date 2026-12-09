@@ -16,7 +16,7 @@
         "tags": [
           "library"
         ],
-        "summary": "Marks alerts read up to `through` (the highest alert id you saw), for\none saved search or all of them. Alerts that arrived since stay unread.\nIt returns no count: one would reveal alerts that are withheld.",
+        "summary": "Marks alerts read up to `through` (the highest alert id you saw), for\none alert or all of them. Matches that arrived since stay unread.\nIt returns no count: one would reveal alerts that are withheld.",
         "operationId": "markAlertsRead",
         "requestBody": {
           "content": {
@@ -65,7 +65,7 @@
         "tags": [
           "library"
         ],
-        "summary": "Unread alerts across every saved search, on torrents search would show:\nthe nav badge, equal to the sum of the saved searches' `unread`.",
+        "summary": "Unread matches across every alert, on torrents search would show:\nthe nav badge, equal to the sum of the alerts' `unread`.",
         "operationId": "getUnreadAlerts",
         "responses": {
           "200": {
@@ -3463,13 +3463,13 @@
         "tags": [
           "library"
         ],
-        "summary": "A saved search's alerts as RSS 2.0: the 50 newest on torrents search\nwould show, each with a magnet enclosure. Feed readers that can't sign\nin pass a feed token as `?token=`; an API key with the `feeds` scope\nworks too. Private-source torrents never appear. Anything the caller\ncan't have (another search's token, a search without RSS, an unknown\nid) is the same `404 feed_not_found`.",
+        "summary": "One alert's matches as RSS 2.0: the 50 newest on torrents search\nwould show, each with a magnet enclosure. Feed readers that can't sign\nin pass a feed token as `?token=`; an API key with the `feeds` scope\nworks too. Private-source torrents never appear. Anything the caller\ncan't have (another alert's token, an alert without RSS, an unknown\nid) is the same `404 feed_not_found`.",
         "operationId": "getFeed",
         "parameters": [
           {
             "name": "id",
             "in": "path",
-            "description": "The saved search's id.",
+            "description": "The alert's id.",
             "required": true,
             "schema": {
               "type": "integer",
@@ -6291,7 +6291,7 @@
         "tags": [
           "library"
         ],
-        "summary": "Every saved search, oldest first, with its alert counts.",
+        "summary": "Every alert, oldest first, with its match counts.",
         "operationId": "listSavedSearches",
         "responses": {
           "200": {
@@ -6321,7 +6321,7 @@
         "tags": [
           "library"
         ],
-        "summary": "Saves a search. It alerts only on torrents indexed from now on.",
+        "summary": "Creates an alert. It matches only torrents indexed from now on.",
         "operationId": "createSavedSearch",
         "requestBody": {
           "content": {
@@ -6390,13 +6390,13 @@
         "tags": [
           "library"
         ],
-        "summary": "One saved search.",
+        "summary": "One alert.",
         "operationId": "getSavedSearch",
         "parameters": [
           {
             "name": "id",
             "in": "path",
-            "description": "The saved search's id.",
+            "description": "The alert's id.",
             "required": true,
             "schema": {
               "type": "integer",
@@ -6439,13 +6439,13 @@
         "tags": [
           "library"
         ],
-        "summary": "Deletes a saved search with its alerts and feed tokens.",
+        "summary": "Deletes an alert with its matches and feed tokens.",
         "operationId": "deleteSavedSearch",
         "parameters": [
           {
             "name": "id",
             "in": "path",
-            "description": "The saved search's id.",
+            "description": "The alert's id.",
             "required": true,
             "schema": {
               "type": "integer",
@@ -6488,13 +6488,13 @@
         "tags": [
           "library"
         ],
-        "summary": "Changes a saved search. Any subset: a field not sent keeps its value,\nthe notifier's channels included. Resuming a paused search skips what\nwas indexed while it was paused; editing the query does not move\nwhere it left off.",
+        "summary": "Changes an alert. Any subset: a field not sent keeps its value,\nthe notifier's channels included. Resuming a paused alert skips what\nwas indexed while it was paused; editing the query does not move\nwhere it left off.",
         "operationId": "patchSavedSearch",
         "parameters": [
           {
             "name": "id",
             "in": "path",
-            "description": "The saved search's id.",
+            "description": "The alert's id.",
             "required": true,
             "schema": {
               "type": "integer",
@@ -6569,13 +6569,13 @@
         "tags": [
           "library"
         ],
-        "summary": "A saved search's alerts, newest first. Only alerts on torrents search\nwould show: none a filter rule hid, and Adult only while \"Show adult\ncontent\" is on. A page is full unless the list ends: withheld rows are\nskipped, never counted.",
+        "summary": "One alert's matches, newest first. Only matches on torrents search\nwould show: none a filter rule hid, and Adult only while \"Show adult\ncontent\" is on. A page is full unless the list ends: withheld rows are\nskipped, never counted.",
         "operationId": "listAlerts",
         "parameters": [
           {
             "name": "id",
             "in": "path",
-            "description": "The saved search's id.",
+            "description": "The alert's id.",
             "required": true,
             "schema": {
               "type": "integer",
@@ -11014,7 +11014,7 @@
       },
       "AlertRow": {
         "type": "object",
-        "description": "One alert: a torrent a saved search matched once it became searchable.",
+        "description": "One match: a torrent an alert matched once it became searchable.",
         "required": [
           "created_at",
           "id",
@@ -11030,7 +11030,7 @@
           "id": {
             "type": "integer",
             "format": "int64",
-            "description": "The alert's id, never reused. `POST /alerts/read` takes the\nhighest one you saw."
+            "description": "The match's id, never reused. `POST /alerts/read` takes the\nhighest one you saw."
           },
           "read": {
             "type": "boolean",
@@ -11043,7 +11043,7 @@
       },
       "AlertsEvent": {
         "type": "object",
-        "description": "`event: alerts`: a saved search matched torrents that just became\nsearchable. One event per saved search per percolation run; the\nmatches themselves come from `GET /saved-searches/{id}/alerts`. Only\ntorrents search would show count: none a filter rule hid, and no\nAdult while \"Show adult content\" is off (§20.9). A run whose new\nmatches are all hidden sends no event.",
+        "description": "`event: alerts`: an alert matched torrents that just became\nsearchable. One event per alert per percolation run; the\nmatches themselves come from `GET /saved-searches/{id}/alerts`. Only\ntorrents search would show count: none a filter rule hid, and no\nAdult while \"Show adult content\" is off (§20.9). A run whose new\nmatches are all hidden sends no event.",
         "required": [
           "alert",
           "matched",
@@ -11055,12 +11055,12 @@
           "alert": {
             "type": "integer",
             "format": "int64",
-            "description": "The highest new alert's id (shown ones only)."
+            "description": "The highest new match's id (shown ones only)."
           },
           "matched": {
             "type": "integer",
             "format": "int64",
-            "description": "New alerts on torrents you can see; at least 1.",
+            "description": "New matches on torrents you can see; at least 1.",
             "minimum": 0
           },
           "max_id": {
@@ -11070,12 +11070,12 @@
           },
           "notify": {
             "type": "boolean",
-            "description": "The saved search alerts in the app (its `alert` flag): notify only\nwhen true. Otherwise the event only refreshes counts."
+            "description": "The alert notifies in the app (its `alert` flag): notify only\nwhen true. Otherwise the event only refreshes counts."
           },
           "saved_search": {
             "type": "integer",
             "format": "int64",
-            "description": "The saved search's id."
+            "description": "The alert's id."
           }
         },
         "example": {
@@ -11099,7 +11099,7 @@
             "items": {
               "$ref": "#/components/schemas/AlertRow"
             },
-            "description": "Newest first: only alerts on torrents search would show."
+            "description": "Newest first: only matches on torrents search would show."
           },
           "next_cursor": {
             "type": [
@@ -11112,7 +11112,7 @@
       },
       "AlertsRead": {
         "type": "object",
-        "description": "`POST /alerts/read`: marks alerts read up to the highest one you saw,\nso alerts that arrived while the page was open stay unread (§10.8's\n\"New since …\" divider).",
+        "description": "`POST /alerts/read`: marks matches read up to the highest one you saw,\nso matches that arrived while the page was open stay unread (§10.8's\n\"New since …\" divider).",
         "required": [
           "through"
         ],
@@ -11123,12 +11123,12 @@
               "null"
             ],
             "format": "int64",
-            "description": "One saved search's alerts; every saved search's when absent."
+            "description": "One alert's matches; every alert's when absent."
           },
           "through": {
             "type": "integer",
             "format": "int64",
-            "description": "The highest alert id you saw."
+            "description": "The highest match id you saw."
           }
         }
       },
@@ -14941,7 +14941,7 @@
           "saved_search_id": {
             "type": "integer",
             "format": "int64",
-            "description": "A feed token's saved search; absent: every feed. API keys take\nnone."
+            "description": "A feed token's alert; absent: every feed. API keys take\nnone."
           },
           "scopes": {
             "type": "array",
@@ -19164,7 +19164,7 @@
               "null"
             ],
             "format": "int64",
-            "description": "A feed token's saved search; null: every feed (or an API key)."
+            "description": "A feed token's alert; null: every feed (or an API key)."
           },
           "scopes": {
             "type": "array",
@@ -22959,7 +22959,7 @@
       },
       "SavedSearchView": {
         "type": "object",
-        "description": "A saved search with what the list view shows beside it. The\nnotifier's channels and the watermark are not part of it.",
+        "description": "An alert with what the list view shows beside it. The\nnotifier's channels and the watermark are not part of it.",
         "required": [
           "alert",
           "alerts",
@@ -27674,7 +27674,7 @@
           "unread": {
             "type": "integer",
             "format": "int64",
-            "description": "Unread alerts across every saved search, on torrents search would\nshow: the sum of the saved searches' `unread`.",
+            "description": "Unread matches across every alert, on torrents search would show:\nthe sum of the alerts' `unread`.",
             "minimum": 0
           }
         },
@@ -28956,7 +28956,7 @@
     },
     {
       "name": "library",
-      "description": "Your marks, collections and saved searches (§7, §10.5, §10.8)."
+      "description": "Your marks, collections and alerts (§7, §10.5, §10.8)."
     },
     {
       "name": "logs",

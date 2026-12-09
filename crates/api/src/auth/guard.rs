@@ -52,7 +52,7 @@ pub enum Access {
     Session,
     /// An API key with these scope bits ([`scope`]).
     Key { id: i64, scopes: u32 },
-    /// A feed token: one saved search's feed, or (`None`) every feed.
+    /// A feed token: one alert's feed, or (`None`) every feed.
     Feed {
         id: i64,
         saved_search_id: Option<i64>,
@@ -60,8 +60,8 @@ pub enum Access {
 }
 
 impl Access {
-    /// Whether this caller may read saved search `id`'s feed. A feed
-    /// route answers `false` as 404, so a token for one search can't
+    /// Whether this caller may read alert `id`'s feed. A feed
+    /// route answers `false` as 404, so a token for one alert can't
     /// tell which others exist.
     pub fn reaches_feed(&self, id: i64) -> bool {
         match *self {

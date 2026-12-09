@@ -315,10 +315,10 @@ fn not_found() -> ApiError {
 
 fn store_error(e: StoreError) -> ApiError {
     match e {
-        StoreError::NotFound("saved search") => ApiError::new(
+        StoreError::NotFound("alert") => ApiError::new(
             StatusCode::NOT_FOUND,
             "saved_search_not_found",
-            "There's no such saved search.",
+            "There's no such alert.",
         )
         .field("saved_search_id"),
         e => internal(e),
@@ -354,7 +354,7 @@ fn check(body: &CreateKeyRequest, now: i64) -> ApiResult<Spec> {
             if body.saved_search_id.is_some() {
                 return Err(ApiError::bad_request(
                     "bad_key",
-                    "Only a feed token belongs to a saved search.",
+                    "Only a feed token belongs to an alert.",
                 )
                 .field("saved_search_id"));
             }

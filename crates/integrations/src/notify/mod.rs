@@ -38,7 +38,7 @@ pub enum Channel {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NotificationKind {
-    /// A saved search found new results (§8, §10.8).
+    /// An alert found new results (§8, §10.8).
     Alert,
     /// The daily or weekly Insights digest (§10.9.7).
     Digest,

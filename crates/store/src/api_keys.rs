@@ -28,7 +28,7 @@ use crate::{Error, Result, Store};
 pub enum KeyKind {
     /// Torznab and integrations; its scopes say what it may do.
     ApiKey,
-    /// Read-only RSS: one saved search's feed, or every feed.
+    /// Read-only RSS: one alert's feed, or every feed.
     FeedToken,
 }
 
@@ -59,7 +59,7 @@ pub struct NewApiKey<'a> {
     pub hash: [u8; 32],
     /// Bits defined by the auth code; stored as given.
     pub scopes: u32,
-    /// A feed token for one saved search; must be `None` for an API key.
+    /// A feed token for one alert; must be `None` for an API key.
     pub saved_search_id: Option<i64>,
     pub expires_at: Option<i64>,
 }
@@ -141,16 +141,14 @@ fn ct_eq(a: &[u8; 32], b: &[u8; 32]) -> bool {
 impl Store {
     /// Stores a key's prefix and hash and returns it as listed. A prefix
     /// already in use is [`Error::Invalid`] (the caller makes a new
-    /// secret); an unknown saved search is [`Error::NotFound`].
+    /// secret); an unknown alert is [`Error::NotFound`].
     pub fn create_api_key(&mut self, k: &NewApiKey<'_>, now: i64) -> Result<ApiKey> {
         check_name(k.name)?;
         if !prefix_ok(k.prefix) {
             return Err(Error::Invalid("prefix must be 8-32 of A-Z a-z 0-9 _ -"));
         }
         if k.kind == KeyKind::ApiKey && k.saved_search_id.is_some() {
-            return Err(Error::Invalid(
-                "only a feed token belongs to a saved search",
-            ));
+            return Err(Error::Invalid("only a feed token belongs to an alert"));
         }
         let tx = crate::begin_write(&mut self.conn)?;
         let taken: bool = tx
@@ -164,7 +162,7 @@ impl Store {
                 .prepare_cached("SELECT EXISTS (SELECT 1 FROM saved_searches WHERE id = ?1)")?
                 .query_row([s], |r| r.get(0))?;
             if !known {
-                return Err(Error::NotFound("saved search"));
+                return Err(Error::NotFound("alert"));
             }
         }
         tx.execute(
@@ -466,7 +464,7 @@ mod tests {
         feed.saved_search_id = Some(search + 1);
         assert!(matches!(
             s.create_api_key(&feed, 0),
-            Err(Error::NotFound("saved search"))
+            Err(Error::NotFound("alert"))
         ));
         feed.saved_search_id = Some(search);
         let token = s.create_api_key(&feed, 0).unwrap();

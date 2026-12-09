@@ -8,7 +8,7 @@ use utoipa::ToSchema;
 use super::search::AstNode;
 use super::user_items::nullable;
 
-/// A saved search with what the list view shows beside it. The
+/// An alert with what the list view shows beside it. The
 /// notifier's channels and the watermark are not part of it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
 #[schema(example = json!({

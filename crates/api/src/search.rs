@@ -1542,7 +1542,7 @@ fn explanation(e: &Explanation, served: &[SearchHit]) -> SearchExplain {
 ///
 /// `q` is text the user types now, read with [`Units::Typed`] (§10.12,
 /// U12): the query bar, a typed facet value, `/search?q=`. `/facets`,
-/// `/export`, live search and saved searches read through here, so they
+/// `/export`, live search and alerts read through here, so they
 /// all read the same set as `/search`. Stored text never comes through
 /// here: filter rules read with [`parse`] ([`Units::Stored`]).
 pub(crate) fn request_ast(ast: Option<Node>, q: Option<String>) -> ApiResult<Node> {

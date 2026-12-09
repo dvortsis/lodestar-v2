@@ -56,7 +56,7 @@ const OPEN: [&str; 7] = [
         (name = "settings", description = "The runtime settings registry (§10.10, §11)."),
         (name = "crawler", description = "Stats, the crawler's controls, sources and the network check (§9, §10.9, §18.8)."),
         (name = "events", description = "The live server-sent event stream (§9)."),
-        (name = "library", description = "Your marks, collections and saved searches (§7, §10.5, §10.8)."),
+        (name = "library", description = "Your marks, collections and alerts (§7, §10.5, §10.8)."),
         (name = "logs", description = "What gets logged: events, data kinds and outputs (§12.1)."),
         (name = "meta", description = "This document."),
     ),
@@ -226,6 +226,20 @@ mod tests {
     use utoipa::ToSchema;
 
     use super::*;
+
+    /// "Alert" is the one noun for a search Lodestar keeps running
+    /// (`docs/ui-glossary.md` §1 and §4): the API docs never say "saved
+    /// search". The `/saved-searches` paths are contract and stay, so
+    /// they are the only place the words may appear; identifiers such as
+    /// `saved_search` and `SavedSearchView` don't match either way.
+    #[test]
+    fn the_api_docs_never_say_a_retired_noun() {
+        let text = json().to_lowercase().replace("/saved-searches", "");
+        for retired in ["saved search", "saved-search"] {
+            let hits: Vec<&str> = text.lines().filter(|l| l.contains(retired)).collect();
+            assert!(hits.is_empty(), "{retired:?} in the API docs: {hits:#?}");
+        }
+    }
 
     /// Component names that two parts define differently, with the parts.
     fn collisions(parts: &[(&'static str, Doc)]) -> Vec<String> {

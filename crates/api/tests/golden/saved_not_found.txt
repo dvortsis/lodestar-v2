@@ -1,2 +1,2 @@
 404
-{"error":{"code":"saved_search_not_found","message":"There's no saved search with that id."}}
+{"error":{"code":"saved_search_not_found","message":"There's no alert with that id."}}

@@ -15,7 +15,7 @@ export interface paths {
         put?: never;
         /**
          * Marks alerts read up to `through` (the highest alert id you saw), for
-         *     one saved search or all of them. Alerts that arrived since stay unread.
+         *     one alert or all of them. Matches that arrived since stay unread.
          *     It returns no count: one would reveal alerts that are withheld.
          */
         post: operations["markAlertsRead"];
@@ -33,8 +33,8 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * Unread alerts across every saved search, on torrents search would show:
-         *     the nav badge, equal to the sum of the saved searches' `unread`.
+         * Unread matches across every alert, on torrents search would show:
+         *     the nav badge, equal to the sum of the alerts' `unread`.
          */
         get: operations["getUnreadAlerts"];
         put?: never;
@@ -820,11 +820,11 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * A saved search's alerts as RSS 2.0: the 50 newest on torrents search
+         * One alert's matches as RSS 2.0: the 50 newest on torrents search
          *     would show, each with a magnet enclosure. Feed readers that can't sign
          *     in pass a feed token as `?token=`; an API key with the `feeds` scope
          *     works too. Private-source torrents never appear. Anything the caller
-         *     can't have (another search's token, a search without RSS, an unknown
+         *     can't have (another alert's token, an alert without RSS, an unknown
          *     id) is the same `404 feed_not_found`.
          */
         get: operations["getFeed"];
@@ -1719,10 +1719,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Every saved search, oldest first, with its alert counts. */
+        /** Every alert, oldest first, with its match counts. */
         get: operations["listSavedSearches"];
         put?: never;
-        /** Saves a search. It alerts only on torrents indexed from now on. */
+        /** Creates an alert. It matches only torrents indexed from now on. */
         post: operations["createSavedSearch"];
         delete?: never;
         options?: never;
@@ -1737,17 +1737,17 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** One saved search. */
+        /** One alert. */
         get: operations["getSavedSearch"];
         put?: never;
         post?: never;
-        /** Deletes a saved search with its alerts and feed tokens. */
+        /** Deletes an alert with its matches and feed tokens. */
         delete: operations["deleteSavedSearch"];
         options?: never;
         head?: never;
         /**
-         * Changes a saved search. Any subset: a field not sent keeps its value,
-         *     the notifier's channels included. Resuming a paused search skips what
+         * Changes an alert. Any subset: a field not sent keeps its value,
+         *     the notifier's channels included. Resuming a paused alert skips what
          *     was indexed while it was paused; editing the query does not move
          *     where it left off.
          */
@@ -1762,7 +1762,7 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * A saved search's alerts, newest first. Only alerts on torrents search
+         * One alert's matches, newest first. Only matches on torrents search
          *     would show: none a filter rule hid, and Adult only while "Show adult
          *     content" is on. A page is full unless the list ends: withheld rows are
          *     skipped, never counted.
@@ -3161,7 +3161,7 @@ export interface components {
             /** @description The studio's name. */
             studio: string | null;
         };
-        /** @description One alert: a torrent a saved search matched once it became searchable. */
+        /** @description One match: a torrent an alert matched once it became searchable. */
         AlertRow: {
             /**
              * Format: int64
@@ -3170,7 +3170,7 @@ export interface components {
             created_at: number;
             /**
              * Format: int64
-             * @description The alert's id, never reused. `POST /alerts/read` takes the
+             * @description The match's id, never reused. `POST /alerts/read` takes the
              *     highest one you saw.
              */
             id: number;
@@ -3179,8 +3179,8 @@ export interface components {
             torrent: components["schemas"]["SearchHit"];
         };
         /**
-         * @description `event: alerts`: a saved search matched torrents that just became
-         *     searchable. One event per saved search per percolation run; the
+         * @description `event: alerts`: an alert matched torrents that just became
+         *     searchable. One event per alert per percolation run; the
          *     matches themselves come from `GET /saved-searches/{id}/alerts`. Only
          *     torrents search would show count: none a filter rule hid, and no
          *     Adult while "Show adult content" is off (§20.9). A run whose new
@@ -3196,12 +3196,12 @@ export interface components {
         AlertsEvent: {
             /**
              * Format: int64
-             * @description The highest new alert's id (shown ones only).
+             * @description The highest new match's id (shown ones only).
              */
             alert: number;
             /**
              * Format: int64
-             * @description New alerts on torrents you can see; at least 1.
+             * @description New matches on torrents you can see; at least 1.
              */
             matched: number;
             /**
@@ -3210,37 +3210,37 @@ export interface components {
              */
             max_id: number;
             /**
-             * @description The saved search alerts in the app (its `alert` flag): notify only
+             * @description The alert notifies in the app (its `alert` flag): notify only
              *     when true. Otherwise the event only refreshes counts.
              */
             notify: boolean;
             /**
              * Format: int64
-             * @description The saved search's id.
+             * @description The alert's id.
              */
             saved_search: number;
         };
         /** @description `GET /saved-searches/{id}/alerts`. */
         AlertsPage: {
-            /** @description Newest first: only alerts on torrents search would show. */
+            /** @description Newest first: only matches on torrents search would show. */
             items: components["schemas"]["AlertRow"][];
             /** @description Pass as `cursor` for the next page; null on the last. */
             next_cursor: string | null;
         };
         /**
-         * @description `POST /alerts/read`: marks alerts read up to the highest one you saw,
-         *     so alerts that arrived while the page was open stay unread (§10.8's
+         * @description `POST /alerts/read`: marks matches read up to the highest one you saw,
+         *     so matches that arrived while the page was open stay unread (§10.8's
          *     "New since …" divider).
          */
         AlertsRead: {
             /**
              * Format: int64
-             * @description One saved search's alerts; every saved search's when absent.
+             * @description One alert's matches; every alert's when absent.
              */
             saved_search?: number | null;
             /**
              * Format: int64
-             * @description The highest alert id you saw.
+             * @description The highest match id you saw.
              */
             through: number;
         };
@@ -4778,7 +4778,7 @@ export interface components {
             password?: string;
             /**
              * Format: int64
-             * @description A feed token's saved search; absent: every feed. API keys take
+             * @description A feed token's alert; absent: every feed. API keys take
              *     none.
              */
             saved_search_id?: number;
@@ -6898,7 +6898,7 @@ export interface components {
             revoked_at: number | null;
             /**
              * Format: int64
-             * @description A feed token's saved search; null: every feed (or an API key).
+             * @description A feed token's alert; null: every feed (or an API key).
              */
             saved_search_id: number | null;
             scopes: components["schemas"]["KeyScope"][];
@@ -8790,7 +8790,7 @@ export interface components {
             sort: string | null;
         };
         /**
-         * @description A saved search with what the list view shows beside it. The
+         * @description An alert with what the list view shows beside it. The
          *     notifier's channels and the watermark are not part of it.
          * @example {
          *       "alert": true,
@@ -11478,8 +11478,8 @@ export interface components {
         UnreadAlerts: {
             /**
              * Format: int64
-             * @description Unread alerts across every saved search, on torrents search would
-             *     show: the sum of the saved searches' `unread`.
+             * @description Unread matches across every alert, on torrents search would show:
+             *     the sum of the alerts' `unread`.
              */
             unread: number;
         };
@@ -14518,7 +14518,7 @@ export interface operations {
             };
             header?: never;
             path: {
-                /** @description The saved search's id. */
+                /** @description The alert's id. */
                 id: number;
             };
             cookie?: never;
@@ -16285,7 +16285,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                /** @description The saved search's id. */
+                /** @description The alert's id. */
                 id: number;
             };
             cookie?: never;
@@ -16317,7 +16317,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                /** @description The saved search's id. */
+                /** @description The alert's id. */
                 id: number;
             };
             cookie?: never;
@@ -16349,7 +16349,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                /** @description The saved search's id. */
+                /** @description The alert's id. */
                 id: number;
             };
             cookie?: never;
@@ -16408,7 +16408,7 @@ export interface operations {
             };
             header?: never;
             path: {
-                /** @description The saved search's id. */
+                /** @description The alert's id. */
                 id: number;
             };
             cookie?: never;
