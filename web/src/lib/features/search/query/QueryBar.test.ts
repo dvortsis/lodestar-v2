@@ -83,6 +83,10 @@ async function engage(editor: HTMLElement) {
 	);
 }
 
+/** The editor has mounted (the bar shows a URL's query before it does). */
+const liveMounted = () =>
+	waitFor(() => expect(document.querySelector('[data-live]')).not.toBeNull());
+
 async function typeText(editor: HTMLElement, text: string) {
 	editor.textContent = text;
 	await fireEvent(
@@ -137,6 +141,7 @@ describe('the query bar', () => {
 	it('parses a URL query once and shows it in the bar', async () => {
 		visit('/search?q=bunny');
 		const { editor } = setup();
+		await liveMounted();
 		await waitFor(() => expect(editor.textContent).toBe('bunny'));
 		expect(fetchMock.mock.calls.map((c) => c[0])).toEqual(['/api/v1/parse?q=bunny']);
 	});
@@ -232,8 +237,39 @@ describe('the query bar', () => {
 	it('shows the URL query in the bar (a pasted link, back)', async () => {
 		visit('/search?q=res%3A1080p');
 		const { editor } = setup();
+		await liveMounted();
 		await waitFor(() => expect(editor.textContent).toBe('res:1080p'));
 		expect(editor.querySelector('.qt-value')?.textContent).toBe('1080p');
+	});
+
+	it('shows the URL query before the editor loads, as the editor then shows it', async () => {
+		visit('/search?q=big++buck');
+		const { state, editor } = setup();
+		// Still the static bar: a select-all here already selects the query, under no placeholder.
+		expect(document.querySelector('[data-live]')).toBeNull();
+		expect(editor.textContent).toBe('big  buck');
+		const placeholder = screen.getByText('Search, or filter: res:1080p').parentElement!;
+		expect(placeholder.hidden).toBe(true);
+		await liveMounted();
+		// The same text, taken as the URL's and not as typed: nothing is written back.
+		expect(editor.textContent).toBe('big  buck');
+		expect(state.text).toBe('big  buck');
+		expect(placeholder.hidden).toBe(true);
+		expect(navCalls).toEqual([]);
+	});
+
+	it.each([
+		['a line feed', 'big%0Abuck', 'big\nbuck'],
+		['a carriage return and line feed', 'big%0D%0Abuck', 'big\r\nbuck']
+	])('leaves a URL query with %s to the editor, which shows it on one line', async (_, q, text) => {
+		visit(`/search?q=${q}`);
+		const { state, editor } = setup();
+		// The editor shows the break as a space, and would take that differing text as typed.
+		expect(editor.textContent).toBe('');
+		await liveMounted();
+		await waitFor(() => expect(editor.textContent).toBe('big buck'));
+		expect(state.text).toBe(text);
+		expect(navCalls).toEqual([]);
 	});
 });
 

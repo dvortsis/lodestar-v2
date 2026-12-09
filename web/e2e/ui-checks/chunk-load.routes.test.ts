@@ -171,9 +171,10 @@ test.describe('a lazy chunk fails to load', () => {
 		await expect(failed).toHaveText("Results couldn't load.Retry");
 		expect(gate.hit).toBeGreaterThan(0);
 		await expect(page.getByRole('grid', { name: 'Matching torrents' })).toHaveCount(0);
-		// The bar shows the URL's query only once its lazy editor (`Live.svelte`) has mounted, which
-		// under load can be well after the results failed. Until then a select-all selects an empty
-		// bar, and the query then fills in ahead of the typing (`q=lanternharbor`).
+		// The cases after this select all and type into the lazy editor (`Live.svelte`), which under
+		// load can mount well after the results failed. The static bar shows the URL's query before
+		// then, so the text alone doesn't show the editor is there: wait for its message line too.
+		await expect(page.locator('[data-live]')).toHaveCount(1);
 		await expect(page.getByRole('combobox', { name: 'Search torrents' })).toHaveText('lantern');
 		return { errors, failed, gate };
 	}
@@ -197,6 +198,8 @@ test.describe('a lazy chunk fails to load', () => {
 			await go('/search?q=lantern');
 			await expect.poll(() => gate.seen).toBeGreaterThan(0); // the held request has arrived
 			const box = page.getByRole('combobox', { name: 'Search torrents' });
+			// The static bar already shows the URL's query, so the select-all below selects it.
+			await expect(box).toHaveText('lantern');
 			await box.click();
 			await page.keyboard.press('ControlOrMeta+a');
 			await page.keyboard.type('harbor');
