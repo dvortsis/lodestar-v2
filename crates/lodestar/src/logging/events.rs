@@ -303,13 +303,14 @@ lodestar_log::catalogue! {
     }
     /// CR-0d §1.5: the restart witness directory wasn't handed over (a
     /// link, not a directory, `/`, other files in it), so with the restart
-    /// check on the run has no witness and every restart waits out the
-    /// sampling delay. The image sets the variable either way.
+    /// check on the run may have no witness (`no_witness`): a restart then
+    /// restores nothing, but it doesn't wait to sample (CR-0w). The image
+    /// sets the variable either way.
     SYSTEM_WITNESS_DIR_LEFT {
         id: "system.witness_dir_left",
         component: System,
         level: Warn,
-        message: "The restart witness directory was left as it is: if the restart check is on, restarts wait out the sampling delay",
+        message: "The restart witness directory was left as it is: if the restart check is on, restarts may restore nothing, but they don't wait to sample",
         fields: { path: Path, error: Error },
     }
     /// The companion-files folder (`/companions`) at start-up as root:
@@ -810,13 +811,13 @@ lodestar_log::catalogue! {
         fields: { error: Error },
     }
     /// CR-0d §1.5: the service's restart witness folder couldn't be made
-    /// private, so the DHT runs without one and suppresses after every
-    /// restart (`no_witness`).
+    /// private, so the DHT runs without one (`no_witness`): every restart
+    /// restores nothing, but it doesn't wait to sample (CR-0w).
     SERVICE_WITNESS_REFUSED {
         id: "service.witness_refused",
         component: System,
         level: Warn,
-        message: "service: no restart witness folder, so restarts wait out the sampling delay",
+        message: "service: no restart witness folder, so restarts restore nothing, but they don't wait to sample",
         fields: { path: Path, error: Error },
     }
     /// The Windows service stopped on an error.

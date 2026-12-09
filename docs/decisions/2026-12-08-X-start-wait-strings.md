@@ -1,0 +1,15 @@
+# X-start-wait-strings decisions
+
+Text only, from D-start's hand-off (`2026-11-27-D-start.md`, #1148) and runner records r20. Since CR-0w (`2026-11-27-CR-0w.md`) no start waits to sample (owner §2.77, `2026-11-15-owner-no-start-wait.md`): a run without a restart witness (`no_witness`) restores nothing and samples without the old wait. Three texts still said restarts wait.
+
+- **`system.witness_dir_left`** (`crates/lodestar/src/logging/events.rs`): "… if the restart check is on, restarts wait out the sampling delay" becomes "… if the restart check is on, restarts may restore nothing, but they don't wait to sample". "May", because a directory that privdrop leaves as it is can still pass the DHT's own witness check (a link, or one already owned by the target account), so a resume isn't ruled out. Its doc comment says the same.
+- **`service.witness_refused`** (same file): "service: no restart witness folder, so restarts wait out the sampling delay" becomes "service: no restart witness folder, so restarts restore nothing, but they don't wait to sample". Here the run has no witness for certain. Its doc comment no longer says the DHT "suppresses after every restart".
+- **"Doesn't wait to sample", not "samples at once":** a start can still hold for up to 10 s while it loads the restart record, or up to a minute under the crash-loop guard (CR-0w; user guide section 3.8). The messages only say the old wait is gone.
+- **Dockerfile** (`packaging/docker/Dockerfile`, the witness `COPY` comment): the first start after an image update no longer "waits out the full sampling suppression"; it restores nothing, doesn't wait to sample, and may re-ask nodes it had already sampled. This matches user guide section 3.8 and `packaging/docker/README.md` as D-start left them.
+- **Wizard left alone.** UX-start (#1152) already replaced `wizard_how_cold` in `en.json` and `zh.json` ("starts looking as soon as it has joined the network … grows over days and weeks"), and `WizardPage.test.ts` has no check on the old wait, so the brief's conditional item needed nothing.
+- **Event ids, levels and fields are unchanged.** No behaviour changes.
+- **Path note:** D-start's hand-off cites `crates/api/src/events.rs:300` and `:794-799`; the two messages are in `crates/lodestar/src/logging/events.rs`, as the slice's owns say. `crates/api/src/events.rs` has no such text.
+
+## Left for the runner (outside these owns)
+- Stale wait comments that CR-0w also lists: `crates/lodestar/src/privdrop.rs` (`chown_witness_dir`'s "no witness and suppresses"), `crates/lodestar/src/windows/service.rs` (`apply_witness_default`'s "every restart suppresses"), `crates/lodestar/src/worker/dht.rs` (the module doc's "sampling suppression lasts six hours without the restart proof"), plus files in `crates/dht` and `crates/lodestar/src/ops.rs`.
+- Settings → Logging's help for `system.witness_dir_left` (`settings_logging_ev_system_witness_dir_left_h`, en and zh) says "A check folder couldn't be removed", but the event means the folder was left as it is, not handed over; nothing tries to remove it. Older than this slice, and it never mentioned the wait.
