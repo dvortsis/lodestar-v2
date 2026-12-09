@@ -37,11 +37,12 @@
 //!   [`crate::compile`] compiles a second time for it. A name outside
 //!   them can't be in the results whatever the pattern says, so the
 //!   results are the same as verifying every candidate, and `word /x/`
-//!   verifies only the names `word` keeps. A clause the scope doesn't
-//!   cover yet (a facet variant or a recovery count that drops a
-//!   clause, the stem fallback's wider words) extends a kept one
-//!   ([`Shared`]): it verifies only the candidates the kept clause's
-//!   scope left out, under what's left of the same deadline.
+//!   verifies only the names `word` keeps. Facet variants and the stem
+//!   fallback reuse a lease's clauses as they are ([`Shared`]); a lease
+//!   that found nothing [`widen`]s its clauses to every candidate, so
+//!   recovery's counts do too. A clause whose scope a kept one doesn't
+//!   cover extends it: it verifies only the candidates the kept
+//!   clause's scope left out, under what's left of the same deadline.
 //!   [`seal_where`] narrows a percolation run's clauses by its range too.
 
 use std::collections::HashMap;
@@ -215,21 +216,15 @@ pub(crate) fn plan_query(plan: &Plan, field: Field) -> Option<Q> {
 /// One clause of a [`Scope`]: a required clause of the query around a
 /// `/…/` clause (`Must`), or an excluded one (`MustNot`), as compiled,
 /// with a key that names it ([`crate::compile`] writes the node it was
-/// compiled from, with what its compile depended on).
+/// compiled from, with what its compile depended on). Compiled once per
+/// conjunction a compile walks, and shared (not copied) by every `/…/`
+/// clause in it, so a lease holds at most one extra compile of its
+/// clauses however many patterns it has (security review, low 2).
+#[derive(Clone)]
 pub(crate) struct ScopeItem {
     pub(crate) occur: Occur,
-    pub(crate) query: Q,
-    pub(crate) key: String,
-}
-
-impl Clone for ScopeItem {
-    fn clone(&self) -> ScopeItem {
-        ScopeItem {
-            occur: self.occur,
-            query: self.query.box_clone(),
-            key: self.key.clone(),
-        }
-    }
+    pub(crate) query: Arc<dyn Query>,
+    pub(crate) key: Arc<str>,
 }
 
 /// What a `/…/` clause verifies within (X-regex-lazy-verify): the other
@@ -240,21 +235,18 @@ impl Clone for ScopeItem {
 /// work.
 #[derive(Default)]
 pub(crate) struct Scope {
-    items: Vec<(Occur, Q)>,
+    items: Vec<(Occur, Arc<dyn Query>)>,
     /// The items' keys, sorted, without repeats.
-    keys: Vec<String>,
+    keys: Vec<Arc<str>>,
 }
 
 impl Scope {
     pub(crate) fn of(items: &[ScopeItem]) -> Scope {
-        let mut keys: Vec<String> = items.iter().map(|i| i.key.clone()).collect();
+        let mut keys: Vec<Arc<str>> = items.iter().map(|i| i.key.clone()).collect();
         keys.sort_unstable();
         keys.dedup();
         Scope {
-            items: items
-                .iter()
-                .map(|i| (i.occur, i.query.box_clone()))
-                .collect(),
+            items: items.iter().map(|i| (i.occur, i.query.clone())).collect(),
             keys,
         }
     }
@@ -268,6 +260,10 @@ impl Scope {
             .all(|k| narrower.keys.binary_search(k).is_ok())
     }
 
+    fn is_empty(&self) -> bool {
+        self.items.is_empty()
+    }
+
     /// The names the scope keeps, as one query; `None` when it keeps
     /// them all.
     fn query(&self) -> Option<Q> {
@@ -279,8 +275,11 @@ impl Scope {
         )
     }
 
+    /// What the scope holds beyond its shared queries: its keys and an
+    /// overhead an item. (The queries are shared by the clauses of one
+    /// compile, and no larger than the query the lease holds anyway.)
     fn bytes(&self) -> usize {
-        self.keys.iter().map(String::len).sum::<usize>() + self.items.len() * SEGMENT_OVERHEAD
+        self.keys.iter().map(|k| k.len()).sum::<usize>() + self.items.len() * SEGMENT_OVERHEAD
     }
 }
 
@@ -409,8 +408,9 @@ struct State {
     /// The verify permits each segment's verify takes one of first
     /// (X-regex-permit).
     permits: Arc<Permits>,
-    /// What each segment's matches are complete within.
-    scope: Scope,
+    /// What each segment's matches are complete within: emptied once
+    /// [`widen`] has verified every candidate.
+    scope: Mutex<Arc<Scope>>,
     /// A kept clause for the same pattern, verified within a scope that
     /// doesn't cover this one's ([`Shared::get`]): each segment it
     /// verified is read from it, and only what its scope left out is
@@ -440,7 +440,7 @@ impl std::fmt::Debug for RegexQuery {
         f.debug_struct("RegexQuery")
             .field("pattern", &self.source)
             .field("prefilter", &self.trigram.is_some())
-            .field("scope", &self.state.scope.keys)
+            .field("scope", &self.scope().keys)
             .finish()
     }
 }
@@ -472,11 +472,16 @@ impl RegexQuery {
                 partial: AtomicBool::new(false),
                 done: Mutex::default(),
                 permits,
-                scope,
+                scope: Mutex::new(Arc::new(scope)),
                 base: Mutex::new(base),
                 sealed_within: AtomicBool::new(false),
             }),
         }
+    }
+
+    /// What the clause's matches are complete within.
+    fn scope(&self) -> Arc<Scope> {
+        lock(&self.state.scope).clone()
     }
 
     fn out_of_time(&self, cancel: Option<&CancelToken>) -> bool {
@@ -567,7 +572,11 @@ impl RegexQuery {
         if let Some(p) = &prepared.prefilter {
             clauses.push((Occur::Must, p.box_clone()));
         }
-        for (o, q) in self.state.scope.items.iter().chain(within) {
+        let scope = self.scope();
+        for (o, q) in &scope.items {
+            clauses.push((*o, q.box_clone()));
+        }
+        for (o, q) in within {
             clauses.push((*o, q.box_clone()));
         }
         let all = conjunction(clauses.iter().map(|(o, q)| (*o, q.box_clone())).collect())
@@ -575,7 +584,7 @@ impl RegexQuery {
             .transpose()?;
         let skip = lock(&self.state.base)
             .as_ref()
-            .and_then(|b| b.state.scope.query());
+            .and_then(|b| b.scope().query());
         let fresh = match skip {
             Some(skip) => {
                 clauses.push((Occur::MustNot, skip));
@@ -633,42 +642,60 @@ impl RegexQuery {
         cancel: Option<&CancelToken>,
     ) -> tantivy::Result<Matches> {
         let max = reader.max_doc();
+        // What the base clause verified of this segment, if it did: only
+        // the candidates its scope left out are verified here.
+        let base = lock(&self.state.base)
+            .as_ref()
+            .and_then(|b| b.done(reader.segment_id()));
         let Some(re) = &prepared.verifier else {
-            return Ok(Matches::Sparse(Vec::new()));
+            return Ok(union(base.as_deref(), Matches::Sparse(Vec::new()), max));
         };
         #[cfg(test)]
         tests::VERIFIED_ON
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .push((self.source.clone(), std::thread::current().id()));
-        // What the base clause verified of this segment, if it did: only
-        // the candidates its scope left out are verified here.
-        let base = lock(&self.state.base)
-            .as_ref()
-            .and_then(|b| b.done(reader.segment_id()));
-        let walk = match (&base, &candidates.fresh) {
+        let weight = match (&base, &candidates.fresh) {
             (Some(_), Some(fresh)) => Some(fresh),
             _ => candidates.all.as_ref(),
         };
-        let mut walk = walk.map(|w| w.scorer(reader, 1.0)).transpose()?;
-        // The first candidate: with none, every one is verified, so
-        // nothing is partial and no permit is taken, however late.
-        let first = walk.as_ref().map_or(0, |w| w.doc());
-        if first >= max {
-            return Ok(union(base.as_deref(), Matches::Sparse(Vec::new()), max));
-        }
-        if self.out_of_time(cancel) {
+        let (found, whole) = self.walk(re, weight.map(AsRef::as_ref), reader, cancel)?;
+        if !whole {
             self.stop();
-            return Ok(union(base.as_deref(), Matches::Sparse(Vec::new()), max));
+        }
+        Ok(union(base.as_deref(), found, max))
+    }
+
+    /// Verifies `weight`'s candidates in `reader` (every document for
+    /// `None`) until the deadline or `cancel`: the matches found, and
+    /// whether every candidate was verified. The clock and a permit come
+    /// before the candidates' scorer is built, so no work is done past the
+    /// deadline or beside the permits (security review, low 1); a
+    /// segment with no candidate gives its permit back at once.
+    fn walk(
+        &self,
+        re: &Regex,
+        weight: Option<&dyn Weight>,
+        reader: &SegmentReader,
+        cancel: Option<&CancelToken>,
+    ) -> tantivy::Result<(Matches, bool)> {
+        let max = reader.max_doc();
+        if self.out_of_time(cancel) {
+            return Ok((Matches::Sparse(Vec::new()), false));
         }
         // At most a few segments verify at once, process-wide
         // (X-regex-permit). Waiting spends this clause's budget; a verify
         // that gets no permit in time stops as one out of time does. The
         // permit goes back when this returns, or unwinds.
         let Some(_permit) = self.state.permits.acquire(self.state.deadline, cancel) else {
-            self.stop();
-            return Ok(union(base.as_deref(), Matches::Sparse(Vec::new()), max));
+            return Ok((Matches::Sparse(Vec::new()), false));
         };
+        let mut walk = weight.map(|w| w.scorer(reader, 1.0)).transpose()?;
+        // The first candidate: with none, every one is verified.
+        let first = walk.as_ref().map_or(0, |w| w.doc());
+        if first >= max {
+            return Ok((Matches::Sparse(Vec::new()), true));
+        }
         let store = reader.get_store_reader(STORE_BLOCKS)?;
         let alive = reader.alive_bitset();
         let stop_after = STOP_AFTER.with(std::cell::Cell::get);
@@ -681,7 +708,6 @@ impl RegexQuery {
             if (n.is_multiple_of(CHECK_EVERY) && self.out_of_time(cancel))
                 || stop_after.is_some_and(|limit| n > limit)
             {
-                self.stop();
                 return Ok(false);
             }
             if alive.is_some_and(|a| !a.is_alive(doc)) {
@@ -696,11 +722,13 @@ impl RegexQuery {
             }
             Ok(true)
         };
+        let mut whole = true;
         match &mut walk {
             Some(candidates) => {
                 let mut doc = first;
                 while doc != TERMINATED {
                     if !check(doc)? {
+                        whole = false;
                         break;
                     }
                     doc = candidates.advance();
@@ -709,6 +737,7 @@ impl RegexQuery {
             None => {
                 for doc in 0..max {
                     if !check(doc)? {
+                        whole = false;
                         break;
                     }
                 }
@@ -717,7 +746,7 @@ impl RegexQuery {
         if let Matches::Sparse(ids) = &mut found {
             ids.shrink_to_fit();
         }
-        Ok(union(base.as_deref(), found, max))
+        Ok((found, whole))
     }
 
     /// Verifies every segment of `searcher` not done yet, under `cancel`,
@@ -729,10 +758,22 @@ impl RegexQuery {
         only: &dyn Fn(&SegmentReader) -> bool,
         within: &[(Occur, Q)],
     ) -> tantivy::Result<()> {
-        let prepared = self.prepared();
         if !within.is_empty() {
             self.state.sealed_within.store(true, Ordering::Relaxed);
         }
+        // Nothing to verify (a lease's clause reused as it is): nothing is
+        // planned, so a pass after the deadline doesn't stop at planning.
+        let todo = {
+            let done = lock(&self.state.done);
+            searcher
+                .segment_readers()
+                .iter()
+                .any(|r| only(r) && !done.contains_key(&r.segment_id()))
+        };
+        if !todo {
+            return Ok(());
+        }
+        let prepared = self.prepared();
         let candidates = self.candidates(
             prepared.as_deref(),
             EnableScoring::disabled_from_searcher(searcher),
@@ -747,6 +788,64 @@ impl RegexQuery {
             )?;
         }
         Ok(())
+    }
+
+    /// Verifies the candidates the scope left out, in every segment of
+    /// `searcher`, and empties the scope: the clause then holds every
+    /// match of its prefilter's candidates, as verifying eagerly did, so
+    /// a later compile whatever its scope reuses it as it is
+    /// ([`Kept::Same`]). All or nothing: a stop (the deadline, `cancel`,
+    /// no permit) leaves the clause as it was, whole within its scope,
+    /// and not stopped. `false` then.
+    fn widen(&self, searcher: &Searcher, cancel: &CancelToken) -> tantivy::Result<bool> {
+        let scope = self.scope();
+        if scope.is_empty() {
+            return Ok(true);
+        }
+        if self.stopped() || self.state.sealed_within.load(Ordering::Relaxed) {
+            return Ok(false);
+        }
+        // Built by the seal that verified it; never built here, where a
+        // late build would stop the clause.
+        let prepared = match &*lock(&self.state.prepared) {
+            Prep::Ready(p) => p.clone(),
+            Prep::Unbuilt | Prep::Released => return Ok(false),
+        };
+        let Some(re) = &prepared.verifier else {
+            // A refused pattern matches nothing anywhere: nothing is left
+            // out.
+            *lock(&self.state.scope) = Arc::new(Scope::default());
+            return Ok(true);
+        };
+        let mut clauses: Vec<(Occur, Q)> = Vec::new();
+        if let Some(p) = &prepared.prefilter {
+            clauses.push((Occur::Must, p.box_clone()));
+        }
+        if let Some(q) = scope.query() {
+            clauses.push((Occur::MustNot, q));
+        }
+        let weight = conjunction(clauses)
+            .map(|q| q.weight(EnableScoring::disabled_from_searcher(searcher)))
+            .transpose()?;
+        let mut wider = Vec::new();
+        for reader in searcher.segment_readers() {
+            let id = reader.segment_id();
+            // Every segment was sealed first; one that wasn't isn't widened.
+            let Some(had) = self.done(id) else {
+                return Ok(false);
+            };
+            let (found, whole) = self.walk(re, weight.as_deref(), reader, Some(cancel))?;
+            if !whole {
+                return Ok(false);
+            }
+            wider.push((id, union(Some(&had), found, reader.max_doc())));
+        }
+        let mut done = lock(&self.state.done);
+        for (id, m) in wider {
+            done.insert(id, Arc::new(m));
+        }
+        *lock(&self.state.scope) = Arc::new(Scope::default());
+        Ok(true)
     }
 
     /// Every segment of `searcher` not verified yet stays unverified, and
@@ -776,7 +875,7 @@ impl RegexQuery {
     fn retained_bytes(&self) -> usize {
         CLAUSE_OVERHEAD
             + self.source.len()
-            + self.state.scope.bytes()
+            + self.scope().bytes()
             + lock(&self.state.done)
                 .values()
                 .map(|m| m.bytes())
@@ -1073,7 +1172,7 @@ impl Shared {
                 .or(of.first())
                 .map(|r| (*r).clone())
         };
-        if let Some(same) = pick(&mut kept.iter().filter(|r| r.state.scope.covers(scope))) {
+        if let Some(same) = pick(&mut kept.iter().filter(|r| r.scope().covers(scope))) {
             return Some(Kept::Same(same));
         }
         pick(&mut kept.iter()).map(Kept::Base)
@@ -1203,6 +1302,37 @@ fn seal_within(
     Ok(out?)
 }
 
+/// For a lease whose search found nothing and that recovery will count
+/// without each top-level clause: each `/…/` clause of `query` verifies
+/// the candidates its scope left out too, within what's left of the
+/// search's own budget, so every recovery count reuses it as it is and
+/// verifies nothing within `recovery::RECOVERY_BUDGET`. Before
+/// X-regex-lazy-verify every search verified those candidates; now only
+/// one with no results does. A clause that
+/// can't finish in time stays as it was, whole within its scope: the
+/// search's answer is unchanged, and a recovery count that needs more
+/// verifies it then (and stops, the budget being spent, as counts did
+/// before when the search itself stopped).
+pub(crate) fn widen(
+    query: &dyn Query,
+    searcher: &Searcher,
+    cancel: &CancelToken,
+) -> crate::index::Result<()> {
+    if eager() {
+        return Ok(());
+    }
+    let mut out = Ok(());
+    let mut seen: Vec<Arc<State>> = Vec::new();
+    each_clause(query, &mut |r| {
+        if out.is_err() || seen.iter().any(|s| Arc::ptr_eq(s, &r.state)) {
+            return;
+        }
+        seen.push(r.state.clone());
+        out = r.widen(searcher, cancel).map(|_| ());
+    });
+    Ok(out?)
+}
+
 /// Drops each `/…/` clause's verifier and prefilter, keeping only its
 /// verified matches: for a lease, once [`seal`] has verified its
 /// snapshot.
@@ -1233,7 +1363,9 @@ pub fn stopped(compiled: &crate::Compiled) -> bool {
 #[cfg(test)]
 pub(crate) fn scope_keys(query: &dyn Query) -> Vec<Vec<String>> {
     let mut out = Vec::new();
-    each_clause(query, &mut |r| out.push(r.state.scope.keys.clone()));
+    each_clause(query, &mut |r| {
+        out.push(r.scope().keys.iter().map(|k| k.to_string()).collect());
+    });
     out
 }
 
@@ -1515,11 +1647,11 @@ mod tests {
     fn word(f: &Fields, occur: Occur, w: &str) -> ScopeItem {
         ScopeItem {
             occur,
-            query: Box::new(TermQuery::new(
+            query: Arc::new(TermQuery::new(
                 Term::from_field_text(f.name, w),
                 IndexRecordOption::Basic,
             )),
-            key: format!("{occur:?} {w}"),
+            key: format!("{occur:?} {w}").into(),
         }
     }
 
@@ -1694,22 +1826,71 @@ mod tests {
         assert!(eager.stopped());
     }
 
-    /// A verify with no candidate left verifies nothing: it's whole and
-    /// takes no permit.
+    /// A verify with no candidate left verifies nothing: it's whole, and
+    /// gives its permit back at once. The clock and the permit come
+    /// first (security review, low 1): past the deadline, or with no
+    /// permit, it stops before its candidates are looked up.
     #[test]
-    fn no_candidates_is_whole_without_a_permit() {
+    fn no_candidates_is_whole_and_the_permit_comes_first() {
         let (s, f) = index(&["needle one", "other"]);
-        let none = RegexQuery::new(
-            "needle",
-            f.name,
-            Some(f.name_trigram),
-            Instant::now() + VERIFY_BUDGET,
-            Permits::new(0),
-            Scope::of(&[word(&f, Occur::Must, "absent")]),
-            None,
-        );
+        let clause = |permits: &Arc<Permits>, budget| {
+            RegexQuery::new(
+                "needle",
+                f.name,
+                Some(f.name_trigram),
+                Instant::now() + budget,
+                permits.clone(),
+                Scope::of(&[word(&f, Occur::Must, "absent")]),
+                None,
+            )
+        };
+        let one = Permits::new(1);
+        let none = clause(&one, VERIFY_BUDGET);
         assert_eq!(docs(&s, &none), NONE);
         assert!(!none.stopped());
+        assert_eq!(one.held(), 0, "given back");
+        let late = clause(&one, Duration::ZERO);
+        assert_eq!(docs(&s, &late), NONE);
+        assert!(late.stopped());
+        let no_permit = clause(&Permits::new(0), VERIFY_BUDGET);
+        assert_eq!(docs(&s, &no_permit), NONE);
+        assert!(no_permit.stopped());
+    }
+
+    /// A widened clause holds every match of its prefilter's candidates,
+    /// and its empty scope covers any: what a lease that found nothing
+    /// keeps for recovery. A widening that stops changes nothing.
+    #[test]
+    fn widening_verifies_what_the_scope_left_out_or_nothing() {
+        let _reset = NoLimit;
+        let mut names: Vec<String> = (0..200).map(|i| format!("needle {i}")).collect();
+        names.push("needle rare".into());
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        let (s, f) = index(&names);
+        let token = CancelToken::new();
+        let rare = [word(&f, Occur::Must, "rare")];
+        let wider = Scope::of(&[word(&f, Occur::MustNot, "rare")]);
+        // Stopped by work: as it was, not stopped, still scoped.
+        let cut = scoped("needle", &f, &rare, None);
+        seal(&cut, &s, &token).unwrap();
+        stop_after_candidates_on_this_thread(Some(5));
+        widen(&cut, &s, &token).unwrap();
+        assert!(!cut.stopped());
+        assert_eq!(kept(&cut), [200]);
+        assert!(matches!(
+            Shared::of(&cut).get("needle", Some(f.name_trigram), &wider),
+            Some(Kept::Base(_))
+        ));
+        stop_after_candidates_on_this_thread(None);
+        let whole = scoped("needle", &f, &rare, None);
+        seal(&whole, &s, &token).unwrap();
+        widen(&whole, &s, &token).unwrap();
+        assert!(!whole.stopped());
+        assert_eq!(kept(&whole), (0..=200).collect::<Vec<_>>());
+        assert!(matches!(
+            Shared::of(&whole).get("needle", Some(f.name_trigram), &wider),
+            Some(Kept::Same(_))
+        ));
     }
 
     #[test]

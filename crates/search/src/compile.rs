@@ -477,9 +477,9 @@ pub(crate) fn compile(node: &Node, f: &Cx<'_>, now: i64) -> Parts {
     // A `/…/` clause verifies only what the other clauses keep
     // (X-regex-lazy-verify). The ranges and checks lifted into the
     // collector aren't among them: only clauses the query itself runs.
-    let siblings = rest.clone();
-    for n in rest {
-        let scope = regex_scope(&siblings, n, f, now, &[]);
+    let level = regex_level(&rest, f, now);
+    for (i, n) in rest.into_iter().enumerate() {
+        let scope = regex_scope(&level, i, n, &[]);
         match n {
             Node::Not { of } => {
                 if let Some(q) = compile_in(of, &f.exact(), now, &scope) {
@@ -933,50 +933,66 @@ fn narrows(n: &Node) -> bool {
             .any(|facet| facet.owns(n))
 }
 
-/// The scope a `/…/` clause in `me` verifies within: `outer`, the scope
-/// around `me`'s conjunction, and each of `me`'s `siblings` in it that
-/// [`narrows`], compiled as the conjunction compiles it (a negation
-/// exactly). Empty when `me` holds no `/…/` clause. A match of the
-/// conjunction passes every sibling, so a name one drops is never a
-/// result, whatever the pattern says; `me` under `|` or `-` included.
+/// What each of a conjunction's `siblings` gives the scope of a `/…/`
+/// clause beside it ([`regex_scope`]): the sibling compiled once, when
+/// it [`narrows`], and shared by every such clause (security review,
+/// low 2: one compile a conjunction, not one a pattern). Nothing is
+/// compiled when no sibling holds a `/…/` clause.
+fn regex_level(siblings: &[&Node], f: &Cx<'_>, now: i64) -> Vec<Option<ScopeItem>> {
+    if crate::regex_verify::eager() || !siblings.iter().any(|n| n.has_regex()) {
+        return Vec::new();
+    }
+    siblings
+        .iter()
+        .map(|n| {
+            if !narrows(n) {
+                return None;
+            }
+            // A required sibling narrows in its widest form, with the
+            // stem tier: a superset of what it keeps in either pass, so a
+            // lease's exact pass verifies all its stem fallback needs, and
+            // the fallback reuses that clause as it is (RX-1's "a wide
+            // pass with no budget left can't replace the exact answer").
+            // An excluded one narrows exactly, as every negation compiles.
+            let (occur, of, cx) = match n {
+                Node::Not { of } => (Occur::MustNot, &**of, f.exact()),
+                n => (Occur::Must, *n, Cx { stems: true, ..*f }),
+            };
+            let query = compile_opt(of, &cx, now)?;
+            // The key names what the compile depended on beyond the node:
+            // `now` (the stem tier follows from the occur).
+            Some(ScopeItem {
+                occur,
+                query: Arc::from(query),
+                key: format!("{occur:?} {now} {of:?}").into(),
+            })
+        })
+        .collect()
+}
+
+/// The scope a `/…/` clause in `me`, sibling `at` of its conjunction,
+/// verifies within: `outer`, the scope around the conjunction, and each
+/// other sibling's item in `level` ([`regex_level`]). Empty when `me`
+/// holds no `/…/` clause. A match of the conjunction passes every
+/// sibling, so a name one drops is never a result, whatever the pattern
+/// says; `me` under `|` or `-` included.
 fn regex_scope(
-    siblings: &[&Node],
+    level: &[Option<ScopeItem>],
+    at: usize,
     me: &Node,
-    f: &Cx<'_>,
-    now: i64,
     outer: &[ScopeItem],
 ) -> Vec<ScopeItem> {
     if !me.has_regex() {
         return Vec::new();
     }
     let mut items = outer.to_vec();
-    if crate::regex_verify::eager() {
-        return items;
-    }
-    for n in siblings
-        .iter()
-        .filter(|n| !std::ptr::eq(**n, me) && narrows(n))
-    {
-        // A required sibling narrows in its widest form, with the stem
-        // tier: a superset of what it keeps in either pass, so a lease's
-        // exact pass verifies all its stem fallback needs, and the
-        // fallback reuses that clause as it is (RX-1's "a wide pass with
-        // no budget left can't replace the exact answer"). An excluded
-        // one narrows exactly, as every negation compiles.
-        let (occur, of, cx) = match n {
-            Node::Not { of } => (Occur::MustNot, &**of, f.exact()),
-            n => (Occur::Must, *n, Cx { stems: true, ..*f }),
-        };
-        if let Some(query) = compile_opt(of, &cx, now) {
-            // The key names what the compile depended on beyond the node:
-            // `now` (the stem tier follows from the occur).
-            items.push(ScopeItem {
-                occur,
-                query,
-                key: format!("{occur:?} {now} {of:?}"),
-            });
-        }
-    }
+    items.extend(
+        level
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| *i != at)
+            .filter_map(|(_, item)| item.clone()),
+    );
     items
 }
 
@@ -987,9 +1003,10 @@ fn compile_in(node: &Node, f: &Cx<'_>, now: i64, scope: &[ScopeItem]) -> Option<
         Node::All => Box::new(AllQuery),
         Node::And { of } => {
             let siblings: Vec<&Node> = of.iter().collect();
+            let level = regex_level(&siblings, f, now);
             let mut clauses: Vec<(Occur, Q)> = Vec::new();
-            for n in of {
-                let scope = regex_scope(&siblings, n, f, now, scope);
+            for (i, n) in of.iter().enumerate() {
+                let scope = regex_scope(&level, i, n, scope);
                 match n {
                     Node::Not { of } => {
                         if let Some(q) = compile_in(of, &f.exact(), now, &scope) {

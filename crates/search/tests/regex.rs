@@ -18,7 +18,7 @@ use proptest::prelude::*;
 
 const NOW: i64 = 1_767_225_600;
 
-fn info(name: &str, i: usize) -> Vec<u8> {
+fn info_of(name: &str, i: usize, length: i64) -> Vec<u8> {
     let d = |e: Vec<(&str, OwnedValue)>| {
         OwnedValue::Dict(
             e.into_iter()
@@ -27,7 +27,7 @@ fn info(name: &str, i: usize) -> Vec<u8> {
         )
     };
     to_vec(&d(vec![
-        ("length", OwnedValue::Int(1 << 20)),
+        ("length", OwnedValue::Int(length)),
         ("name", OwnedValue::Bytes(name.as_bytes().to_vec())),
         ("piece length", OwnedValue::Int(1 << 18)),
         // Distinct pieces, so equal names are distinct torrents.
@@ -39,26 +39,55 @@ fn info(name: &str, i: usize) -> Vec<u8> {
 }
 
 fn index_of(names: &[String]) -> SearchIndex {
+    index_in(names, 1, false)
+}
+
+/// `names` indexed in `commits` commits, each a segment of its own. With
+/// `varied`, each torrent's size and each commit's discovery date
+/// differ, for the range and date clauses of the property tests.
+fn index_in(names: &[String], commits: usize, varied: bool) -> SearchIndex {
     let mut store = Store::open_in_memory(StoreConfig::default()).unwrap();
-    let raws: Vec<Vec<u8>> = names.iter().enumerate().map(|(i, n)| info(n, i)).collect();
-    let infos: Vec<Info> = raws.iter().map(|r| Info::parse(r).unwrap()).collect();
-    let batch: Vec<NewTorrent<'_>> = infos
-        .iter()
-        .zip(&raws)
-        .map(|(info, raw)| NewTorrent {
-            info,
-            raw_info: Some(raw),
-            discovered_at: NOW,
-            metadata_at: NOW,
-            extra_flags: 0,
-            source: SourceId::new(0).unwrap(),
-        })
-        .collect();
-    store.insert(&batch).unwrap();
     let index = SearchIndex::in_memory().unwrap();
     let mut w = index.writer(15 << 20).unwrap();
-    w.catch_up(&mut store, 1000).unwrap();
-    w.commit().unwrap();
+    let per = names.len().div_ceil(commits.max(1)).max(1);
+    for (c, chunk) in names.chunks(per).enumerate() {
+        let first = c * per;
+        let raws: Vec<Vec<u8>> = chunk
+            .iter()
+            .enumerate()
+            .map(|(j, n)| {
+                let i = first + j;
+                let length = if varied {
+                    (1 << 20) * (1 + i as i64 % 7)
+                } else {
+                    1 << 20
+                };
+                info_of(n, i, length)
+            })
+            .collect();
+        let infos: Vec<Info> = raws.iter().map(|r| Info::parse(r).unwrap()).collect();
+        // Ten days apart a commit, the last one at `NOW`.
+        let discovered_at = if varied {
+            NOW - (commits - 1 - c) as i64 * 10 * 86_400
+        } else {
+            NOW
+        };
+        let batch: Vec<NewTorrent<'_>> = infos
+            .iter()
+            .zip(&raws)
+            .map(|(info, raw)| NewTorrent {
+                info,
+                raw_info: Some(raw),
+                discovered_at,
+                metadata_at: discovered_at,
+                extra_flags: 0,
+                source: SourceId::new(0).unwrap(),
+            })
+            .collect();
+        store.insert(&batch).unwrap();
+        while w.catch_up(&mut store, 1000).unwrap() > 0 {}
+        w.commit().unwrap();
+    }
     index
 }
 
@@ -624,6 +653,99 @@ fn a_query_that_stopped_on_every_candidate_finishes_within_its_words() {
     }
 }
 
+/// X-regex-lazy-verify: a search that finds nothing verifies
+/// the candidates its words left out too, within its own budget, so its
+/// recovery counts, within the API's 20 ms, verify nothing and are those
+/// of verifying every candidate (as on `main`). Verifying the 20,000
+/// names `rarity` leaves out wouldn't fit in 20 ms, and a recovery count
+/// that verified even one would stop here: a work limit of none is set
+/// while they're counted.
+#[test]
+fn recovery_counts_of_a_search_that_found_nothing_verify_nothing() {
+    let _reset = Reset;
+    let mut names: Vec<String> = (0..20_000).map(|i| format!("Show.{i}.Common")).collect();
+    names.extend(["Rarity.Only", "Rarity.Again"].map(String::from));
+    let ix = Arc::new(index_in(&names, 2, false));
+    let node = parse("rarity /show/").unwrap();
+    let removals: Vec<Node> = recovery::removals(&node)
+        .into_iter()
+        .map(|(_, n)| n)
+        .collect();
+    let lease = |eager| {
+        regex_verify::eager_on_this_thread(eager);
+        // A slow machine's debug build: the search has time to verify.
+        regex_verify::set_budget_on_this_thread(Some(Duration::from_secs(120)));
+        let lease =
+            Lease::new(ix.clone(), &node, NOW, Sort::Relevance, &CancelToken::new()).unwrap();
+        regex_verify::set_budget_on_this_thread(None);
+        regex_verify::eager_on_this_thread(false);
+        assert_eq!(lease.total().value, 0);
+        assert!(!lease.regex_stopped());
+        lease
+    };
+    // As on `main`: every candidate verified, counted without a limit.
+    let eager = recovery::totals_on(
+        &lease(true),
+        &removals,
+        &CancelToken::new(),
+        Duration::from_secs(60),
+    )
+    .unwrap();
+    let want = |v| {
+        Some(lodestar_search::Total {
+            value: v,
+            approx: false,
+        })
+    };
+    // The pattern first (a chip): without it, the two; without `rarity`,
+    // every `Show` name.
+    assert_eq!(eager, [want(2), want(20_000)]);
+    let lazy = lease(false);
+    regex_verify::stop_after_candidates_on_this_thread(Some(0));
+    let got = recovery::totals_on(
+        &lazy,
+        &removals,
+        &CancelToken::new(),
+        recovery::RECOVERY_BUDGET,
+    )
+    .unwrap();
+    assert_eq!(got, eager);
+}
+
+/// A search that found nothing but can't verify the candidates its words
+/// left out in time is still whole: its own answer doesn't change, and
+/// only the recovery count that needs them is absent, as on `main`
+/// when the search stopped.
+#[test]
+fn a_search_that_found_nothing_is_whole_when_widening_runs_out() {
+    let _reset = Reset;
+    let mut names: Vec<String> = (0..300).map(|i| format!("Show.{i}.Common")).collect();
+    names.extend(["Rarity.Only", "Rarity.Again"].map(String::from));
+    let ix = Arc::new(index_in(&names, 2, false));
+    let node = parse("rarity /show/").unwrap();
+    // `rarity` keeps no candidate; the 300 it leaves out stop at 20.
+    regex_verify::stop_after_candidates_on_this_thread(Some(20));
+    let lease = Lease::new(ix.clone(), &node, NOW, Sort::Relevance, &CancelToken::new()).unwrap();
+    assert_eq!(lease.total().value, 0);
+    assert!(!lease.regex_stopped());
+    let removals: Vec<Node> = recovery::removals(&node)
+        .into_iter()
+        .map(|(_, n)| n)
+        .collect();
+    let got = recovery::totals_on(
+        &lease,
+        &removals,
+        &CancelToken::new(),
+        Duration::from_secs(60),
+    )
+    .unwrap();
+    let two = lodestar_search::Total {
+        value: 2,
+        approx: false,
+    };
+    assert_eq!(got, [Some(two), None]);
+}
+
 /// The budget still stops a pattern that's slow on every name, however
 /// much the words beside it keep: the scope narrows the work, never the
 /// bound on it (S8-11).
@@ -779,6 +901,28 @@ fn arb_query() -> impl Strategy<Value = String> {
         "/{p1}/ {w1} /{p2}/",
         "{w1} /{p1}/ | {w2} /{p2}/",
         "-{w1} -{w2} -/{p1}/",
+        // A phrase and `near`, which narrow.
+        "\"{w1} {w2}\" /{p1}/",
+        "{w1} NEAR {w2} /{p1}/",
+        "({w3} | \"{w1} {w2}\") -/{p1}/",
+        // A flag and a tag no facet owns, which narrow.
+        "hybrid:no {w1} /{p1}/",
+        "-hybrid:yes /{p1}/",
+        "{w1} -resolved:files /{p1}/",
+        // Stored ranges and a date: lifted at the top level, narrowing
+        // below it.
+        "size:>2MB {w1} /{p1}/",
+        "({w1} size:>2MB /{p1}/) | {w2}",
+        "{w1} (year:2019 | season:1) /{p1}/",
+        "{w1} discovered:<5d /{p1}/",
+        "({w1} discovered:<5d /{p1}/) | {w2}",
+        "{w1} -(files:1 {w2}) /{p1}/",
+        // Hot ranges and prefixes, which don't narrow, nested too.
+        "(seeders:>5 /{p1}/) | {w1}",
+        "{w1} (seeders:>5 | {w2}) /{p1}/",
+        "{w1} -seeders:>5 /{p1}/",
+        "sho* /{p1}/",
+        "{w1} ({w2}* /{p1}/ | {w3})",
     ]);
     (shape, word(), word(), word(), pattern(), pattern()).prop_map(|(s, w1, w2, w3, p1, p2)| {
         s.replace("{w1}", w1)
@@ -798,11 +942,14 @@ proptest! {
     #[test]
     fn lazy_verify_answers_as_eager_verify_did(
         names in prop::collection::vec(arb_words_name(), 1..60),
+        commits in 2usize..4,
         queries in prop::collection::vec(arb_query(), 1..6),
     ) {
         let _reset = Reset;
         regex_verify::set_budget_on_this_thread(Some(Duration::from_secs(120)));
-        let ix = Arc::new(index_of(&names));
+        // One segment a commit: each segment's matches are verified, and
+        // extended, on their own, and the search unions them.
+        let ix = Arc::new(index_in(&names, commits, true));
         for q in &queries {
             regex_verify::eager_on_this_thread(true);
             let eager = everything(&ix, q);

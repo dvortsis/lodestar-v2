@@ -135,19 +135,34 @@ fn total(
 ) -> Result<Option<Total>> {
     let index = lease.index();
     let searcher = lease.searcher();
-    let count = |stems| -> Result<Option<Total>> {
-        // The lease's own `/…/` clauses where the pattern is the same:
-        // already verified, no budget spent again (RX-1).
-        let compiled = index.compile_on_lease(lease, node, stems, deadline)?;
+    let count = |compiled: &crate::Compiled| -> Result<Option<Total>> {
         crate::regex_verify::seal(compiled.query.as_ref(), searcher, deadline)?;
-        let total = count::total_with(searcher, &compiled, deadline, policy)?;
-        Ok((!crate::regex_verify::stopped(&compiled)).then_some(total))
+        let total = count::total_with(searcher, compiled, deadline, policy)?;
+        Ok((!crate::regex_verify::stopped(compiled)).then_some(total))
     };
-    let Some(mut best) = count(false)? else {
+    // The lease's own `/…/` clauses where the pattern is the same:
+    // already verified, no budget spent again (RX-1). A lease that found
+    // nothing verified them within no other clause (`Lease::new_at`), so
+    // that's every count.
+    let exact = index.compile_on_lease(lease, node, false, deadline)?;
+    let Some(mut best) = count(&exact)? else {
         return Ok(None);
     };
     if best.value < STEM_FALLBACK_BELOW && has_stem_alternative(node) {
-        let Some(wider) = count(true)? else {
+        // The exact pass's `/…/` clauses, so what one of them verified
+        // beyond the lease's isn't verified again: a stem-tier word
+        // narrows them as its exact form does.
+        let shared = crate::regex_verify::Shared::of(exact.query.as_ref());
+        let wide = index.compile_shared(
+            node,
+            lease.now(),
+            lease.utc_offset(),
+            true,
+            deadline,
+            Some(searcher.generation().generation_id()),
+            Some(&shared),
+        )?;
+        let Some(wider) = count(&wide)? else {
             return Ok(None);
         };
         if wider.value > best.value {
