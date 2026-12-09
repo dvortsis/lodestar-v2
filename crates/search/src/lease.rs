@@ -168,6 +168,18 @@ impl Lease {
                 (compiled, stemmed, total) = (wide, true, wider);
             }
         }
+        // Nothing found, and recovery will count the query without each
+        // top-level clause: its `/…/` clauses verify what the clauses
+        // beside them left out too, under this search's own budget, so
+        // recovery's counts reuse them as they are and spend none of
+        // their own (X-regex-lazy-verify; as every search did before).
+        if total.value == 0
+            && crate::recovery::top_level(node).len() >= 2
+            && node.has_regex()
+            && !crate::regex_verify::stopped(&compiled)
+        {
+            crate::regex_verify::widen(compiled.query.as_ref(), &searcher, cancel)?;
+        }
         // Only the verified matches stay (S8-10).
         crate::regex_verify::release(compiled.query.as_ref());
         let regex_bytes = crate::regex_verify::retained_bytes(compiled.query.as_ref());
