@@ -72,7 +72,7 @@ describe('app.html boot script: the nav waits for the UI face', () => {
 
 	function boot(loaded: boolean, load?: () => Promise<void>): HTMLElement {
 		document.body.innerHTML =
-			'<div id="boot"><a data-boot-brand href="/search"></a><nav><a data-boot-nav href="/search"></a></nav><h1 id="boot-h1" hidden></h1></div>';
+			'<div id="boot"><a data-boot-brand href="/search"></a><nav style="font-family: Atkinson Hyperlegible Next, Atkinson Fallback, sans-serif"><a data-boot-nav href="/search"></a></nav><h1 id="boot-h1" hidden></h1></div>';
 		Object.defineProperty(navigator, 'languages', { value: ['en'], configurable: true });
 		history.replaceState(null, '', '/search');
 		fonts = {
@@ -108,14 +108,17 @@ describe('app.html boot script: the nav waits for the UI face', () => {
 	}
 
 	/** The laid-out geometry the script reads: where the nav starts (after the brand) and each
-	 *  link's width. Starts in the fallback face's sizes (fallback measured wider, tokens.css). */
+	 *  link's width. While the bar's row has the UI face taken out of its font stack, the fallback
+	 *  face's sizes (measured wider, tokens.css); otherwise `box`, which starts the same (the face
+	 *  is still loading) and is changed by each test. */
 	function geometry() {
-		const box = { left: 151.6, width: 73.5 };
+		const fallback = { left: 151.6, width: 73.5 };
+		const box = { ...fallback };
 		vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (
 			this: HTMLElement
 		) {
-			const r =
-				this.tagName === 'NAV' ? { left: box.left, width: 400 } : { left: 0, width: box.width };
+			const g = document.querySelector('nav')!.parentElement!.style.fontFamily ? fallback : box;
+			const r = this.tagName === 'NAV' ? { left: g.left, width: 400 } : { left: 0, width: g.width };
 			return {
 				...r,
 				top: 0,
@@ -128,6 +131,35 @@ describe('app.html boot script: the nav waits for the UI face', () => {
 		});
 		return box;
 	}
+
+	it('measures the fallback layout with the UI face taken out of the stack, then puts it back', () => {
+		const seen: string[] = [];
+		vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (
+			this: HTMLElement
+		) {
+			seen.push(document.querySelector('nav')!.parentElement!.style.fontFamily);
+			return new DOMRect();
+		});
+		const nav = boot(false);
+		expect(seen.length).toBeGreaterThan(0);
+		for (const family of seen) expect(family).toBe('"Atkinson Fallback", sans-serif');
+		expect(nav.parentElement!.style.fontFamily).toBe('');
+	});
+
+	it('shows the nav two frames after the load when the face was already in the layout', async () => {
+		// The links are already in the face when the hold is set, though `check` said not loaded.
+		const frame = frames();
+		const box = geometry();
+		box.left = 144.3;
+		box.width = 68;
+		const nav = boot(false);
+		settle.resolve();
+		await microtasks();
+		frame();
+		expect(nav.style.opacity).toBe('0');
+		frame();
+		expect(nav.style.opacity).toBe('');
+	});
 
 	it('leaves the nav alone when the face is already there', () => {
 		const nav = boot(true);
