@@ -4,7 +4,7 @@ These notes were comments in `src/app.html`. HTML comments ship in every first l
 
 ## `<head>`, before `<title>`: why there is no font preload
 
-No font preload: it competes with the scripts and CSS that paint the page, and took the mobile LCP from 2.4 s to 2.7 s (§10.1). The font is fetched at the first layout of text and swaps in (font-display: swap); see docs/decisions/2026-10-22-W9.md.
+No font preload: it competes with the scripts and CSS that paint the page, and took the mobile LCP from 2.4 s to 2.7 s (§10.1). The font is fetched when the first layout of text needs it or the boot script below asks for it (`document.fonts.load`), whichever comes first, and swaps in (font-display: swap); see docs/decisions/2026-10-22-W9.md.
 
 ## `<body>`, before `<div id="boot">`: the first-paint shell
 
@@ -13,3 +13,7 @@ First-paint shell. With ssr off, nothing would paint until the Svelte runtime, k
 ## `<main id="boot-main">`, before `<div id="boot-h1">`: the /search heading and query bar
 
 /search only (the script below unhides it): the page heading and the query bar, box for box as routes/search and features/search/query/QueryBar.svelte draw them, so the bar is the first paint, not a late LCP. Inert: the app's own bar takes typing.
+
+## The boot script at the end of `<body>`: the nav waits for the UI face
+
+When the shell stays and the Latin face of Atkinson Hyperlegible Next isn't loaded in this document yet (most full loads, briefly, even with the file cached), the script sets `opacity: 0` on `#boot-header nav` and shows it once: two frames after `document.fonts.load` for that face settles (loaded or failed), after 2 s (the same cap as WelcomePage's font wait, armed first), or when focus lands in the nav. The labels narrow when the face swaps in, which moved the links (a layout shift); held transparent, the nav takes the move undrawn and keeps its laid-out place (e2e/shell-nav-cls.routes.test.ts checks that no shift is counted). Opacity, not visibility, so the Main landmark and its links stay in the accessibility tree, focusable and clickable (W9). See docs/decisions/2026-12-09-X-shell-nav-cls.md.
