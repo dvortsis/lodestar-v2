@@ -353,10 +353,10 @@ the `hot/` folder is a subfolder of it, not a separate place.
     rollbacks keep) the expired quarantine entries (with their hidden
     names), the torrents an abuse report or a filter deleted, and searches
     removed from the search log, so a snapshot can't bring them back.
-    API keys, feed tokens, saved searches and collections you deleted go
-    too, and keys you revoked are revoked in the snapshots. Other changes
-    to your own data, such as an edited note or saved search, stay in a
-    snapshot until it is deleted.
+    API keys, feed tokens, alerts and collections you deleted go too,
+    and keys you revoked are revoked in the snapshots. Other changes to
+    your own data, such as an edited note or alert, stay in a snapshot
+    until it is deleted.
   - `lodestar stats` shows how many snapshots there are and their total
     size.
 - **`lodestar backup`** makes a consistent copy of the store, `config.toml`,

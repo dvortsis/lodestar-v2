@@ -15,7 +15,7 @@ use super::REDACTED;
 pub enum KeyKind {
     /// Torznab and integrations; its scopes say what it reaches.
     ApiKey,
-    /// Read-only RSS: one saved search's feed, or every feed.
+    /// Read-only RSS: one alert's feed, or every feed.
     FeedToken,
 }
 
@@ -73,7 +73,7 @@ pub struct KeyInfo {
     /// Unix seconds; null: not revoked.
     #[schema(required = true)]
     pub revoked_at: Option<i64>,
-    /// A feed token's saved search; null: every feed (or an API key).
+    /// A feed token's alert; null: every feed (or an API key).
     #[schema(required = true)]
     pub saved_search_id: Option<i64>,
     pub scopes: Vec<KeyScope>,
@@ -100,7 +100,7 @@ pub struct CreateKeyRequest {
     #[serde(default)]
     #[schema(nullable = false)]
     pub password: Option<String>,
-    /// A feed token's saved search; absent: every feed. API keys take
+    /// A feed token's alert; absent: every feed. API keys take
     /// none.
     #[serde(default)]
     #[schema(nullable = false)]
