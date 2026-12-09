@@ -1,3 +1,14 @@
+<script module lang="ts">
+	// Safari's `autocorrect`, typed for the bar (Svelte types it on <input> only), so it is a
+	// static attribute in the markup instead of code. Type-only: nothing reaches the bundle.
+	declare module 'svelte/elements' {
+		// eslint-disable-next-line @typescript-eslint/no-unused-vars -- a merge repeats the parameter
+		interface HTMLAttributes<T extends EventTarget> {
+			autocorrect?: 'on' | 'off' | '' | undefined | null;
+		}
+	}
+</script>
+
 <script lang="ts">
 	// The query bar (§10.4) and the search landmark around it. Only this markup is on the bare
 	// page's first load (§10.1: the 102,400-byte Lighthouse budget had about 1 KB left): the field
@@ -18,10 +29,12 @@
 	}
 	let { searchState }: Props = $props();
 
-	let el = $state<HTMLDivElement>();
+	// svelte-ignore non_reactive_update (bound at mount, before anything reads it)
+	let el: HTMLDivElement;
 	let empty = $state(true);
 	let Live = $state<typeof import('./Live.svelte').default>();
-	let live = $state<LiveApi>();
+	// svelte-ignore non_reactive_update (read by calls and by the URL effect, which needn't rerun on it)
+	let live: LiveApi | undefined;
 	let Syntax = $state<SyntaxComponent>();
 	let syntaxOpen = $state(false);
 	/** Enter pressed before the editor loaded: submitted once it has. */
@@ -31,47 +44,45 @@
 	let loading: Promise<unknown> | undefined;
 
 	function engage() {
-		loading ??= import('./Live.svelte').then((mod) => (Live = mod.default));
-		return loading;
+		return (loading ??= import('./Live.svelte').then((mod) => (Live = mod.default)));
 	}
 
-	onMount(() => {
-		// Safari's `autocorrect`, which isn't in Svelte's attribute types (a spread would cost more).
-		el!.setAttribute('autocorrect', 'off');
-		return onFirstInteraction(engage);
-	});
+	onMount(() => onFirstInteraction(engage));
 
 	// A query (or `hidden`) in the URL needs its text, checks and chips now: a pasted link, back.
 	// `hidden` reads as W5's `readUrl` does ("1" or "true"); importing it would put W5 on the
 	// first load.
+	// Until the editor loads, the bar holds the URL's query as the editor will show it, so a
+	// select-all there selects it and nothing moves when the editor arrives (#1092). The editor takes
+	// bar text that differs from the URL's query as typed, so a query with a line break (shown as a
+	// space) is left to the editor: `.` matches no line break, and `null` tests as "null".
 	$effect(() => {
 		const p = page.url.searchParams;
+		const q = p.get('q');
 		const hidden = p.get('hidden');
-		if (p.get('q') || p.get('browse') === '1' || hidden === '1' || hidden === 'true') void engage();
+		if (q || p.get('browse') === '1' || hidden === '1' || hidden === 'true') void engage();
+		// eslint-disable-next-line svelte/no-dom-manipulating -- Svelte renders nothing inside the bar
+		if (!live) empty = !(el.textContent = /^.*$/.test(q as string) ? q : '');
 	});
 
 	/** `/` (search.focus): focus with the caret at the end. */
-	export function focusEnd() {
+	export const focusEnd = () => {
 		if (live) return live.focusEnd();
 		void engage();
-		if (!el) return;
-		el.focus();
+		el.focus(); // bound at mount, before the page can hold this component
 		getSelection()?.collapse(el, el.childNodes.length);
-	}
+	};
 
 	/** Search's Retry: typed text the URL doesn't hold yet goes in first (none before the editor). */
-	export function flush() {
-		return live?.flush();
-	}
+	export const flush = () => live?.flush();
 
 	/** The lazy part, once mounted. */
-	async function ready(): Promise<LiveApi | undefined> {
-		await engage();
-		await tick();
-		return live;
-	}
+	const ready = (): Promise<LiveApi | undefined> =>
+		engage()
+			.then(tick)
+			.then(() => live);
 
-	async function openSyntax(event: MouseEvent) {
+	const openSyntax = async (event: MouseEvent) => {
 		const button = event.currentTarget as HTMLElement;
 		let loaded: SyntaxComponent | undefined;
 		try {
@@ -83,18 +94,12 @@
 		const still = document.activeElement === button || document.activeElement === document.body;
 		Syntax = loaded;
 		if (still) syntaxOpen = true;
-	}
+	};
 
-	async function tryQuery(query: string) {
-		(await ready())?.tryQuery(query);
-	}
+	const tryQuery = async (query: string) => (await ready())?.tryQuery(query);
 
 	/** The editor's Esc: an open popover closes first (S-search-4 adds its listbox here). */
-	function onescape() {
-		if (!syntaxOpen) return false;
-		syntaxOpen = false;
-		return true;
-	}
+	const onescape = () => syntaxOpen && !(syntaxOpen = false); // true when it closed one
 </script>
 
 <search
@@ -120,12 +125,13 @@
 				aria-describedby="search-query-message"
 				spellcheck="false"
 				autocapitalize="off"
+				autocorrect="off"
 				enterkeyhint="search"
 				inputmode="search"
 				data-testid="query-editor"
 				class="block w-full overflow-x-auto rounded-field border border-field-border bg-base-100 px-4 text-body-lg {FOCUS_RING}"
 				style="height:var(--query-bar-height);padding-block:calc(var(--spacing) * 3 - var(--border));white-space:pre;overflow-y:hidden;scrollbar-width:none"
-				oninput={() => (empty = !el?.textContent)}
+				oninput={() => (empty = !el.textContent)}
 				oncompositionstart={() => (composing = true)}
 				oncompositionend={() => (composing = false)}
 				onkeydown={(e) => {
@@ -139,8 +145,7 @@
 			<span
 				aria-hidden="true"
 				hidden={!empty}
-				class="pointer-events-none absolute inset-0 truncate px-4 text-body-lg text-muted-text"
-				style="padding-block:calc(var(--spacing) * 3)"
+				class="pointer-events-none absolute inset-0 truncate px-4 py-3 text-body-lg text-muted-text"
 				><span class="medium:hidden">{m.search_query_placeholder_short()}</span><span
 					class="hidden medium:inline">{m.search_query_placeholder()}</span
 				></span
@@ -156,7 +161,7 @@
 			>
 		{/if}
 	</div>
-	{#if Live && el}
+	{#if Live}
 		<Live
 			bind:this={live}
 			{el}
@@ -165,11 +170,7 @@
 			{onescape}
 			onempty={(v: boolean) => (empty = v)}
 			composing={() => composing}
-			takeSubmit={() => {
-				const was = pendingSubmit;
-				pendingSubmit = false;
-				return was;
-			}}
+			takeSubmit={() => pendingSubmit && !(pendingSubmit = false)}
 		/>
 	{:else}
 		<!-- The message line's place: one text-small line, always, so nothing shifts. -->
