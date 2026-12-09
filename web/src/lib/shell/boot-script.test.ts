@@ -93,8 +93,41 @@ describe('app.html boot script: the nav waits for the UI face', () => {
 
 	afterEach(() => {
 		vi.useRealTimers();
+		vi.unstubAllGlobals();
+		vi.restoreAllMocks();
 		Reflect.deleteProperty(document, 'fonts');
 	});
+
+	/** Frames run by hand: each call runs the callbacks queued before it, as a frame would. */
+	function frames() {
+		const queued: FrameRequestCallback[] = [];
+		vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => queued.push(cb));
+		return () => {
+			for (const cb of queued.splice(0)) cb(0);
+		};
+	}
+
+	/** The laid-out geometry the script reads: where the nav starts (after the brand) and each
+	 *  link's width. Starts in the fallback face's sizes (fallback measured wider, tokens.css). */
+	function geometry() {
+		const box = { left: 151.6, width: 73.5 };
+		vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (
+			this: HTMLElement
+		) {
+			const r =
+				this.tagName === 'NAV' ? { left: box.left, width: 400 } : { left: 0, width: box.width };
+			return {
+				...r,
+				top: 0,
+				right: r.left + r.width,
+				bottom: 40,
+				height: 40,
+				x: r.left,
+				y: 0
+			} as DOMRect;
+		});
+		return box;
+	}
 
 	it('leaves the nav alone when the face is already there', () => {
 		const nav = boot(true);
@@ -116,6 +149,65 @@ describe('app.html boot script: the nav waits for the UI face', () => {
 		await microtasks();
 		expect(nav.style.opacity, 'not in the frame that lays the swap out').toBe('0');
 		await vi.waitFor(() => expect(nav.style.opacity).toBe(''));
+	});
+
+	it('keeps the nav transparent after the load until the links have left their fallback sizes', async () => {
+		const frame = frames();
+		const box = geometry();
+		const nav = boot(false);
+		settle.resolve();
+		await microtasks();
+		// The face has loaded, but these links are still laid out in the fallback face: the swap's
+		// layout hasn't happened yet, so a reveal now would draw them where the swap then moves them.
+		for (let i = 0; i < 4; i++) {
+			frame();
+			expect(nav.style.opacity, `frame ${i}: still in the fallback sizes`).toBe('0');
+		}
+		// The brand has swapped (the nav starts further left) but the link hasn't: still held.
+		box.left = 144.3;
+		frame();
+		frame();
+		expect(nav.style.opacity, 'the brand alone has swapped').toBe('0');
+		// The link swaps: that frame draws the move with the nav transparent...
+		box.width = 68;
+		frame();
+		expect(nav.style.opacity, 'not in the frame that lays the swap out').toBe('0');
+		// ...and the nav shows in the next one, once the layout has held still for a frame.
+		frame();
+		expect(nav.style.opacity).toBe('');
+	});
+
+	it('waits for the layout to hold still for a frame before showing the nav', async () => {
+		const frame = frames();
+		const box = geometry();
+		const nav = boot(false);
+		settle.resolve();
+		await microtasks();
+		box.left = 144.3;
+		box.width = 70;
+		frame();
+		box.width = 68; // still settling
+		frame();
+		expect(nav.style.opacity).toBe('0');
+		frame();
+		expect(nav.style.opacity).toBe('');
+	});
+
+	it('still shows the nav by the cap when the links never leave their fallback sizes', async () => {
+		vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+		const frame = frames();
+		geometry();
+		const nav = boot(false);
+		settle.resolve();
+		await microtasks();
+		frame();
+		frame();
+		expect(nav.style.opacity).toBe('0');
+		vi.advanceTimersByTime(2000);
+		expect(nav.style.opacity).toBe('');
+		frame(); // the frame loop ends once the nav is shown
+		frame();
+		expect(nav.style.opacity).toBe('');
 	});
 
 	it('shows the nav when the face fails to load', async () => {

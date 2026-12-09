@@ -3,8 +3,8 @@
 // no preload), and when the face swaps in each label narrows by 1 to 5 px and the brand name by
 // about 10 px, so the links moved left (about 9e-5 at 4x CPU, runner records r16). app.html's boot
 // script now keeps the nav transparent (opacity 0: laid out, in the accessibility tree, focusable and
-// clickable) until two frames after the face has loaded or failed, or 2 s have passed, or focus lands
-// in it. Only shifts whose moved node is inside the bar's nav count here. Name ends in
+// clickable) until its layout shows the swap and holds still for a frame (or two frames after a
+// failed load), or 2 s have passed, or focus lands in it. Only shifts whose moved node is inside the bar's nav count here. Name ends in
 // `routes.test.ts` so the `core` project runs it.
 import type { Page } from '@playwright/test';
 import { expect, test } from './support/test';
