@@ -6,13 +6,17 @@
 //! X-unverified-count-heal (`docs/decisions/2026-12-08-X-unverified-count-heal.md`):
 //! a kept usenet count that drifted from the rows heals at the real cap,
 //! before it can evict below it.
+//!
+//! X-bt-count-heal (`docs/decisions/2026-12-09-X-bt-count-heal.md`): so do
+//! the kept BitTorrent counts, the network's and each source's, at
+//! [`BT_CAP`] and [`BT_SOURCE_CAP`].
 
 use lodestar_bencode::{OwnedValue, to_vec};
 use lodestar_metainfo::Info;
 use lodestar_store::claims::Claims;
 use lodestar_store::unverified::{
-    Network, NewUnverified, PurgeCursor, Put, RECOUNT_EVERY, RefiledUnverified, USENET_CAP,
-    UsenetKey,
+    BT_CAP, BT_SOURCE_CAP, Network, NewUnverified, PurgeCursor, Put, RECOUNT_EVERY,
+    RefiledUnverified, USENET_CAP, UsenetKey,
 };
 use lodestar_store::{
     Filtered, Held, Prepared, PreparedTorrent, SourceId, SourceState, Store, StoreConfig,
@@ -573,5 +577,173 @@ fn a_usenet_drift_under_the_cap_heals_at_a_recount_mark() {
             (kept_usenet(&store), usenet_rows(&store)),
             (rows + 2, rows + 2)
         );
+    }
+}
+
+/// BitTorrent finds of `keys`, from `source`.
+fn bt_finds<'a>(
+    keys: &'a [[u8; 20]],
+    source: SourceId,
+    claims: &'a Claims,
+) -> Vec<NewUnverified<'a>> {
+    keys.iter()
+        .map(|k| NewUnverified {
+            network: Network::Bt,
+            key: k,
+            source,
+            private_source: false,
+            claims: Some(claims),
+            at: T,
+        })
+        .collect()
+}
+
+fn bt_keys(range: std::ops::Range<u32>) -> Vec<[u8; 20]> {
+    range
+        .map(|n| {
+            let mut k = [0xb7; 20];
+            k[..4].copy_from_slice(&n.to_be_bytes());
+            k
+        })
+        .collect()
+}
+
+/// Sets the network's kept BitTorrent count and `source`'s, as a write
+/// the triggers missed would leave them.
+fn force_bt_counts(store: &Store, network: i64, source: (SourceId, i64)) {
+    let conn = store.connection();
+    conn.execute(
+        "INSERT INTO unverified_counts (network, n) VALUES (0, ?1)
+         ON CONFLICT (network) DO UPDATE SET n = excluded.n",
+        [network],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO unverified_source_counts (network, source_id, n) VALUES (0, ?1, ?2)
+         ON CONFLICT (network, source_id) DO UPDATE SET n = excluded.n",
+        [i64::from(source.0.get()), source.1],
+    )
+    .unwrap();
+}
+
+/// The network's kept BitTorrent count and `source`'s.
+fn kept_bt(store: &Store, source: SourceId) -> (i64, i64) {
+    (
+        count(store, "SELECT n FROM unverified_counts WHERE network = 0"),
+        count(
+            store,
+            &format!(
+                "SELECT n FROM unverified_source_counts WHERE network = 0 AND source_id = {}",
+                source.get()
+            ),
+        ),
+    )
+}
+
+/// The network's BitTorrent rows and `source`'s.
+fn bt_rows(store: &Store, source: SourceId) -> (i64, i64) {
+    (
+        count(
+            store,
+            "SELECT count(*) FROM unverified_items WHERE network = 0",
+        ),
+        count(
+            store,
+            &format!(
+                "SELECT count(*) FROM unverified_items WHERE network = 0 AND source_id = {}",
+                source.get()
+            ),
+        ),
+    )
+}
+
+/// At the real caps: kept BitTorrent counts that drifted over [`BT_CAP`]
+/// and [`BT_SOURCE_CAP`] are recounted before a write trusts them. The
+/// source's is checked by any write that puts the source's items, the
+/// network's by the next that adds one; trusted, each would have evicted
+/// every item. The usenet count is left alone.
+#[test]
+fn a_bt_count_forced_over_the_cap_heals_before_it_evicts() {
+    let mut store = Store::open_in_memory(StoreConfig::default()).unwrap();
+    let nyaa = store.register_source("nyaa", "1", T).unwrap();
+    let src = store.register_source("prowlarr", "1", T).unwrap();
+    let claims = Claims {
+        name: Some("x".into()),
+        ..Claims::default()
+    };
+    let keys = bt_keys(0..4);
+    store
+        .put_unverified(&usenet_finds(&usenet_keys(0..1), src, &claims))
+        .unwrap();
+    store
+        .put_unverified(&bt_finds(&keys[..3], nyaa, &claims))
+        .unwrap();
+    let (over, over_source) = (BT_CAP as i64 + 50, BT_SOURCE_CAP as i64 + 50);
+    force_bt_counts(&store, over, (nyaa, over_source));
+    // Seen again: the source's cap recounts; the network's doesn't run.
+    let (_, evicted) = store
+        .put_unverified_counted(&bt_finds(&keys[..1], nyaa, &claims))
+        .unwrap();
+    assert_eq!(evicted.cap_source + evicted.cap_total, 0);
+    assert_eq!(kept_bt(&store, nyaa), (over, 3));
+    assert_eq!(bt_rows(&store, nyaa), (3, 3));
+    force_bt_counts(&store, over, (nyaa, over_source));
+    let (put, evicted) = store
+        .put_unverified_counted(&bt_finds(&keys[3..], nyaa, &claims))
+        .unwrap();
+    assert!(matches!(put[..], [Put::New(_)]), "{put:?}");
+    assert_eq!(evicted.cap_source + evicted.cap_total, 0);
+    assert_eq!(kept_bt(&store, nyaa), (4, 4));
+    assert_eq!(bt_rows(&store, nyaa), (4, 4));
+    assert_eq!(store.unverified_count(Network::Usenet).unwrap(), 1);
+}
+
+/// At the real caps: a BitTorrent drift that leaves the counts under the
+/// caps (too high or too low) is left alone until a write's new items
+/// pass a multiple of [`RECOUNT_EVERY`] in the store's id sequence; that
+/// write recounts the network's count and the source's. Correct counts
+/// stay as they are across a mark.
+#[test]
+fn a_bt_drift_under_the_cap_heals_at_a_recount_mark() {
+    let mut store = Store::open_in_memory(StoreConfig::default()).unwrap();
+    let nyaa = store.register_source("nyaa", "1", T).unwrap();
+    let claims = Claims {
+        name: Some("x".into()),
+        ..Claims::default()
+    };
+    let keys = bt_keys(0..8);
+    let jump = |store: &Store| {
+        store
+            .connection()
+            .execute(
+                "UPDATE id_seq SET next = (next / ?1 + 1) * ?1",
+                [RECOUNT_EVERY],
+            )
+            .unwrap();
+    };
+    store
+        .put_unverified(&bt_finds(&keys[..2], nyaa, &claims))
+        .unwrap();
+    jump(&store);
+    store
+        .put_unverified(&bt_finds(&keys[2..3], nyaa, &claims))
+        .unwrap();
+    assert_eq!(kept_bt(&store, nyaa), (3, 3));
+    for (forced, k) in [(1_000, 3), (-2, 5)] {
+        force_bt_counts(&store, forced, (nyaa, forced));
+        let (rows, _) = bt_rows(&store, nyaa);
+        // No mark passed: left as they are.
+        store
+            .put_unverified(&bt_finds(&keys[k..k + 1], nyaa, &claims))
+            .unwrap();
+        assert_eq!(kept_bt(&store, nyaa), (forced + 1, forced + 1));
+        assert_eq!(bt_rows(&store, nyaa), (rows + 1, rows + 1));
+        // The next new item passes a mark: both counts are the rows.
+        jump(&store);
+        store
+            .put_unverified(&bt_finds(&keys[k + 1..k + 2], nyaa, &claims))
+            .unwrap();
+        assert_eq!(kept_bt(&store, nyaa), (rows + 2, rows + 2));
+        assert_eq!(bt_rows(&store, nyaa), (rows + 2, rows + 2));
     }
 }
