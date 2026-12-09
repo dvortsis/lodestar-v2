@@ -11241,6 +11241,13 @@
       "merge": "e206f749",
       "at": "2026-12-09T19:35Z",
       "by": "duet"
+    },
+    {
+      "pr": 1389,
+      "slice": "X-alert-noun-rest",
+      "merge": "50a8d169",
+      "at": "2026-12-09T22:31Z",
+      "by": "duet"
     }
   ],
   "active_sessions": {
@@ -11561,18 +11568,12 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-09T22:05Z",
+    "updated": "2026-12-09T22:57Z",
     "items": [
       {
         "slot": 1,
-        "slice": "X-alert-noun-rest",
-        "doing": "#1389 reviewed MERGE; CI on caught-up head",
-        "since": "2026-12-09T19:05Z",
-        "status": "running",
-        "role": "build",
-        "agent": "claude",
-        "owner": "duet",
-        "session": "session_01MMjhnAnHmUW1HDWANtKXYi"
+        "status": "idle",
+        "doing": "paused (owner, 2026-12-09T22:34Z: finish open slices, open no more); X-regex-percolate-scope parked unpushed"
       },
       {
         "slot": 2,
@@ -11599,9 +11600,9 @@
       {
         "slot": 4,
         "slice": "X-logscrub-cut",
-        "doing": "held; waits for the runner's detail, then launches",
+        "doing": "A+B built locally (656ba45d); waits for the runner's hygiene review; C paused",
         "since": "2026-12-09T22:00Z",
-        "status": "idle",
+        "status": "running",
         "role": "build",
         "agent": "claude",
         "owner": "duet",
