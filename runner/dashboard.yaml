@@ -330,6 +330,7 @@ placement:
   - X-detail-depth-compare
   - X-cards-raw-name
   - X-rowactions-arrowdown
+  - X-rowactions-cards-arrowdown
   - X-index-banner-late
   - X-querybar-static-q
   - X-shell-nav-cls
@@ -348,6 +349,7 @@ placement:
   - X-charts
   - X-alert-noun
   - X-alert-noun-text
+  - X-alert-noun-rest
   - S-alerts
   - S-insights-*
   - B9
@@ -580,6 +582,7 @@ placement:
   - X-testvm-delete-on-termination
   - X-testvm-iam-volumes
   - X-pia-login-case
+  - X-pia-region-id-check
   - X-fleet-stacked-arms
   - X-block-on-only-mode
   - X-infra-filter-workflows
@@ -741,7 +744,10 @@ placement:
   - X-soft-key
   - X-soft-absent-void
   - X-sampler-streak-metrics
+  - X-sampler-streak-collect-allowlist
   - X-capacity-rejection-source
+  - X-capacity-collect-allowlist
+  - X-capacity-source-by-pool-reason
   - CR-0w
   - X-dht-switch-identity
   - X-cr-round1-collect
@@ -843,6 +849,7 @@ placement:
   - RX-2
   - X-trigram-switch
   - X-regex-lazy-verify
+  - X-regex-percolate-scope
   - X-regex-permit
   - X-ast-regex-roundtrip
   - X-sec-S8-16
@@ -889,6 +896,7 @@ placement:
   - UN-4
   - X-unverified-cap-index
   - X-unverified-count-heal
+  - X-bt-count-heal
   - OUT-1
   - OUT-3
   - D-outputs-guide
