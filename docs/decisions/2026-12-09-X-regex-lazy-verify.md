@@ -1,4 +1,4 @@
-# X-regex-lazy-verify: a `/…/` clause verifies only what the rest of the query keeps
+# X-regex-lazy-verify decisions (#1382): a `/…/` clause verifies only what the rest of the query keeps
 
 Before this, a `/…/` clause verified every name its trigram prefilter let through, before the rest of the query ran (RX-1). `rarity /show/` checked every name with "show" in it, so it stopped at the 2 s budget on a large index even when "rarity" kept two. Now the clause verifies only candidates the query's other required and excluded clauses keep.
 
