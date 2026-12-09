@@ -470,7 +470,7 @@ impl Auth {
     /// since nothing changed.
     pub fn check_setup_token(&self, ip: IpAddr, token: &str) -> Result<(), AuthError> {
         let result = self.match_setup_token(ip, token).map(drop);
-        log_events::checked(ip, log_events::Check::SetupToken, &result);
+        log_events::checked(ip, log_events::Check::TokenOnly, &result);
         result
     }
 

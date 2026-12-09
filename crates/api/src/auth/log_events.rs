@@ -159,7 +159,7 @@ pub(crate) enum Check {
     /// (`POST /setup/token`): its own action, so a wrong token there
     /// doesn't read as a failed setup. A pass changes nothing and isn't
     /// logged.
-    SetupToken,
+    TokenOnly,
     Confirm,
     PasswordChange,
 }
@@ -169,7 +169,7 @@ impl Check {
         match self {
             Check::SignIn => "sign_in",
             Check::Setup => "setup",
-            Check::SetupToken => "setup_token",
+            Check::TokenOnly => "setup_token",
             Check::Confirm => "confirm",
             Check::PasswordChange => "password_change",
         }
@@ -184,7 +184,7 @@ pub(crate) fn checked<T>(ip: IpAddr, check: Check, result: &Result<T, AuthError>
             Check::SignIn => log_event!(AUTH_SIGN_IN, client = client),
             Check::Setup => log_event!(AUTH_SETUP_COMPLETE),
             // A token that passes is spent only by setup.
-            Check::SetupToken => {}
+            Check::TokenOnly => {}
             Check::PasswordChange => log_event!(AUTH_PASSWORD_CHANGED, client = client),
             // Each confirmed change logs its own event.
             Check::Confirm => {}
@@ -284,15 +284,15 @@ mod tests {
         checked(ip, Check::SignIn, &ok);
         checked(ip, Check::PasswordChange, &ok);
         checked(ip, Check::Confirm, &ok);
-        checked(ip, Check::SetupToken, &ok);
+        checked(ip, Check::TokenOnly, &ok);
         notice_accepted(ip, 3);
         for (check, e) in [
             (Check::SignIn, AuthError::BadPassword),
             (Check::Setup, AuthError::BadToken),
             (Check::Setup, AuthError::SetupDone),
-            (Check::SetupToken, AuthError::BadToken),
-            (Check::SetupToken, AuthError::SetupDone),
-            (Check::SetupToken, AuthError::RateLimited),
+            (Check::TokenOnly, AuthError::BadToken),
+            (Check::TokenOnly, AuthError::SetupDone),
+            (Check::TokenOnly, AuthError::RateLimited),
             (Check::PasswordChange, AuthError::WeakPassword),
             (Check::Confirm, AuthError::NotSetUp),
             (Check::Confirm, AuthError::RateLimited),
