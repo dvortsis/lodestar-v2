@@ -95,19 +95,31 @@ server_name() {
 
 # The region ids in PIA's server list (on stdin), sorted, that have WireGuard
 # servers, are in the US (PIA's US servers have no port forwarding, as the test
-# plan's ground rule 1 requires), and whose first server's name passes the
-# step's own check above, so the step won't refuse it. jq's part is the step's
-# jq check; @tsv keeps each region on one line whatever the list holds.
+# plan's ground rule 1 requires), whose id passes the step's own region-id rule
+# (the step's `[[ $region =~ ^[a-z0-9_-]{1,64}$ ]]` under LC_ALL=C, here in jq
+# with \A and \z) and whose first server's name passes the step's own check
+# above, so the step won't refuse it. A region that fails either is skipped
+# alone; the others are still offered. jq's name part is the step's jq check;
+# @tsv keeps each region on one line whatever the list holds.
 us_wg_regions() {
   local rows id cn
   local -a ids=()
   rows=$(jq -r '.regions[] | select(.country == "US" and (.servers.wg | length) > 0 and (.offline | not) and (.port_forward | not))
-    | select((.id | type == "string") and (.servers.wg[0].cn | type == "string" and test("\\A[A-Za-z0-9.-]{1,253}\\z")))
+    | select((.id | type == "string" and test("\\A[a-z0-9_-]{1,64}\\z")) and (.servers.wg[0].cn | type == "string" and test("\\A[A-Za-z0-9.-]{1,253}\\z")))
     | [.id, .servers.wg[0].cn] | @tsv' 2>/dev/null) || rows=""
   while IFS=$'\t' read -r id cn; do
     if server_name "$cn" >/dev/null; then ids+=("$id"); fi
   done <<<"$rows"
   if (( ${#ids[@]} > 0 )); then printf '%s\n' "${ids[@]}" | sort; fi
+}
+
+# Whether the region id $1 is one of the ids that follow, compared as plain
+# strings: a region given on the command line or kept in $store/region is
+# accepted only if it is exactly an offered id, never as a pattern.
+region_offered() {
+  local r
+  for r in "${@:2}"; do [[ $r == "$1" ]] && return 0; done
+  return 1
 }
 
 # Read the first line from a file: with pipefail, `curl | head -1` can fail
@@ -122,7 +134,7 @@ if [[ -z $region ]]; then
   for r in "${regions[@]}"; do [[ $r =~ new_?york|new_?jersey ]] && { region=$r; break; }; done
   region=${region:-${regions[0]}}
 fi
-printf '%s\n' "${regions[@]}" | grep -qx -- "$region" || { echo "unknown or unsuitable region: $region" >&2; exit 4; }
+region_offered "$region" "${regions[@]}" || { echo "unknown or unsuitable region: $region" >&2; exit 4; }
 echo "PIA region: $region (pass another id to change it)"
 
 if [[ $mode == rekey ]]; then
