@@ -9,8 +9,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use lodestar_search::{
-    CancelToken, Lease, LeaseConfig, Leases, MAX_REGEX_CLAUSES, Node, REGEX_TOO_MANY, SearchIndex,
-    Sort, Start, parse, regex_verify,
+    CancelToken, Due, FacetParams, Lease, LeaseConfig, Leases, MAX_REGEX_CLAUSES, Node,
+    PercolateLimits, REGEX_TOO_MANY, SearchIndex, Sort, Start, facets, parse, percolate, recovery,
+    regex_verify,
 };
 use lodestar_store::{NewTorrent, SourceId, Store, StoreConfig};
 use proptest::prelude::*;
@@ -527,6 +528,290 @@ fn a_lease_keeps_only_its_verified_matches_and_charges_them() {
     }
     held.push((second5, 5));
     assert!(total(&leases, &held) <= max);
+}
+
+/// Clears this thread's verify switches when a test ends, failed or not.
+struct Reset;
+
+impl Drop for Reset {
+    fn drop(&mut self) {
+        regex_verify::eager_on_this_thread(false);
+        regex_verify::stop_after_candidates_on_this_thread(None);
+        regex_verify::set_budget_on_this_thread(None);
+    }
+}
+
+/// Every hit of `lease`, in order.
+fn all_pages(lease: &Lease) -> Vec<u64> {
+    let mut ids = Vec::new();
+    let mut start = Start::Offset(0);
+    loop {
+        let page = lease.page(start, 50, &CancelToken::new()).unwrap();
+        ids.extend(page.hits.iter().map(|h| h.id));
+        match page.next {
+            Some(p) => start = Start::After(p),
+            None => return ids,
+        }
+    }
+}
+
+/// X-regex-lazy-verify: a word beside a pattern narrows what it
+/// verifies. With a verify that stops after 20 candidates (a stop by
+/// work, so it's the same on any machine), every candidate stops, as on
+/// `main`, and the candidates the word keeps don't: the search, its
+/// lease, the lease's facets and its recovery counts all finish, with
+/// what the pattern matches.
+#[test]
+fn a_query_that_stopped_on_every_candidate_finishes_within_its_words() {
+    let _reset = Reset;
+    let mut names: Vec<String> = (0..300).map(|i| format!("Show.{i}.Common")).collect();
+    names.extend(["Show.Rarity.A", "Show.Rarity.B", "Rarity.Only"].map(String::from));
+    let ix = Arc::new(index_of(&names));
+    let run = |q: &str| {
+        let node = parse(q).unwrap();
+        let compiled = ix.query(&node, NOW);
+        let total = ix.search(&compiled, 1000).unwrap().total;
+        let lease =
+            Lease::new(ix.clone(), &node, NOW, Sort::Relevance, &CancelToken::new()).unwrap();
+        (total, regex_verify::stopped(&compiled), lease)
+    };
+    regex_verify::stop_after_candidates_on_this_thread(Some(20));
+    // As on `main`: the 303 candidates are verified first, and stop.
+    regex_verify::eager_on_this_thread(true);
+    for q in ["rarity /show/", "-common /show/"] {
+        let (_, stopped, lease) = run(q);
+        assert!(stopped && lease.regex_stopped(), "{q}");
+    }
+    regex_verify::eager_on_this_thread(false);
+    for q in ["rarity /show/", "-common /show/", "rarity -/show/"] {
+        let (total, stopped, lease) = run(q);
+        assert!(!stopped && !lease.regex_stopped(), "{q}");
+        let want = if q.contains("-/") { 1 } else { 2 };
+        assert_eq!((total, lease.total().value), (want, want), "{q}");
+        assert_eq!(all_pages(&lease).len(), want, "{q}");
+        // The facet variants and recovery counts reuse the lease's
+        // verified matches, or verify only what it left out.
+        let got = facets(
+            &lease,
+            lease.node(),
+            &[],
+            &FacetParams::new(Default::default(), None, false),
+            &CancelToken::new(),
+        )
+        .unwrap();
+        assert!(
+            !got.stopped && got.terms.iter().all(|(_, t)| !t.stopped),
+            "{q}"
+        );
+        let removals: Vec<Node> = recovery::removals(lease.node())
+            .into_iter()
+            .map(|(_, n)| n)
+            .collect();
+        let totals = recovery::totals_on(
+            &lease,
+            &removals,
+            &CancelToken::new(),
+            Duration::from_secs(60),
+        )
+        .unwrap();
+        // Dropping the pattern counts at once. Dropping the word leaves
+        // the pattern alone, with every name a candidate: that stops as
+        // it does on `main`.
+        for (removed, total) in removals.iter().zip(&totals) {
+            let alone = !format!("{removed:?}").contains("Word {");
+            assert_eq!(total.is_none(), alone, "{q} without a clause: {removed:?}");
+        }
+    }
+}
+
+/// The budget still stops a pattern that's slow on every name, however
+/// much the words beside it keep: the scope narrows the work, never the
+/// bound on it (S8-11).
+#[test]
+fn the_budget_still_stops_a_slow_pattern_within_its_words() {
+    let _reset = Reset;
+    let names: Vec<String> = (0..200)
+        .map(|i| format!("Show {i} {}", "word.".repeat(20)))
+        .collect();
+    let ix = index_of(&names);
+    let slow = r"show (\w+\W?)+\d{5}";
+    let run = |q: &str| {
+        let compiled = ix.query(&parse(q).unwrap(), NOW);
+        let total = ix.search(&compiled, 50).unwrap().total;
+        (total, regex_verify::stopped(&compiled))
+    };
+    // A spent budget stops the verify however much the words keep.
+    regex_verify::set_budget_on_this_thread(Some(Duration::ZERO));
+    for q in [
+        format!("/{slow}/"),
+        format!("show /{slow}/"),
+        format!("show word /{slow}/"),
+        format!("-nothing /{slow}/"),
+    ] {
+        assert_eq!(run(&q), (0, true), "{q}");
+    }
+    // With time to spare it finishes, and nothing has five digits.
+    regex_verify::set_budget_on_this_thread(Some(Duration::from_secs(60)));
+    assert_eq!(run(&format!("show word /{slow}/")), (0, false));
+}
+
+/// r17: a percolation run's searches verify only within their range.
+/// A stoppable search over one torrent's range stops on every candidate
+/// eagerly, and finishes within the range. (A run's first search, and a
+/// promoted torrent's, verify while collected, outside `seal_where`.)
+#[test]
+fn a_percolation_range_narrows_what_a_stoppable_search_verifies() {
+    let _reset = Reset;
+    let names: Vec<String> = (0..300).map(|i| format!("Show {i}")).collect();
+    let ix = index_of(&names);
+    let node = parse("/show/").unwrap();
+    let due = |watermark| Due {
+        id: 7,
+        watermark,
+        query: &node,
+        utc_offset: 0,
+        count_only: false,
+        stems: false,
+        stoppable: true,
+        hold_unresolved: false,
+    };
+    let limits = PercolateLimits {
+        keep: 10,
+        max_range: 1,
+    };
+    regex_verify::stop_after_candidates_on_this_thread(Some(20));
+    regex_verify::eager_on_this_thread(true);
+    let p = percolate(&ix, &[due(149)], 150, limits, NOW, &CancelToken::new()).unwrap();
+    assert_eq!(p.regex_stopped, [7]);
+    regex_verify::eager_on_this_thread(false);
+    let p = percolate(&ix, &[due(149)], 150, limits, NOW, &CancelToken::new()).unwrap();
+    assert!(p.regex_stopped.is_empty());
+    assert_eq!(p.matched.len(), 1);
+    assert_eq!(p.matched[0].torrent_ids, [150]);
+}
+
+/// One query shape's results, every way they're read: the search's hits
+/// in relevance and date order with its total, the lease's total and
+/// pages, its facets and its recovery counts, and whether any stopped.
+fn everything(ix: &Arc<SearchIndex>, q: &str) -> String {
+    let node = parse(q).unwrap_or_else(|e| panic!("{q}: {e}"));
+    let compiled = ix.query(&node, NOW);
+    let mut out = String::new();
+    for sort in [Sort::Relevance, Sort::Discovered { desc: true }] {
+        let r = ix.search_page(&compiled, sort, 1000, 0).unwrap();
+        let ids: Vec<u64> = r.hits.iter().map(|h| h.id).collect();
+        out += &format!("{sort:?} {} {ids:?}\n", r.total);
+    }
+    out += &format!("stopped {}\n", regex_verify::stopped(&compiled));
+    let lease = Lease::new(ix.clone(), &node, NOW, Sort::Relevance, &CancelToken::new()).unwrap();
+    out += &format!(
+        "lease {:?} {} {} {:?}\n",
+        lease.total(),
+        lease.stemmed(),
+        lease.regex_stopped(),
+        all_pages(&lease)
+    );
+    let got = facets(
+        &lease,
+        &node,
+        &[],
+        &FacetParams::new(Default::default(), None, false),
+        &CancelToken::new(),
+    )
+    .unwrap();
+    out += &format!("facets {got:?}\n");
+    let removals: Vec<Node> = recovery::removals(&node)
+        .into_iter()
+        .map(|(_, n)| n)
+        .collect();
+    let totals = recovery::totals_on(
+        &lease,
+        &removals,
+        &CancelToken::new(),
+        Duration::from_secs(60),
+    )
+    .unwrap();
+    out += &format!("recovery {totals:?}\n");
+    out
+}
+
+fn arb_words_name() -> impl Strategy<Value = String> {
+    prop::collection::vec(
+        prop::sample::select(vec![
+            "Show", "Shows", "Alpha", "Beta", "Movie", "Movies", "1080p", "720p", "S01E02",
+            "S02E01", "2019", "Story", "Stories",
+        ]),
+        1..6,
+    )
+    .prop_map(|w| w.join("."))
+}
+
+fn arb_query() -> impl Strategy<Value = String> {
+    let word = || {
+        prop::sample::select(vec![
+            "show", "shows", "alpha", "beta", "movie", "stories", "1080p", "s01e02", "2019",
+        ])
+    };
+    let pattern = || {
+        prop::sample::select(vec![
+            "show",
+            r"s0\d",
+            "1080p|720p",
+            "a.p",
+            r"\d{3}",
+            ".",
+            "movies?",
+            "e0[12]",
+            "alpha|beta",
+            "(?-i)S",
+        ])
+    };
+    let shape = prop::sample::select(vec![
+        "{w1} /{p1}/",
+        "{w1} {w2} /{p1}/",
+        "-{w1} /{p1}/",
+        "{w1} -/{p1}/",
+        "({w1} | /{p1}/) {w2}",
+        "{w1} ({w2} /{p1}/ | {w3})",
+        "res:1080p /{p1}/",
+        "{w1} res:720p /{p1}/",
+        "{w3} -({w1} /{p1}/)",
+        "/{p1}/ {w1} /{p2}/",
+        "{w1} /{p1}/ | {w2} /{p2}/",
+        "-{w1} -{w2} -/{p1}/",
+    ]);
+    (shape, word(), word(), word(), pattern(), pattern()).prop_map(|(s, w1, w2, w3, p1, p2)| {
+        s.replace("{w1}", w1)
+            .replace("{w2}", w2)
+            .replace("{w3}", w3)
+            .replace("{p1}", p1)
+            .replace("{p2}", p2)
+    })
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig { cases: 32, ..ProptestConfig::default() })]
+
+    /// X-regex-lazy-verify: verifying only what the rest of the query
+    /// keeps answers exactly as verifying every candidate did, every way
+    /// the answer is read, where both finish (no budget is reached here).
+    #[test]
+    fn lazy_verify_answers_as_eager_verify_did(
+        names in prop::collection::vec(arb_words_name(), 1..60),
+        queries in prop::collection::vec(arb_query(), 1..6),
+    ) {
+        let _reset = Reset;
+        regex_verify::set_budget_on_this_thread(Some(Duration::from_secs(120)));
+        let ix = Arc::new(index_of(&names));
+        for q in &queries {
+            regex_verify::eager_on_this_thread(true);
+            let eager = everything(&ix, q);
+            regex_verify::eager_on_this_thread(false);
+            let lazy = everything(&ix, q);
+            prop_assert!(!eager.contains("stopped true"), "{}", eager);
+            prop_assert_eq!(lazy, eager, "{}", q);
+        }
+    }
 }
 
 fn arb_name() -> impl Strategy<Value = String> {

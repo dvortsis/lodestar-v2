@@ -19,6 +19,7 @@ use crate::prefix::PrefixQuery;
 use crate::query::{
     DateField, Network, Node, NumField, ShareBy, TagKey, TextField, Verified, When,
 };
+use crate::regex_verify::{Kept, ScopeItem};
 use crate::schema::{Fields, NAME_BOOST, PATH_BOOST, STEM_SCORE, TITLE_BOOST, share_field};
 use crate::seek_guard::SeekGuard;
 use crate::tokenizer::{self, Tok, TokKind};
@@ -473,10 +474,15 @@ pub(crate) fn compile(node: &Node, f: &Cx<'_>, now: i64) -> Parts {
     let mut scored_lone = false;
     let mut clauses = Vec::new();
     let mut boosts = Vec::new();
+    // A `/…/` clause verifies only what the other clauses keep
+    // (X-regex-lazy-verify). The ranges and checks lifted into the
+    // collector aren't among them: only clauses the query itself runs.
+    let siblings = rest.clone();
     for n in rest {
+        let scope = regex_scope(&siblings, n, f, now, &[]);
         match n {
             Node::Not { of } => {
-                if let Some(q) = compile_opt(of, &f.exact(), now) {
+                if let Some(q) = compile_in(of, &f.exact(), now, &scope) {
                     clauses.push((Occur::MustNot, q));
                 }
             }
@@ -518,7 +524,7 @@ pub(crate) fn compile(node: &Node, f: &Cx<'_>, now: i64) -> Parts {
                 }
             }
             n => {
-                if let Some(q) = compile_opt(n, f, now) {
+                if let Some(q) = compile_in(n, f, now, &scope) {
                     push_must(&mut clauses, q);
                 }
             }
@@ -891,19 +897,107 @@ fn checked(node: &Node, f: &Cx<'_>, now: i64) -> Q {
 /// `None` for a clause that constrains nothing (a word with no tokens,
 /// like a lone `-`), so `And` can drop it.
 fn compile_opt(node: &Node, f: &Cx<'_>, now: i64) -> Option<Q> {
+    compile_in(node, f, now, &[])
+}
+
+/// Whether a clause beside a `/…/` clause narrows what it verifies
+/// (X-regex-lazy-verify): one the query runs as an index query that
+/// answers the same on every pass over the snapshot, so a name it drops
+/// stays dropped. Not one that reads the hot columns or the time of day
+/// (they change between passes), a `file:(…)` or `sig:` clause (they're
+/// resolved again by each compile), a prefix or fuzzy word (their own
+/// expansion budget), or a facet's own clause: facet variants drop those,
+/// and their counts reuse the search's verified matches only when they
+/// keep every clause it verified within.
+fn narrows(n: &Node) -> bool {
+    fn indexed(n: &Node) -> bool {
+        match n {
+            Node::And { of } | Node::Or { of } => !of.is_empty() && of.iter().all(indexed),
+            Node::Not { of } => indexed(of),
+            Node::Word { .. }
+            | Node::Phrase { .. }
+            | Node::Near { .. }
+            | Node::Ext { .. }
+            | Node::Flag { .. }
+            | Node::Hash { .. }
+            | Node::Tag { .. }
+            | Node::Share { .. } => true,
+            Node::Range { field, .. } => !field.is_hot(),
+            Node::Date { field, .. } => *field != DateField::Seen,
+            _ => false,
+        }
+    }
+    indexed(n)
+        && !crate::facets::Facet::ALL
+            .into_iter()
+            .any(|facet| facet.owns(n))
+}
+
+/// The scope a `/…/` clause in `me` verifies within: `outer`, the scope
+/// around `me`'s conjunction, and each of `me`'s `siblings` in it that
+/// [`narrows`], compiled as the conjunction compiles it (a negation
+/// exactly). Empty when `me` holds no `/…/` clause. A match of the
+/// conjunction passes every sibling, so a name one drops is never a
+/// result, whatever the pattern says; `me` under `|` or `-` included.
+fn regex_scope(
+    siblings: &[&Node],
+    me: &Node,
+    f: &Cx<'_>,
+    now: i64,
+    outer: &[ScopeItem],
+) -> Vec<ScopeItem> {
+    if !me.has_regex() {
+        return Vec::new();
+    }
+    let mut items = outer.to_vec();
+    if crate::regex_verify::eager() {
+        return items;
+    }
+    for n in siblings
+        .iter()
+        .filter(|n| !std::ptr::eq(**n, me) && narrows(n))
+    {
+        // A required sibling narrows in its widest form, with the stem
+        // tier: a superset of what it keeps in either pass, so a lease's
+        // exact pass verifies all its stem fallback needs, and the
+        // fallback reuses that clause as it is (RX-1's "a wide pass with
+        // no budget left can't replace the exact answer"). An excluded
+        // one narrows exactly, as every negation compiles.
+        let (occur, of, cx) = match n {
+            Node::Not { of } => (Occur::MustNot, &**of, f.exact()),
+            n => (Occur::Must, *n, Cx { stems: true, ..*f }),
+        };
+        if let Some(query) = compile_opt(of, &cx, now) {
+            // The key names what the compile depended on beyond the node:
+            // `now` (the stem tier follows from the occur).
+            items.push(ScopeItem {
+                occur,
+                query,
+                key: format!("{occur:?} {now} {of:?}"),
+            });
+        }
+    }
+    items
+}
+
+/// [`compile_opt`], a `/…/` clause in `node` verifying within `scope`
+/// ([`regex_scope`]).
+fn compile_in(node: &Node, f: &Cx<'_>, now: i64, scope: &[ScopeItem]) -> Option<Q> {
     Some(match node {
         Node::All => Box::new(AllQuery),
         Node::And { of } => {
+            let siblings: Vec<&Node> = of.iter().collect();
             let mut clauses: Vec<(Occur, Q)> = Vec::new();
             for n in of {
+                let scope = regex_scope(&siblings, n, f, now, scope);
                 match n {
                     Node::Not { of } => {
-                        if let Some(q) = compile_opt(of, &f.exact(), now) {
+                        if let Some(q) = compile_in(of, &f.exact(), now, &scope) {
                             clauses.push((Occur::MustNot, q));
                         }
                     }
                     n => {
-                        if let Some(q) = compile_opt(n, f, now) {
+                        if let Some(q) = compile_in(n, f, now, &scope) {
                             push_must(&mut clauses, q);
                         }
                     }
@@ -911,10 +1005,11 @@ fn compile_opt(node: &Node, f: &Cx<'_>, now: i64) -> Option<Q> {
             }
             conjunction(clauses)
         }
+        // Optional siblings narrow nothing: only the scope around them.
         Node::Or { of } => {
             let clauses: Vec<(Occur, Q)> = of
                 .iter()
-                .filter_map(|n| compile_opt(n, f, now))
+                .filter_map(|n| compile_in(n, f, now, scope))
                 .map(|q| (Occur::Should, q))
                 .collect();
             if clauses.is_empty() {
@@ -923,7 +1018,7 @@ fn compile_opt(node: &Node, f: &Cx<'_>, now: i64) -> Option<Q> {
             Box::new(BooleanQuery::new(clauses))
         }
         Node::Not { of } => {
-            let q = compile_opt(of, &f.exact(), now)?;
+            let q = compile_in(of, &f.exact(), now, scope)?;
             Box::new(BooleanQuery::new(vec![
                 (Occur::Must, Box::new(AllQuery) as Q),
                 (Occur::MustNot, q),
@@ -1103,19 +1198,26 @@ fn compile_opt(node: &Node, f: &Cx<'_>, now: i64) -> Option<Q> {
                 now.checked_add(crate::regex_verify::budget())
                     .unwrap_or(now)
             });
-            match f
+            let scope = crate::regex_verify::Scope::of(scope);
+            // A lease's clause for the pattern: as it is when its scope
+            // covers this one, else extended (`Shared::get`).
+            let base = match f
                 .regex_shared
-                .and_then(|shared| shared.get(pattern, trigram))
+                .and_then(|shared| shared.get(pattern, trigram, &scope))
             {
-                Some(kept) => Box::new(kept),
-                None => Box::new(crate::regex_verify::RegexQuery::new(
-                    pattern,
-                    f.name,
-                    trigram,
-                    deadline,
-                    f.regex_permits.clone(),
-                )),
-            }
+                Some(Kept::Same(kept)) => return Some(Box::new(kept)),
+                Some(Kept::Base(base)) => Some(base),
+                None => None,
+            };
+            Box::new(crate::regex_verify::RegexQuery::new(
+                pattern,
+                f.name,
+                trigram,
+                deadline,
+                f.regex_permits.clone(),
+                scope,
+                base,
+            ))
         }
         Node::Hash { hash } => match hex20(hash) {
             Some(bytes) if f.hash != ABSENT => Box::new(TermQuery::new(
@@ -1608,5 +1710,62 @@ mod negated_tests {
             };
             assert_eq!(negated_words(&of), None, "{q}");
         }
+    }
+}
+
+#[cfg(test)]
+mod regex_scope_tests {
+    use crate::regex_verify::{eager_on_this_thread, scope_keys};
+
+    /// Each `/…/` clause's scope, as the words of its keys' nodes.
+    fn scopes(q: &str) -> Vec<Vec<String>> {
+        let (index, _) = crate::testing::index_with(10, 1);
+        let compiled = index.query(&crate::parse(q).unwrap(), 0);
+        scope_keys(compiled.query.as_ref())
+            .into_iter()
+            .map(|keys| {
+                keys.iter()
+                    .map(|k| {
+                        let occur = if k.starts_with("MustNot") { "-" } else { "" };
+                        // The quoted word, or a range's field.
+                        let word = k
+                            .split('"')
+                            .nth(1)
+                            .or_else(|| k.split("field: ").nth(1)?.split(',').next())
+                            .unwrap_or_else(|| panic!("{k}"))
+                            .to_owned();
+                        format!("{occur}{word}")
+                    })
+                    .collect::<std::collections::BTreeSet<_>>()
+                    .into_iter()
+                    .collect()
+            })
+            .collect()
+    }
+
+    /// X-regex-lazy-verify: a clause verifies within the clauses around
+    /// it that every match passes and that answer the same on every
+    /// pass: never a facet's own clause, a lifted range, a hot or
+    /// prefix clause, another `/…/` clause or an optional sibling.
+    #[test]
+    fn a_regex_verifies_within_the_clauses_around_it() {
+        let s = |v: &[&str]| v.iter().map(|w| (*w).to_owned()).collect::<Vec<_>>();
+        assert_eq!(scopes("/x/"), [s(&[])]);
+        assert_eq!(scopes("alpha /x/"), [s(&["alpha"])]);
+        assert_eq!(
+            scopes("alpha res:1080p -beta -/y/ /x/ seeders:>5 size:>5 gam*"),
+            [s(&["-beta", "alpha"]), s(&["-beta", "alpha"])]
+        );
+        assert_eq!(scopes("(alpha /x/) | beta"), [s(&["alpha"])]);
+        assert_eq!(scopes("alpha (/x/ | beta)"), [s(&["alpha"])]);
+        assert_eq!(scopes("gamma -(alpha /x/)"), [s(&["alpha", "gamma"])]);
+        assert_eq!(
+            scopes(r#"(size:>5 "a b" /x/) | beta"#),
+            [s(&["Size", "a b"])]
+        );
+        eager_on_this_thread(true);
+        let eager = scopes("alpha -beta /x/");
+        eager_on_this_thread(false);
+        assert_eq!(eager, [s(&[])]);
     }
 }
