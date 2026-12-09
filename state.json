@@ -11152,14 +11152,14 @@
       "pr": 1374,
       "slice": "X-insights-reconcile-test",
       "merge": "9797e281",
-      "at": "2026-12-09T05:00Z",
+      "at": "2026-12-09T04:01Z",
       "by": "duet"
     },
     {
       "pr": 1377,
       "slice": "X-rowactions-arrowdown",
       "merge": "c2a3b3e2",
-      "at": "2026-12-09T06:00Z",
+      "at": "2026-12-09T04:02Z",
       "by": "duet",
       "note": "builder §2.26 size raise"
     },
@@ -11167,14 +11167,14 @@
       "pr": 1376,
       "slice": "X-sampler-streak-metrics",
       "merge": "cf217909",
-      "at": "2026-12-09T06:30Z",
+      "at": "2026-12-09T05:02Z",
       "by": "duet"
     },
     {
       "pr": 1378,
       "slice": "X-shell-nav-cls",
       "merge": "8edd88a1",
-      "at": "2026-12-09T08:00Z",
+      "at": "2026-12-09T07:46Z",
       "by": "duet",
       "note": "reverted by #1384"
     },
@@ -11182,21 +11182,21 @@
       "pr": 1379,
       "slice": "B-28 serde fix",
       "merge": "76a81a54",
-      "at": "2026-12-09T09:00Z",
+      "at": "2026-12-09T07:53Z",
       "by": "duet"
     },
     {
       "pr": 1380,
       "slice": "X-querybar-static-q",
       "merge": "5f101ecc",
-      "at": "2026-12-09T10:00Z",
+      "at": "2026-12-09T10:11Z",
       "by": "duet"
     },
     {
       "pr": 1384,
       "slice": "X-shell-nav-cls revert",
       "merge": "90bd841e",
-      "at": "2026-12-09T13:50Z",
+      "at": "2026-12-09T13:52Z",
       "by": "duet",
       "note": "spec flaked; slice back to queue"
     }
