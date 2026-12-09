@@ -215,4 +215,47 @@ mod tests {
         let short = compose(&n, upper, 20, str::len, truncate_bytes);
         assert!(short.ends_with("isn't included."), "{short}");
     }
+
+    /// Nouns `docs/ui-glossary.md` retires for an alert (§4, "saved search"
+    /// → "alert"), in any case.
+    const RETIRED_NOUNS: [&str; 2] = ["saved search", "saved-search"];
+
+    /// The text `compose` adds of its own (the "and N more" note and the
+    /// withheld-private notes, singular and plural) never says a retired
+    /// noun, for every kind and with or without a body.
+    #[test]
+    fn compose_never_says_a_retired_noun() {
+        let shareable = |i: usize| NotificationItem {
+            name: format!("Item.{i}"),
+            info_hash: format!("{i:040x}"),
+            size_bytes: Some(1 << 30),
+            private_source: false,
+        };
+        let private = |i: usize| NotificationItem {
+            private_source: true,
+            ..shareable(1000 + i)
+        };
+        for kind in [
+            NotificationKind::Alert,
+            NotificationKind::Digest,
+            NotificationKind::Test,
+        ] {
+            for body in ["", "Two new"] {
+                for withheld in 0..=2 {
+                    let mut n = Notification::new(kind, "t", body);
+                    n.items = (0..MAX_LISTED_ITEMS + 3).map(shareable).collect();
+                    n.items.extend((0..withheld).map(private));
+                    let identity = |s: &str| s.to_owned();
+                    for budget in [40, 4000] {
+                        let text = compose(&n, identity, budget, str::len, truncate_bytes);
+                        assert!(text.contains("more"), "{text}");
+                        let lower = text.to_lowercase();
+                        for noun in RETIRED_NOUNS {
+                            assert!(!lower.contains(noun), "{noun:?} in {text:?}");
+                        }
+                    }
+                }
+            }
+        }
+    }
 }

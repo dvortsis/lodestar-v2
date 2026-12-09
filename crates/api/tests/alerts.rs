@@ -856,6 +856,17 @@ async fn the_feed_shows_shown_public_alerts_with_magnets() {
     for name in ["Hidden.By", "Adult.Feature", "Private.Tracker"] {
         assert!(!r.text.contains(name), "{name}");
     }
+    // The feed's own text calls what the user set up an alert, never a
+    // noun `docs/ui-glossary.md` retires (§4, "saved search").
+    assert!(
+        r.text
+            .contains("New torrents for the alert \u{201c}nature\u{201d}.")
+    );
+    assert!(r.text.contains("New for the alert \u{201c}nature\u{201d}."));
+    let lower = r.text.to_lowercase();
+    for retired in ["saved search", "saved-search"] {
+        assert!(!lower.contains(retired), "{retired:?} in the feed");
+    }
     // The hostile name is text: no live markup, no bidi override.
     assert!(!r.text.contains("<script>") && !r.text.contains('\u{202e}'));
     assert!(r.text.contains("&lt;script&gt;"));

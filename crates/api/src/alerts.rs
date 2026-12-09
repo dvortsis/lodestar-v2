@@ -360,7 +360,7 @@ fn feed_xml(store: &Store, id: i64, adult: bool, origin: &str) -> ApiResult<Opti
             link: Some(format!("{origin}/t/{hash}")),
             guid: hash,
             published: u64::try_from(a.created_at).unwrap_or(0),
-            description: format!("New for the saved search \u{201c}{}\u{201d}.", search.name),
+            description: format!("New for the alert \u{201c}{}\u{201d}.", search.name),
             private_source: private,
             // The renderer builds the link with the shared builder: a
             // v2-only torrent by its v2 multihash (INTEG-02).
@@ -377,7 +377,7 @@ fn feed_xml(store: &Store, id: i64, adult: bool, origin: &str) -> ApiResult<Opti
         title: format!("Lodestar: {}", search.name),
         link: format!("{origin}/alerts/{id}"),
         description: format!(
-            "New torrents for the saved search \u{201c}{}\u{201d}.",
+            "New torrents for the alert \u{201c}{}\u{201d}.",
             search.name
         ),
         // The newest item's time, so the body changes only with the

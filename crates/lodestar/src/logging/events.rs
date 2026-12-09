@@ -496,7 +496,7 @@ lodestar_log::catalogue! {
         id: "alerts.search_unreadable",
         component: Search,
         level: Warn,
-        message: "A saved search has a query this build can't read; skipped",
+        message: "An alert has a query this build can't read; skipped",
         fields: { saved_search: Label },
     }
     /// New alerts were recorded but their live event wasn't sent.
