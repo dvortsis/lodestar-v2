@@ -34,6 +34,21 @@ describe('Card', () => {
 		expect(screen.queryByTestId('c-others')).toBeNull();
 	});
 
+	it('shows the raw name only when it differs from the title, as the List does', () => {
+		render(Card, { hit: hit(7), testid: 'a', onopen: () => {} });
+		expect(text('a-raw')).toBe('Lantern.Keeper.7');
+		render(Card, { hit: hit(8, { title: 'Lantern.Keeper.8' }), testid: 'b', onopen: () => {} });
+		expect(text('b-title')).toBe('Lantern.Keeper.8');
+		expect(screen.queryByTestId('b-raw')).toBeNull();
+		render(Card, { hit: hit(9, { title: null }), testid: 'c', onopen: () => {} });
+		expect(text('c-title')).toBe('Lantern.Keeper.9');
+		expect(screen.queryByTestId('c-raw')).toBeNull();
+	});
+	it('shows bidirectional controls in the raw name as markers (§20)', () => {
+		render(Card, { hit: hit(7, { name: 'a\u202Eb' }), testid: 'c', onopen: () => {} });
+		expect(text('c-raw')).toBe('a<U+202E>b');
+	});
+
 	it('names a grouped card’s other versions (GS-5)', () => {
 		render(Card, { hit: hit(7, { others: 4 }), testid: 'c', onopen: () => {} });
 		expect(text('c-others')).toBe('+4 other versions');

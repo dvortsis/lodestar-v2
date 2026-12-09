@@ -15,6 +15,24 @@ for (const [width, cols] of [
 		await page.goto('/search?q=lantern&density=cards');
 		await expect(row(page, 1)).toBeVisible();
 		await expect(row(page, 1).getByTestId(`result-${'a'.repeat(39)}1-size`)).toBeVisible();
+		// The raw name differs from the title here, so the tile shows it (as the List does), and the
+		// extra line doesn't push the actions out of the tile's fixed height.
+		await expect(row(page, 1).getByTestId(`result-${'a'.repeat(39)}1-raw`)).toHaveText(
+			'Lantern.Keeper.1.1080p'
+		);
+		const acts = row(page, 1).locator('.cd-actions');
+		await expect(acts.getByRole('button').first()).toBeVisible();
+		const [a, r] = [await acts.boundingBox(), await row(page, 1).boundingBox()];
+		expect(a!.y + a!.height).toBeLessThanOrEqual(r!.y + r!.height);
+		// The title and raw name clip rather than push the actions out (overflow: hidden), so the
+		// check that matters is that neither is clipped at this tile height.
+		for (const sel of ['.cd-title', '.rr-raw']) {
+			const clipped = await row(page, 1)
+				.locator(sel)
+				.first()
+				.evaluate((el) => el.scrollHeight > el.clientHeight);
+			expect(clipped, `${sel} is clipped`).toBe(false);
+		}
 		await expect
 			.poll(() =>
 				page

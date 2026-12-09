@@ -129,8 +129,9 @@ COPY --from=build --chown=65532:65532 /out/data /data
 # The restart proof's witness (dht.safe_restart, CR-0d): in the container
 # layer, outside /data, so restoring a backup of /data can't roll it back.
 # The binary hands it to PUID:PGID like /data. Recreating the container
-# (every image update) loses it, so the first start after an update
-# waits out the full sampling suppression.
+# (every image update) loses it: the first start after an update restores
+# nothing, but it doesn't wait to sample (CR-0w), and it may re-ask nodes
+# it had already sampled.
 COPY --from=build --chown=65532:65532 /out/witness /var/lib/lodestar-witness
 
 # 0.0.0.0 so the published port reaches it (config.rs: a SocketAddr);
