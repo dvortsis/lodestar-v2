@@ -7,11 +7,13 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use lodestar_dht::node::{
-    Config, Harvest, LookupEnd, Node, NodeHandle, SessionAdmit, SessionEnd, Source, StatsSnapshot,
+    Ask, AskClass as NodeAskClass, AskKind as NodeAskKind, Config, Harvest, LookupEnd, Node,
+    NodeHandle, SessionAdmit, SessionEnd, Source, StatsSnapshot,
 };
 #[cfg(test)]
 use lodestar_metainfo::InfoHash;
 use lodestar_network_policy::iface::{self, Down, State};
+use lodestar_sources::pool::{AskClass, AskKind, PoolAsk};
 use lodestar_sources::{
     BoxFuture, Consent, Endpoint, Found, Kind, LookupSession, Manifest, Network, PeerRequest,
     PluginError, Priority, Risk, SessionAdmission, SourceCtx, SourcePlugin, Terminal,
@@ -68,6 +70,27 @@ pub struct DhtSource {
 }
 
 impl DhtSource {
+    /// The node's label for why a finder's request was asked
+    /// (X-capacity-source-by-pool-reason): the pool's own kind and class,
+    /// or `other` for an asker that isn't the pool. Both finders, this
+    /// plugin's and the cluster worker's, map through here. Counts only.
+    pub fn node_ask(ask: Option<PoolAsk>) -> Ask {
+        let Some(PoolAsk { kind, class }) = ask else {
+            return Ask::Other;
+        };
+        let kind = match kind {
+            AskKind::Arrival => NodeAskKind::Arrival,
+            AskKind::Retry => NodeAskKind::Retry,
+            AskKind::Requeue => NodeAskKind::Requeue,
+        };
+        let class = match class {
+            AskClass::Interactive => NodeAskClass::Interactive,
+            AskClass::Background => NodeAskClass::Background,
+            AskClass::Hinted => NodeAskClass::Hinted,
+        };
+        Ask::Pool(kind, class)
+    }
+
     /// `config.paused` is the pause it starts with.
     pub fn new(config: Config) -> DhtSource {
         DhtSource {
@@ -176,15 +199,17 @@ fn forward(node: &NodeHandle, request: PeerRequest) {
         admit,
         session,
         permit,
+        ask,
     } = request;
+    let ask = DhtSource::node_ask(ask);
     match session {
         Some(session) => {
             // A streaming finder answers the session alone.
             drop(admit);
-            node.request_session(key, Box::new(PoolSession(session)), permit);
+            node.request_session_asked(key, Box::new(PoolSession(session)), permit, ask);
         }
         None => {
-            node.request_peers_with(key, admit, permit);
+            node.request_peers_asked(key, admit, permit, ask);
         }
     }
 }
@@ -414,6 +439,36 @@ mod tests {
         let admit: Box<dyn SessionAdmit> = Box::new(PoolSession(tx));
         assert!(admit.is_closed());
         assert!(admit.admit(mpsc::channel(2).1).is_none());
+    }
+
+    /// X-capacity-source-by-pool-reason: each of the pool's reasons maps
+    /// to the node's label of the same name, all nine apart, and any other
+    /// asker to `other`.
+    #[test]
+    fn the_pools_reasons_map_to_the_nodes_labels() {
+        use lodestar_sources::pool::{AskClass, AskKind};
+        let kinds = [
+            (AskKind::Arrival, "arrival"),
+            (AskKind::Retry, "retry"),
+            (AskKind::Requeue, "requeue"),
+        ];
+        let classes = [
+            (AskClass::Interactive, "interactive"),
+            (AskClass::Background, "background"),
+            (AskClass::Hinted, "hinted"),
+        ];
+        let mut seen = std::collections::BTreeSet::new();
+        for (kind, k) in kinds {
+            for (class, c) in classes {
+                let ask = DhtSource::node_ask(Some(PoolAsk { kind, class }));
+                assert!(matches!(ask, Ask::Pool(..)), "{ask:?}");
+                assert_eq!(ask.labels(), (k, c));
+                assert!(seen.insert(ask.index()), "{ask:?} shares a slot");
+            }
+        }
+        assert_eq!(seen.len(), 9);
+        assert_eq!(DhtSource::node_ask(None), Ask::Other);
+        assert!(!seen.contains(&Ask::Other.index()));
     }
 
     #[test]

@@ -469,6 +469,8 @@ pub struct Stats {
     /// `peer_rejected_capacity` by the caller's request, by
     /// [`CapacitySource`].
     pub peer_capacity_rejections: [AtomicU64; CapacitySource::ALL.len()],
+    /// `peer_rejected_capacity` by why the caller asked, by [`Ask`].
+    pub peer_capacity_rejections_by_ask: [AtomicU64; Ask::ALL.len()],
     pub peer_ack_failed: AtomicU64,
     pub peer_command_full: AtomicU64,
     pub peer_command_closed: AtomicU64,
@@ -634,6 +636,9 @@ impl Stats {
             peer_rejected_paused: g(&self.peer_rejected_paused),
             peer_rejected_caller_closed: g(&self.peer_rejected_caller_closed),
             peer_capacity_rejections: std::array::from_fn(|i| g(&self.peer_capacity_rejections[i])),
+            peer_capacity_rejections_by_ask: std::array::from_fn(|i| {
+                g(&self.peer_capacity_rejections_by_ask[i])
+            }),
             peer_ack_failed: g(&self.peer_ack_failed),
             peer_command_full: g(&self.peer_command_full),
             peer_command_closed: g(&self.peer_command_closed),
@@ -967,6 +972,109 @@ impl CapacitySource {
     }
 }
 
+/// Why the fetch pool is asking for a key's peers: its wait kind
+/// (`fetch_admission_waits_total{kind}`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AskKind {
+    /// Discovered, or restored from the saved queue.
+    Arrival = 0,
+    /// Its back-off ended, interest cut it short, or it waited in the
+    /// pool's backlog for a free lookup.
+    Retry = 1,
+    /// Sent once and refused, unacknowledged or dropped by a pause
+    /// (coordinated admission only).
+    Requeue = 2,
+}
+
+impl AskKind {
+    pub const ALL: [AskKind; 3] = [AskKind::Arrival, AskKind::Retry, AskKind::Requeue];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            AskKind::Arrival => "arrival",
+            AskKind::Retry => "retry",
+            AskKind::Requeue => "requeue",
+        }
+    }
+}
+
+/// The fetch pool's queue a key's lookup went out from
+/// (`fetch_admission_grants_total{class}`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AskClass {
+    /// Someone is waiting on it (interest).
+    Interactive = 0,
+    Background = 1,
+    /// CR-HINT-FIRST's T1: the DHT holds a fresh responder hint for it.
+    Hinted = 2,
+}
+
+impl AskClass {
+    pub const ALL: [AskClass; 3] = [
+        AskClass::Interactive,
+        AskClass::Background,
+        AskClass::Hinted,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            AskClass::Interactive => "interactive",
+            AskClass::Background => "background",
+            AskClass::Hinted => "hinted",
+        }
+    }
+}
+
+/// Why an owned request's caller asked for peers
+/// (`dht_peer_capacity_rejections_by_ask_total{kind,class}`,
+/// X-capacity-source-by-pool-reason). The actor only counts it, on a
+/// capacity refusal; it changes no admission, order or slot. The set is
+/// fixed by the code, never by network input.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ask {
+    /// The fetch pool, with its own reason: the key's wait kind and the
+    /// queue it went out from.
+    Pool(AskKind, AskClass),
+    /// A caller that doesn't say: the reverifier's refetch, and
+    /// [`NodeHandle::request_peers_with`] and
+    /// [`NodeHandle::request_session`].
+    Other,
+}
+
+impl Ask {
+    /// Every value, in [`index`](Self::index) order: the pool's kinds by
+    /// class, then [`Ask::Other`].
+    pub const ALL: [Ask; 10] = {
+        let mut all = [Ask::Other; 10];
+        let mut i = 0;
+        while i < 9 {
+            all[i] = Ask::Pool(AskKind::ALL[i / 3], AskClass::ALL[i % 3]);
+            i += 1;
+        }
+        all
+    };
+
+    /// Its slot in [`Stats::peer_capacity_rejections_by_ask`].
+    pub fn index(self) -> usize {
+        match self {
+            Ask::Pool(kind, class) => kind as usize * AskClass::ALL.len() + class as usize,
+            Ask::Other => AskKind::ALL.len() * AskClass::ALL.len(),
+        }
+    }
+
+    /// Its `kind` and `class` labels; `other` has class `none`.
+    pub fn labels(self) -> (&'static str, &'static str) {
+        match self {
+            Ask::Pool(kind, class) => (kind.as_str(), class.as_str()),
+            Ask::Other => ("other", "none"),
+        }
+    }
+
+    pub(crate) fn count(self, stats: &Stats) {
+        Stats::inc(&stats.peer_capacity_rejections_by_ask[self.index()]);
+    }
+}
+
 /// Where an admission permit (CR-ADM) went back to its finder's pool
 /// (`dht_peer_permit_returns_total{boundary}`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1095,6 +1203,8 @@ pub struct StatsSnapshot {
     /// Indexed by `CapacitySource as usize` ([`CapacitySource::ALL`]
     /// lists them in that order).
     pub peer_capacity_rejections: [u64; CapacitySource::ALL.len()],
+    /// Indexed by [`Ask::index`] ([`Ask::ALL`] lists them in that order).
+    pub peer_capacity_rejections_by_ask: [u64; Ask::ALL.len()],
     pub peer_ack_failed: u64,
     pub peer_command_full: u64,
     pub peer_command_closed: u64,
@@ -1226,13 +1336,42 @@ pub struct ExternalVotes {
 pub(crate) enum Command {
     Snapshot(oneshot::Sender<Snapshot>),
     GetPeers(InfoHash),
+    /// An owned request from a caller that doesn't say why it asked
+    /// ([`Ask::Other`]).
     RequestPeers(InfoHash, PeerAdmission, Option<PeerPermit>),
-    /// A streaming request (CR-1a-S).
+    /// A streaming request (CR-1a-S), likewise.
     RequestSession(InfoHash, Box<dyn SessionAdmit>, Option<PeerPermit>),
+    /// [`Command::RequestPeers`] naming why its caller asked.
+    RequestPeersAsked(InfoHash, PeerAdmission, Option<PeerPermit>, Ask),
+    /// [`Command::RequestSession`] naming why its caller asked.
+    RequestSessionAsked(InfoHash, Box<dyn SessionAdmit>, Option<PeerPermit>, Ask),
     Scrape(InfoHash, oneshot::Sender<Option<DhtEstimate>>),
     SetIntensity(Intensity),
     SetPaused(bool),
     SetSampleScale(u8),
+}
+
+impl Command {
+    /// An owned request that won't reach admission (a failed handoff, or
+    /// still queued at shutdown): its admission closes first, so the
+    /// caller sees the closed admission before the permit is back, as
+    /// with a refusal; then its permit, if any. `None` for any other
+    /// command.
+    fn into_permit(self) -> Option<PeerPermit> {
+        match self {
+            Command::RequestPeers(_, admit, permit)
+            | Command::RequestPeersAsked(_, admit, permit, _) => {
+                drop(admit);
+                permit
+            }
+            Command::RequestSession(_, admit, permit)
+            | Command::RequestSessionAsked(_, admit, permit, _) => {
+                drop(admit);
+                permit
+            }
+            _ => None,
+        }
+    }
 }
 
 /// An owned terminal result. Dropping the receiver cancels the request;
@@ -1294,22 +1433,21 @@ impl NodeHandle {
         admit: PeerAdmission,
         permit: Option<PeerPermit>,
     ) -> bool {
-        let (counter, cmd) = match self
-            .commands
-            .try_send(Command::RequestPeers(hash, admit, permit))
-        {
-            Ok(()) => return true,
-            Err(mpsc::error::TrySendError::Full(cmd)) => (&self.stats.peer_command_full, cmd),
-            Err(mpsc::error::TrySendError::Closed(cmd)) => (&self.stats.peer_command_closed, cmd),
-        };
-        Stats::inc(counter);
-        if let Command::RequestPeers(_, admit, permit) = cmd {
-            // The caller sees the closed admission before the permit is
-            // back, as with a refusal.
-            drop(admit);
-            PermitReturn::HandoffFailed.release(&self.stats, permit);
-        }
-        false
+        self.hand_off(Command::RequestPeers(hash, admit, permit))
+    }
+
+    /// [`request_peers_with`](Self::request_peers_with) naming why the
+    /// caller asked. The actor only counts `ask`, on a capacity refusal
+    /// (`dht_peer_capacity_rejections_by_ask_total`); admission is the
+    /// same either way.
+    pub fn request_peers_asked(
+        &self,
+        hash: InfoHash,
+        admit: PeerAdmission,
+        permit: Option<PeerPermit>,
+        ask: Ask,
+    ) -> bool {
+        self.hand_off(Command::RequestPeersAsked(hash, admit, permit, ask))
     }
 
     /// A streaming peer request (CR-1a-S): an admitted request hands the
@@ -1322,19 +1460,32 @@ impl NodeHandle {
         admit: Box<dyn SessionAdmit>,
         permit: Option<PeerPermit>,
     ) -> bool {
-        let (counter, cmd) = match self
-            .commands
-            .try_send(Command::RequestSession(hash, admit, permit))
-        {
+        self.hand_off(Command::RequestSession(hash, admit, permit))
+    }
+
+    /// [`request_session`](Self::request_session) naming why the caller
+    /// asked, as [`request_peers_asked`](Self::request_peers_asked).
+    pub fn request_session_asked(
+        &self,
+        hash: InfoHash,
+        admit: Box<dyn SessionAdmit>,
+        permit: Option<PeerPermit>,
+        ask: Ask,
+    ) -> bool {
+        self.hand_off(Command::RequestSessionAsked(hash, admit, permit, ask))
+    }
+
+    /// Hands an owned request to the actor. A full or closed command
+    /// channel counts its failure and gives the request back as a
+    /// refusal would: the admission closed, then the permit returned.
+    fn hand_off(&self, cmd: Command) -> bool {
+        let (counter, cmd) = match self.commands.try_send(cmd) {
             Ok(()) => return true,
             Err(mpsc::error::TrySendError::Full(cmd)) => (&self.stats.peer_command_full, cmd),
             Err(mpsc::error::TrySendError::Closed(cmd)) => (&self.stats.peer_command_closed, cmd),
         };
         Stats::inc(counter);
-        if let Command::RequestSession(_, admit, permit) = cmd {
-            drop(admit);
-            PermitReturn::HandoffFailed.release(&self.stats, permit);
-        }
+        PermitReturn::HandoffFailed.release(&self.stats, cmd.into_permit());
         false
     }
 

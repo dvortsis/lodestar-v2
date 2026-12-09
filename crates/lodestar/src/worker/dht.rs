@@ -368,13 +368,17 @@ impl Driver {
             admit,
             session,
             permit,
+            ask,
         } = req;
         // The worker's pool doesn't stream (`streaming_peers` off): a
         // session, if any, is refused and the request answered as before.
         if let Some(session) = session {
             let _ = session.send(None);
         }
-        live.node.handle().request_peers_with(key, admit, permit);
+        let ask = lodestar_pipeline::DhtSource::node_ask(ask);
+        live.node
+            .handle()
+            .request_peers_asked(key, admit, permit, ask);
     }
 
     fn found(&self, h: Harvest) {
@@ -457,6 +461,7 @@ mod tests {
                 admit,
                 session: None,
                 permit: None,
+                ask: None,
             })
             .await
             .unwrap();

@@ -43,6 +43,56 @@ use crate::plugin::{BoxFuture, Discovery, LookupSession, PeerRequest, Shutdown, 
 mod admission;
 use admission::{Admission, Class, Grant, T1_BURST, T1_MAX_WAIT, T1_WAITING, WaitKind, Waiter};
 
+/// Why the pool asked a finder for a key's peers (`PeerRequest::ask`,
+/// X-capacity-source-by-pool-reason): the key's wait kind and the queue it
+/// went out from, as the pool's own `fetch_admission_*{kind,class}` name
+/// them. A finder only counts it; nothing the pool or a finder decides
+/// reads it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PoolAsk {
+    pub kind: AskKind,
+    pub class: AskClass,
+}
+
+/// [`PoolAsk::kind`]: why the key is due a lookup.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AskKind {
+    /// Discovered, or restored from the saved queue.
+    Arrival,
+    /// Its back-off ended, or interest cut it short. Without coordinated
+    /// admission, also a key that waited in the backlog for a free lookup.
+    Retry,
+    /// Sent once and refused, unacknowledged or dropped by a pause
+    /// (coordinated admission only).
+    Requeue,
+}
+
+/// [`PoolAsk::class`]: the queue the key's lookup went out from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AskClass {
+    Interactive,
+    Background,
+    /// CR-HINT-FIRST's T1.
+    Hinted,
+}
+
+impl PoolAsk {
+    fn new(kind: WaitKind, class: Class) -> PoolAsk {
+        PoolAsk {
+            kind: match kind {
+                WaitKind::Arrival => AskKind::Arrival,
+                WaitKind::Retry => AskKind::Retry,
+                WaitKind::Requeue => AskKind::Requeue,
+            },
+            class: match class {
+                Class::Interactive => AskClass::Interactive,
+                Class::Background => AskClass::Background,
+                Class::Hinted => AskClass::Hinted,
+            },
+        }
+    }
+}
+
 /// The owned-request map, the one map whose iteration order reaches
 /// scheduling (`poll_replies`). Production keeps the randomly keyed std hash
 /// table; the `testing` feature swaps in a B-tree so the crawler simulator
@@ -2306,6 +2356,18 @@ struct Pool {
 
 /// A queued copy still stands for its entry: the entry waits for a
 /// lookup at the generation it was queued with.
+/// The class a key's lookup goes out as when sent now: interest first,
+/// then a held hint (CR-HINT-FIRST's T1), then background.
+fn send_class(e: &Entry) -> Class {
+    if e.interest {
+        Class::Interactive
+    } else if e.hint {
+        Class::Hinted
+    } else {
+        Class::Background
+    }
+}
+
 fn is_waiting(entries: &HashMap<InfoHash, Entry>, w: &Waiter) -> bool {
     entries
         .get(&w.key)
@@ -3053,18 +3115,20 @@ impl Pool {
                     self.wait(key, kind, false);
                     return;
                 };
-                let class = if entries[&key].interest {
-                    Class::Interactive
-                } else if entries[&key].hint {
-                    Class::Hinted
-                } else {
-                    Class::Background
-                };
+                let class = send_class(&entries[&key]);
                 Some(Grant { permits, class })
             }
             None => None,
         };
         let e = self.entries.get_mut(&key).expect("present");
+        // X-capacity-source-by-pool-reason: why it's asked, for the finder
+        // to count. A grant's class is the queue it was granted from;
+        // without one, the class the backlog served it as. Read before the
+        // hint is cleared below.
+        let ask = PoolAsk::new(
+            kind,
+            grant.as_ref().map_or_else(|| send_class(e), |g| g.class),
+        );
         if e.lookup_requested && e.attempts == 0 {
             self.stats.retry_unaccepted.fetch_add(1, Ordering::Relaxed);
         }
@@ -3109,6 +3173,7 @@ impl Pool {
                     admit,
                     session,
                     permit,
+                    ask: Some(ask),
                 };
                 match finder.try_send(request) {
                     Ok(()) => replies.push(match session_rx {
@@ -4767,6 +4832,205 @@ mod pause_cancel {
             .await
             .expect("the pool stops on shutdown")
             .unwrap();
+    }
+}
+
+/// X-capacity-source-by-pool-reason: every request the pool sends names
+/// its own reason for asking, the wait kind and class its
+/// `fetch_admission_*` counts use, and changes nothing else it sends.
+#[cfg(test)]
+mod pool_ask {
+    use super::*;
+    use crate::funnel::FunnelCounts;
+    use crate::plugin::Found;
+
+    struct NoFetch;
+
+    impl Fetcher for NoFetch {
+        fn fetch(
+            &self,
+            _: SocketAddr,
+            _: InfoHash,
+        ) -> BoxFuture<'static, Result<Fetched, FailureKind>> {
+            Box::pin(async { Err(FailureKind::Refused) })
+        }
+    }
+
+    struct Pool {
+        disc: mpsc::Sender<Discovery>,
+        requests: mpsc::Receiver<PeerRequest>,
+        handle: PoolHandle,
+        stop: tokio::sync::watch::Sender<bool>,
+        task: JoinHandle<Vec<QueuedKey>>,
+    }
+
+    const SOURCE: u8 = 0;
+
+    fn pool(config: PoolConfig) -> Pool {
+        let (disc, discoveries) = mpsc::channel(8);
+        let (finder, requests) = mpsc::channel::<PeerRequest>(8);
+        let (out, _results) = mpsc::channel(4);
+        let (stop, shutdown) = Shutdown::new();
+        let config = PoolConfig {
+            lookup_wait: Duration::from_secs(600),
+            retry_backoff: Duration::from_secs(1),
+            max_attempts: 5,
+            hint_sources: vec![SourceId::new(SOURCE).unwrap()],
+            ..config
+        };
+        let (handle, task) = spawn(
+            config,
+            Arc::new(NoFetch),
+            PoolIo {
+                discoveries,
+                peer_finders: vec![finder],
+                out,
+                funnel: Arc::new(FunnelCounts::default()),
+                shutdown,
+            },
+            HashMap::new(),
+            vec![],
+        );
+        Pool {
+            disc,
+            requests,
+            handle,
+            stop,
+            task,
+        }
+    }
+
+    impl Pool {
+        async fn discover(&self, n: u8, edit: impl FnOnce(&mut Found)) {
+            let mut found = Found::key(InfoHash([n; 20]), 0);
+            edit(&mut found);
+            self.disc
+                .send(Discovery {
+                    source: SourceId::new(SOURCE).unwrap(),
+                    found,
+                    at: 1_700_000_000,
+                    reply: false,
+                })
+                .await
+                .unwrap();
+        }
+
+        /// The next request, waited for up to 10 s of the test's clock.
+        async fn next(&mut self) -> PeerRequest {
+            tokio::time::timeout(Duration::from_secs(10), self.requests.recv())
+                .await
+                .expect("a request within 10 s")
+                .expect("the pool is running")
+        }
+
+        async fn stop(self) {
+            self.stop.send(true).unwrap();
+            self.task.await.unwrap();
+        }
+    }
+
+    fn ask(kind: AskKind, class: AskClass) -> Option<PoolAsk> {
+        Some(PoolAsk { kind, class })
+    }
+
+    /// The shipped defaults (r49's case): coordinated admission and
+    /// streaming off, so the DHT sees no permit and no session, and only
+    /// the ask tells the pool's paths apart. Each reason comes out as its
+    /// own kind and class.
+    #[tokio::test(start_paused = true)]
+    async fn on_the_defaults_each_reason_names_itself() {
+        let defaults = PoolConfig::default();
+        assert!(!defaults.coordinated_admission && !defaults.streaming_peers);
+        let mut p = pool(PoolConfig {
+            max_lookups: 1,
+            hint_first: true,
+            ..defaults
+        });
+        use AskClass::{Background, Hinted, Interactive};
+        use AskKind::{Arrival, Retry};
+
+        // A new key: an arrival, background.
+        p.discover(1, |_| {}).await;
+        let r = p.next().await;
+        assert_eq!(
+            (r.key, r.ask),
+            (InfoHash([1; 20]), ask(Arrival, Background))
+        );
+        assert!(r.permit.is_none() && r.session.is_none(), "the defaults");
+        // Refused: its back-off ends in a retry, still background.
+        r.admit.send(None).unwrap();
+        let r = p.next().await;
+        assert_eq!((r.key, r.ask), (InfoHash([1; 20]), ask(Retry, Background)));
+        // Refused again, and wanted: interest cuts its back-off short (or,
+        // read before the refusal, ends it as interactive).
+        r.admit.send(None).unwrap();
+        assert!(p.handle.interest(InfoHash([1; 20])).await);
+        let r = p.next().await;
+        assert_eq!((r.key, r.ask), (InfoHash([1; 20]), ask(Retry, Interactive)));
+        // Held: the one lookup is out, so new keys wait in the backlog.
+        let (held, rx) = oneshot::channel::<Vec<SocketAddr>>();
+        r.admit.send(Some(rx)).unwrap();
+        p.discover(2, |f| f.hint = true).await;
+        p.discover(3, |f| f.interest = true).await;
+        p.discover(4, |_| {}).await;
+        // A key with interest arriving is an interactive arrival, and a
+        // hinted one a hinted arrival, when sent at once; from the backlog
+        // the pool sends each as a retry, in its own class, interest first.
+        // Key 1's lookup ends with no peers, so it backs off meanwhile.
+        held.send(Vec::new()).unwrap();
+        let mut seen = Vec::new();
+        for _ in 0..3 {
+            let r = p.next().await;
+            seen.push((r.key, r.ask));
+            r.admit.send(None).unwrap();
+        }
+        assert_eq!(
+            seen,
+            [
+                (InfoHash([3; 20]), ask(Retry, Interactive)),
+                (InfoHash([2; 20]), ask(Retry, Hinted)),
+                (InfoHash([4; 20]), ask(Retry, Background)),
+            ]
+        );
+        p.stop().await;
+
+        // Sent at once, with a lookup free: arrivals in their own class.
+        let mut p = pool(PoolConfig {
+            hint_first: true,
+            ..PoolConfig::default()
+        });
+        p.discover(5, |f| f.interest = true).await;
+        let r = p.next().await;
+        assert_eq!(
+            (r.key, r.ask),
+            (InfoHash([5; 20]), ask(Arrival, Interactive))
+        );
+        p.discover(6, |f| f.hint = true).await;
+        let r = p.next().await;
+        assert_eq!((r.key, r.ask), (InfoHash([6; 20]), ask(Arrival, Hinted)));
+        p.stop().await;
+    }
+
+    /// Coordinated admission: a refused permitted request comes back as a
+    /// requeue, with a permit, in the class it was granted from.
+    #[tokio::test(start_paused = true)]
+    async fn a_coordinated_refusal_comes_back_as_a_requeue() {
+        let mut p = pool(PoolConfig {
+            coordinated_admission: true,
+            finder_capacity: 4,
+            ..PoolConfig::default()
+        });
+        p.discover(1, |_| {}).await;
+        let r = p.next().await;
+        assert_eq!(r.ask, ask(AskKind::Arrival, AskClass::Background));
+        assert!(r.permit.is_some());
+        let PeerRequest { admit, permit, .. } = r;
+        admit.send(None).unwrap();
+        drop(permit);
+        let r = p.next().await;
+        assert_eq!(r.ask, ask(AskKind::Requeue, AskClass::Background));
+        assert!(r.permit.is_some());
+        p.stop().await;
     }
 }
 

@@ -379,6 +379,7 @@ impl Refetch for PoolRefetch {
                     admit,
                     session: None,
                     permit: None,
+                    ask: None,
                 };
                 if finder.try_send(request).is_ok() {
                     admits.push(rx);
