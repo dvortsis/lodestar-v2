@@ -2014,7 +2014,9 @@ export default [
 	// ending at the x-large overlay drawer's edge (DR-a-19), the row's narrow-tier actions rule (DR-a-10) and the arrow (DR-a-11).
 	// X-cards-raw-name (builder §2.26, 2026-12-08): 45,221 → 45,222 B, measured 45,222 B (+1 B): the bundler's module
 	// order after the card list's static import of the row actions, which this chunk shares.
-	entry('Search results (lazy)', resultsFirst, '45222 B'),
+	// X-rowactions-arrowdown (builder §2.26, 2026-12-09): 45,222 → 45,268 B, measured 45,268 B (+46 B): ArrowDown on the
+	// row's menu placeholder opens the menu before its chunk loads.
+	entry('Search results (lazy)', resultsFirst, '45268 B'),
 	// RX-2 (runner §2.26): the query bar's lazy part (Live, the editor and the tokenizer, and what only
 	// they load), gated from now on at measured + 32 B: 22,517 B on main, 22,875 B with the pattern token,
 	// the caret-in-a-pattern check autocomplete and the error line share, and the held error (+358 B).
