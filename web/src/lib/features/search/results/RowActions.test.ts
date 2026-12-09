@@ -46,3 +46,28 @@ it('has no Send item without a client', async () => {
 	await vi.dynamicImportSettled();
 	expect(screen.queryByRole('menuitem', { name: /Send to/ })).toBeNull();
 });
+
+// The list's own keys never see the menu's ArrowDown: in Cards it would move focus to the next row of
+// tiles, which closes the menu it just opened.
+function listKeys() {
+	const seen = vi.fn();
+	document.addEventListener('keydown', seen);
+	return { seen, stop: () => document.removeEventListener('keydown', seen) };
+}
+
+it('opens More from ArrowDown before the menu has loaded, on its first item', async () => {
+	label.value = null;
+	render(RowActions, { hit: hit(1), density: 'comfortable', testid: 'r3' });
+	const more = screen.getByTestId('r3-more');
+	more.focus();
+	const keys = listKeys();
+	await fireEvent.keyDown(more, { key: 'ArrowDown' });
+	keys.stop();
+	const first = await screen.findByRole(
+		'menuitem',
+		{ name: 'Open in a new tab' },
+		{ timeout: 10_000 }
+	);
+	await vi.waitFor(() => expect(document.activeElement).toBe(first), { timeout: 10_000 });
+	expect(keys.seen).not.toHaveBeenCalled();
+});

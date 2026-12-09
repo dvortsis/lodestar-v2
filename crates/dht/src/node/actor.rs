@@ -3680,6 +3680,20 @@ impl Actor {
         self.stats
             .sample_spill_slots
             .store(self.sampler.spill_used() as u64, Ordering::Relaxed);
+        self.stats
+            .sample_known
+            .store(self.sampler.known() as u64, Ordering::Relaxed);
+        self.stats
+            .sample_struck
+            .store(self.sampler.struck() as u64, Ordering::Relaxed);
+        for (counter, n) in self
+            .stats
+            .sample_streak_events
+            .iter()
+            .zip(self.sampler.streak_events())
+        {
+            counter.store(n, Ordering::Relaxed);
+        }
         if now_i.duration_since(self.last_summary.0) >= crate::log_events::SUMMARY_EVERY {
             self.summarize(now_i);
         }

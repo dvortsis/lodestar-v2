@@ -36,7 +36,13 @@
 		if (!open) byKeyboard = false;
 	});
 	let sendLabel = $state<string | null>(null);
-	function more(event: MouseEvent) {
+	// ArrowDown before the chunk has loaded opens the menu too, on its first item, as the loaded trigger does (a
+	// key's `detail` is 0). Kept from the list's own keys: in Cards ArrowDown moves to the next row of tiles.
+	function more(event: MouseEvent | KeyboardEvent) {
+		if ('key' in event) {
+			if (event.key !== 'ArrowDown') return;
+			event.preventDefault();
+		}
 		event.stopPropagation();
 		byKeyboard = event.detail === 0;
 		void import('$lib/ui/overlays/Menu.svelte').then((mod) => {
@@ -139,7 +145,7 @@
 		{/snippet}
 	</Menu>
 {:else}
-	{@render moreButton({ 'aria-haspopup': 'menu', 'aria-expanded': 'false' }, more)}
+	{@render moreButton({ 'aria-haspopup': 'menu', 'aria-expanded': 'false', onkeydown: more }, more)}
 {/if}
 {#if Block}
 	<Block

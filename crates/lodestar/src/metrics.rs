@@ -680,6 +680,7 @@ pub fn render(m: &Monitor, dht: Option<&StatsSnapshot>, fetch: &FetchStats) -> S
             d.sample_deferred,
         );
         render_sampler_full(&mut o, d);
+        render_sampler_streaks(&mut o, d);
         o.one(
             "dht_lookups_completed_total",
             "counter",
@@ -1703,6 +1704,39 @@ fn render_sampler_full(o: &mut Out, d: &StatsSnapshot) {
         "Spill filter slots in use (dht.sampler_cooldown_split), of 8388608.",
         d.sample_spill_slots,
     );
+}
+
+/// X-sampler-streak-metrics: the sampler's records, the streaks among them
+/// whose short cooldown ended, and its streak events (docs/metrics.md).
+/// The events are a fixed set from the code; `started` is the rest's sum
+/// plus the streaks still held.
+fn render_sampler_streaks(o: &mut Out, d: &StatsSnapshot) {
+    use lodestar_dht::node::StreakEvent;
+    o.one(
+        "dht_sample_known",
+        "gauge",
+        "BEP 51 sampler records: cooldowns, streaks and samples in flight.",
+        d.sample_known,
+    );
+    o.one(
+        "dht_sample_struck",
+        "gauge",
+        "Sampler streaks whose short cooldown ended (dht.sample_backoff_escalate).",
+        d.sample_struck,
+    );
+    let name = "dht_sample_streak_events_total";
+    o.family(
+        name,
+        "counter",
+        "Sampler streak events (dht.sample_backoff_escalate): started, and each way one ended.",
+    );
+    for (i, event) in StreakEvent::ALL.iter().enumerate() {
+        o.value(
+            name,
+            &format!("event=\"{}\"", event.as_str()),
+            d.sample_streak_events[i],
+        );
+    }
 }
 
 /// CR-0d's restart-proof families (docs/metrics.md).
@@ -2825,6 +2859,80 @@ mod tests {
             assert!(
                 doc.lines().any(|l| l.starts_with(&format!("| `{family}`"))),
                 "docs/metrics.md has no row for {family}"
+            );
+        }
+    }
+
+    /// X-sampler-streak-metrics: both gauges and every event render their
+    /// own value, every event is exported at 0, and each family has its
+    /// row in docs/metrics.md, the event row naming every label.
+    #[test]
+    fn sampler_streaks_render_each_event_and_are_documented() {
+        use lodestar_dht::node::StreakEvent;
+        let d = StatsSnapshot {
+            sample_known: 85_123,
+            sample_struck: 84_000,
+            sample_streak_events: [11, 12, 13, 14, 15, 16, 17],
+            ..StatsSnapshot::default()
+        };
+        let mut o = Out(String::new());
+        render_sampler_streaks(&mut o, &d);
+        for line in [
+            "# TYPE lodestar_dht_sample_known gauge",
+            "lodestar_dht_sample_known 85123",
+            "# TYPE lodestar_dht_sample_struck gauge",
+            "lodestar_dht_sample_struck 84000",
+            "# TYPE lodestar_dht_sample_streak_events_total counter",
+            "lodestar_dht_sample_streak_events_total{event=\"started\"} 11",
+            "lodestar_dht_sample_streak_events_total{event=\"escalated\"} 12",
+            "lodestar_dht_sample_streak_events_total{event=\"answered\"} 13",
+            "lodestar_dht_sample_streak_events_total{event=\"expired\"} 14",
+            "lodestar_dht_sample_streak_events_total{event=\"spilled\"} 15",
+            "lodestar_dht_sample_streak_events_total{event=\"sealed\"} 16",
+            "lodestar_dht_sample_streak_events_total{event=\"dropped\"} 17",
+        ] {
+            assert_eq!(
+                o.0.lines().filter(|l| *l == line).count(),
+                1,
+                "{line:?} once in\n{}",
+                o.0
+            );
+        }
+        // Exactly the seven events, so a new one can't go unrendered.
+        assert_eq!(
+            o.0.lines()
+                .filter(|l| l.starts_with("lodestar_dht_sample_streak_events_total{"))
+                .count(),
+            StreakEvent::ALL.len()
+        );
+        let mut o = Out(String::new());
+        render_sampler_streaks(&mut o, &StatsSnapshot::default());
+        assert_eq!(
+            o.0.lines().filter(|l| l.ends_with("} 0")).count(),
+            StreakEvent::ALL.len(),
+            "{}",
+            o.0
+        );
+        let doc = include_str!("../../../docs/metrics.md");
+        for family in [
+            "dht_sample_known`",
+            "dht_sample_struck`",
+            "dht_sample_streak_events_total{event}`",
+        ] {
+            assert!(
+                doc.lines().any(|l| l.starts_with(&format!("| `{family}"))),
+                "docs/metrics.md has no row for {family}"
+            );
+        }
+        let row = doc
+            .lines()
+            .find(|l| l.starts_with("| `dht_sample_streak_events_total"))
+            .expect("the event row");
+        for event in StreakEvent::ALL {
+            assert!(
+                row.contains(&format!("`{}`", event.as_str())),
+                "docs/metrics.md doesn't name the event {}",
+                event.as_str()
             );
         }
     }

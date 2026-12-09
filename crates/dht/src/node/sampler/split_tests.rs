@@ -735,6 +735,7 @@ proptest! {
                     s.seal_in_flight(now + h);
                     // The sealed sampler's counts, before it's replaced.
                     prop_assert_eq!(s.cooling_by_reason(), s.recount_cooling());
+                    prop_assert!(streaks_balance(&s), "{:?}", s.streak_events());
                     for (a, _) in flying.drain(..) {
                         truth.insert(a, (now + h, false));
                     }
@@ -755,9 +756,20 @@ proptest! {
             }
             prop_assert!(s.known() <= cap, "the table holds at most its capacity");
             prop_assert_eq!(s.cooling_by_reason(), s.recount_cooling());
+            prop_assert!(streaks_balance(&s), "{:?}", s.streak_events());
+            if !escalate {
+                prop_assert_eq!(s.streak_events(), [0; StreakEvent::ALL.len()]);
+            }
             prop_assert!(s.spill_counts().1 <= spill::MAX_BYTES);
         }
     }
+}
+
+/// X-sampler-streak-metrics: every streak that started ended in exactly
+/// one counted way or is still held.
+fn streaks_balance(s: &Sampler) -> bool {
+    let [started, ended @ ..] = s.streak_events();
+    started == ended.iter().sum::<u64>() + s.live_streaks() as u64
 }
 
 /// One tick of a sampler loop shaped like the actor's: prune, account, then

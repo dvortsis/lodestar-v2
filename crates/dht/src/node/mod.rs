@@ -20,6 +20,7 @@ mod peers;
 mod prefixes;
 mod proof;
 mod sampler;
+pub use sampler::StreakEvent;
 mod seen;
 pub mod shard;
 mod stream;
@@ -519,6 +520,16 @@ pub struct Stats {
     /// Gauge: spill filter slots in use (X-sampler-cooldown-split), out of
     /// 8,388,608; past 15/16 the sampler falls back to its table alone.
     pub sample_spill_slots: AtomicU64,
+    /// Gauges: the sampler's records (its `known` set: cooldowns, streaks
+    /// and samples in flight), and the streaks among them whose short
+    /// cooldown ended (X-sampler-streak-metrics). Stored on the
+    /// maintenance tick beside `sample_cooling`.
+    pub sample_known: AtomicU64,
+    pub sample_struck: AtomicU64,
+    /// Streak events since start, in [`StreakEvent::ALL`]'s order
+    /// (X-sampler-streak-metrics). Counted in the sampler and stored on
+    /// the maintenance tick, so each only ever rises.
+    pub sample_streak_events: [AtomicU64; StreakEvent::ALL.len()],
     /// BEP 33 scrapes asked for, answered, and refused because the queue
     /// was full.
     pub scrapes_requested: AtomicU64,
@@ -650,6 +661,9 @@ impl Stats {
             sample_deferred: g(&self.sample_deferred),
             sample_full_seconds: g(&self.sample_full_seconds),
             sample_spill_slots: g(&self.sample_spill_slots),
+            sample_known: g(&self.sample_known),
+            sample_struck: g(&self.sample_struck),
+            sample_streak_events: std::array::from_fn(|i| g(&self.sample_streak_events[i])),
             scrapes_requested: g(&self.scrapes_requested),
             scrapes_completed: g(&self.scrapes_completed),
             scrapes_dropped: g(&self.scrapes_dropped),
@@ -1108,6 +1122,10 @@ pub struct StatsSnapshot {
     pub sample_deferred: u64,
     pub sample_full_seconds: u64,
     pub sample_spill_slots: u64,
+    pub sample_known: u64,
+    pub sample_struck: u64,
+    /// By [`StreakEvent::ALL`].
+    pub sample_streak_events: [u64; StreakEvent::ALL.len()],
     pub scrapes_requested: u64,
     pub scrapes_completed: u64,
     pub scrapes_dropped: u64,
