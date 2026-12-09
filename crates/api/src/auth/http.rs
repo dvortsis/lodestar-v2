@@ -1,9 +1,8 @@
-//! The auth endpoints (`/auth`, `/setup`, `/setup/token`, `/login`,
-//! `/logout` and
-//! `/legal/notice` open; `/legal/accept` behind a session only;
-//! `/password`, `/auth/proxy` and `/sessions/revoke-others` behind a
-//! session and the Legal Notice gate) and the session guard every
-//! protected route goes through.
+//! The auth endpoints and the session guard every protected route goes
+//! through. `/auth`, `/setup`, `/setup/token`, `/login`, `/logout` and
+//! `/legal/notice` are open; `/legal/accept` needs a session only;
+//! `/password`, `/auth/proxy` and `/sessions/revoke-others` need a
+//! session and the Legal Notice gate.
 
 use std::net::IpAddr;
 use std::sync::{Arc, Mutex};
@@ -210,6 +209,12 @@ pub(crate) fn auth_error(e: AuthError, password: &'static str) -> ApiError {
             "That password is wrong.",
         )
         .field(password),
+        // No `Retry-After`: the login bucket doesn't pass its wait on, and
+        // the forms wait their default 12 s, the bucket's refill
+        // (`DEFAULT_RETRY_SECONDS`, web/src/lib/features/auth/machine.ts).
+        // Where this server does send `Retry-After`, it's whole seconds
+        // (`limit::retry_after`), the one form the setup token check's
+        // client reads; never the HTTP-date form (X-setup-token-nits).
         AuthError::RateLimited => ApiError::new(
             StatusCode::TOO_MANY_REQUESTS,
             "rate_limited",
@@ -521,4 +526,24 @@ pub(crate) async fn revoke_other_sessions(
         client = lodestar_log::Client(ip)
     );
     Ok(with_cookie(cookie))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An auth 429 (`/setup/token`, `/setup`, `/login` and the
+    /// fresh-password check) names no wait, so the forms wait their default
+    /// 12 s. A `Retry-After` this server writes is whole seconds, the one
+    /// form the setup token check reads (X-setup-token-nits).
+    #[test]
+    fn an_auth_rate_limit_names_no_wait() {
+        let resp = auth_error(AuthError::RateLimited, "password").into_response();
+        assert_eq!(resp.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert!(resp.headers().get(header::RETRY_AFTER).is_none());
+        assert_eq!(
+            super::super::limit::retry_after(std::time::Duration::from_secs(12)),
+            "12"
+        );
+    }
 }
