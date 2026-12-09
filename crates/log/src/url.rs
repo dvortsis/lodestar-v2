@@ -850,7 +850,6 @@ fn redact_secrets(text: &str) -> String {
         let name_end = (i..b.len()).find(|&j| !name_char(b[j])).unwrap_or(b.len());
         if b[i..].starts_with(b"lsk_") || b[i..].starts_with(b"lsf_") {
             cuts.push((i, name_end));
-            // With the more parts, one that holds one is a name as well.
             if !more_part(&text[i..name_end]) {
                 i = name_end;
                 continue;
@@ -4606,8 +4605,10 @@ mod wide {
             }
             if b[i..].starts_with(b"lsk_") || b[i..].starts_with(b"lsf_") {
                 cut(i, name_end);
-                i = name_end;
-                continue;
+                if !super::more_part(&text[i..name_end]) {
+                    i = name_end;
+                    continue;
+                }
             }
             // At level 4, a name glued to `->` leaves its `-` to the arrow.
             let name_end = match fourth()
@@ -9032,8 +9033,7 @@ pass:"S3CRET"#,
     }
 
     /// Generated lines of one family: each of [`MORE_PARTS`] inside a longer
-    /// name, and its value in one of eight forms, in turn. What should be
-    /// hidden is.
+    /// name, and its value in each of ten forms. What should be hidden is.
     #[test]
     fn a_credential_value_hides_in_generated_form_10() {
         let alnum = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
@@ -9043,9 +9043,8 @@ pass:"S3CRET"#,
                 .iter()
                 .map(|&c| char::from(b'a' + c as u8))
                 .collect();
-            for part in MORE_PARTS {
+            for (part, form) in MORE_PARTS.iter().flat_map(|p| (0..10).map(move |f| (p, f))) {
                 k += 1;
-                let form = k % 8;
                 let part = match k % 3 {
                     0 => part.to_ascii_uppercase(),
                     _ => part.to_string(),
@@ -9067,7 +9066,9 @@ pass:"S3CRET"#,
                     4 => format!("x {name} = '{value}' ok"),
                     5 => format!("x \"{name}\": \"{value}\", more"),
                     6 => format!("x {name}%3D{value} ok"),
-                    _ => format!("x {name}: Some(\"{value}\")"),
+                    7 => format!("x {name}: Some(\"{value}\")"),
+                    8 => format!("x \"{name} \": \"{value}\""),
+                    _ => format!("x {name}\"\": {value}"),
                 };
                 let s = scrub_text(&line);
                 assert!(zq_words(&s).is_empty(), "{line:?} -> {s:?}");
