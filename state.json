@@ -11199,6 +11199,48 @@
       "at": "2026-12-09T13:52Z",
       "by": "duet",
       "note": "spec flaked; slice back to queue"
+    },
+    {
+      "pr": 1381,
+      "slice": "X-alert-noun-text",
+      "merge": "3e8fbbac",
+      "at": "2026-12-09T15:36Z",
+      "by": "duet"
+    },
+    {
+      "pr": 1385,
+      "slice": "Runner records r49",
+      "merge": "f4720e96",
+      "at": "2026-12-09T17:38Z",
+      "by": "duet"
+    },
+    {
+      "pr": 1386,
+      "slice": "X-pia-region-id-check",
+      "merge": "f2186f4a",
+      "at": "2026-12-09T17:38Z",
+      "by": "duet"
+    },
+    {
+      "pr": 1387,
+      "slice": "X-setup-token-nits",
+      "merge": "0e5f86f4",
+      "at": "2026-12-09T17:42Z",
+      "by": "duet"
+    },
+    {
+      "pr": 1382,
+      "slice": "X-regex-lazy-verify",
+      "merge": "26a5fc8a",
+      "at": "2026-12-09T19:31Z",
+      "by": "duet"
+    },
+    {
+      "pr": 1388,
+      "slice": "X-rowactions-cards-arrowdown",
+      "merge": "e206f749",
+      "at": "2026-12-09T19:35Z",
+      "by": "duet"
     }
   ],
   "active_sessions": {
@@ -11519,13 +11561,13 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-09T14:15Z",
+    "updated": "2026-12-09T22:05Z",
     "items": [
       {
         "slot": 1,
-        "slice": "X-alert-noun-text",
-        "doing": "#1381 reviewed MERGE; CI on caught-up head",
-        "since": "2026-12-09T08:30Z",
+        "slice": "X-alert-noun-rest",
+        "doing": "#1389 reviewed MERGE; CI on caught-up head",
+        "since": "2026-12-09T19:05Z",
         "status": "running",
         "role": "build",
         "agent": "claude",
@@ -11534,9 +11576,9 @@
       },
       {
         "slot": 2,
-        "slice": "X-regex-lazy-verify",
-        "doing": "#1382 second review MERGE; CI on test-budget fix",
-        "since": "2026-12-09T08:30Z",
+        "slice": "X-capacity-source-by-pool-reason",
+        "doing": "#1390 reviewed MERGE; review fixes in CI",
+        "since": "2026-12-09T19:40Z",
         "status": "running",
         "role": "build",
         "agent": "claude",
@@ -11545,13 +11587,25 @@
       },
       {
         "slot": 3,
-        "status": "idle",
-        "doing": "free; X-shell-nav-cls retry parked: no browser on the builder machine"
+        "slice": "X-bt-count-heal",
+        "doing": "#1391 reviewed MERGE; CI on wording fix",
+        "since": "2026-12-09T19:40Z",
+        "status": "running",
+        "role": "build",
+        "agent": "claude",
+        "owner": "duet",
+        "session": "session_01MMjhnAnHmUW1HDWANtKXYi"
       },
       {
         "slot": 4,
+        "slice": "X-logscrub-cut",
+        "doing": "held; waits for the runner's detail, then launches",
+        "since": "2026-12-09T22:00Z",
         "status": "idle",
-        "doing": "next: X-setup-token-nits after #1381 (shares logging), then X-ast-regex-roundtrip"
+        "role": "build",
+        "agent": "claude",
+        "owner": "duet",
+        "session": "session_01MMjhnAnHmUW1HDWANtKXYi"
       },
       {
         "slot": 5,
