@@ -1,0 +1,129 @@
+   Compiling rustix v1.1.6
+   Compiling futures-sink v0.3.34
+   Compiling tokio v1.54.1
+   Compiling rusqlite v0.41.1
+   Compiling futures-util v0.3.34
+   Compiling tempfile v3.27.0
+   Compiling rusty-fork v0.3.1
+   Compiling lodestar-store v0.5.0 (/home/user/wt/X-insights-reconcile-test/crates/store)
+   Compiling proptest v1.11.0
+   Compiling futures-channel v0.3.34
+   Compiling tokio-rustls v0.26.6
+   Compiling hyper v1.12.0
+   Compiling hyper-util v0.1.21
+   Compiling tower v0.5.3
+   Compiling tower-http v0.6.11
+   Compiling hyper-rustls v0.27.10
+   Compiling lettre v0.11.24
+   Compiling reqwest v0.13.5
+   Compiling lodestar-network-policy v0.5.0 (/home/user/wt/X-insights-reconcile-test/crates/network-policy)
+   Compiling lodestar-integrations v0.5.0 (/home/user/wt/X-insights-reconcile-test/crates/integrations)
+   Compiling lodestar-utp v0.5.0 (/home/user/wt/X-insights-reconcile-test/crates/utp)
+   Compiling lodestar-peer-wire v0.5.0 (/home/user/wt/X-insights-reconcile-test/crates/peer-wire)
+   Compiling tokio-tungstenite v0.30.0
+   Compiling lodestar-sources v0.5.0 (/home/user/wt/X-insights-reconcile-test/crates/sources)
+   Compiling regex-automata v0.4.18
+   Compiling regex v1.13.1
+   Compiling tantivy-sstable v0.27.0
+   Compiling tantivy-columnar v0.27.0
+   Compiling fs4 v0.13.1
+   Compiling tantivy v0.27.0
+   Compiling lodestar-update v0.5.0 (/home/user/wt/X-insights-reconcile-test/crates/update)
+   Compiling lodestar-dht v0.5.0 (/home/user/wt/X-insights-reconcile-test/crates/dht)
+   Compiling lodestar-companions v0.5.0 (/home/user/wt/X-insights-reconcile-test/crates/companions)
+   Compiling lodestar-search v0.5.0 (/home/user/wt/X-insights-reconcile-test/crates/search)
+   Compiling lodestar-filter v0.5.0 (/home/user/wt/X-insights-reconcile-test/crates/filter)
+   Compiling lodestar-tracker-scrape v0.5.0 (/home/user/wt/X-insights-reconcile-test/crates/tracker-scrape)
+   Compiling lodestar-cluster v0.5.0 (/home/user/wt/X-insights-reconcile-test/crates/cluster)
+   Compiling lodestar-pipeline v0.5.0 (/home/user/wt/X-insights-reconcile-test/crates/pipeline)
+   Compiling axum v0.8.9
+   Compiling lodestar-sources-plugins v0.5.0 (/home/user/wt/X-insights-reconcile-test/crates/sources-plugins)
+   Compiling lodestar-api v0.5.0 (/home/user/wt/X-insights-reconcile-test/crates/api)
+   Compiling lazy_static v1.5.1
+   Compiling scopeguard v1.2.0
+   Compiling lock_api v0.4.14
+   Compiling parking_lot_core v0.9.12
+   Compiling parking_lot v0.12.5
+   Compiling rand_chacha v0.10.0
+   Compiling lodestar-bench v0.5.0 (/home/user/wt/X-insights-reconcile-test/bench)
+   Compiling libmimalloc-sys v0.1.49
+   Compiling cty v0.2.2
+   Compiling mimalloc v0.1.52
+   Compiling unicode-properties v0.1.4
+   Compiling sharded-slab v0.1.7
+   Compiling matchers v0.2.0
+   Compiling thread_local v1.1.10
+   Compiling nu-ansi-term v0.50.3
+   Compiling tracing-subscriber v0.3.23
+   Compiling unicode-bidi v0.3.18
+   Compiling stringprep v0.1.5
+   Compiling md-5 v0.11.0
+   Compiling fallible-iterator v0.2.0
+   Compiling postgres-protocol v0.6.12
+   Compiling phf_shared v0.13.1
+   Compiling phf v0.13.1
+   Compiling postgres-types v0.2.14
+   Compiling tokio-util v0.7.20
+   Compiling whoami v2.1.3
+   Compiling hybrid-array v0.4.15
+   Compiling tokio-postgres v0.7.18
+   Compiling alloc-no-stdlib v3.0.0
+   Compiling alloc-stdlib v0.3.0
+   Compiling crypto-common v0.2.2
+   Compiling lodestar-sources-importers v0.5.0 (/home/user/wt/X-insights-reconcile-test/crates/sources-importers)
+   Compiling block-buffer v0.12.1
+   Compiling digest v0.11.3
+   Compiling crc32fast v1.5.3
+   Compiling brotli-decompressor v6.0.1
+   Compiling brotli v9.0.0
+   Compiling flate2 v1.1.10
+   Compiling sha2 v0.11.0
+   Compiling winnow v1.0.4
+   Compiling clap_lex v1.1.1
+   Compiling anstyle v1.0.14
+   Compiling clap_builder v4.6.7
+   Compiling toml_parser v1.1.5+spec-1.1.0
+   Compiling lodestar v0.5.0 (/home/user/wt/X-insights-reconcile-test/crates/lodestar)
+   Compiling serde_spanned v1.1.2
+   Compiling toml_datetime v0.7.5+spec-1.1.0
+   Compiling jiff-core v0.1.1
+   Compiling winnow v0.7.15
+   Compiling toml v0.9.12+spec-1.1.0
+   Compiling jiff v0.2.38
+warning: lodestar@0.5.0: web/build not found: embedding the stub page (run `npm run build` in web/)
+   Compiling clap v4.6.7
+   Compiling gimli v0.34.0
+   Compiling object v0.40.0
+   Compiling addr2line v0.27.1
+   Compiling rustc-demangle v0.1.28
+   Compiling thousands v0.2.0
+   Compiling backtrace v0.3.77
+   Compiling rustc-hash v1.1.0
+   Compiling mintex v0.1.4
+   Compiling dhat v0.3.3
+   Compiling lodestar-sources-irc v0.5.0 (/home/user/wt/X-insights-reconcile-test/crates/sources-irc)
+   Compiling lodestar-crawler-sim v0.5.0 (/home/user/wt/X-insights-reconcile-test/crates/crawler-sim)
+   Compiling lodestar-winfs v0.5.0 (/home/user/wt/X-insights-reconcile-test/crates/winfs)
+rustc-LLVM ERROR: IO failure on output stream: No space left on device
+error: could not compile `lodestar-pipeline` (test "cold_start")
+
+Caused by:
+  process didn't exit successfully: `/root/.rustup/toolchains/stable-x86_64-unknown-linux-gnu/bin/rustc --crate-name cold_start --edition=2024 crates/pipeline/tests/cold_start.rs --error-format=json --json=diagnostic-rendered-ansi,artifacts,future-incompat --emit=dep-info,link -C opt-level=1 -C embed-bitcode=no -C debuginfo=2 --forbid=unsafe_code '--warn=clippy::todo' --warn=missing_debug_implementations '--warn=clippy::dbg_macro' '--allow=clippy::chunks_exact_to_as_chunks' -C debug-assertions=on --test --check-cfg 'cfg(docsrs,test)' --check-cfg 'cfg(feature, values())' -C metadata=810cdbfaa13e01df -C extra-filename=-d1270769f5519e28 --out-dir /home/user/cargo-target/debug/deps -C incremental=/home/user/cargo-target/debug/incremental -L dependency=/home/user/cargo-target/debug/deps --extern libc=/home/user/cargo-target/debug/deps/liblibc-60da1025d338ccf7.rlib --extern lodestar_bencode=/home/user/cargo-target/debug/deps/liblodestar_bencode-f9baa81f4e8823ac.rlib --extern lodestar_classify=/home/user/cargo-target/debug/deps/liblodestar_classify-80c602a320ea3d3c.rlib --extern lodestar_cluster=/home/user/cargo-target/debug/deps/liblodestar_cluster-fa50741206a21911.rlib --extern lodestar_companions=/home/user/cargo-target/debug/deps/liblodestar_companions-20a3dc07d9264332.rlib --extern lodestar_dht=/home/user/cargo-target/debug/deps/liblodestar_dht-84e4c5ed1bcae43c.rlib --extern lodestar_filter=/home/user/cargo-target/debug/deps/liblodestar_filter-3d590473fe5f7729.rlib --extern lodestar_integrations=/home/user/cargo-target/debug/deps/liblodestar_integrations-fe3d739d68028847.rlib --extern lodestar_log=/home/user/cargo-target/debug/deps/liblodestar_log-1d8b693846a082bd.rlib --extern lodestar_metainfo=/home/user/cargo-target/debug/deps/liblodestar_metainfo-ba80023cfac2a3ee.rlib --extern lodestar_network_policy=/home/user/cargo-target/debug/deps/liblodestar_network_policy-63b1b77c513426c3.rlib --extern lodestar_peer_wire=/home/user/cargo-target/debug/deps/liblodestar_peer_wire-79d98304818b7c05.rlib --extern lodestar_pipeline=/home/user/cargo-target/debug/deps/liblodestar_pipeline-6394a72a36b9683b.rlib --extern lodestar_sources=/home/user/cargo-target/debug/deps/liblodestar_sources-9df5019ef1f17504.rlib --extern lodestar_sources_plugins=/home/user/cargo-target/debug/deps/liblodestar_sources_plugins-35f59012187a0f48.rlib --extern lodestar_store=/home/user/cargo-target/debug/deps/liblodestar_store-6a0b51f8b1cca218.rlib --extern lodestar_tracker_scrape=/home/user/cargo-target/debug/deps/liblodestar_tracker_scrape-4b2d4ce29bb2826e.rlib --extern proptest=/home/user/cargo-target/debug/deps/libproptest-afe929a5b3222543.rlib --extern sha1=/home/user/cargo-target/debug/deps/libsha1-450088267b38961e.rlib --extern sha2=/home/user/cargo-target/debug/deps/libsha2-bc719264122eec91.rlib --extern siphasher=/home/user/cargo-target/debug/deps/libsiphasher-9bd124423bb4bc73.rlib --extern tempfile=/home/user/cargo-target/debug/deps/libtempfile-be434aed5a4e6431.rlib --extern tokio=/home/user/cargo-target/debug/deps/libtokio-6242679368d21fc6.rlib -L native=/home/user/cargo-target/debug/build/ring-1ea8a9de9d589b9d/out -L native=/home/user/cargo-target/debug/build/libsqlite3-sys-a0a381faac9eb7ff/out -L native=/home/user/cargo-target/debug/build/zstd-sys-6186325d976abf9f/out` (exit status: 101)
+warning: build failed, waiting for other jobs to finish...
+error: failed to write query cache to `/home/user/cargo-target/debug/incremental/dataset_digest-04pdotu6vzztv/s-howgb3r6pl-171wxhe-working/query-cache.bin`: No space left on device (os error 28)
+
+rustc-LLVM ERROR: IO failure on output stream: No space left on device
+error: could not compile `lodestar-bench` (bin "dataset-digest") due to 1 previous error
+rustc-LLVM ERROR: IO failure on output stream: No space left on device
+rustc-LLVM ERROR: IO failure on output stream: No space left on device
+error: could not compile `lodestar-pipeline` (lib test)
+
+Caused by:
+  No space left on device (os error 28)
+
+Caused by:
+  failed to parse process output: `/root/.rustup/toolchains/stable-x86_64-unknown-linux-gnu/bin/rustc --crate-name lodestar_pipeline --edition=2024 crates/pipeline/src/lib.rs --error-format=json --json=diagnostic-rendered-ansi,artifacts,future-incompat --emit=dep-info,link -C opt-level=1 -C embed-bitcode=no -C debuginfo=2 --forbid=unsafe_code '--warn=clippy::todo' --warn=missing_debug_implementations '--warn=clippy::dbg_macro' '--allow=clippy::chunks_exact_to_as_chunks' -C debug-assertions=on --test --check-cfg 'cfg(docsrs,test)' --check-cfg 'cfg(feature, values())' -C metadata=a9848046624dc123 -C extra-filename=-35424c383b66a54b --out-dir /home/user/cargo-target/debug/deps -C incremental=/home/user/cargo-target/debug/incremental -L dependency=/home/user/cargo-target/debug/deps --extern libc=/home/user/cargo-target/debug/deps/liblibc-60da1025d338ccf7.rlib --extern lodestar_bencode=/home/user/cargo-target/debug/deps/liblodestar_bencode-f9baa81f4e8823ac.rlib --extern lodestar_classify=/home/user/cargo-target/debug/deps/liblodestar_classify-80c602a320ea3d3c.rlib --extern lodestar_cluster=/home/user/cargo-target/debug/deps/liblodestar_cluster-fa50741206a21911.rlib --extern lodestar_companions=/home/user/cargo-target/debug/deps/liblodestar_companions-20a3dc07d9264332.rlib --extern lodestar_dht=/home/user/cargo-target/debug/deps/liblodestar_dht-84e4c5ed1bcae43c.rlib --extern lodestar_filter=/home/user/cargo-target/debug/deps/liblodestar_filter-3d590473fe5f7729.rlib --extern lodestar_integrations=/home/user/cargo-target/debug/deps/liblodestar_integrations-fe3d739d68028847.rlib --extern lodestar_log=/home/user/cargo-target/debug/deps/liblodestar_log-1d8b693846a082bd.rlib --extern lodestar_metainfo=/home/user/cargo-target/debug/deps/liblodestar_metainfo-ba80023cfac2a3ee.rlib --extern lodestar_network_policy=/home/user/cargo-target/debug/deps/liblodestar_network_policy-63b1b77c513426c3.rlib --extern lodestar_peer_wire=/home/user/cargo-target/debug/deps/liblodestar_peer_wire-79d98304818b7c05.rlib --extern lodestar_sources=/home/user/cargo-target/debug/deps/liblodestar_sources-9df5019ef1f17504.rlib --extern lodestar_sources_plugins=/home/user/cargo-target/debug/deps/liblodestar_sources_plugins-35f59012187a0f48.rlib --extern lodestar_store=/home/user/cargo-target/debug/deps/liblodestar_store-6a0b51f8b1cca218.rlib --extern lodestar_tracker_scrape=/home/user/cargo-target/debug/deps/liblodestar_tracker_scrape-4b2d4ce29bb2826e.rlib --extern proptest=/home/user/cargo-target/debug/deps/libproptest-afe929a5b3222543.rlib --extern sha1=/home/user/cargo-target/debug/deps/libsha1-450088267b38961e.rlib --extern sha2=/home/user/cargo-target/debug/deps/libsha2-bc719264122eec91.rlib --extern siphasher=/home/user/cargo-target/debug/deps/libsiphasher-9bd124423bb4bc73.rlib --extern tempfile=/home/user/cargo-target/debug/deps/libtempfile-be434aed5a4e6431.rlib --extern tokio=/home/user/cargo-target/debug/deps/libtokio-6242679368d21fc6.rlib -L native=/home/user/cargo-target/debug/build/ring-1ea8a9de9d589b9d/out -L native=/home/user/cargo-target/debug/build/libsqlite3-sys-a0a381faac9eb7ff/out -L native=/home/user/cargo-target/debug/build/zstd-sys-6186325d976abf9f/out` (exit status: 101)
+error: could not compile `lodestar-api` (lib)
+
+Caused by:
+  No space left on device

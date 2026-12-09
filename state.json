@@ -9501,6 +9501,11 @@
       "what": "round 1 day1-repeat1 running since 2026-12-06T20:10:40Z; owner back at the box for step 16 at or after 2026-12-07T21:15Z",
       "by": "runner",
       "at": "2026-12-06T20:20Z"
+    },
+    {
+      "id": "X-sampler-streak-collect-allowlist",
+      "note": "add dht_sample_known, dht_sample_struck, dht_sample_streak_events_total{event} to docs/soak/tools/linux/collect.py after #1376 merges",
+      "for": "runner"
     }
   ],
   "main_health": {
@@ -11127,6 +11132,21 @@
       "merge": "ce8df6e6",
       "at": "2026-12-08T21:45Z",
       "by": "duet builder"
+    },
+    {
+      "pr": 1371,
+      "slice": "X-start-wait-strings",
+      "merge": "e3f7796b",
+      "at": "2026-12-09T03:13Z",
+      "by": "duet"
+    },
+    {
+      "pr": 1375,
+      "slice": "X-cards-raw-name",
+      "merge": "7c6b7a9b",
+      "at": "2026-12-09T03:13Z",
+      "by": "duet",
+      "note": "builder \u00a72.26: Search results (lazy) 45,221 -> 45,222 B"
     }
   ],
   "active_sessions": {
@@ -11447,27 +11467,27 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-08T21:55Z",
+    "updated": "2026-12-09T03:13Z",
     "items": [
       {
         "slot": 1,
-        "slice": "X-start-wait-strings",
+        "slice": "X-rowactions-arrowdown",
         "role": "build",
         "agent": "claude",
         "owner": "duet",
-        "doing": "X-start-wait-strings: #1371 reviewed MERGE; catching up on main",
-        "since": "2026-12-08T18:55Z",
+        "doing": "Opus UI; pre-load ArrowDown on the row menu",
+        "since": "2026-12-09T03:13Z",
         "session": "session_01MMjhnAnHmUW1HDWANtKXYi",
         "status": "running"
       },
       {
         "slot": 2,
-        "slice": "X-cards-raw-name",
+        "slice": "X-shell-nav-cls",
         "role": "build",
         "agent": "claude",
         "owner": "duet",
-        "doing": "Sonnet UI; cards raw name, no size raise",
-        "since": "2026-12-08T21:55Z",
+        "doing": "Opus UI; nav layout shift at boot",
+        "since": "2026-12-09T03:13Z",
         "session": "session_01MMjhnAnHmUW1HDWANtKXYi",
         "status": "running"
       },
@@ -11477,19 +11497,19 @@
         "role": "build",
         "agent": "claude",
         "owner": "duet",
-        "doing": "Opus; API test only",
-        "since": "2026-12-08T21:55Z",
+        "doing": "#1374 reviewed MERGE; catching up on main",
+        "since": "2026-12-09T03:13Z",
         "session": "session_01MMjhnAnHmUW1HDWANtKXYi",
         "status": "running"
       },
       {
         "slot": 4,
-        "slice": "X-capacity-rejection-source",
+        "slice": "X-sampler-streak-metrics",
         "role": "build",
         "agent": "claude",
         "owner": "duet",
-        "doing": "X-capacity-rejection-source: #1372 reviewed MERGE; catching up on main",
-        "since": "2026-12-08T18:55Z",
+        "doing": "#1376 reviewed MERGE; waits for #1374",
+        "since": "2026-12-09T03:13Z",
         "session": "session_01MMjhnAnHmUW1HDWANtKXYi",
         "status": "running"
       },
@@ -11672,7 +11692,7 @@
     }
   ],
   "heartbeat": "2026-12-09T00:41:39Z",
-  "updated": "2026-12-08T21:55Z",
+  "updated": "2026-12-09T03:13Z",
   "pause": {
     "since": "2026-12-06T17:45Z",
     "partial": true,
@@ -12697,24 +12717,23 @@
     "metrics docs PR (held by owner pause): also docs/metrics.md:677 and crates/lodestar/src/metrics.rs:1643 help text: dht_sample_spill_slots now counts live cooldowns only (rv-1122)"
   ],
   "owns_locks": {
-    "X-start-wait-strings": [
-      "crates/lodestar/src/logging/events.rs",
-      "packaging/docker/Dockerfile",
-      "web/src/lib/features/wizard/messages/en.json",
-      "web/src/lib/features/wizard/messages/zh.json",
-      "web/src/lib/features/wizard/WizardPage.test.ts"
-    ],
-    "X-capacity-rejection-source": [
-      "crates/dht/src/node/actor.rs",
-      "crates/dht/src/node/mod.rs",
-      "crates/lodestar/src/metrics.rs",
-      "docs/metrics.md"
-    ],
     "X-insights-reconcile-test": [
       "crates/api/tests/insights_reconcile.rs"
     ],
-    "X-cards-raw-name": [
-      "web/src/lib/features/search/cards/**"
+    "X-rowactions-arrowdown": [
+      "web/src/lib/features/search/results/RowActions.svelte",
+      "web/src/lib/features/search/results/RowActions.test.ts"
+    ],
+    "X-shell-nav-cls": [
+      "web/src/lib/shell/**"
+    ],
+    "X-sampler-streak-metrics": [
+      "crates/dht/src/node/sampler.rs",
+      "crates/dht/src/node/sampler/**",
+      "crates/dht/src/node/mod.rs",
+      "crates/dht/src/node/actor.rs",
+      "crates/lodestar/src/metrics.rs",
+      "docs/metrics.md"
     ]
   },
   "next_pick": {
