@@ -494,6 +494,13 @@ proptest! {
             if !escalate {
                 prop_assert_eq!(s.cooling_by_reason()[CoolingReason::FirstFailure as usize], 0);
             }
+            // X-sampler-streak-metrics: every streak that started ended in
+            // exactly one counted way or is still held.
+            let [started, ended @ ..] = s.streak_events();
+            prop_assert_eq!(started, ended.iter().sum::<u64>() + s.live_streaks() as u64);
+            if !escalate {
+                prop_assert_eq!(s.streak_events(), [0; StreakEvent::ALL.len()]);
+            }
             prop_assert_eq!(s.expiry.len(), plain);
             prop_assert_eq!(s.short.len(), short);
             prop_assert_eq!(s.struck.len(), short + struck);

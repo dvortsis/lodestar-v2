@@ -67,6 +67,63 @@ const PROOF_TOKEN: u64 = 1 << 63;
 /// Within proof tokens: restored from a snapshot (for the counters).
 const RESTORED: u64 = 1 << 62;
 
+/// How a streak (`dht.sample_backoff_escalate` on) began or ended, for
+/// `dht_sample_streak_events_total{event}` (X-sampler-streak-metrics): a
+/// fixed set named from the code, never from network input. Every streak
+/// that starts ends in exactly one of the others or is still live, so
+/// `Started` is the rest's sum plus the live streaks. All stay 0 with the
+/// switch off.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StreakEvent {
+    /// A first failure in a row: it cooled for [`FIRST_FAILURE_BACKOFF`].
+    Started,
+    /// A failure within the streak: it cooled in full and ended it.
+    Escalated,
+    /// A completion within the streak (an answer, a reply without the BEP
+    /// 51 fields, or a 204) ended it.
+    Answered,
+    /// It reached its `forget` (the failure plus the full backoff) with no
+    /// second failure and no answer: the node wasn't sampled again in
+    /// time, or a sample of it was never sent.
+    Expired,
+    /// A full split table moved it to the spill filter as the cooldown it
+    /// stands in for, and forgot it.
+    Spilled,
+    /// Its sample was in flight at a clean stop and the restart proof
+    /// sealed it as a plain cooldown (after the last maintenance tick, so
+    /// a scrape almost never sees it).
+    Sealed,
+    /// Cleared any other way: a restored restriction over it, or a sample
+    /// refused on a table a restore left over its bound. Neither happens in
+    /// practice (sampling waits for seeding); counted so none goes unseen.
+    Dropped,
+}
+
+impl StreakEvent {
+    pub const ALL: [StreakEvent; 7] = [
+        StreakEvent::Started,
+        StreakEvent::Escalated,
+        StreakEvent::Answered,
+        StreakEvent::Expired,
+        StreakEvent::Spilled,
+        StreakEvent::Sealed,
+        StreakEvent::Dropped,
+    ];
+
+    /// The metric label.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            StreakEvent::Started => "started",
+            StreakEvent::Escalated => "escalated",
+            StreakEvent::Answered => "answered",
+            StreakEvent::Expired => "expired",
+            StreakEvent::Spilled => "spilled",
+            StreakEvent::Sealed => "sealed",
+            StreakEvent::Dropped => "dropped",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 enum State {
     /// `streak`: the node's last sample failed and escalation is on, so a
@@ -140,6 +197,8 @@ pub(crate) struct Sampler {
     /// Cooling records by [`CoolingReason`], kept by [`Sampler::put`] and
     /// [`Sampler::take`], the only ways `states` changes.
     cooling_by: [usize; CoolingReason::ALL.len()],
+    /// Streak events since start, by [`StreakEvent`] (monitoring only).
+    streak_events: [u64; StreakEvent::ALL.len()],
 }
 
 impl Default for Sampler {
@@ -173,6 +232,7 @@ impl Sampler {
             full: Duration::ZERO,
             full_checked: None,
             cooling_by: [0; CoolingReason::ALL.len()],
+            streak_events: [0; StreakEvent::ALL.len()],
         }
     }
 
@@ -277,6 +337,7 @@ impl Sampler {
                 }
                 self.take(&addr);
                 self.recount(&addr, true);
+                self.count_streak(StreakEvent::Spilled);
                 continue;
             }
             self.expiry.remove(&(end, token, addr));
@@ -493,11 +554,20 @@ impl Sampler {
         }
         // A streak that has ended but wasn't pruned yet (an abort can bring
         // one back after its `forget`) is no streak.
-        .filter(|forget| *forget > now);
+        .filter(|forget| {
+            let live = *forget > now;
+            if !live {
+                self.count_streak(StreakEvent::Expired);
+            }
+            live
+        });
         if self.states.len() >= self.capacity {
             self.make_room(now);
         }
         if self.states.len() >= self.capacity || !(was || self.has_room(&addr, now)) {
+            if streak.is_some() {
+                self.count_streak(StreakEvent::Dropped);
+            }
             self.recount(&addr, was);
             return false;
         }
@@ -576,9 +646,14 @@ impl Sampler {
         // proof's bit (the actor never hands out one at or past it), which
         // is how a snapshot tells a sample's cooldown from a seal.
         debug_assert!(token & PROOF_TOKEN == 0, "a wire token below PROOF_TOKEN");
-        if !matches!(self.states.get(&addr), Some(State::InFlight { token: t, .. }) if *t == token)
-        {
+        let Some(State::InFlight { token: t, streak }) = self.states.get(&addr).copied() else {
             return false;
+        };
+        if t != token {
+            return false;
+        }
+        if streak.is_some() {
+            self.count_streak(StreakEvent::Answered);
         }
         let scale = scale.clamp(1, MAX_SCALE);
         let until = now
@@ -638,6 +713,7 @@ impl Sampler {
         // A streak's end is derived from its short cooldown's, so only the
         // full backoff starts one (every caller passes it).
         if self.escalate && !struck && backoff == MAX_INTERVAL {
+            self.count_streak(StreakEvent::Started);
             self.cool(
                 addr,
                 token,
@@ -646,9 +722,16 @@ impl Sampler {
                 CoolingReason::FirstFailure,
             );
         } else {
+            if struck {
+                self.count_streak(StreakEvent::Escalated);
+            }
             self.cool(addr, token, now + backoff, false, cause);
         }
         true
+    }
+
+    fn count_streak(&mut self, event: StreakEvent) {
+        self.streak_events[event as usize] += 1;
     }
 
     fn cool(
@@ -771,6 +854,7 @@ impl Sampler {
             }
             self.take(&addr);
             self.recount(&addr, true);
+            self.count_streak(StreakEvent::Expired);
         }
     }
 
@@ -797,17 +881,23 @@ impl Sampler {
             // Can't happen (sampling waits for seeding), but if it did, the
             // restored restriction wins: the in-flight sample's completion
             // then fails its token check and can't shorten it.
-            Some(State::InFlight { .. }) => {
+            Some(State::InFlight { streak, .. }) => {
                 debug_assert!(false, "a sample was in flight before seeding");
+                if streak.is_some() {
+                    self.count_streak(StreakEvent::Dropped);
+                }
             }
             // Can't happen either (nothing was sampled yet); the
             // restriction replaces the streak.
             Some(state @ State::Struck { .. }) => {
                 self.unindex(addr, state);
+                self.count_streak(StreakEvent::Dropped);
             }
             Some(State::Cooling { until: u, .. }) if u >= until => return,
             Some(state @ State::Cooling { token, .. }) => {
-                self.unindex(addr, state);
+                if self.unindex(addr, state) {
+                    self.count_streak(StreakEvent::Dropped);
+                }
                 if token & (PROOF_TOKEN | RESTORED) == PROOF_TOKEN | RESTORED {
                     self.restored_live -= 1;
                 }
@@ -826,13 +916,18 @@ impl Sampler {
     /// `until` under a fresh token, so a late reply or timeout for the old
     /// transaction fails `complete` and can't shorten it (P6).
     pub fn seal_in_flight(&mut self, until: Instant) {
-        let flying: Vec<SocketAddr> = self
+        let flying: Vec<(SocketAddr, bool)> = self
             .states
             .iter()
-            .filter(|(_, s)| matches!(s, State::InFlight { .. }))
-            .map(|(a, _)| *a)
+            .filter_map(|(a, s)| match s {
+                State::InFlight { streak, .. } => Some((*a, streak.is_some())),
+                _ => None,
+            })
             .collect();
-        for addr in flying {
+        for (addr, streak) in flying {
+            if streak {
+                self.count_streak(StreakEvent::Sealed);
+            }
             let token = self.proof_token(false);
             self.cool(addr, token, until, false, CoolingReason::Sealed);
         }
@@ -937,6 +1032,22 @@ impl Sampler {
             }
         }
         by
+    }
+    /// Streak events since start, in [`StreakEvent::ALL`]'s order
+    /// (X-sampler-streak-metrics). Monitoring only.
+    pub fn streak_events(&self) -> [u64; StreakEvent::ALL.len()] {
+        self.streak_events
+    }
+    /// Records that hold a streak, counted from scratch: a first failure's
+    /// short cooldown, a [`State::Struck`] record, or a sample in flight
+    /// that carries one. For the tests that balance
+    /// [`streak_events`](Self::streak_events).
+    #[cfg(test)]
+    pub fn live_streaks(&self) -> usize {
+        self.states
+            .values()
+            .filter(|s| Self::streak_of(**s).is_some())
+            .count()
     }
     /// Remembered streaks whose short cooldown ended (escalation on only).
     pub fn struck(&self) -> usize {
@@ -1785,6 +1896,8 @@ mod escalate_tests;
 mod horizon_tests;
 #[cfg(test)]
 mod split_tests;
+#[cfg(test)]
+mod streak_tests;
 
 #[cfg(test)]
 mod tests {
