@@ -71,3 +71,33 @@ it('opens More from ArrowDown before the menu has loaded, on its first item', as
 	await vi.waitFor(() => expect(document.activeElement).toBe(first), { timeout: 10_000 });
 	expect(keys.seen).not.toHaveBeenCalled();
 });
+
+// After the first press has loaded the menu, ArrowDown goes to Bits UI's own trigger, which opens it on
+// its first item too. The key reaches the list, marked as taken (`defaultPrevented`): Cards leaves it.
+it('opens the loaded More from ArrowDown on its first item, the key marked as taken', async () => {
+	label.value = null;
+	render(RowActions, { hit: hit(1), density: 'comfortable', testid: 'r4' });
+	await fireEvent.click(screen.getByTestId('r4-more'));
+	const item = await screen.findByRole(
+		'menuitem',
+		{ name: 'Open in a new tab' },
+		{ timeout: 10_000 }
+	);
+	await vi.waitFor(() => expect(document.activeElement).toBe(item), { timeout: 10_000 });
+	await fireEvent.keyDown(item, { key: 'Escape' });
+	await vi.waitFor(() => expect(screen.queryByRole('menuitem')).toBeNull(), { timeout: 10_000 });
+	const trigger = screen.getByTestId('r4-more');
+	trigger.focus();
+	const taken = vi.fn();
+	const seen = (e: KeyboardEvent) => taken(e.defaultPrevented);
+	document.addEventListener('keydown', seen);
+	await fireEvent.keyDown(trigger, { key: 'ArrowDown' });
+	document.removeEventListener('keydown', seen);
+	expect(taken).toHaveBeenCalledExactlyOnceWith(true);
+	const first = await screen.findByRole(
+		'menuitem',
+		{ name: 'Open in a new tab' },
+		{ timeout: 10_000 }
+	);
+	await vi.waitFor(() => expect(document.activeElement).toBe(first), { timeout: 10_000 });
+});
