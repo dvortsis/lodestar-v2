@@ -93,8 +93,16 @@ fn with_more_parts<R>(f: impl FnOnce() -> R) -> R {
 /// Whether `lower` holds one of the parts that make a name a credential's
 /// in the pass under way.
 fn credential_part(lower: &str) -> bool {
-    CREDENTIAL_PARTS.iter().any(|p| lower.contains(p))
-        || (MORE.with(|m| m.get()) && MORE_PARTS.iter().any(|p| lower.contains(p)))
+    CREDENTIAL_PARTS.iter().any(|p| lower.contains(p)) || more_part(lower)
+}
+
+/// Whether the pass with [`MORE_PARTS`] is under way and `name` holds one of
+/// them, in any case.
+fn more_part(name: &str) -> bool {
+    MORE.with(|m| m.get())
+        && MORE_PARTS
+            .iter()
+            .any(|p| find_ci_bytes(name.as_bytes(), p.as_bytes()).is_some())
 }
 
 fn credential(name: &str) -> bool {
@@ -842,8 +850,11 @@ fn redact_secrets(text: &str) -> String {
         let name_end = (i..b.len()).find(|&j| !name_char(b[j])).unwrap_or(b.len());
         if b[i..].starts_with(b"lsk_") || b[i..].starts_with(b"lsf_") {
             cuts.push((i, name_end));
-            i = name_end;
-            continue;
+            // With the more parts, one that holds one is a name as well.
+            if !more_part(&text[i..name_end]) {
+                i = name_end;
+                continue;
+            }
         }
         let word = &b[i..name_end];
         if word.eq_ignore_ascii_case(b"bearer")
@@ -8747,6 +8758,19 @@ pass:"S3CRET"#,
             })
     }
 
+    /// A word from `pattern` that is no credential's name and holds none of
+    /// the parts that make one, [`MORE_PARTS`] included: a line with it
+    /// holds no second name.
+    fn a_free_word(pattern: &'static str) -> impl Strategy<Value = String> {
+        pattern.prop_filter("a credential's name", |w| {
+            !CREDENTIAL_NAMES.contains(&w.as_str())
+                && !CREDENTIAL_PARTS
+                    .iter()
+                    .chain(MORE_PARTS)
+                    .any(|p| w.contains(p))
+        })
+    }
+
     proptest::proptest! {
         #![proptest_config(proptest::prelude::ProptestConfig::with_cases(2048))]
 
@@ -8829,7 +8853,7 @@ pass:"S3CRET"#,
         fn a_credential_name_in_code_reads_as_before(
             name in proptest::sample::select([CREDENTIAL_NAMES, CREDENTIAL_PARTS].concat()),
             open in proptest::sample::select(vec!["(", "{", " (", " {"]),
-            word in "([a-z]{1,8})?",
+            word in a_free_word("([a-z]{1,8})?"),
             sep in proptest::sample::select(vec![": ", ":", " = ", ":?", ":.", ":#"]),
             other in "[a-z]{1,8}",
         ) {
@@ -9004,6 +9028,50 @@ pass:"S3CRET"#,
             };
             let (now, was) = (scrub_text(&line), scrub_text_before(&line));
             proptest::prop_assert!(word(&now).is_subset(&word(&was)), "{:?}: {:?} against {:?}", line, now, was);
+        }
+    }
+
+    /// Generated lines of one family: each of [`MORE_PARTS`] inside a longer
+    /// name, and its value in one of eight forms, in turn. What should be
+    /// hidden is.
+    #[test]
+    fn a_credential_value_hides_in_generated_form_10() {
+        let alnum = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+        let mut k = 0usize;
+        for lead in 0..26 * 26 * 26 {
+            let lead: String = [lead / 676, lead / 26 % 26, lead % 26]
+                .iter()
+                .map(|&c| char::from(b'a' + c as u8))
+                .collect();
+            for part in MORE_PARTS {
+                k += 1;
+                let form = k % 8;
+                let part = match k % 3 {
+                    0 => part.to_ascii_uppercase(),
+                    _ => part.to_string(),
+                };
+                let between = ["", "AbC9", "x_", "0"][k % 4];
+                let after = ["", "_id", "-token", "_x", "s", "__"][k % 6];
+                let name = format!("{lead}_{between}{part}{after}");
+                let value: String = std::iter::once("Zq".to_string())
+                    .chain(
+                        (0..6 + k % 9)
+                            .map(|j| char::from(alnum[(k * 31 + j * 7) % alnum.len()]).to_string()),
+                    )
+                    .collect();
+                let line = match form {
+                    0 => format!("x {name}={value} ok"),
+                    1 => format!("{{\"{name}\":\"{value}\"}}"),
+                    2 => format!("{name}={value}; next"),
+                    3 => format!("x {name}: {value}"),
+                    4 => format!("x {name} = '{value}' ok"),
+                    5 => format!("x \"{name}\": \"{value}\", more"),
+                    6 => format!("x {name}%3D{value} ok"),
+                    _ => format!("x {name}: Some(\"{value}\")"),
+                };
+                let s = scrub_text(&line);
+                assert!(zq_words(&s).is_empty(), "{line:?} -> {s:?}");
+            }
         }
     }
 
