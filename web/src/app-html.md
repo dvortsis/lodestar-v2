@@ -13,3 +13,7 @@ First-paint shell. With ssr off, nothing would paint until the Svelte runtime, k
 ## `<main id="boot-main">`, before `<div id="boot-h1">`: the /search heading and query bar
 
 /search only (the script below unhides it): the page heading and the query bar, box for box as routes/search and features/search/query/QueryBar.svelte draw them, so the bar is the first paint, not a late LCP. Inert: the app's own bar takes typing.
+
+## The boot script at the end of `<body>`: the nav waits for the UI face
+
+When the shell stays and the Latin face of Atkinson Hyperlegible Next isn't loaded yet, the script hides `#boot-header nav` with `visibility: hidden` until `document.fonts.load` for that face settles (loaded or failed), 2 s pass (the same cap as WelcomePage's font wait), or the first key or pointer press. The labels narrow when the face swaps in, which moved the links (a layout shift); a box that isn't drawn doesn't count, and the nav keeps its laid-out place. See docs/decisions/2026-12-09-X-shell-nav-cls.md.

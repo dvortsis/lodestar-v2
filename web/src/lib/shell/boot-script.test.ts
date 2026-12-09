@@ -3,7 +3,7 @@
 // language. The covered-locale table in it is baked in by scripts/messages.ts.
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AUTO_LOCALE_COVERAGE, coverage } from '$lib/i18n/coverage.generated';
 
 const html = readFileSync(resolve(process.cwd(), 'src/app.html'), 'utf8');
@@ -63,5 +63,75 @@ describe('app.html boot script', () => {
 		);
 		expect(document.querySelector('[data-boot-nav]')!.getAttribute('aria-current')).toBe('page');
 		expect(document.getElementById('boot-h1')!.hidden).toBe(false);
+	});
+});
+
+describe('app.html boot script: the nav waits for the UI face', () => {
+	let fonts: { check: ReturnType<typeof vi.fn>; load: ReturnType<typeof vi.fn> } | undefined;
+	let settle: { resolve: () => void; reject: () => void };
+
+	function boot(loaded: boolean): HTMLElement {
+		document.body.innerHTML =
+			'<div id="boot"><a data-boot-brand href="/search"></a><nav><a data-boot-nav href="/search"></a></nav><h1 id="boot-h1" hidden></h1></div>';
+		Object.defineProperty(navigator, 'languages', { value: ['en'], configurable: true });
+		history.replaceState(null, '', '/search');
+		fonts = {
+			check: vi.fn(() => loaded),
+			load: vi.fn(() => new Promise<void>((resolve, reject) => (settle = { resolve, reject })))
+		};
+		Object.defineProperty(document, 'fonts', { value: fonts, configurable: true });
+		new Function(script)();
+		return document.querySelector('nav')!;
+	}
+
+	afterEach(() => {
+		vi.useRealTimers();
+		Reflect.deleteProperty(document, 'fonts');
+	});
+
+	it('leaves the nav alone when the face is already there', () => {
+		const nav = boot(true);
+		expect(nav.style.visibility).toBe('');
+		expect(fonts!.load).not.toHaveBeenCalled();
+	});
+
+	it('hides the nav until the face loads, asking for the Latin face', async () => {
+		const nav = boot(false);
+		expect(fonts!.check).toHaveBeenCalledWith('1em "Atkinson Hyperlegible Next"', 'Lodestar');
+		expect(fonts!.load).toHaveBeenCalledWith('1em "Atkinson Hyperlegible Next"', 'Lodestar');
+		expect(nav.style.visibility).toBe('hidden');
+		settle.resolve();
+		await vi.waitFor(() => expect(nav.style.visibility).toBe(''));
+	});
+
+	it('shows the nav when the face fails to load', async () => {
+		const nav = boot(false);
+		settle.reject();
+		await vi.waitFor(() => expect(nav.style.visibility).toBe(''));
+	});
+
+	it('shows the nav after 2 s when the face never arrives', () => {
+		vi.useFakeTimers();
+		const nav = boot(false);
+		vi.advanceTimersByTime(1999);
+		expect(nav.style.visibility).toBe('hidden');
+		vi.advanceTimersByTime(1);
+		expect(nav.style.visibility).toBe('');
+	});
+
+	it('shows the nav at the first key or pointer press, so Tab can reach the links', () => {
+		for (const type of ['keydown', 'pointerdown']) {
+			const nav = boot(false);
+			document.body.dispatchEvent(new Event(type, { bubbles: true }));
+			expect(nav.style.visibility, type).toBe('');
+		}
+	});
+
+	it('stops listening once the nav is shown', () => {
+		const nav = boot(false);
+		document.body.dispatchEvent(new Event('keydown', { bubbles: true }));
+		nav.style.visibility = 'hidden';
+		document.body.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+		expect(nav.style.visibility).toBe('hidden');
 	});
 });
