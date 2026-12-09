@@ -117,7 +117,10 @@ class RegionChoiceTest(unittest.TestCase):
         self.assertIn(r'test("\\A[A-Za-z0-9.-]{1,253}\\z")', function("us_wg_regions"))
         # The region-id rule: the step's bash pattern under LC_ALL=C, copied into
         # jq with \A and \z for its ^ and $.
-        self.assertIn("export LC_ALL=C", step)
+        # The step sets LC_ALL=C for its whole run, before it checks the id.
+        lc_all = re.search(r"^export LC_ALL=C\b", step, re.M)
+        self.assertIsNotNone(lc_all)
+        self.assertLess(lc_all.start(), step.index("[[ $region =~ "))
         rule = step_region_rule()
         self.assertEqual(rule, "^[a-z0-9_-]{1,64}$")
         self.assertIn('(.id | type == "string" and test("\\\\A' + rule[1:-1] + '\\\\z"))',
@@ -166,7 +169,7 @@ class RegionChoiceTest(unittest.TestCase):
                                        region("us_d", "D401")]})
         self.assertEqual(r.returncode, 0, r)
         self.assertEqual(r.stdout.decode(), "us_d\n")
-        self.assertIn("| @tsv'", function("us_wg_regions"))
+        self.assertIn("| @tsv)?'", function("us_wg_regions"))
 
     def test_one_malformed_us_region_leaves_the_good_ones_offered(self):
         for bad in BAD_IDS + TRAILING_NEWLINE_IDS + ["us\x00x"]:
@@ -176,6 +179,38 @@ class RegionChoiceTest(unittest.TestCase):
                                                region("us_atlanta", "Atlanta402")]})
                 self.assertEqual(r.returncode, 0, r)
                 self.assertEqual(r.stdout.decode(), "us_atlanta\nus_newyork\n")
+
+    def test_a_region_jq_cant_read_is_skipped_alone(self):
+        good = [region("us_newyork", "NewYork401"), region("us_atlanta", "Atlanta402")]
+        for bad in [5, "x", None, True, [], [1], {"id": "us_x", "country": "US", "servers": "x"},
+                    region("us_x", "X401", servers={"wg": {"a": 1}}),
+                    region("us_x", "X401", servers={"wg": ["x"]}),
+                    region("us_x", "X401", servers={"wg": True}),
+                    region("us_x", "X401", servers={"wg": [None]}),
+                    region("us_x", "X401", country={"a": 1}),
+                    region("us_x", "X401", offline="no"),
+                    region({"a": 1}, "X401")]:
+            for servers in ([bad] + good, good[:1] + [bad] + good[1:], good + [bad]):
+                with self.subTest(bad=bad, at=servers.index(bad)):
+                    r = us_wg_regions({"regions": servers})
+                    self.assertEqual(r.returncode, 0, r)
+                    self.assertEqual(r.stdout.decode(), "us_atlanta\nus_newyork\n")
+
+    def test_an_id_listed_twice_is_skipped(self):
+        # The step takes the first region with the id and checks neither its
+        # country, its status nor its port forwarding, so an id the list holds
+        # twice is never offered, whichever entry comes first.
+        for first, second in [(region("us_x", "Toronto401", country="CA", port_forward=True),
+                               region("us_x", "X401")),
+                              (region("us_x", "X401"),
+                               region("us_x", "Toronto401", country="CA", port_forward=True)),
+                              (region("us_x", "X401", offline=True), region("us_x", "X402")),
+                              (region("us_x", "X401"), region("us_x", "X402")),
+                              ({"id": "us_x"}, region("us_x", "X401"))]:
+            with self.subTest(first=first, second=second):
+                r = us_wg_regions({"regions": [first, region("us_ok", "Ok401"), second]})
+                self.assertEqual(r.returncode, 0, r)
+                self.assertEqual(r.stdout.decode(), "us_ok\n")
 
     def test_ids_the_step_refuses_are_skipped(self):
         servers = {"regions": [region(rid, f"Ok{i}") for i, rid in

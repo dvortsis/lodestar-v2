@@ -98,15 +98,20 @@ server_name() {
 # plan's ground rule 1 requires), whose id passes the step's own region-id rule
 # (the step's `[[ $region =~ ^[a-z0-9_-]{1,64}$ ]]` under LC_ALL=C, here in jq
 # with \A and \z) and whose first server's name passes the step's own check
-# above, so the step won't refuse it. A region that fails either is skipped
-# alone; the others are still offered. jq's name part is the step's jq check;
+# above, so the step won't refuse it. An id listed more than once is skipped:
+# the step takes the first region with the id and doesn't check its country,
+# status or port forwarding. A region that fails any of this, or that jq can't
+# read (the `?`), is skipped alone; the others are still offered. A list whose
+# .regions jq can't walk gives none. jq's name part is the step's jq check;
 # @tsv keeps each region on one line whatever the list holds.
 us_wg_regions() {
   local rows id cn
   local -a ids=()
-  rows=$(jq -r '.regions[] | select(.country == "US" and (.servers.wg | length) > 0 and (.offline | not) and (.port_forward | not))
+  rows=$(jq -r '(reduce (.regions[] | .id? | strings) as $id ({}; .[$id] += 1)) as $count
+    | .regions[] | (select(.country == "US" and (.servers.wg | length) > 0 and (.offline | not) and (.port_forward | not))
     | select((.id | type == "string" and test("\\A[a-z0-9_-]{1,64}\\z")) and (.servers.wg[0].cn | type == "string" and test("\\A[A-Za-z0-9.-]{1,253}\\z")))
-    | [.id, .servers.wg[0].cn] | @tsv' 2>/dev/null) || rows=""
+    | select($count[.id] == 1)
+    | [.id, .servers.wg[0].cn] | @tsv)?' 2>/dev/null) || rows=""
   while IFS=$'\t' read -r id cn; do
     if server_name "$cn" >/dev/null; then ids+=("$id"); fi
   done <<<"$rows"
