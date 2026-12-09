@@ -31,14 +31,15 @@ setTimeout(wake, 30_000);
 // with no imports of its own (§10.1); the static boot screen shows while it waits.
 
 /**
- * Where the first load of `next` (a path and query) goes instead, or null to stay. Only an explicit
- * answer moves it: a failed, slow (5 s) or unreadable one stays, and the page's own requests still
- * meet the client's 401 handler.
+ * Where the first load of `next` (a path, query and anchor) goes instead, or null to stay. Only an
+ * explicit answer moves it: a failed, slow (5 s) or unreadable one stays, and the page's own
+ * requests still meet the client's 401 handler. Sign-in follows `next` only when it's a path on
+ * this origin (`safeNext`, features/auth/next.ts): it keeps the anchor and never leaves this site.
  */
 export async function _bootTarget(fetch: typeof globalThis.fetch, next: string) {
 	const s: { logged_in?: unknown; notice_required?: unknown; setup_required?: unknown } =
 		(await fetch('/api/v1/auth', { signal: AbortSignal.timeout(5e3) })
-			.then((r) => (r.ok ? r.json() : 0))
+			.then((r) => r.ok && r.json())
 			.catch(() => 0)) || {};
 	if (s.setup_required === true) return '/setup';
 	// As `loginUrl` (features/auth/next.ts) builds it, inlined: importing it adds a chunk to every
@@ -53,10 +54,10 @@ let booted = false;
 export const load: LayoutLoad = async ({ fetch }) => {
 	if (booted) return;
 	booted = true;
-	// The address being loaded; read from `location`, not `url`, so this load depends on nothing and
-	// never runs again on a navigation.
-	const { pathname, search } = location;
-	const to = isBareRoute(pathname) ? null : await _bootTarget(fetch, pathname + search);
+	// The address being loaded, with its anchor, so sign-in returns to the same place; read from
+	// `location`, not `url`, so this load depends on nothing and never runs again on a navigation.
+	const { pathname, search, hash } = location;
+	const to = isBareRoute(pathname) ? null : await _bootTarget(fetch, pathname + search + hash);
 	// A full load of the target, in place of this entry (Back doesn't return to a page that would
 	// send it on again). Not kit's `redirect`: importing it grows the shared runtime chunk every
 	// route loads. Nothing renders meanwhile.

@@ -478,7 +478,7 @@
 	"settings_logging_ev_auth_sign_in_n": "Sign-in",
 	"settings_logging_ev_auth_sign_in_h": "Someone signed in.",
 	"settings_logging_ev_auth_sign_in_failed_n": "Sign-in failed",
-	"settings_logging_ev_auth_sign_in_failed_h": "A sign-in attempt failed.",
+	"settings_logging_ev_auth_sign_in_failed_h": "A password or setup token check failed. The line says which check and why: setup_token is the token checked on Continue, before setup.",
 	"settings_logging_ev_auth_rate_limited_n": "Too many sign-in attempts",
 	"settings_logging_ev_auth_rate_limited_h": "Sign-ins were slowed down after repeated failures.",
 	"settings_logging_ev_auth_password_changed_n": "Password changed",

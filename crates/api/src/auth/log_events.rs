@@ -31,8 +31,9 @@ lodestar_log::catalogue! {
         message: "Signed in",
         fields: { client: Client },
     }
-    /// A password check failed: signing in, setting up, confirming a
-    /// change or changing the password (`action`), and why (`reason`).
+    /// A password check failed: signing in, setting up, checking the
+    /// setup token alone on Continue (`setup_token`), confirming a change
+    /// or changing the password (`action`), and why (`reason`).
     AUTH_SIGN_IN_FAILED {
         id: "auth.sign_in_failed",
         component: Auth,
@@ -154,6 +155,11 @@ lodestar_log::catalogue! {
 pub(crate) enum Check {
     SignIn,
     Setup,
+    /// The setup token alone, on the first-run form's Continue
+    /// (`POST /setup/token`): its own action, so a wrong token there
+    /// doesn't read as a failed setup. A pass changes nothing and isn't
+    /// logged.
+    SetupToken,
     Confirm,
     PasswordChange,
 }
@@ -163,6 +169,7 @@ impl Check {
         match self {
             Check::SignIn => "sign_in",
             Check::Setup => "setup",
+            Check::SetupToken => "setup_token",
             Check::Confirm => "confirm",
             Check::PasswordChange => "password_change",
         }
@@ -176,6 +183,8 @@ pub(crate) fn checked<T>(ip: IpAddr, check: Check, result: &Result<T, AuthError>
         Ok(_) => match check {
             Check::SignIn => log_event!(AUTH_SIGN_IN, client = client),
             Check::Setup => log_event!(AUTH_SETUP_COMPLETE),
+            // A token that passes is spent only by setup.
+            Check::SetupToken => {}
             Check::PasswordChange => log_event!(AUTH_PASSWORD_CHANGED, client = client),
             // Each confirmed change logs its own event.
             Check::Confirm => {}
@@ -275,11 +284,15 @@ mod tests {
         checked(ip, Check::SignIn, &ok);
         checked(ip, Check::PasswordChange, &ok);
         checked(ip, Check::Confirm, &ok);
+        checked(ip, Check::SetupToken, &ok);
         notice_accepted(ip, 3);
         for (check, e) in [
             (Check::SignIn, AuthError::BadPassword),
             (Check::Setup, AuthError::BadToken),
             (Check::Setup, AuthError::SetupDone),
+            (Check::SetupToken, AuthError::BadToken),
+            (Check::SetupToken, AuthError::SetupDone),
+            (Check::SetupToken, AuthError::RateLimited),
             (Check::PasswordChange, AuthError::WeakPassword),
             (Check::Confirm, AuthError::NotSetUp),
             (Check::Confirm, AuthError::RateLimited),
@@ -295,11 +308,17 @@ mod tests {
             "auth.sign_in_failed A password check failed client=198.51.100.41 action=sign_in reason=bad_password",
             "auth.sign_in_failed A password check failed client=198.51.100.41 action=setup reason=bad_token",
             "auth.sign_in_failed A password check failed client=198.51.100.41 action=setup reason=setup_done",
+            "auth.sign_in_failed A password check failed client=198.51.100.41 action=setup_token reason=bad_token",
+            "auth.sign_in_failed A password check failed client=198.51.100.41 action=setup_token reason=setup_done",
+            "auth.rate_limited Too many attempts from one address; it has to wait client=198.51.100.41 limit=password",
             "auth.sign_in_failed A password check failed client=198.51.100.41 action=password_change reason=weak_password",
             "auth.sign_in_failed A password check failed client=198.51.100.41 action=confirm reason=not_set_up",
             "auth.rate_limited Too many attempts from one address; it has to wait client=198.51.100.41 limit=password",
         ];
-        assert_eq!(lines, want, "a confirmation and a failed save log nothing");
+        assert_eq!(
+            lines, want,
+            "a confirmation, a token that passes and a failed save log nothing"
+        );
     }
 
     #[test]

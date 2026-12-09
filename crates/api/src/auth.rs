@@ -465,13 +465,12 @@ impl Auth {
     /// no guesses), the same constant-time compare, and the same answers
     /// (`BadToken`, `SetupDone`, `RateLimited`). Nothing is spent or
     /// saved, and a token that passes still has to be sent with the
-    /// password. A failure is logged as a failed setup check; a pass is
-    /// not logged, since nothing changed.
+    /// password. A failure is logged under its own action, `setup_token`,
+    /// not as a failed setup (X-setup-token-nits); a pass is not logged,
+    /// since nothing changed.
     pub fn check_setup_token(&self, ip: IpAddr, token: &str) -> Result<(), AuthError> {
         let result = self.match_setup_token(ip, token).map(drop);
-        if result.is_err() {
-            log_events::checked(ip, log_events::Check::Setup, &result);
-        }
+        log_events::checked(ip, log_events::Check::SetupToken, &result);
         result
     }
 
@@ -1290,6 +1289,36 @@ mod tests {
             auth.check_setup_token(third, &token),
             Err(AuthError::SetupDone)
         );
+    }
+
+    /// The Continue check logs under its own action, `setup_token`, never
+    /// as a failed setup, and never with the token; a pass logs nothing
+    /// (X-setup-token-nits).
+    #[test]
+    fn the_token_check_logs_its_own_action() {
+        log_events::capture::install();
+        let (_dir, mut auth) = fresh();
+        auth.login.refill = 0.0;
+        let token = auth.setup_token().unwrap();
+        let ip: IpAddr = "198.51.100.77".parse().unwrap();
+        let wrong = "0000-0000-0000-0000";
+        assert_eq!(auth.check_setup_token(ip, wrong), Err(AuthError::BadToken));
+        assert_eq!(auth.check_setup_token(ip, &token), Ok(()));
+        for _ in 0..3 {
+            let _ = auth.check_setup_token(ip, wrong);
+        }
+        assert_eq!(
+            auth.check_setup_token(ip, &token),
+            Err(AuthError::RateLimited)
+        );
+        let lines = log_events::capture::lines("client=198.51.100.77 ");
+        let failed = "auth.sign_in_failed A password check failed client=198.51.100.77 action=setup_token reason=bad_token";
+        let limited = "auth.rate_limited Too many attempts from one address; it has to wait client=198.51.100.77 limit=password";
+        assert_eq!(lines, [failed, failed, failed, failed, limited]);
+        for line in &lines {
+            assert!(!line.contains(&token) && !line.contains(wrong), "{line}");
+            assert!(!line.contains("action=setup "), "{line}");
+        }
     }
 
     #[test]
