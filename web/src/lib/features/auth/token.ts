@@ -59,6 +59,12 @@ export async function checkSetupToken(token: string): Promise<void> {
 	// `errorFromResponse`: importing it here would grow the client chunk's exports on every page.
 	const reply: { error?: { code?: unknown } } | null = await res.json().catch(() => null);
 	const code = reply?.error?.code;
+	// `Retry-After` read as a number of seconds: this server only ever writes whole seconds
+	// (`limit::retry_after`), and its auth 429 sends none today (crates/api/src/auth/http.rs
+	// `auth_error`), so the form waits its default 12 s. An HTTP-date, which only a proxy would
+	// send, isn't a number, so it reads as no wait, with the same default. The client's
+	// `parseRetryAfter` reads dates, but importing it adds an export to the shared client chunk on
+	// every first load (§10.1), for a form nothing here sends.
 	const wait = Number(res.headers.get('Retry-After'));
 	throw new ApiError(res.status, typeof code == 'string' ? code : `http_${res.status}`, '', {
 		retryAfter: wait > 0 ? wait : undefined
