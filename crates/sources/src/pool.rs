@@ -2354,8 +2354,6 @@ struct Pool {
     budget: Arc<Budget>,
 }
 
-/// A queued copy still stands for its entry: the entry waits for a
-/// lookup at the generation it was queued with.
 /// The class a key's lookup goes out as when sent now: interest first,
 /// then a held hint (CR-HINT-FIRST's T1), then background.
 fn send_class(e: &Entry) -> Class {
@@ -2368,6 +2366,8 @@ fn send_class(e: &Entry) -> Class {
     }
 }
 
+/// A queued copy still stands for its entry: the entry waits for a
+/// lookup at the generation it was queued with.
 fn is_waiting(entries: &HashMap<InfoHash, Entry>, w: &Waiter) -> bool {
     entries
         .get(&w.key)

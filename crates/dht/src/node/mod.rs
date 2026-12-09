@@ -936,17 +936,20 @@ impl QueuedDrop {
 /// `dht_peer_rejection_reasons_total{reason="capacity"}`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CapacitySource {
-    /// [`NodeHandle::request_peers_with`] without a permit: the pool's
-    /// lookups with coordinated admission off, or for a private key.
+    /// A final request without a permit: the pool's lookups
+    /// ([`NodeHandle::request_peers_asked`]) with coordinated admission
+    /// off, or for a private key, and any other caller of
+    /// [`NodeHandle::request_peers_with`] without one.
     Final,
-    /// [`NodeHandle::request_peers_with`] holding a permit: the pool's
-    /// coordinated admission.
+    /// A final request holding a permit: the pool's coordinated
+    /// admission.
     FinalCoordinated,
-    /// [`NodeHandle::request_session`] without a permit: the pool's
-    /// streaming lookups (CR-1a-S) with coordinated admission off, or for
-    /// a private key.
+    /// A streaming request without a permit: the pool's streaming
+    /// lookups (CR-1a-S, [`NodeHandle::request_session_asked`]) with
+    /// coordinated admission off, or for a private key, and any other
+    /// caller of [`NodeHandle::request_session`] without one.
     Stream,
-    /// [`NodeHandle::request_session`] holding a permit.
+    /// A streaming request holding a permit.
     StreamCoordinated,
 }
 

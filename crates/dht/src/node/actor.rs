@@ -5184,7 +5184,10 @@ mod tests {
             let before = returns(&a);
             let (tx, mut rx) = oneshot::channel();
             assert!(!handle.request_peers_asked(InfoHash([1; 20]), tx, permit(), Ask::Other));
-            assert!(rx.try_recv().is_err(), "the admission closed");
+            assert!(
+                matches!(rx.try_recv(), Err(oneshot::error::TryRecvError::Closed)),
+                "the admission closed"
+            );
             let (tx, mut rx) = oneshot::channel::<Option<LookupSession>>();
             assert!(!handle.request_session_asked(
                 InfoHash([1; 20]),
@@ -5192,7 +5195,10 @@ mod tests {
                 permit(),
                 Ask::Other
             ));
-            assert!(rx.try_recv().is_err(), "the session admission closed");
+            assert!(
+                matches!(rx.try_recv(), Err(oneshot::error::TryRecvError::Closed)),
+                "the session admission closed"
+            );
             assert_eq!(returns(&a), before + 2);
         }
         let s = a.stats.snapshot();
@@ -6747,6 +6753,87 @@ mod stop_tests {
             assert!(std::time::Instant::now() < deadline, "timed out: {what}");
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
+    }
+
+    /// X-capacity-source-by-pool-reason: an asked request still in the
+    /// command channel when the run stops closes its admission and returns
+    /// its permit as a shutdown, as an unasked one does, and counts no ask.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn asked_requests_queued_at_shutdown_return_their_permits() {
+        use super::super::stream::LookupSession;
+        use super::super::{AskClass, AskKind};
+        use tokio::sync::Semaphore;
+        let sem = Arc::new(Semaphore::new(2));
+        let permit = || Some(sem.clone().try_acquire_owned().unwrap());
+        let (commands, command_rx) = mpsc::channel(8);
+        let (peers, mut peers_rx) = oneshot::channel();
+        let ask = Ask::Pool(AskKind::Retry, AskClass::Interactive);
+        commands
+            .try_send(Command::RequestPeersAsked(
+                InfoHash([1; 20]),
+                peers,
+                permit(),
+                ask,
+            ))
+            .unwrap();
+        let (session, mut session_rx) = oneshot::channel::<Option<LookupSession>>();
+        commands
+            .try_send(Command::RequestSessionAsked(
+                InfoHash([2; 20]),
+                Box::new(session),
+                permit(),
+                ask,
+            ))
+            .unwrap();
+        assert_eq!(sem.available_permits(), 0);
+        let cfg = Config {
+            bind: vec![SocketAddr::from(([127, 0, 0, 1], 0))],
+            bootstrap: Vec::new(),
+            state_path: None,
+            allow_private: true,
+            ..Config::default()
+        };
+        let (recv, send) = super::super::bind(cfg.bind[0], None).unwrap();
+        let sockets = vec![(RecvSocket::Udp(recv), SendSocket::Udp(send))];
+        let stats = Arc::new(Stats::default());
+        // Stopped before it runs: the run goes straight to its drain.
+        let (_stop, stop_rx) = watch::channel(true);
+        let lookup: Arc<LookupFn> = Arc::new(|_: &str| Err(std::io::Error::other("no network")));
+        let task = tokio::spawn(run_with(
+            cfg,
+            sockets,
+            <StdRng as rand::SeedableRng>::seed_from_u64(1),
+            Arc::clone(&stats),
+            command_rx,
+            stop_rx,
+            None,
+            lookup,
+            Duration::from_secs(60),
+        ));
+        tokio::time::timeout(Duration::from_secs(10), task)
+            .await
+            .expect("the run ends at the stop")
+            .unwrap()
+            .unwrap();
+        assert!(
+            matches!(
+                peers_rx.try_recv(),
+                Err(oneshot::error::TryRecvError::Closed)
+            ),
+            "the admission closed"
+        );
+        assert!(
+            matches!(
+                session_rx.try_recv(),
+                Err(oneshot::error::TryRecvError::Closed)
+            ),
+            "the session admission closed"
+        );
+        assert_eq!(sem.available_permits(), 2, "every permit came back");
+        let s = stats.snapshot();
+        assert_eq!(s.peer_permit_returns[PermitReturn::Shutdown as usize], 2);
+        assert_eq!(s.peer_capacity_rejections_by_ask, [0; Ask::ALL.len()]);
+        drop(commands);
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
