@@ -47,8 +47,8 @@ it('has no Send item without a client', async () => {
 	expect(screen.queryByRole('menuitem', { name: /Send to/ })).toBeNull();
 });
 
-// The list's own keys never see the menu's ArrowDown: in Cards it would move focus to the next row of
-// tiles, which closes the menu it just opened.
+// The list's own keys never see the placeholder's ArrowDown (before the menu has loaded): in Cards it
+// would move focus to the next row of tiles, which closes the menu it just opened.
 function listKeys() {
 	const seen = vi.fn();
 	document.addEventListener('keydown', seen);
@@ -88,16 +88,15 @@ it('opens the loaded More from ArrowDown on its first item, the key marked as ta
 	await vi.waitFor(() => expect(screen.queryByRole('menuitem')).toBeNull(), { timeout: 10_000 });
 	const trigger = screen.getByTestId('r4-more');
 	trigger.focus();
-	const taken = vi.fn();
-	const seen = (e: KeyboardEvent) => taken(e.defaultPrevented);
-	document.addEventListener('keydown', seen);
+	const keys = listKeys();
 	await fireEvent.keyDown(trigger, { key: 'ArrowDown' });
-	document.removeEventListener('keydown', seen);
-	expect(taken).toHaveBeenCalledExactlyOnceWith(true);
+	keys.stop();
+	expect(keys.seen).toHaveBeenCalledOnce();
+	expect((keys.seen.mock.calls[0]![0] as KeyboardEvent).defaultPrevented).toBe(true);
 	const first = await screen.findByRole(
 		'menuitem',
 		{ name: 'Open in a new tab' },
 		{ timeout: 10_000 }
 	);
 	await vi.waitFor(() => expect(document.activeElement).toBe(first), { timeout: 10_000 });
-});
+}, 60_000); // four chained 10 s waits

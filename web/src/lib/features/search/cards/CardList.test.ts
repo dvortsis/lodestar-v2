@@ -1,11 +1,12 @@
-import { beforeAll, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen } from '@testing-library/svelte';
 import { stubLayout } from '$lib/ui/lists/testing/layout';
 import { hit } from '../results/fixtures';
 import CardList from './CardList.svelte';
 
-// The waits below use a 10 s deadline (WAIT), so a test needs longer than vitest's 5 s default.
-vi.setConfig({ testTimeout: 30_000 });
+// Each test chains several waits of the standards' 10 s deadline (WAIT): room for all of them, so a
+// slow run fails on what a wait saw rather than on the test's own timeout.
+vi.setConfig({ testTimeout: 90_000 });
 beforeAll(() => stubLayout());
 /** The standards' deadline for a condition (no fixed sleeps): at least 10 s. */
 const WAIT = { timeout: 10_000 };
@@ -24,51 +25,103 @@ vi.mock('../results/results.svelte', () => ({
 	}
 }));
 vi.mock('$lib/features/detail/send', () => ({ sendLabel: async () => null, sendHash: vi.fn() }));
+// jsdom has no layout, so the column count is set here: the list reads it from its `.rp-list` host.
+const cols = vi.hoisted(() => ({ value: 2 }));
+vi.mock('./cards', async (actual) => ({
+	...(await actual<typeof import('./cards')>()),
+	observeColumns: (_el: HTMLElement, set: (n: number) => void) => (set(cols.value), () => {})
+}));
 
-// One column here (no `.rp-list` to measure), so ArrowDown on a tile's control moves to the next tile.
-it('opens the loaded More menu from ArrowDown on its first item, and stays on the tile', async () => {
-	const [a, b] = [hit(1), hit(2)];
-	hits.value = [a, b];
+/** The Cards list in an `.rp-list` host, `n` tiles of `cols.value` columns; `active` follows the binding. */
+function cards(n: number) {
+	const list = Array.from({ length: n }, (_, i) => hit(i + 1));
+	hits.value = list;
 	const active = { value: 0 };
+	const host = document.body.appendChild(document.createElement('div'));
+	host.className = 'rp-list';
 	render(CardList, {
-		open: () => {},
-		get active() {
-			return active.value;
-		},
-		set active(v: number) {
-			active.value = v;
+		target: host,
+		props: {
+			open: () => {},
+			get active() {
+				return active.value;
+			},
+			set active(v: number) {
+				active.value = v;
+			}
 		}
 	});
-	const more = await screen.findByTestId(`result-${a.hash}-more`, {}, WAIT);
-	// The first press loads the menu (Bits UI); Escape closes it back onto the loaded trigger.
-	await fireEvent.click(more);
-	const item = await screen.findByRole('menuitem', { name: 'Open in a new tab' }, WAIT);
+	return { list, active, tile: (i: number) => screen.getByTestId(`result-${list[i]!.hash}`) };
+}
+afterEach(() => document.querySelectorAll('.rp-list').forEach((el) => el.remove()));
+
+const firstItem = () => screen.findByRole('menuitem', { name: 'Open in a new tab' }, WAIT);
+
+/** Loads the tile's menu with a press, then closes it with Escape: its More is Bits UI's trigger now. */
+async function loaded(hash: string) {
+	await fireEvent.click(await screen.findByTestId(`result-${hash}-more`, {}, WAIT));
+	const item = await firstItem();
 	await vi.waitFor(() => expect(document.activeElement).toBe(item), WAIT);
 	await fireEvent.keyDown(item, { key: 'Escape' });
 	await vi.waitFor(() => expect(screen.queryByRole('menuitem')).toBeNull(), WAIT);
-	const trigger = screen.getByTestId(`result-${a.hash}-more`);
+	const trigger = screen.getByTestId(`result-${hash}-more`);
 	expect(trigger.getAttribute('aria-expanded')).toBe('false');
-
-	const next = screen.getByTestId(`result-${b.hash}`);
-	const moved = vi.fn();
-	next.addEventListener('focusin', moved);
 	trigger.focus();
+	return trigger;
+}
+
+/** Records focus reaching any tile but `keep`: the list's ArrowDown would move to the next row. */
+function watchTiles(keep: number, tile: (i: number) => HTMLElement, n: number) {
+	const moved = vi.fn();
+	for (let i = 0; i < n; i++) if (i !== keep) tile(i).addEventListener('focusin', moved);
+	return moved;
+}
+
+it('opens the loaded More menu from ArrowDown on its first item, and stays on the tile', async () => {
+	const { list, active, tile } = cards(4);
+	const trigger = await loaded(list[0]!.hash);
+	const moved = watchTiles(0, tile, 4);
 	await fireEvent.keyDown(trigger, { key: 'ArrowDown' });
-	const first = await screen.findByRole('menuitem', { name: 'Open in a new tab' }, WAIT);
+	const first = await firstItem();
 	await vi.waitFor(() => expect(document.activeElement).toBe(first), WAIT);
 	expect(moved).not.toHaveBeenCalled();
 	expect(active.value).toBe(0);
 });
 
-// The list's own arrows still act on a tile's controls that don't take the key (Copy magnet).
-it('still moves to the next tile on ArrowDown from Copy magnet', async () => {
-	const [a, b] = [hit(3), hit(4)];
-	hits.value = [a, b];
-	render(CardList, { open: () => {}, active: 0 });
-	const copy = await screen.findByTestId(`result-${a.hash}-copy`, {}, WAIT);
+it('opens More from ArrowDown before the menu has loaded, and stays on the tile', async () => {
+	const { list, active, tile } = cards(4);
+	const more = await screen.findByTestId(`result-${list[0]!.hash}-more`, {}, WAIT);
+	more.focus();
+	const moved = watchTiles(0, tile, 4);
+	await fireEvent.keyDown(more, { key: 'ArrowDown' });
+	const first = await firstItem();
+	await vi.waitFor(() => expect(document.activeElement).toBe(first), WAIT);
+	expect(moved).not.toHaveBeenCalled();
+	expect(active.value).toBe(0);
+});
+
+// The keys the loaded trigger doesn't take are still the list's: from tile 3 (row 2, column 1) of four.
+it('moves between tiles on the other arrows from the loaded More', async () => {
+	const { list, active, tile } = cards(4);
+	const trigger = await loaded(list[2]!.hash);
+	for (const [key, to] of [
+		['ArrowUp', 0],
+		['ArrowRight', 3],
+		['ArrowLeft', 1]
+	] as const) {
+		trigger.focus();
+		await vi.waitFor(() => expect(active.value).toBe(2), WAIT);
+		await fireEvent.keyDown(trigger, { key });
+		await vi.waitFor(() => expect(document.activeElement).toBe(tile(to)), WAIT);
+		expect(active.value).toBe(to);
+		expect(screen.queryByRole('menuitem')).toBeNull();
+	}
+});
+
+it('still moves down a row on ArrowDown from Copy magnet', async () => {
+	const { list, active, tile } = cards(4);
+	const copy = await screen.findByTestId(`result-${list[0]!.hash}-copy`, {}, WAIT);
 	await fireEvent.keyDown(copy, { key: 'ArrowDown' });
-	await vi.waitFor(
-		() => expect(document.activeElement).toBe(screen.getByTestId(`result-${b.hash}`)),
-		WAIT
-	);
+	await vi.waitFor(() => expect(document.activeElement).toBe(tile(2)), WAIT);
+	expect(active.value).toBe(2);
 });
