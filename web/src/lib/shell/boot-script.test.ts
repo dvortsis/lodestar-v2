@@ -70,19 +70,26 @@ describe('app.html boot script: the nav waits for the UI face', () => {
 	let fonts: { check: ReturnType<typeof vi.fn>; load: ReturnType<typeof vi.fn> } | undefined;
 	let settle: { resolve: () => void; reject: () => void };
 
-	function boot(loaded: boolean): HTMLElement {
+	function boot(loaded: boolean, load?: () => Promise<void>): HTMLElement {
 		document.body.innerHTML =
 			'<div id="boot"><a data-boot-brand href="/search"></a><nav><a data-boot-nav href="/search"></a></nav><h1 id="boot-h1" hidden></h1></div>';
 		Object.defineProperty(navigator, 'languages', { value: ['en'], configurable: true });
 		history.replaceState(null, '', '/search');
 		fonts = {
 			check: vi.fn(() => loaded),
-			load: vi.fn(() => new Promise<void>((resolve, reject) => (settle = { resolve, reject })))
+			load: vi.fn(
+				load ?? (() => new Promise<void>((resolve, reject) => (settle = { resolve, reject })))
+			)
 		};
 		Object.defineProperty(document, 'fonts', { value: fonts, configurable: true });
 		new Function(script)();
 		return document.querySelector('nav')!;
 	}
+
+	/** Lets every pending promise reaction run; no frame can pass in between. */
+	const microtasks = async () => {
+		for (let i = 0; i < 5; i++) await Promise.resolve();
+	};
 
 	afterEach(() => {
 		vi.useRealTimers();
@@ -91,47 +98,70 @@ describe('app.html boot script: the nav waits for the UI face', () => {
 
 	it('leaves the nav alone when the face is already there', () => {
 		const nav = boot(true);
-		expect(nav.style.visibility).toBe('');
+		expect(nav.style.opacity).toBe('');
 		expect(fonts!.load).not.toHaveBeenCalled();
 	});
 
-	it('hides the nav until the face loads, asking for the Latin face', async () => {
+	it('makes the nav transparent, not hidden, so the links stay in the accessibility tree', () => {
 		const nav = boot(false);
 		expect(fonts!.check).toHaveBeenCalledWith('1em "Atkinson Hyperlegible Next"', 'Lodestar');
 		expect(fonts!.load).toHaveBeenCalledWith('1em "Atkinson Hyperlegible Next"', 'Lodestar');
-		expect(nav.style.visibility).toBe('hidden');
+		expect(nav.style.opacity).toBe('0');
+		expect(nav.style.visibility).toBe('');
+	});
+
+	it('shows the nav two frames after the face loads, once the swap has been laid out', async () => {
+		const nav = boot(false);
 		settle.resolve();
-		await vi.waitFor(() => expect(nav.style.visibility).toBe(''));
+		await microtasks();
+		expect(nav.style.opacity, 'not in the frame that lays the swap out').toBe('0');
+		await vi.waitFor(() => expect(nav.style.opacity).toBe(''));
 	});
 
 	it('shows the nav when the face fails to load', async () => {
 		const nav = boot(false);
 		settle.reject();
-		await vi.waitFor(() => expect(nav.style.visibility).toBe(''));
+		await vi.waitFor(() => expect(nav.style.opacity).toBe(''));
 	});
 
 	it('shows the nav after 2 s when the face never arrives', () => {
 		vi.useFakeTimers();
 		const nav = boot(false);
 		vi.advanceTimersByTime(1999);
-		expect(nav.style.visibility).toBe('hidden');
+		expect(nav.style.opacity).toBe('0');
 		vi.advanceTimersByTime(1);
-		expect(nav.style.visibility).toBe('');
+		expect(nav.style.opacity).toBe('');
 	});
 
-	it('shows the nav at the first key or pointer press, so Tab can reach the links', () => {
-		for (const type of ['keydown', 'pointerdown']) {
-			const nav = boot(false);
-			document.body.dispatchEvent(new Event(type, { bubbles: true }));
-			expect(nav.style.visibility, type).toBe('');
-		}
+	it('arms the 2 s cap before asking for the face', () => {
+		vi.useFakeTimers();
+		expect(() =>
+			boot(false, () => {
+				throw new Error('no font loading here');
+			})
+		).toThrow();
+		const nav = document.querySelector('nav')!;
+		expect(nav.style.opacity).toBe('0');
+		vi.advanceTimersByTime(2000);
+		expect(nav.style.opacity).toBe('');
 	});
 
-	it('stops listening once the nav is shown', () => {
+	it('shows the nav as soon as focus lands in it, so a focused link is seen', () => {
 		const nav = boot(false);
-		document.body.dispatchEvent(new Event('keydown', { bubbles: true }));
-		nav.style.visibility = 'hidden';
-		document.body.dispatchEvent(new Event('pointerdown', { bubbles: true }));
-		expect(nav.style.visibility).toBe('hidden');
+		nav.querySelector('a')!.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
+		expect(nav.style.opacity).toBe('');
+	});
+
+	it('shows the nav once: a later load, focus or cap changes nothing', async () => {
+		vi.useFakeTimers();
+		const nav = boot(false);
+		nav.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
+		nav.style.opacity = '0';
+		nav.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
+		settle.resolve();
+		await microtasks();
+		vi.advanceTimersByTime(2000);
+		vi.runAllTimers();
+		expect(nav.style.opacity).toBe('0');
 	});
 });
