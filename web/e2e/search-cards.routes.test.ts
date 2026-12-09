@@ -24,6 +24,15 @@ for (const [width, cols] of [
 		await expect(acts.getByRole('button').first()).toBeVisible();
 		const [a, r] = [await acts.boundingBox(), await row(page, 1).boundingBox()];
 		expect(a!.y + a!.height).toBeLessThanOrEqual(r!.y + r!.height);
+		// The title and raw name clip rather than push the actions out (overflow: hidden), so the
+		// check that matters is that neither is clipped at this tile height.
+		for (const sel of ['.cd-title', '.rr-raw']) {
+			const clipped = await row(page, 1)
+				.locator(sel)
+				.first()
+				.evaluate((el) => el.scrollHeight > el.clientHeight);
+			expect(clipped, `${sel} is clipped`).toBe(false);
+		}
 		await expect
 			.poll(() =>
 				page
