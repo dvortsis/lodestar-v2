@@ -587,6 +587,37 @@ mod tests {
     use super::*;
     use crate::dto::REDACTED;
 
+    /// The key errors that name an alert say "alert", the one noun
+    /// (`docs/ui-glossary.md` §1 and §4); their codes and fields stay.
+    #[test]
+    fn the_alert_errors_say_alert() {
+        let e = store_error(StoreError::NotFound("alert"));
+        assert_eq!(e.status(), StatusCode::NOT_FOUND);
+        assert_eq!(e.code(), "saved_search_not_found");
+        let body = e.body();
+        assert_eq!(body["error"]["message"], "There's no such alert.");
+        assert_eq!(body["error"]["field"], "saved_search_id");
+
+        let api_key_for_one_alert = CreateKeyRequest {
+            expires_at: None,
+            kind: KeyKind::ApiKey,
+            name: "n".into(),
+            password: None,
+            saved_search_id: Some(1),
+            scopes: vec![KeyScope::Search],
+        };
+        let Err(e) = check(&api_key_for_one_alert, 0) else {
+            panic!("an API key for one alert was accepted");
+        };
+        assert_eq!(e.code(), "bad_key");
+        let body = e.body();
+        assert_eq!(
+            body["error"]["message"],
+            "Only a feed token belongs to an alert."
+        );
+        assert_eq!(body["error"]["field"], "saved_search_id");
+    }
+
     #[test]
     fn minted_secrets_parse_back() {
         for kind in [StoreKind::ApiKey, StoreKind::FeedToken] {

@@ -27,16 +27,16 @@ use super::user_items::nullable;
     "updated_at": 1_700_000_200
 }))]
 pub struct SavedSearchView {
-    /// Alert in the app about new hits.
+    /// Notify in the app about new matches.
     pub alert: bool,
-    /// Alerts recorded in all.
+    /// Matches recorded in all.
     pub alerts: u64,
     #[serde(serialize_with = "super::sorted")]
     #[schema(value_type = AstNode)]
     pub ast: Node,
     pub created_at: i64,
     pub id: i64,
-    /// When the newest alert was recorded; null before the first.
+    /// When the newest match was recorded; null before the first.
     #[schema(required = true)]
     pub last_alert_at: Option<i64>,
     pub name: String,
@@ -47,7 +47,7 @@ pub struct SavedSearchView {
     /// `/search?q=` reads it back as the same AST. What's stored is
     /// canonical text in bytes or IEC units.
     pub q: String,
-    /// Serve the hits as an RSS feed.
+    /// Serve the matches as an RSS feed.
     pub rss: bool,
     /// The sort the results open with; null = relevance.
     #[schema(required = true)]
@@ -73,9 +73,9 @@ pub struct SavedSearchCreate {
     /// As search's `sort`.
     #[serde(default)]
     pub sort: Option<String>,
-    /// Alert in the app about new hits.
+    /// Notify in the app about new matches.
     pub alert: bool,
-    /// Serve the hits as an RSS feed.
+    /// Serve the matches as an RSS feed.
     pub rss: bool,
     /// Start paused; false by default.
     #[serde(default)]

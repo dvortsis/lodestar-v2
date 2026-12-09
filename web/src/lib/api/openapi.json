@@ -16,7 +16,7 @@
         "tags": [
           "library"
         ],
-        "summary": "Marks alerts read up to `through` (the highest alert id you saw), for\none alert or all of them. Matches that arrived since stay unread.\nIt returns no count: one would reveal alerts that are withheld.",
+        "summary": "Marks matches read up to `through` (the highest match id you saw),\nfor one alert or all of them. Matches that arrived since stay unread.\nIt returns no count: one would reveal matches that are withheld.",
         "operationId": "markAlertsRead",
         "requestBody": {
           "content": {
@@ -22851,7 +22851,7 @@
         "properties": {
           "alert": {
             "type": "boolean",
-            "description": "Alert in the app about new hits."
+            "description": "Notify in the app about new matches."
           },
           "ast": {
             "oneOf": [
@@ -22884,7 +22884,7 @@
           },
           "rss": {
             "type": "boolean",
-            "description": "Serve the hits as an RSS feed."
+            "description": "Serve the matches as an RSS feed."
           },
           "sort": {
             "type": [
@@ -22978,12 +22978,12 @@
         "properties": {
           "alert": {
             "type": "boolean",
-            "description": "Alert in the app about new hits."
+            "description": "Notify in the app about new matches."
           },
           "alerts": {
             "type": "integer",
             "format": "int64",
-            "description": "Alerts recorded in all.",
+            "description": "Matches recorded in all.",
             "minimum": 0
           },
           "ast": {
@@ -23003,7 +23003,7 @@
               "null"
             ],
             "format": "int64",
-            "description": "When the newest alert was recorded; null before the first."
+            "description": "When the newest match was recorded; null before the first."
           },
           "name": {
             "type": "string"
@@ -23018,7 +23018,7 @@
           },
           "rss": {
             "type": "boolean",
-            "description": "Serve the hits as an RSS feed."
+            "description": "Serve the matches as an RSS feed."
           },
           "sort": {
             "type": [

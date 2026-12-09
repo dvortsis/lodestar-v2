@@ -333,7 +333,7 @@ bytes:software<=5%
 
 Ages use `m` or `min` (minutes), `h`, `d`, `w`, `mo` (30 days) and `y` (365 days): `30m`, `6h`, `7d`, `2w`, `3mo`, `1y`.
 
-Ages stay relative. An alert with `discovered:<7d` always means "the last 7 days from now", not the week you saved it. Dates are in UTC.
+Ages stay relative. An alert with `discovered:<7d` always means "the last 7 days from now", not the week you created it. Dates are in UTC.
 
 ```query
 discovered:<7d

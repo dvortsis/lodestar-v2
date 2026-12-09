@@ -14,9 +14,9 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Marks alerts read up to `through` (the highest alert id you saw), for
-         *     one alert or all of them. Matches that arrived since stay unread.
-         *     It returns no count: one would reveal alerts that are withheld.
+         * Marks matches read up to `through` (the highest match id you saw),
+         *     for one alert or all of them. Matches that arrived since stay unread.
+         *     It returns no count: one would reveal matches that are withheld.
          */
         post: operations["markAlertsRead"];
         delete?: never;
@@ -8741,7 +8741,7 @@ export interface components {
         };
         /** @description `POST /saved-searches`. */
         SavedSearchCreate: {
-            /** @description Alert in the app about new hits. */
+            /** @description Notify in the app about new matches. */
             alert: boolean;
             ast?: null | components["schemas"]["AstNode"];
             /** @description 1–200 characters. */
@@ -8754,7 +8754,7 @@ export interface components {
              *     2^30. It's stored as the AST's canonical text, not as sent.
              */
             q?: string | null;
-            /** @description Serve the hits as an RSS feed. */
+            /** @description Serve the matches as an RSS feed. */
             rss: boolean;
             /** @description As search's `sort`. */
             sort?: string | null;
@@ -8811,11 +8811,11 @@ export interface components {
          *     }
          */
         SavedSearchView: {
-            /** @description Alert in the app about new hits. */
+            /** @description Notify in the app about new matches. */
             alert: boolean;
             /**
              * Format: int64
-             * @description Alerts recorded in all.
+             * @description Matches recorded in all.
              */
             alerts: number;
             ast: components["schemas"]["AstNode"];
@@ -8825,7 +8825,7 @@ export interface components {
             id: number;
             /**
              * Format: int64
-             * @description When the newest alert was recorded; null before the first.
+             * @description When the newest match was recorded; null before the first.
              */
             last_alert_at: number | null;
             name: string;
@@ -8838,7 +8838,7 @@ export interface components {
              *     canonical text in bytes or IEC units.
              */
             q: string;
-            /** @description Serve the hits as an RSS feed. */
+            /** @description Serve the matches as an RSS feed. */
             rss: boolean;
             /** @description The sort the results open with; null = relevance. */
             sort: string | null;

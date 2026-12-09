@@ -2,14 +2,14 @@
 //! the list, the read marker, the nav badge, the `alerts` SSE event and
 //! the RSS feed per alert.
 //!
-//! **Visibility (content safety):** the percolator stores an alert for
-//! every match (B8). Every way out of here shows only alerts on torrents
+//! **Visibility (content safety):** the percolator stores every match
+//! (B8). Every way out of here shows only matches on torrents
 //! search would show: none a filter rule hid ([`flags::HIDDEN`]), and no
 //! Adult while "Show adult content" is off (§20.9: left out entirely).
 //! The list, the feed and the badge apply it in SQL
-//! ([`Store::shown_alerts`], [`Store::unread_shown`]), so a search whose
+//! ([`Store::shown_alerts`], [`Store::unread_shown`]), so an alert whose
 //! matches are mostly withheld costs one index scan, not a lookup per
-//! row under the shared reader lock; the event checks each new alert
+//! row under the shared reader lock; the event checks each new match
 //! with [`shown_row`], and a test holds the SQL and the per-row rule
 //! together. No response carries a count of what was left out.
 //!
@@ -116,10 +116,10 @@ fn hidden_type(adult: bool) -> Option<u8> {
 
 // ---- SSE -------------------------------------------------------------------
 
-/// Announces a percolation run's new alerts (`created`, from
+/// Announces a percolation run's new matches (`created`, from
 /// [`Store::record_percolation`]) as one `alerts` event per alert,
-/// counting only alerts on torrents shown now. A search whose new alerts
-/// are all withheld sends nothing. Returns how many events it published.
+/// counting only matches on torrents shown now. An alert whose new
+/// matches are all withheld sends nothing. Returns how many events it published.
 ///
 /// The events are tagged with the visibility they were counted under, so
 /// one counted while Adult was shown is withheld once it's hidden.
@@ -235,9 +235,9 @@ pub(crate) async fn list(
     .map_err(internal)?
 }
 
-/// Marks alerts read up to `through` (the highest alert id you saw), for
-/// one alert or all of them. Matches that arrived since stay unread.
-/// It returns no count: one would reveal alerts that are withheld.
+/// Marks matches read up to `through` (the highest match id you saw),
+/// for one alert or all of them. Matches that arrived since stay unread.
+/// It returns no count: one would reveal matches that are withheld.
 #[utoipa::path(
     operation_id = "markAlertsRead",
     post,
