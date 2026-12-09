@@ -81,9 +81,12 @@
 	export const move = (delta: number) => go(active + delta, true);
 	export const moveTo = (i: number) => go(i, true);
 
-	/** Arrows move between tiles (up and down by a row); the list's own keys act on rows. */
+	/**
+	 * Arrows move between tiles (up and down by a row); the list's own keys act on rows. A key a tile's
+	 * control already took is its own: ArrowDown on the loaded More trigger opens its menu (Bits UI).
+	 */
 	function onKey(event: KeyboardEvent, ctx: { onRow: boolean }) {
-		if (ctx.onRow) return;
+		if (ctx.onRow || event.defaultPrevented) return;
 		const step: Record<string, number> = {
 			ArrowLeft: -1,
 			ArrowRight: 1,
