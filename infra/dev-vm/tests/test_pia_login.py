@@ -180,9 +180,32 @@ class RegionChoiceTest(unittest.TestCase):
                 self.assertEqual(r.returncode, 0, r)
                 self.assertEqual(r.stdout.decode(), "us_atlanta\nus_newyork\n")
 
+    def test_a_region_that_isnt_an_object_yields_no_region(self):
+        # The step looks every id up with .regions[] | select(.id == $r), which
+        # stops on such a region, so no id could get through it: none is offered.
+        good = [region("us_newyork", "NewYork401"), region("us_atlanta", "Atlanta402")]
+        for bad in [5, "x", True, False, [], [1], 0.5]:
+            for servers in ([bad] + good, good[:1] + [bad] + good[1:], good + [bad]):
+                with self.subTest(bad=bad, at=servers.index(bad)):
+                    r = us_wg_regions({"regions": servers})
+                    self.assertEqual(r.returncode, 0, r)
+                    self.assertEqual(r.stdout, b"")
+
+    def test_a_list_that_isnt_one_json_text_yields_no_region(self):
+        # The step reads every JSON text on the line; an id counted once per
+        # text could still be held twice, so a second text offers nothing.
+        one = json.dumps({"regions": [region("us_x", "Toronto401", country="CA", port_forward=True)]})
+        two = json.dumps({"regions": [region("us_x", "X401"), region("us_ok", "Ok401")]})
+        for text in (one + " " + two, two + " " + two, two + " {}", two + " 5"):
+            with self.subTest(text=text):
+                r = us_wg_regions(text)
+                self.assertEqual(r.returncode, 0, r)
+                self.assertEqual(r.stdout, b"")
+        self.assertEqual(us_wg_regions(two).stdout, b"us_ok\nus_x\n")
+
     def test_a_region_jq_cant_read_is_skipped_alone(self):
         good = [region("us_newyork", "NewYork401"), region("us_atlanta", "Atlanta402")]
-        for bad in [5, "x", None, True, [], [1], {"id": "us_x", "country": "US", "servers": "x"},
+        for bad in [None, {}, {"id": "us_x", "country": "US", "servers": "x"},
                     region("us_x", "X401", servers={"wg": {"a": 1}}),
                     region("us_x", "X401", servers={"wg": ["x"]}),
                     region("us_x", "X401", servers={"wg": True}),

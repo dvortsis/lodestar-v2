@@ -100,14 +100,18 @@ server_name() {
 # with \A and \z) and whose first server's name passes the step's own check
 # above, so the step won't refuse it. An id listed more than once is skipped:
 # the step takes the first region with the id and doesn't check its country,
-# status or port forwarding. A region that fails any of this, or that jq can't
-# read (the `?`), is skipped alone; the others are still offered. A list whose
-# .regions jq can't walk gives none. jq's name part is the step's jq check;
-# @tsv keeps each region on one line whatever the list holds.
+# status or port forwarding. A region that fails any of this, or whose fields
+# jq can't read (the `?`), is skipped alone; the others are still offered. The
+# step's id lookup stops on a region that isn't an object (or null), so a list
+# holding one gives none, as does a list that isn't exactly one JSON text or
+# whose .regions jq can't walk. jq's name part is the step's jq check; @tsv
+# keeps each region on one line whatever the list holds.
 us_wg_regions() {
   local rows id cn
   local -a ids=()
-  rows=$(jq -r '(reduce (.regions[] | .id? | strings) as $id ({}; .[$id] += 1)) as $count
+  rows=$(jq -rs 'if length == 1 then .[0] else error("not one JSON text") end
+    | select(all(.regions[]; type == "object" or type == "null"))
+    | (reduce (.regions[] | .id? | strings) as $id ({}; .[$id] += 1)) as $count
     | .regions[] | (select(.country == "US" and (.servers.wg | length) > 0 and (.offline | not) and (.port_forward | not))
     | select((.id | type == "string" and test("\\A[a-z0-9_-]{1,64}\\z")) and (.servers.wg[0].cn | type == "string" and test("\\A[A-Za-z0-9.-]{1,253}\\z")))
     | select($count[.id] == 1)
