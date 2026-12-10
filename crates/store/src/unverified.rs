@@ -555,18 +555,21 @@ impl Store {
         // and highest ids (for the cap's recount, [`cap_network`]).
         let mut added = Added::default();
         // BitTorrent items each source put on the tier (new or seen
-        // again), by source id, and how many were new.
-        let mut bt_put = [0u64; 64];
-        let mut bt_new = 0u64;
+        // again), by source id, with the new ones among them; and the
+        // network's new ones (for the caps' recount, [`cap_bt_tier`]).
+        let mut bt_put = [(0u64, Added::default()); 64];
+        let mut bt_added = Added::default();
         for (item, blob) in items.iter().zip(&blobs) {
             let put = put_one(&tx, item, blob.as_deref(), self.adult_mark)?;
             match (item.network, put) {
                 (Network::Usenet, Put::New(id)) => added.push(id),
-                (Network::Bt, Put::New(_)) => {
-                    bt_put[usize::from(item.source.get())] += 1;
-                    bt_new += 1;
+                (Network::Bt, Put::New(id)) => {
+                    let (n, new) = &mut bt_put[usize::from(item.source.get())];
+                    *n += 1;
+                    new.push(id);
+                    bt_added.push(id);
                 }
-                (Network::Bt, Put::Existing(_)) => bt_put[usize::from(item.source.get())] += 1,
+                (Network::Bt, Put::Existing(_)) => bt_put[usize::from(item.source.get())].0 += 1,
                 _ => {}
             }
             out.push(put);
@@ -575,13 +578,13 @@ impl Store {
             cap_network(&tx, Network::Usenet, caps.usenet, added)?;
         }
         let mut evicted = Evicted::default();
-        for (source, &n) in bt_put.iter().enumerate() {
+        for (source, &(n, new)) in bt_put.iter().enumerate() {
             if n > 0 {
-                evicted.cap_source += cap_bt_source(&tx, source as i64, caps.bt_source, n)?;
+                evicted.cap_source += cap_bt_source(&tx, source as i64, caps.bt_source, n, new)?;
             }
         }
-        if bt_new > 0 {
-            evicted.cap_total = cap_bt(&tx, caps.bt, bt_new)?;
+        if bt_added.n > 0 {
+            evicted.cap_total = cap_bt(&tx, caps.bt, bt_added)?;
         }
         tx.commit()?;
         Ok((out, evicted))
@@ -1907,10 +1910,10 @@ const EVICT_OLDEST: &str = "DELETE FROM unverified_items WHERE id IN (
 /// order through `unverified_items_source` (V21).
 const EVICT_SOURCE_OLDEST: &str = "SELECT id FROM unverified_items
     WHERE network = 0 AND source_id = ?1 ORDER BY id LIMIT ?2";
-/// [`cap_bt`]'s eviction: the network's lowest BitTorrent ids, through
+/// [`cap_bt`]'s eviction: the network's lowest ids, through
 /// `unverified_items_network` (V16).
-const EVICT_BT_OLDEST: &str = "SELECT id FROM unverified_items
-    WHERE network = 0 ORDER BY id LIMIT ?1";
+const EVICT_NETWORK_OLDEST: &str = "SELECT id FROM unverified_items
+    WHERE network = ?1 ORDER BY id LIMIT ?2";
 /// Whether any BitTorrent item was last reported before `?1`, through
 /// `unverified_items_last` (V21).
 const AGED_DUE: &str = "SELECT EXISTS (SELECT 1 FROM unverified_items
@@ -1923,9 +1926,13 @@ const AGED_PAGE: &str = "SELECT id FROM unverified_items
 const PURGE_PAGE: &str = "SELECT id FROM unverified_items WHERE network = ?1 AND id > ?2
     ORDER BY id LIMIT ?3";
 
-/// [`recount`]'s count: one pass over the network's entries in an index
-/// that covers it, with no table read.
+/// [`Tier::recount`]'s count of a network: one pass over the network's
+/// entries in an index that covers it, with no table read.
 const COUNT_NETWORK: &str = "SELECT count(*) FROM unverified_items WHERE network = ?1";
+/// [`Tier::recount`]'s count of a source's BitTorrent items: one pass over
+/// its entries in `unverified_items_source` (V21), which covers it.
+const COUNT_BT_SOURCE: &str =
+    "SELECT count(*) FROM unverified_items WHERE network = 0 AND source_id = ?1";
 /// The item [`EVICT_OLDEST`] would delete last, for `?2` = its count less
 /// one.
 const EVICT_LAST: &str = "SELECT id FROM unverified_items WHERE network = ?1
@@ -1933,14 +1940,20 @@ const EVICT_LAST: &str = "SELECT id FROM unverified_items WHERE network = ?1
 /// The network's highest id below `?2`: the last item it held before a
 /// write's first new one, one seek through `unverified_items_network`.
 const LAST_BEFORE: &str = "SELECT max(id) FROM unverified_items WHERE network = ?1 AND id < ?2";
+/// A source's highest BitTorrent id below `?2`, one seek through
+/// `unverified_items_source` (V21).
+const LAST_BEFORE_BT_SOURCE: &str = "SELECT max(id) FROM unverified_items
+    WHERE network = 0 AND source_id = ?1 AND id < ?2";
 
 /// Item ids per periodic kept-count check: the write whose new items take
-/// a network's highest id past a multiple of this recounts the network
-/// ([`cap_network`], X-unverified-count-heal). Ids come from the store's
+/// a tier's highest id past a multiple of this recounts the tier
+/// ([`Tier::recount_due`]: the usenet cap's [`cap_network`],
+/// X-unverified-count-heal; the BitTorrent caps' [`cap_bt`] and
+/// [`cap_bt_source`], X-bt-count-heal). Ids come from the store's
 /// one sequence (`id_seq`: torrents and every network's items), never
-/// reused, so this check recounts about once per this many ids taken. It
-/// can fire again within the same multiple when the network's newest
-/// items were deleted since its last write; [`cap_network`]'s other
+/// reused, so this check recounts each tier about once per this many ids
+/// taken. It can fire again within the same multiple when the tier's
+/// newest items were deleted since its last write; the caps' other
 /// checks recount on their own (while the tier is over the cap, every
 /// adding write does).
 pub const RECOUNT_EVERY: i64 = 1 << 16;
@@ -1974,35 +1987,37 @@ impl Added {
 /// no swarm hash, so nothing is journalled. `added` is what this write
 /// added to the network.
 ///
-/// The count is V16's kept one ([`stored_count`]): one row read, so a
+/// The count is V16's kept one ([`Tier::stored`]): one row read, so a
 /// write under the cap does no counting. The eviction reads the lowest
 /// ids through `unverified_items_network`, with no sort
 /// (X-unverified-cap-index).
 ///
-/// The kept count is checked against the rows ([`recount`]) before it
-/// evicts anything, when either holds (X-unverified-count-heal):
+/// The kept count is checked against the rows ([`Tier::recount`]) before
+/// it evicts anything, when any holds (X-unverified-count-heal):
 /// - it says the network was over the cap before this write (it's more
 ///   than `cap` plus what the write added). An exact count is never over
 ///   after a capped write unless the cap was lowered or the network was
 ///   more than a step over, so a write at the cap pays nothing, and a
 ///   count that drifted over the cap is corrected before it evicts a row;
 /// - the write's new items take the network's highest id past a multiple
-///   of [`RECOUNT_EVERY`], or the network held nothing before them. That
-///   bounds how long any other drift, up or down, lasts;
+///   of [`RECOUNT_EVERY`], or the network held nothing before them
+///   ([`Tier::recount_due`]). That bounds how long any other drift, up or
+///   down, lasts;
 /// - the eviction would reach the write's own new items, or run out of
 ///   items ([`reaches_new`]). A count too high that still reads at or
 ///   under the cap can then never evict a write's own finds, or empty a
 ///   small tier, while it waits for a mark.
 fn cap_network(tx: &Transaction<'_>, network: Network, cap: u64, added: Added) -> Result<usize> {
+    let tier = Tier::Network(network);
     let excess_of = |n: u64| n.saturating_sub(cap).min(MAX_PURGE_STEP as u64);
-    let mut n = stored_count(tx, network)?;
-    let counted = n > cap.saturating_add(added.n) || recount_due(tx, network, added)?;
+    let mut n = tier.stored(tx)?;
+    let counted = n > cap.saturating_add(added.n) || tier.recount_due(tx, added)?;
     if counted {
-        n = recount(tx, network)?;
+        n = tier.recount(tx)?;
     }
     let mut excess = excess_of(n);
     if excess > 0 && !counted && reaches_new(tx, network, excess, added)? {
-        n = recount(tx, network)?;
+        n = tier.recount(tx)?;
         excess = excess_of(n);
     }
     if excess == 0 {
@@ -2026,89 +2041,198 @@ fn reaches_new(tx: &Transaction<'_>, network: Network, excess: u64, added: Added
     Ok(last.is_none_or(|id| added.n > 0 && id >= added.first))
 }
 
-/// Whether `added`'s ids take `network`'s highest id past a multiple of
-/// [`RECOUNT_EVERY`], or the network held nothing before them (its count
-/// is then the write's own items, cheap to check). No new items: no.
-fn recount_due(tx: &Transaction<'_>, network: Network, added: Added) -> Result<bool> {
-    if added.n == 0 {
-        return Ok(false);
-    }
-    let before: Option<i64> = tx
-        .prepare_cached(LAST_BEFORE)?
-        .query_row(params![network as i64, added.first], |r| r.get(0))?;
-    Ok(before.is_none_or(|b| added.last.div_euclid(RECOUNT_EVERY) != b.div_euclid(RECOUNT_EVERY)))
+/// A kept count a cap trusts, and the rows it counts: a network's items
+/// (V16's `unverified_counts`, which [`cap_network`] and [`cap_bt`] read)
+/// or one source's BitTorrent items by `source_id` (V21's
+/// `unverified_source_counts`, which [`cap_bt_source`] reads). Their
+/// triggers keep both exact in every write's transaction; the caps check
+/// them against the rows anyway, on the same rules (X-unverified-count-heal,
+/// X-bt-count-heal), since a count too high would evict below the cap and,
+/// unlike `count(*)`, never come back by itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Tier {
+    Network(Network),
+    BtSource(i64),
 }
 
-/// Counts `network`'s rows and, when V16's kept count differs (too high,
-/// too low, negative or missing), sets it to that, in the write's
-/// transaction. Its cost is one pass over the network's index entries:
-/// the tier the cap bounds. Returns the count.
-fn recount(tx: &Transaction<'_>, network: Network) -> Result<u64> {
-    let rows: i64 = tx
-        .prepare_cached(COUNT_NETWORK)?
-        .query_row([network as i64], |r| r.get(0))?;
-    let kept: Option<i64> = tx
-        .prepare_cached("SELECT n FROM unverified_counts WHERE network = ?1")?
-        .query_row([network as i64], |r| r.get(0))
-        .optional()?;
-    if kept != Some(rows) && (rows != 0 || kept.is_some()) {
-        tx.prepare_cached(
-            "INSERT INTO unverified_counts (network, n) VALUES (?1, ?2)
-             ON CONFLICT (network) DO UPDATE SET n = excluded.n",
-        )?
-        .execute(params![network as i64, rows])?;
+impl Tier {
+    /// The kept count as stored: `None` when it has no row.
+    fn kept(self, conn: &Connection) -> Result<Option<i64>> {
+        Ok(match self {
+            Tier::Network(network) => conn
+                .prepare_cached("SELECT n FROM unverified_counts WHERE network = ?1")?
+                .query_row([network as i64], |r| r.get(0))
+                .optional()?,
+            Tier::BtSource(source) => conn
+                .prepare_cached(
+                    "SELECT n FROM unverified_source_counts WHERE network = 0 AND source_id = ?1",
+                )?
+                .query_row([source], |r| r.get(0))
+                .optional()?,
+        })
     }
-    Ok(u64::try_from(rows).unwrap_or(0))
+
+    /// The kept count as a cap reads it: one row read. No row is no
+    /// items; a negative count (only a write the triggers missed could
+    /// leave one) reads as 0, so it evicts nothing.
+    fn stored(self, conn: &Connection) -> Result<u64> {
+        Ok(self
+            .kept(conn)?
+            .map_or(0, |n| u64::try_from(n).unwrap_or(0)))
+    }
+
+    /// Whether `added`'s ids take the tier's highest id past a multiple
+    /// of [`RECOUNT_EVERY`], or the tier held nothing before them (its
+    /// count is then the write's own items, cheap to check). One seek
+    /// through the tier's index. No new items: no.
+    fn recount_due(self, tx: &Transaction<'_>, added: Added) -> Result<bool> {
+        if added.n == 0 {
+            return Ok(false);
+        }
+        let before: Option<i64> = match self {
+            Tier::Network(network) => tx
+                .prepare_cached(LAST_BEFORE)?
+                .query_row(params![network as i64, added.first], |r| r.get(0))?,
+            Tier::BtSource(source) => tx
+                .prepare_cached(LAST_BEFORE_BT_SOURCE)?
+                .query_row(params![source, added.first], |r| r.get(0))?,
+        };
+        Ok(before
+            .is_none_or(|b| added.last.div_euclid(RECOUNT_EVERY) != b.div_euclid(RECOUNT_EVERY)))
+    }
+
+    /// Counts the tier's rows and, when the kept count differs (too high,
+    /// too low, negative or missing), sets it to that, in the write's
+    /// transaction. A correct count, or no rows and no count row, writes
+    /// nothing. Its cost is one pass over the tier's index entries: the
+    /// tier the cap bounds. Returns the count.
+    fn recount(self, tx: &Transaction<'_>) -> Result<u64> {
+        let rows: i64 = match self {
+            Tier::Network(network) => tx
+                .prepare_cached(COUNT_NETWORK)?
+                .query_row([network as i64], |r| r.get(0))?,
+            Tier::BtSource(source) => tx
+                .prepare_cached(COUNT_BT_SOURCE)?
+                .query_row([source], |r| r.get(0))?,
+        };
+        let kept = self.kept(tx)?;
+        if kept != Some(rows) && (rows != 0 || kept.is_some()) {
+            match self {
+                Tier::Network(network) => tx
+                    .prepare_cached(
+                        "INSERT INTO unverified_counts (network, n) VALUES (?1, ?2)
+                         ON CONFLICT (network) DO UPDATE SET n = excluded.n",
+                    )?
+                    .execute(params![network as i64, rows])?,
+                Tier::BtSource(source) => tx
+                    .prepare_cached(
+                        "INSERT INTO unverified_source_counts (network, source_id, n)
+                         VALUES (0, ?1, ?2)
+                         ON CONFLICT (network, source_id) DO UPDATE SET n = excluded.n",
+                    )?
+                    .execute(params![source, rows])?,
+            };
+        }
+        Ok(u64::try_from(rows).unwrap_or(0))
+    }
+
+    /// The tier's `n` lowest ids, in order, through its index with no
+    /// sort ([`EVICT_NETWORK_OLDEST`], [`EVICT_SOURCE_OLDEST`]).
+    fn oldest(self, tx: &Transaction<'_>, n: u64) -> Result<Vec<i64>> {
+        let n = i64::try_from(n).unwrap_or(i64::MAX);
+        let ids = match self {
+            Tier::Network(network) => tx
+                .prepare_cached(EVICT_NETWORK_OLDEST)?
+                .query_map(params![network as i64, n], |r| r.get(0))?
+                .collect::<rusqlite::Result<_>>()?,
+            Tier::BtSource(source) => tx
+                .prepare_cached(EVICT_SOURCE_OLDEST)?
+                .query_map(params![source, n], |r| r.get(0))?
+                .collect::<rusqlite::Result<_>>()?,
+        };
+        Ok(ids)
+    }
 }
 
 /// Drops `source`'s oldest BitTorrent items past `cap`: at
-/// most [`MAX_PURGE_STEP`] more than the `added` items this write put, so
-/// the source ends at or under `cap` whenever it started there, and comes
-/// closer by a step each write when it didn't.
-fn cap_bt_source(tx: &Transaction<'_>, source: i64, cap: u64, added: u64) -> Result<u64> {
-    let n: Option<i64> = tx
-        .prepare_cached(
-            "SELECT n FROM unverified_source_counts WHERE network = 0 AND source_id = ?1",
-        )?
-        .query_row([source], |r| r.get(0))
-        .optional()?;
-    let excess = n
-        .map_or(0, |n| u64::try_from(n).unwrap_or(0))
-        .saturating_sub(cap)
-        .min(added.saturating_add(MAX_PURGE_STEP as u64));
-    evict(
-        tx,
-        EVICT_SOURCE_OLDEST,
-        params![source, excess as i64],
-        excess,
-    )
+/// most [`MAX_PURGE_STEP`] more than the `put` items this write put
+/// (new, or seen again), so the source ends at or under `cap` whenever it
+/// started there, and comes closer by a step each write when it didn't.
+/// `added` is the source's items the write added. See [`cap_bt_tier`].
+fn cap_bt_source(
+    tx: &Transaction<'_>,
+    source: i64,
+    cap: u64,
+    put: u64,
+    added: Added,
+) -> Result<u64> {
+    cap_bt_tier(tx, Tier::BtSource(source), cap, put, added)
 }
 
 /// Drops the network's oldest BitTorrent items past `cap`, at
-/// most [`MAX_PURGE_STEP`] more than the `added` this write gave it.
-fn cap_bt(tx: &Transaction<'_>, cap: u64, added: u64) -> Result<u64> {
-    let excess = stored_count(tx, Network::Bt)?
-        .saturating_sub(cap)
-        .min(added.saturating_add(MAX_PURGE_STEP as u64));
-    evict(tx, EVICT_BT_OLDEST, params![excess as i64], excess)
+/// most [`MAX_PURGE_STEP`] more than the `added` this write gave it. See
+/// [`cap_bt_tier`].
+fn cap_bt(tx: &Transaction<'_>, cap: u64, added: Added) -> Result<u64> {
+    cap_bt_tier(tx, Tier::Network(Network::Bt), cap, added.n, added)
 }
 
-/// Deletes the ids `page` selects, when `excess` is above 0. Not
-/// journalled: an item a cap drops may stay in a snapshot until that
-/// snapshot expires, as a usenet item the usenet cap drops does.
-fn evict(
-    tx: &Transaction<'_>,
-    page: &str,
-    args: impl rusqlite::Params,
-    excess: u64,
-) -> Result<u64> {
+/// Drops `tier`'s oldest items (lowest id: first found) past `cap`, at
+/// most [`MAX_PURGE_STEP`] more than the `put` items this write put in
+/// it; `added` is the tier's items the write added. Not journalled: an
+/// item a cap drops may stay in a snapshot until that snapshot expires,
+/// as a usenet item the usenet cap drops does.
+///
+/// The count is the kept one ([`Tier::stored`]). It's checked against the
+/// rows ([`Tier::recount`]) before anything is evicted, on the usenet
+/// cap's rules ([`cap_network`], X-bt-count-heal), when any holds:
+/// - it says the tier was over the cap before this write: it's more than
+///   `cap` plus what the write put (a source's count also grows when it
+///   takes over an item no source had claims for). An exact count is
+///   never over after a capped write unless the cap was lowered, the
+///   tier was more than a step over, or a purge handed the source items
+///   past its cap; then every write recounts until it's back under, a
+///   step a write;
+/// - the write's new items take the tier's highest id past a multiple of
+///   [`RECOUNT_EVERY`], or the tier held nothing before them
+///   ([`Tier::recount_due`]);
+/// - the page of ids the eviction would delete reaches the write's own
+///   new items, or would leave the tier empty (or runs out of items).
+///   The page is read anyway, one id longer, so this check costs next to
+///   nothing. With an exact count it holds only for a write that puts
+///   more than the cap in one go, where the recount confirms the count. A
+///   count too high that still reads at or under the cap plus what the
+///   write put can then never evict the write's own finds or empty the
+///   tier while it waits for a mark; what's left to the mark is a tier
+///   held below the cap by the drift, oldest items first.
+fn cap_bt_tier(tx: &Transaction<'_>, tier: Tier, cap: u64, put: u64, added: Added) -> Result<u64> {
+    let bound = put.saturating_add(MAX_PURGE_STEP as u64);
+    let excess_of = |n: u64| n.saturating_sub(cap).min(bound);
+    let mut n = tier.stored(tx)?;
+    let counted = n > cap.saturating_add(put) || tier.recount_due(tx, added)?;
+    if counted {
+        n = tier.recount(tx)?;
+    }
+    let excess = excess_of(n);
     if excess == 0 {
         return Ok(0);
     }
-    let ids: Vec<i64> = tx
-        .prepare_cached(page)?
-        .query_map(args, |r| r.get(0))?
-        .collect::<rusqlite::Result<_>>()?;
+    // One past the page: with an exact count and a cap of at least one,
+    // the tier keeps an item past what it evicts.
+    let mut ids = tier.oldest(tx, excess.saturating_add(1))?;
+    let empties = ids.len() as u64 <= excess;
+    ids.truncate(usize::try_from(excess).unwrap_or(usize::MAX));
+    let reaches = empties
+        || ids
+            .last()
+            .is_some_and(|&id| added.n > 0 && id >= added.first);
+    if reaches && !counted {
+        let excess = excess_of(tier.recount(tx)?);
+        ids = if excess == 0 {
+            Vec::new()
+        } else {
+            tier.oldest(tx, excess)?
+        };
+    }
     for &id in &ids {
         delete_item(tx, id, false)?;
     }
@@ -2117,18 +2241,12 @@ fn evict(
 
 /// `network`'s unverified items, from V16's `unverified_counts`, which
 /// its triggers keep in step with every insert, delete and network
-/// change. No row is no items. A negative count could only come from a
-/// write the triggers missed: it reads as 0, so it evicts nothing. A
-/// count too high would evict below the cap: nothing writes the table in
-/// a way the triggers miss, the tests hold the count to the rows, and the
-/// usenet cap recounts before it trusts a count over the cap
-/// ([`cap_network`], X-unverified-count-heal).
+/// change. No row is no items; a negative count reads as 0. The caps
+/// check the count against the rows before they trust it
+/// ([`cap_network`], [`cap_bt_tier`]); this read, for
+/// [`Store::unverified_count`], doesn't.
 fn stored_count(conn: &Connection, network: Network) -> Result<u64> {
-    let n: Option<i64> = conn
-        .prepare_cached("SELECT n FROM unverified_counts WHERE network = ?1")?
-        .query_row([network as i64], |r| r.get(0))
-        .optional()?;
-    Ok(n.map_or(0, |n| u64::try_from(n).unwrap_or(0)))
+    Tier::Network(network).stored(conn)
 }
 
 fn check_state(key: &str, value: Option<&[u8]>) -> Result<()> {
@@ -2726,7 +2844,7 @@ mod tests {
         {
             let tx = begin_write(&mut store.conn).unwrap();
             let changes = tx.total_changes();
-            assert_eq!(recount(&tx, Network::Usenet).unwrap(), 0);
+            assert_eq!(Tier::Network(Network::Usenet).recount(&tx).unwrap(), 0);
             assert_eq!(tx.total_changes(), changes);
         }
         assert_eq!(kept(&store), None);
@@ -2737,11 +2855,11 @@ mod tests {
         store.put_unverified_capped(&items, 5).unwrap();
         let tx = begin_write(&mut store.conn).unwrap();
         let changes = tx.total_changes();
-        assert_eq!(recount(&tx, Network::Usenet).unwrap(), 3);
+        assert_eq!(Tier::Network(Network::Usenet).recount(&tx).unwrap(), 3);
         assert_eq!(tx.total_changes(), changes, "nothing written");
         tx.execute("UPDATE unverified_counts SET n = 9 WHERE network = 4", [])
             .unwrap();
-        assert_eq!(recount(&tx, Network::Usenet).unwrap(), 3);
+        assert_eq!(Tier::Network(Network::Usenet).recount(&tx).unwrap(), 3);
         let n: i64 = tx
             .query_row(
                 "SELECT n FROM unverified_counts WHERE network = 4",
@@ -2848,7 +2966,10 @@ mod tests {
             for _ in 0..5 {
                 let tx = begin_write(&mut store.conn).unwrap();
                 let t = Instant::now();
-                assert_eq!(recount(&tx, Network::Usenet).unwrap(), USENET_CAP);
+                assert_eq!(
+                    Tier::Network(Network::Usenet).recount(&tx).unwrap(),
+                    USENET_CAP
+                );
                 recounts.push(t.elapsed());
             }
             let plain: Vec<_> = (0..9).map(|_| write(&mut store, false)).collect();
@@ -3280,7 +3401,7 @@ mod tests {
         };
         for (sql, index) in [
             (EVICT_SOURCE_OLDEST, "unverified_items_source"),
-            (EVICT_BT_OLDEST, "unverified_items_network"),
+            (EVICT_NETWORK_OLDEST, "unverified_items_network"),
             (AGED_DUE, "unverified_items_last"),
             (AGED_PAGE, "unverified_items_last"),
         ] {
@@ -3289,6 +3410,429 @@ mod tests {
                 plan.iter().any(|s| s.contains(index))
                     && plan.iter().all(|s| !s.contains("TEMP B-TREE")),
                 "{sql}: {plan:?}"
+            );
+        }
+    }
+
+    /// The BitTorrent kept counts a cap reads: the network's, or one
+    /// source's (X-bt-count-heal).
+    fn bt_tiers(source: SourceId) -> [Tier; 2] {
+        [
+            Tier::Network(Network::Bt),
+            Tier::BtSource(i64::from(source.get())),
+        ]
+    }
+
+    /// Caps that bound only `tier`, at `cap`.
+    fn caps_on(tier: Tier, cap: u64) -> Caps {
+        match tier {
+            Tier::Network(_) => caps(cap, u64::MAX),
+            Tier::BtSource(_) => caps(u64::MAX, cap),
+        }
+    }
+
+    /// Sets `tier`'s kept count as a write the triggers missed would leave
+    /// it: `Some(n)` for `n`, `None` for no row.
+    fn force_tier(store: &Store, tier: Tier, n: Option<i64>) {
+        let (table, key) = match tier {
+            Tier::Network(network) => ("unverified_counts WHERE network = ?1", network as i64),
+            Tier::BtSource(source) => (
+                "unverified_source_counts WHERE network = 0 AND source_id = ?1",
+                source,
+            ),
+        };
+        store
+            .conn
+            .execute(&format!("DELETE FROM {table}"), [key])
+            .unwrap();
+        if let Some(n) = n {
+            let sql = match tier {
+                Tier::Network(_) => "INSERT INTO unverified_counts (network, n) VALUES (?1, ?2)",
+                Tier::BtSource(_) => {
+                    "INSERT INTO unverified_source_counts (network, source_id, n) VALUES (0, ?1, ?2)"
+                }
+            };
+            store.conn.execute(sql, params![key, n]).unwrap();
+        }
+    }
+
+    fn kept_tier(store: &Store, tier: Tier) -> Option<i64> {
+        tier.kept(&store.conn).unwrap()
+    }
+
+    /// Every BitTorrent id, oldest first.
+    fn bt_all(store: &Store) -> Vec<i64> {
+        let mut stmt = store
+            .conn
+            .prepare("SELECT id FROM unverified_items WHERE network = 0 ORDER BY id")
+            .unwrap();
+        stmt.query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap()
+    }
+
+    /// A BitTorrent count (the network's or a source's) that drifted over
+    /// its cap is recounted before the write that would trust it evicts
+    /// anything; at the cap again, the cap evicts exactly the oldest
+    /// (X-bt-count-heal).
+    #[test]
+    fn a_bt_count_forced_over_the_cap_heals_before_it_evicts() {
+        for per_source in [false, true] {
+            let mut store = Store::open_in_memory(StoreConfig::default()).unwrap();
+            let a = store.register_source("feed", "1", T).unwrap();
+            let tier = bt_tiers(a)[usize::from(per_source)];
+            let cap = caps_on(tier, 5);
+            let c = claims();
+            let keys: Vec<[u8; 20]> = (0..7).map(key).collect();
+            let items: Vec<_> = keys[..3].iter().map(|k| bt(k, a, &c, T)).collect();
+            store.put_unverified_with(&items, cap).unwrap();
+            let before = bt_all(&store);
+            for forced in [7, 100, i64::MAX / 2] {
+                force_tier(&store, tier, Some(forced));
+                // Seen again: nothing added. The network's cap doesn't run;
+                // the source's does, and a count over the cap plus what the
+                // write put is recounted before it evicts.
+                let (_, e) = store
+                    .put_unverified_with(&[bt(&keys[0], a, &c, T)], cap)
+                    .unwrap();
+                assert_eq!(e, Evicted::default(), "{tier:?} {forced}");
+                assert_eq!(bt_all(&store), before, "{tier:?} {forced}");
+                let want = if per_source { 3 } else { forced };
+                assert_eq!(kept_tier(&store, tier), Some(want), "{tier:?} {forced}");
+            }
+            force_tier(&store, tier, Some(6));
+            // The next write that adds an item: trusted, the count would
+            // have evicted two, the oldest and the next.
+            let (put, e) = store
+                .put_unverified_with(&[bt(&keys[3], a, &c, T)], cap)
+                .unwrap();
+            let Put::New(new) = put[0] else {
+                panic!("{put:?}")
+            };
+            assert_eq!(e, Evicted::default(), "{tier:?}");
+            let mut want = before.clone();
+            want.push(new);
+            assert_eq!(bt_all(&store), want, "{tier:?}");
+            assert_eq!(kept_tier(&store, tier), Some(4), "{tier:?}");
+            // At the cap again, the count is exact: the next item evicts
+            // exactly the oldest.
+            for k in &keys[4..6] {
+                store.put_unverified_with(&[bt(k, a, &c, T)], cap).unwrap();
+            }
+            assert_eq!(bt_all(&store).len(), 5, "{tier:?}");
+            assert_eq!(bt_all(&store)[0], want[1], "{tier:?}");
+            assert_eq!(kept_tier(&store, tier), Some(5), "{tier:?}");
+            // A full tier, the count over the cap by less than the tier:
+            // trusted, it would take two more of the oldest.
+            force_tier(&store, tier, Some(7));
+            let full = bt_all(&store);
+            let (_, e) = store
+                .put_unverified_with(&[bt(&keys[6], a, &c, T)], cap)
+                .unwrap();
+            assert_eq!(e.cap_source + e.cap_total, 1, "{tier:?}");
+            let now = bt_all(&store);
+            assert_eq!(now.len(), 5, "{tier:?}");
+            assert_eq!(now[..4], full[1..], "{tier:?}");
+            assert_eq!(kept_tier(&store, tier), Some(5), "{tier:?}");
+            assert_eq!(source_count_drift(&store), 0, "{tier:?}");
+        }
+    }
+
+    /// A BitTorrent drift that doesn't put the count over the cap (high or
+    /// low, negative, a missing row) heals on the write whose new items
+    /// pass a multiple of [`RECOUNT_EVERY`] in the tier: the network's
+    /// newest, or the source's own. Until then it's left as it is
+    /// (X-bt-count-heal).
+    #[test]
+    fn a_bt_drift_under_the_cap_heals_at_the_next_recount_mark() {
+        // The forced count, and the kept count and tier the write that
+        // passes no mark leaves: a high count evicts below the cap, a low
+        // one would let the tier grow, and neither is corrected yet.
+        for per_source in [false, true] {
+            for (forced, kept_after, tier_after) in [
+                (Some(4), 5, 3),
+                (Some(5), 5, 2),
+                (Some(0), 1, 3),
+                (Some(-3), -2, 3),
+                (None, 1, 3),
+            ] {
+                let mut store = Store::open_in_memory(StoreConfig::default()).unwrap();
+                let a = store.register_source("feed", "1", T).unwrap();
+                let b = store.register_source("rss", "1", T).unwrap();
+                let tier = bt_tiers(a)[usize::from(per_source)];
+                let cap = caps_on(tier, 5);
+                let c = claims();
+                let keys: Vec<[u8; 20]> = (0..8).map(key).collect();
+                let items: Vec<_> = keys[..2].iter().map(|k| bt(k, a, &c, T)).collect();
+                store.put_unverified_with(&items, cap).unwrap();
+                force_tier(&store, tier, forced);
+                let case = format!("{tier:?} {forced:?}");
+                store
+                    .put_unverified_with(&[bt(&keys[2], a, &c, T)], cap)
+                    .unwrap();
+                assert_eq!(kept_tier(&store, tier), Some(kept_after), "{case}");
+                let tier_rows = bt_ids(&store, a).len();
+                assert_eq!(tier_rows, tier_after, "{case}");
+                jump_to_a_recount_mark(&store);
+                if per_source {
+                    // Another source's items pass the mark: the network's
+                    // count is checked, this source's isn't.
+                    store
+                        .put_unverified_with(&[bt(&keys[7], b, &c, T)], cap)
+                        .unwrap();
+                    assert_eq!(kept_tier(&store, tier), Some(kept_after), "{case}");
+                }
+                // This source's next new item passes the mark: its count
+                // is the rows, and the cap holds exactly.
+                store
+                    .put_unverified_with(&[bt(&keys[3], a, &c, T)], cap)
+                    .unwrap();
+                let rows = if per_source {
+                    bt_ids(&store, a).len()
+                } else {
+                    bt_all(&store).len()
+                };
+                assert_eq!(kept_tier(&store, tier), Some(rows as i64), "{case}");
+                assert_eq!(bt_ids(&store, a).len(), (tier_rows + 1).min(5), "{case}");
+            }
+        }
+    }
+
+    /// A BitTorrent count too high that still reads at or under the cap
+    /// plus what the write put is recounted before its eviction would
+    /// reach the write's own new items, or empty the tier
+    /// (X-bt-count-heal).
+    #[test]
+    fn a_bt_drift_never_evicts_the_writes_own_items() {
+        for per_source in [false, true] {
+            let mut store = Store::open_in_memory(StoreConfig::default()).unwrap();
+            let a = store.register_source("feed", "1", T).unwrap();
+            let tier = bt_tiers(a)[usize::from(per_source)];
+            let cap = caps_on(tier, 5);
+            let c = claims();
+            let keys: Vec<[u8; 20]> = (0..4).map(key).collect();
+            store
+                .put_unverified_with(&[bt(&keys[0], a, &c, T)], cap)
+                .unwrap();
+            force_tier(&store, tier, Some(5));
+            // Trusted, the count says 8 after the write: three to evict,
+            // the old item and two of the three new ones.
+            let items: Vec<_> = keys[1..].iter().map(|k| bt(k, a, &c, T)).collect();
+            let (_, e) = store.put_unverified_with(&items, cap).unwrap();
+            assert_eq!(e, Evicted::default(), "{tier:?}");
+            assert_eq!(bt_all(&store).len(), 4, "{tier:?}");
+            assert_eq!(kept_tier(&store, tier), Some(4), "{tier:?}");
+            // All four seen again, nothing added, the count too high but
+            // no more than the cap plus what the write put: trusted, the
+            // source's cap would evict all four. It would empty the tier,
+            // so it recounts first. (The network's cap doesn't run on a
+            // write that adds nothing.)
+            force_tier(&store, tier, Some(9));
+            let again: Vec<_> = keys.iter().map(|k| bt(k, a, &c, T)).collect();
+            let (_, e) = store.put_unverified_with(&again, cap).unwrap();
+            assert_eq!(e, Evicted::default(), "{tier:?}");
+            assert_eq!(bt_all(&store).len(), 4, "{tier:?}");
+            let want = if per_source { 4 } else { 9 };
+            assert_eq!(kept_tier(&store, tier), Some(want), "{tier:?}");
+        }
+    }
+
+    /// A tier that held nothing recounts on its first new items: a stale
+    /// count with no rows behind it can't evict them (X-bt-count-heal).
+    #[test]
+    fn a_stale_bt_count_on_an_empty_tier_heals_on_the_first_write() {
+        let mut store = Store::open_in_memory(StoreConfig::default()).unwrap();
+        let a = store.register_source("feed", "1", T).unwrap();
+        let c = claims();
+        let keys: Vec<[u8; 20]> = (0..2).map(key).collect();
+        for tier in bt_tiers(a) {
+            force_tier(&store, tier, Some(5));
+        }
+        let items: Vec<_> = keys.iter().map(|k| bt(k, a, &c, T)).collect();
+        let (_, e) = store.put_unverified_with(&items, caps(5, 5)).unwrap();
+        assert_eq!(e, Evicted::default());
+        assert_eq!(bt_all(&store).len(), 2);
+        for tier in bt_tiers(a) {
+            assert_eq!(kept_tier(&store, tier), Some(2), "{tier:?}");
+        }
+    }
+
+    /// A recount of an exact BitTorrent count writes nothing, one with no
+    /// rows and no count row adds none, and a drifted one is set to the
+    /// rows; a write that passes a mark with exact counts leaves them as
+    /// they are (X-bt-count-heal).
+    #[test]
+    fn a_bt_recount_leaves_a_correct_count_untouched() {
+        let mut store = Store::open_in_memory(StoreConfig::default()).unwrap();
+        let a = store.register_source("feed", "1", T).unwrap();
+        let b = store.register_source("rss", "1", T).unwrap();
+        let c = claims();
+        for tier in bt_tiers(a) {
+            let tx = begin_write(&mut store.conn).unwrap();
+            let changes = tx.total_changes();
+            assert_eq!(tier.recount(&tx).unwrap(), 0, "{tier:?}");
+            assert_eq!(tx.total_changes(), changes, "{tier:?}");
+            drop(tx);
+            assert_eq!(kept_tier(&store, tier), None, "{tier:?}");
+        }
+        let keys: Vec<[u8; 20]> = (0..5).map(key).collect();
+        let items: Vec<_> = keys[..3].iter().map(|k| bt(k, a, &c, T)).collect();
+        store.put_unverified_with(&items, caps(5, 5)).unwrap();
+        for (tier, other) in bt_tiers(a).into_iter().zip(bt_tiers(b)) {
+            let tx = begin_write(&mut store.conn).unwrap();
+            let changes = tx.total_changes();
+            assert_eq!(tier.recount(&tx).unwrap(), 3, "{tier:?}");
+            assert_eq!(tx.total_changes(), changes, "{tier:?}: nothing written");
+            tx.execute("UPDATE unverified_counts SET n = 9", [])
+                .unwrap();
+            tx.execute("UPDATE unverified_source_counts SET n = 9", [])
+                .unwrap();
+            assert_eq!(tier.recount(&tx).unwrap(), 3, "{tier:?}");
+            assert_eq!(tier.kept(&tx).unwrap(), Some(3), "{tier:?}");
+            // Only the tier recounted: the other kept count is as it was.
+            let untouched = if tier == Tier::Network(Network::Bt) {
+                Tier::BtSource(i64::from(a.get()))
+            } else {
+                Tier::Network(Network::Bt)
+            };
+            assert_eq!(untouched.kept(&tx).unwrap(), Some(9), "{tier:?}");
+            // b has no rows and no count row: none added.
+            if let Tier::BtSource(_) = other {
+                let changes = tx.total_changes();
+                assert_eq!(other.recount(&tx).unwrap(), 0);
+                assert_eq!(tx.total_changes(), changes);
+                assert_eq!(other.kept(&tx).unwrap(), None);
+            }
+        }
+        jump_to_a_recount_mark(&store);
+        store
+            .put_unverified_with(&[bt(&keys[3], a, &c, T)], caps(5, 5))
+            .unwrap();
+        for tier in bt_tiers(a) {
+            assert_eq!(kept_tier(&store, tier), Some(4), "{tier:?}");
+        }
+        assert_eq!(source_count_drift(&store), 0);
+    }
+
+    /// The BitTorrent recounts read only their tier's index entries, and
+    /// their mark checks are one seek (X-bt-count-heal).
+    #[test]
+    fn the_bt_recount_and_its_check_use_an_index() {
+        let store = Store::open_in_memory(StoreConfig::default()).unwrap();
+        let plan = |sql: &str| -> Vec<String> {
+            let mut stmt = store
+                .conn
+                .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
+                .unwrap();
+            let ones = vec![1i64; stmt.parameter_count()];
+            stmt.query_map(rusqlite::params_from_iter(ones), |r| r.get(3))
+                .unwrap()
+                .collect::<rusqlite::Result<_>>()
+                .unwrap()
+        };
+        assert_eq!(
+            plan(COUNT_BT_SOURCE),
+            [
+                "SEARCH unverified_items USING COVERING INDEX unverified_items_source (network=? AND source_id=?)"
+            ],
+        );
+        assert_eq!(
+            plan(LAST_BEFORE_BT_SOURCE),
+            [
+                "SEARCH unverified_items USING COVERING INDEX unverified_items_source (network=? AND source_id=? AND id<?)"
+            ],
+        );
+    }
+
+    /// The BitTorrent recounts' cost on a store at the caps (four sources
+    /// at [`BT_SOURCE_CAP`], [`BT_CAP`] in all, their items interleaved as
+    /// several feeds' are), and what they add to a write at the caps, in
+    /// memory and on a file (X-bt-count-heal). Run with
+    /// `--release --ignored --nocapture`; the decisions file has the
+    /// numbers.
+    #[test]
+    #[ignore = "measurement: builds a 2M-item tier"]
+    fn bt_recount_cost_at_the_cap() {
+        use std::time::{Duration, Instant};
+        let median = |mut v: Vec<Duration>| {
+            v.sort_unstable();
+            v[v.len() / 2]
+        };
+        let dir = tempfile::tempdir().unwrap();
+        for file in [false, true] {
+            let mut store = if file {
+                Store::open(dir.path().join("s.db"), StoreConfig::default()).unwrap()
+            } else {
+                Store::open_in_memory(StoreConfig::default()).unwrap()
+            };
+            let sources: Vec<SourceId> = ["feed", "rss", "nyaa", "torznab"]
+                .iter()
+                .map(|p| store.register_source(p, "1", T).unwrap())
+                .collect();
+            let ids: Vec<i64> = sources.iter().map(|s| i64::from(s.get())).collect();
+            let fill = BT_CAP as i64;
+            store
+                .conn
+                .execute(
+                    "WITH RECURSIVE i(n) AS (SELECT 0 UNION ALL SELECT n + 1 FROM i WHERE n < ?1 - 1)
+                     INSERT INTO unverified_items
+                         (id, network, key, source_id, sources, flags, first_at, last_at)
+                     SELECT (SELECT next FROM id_seq) + n, 0, randomblob(20),
+                         CASE n % 4 WHEN 0 THEN ?2 WHEN 1 THEN ?3 WHEN 2 THEN ?4 ELSE ?5 END,
+                         1 << CASE n % 4 WHEN 0 THEN ?2 WHEN 1 THEN ?3 WHEN 2 THEN ?4 ELSE ?5 END,
+                         0, ?6, ?6 FROM i",
+                    params![fill, ids[0], ids[1], ids[2], ids[3], T],
+                )
+                .unwrap();
+            store
+                .conn
+                .execute("UPDATE id_seq SET next = next + ?1", [fill])
+                .unwrap();
+            let a = sources[0];
+            let c = claims();
+            let mut batch = 0u32;
+            let mut write = |store: &mut Store, mark: bool| {
+                if mark {
+                    jump_to_a_recount_mark(store);
+                }
+                let keys: Vec<[u8; 20]> = (0..256).map(|n| key(batch * 256 + n)).collect();
+                batch += 1;
+                let items: Vec<_> = keys.iter().map(|k| bt(k, a, &c, T)).collect();
+                let t = Instant::now();
+                let (_, e) = store.put_unverified_counted(&items).unwrap();
+                let took = t.elapsed();
+                assert_eq!((e.cap_source, e.cap_total), (256, 0));
+                took
+            };
+            // Warm the cache, as a running store's is.
+            for _ in 0..4 {
+                write(&mut store, false);
+            }
+            let mut recount = |tier: Tier, want: u64| {
+                (0..5)
+                    .map(|_| {
+                        let tx = begin_write(&mut store.conn).unwrap();
+                        let t = Instant::now();
+                        assert_eq!(tier.recount(&tx).unwrap(), want);
+                        t.elapsed()
+                    })
+                    .collect::<Vec<_>>()
+            };
+            let network = recount(Tier::Network(Network::Bt), BT_CAP);
+            let source = recount(Tier::BtSource(ids[0]), BT_SOURCE_CAP);
+            let plain: Vec<_> = (0..9).map(|_| write(&mut store, false)).collect();
+            let marked: Vec<_> = (0..5).map(|_| write(&mut store, true)).collect();
+            assert_eq!(store.unverified_count(Network::Bt).unwrap(), BT_CAP);
+            eprintln!(
+                "file {file}: network recount ({BT_CAP} entries) median {:?} {network:?}; \
+                 source recount ({BT_SOURCE_CAP} entries) median {:?} {source:?}; \
+                 write of 256 at the caps median {:?} {plain:?}; \
+                 the same passing a mark median {:?} {marked:?}",
+                median(network.clone()),
+                median(source.clone()),
+                median(plain.clone()),
+                median(marked.clone()),
             );
         }
     }
@@ -3493,6 +4037,183 @@ mod tests {
                     match step.next {
                         Some(next) => cursor = next,
                         None => break,
+                    }
+                }
+            }
+        }
+    }
+
+    /// Every BitTorrent item, oldest first, with its `source_id`.
+    fn bt_owned(store: &Store) -> Vec<(i64, i64)> {
+        let mut stmt = store
+            .conn
+            .prepare("SELECT id, source_id FROM unverified_items WHERE network = 0 ORDER BY id")
+            .unwrap();
+        stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap()
+    }
+
+    proptest::proptest! {
+        #![proptest_config(proptest::prelude::ProptestConfig::with_cases(96))]
+
+        /// Under any caps and run of BitTorrent batches from three sources
+        /// (new keys, and keys seen again by their own source or another),
+        /// with the network's kept count or a source's forced anywhere
+        /// between them (a write the triggers missed) and the id sequence
+        /// moved to a recount mark at random (X-bt-count-heal):
+        /// - a write that adds no more than either cap keeps all its own
+        ///   new items, and each source loses only its oldest;
+        /// - a write whose caps read only counts that agree with the rows,
+        ///   or that a rule is sure to recount first (over the cap plus
+        ///   what the write put, a mark the tier's new items pass, or a
+        ///   tier that held nothing), leaves exactly what exact counts
+        ///   leave, and those counts are the rows after it.
+        #[test]
+        fn drifted_bt_counts_heal_and_the_caps_hold(
+            cap_bt in 1u64..9,
+            cap_source in 1u64..6,
+            steps in proptest::collection::vec(
+                (
+                    proptest::collection::vec((0usize..3, 0u32..24), 1..6),
+                    proptest::option::of((0usize..4, proptest::option::of(-3i64..16))),
+                    proptest::bool::ANY,
+                ),
+                1..20,
+            ),
+        ) {
+            let mut store = Store::open_in_memory(StoreConfig::default()).unwrap();
+            let sources = [
+                store.register_source("feed", "1", T).unwrap(),
+                store.register_source("rss", "1", T).unwrap(),
+                store.register_source("nyaa", "1", T).unwrap(),
+            ];
+            let source_ids = sources.map(|s| i64::from(s.get()));
+            // The network's tier, then each source's.
+            let tiers = [
+                Tier::Network(Network::Bt),
+                Tier::BtSource(source_ids[0]),
+                Tier::BtSource(source_ids[1]),
+                Tier::BtSource(source_ids[2]),
+            ];
+            let tier_cap = |t: usize| if t == 0 { cap_bt } else { cap_source };
+            let rows_of = |items: &[(i64, i64)], t: usize| -> i64 {
+                items
+                    .iter()
+                    .filter(|&&(_, s)| t == 0 || s == source_ids[t - 1])
+                    .count() as i64
+            };
+            let c = claims();
+            let keys: Vec<[u8; 20]> = (0..24).map(key).collect();
+            // A recount mark each tier's next new items pass.
+            let mut marked = [false; 4];
+            for (batch, drift, jump) in steps {
+                if let Some((t, v)) = drift {
+                    force_tier(&store, tiers[t], v);
+                }
+                if jump {
+                    jump_to_a_recount_mark(&store);
+                    marked = [true; 4];
+                }
+                let before = bt_owned(&store);
+                let kept_before = tiers.map(|t| kept_tier(&store, t));
+                let items: Vec<_> = batch
+                    .iter()
+                    .map(|&(s, k)| bt(&keys[k as usize], sources[s], &c, T))
+                    .collect();
+                let (puts, _) = store.put_unverified_with(&items, caps(cap_bt, cap_source)).unwrap();
+                let after = bt_owned(&store);
+                // What the write put in each tier, and added.
+                let mut put = [0u64; 4];
+                let mut new = [0u64; 4];
+                let mut new_items = Vec::new();
+                for (p, &(s, _)) in puts.iter().zip(&batch) {
+                    match p {
+                        Put::New(id) => {
+                            new[0] += 1;
+                            new[s + 1] += 1;
+                            put[0] += 1;
+                            put[s + 1] += 1;
+                            new_items.push((*id, source_ids[s]));
+                        }
+                        Put::Existing(_) => put[s + 1] += 1,
+                        other => proptest::prop_assert!(false, "{:?}", other),
+                    }
+                }
+                // Always: a write within the caps keeps its own new items,
+                // and each source loses only its oldest.
+                if new[0] <= cap_bt.min(cap_source) {
+                    proptest::prop_assert!(
+                        new_items.iter().all(|i| after.contains(i)),
+                        "{:?} {:?}", new_items, after
+                    );
+                }
+                for &s in &source_ids {
+                    let had: Vec<i64> = before.iter().filter(|i| i.1 == s).map(|i| i.0).collect();
+                    let kept: Vec<i64> = after
+                        .iter()
+                        .filter(|i| i.1 == s && before.contains(i))
+                        .map(|i| i.0)
+                        .collect();
+                    proptest::prop_assert!(had.ends_with(&kept), "{:?} {:?}", had, kept);
+                }
+                // What exact counts leave: each source that put anything
+                // brought back to its cap, then the network, if the write
+                // added to it, oldest first.
+                let mut model = before.clone();
+                model.extend(&new_items);
+                model.sort_unstable();
+                let step = MAX_PURGE_STEP as u64;
+                let mut evicted_by_sources = 0i64;
+                for t in 1..4 {
+                    if put[t] == 0 {
+                        continue;
+                    }
+                    let n = rows_of(&model, t) as u64;
+                    let mut excess = n.saturating_sub(cap_source).min(put[t] + step);
+                    evicted_by_sources += excess as i64;
+                    model.retain(|&(_, s)| {
+                        if s == source_ids[t - 1] && excess > 0 {
+                            excess -= 1;
+                            false
+                        } else {
+                            true
+                        }
+                    });
+                }
+                if new[0] > 0 {
+                    let excess = (model.len() as u64).saturating_sub(cap_bt).min(new[0] + step);
+                    model.drain(..excess as usize);
+                }
+                // The tiers this write's caps read, and whether each was
+                // exact or sure to be recounted before it evicts.
+                let reads = |t: usize| if t == 0 { new[0] > 0 } else { put[t] > 0 };
+                let sure = |t: usize| {
+                    let rows = rows_of(&before, t);
+                    let exact =
+                        kept_before[t] == Some(rows) || (kept_before[t].is_none() && rows == 0);
+                    // The kept count the cap reads: the network's after
+                    // the sources' caps evicted.
+                    let gone = if t == 0 { evicted_by_sources } else { 0 };
+                    let n = (kept_before[t].unwrap_or(0) + new[t] as i64 - gone).max(0) as u64;
+                    exact
+                        || n > tier_cap(t) + put[t]
+                        || (new[t] > 0 && (marked[t] || rows == 0))
+                };
+                if (0..4).all(|t| !reads(t) || sure(t)) {
+                    proptest::prop_assert_eq!(&after, &model);
+                    for t in (0..4).filter(|&t| reads(t)) {
+                        let (kept, rows) = (kept_tier(&store, tiers[t]), rows_of(&after, t));
+                        proptest::prop_assert!(
+                            kept == Some(rows) || (kept.is_none() && rows == 0),
+                            "{:?}: {:?} {}", tiers[t], kept, rows
+                        );
+                    }
+                }
+                for t in 0..4 {
+                    if new[t] > 0 {
+                        marked[t] = false;
                     }
                 }
             }
