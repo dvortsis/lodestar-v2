@@ -11269,6 +11269,13 @@
       "merge": "d19702de",
       "at": "2026-12-10T02:55Z",
       "by": "duet"
+    },
+    {
+      "pr": 1392,
+      "slice": "X-logscrub-cut",
+      "merge": "ea2e0e07",
+      "at": "2026-12-10T03:37Z",
+      "by": "duet"
     }
   ],
   "active_sessions": {
@@ -11589,12 +11596,12 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-10T02:58Z",
+    "updated": "2026-12-10T03:40Z",
     "items": [
       {
         "slot": 1,
         "status": "idle",
-        "doing": "paused (owner, 2026-12-09T22:34Z: finish open slices, open no more); X-regex-percolate-scope parked unpushed"
+        "doing": "paused (owner, 2026-12-09T22:34Z: finish open slices, open no more); X-regex-percolate-scope parked unpushed (git stash on the builder's clone)"
       },
       {
         "slot": 2,
@@ -11608,14 +11615,8 @@
       },
       {
         "slot": 4,
-        "slice": "X-logscrub-cut",
-        "doing": "#1392 round 2 (hygiene go, re-review MERGE); refreshed on main, CI running, then merge",
-        "since": "2026-12-09T22:00Z",
-        "status": "running",
-        "role": "build",
-        "agent": "claude",
-        "owner": "duet",
-        "session": "session_01MMjhnAnHmUW1HDWANtKXYi"
+        "status": "idle",
+        "doing": "paused (owner, 2026-12-09T22:34Z: finish open slices, open no more)"
       },
       {
         "slot": 5,
