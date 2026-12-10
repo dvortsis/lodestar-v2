@@ -368,13 +368,17 @@ impl Driver {
             admit,
             session,
             permit,
+            ask,
         } = req;
         // The worker's pool doesn't stream (`streaming_peers` off): a
         // session, if any, is refused and the request answered as before.
         if let Some(session) = session {
             let _ = session.send(None);
         }
-        live.node.handle().request_peers_with(key, admit, permit);
+        let ask = lodestar_pipeline::DhtSource::node_ask(ask);
+        live.node
+            .handle()
+            .request_peers_asked(key, admit, permit, ask);
     }
 
     fn found(&self, h: Harvest) {
@@ -457,6 +461,7 @@ mod tests {
                 admit,
                 session: None,
                 permit: None,
+                ask: None,
             })
             .await
             .unwrap();
@@ -468,6 +473,86 @@ mod tests {
             .await
             .expect("the task ends with its sender")
             .unwrap();
+    }
+
+    /// X-capacity-source-by-pool-reason: the worker's `forward` hands the
+    /// pool's reason to its node. A node on loopback with no bootstrap and
+    /// an hour's tick keeps what it admits queued, so its slots fill; the
+    /// refusal past them must count under the pool's own ask, never
+    /// `other`.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn forward_passes_the_pools_reason_to_the_node() {
+        use lodestar_sources::pool::{AskClass, AskKind, PoolAsk};
+        let base = dht::Config {
+            bind: vec!["127.0.0.1:0".parse().unwrap()],
+            bootstrap: Vec::new(),
+            state_path: None,
+            allow_private: true,
+            tick: Duration::from_secs(3600),
+            ..dht::Config::default()
+        };
+        let (tx, harvests) = mpsc::channel(HARVEST_QUEUE);
+        let node = Node::start(base.clone(), Some(tx)).await.unwrap();
+        let (finds, _finds_rx) = mpsc::channel(4);
+        let (running, _running_rx) = watch::channel(None);
+        let counts = Arc::new(DhtCounts::default());
+        let want = Want {
+            shard: ShardSpec::new(0..128, 0xff).unwrap(),
+            intensity: Intensity::Balanced,
+            sample_scale: 1,
+        };
+        let mut driver = Driver {
+            base,
+            linger: LINGER,
+            finds,
+            counts: counts.clone(),
+            running,
+            node: Some(Live {
+                node,
+                want,
+                harvests,
+                linger: None,
+                started: Instant::now(),
+            }),
+            failing: None,
+        };
+        let ask = PoolAsk {
+            kind: AskKind::Arrival,
+            class: AskClass::Hinted,
+        };
+        let deadline = std::time::Instant::now() + Duration::from_secs(20);
+        // Admitted lookups stay held so their slots stay taken.
+        let mut held = Vec::new();
+        let mut refused = false;
+        for _ in 0..4 * dht::PEER_REQUEST_CAPACITY {
+            let (admit, admitted) = oneshot::channel();
+            driver.forward(PeerRequest {
+                key: InfoHash([9; 20]),
+                admit,
+                session: None,
+                permit: None,
+                ask: Some(ask),
+            });
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            match tokio::time::timeout(left, admitted).await {
+                Ok(Ok(Some(lookup))) => held.push(lookup),
+                Ok(Ok(None) | Err(_)) => {
+                    refused = true;
+                    break;
+                }
+                Err(_) => panic!("no answer from the node"),
+            }
+        }
+        assert!(refused, "the node's slots never filled");
+        let live = driver.node.as_ref().expect("a node");
+        let snap = live.node.stats();
+        assert_eq!(snap.peer_rejected_capacity, 1, "{snap:?}");
+        let mut want = [0; dht::Ask::ALL.len()];
+        want[lodestar_pipeline::DhtSource::node_ask(Some(ask)).index()] = 1;
+        assert_eq!(snap.peer_capacity_rejections_by_ask, want);
+        assert_eq!(counts.refused.load(Ordering::Relaxed), 0);
+        drop(held);
+        driver.stop().await;
     }
 
     #[test]

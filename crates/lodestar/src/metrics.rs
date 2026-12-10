@@ -581,6 +581,7 @@ pub fn render(m: &Monitor, dht: Option<&StatsSnapshot>, fetch: &FetchStats) -> S
             );
         }
         render_capacity_sources(&mut o, d);
+        render_capacity_asks(&mut o, d);
         for (name, value) in [
             ("dht_peer_ack_failed_total", d.peer_ack_failed),
             ("dht_peer_command_full_total", d.peer_command_full),
@@ -1307,6 +1308,27 @@ fn render_capacity_sources(o: &mut Out, d: &StatsSnapshot) {
             "dht_peer_capacity_rejections_total",
             &format!("source=\"{}\"", source.as_str()),
             d.peer_capacity_rejections[source as usize],
+        );
+    }
+}
+
+/// X-capacity-source-by-pool-reason: the actor's capacity refusals by why
+/// the caller asked (docs/metrics.md): the fetch pool's own wait kind and
+/// queue class, or `other`. A fixed set from the code; the values sum to
+/// `dht_peer_rejection_reasons_total{reason="capacity"}`.
+fn render_capacity_asks(o: &mut Out, d: &StatsSnapshot) {
+    use lodestar_dht::node::Ask;
+    o.family(
+        "dht_peer_capacity_rejections_by_ask_total",
+        "counter",
+        "Capacity rejections by why the caller asked: the fetch pool's wait kind and queue class, or other.",
+    );
+    for ask in Ask::ALL {
+        let (kind, class) = ask.labels();
+        o.value(
+            "dht_peer_capacity_rejections_by_ask_total",
+            &format!("kind=\"{kind}\",class=\"{class}\""),
+            d.peer_capacity_rejections_by_ask[ask.index()],
         );
     }
 }
@@ -2174,6 +2196,53 @@ mod tests {
                 .any(|l| l.starts_with("| `dht_peer_capacity_rejections_total{source}`")),
             "docs/metrics.md has no row for dht_peer_capacity_rejections_total"
         );
+    }
+
+    /// X-capacity-source-by-pool-reason: each ask renders its own value
+    /// under its own `kind` and `class`, all ten are exported at 0 by
+    /// default, the family has its row in docs/metrics.md, and the
+    /// families it splits keep their rows and labels.
+    #[test]
+    fn capacity_rejections_render_by_ask() {
+        let d = StatsSnapshot {
+            peer_capacity_rejections_by_ask: [2, 3, 5, 7, 11, 13, 17, 19, 23, 29],
+            ..StatsSnapshot::default()
+        };
+        let mut o = Out(String::new());
+        render_capacity_asks(&mut o, &d);
+        let out = o.0;
+        let name = "lodestar_dht_peer_capacity_rejections_by_ask_total";
+        assert_eq!(out.matches(&format!("# TYPE {name} counter\n")).count(), 1);
+        for line in [
+            "{kind=\"arrival\",class=\"interactive\"} 2\n",
+            "{kind=\"arrival\",class=\"background\"} 3\n",
+            "{kind=\"arrival\",class=\"hinted\"} 5\n",
+            "{kind=\"retry\",class=\"interactive\"} 7\n",
+            "{kind=\"retry\",class=\"background\"} 11\n",
+            "{kind=\"retry\",class=\"hinted\"} 13\n",
+            "{kind=\"requeue\",class=\"interactive\"} 17\n",
+            "{kind=\"requeue\",class=\"background\"} 19\n",
+            "{kind=\"requeue\",class=\"hinted\"} 23\n",
+            "{kind=\"other\",class=\"none\"} 29\n",
+        ] {
+            let line = format!("{name}{line}");
+            assert_eq!(out.matches(&line).count(), 1, "{line}: {out}");
+        }
+        assert_eq!(out.matches(&format!("{name}{{")).count(), 10, "{out}");
+        let mut o = Out(String::new());
+        render_capacity_asks(&mut o, &StatsSnapshot::default());
+        assert_eq!(o.0.matches("} 0\n").count(), 10, "{}", o.0);
+        let doc = include_str!("../../../docs/metrics.md");
+        for row in [
+            "| `dht_peer_capacity_rejections_by_ask_total{kind,class}`",
+            "| `dht_peer_capacity_rejections_total{source}`",
+            "| `dht_peer_rejection_reasons_total{reason}`",
+        ] {
+            assert!(
+                doc.lines().any(|l| l.starts_with(row)),
+                "docs/metrics.md has no row {row}"
+            );
+        }
     }
 
     /// The doc's tables name series without the `lodestar_` prefix that
