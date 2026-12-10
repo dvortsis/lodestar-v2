@@ -29,7 +29,7 @@ use super::tids::TxIds;
 use super::tokens::Tokens;
 use super::transport::{Map, MapEntry, RecvSocket, SendSocket, Set};
 use super::{
-    CapacitySource, Command, Config, DhtEstimate, ExternalVotes, Harvest, HintFallback,
+    Ask, CapacitySource, Command, Config, DhtEstimate, ExternalVotes, Harvest, HintFallback,
     HintFirstSkip, HintReject, Intensity, PeerAdmission, PeerPermit, PermitReturn, QueuedDrop,
     Snapshot, Source, Stats, TargetKind,
 };
@@ -825,17 +825,7 @@ async fn run_with(
     // Requests still in the command channel hold permits too.
     commands.close();
     while let Ok(cmd) = commands.try_recv() {
-        match cmd {
-            Command::RequestPeers(_, admit, permit) => {
-                drop(admit);
-                PermitReturn::Shutdown.release(&actor.stats, permit);
-            }
-            Command::RequestSession(_, admit, permit) => {
-                drop(admit);
-                PermitReturn::Shutdown.release(&actor.stats, permit);
-            }
-            _ => {}
-        }
+        PermitReturn::Shutdown.release(&actor.stats, cmd.into_permit());
     }
     actor.release_permits();
     actor.end_ledger_at_shutdown();
@@ -1346,6 +1336,12 @@ impl Actor {
             }
             Command::RequestSession(hash, admit, permit) => {
                 self.admit_request(hash, Admit::Stream(admit), permit);
+            }
+            Command::RequestPeersAsked(hash, admit, permit, ask) => {
+                self.admit_request_asked(hash, Admit::Final(admit), permit, ask);
+            }
+            Command::RequestSessionAsked(hash, admit, permit, ask) => {
+                self.admit_request_asked(hash, Admit::Stream(admit), permit, ask);
             }
             Command::Scrape(hash, reply) => {
                 Stats::inc(&self.stats.scrapes_requested);
@@ -2536,8 +2532,21 @@ impl Actor {
         }
     }
 
-    /// Admits or refuses an owned request, final or streaming alike.
+    /// Admits or refuses an owned request from a caller that doesn't say
+    /// why it asked.
     fn admit_request(&mut self, hash: InfoHash, admit: Admit, permit: Option<PeerPermit>) {
+        self.admit_request_asked(hash, admit, permit, Ask::Other);
+    }
+
+    /// Admits or refuses an owned request, final or streaming alike.
+    /// `ask` is only counted, on a capacity refusal.
+    fn admit_request_asked(
+        &mut self,
+        hash: InfoHash,
+        admit: Admit,
+        permit: Option<PeerPermit>,
+        ask: Ask,
+    ) {
         self.drop_cancelled_queued();
         if !admit.is_closed()
             && !self.paused
@@ -2560,6 +2569,7 @@ impl Actor {
             } else {
                 Stats::inc(&self.stats.peer_rejected_capacity);
                 admit.capacity_source(permit.is_some()).count(&self.stats);
+                ask.count(&self.stats);
             }
             // The refusal goes first: a caller woken by the returned
             // permit then already has it to read.
@@ -4954,6 +4964,249 @@ mod tests {
         drop(held);
     }
 
+    /// X-capacity-source-by-pool-reason: on the shipped defaults (no
+    /// permit, no session, so every refusal is `source="final"`), each
+    /// reason the caller gives counts under its own label and nowhere
+    /// else; a stream counts the same; the asks sum to the capacity
+    /// reason; a caller that doesn't say counts as `other`; and paused or
+    /// closed refusals count under none.
+    #[test]
+    fn capacity_rejections_count_under_why_the_caller_asked() {
+        use super::super::stream::LookupSession;
+        use super::super::{AskClass, AskKind};
+        let (mut a, _sockets) = fixture();
+        let by_ask = |a: &Actor| a.stats.snapshot().peer_capacity_rejections_by_ask;
+        let mut held = Vec::new();
+        for _ in 0..MAX_GET_PEERS {
+            let (tx, mut rx) = oneshot::channel();
+            a.on_command(Command::RequestPeers(InfoHash([1; 20]), tx, None));
+            held.push(rx.try_recv().unwrap().unwrap());
+        }
+        assert_eq!(by_ask(&a), [0; Ask::ALL.len()]);
+        let refuse = |a: &mut Actor, ask: Option<Ask>, stream: bool| {
+            let hash = InfoHash([2; 20]);
+            let refused = if stream {
+                let (tx, mut rx) = oneshot::channel::<Option<LookupSession>>();
+                a.on_command(match ask {
+                    Some(ask) => Command::RequestSessionAsked(hash, Box::new(tx), None, ask),
+                    None => Command::RequestSession(hash, Box::new(tx), None),
+                });
+                rx.try_recv().unwrap().is_none()
+            } else {
+                let (tx, mut rx) = oneshot::channel();
+                a.on_command(match ask {
+                    Some(ask) => Command::RequestPeersAsked(hash, tx, None, ask),
+                    None => Command::RequestPeers(hash, tx, None),
+                });
+                rx.try_recv().unwrap().is_none()
+            };
+            assert!(refused, "{ask:?} was admitted past capacity");
+        };
+        let mut refusals = 0;
+        for stream in [false, true] {
+            for ask in Ask::ALL {
+                let before = by_ask(&a);
+                refuse(&mut a, Some(ask), stream);
+                refusals += 1;
+                let after = by_ask(&a);
+                for other in Ask::ALL {
+                    let want = before[other.index()] + u64::from(other == ask);
+                    assert_eq!(
+                        after[other.index()],
+                        want,
+                        "{ask:?} refused (stream {stream}), {other:?} counted"
+                    );
+                }
+            }
+            // A caller that doesn't say is `other`.
+            let before = by_ask(&a)[Ask::Other.index()];
+            refuse(&mut a, None, stream);
+            refusals += 1;
+            assert_eq!(by_ask(&a)[Ask::Other.index()], before + 1);
+        }
+        let snap = a.stats.snapshot();
+        assert_eq!(snap.peer_rejected_capacity, refusals);
+        assert_eq!(
+            snap.peer_capacity_rejections_by_ask.iter().sum::<u64>(),
+            snap.peer_rejected_capacity
+        );
+        // The defaults' case r49 names: every one of them is `final` or
+        // `stream` by source, whatever the pool's reason.
+        assert_eq!(
+            snap.peer_capacity_rejections,
+            [refusals / 2, 0, refusals / 2, 0]
+        );
+        // Paused and caller-closed refusals keep their own reasons only.
+        let ask = Ask::Pool(AskKind::Arrival, AskClass::Background);
+        let (tx, rx) = oneshot::channel();
+        drop(rx);
+        a.on_command(Command::RequestPeersAsked(InfoHash([3; 20]), tx, None, ask));
+        a.on_command(Command::SetPaused(true));
+        let (tx, mut rx) = oneshot::channel();
+        a.on_command(Command::RequestPeersAsked(InfoHash([3; 20]), tx, None, ask));
+        assert!(rx.try_recv().unwrap().is_none());
+        let snap = a.stats.snapshot();
+        assert_eq!(snap.peer_rejected_caller_closed, 1);
+        assert_eq!(snap.peer_rejected_paused, 1);
+        assert_eq!(
+            snap.peer_capacity_rejections_by_ask.iter().sum::<u64>(),
+            refusals
+        );
+        drop(held);
+    }
+
+    /// X-capacity-source-by-pool-reason: the labels are a fixed set from
+    /// the code, `ALL` lists each once in `index` order, and nine of them
+    /// are the pool's kinds by class.
+    #[test]
+    fn asks_are_a_fixed_set_in_index_order() {
+        for (i, ask) in Ask::ALL.into_iter().enumerate() {
+            assert_eq!(ask.index(), i, "{ask:?}");
+        }
+        assert_eq!(
+            Ask::ALL.map(Ask::labels),
+            [
+                ("arrival", "interactive"),
+                ("arrival", "background"),
+                ("arrival", "hinted"),
+                ("retry", "interactive"),
+                ("retry", "background"),
+                ("retry", "hinted"),
+                ("requeue", "interactive"),
+                ("requeue", "background"),
+                ("requeue", "hinted"),
+                ("other", "none"),
+            ]
+        );
+    }
+
+    /// X-capacity-source-by-pool-reason: why the caller asked changes no
+    /// admission. The same requests, asked and not, are admitted, queued,
+    /// refused and handed back alike; only the new count differs.
+    #[test]
+    fn an_ask_changes_no_admission() {
+        use super::super::{AskClass, AskKind};
+        use tokio::sync::Semaphore;
+        let run = |asked: bool| {
+            let (mut a, _sockets) = fixture();
+            let sem = Arc::new(Semaphore::new(MAX_GET_PEERS + 8));
+            let mut answers = Vec::new();
+            let mut held = Vec::new();
+            for i in 0..MAX_GET_PEERS + 4 {
+                let ask = Ask::ALL[i % Ask::ALL.len()];
+                let permit = (i % 3 == 0).then(|| sem.clone().try_acquire_owned().unwrap());
+                let hash = InfoHash([i as u8; 20]);
+                let (tx, mut rx) = oneshot::channel();
+                a.on_command(if asked {
+                    Command::RequestPeersAsked(hash, tx, permit, ask)
+                } else {
+                    Command::RequestPeers(hash, tx, permit)
+                });
+                let answer = rx.try_recv().unwrap();
+                answers.push(answer.is_some());
+                held.extend(answer);
+            }
+            // Caller-closed and paused refusals too.
+            let ask = Ask::Pool(AskKind::Requeue, AskClass::Hinted);
+            let (tx, rx) = oneshot::channel();
+            drop(rx);
+            a.on_command(if asked {
+                Command::RequestPeersAsked(InfoHash([200; 20]), tx, None, ask)
+            } else {
+                Command::RequestPeers(InfoHash([200; 20]), tx, None)
+            });
+            a.on_command(Command::SetPaused(true));
+            let (tx, mut rx) = oneshot::channel();
+            let permit = sem.clone().try_acquire_owned().ok();
+            a.on_command(if asked {
+                Command::RequestPeersAsked(InfoHash([201; 20]), tx, permit, ask)
+            } else {
+                Command::RequestPeers(InfoHash([201; 20]), tx, permit)
+            });
+            answers.push(rx.try_recv().unwrap().is_some());
+            let s = a.stats.snapshot();
+            let seen = (
+                answers,
+                a.get_peers_queue.len(),
+                a.active_get_peers,
+                s.peer_admitted,
+                s.peer_rejected,
+                s.peer_rejected_capacity,
+                s.peer_rejected_paused,
+                s.peer_rejected_caller_closed,
+                s.peer_capacity_rejections,
+                s.peer_permit_returns,
+                sem.available_permits(),
+            );
+            drop(held);
+            (seen, s.peer_capacity_rejections_by_ask)
+        };
+        let (asked, by_ask) = run(true);
+        let (unasked, other) = run(false);
+        assert_eq!(asked, unasked);
+        assert_eq!(asked.0.iter().filter(|&&a| a).count(), MAX_GET_PEERS);
+        // Four refused for capacity: by their asks, or all as `other`.
+        let mut want = [0; Ask::ALL.len()];
+        for i in MAX_GET_PEERS..MAX_GET_PEERS + 4 {
+            want[Ask::ALL[i % Ask::ALL.len()].index()] += 1;
+        }
+        assert_eq!(by_ask, want);
+        assert_eq!(other[Ask::Other.index()], 4);
+    }
+
+    /// X-capacity-source-by-pool-reason: a handoff that never reaches the
+    /// actor gives an asked request back as before: the admission closed,
+    /// the permit returned and the failure counted.
+    #[test]
+    fn an_asked_handoff_that_fails_returns_its_permit() {
+        use super::super::stream::LookupSession;
+        use tokio::sync::Semaphore;
+        let (a, _sockets) = fixture();
+        let sem = Arc::new(Semaphore::new(4));
+        let permit = || Some(sem.clone().try_acquire_owned().unwrap());
+        let returns = |a: &Actor| {
+            a.stats.snapshot().peer_permit_returns[PermitReturn::HandoffFailed as usize]
+        };
+        // Closed, then full.
+        let (closed, rx) = mpsc::channel(1);
+        drop(rx);
+        let (full, _rx) = mpsc::channel(1);
+        let filler = super::super::NodeHandle {
+            stats: a.stats.clone(),
+            commands: full.clone(),
+        };
+        assert!(filler.request_peers_with(InfoHash([1; 20]), oneshot::channel().0, None));
+        for commands in [closed, full] {
+            let handle = super::super::NodeHandle {
+                stats: a.stats.clone(),
+                commands,
+            };
+            let before = returns(&a);
+            let (tx, mut rx) = oneshot::channel();
+            assert!(!handle.request_peers_asked(InfoHash([1; 20]), tx, permit(), Ask::Other));
+            assert!(
+                matches!(rx.try_recv(), Err(oneshot::error::TryRecvError::Closed)),
+                "the admission closed"
+            );
+            let (tx, mut rx) = oneshot::channel::<Option<LookupSession>>();
+            assert!(!handle.request_session_asked(
+                InfoHash([1; 20]),
+                Box::new(tx),
+                permit(),
+                Ask::Other
+            ));
+            assert!(
+                matches!(rx.try_recv(), Err(oneshot::error::TryRecvError::Closed)),
+                "the session admission closed"
+            );
+            assert_eq!(returns(&a), before + 2);
+        }
+        let s = a.stats.snapshot();
+        assert_eq!((s.peer_command_closed, s.peer_command_full), (2, 2));
+        assert_eq!(sem.available_permits(), 4, "every permit came back");
+        assert_eq!(s.peer_capacity_rejections_by_ask, [0; Ask::ALL.len()]);
+    }
+
     #[test]
     fn rejected_and_cancelled_admission_releases_every_slot() {
         let (mut a, sockets) = fixture();
@@ -6500,6 +6753,87 @@ mod stop_tests {
             assert!(std::time::Instant::now() < deadline, "timed out: {what}");
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
+    }
+
+    /// X-capacity-source-by-pool-reason: an asked request still in the
+    /// command channel when the run stops closes its admission and returns
+    /// its permit as a shutdown, as an unasked one does, and counts no ask.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn asked_requests_queued_at_shutdown_return_their_permits() {
+        use super::super::stream::LookupSession;
+        use super::super::{AskClass, AskKind};
+        use tokio::sync::Semaphore;
+        let sem = Arc::new(Semaphore::new(2));
+        let permit = || Some(sem.clone().try_acquire_owned().unwrap());
+        let (commands, command_rx) = mpsc::channel(8);
+        let (peers, mut peers_rx) = oneshot::channel();
+        let ask = Ask::Pool(AskKind::Retry, AskClass::Interactive);
+        commands
+            .try_send(Command::RequestPeersAsked(
+                InfoHash([1; 20]),
+                peers,
+                permit(),
+                ask,
+            ))
+            .unwrap();
+        let (session, mut session_rx) = oneshot::channel::<Option<LookupSession>>();
+        commands
+            .try_send(Command::RequestSessionAsked(
+                InfoHash([2; 20]),
+                Box::new(session),
+                permit(),
+                ask,
+            ))
+            .unwrap();
+        assert_eq!(sem.available_permits(), 0);
+        let cfg = Config {
+            bind: vec![SocketAddr::from(([127, 0, 0, 1], 0))],
+            bootstrap: Vec::new(),
+            state_path: None,
+            allow_private: true,
+            ..Config::default()
+        };
+        let (recv, send) = super::super::bind(cfg.bind[0], None).unwrap();
+        let sockets = vec![(RecvSocket::Udp(recv), SendSocket::Udp(send))];
+        let stats = Arc::new(Stats::default());
+        // Stopped before it runs: the run goes straight to its drain.
+        let (_stop, stop_rx) = watch::channel(true);
+        let lookup: Arc<LookupFn> = Arc::new(|_: &str| Err(std::io::Error::other("no network")));
+        let task = tokio::spawn(run_with(
+            cfg,
+            sockets,
+            <StdRng as rand::SeedableRng>::seed_from_u64(1),
+            Arc::clone(&stats),
+            command_rx,
+            stop_rx,
+            None,
+            lookup,
+            Duration::from_secs(60),
+        ));
+        tokio::time::timeout(Duration::from_secs(10), task)
+            .await
+            .expect("the run ends at the stop")
+            .unwrap()
+            .unwrap();
+        assert!(
+            matches!(
+                peers_rx.try_recv(),
+                Err(oneshot::error::TryRecvError::Closed)
+            ),
+            "the admission closed"
+        );
+        assert!(
+            matches!(
+                session_rx.try_recv(),
+                Err(oneshot::error::TryRecvError::Closed)
+            ),
+            "the session admission closed"
+        );
+        assert_eq!(sem.available_permits(), 2, "every permit came back");
+        let s = stats.snapshot();
+        assert_eq!(s.peer_permit_returns[PermitReturn::Shutdown as usize], 2);
+        assert_eq!(s.peer_capacity_rejections_by_ask, [0; Ask::ALL.len()]);
+        drop(commands);
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -16,6 +16,7 @@ use crate::claims::{Claims, Provenance};
 use crate::egress::Endpoints;
 use crate::http::{Client, Fetch, HostLimiter, NoEgress};
 use crate::manifest::{Manifest, Policy, UserLimits};
+use crate::pool::PoolAsk;
 use crate::state::{MemoryState, PluginState};
 
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -80,6 +81,10 @@ pub struct PeerRequest {
     /// whole closes its admission before its permit returns, and the pool
     /// reads the closed admission before it can reuse the permit.
     pub permit: Option<tokio::sync::OwnedSemaphorePermit>,
+    /// Why the fetch pool asked (X-capacity-source-by-pool-reason): `None`
+    /// from any other asker (the reverifier's refetch). A finder may count
+    /// it, on a refusal; it decides nothing by it.
+    pub ask: Option<PoolAsk>,
 }
 
 /// A source of keys (and, later, claims, name hints and enrichment).

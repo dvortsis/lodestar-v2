@@ -384,6 +384,7 @@ async fn finder_channel_failures_do_not_consume_attempts() {
                 admit,
                 session: None,
                 permit: None,
+                ask: None,
             })
             .unwrap();
         let _requests = if closed {
