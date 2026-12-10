@@ -7,11 +7,13 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use lodestar_dht::node::{
-    Config, Harvest, LookupEnd, Node, NodeHandle, SessionAdmit, SessionEnd, Source, StatsSnapshot,
+    Ask, AskClass as NodeAskClass, AskKind as NodeAskKind, Config, Harvest, LookupEnd, Node,
+    NodeHandle, SessionAdmit, SessionEnd, Source, StatsSnapshot,
 };
 #[cfg(test)]
 use lodestar_metainfo::InfoHash;
 use lodestar_network_policy::iface::{self, Down, State};
+use lodestar_sources::pool::{AskClass, AskKind, PoolAsk};
 use lodestar_sources::{
     BoxFuture, Consent, Endpoint, Found, Kind, LookupSession, Manifest, Network, PeerRequest,
     PluginError, Priority, Risk, SessionAdmission, SourceCtx, SourcePlugin, Terminal,
@@ -68,6 +70,27 @@ pub struct DhtSource {
 }
 
 impl DhtSource {
+    /// The node's label for why a finder's request was asked
+    /// (X-capacity-source-by-pool-reason): the pool's own kind and class,
+    /// or `other` for an asker that isn't the pool. Both finders, this
+    /// plugin's and the cluster worker's, map through here. Counts only.
+    pub fn node_ask(ask: Option<PoolAsk>) -> Ask {
+        let Some(PoolAsk { kind, class }) = ask else {
+            return Ask::Other;
+        };
+        let kind = match kind {
+            AskKind::Arrival => NodeAskKind::Arrival,
+            AskKind::Retry => NodeAskKind::Retry,
+            AskKind::Requeue => NodeAskKind::Requeue,
+        };
+        let class = match class {
+            AskClass::Interactive => NodeAskClass::Interactive,
+            AskClass::Background => NodeAskClass::Background,
+            AskClass::Hinted => NodeAskClass::Hinted,
+        };
+        Ask::Pool(kind, class)
+    }
+
     /// `config.paused` is the pause it starts with.
     pub fn new(config: Config) -> DhtSource {
         DhtSource {
@@ -176,15 +199,17 @@ fn forward(node: &NodeHandle, request: PeerRequest) {
         admit,
         session,
         permit,
+        ask,
     } = request;
+    let ask = DhtSource::node_ask(ask);
     match session {
         Some(session) => {
             // A streaming finder answers the session alone.
             drop(admit);
-            node.request_session(key, Box::new(PoolSession(session)), permit);
+            node.request_session_asked(key, Box::new(PoolSession(session)), permit, ask);
         }
         None => {
-            node.request_peers_with(key, admit, permit);
+            node.request_peers_asked(key, admit, permit, ask);
         }
     }
 }
@@ -414,6 +439,120 @@ mod tests {
         let admit: Box<dyn SessionAdmit> = Box::new(PoolSession(tx));
         assert!(admit.is_closed());
         assert!(admit.admit(mpsc::channel(2).1).is_none());
+    }
+
+    /// X-capacity-source-by-pool-reason: each of the pool's reasons maps
+    /// to the node's label of the same name, all nine apart, and any other
+    /// asker to `other`.
+    #[test]
+    fn the_pools_reasons_map_to_the_nodes_labels() {
+        use lodestar_sources::pool::{AskClass, AskKind};
+        let kinds = [
+            (AskKind::Arrival, "arrival"),
+            (AskKind::Retry, "retry"),
+            (AskKind::Requeue, "requeue"),
+        ];
+        let classes = [
+            (AskClass::Interactive, "interactive"),
+            (AskClass::Background, "background"),
+            (AskClass::Hinted, "hinted"),
+        ];
+        let mut seen = std::collections::BTreeSet::new();
+        for (kind, k) in kinds {
+            for (class, c) in classes {
+                let ask = DhtSource::node_ask(Some(PoolAsk { kind, class }));
+                assert!(matches!(ask, Ask::Pool(..)), "{ask:?}");
+                assert_eq!(ask.labels(), (k, c));
+                assert!(seen.insert(ask.index()), "{ask:?} shares a slot");
+            }
+        }
+        assert_eq!(seen.len(), 9);
+        assert_eq!(DhtSource::node_ask(None), Ask::Other);
+        assert!(!seen.contains(&Ask::Other.index()));
+    }
+
+    /// X-capacity-source-by-pool-reason: `forward` hands the pool's reason
+    /// to the node, on both its paths. A node on loopback with no
+    /// bootstrap and an hour's tick keeps what it admits queued, so its
+    /// slots fill; the refusals past them must count under the pool's own
+    /// ask, never `other`.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn forward_passes_the_pools_reason_to_the_node() {
+        let config = Config {
+            bind: vec!["127.0.0.1:0".parse().unwrap()],
+            bootstrap: Vec::new(),
+            state_path: None,
+            allow_private: true,
+            tick: Duration::from_secs(3600),
+            ..Config::default()
+        };
+        let node = Node::start(config, None).await.unwrap();
+        let handle = node.handle();
+        let deadline = std::time::Instant::now() + Duration::from_secs(20);
+        let final_ask = PoolAsk {
+            kind: AskKind::Retry,
+            class: AskClass::Hinted,
+        };
+        let stream_ask = PoolAsk {
+            kind: AskKind::Requeue,
+            class: AskClass::Background,
+        };
+        let node_ask = |ask| DhtSource::node_ask(Some(ask));
+        // Admitted lookups stay held so their slots stay taken.
+        let mut held = Vec::new();
+        let mut refused = false;
+        for _ in 0..4 * lodestar_dht::node::PEER_REQUEST_CAPACITY {
+            let (admit, admitted) = oneshot::channel();
+            forward(
+                &handle,
+                PeerRequest {
+                    key: InfoHash([9; 20]),
+                    admit,
+                    session: None,
+                    permit: None,
+                    ask: Some(final_ask),
+                },
+            );
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            match tokio::time::timeout(left, admitted).await {
+                Ok(Ok(Some(lookup))) => held.push(lookup),
+                Ok(Ok(None) | Err(_)) => {
+                    refused = true;
+                    break;
+                }
+                Err(_) => panic!("no answer from the node"),
+            }
+        }
+        assert!(refused, "the node's slots never filled");
+        let snap = node.stats();
+        assert_eq!(snap.peer_rejected_capacity, 1, "{snap:?}");
+        let mut want = [0; Ask::ALL.len()];
+        want[node_ask(final_ask).index()] = 1;
+        assert_eq!(snap.peer_capacity_rejections_by_ask, want);
+        // The streaming path, at the same full slots.
+        let (session, answer) = oneshot::channel();
+        let (admit, _unused) = oneshot::channel();
+        forward(
+            &handle,
+            PeerRequest {
+                key: InfoHash([10; 20]),
+                admit,
+                session: Some(session),
+                permit: None,
+                ask: Some(stream_ask),
+            },
+        );
+        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        let answer = tokio::time::timeout(left, answer)
+            .await
+            .expect("no answer from the node");
+        assert!(matches!(answer, Ok(None)), "the session was admitted");
+        let snap = node.stats();
+        assert_eq!(snap.peer_rejected_capacity, 2, "{snap:?}");
+        want[node_ask(stream_ask).index()] = 1;
+        assert_eq!(snap.peer_capacity_rejections_by_ask, want);
+        drop(held);
+        let _ = node.shutdown().await;
     }
 
     #[test]

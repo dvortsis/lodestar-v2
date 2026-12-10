@@ -85,7 +85,7 @@ pub struct Notifications {
     pub webhook_url: SecretText,
     /// Allow a receiver on the local network.
     pub webhook_allow_private: bool,
-    /// Where a saved search's new results go (§10.8).
+    /// Where an alert's new results go (§10.8).
     #[schema(inline)]
     pub route_alerts: Vec<Channel>,
     /// Where update news goes: before, after and failures, as Updates'

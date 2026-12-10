@@ -20,7 +20,7 @@ pub enum Topic {
     Crawler,
     /// Index rebuild progress when it changes ([`RebuildEvent`]).
     Rebuild,
-    /// Saved-search alerts ([`AlertsEvent`]).
+    /// New matches for an alert ([`AlertsEvent`]).
     Alerts,
     /// Insights deltas every 30 s (reserved for B11a; [`InsightsEvent`]).
     Insights,
@@ -205,8 +205,8 @@ pub struct RebuildEvent {
     pub unavailable: Vec<String>,
 }
 
-/// `event: alerts`: a saved search matched torrents that just became
-/// searchable. One event per saved search per percolation run; the
+/// `event: alerts`: an alert matched torrents that just became
+/// searchable. One event per alert per percolation run; the
 /// matches themselves come from `GET /saved-searches/{id}/alerts`. Only
 /// torrents search would show count: none a filter rule hid, and no
 /// Adult while "Show adult content" is off (§20.9). A run whose new
@@ -214,16 +214,16 @@ pub struct RebuildEvent {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[schema(example = json!({ "alert": 913, "matched": 2, "max_id": 48211, "notify": true, "saved_search": 4 }))]
 pub struct AlertsEvent {
-    /// The highest new alert's id (shown ones only).
+    /// The highest new match's id (shown ones only).
     pub alert: i64,
-    /// New alerts on torrents you can see; at least 1.
+    /// New matches on torrents you can see; at least 1.
     pub matched: u64,
     /// The highest of their torrent ids.
     pub max_id: i64,
-    /// The saved search alerts in the app (its `alert` flag): notify only
+    /// The alert notifies in the app (its `alert` flag): notify only
     /// when true. Otherwise the event only refreshes counts.
     pub notify: bool,
-    /// The saved search's id.
+    /// The alert's id.
     pub saved_search: i64,
 }
 

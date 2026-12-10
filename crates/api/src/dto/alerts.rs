@@ -6,12 +6,12 @@ use utoipa::{IntoParams, ToSchema};
 
 use super::search::SearchHit;
 
-/// One alert: a torrent a saved search matched once it became searchable.
+/// One match: a torrent an alert matched once it became searchable.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
 pub struct AlertRow {
     /// When it was recorded, Unix seconds.
     pub created_at: i64,
-    /// The alert's id, never reused. `POST /alerts/read` takes the
+    /// The match's id, never reused. `POST /alerts/read` takes the
     /// highest one you saw.
     pub id: i64,
     /// Marked read.
@@ -22,7 +22,7 @@ pub struct AlertRow {
 /// `GET /saved-searches/{id}/alerts`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
 pub struct AlertsPage {
-    /// Newest first: only alerts on torrents search would show.
+    /// Newest first: only matches on torrents search would show.
     pub items: Vec<AlertRow>,
     /// Pass as `cursor` for the next page; null on the last.
     #[schema(required = true)]
@@ -39,15 +39,15 @@ pub struct AlertsQuery {
     pub limit: Option<usize>,
 }
 
-/// `POST /alerts/read`: marks alerts read up to the highest one you saw,
-/// so alerts that arrived while the page was open stay unread (§10.8's
+/// `POST /alerts/read`: marks matches read up to the highest one you saw,
+/// so matches that arrived while the page was open stay unread (§10.8's
 /// "New since …" divider).
 #[derive(Debug, Clone, Default, Serialize, Deserialize, ToSchema)]
 pub struct AlertsRead {
-    /// One saved search's alerts; every saved search's when absent.
+    /// One alert's matches; every alert's when absent.
     #[serde(default)]
     pub saved_search: Option<i64>,
-    /// The highest alert id you saw.
+    /// The highest match id you saw.
     pub through: i64,
 }
 
@@ -55,8 +55,8 @@ pub struct AlertsRead {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[schema(example = json!({ "unread": 3 }))]
 pub struct UnreadAlerts {
-    /// Unread alerts across every saved search, on torrents search would
-    /// show: the sum of the saved searches' `unread`.
+    /// Unread matches across every alert, on torrents search would show:
+    /// the sum of the alerts' `unread`.
     pub unread: u64,
 }
 
