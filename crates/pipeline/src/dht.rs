@@ -476,6 +476,14 @@ mod tests {
     /// bootstrap and an hour's tick keeps what it admits queued, so its
     /// slots fill; the refusals past them must count under the pool's own
     /// ask, never `other`.
+    ///
+    /// B-32: the tick's first pass comes a moment after the start, not
+    /// before the first request. It starts what is queued, and on an empty
+    /// table those lookups end at once and free their slots. When it lands
+    /// between the last refusal and the streaming request, the stream is
+    /// admitted. So the test keeps whatever is admitted, fills the slots
+    /// again and asks again, until the stream is refused. After that pass
+    /// nothing frees a slot for an hour, so a second round always ends it.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn forward_passes_the_pools_reason_to_the_node() {
         let config = Config {
@@ -498,60 +506,79 @@ mod tests {
             class: AskClass::Background,
         };
         let node_ask = |ask| DhtSource::node_ask(Some(ask));
-        // Admitted lookups stay held so their slots stay taken.
+        // Admitted lookups and sessions stay held so their slots stay taken.
         let mut held = Vec::new();
-        let mut refused = false;
-        for _ in 0..4 * lodestar_dht::node::PEER_REQUEST_CAPACITY {
-            let (admit, admitted) = oneshot::channel();
+        let mut sessions = Vec::new();
+        let mut final_refusals = 0u64;
+        loop {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the stream was never refused: {:?}",
+                node.stats()
+            );
+            let mut refused = false;
+            for _ in 0..4 * lodestar_dht::node::PEER_REQUEST_CAPACITY {
+                let (admit, admitted) = oneshot::channel();
+                forward(
+                    &handle,
+                    PeerRequest {
+                        key: InfoHash([9; 20]),
+                        admit,
+                        session: None,
+                        permit: None,
+                        ask: Some(final_ask),
+                    },
+                );
+                let left = deadline.saturating_duration_since(std::time::Instant::now());
+                match tokio::time::timeout(left, admitted).await {
+                    Ok(Ok(Some(lookup))) => held.push(lookup),
+                    Ok(Ok(None) | Err(_)) => {
+                        refused = true;
+                        break;
+                    }
+                    Err(_) => panic!("no answer from the node"),
+                }
+            }
+            assert!(refused, "the node's slots never filled");
+            final_refusals += 1;
+            let snap = node.stats();
+            assert_eq!(snap.peer_rejected_capacity, final_refusals, "{snap:?}");
+            let mut want = [0; Ask::ALL.len()];
+            want[node_ask(final_ask).index()] = final_refusals;
+            assert_eq!(snap.peer_capacity_rejections_by_ask, want);
+            // The streaming path, at the same full slots.
+            let (session, answer) = oneshot::channel();
+            let (admit, _unused) = oneshot::channel();
             forward(
                 &handle,
                 PeerRequest {
-                    key: InfoHash([9; 20]),
+                    key: InfoHash([10; 20]),
                     admit,
-                    session: None,
+                    session: Some(session),
                     permit: None,
-                    ask: Some(final_ask),
+                    ask: Some(stream_ask),
                 },
             );
             let left = deadline.saturating_duration_since(std::time::Instant::now());
-            match tokio::time::timeout(left, admitted).await {
-                Ok(Ok(Some(lookup))) => held.push(lookup),
-                Ok(Ok(None) | Err(_)) => {
-                    refused = true;
-                    break;
+            let answer = tokio::time::timeout(left, answer)
+                .await
+                .expect("no answer from the node");
+            match answer {
+                Ok(None) => {}
+                // A slot freed since the refusal: keep this one, refill.
+                Ok(Some(admitted)) => {
+                    sessions.push(admitted);
+                    continue;
                 }
-                Err(_) => panic!("no answer from the node"),
+                Err(_) => panic!("the session's answer was dropped"),
             }
+            let snap = node.stats();
+            assert_eq!(snap.peer_rejected_capacity, final_refusals + 1, "{snap:?}");
+            want[node_ask(stream_ask).index()] = 1;
+            assert_eq!(snap.peer_capacity_rejections_by_ask, want);
+            break;
         }
-        assert!(refused, "the node's slots never filled");
-        let snap = node.stats();
-        assert_eq!(snap.peer_rejected_capacity, 1, "{snap:?}");
-        let mut want = [0; Ask::ALL.len()];
-        want[node_ask(final_ask).index()] = 1;
-        assert_eq!(snap.peer_capacity_rejections_by_ask, want);
-        // The streaming path, at the same full slots.
-        let (session, answer) = oneshot::channel();
-        let (admit, _unused) = oneshot::channel();
-        forward(
-            &handle,
-            PeerRequest {
-                key: InfoHash([10; 20]),
-                admit,
-                session: Some(session),
-                permit: None,
-                ask: Some(stream_ask),
-            },
-        );
-        let left = deadline.saturating_duration_since(std::time::Instant::now());
-        let answer = tokio::time::timeout(left, answer)
-            .await
-            .expect("no answer from the node");
-        assert!(matches!(answer, Ok(None)), "the session was admitted");
-        let snap = node.stats();
-        assert_eq!(snap.peer_rejected_capacity, 2, "{snap:?}");
-        want[node_ask(stream_ask).index()] = 1;
-        assert_eq!(snap.peer_capacity_rejections_by_ask, want);
-        drop(held);
+        drop((held, sessions));
         let _ = node.shutdown().await;
     }
 
