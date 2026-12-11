@@ -11,7 +11,7 @@ All tests are in `crates/sources-plugins/tests/politeness_audit.rs`, unless a ro
 - **The plugin's real code path.** Each plugin runs, or is asked to look something up, through its own code. Its HTTP goes through the kit's `Client` and `HostLimiter`, with the limits its own policy gives it. It reaches a mock server at the `Fetch` seam, the same seam its contract tests replay fixtures on. Nothing touches the network.
 - **The mock server** answers from the plugin's own recorded fixtures, or with the failures a row scripts. It records when each request arrived, and how many were in flight at once.
 - **Time.** Tests run on tokio's paused clock, so a day of polls takes milliseconds. Waits are conditions with a 30 s real-time deadline. There are no fixed sleeps.
-- **Each row can fail.** Each of the limiter's per-host bucket, poll gate, back-off and `Retry-After` handling was taken out by hand in turn, and every rate, back-off and `Retry-After` row failed, as did every poll row but two. Those two, `clients_poll` and `torrent_cache_poll`, are held by the plugin's own wait as well, and their rows say so. The other rows check a plugin's own cap (pages, quota, window, agents) directly.
+- **Each row can fail.** Each of the limiter's per-host bucket, poll gate, back-off and `Retry-After` handling was taken out by hand in turn. Every rate, back-off and `Retry-After` row then failed, as did every poll row but two. Those two, `clients_poll` and `torrent_cache_poll`, are held by the plugin's own wait as well, and their rows say so. The other rows check a plugin's own cap (pages, quota, window, agents) directly.
 
 ## Caps every plugin shares
 
@@ -22,9 +22,10 @@ These are enforced in `crates/sources/src/manifest.rs` and `crates/sources/src/h
 | Declared caps match this audit | the values in the tables below | each plugin's `POLICY` | `declared_caps_match_the_audit_table` |
 | Every plugin in the build is audited | 23 plugins | `catalogue.rs` | `the_audit_covers_every_plugin_in_the_catalogue` |
 | No user setting loosens a cap | stricter side always wins, then the global floors | `manifest.rs` (`Policy::limits`, `Limits::floored`) | `no_user_setting_loosens_any_plugins_caps` |
-| Global floors | at least 1 s between requests to a host, burst at most 4, poll at least 60 s, back-off base at least 1 s, at most 1 full scrape a day | `manifest.rs` (`floors`) | `declared_caps_match_the_audit_table` |
+| Global floors | at least 1 s between requests to a host, burst at most 4, poll at least 60 s, back-off base at least 1 s, at most 1 full scrape a day | `manifest.rs` (`floors`) | `the_global_floors_hold_every_plugin` |
 | Back-off | after the *n*th failure in a row, at least `min(max, base × 2^(n−1))`; for 5xx, and 429 or 503 without `Retry-After` | `http.rs` (`backoff_delay`, `classify`) | each `<plugin>_backoff` row |
-| `Retry-After` | 429 or 503 with `Retry-After` (seconds) blocks until then, capped at 24 h; 401 and 403 block too | `http.rs` (`classify`, `parse_retry_after`) | each `<plugin>_retry_after` row |
+| `Retry-After` | 429 or 503 with `Retry-After` (seconds) blocks until then, capped at 24 h | `http.rs` (`classify`, `parse_retry_after`) | each `<plugin>_retry_after` row |
+| Refusal | 401 or 403 blocks the host, until `Retry-After` or for the back-off's ceiling | `http.rs` (`classify`, `HostLimiter::record`) | `verdicts`, `host_wide_failures_in_a_poll_stay_on_the_host` (`crates/sources/src/http.rs`) |
 | Response size | at most 16 MiB buffered; streamed bodies under the plugin's own cap | `http.rs` (`MAX_BODY`), `egress.rs` | `oversized_bodies_are_refused`, `a_body_over_the_plugins_cap_fails_closed_in_the_transport` (`crates/sources/src/egress_tests.rs`) |
 
 ## Feed and discovery plugins
@@ -40,8 +41,9 @@ These are enforced in `crates/sources/src/manifest.rs` and `crates/sources/src/h
 | Internet Archive (`archive_org`) | not registered | poll | 1 a hour | limiter poll gate | `archive_org_poll` | pass |
 | | | per-host rate | 1 a second | limiter | `archive_org_rate` | pass |
 | | | pages a poll | at most 20 (500 rows each) | `archive_org.rs` (`MAX_PAGES`) | `archive_org_pages` | pass |
-| | | back-off | 60 s to 6 h | limiter | `archive_org_backoff` | pass |
-| | | `Retry-After` | honoured | limiter | `archive_org_retry_after` | pass |
+| | | back-off, first page | 60 s to 6 h | limiter | `archive_org_backoff` | pass |
+| | | back-off, later pages | 60 s to 6 h | limiter | none | **gap G2** |
+| | | `Retry-After` | honoured, on any page | limiter | `archive_org_retry_after`, `archive_org_page_retry_after` | pass |
 | Nyaa (`nyaa`) | not registered | poll | 1 per 5 min | limiter poll gate | `nyaa_poll` | pass |
 | | | per-host rate | 1 per 5 s | limiter | none: one request a poll | n/a |
 | | | back-off | 60 s to 6 h | limiter | `nyaa_backoff` | pass |
@@ -53,14 +55,15 @@ These are enforced in `crates/sources/src/manifest.rs` and `crates/sources/src/h
 | Prowlarr / Jackett (`prowlarr`) | off by consent gate | poll | 1 per 15 min, each indexer | limiter poll gate | `prowlarr_poll` | pass |
 | | | per-host rate | 1 per 2 s, burst 2 | limiter | `prowlarr_rate` | pass |
 | | | agents | indexers polled at most *agents* at once (setting 1 to 8, default 2) | `prowlarr.rs` | `prowlarr_agents` | pass |
-| | | back-off | 60 s to 6 h | limiter | `prowlarr_backoff` | pass |
-| | | `Retry-After` | honoured | limiter | `prowlarr_retry_after` | pass |
+| | | back-off | 60 s to 6 h, the list and each indexer on its own | limiter | `prowlarr_backoff`, `prowlarr_indexer_backoff` | pass |
+| | | `Retry-After` | honoured, the list and each indexer on its own | limiter | `prowlarr_retry_after`, `prowlarr_indexer_retry_after` | pass |
 | | | Usenet indexers | polled once an hour | `prowlarr.rs` (`USENET_POLL_EVERY`) | `usenet_indexers_are_polled_hourly_and_torrent_ones_as_before` (`tests/prowlarr_usenet.rs`) | pass |
 | Download clients (`download_clients`) | not registered | poll | 1 a minute | `clients.rs` (its own wait) and the poll gate | `clients_poll` | pass |
 | | | per-host rate | 1 a second, burst 4 | limiter | `clients_rate` | pass |
 | | | exports a poll | at most 20 | `clients.rs` (`EXPORTS_PER_POLL`) | `torrents_over_the_export_budget_are_found_at_once` (`tests/clients.rs`) | pass |
-| | | back-off | 60 s to 1 h | limiter | `clients_backoff` | pass |
-| | | `Retry-After` | honoured | limiter | `clients_retry_after` | pass |
+| | | back-off, sign-in | 60 s to 1 h | limiter | `clients_backoff` | pass |
+| | | back-off, list and exports | 60 s to 1 h | limiter | none | **gap G2** |
+| | | `Retry-After` | honoured, on any request | limiter | `clients_retry_after`, `clients_list_retry_after` | pass |
 | BEP 48 full scrape (`full_scrape`) | not registered | full scrapes | 1 a day per tracker host | limiter quota (`try_full_scrape`) | `full_scrape_daily_quota` | pass |
 | | | across a restart | still 1 a day | `full_scrape.rs` (last attempt in plugin state) | `full_scrape_restart` | pass |
 | | | schedule window | 01:00 to 07:00 | `full_scrape.rs` (`SCHEDULE`) | `full_scrape_window` | pass |
@@ -109,6 +112,7 @@ Each lookup in the rate and failure rows uses a new plugin on a new state, shari
 | # | Gap | Plugins | Why | Next step |
 |---|---|---|---|---|
 | G1 | **User schedule windows are not enforced.** A window set in a source's settings is stored and shown, but no plugin is started or stopped by it. Only the full scrape keeps its own built-in window. | all but the full scrape | `docs/decisions/2026-11-02-SRC-14a.md`: `schedule.enforced` is always false, handed to scheduler v2 (§18.4). | An `X-*` slice before R-v1-cut, or the owner moves it to 1.1. No test can pass until it exists. |
+| G2 | **The back-off of a request after a poll's first never grows.** A later request in a poll (the client's list or an export, an Archive page after the first) goes through `Client::send`, which backs the host off. The next poll's first request succeeds, and a success resets the host's failure count, so the back-off restarts at its first step every poll. A client whose list keeps failing is asked about once a minute, for ever, not backed off to an hour; the Archive is asked about once an hour, not backed off to six. A test that fails the list (`aim: "torrents/info"`) or page 2 (`aim: "page 2"`) in `backoff_row` shows it. | `download_clients`, `archive_org` | `HostLimiter::record_poll` and `record` in `crates/sources/src/http.rs`: any success on a host resets it. | An `X-*` slice: keep a failing request's back-off across a poll's other successes (for example, back off the poll unit too), then add those two rows. |
 
 The agents setting is also not enforced (same decision file), but it is not a gap here: every plugin's policy allows one agent, every plugin runs as one task, and each poll row shows at most one request in flight. Prowlarr runs its own *agents* setting, tested by `prowlarr_agents`.
 

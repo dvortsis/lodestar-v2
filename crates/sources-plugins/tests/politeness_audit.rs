@@ -16,7 +16,9 @@
 //! takes no real time. Waits are conditions with a real-time deadline of
 //! [`DEADLINE`] (standards §2), never a fixed sleep. The clock steps the
 //! waits take only decide how often a condition is checked: every
-//! assertion reads the times the mock recorded.
+//! assertion reads the times the mock recorded. The mock's answer time
+//! and `full_scrape_restart`'s hour between runs move the paused clock
+//! too; neither waits on real time.
 //!
 //! **The rows.** For every plugin that sends HTTP:
 //! - `<id>_backoff`: a run of 5xx, 429 and 503 answers without
@@ -215,7 +217,8 @@ fn policies() -> Vec<(&'static str, Policy)> {
 }
 
 /// The audit covers every plugin in the build: a new one fails here until
-/// it has a row in the table (and its rows in this file).
+/// it has a row in the table. Its rows of tests are the reviewer's to
+/// ask for.
 #[test]
 fn the_audit_covers_every_plugin_in_the_catalogue() {
     let mut audited: Vec<&str> = TABLE.iter().map(|d| d.id).collect();
@@ -263,6 +266,39 @@ fn declared_caps_match_the_audit_table() {
         assert!(l.within(c), "{id}: its limits loosen a cap");
         assert_eq!(l, l.floored(), "{id}: its limits are under a floor");
     }
+}
+
+/// The global floors hold every plugin, whatever it declares: TMDB
+/// declares ten requests a second and runs at one.
+#[test]
+fn the_global_floors_hold_every_plugin() {
+    use lodestar_sources::floors;
+    assert_eq!(floors::HOST_INTERVAL, secs(1));
+    assert_eq!(floors::MAX_BURST, 4);
+    assert_eq!(floors::POLL_INTERVAL, secs(60));
+    assert_eq!(floors::BACKOFF_BASE, secs(1));
+    assert_eq!(floors::FULL_SCRAPES_PER_DAY, 1);
+    for (id, p) in policies() {
+        let l = limits(&p);
+        assert!(l.per_host.interval >= secs(1), "{id}: per-host interval");
+        assert!(l.per_host.burst <= 4, "{id}: burst");
+        assert!(l.poll_interval >= secs(60), "{id}: poll interval");
+        assert!(l.backoff.base >= secs(1), "{id}: back-off base");
+        assert!(l.max_full_scrapes_per_day <= 1, "{id}: full scrapes");
+    }
+    let tmdb = policies()
+        .into_iter()
+        .find(|(id, _)| *id == tmdb::ID)
+        .unwrap()
+        .1;
+    assert_eq!(tmdb.caps.per_host.interval, Duration::from_millis(100));
+    assert_eq!(
+        limits(&tmdb).per_host,
+        HostRate {
+            interval: secs(1),
+            burst: 1
+        }
+    );
 }
 
 /// No user setting loosens a cap: the loosest settings there are still
@@ -686,6 +722,11 @@ struct Poller {
     state: Option<Arc<MemoryState>>,
     /// How long the mock server takes to answer.
     latency: Duration,
+    /// Which request the failure rows script, where it isn't the first.
+    aim: Option<&'static str>,
+    /// The units each poll is gated on, where there is more than the
+    /// first request's: Prowlarr polls each indexer as a unit of its own.
+    polled: &'static [&'static str],
 }
 
 impl Poller {
@@ -700,6 +741,8 @@ impl Poller {
             tick: None,
             state: None,
             latency: LATENCY,
+            aim: None,
+            polled: &[],
         }
     }
 
@@ -708,7 +751,7 @@ impl Poller {
     }
 
     fn start(self, script: Script) -> Live {
-        let mock = Mock::new(self.base, self.unit_of, script, self.latency);
+        let mock = Mock::aimed(self.base, self.unit_of, script, self.latency, self.aim);
         let policy = *self.plugin.policy();
         let mut fake = FakeCtx::with_limits(
             &policy,
@@ -784,15 +827,31 @@ impl Live {
     }
 }
 
-/// `<id>_poll`: polls of one unit are at least the poll interval apart,
+/// `<id>_poll`: polls of each polled unit are at least the poll interval
+/// apart (the first request of a poll, and for Prowlarr each indexer),
 /// and, with a server slow to answer, no more requests are in flight at
 /// once than the plugin's agents (one, but for Prowlarr's).
 async fn poll_row(p: Poller) {
-    let (id, agents) = (p.id, p.agents);
+    let (id, agents, polled) = (p.id, p.agents, p.polled);
     let poll = limits(&p.policy()).poll_interval;
     let mut live = p.start(Script::Normal);
     let times = live.until_unit(4).await;
     assert_spaced(&format!("{id}: polls"), &times, poll);
+    for unit in polled {
+        let times: Vec<Instant> = live
+            .mock
+            .seen()
+            .into_iter()
+            .filter(|s| s.unit.contains(unit))
+            .map(|s| s.at)
+            .collect();
+        assert!(
+            times.len() >= 2,
+            "{id}: {unit} polled {} times",
+            times.len()
+        );
+        assert_spaced(&format!("{id}: {unit}"), &times, poll);
+    }
     let most = live.mock.most_in_flight();
     assert!(
         most <= agents,
@@ -829,13 +888,16 @@ async fn backoff_row(p: Poller) {
     let l = limits(&p.policy());
     let k = failures_past(l.backoff, l.poll_interval)
         .unwrap_or_else(|| panic!("{id}: the back-off never outlasts the poll interval"));
+    let first_request = p.aim.is_none();
     let mut live = p.start(failures());
     let times = live.until_unit(k as usize + 1).await;
     assert_backoff(&format!("{id}: unit"), &times, l.backoff);
-    // Nothing else went to the failing host meanwhile.
-    let host = live.mock.target_host();
-    let to_host = live.mock.host_times_from(&host, times[0]);
-    assert_eq!(to_host, times, "{id}: other requests to a failing host");
+    if first_request {
+        // Nothing else went to the failing host meanwhile.
+        let host = live.mock.target_host();
+        let to_host = live.mock.host_times_from(&host, times[0]);
+        assert_eq!(to_host, times, "{id}: other requests to a failing host");
+    }
     live.stop();
 }
 
@@ -864,11 +926,13 @@ fn archive_clock() -> i64 {
 }
 
 /// The Internet Archive's poll unit is a poll's first page; its other
-/// pages are sent without the poll gate, at the per-host rate.
+/// pages are sent without the poll gate, at the per-host rate. A page's
+/// address changes with the cursor, so pages are told apart by number.
 fn archive_unit(r: &Request) -> String {
     match archive_page_of(r) {
         Some(1) => "search".to_owned(),
-        _ => by_url(r),
+        Some(n) => format!("page {n}"),
+        None => by_url(r),
     }
 }
 
@@ -916,6 +980,7 @@ fn prowlarr_with(agents: u8) -> Poller {
     .unwrap();
     Poller {
         agents: usize::from(agents),
+        polled: &["/1/api?", "/2/api?"],
         ..Poller::new(
             prowlarr::ID,
             Arc::new(Prowlarr::new(config, key)),
@@ -1110,10 +1175,7 @@ async fn archive_org_pages() {
         .iter()
         .map(|s| match s.unit.as_str() {
             "search" => 1,
-            unit => {
-                let url = unit.strip_prefix("GET ").unwrap();
-                archive_page_of(&Request::get(url.to_owned())).unwrap()
-            }
+            unit => unit.strip_prefix("page ").unwrap().parse().unwrap(),
         })
         .collect();
     // Each poll reads pages 1, 2, … in turn, and stops at the cap: every
@@ -1235,9 +1297,9 @@ async fn full_scrape_restart() {
     let first = live.mock.seen()[0].at;
     let state = live.fake.state.clone();
     live.stop();
-    // An hour on, still in the window: the clock reads on from where
-    // the first run's did.
-    tokio::time::sleep_until(first + secs(3600)).await;
+    // The paused clock is moved on an hour, still in the window; the
+    // new clock reads on from where the first run's did.
+    tokio::time::advance((first + secs(3600)) - Instant::now()).await;
     let now = start + (Instant::now() - t0).as_secs() as i64;
     let restarted = FullScrape::new(
         full_scrape::Config::new(&[TRACKER]).unwrap(),
@@ -1362,7 +1424,9 @@ async fn arr_sends_nothing() {
         assert_eq!(inbox.deliver(arr::App::Sonarr, &grab), arr::Delivery::Found);
     }
     // A day on the clock with deliveries in it: still nothing sent.
-    tokio::time::sleep(secs(86_400)).await;
+    let day = Instant::now() + secs(86_400);
+    live.until("a day on the clock", |_| Instant::now() >= day)
+        .await;
     assert_eq!(inbox.deliver(arr::App::Sonarr, &grab), arr::Delivery::Found);
     assert_eq!(live.mock.count(), 0, "arr: requests sent");
     live.stop();
@@ -1621,6 +1685,7 @@ impl Looker {
                 Kit::with_limiter(Arc::new(MemoryState::new()), mock.clone(), limiter.clone());
             (self.call)(kit).await;
             if mock.count() == before {
+                // A step of the paused clock, as `Live::until` takes.
                 tokio::time::sleep(secs(60)).await;
             }
         }
@@ -1778,7 +1843,7 @@ lookup_rows!(
 lookup_rows!(tpdb, tpdb_rate, tpdb_backoff, tpdb_retry_after);
 lookup_rows!(stashdb, stashdb_rate, stashdb_backoff, stashdb_retry_after);
 
-/// The `<id>_interval` rows: each identify plugin's documented interval
+/// `identify_intervals`: each identify plugin's documented interval
 /// between lookups, held by the runtime.
 #[test]
 fn identify_intervals() {
@@ -1833,4 +1898,48 @@ async fn anidb_dump_once_a_day() {
         .filter(|s| s.unit.ends_with("/anime-titles.xml.gz"))
         .count();
     assert_eq!(dumps, 1, "anidb: title list fetches");
+}
+
+/// `prowlarr_indexer_backoff`: an indexer failing on its own backs off
+/// by itself, while the list and the other indexers go on.
+#[tokio::test(start_paused = true)]
+async fn prowlarr_indexer_backoff() {
+    backoff_row(Poller {
+        aim: Some("/1/api"),
+        ..prowlarr()
+    })
+    .await;
+}
+
+/// `prowlarr_indexer_retry_after`: an indexer's own 429 or 503 with
+/// `Retry-After` keeps that indexer away until then.
+#[tokio::test(start_paused = true)]
+async fn prowlarr_indexer_retry_after() {
+    retry_after_row(Poller {
+        aim: Some("/1/api"),
+        ..prowlarr()
+    })
+    .await;
+}
+
+/// `clients_list_retry_after`: a `Retry-After` on the client's list,
+/// after its sign-in in the same poll succeeded, still holds.
+#[tokio::test(start_paused = true)]
+async fn clients_list_retry_after() {
+    retry_after_row(Poller {
+        aim: Some("torrents/info"),
+        ..qbittorrent()
+    })
+    .await;
+}
+
+/// `archive_org_page_retry_after`: a `Retry-After` on a poll's second
+/// page, after its first page succeeded, still holds.
+#[tokio::test(start_paused = true)]
+async fn archive_org_page_retry_after() {
+    retry_after_row(Poller {
+        aim: Some("page 2"),
+        ..archive_org_full()
+    })
+    .await;
 }
