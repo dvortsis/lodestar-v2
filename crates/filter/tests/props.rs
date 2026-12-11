@@ -711,6 +711,97 @@ proptest! {
 /// torrent on the reference runner at 10,000 rules. [`budget`] holds it.
 const BUDGET_US: f64 = 50.0;
 
+/// How many torrents each pass of [`budget`] judges.
+const BUDGET_SET: usize = 512;
+
+/// The least time [`budget`] warms a case for before its seven timed
+/// passes, in seconds: one pass of a case at the budget, [`BUDGET_US`]
+/// × [`BUDGET_SET`] torrents, 25.6 ms (X-filter-budget-undecided).
+///
+/// A case whose one pass takes at least that long warms for one pass, as
+/// every case did before. A shorter case keeps warming until that much
+/// time has gone. The always-adult find judged at commit from prepare's
+/// trail takes about 1 µs a torrent, half a millisecond a pass, and on
+/// `main`'s CI its passes after the one warm-up fell about 12% a pass
+/// through all seven (1.5 µs to 0.7 on an EPYC 9V45). Its third-fastest pass
+/// read 16-24% over its fastest, past [`DRIFT`], on every attempt, so no
+/// attempt could decide. The fall was the case's own warming, not the
+/// host's: the calibrations either side stayed within [`DRIFT`].
+const WARM_UP_S: f64 = BUDGET_US * 1e-6 * BUDGET_SET as f64;
+
+/// The most warm-up passes [`warm_up`] runs, so a pass that reads no time
+/// can't hold it forever. The shortest case, at 0.7 µs a torrent on CI's
+/// EPYC 9V45, warms for about 70 passes.
+const MAX_WARM_UP: usize = 1_000;
+
+/// Runs `pass`, which returns the seconds it took, until it has run at
+/// least once and for [`WARM_UP_S`] in all, or [`MAX_WARM_UP`] times.
+/// Returns how many passes it ran.
+fn warm_up(mut pass: impl FnMut() -> f64) -> usize {
+    let mut spent = 0.0;
+    let mut passes = 0;
+    while passes < MAX_WARM_UP && (passes == 0 || spent < WARM_UP_S) {
+        spent += pass();
+        passes += 1;
+    }
+    passes
+}
+
+/// `main`'s `filter budget` job on 2026-12-04 (an EPYC 9V45), attempt 2:
+/// the always-adult find judged at commit from prepare's trail, in µs per
+/// torrent, the seven timed passes after one warm-up pass.
+const STILL_WARMING: [f64; 7] = [1.5, 1.3, 1.2, 1.0, 0.9, 0.8, 0.7];
+
+/// That case's k-th pass, counting the first warm-up pass as 0, in µs per
+/// torrent: 12% faster a pass, down to 0.7 µs. It reads the job's passes
+/// above to within 0.05 µs.
+fn warming(k: usize) -> f64 {
+    (1.7 * 0.88f64.powi(k as i32)).max(0.7)
+}
+
+#[test]
+fn the_warm_up_is_one_pass_at_the_budget() {
+    assert_eq!(BUDGET_SET, 512);
+    assert!((WARM_UP_S - 0.0256).abs() < 1e-12, "{WARM_UP_S}");
+    // A pass at the budget, or slower, warms once, as before.
+    assert_eq!(warm_up(|| WARM_UP_S), 1);
+    assert_eq!(warm_up(|| 0.030), 1);
+    assert_eq!(warm_up(|| 1.0), 1);
+    // A shorter one warms until 25.6 ms have gone.
+    assert_eq!(warm_up(|| 0.020), 2);
+    assert_eq!(warm_up(|| 0.0005), 52);
+    // A pass that reads no time stops at the cap.
+    assert_eq!(warm_up(|| 0.0), MAX_WARM_UP);
+}
+
+#[test]
+fn a_case_still_warming_decides_once_warm() {
+    // As the job had it: one warm-up pass left the case warming through
+    // its seven passes, too spread to decide.
+    for (k, (job, model)) in STILL_WARMING.iter().zip((1..).map(warming)).enumerate() {
+        assert!(
+            (job - model).abs() < 0.05,
+            "pass {k}: {job} against {model}"
+        );
+    }
+    let t = timing(STILL_WARMING.to_vec());
+    assert!(t.spread > DRIFT, "{t:?}");
+    let once = timing((1..8).map(warming).collect());
+    assert!(once.spread > DRIFT, "{once:?}");
+    // Warmed for 25.6 ms first, its seven passes read alike.
+    let mut k = 0;
+    let warmed = warm_up(|| {
+        let s = warming(k) * 1e-6 * BUDGET_SET as f64;
+        k += 1;
+        s
+    });
+    assert_eq!(warmed, k);
+    assert!(warmed > 50, "{warmed} warm-up passes");
+    let t = timing((k..k + 7).map(warming).collect());
+    assert!(t.spread < 0.01, "{t:?}");
+    assert_eq!(t.at, 0.7);
+}
+
 /// The runner's speed range the gate trusts, in multiples of the
 /// reference's time by the calibration. Outside it the measurement is
 /// wrong rather than the runner slow: the runners seen took 0.67× (Xeon
@@ -1735,7 +1826,10 @@ fn sigs_at_cap(items: &[Item]) -> std::sync::Arc<lodestar_filter::spam_sigs::Spa
 /// the fastest of 14 passes, and the 15% drift bound limits what noise on
 /// one side can hide. Each case decides on its third-fastest pass of
 /// seven, which noise can't make faster
-/// (`docs/decisions/2026-11-05-X-filter-budget-noise.md`). An attempt
+/// (`docs/decisions/2026-11-05-X-filter-budget-noise.md`), after a warm-up
+/// of at least one pass and 25.6 ms, so a case of a few hundred
+/// microseconds a pass is warm before it's timed ([`WARM_UP_S`],
+/// `docs/decisions/2026-12-11-X-filter-budget-undecided.md`). An attempt
 /// where every held case over budget had a pass more than 15% over its own
 /// fastest measures again. A held case still over budget is measured once
 /// more at the end of the run, on its own and with a fresh calibration
@@ -1764,7 +1858,7 @@ fn budget() {
     let _alone = bench_alone();
     // Attempts at a measurement the drift doesn't spoil.
     const ATTEMPTS: usize = 3;
-    let set = torrents(512);
+    let set = torrents(BUDGET_SET);
     let classes: Vec<_> = set
         .iter()
         .map(|(n, f)| lodestar_classify::classify(n, f))
@@ -1833,14 +1927,19 @@ fn budget() {
             .collect::<Vec<_>>()
             .join(" ")
     };
-    // A warm-up pass (the first judgment also builds the rule index),
-    // then seven passes over the set. The third-fastest decides
-    // ([`Timing`]), so slowed passes on a shared runner don't; with how far
-    // it is above the fastest pass, so a run of them is caught.
+    // A warm-up of at least one pass (the first judgment also builds the
+    // rule index) and 25.6 ms ([`warm_up`]), then seven passes over the
+    // set. The third-fastest decides ([`Timing`]), so slowed passes on a
+    // shared runner don't; with how far it is above the fastest pass, so a
+    // run of them is caught.
     let time = |what: &str, f: &dyn Fn(usize)| {
-        pass(f);
+        let warmed = warm_up(|| pass(f) * items.len() as f64 * 1e-6);
         let passes: Vec<f64> = (0..7).map(|_| pass(f)).collect();
-        println!("{what}: passes {} µs", show(&passes));
+        println!(
+            "{what}: passes {} µs, after {warmed} warm-up {}",
+            show(&passes),
+            if warmed == 1 { "pass" } else { "passes" }
+        );
         timing(passes)
     };
     // The fastest of seven calibration passes, after a warm-up.
