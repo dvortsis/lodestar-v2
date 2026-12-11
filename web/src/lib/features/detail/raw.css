@@ -11,7 +11,7 @@
 	overflow-wrap: anywhere;
 }
 .ls-detail-raw button {
-	min-height: calc(var(--spacing) * 6);
+	min-height: var(--control-height-dense);
 }
 .ls-detail-link {
 	text-decoration-line: underline;

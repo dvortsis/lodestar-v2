@@ -77,6 +77,131 @@ export function offRampSteps(text) {
 
 export const hasOffRampStep = (text) => offRampSteps(text).length > 0;
 
+/**
+ * Control heights (§10.2, design-tokens.md §6, review I23 and 02 §4a): a control is 40 px
+ * (`--control-height`) or 32 px dense (`--control-height-dense`), and grows to `--target-min` under
+ * a coarse pointer. Three ways a stray height gets in, each refused:
+ *  - a daisyUI size other than the two (`btn-xs`, `btn-lg`, `input-xl`, `select-xs`, …); daisyUI's
+ *    md is 40 px and its sm 32 px;
+ *  - a height utility on a daisyUI control class (`btn h-7`, `btn min-h-12`, `btn size-6`);
+ *  - a height declaration in a control's CSS rule (`.fr-preset { min-height: calc(var(--spacing) * 7) }`),
+ *    where a control is a `button`, `select`, `input` or `summary`, a button-like `role`, or a class
+ *    named for one (`*button`, `*btn`, `*preset`, `*-action`).
+ * A height written with the tokens is fine; so are `auto`, `0`, `100%`, `1px` (visually hidden)
+ * and a feature's own variable, which is the height decided where it is set.
+ */
+export const CONTROL_SIZE =
+	/(?:^|[\s"'`:!])(?:btn|input|select|file-input)-(?:xs|lg|xl)(?=$|[\s"'`)!])/;
+
+/** A daisyUI control class (button or one-line field) in a class string. */
+const CONTROL_CLASS = /(?:^|[\s"'`:!])(?:btn|input|select|file-input)(?=$|[\s"'`)!])/;
+
+/** A height utility: `h-7`, `min-h-12`, `size-6`, `h-(--row-height-compact)`; keywords excepted. */
+const HEIGHT_UTILITY =
+	/(?:^|[\s"'`:!])(?:(?:min-)?h|size)-(\d+(?:\.\d+)?|\(--[\w-]+\))(?=$|[\s"'`)!])/g;
+
+/** The heights a control may name: the two control tokens, the coarse target and the query bar. */
+const CONTROL_TOKENS = /^--(?:control-height(?:-dense)?|target-min|query-bar-height)$/;
+
+/** Height utilities on a daisyUI control in `text` that aren't one of the control tokens. */
+export function controlHeightUtilities(text) {
+	if (!CONTROL_CLASS.test(text)) return [];
+	return [...text.matchAll(HEIGHT_UTILITY)]
+		.filter((m) => !(m[1].startsWith('(') && CONTROL_TOKENS.test(m[1].slice(1, -1))))
+		.map((m) => m[0].trim());
+}
+
+/** A compound selector naming a control (the subject of a rule, its last compound). */
+const CONTROL_COMPOUND =
+	/^(?:button|select|input|summary)(?![\w-])|\[role=["']?(?:button|tab|radio|switch|menuitem\w*|option)["']?\]|\.[\w-]*(?:button|btn|preset)(?![\w-])|\.[\w-]+-action(?![\w-])/;
+
+/** True when one selector of the list `selectors` has a control as its subject. */
+export const isControlSelector = (selectors) =>
+	selectors.split(',').some((s) =>
+		CONTROL_COMPOUND.test(
+			s
+				.trim()
+				.split(/\s*[>+~]\s*|\s+/)
+				.pop()
+		)
+	);
+
+const HEIGHT_PROPERTY = /^(?:min-)?(?:height|block-size)$/;
+
+/** True when a CSS height value isn't a control token or a keyword (see CONTROL_SIZE). */
+export function offTokenHeight(value) {
+	const v = value.replace(/\s*!important\s*$/, '').trim();
+	if (
+		/^(?:auto|0|100%|1px|none|inherit|initial|unset|fit-content|min-content|max-content)$/.test(v)
+	)
+		return false;
+	const names = [...v.matchAll(/var\(\s*(--[\w-]+)/g)].map((m) => m[1]);
+	// A feature's own variable (`--tb-rail-h`) is the height chosen where it is set; a design token
+	// other than the control tokens (`--spacing`, `--row-height-compact`, `--icon-size-row`) is not
+	// a control height.
+	const tokens = names.filter((n) => CONTROL_TOKENS.test(n));
+	const design = names.filter(
+		(n) => !CONTROL_TOKENS.test(n) && /^--(?:spacing|row-height|icon-size|art-height|text-)/.test(n)
+	);
+	if (design.length) return true;
+	if (/\d(?:px|r?em|ch|vh|svh|dvh|lh|%)/.test(v.replace(/var\([^)]*\)/g, ''))) return true;
+	return tokens.length === 0 && names.length === 0;
+}
+
+/**
+ * Lines of `css` (a stylesheet, or a Svelte file whose `<style>` blocks are scanned) where a
+ * control's rule declares a height other than the control tokens. Nested rules and at-rules are
+ * followed; the innermost selector decides.
+ */
+export function controlHeightLines(source, isSvelte = false) {
+	const text = stripComments(source);
+	const ranges = isSvelte
+		? [...text.matchAll(/<style[^>]*>([\s\S]*?)<\/style>/g)].map((m) => [
+				m.index + m[0].indexOf('>') + 1,
+				m.index + m[0].indexOf('>') + 1 + m[1].length
+			])
+		: [[0, text.length]];
+	const lines = [];
+	for (const [start, end] of ranges) {
+		const stack = [];
+		let prelude = '';
+		let at = start;
+		for (let i = start; i < end; i++) {
+			const c = text[i];
+			if (c === '{') {
+				stack.push(prelude.trim());
+				prelude = '';
+				at = i + 1;
+			} else if (c === '}') {
+				stack.pop();
+				prelude = '';
+				at = i + 1;
+			} else if (c === ';') {
+				const decl = /^\s*([\w-]+)\s*:\s*([\s\S]*)$/.exec(prelude);
+				// The innermost rule's selector, with a nested `&` replaced by its parent's.
+				let selector = '';
+				for (const s of stack) {
+					if (!s || s.startsWith('@')) continue;
+					selector = s.includes('&') && selector ? s.replaceAll('&', selector) : s;
+				}
+				if (
+					decl &&
+					selector &&
+					HEIGHT_PROPERTY.test(decl[1]) &&
+					isControlSelector(selector) &&
+					offTokenHeight(decl[2])
+				) {
+					const offset = at + prelude.search(/\S/);
+					lines.push(text.slice(0, offset).split('\n').length);
+				}
+				prelude = '';
+				at = i + 1;
+			} else prelude += c;
+		}
+	}
+	return lines;
+}
+
 /** Attributes whose values are fragments or identifiers, never colours (`href="#add"`). */
 export const FRAGMENT_ATTRIBUTES = /^(?:href|xlink:href|id|for|name|popovertarget|aria-[a-z]+)$/;
 
@@ -101,8 +226,12 @@ function stripFragmentValues(line) {
 	);
 }
 
-/** @returns {{ line: number, kind: 'hex' | 'arbitrary' | 'spacing' | 'text' | 'breakpoint' | 'icon' }[]} */
-export function findViolations(source) {
+/**
+ * `file` (a path) says how to read `source`: a `.css` file is all CSS; a `.svelte` file (or any
+ * source with a `<style>` block) has its style blocks read as CSS for the control-height rule.
+ * @returns {{ line: number, kind: 'hex' | 'arbitrary' | 'spacing' | 'text' | 'breakpoint' | 'icon' | 'height' }[]}
+ */
+export function findViolations(source, file = '') {
 	const found = [];
 	stripComments(source)
 		.split('\n')
@@ -113,13 +242,21 @@ export function findViolations(source) {
 			if (OFF_SCALE_TEXT.test(line)) found.push({ line: i + 1, kind: 'text' });
 			if (DEAD_BREAKPOINT.test(line)) found.push({ line: i + 1, kind: 'breakpoint' });
 			if (UNWEIGHTED_ICON.test(line)) found.push({ line: i + 1, kind: 'icon' });
+			if (CONTROL_SIZE.test(line) || controlHeightUtilities(line).length)
+				found.push({ line: i + 1, kind: 'height' });
 		});
-	return found;
+	const css = file.endsWith('.css');
+	if (css || file.endsWith('.svelte') || /<style[\s>]/.test(source)) {
+		for (const line of new Set(controlHeightLines(source, !css)))
+			if (!found.some((f) => f.line === line && f.kind === 'height'))
+				found.push({ line, kind: 'height' });
+	}
+	return found.sort((a, b) => a.line - b.line);
 }
 
 // §10.18: no hex colours and no Tailwind arbitrary values outside the theme module; §10.2:
 // spacing utilities only on the ramp (design-tokens.md §5); no dead breakpoint variants and no
-// unweighted Phosphor icons (X-ui-guards).
+// unweighted Phosphor icons (X-ui-guards); control heights only from the two tokens (X-ctl-geometry).
 // The eslint rule (`lodestar/no-banned-literals` in eslint.config.js), here beside its patterns so
 // bans.test.ts can run it; scripts/check-bans.mjs uses the same patterns.
 export const noBannedLiterals = {
@@ -147,6 +284,13 @@ export const noBannedLiterals = {
 					node,
 					message:
 						'Phosphor icon without a weight: import the -bold glyph (-fill only for selected or on states).'
+				});
+			}
+			if (CONTROL_SIZE.test(text) || controlHeightUtilities(text).length) {
+				context.report({
+					node,
+					message:
+						'Control height outside the two tokens: use the default (40 px) or dense (32 px) control, or h-(--control-height) / h-(--control-height-dense).'
 				});
 			}
 			const steps = offRampSteps(text);

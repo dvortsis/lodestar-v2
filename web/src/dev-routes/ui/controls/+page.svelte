@@ -3,9 +3,11 @@
 	import IconButton from '$lib/ui/controls/IconButton.svelte';
 	import SegmentedControl from '$lib/ui/controls/SegmentedControl.svelte';
 	import IconGear from '~icons/ph/gear-bold';
+	import IconInfo from '~icons/ph/info-bold';
 
 	const variants = ['primary', 'secondary', 'quiet', 'danger'] as const;
 	let density = $state('comfortable');
+	let view = $state('rows');
 	let loading = $state(false);
 </script>
 
@@ -54,5 +56,27 @@
 			]}
 		/>
 		<p class="text-small text-muted-text" data-testid="density-value">Selected: {density}</p>
+		<SegmentedControl
+			label="View"
+			dense
+			bind:value={view}
+			options={[
+				{ value: 'rows', label: 'Rows' },
+				{ value: 'cards', label: 'Cards' }
+			]}
+		/>
+	</section>
+
+	<!-- Geometry checks (X-ctl-geometry, e2e/ctl-geometry.routes.test.ts): an icon in caption text
+	     with no size of its own, and a paragraph longer than the prose measure. -->
+	<section class="flex flex-col gap-2">
+		<span class="inline-flex items-center gap-1 text-caption" data-testid="caption-icon"
+			><IconInfo aria-hidden="true" />Caption with an unsized icon</span
+		>
+		<p data-testid="long-prose">
+			A paragraph that runs well past seventy characters a line, so the prose measure has to stop
+			it: the column it sits in is wider than the measure, and the line breaks where the measure
+			ends rather than at the column's edge, which keeps long help text and notes readable.
+		</p>
 	</section>
 </div>
