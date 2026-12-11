@@ -6,7 +6,8 @@
 	import { PAGE_BODY_WIDE, PAGE_FRAME, PAGE_H1 } from '../layout/classes';
 	import { CHAPTER_ORDER, CHAPTERS } from './chapters';
 	import { resolve } from '$app/paths';
-	import { TERM_KEYS, TERMS } from './terms';
+	import { TERMS } from './terms';
+	import { INDEX_TERMS } from './index-terms';
 
 	let query = $state('');
 	const needle = $derived(query.trim().toLowerCase());
@@ -18,7 +19,12 @@
 			return has(c.title(), c.lead(), ...c.items.map((i) => i()));
 		})
 	);
-	const terms = $derived(TERM_KEYS.filter((k) => has(TERMS[k].label(), TERMS[k].text())));
+	// Every term: those a topic's "What's this?" explains (its "More in Help" lands on the entry's id),
+	// then those no topic uses.
+	const ALL = { ...TERMS, ...INDEX_TERMS };
+	const terms = $derived(
+		(Object.keys(ALL) as (keyof typeof ALL)[]).filter((k) => has(ALL[k].label(), ALL[k].text()))
+	);
 </script>
 
 <svelte:head><title>{m.help_title()} · Lodestar</title></svelte:head>
@@ -61,8 +67,8 @@
 				<dl class="flex flex-col gap-3">
 					{#each terms as key (key)}
 						<div id="term-{key}">
-							<dt class="font-semibold">{TERMS[key].label()}</dt>
-							<dd class="max-w-(--prose-measure)">{TERMS[key].text()}</dd>
+							<dt class="font-semibold">{ALL[key].label()}</dt>
+							<dd class="max-w-(--prose-measure)">{ALL[key].text()}</dd>
 						</div>
 					{/each}
 				</dl>

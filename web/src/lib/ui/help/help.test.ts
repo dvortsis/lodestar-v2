@@ -3,8 +3,36 @@ import { describe, expect, it, vi } from 'vitest';
 import { CHAPTER_ORDER, CHAPTERS } from './chapters';
 import HelpChapter from './HelpChapter.svelte';
 import HelpIndex from './HelpIndex.svelte';
+import { INDEX_TERMS } from './index-terms';
 import TermHelp from './TermHelp.svelte';
-import { TERM_KEYS, TERMS } from './terms';
+import { TERM_KEYS, TERMS, type TermKey } from './terms';
+
+// The glossary keys /help explains (docs/ui-glossary.md): the popover's and the index's together.
+const ALL_KEYS = [
+	'junk',
+	'unverified',
+	'backfill',
+	'trackers_reporting',
+	'composition',
+	'clone',
+	'version_group',
+	'estimate',
+	'dht_estimate',
+	'size_binary',
+	'seeders',
+	'never_scraped',
+	'hidden_by_filters',
+	'searchable',
+	'discovered',
+	'alert',
+	'resolved_title',
+	'update_fix',
+	'torznab_key'
+];
+/** Every term a topic's "What's this?" shows, with its topic. */
+const USED = CHAPTER_ORDER.flatMap((slug) =>
+	Object.values(CHAPTERS[slug].terms ?? {}).map((term) => ({ slug, term: term as TermKey }))
+);
 
 const repository = vi.hoisted(() => ({
 	value: 'https://github.com/example/lodestar' as string | null,
@@ -35,13 +63,39 @@ describe('help topics', () => {
 	});
 
 	it('words each term for the reader and keeps the glossary keys', () => {
-		expect(TERM_KEYS).toEqual(expect.arrayContaining(['junk', 'estimate', 'trackers_reporting']));
+		expect(TERM_KEYS).toEqual(expect.arrayContaining(['junk', 'estimate']));
+		expect(Object.keys(INDEX_TERMS)).toContain('trackers_reporting');
 		for (const key of TERM_KEYS) {
 			expect(TERMS[key].label(), key).not.toBe('');
 			expect(TERMS[key].text().length, key).toBeGreaterThan(20);
 		}
 		// "≈" is explained as an estimate, in plain words (§10.12).
 		expect(TERMS.estimate.text()).toMatch(/estimate/i);
+	});
+
+	it('keeps in the popover module only the terms a topic uses, and the rest in the index module', () => {
+		// X-help-terms: the popover's lazy chunk carries terms.ts, so a term no topic uses lives in
+		// index-terms.ts, which only /help imports.
+		expect(new Set(USED.map((u) => u.term))).toEqual(new Set(TERM_KEYS));
+		const index = Object.keys(INDEX_TERMS);
+		expect(index.filter((k) => k in TERMS)).toEqual([]);
+		expect([...TERM_KEYS, ...index].sort()).toEqual([...ALL_KEYS].sort());
+		for (const [key, t] of Object.entries(INDEX_TERMS)) {
+			expect(t.label(), key).not.toBe('');
+			expect(t.text().length, key).toBeGreaterThan(20);
+		}
+	});
+
+	it('gives Settings and Connect a "What\'s this?" for their glossary terms', () => {
+		expect(CHAPTERS.settings.terms).toEqual({ 2: 'update_fix' });
+		expect(CHAPTERS.connect.terms).toEqual({ 0: 'torznab_key' });
+		// The glossary's facts, in the reader's words (docs/ui-glossary.md update_fix, torznab_key).
+		expect(TERMS.update_fix.label()).toBe('Fixes only');
+		expect(TERMS.update_fix.text()).toMatch(/bug and security fixes only/);
+		expect(TERMS.update_fix.text()).toMatch(/never migrate your data/);
+		expect(TERMS.torznab_key.label()).toBe('Torznab key');
+		expect(TERMS.torznab_key.text()).toMatch(/Torznab scope only/);
+		expect(TERMS.torznab_key.text()).toMatch(/shown once; Lodestar keeps only a hash/);
 	});
 });
 
@@ -62,6 +116,24 @@ describe('TermHelp', () => {
 		expect(button.getAttribute('aria-expanded')).toBe('false');
 	});
 
+	for (const [term, label] of [
+		['update_fix', 'Fixes only'],
+		['torznab_key', 'Torznab key']
+	] as const) {
+		it(`explains ${term} and links to its entry on /help`, async () => {
+			render(TermHelp, { term });
+			const button = screen.getByRole('button', { name: `What's this? ${label}` });
+			button.focus();
+			await fireEvent.click(button);
+			const panel = await screen.findByRole('dialog', { name: label }, { timeout: 10_000 });
+			expect(panel.textContent).toContain(TERMS[term].text());
+			expect(panel.querySelector('a')?.getAttribute('href')).toBe(`/help#term-${term}`);
+			await fireEvent.keyDown(panel, { key: 'Escape' });
+			await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull(), { timeout: 10_000 });
+			await waitFor(() => expect(document.activeElement).toBe(button), { timeout: 10_000 });
+		});
+	}
+
 	it('is a button whose aria-expanded follows the popover', async () => {
 		// The keyboard path (Tab, Enter, Esc, focus back) is in e2e/help.keyboard.test.ts.
 		render(TermHelp, { term: 'estimate' });
@@ -74,6 +146,19 @@ describe('TermHelp', () => {
 });
 
 describe('/help', () => {
+	it('lists every term, and every "More in Help" link lands on an entry', () => {
+		const { container } = render(HelpIndex);
+		for (const key of ALL_KEYS) {
+			expect(container.querySelector(`#term-${key} dt`)?.textContent?.trim(), key).toBeTruthy();
+		}
+		expect(container.querySelectorAll('[id^="term-"]')).toHaveLength(ALL_KEYS.length);
+		for (const { slug, term } of USED) {
+			expect(container.querySelector(`#term-${term}`), `${slug}: ${term}`).not.toBeNull();
+		}
+		expect(screen.getByText(TERMS.update_fix.text())).toBeTruthy();
+		expect(screen.getByText(INDEX_TERMS.resolved_title.text())).toBeTruthy();
+	});
+
 	it('lists the topics and the terms, and filters both with the search box', async () => {
 		render(HelpIndex);
 		for (const slug of CHAPTER_ORDER) {
@@ -114,6 +199,21 @@ describe('a help topic', () => {
 		);
 		expect(link.getAttribute('target')).toBe('_blank');
 		expect(link.getAttribute('rel')).toContain('noopener');
+	});
+
+	it('puts the new "What\'s this?" after the item that uses the term', async () => {
+		repository.value = null;
+		for (const [slug, term, index] of [
+			['settings', 'update_fix', 2],
+			['connect', 'torznab_key', 0]
+		] as const) {
+			const { unmount } = render(HelpChapter, { slug });
+			const button = await screen.findByTestId(`term-help-${term}`, {}, { timeout: 10_000 });
+			const items = screen.getByTestId('help-items').querySelectorAll('li');
+			expect(items[index]?.contains(button), slug).toBe(true);
+			expect(screen.getAllByRole('button', { name: /What's this\?/ }), slug).toHaveLength(1);
+			unmount();
+		}
 	});
 
 	it('shows text only, with no external link, when the build names no repository or the lookup fails', async () => {
