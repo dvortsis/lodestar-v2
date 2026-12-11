@@ -201,6 +201,11 @@ fn run() -> ExitCode {
             fixture_variant: None,
             child,
         } => {
+            // The worker's crawl interface variable, which `serve` doesn't
+            // read: refused before anything is read or bound (X-vpn-serve-env).
+            if let Err(e) = config::refuse_worker_interface(|k| std::env::var_os(k)) {
+                return cli::report(&cli::LoadError::Config(e));
+            }
             let config = match load(config_path.clone()) {
                 Ok(c) => c,
                 Err(e) => return cli::report(&e),
