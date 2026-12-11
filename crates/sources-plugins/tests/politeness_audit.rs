@@ -35,8 +35,9 @@
 //!   bucket. Only where a plugin sends more than one request to a host
 //!   within its poll interval: elsewhere the poll interval is the
 //!   stricter cap and the bucket never binds;
-//! - for an identify plugin, `identify_intervals`: the identify runtime
-//!   paces its lookups at the plugin's own interval at least.
+//! - for an identify plugin, `identify_intervals` and `identify_pacing`:
+//!   the identify runtime sets the plugin's own interval at least, and,
+//!   running, asks it no faster.
 //!
 //! Each rate, back-off and `Retry-After` row, and each poll row but the
 //! download clients' and the torrent caches' (which also wait on their
@@ -1844,9 +1845,200 @@ lookup_rows!(tpdb, tpdb_rate, tpdb_backoff, tpdb_retry_after);
 lookup_rows!(stashdb, stashdb_rate, stashdb_backoff, stashdb_retry_after);
 
 /// `identify_intervals`: each identify plugin's documented interval
-/// between lookups, held by the runtime.
+/// between lookups, as the runtime configures it.
 #[test]
 fn identify_intervals() {
+    for (p, documented) in identify_plugins() {
+        lookup_interval_row(p, documented);
+    }
+}
+
+/// An identify plugin as the runtime sees it, but whose lookups only
+/// note when they were asked and answer no match: the plugin's own
+/// manifest, terms, policy and interval, so the runtime paces it as it
+/// would the real one. Its kinds are all kinds, so one stored film is an
+/// item every plugin may be asked about; kinds never change the pacing.
+struct Timed {
+    inner: Arc<dyn Identifier>,
+    asked: Mutex<Vec<Instant>>,
+}
+
+impl Identifier for Timed {
+    fn manifest(&self) -> &lodestar_sources::Manifest {
+        self.inner.manifest()
+    }
+
+    fn policy(&self) -> &Policy {
+        self.inner.policy()
+    }
+
+    fn kinds(&self) -> &[MediaKind] {
+        &MediaKind::ALL
+    }
+
+    fn min_interval(&self) -> Duration {
+        self.inner.min_interval()
+    }
+
+    fn terms(&self) -> &identify::Terms {
+        self.inner.terms()
+    }
+
+    fn lookup<'a>(
+        &'a self,
+        _: &'a Kit,
+        _: &'a identify::Query,
+    ) -> BoxFuture<'a, Result<identify::Lookup, lodestar_sources::PluginError>> {
+        self.asked.lock().unwrap().push(Instant::now());
+        Box::pin(async { Ok(identify::Lookup::NoMatch) })
+    }
+}
+
+/// A verified torrent named `name`, holding one 900 MB video file, stored
+/// as the DHT found it and classified: a film every gate passes.
+fn put_film(store: &mut lodestar_store::Store, name: &str, dht: SourceId) -> i64 {
+    let file = format!("{}.mkv", name.replace(' ', "."));
+    let (len, piece) = (900u64 << 20, 1u64 << 18);
+    let pieces = usize::try_from(len.div_ceil(piece)).unwrap();
+    let mut raw = format!(
+        "d5:filesld6:lengthi{len}e4:pathl{}:{file}eee4:name{}:{name}12:piece lengthi{piece}e6:pieces{}:",
+        file.len(),
+        name.len(),
+        20 * pieces
+    )
+    .into_bytes();
+    raw.extend(std::iter::repeat_n(0u8, 20 * pieces));
+    raw.push(b'e');
+    let info = lodestar_metainfo::Info::parse(&raw).unwrap();
+    let id = store
+        .insert(&[lodestar_store::NewTorrent {
+            info: &info,
+            raw_info: None,
+            discovered_at: 1_700_000_000,
+            metadata_at: 1_700_000_000,
+            extra_flags: 0,
+            source: dht,
+        }])
+        .unwrap()[0]
+        .id();
+    let files = lodestar_pipeline::enrich::file_infos(
+        &info.files,
+        info.path_encoding,
+        lodestar_classify::payload::Layout::of(&info),
+    );
+    let e = lodestar_pipeline::enrich::enrich_with_rule(name, &files, None);
+    store.set_enrichments(&[(id, e)]).unwrap();
+    id
+}
+
+/// One plugin's row of `identify_pacing`: the identify runtime, running
+/// as a source on the paused clock with its interval set to nothing,
+/// asks the plugin about [`PACED`] opened items no closer together than
+/// the plugin's documented interval (or the runtime's floor, where
+/// longer).
+async fn lookup_pacing_row(p: Arc<dyn Identifier>, documented: Duration) {
+    use lodestar_pipeline::identify::{Config, IdentifySource};
+    const PACED: usize = 4;
+    let id = p.manifest().id;
+    let mut store =
+        lodestar_store::Store::open_in_memory(lodestar_store::StoreConfig::default()).unwrap();
+    let dht = store.register_source("dht", "1", 0).unwrap();
+    let source = store.register_source(id, "1", 0).unwrap();
+    // Enabled and consented to, with every credential it declares stored.
+    let names: Vec<&str> = p.policy().credentials.iter().map(|c| c.name).collect();
+    let names = if names.is_empty() {
+        vec!["api_key"]
+    } else {
+        names
+    };
+    let secrets: Vec<(&str, &[u8])> = names.iter().map(|n| (*n, &b"sealed"[..])).collect();
+    store
+        .update_source_secrets(source, &secrets, &[], None)
+        .unwrap();
+    let ack = lodestar_sources::consent::Ack::of(p.manifest()).encode();
+    store.enable_source(source, Some(&ack)).unwrap();
+    let items: Vec<i64> = (0..PACED)
+        .map(|i| {
+            put_film(
+                &mut store,
+                &format!("Item{i} Harbour Film 2010 1080p BluRay x264"),
+                dht,
+            )
+        })
+        .collect();
+    let timed = Arc::new(Timed {
+        inner: p.clone(),
+        asked: Mutex::default(),
+    });
+    let (src, interest) = IdentifySource::new(
+        timed.clone(),
+        Arc::new(Mutex::new(store)),
+        Arc::new(lodestar_filter::Handle::new(lodestar_filter::Engine::new(
+            lodestar_filter::Core::new(
+                lodestar_filter::Lists {
+                    sexual: lodestar_filter::TermSet::of(&["sextoken"]),
+                    child_roles: lodestar_filter::TermSet::of(&["roletoken"]),
+                    codes: lodestar_filter::TermSet::of(&["codex"]),
+                },
+                lodestar_filter::CsList::default(),
+                lodestar_filter::Switches::default(),
+            ),
+        ))),
+        lodestar_pipeline::source_adult::AdultSources::default(),
+        Arc::new(NoSwitch),
+        Config {
+            interval: Duration::ZERO,
+            background: false,
+            idle: Duration::from_millis(10),
+            // Noon on a fixed day: the day's count never rolls over.
+            clock: || 20_000 * 86_400 + 43_200,
+            ..Config::default()
+        },
+    )
+    .unwrap();
+    for &item in &items {
+        assert!(interest.opened(item), "{id}: item {item} not queued");
+    }
+    let (tx, _found) = tokio::sync::mpsc::channel(16);
+    let (stop, shutdown) = lodestar_sources::Shutdown::new();
+    let mock = Mock::new(not_found(), by_url, Script::Normal, Duration::ZERO);
+    let kit = Kit::with_limiter(
+        Arc::new(MemoryState::new()),
+        mock.clone(),
+        HostLimiter::new(limits(p.policy())),
+    );
+    let ctx = lodestar_sources::SourceCtx {
+        source,
+        emitter: lodestar_sources::Emitter::new(source, tx),
+        peer_requests: None,
+        peer_replies: None,
+        shutdown,
+        kit,
+    };
+    let task = tokio::spawn(async move { src.run(ctx).await });
+    let start = std::time::Instant::now();
+    while timed.asked.lock().unwrap().len() < PACED {
+        assert!(
+            start.elapsed() < DEADLINE,
+            "{id}: {} of {PACED} lookups after {DEADLINE:?}",
+            timed.asked.lock().unwrap().len()
+        );
+        // A step of the paused clock, short beside every interval.
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+    let _ = stop.send(true);
+    let _ = task.await;
+    let asked = timed.asked.lock().unwrap().clone();
+    assert_spaced(
+        &format!("{id}: lookups"),
+        &asked,
+        documented.max(MIN_INTERVAL_FLOOR),
+    );
+    assert_eq!(mock.count(), 0, "{id}: the stand-in sent a request");
+}
+
+/// The identify plugins and their documented intervals between lookups.
+fn identify_plugins() -> Vec<(Arc<dyn Identifier>, Duration)> {
     let none = || creds(&[]);
     let rows: Vec<(Arc<dyn Identifier>, u64)> = vec![
         (Arc::new(anidb::AniDb::new(none())), 2_000),
@@ -1862,8 +2054,17 @@ fn identify_intervals() {
         (Arc::new(tvdb::Tvdb::new(none())), 1_000),
         (Arc::new(wikidata::Wikidata::new()), 2_000),
     ];
-    for (p, ms) in rows {
-        lookup_interval_row(p, Duration::from_millis(ms));
+    rows.into_iter()
+        .map(|(p, ms)| (p, Duration::from_millis(ms)))
+        .collect()
+}
+
+/// `identify_pacing`: each identify plugin, run by the identify runtime,
+/// is asked no faster than its documented interval between lookups.
+#[tokio::test(start_paused = true)]
+async fn identify_pacing() {
+    for (p, documented) in identify_plugins() {
+        lookup_pacing_row(p, documented).await;
     }
 }
 

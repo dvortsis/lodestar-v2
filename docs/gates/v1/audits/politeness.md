@@ -11,7 +11,7 @@ All tests are in `crates/sources-plugins/tests/politeness_audit.rs`, unless a ro
 - **The plugin's real code path.** Each plugin runs, or is asked to look something up, through its own code. Its HTTP goes through the kit's `Client` and `HostLimiter`, with the limits its own policy gives it. It reaches a mock server at the `Fetch` seam, the same seam its contract tests replay fixtures on. Nothing touches the network.
 - **The mock server** answers from the plugin's own recorded fixtures, or with the failures a row scripts. It records when each request arrived, and how many were in flight at once.
 - **Time.** Tests run on tokio's paused clock, so a day of polls takes milliseconds. Waits are conditions with a 30 s real-time deadline. There are no fixed sleeps.
-- **Each row can fail.** Each of the limiter's per-host bucket, poll gate, back-off and `Retry-After` handling was taken out by hand in turn. Every rate, back-off and `Retry-After` row then failed, as did every poll row but two. Those two, `clients_poll` and `torrent_cache_poll`, are held by the plugin's own wait as well, and their rows say so. The other rows check a plugin's own cap (pages, quota, window, agents) directly.
+- **Each row can fail.** Each of the limiter's per-host bucket, poll gate, back-off and `Retry-After` handling was taken out by hand in turn. Every rate, back-off and `Retry-After` row then failed, as did every poll row but two. Those two, `clients_poll` and `torrent_cache_poll`, are held by the plugin's own wait as well, and their rows say so. With the identify runtime's wait between lookups taken out, `identify_pacing` failed. The other rows check a plugin's own cap (pages, quota, window, agents) directly.
 
 ## Caps every plugin shares
 
@@ -68,7 +68,7 @@ These are enforced in `crates/sources/src/manifest.rs` and `crates/sources/src/h
 | | | across a restart | still 1 a day | `full_scrape.rs` (last attempt in plugin state) | `full_scrape_restart` | pass |
 | | | schedule window | 01:00 to 07:00 | `full_scrape.rs` (`SCHEDULE`) | `full_scrape_window` | pass |
 | | | per-host rate | 1 a minute | limiter | none: one request a day a host | n/a |
-| | | back-off | 1 h to 1 day | limiter | `full_scrape_backoff` | pass |
+| | | back-off | 1 h to 1 day; only the base (1 h) is observable, because the daily quota keeps the host away longer than any later step | limiter | `full_scrape_backoff` | pass |
 | | | `Retry-After` | honoured | limiter | `full_scrape_retry_after` | pass |
 | | | reply size | 256 MiB, 10 min, 1 min stall | `full_scrape.rs` (`STREAM`) | `a_reply_over_the_plugins_cap_fails_closed` (`tests/full_scrape.rs`) | pass |
 | Torrent caches (`torrent_cache`) | off by consent gate | lookups | 1 a minute per cache | `torrent_cache.rs` (`next_poll`) | `torrent_cache_poll` | pass |
@@ -86,24 +86,25 @@ The identify plugins and the adult enrichers look things up when asked. None is 
 
 Each lookup in the rate and failure rows uses a new plugin on a new state, sharing one limiter, so only the limiter paces it and no cached answer spares a request. TheTVDB keeps one plugin, as the runtime would: see note 3.
 
-| Plugin | Per-host rate | Interval between lookups | Back-off | Tests (all pass) |
-|---|---|---|---|---|
-| AniDB (`anidb`) | 1 per 2 s | 2 s | 10 min to 6 h | `anidb_rate`, `anidb_backoff`, `anidb_retry_after`, `identify_intervals`, `anidb_dump_once_a_day` |
-| AniList (`anilist`) | 1 per 2 s | 2 s | 60 s to 6 h | `anilist_rate`, `anilist_backoff`, `anilist_retry_after`, `identify_intervals` |
-| Discogs (`discogs`) | 1 per 2.4 s | 2.4 s | 60 s to 6 h | `discogs_rate`, `discogs_backoff`, `discogs_retry_after`, `identify_intervals` |
-| IGDB (`igdb`) | 1 a second | 1 s | 60 s to 6 h | `igdb_rate`, `igdb_backoff`, `igdb_retry_after`, `identify_intervals` |
-| MusicBrainz (`musicbrainz`) | 1 a second | 1 s | 60 s to 6 h | `musicbrainz_rate`, `musicbrainz_backoff`, `musicbrainz_retry_after`, `identify_intervals` |
-| Open Library (`openlibrary`) | 1 a second | 1 s | 60 s to 6 h | `openlibrary_rate`, `openlibrary_backoff`, `openlibrary_retry_after`, `identify_intervals` |
-| PreDB (`predb`) | 1 per 2 s | 2 s | 60 s to 6 h | `predb_rate`, `predb_backoff`, `predb_retry_after`, `identify_intervals` |
-| srrDB (`srrdb`) | 1 per 10 s | 10 s | 60 s to 6 h | `srrdb_rate`, `srrdb_backoff`, `srrdb_retry_after`, `identify_intervals` |
-| Steam (`steam`) | 1 a second | 100 ms (the runtime's floor) | 60 s to 6 h | `steam_rate`, `steam_backoff`, `steam_retry_after`, `identify_intervals` |
-| TMDB (`tmdb`) | 1 a second (declares 10; the floor wins) | 100 ms | 60 s to 6 h | `tmdb_rate`, `tmdb_backoff`, `tmdb_retry_after`, `identify_intervals` |
-| TheTVDB (`tvdb`) | 1 a second | 1 s | 60 s to 6 h | `tvdb_rate`, `tvdb_backoff`, `tvdb_retry_after`, `identify_intervals` |
-| Wikidata (`wikidata`) | 1 a second | 2 s | 60 s to 6 h | `wikidata_rate`, `wikidata_backoff`, `wikidata_retry_after`, `identify_intervals` |
-| ThePornDB (`tpdb`), on hold | 1 a second | none (not an identify plugin) | 60 s to 6 h | `tpdb_rate`, `tpdb_backoff`, `tpdb_retry_after` |
-| StashDB (`stashdb`), on hold | 1 a second | none | 60 s to 6 h | `stashdb_rate`, `stashdb_backoff`, `stashdb_retry_after` |
+| Plugin | Per-host rate | Interval between lookups | Back-off | Tests | Result |
+|---|---|---|---|---|---|
+| AniDB (`anidb`) | 1 per 2 s | 2 s | 10 min to 6 h | `anidb_rate`, `anidb_backoff`, `anidb_retry_after`, `identify_intervals`, `identify_pacing`, `anidb_dump_once_a_day` | pass |
+| AniList (`anilist`) | 1 per 2 s | 2 s | 60 s to 6 h | `anilist_rate`, `anilist_backoff`, `anilist_retry_after`, `identify_intervals`, `identify_pacing` | pass |
+| Discogs (`discogs`) | 1 per 2.4 s | 2.4 s | 60 s to 6 h | `discogs_rate`, `discogs_backoff`, `discogs_retry_after`, `identify_intervals`, `identify_pacing` | pass |
+| IGDB (`igdb`) | 1 a second | 1 s | 60 s to 6 h | `igdb_rate`, `igdb_backoff`, `igdb_retry_after`, `identify_intervals`, `identify_pacing` | pass |
+| MusicBrainz (`musicbrainz`) | 1 a second | 1 s | 60 s to 6 h | `musicbrainz_rate`, `musicbrainz_backoff`, `musicbrainz_retry_after`, `identify_intervals`, `identify_pacing` | pass |
+| Open Library (`openlibrary`) | 1 a second | 1 s | 60 s to 6 h | `openlibrary_rate`, `openlibrary_backoff`, `openlibrary_retry_after`, `identify_intervals`, `identify_pacing` | pass |
+| PreDB (`predb`) | 1 per 2 s | 2 s | 60 s to 6 h | `predb_rate`, `predb_backoff`, `predb_retry_after`, `identify_intervals`, `identify_pacing` | pass |
+| srrDB (`srrdb`) | 1 per 10 s | 10 s | 60 s to 6 h | `srrdb_rate`, `srrdb_backoff`, `srrdb_retry_after`, `identify_intervals`, `identify_pacing` | pass |
+| Steam (`steam`) | 1 a second | 100 ms (the runtime's floor) | 60 s to 6 h | `steam_rate`, `steam_backoff`, `steam_retry_after`, `identify_intervals`, `identify_pacing` | pass |
+| TMDB (`tmdb`) | 1 a second (declares 10; the floor wins) | 100 ms | 60 s to 6 h | `tmdb_rate`, `tmdb_backoff`, `tmdb_retry_after`, `identify_intervals`, `identify_pacing` | pass |
+| TheTVDB (`tvdb`) | 1 a second | 1 s | 60 s to 6 h | `tvdb_rate`, `tvdb_backoff`, `tvdb_retry_after`, `identify_intervals`, `identify_pacing` | pass |
+| Wikidata (`wikidata`) | 1 a second | 2 s | 60 s to 6 h: the search request, pass; the entities request, **gap G2** | `wikidata_rate`, `wikidata_backoff`, `wikidata_retry_after`, `identify_intervals`, `identify_pacing` | pass, except **gap G2** |
+| ThePornDB (`tpdb`), on hold | 1 a second | none (not an identify plugin) | 60 s to 6 h | `tpdb_rate`, `tpdb_backoff`, `tpdb_retry_after` | pass |
+| StashDB (`stashdb`), on hold | 1 a second | none | 60 s to 6 h | `stashdb_rate`, `stashdb_backoff`, `stashdb_retry_after` | pass |
 
-- Rate, back-off and `Retry-After` are enforced by the limiter (`http.rs`). The interval between lookups is enforced by the identify runtime (`crates/pipeline/src/identify.rs`, `IdentifySource::new`), which never goes below the plugin's own interval or the 100 ms floor.
+- Rate, back-off and `Retry-After` are enforced by the limiter (`http.rs`). The interval between lookups is enforced by the identify runtime (`crates/pipeline/src/identify.rs`): `IdentifySource::new` sets it, never below the plugin's own interval or the 100 ms floor, and its run loop waits it out after each lookup. `identify_intervals` checks the interval it sets. `identify_pacing` runs the runtime on the paused clock, with its own interval set to nothing, and checks when it asked each plugin about four opened items. In that row the plugin's lookups only note the time and answer no match, and it accepts every kind of work, so one stored film serves every plugin; its manifest, terms, policy and interval are the plugin's own.
+- Wikidata's back-off is proved for its first request, the search. A lookup that finds a match sends a second request, for the entities, and that one's back-off never grows: gap G2.
 - `anidb_dump_once_a_day`: AniDB bans clients that fetch its title list more than once a day. The last fetch is kept in the plugin's state, so even a restarted plugin doesn't fetch it again within a day (`anidb.rs`, `DUMP_EVERY`).
 - Some plugins add pacing of their own on top: Steam waits an hour after a failed list fetch (`a_failed_refresh_keeps_the_old_index_and_waits_to_retry`, `tests/steam.rs`), and Discogs paces to its plan's rate (`lookups_are_paced_at_the_plans_rate`, `tests/discogs.rs`).
 
@@ -112,7 +113,7 @@ Each lookup in the rate and failure rows uses a new plugin on a new state, shari
 | # | Gap | Plugins | Why | Next step |
 |---|---|---|---|---|
 | G1 | **User schedule windows are not enforced.** A window set in a source's settings is stored and shown, but no plugin is started or stopped by it. Only the full scrape keeps its own built-in window. | all but the full scrape | `docs/decisions/2026-11-02-SRC-14a.md`: `schedule.enforced` is always false, handed to scheduler v2 (§18.4). | An `X-*` slice before R-v1-cut, or the owner moves it to 1.1. No test can pass until it exists. |
-| G2 | **The back-off of a request after a poll's first never grows.** A later request in a poll (the client's list or an export, an Archive page after the first) goes through `Client::send`, which backs the host off. The next poll's first request succeeds, and a success resets the host's failure count, so the back-off restarts at its first step every poll. A client whose list keeps failing is asked about once a minute, for ever, not backed off to an hour; the Archive is asked about once an hour, not backed off to six. A test that fails the list (`aim: "torrents/info"`) or page 2 (`aim: "page 2"`) in `backoff_row` shows it. | `download_clients`, `archive_org` | `HostLimiter::record_poll` and `record` in `crates/sources/src/http.rs`: any success on a host resets it. | An `X-*` slice: keep a failing request's back-off across a poll's other successes (for example, back off the poll unit too), then add those two rows. |
+| G2 | **A failing request after a successful one never backs off further.** When one poll or lookup sends a host more than one request (a client's list or an export after its sign-in, an Archive page after the first, Wikidata's entities request after its search), the later ones go through `Client::send`. A failure there backs the host off, but the next poll's or lookup's first request succeeds, and any success resets the host's failure count, so the back-off restarts at its first step every time. A client whose list keeps failing is asked about once a minute, for ever, not backed off to an hour; the Archive about once an hour, not backed off to six; Wikidata's entities request every 60 to 90 s, not backed off to six hours. A row that fails only that request shows it: `aim: "torrents/info"` or `aim: "page 2"` in `backoff_row`, or `aim: "wbgetentities"` in `lookup_backoff_row`. | `download_clients`, `archive_org`, `wikidata` | `HostLimiter::success`, which `record` and `record_poll` in `crates/sources/src/http.rs` call on any success: it resets the whole host. | An `X-*` slice: keep a failing request's back-off across other successes on its host, for every request sent through `send`, not only a poll's (a lookup has no poll unit to back off). Then add those three rows. |
 
 The agents setting is also not enforced (same decision file), but it is not a gap here: every plugin's policy allows one agent, every plugin runs as one task, and each poll row shows at most one request in flight. Prowlarr runs its own *agents* setting, tested by `prowlarr_agents`.
 
