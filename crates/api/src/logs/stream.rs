@@ -14,12 +14,14 @@
 //!   newest; the skipped lines stay readable through `GET /logs`.
 //! - **Purges:** when a data kind turns off, an `event: purge` comes
 //!   before any line read after it.
+//! - **Caps:** per client, by the API's one client key
+//!   ([`LeaseClient`], as `/events` and the search lease count), and in
+//!   all; past either, a 429.
 //! - **It ends with its session:** at each heartbeat it re-checks what
 //!   let it in, the cookie or the trusted proxy's header from the same
 //!   TCP peer.
 
 use std::convert::Infallible;
-use std::net::IpAddr;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll};
@@ -28,7 +30,6 @@ use axum::body::{Body, Bytes};
 use axum::extract::{RawQuery, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use sha2::{Digest, Sha256};
 use tokio::sync::{mpsc, watch};
 
 use super::{
@@ -38,7 +39,8 @@ use super::{
 use crate::dto::error::ErrorEnvelope;
 use crate::error::{ApiError, ApiResult};
 use crate::extract::Peer;
-use crate::{ApiState, Auth, auth};
+use crate::search::LeaseClient;
+use crate::{ApiState, auth};
 
 /// What a cursor names.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -65,29 +67,6 @@ pub(crate) fn parse_id(epoch: &str, id: &str) -> Cursor {
         return Cursor::OtherEpoch;
     }
     seq.parse().map_or(Cursor::Malformed, Cursor::Ours)
-}
-
-/// The session's key for the per-session cap, as `/events` counts it: the
-/// session cookie when it's valid (what the guard accepts), else the
-/// trusted proxy's user per client address. Hashed; never logged.
-fn session_of(auth: &Auth, headers: &HeaderMap, peer: IpAddr) -> u64 {
-    let first = headers.get(header::COOKIE).and_then(|v| v.to_str().ok());
-    let key = match first
-        .filter(|c| auth.verify(c))
-        .and_then(|c| auth::cookie_value(c, auth::COOKIE))
-    {
-        Some(c) => format!("cookie:{c}"),
-        None => {
-            let name = auth.proxy().header;
-            let user = headers
-                .get(name.as_str())
-                .and_then(|v| v.to_str().ok())
-                .unwrap_or("");
-            format!("proxy:{user}@{}", auth.client_ip(peer, headers))
-        }
-    };
-    let d = Sha256::digest(key.as_bytes());
-    u64::from_le_bytes(d[..8].try_into().expect("8 bytes"))
 }
 
 fn frame(id: Option<&str>, event: &str, data: &str) -> Bytes {
@@ -338,6 +317,7 @@ pub(crate) async fn stream(
     State(s): State<ApiState>,
     handle: Handle,
     Peer(peer): Peer,
+    LeaseClient(client): LeaseClient,
     headers: HeaderMap,
     RawQuery(query): RawQuery,
 ) -> ApiResult<Response> {
@@ -345,10 +325,8 @@ pub(crate) async fn stream(
     let filter = params::filter(&p)?;
     let source = source(handle)?;
     let auth = s.auth.clone();
-    let slot = match source
-        .transport()
-        .acquire(session_of(&auth, &headers, peer))
-    {
+    // Per client, by the API's one client key, as `/events` counts.
+    let slot = match source.transport().acquire(client) {
         Ok(slot) => slot,
         Err(Refused::Closed) => return Err(unavailable()),
         Err(Refused::Busy) => {

@@ -556,6 +556,81 @@ async fn made_up_cookies_beside_a_proxy_user_share_one_cap() {
     open[1].until(&format!("id: {id}\n"), SOON).await;
 }
 
+/// X-stream-client-key: the cap counts by the API's one client key, so a
+/// trusted proxy's user is one client from every address it forwards
+/// (two devices share the cap), and another user is another client.
+#[tokio::test]
+async fn a_proxy_user_on_two_devices_shares_one_cap() {
+    // Two streams per client, three in all, here.
+    let f = fixture(config());
+    let _ = session(&f.auth);
+    f.auth
+        .set_proxy(ProxyConfig {
+            enabled: true,
+            trusted: vec!["127.0.0.1/32".into()],
+            ..ProxyConfig::default()
+        })
+        .unwrap();
+    let addr = serve(f.app.clone()).await;
+    let alice = |from: &'static str| [("Remote-User", "alice"), ("X-Forwarded-For", from)];
+    let mut open = Vec::new();
+    for from in ["198.51.100.1", "198.51.100.2"] {
+        let mut c = Conn::open(addr, "/api/v1/events", &alice(from)).await;
+        c.until("retry:", SOON).await;
+        open.push(c);
+    }
+    assert_eq!(f.hub.streams(), 2);
+    // A third device of alice's replaces the oldest of alice's streams
+    // rather than taking the hub's last slot.
+    let mut third = Conn::open(addr, "/api/v1/events", &alice("198.51.100.3")).await;
+    third.until("retry:", SOON).await;
+    open[0].until_closed(SOON).await;
+    assert!(open[0].text.ends_with("0\r\n\r\n"), "{}", open[0].text);
+    assert!(open[0].text.contains(": replaced"), "{}", open[0].text);
+    assert_eq!(f.hub.streams(), 2);
+    // Bob, from one of alice's addresses, is a client of their own.
+    let mut bob = Conn::open(
+        addr,
+        "/api/v1/events",
+        &[("Remote-User", "bob"), ("X-Forwarded-For", "198.51.100.1")],
+    )
+    .await;
+    bob.until("retry:", SOON).await;
+    assert_eq!(f.hub.streams(), 3);
+    let id = f.hub.publish(&torrents(1)).unwrap();
+    for c in [&mut open[1], &mut third, &mut bob] {
+        c.until(&format!("id: {id}\n"), SOON).await;
+    }
+}
+
+/// X-stream-client-key: a request with no session, no proxy user and
+/// only a made-up cookie is answered as every other session route
+/// answers it, and holds no slot.
+#[tokio::test]
+async fn without_an_identity_it_is_refused_as_every_route_is() {
+    let f = fixture(config());
+    let _ = session(&f.auth);
+    f.auth
+        .set_proxy(ProxyConfig {
+            enabled: true,
+            trusted: vec!["127.0.0.1/32".into()],
+            ..ProxyConfig::default()
+        })
+        .unwrap();
+    for headers in [
+        &[][..],
+        &[("cookie", "lodestar=made-up")][..],
+        &[("x-forwarded-for", "198.51.100.1")][..],
+    ] {
+        let (events, _, body) = call(&f.app, get("/api/v1/events", headers)).await;
+        let (parse, _, parsed) = call(&f.app, get("/api/v1/parse?q=x", headers)).await;
+        assert_eq!(events, StatusCode::UNAUTHORIZED, "{headers:?}");
+        assert_eq!((events, &body), (parse, &parsed), "{headers:?}");
+        assert_eq!(body["error"]["code"], "login_required");
+    }
+    assert_eq!(f.hub.streams(), 0);
+}
+
 #[tokio::test]
 async fn cross_origin_requests_follow_the_get_rule() {
     let f = fixture(config());
