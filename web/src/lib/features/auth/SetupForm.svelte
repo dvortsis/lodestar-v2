@@ -47,10 +47,10 @@
 	let confirm = $state('');
 	let root = $state<HTMLDivElement>();
 
-	// The commands the guide gives (docs/user chapters 2 and 4): each prints only the token's line.
+	// The commands the guide gives (docs/user chapter 4), each cut to the newest token's line.
 	const WINDOWS_TOKEN =
 		"Get-Content -LiteralPath 'C:\\ProgramData\\Lodestar\\logs\\lodestar.log' | Select-String 'setup token' | Select-Object -Last 1";
-	const LINUX_TOKEN = "sudo journalctl -u lodestar --no-pager | grep 'setup token'";
+	const LINUX_TOKEN = "sudo journalctl -u lodestar --no-pager | grep 'setup token' | tail -n 1";
 
 	const labels: Record<Step, () => string> = {
 		legal: m.wizard_step_legal,
@@ -233,6 +233,7 @@
 					/>
 				{/snippet}
 			</Field>
+			<FormAlert {form} />
 			<!-- Open from the start (UI review U2): finding the log is the hardest thing setup asks. -->
 			<details
 				open
@@ -262,7 +263,6 @@
 				</ul>
 				<p class="mt-2">{m.auth_token_where_private()}</p>
 			</details>
-			<FormAlert {form} />
 			<div class="flex flex-col-reverse gap-3 medium:flex-row medium:justify-between">
 				<Button variant="quiet" onclick={back} disabled={form.busy}>{m.auth_back()}</Button>
 				<Button

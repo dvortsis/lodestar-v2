@@ -184,7 +184,8 @@ describe('network check step', () => {
 		const retest = await screen.findByRole('button', { name: 'Retest' });
 		expect(lead.compareDocumentPosition(see) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 		expect(see.compareDocumentPosition(retest) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-		// Forwarding is never offered before the answer, and never above the buttons.
+		// A reachable port needs no help, so there's no forwarding at all.
+		await screen.findAllByText('Reachable');
 		expect(screen.queryByTestId('wizard-net-forward')).toBeNull();
 	});
 
@@ -395,7 +396,7 @@ describe('done step', () => {
 		expect(panel.getAttribute('data-testid')).toBe('wizard-next');
 		const items = [...panel.querySelectorAll('li')].map((li) => li.textContent?.trim());
 		expect(items).toEqual([
-			expect.stringMatching(/^Now: .*The counts below go up/),
+			expect.stringMatching(/^Now: .*The Found so far counts go up/),
 			expect.stringMatching(/^In the first hour: .*expect few results/),
 			expect.stringMatching(/^Over the first days: .*keeps growing for weeks/)
 		]);

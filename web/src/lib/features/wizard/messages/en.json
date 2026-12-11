@@ -156,7 +156,7 @@
 	"wizard_new_tab": "(opens in a new tab)",
 	"wizard_next_title": "What happens next",
 	"wizard_next_now": "Now:",
-	"wizard_next_now_text": "Lodestar is looking for torrents. The counts below go up as it stores them.",
+	"wizard_next_now_text": "Lodestar is looking for torrents. The Found so far counts go up as it stores them.",
 	"wizard_next_hour": "In the first hour:",
 	"wizard_next_hour_text": "Search works, but expect few results: it finds only what is stored so far.",
 	"wizard_next_days": "Over the first days:",

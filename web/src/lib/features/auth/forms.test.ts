@@ -228,7 +228,7 @@ describe('SetupForm', () => {
 			),
 			expect.stringMatching(/^Windows portable ZIP: .*Start Lodestar\.cmd/),
 			expect.stringMatching(
-				/^Linux \(systemd\): .* sudo journalctl -u lodestar --no-pager \| grep 'setup token'$/
+				/^Linux \(systemd\): .* sudo journalctl -u lodestar --no-pager \| grep 'setup token' \| tail -n 1$/
 			)
 		]);
 		expect(where.textContent).toContain('Only the newest token works.');

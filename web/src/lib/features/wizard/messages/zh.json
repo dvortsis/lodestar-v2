@@ -156,7 +156,7 @@
 	"wizard_new_tab": "（在新标签页中打开）",
 	"wizard_next_title": "接下来会发生什么",
 	"wizard_next_now": "现在：",
-	"wizard_next_now_text": "Lodestar 正在查找种子。下方的计数会随着存储的种子增加而上升。",
+	"wizard_next_now_text": "Lodestar 正在查找种子。“目前已发现”的计数会随着存储的种子增加而上升。",
 	"wizard_next_hour": "第一个小时：",
 	"wizard_next_hour_text": "搜索可以使用，但结果会很少：它只能找到目前已存储的内容。",
 	"wizard_next_days": "最初几天：",

@@ -56,7 +56,7 @@ for (const width of [320, 1280]) {
 			for (const command of [
 				'docker logs lodestar',
 				'docker compose logs lodestar',
-				"sudo journalctl -u lodestar --no-pager | grep 'setup token'"
+				"sudo journalctl -u lodestar --no-pager | grep 'setup token' | tail -n 1"
 			])
 				await expect(where.getByText(command, { exact: true })).toBeVisible();
 			await expect(where.getByText(/^Get-Content -LiteralPath/)).toBeVisible();
