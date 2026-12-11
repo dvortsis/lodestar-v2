@@ -18,6 +18,13 @@
 //! `--join` or `LODESTAR_JOIN`: only while no credentials exist. Once the
 //! worker has joined the variable is ignored, with a warning to remove
 //! it. Its value is never printed.
+//!
+//! **Crawl interface** (X-vpn-bind-worker): `LODESTAR_DHT_INTERFACE`, or
+//! `dht.interface` in the worker's own `config.toml`, limits its crawl
+//! (DHT and peer connections) to one network interface, as the setting
+//! does for the main process (X-vpn-bind): its sockets are pinned to it,
+//! and while it's missing or down crawling pauses, never falling back to
+//! the normal route. The connection to the coordinator keeps its route.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -31,6 +38,7 @@ use crate::worker::session::{Exit, Report, Settings, Tcp, Worker, random_jitter,
 use crate::worker::{self, JoinFailure, Layout};
 
 #[derive(Debug, Args, PartialEq, Eq)]
+#[command(after_help = INTERFACE_HELP)]
 pub struct WorkerArgs {
     /// Join the coordinator at this address (https://host:port; the port
     /// defaults to 8091), then run
@@ -54,6 +62,18 @@ pub struct WorkerArgs {
     #[arg(long, requires = "token_file")]
     pub join_only: bool,
 }
+
+/// The variable that limits the worker's crawl to one network interface.
+/// It wins over `dht.interface` in the worker's `config.toml`; blank
+/// counts as unset.
+pub const INTERFACE_ENV: &str = "LODESTAR_DHT_INTERFACE";
+
+/// `lodestar worker --help`'s note on the crawl interface.
+const INTERFACE_HELP: &str = "VPN interface: set LODESTAR_DHT_INTERFACE (or dht.interface in \
+     this worker's config.toml) to a network interface's name, such as wg0 or tun0 (on Windows \
+     the adapter's name), and the worker crawls only through it. While it's missing or down, \
+     crawling pauses (\"VPN down\" in the log) and nothing goes out by the normal route. The \
+     connection to the coordinator keeps its usual route.";
 
 /// What to tell the user to run to join again.
 const JOIN_AGAIN: &str = "make a new join token in Settings → Workers → Add worker, then run \
@@ -531,6 +551,9 @@ fn run_with(
             }
         };
     }
+    // Before a join: a bad crawl interface would only fail the run after
+    // the token was spent.
+    let vpn = crawl_interface(config, env)?;
     let join_only = args.join_only;
     // Before anything else is read or created: a joined folder is refused
     // even if its key can't be read. The name is shown only if the key
@@ -580,18 +603,24 @@ fn run_with(
                     "the coordinator's address is missing: {JOIN_AGAIN}"
                 ))
             })?;
-        refuse_crawl_interface(config)?;
         report(&format!("{CONNECTING}{addr}"));
         let settings = Settings::default();
-        // The worker's fetch budget (WK-10b): dicts up to `MAX_METADATA`,
-        // reserved against the pool's 4 MiB before they're requested.
-        let fetcher = Arc::new(lodestar_sources::pool::PeerWireFetcher(
-            lodestar_peer_wire::FetchOptions {
-                max_metadata: crate::worker::runtime::MAX_METADATA,
-                ..lodestar_peer_wire::FetchOptions::default()
-            },
-        ));
+        // X-vpn-bind-worker: one guard watches the crawl interface, as in
+        // `serve` (X-vpn-bind); the DHT and the fetches pin their sockets
+        // to it and hold while it's down. Without one, nothing changes.
+        let vpn = vpn.map(lodestar_network_policy::iface::Guard::new);
+        if let Some(guard) = &vpn {
+            tokio::spawn(
+                guard
+                    .clone()
+                    .run(lodestar_network_policy::iface::CHECK_EVERY),
+            );
+        }
+        let fetcher = Arc::new(lodestar_sources::pool::PeerWireFetcher(fetch_options(
+            vpn.clone(),
+        )));
         let mut runtime_config = crate::worker::runtime::Config::new(creds.worker(), fetcher);
+        runtime_config.vpn = vpn;
         // The worker's DHT (WK-10c): the `[dht]` settings, its state in
         // the worker's own folder; the shard and intensity come from Assign.
         runtime_config.dht = config.dht.enabled.then(|| lodestar_dht::node::Config {
@@ -752,23 +781,43 @@ fn block_on(f: impl Future<Output = Outcome>) -> Outcome {
     out
 }
 
-/// X-vpn-bind: a remote worker can't limit its crawl to one interface yet
-/// (X-vpn-bind-worker), so with `dht.interface` set it refuses to start
-/// rather than crawl by the normal route with the setting ignored.
-fn refuse_crawl_interface(config: &Config) -> Result<(), Failure> {
-    if config
-        .dht
-        .interface
-        .as_deref()
-        .is_some_and(|i| !i.is_empty())
-    {
-        return Err(Failure::Failed(
-            "dht.interface isn't supported by `lodestar worker` yet: remove it from this \
-             worker's config.toml, or run the worker where its whole network is the VPN"
-                .into(),
-        ));
+/// The worker's fetch options (WK-10b's budget: dicts up to
+/// `MAX_METADATA`, reserved against the pool's 4 MiB before they're
+/// requested), with its dials pinned to the crawl interface's guard, if
+/// any (X-vpn-bind-worker).
+fn fetch_options(
+    vpn: Option<Arc<lodestar_network_policy::iface::Guard>>,
+) -> lodestar_peer_wire::FetchOptions {
+    lodestar_peer_wire::FetchOptions {
+        max_metadata: crate::worker::runtime::MAX_METADATA,
+        guard: vpn,
+        ..lodestar_peer_wire::FetchOptions::default()
     }
-    Ok(())
+}
+
+/// X-vpn-bind-worker: the network interface the worker's crawl is limited
+/// to, `None` for any route. [`INTERFACE_ENV`] wins over `dht.interface`
+/// (which the config's load already checked). The same rules as `serve`'s
+/// (`config.rs`): the platform's name rule, and only the unspecified
+/// `dht.bind` addresses with an interface.
+fn crawl_interface(
+    config: &Config,
+    env: &dyn Fn(&str) -> Option<String>,
+) -> Result<Option<lodestar_network_policy::iface::Interface>, Failure> {
+    let from_env = env(INTERFACE_ENV).filter(|v| !v.trim().is_empty());
+    let (name, from) = match &from_env {
+        Some(v) => (Some(v.as_str()), INTERFACE_ENV),
+        None => (config.dht.interface.as_deref(), "dht.interface"),
+    };
+    let iface = crate::config::crawl_interface_name(name)
+        .map_err(|e| Failure::Failed(format!("{from}: {e}")))?;
+    if iface.is_some() && !crate::config::bind_allows_interface(&config.dht.bind) {
+        return Err(Failure::Failed(format!(
+            "{from}: {}",
+            crate::config::BIND_WITH_INTERFACE
+        )));
+    }
+    Ok(iface)
 }
 
 #[cfg(test)]
@@ -779,17 +828,109 @@ mod tests {
 
     use super::*;
 
+    /// X-vpn-bind-worker: the crawl interface comes from
+    /// `LODESTAR_DHT_INTERFACE`, else `dht.interface`; unset, empty or
+    /// blank is any route.
     #[test]
-    fn a_worker_refuses_to_start_with_a_crawl_interface() {
-        let mut config = Config::default();
-        assert!(refuse_crawl_interface(&config).is_ok());
-        config.dht.interface = Some(String::new());
-        assert!(refuse_crawl_interface(&config).is_ok(), "empty: any route");
-        config.dht.interface = Some("wg0".into());
-        let Err(Failure::Failed(why)) = refuse_crawl_interface(&config) else {
-            panic!("a worker with dht.interface set started");
+    fn the_crawl_interface_comes_from_the_variable_or_the_file() {
+        let none = |_: &str| None;
+        let var = |v: &'static str| move |k: &str| (k == INTERFACE_ENV).then(|| v.to_owned());
+        let name = |config: &Config, env: &dyn Fn(&str) -> Option<String>| {
+            crawl_interface(config, env)
+                .unwrap()
+                .map(|i| i.name().to_owned())
         };
-        assert!(why.contains("dht.interface"), "{why}");
+        let mut config = Config::default();
+        assert_eq!(name(&config, &none), None, "unset: any route");
+        assert_eq!(name(&config, &var("")), None, "empty: any route");
+        assert_eq!(name(&config, &var("  ")), None, "blank: any route");
+        assert_eq!(name(&config, &var("wg0")).as_deref(), Some("wg0"));
+        config.dht.interface = Some(String::new());
+        assert_eq!(name(&config, &none), None, "empty in the file: any route");
+        config.dht.interface = Some("tun0".into());
+        assert_eq!(name(&config, &none).as_deref(), Some("tun0"));
+        assert_eq!(
+            name(&config, &var("wg0")).as_deref(),
+            Some("wg0"),
+            "the variable wins over the file"
+        );
+        assert_eq!(
+            name(&config, &var(" ")).as_deref(),
+            Some("tun0"),
+            "a blank variable leaves the file's"
+        );
+    }
+
+    /// The same rules as `serve`'s: a name the platform refuses, or a
+    /// specific `dht.bind` address with an interface, fails the start,
+    /// naming where the value came from. A name is never trimmed into a
+    /// valid one.
+    #[test]
+    fn a_bad_crawl_interface_fails_the_start() {
+        let var = |v: &'static str| move |k: &str| (k == INTERFACE_ENV).then(|| v.to_owned());
+        let failed = |config: &Config, env: &dyn Fn(&str) -> Option<String>| match crawl_interface(
+            config, env,
+        ) {
+            Err(Failure::Failed(why)) => why,
+            other => panic!("started: {other:?}"),
+        };
+        let config = Config::default();
+        // Bad on every platform: a control character.
+        let why = failed(&config, &var("wg\u{1}0"));
+        assert!(why.starts_with(INTERFACE_ENV), "{why}");
+        #[cfg(not(windows))]
+        {
+            // Linux's rule (`dev_valid_name`): no space, at most 15 bytes.
+            assert!(failed(&config, &var(" wg0")).starts_with(INTERFACE_ENV));
+            assert!(failed(&config, &var("an-interface-name")).starts_with(INTERFACE_ENV));
+        }
+        let mut specific = Config::default();
+        specific.dht.bind = vec!["192.0.2.1:6881".parse().unwrap()];
+        let why = failed(&specific, &var("wg0"));
+        assert!(why.contains(crate::config::BIND_WITH_INTERFACE), "{why}");
+        specific.dht.interface = Some("wg0".into());
+        let why = failed(&specific, &|_: &str| None);
+        assert!(why.starts_with("dht.interface"), "{why}");
+        // Without an interface a specific bind is fine, as before.
+        specific.dht.interface = None;
+        assert!(
+            crawl_interface(&specific, &|_: &str| None)
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    /// The worker's dials carry the crawl interface's guard, and its
+    /// metadata budget either way.
+    #[test]
+    fn the_fetcher_dials_through_the_crawl_interface() {
+        let plain = fetch_options(None);
+        assert!(plain.guard.is_none());
+        assert_eq!(plain.max_metadata, crate::worker::runtime::MAX_METADATA);
+        let guard = lodestar_network_policy::iface::Guard::with_probe(
+            lodestar_network_policy::iface::Interface::parse("wg0").unwrap(),
+            |_| Err(lodestar_network_policy::iface::Down::Missing),
+        );
+        let pinned = fetch_options(Some(guard.clone()));
+        assert!(
+            pinned
+                .guard
+                .as_ref()
+                .is_some_and(|g| Arc::ptr_eq(g, &guard))
+        );
+        assert_eq!(pinned.max_metadata, crate::worker::runtime::MAX_METADATA);
+    }
+
+    /// `lodestar worker --help` says how to limit the crawl to one
+    /// interface.
+    #[test]
+    fn the_help_names_the_crawl_interface() {
+        let Err(e) = parse(&["worker", "--help"]) else {
+            panic!("--help parsed");
+        };
+        let help = e.to_string();
+        assert!(help.contains(INTERFACE_ENV), "{help}");
+        assert!(help.contains("dht.interface"), "{help}");
     }
 
     fn parse(args: &[&str]) -> Result<Cli, clap::Error> {
