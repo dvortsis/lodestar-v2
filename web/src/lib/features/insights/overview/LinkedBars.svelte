@@ -9,6 +9,8 @@
 		text: string;
 		/** A second, muted value (conversion, share). */
 		sub?: string;
+		/** The bar's colour (a data token, e.g. `categoryColor(key)`); `--data-1` by default. */
+		color?: string;
 		/** Hatched: an incomplete cohort. */
 		hatched?: boolean;
 		tag?: string;
@@ -72,7 +74,11 @@
 						>
 					</div>
 				{:else}
-					<div class="ins-fill" style:width={lengthPct(item.value, max)}></div>
+					<div
+						class="ins-fill"
+						style:width={lengthPct(item.value, max)}
+						style:background-color={item.color}
+					></div>
 				{/if}
 			</div>
 		</li>

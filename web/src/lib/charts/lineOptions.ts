@@ -23,8 +23,12 @@ export interface LineFormat {
 	axis: (v: number) => string;
 	/** Legend and tooltip value: the exact metric formatter. */
 	y: (v: number) => string;
-	/** Time-axis tick for a time (Unix seconds). */
-	tick: (seconds: number) => string;
+	/**
+	 * Time-axis tick for a time (Unix seconds). `step` is the spacing uPlot chose between ticks, in
+	 * seconds: hour series drop the time of day once ticks are whole days apart, so labels never
+	 * repeat ", 00:00".
+	 */
+	tick: (seconds: number, step?: number) => string;
 	/** Legend and tooltip heading: the full absolute date (`formatDateFull`). */
 	full: (seconds: number) => string;
 }
@@ -65,6 +69,8 @@ export const TIME_STEPS = {
 const LABEL_GAP = 16;
 /** uPlot's default tick length and tick-to-label gap on the value axis. */
 const TICK_AND_GAP = 15;
+/** Room kept beyond a time label centred on the plot's first or last edge, in px. */
+const EDGE_GAP = 4;
 
 export function buildData(
 	times: readonly number[],
@@ -93,6 +99,10 @@ export function buildOptions(args: {
 	timeLabel?: string;
 }): uPlot.Options {
 	const { palette, format } = args;
+	// A time label is centred on its tick, so one on the plot's left or right edge reaches half its
+	// width past the plot: that much room is kept on both sides, or the first label is clipped.
+	const half = Math.ceil(measureText(args.font, format.tick(args.sample ?? 0)) / 2) + EDGE_GAP;
+	const labelSize = Math.ceil(fontPx(args.font) * 1.5) + 8;
 	const axis = (extra: uPlot.Axis): uPlot.Axis => ({
 		stroke: palette.text,
 		font: args.font,
@@ -108,21 +118,27 @@ export function buildOptions(args: {
 			markers: { width: 0, fill: (_u, i) => palette.series[i - 1] ?? 'transparent' }
 		},
 		cursor: { drag: { x: false, y: false } },
+		// Top and bottom keep uPlot's own; the right is the last time label's half.
+		padding: [null, half, null, null],
 		scales: { x: { time: true }, y: { range: (_u, _min, max) => [0, max > 0 ? max * 1.1 : 1] } },
 		axes: [
 			axis({
 				incrs: [...TIME_STEPS[args.bucket ?? 'day']],
 				// Room for the longest label plus a gap, so neighbours never touch.
 				space: measureText(args.font, format.tick(args.sample ?? 0)) + LABEL_GAP,
-				values: (_u, splits) => splits.map((s) => format.tick(s))
+				values: (_u, splits, _axis, _space, step) => splits.map((s) => format.tick(s, step))
 			}),
 			axis({
 				label: args.unit,
 				labelFont: args.font,
-				labelSize: Math.ceil(fontPx(args.font) * 1.5) + 8,
+				labelSize,
 				// Wide enough for the widest tick label at this font size, so values never run
-				// into the unit label.
-				size: (_u, values) => TICK_AND_GAP + Math.ceil(values ? widest(args.font, values) : 40),
+				// into the unit label, and, with the unit label, for half the first time label.
+				size: (_u, values) =>
+					Math.max(
+						TICK_AND_GAP + Math.ceil(values ? widest(args.font, values) : 40),
+						half - labelSize
+					),
 				...(args.integers === false ? {} : { incrs: INTEGER_STEPS }),
 				values: (_u, splits) => splits.map((s) => format.axis(s))
 			})

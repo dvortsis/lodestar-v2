@@ -151,6 +151,13 @@ pub struct Config {
     /// The on-disk spool while no session is up (WK-11); `None` keeps
     /// unaccepted batches in memory only, and pauses fetching at once.
     pub spool: Option<SpoolConfig>,
+    /// X-vpn-bind-worker: the guard of the one network interface the
+    /// crawl may use; `None` (the default) is any route, as before. It
+    /// becomes the DHT's guard, so its sockets are pinned; the fetcher
+    /// must carry the same guard (`lodestar worker` builds both from it).
+    /// While it's down the pool pauses, nothing is claimed and the DHT
+    /// runs no node.
+    pub vpn: Option<Arc<lodestar_network_policy::iface::Guard>>,
 }
 
 /// The retry of `Busy` claims: a capped exponential back-off with equal
@@ -205,6 +212,7 @@ impl Config {
             retry_every: POLL_EVERY,
             busy_retry: BusyRetry::default(),
             spool: None,
+            vpn: None,
         }
     }
 }
@@ -258,6 +266,10 @@ pub struct Counts {
     /// Fresh sessions asked for, and asks the debounce held back.
     pub reconnects: AtomicU64,
     pub reconnects_debounced: AtomicU64,
+    /// Times the crawl interface was seen going down (down at start
+    /// included) and coming back (X-vpn-bind-worker).
+    pub vpn_downs: AtomicU64,
+    pub vpn_ups: AtomicU64,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -455,7 +467,10 @@ impl Runtime {
         let (dht_want, want_rx) = watch::channel(super::dht::Desired::Stop);
         let mut dht = None;
         let mut peer_requests = None;
-        if let Some(base) = config.dht.clone() {
+        if let Some(mut base) = config.dht.clone() {
+            // The crawl interface's guard, whatever the base carried: the
+            // node's sockets are pinned to it, or to none without one.
+            base.guard = config.vpn.clone();
             // One request per DHT slot, as the pool try_sends to it. With
             // `dht.preset_slots` on (CR-1c) the node's count follows the
             // intensity `Assign` gives it, not this file's, so room for
@@ -533,12 +548,15 @@ impl Runtime {
         });
         let (stop_reports, reports_stopped) = watch::channel(false);
         let (dht_task, dht_running) = dht.unzip();
-        let tasks = vec![
+        let mut tasks = vec![
             tokio::spawn(send_acks(shared.clone(), ack_rx)),
             tokio::spawn(claim(shared.clone(), found_rx)),
             tokio::spawn(heartbeat_stats(shared.clone())),
             tokio::spawn(supervise(shared.clone())),
         ];
+        if let Some(guard) = &shared.config.vpn {
+            tasks.push(tokio::spawn(follow_vpn(shared.clone(), guard.subscribe())));
+        }
         // The DHT's task isn't aborted with the others: a stop (or a drop)
         // closes its `want`, and it ends after stopping its node, which
         // saves the node's state ([`super::dht::stopped`]).
@@ -1444,6 +1462,13 @@ impl Shared {
         self.spool.as_ref().is_some_and(|sp| sp.is_full())
     }
 
+    /// Whether the crawl interface is set and down (X-vpn-bind-worker):
+    /// the pool pauses and nothing is claimed. The DHT's task follows the
+    /// guard itself ([`super::dht`]).
+    fn vpn_down(&self) -> bool {
+        self.config.vpn.as_ref().is_some_and(|g| !g.state().is_up())
+    }
+
     /// Pauses the pool, and the DHT with it while the spool is full.
     fn refresh_spool_pause(&self) {
         self.refresh_pause();
@@ -1469,11 +1494,15 @@ impl Shared {
             // A full spool pauses it too (WK-11), session or not, until a
             // replay makes room.
             let full = self.spool_full();
+            // So does the crawl interface being down (X-vpn-bind-worker):
+            // a dial would be refused anyway, and each refusal would cost
+            // a key an attempt.
             let pause = self.waiting.load(Ordering::Acquire) > 0
                 || !up
                 || full
                 || fresh
-                || !self.fetching();
+                || !self.fetching()
+                || self.vpn_down();
             std::mem::replace(told, pause) != pause
         });
     }
@@ -1600,6 +1629,41 @@ async fn supervise(s: Arc<Shared>) {
         {
             lodestar_log::log_event!(crate::logging::events::WORKER_STAGE_FAILED, stage = stage);
             s.failed.send_replace(true);
+            return;
+        }
+    }
+}
+
+/// Follows the crawl interface's guard (X-vpn-bind-worker): each change
+/// re-decides the pool's pause, and going down or coming back is logged
+/// with the main process's own events (`pipeline.vpn_down` with its
+/// reason code, `pipeline.vpn_up`), once per change, as its crawler
+/// control logs them (X-vpn-bind). Down at start is logged at once.
+async fn follow_vpn(
+    s: Arc<Shared>,
+    mut state: watch::Receiver<lodestar_network_policy::iface::State>,
+) {
+    use lodestar_network_policy::iface::State;
+    let mut was_down = false;
+    loop {
+        let now = *state.borrow_and_update();
+        match now {
+            State::Down(why) if !was_down => {
+                lodestar_log::log_event!(
+                    lodestar_pipeline::log_events::VPN_DOWN,
+                    reason = why.code()
+                );
+                bump(&s.counts.vpn_downs);
+            }
+            State::Up { .. } if was_down => {
+                lodestar_log::log_event!(lodestar_pipeline::log_events::VPN_UP);
+                bump(&s.counts.vpn_ups);
+            }
+            _ => {}
+        }
+        was_down = !now.is_up();
+        s.refresh_pause();
+        if state.changed().await.is_err() {
             return;
         }
     }
@@ -1975,8 +2039,9 @@ fn sift(
     // Nothing is claimed while sealing is down: it couldn't be sent, and
     // its lease would only wait (#599's review). Nor while the assignment
     // turns fetching off, or the spool is full (WK-11: the pool is paused,
-    // so a lease would only wait).
-    if s.sealing_down(unix_now()) || !s.fetching() || s.spool_full() {
+    // so a lease would only wait), or the crawl interface is down
+    // (X-vpn-bind-worker: likewise).
+    if s.sealing_down(unix_now()) || !s.fetching() || s.spool_full() || s.vpn_down() {
         bump(&s.counts.held_back);
         return None;
     }
@@ -2884,6 +2949,56 @@ pub(crate) mod tests {
             (paused(&rt) == Some(false), paused(&rt))
         })
         .await;
+        rt.shutdown().await;
+    }
+
+    /// X-vpn-bind-worker: while the crawl interface is down the pool
+    /// pauses, nothing new is claimed and the DHT runs no node; when it's
+    /// back all three resume, the DHT on a fresh node. Each change is
+    /// seen once.
+    #[cfg(any(target_os = "linux", windows))]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_down_interface_pauses_the_pool_the_claims_and_the_dht() {
+        use super::super::dht::tests::{switch, switched};
+        let (guard, on) = switched(true);
+        let (rt, _coord, _session) = started_with(Config {
+            dht: Some(dht_config()),
+            vpn: Some(guard.clone()),
+            ..config(Arc::new(MapFetch::default()))
+        })
+        .await;
+        let counts = rt.dht_counts();
+        let running = rt.dht_running().unwrap();
+        let shard = *running.borrow();
+        let paused = |rt: &Runtime| *rt.shared.pool_told.borrow();
+        until("the pool runs", || (!paused(&rt), paused(&rt))).await;
+        assert!(rt.test_would_claim(InfoHash([1; 20])));
+        assert_eq!(rt.counts().vpn_downs.load(Ordering::Relaxed), 0);
+
+        switch(&guard, &on, false).await;
+        until("the pool paused", || (paused(&rt), paused(&rt))).await;
+        until("the DHT stopped", || {
+            let now = *running.borrow();
+            (now.is_none(), now)
+        })
+        .await;
+        assert!(
+            !rt.test_would_claim(InfoHash([2; 20])),
+            "no claim while down"
+        );
+        assert_eq!(rt.counts().vpn_downs.load(Ordering::Relaxed), 1);
+
+        switch(&guard, &on, true).await;
+        until("the pool resumed", || (!paused(&rt), paused(&rt))).await;
+        until("a fresh DHT node", || {
+            let now = *running.borrow();
+            (now == shard, now)
+        })
+        .await;
+        assert_eq!(counts.starts.load(Ordering::Relaxed), 2);
+        assert!(rt.test_would_claim(InfoHash([3; 20])));
+        assert_eq!(rt.counts().vpn_downs.load(Ordering::Relaxed), 1);
+        assert_eq!(rt.counts().vpn_ups.load(Ordering::Relaxed), 1);
         rt.shutdown().await;
     }
 

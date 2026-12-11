@@ -9,6 +9,8 @@ import { createSettingsForm, preloadSettingsForm, type SettingsForm } from './fo
 import { spec, sv, values } from './testing/values';
 import type { FieldKey, FieldSpec } from './types';
 import { registerWidget } from './widgets';
+import { setLocale } from '$lib/paraglide/runtime.js';
+import { focusSettingField } from './focus';
 import WidgetStub from './testing/WidgetStub.svelte';
 
 vi.setConfig({ testTimeout: 30_000 });
@@ -614,6 +616,49 @@ describe('SettingField', () => {
 		inst.destroy();
 	});
 
+	// UI review P4: a switch carries its own label, so it takes the label row's place.
+	it('puts a switch, its changed dot and the menu on one row, with no empty label row', async () => {
+		server.sections.get('crawler')!.fields.paused = sv(true, 'db');
+		await form.resync();
+		show('crawler.paused');
+		const r = root('crawler.paused');
+		const sw = within(r).getByRole('switch', { name: 'Pause crawling' });
+		const areas = r.querySelectorAll('[data-control]');
+		expect(areas).toHaveLength(1);
+		expect(areas[0]!.contains(sw)).toBe(true);
+		const row = areas[0]!.parentElement!;
+		expect(row.contains(r.querySelector('[aria-haspopup="menu"]'))).toBe(true);
+		expect(areas[0]!.contains(within(r).getByRole('img', { name: 'Changed from default' }))).toBe(
+			true
+		);
+		// No other label: the switch's own is the field's only one, and the help is read with it.
+		expect(r.querySelectorAll('label')).toHaveLength(1);
+		expect(r.querySelector('[id$="-label"]')).toBeNull();
+		const help = sw.getAttribute('aria-describedby')!;
+		expect(document.getElementById(help)?.textContent).toBeTruthy();
+		await fireEvent.click(sw);
+		expect(form.field('crawler.paused').value).toBe(false);
+		await fireEvent.blur(sw);
+	});
+
+	it('focuses a switch from a link to it, and a locked one not at all', async () => {
+		const { unmount } = show('crawler.paused');
+		focusSettingField('crawler.paused');
+		expect(document.activeElement).toBe(screen.getByRole('switch', { name: 'Pause crawling' }));
+		unmount();
+		(document.activeElement as HTMLElement | null)?.blur();
+		server.sections.get('crawler')!.fields.paused = sv(false, 'env', {
+			env: 'LODESTAR_PAUSED',
+			read_only: true
+		});
+		await form.resync();
+		show('crawler.paused');
+		expect(screen.getByRole('switch', { name: 'Pause crawling' })).toHaveProperty('disabled', true);
+		focusSettingField('crawler.paused');
+		// Never the header's options menu, which shares the switch's row.
+		expect(document.activeElement).toBe(document.body);
+	});
+
 	it('labels a locked chip list without pointing at a missing input', async () => {
 		server.sections.get('logging')!.fields.tags = sv(['x'], 'env', {
 			env: 'LODESTAR_TAGS',
@@ -624,5 +669,239 @@ describe('SettingField', () => {
 		const r = root('logging.tags');
 		expect(r.querySelector('input')).toBeNull();
 		expect(r.querySelector('label[for]')).toBeNull();
+	});
+
+	describe('the note on a field whose edit was dropped', () => {
+		const VAR = 'LODESTAR_NOTE_TEST';
+		const NOTE = new RegExp(`change was dropped: ${VAR}`);
+
+		// An edit, then the server locks the field: the merge drops the edit and words the note.
+		async function lockWithNote(key: FieldKey, mine: unknown, theirs: unknown, note = NOTE) {
+			form.set(key, mine);
+			const [section, name] = key.split('.') as [string, string];
+			server.sections.get(section)!.fields[name] = sv(theirs, 'env', { env: VAR, read_only: true });
+			await form.resync();
+			await waitFor(() => expect(form.field(key).note).toMatch(note));
+		}
+
+		// Every id any element of the field points at names an element.
+		function expectNoDangling(key: FieldKey) {
+			const r = root(key);
+			const refs = [...r.querySelectorAll('[aria-describedby], [aria-labelledby]')].flatMap((el) =>
+				['aria-describedby', 'aria-labelledby'].flatMap((a) =>
+					(el.getAttribute(a) ?? '').split(' ').filter(Boolean)
+				)
+			);
+			for (const id of refs) expect(document.getElementById(id), `${key}: #${id}`).not.toBeNull();
+		}
+
+		// The note shows in the field's help, after the rest of it: the help's element ends with it.
+		function noteEl(key: FieldKey, note = NOTE) {
+			const el = within(root(key)).getByText(note);
+			expect(el.id).toMatch(/-help$/);
+			expect(el.textContent!.endsWith(form.field(key).note!)).toBe(true);
+			return el;
+		}
+
+		async function expectReadWith(key: FieldKey, control: () => HTMLElement, note = NOTE) {
+			await waitFor(() => expect(described(control())).toMatch(note));
+			const ids = control().getAttribute('aria-describedby')!.split(' ');
+			expect(ids).toContain(noteEl(key, note).id);
+			expect(new Set(ids).size).toBe(ids.length);
+			expectNoDangling(key);
+		}
+
+		it.each([
+			[
+				'a text input',
+				'crawler.interface',
+				'wg0',
+				'eth0',
+				() => screen.getByLabelText('VPN interface')
+			],
+			[
+				'a number input',
+				'crawler.timeout_secs',
+				30,
+				20,
+				() => screen.getByLabelText('Fetch timeout')
+			],
+			[
+				'a number with Automatic off',
+				'crawler.max_sockets',
+				5,
+				10,
+				() => root('crawler.max_sockets').querySelector<HTMLElement>('input:not([role="switch"])')!
+			],
+			[
+				'the Automatic switch while on',
+				'crawler.max_sockets',
+				5,
+				0,
+				() => within(root('crawler.max_sockets')).getByRole('switch')
+			],
+			[
+				'a select',
+				'logging.level',
+				'debug',
+				'warn',
+				() => within(root('logging.level')).getByRole('combobox')
+			],
+			[
+				'a segmented control',
+				'crawler.intensity',
+				'low',
+				'aggressive',
+				() => within(root('crawler.intensity')).getByRole('group')
+			],
+			[
+				'a radio group',
+				'crawler.encryption',
+				'require',
+				'prefer',
+				() => within(root('crawler.encryption')).getByRole('radiogroup')
+			],
+			[
+				'a switch',
+				'crawler.paused',
+				true,
+				false,
+				() => screen.getByRole('switch', { name: 'Pause crawling' })
+			],
+			[
+				'a slider’s number',
+				'logging.rate',
+				8,
+				3,
+				() => within(root('logging.rate')).getByRole('textbox', { name: 'rate' })
+			],
+			[
+				'the JSON fallback',
+				'logging.mystery',
+				[3],
+				[4],
+				() => within(root('logging.mystery')).getByRole('textbox')
+			]
+		] as [string, FieldKey, unknown, unknown, () => HTMLElement][])(
+			'reads the note with %s',
+			async (_kind, key, mine, theirs, control) => {
+				show(key);
+				expect(within(root(key)).queryByText(NOTE)).toBeNull();
+				await lockWithNote(key, mine, theirs);
+				await expectReadWith(key, control);
+			}
+		);
+
+		it('reads the note with a registered widget', async () => {
+			const { default: Channels } = await import('../screens2/ChannelsWidget.svelte');
+			const off = registerWidget('log-events', Channels);
+			try {
+				show('logging.events');
+				await lockWithNote('logging.events', { a: false }, { b: true });
+				await expectReadWith('logging.events', () =>
+					within(root('logging.events')).getByRole('group')
+				);
+			} finally {
+				off();
+			}
+		});
+
+		it('reads the note with a chip list’s input once it’s unlocked, and points at nothing while it has none', async () => {
+			show('logging.tags');
+			await lockWithNote('logging.tags', ['y'], ['z']);
+			// Locked: no input to describe, and nothing points at a missing one.
+			expect(root('logging.tags').querySelector('input')).toBeNull();
+			expect(noteEl('logging.tags')).toBeTruthy();
+			expectNoDangling('logging.tags');
+			// Unlocked again, the note stays (the merge keeps it, worded without a variable now) and
+			// the new input reads it.
+			server.sections.get('logging')!.fields.tags = sv(['z'], 'db');
+			await form.resync();
+			await expectReadWith(
+				'logging.tags',
+				() => within(root('logging.tags')).getByRole('textbox'),
+				/Your change was dropped/
+			);
+		});
+
+		it('shows a locked secret’s note with nothing pointing at a missing input', async () => {
+			show('secrets.token');
+			await lockWithNote('secrets.token', 'hunter2', null);
+			expect(root('secrets.token').querySelector('input')).toBeNull();
+			expect(noteEl('secrets.token')).toBeTruthy();
+			expectNoDangling('secrets.token');
+		});
+
+		it('reads the help, then the note, then the error, each id once', async () => {
+			show('crawler.timeout_secs');
+			server.change('crawler', { timeout_secs: { source: 'env', env: VAR, read_only: true } });
+			form.set('crawler.timeout_secs', 30);
+			expect(await form.save()).toMatchObject({ ok: false, reason: 'refused' });
+			const input = screen.getByLabelText('Fetch timeout');
+			await waitFor(() => expect(described(input)).toMatch(NOTE));
+			const f = form.field('crawler.timeout_secs');
+			const ids = input.getAttribute('aria-describedby')!.split(' ');
+			const field = ids.filter((id) => /-(help|error|note)$/.test(id));
+			expect(field.map((id) => id.replace(/^.*-/, ''))).toEqual(['help', 'error']);
+			// The help's own words, a space, then the note, in one element; the error after it.
+			expect(document.getElementById(field[0]!)!.textContent).toBe(
+				`Maximum time allowed for a metadata fetch. ${f.note}`
+			);
+			expect(document.getElementById(field[1]!)!.textContent).toContain(f.error!);
+			expect(
+				document
+					.getElementById(field[0]!)!
+					.compareDocumentPosition(document.getElementById(field[1]!)!) &
+					Node.DOCUMENT_POSITION_FOLLOWING
+			).toBeTruthy();
+			expectNoDangling('crawler.timeout_secs');
+		});
+
+		it('puts the set note before the note, each after a space', async () => {
+			show('crawler.interface');
+			await lockWithNote('crawler.interface', 'wg0', 'eth0');
+			const input = screen.getByLabelText('VPN interface');
+			await waitFor(() => expect(described(input)).toMatch(NOTE));
+			const help = noteEl('crawler.interface').textContent!;
+			expect(help).toMatch(
+				/^Limit crawling to one network interface[^]*any connection\. The torrent cache and other sources don't use this[^]*interface's address instead\. Your change was dropped: LODESTAR_NOTE_TEST now sets this setting\.$/
+			);
+		});
+
+		it('joins the note to zh help with no space after the full stop', async () => {
+			setLocale('zh', { reload: false });
+			try {
+				show('crawler.timeout_secs');
+				await lockWithNote('crawler.timeout_secs', 30, 20, new RegExp(`已被丢弃：${VAR}`));
+				const input = within(root('crawler.timeout_secs')).getByRole('textbox');
+				await waitFor(() => expect(described(input)).toContain(VAR));
+				// The help's element; the unit (秒) is read after it, from its own.
+				const help = document.getElementById(
+					input.getAttribute('aria-describedby')!.split(' ')[0]!
+				)!;
+				expect(help.id).toMatch(/-help$/);
+				expect(help.textContent).toBe(
+					`元数据获取允许的最长时间。你的更改已被丢弃：${VAR} 现在设置了此项。`
+				);
+			} finally {
+				setLocale('en', { reload: false });
+			}
+		});
+
+		it('describes a control with no help or error by the note alone, and a field with no note by no note', async () => {
+			show('logging.level');
+			const select = () => within(root('logging.level')).getByRole('combobox');
+			expect(select().getAttribute('aria-describedby')).toBeNull();
+			await lockWithNote('logging.level', 'debug', 'warn');
+			await waitFor(() =>
+				expect(select().getAttribute('aria-describedby')).toBe(noteEl('logging.level').id)
+			);
+			expect(described(select())).toBe(form.field('logging.level').note);
+			expectNoDangling('logging.level');
+			// A field with no note shows and reads none.
+			show('crawler.intensity');
+			expect(within(root('crawler.intensity')).queryByText(NOTE)).toBeNull();
+			expect(described(within(root('crawler.intensity')).getByRole('group'))).not.toMatch(NOTE);
+		});
 	});
 });

@@ -34,6 +34,7 @@
 	"search_facets_other": "其他值中有 {count} 个",
 	"search_facets_clear": "清除{facet}",
 	"search_facets_from": "下限",
+	"search_facets_earlier": "更早",
 	"search_facets_to": "上限",
 	"search_facets_histogram": "{facet}直方图：{summary}",
 	"search_facets_bins_summary": "从 {from} 到 {to} 共 {bins} 个区间；最多 {peak} 个种子",

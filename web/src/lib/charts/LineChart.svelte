@@ -19,6 +19,8 @@
 	} from './lineOptions';
 	import type { ValueFormatter } from './shared';
 
+	const DAY = 86400;
+
 	interface Props {
 		/** Sample times, Unix seconds, ascending. */
 		times: number[];
@@ -72,8 +74,13 @@
 	const fmt = $derived<LineFormat>({
 		axis: (v) => axisFormat(v as MetricValue, locale),
 		y: (v) => format(v as MetricValue, locale),
-		tick: (s) =>
-			bucket === 'hour'
+		// Hour ticks drop the time once ticks are a day apart. uPlot puts those ticks at the
+		// browser's midnight, so the time stays when the display zone is another zone.
+		tick: (s, step) =>
+			bucket === 'hour' &&
+			(step === undefined ||
+				step < DAY ||
+				zone !== Intl.DateTimeFormat().resolvedOptions().timeZone)
 				? formatDateTime(s, locale, { timeZone: zone })
 				: formatDate(s, locale, { timeZone: zone }),
 		full: (s) => formatDateFull(s, locale, { timeZone: zone, bucket })
@@ -111,11 +118,15 @@
 	onMount(() => {
 		let disposed = false;
 		let width = host.clientWidth;
+		// Waits for the font once per mount: a face that fails to load must not rebuild in a loop.
+		let waited = false;
 
 		const mount = (UPlot: typeof uPlot) => {
 			destroy();
 			if (disposed) return;
 			const css = getComputedStyle(host);
+			// The product font (I24): the canvas draws axis text in it, and the legend inherits it.
+			const font = `${css.fontSize} ${css.getPropertyValue('--font-sans').trim() || css.fontFamily}`;
 			plot = new UPlot(
 				buildOptions({
 					width: Math.max(width, 1),
@@ -128,12 +139,23 @@
 					bucket,
 					sample: times.at(-1),
 					timeLabel,
-					font: `${css.fontSize} ${css.fontFamily}`
+					font
 				}),
 				buildData(times, series),
 				host
 			);
 			ready = true;
+			// A canvas draws with whatever face is loaded at that moment and never redraws: if the
+			// product font is still loading, draw again once the load settles (labels are measured in
+			// it too). A rejected load (a face with only local() sources the client lacks) redraws
+			// as well, with whichever faces did load; `waited` keeps either outcome to one redraw.
+			// Mount runs only in the browser; a test DOM may have no FontFaceSet.
+			const fonts = document.fonts as FontFaceSet | undefined;
+			if (fonts && !waited && !fonts.check(font)) {
+				waited = true;
+				const redraw = () => !disposed && create?.();
+				fonts.load(font).then(redraw, redraw);
+			}
 		};
 
 		// uPlot and its stylesheet load on first mount only: they stay out of the first-load chunk.
@@ -198,5 +220,13 @@
 	}
 	.line-chart:not(:hover):not(:focus-within) :global(.u-legend .u-series:first-child) {
 		visibility: hidden;
+	}
+	/* With the values hidden, the label's colon would dangle (P1). */
+	.line-chart:not(:hover):not(:focus-within) :global(.u-legend th::after) {
+		content: none;
+	}
+	/* uPlot's stylesheet sets its own system fonts: the legend uses the product font (I24). */
+	.line-chart :global(.uplot) {
+		font-family: var(--font-sans);
 	}
 </style>

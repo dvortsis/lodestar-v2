@@ -2,6 +2,7 @@
 	// Level 4, Segments (§10.9.2): what is arriving, from where. Group and type bars count newly
 	// searchable torrents by event time and link to Search; source bars show yield by discovery
 	// cohort and link to the Discover page. The response carries no shares, so none are shown.
+	import { categoryColor } from '$lib/charts/category';
 	import { formatCount, formatPercent } from '$lib/format';
 	import { sourceLabel } from '$lib/format/label-source';
 	import { typeLabel } from '$lib/format/label-type';
@@ -53,6 +54,8 @@
 				label: name(s.key),
 				href,
 				value: s.searchable,
+				// The category colours, the same as in rows and the composition bar (§10.18, I20).
+				color: categoryColor(s.key),
 				text: formatCount(s.searchable, locale)
 			};
 		});
@@ -87,8 +90,10 @@
 	const countRows = (items: BarItem[]) => items.map((i) => ({ label: i.label, count: i.text }));
 </script>
 
-<p class="ins-summary" id="ins-segments-note" data-testid="insights-segments-note">
-	{m.insights_overview_segments_note()}
+<!-- The bar links are described by the first sentence alone, so it isn't read after every link. -->
+<p class="ins-summary" data-testid="insights-segments-note">
+	<span id="ins-segments-note">{m.insights_overview_segments_note()}</span>
+	<span data-testid="insights-segments-excluded">{m.insights_overview_segments_excluded()}</span>
 </p>
 
 <div class="ins-pair">

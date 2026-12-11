@@ -9,3 +9,4 @@ export { default as LineChart } from './LineChart.svelte';
 export type { LineSeries } from './lineOptions';
 export type { BrushRange } from './brush';
 export { GROUP_ORDER, GROUP_COLOR, type Group } from './shared';
+export { categoryColor } from './category';
