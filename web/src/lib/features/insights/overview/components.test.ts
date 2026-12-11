@@ -133,12 +133,38 @@ describe('every number is a response field through a formatter', () => {
 		expect(text('insights-funnel-complete')).toContain(
 			`${formatCount(t.final_cohorts)} of ${formatCount(t.cohorts)} cohorts complete`
 		);
-		expect(text('insights-loss-no_peers-count')).toBe(formatCount(t.losses.no_peers));
-		expect(text('insights-loss-no_peers-share')).toBe(
-			formatPercent(t.loss_share.no_peers, 'en', 0)
-		);
+		expect(text('insights-loss-no_peers-value')).toBe(formatCount(t.losses.no_peers));
+		expect(text('insights-loss-no_peers-sub')).toBe(formatPercent(t.loss_share.no_peers, 'en', 0));
 		// A reason that lost nothing is not listed.
 		expect(screen.queryByTestId('insights-loss-refused')).toBeNull();
+	});
+
+	it('funnel: "of the stage before" is said once, not on every row (I26)', () => {
+		render(Funnel, { overview: o, query: q, rangeText: 'x' });
+		expect(text('insights-funnel-conversion-note')).toBe('Each percentage is of the stage before.');
+		expect(text('insights-funnel-stored-sub')).toBe(
+			formatPercent(o.funnel_total.conversion.stored, 'en', 1)
+		);
+		const said = screen.getByTestId('insights-funnel-panel').textContent!.split('stage before');
+		expect(said.length - 1).toBe(1);
+	});
+
+	it('funnel: losses are sorted bars on one scale, not a one-colour stacked bar (I20)', () => {
+		render(Funnel, { overview: o, query: q, rangeText: 'x' });
+		expect(screen.queryByTestId('insights-losses-bar')).toBeNull();
+		const rows = [...screen.getByTestId('insights-loss').querySelectorAll('li')];
+		expect(rows.map((r) => r.dataset.testid)).toEqual([
+			'insights-loss-no_peers',
+			'insights-loss-timed_out',
+			'insights-loss-gave_up'
+		]);
+		const width = (r: string) =>
+			screen.getByTestId(`insights-loss-${r}`).querySelector<HTMLElement>('.ins-fill')!.style.width;
+		expect([width('no_peers'), width('timed_out'), width('gave_up')]).toEqual([
+			'100%',
+			'50%',
+			`${(1000 / 6000) * 100}%`
+		]);
 	});
 
 	it('funnel: an incomplete cohort is hatched and labelled', () => {
@@ -159,6 +185,26 @@ describe('every number is a response field through a formatter', () => {
 		expect(hrefs('insights-funnel-fetched')).toBe('/insights/fetch?range=30d');
 		expect(hrefs('insights-funnel-searchable')).toBe('/insights/index?range=30d');
 		expect(hrefs('insights-loss-timed_out')).toBe('/insights/fetch?range=30d&reason=timed_out');
+	});
+
+	it('segments: group and type bars use the category colours (I20)', () => {
+		render(Segments, { segments: o.segments, query: q, rangeText: 'x' });
+		const fill = (id: string) =>
+			screen.getByTestId(id).querySelector<HTMLElement>('.ins-fill')!.style.backgroundColor;
+		expect(fill('insights-group-video')).toBe('var(--data-1)');
+		expect(fill('insights-group-audio')).toBe('var(--data-2)');
+		expect(fill('insights-group-unclassified')).toBe('var(--data-other)');
+		expect(fill('insights-type-movie')).toBe('var(--data-1)');
+		expect(fill('insights-type-music')).toBe('var(--data-2)');
+		// Yield by source is not a category: the default series colour.
+		expect(fill('insights-source-dht')).toBe('');
+	});
+
+	it('segments: says what the bars leave out against New searchable (I27)', () => {
+		render(Segments, { segments: o.segments, query: q, rangeText: 'x' });
+		expect(text('insights-segments-excluded')).toBe(
+			'While adult content is hidden, adult torrents are left out of these bars, so they can add up to less than New searchable.'
+		);
 	});
 
 	it('segments: counts and yields, links, and no link for unclassified', () => {

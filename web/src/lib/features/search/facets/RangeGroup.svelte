@@ -9,7 +9,7 @@
 	import { DASH, formatBytes, formatCount, formatDate } from '$lib/format';
 	import { currentLocale } from '$lib/i18n/locale.svelte';
 	import { m } from '$lib/paraglide/messages.js';
-	import { brushOfRange, edgesOf, rangeOfBrush } from './bins';
+	import { brushOfRange, edgesOf, leadIsEdge, rangeOfBrush } from './bins';
 	import type { Histogram as Hist } from './facets.svelte';
 
 	interface Props {
@@ -54,6 +54,12 @@
 		})
 	);
 	const backfill = $derived(hist.bins.some((b) => b.backfill));
+	// Discovered's lower edge bin gathers everything before the regular bins: drawn apart (I8).
+	const lead = $derived(
+		name === 'discovered' && leadIsEdge(hist.bins, hist.unit)
+			? m.search_facets_earlier()
+			: undefined
+	);
 
 	function commit(next: BrushRange | null) {
 		onrange(next ? rangeOfBrush(hist.bins, next, range) : null);
@@ -78,6 +84,7 @@
 			{counts}
 			{edges}
 			{tickLabels}
+			{lead}
 			label={m.search_facets_histogram({ facet: title, summary })}
 			handleLabels={{ from: m.search_facets_from(), to: m.search_facets_to() }}
 			selection={brush}

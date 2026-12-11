@@ -78,3 +78,24 @@ export function brushOfRange(
 export function edgesOf(bins: Bin[]): (number | null)[] {
 	return bins.length ? [...bins.map((b) => b.lo), bins[bins.length - 1]!.hi] : [];
 }
+
+const STEP: Record<string, number> = { hour: 3_600, day: DAY, week: 7 * DAY };
+
+/**
+ * Whether Discovered's first bin is its lower edge bin, `[earliest, start)`: everything before the
+ * regular bins in one, however long (a stray date can make it span years). The chart draws it
+ * apart under "Earlier" (charts/Histogram `lead`) rather than as one more bin of `unit`. A regular
+ * bin is exactly one `unit` (crates/search facets.rs `bin_of`): an hour, a day or a week (from the
+ * epoch's Thursday) on its boundary, or a calendar month or year in UTC.
+ */
+export function leadIsEdge(bins: Bin[], unit: string): boolean {
+	const [a] = bins;
+	if (!a || bins.length < 2 || a.hi === null) return false;
+	const step = STEP[unit];
+	if (step) return a.lo % step !== 0 || a.hi - a.lo !== step;
+	if (unit !== 'month' && unit !== 'year') return false;
+	const d = new Date(a.lo * 1000);
+	const [y, m] = [d.getUTCFullYear(), unit === 'year' ? 0 : d.getUTCMonth()];
+	const next = unit === 'year' ? Date.UTC(y + 1, 0, 1) : Date.UTC(y, m + 1, 1);
+	return a.lo * 1000 !== Date.UTC(y, m, 1) || a.hi * 1000 !== next;
+}

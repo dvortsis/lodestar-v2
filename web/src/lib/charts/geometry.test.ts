@@ -1,9 +1,12 @@
 import { describe, expect, it, vi } from 'vitest';
 import { clampRange, dragRange, moveEdge, nearestEdge } from './brush';
 import { buildData, buildOptions, readPalette, TIME_STEPS } from './lineOptions';
+import { GROUP_TYPES } from '$lib/features/insights/overview/links';
+import { categoryColor } from './category';
 import { lengthPct, numeric } from './shared';
 import { sparkPath } from './sparkline';
 import { measureText, resetMeasure } from './text';
+import { labelWidth, pickTicks, spacingPx } from './ticks';
 
 describe('sparkPath', () => {
 	it('breaks the line at nulls instead of zero-filling', () => {
@@ -205,5 +208,124 @@ describe('line options', () => {
 		]);
 		expect(p.series).toEqual(['rgb(1, 2, 3)', 'rgb(4, 5, 6)']);
 		el.remove();
+	});
+});
+
+describe('pickTicks (no label overlap, L5)', () => {
+	// Extents as drawn: the first from its edge rightwards, the last ending at its edge, the rest
+	// centred on theirs.
+	const extents = (picked: number[], widths: number[], row: number) =>
+		picked.map((i) => {
+			const x = (row * i) / (widths.length - 1);
+			const w = widths[i]!;
+			return i === 0 ? [x, x + w] : i === widths.length - 1 ? [x - w, x] : [x - w / 2, x + w / 2];
+		});
+	const apart = (spans: number[][], gap: number) =>
+		spans.every((s, k) => k === 0 || s[0]! - spans[k - 1]![1]! >= gap - 1e-9);
+
+	it('keeps a gap between every pair of drawn labels, the ends included', () => {
+		for (const row of [120, 200, 260, 333, 480, 1000]) {
+			for (const n of [2, 5, 13, 21, 22]) {
+				const widths = Array.from({ length: n }, (_, i) => 60 + (i % 3) * 10);
+				const picked = pickTicks(widths, row, 16);
+				expect(picked.at(-1)).toBe(n - 1);
+				expect(apart(extents(picked, widths, row), 16)).toBe(true);
+			}
+		}
+	});
+	it('widens the stride until no label runs into the left-aligned first one', () => {
+		// 13 edges, 80 px labels. In 480 px five fit, a stride of 3, but edge 3 (120 px) would start
+		// at 80 px, inside the first label and its 16 px gap; a stride of 4 clears both ends. In
+		// 400 px a stride of 4 puts edge 4's label at 93 px; at 5, edge 10 runs into the last label
+		// and gives way to it.
+		const widths = Array(13).fill(80);
+		expect(pickTicks(widths, 480, 16)).toEqual([0, 4, 8, 12]);
+		expect(pickTicks(widths, 400, 16)).toEqual([0, 5, 12]);
+	});
+	it('shows the first and last only before the row is measured', () => {
+		expect(pickTicks([10, 10, 10, 10], 0, 16)).toEqual([0, 3]);
+		expect(pickTicks([10], 100, 16)).toEqual([0]);
+		expect(pickTicks([], 100, 16)).toEqual([]);
+	});
+	it('gives the first way when both ends cannot fit', () => {
+		expect(pickTicks([80, 80], 100, 16)).toEqual([1]);
+	});
+});
+
+describe('text spacing in measurements (WCAG 1.4.12)', () => {
+	it('reads computed spacing as px, normal as 0', () => {
+		expect(spacingPx('1.92px')).toBe(1.92);
+		expect(spacingPx('normal')).toBe(0);
+	});
+	it('adds letter spacing per character and word spacing per space', () => {
+		resetMeasure();
+		const plain = measureText('10px x', 'ab cd');
+		expect(labelWidth('10px x', 'ab cd', 0, 0)).toBe(plain);
+		expect(labelWidth('10px x', 'ab cd', 2, 3)).toBeCloseTo(plain + 5 * 2 + 3);
+		expect(labelWidth('10px x', '1\u00a0KiB', 0, 3)).toBeCloseTo(
+			labelWidth('10px x', '1\u00a0KiB', 0, 0) + 3
+		);
+	});
+});
+
+describe('categoryColor (I20)', () => {
+	it('gives groups and content types the category slot, the rest the neutral one', () => {
+		expect(categoryColor('video')).toBe('var(--data-1)');
+		expect(categoryColor('movie')).toBe('var(--data-1)');
+		expect(categoryColor('audiobook')).toBe('var(--data-2)');
+		expect(categoryColor('game')).toBe('var(--data-3)');
+		expect(categoryColor('comic')).toBe('var(--data-4)');
+		expect(categoryColor('images')).toBe('var(--data-5)');
+		expect(categoryColor('archives')).toBe('var(--data-6)');
+		expect(categoryColor('adult')).toBe('var(--data-other)');
+		expect(categoryColor('unclassified')).toBe('var(--data-other)');
+		expect(categoryColor('constructor')).toBe('var(--data-other)');
+	});
+
+	it("colours every type as its group, as Insights' Search links group them", () => {
+		// The segment bar's colour and its Search link must agree on a type's group.
+		for (const [group, types] of Object.entries(GROUP_TYPES)) {
+			for (const type of types) expect(categoryColor(type), type).toBe(categoryColor(group));
+		}
+	});
+});
+
+describe('time axis edges (P1)', () => {
+	const args = {
+		width: 1,
+		height: 1,
+		series: [{ label: 'a', values: [1] }],
+		palette: { series: ['red'], text: 'gray', grid: 'silver' },
+		format: {
+			axis: (v: number) => `${v}`,
+			y: (v: number) => `${v}`,
+			tick: (s: number, step?: number) => (step && step >= 86400 ? 'Nov 6, 2026' : `t${s}`),
+			full: () => ''
+		},
+		unit: 'n',
+		font: '16px sans-serif',
+		sample: 1
+	};
+	it('keeps half a time label of room right of the plot and left of it, with the value axis', () => {
+		const opts = buildOptions(args);
+		const half = Math.ceil(measureText(args.font, 't1') / 2) + 4;
+		expect(opts.padding).toEqual([null, half, null, null]);
+		const y = opts.axes![1] as { size: (u: unknown, v: string[]) => number; labelSize: number };
+		expect(y.size(null, ['1']) + y.labelSize).toBeGreaterThanOrEqual(half);
+	});
+	it('passes the tick step to the tick formatter', () => {
+		const x = buildOptions(args).axes![0] as { values: (...a: unknown[]) => string[] };
+		expect(x.values(null, [5], 0, 50, 3600)).toEqual(['t5']);
+		expect(x.values(null, [5], 0, 50, 86400)).toEqual(['Nov 6, 2026']);
+	});
+	it('makes the value axis wide enough for a long first time label', () => {
+		const long = {
+			...args,
+			format: { ...args.format, tick: () => 'Wednesday, November 26, 2026, 23:00' }
+		};
+		const opts = buildOptions(long);
+		const y = opts.axes![1] as { size: (u: unknown, v: string[]) => number; labelSize: number };
+		const half = Math.ceil(measureText(long.font, long.format.tick()) / 2) + 4;
+		expect(y.size(null, ['1']) + y.labelSize).toBe(half);
 	});
 });

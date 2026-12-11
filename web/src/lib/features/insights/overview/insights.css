@@ -250,18 +250,6 @@
 	height: 100%;
 	color: var(--data-1);
 }
-.ins-stack {
-	display: flex;
-	gap: var(--compbar-gap);
-	height: calc(var(--spacing) * 3);
-	background: var(--color-base-100);
-	border-radius: var(--radius-selector);
-	overflow: hidden;
-}
-.ins-stack > span {
-	min-width: calc(var(--spacing) * 0.5);
-	background: var(--data-1);
-}
 .ins-tag {
 	display: inline-flex;
 	align-items: center;
@@ -353,7 +341,8 @@
 	.ins-pair {
 		display: grid;
 		grid-template-columns: repeat(2, minmax(0, 1fr));
-		align-items: stretch;
+		/* Each panel keeps its own height: the shorter isn't stretched to the taller (I26). */
+		align-items: start;
 		gap: calc(var(--spacing) * 6);
 	}
 	.ins-detail {
