@@ -37,8 +37,8 @@
 	const overview = $derived(page.url.pathname.replace(/\/$/, '') === '/settings');
 	const finding = $derived(Panel !== undefined && query.trim() !== '');
 	const href = (path: string) => resolve(withDensity(path, page.url.searchParams) as Route);
-	// Below 1024 px the Overview lists the screens after Needs attention and Start here (§10.10.2):
-	// it renders this navigation there, and its stylesheet hides the aside's copy while it does.
+	// Below 1024 px the Overview lists the screens after Needs attention and Start here (§10.10.2): it
+	// renders this navigation there, and the aside's copy shows from 1024 px only.
 	setContext('settings-nav', nav);
 </script>
 
@@ -92,7 +92,7 @@
 				{#if Panel && input}
 					<Panel {input} bind:query clear={() => (query = '')} />
 				{/if}
-				{@render nav()}
+				<div class="hidden flex-col x-large:flex">{@render nav()}</div>
 			</aside>
 			<div class="flex w-full max-w-(--manuscript-width) min-w-0 flex-col gap-6">
 				{#if !overview}<a

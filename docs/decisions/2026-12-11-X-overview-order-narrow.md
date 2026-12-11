@@ -10,27 +10,28 @@ The Overview's order below 1024 px (§10.10.2, UI review I12: "on a phone 'Needs
 
 ## Runner's call, flagged to the owner (§2.19, §2.26)
 
-- **Changed from default follows the list on phones,** so the Overview's own order (§10.10.3: Needs attention, Start here, Changed from default) is split by the list below 1024 px. §10.10.2 puts the list right after Start here; the alternative, the list after Changed from default, would push the screens further down on an install with many changes.
-- **The list moves once on the first narrow visit** (below), a layout shift while the Overview's chunk arrives, accepted so that the list is never missing if that chunk fails.
+- **Changed from default follows the list on phones,** so the list splits the Overview's own order (§10.10.3: Needs attention, Start here, Changed from default) below 1024 px. §10.10.2 puts the list right after Start here. Putting the list after Changed from default instead would push the screens further down on an install with many changes.
+- **Below 1024 px the list arrives with the Overview.** While the Overview's chunk loads, `/settings` shows its heading and a loading line with no list. If that chunk fails, the page shows its error banner and Reload with no list; the app's own navigation and Back still work. Above 1024 px the list stays in the left pane in every case, as before. The alternatives each failed a check:
+  - **Showing the aside's list until the Overview arrives, then hiding it,** moved the list down the page once on every first visit. It also failed three e2e specs (`settings.routes.test.ts` twice, `soak-followups.routes.test.ts`) that tap a link straight after loading: the link they found was hidden but still in the page, and the click waited for it until the test timed out.
+  - **Rebuilding that copy when the Overview claims the list** cost 98 B more than hiding it on every Settings first view, over seven limits.
+  - **A `:has()` rule that shows the list beside the error banner** cost 44 B more on every Settings first view, over four limits.
 
 ## How: one list, rendered where it's read
 
-- **The shell owns the list.** `SettingsShell.svelte` keeps the navigation as one snippet: it renders it in its aside, as before, and hands it to the page through context (`settings-nav`). The Overview renders that same snippet between Start here and Changed from default. One source, so the two places can't drift; a search still replaces the list with its results in both.
-- **One copy shows at a time.** The Overview's copy is hidden from 1024 px; below 1024 px the aside's copy is hidden while the Overview's is in the page (a `:has()` rule). Hidden is `display: none`, so the hidden copy is out of the accessibility tree and the Tab order, and axe, the screen reader and the keyboard each meet one list.
-- **Both rules are in the Overview's own stylesheet,** which loads with its chunk, so the shell, and with it every Settings first view, carries none of it.
-- **A search hides the list in both places,** as before; the Overview's empty wrapper then takes no space (`:empty`).
-- **Crossing 1024 px with focus on a list link** (rotating a tablet) hides the focused copy, and focus returns to the page. The two-pane and one-column layouts are different pages of the same list, and following focus across would need a media-query listener in the shell, so it isn't done.
-- **While the Overview loads, or if its chunk fails,** the aside's list stays where it was, after the search box, so the list is never missing on a phone. When the Overview arrives, the list moves below Start here. This is a one-time move on the first narrow visit, the same as Needs attention and Start here growing above the list as their reads come in, which the order requires anyway.
+- **The shell owns the list.** `SettingsShell.svelte` keeps the navigation as one snippet. It renders the snippet in its aside, as before, and hands it to the page through context (`settings-nav`). The Overview renders the same snippet between Start here and Changed from default. With one source, the two places can't drift, and a search still replaces the list with its results in both.
+- **One copy shows at a time, by width alone.** The aside's copy sits in a wrapper that is `hidden x-large:flex`, and the Overview's copy in one that is `x-large:hidden`. Both utilities are already in the global stylesheet. The hidden copy is `display: none` from the first render: it's out of the accessibility tree and the Tab order, so axe, a screen reader and the keyboard each meet one list, and no copy is ever hidden after it was shown.
+- **A search hides the list in both places,** as before. The Overview's empty wrapper then takes no space (`:empty`, in its own stylesheet).
+- **Crossing 1024 px with focus on a list link** (for example, rotating a tablet) hides the focused copy, and focus returns to the page. Following focus across would need a media-query listener in the shell, which every Settings first view would carry, so it isn't done.
 
 ## Size
 
 Measured with `npm run size:ci` against main at the branch point (bytes, before → after). Every entry passes with its limit unchanged, and the global CSS is unchanged (14,395):
 
-- every Settings first view except the Overview's: −45 each (Filters 31,865 → 31,820, Upload 27,833 → 27,788, Companions 33,589 → 33,544, Sources 34,378 → 34,333);
-- Settings OverviewScreen first view: 32,437 → 32,590 (+153, the Overview's chunk, 12,410 B under its limit);
-- Settings overview (own JS + CSS): 10,333 → 10,291; Settings section (own JS + CSS): 33,631 → 33,590.
+- every Settings first view except the Overview's is 23 B smaller (Filters 31,865 → 31,842, Upload 27,833 → 27,810, Companions 33,589 → 33,566, Sources 34,378 → 34,355);
+- Settings OverviewScreen first view: 32,437 → 32,555 (+118, the Overview's chunk, 12,445 B under its limit);
+- Settings overview (own JS + CSS): 10,333 → 10,315; Settings section (own JS + CSS): 33,631 → 33,615.
 
-The snippet and the context cost the shell about 36 B. It pays for them by moving its own scoped rules to utilities the global stylesheet already has: `grid gap-8`, `x-large:items-start`, `w-full max-w-(--manuscript-width)`, `x-large:hidden` for the Back link, and `hidden`/`flex` with `x-large:flex` for the aside. Only the sticky position and the two-pane columns stay scoped.
+The shell pays for the snippet, the context and the wrapper by moving its own scoped rules to utilities the global stylesheet already has: `grid gap-8`, `x-large:items-start`, `w-full max-w-(--manuscript-width)`, `x-large:hidden` for the Back link, and `hidden`/`flex` with `x-large:flex` for the aside. Only the sticky position and the two-pane columns stay scoped.
 
 ## Tests
 
