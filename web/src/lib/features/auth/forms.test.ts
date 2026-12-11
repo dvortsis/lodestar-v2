@@ -211,6 +211,36 @@ describe('SetupForm', () => {
 		await fireEvent.click(create());
 	}
 
+	it("opens the help for finding the token from the start, with each platform's steps (UI review U2)", async () => {
+		await toTokenStep();
+		const where = screen.getByTestId('setup-token-where') as HTMLDetailsElement;
+		expect(where.tagName).toBe('DETAILS');
+		expect(where.open).toBe(true);
+		const steps = [...where.querySelectorAll('li')].map((li) =>
+			li.textContent?.replace(/\s+/g, ' ').trim()
+		);
+		expect(steps).toEqual([
+			expect.stringMatching(/^Unraid: on the Docker tab, select the Lodestar icon, then Logs\.$/),
+			expect.stringMatching(/^Docker: .* docker logs lodestar$/),
+			expect.stringMatching(/^Docker Compose: .* docker compose logs lodestar$/),
+			expect.stringMatching(
+				/^Windows service: .*Run as administrator.* Get-Content -LiteralPath 'C:\\ProgramData\\Lodestar\\logs\\lodestar\.log' \| Select-String 'setup token' \| Select-Object -Last 1$/
+			),
+			expect.stringMatching(/^Windows portable ZIP: .*Start Lodestar\.cmd/),
+			expect.stringMatching(
+				/^Linux \(systemd\): .* sudo journalctl -u lodestar --no-pager \| grep 'setup token' \| tail -n 1$/
+			)
+		]);
+		expect(where.textContent).toContain('Only the newest token works.');
+		expect(where.textContent).toContain('Keep the token private until setup is done');
+		// It stays a disclosure the reader can close, and it's open again on a later visit.
+		where.open = false;
+		await fireEvent.click(screen.getByRole('button', { name: 'Back' }));
+		await fireEvent.click(cont());
+		await waitFor(() => expect(document.activeElement).toBe(tokenInput()));
+		expect((screen.getByTestId('setup-token-where') as HTMLDetailsElement).open).toBe(true);
+	});
+
 	it('runs the happy path: notice, token, password, then /welcome', async () => {
 		await toPasswordStep();
 		expect(newPw().autocomplete).toBe('new-password');

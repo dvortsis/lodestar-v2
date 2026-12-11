@@ -47,7 +47,8 @@ for (const [themeId, colorMode] of [
 			await expect(page.getByLabel('Setup token')).toHaveCount(0);
 			await expectNoA11yViolations(page);
 			await readNotice(page);
-			await page.getByText('Where to find the log').click();
+			// The token help is open from the start (X-first-run), so axe below checks it too.
+			await expect(page.getByTestId('setup-token-where')).toHaveAttribute('open', '');
 			await page.getByLabel('Setup token').fill('nonsense');
 			await page.getByRole('button', { name: 'Continue' }).click();
 			await expect(page.getByText(/doesn't look like a setup token/)).toBeVisible();

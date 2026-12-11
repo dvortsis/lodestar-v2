@@ -158,21 +158,57 @@ describe('wizard shell', () => {
 });
 
 describe('network check step', () => {
-	it('shows a reachable port with its address', async () => {
+	it('shows a reachable port with its address, and what that address is', async () => {
 		start('network');
 		await screen.findAllByText('Reachable');
-		expect(screen.getByTestId('wizard-net-address').textContent).toContain('203.0.113.9:6881');
+		const address = screen.getByTestId('wizard-net-address').textContent;
+		expect(address).toContain('203.0.113.9:6881');
+		expect(address).toContain("your home's address, or your VPN's");
 		expect(screen.queryByText('If it stays unreachable')).toBeNull();
 	});
 
-	it('explains an unreachable port: forwarding and VPN', async () => {
+	it('leads with safety: it works either way, what others see, and a VPN as the safe choice', async () => {
+		start('network');
+		// UI review U4: the headline, then what others can see, before the check and its answer.
+		const lead = await screen.findByTestId('wizard-net-lead');
+		const see = screen.getByTestId('wizard-net-see');
+		expect(lead.textContent).toContain('Lodestar works either way');
+		expect(see.textContent).toContain('see your public IP address');
+		expect(see.textContent).toContain('a VPN is the safe choice');
+		const guide = within(see).getByRole('link', { name: /How to use a VPN/ });
+		expect(guide.getAttribute('href')).toBe(
+			'https://github.com/dvortsis/lodestar-v2/blob/main/docs/user/03-keep-lodestar-safe.md#33-use-a-vpn-optional'
+		);
+		expect(guide.getAttribute('target')).toBe('_blank');
+		expect(guide.getAttribute('rel')).toBe('noopener noreferrer');
+		const retest = await screen.findByRole('button', { name: 'Retest' });
+		expect(lead.compareDocumentPosition(see) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+		expect(see.compareDocumentPosition(retest) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+		// A reachable port needs no help, so there's no forwarding at all.
+		await screen.findAllByText('Reachable');
+		expect(screen.queryByTestId('wizard-net-forward')).toBeNull();
+	});
+
+	it('explains an unreachable port: fine as it is, a VPN, and forwarding behind a closed disclosure', async () => {
 		start('network');
 		server.setNetwork(network({ reachable: false, reason: 'no_unsolicited_queries' }));
 		await fireEvent.click(await screen.findByRole('button', { name: 'Retest' }));
 		await screen.findAllByText('Not reachable yet');
 		expect(screen.getByText('If it stays unreachable')).toBeTruthy();
-		expect(screen.getByText(/forward the DHT port/)).toBeTruthy();
-		expect(screen.getByText(/Behind a VPN/)).toBeTruthy();
+		const items = screen
+			.getByRole('heading', { level: 3, name: 'If it stays unreachable' })
+			.parentElement!.querySelectorAll('li');
+		expect([...items].map((li) => li.textContent)).toEqual([
+			expect.stringContaining('Changing nothing on your router is the recommended choice'),
+			expect.stringContaining('Behind a VPN')
+		]);
+		const forward = screen.getByTestId('wizard-net-forward') as HTMLDetailsElement;
+		expect(forward.tagName).toBe('DETAILS');
+		expect(forward.open).toBe(false);
+		expect(within(forward).getByText('I know what port forwarding means').tagName).toBe('SUMMARY');
+		expect(forward.textContent).toContain('forward the DHT port (UDP');
+		expect(forward.textContent).toContain('open to anyone on the internet');
+		expect(forward.textContent).toContain('Never forward port 8090');
 	});
 
 	it('puts the help below the buttons for an unreachable answer, and removes it when Retest finds it reachable', async () => {
@@ -353,14 +389,39 @@ describe('storage step filesystem warning', () => {
 });
 
 describe('done step', () => {
-	it('says the index grows over days and weeks, with no wait, and shows live counts', async () => {
+	it('says what happens next: now, the first hour, the first days, with no wait, and shows live counts', async () => {
 		start('done');
 		await heading('Done');
-		const text = (await screen.findByTestId('wizard-done-wait')).textContent;
-		expect(text).toContain('keeps growing over days and weeks');
-		expect(text).not.toMatch(/6 hours|waits/i);
+		const panel = await screen.findByRole('region', { name: 'What happens next' });
+		expect(panel.getAttribute('data-testid')).toBe('wizard-next');
+		const items = [...panel.querySelectorAll('li')].map((li) => li.textContent?.trim());
+		expect(items).toEqual([
+			expect.stringMatching(/^Now: .*The Found so far counts go up/),
+			expect.stringMatching(/^In the first hour: .*expect few results/),
+			expect.stringMatching(/^Over the first days: .*keeps growing for weeks/)
+		]);
+		expect(panel.textContent).not.toMatch(/6 hours|waits/i);
 		expect(await screen.findByTestId('wizard-live')).toBeTruthy();
 		expect(screen.getByTestId('wizard-live-stored').textContent).toBe('—');
+		// The counts the panel points to come after it.
+		expect(
+			panel.compareDocumentPosition(screen.getByTestId('wizard-live')) &
+				Node.DOCUMENT_POSITION_FOLLOWING
+		).toBeTruthy();
+	});
+
+	it('links the import guide (UI review U7), opening in a new tab', async () => {
+		start('done');
+		const imp = await screen.findByTestId('wizard-next-import');
+		expect(imp.textContent).toContain('bitmagnet or Magnetico');
+		const link = within(imp).getByRole('link', {
+			name: /^Read the import guide\s*\(opens in a new tab\)$/
+		});
+		expect(link.getAttribute('href')).toBe(
+			'https://github.com/dvortsis/lodestar-v2/blob/main/docs/operations.md#importing-from-magnetico-or-bitmagnet'
+		);
+		expect(link.getAttribute('target')).toBe('_blank');
+		expect(link.getAttribute('rel')).toBe('noopener noreferrer');
 	});
 });
 

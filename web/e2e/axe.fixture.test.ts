@@ -112,7 +112,7 @@ const STEPS: {
 			w.locator('[data-testid="wizard-blocklists"], [data-testid="wizard-blocklists-none"]')
 	},
 	{ title: 'Updates', leave: 'skip', ready: (w) => w.getByRole('radio') },
-	{ title: 'Done', leave: null, ready: (w) => w.getByTestId('wizard-done-wait') }
+	{ title: 'Done', leave: null, ready: (w) => w.getByTestId('wizard-next') }
 ];
 
 test('every first-run wizard step has no serious or critical violations', async ({ page }) => {
