@@ -279,10 +279,11 @@ pub fn prepare(args: &WorkerArgs) -> Result<Option<String>, std::process::ExitCo
 
 pub fn run(config: &Config, args: WorkerArgs) -> Outcome {
     let report: Report = Arc::new(|line: &str| eprintln!("lodestar worker: {line}"));
+    let env = process_env(|k| std::env::var_os(k))?;
     run_with(
         config,
         args,
-        &|k| std::env::var(k).ok(),
+        &env,
         crate::shutdown_signal(),
         report,
         Exits::Printed,
@@ -301,7 +302,7 @@ pub fn run_until(
     stop: impl Future<Output = ()> + Send + 'static,
     report: Report,
 ) -> Outcome {
-    let env = |k: &str| std::env::var(k).ok();
+    let env = process_env(|k| std::env::var_os(k))?;
     let logged: Report = Arc::new(move |line: &str| {
         log_progress(line);
         report(line);
@@ -314,6 +315,22 @@ pub fn run_until(
         logged,
         Exits::Logged,
     )
+}
+
+/// The process environment as the worker reads it, from `var_os`. A
+/// value that isn't valid Unicode reads as unset, except
+/// [`INTERFACE_ENV`]'s: that one refuses the start, because reading it as
+/// unset would crawl by any route (fail open).
+fn process_env(
+    var_os: impl Fn(&str) -> Option<std::ffi::OsString>,
+) -> Result<impl Fn(&str) -> Option<String>, Failure> {
+    if var_os(INTERFACE_ENV).is_some_and(|v| v.to_str().is_none()) {
+        return Err(Failure::Failed(format!(
+            "{INTERFACE_ENV} isn't valid text, so the crawl can't be limited to it: set it to \
+             the network interface's name, such as wg0, or remove it to crawl by any route"
+        )));
+    }
+    Ok(move |k: &str| var_os(k).and_then(|v| v.into_string().ok()))
 }
 
 /// Whether a stop the user has to act on is also logged: under the
@@ -919,6 +936,37 @@ mod tests {
                 .is_some_and(|g| Arc::ptr_eq(g, &guard))
         );
         assert_eq!(pinned.max_metadata, crate::worker::runtime::MAX_METADATA);
+    }
+
+    /// An `LODESTAR_DHT_INTERFACE` that isn't valid Unicode refuses the
+    /// start instead of reading as unset (any route); other variables
+    /// still read as unset, and a valid name passes through.
+    #[test]
+    fn an_undecodable_crawl_interface_refuses_the_start() {
+        #[cfg(unix)]
+        let bad = {
+            use std::os::unix::ffi::OsStrExt;
+            std::ffi::OsStr::from_bytes(b"wg\xff0").to_owned()
+        };
+        #[cfg(windows)]
+        let bad = {
+            use std::os::windows::ffi::OsStringExt;
+            // An unpaired surrogate.
+            std::ffi::OsString::from_wide(&[0x77, 0x67, 0xD800, 0x30])
+        };
+        assert!(bad.to_str().is_none());
+        let with = |key: &'static str, value: std::ffi::OsString| {
+            move |k: &str| (k == key).then(|| value.clone())
+        };
+        let Err(Failure::Failed(why)) = process_env(with(INTERFACE_ENV, bad.clone())) else {
+            panic!("an undecodable interface read as unset");
+        };
+        assert!(why.starts_with(INTERFACE_ENV), "{why}");
+        let env = process_env(with("LODESTAR_JOIN", bad)).expect("another variable");
+        assert_eq!(env("LODESTAR_JOIN"), None);
+        let env = process_env(with(INTERFACE_ENV, "wg0".into())).expect("a valid name");
+        assert_eq!(env(INTERFACE_ENV).as_deref(), Some("wg0"));
+        assert_eq!(env("LODESTAR_JOIN"), None);
     }
 
     /// `lodestar worker --help` says how to limit the crawl to one

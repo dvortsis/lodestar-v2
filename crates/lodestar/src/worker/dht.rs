@@ -728,7 +728,6 @@ pub(crate) mod tests {
         // Down: waiting, not failing.
         assert!(running.borrow().is_none());
         assert_eq!(counts.start_failures.load(Ordering::Relaxed), 0);
-        let pins = iface::pins();
         switch(&guard, &on, true).await;
         tokio::time::timeout(
             Duration::from_secs(20),
@@ -737,7 +736,9 @@ pub(crate) mod tests {
         .await
         .expect("a node once the interface is up")
         .unwrap();
-        assert!(iface::pins() > pins, "its sockets went through the pin");
+        // That its sockets went through the pin is `lodestar_dht`'s own
+        // test (`vpn_bind`): `iface::pins()` is one count for the whole
+        // process, which another test's pin would raise too.
         // Its first queries reach the bootstrap node through the interface.
         let mut buf = [0u8; 2048];
         tokio::time::timeout(Duration::from_secs(10), bootstrap.recv_from(&mut buf))
