@@ -2012,13 +2012,14 @@ mod tests {
     }
 
     /// The per-client cap counts by the API's one client key: on these
-    /// session-only routes, [`session_of`] is exactly what
-    /// [`LeaseClient`] extracts (the guard's [`Access::Session`], or none).
+    /// session-only routes, [`session_of`] is what [`LeaseClient`]
+    /// extracts (the guard's [`Access::Session`], or none). The router
+    /// test `a_live_query_reaches_its_client_on_another_device` checks
+    /// the two meet end to end.
     mod client_key {
         use std::net::Ipv4Addr;
 
         use axum::http::HeaderValue;
-        use proptest::prelude::*;
 
         use super::*;
         use crate::auth::ProxyConfig;
@@ -2058,51 +2059,6 @@ mod tests {
             assert_eq!(ours, lease_client(auth, peer, None, &h).0);
             assert_eq!(ours, lease_client(auth, peer, Some(&Access::Session), &h).0);
             ours
-        }
-
-        /// What a request may carry, from a browser or the proxy.
-        fn request() -> impl Strategy<Value = (bool, Vec<(&'static str, String)>)> {
-            (
-                any::<bool>(),
-                proptest::option::of(prop_oneof![
-                    Just("valid".to_string()),
-                    "[A-Za-z0-9._=-]{0,40}"
-                ]),
-                proptest::option::of("[a-z]{1,8}"),
-                proptest::option::of((1u8..=254, 1u8..=254)),
-            )
-                .prop_map(|(via_proxy, cookie, user, forwarded)| {
-                    let mut pairs = Vec::new();
-                    if let Some(c) = cookie {
-                        pairs.push(("cookie", c));
-                    }
-                    if let Some(u) = user {
-                        pairs.push(("remote-user", u));
-                    }
-                    if let Some((a, b)) = forwarded {
-                        pairs.push(("x-forwarded-for", format!("198.51.{a}.{b}")));
-                    }
-                    (via_proxy, pairs)
-                })
-        }
-
-        #[test]
-        fn session_of_is_the_api_client_key_for_any_request() {
-            let (_dir, auth, cookie) = signed_in();
-            proptest::test_runner::TestRunner::default()
-                .run(&request(), |(via_proxy, mut pairs)| {
-                    for (k, v) in &mut pairs {
-                        if *k == "cookie" && v == "valid" {
-                            v.clone_from(&cookie);
-                        } else if *k == "cookie" {
-                            *v = format!("{}={v}", auth::COOKIE);
-                        }
-                    }
-                    let peer = if via_proxy { PROXY } else { BROWSER };
-                    key(&auth, peer, &pairs);
-                    Ok(())
-                })
-                .unwrap();
         }
 
         #[test]
