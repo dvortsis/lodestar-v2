@@ -668,6 +668,91 @@ async fn the_caps_are_per_session_and_in_all() {
     }
 }
 
+/// X-stream-client-key: the log stream's cap counts by the API's one
+/// client key, as `/events` does: a trusted proxy's user is one client
+/// from every address it forwards, and another user is another client.
+#[tokio::test]
+async fn a_proxy_user_on_two_devices_shares_the_cap() {
+    let fake = Fake::new(config(), 100);
+    let f = fixture(Some(fake.clone()));
+    let _ = session(&f.auth);
+    f.auth
+        .set_proxy(ProxyConfig {
+            enabled: true,
+            trusted: vec!["127.0.0.1".into()],
+            ..ProxyConfig::default()
+        })
+        .unwrap();
+    let addr = serve(f.app.clone()).await;
+    let mut held = Vec::new();
+    for from in ["198.51.100.1", "198.51.100.2"] {
+        let mut s = Conn::open(
+            addr,
+            "/api/v1/logs/stream",
+            &[("remote-user", "admin"), ("x-forwarded-for", from)],
+        )
+        .await;
+        s.until("retry:", SOON).await;
+        held.push(s);
+    }
+    // The same user's third device is past the cap, though the server
+    // has room. (Over a socket: the proxy is trusted by its address.)
+    let mut third = Conn::open(
+        addr,
+        "/api/v1/logs/stream",
+        &[
+            ("remote-user", "admin"),
+            ("x-forwarded-for", "198.51.100.3"),
+        ],
+    )
+    .await;
+    third.until("too_many_streams", SOON).await;
+    assert!(third.text.starts_with("HTTP/1.1 429 "), "{}", third.text);
+    assert!(
+        third
+            .text
+            .to_ascii_lowercase()
+            .contains("retry-after: 5\r\n"),
+        "{}",
+        third.text
+    );
+    assert_eq!(fake.transport().streams(), 2);
+    // Another user, from one of the first's addresses, has a cap of
+    // their own.
+    let mut s = Conn::open(
+        addr,
+        "/api/v1/logs/stream",
+        &[("remote-user", "ops"), ("x-forwarded-for", "198.51.100.1")],
+    )
+    .await;
+    s.until("retry:", SOON).await;
+    held.push(s);
+    assert_eq!(fake.transport().streams(), 3);
+    drop(held);
+    let start = Instant::now();
+    while fake.transport().streams() > 0 {
+        assert!(start.elapsed() < SOON, "slots are released");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+/// X-stream-client-key: without a session or a proxy user the log
+/// stream answers as every other session route does, and holds no slot.
+#[tokio::test]
+async fn without_an_identity_the_stream_is_refused_as_every_route_is() {
+    let fake = Fake::new(config(), 100);
+    let f = fixture(Some(fake.clone()));
+    let _ = session(&f.auth);
+    for cookie in ["", "lodestar=made-up"] {
+        let (stream, _, body) = call(&f.app, get("/api/v1/logs/stream", cookie)).await;
+        let (history, _, other) = call(&f.app, get("/api/v1/logs", cookie)).await;
+        assert_eq!(stream, StatusCode::UNAUTHORIZED, "{cookie:?}");
+        assert_eq!((stream, &body), (history, &other), "{cookie:?}");
+        assert_eq!(code(&body).0, "login_required");
+    }
+    assert_eq!(fake.transport().streams(), 0);
+}
+
 #[tokio::test]
 async fn a_stream_ends_with_its_session_and_on_close() {
     let fake = Fake::new(config(), 100);
