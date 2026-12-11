@@ -1,4 +1,4 @@
-# X-vpn-bind-worker decisions (PR pending)
+# X-vpn-bind-worker decisions (#1407)
 
 Follow-up to X-vpn-bind (`2026-11-28-X-vpn-bind.md`, #1167) and X-vpn-bind-win (`2026-11-29-X-vpn-bind-win.md`, #1199), under owner §2.85 (D8). A remote worker (`lodestar worker`) can now limit its crawl to one network interface, with the same fail-closed bind and VPN down pause as the main process. This supersedes X-vpn-bind's "a worker with it set refuses to start".
 
