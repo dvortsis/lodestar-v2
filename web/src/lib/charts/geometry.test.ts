@@ -261,6 +261,9 @@ describe('text spacing in measurements (WCAG 1.4.12)', () => {
 		const plain = measureText('10px x', 'ab cd');
 		expect(labelWidth('10px x', 'ab cd', 0, 0)).toBe(plain);
 		expect(labelWidth('10px x', 'ab cd', 2, 3)).toBeCloseTo(plain + 5 * 2 + 3);
+		expect(labelWidth('10px x', '1\u00a0KiB', 0, 3)).toBeCloseTo(
+			labelWidth('10px x', '1\u00a0KiB', 0, 0) + 3
+		);
 	});
 });
 

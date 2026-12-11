@@ -96,13 +96,22 @@ describe('LineChart', () => {
 	});
 	it('drops the time of day from hour ticks once they are whole days apart (P1)', async () => {
 		const { default: LineChart } = await import('./LineChart.svelte');
-		const { getByTestId } = render(LineChart, { ...props, timeZone: 'UTC', bucket: 'hour' });
+		// uPlot puts day ticks at the browser's midnight, so this uses the browser's own zone.
+		const own = Intl.DateTimeFormat().resolvedOptions().timeZone;
+		const { getByTestId } = render(LineChart, { ...props, timeZone: own, bucket: 'hour' });
 		await waitFor(() => expect(getByTestId('line-chart').dataset.ready).toBe('true'));
 		const [opts] = ctor.mock.calls[0]!;
-		expect(opts.axes[0].values(null, [1761000000], 0, 50, 6 * 3600)).toEqual([
-			'Oct 20, 2025, 22:40'
-		]);
-		expect(opts.axes[0].values(null, [1761000000], 0, 50, 86400)).toEqual(['Oct 20, 2025']);
+		expect(opts.axes[0].values(null, [1761000000], 0, 50, 6 * 3600)[0]).toMatch(/\d:\d\d/);
+		expect(opts.axes[0].values(null, [1761000000], 0, 50, 86400)[0]).not.toMatch(/\d:\d\d/);
+	});
+	it('keeps the time on day-apart hour ticks when the display zone is not the browser zone', async () => {
+		const { default: LineChart } = await import('./LineChart.svelte');
+		const own = Intl.DateTimeFormat().resolvedOptions().timeZone;
+		const other = own === 'Asia/Tokyo' ? 'Europe/Berlin' : 'Asia/Tokyo';
+		const { getByTestId } = render(LineChart, { ...props, timeZone: other, bucket: 'hour' });
+		await waitFor(() => expect(getByTestId('line-chart').dataset.ready).toBe('true'));
+		const [opts] = ctor.mock.calls[0]!;
+		expect(opts.axes[0].values(null, [1761000000], 0, 50, 86400)[0]).toMatch(/\d:\d\d/);
 	});
 	it('draws again once the product font has loaded, and only once (I24)', async () => {
 		const { default: LineChart } = await import('./LineChart.svelte');

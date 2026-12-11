@@ -74,9 +74,13 @@
 	const fmt = $derived<LineFormat>({
 		axis: (v) => axisFormat(v as MetricValue, locale),
 		y: (v) => format(v as MetricValue, locale),
-		// Hour ticks show the time only while ticks are less than a day apart.
+		// Hour ticks drop the time once ticks are a day apart. uPlot puts those ticks at the
+		// browser's midnight, so the time stays when the display zone is another zone.
 		tick: (s, step) =>
-			bucket === 'hour' && (step === undefined || step < DAY)
+			bucket === 'hour' &&
+			(step === undefined ||
+				step < DAY ||
+				zone !== Intl.DateTimeFormat().resolvedOptions().timeZone)
 				? formatDateTime(s, locale, { timeZone: zone })
 				: formatDate(s, locale, { timeZone: zone }),
 		full: (s) => formatDateFull(s, locale, { timeZone: zone, bucket })

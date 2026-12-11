@@ -90,8 +90,9 @@
 	const countRows = (items: BarItem[]) => items.map((i) => ({ label: i.label, count: i.text }));
 </script>
 
-<p class="ins-summary" id="ins-segments-note" data-testid="insights-segments-note">
-	{m.insights_overview_segments_note()}
+<!-- The bar links are described by the first sentence alone, so it isn't read after every link. -->
+<p class="ins-summary" data-testid="insights-segments-note">
+	<span id="ins-segments-note">{m.insights_overview_segments_note()}</span>
 	<span data-testid="insights-segments-excluded">{m.insights_overview_segments_excluded()}</span>
 </p>
 

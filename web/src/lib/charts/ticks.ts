@@ -10,7 +10,7 @@ export const spacingPx = (value: string) => parseFloat(value) || 0;
  * text-spacing overrides set both; the canvas measures the font alone), in CSS px.
  */
 export const labelWidth = (font: string, text: string, letter: number, word: number) =>
-	measureText(font, text) + letter * [...text].length + word * (text.split(' ').length - 1);
+	measureText(font, text) + letter * [...text].length + word * (text.split(/[ \u00a0]/).length - 1);
 
 /**
  * Which labels of a row of `widths.length` evenly spaced edges to draw, so no two touch. The first
