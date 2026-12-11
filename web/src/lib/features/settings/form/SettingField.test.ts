@@ -9,6 +9,7 @@ import { createSettingsForm, preloadSettingsForm, type SettingsForm } from './fo
 import { spec, sv, values } from './testing/values';
 import type { FieldKey, FieldSpec } from './types';
 import { registerWidget } from './widgets';
+import { focusSettingField } from './focus';
 import WidgetStub from './testing/WidgetStub.svelte';
 
 vi.setConfig({ testTimeout: 30_000 });
@@ -612,6 +613,49 @@ describe('SettingField', () => {
 		await fireEvent.click(undo);
 		await waitFor(() => expect(server.requests('PATCH', '/settings')).toHaveLength(2));
 		inst.destroy();
+	});
+
+	// UI review P4: a switch carries its own label, so it takes the label row's place.
+	it('puts a switch, its changed dot and the menu on one row, with no empty label row', async () => {
+		server.sections.get('crawler')!.fields.paused = sv(true, 'db');
+		await form.resync();
+		show('crawler.paused');
+		const r = root('crawler.paused');
+		const sw = within(r).getByRole('switch', { name: 'Pause crawling' });
+		const areas = r.querySelectorAll('[data-control]');
+		expect(areas).toHaveLength(1);
+		expect(areas[0]!.contains(sw)).toBe(true);
+		const row = areas[0]!.parentElement!;
+		expect(row.contains(r.querySelector('[aria-haspopup="menu"]'))).toBe(true);
+		expect(areas[0]!.contains(within(r).getByRole('img', { name: 'Changed from default' }))).toBe(
+			true
+		);
+		// No other label: the switch's own is the field's only one, and the help is read with it.
+		expect(r.querySelectorAll('label')).toHaveLength(1);
+		expect(r.querySelector('[id$="-label"]')).toBeNull();
+		const help = sw.getAttribute('aria-describedby')!;
+		expect(document.getElementById(help)?.textContent).toBeTruthy();
+		await fireEvent.click(sw);
+		expect(form.field('crawler.paused').value).toBe(false);
+		await fireEvent.blur(sw);
+	});
+
+	it('focuses a switch from a link to it, and a locked one not at all', async () => {
+		const { unmount } = show('crawler.paused');
+		focusSettingField('crawler.paused');
+		expect(document.activeElement).toBe(screen.getByRole('switch', { name: 'Pause crawling' }));
+		unmount();
+		(document.activeElement as HTMLElement | null)?.blur();
+		server.sections.get('crawler')!.fields.paused = sv(false, 'env', {
+			env: 'LODESTAR_PAUSED',
+			read_only: true
+		});
+		await form.resync();
+		show('crawler.paused');
+		expect(screen.getByRole('switch', { name: 'Pause crawling' })).toHaveProperty('disabled', true);
+		focusSettingField('crawler.paused');
+		// Never the header's options menu, which shares the switch's row.
+		expect(document.activeElement).toBe(document.body);
 	});
 
 	it('labels a locked chip list without pointing at a missing input', async () => {

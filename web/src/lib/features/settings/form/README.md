@@ -17,8 +17,8 @@ A Settings screen has the owner's 45 KB route budget (§10.1), and the engine is
 | `messages.ts`, `message-map.ts`                              | Field labels and help: the lookup, and the loaders of the per-section maps (`message-maps/*`, on demand, below).                       |
 | `widgets.ts`                                                 | Picking each field's control.                                                                                                          |
 | `SettingsForm.svelte`, `leave.ts`                            | The form's frame, the leave guard's decision, and the lines that say part of the page couldn't load.                                   |
-| `SettingField.svelte`                                        | The field: label, help, error, Automatic, the status line.                                                                             |
-| `Control.svelte`                                             | The two controls cheap enough to keep: the toggle and the text input.                                                                  |
+| `SettingField.svelte`                                        | The field: label, help, error, Automatic, the status line, and a toggle, which takes the label's row (X-field-layout).                 |
+| `Control.svelte`                                             | The text input, the one other control cheap enough to keep.                                                                            |
 | `LazyControl.svelte`, `controls.svelte.ts`, `lazy.svelte.ts` | Loading the rest, with a placeholder of the right height so nothing moves.                                                             |
 
 **On demand (dynamic imports):**
