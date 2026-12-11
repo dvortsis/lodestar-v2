@@ -22,10 +22,13 @@
 //! A client that stops reading its socket is: see the caps.
 //!
 //! **Caps:** [`EventsConfig::max_streams`] in all, past which a 429 with
-//! `Retry-After`, and [`EventsConfig::max_per_session`] per session, past
-//! which the session's oldest stream is closed to admit the new one (a
+//! `Retry-After`, and [`EventsConfig::max_per_session`] per client, past
+//! which the client's oldest stream is closed to admit the new one (a
 //! client that vanished without closing its socket would otherwise hold
-//! its slots until the kernel gave up on it). A slot is held by the
+//! its slots until the kernel gave up on it). A client is the API's one
+//! client key, [`LeaseClient`]: the search lease cap, `/logs/stream` and
+//! the live-query registry count by the same key. In this module's
+//! names, a "session" is that key. A slot is held by the
 //! client's task: it's released when the client goes away, its stream is
 //! replaced, or a frame can't be queued within
 //! [`EventsConfig::send_timeout`] (a client that stopped reading).
@@ -52,11 +55,11 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
 use lodestar_search::{CommitHook, Committed, RebuildProgress, SearchHandle};
-use sha2::{Digest, Sha256};
 use tokio::sync::{Notify, broadcast, mpsc, watch};
 use tokio::task::JoinHandle;
 use utoipa::OpenApi;
 
+use crate::auth::Access;
 use crate::dto::error::ErrorEnvelope;
 use crate::dto::events::{
     AlertsEvent, CrawlerEvent, Event, EventsQuery, InsightsEvent, InsightsStages, RebuildEvent,
@@ -64,7 +67,7 @@ use crate::dto::events::{
 };
 use crate::error::{ApiError, ApiResult};
 use crate::extract::Peer;
-use crate::search::AdultVisibility;
+use crate::search::{AdultVisibility, LeaseClient, lease_client};
 use crate::search_live::{LiveConfig, LiveQueries};
 use crate::{ApiState, Auth, auth, search_live};
 
@@ -108,8 +111,8 @@ pub struct EventsConfig {
     pub insights_every: Duration,
     /// Concurrent streams in all: past it, a 429...
     pub max_streams: usize,
-    /// ...and per session (the UI opens one per tab): past it, the
-    /// session's oldest stream is replaced.
+    /// ...and per client ([`LeaseClient`]; the UI opens one per tab):
+    /// past it, the client's oldest stream is replaced.
     pub max_per_session: usize,
     /// How long a frame may wait for room in the client's queue before
     /// its stream ends (two heartbeats).
@@ -203,7 +206,8 @@ struct Slots {
     /// Streams counted against the caps: the sum of `per_session`'s
     /// lengths.
     total: usize,
-    /// Each session's streams, oldest first: (slot id, its replace signal).
+    /// Each client's streams ([`LeaseClient`]), oldest first: (slot id,
+    /// its replace signal).
     per_session: HashMap<u64, VecDeque<(u64, Arc<Notify>)>>,
     next_id: u64,
 }
@@ -607,7 +611,8 @@ impl EventHub {
         self.publish_tagged(&Event::Alerts(event), adult_shown)
     }
 
-    /// Takes a stream slot for `session`. At the session's cap its
+    /// Takes a stream slot for `session`, a client key ([`LeaseClient`]'s
+    /// value). At the client's cap its
     /// oldest stream is told to end ([`Slot::replaced`]) and its slot is
     /// handed over, so the counts don't change; past the global cap with
     /// room in the session, [`Refused::Full`].
@@ -1093,29 +1098,15 @@ fn topics_param(query: Option<&str>) -> ApiResult<Option<String>> {
     Ok(first)
 }
 
-/// The session, for the per-session cap. The guard has already checked
-/// it, so a request here always has one: the session cookie, when it's
-/// valid (exactly what the guard accepts), or else the trusted proxy's
-/// user, counted per user and client address. An invalid cookie beside
-/// a proxy header is ignored, so it can't open a fresh bucket.
+/// The client key ([`LeaseClient`]'s value) of a request on a
+/// session-only route (`/events`, `/search/live`): the per-client cap and
+/// the live-query registry count by it. It's exactly what [`LeaseClient`]
+/// extracts there, because the session guard puts [`Access::Session`] in
+/// every request it lets through: the session a verified cookie names, or
+/// else the trusted proxy's user, or else the client's address. An
+/// invalid cookie names no session, so it can't open a key of its own.
 pub(crate) fn session_of(auth: &Auth, headers: &HeaderMap, peer: IpAddr) -> u64 {
-    let first = headers.get(header::COOKIE).and_then(|v| v.to_str().ok());
-    let session = match first
-        .filter(|c| auth.verify(c))
-        .and_then(|c| auth::cookie_value(c, auth::COOKIE))
-    {
-        Some(c) => format!("cookie:{c}"),
-        None => {
-            let name = auth.proxy().header;
-            let user = headers
-                .get(name.as_str())
-                .and_then(|v| v.to_str().ok())
-                .unwrap_or("");
-            format!("proxy:{user}@{}", auth.client_ip(peer, headers))
-        }
-    };
-    let d = Sha256::digest(session.as_bytes());
-    u64::from_le_bytes(d[..8].try_into().expect("8 bytes"))
+    lease_client(auth, peer, Some(&Access::Session), headers).0
 }
 
 /// The live event stream.
@@ -1166,6 +1157,7 @@ pub(crate) async fn events(
     State(s): State<ApiState>,
     hub: Option<Extension<Arc<EventHub>>>,
     Peer(peer): Peer,
+    LeaseClient(client): LeaseClient,
     headers: HeaderMap,
     RawQuery(query): RawQuery,
 ) -> ApiResult<Response> {
@@ -1180,7 +1172,7 @@ pub(crate) async fn events(
     let Some(Extension(hub)) = hub else {
         return Err(unavailable());
     };
-    let slot = match hub.acquire(session_of(&s.auth, &headers, peer)) {
+    let slot = match hub.acquire(client) {
         Ok(slot) => slot,
         Err(Refused::Closed) => return Err(unavailable()),
         Err(Refused::Full | Refused::SessionFull) => {
@@ -2016,6 +2008,98 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    /// The per-client cap counts by the API's one client key: on these
+    /// session-only routes, [`session_of`] is what [`LeaseClient`]
+    /// extracts (the guard's [`Access::Session`], or none). The router
+    /// test `a_live_query_reaches_its_client_on_another_device` checks
+    /// the two meet end to end.
+    mod client_key {
+        use std::net::Ipv4Addr;
+
+        use axum::http::HeaderValue;
+
+        use super::*;
+        use crate::auth::ProxyConfig;
+
+        const PROXY: IpAddr = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 1));
+        const BROWSER: IpAddr = IpAddr::V4(Ipv4Addr::new(192, 0, 2, 7));
+
+        fn signed_in() -> (tempfile::TempDir, Auth, String) {
+            let dir = tempfile::tempdir().unwrap();
+            let auth = Auth::load(&dir.path().join("auth.json"), false).unwrap();
+            let token = auth.setup_token().unwrap();
+            let set = auth
+                .setup(BROWSER, &token, "correct horse battery")
+                .unwrap();
+            let cookie = set.split(';').next().unwrap().to_string();
+            auth.set_proxy(ProxyConfig {
+                enabled: true,
+                trusted: vec!["10.0.0.1/32".into()],
+                ..ProxyConfig::default()
+            })
+            .unwrap();
+            (dir, auth, cookie)
+        }
+
+        fn headers(pairs: &[(&'static str, String)]) -> HeaderMap {
+            let mut h = HeaderMap::new();
+            for (k, v) in pairs {
+                h.append(*k, HeaderValue::from_str(v).unwrap());
+            }
+            h
+        }
+
+        /// `session_of`, checked against the shared key both ways.
+        fn key(auth: &Auth, peer: IpAddr, pairs: &[(&'static str, String)]) -> u64 {
+            let h = headers(pairs);
+            let ours = session_of(auth, &h, peer);
+            assert_eq!(ours, lease_client(auth, peer, None, &h).0);
+            assert_eq!(ours, lease_client(auth, peer, Some(&Access::Session), &h).0);
+            ours
+        }
+
+        #[test]
+        fn a_proxy_user_is_one_client_from_every_address() {
+            let (_dir, auth, cookie) = signed_in();
+            let via = |user: &str, from: &str| {
+                key(
+                    &auth,
+                    PROXY,
+                    &[
+                        ("remote-user", user.to_string()),
+                        ("x-forwarded-for", from.to_string()),
+                    ],
+                )
+            };
+            let alice = via("alice", "198.51.100.1");
+            assert_eq!(alice, via("alice", "198.51.100.2"));
+            assert_ne!(alice, via("bob", "198.51.100.1"));
+            // A made-up cookie beside the header is still alice.
+            let made_up = format!("{}=made-up", auth::COOKIE);
+            assert_eq!(
+                alice,
+                key(
+                    &auth,
+                    PROXY,
+                    &[
+                        ("remote-user", "alice".into()),
+                        ("cookie", made_up),
+                        ("x-forwarded-for", "198.51.100.3".into()),
+                    ],
+                )
+            );
+            // A verified session names its own client, from anywhere.
+            let mine = key(&auth, BROWSER, &[("cookie", cookie.clone())]);
+            assert_eq!(mine, key(&auth, PROXY, &[("cookie", cookie)]));
+            assert_ne!(mine, alice);
+            // Without either, the address: the forwarded one behind the
+            // proxy, as every other per-client limit counts.
+            let nobody = key(&auth, PROXY, &[("x-forwarded-for", "198.51.100.1".into())]);
+            assert_eq!(nobody, key(&auth, IpAddr::from([198, 51, 100, 1]), &[]));
+            assert_ne!(nobody, key(&auth, BROWSER, &[]));
         }
     }
 }
