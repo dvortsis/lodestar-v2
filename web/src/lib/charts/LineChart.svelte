@@ -146,14 +146,15 @@
 			);
 			ready = true;
 			// A canvas draws with whatever face is loaded at that moment and never redraws: if the
-			// product font is still loading, draw again once it has (labels are measured in it too).
-			const fonts = typeof document === 'undefined' ? undefined : document.fonts;
+			// product font is still loading, draw again once the load settles (labels are measured in
+			// it too). A rejected load (a face with only local() sources the client lacks) redraws
+			// as well, with whichever faces did load; `waited` keeps either outcome to one redraw.
+			// Mount runs only in the browser; a test DOM may have no FontFaceSet.
+			const fonts = document.fonts as FontFaceSet | undefined;
 			if (fonts && !waited && !fonts.check(font)) {
 				waited = true;
-				fonts.load(font).then(
-					() => !disposed && create?.(),
-					() => {}
-				);
+				const redraw = () => !disposed && create?.();
+				fonts.load(font).then(redraw, redraw);
 			}
 		};
 

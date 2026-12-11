@@ -104,7 +104,8 @@ test.describe('Insights', () => {
 			return { plot: getComputedStyle(plot).fontFamily, want };
 		});
 		expect(fonts.plot).toBe(fonts.want);
-		expect(fonts.plot).not.toContain('system-ui');
+		// Not uPlot's own system stack: the product face leads (its fallbacks may name system-ui).
+		expect(fonts.plot).toMatch(/^"?Atkinson Hyperlegible Next"?,/);
 		await page.mouse.move(0, 0);
 		const colons = await chart
 			.locator('.u-legend th')

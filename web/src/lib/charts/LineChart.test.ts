@@ -134,6 +134,27 @@ describe('LineChart', () => {
 			delete (document as { fonts?: unknown }).fonts;
 		}
 	});
+	it('draws again when the font load is rejected, and only once (I24)', async () => {
+		const { default: LineChart } = await import('./LineChart.svelte');
+		let rejected: (e: unknown) => void = () => {};
+		const load = vi.fn(() => new Promise<void>((_r, j) => (rejected = j)));
+		Object.defineProperty(document, 'fonts', {
+			configurable: true,
+			value: { check: () => false, load }
+		});
+		try {
+			const { getByTestId } = render(LineChart, props);
+			await waitFor(() => expect(getByTestId('line-chart').dataset.ready).toBe('true'));
+			expect(ctor).toHaveBeenCalledTimes(1);
+			expect(load).toHaveBeenCalledTimes(1);
+			rejected(new DOMException('no source', 'NetworkError'));
+			await waitFor(() => expect(ctor).toHaveBeenCalledTimes(2));
+			// The redraw does not wait again, so a face that never loads cannot loop.
+			expect(load).toHaveBeenCalledTimes(1);
+		} finally {
+			delete (document as { fonts?: unknown }).fonts;
+		}
+	});
 	it('rebuilds when the theme changes', async () => {
 		const { default: LineChart } = await import('./LineChart.svelte');
 		const { getByTestId } = render(LineChart, props);
