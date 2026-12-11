@@ -23,7 +23,16 @@
 	import { Discover, type HitGroup, type SearchHit } from './discover.svelte';
 	import ResultRow from '$lib/features/search/results/ResultRow.svelte';
 	import '$lib/features/search/results/row.css';
-	import { knownTab, searchHref, tabHref, tabLabel, torrentHref, typeParam, TYPES } from './tabs';
+	import {
+		knownTab,
+		searchHref,
+		tabHref,
+		tabLabel,
+		torrentHref,
+		typeParam,
+		TYPES,
+		type Tab
+	} from './tabs';
 	import { unavailableText } from './unavailable';
 
 	/** The page's query string: `type`, `density` and anything else, kept on every link. */
@@ -62,6 +71,30 @@
 		return () => ctl.abort();
 	});
 	const tabs = $derived([null, ...TYPES.filter((t) => t !== 'adult' || showAdult)]);
+
+	// On a narrow screen the current tab can sit past the strip's edge (a link to `?type=other`).
+	// Scroll the strip alone, never the page, so the tab shows whole and clear of the trailing fade
+	// (the strip's scroll padding is the fade's width).
+	let strip = $state<HTMLElement>();
+	const showCurrent = () => {
+		const cur = strip?.querySelector('[aria-current]');
+		if (!strip || !cur) return;
+		const b = strip.getBoundingClientRect();
+		const t = cur.getBoundingClientRect();
+		const end =
+			t.right - b.right + (parseFloat(getComputedStyle(strip).scrollPaddingInlineEnd) || 0);
+		const by = Math.min(t.left - b.left, Math.max(0, end));
+		if (by) strip.scrollBy({ left: by });
+	};
+	$effect(() => {
+		// `tabs` too: the Adult tab, and with it `?type=adult`'s current tab, arrives late.
+		if (!tabs.includes(tab as Tab)) return;
+		showCurrent();
+		// The web fonts swap in late and change the tabs' widths: check again once they're in,
+		// unless the strip has been scrolled by then.
+		const at = strip?.scrollLeft;
+		void document.fonts?.ready.then(() => strip?.scrollLeft === at && showCurrent());
+	});
 
 	// --- the first-load reveal ------------------------------------------------------------------
 	const reducedMotion = () =>
@@ -183,7 +216,7 @@
 				>{m.help_link_discover()}</a
 			>
 
-			<nav aria-label={m.discover_tabs_label()} class="dsc-tabs-box">
+			<nav aria-label={m.discover_tabs_label()} class="dsc-tabs-box" bind:this={strip}>
 				<ul class="dsc-tabs">
 					{#each tabs as t (t ?? 'all')}
 						<li>
@@ -411,29 +444,19 @@
 
 	/*
 	 * The tab strip scrolls sideways on a narrow screen. A fade on its trailing edge says there is
-	 * more; scroll-driven, so it is gone once the end is reached and absent when nothing overflows.
-	 * Without scroll-driven animations there is no fade and the strip still scrolls.
+	 * more. It is static (no animation), so it shows in every browser and in a still capture. The
+	 * list ends with padding as wide as the fade, so at the scroll end, and wherever nothing
+	 * overflows, the fade covers only that padding and no tab is cut. A second, opaque mask layer
+	 * over the bottom border keeps the rule running the full width.
 	 */
-	@property --dsc-fade {
-		syntax: '<length>';
-		inherits: false;
-		initial-value: 0px;
-	}
-	@keyframes dsc-fade {
-		from {
-			--dsc-fade: calc(var(--spacing) * 10);
-		}
-		to {
-			--dsc-fade: 0px;
-		}
-	}
 	.dsc-tabs-box {
+		--dsc-fade: calc(var(--spacing) * 10);
 		max-width: 100%;
 		overflow-x: auto;
-		animation: dsc-fade linear both;
-		animation-timeline: scroll(self inline);
-		animation-range: calc(100% - var(--spacing) * 10) 100%;
-		mask-image: linear-gradient(to right, black calc(100% - var(--dsc-fade)), transparent);
+		scroll-padding-inline-end: var(--dsc-fade);
+		mask:
+			linear-gradient(to right, black calc(100% - var(--dsc-fade)), transparent),
+			linear-gradient(black 0 0) bottom / 100% var(--border) no-repeat;
 		border-bottom: var(--border) solid var(--color-base-300);
 	}
 	/* The tab you are on is never faded: its label and focus ring keep their contrast. */
@@ -443,8 +466,10 @@
 	.dsc-tabs {
 		display: flex;
 		gap: calc(var(--spacing) * 1);
+		width: max-content;
+		min-width: 100%;
 		margin: 0;
-		padding: 0;
+		padding: 0 var(--dsc-fade) 0 0;
 		list-style: none;
 	}
 	/* Under a coarse pointer app.css's 44 px target applies instead; a scoped rule would beat it. */
