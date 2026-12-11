@@ -202,10 +202,11 @@
 		{#each counts as count, i (i)}
 			{@const n = numeric(count)}
 			{@const apart = i === 0 && lead !== undefined}
-			<!-- The lead bin stands apart: a wider gap after it (inline, so no new utility class). -->
+			<!-- The lead bin stands apart: its bar leaves up to 8 px (at most half of it) free on its
+			     right. The gap comes out of the bar, not the bin, so every bin keeps one width and the
+			     labels, selection and handles stay over their bars. -->
 			<div
 				class="flex h-full min-w-0 flex-1 items-end px-px"
-				style:padding-right={apart ? 'calc(var(--spacing) * 2)' : undefined}
 				data-testid="{testid}-bin"
 				data-lead={apart ? 'true' : undefined}
 				data-empty={n === null || n === 0 ? 'true' : 'false'}
@@ -214,6 +215,7 @@
 				{#if n !== null && n > 0}
 					<div
 						class="min-h-px w-full rounded-t-selector"
+						style:width={apart ? 'max(50%, calc(100% - var(--spacing) * 2))' : undefined}
 						style:height={lengthPct(n, peak)}
 						style:background-color="var(--data-1)"
 					></div>

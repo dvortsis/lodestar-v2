@@ -2064,10 +2064,10 @@ export default [
 	// X-row-rail (runner §2.26, 2026-11-28): 19.01 KB → 20,200 B (the ceiling), measured 20,176 B (+1.2 kB): the reorder, presets without counts, typed From and To dates and the badge-filter listener.
 	// RX-2 (runner §2.26): 20,176 → 20,234 B measured (+58 B): counts made under a `/…/` term that ran
 	// out of time show with "≈" (`stopped` read once where the response is stored). Limit at measured + 32 B.
-	// X-charts (runner §2.26, flagged to the owner §2.19): 20,266 → 20,674 B, measured 20,674 B (+408 B): the
+	// X-charts (runner §2.26, flagged to the owner §2.19): 20,266 → 20,669 B, measured 20,669 B (+403 B): the
 	// Discovered histogram's "Earlier" edge bin (`leadIsEdge`) and the shared tick picker that keeps edge
 	// labels apart, with the label's en and zh text. First view unchanged.
-	entry('Facet rail (lazy)', facetsLazy, '20674 B'),
+	entry('Facet rail (lazy)', facetsLazy, '20669 B'),
 	// runner, 2026-10-31, S-search-5: +0.2 KB for the View and Select controls and their messages;
 	// still under the 45 KB per-view cap (§10.1).
 	// runner, 2026-10-31, X-build-stable-name (§2.26): SHA in version literal varies gzip ±few B; was 4,593–4,603 B on main
@@ -2229,10 +2229,10 @@ export default [
 		// review, the row's shrink to 9.5 rem and the harvested chart's own time base (~61 B together).
 		// X-vpn-bind-ui (runner §2.26): 30.85 → 30.86 KB, measured 30,856 B: shared-chunk drift from the
 		// overview's VPN-down line.
-		// X-charts (runner §2.26, flagged to the owner §2.19): 30.95 → 31.36 KB, measured 31,354 B (+404 B): the
+		// X-charts (runner §2.26, flagged to the owner §2.19): 30.95 → 31.35 KB, measured 31,350 B (+400 B): the
 		// line chart's time-axis padding, day-tick labels and product font, and the histogram's tick picker
 		// and "Earlier" edge-bin gap; LinkedBars' own bar colour comes along.
-		'31.36 KB'
+		'31.35 KB'
 	),
 	// X-insights-story-stages (runner §2.26): the overview's first view, `/insights`: its own JS and CSS,
 	// the panels that mount after first paint included. uPlot, the print layout (loaded after mount) and

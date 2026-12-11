@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { clampRange, dragRange, moveEdge, nearestEdge } from './brush';
 import { buildData, buildOptions, readPalette, TIME_STEPS } from './lineOptions';
+import { GROUP_TYPES } from '$lib/features/insights/overview/links';
 import { categoryColor } from './category';
 import { lengthPct, numeric } from './shared';
 import { sparkPath } from './sparkline';
@@ -279,6 +280,13 @@ describe('categoryColor (I20)', () => {
 		expect(categoryColor('adult')).toBe('var(--data-other)');
 		expect(categoryColor('unclassified')).toBe('var(--data-other)');
 		expect(categoryColor('constructor')).toBe('var(--data-other)');
+	});
+
+	it("colours every type as its group, as Insights' Search links group them", () => {
+		// The segment bar's colour and its Search link must agree on a type's group.
+		for (const [group, types] of Object.entries(GROUP_TYPES)) {
+			for (const type of types) expect(categoryColor(type), type).toBe(categoryColor(group));
+		}
 	});
 });
 

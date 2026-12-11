@@ -116,10 +116,10 @@ test.describe('Insights', () => {
 
 // Discovered with a lower edge bin over a year before twenty regular days, as in the review (I8).
 const day0 = Math.floor(NOW / DAY) * DAY;
-function facets(): Facets {
-	const days = Array.from({ length: 20 }, (_, i) => ({
-		lo: day0 - (20 - i) * DAY,
-		hi: day0 - (19 - i) * DAY,
+function facets(regular = 20): Facets {
+	const days = Array.from({ length: regular }, (_, i) => ({
+		lo: day0 - (regular - i) * DAY,
+		hi: day0 - (regular - 1 - i) * DAY,
 		count: 10 + (i % 5) * 7,
 		backfill: false
 	}));
@@ -134,7 +134,7 @@ function facets(): Facets {
 				missing: 0,
 				unit: 'day',
 				bins: [
-					{ lo: day0 - 400 * DAY + 5 * 3600, hi: day0 - 20 * DAY, count: 12, backfill: false },
+					{ lo: day0 - 400 * DAY + 5 * 3600, hi: day0 - regular * DAY, count: 12, backfill: false },
 					...days
 				]
 			}
@@ -183,8 +183,7 @@ test.describe('the Discovered histogram', () => {
 			})
 		);
 		const leadGap = bars[1]!.left - bars[0]!.right;
-		expect(leadGap).toBeGreaterThanOrEqual(8);
-		expect(leadGap).toBeGreaterThan(bars[2]!.left - bars[1]!.right);
+		expect(leadGap).toBeGreaterThan(bars[2]!.left - bars[1]!.right + 3);
 		await expect(page.getByTestId('facet-discovered-histogram-edge').first()).toHaveText('Earlier');
 		await expect(page.getByTestId('facet-discovered-histogram-bin').first()).toHaveAttribute(
 			'data-lead',
@@ -196,6 +195,25 @@ test.describe('the Discovered histogram', () => {
 				boxes[i - 1]!.right
 			);
 		}
+	});
+
+	test('every bin keeps one width, the lead bin too, with narrow bins (I8)', async ({
+		page,
+		go,
+		mock
+	}) => {
+		// 60 days in the rail: bins a few pixels wide, narrower than the lead bin's 8 px gap.
+		mock.on('facetsPost', () => facets(60));
+		await discovered(page, go);
+		const bins = page.getByTestId('facet-discovered-histogram-bin');
+		await expect(bins).toHaveCount(61);
+		const widths = await bins.evaluateAll((els) => els.map((e) => e.getBoundingClientRect().width));
+		for (const w of widths) expect(Math.abs(w - widths[1]!)).toBeLessThan(0.5);
+		// The lead bar still shows: the gap never takes more than half of it.
+		const lead = await bins
+			.first()
+			.evaluate((e) => e.firstElementChild!.getBoundingClientRect().width);
+		expect(lead).toBeGreaterThan(0);
 	});
 
 	test('edge labels never touch under text-spacing overrides (L5, WCAG 1.4.12)', async ({

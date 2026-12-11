@@ -330,22 +330,25 @@ describe('Histogram', () => {
 		expect(screen.getByRole('slider', { name: 'Upper' }).getAttribute('aria-valuenow')).toBe('4');
 	});
 	it('draws a lead bin apart under its own label, keeping its real edges in the tooltip (I8)', () => {
-		render(Histogram, { ...base, lead: 'Earlier' });
+		render(Histogram, { ...base, counts: [3, 4, null, 8], lead: 'Earlier' });
 		const bins = screen.getAllByTestId('histogram-bin');
 		expect(bins[0]!.dataset.lead).toBe('true');
 		expect(bins[1]!.dataset.lead).toBeUndefined();
 		expect(bins[0]!.title).toContain('1 KiB');
-		expect(bins[0]!.style.paddingRight).toBe('calc(var(--spacing) * 2)');
-		expect(bins[1]!.style.paddingRight).toBe('');
+		// The gap comes out of the lead bar, never the bin, so every bin keeps one width.
+		const bar = (i: number) => (bins[i]!.firstElementChild as HTMLElement).style;
+		expect(bar(0).width).toBe('max(50%, calc(100% - var(--spacing) * 2))');
+		expect(bar(1).width).toBe('');
+		for (const bin of bins) expect(bin.style.paddingRight).toBe('');
 		const edges = screen.getAllByTestId('histogram-edge').map((e) => e.textContent);
 		expect(edges[0]).toBe('Earlier');
 		expect(edges.at(-1)).toBe('16 KiB');
 	});
 	it('draws no lead bin without a lead label', () => {
-		render(Histogram, base);
+		render(Histogram, { ...base, counts: [3, 4, null, 8] });
 		const first = screen.getAllByTestId('histogram-bin')[0]!;
 		expect(first.dataset.lead).toBeUndefined();
-		expect(first.style.paddingRight).toBe('');
+		expect((first.firstElementChild as HTMLElement).style.width).toBe('');
 	});
 	it('thins edge labels so they cannot overlap and always shows the last', () => {
 		const edges = Array.from({ length: 13 }, (_, i) => `${i} MiB`);
