@@ -13,6 +13,8 @@
 	let query = $state('');
 	let input = $state<HTMLInputElement>();
 	let icons = $state.raw<Record<string, Component>>();
+	// The screens that can't act here (find-keys.ts `hiddenScreens`, §10.10.2): left out once their check answers.
+	let hidden = $state.raw<ReadonlySet<string>>();
 	// Settings search (find.ts, FindPanel.svelte) loads the first time the box is focused, and with
 	// it the `/` key; until then, and if it fails to load, the screen list stays as it is.
 	let Panel =
@@ -28,6 +30,9 @@
 			if (!live) return;
 			icons = mod.NAV_ICONS;
 			off = mod.registerFindKey(() => input);
+			void mod.hiddenScreens().then((ids) => {
+				if (live) hidden = ids;
+			});
 		});
 		return () => {
 			live = false;
@@ -67,7 +72,9 @@
 				{#if !finding}
 					<nav class="flex flex-col gap-6" aria-label={m.settings_shell_navigation()}>
 						{#each groups as group (group.id)}
-							{@const members = screens.filter((screen) => screen.group === group.id)}
+							{@const members = screens.filter(
+								(screen) => screen.group === group.id && !hidden?.has(screen.id)
+							)}
 							{#if members.length}
 								<div class="flex flex-col gap-2">
 									<h2 class="text-small text-muted-text">{group.label()}</h2>

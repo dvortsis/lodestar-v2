@@ -108,8 +108,12 @@ export function loadFindIndex(): Promise<FindEntry[]> {
 			const index = await loadSettingsIndex();
 			const names = index.sections.map((s) => s.section);
 			await loadMessages(names);
+			// A screen that can't act here isn't offered, as it isn't in the navigation (DR-a-22). The
+			// shell has loaded find-keys.ts already; a static import would pull this module into it.
+			const hidden = await (await import('./find-keys')).hiddenScreens();
 			const out: FindEntry[] = [];
 			for (const screen of screens) {
+				if (hidden.has(screen.id)) continue;
 				const about = await aboutOf(screen).catch(() => ({}) as { purpose?: () => string });
 				out.push({
 					screen: screen.id,
@@ -123,7 +127,7 @@ export function loadFindIndex(): Promise<FindEntry[]> {
 			}
 			for (const name of names) {
 				const screen = screenOfSection(name);
-				if (!screen) continue;
+				if (!screen || hidden.has(screen.id)) continue;
 				for (const spec of index.fieldsOf([name])) {
 					if (INERT.has(spec.key)) continue;
 					const group = settingText(`settings.group.${spec.group}`);

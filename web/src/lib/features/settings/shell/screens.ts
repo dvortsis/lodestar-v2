@@ -60,9 +60,17 @@ export interface Screen {
 	about?: () => Promise<Record<string, About>>;
 	/** A `~icons/ph/*` component; the gear when absent. */
 	icon?: Component;
-	/** The same, loaded after the navigation shows (the gear holds its place), for a screen whose icon
-	 * would otherwise weigh on every Settings page. */
-	iconLoad?: () => Promise<{ default: Component }>;
+	/**
+	 * The same, loaded after the navigation shows (the gear holds its place), for a screen whose icon
+	 * would otherwise weigh on every Settings page.
+	 *
+	 * The module may also export `available`: whether the screen can act in this process (Companions
+	 * answers `503` while they're off). It's asked once per page load (`hiddenScreens`,
+	 * find-keys.ts); a screen that answers false is left out of the navigation and of Settings
+	 * search (§10.10.2, DR-a-22), while its URL still opens it and says why. It rides on this
+	 * module, which the navigation loads anyway, so the registry entry stays as small as it was.
+	 */
+	iconLoad?: () => Promise<{ default: Component; available?: () => Promise<boolean> }>;
 	/**
 	 * A hand-built screen, loaded when it opens. It renders everything below the shell, its own
 	 * `<h1>` included. Name its file `*Screen.svelte`: `.size-limit.mjs` keeps it off a section's

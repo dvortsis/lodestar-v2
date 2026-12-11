@@ -35,7 +35,17 @@ vi.mock('../form/schema', async (original) => ({
 	loadSettingsIndex: () => Promise.resolve(view)
 }));
 
+// DR-a-22: the screens that can't act here (find-keys.ts, tested there); none unless a test says so.
+const hide = vi.hoisted(() => ({ ids: new Set<string>() }));
+vi.mock('./find-keys', async (original) => ({
+	...(await original<typeof import('./find-keys')>()),
+	hiddenScreens: () => Promise.resolve(hide.ids)
+}));
+// Settled before any test, so no import of find-keys races the factory.
+await import('./find-keys');
+
 beforeEach(() => {
+	hide.ids = new Set();
 	clearFindIndex();
 	vi.spyOn(console, 'warn').mockImplementation(() => {});
 });
@@ -71,6 +81,16 @@ describe('the index on the golden schema', () => {
 			const found = search(entries, screen.title(), 200);
 			expect(hrefs(found), `${screen.id} by its title`).toContain(`/settings/${screen.id}`);
 		}
+	});
+
+	it("offers neither a screen that can't act here nor its fields (§10.10.2, DR-a-22)", async () => {
+		// Companions is the screen with a check; Crawler stands in for a screen with fields.
+		hide.ids = new Set(['companions', 'crawler']);
+		const entries = await loadFindIndex();
+		expect(entries.length).toBeGreaterThan(40);
+		expect(entries.filter((e) => hide.ids.has(e.screen))).toEqual([]);
+		expect(hrefs(search(entries, 'Companions', 200))).not.toContain('/settings/companions');
+		expect(hrefs(search(entries, 'Network', 200))).toContain('/settings/network');
 	});
 
 	it('reaches every field by its label, except the ones nothing reads yet', async () => {

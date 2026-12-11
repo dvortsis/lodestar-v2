@@ -27,6 +27,14 @@ vi.mock('./find', () => {
 	};
 });
 vi.mock('$app/paths', () => ({ resolve: (path: string) => path }));
+// DR-a-22: the screens that can't act here (find-keys.ts asks each screen's check; tested there).
+const hide = vi.hoisted(() => ({ ids: new Set<string>() }));
+vi.mock('./find-keys', async (original) => ({
+	...(await original<typeof import('./find-keys')>()),
+	hiddenScreens: () => Promise.resolve(hide.ids)
+}));
+// Settled before any test, so no import of find-keys races the factory.
+await import('./find-keys');
 
 const children = createRawSnippet(() => ({ render: () => '<p>Body</p>' }));
 const until = (check: () => void) => waitFor(check, { timeout: 10_000 });
@@ -37,6 +45,7 @@ const links = () =>
 		.map((link) => link.textContent?.trim());
 
 afterEach(() => {
+	hide.ids = new Set();
 	setLocale('en', { reload: false });
 	vi.restoreAllMocks();
 });
@@ -75,6 +84,14 @@ it('renders every title at once, in navigation order', () => {
 	expect(links()).toEqual(EN);
 	// X-help: one Help link beside the title, to the Settings topic.
 	expect(screen.getByRole('link', { name: 'Help' }).getAttribute('href')).toBe('/help/settings');
+});
+
+it("leaves out a screen that can't act here once its check answers (§10.10.2, DR-a-22)", async () => {
+	hide.ids = new Set(['companions']);
+	render(SettingsShell, { children });
+	// The navigation shows at once; the check answers after it.
+	await until(() => expect(links()).toEqual(EN.filter((title) => title !== 'Companions')));
+	expect(screen.getByRole('heading', { name: 'Crawling' })).toBeTruthy();
 });
 
 it('renders the titles in Chinese, in the same order', () => {

@@ -87,6 +87,9 @@ export const test = base.extend<
 				skewed: 0,
 				workers: []
 			});
+			// Every Settings page asks whether companions are on (DR-a-22); `/companions` has no
+			// documented example. On, with none installed, so Companions stays in the navigation.
+			mock.on('listCompanions', { companions: [] });
 			// The documented `/system` example has a change waiting for a restart, which the status pill
 			// shows as "Restart needed" (§10.10.6). Nothing is pending by default; the restart specs
 			// override this.
