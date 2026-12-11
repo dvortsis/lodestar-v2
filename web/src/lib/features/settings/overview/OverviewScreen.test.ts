@@ -1,0 +1,53 @@
+// The Overview's order (X-overview-order-narrow, §10.10.2): the shell hands it the list of screens,
+// and it renders that list after Needs attention and Start here, before Changed from default, so
+// below 1024 px the page reads in that order in the DOM itself. Which copy shows at which width is
+// CSS (jsdom applies no media queries); the e2e spec `settings-overview-narrow.keyboard.test.ts`
+// checks that, with the Tab order, in a browser.
+import { expect, it, vi } from 'vitest';
+import { render } from '@testing-library/svelte';
+import OverviewScreen from './OverviewScreen.svelte';
+import ShellWithOverview from './testing/ShellWithOverview.svelte';
+
+const page = vi.hoisted(() => ({ url: new URL('http://x/settings'), params: {} }));
+vi.mock('$app/state', () => ({ page }));
+vi.mock('$app/navigation', () => ({ goto: vi.fn(() => Promise.resolve()) }));
+vi.mock('$app/paths', () => ({ resolve: (path: string) => path }));
+// The reads never answer: the sections render their headings and loading lines, which is all the
+// order needs.
+vi.mock('$lib/api/client', () => ({
+	api: { get: () => new Promise(() => {}) },
+	isAbort: () => true
+}));
+vi.mock('../form/schema', () => ({
+	loadSettingsIndex: () => new Promise(() => {}),
+	fieldAnchor: (key: string) => key
+}));
+
+const before = (a: Element, b: Element) =>
+	(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
+const titles = (nav: Element) => [...nav.querySelectorAll('a')].map((a) => a.textContent?.trim());
+
+it('renders the shell list of screens between Start here and Changed from default', () => {
+	const { container } = render(ShellWithOverview);
+	const search = container.querySelector('input[type="search"]')!;
+	const attention = container.querySelector('#overview-attention')!;
+	const start = container.querySelector('#overview-start')!;
+	const changed = container.querySelector('#overview-changed')!;
+	const aside = container.querySelector('aside nav')!;
+	const here = container.querySelector('.overview-nav nav')!;
+	expect(here.getAttribute('aria-label')).toBe('Settings sections');
+	// Search, Needs attention, Start here, the list, Changed from default.
+	expect(before(search, attention)).toBe(true);
+	expect(before(attention, start)).toBe(true);
+	expect(before(start, here)).toBe(true);
+	expect(before(here, changed)).toBe(true);
+	// The same list as the two-pane one, every screen in navigation order.
+	expect(titles(here)).toEqual(titles(aside));
+	expect(titles(here).length).toBeGreaterThanOrEqual(10);
+});
+
+it('renders no list of its own outside the shell', () => {
+	const { container } = render(OverviewScreen);
+	expect(container.querySelector('#overview-start')).not.toBeNull();
+	expect(container.querySelector('nav')).toBeNull();
+});
