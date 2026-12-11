@@ -259,6 +259,7 @@ pub fn error(e: &crate::Error) -> LogError<'static> {
         E::OutOfTime => LogError::kind("out_of_time"),
         E::LeaseExpired => LogError::kind("lease_expired"),
         E::NoSpace { .. } => LogError::kind("no_space"),
+        E::RegexOff => LogError::kind("regex_off"),
     }
 }
 

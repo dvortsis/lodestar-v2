@@ -204,6 +204,9 @@ impl Services {
         // The storage sampler walks the same root (R-gauges).
         let storage_index = index_root.clone();
         let heap = config.search.heap_mib.max(16) << 20;
+        // `search.trigram` (X-trigram-switch): off builds the index
+        // without trigrams and refuses `/…/` searches.
+        let trigram = config.search.trigram;
         let filter = pipeline_config.filter.clone();
         let subs_config = config.subscriptions.clone();
         let blocklist = config.blocklist_files()?;
@@ -321,6 +324,7 @@ impl Services {
                             },
                             store: store_config,
                             ranking,
+                            trigram,
                             ..ServingConfig::default()
                         };
                         Some(Arc::new(Serving::open_or_rebuild(

@@ -69,7 +69,7 @@ pub use index::{
 };
 pub use lease::{EXACT_BUDGET, Lease, LeaseConfig, Leases, Page, Start};
 pub use live::{CommitHook, Committed, IndexStats, LiveConfig, LiveIndexer};
-pub use percolate::{Due, Matched, PercolateLimits, Percolation, percolate};
+pub use percolate::{Due, Matched, PercolateLimits, Percolation, percolate, percolate_one};
 pub use population::{Availability, FieldAvailability, Generations};
 pub use query::{MAX_REGEX_CLAUSES, Node, ParseError, REGEX_TOO_MANY, Units, parse, parse_with};
 pub use rebuild::{
