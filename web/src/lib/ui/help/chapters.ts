@@ -87,7 +87,8 @@ export const CHAPTERS: Record<HelpSlug, Chapter> = {
 			() => m.help_ch_settings_1(),
 			() => m.help_ch_settings_2(),
 			() => m.help_ch_settings_3()
-		]
+		],
+		terms: { 2: 'update_fix' }
 	},
 	safety: {
 		guide: '03-keep-lodestar-safe.md',
@@ -104,7 +105,8 @@ export const CHAPTERS: Record<HelpSlug, Chapter> = {
 		guide: '07-connect-other-apps.md',
 		title: () => m.help_ch_connect_title(),
 		lead: () => m.help_ch_connect_lead(),
-		items: [() => m.help_ch_connect_1(), () => m.help_ch_connect_2()]
+		items: [() => m.help_ch_connect_1(), () => m.help_ch_connect_2()],
+		terms: { 0: 'torznab_key' }
 	},
 	companions: {
 		guide: '08-add-companions.md',

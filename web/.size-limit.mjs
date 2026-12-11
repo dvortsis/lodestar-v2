@@ -1585,7 +1585,10 @@ export default [
 	// X-help: the help landing (topics, term list, search box) and a topic (its text, the term popover
 	// and, on "Something's wrong", the logs and report sections): lazy routes, outside the Search budget.
 	// The popover ("What's this?", Bits UI) loads after the topic is shown: its own entry.
-	routeEntry('Help route (own JS + CSS)', own('/help'), '12.92 KB'),
+	// X-help-terms (runner §2.26, 2026-12-11Z): 12.92 → 13.26 KB, measured 13,256 B (+336 B): /help now
+	// imports the nine terms no topic uses from their own module (index-terms.ts), so the popover
+	// carries only the terms a topic shows (popover measured 34,922 B, −1.1 KB), plus two new terms.
+	routeEntry('Help route (own JS + CSS)', own('/help'), '13.26 KB'),
 	routeEntry(
 		'Help topic route (own JS + CSS)',
 		own('/help/[slug]', { onDemand: termHelpLazy }),
