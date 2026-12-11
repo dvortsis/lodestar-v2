@@ -39,7 +39,10 @@
 	const setNote = $derived(fieldSetNote(key, f.value));
 	const help = $derived(setNote ? `${fieldHelp(spec) ?? ''} ${setNote}`.trim() : fieldHelp(spec));
 	const choice = $derived(widgetFor(spec));
-	// A toggle carries its own label (the `Toggle` primitive); the header keeps marker and menu.
+	// A toggle carries its own label (the `Toggle` primitive), so it takes the label's place in the
+	// header, beside the marker and the menu: no empty label row (UI review P4). A switch field has
+	// no control area, so no Automatic switch: no boolean carries `x-auto` (the server's `Auto` is
+	// a number or a string), and one that did would need its own layout here.
 	const ownLabel = $derived('builtin' in choice && choice.builtin === 'toggle');
 	const uid = $props.id();
 	const labelId = `${uid}-label`;
@@ -156,9 +159,16 @@
 	<Field {help} error={f.error}>
 		{#snippet children(cp)}
 			<div class="flex items-center justify-between gap-2">
-				<span class="flex items-center gap-1">
+				<span class="flex items-center gap-1" data-control={ownLabel || null}>
 					{#if ownLabel}
-						<!-- The Toggle below carries the label. -->
+						<Toggle
+							{label}
+							checked={f.value === true}
+							disabled={f.locked}
+							{...cp}
+							onchange={(e) => form.set(key, e.currentTarget.checked)}
+							onblur={() => form.blur(key)}
+						/>
 					{:else if singleControl}
 						<label id={labelId} for={cp.id} class="text-small font-medium text-base-content"
 							>{label}</label
@@ -190,42 +200,44 @@
 					</IconButton>
 				{/if}
 			</div>
-			{@const controlProps = { ...cp, 'aria-labelledby': ownLabel ? undefined : labelId }}
-			<div class="flex flex-col gap-2" data-control>
-				{#if hasAuto}
-					<div class="flex flex-wrap items-center gap-3">
-						<!-- While on, the switch is the field's control: help and errors are tied to it. -->
-						<Toggle
-							{...automatic ? cp : {}}
-							label={m.setting_automatic()}
-							checked={automatic}
-							disabled={f.locked}
-							onchange={(e) => setAutomatic(e.currentTarget.checked)}
-						/>
-						{#if automatic && f.preview && Preview.part}
-							<Preview.part.FieldPreview field={f} automatic part="automatic" />
-						{/if}
-					</div>
-				{/if}
-				{#if !automatic}
-					{#if 'component' in choice}
-						{@const Widget = choice.component}
-						<Widget {form} {key} {controlProps} {dense} />
-					{:else if choice.builtin === 'secret'}
-						<LazyControl builtin="secret" {form} {key} {controlProps} {label} {dense} />
-					{:else}
-						<Control
-							{form}
-							{key}
-							{controlProps}
-							{label}
-							{dense}
-							widget={choice.builtin}
-							mono={choice.mono}
-						/>
+			{@const controlProps = { ...cp, 'aria-labelledby': labelId }}
+			{#if !ownLabel}
+				<div class="flex flex-col gap-2" data-control>
+					{#if hasAuto}
+						<div class="flex flex-wrap items-center gap-3">
+							<!-- While on, the switch is the field's control: help and errors are tied to it. -->
+							<Toggle
+								{...automatic ? cp : {}}
+								label={m.setting_automatic()}
+								checked={automatic}
+								disabled={f.locked}
+								onchange={(e) => setAutomatic(e.currentTarget.checked)}
+							/>
+							{#if automatic && f.preview && Preview.part}
+								<Preview.part.FieldPreview field={f} automatic part="automatic" />
+							{/if}
+						</div>
 					{/if}
-				{/if}
-			</div>
+					{#if !automatic}
+						{#if 'component' in choice}
+							{@const Widget = choice.component}
+							<Widget {form} {key} {controlProps} {dense} />
+						{:else if choice.builtin === 'secret'}
+							<LazyControl builtin="secret" {form} {key} {controlProps} {label} {dense} />
+						{:else}
+							<Control
+								{form}
+								{key}
+								{controlProps}
+								{label}
+								{dense}
+								widget={choice.builtin}
+								mono={choice.mono}
+							/>
+						{/if}
+					{/if}
+				</div>
+			{/if}
 		{/snippet}
 	</Field>
 
@@ -306,9 +318,9 @@
 	.ls-field {
 		scroll-margin-top: calc(var(--spacing) * 4);
 	}
+	/* A flex item of the label row: no display or vertical-align, and a long label never squeezes it. */
 	.ls-marker {
-		display: inline-block;
-		vertical-align: middle;
+		flex: none;
 		margin-inline-start: calc(var(--spacing) * 1);
 		width: calc(var(--spacing) * 2);
 		height: calc(var(--spacing) * 2);
