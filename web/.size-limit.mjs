@@ -1669,7 +1669,9 @@ export default [
 	// heading in en and zh.
 	// X-vpn-bind-ui (runner §2.26): 4.8 → 5.3 KB, measured 5,299 B: the VPN interface field's strings.
 	// X-vpn-companions part 2 (runner §2.26): 5.3 → 5.6 KB, measured 5.58 KB: the same set note.
-	entry('Settings messages (on demand)', settingsMessagesLazy, '5.6 KB'),
+	// X-trigram-switch (runner §2.26): 5.6 → 5.93 KB, measured 5,924 B: the Trigram index field's
+	// label, help and keywords in en and zh.
+	entry('Settings messages (on demand)', settingsMessagesLazy, '5.93 KB'),
 	// X-crfix-integrations (runner grant, measured + ≤ 32 B): 4.3 → 4.51 KB, measured 4,480 B: the
 	// "(not active yet)" labels and help on notification routing and the digest (en and zh).
 	entry('Settings connection messages (on demand)', settingsConnectionMaps, '4.51 KB'),

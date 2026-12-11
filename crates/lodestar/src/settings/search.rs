@@ -14,7 +14,9 @@ pub struct Search {
     /// The index writer's heap, in MiB.
     pub heap_mib: u32,
     /// Build the trigram index that `/…/` searches use (§8, RX-1). Off
-    /// is the low-resource mode: regex searches are refused.
+    /// is the low-resource mode: regex searches are refused. Turned back
+    /// on, it is backfilled in the background, and regex searches are
+    /// slower until that finishes.
     pub trigram: bool,
 }
 

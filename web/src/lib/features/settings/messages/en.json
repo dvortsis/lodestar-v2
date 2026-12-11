@@ -143,7 +143,7 @@
 	"settings_search_heap_mib_label": "Index memory budget",
 	"settings_search_heap_mib_help": "Memory available for building the search index.",
 	"settings_search_trigram_label": "Trigram index",
-	"settings_search_trigram_help": "Build the index that /…/ pattern searches use. Off saves disk on a low-resource server, but pattern searches are refused.",
+	"settings_search_trigram_help": "Build the index that /…/ pattern searches use. Off saves disk on a low-resource server, but pattern searches are refused. Turned back on, it is rebuilt in the background; pattern searches are slower until that finishes.",
 	"settings_search_trigram_keywords": "regex pattern low resource disk",
 	"settings_group_data": "Data",
 	"settings_group_web_ui": "Web interface",
