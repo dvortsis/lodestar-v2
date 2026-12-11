@@ -780,8 +780,8 @@ fn the_budget_still_stops_a_slow_pattern_within_its_words() {
 
 /// r17: a percolation run's searches verify only within their range.
 /// A stoppable search over one torrent's range stops on every candidate
-/// eagerly, and finishes within the range. (A run's first search, and a
-/// promoted torrent's, verify while collected, outside `seal_where`.)
+/// eagerly, and finishes within the range. (A run's first search: the
+/// next test; a promoted row's first due: `promoted.rs`.)
 #[test]
 fn a_percolation_range_narrows_what_a_stoppable_search_verifies() {
     let _reset = Reset;
@@ -811,6 +811,117 @@ fn a_percolation_range_narrows_what_a_stoppable_search_verifies() {
     assert!(p.regex_stopped.is_empty());
     assert_eq!(p.matched.len(), 1);
     assert_eq!(p.matched[0].torrent_ids, [150]);
+}
+
+/// X-regex-percolate-scope: a run's first search, which no token stops,
+/// verifies only the names in its range too. `/show/` over three ids
+/// verifies exactly those three: a work limit of three finishes, one of
+/// two stops. Verified eagerly, the 300 candidates stop at three, as
+/// the first search did when it verified while collected.
+#[test]
+fn a_runs_first_search_verifies_only_within_its_range() {
+    let _reset = Reset;
+    let names: Vec<String> = (0..300).map(|i| format!("Show {i}")).collect();
+    let ix = index_of(&names);
+    let node = parse("/show/").unwrap();
+    let due = Due {
+        id: 7,
+        watermark: 147,
+        query: &node,
+        utc_offset: 0,
+        count_only: false,
+        stems: false,
+        stoppable: false,
+        hold_unresolved: false,
+    };
+    let limits = PercolateLimits {
+        keep: 10,
+        max_range: 3,
+    };
+    let run = |limit: Option<u32>, eager: bool| {
+        regex_verify::stop_after_candidates_on_this_thread(limit);
+        regex_verify::eager_on_this_thread(eager);
+        let p = percolate(&ix, &[due], 150, limits, NOW, &CancelToken::new()).unwrap();
+        regex_verify::eager_on_this_thread(false);
+        regex_verify::stop_after_candidates_on_this_thread(None);
+        p
+    };
+    // Before: every candidate in the segment, whatever the range.
+    let before = run(None, true);
+    assert!(before.regex_stopped.is_empty());
+    assert_eq!(before.matched[0].torrent_ids, [150, 149, 148]);
+    assert_eq!(run(Some(3), true).regex_stopped, [7]);
+    // Now: the three in the range, and the same answer.
+    let now = run(Some(3), false);
+    assert!(now.regex_stopped.is_empty());
+    assert_eq!(now.matched, before.matched);
+    let over = run(Some(2), false);
+    assert_eq!(over.regex_stopped, [7]);
+    assert!(over.matched.is_empty());
+}
+
+/// Narrowing a percolation's every search by its range changes no
+/// result: over three segments, for a run's first search and the
+/// stoppable ones after it, word and negated patterns included, the
+/// matches, counts and stops equal verifying every candidate.
+#[test]
+fn percolation_results_are_those_of_verifying_every_candidate() {
+    let _reset = Reset;
+    let names: Vec<String> = (0..240)
+        .map(|i| match i % 4 {
+            0 => format!("Show {i} Common"),
+            1 => format!("Movie {i} Common"),
+            2 => format!("Show {i} Rare"),
+            _ => format!("Other {i}"),
+        })
+        .collect();
+    let ix = index_in(&names, 3, false);
+    let queries: Vec<Node> = [
+        "/show/",
+        "/show 1\\d\\d/",
+        "common /show/",
+        "-rare /show|movie/",
+        "common -/show/",
+        "/^other/ | rare",
+        "/show/ /common/",
+    ]
+    .iter()
+    .map(|q| parse(q).unwrap_or_else(|e| panic!("{q}: {e}")))
+    .collect();
+    let limits = PercolateLimits {
+        keep: 5,
+        max_range: 50,
+    };
+    for watermark in [0, 30, 75, 150, 200, 239] {
+        // Every query in one run: the first unstoppable, the rest after it.
+        let due: Vec<Due<'_>> = queries
+            .iter()
+            .enumerate()
+            .map(|(i, q)| Due {
+                id: i as i64 + 1,
+                watermark,
+                query: q,
+                utc_offset: 0,
+                count_only: false,
+                stems: false,
+                stoppable: false,
+                hold_unresolved: false,
+            })
+            .collect();
+        // And each as a first, unstoppable and stoppable.
+        let alone = due
+            .iter()
+            .flat_map(|d| [false, true].map(|stoppable| vec![Due { stoppable, ..*d }]));
+        for run in std::iter::once(due.clone()).chain(alone) {
+            regex_verify::eager_on_this_thread(true);
+            let eager = percolate(&ix, &run, 240, limits, NOW, &CancelToken::new()).unwrap();
+            regex_verify::eager_on_this_thread(false);
+            let lazy = percolate(&ix, &run, 240, limits, NOW, &CancelToken::new()).unwrap();
+            assert_eq!(lazy, eager, "from {watermark}");
+            assert!(lazy.regex_stopped.is_empty() && lazy.failed.is_empty());
+            assert_eq!(lazy.matched.len(), run.len());
+        }
+    }
 }
 
 /// One query shape's results, every way they're read: the search's hits
