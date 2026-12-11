@@ -61,7 +61,7 @@ pub struct WorkerArgs {
     pub rotate_key: bool,
     /// Join, save the credentials and exit without running the worker.
     /// Refuses if this folder has already joined
-    #[arg(long, requires = "token_file")]
+    #[arg(long, requires = "token_file", conflicts_with = "interface")]
     pub join_only: bool,
     /// Crawl only through this network interface, such as wg0 (on Windows
     /// the adapter's name). Wins over LODESTAR_DHT_INTERFACE and
@@ -85,6 +85,13 @@ const INTERFACE_FLAG: &str = "--interface";
 const INTERFACE_FLAG_BLANK: &str = "--interface is blank: give the network interface's name, \
      such as wg0, or leave the flag out to use LODESTAR_DHT_INTERFACE or dht.interface (or to \
      crawl by any route when neither is set)";
+
+/// Said when `--interface` wins over a set variable or file, so a flag in
+/// a script never replaces the container's setting without a word.
+const INTERFACE_ENV_OVERRIDDEN: &str =
+    "LODESTAR_DHT_INTERFACE is ignored: --interface was given, and it wins.";
+const INTERFACE_FILE_OVERRIDDEN: &str =
+    "dht.interface in config.toml is ignored: --interface was given, and it wins.";
 
 /// `lodestar worker --help`'s note on the crawl interface.
 const INTERFACE_HELP: &str = "VPN interface: give --interface, or set LODESTAR_DHT_INTERFACE \
@@ -591,6 +598,9 @@ fn run_with(
     // Before a join: a bad crawl interface would only fail the run after
     // the token was spent.
     let vpn = crawl_interface(args.interface.as_deref(), config, env)?;
+    for w in interface_overridden(args.interface.as_deref(), config, env) {
+        report(w);
+    }
     let join_only = args.join_only;
     // Before anything else is read or created: a joined folder is refused
     // even if its key can't be read. The name is shown only if the key
@@ -835,9 +845,31 @@ fn fetch_options(
 /// X-vpn-bind-worker: the network interface the worker's crawl is limited
 /// to, `None` for any route. `--interface` (`flag`) wins over
 /// [`INTERFACE_ENV`], which wins over `dht.interface` (which the config's
-/// load already checked); an empty or blank flag refuses (X-vpn-worker-flag). The same rules as `serve`'s
-/// (`config.rs`): the platform's name rule, and only the unspecified
-/// `dht.bind` addresses with an interface.
+/// load already checked); an empty or blank flag refuses
+/// (X-vpn-worker-flag). The same rules as `serve`'s (`config.rs`): the
+/// platform's name rule, and only the unspecified `dht.bind` addresses
+/// with an interface.
+/// The sources `--interface` wins over, as lines to report: the variable
+/// and the file, each only when it's set (non-blank). They name the
+/// source, never a value.
+fn interface_overridden(
+    flag: Option<&str>,
+    config: &Config,
+    env: &dyn Fn(&str) -> Option<String>,
+) -> Vec<&'static str> {
+    let set = |v: Option<String>| v.is_some_and(|v| !v.trim().is_empty());
+    let mut lines = Vec::new();
+    if flag.is_some() {
+        if set(env(INTERFACE_ENV)) {
+            lines.push(INTERFACE_ENV_OVERRIDDEN);
+        }
+        if set(config.dht.interface.clone()) {
+            lines.push(INTERFACE_FILE_OVERRIDDEN);
+        }
+    }
+    lines
+}
+
 fn crawl_interface(
     flag: Option<&str>,
     config: &Config,
@@ -1038,6 +1070,33 @@ mod tests {
         assert_eq!(a.interface.as_deref(), Some(""), "refused at the start");
         assert!(parse(&["worker", "--interface"]).is_err());
         assert!(parse(&["worker", "--rotate-key", "--interface", "wg0"]).is_err());
+        // A join-only run saves no interface, so the flag would be dropped
+        // for the runs after it: refused rather than ignored.
+        assert!(
+            parse(&[
+                "worker",
+                "--join",
+                "https://c:8091",
+                "--token-file",
+                "t",
+                "--join-only",
+                "--interface",
+                "wg0",
+            ])
+            .is_err()
+        );
+        assert!(
+            parse(&[
+                "worker",
+                "--join",
+                "https://c:8091",
+                "--token-file",
+                "t",
+                "--interface",
+                "wg0"
+            ])
+            .is_ok()
+        );
         #[cfg(unix)]
         let bad = {
             use std::os::unix::ffi::OsStrExt;
@@ -1057,6 +1116,36 @@ mod tests {
             bad,
         ];
         assert!(Cli::try_parse_from(args).is_err());
+    }
+
+    /// When `--interface` wins over a set variable or file, the worker says
+    /// so, naming the source and never a value; nothing is said without the
+    /// flag or with the others unset or blank.
+    #[test]
+    fn the_interface_flag_says_what_it_overrides() {
+        let none = |_: &str| None;
+        let var = |v: &'static str| move |k: &str| (k == INTERFACE_ENV).then(|| v.to_owned());
+        let mut config = Config::default();
+        assert!(interface_overridden(Some("wg1"), &config, &none).is_empty());
+        assert!(interface_overridden(Some("wg1"), &config, &var(" ")).is_empty());
+        assert!(interface_overridden(None, &config, &var("wg0")).is_empty());
+        assert_eq!(
+            interface_overridden(Some("wg1"), &config, &var("wg0")),
+            vec![INTERFACE_ENV_OVERRIDDEN]
+        );
+        config.dht.interface = Some("tun0".into());
+        assert!(interface_overridden(None, &config, &var("wg0")).is_empty());
+        assert_eq!(
+            interface_overridden(Some("wg1"), &config, &none),
+            vec![INTERFACE_FILE_OVERRIDDEN]
+        );
+        assert_eq!(
+            interface_overridden(Some("wg1"), &config, &var("wg0")),
+            vec![INTERFACE_ENV_OVERRIDDEN, INTERFACE_FILE_OVERRIDDEN]
+        );
+        for line in [INTERFACE_ENV_OVERRIDDEN, INTERFACE_FILE_OVERRIDDEN] {
+            assert!(!line.contains("wg") && !line.contains("tun0"), "{line}");
+        }
     }
 
     /// A blank `--interface` refuses before a join, so a one-time token
