@@ -34,6 +34,10 @@ test('keyboard: first-run setup from the Legal Notice to /welcome', async ({
 	await expect(page).toHaveURL(/\/welcome/);
 	await expect(page.getByRole('heading', { level: 1, name: 'Finish setting up' })).toBeFocused();
 	await expect(page.getByRole('button', { name: 'Retest' })).toBeVisible();
+	// The Network step leads with what others can see and the VPN guide's link (UI review U4),
+	// then Retest.
+	await kbd.press('Tab');
+	await expect(page.getByRole('link', { name: /How to use a VPN/ })).toBeFocused();
 	await kbd.press('Tab');
 	await expect(page.getByRole('button', { name: 'Retest' })).toBeFocused();
 	expect(mock.calls('setup')[0]!.postDataJSON()).toEqual({
