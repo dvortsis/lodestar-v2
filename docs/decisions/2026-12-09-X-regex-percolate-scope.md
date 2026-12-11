@@ -1,4 +1,4 @@
-# X-regex-percolate-scope decisions (#PRNUM): a percolation run's every search verifies a regex only within its range
+# X-regex-percolate-scope decisions (#1397): a percolation run's every search verifies a regex only within its range
 
 Follows #1382 (`2026-12-09-X-regex-lazy-verify.md`, "Left for a follow-up slice") and runner records r49. Before this, only a percolation run's stoppable searches (every search after the first, and a live query's) verified their `/…/` clauses through `seal_where`, narrowed by the saved search's torrent-id range (r17). A run's first search, and so a promoted row's first due (each saved search over one promoted torrent, `lodestar`'s percolator), verified while collected: every prefilter candidate in each segment its range reads, narrowed by the query's own clauses but not by the range.
 
