@@ -34,6 +34,7 @@
 	"search_facets_other": "{count} in other values",
 	"search_facets_clear": "Clear {facet}",
 	"search_facets_from": "Lower bound",
+	"search_facets_earlier": "Earlier",
 	"search_facets_to": "Upper bound",
 	"search_facets_histogram": "{facet} histogram: {summary}",
 	"search_facets_bins_summary": "{bins} bins from {from} to {to}; the most is {peak} torrents",

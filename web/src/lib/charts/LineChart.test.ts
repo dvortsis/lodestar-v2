@@ -94,6 +94,37 @@ describe('LineChart', () => {
 		expect(opts.axes[1].values(null, [1200])).toEqual(['1.2K']);
 		expect(opts.series[1].value(null, 1200)).toBe('1,200');
 	});
+	it('drops the time of day from hour ticks once they are whole days apart (P1)', async () => {
+		const { default: LineChart } = await import('./LineChart.svelte');
+		const { getByTestId } = render(LineChart, { ...props, timeZone: 'UTC', bucket: 'hour' });
+		await waitFor(() => expect(getByTestId('line-chart').dataset.ready).toBe('true'));
+		const [opts] = ctor.mock.calls[0]!;
+		expect(opts.axes[0].values(null, [1761000000], 0, 50, 6 * 3600)).toEqual([
+			'Oct 20, 2025, 22:40'
+		]);
+		expect(opts.axes[0].values(null, [1761000000], 0, 50, 86400)).toEqual(['Oct 20, 2025']);
+	});
+	it('draws again once the product font has loaded, and only once (I24)', async () => {
+		const { default: LineChart } = await import('./LineChart.svelte');
+		let loaded: () => void = () => {};
+		const load = vi.fn(() => new Promise<void>((r) => (loaded = r)));
+		Object.defineProperty(document, 'fonts', {
+			configurable: true,
+			value: { check: () => false, load }
+		});
+		try {
+			const { getByTestId } = render(LineChart, props);
+			await waitFor(() => expect(getByTestId('line-chart').dataset.ready).toBe('true'));
+			expect(ctor).toHaveBeenCalledTimes(1);
+			expect(load).toHaveBeenCalledTimes(1);
+			loaded();
+			await waitFor(() => expect(ctor).toHaveBeenCalledTimes(2));
+			// The face still reads as not loaded (it failed): no second wait, no loop.
+			expect(load).toHaveBeenCalledTimes(1);
+		} finally {
+			delete (document as { fonts?: unknown }).fonts;
+		}
+	});
 	it('rebuilds when the theme changes', async () => {
 		const { default: LineChart } = await import('./LineChart.svelte');
 		const { getByTestId } = render(LineChart, props);

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Ast } from '$lib/state/search.svelte';
-import { brushOfRange, rangeOfBrush, wholeDays, type Bin } from './bins';
+import { brushOfRange, leadIsEdge, rangeOfBrush, wholeDays, type Bin } from './bins';
 import {
 	clearField,
 	dateOf,
@@ -367,5 +367,49 @@ describe('wholeDays', () => {
 		});
 		expect(wholeDays({ lo: null, hi: 5 })).toEqual({ lo: null, hi: D - 1 });
 		expect(wholeDays(null)).toBeNull();
+	});
+});
+
+describe("leadIsEdge (I8: Discovered's lower edge bin is drawn apart)", () => {
+	const D = 86_400;
+	const bin = (lo: number, hi: number | null): Bin => ({ lo, hi, count: 1, backfill: false });
+	const at = (y: number, m: number, d = 1) => Date.UTC(y, m - 1, d) / 1000;
+	it('finds a year-wide first bin before daily bins', () => {
+		// The review's case: 2025-10-08 05:00 to 2026-10-09, then daily bins.
+		const start = at(2026, 10, 9);
+		const bins = [
+			bin(at(2025, 10, 8) + 5 * 3600, start),
+			bin(start, start + D),
+			bin(start + D, null)
+		];
+		expect(leadIsEdge(bins, 'day')).toBe(true);
+	});
+	it('takes regular first bins as regular, in every unit', () => {
+		const d = 20_000 * D;
+		expect(leadIsEdge([bin(d, d + D), bin(d + D, d + 2 * D)], 'day')).toBe(false);
+		expect(leadIsEdge([bin(d, d + 3600), bin(d + 3600, d + 7200)], 'hour')).toBe(false);
+		// Weeks run from the epoch's Thursday: day 0 is one.
+		expect(leadIsEdge([bin(7 * D, 14 * D), bin(14 * D, 21 * D)], 'week')).toBe(false);
+		const feb = [bin(at(2024, 2), at(2024, 3)), bin(at(2024, 3), at(2024, 4))];
+		expect(leadIsEdge(feb, 'month')).toBe(false);
+		const years = [bin(at(2020, 1), at(2021, 1)), bin(at(2021, 1), at(2022, 1))];
+		expect(leadIsEdge(years, 'year')).toBe(false);
+	});
+	it("finds an edge bin that is off its unit's boundary or longer than one unit", () => {
+		const d = 20_000 * D;
+		expect(leadIsEdge([bin(d + 3600, d + D), bin(d + D, d + 2 * D)], 'day')).toBe(true);
+		expect(leadIsEdge([bin(d - D, d + D), bin(d + D, d + 2 * D)], 'day')).toBe(true);
+		expect(leadIsEdge([bin(8 * D, 14 * D), bin(14 * D, 21 * D)], 'week')).toBe(true);
+		const months = [bin(at(2024, 1, 15), at(2024, 3)), bin(at(2024, 3), at(2024, 4))];
+		expect(leadIsEdge(months, 'month')).toBe(true);
+		const years = [bin(at(1970, 1), at(2021, 1)), bin(at(2021, 1), at(2022, 1))];
+		expect(leadIsEdge(years, 'year')).toBe(true);
+	});
+	it('needs a regular bin after it, and a closed first bin', () => {
+		expect(leadIsEdge([bin(5, 99)], 'day')).toBe(false);
+		expect(leadIsEdge([bin(5, null), bin(5, 6)], 'day')).toBe(false);
+		expect(leadIsEdge([], 'day')).toBe(false);
+		// Sizes have no edge bins.
+		expect(leadIsEdge([bin(5, 99), bin(99, 200)], 'bytes')).toBe(false);
 	});
 });

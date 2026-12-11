@@ -9,7 +9,7 @@
 		type BrushKey,
 		type BrushRange
 	} from './brush';
-	import { widest } from './text';
+	import { labelWidth, pickTicks, spacingPx } from './ticks';
 	import { lengthPct, numeric, type ValueFormatter } from './shared';
 
 	interface Props {
@@ -29,6 +29,13 @@
 		oncommit?: (range: BrushRange | null) => void;
 		/** Replaces the labels drawn under the plot (same length as `edges`); tooltips and slider text keep `edges`. */
 		tickLabels?: string[];
+		/**
+		 * The first bin is not one of the regular bins but gathers everything before them (a range
+		 * far wider than the rest): it is drawn apart, with a wider gap after it, and this text
+		 * ("Earlier") labels it under the plot in place of its start edge. Its tooltip keeps the
+		 * real edges.
+		 */
+		lead?: string;
 		format?: ValueFormatter;
 		testid?: string;
 	}
@@ -41,6 +48,7 @@
 		onbrush,
 		oncommit,
 		tickLabels,
+		lead,
 		format = formatCount,
 		testid = 'histogram'
 	}: Props = $props();
@@ -51,36 +59,40 @@
 	// A range stored for a different bin count is clamped (or dropped) rather than drawn outside.
 	const sel = $derived(selection ? clampRange(selection, bins) : null);
 
-	// Label as many edges as fit without touching: the stride follows the longest label and the
-	// measured width; the last edge always shows and displaces a neighbour that would overlap it.
+	// Label as many edges as fit without touching (text.ts pickTicks). Widths are measured in the
+	// row's own font and CSS letter and word spacing, so user text-spacing overrides (WCAG 1.4.12)
+	// can't make neighbours overlap.
 	let rowWidth = $state(0);
 	let row = $state<HTMLElement>();
+	let rowFont = $state('12px sans-serif');
+	let letter = $state(0);
+	let word = $state(0);
 	$effect(() => {
 		if (!row || typeof ResizeObserver === 'undefined') return;
 		const node = row;
 		const read = () => {
+			const css = getComputedStyle(node);
 			rowWidth = node.clientWidth;
-			rowFont = getComputedStyle(node).font;
+			rowFont = css.font;
+			letter = spacingPx(css.letterSpacing);
+			word = spacingPx(css.wordSpacing);
 		};
 		const watch = new ResizeObserver(read);
 		watch.observe(node);
 		read();
 		return () => watch.disconnect();
 	});
-	let rowFont = $state('12px sans-serif');
-	const stride = $derived.by(() => {
-		const per = widest(rowFont, tickLabels ?? edges) + 16;
-		const fit = rowWidth > 0 ? Math.max(1, Math.floor(rowWidth / per)) : 2;
-		return Math.max(1, Math.ceil((edges.length - 1) / Math.max(1, fit - 1)));
+	const labels = $derived.by(() => {
+		const texts = [...(tickLabels ?? edges)];
+		if (lead !== undefined && texts.length) texts[0] = lead;
+		return texts;
 	});
 	const shown = $derived(
-		(tickLabels ?? edges)
-			.map((text, i) => ({ text, i }))
-			.filter(
-				({ i }) =>
-					i === edges.length - 1 ||
-					(i % stride === 0 && (edges.length - 1 - i >= stride || i === 0 || stride === 1))
-			)
+		pickTicks(
+			labels.map((t) => labelWidth(rowFont, t, letter, word)),
+			rowWidth,
+			16
+		).map((i) => ({ text: labels[i]!, i }))
 	);
 
 	let plot = $state<HTMLElement>();
@@ -189,9 +201,13 @@
 	>
 		{#each counts as count, i (i)}
 			{@const n = numeric(count)}
+			{@const apart = i === 0 && lead !== undefined}
+			<!-- The lead bin stands apart: a wider gap after it (inline, so no new utility class). -->
 			<div
 				class="flex h-full min-w-0 flex-1 items-end px-px"
+				style:padding-right={apart ? 'calc(var(--spacing) * 2)' : undefined}
 				data-testid="{testid}-bin"
+				data-lead={apart ? 'true' : undefined}
 				data-empty={n === null || n === 0 ? 'true' : 'false'}
 				title="{edges[i] ?? DASH}{RANGE_SEPARATOR}{edges[i + 1] ?? DASH}: {format(count, locale)}"
 			>

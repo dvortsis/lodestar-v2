@@ -8,8 +8,6 @@
 	import Button from '$lib/ui/controls/Button.svelte';
 	import { FOCUS_RING } from '$lib/ui/classes';
 	import ChartPanel from './ChartPanel.svelte';
-	import { resolve } from '$app/paths';
-	import type { Route } from './href';
 	import { stageHref, type Stage } from './links';
 	import LinkedBars, { type BarItem } from './LinkedBars.svelte';
 	import {
@@ -74,11 +72,13 @@
 						? undefined
 						: conv === null
 							? m.insights_overview_funnel_conversion_none()
-							: m.insights_overview_funnel_conversion({ percent: formatPercent(conv, locale, 1) })
+							: formatPercent(conv, locale, 1)
 			};
 		})
 	);
+	// Sorted bars, largest first (lossRows' order), on one scale: the largest reason's count (I20).
 	const losses = $derived(lossRows(total));
+	const lossScale = $derived(Math.max(0, ...losses.map((l) => l.count)));
 
 	// Cohorts: the latest ones first-hand, the rest on request.
 	const LATEST = 24;
@@ -129,6 +129,9 @@
 		{query}
 		testid="insights-funnel-panel"
 	>
+		<p class="ins-muted" data-testid="insights-funnel-conversion-note">
+			{m.insights_overview_funnel_conversion_note()}
+		</p>
 		<LinkedBars
 			items={stages}
 			max={scale}
@@ -160,35 +163,19 @@
 		{#if losses.length === 0}
 			<p data-testid="insights-losses-none">{m.insights_overview_losses_none()}</p>
 		{:else}
-			<div
-				class="ins-stack"
-				role="img"
-				aria-label={m.insights_overview_losses_title()}
-				data-testid="insights-losses-bar"
-			>
-				{#each losses as l (l.reason)}
-					<span style:flex="{l.share ?? 0} 1 0" title={reasonName(l.reason)}></span>
-				{/each}
-			</div>
-			<ul class="ins-list" data-testid="insights-losses">
-				{#each losses as l (l.reason)}
-					<li class="ins-item-row" data-testid="insights-loss-{l.reason}">
-						<a
-							class="ins-link target"
-							href={resolve(stageHref('fetch', query, { reason: l.reason }) as Route)}
-							>{reasonName(l.reason)}</a
-						>
-						<span class="ins-num">
-							<span data-testid="insights-loss-{l.reason}-count"
-								>{formatCount(l.count, locale)}</span
-							>
-							<span class="ins-muted" data-testid="insights-loss-{l.reason}-share"
-								>{formatPercent(l.share, locale, 0)}</span
-							>
-						</span>
-					</li>
-				{/each}
-			</ul>
+			<LinkedBars
+				items={losses.map((l) => ({
+					key: l.reason,
+					label: reasonName(l.reason),
+					href: stageHref('fetch', query, { reason: l.reason }),
+					value: l.count,
+					text: formatCount(l.count, locale),
+					sub: formatPercent(l.share, locale, 0)
+				}))}
+				max={lossScale}
+				label={m.insights_overview_losses_title()}
+				testid="insights-loss"
+			/>
 		{/if}
 	</ChartPanel>
 </div>
