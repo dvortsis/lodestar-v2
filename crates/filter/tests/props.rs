@@ -729,11 +729,15 @@ const BUDGET_SET: usize = 512;
 /// pass read 16-24% over its fastest, past [`DRIFT`], on every attempt,
 /// so no attempt could decide. The fall was the case's own warming, not
 /// the host's: the calibrations either side stayed within [`DRIFT`].
+///
+/// A case that warms for dozens of passes is timed after that many
+/// judgments of the same torrents, so it may read warmer than ingest,
+/// which judges each once. The trail case is about 1 µs against 50.
 const WARM_UP_S: f64 = BUDGET_US * 1e-6 * BUDGET_SET as f64;
 
 /// The most warm-up passes [`warm_up`] runs, so a pass that reads no time
 /// can't hold it forever. The shortest case, at 0.7 µs a torrent on CI's
-/// EPYC 9V45, warms for about 70 passes.
+/// EPYC 9V45 once warm, warms for about 70 passes by [`warming`]'s model.
 const MAX_WARM_UP: usize = 1_000;
 
 /// Runs `pass`, which judges `torrents` torrents and returns the µs per
