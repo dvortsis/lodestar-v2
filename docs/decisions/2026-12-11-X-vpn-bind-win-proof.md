@@ -1,5 +1,7 @@
 # X-vpn-bind-win-proof decisions (PR pending)
 
+**Status (2026-12-11Z): diagnostic round.** CI's Windows runner didn't meet the claim below in its first run, so the test currently runs a matrix (bound address × option × destination, UDP and TCP, each family), prints every case and each interface's weak-host settings, and fails on any control or claim case that didn't hold. This file's claim is revised once the results are read.
+
 Follow-up to X-vpn-bind-win (`2026-11-29-X-vpn-bind-win.md`, #1199), which queued "a behavioural test" (runner, review of #1199). The unit tests there show `IP_UNICAST_IF` / `IPV6_UNICAST_IF` is set and accepted. This slice shows it takes effect. It adds no `unsafe` and no product code: one integration test, `crates/network-policy/tests/windows_unicast_if.rs`, through the public `Guard::pin` (owner §2.90 is unchanged).
 
 ## What the test claims Windows guarantees

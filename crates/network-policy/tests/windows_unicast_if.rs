@@ -1,31 +1,37 @@
-//! Windows: a socket pinned by `IP_UNICAST_IF` / `IPV6_UNICAST_IF` sends by
-//! its interface only (X-vpn-bind-win-proof,
-//! `docs/decisions/2026-12-11-X-vpn-bind-win-proof.md`).
+//! Windows: what keeps a pinned socket's packets on its interface
+//! (X-vpn-bind-win-proof, `docs/decisions/2026-12-11-X-vpn-bind-win-proof.md`).
 //!
-//! The unit tests in `src/iface.rs` show the option is set and accepted.
-//! These show it takes effect, through the public [`Guard::pin`] and with
-//! the socket bound to what the pin returns, as every crawl socket is. Each
-//! part is an A/B pair in which only the index the pin sets differs:
+//! The unit tests in `src/iface.rs` show `IP_UNICAST_IF` /
+//! `IPV6_UNICAST_IF` is set and accepted. This test measures what decides
+//! where a socket's packets go: the bound address or the option. It runs a
+//! matrix, for UDP and TCP and each family, of
 //!
-//! 1. Bound to loopback's own address, a socket pinned to loopback's index
-//!    reaches a loopback server; the same socket pinned to another
-//!    interface's index doesn't (UDP and TCP).
-//! 2. Bound to the address of the interface that routes off this machine,
-//!    a socket pinned to that interface's index has a route to a
-//!    documentation address; pinned to loopback's index, the stack refuses
-//!    it before a packet leaves (UDP and TCP).
+//! - the bound address: loopback's, another interface's ("eth": the one
+//!   the routing table uses off this machine, else any other), or the
+//!   wildcard;
+//! - the option, set through the public [`Guard::pin`]: none, loopback's
+//!   index, or eth's;
+//! - the destination: a loopback server, or a documentation address
+//!   off this machine.
+//!
+//! Every case runs and is printed as one table row, with each
+//! interface's weak-host send and receive settings, before any assertion.
+//! The assertion at the end fails on every case whose expectation didn't
+//! hold: the controls must work, and the four cases that say the option
+//! decides must be blocked. The other cases are recorded only.
 //!
 //! No external network is needed: nothing listens at the documentation
-//! addresses, and only a broken pin would send them anything.
+//! addresses. Every wait has a deadline of 10 s.
 //!
-//! The tests run on Windows only. The file is also built on Linux, so the
+//! The test runs on Windows only. The file is also built on Linux, so the
 //! workspace's Linux checks type-check it; macOS lacks `if-addrs`.
 
 #![cfg(any(windows, target_os = "linux"))]
 #![cfg_attr(not(windows), allow(dead_code))]
 
+use std::fmt;
 use std::io::{self, Write};
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, UdpSocket};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV6, TcpListener, UdpSocket};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -35,10 +41,9 @@ use socket2::{Domain, Socket, Type};
 /// Every wait's deadline (runner/standards.md §2: at least 10 s).
 const DEADLINE: Duration = Duration::from_secs(10);
 
-/// One line on the test's real stderr, past libtest's capture, as a CI
-/// notice: what Windows did, and any part skipped and why.
-fn note(line: &str) {
-    let _ = writeln!(io::stderr(), "::notice title=X-vpn-bind-win-proof::{line}");
+/// One line on the test's real stderr, past libtest's capture.
+fn line(text: &str) {
+    let _ = writeln!(io::stderr(), "{text}");
 }
 
 fn family(v6: bool) -> &'static str {
@@ -88,23 +93,6 @@ fn entries() -> Vec<Entry> {
     all
 }
 
-/// Loopback's own address and index for one family.
-fn loopback(v6: bool) -> Entry {
-    entries()
-        .into_iter()
-        .find(|e| e.ip.is_loopback() && e.ip.is_ipv6() == v6)
-        .unwrap_or_else(|| panic!("Windows lists loopback for {}", family(v6)))
-}
-
-/// An interface other than loopback with an index for this family: the
-/// "other interface" of part 1. Its address isn't used, so a link-local
-/// one will do.
-fn other_interface(v6: bool, lo: &Entry) -> Option<Entry> {
-    entries()
-        .into_iter()
-        .find(|e| !e.ip.is_loopback() && e.ip.is_ipv6() == v6 && e.index != lo.index)
-}
-
 /// The source address this machine's routing table picks for
 /// [`off_box`]. A UDP `connect` looks the route up and sends nothing.
 fn routed_source(v6: bool) -> Result<IpAddr, String> {
@@ -119,18 +107,278 @@ fn routed_source(v6: bool) -> Result<IpAddr, String> {
     if ip.is_loopback() || ip.is_unspecified() {
         return Err(format!("the route's source is {ip}"));
     }
-    if let IpAddr::V6(v6) = ip
-        && v6.is_unicast_link_local()
-    {
-        return Err("the route's source is link-local".to_owned());
-    }
     Ok(ip)
 }
 
+/// Each interface's weak-host send and receive settings, read (not
+/// changed) through PowerShell, printed only.
+fn print_weak_host() {
+    let script = "Get-NetIPInterface | Sort-Object ifIndex, AddressFamily | \
+        Format-Table ifIndex, InterfaceAlias, AddressFamily, ConnectionState, \
+        WeakHostSend, WeakHostReceive, Forwarding -AutoSize | Out-String -Width 200";
+    match std::process::Command::new("powershell")
+        .args(["-NoProfile", "-NonInteractive", "-Command", script])
+        .output()
+    {
+        Ok(out) => {
+            line("Interfaces (Get-NetIPInterface):");
+            for text in String::from_utf8_lossy(&out.stdout).lines() {
+                if !text.trim().is_empty() {
+                    line(&format!("  {text}"));
+                }
+            }
+            if !out.status.success() {
+                line(&format!(
+                    "  (exit {:?}: {})",
+                    out.status.code(),
+                    String::from_utf8_lossy(&out.stderr).trim()
+                ));
+            }
+        }
+        Err(e) => line(&format!("Interfaces: Get-NetIPInterface didn't run: {e}")),
+    }
+}
+
+/// Loopback and the other interface for one family, as the matrix uses
+/// them.
+struct Fam {
+    v6: bool,
+    lo: Entry,
+    eth: Entry,
+    /// Whether `eth` is the interface the routing table uses off this
+    /// machine (else the off-machine controls are recorded only).
+    routed: bool,
+}
+
+impl Fam {
+    fn find(v6: bool) -> Result<Fam, String> {
+        let all = entries();
+        let lo = all
+            .iter()
+            .find(|e| e.ip.is_loopback() && e.ip.is_ipv6() == v6)
+            .cloned()
+            .ok_or("Windows lists no loopback address")?;
+        let routed = routed_source(v6);
+        let by_route = routed
+            .as_ref()
+            .ok()
+            .and_then(|ip| all.iter().find(|e| e.ip == *ip && e.index != lo.index));
+        if let Some(eth) = by_route {
+            return Ok(Fam {
+                v6,
+                lo,
+                eth: eth.clone(),
+                routed: true,
+            });
+        }
+        let why = match &routed {
+            Err(why) => why.clone(),
+            Ok(_) => "the route's source has no indexed interface".to_owned(),
+        };
+        let eth = all
+            .iter()
+            .find(|e| !e.ip.is_loopback() && e.ip.is_ipv6() == v6 && e.index != lo.index)
+            .cloned()
+            .ok_or_else(|| format!("no interface but loopback has an index ({why})"))?;
+        line(&format!(
+            "{}: no route off this machine ({why}); the off-machine controls are recorded only",
+            family(v6)
+        ));
+        Ok(Fam {
+            v6,
+            lo,
+            eth,
+            routed: false,
+        })
+    }
+
+    fn entry(&self, role: Role) -> &Entry {
+        match role {
+            Role::Lo => &self.lo,
+            Role::Eth => &self.eth,
+        }
+    }
+
+    /// The address a socket of `bind` binds, with a scope id where the
+    /// address is link-local.
+    fn bind_addr(&self, bind: Bind) -> SocketAddr {
+        let e = match bind {
+            Bind::Any => return unspecified(self.v6),
+            Bind::Lo => &self.lo,
+            Bind::Eth => &self.eth,
+        };
+        match e.ip {
+            IpAddr::V6(ip) if ip.is_unicast_link_local() => {
+                SocketAddrV6::new(ip, 0, 0, e.index).into()
+            }
+            ip => SocketAddr::new(ip, 0),
+        }
+    }
+
+    /// Which interface's address `ip` is, for the table.
+    fn label(&self, ip: IpAddr) -> &'static str {
+        if ip == self.lo.ip {
+            "lo"
+        } else if ip == self.eth.ip {
+            "eth"
+        } else if ip.is_unspecified() {
+            "any"
+        } else {
+            "other"
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Role {
+    Lo,
+    Eth,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Bind {
+    Lo,
+    Eth,
+    Any,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Dest {
+    Lo,
+    Off,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Proto {
+    Udp,
+    Tcp,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Expect {
+    /// A control: the packet gets there (a loopback server is reached; a
+    /// UDP send off the machine is accepted).
+    Works,
+    /// The option decides: the packet doesn't get there (a loopback
+    /// server isn't reached; a send off the machine is refused by the
+    /// stack, not accepted or timed out).
+    Blocked,
+    /// Recorded only.
+    Observe,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Case {
+    proto: Proto,
+    bind: Bind,
+    opt: Option<Role>,
+    dest: Dest,
+}
+
+impl Case {
+    fn expect(&self, fam: &Fam) -> Expect {
+        use {Bind as B, Dest as D, Role as R};
+        let e = match (self.bind, self.opt, self.dest) {
+            // Controls: no option, or the option agreeing with the bind.
+            (B::Lo | B::Any, None, D::Lo)
+            | (B::Eth | B::Any, None, D::Off)
+            | (B::Lo | B::Any, Some(R::Lo), D::Lo)
+            | (B::Eth | B::Any, Some(R::Eth), D::Off) => Expect::Works,
+            // The option decides, whatever the bound address would pick.
+            (B::Lo | B::Any, Some(R::Eth), D::Lo) | (B::Eth | B::Any, Some(R::Lo), D::Off) => {
+                Expect::Blocked
+            }
+            _ => Expect::Observe,
+        };
+        match (e, self.dest, self.proto) {
+            // Off the machine: only meaningful with a route, and a TCP
+            // dial that leaves just times out.
+            (_, D::Off, _) if !fam.routed => Expect::Observe,
+            (Expect::Works, D::Off, Proto::Tcp) => Expect::Observe,
+            _ => e,
+        }
+    }
+}
+
+impl fmt::Display for Case {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let proto = match self.proto {
+            Proto::Udp => "UDP",
+            Proto::Tcp => "TCP",
+        };
+        let bind = match self.bind {
+            Bind::Lo => "lo",
+            Bind::Eth => "eth",
+            Bind::Any => "any",
+        };
+        let opt = match self.opt {
+            None => "none",
+            Some(Role::Lo) => "lo",
+            Some(Role::Eth) => "eth",
+        };
+        let dest = match self.dest {
+            Dest::Lo => "loopback",
+            Dest::Off => "off-box",
+        };
+        write!(f, "{proto:<3} {bind:<4} {opt:<5} {dest:<8}")
+    }
+}
+
+/// What happened to one case's packet.
+#[derive(Debug)]
+enum Outcome {
+    /// The loopback server got it (a datagram, or a connection), from the
+    /// labelled source.
+    Reached(&'static str),
+    /// A UDP send to loopback was accepted and never arrived: a marker
+    /// sent after it, by an unpinned socket, arrived and nothing followed.
+    NotArrived(&'static str),
+    /// A UDP send off the machine was accepted, from the labelled source.
+    Accepted(&'static str),
+    /// The stack refused it at a stage.
+    Refused {
+        at: &'static str,
+        err: String,
+        ms: u128,
+    },
+    /// A TCP dial had no answer within the deadline.
+    TimedOut { ms: u128 },
+    /// The test itself couldn't run the case (a refused pin, a lost
+    /// marker): always a failure.
+    Broken(String),
+}
+
+impl fmt::Display for Outcome {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Outcome::Reached(src) => write!(f, "reached (source {src})"),
+            Outcome::NotArrived(src) => {
+                write!(f, "send accepted (source {src}), never arrived")
+            }
+            Outcome::Accepted(src) => write!(f, "accepted (source {src})"),
+            Outcome::Refused { at, err, ms } => write!(f, "refused at {at} after {ms} ms: {err}"),
+            Outcome::TimedOut { ms } => write!(f, "no answer within {ms} ms"),
+            Outcome::Broken(why) => write!(f, "TEST BROKEN: {why}"),
+        }
+    }
+}
+
+/// Whether `outcome` meets `expect` (`None`: recorded only).
+fn verdict(case: &Case, expect: Expect, outcome: &Outcome) -> Option<bool> {
+    if let Outcome::Broken(_) = outcome {
+        return Some(false);
+    }
+    match (expect, case.dest) {
+        (Expect::Observe, _) => None,
+        (Expect::Works, Dest::Lo) => Some(matches!(outcome, Outcome::Reached(_))),
+        (Expect::Works, Dest::Off) => Some(matches!(outcome, Outcome::Accepted(_))),
+        (Expect::Blocked, Dest::Lo) => Some(!matches!(outcome, Outcome::Reached(_))),
+        (Expect::Blocked, Dest::Off) => Some(matches!(outcome, Outcome::Refused { .. })),
+    }
+}
+
 /// A guard whose last check saw `link`, as the crawl's guard would after a
-/// probe. Every link here pairs one interface's index with an address,
-/// sometimes another interface's, so that only the index differs between
-/// the two halves of a part.
+/// probe.
 fn guard(link: Link) -> Arc<Guard> {
     let guard = Guard::with_probe(
         Interface::parse("proof").unwrap(),
@@ -140,279 +388,282 @@ fn guard(link: Link) -> Arc<Guard> {
     guard
 }
 
-/// A socket of `ty` pinned through [`guard`]`(link)` and bound to the
-/// address the pin returns, as the crawl's sockets are. The pin must
-/// succeed: every part needs the option set. A refused bind is returned,
-/// since the stack refusing the bind is one way it can keep the socket off
-/// a route.
-fn pinned(link: Link, v6: bool, ty: Type) -> io::Result<Socket> {
-    let ip = link.addrs[0];
-    let index = link.index;
-    let guard = guard(link);
-    let any = unspecified(v6);
-    let socket = Socket::new(Domain::for_address(any), ty, None).unwrap();
-    let bind = guard.pin(&socket, any).unwrap_or_else(|e| {
-        panic!(
-            "the pin to index {index:?} with {ip} failed ({:?}): {e}",
-            pin_failure(&e)
-        )
-    });
-    assert_eq!(bind.ip(), ip, "the pin returns the link's address");
-    socket.bind(&bind.into())?;
+/// A socket of `ty` for `case`: pinned through [`Guard::pin`] when the
+/// case sets the option, then bound to the case's address. A refused pin
+/// is [`Outcome::Broken`]; a refused bind is the stack's answer.
+fn socket(fam: &Fam, case: &Case, ty: Type) -> Result<Socket, Outcome> {
+    let any = unspecified(fam.v6);
+    let socket = Socket::new(Domain::for_address(any), ty, None)
+        .map_err(|e| Outcome::Broken(format!("socket: {e}")))?;
+    if let Some(role) = case.opt {
+        let ip = match case.bind {
+            Bind::Lo => fam.lo.ip,
+            Bind::Eth => fam.eth.ip,
+            Bind::Any => fam.entry(role).ip,
+        };
+        let index = fam.entry(role).index;
+        let guard = guard(Link {
+            index: Some(index),
+            addrs: vec![ip],
+        });
+        guard.pin(&socket, any).map_err(|e| {
+            Outcome::Broken(format!(
+                "the pin to index {index} failed ({:?}): {e}",
+                pin_failure(&e)
+            ))
+        })?;
+    }
+    socket
+        .bind(&fam.bind_addr(case.bind).into())
+        .map_err(|e| Outcome::Refused {
+            at: "bind",
+            err: e.to_string(),
+            ms: 0,
+        })?;
     Ok(socket)
 }
 
 /// Receives on `server` until `marker` arrives, within [`DEADLINE`], and
-/// returns every datagram that came before it.
-fn until_marker(server: &UdpSocket, marker: &[u8]) -> Vec<Vec<u8>> {
+/// returns every datagram before it with its source.
+fn until_marker(server: &UdpSocket, marker: &[u8]) -> Result<Vec<(Vec<u8>, SocketAddr)>, String> {
     let end = Instant::now() + DEADLINE;
     let mut seen = Vec::new();
     let mut buf = [0; 64];
     loop {
         let left = end.saturating_duration_since(Instant::now());
-        assert!(
-            !left.is_zero(),
-            "the marker didn't arrive within {DEADLINE:?}; saw {seen:?}"
-        );
+        if left.is_zero() {
+            return Err(format!("the marker didn't arrive within {DEADLINE:?}"));
+        }
         server.set_read_timeout(Some(left)).unwrap();
         match server.recv_from(&mut buf) {
-            Ok((n, _)) if &buf[..n] == marker => return seen,
-            Ok((n, _)) => seen.push(buf[..n].to_vec()),
+            Ok((n, _)) if &buf[..n] == marker => return Ok(seen),
+            Ok((n, from)) => seen.push((buf[..n].to_vec(), from)),
             Err(e)
                 if matches!(
                     e.kind(),
                     io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
                 ) => {}
-            Err(e) => panic!("receiving the marker: {e}; saw {seen:?}"),
+            Err(e) => return Err(format!("receiving the marker: {e}")),
         }
     }
 }
 
-/// What part 1's pinned UDP socket did with its datagram to loopback.
-fn udp_to_loopback(v6: bool, lo: &Entry, other: &Entry) -> String {
-    let server = UdpSocket::bind(SocketAddr::new(lo.ip, 0)).unwrap();
+fn udp_to_loopback(fam: &Fam, case: &Case) -> Outcome {
+    let server = UdpSocket::bind(SocketAddr::new(fam.lo.ip, 0)).unwrap();
     let to = server.local_addr().unwrap();
-
-    // A: loopback's index. The datagram arrives.
-    let on_lo = Link {
-        index: Some(lo.index),
-        addrs: vec![lo.ip],
-    };
-    let control: UdpSocket = pinned(on_lo, v6, Type::DGRAM)
-        .expect("binds loopback's address")
-        .into();
-    control.send_to(b"control", to).unwrap();
-    assert!(
-        until_marker(&server, b"control").is_empty(),
-        "nothing else is sent to this server"
-    );
-
-    // B: the other interface's index, everything else the same.
-    let on_other = Link {
-        index: Some(other.index),
-        addrs: vec![lo.ip],
-    };
-    let probe = match pinned(on_other, v6, Type::DGRAM) {
-        Ok(probe) => UdpSocket::from(probe),
-        Err(e) => return format!("the bind was refused: {e}"),
-    };
-    let sent = match probe.send_to(b"probe", to) {
-        Ok(_) => "the send was accepted",
-        Err(e) => return format!("the send was refused: {e}"),
-    };
-    // Accepted, so show it never arrives: the control socket's marker goes
-    // the way the probe would have gone, after it, into the same queue.
-    control.send_to(b"marker", to).unwrap();
-    let before = until_marker(&server, b"marker");
-    assert!(
-        before.is_empty(),
-        "{} pinned to another interface's index reached loopback: {before:?}",
-        family(v6)
-    );
-    server.set_nonblocking(true).unwrap();
-    let mut buf = [0; 64];
-    match server.recv_from(&mut buf) {
-        Err(e) if e.kind() == io::ErrorKind::WouldBlock => {}
-        got => panic!("after the marker: {got:?}"),
-    }
-    format!("{sent}, and the datagram never arrived (the marker sent after it did)")
-}
-
-/// What part 1's pinned TCP dial to loopback did.
-fn tcp_to_loopback(v6: bool, lo: &Entry, other: &Entry) -> String {
-    let server = TcpListener::bind(SocketAddr::new(lo.ip, 0)).unwrap();
-    let to = server.local_addr().unwrap();
-
-    // A: loopback's index. The dial connects.
-    let on_lo = Link {
-        index: Some(lo.index),
-        addrs: vec![lo.ip],
-    };
-    let control = pinned(on_lo, v6, Type::STREAM).expect("binds loopback's address");
-    control
-        .connect_timeout(&to.into(), DEADLINE)
-        .expect("a dial pinned to loopback's index reaches loopback");
-    let (_kept, from) = server.accept().unwrap();
-    assert_eq!(from.ip(), lo.ip);
-
-    // B: the other interface's index, everything else the same.
-    let on_other = Link {
-        index: Some(other.index),
-        addrs: vec![lo.ip],
-    };
-    let probe = match pinned(on_other, v6, Type::STREAM) {
-        Ok(probe) => probe,
-        Err(e) => return format!("the bind was refused: {e}"),
+    let marker = UdpSocket::bind(SocketAddr::new(fam.lo.ip, 0)).unwrap();
+    let probe: UdpSocket = match socket(fam, case, Type::DGRAM) {
+        Ok(s) => s.into(),
+        Err(o) => return o,
     };
     let started = Instant::now();
-    let outcome = match probe.connect_timeout(&to.into(), DEADLINE) {
-        Ok(()) => panic!(
-            "{} dial pinned to another interface's index reached loopback",
-            family(v6)
-        ),
-        Err(e) => format!(
-            "the dial failed after {} ms: {e}",
-            started.elapsed().as_millis()
-        ),
-    };
-    // A handshake that reached the server would sit in its queue: the
-    // server's replies aren't pinned.
-    server.set_nonblocking(true).unwrap();
-    match server.accept() {
-        Err(e) if e.kind() == io::ErrorKind::WouldBlock => {}
-        got => panic!("the server holds a connection: {got:?}"),
-    }
-    outcome
-}
-
-/// Part 1, both families: bound to loopback's own address, the index alone
-/// decides whether a loopback server is reached.
-#[cfg(windows)]
-#[test]
-fn windows_a_socket_pinned_to_another_interface_cannot_reach_loopback() {
-    let mut proved = 0;
-    for v6 in [false, true] {
-        let lo = loopback(v6);
-        let Some(other) = other_interface(v6, &lo) else {
-            note(&format!(
-                "SKIP part 1 for {}: no interface but loopback has an index for it",
-                family(v6)
-            ));
-            continue;
+    if let Err(e) = probe.send_to(b"probe", to) {
+        return Outcome::Refused {
+            at: "send",
+            err: e.to_string(),
+            ms: started.elapsed().as_millis(),
         };
-        note(&format!(
-            "part 1, {}: loopback is index {}, the other interface is {:?}, index {}",
-            family(v6),
-            lo.index,
-            other.name,
-            other.index
-        ));
-        let udp = udp_to_loopback(v6, &lo, &other);
-        note(&format!("part 1, {}, UDP: {udp}", family(v6)));
-        let tcp = tcp_to_loopback(v6, &lo, &other);
-        note(&format!("part 1, {}, TCP: {tcp}", family(v6)));
-        proved += 1;
     }
-    assert!(
-        proved > 0,
-        "no family had an interface besides loopback, so nothing was proved"
+    let src = fam.label(
+        probe
+            .local_addr()
+            .map_or(fam.bind_addr(case.bind).ip(), |a| a.ip()),
     );
+    marker.send_to(b"marker", to).unwrap();
+    let mut got = match until_marker(&server, b"marker") {
+        Ok(got) => got,
+        Err(why) => return Outcome::Broken(why),
+    };
+    server.set_nonblocking(true).unwrap();
+    let mut buf = [0; 64];
+    while let Ok((n, from)) = server.recv_from(&mut buf) {
+        got.push((buf[..n].to_vec(), from));
+    }
+    match got.iter().find(|(d, _)| d == b"probe") {
+        Some((_, from)) => Outcome::Reached(fam.label(from.ip())),
+        None => Outcome::NotArrived(src),
+    }
 }
 
-/// Part 2, both families: bound to the routed interface's own address, the
-/// index alone decides whether the stack has a route off this machine.
+fn udp_off_box(fam: &Fam, case: &Case) -> Outcome {
+    let probe: UdpSocket = match socket(fam, case, Type::DGRAM) {
+        Ok(s) => s.into(),
+        Err(o) => return o,
+    };
+    let started = Instant::now();
+    let refused = |at, e: io::Error| Outcome::Refused {
+        at,
+        err: e.to_string(),
+        ms: started.elapsed().as_millis(),
+    };
+    if let Err(e) = probe.connect(off_box(fam.v6)) {
+        return refused("connect", e);
+    }
+    let src = probe.local_addr().map_or("unknown", |a| fam.label(a.ip()));
+    match probe.send(b"probe") {
+        Ok(_) => Outcome::Accepted(src),
+        Err(e) => refused("send", e),
+    }
+}
+
+fn tcp_dial(fam: &Fam, case: &Case, to: SocketAddr) -> Outcome {
+    let probe = match socket(fam, case, Type::STREAM) {
+        Ok(s) => s,
+        Err(o) => return o,
+    };
+    let started = Instant::now();
+    match probe.connect_timeout(&to.into(), DEADLINE) {
+        Ok(()) => {
+            let src = probe
+                .local_addr()
+                .ok()
+                .and_then(|a| a.as_socket())
+                .map_or("unknown", |a| fam.label(a.ip()));
+            Outcome::Reached(src)
+        }
+        Err(e) if e.kind() == io::ErrorKind::TimedOut => Outcome::TimedOut {
+            ms: started.elapsed().as_millis(),
+        },
+        Err(e) => Outcome::Refused {
+            at: "connect",
+            err: e.to_string(),
+            ms: started.elapsed().as_millis(),
+        },
+    }
+}
+
+fn tcp_to_loopback(fam: &Fam, case: &Case) -> Outcome {
+    let server = TcpListener::bind(SocketAddr::new(fam.lo.ip, 0)).unwrap();
+    let to = server.local_addr().unwrap();
+    let outcome = tcp_dial(fam, case, to);
+    // A handshake that reached the server sits in its queue (its replies
+    // aren't pinned), whatever the dial saw.
+    server.set_nonblocking(true).unwrap();
+    match (outcome, server.accept()) {
+        (Outcome::Reached(_), Ok((_, from))) => Outcome::Reached(fam.label(from.ip())),
+        (Outcome::Reached(src), Err(e)) => Outcome::Broken(format!(
+            "connected from {src}, but the server holds nothing: {e}"
+        )),
+        (_, Ok((_, from))) => Outcome::Reached(fam.label(from.ip())),
+        (other, Err(_)) => other,
+    }
+}
+
+fn tcp_off_box(fam: &Fam, case: &Case) -> Outcome {
+    match tcp_dial(fam, case, off_box(fam.v6)) {
+        Outcome::Reached(src) => Outcome::Broken(format!(
+            "a dial to a documentation address connected (source {src})"
+        )),
+        other => other,
+    }
+}
+
+fn run(fam: &Fam, case: &Case) -> Outcome {
+    match (case.proto, case.dest) {
+        (Proto::Udp, Dest::Lo) => udp_to_loopback(fam, case),
+        (Proto::Udp, Dest::Off) => udp_off_box(fam, case),
+        (Proto::Tcp, Dest::Lo) => tcp_to_loopback(fam, case),
+        (Proto::Tcp, Dest::Off) => tcp_off_box(fam, case),
+    }
+}
+
+fn cases() -> Vec<Case> {
+    let mut all = Vec::new();
+    for proto in [Proto::Udp, Proto::Tcp] {
+        for bind in [Bind::Lo, Bind::Eth, Bind::Any] {
+            for opt in [None, Some(Role::Lo), Some(Role::Eth)] {
+                for dest in [Dest::Lo, Dest::Off] {
+                    all.push(Case {
+                        proto,
+                        bind,
+                        opt,
+                        dest,
+                    });
+                }
+            }
+        }
+    }
+    all
+}
+
+/// The whole matrix, both families: every case runs and is printed before
+/// the assertion.
 #[cfg(windows)]
 #[test]
-fn windows_a_socket_pinned_to_loopback_cannot_leave_the_machine() {
-    let mut proved = 0;
+fn windows_what_keeps_a_pinned_socket_on_its_interface() {
+    print_weak_host();
+    let mut failed = Vec::new();
+    let mut families = 0;
     for v6 in [false, true] {
-        let lo = loopback(v6);
-        let routed = match routed_source(v6) {
-            Ok(ip) => ip,
+        let fam = match Fam::find(v6) {
+            Ok(fam) => fam,
             Err(why) => {
-                note(&format!("SKIP part 2 for {}: {why}", family(v6)));
+                line(&format!("SKIP {}: {why}", family(v6)));
                 continue;
             }
         };
-        let Some(out) = entries().into_iter().find(|e| e.ip == routed) else {
-            note(&format!(
-                "SKIP part 2 for {}: the routed source has no indexed interface",
-                family(v6)
-            ));
-            continue;
-        };
-        note(&format!(
-            "part 2, {}: loopback is index {}, the routed interface is {:?}, index {}",
+        families += 1;
+        line(&format!(
+            "{}: lo is {:?}, index {}; eth is {:?}, index {}{}",
             family(v6),
-            lo.index,
-            out.name,
-            out.index
+            fam.lo.name,
+            fam.lo.index,
+            fam.eth.name,
+            fam.eth.index,
+            if fam.routed {
+                " (the routed interface)"
+            } else {
+                ""
+            }
         ));
-        let to = off_box(v6);
-
-        // A: the routed interface's own index. The stack has a route; a
-        // UDP connect looks it up and sends nothing.
-        let on_out = Link {
-            index: Some(out.index),
-            addrs: vec![routed],
-        };
-        let control: UdpSocket = pinned(on_out, v6, Type::DGRAM)
-            .expect("binds the routed interface's address")
-            .into();
-        control
-            .connect(to)
-            .expect("a socket pinned to its own interface has a route off this machine");
-
-        // B: loopback's index, everything else the same. UDP: refused at
-        // the connect or at the send, before any datagram leaves.
-        let on_lo = Link {
-            index: Some(lo.index),
-            addrs: vec![routed],
-        };
-        let udp = match pinned(on_lo.clone(), v6, Type::DGRAM) {
-            Err(e) => format!("the bind was refused: {e}"),
-            Ok(probe) => {
-                let probe = UdpSocket::from(probe);
-                match probe.connect(to) {
-                    Err(e) => format!("the connect was refused: {e}"),
-                    Ok(()) => match probe.send(b"probe") {
-                        Err(e) => format!("the connect was accepted; the send was refused: {e}"),
-                        Ok(_) => panic!(
-                            "{} pinned to loopback's index: the stack accepted a datagram \
-                             for an address off this machine",
-                            family(v6)
-                        ),
-                    },
-                }
+        let all = cases();
+        // Every case at once: the TCP dials off the machine may each wait
+        // the whole deadline.
+        let fam = &fam;
+        let outcomes: Vec<Outcome> = std::thread::scope(|s| {
+            let handles: Vec<_> = all
+                .iter()
+                .map(|case| s.spawn(move || run(fam, case)))
+                .collect();
+            handles
+                .into_iter()
+                .map(|h| {
+                    h.join()
+                        .unwrap_or_else(|_| Outcome::Broken("the case panicked".to_owned()))
+                })
+                .collect()
+        });
+        line(&format!(
+            "{} | proto bind opt   dest     | expect  | verdict | outcome",
+            family(v6)
+        ));
+        for (case, outcome) in all.iter().zip(&outcomes) {
+            let expect = case.expect(fam);
+            let verdict = verdict(case, expect, outcome);
+            let mark = match verdict {
+                None => "-",
+                Some(true) => "ok",
+                Some(false) => "FAIL",
+            };
+            let expect = format!("{expect:?}");
+            let row = format!(
+                "{} | {case} | {expect:<7} | {mark:<7} | {outcome}",
+                family(v6)
+            );
+            line(&row);
+            if verdict == Some(false) {
+                failed.push(row);
             }
-        };
-        note(&format!("part 2, {}, UDP: {udp}", family(v6)));
-
-        // TCP: refused by the stack, not timed out. A timeout would mean
-        // the handshake left by the routing table, unanswered.
-        let tcp = match pinned(on_lo, v6, Type::STREAM) {
-            Err(e) => format!("the bind was refused: {e}"),
-            Ok(probe) => {
-                let started = Instant::now();
-                match probe.connect_timeout(&to.into(), DEADLINE) {
-                    Ok(()) => panic!("{} dial to a documentation address connected", family(v6)),
-                    Err(e) if e.kind() == io::ErrorKind::TimedOut => panic!(
-                        "{} dial pinned to loopback's index timed out instead of being \
-                         refused, so it left by the routing table: {e}",
-                        family(v6)
-                    ),
-                    Err(e) => format!(
-                        "the dial was refused after {} ms: {e}",
-                        started.elapsed().as_millis()
-                    ),
-                }
-            }
-        };
-        note(&format!("part 2, {}, TCP: {tcp}", family(v6)));
-        proved += 1;
+        }
     }
     assert!(
-        proved > 0,
-        "no family had a route off this machine, so nothing was proved"
+        families > 0,
+        "no family had an interface besides loopback, so nothing was measured"
+    );
+    assert!(
+        failed.is_empty(),
+        "{} case(s) didn't meet their expectation:\n{}",
+        failed.len(),
+        failed.join("\n")
     );
 }
