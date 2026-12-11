@@ -10,7 +10,7 @@
 		variant?: Variant;
 		/**
 		 * 32 px control (`--control-height-dense`) for toolbars and facets; default is 40 px
-		 * (`--control-height`). Both sizes set 14/20 text at weight 500 (`.btn` in app.css, review I19).
+		 * (`--control-height`). Text is 14/20, or 12/16 dense, at weight 500 (`.btn` in app.css, review I19).
 		 */
 		dense?: boolean;
 		/**

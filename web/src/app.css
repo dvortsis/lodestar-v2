@@ -44,14 +44,20 @@
 	}
 }
 
-/* Buttons set 14/20 text at weight 500, dense or not (§10.2, review I19); daisyUI's are 14 or 12 px
-   semibold with Tailwind's 1.5 line height. In the utilities layer, over daisyUI's rules (nested
-   below it) and under any utility a button names (`text-small`), since `:where()` weighs nothing. */
+/* Buttons set type from the scale at weight 500 (§10.2, review I19): 14/20, and 12/16 dense, where
+   daisyUI's are 14 or 12 px semibold with Tailwind's 1.5 line height. Dense keeps its 12 px: a wider
+   label would push the results toolbar's controls past the widths its layout steps are tuned to. In
+   the utilities layer, over daisyUI's rules (nested below it) and under any utility a button names
+   (`text-small`), since `:where()` weighs nothing. */
 @layer utilities {
 	:where(.btn) {
 		font-size: var(--text-body);
 		line-height: var(--text-body--line-height);
 		font-weight: var(--font-weight-medium);
+	}
+	:where(.btn-sm) {
+		font-size: var(--text-caption);
+		line-height: var(--text-caption--line-height);
 	}
 }
 

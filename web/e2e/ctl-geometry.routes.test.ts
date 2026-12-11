@@ -1,5 +1,5 @@
 // X-ctl-geometry (architecture §10.2, design-tokens.md §6, §8 and §9; UI review I19, I21, I22,
-// I23, I24, P8): two control heights, 14/20 type at weight 500 on buttons, form-control transitions
+// I23, I24, P8): two control heights, type-scale text at weight 500 on buttons, form-control transitions
 // on the hover token (so they stop under reduced motion), a 16 px icon minimum, the prose measure,
 // and 44 px row actions on touch. Name ends in `routes.test.ts` so the `core` project runs it.
 import type { Locator, Page } from '@playwright/test';
@@ -77,15 +77,18 @@ test.describe('controls on a fine pointer', () => {
 		}
 	});
 
-	test('button text is the body step at weight 500, dense and default alike (I19)', async ({
+	test('button text is on the type scale at weight 500: body, or caption dense (I19)', async ({
 		page,
 		go
 	}) => {
 		await go('/dev/ui/controls');
-		for (const id of ['buttons-default', 'buttons-dense']) {
+		for (const [id, size, line] of [
+			['buttons-default', '14px', '20px'],
+			['buttons-dense', '12px', '16px']
+		] as const) {
 			const button = page.getByTestId(id).getByRole('button', { name: 'primary' });
-			await expect(button).toHaveCSS('font-size', '14px');
-			await expect(button).toHaveCSS('line-height', '20px');
+			await expect(button).toHaveCSS('font-size', size);
+			await expect(button).toHaveCSS('line-height', line);
 			await expect(button).toHaveCSS('font-weight', '500');
 		}
 		const option = page.getByRole('radio', { name: 'Compact' });
@@ -112,6 +115,8 @@ test.describe('controls on a fine pointer', () => {
 			p.append(probe);
 			const measure = probe.getBoundingClientRect().width;
 			probe.remove();
+			// A column twice the measure (the showcase's own is narrower than 70ch).
+			p.parentElement!.style.width = `${measure * 2}px`;
 			return {
 				width: p.getBoundingClientRect().width,
 				column: p.parentElement!.getBoundingClientRect().width,

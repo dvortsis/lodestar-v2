@@ -15,7 +15,7 @@ describe('Button', () => {
 		}
 	});
 
-	// Its 14/20 type at weight 500 (I19) is `.btn` in app.css, so no route pays for it in JS; the
+	// Its type (14/20, or 12/16 dense, at weight 500; I19) is `.btn` in app.css, so no route pays for it in JS; the
 	// e2e spec ctl-geometry measures it.
 	it('is one of the two control heights: daisyUI md (40 px) or sm (32 px) (I23)', () => {
 		for (const dense of [false, true]) {
