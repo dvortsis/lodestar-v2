@@ -577,7 +577,7 @@ pub(crate) fn sort_param(s: Option<&str>) -> ApiResult<Sort> {
     ),
     responses(
         (status = 200, body = SearchResponse),
-        (status = 400, body = crate::dto::error::ErrorEnvelope, description = "`repeated_parameter` (a parameter sent more than once), `bad_parameter` (a value of the wrong type), `ast_needs_post` (any `ast`; POST it), `query_syntax`, `unknown_sort`, `bad_tz`, `unknown_collapse`, `explain_collapse`, `explain_first_page`, `cursor_and_offset`, `window_too_deep` or `bad_cursor`. Each names the parameter at fault in `field` where there is one; `query_syntax` also gives `start` and `end`."),
+        (status = 400, body = crate::dto::error::ErrorEnvelope, description = "`repeated_parameter` (a parameter sent more than once), `bad_parameter` (a value of the wrong type), `ast_needs_post` (any `ast`; POST it), `query_syntax`, `unknown_sort`, `bad_tz`, `unknown_collapse`, `explain_collapse`, `explain_first_page`, `cursor_and_offset`, `window_too_deep` or `bad_cursor`. Each names the parameter at fault in `field` where there is one; `query_syntax` also gives `start` and `end`, except with reason `regex_off` (a `/…/` term while the server's trigram index is off)."),
         (status = 503, body = crate::dto::error::ErrorEnvelope, description = "`search_timeout` (the search ran past its 10 s budget: narrow it), `search_busy` (too many searches are running; with `Retry-After`), `search_cancelled` or `search_disabled`.", headers(("Retry-After" = u32, description = "Seconds to wait, on `search_busy`."))),
     )
 )]
@@ -627,7 +627,7 @@ async fn get_search(
     request_body = SearchRequest,
     responses(
         (status = 200, body = SearchResponse),
-        (status = 400, body = crate::dto::error::ErrorEnvelope, description = "`bad_json` (not JSON), `bad_body` (the body couldn't be read), `query_syntax`, `q_and_ast`, `invalid_ast`, `unknown_sort`, `bad_tz`, `unknown_collapse`, `explain_collapse`, `explain_first_page`, `cursor_and_offset`, `window_too_deep` or `bad_cursor`. Each names the parameter at fault in `field` where there is one; `query_syntax` also gives `start` and `end`."),
+        (status = 400, body = crate::dto::error::ErrorEnvelope, description = "`bad_json` (not JSON), `bad_body` (the body couldn't be read), `query_syntax`, `q_and_ast`, `invalid_ast`, `unknown_sort`, `bad_tz`, `unknown_collapse`, `explain_collapse`, `explain_first_page`, `cursor_and_offset`, `window_too_deep` or `bad_cursor`. Each names the parameter at fault in `field` where there is one; `query_syntax` also gives `start` and `end`, except with reason `regex_off` (a `/…/` term while the server's trigram index is off)."),
         (status = 503, body = crate::dto::error::ErrorEnvelope, description = "`search_timeout` (the search ran past its 10 s budget: narrow it), `search_busy` (too many searches are running; with `Retry-After`), `search_cancelled` or `search_disabled`.", headers(("Retry-After" = u32, description = "Seconds to wait, on `search_busy`."))),
     )
 )]
@@ -1029,7 +1029,7 @@ impl Default for HiddenCountBudget {
     request_body = SearchRequest,
     responses(
         (status = 200, body = SearchHiddenCount),
-        (status = 400, body = crate::dto::error::ErrorEnvelope, description = "`bad_json` (not JSON), `bad_body` (the body couldn't be read), `query_syntax`, `q_and_ast`, `invalid_ast` or `bad_tz`. Each names the parameter at fault in `field`; `query_syntax` also gives `start` and `end`."),
+        (status = 400, body = crate::dto::error::ErrorEnvelope, description = "`bad_json` (not JSON), `bad_body` (the body couldn't be read), `query_syntax`, `q_and_ast`, `invalid_ast` or `bad_tz`. Each names the parameter at fault in `field`; `query_syntax` also gives `start` and `end`, except with reason `regex_off` (a `/…/` term while the server's trigram index is off)."),
     )
 )]
 pub(crate) async fn hidden_count(
@@ -1576,6 +1576,11 @@ pub(crate) fn request_ast(ast: Option<Node>, q: Option<String>) -> ApiResult<Nod
     Ok(ast)
 }
 
+/// The reason a `/…/` term is refused while the trigram index is off.
+const REGEX_OFF: &str = "regex_off";
+const REGEX_OFF_MESSAGE: &str = "Searching with a /…/ pattern is off on this server. An admin \
+     can turn on Trigram index in the Search settings, then restart Lodestar.";
+
 pub(crate) fn search_error(e: SearchError) -> ApiError {
     match e {
         SearchError::LeaseExpired => ApiError::new(
@@ -1592,6 +1597,11 @@ pub(crate) fn search_error(e: SearchError) -> ApiError {
             "search_cancelled",
             "The search was cancelled.",
         ),
+        // `search.trigram` off (X-trigram-switch): a refused `/…/` term,
+        // with its stable reason as the parser's refusals give theirs.
+        SearchError::RegexOff => ApiError::bad_request("query_syntax", REGEX_OFF_MESSAGE)
+            .field("q")
+            .reason(REGEX_OFF),
         e => internal(e),
     }
 }

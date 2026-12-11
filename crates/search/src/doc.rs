@@ -8,6 +8,7 @@ use lodestar_store::{FileTree, TorrentRow, flags};
 use tantivy::TantivyDocument;
 use tantivy::tokenizer::PreTokenizedString;
 
+use crate::population::Generations;
 use crate::query::{Network, TagKey, Verified};
 use crate::schema::Fields;
 use crate::tokenizer::{self, MAX_NAME_TOKENS};
@@ -34,6 +35,34 @@ pub const TRIGRAM_PREFIX_BYTES: usize = 96;
 /// The term on every name longer than [`TRIGRAM_PREFIX_BYTES`]. It's four
 /// characters, so no gram (three) can equal it.
 pub const TRIGRAM_MARKER: &str = "\u{0}lng";
+/// The tracked field [`trigram_tokens`] fills ([`crate::population`]).
+pub(crate) const TRIGRAM_FIELD: &str = "name_trigram";
+
+/// Whether an index built to `gens` writes `name_trigram`: its producer
+/// runs at any generation above 0. `search.trigram` off
+/// ([`trigram_generations`]) is generation 0, the low-resource mode
+/// (X-trigram-switch): no document gets grams, the field is
+/// [`crate::Availability::NoProducer`], and `/…/` searches are refused
+/// ([`crate::Error::RegexOff`]).
+pub(crate) fn trigram_producer(gens: &Generations) -> bool {
+    gens.get(TRIGRAM_FIELD) != Some(0)
+}
+
+/// This build's generations with the trigram producer on (as shipped) or
+/// off (generation 0), as `search.trigram` sets it. Turning it off on an
+/// existing index rewrites nothing: grams already written stay until
+/// their document is next indexed, and nothing reads them. Turning it
+/// back on is a generation change like a producer shipping, so the index
+/// backfills every torrent it holds ([`crate::population`]); until that
+/// is complete, `/…/` clauses verify every name instead of prefiltering.
+pub(crate) fn trigram_generations(on: bool) -> Generations {
+    let gens = Generations::current();
+    if on {
+        gens
+    } else {
+        gens.with(TRIGRAM_FIELD, 0)
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TorrentDoc {
@@ -422,7 +451,19 @@ impl TorrentDoc {
         }
     }
 
+    /// The document as this build writes it, `name_trigram` included.
     pub fn to_document(&self, f: &Fields) -> TantivyDocument {
+        self.document(f, true)
+    }
+
+    /// [`TorrentDoc::to_document`] for an index built to `gens`: without
+    /// `name_trigram` when its producer is off ([`trigram_producer`]),
+    /// every other field the same.
+    pub fn to_document_for(&self, f: &Fields, gens: &Generations) -> TantivyDocument {
+        self.document(f, trigram_producer(gens))
+    }
+
+    fn document(&self, f: &Fields, trigrams: bool) -> TantivyDocument {
         let mut d = TantivyDocument::new();
         d.add_u64(f.id, self.id);
         for h in &self.hashes {
@@ -516,7 +557,7 @@ impl TorrentDoc {
         for band in &self.group_minhash {
             d.add_u64(f.group_minhash, *band);
         }
-        if let Some(grams) = trigram_tokens(&self.name) {
+        if trigrams && let Some(grams) = trigram_tokens(&self.name) {
             d.add_pre_tokenized_text(f.name_trigram, grams);
         }
         d
@@ -961,5 +1002,343 @@ mod tests {
                 "lo canonical"
             ]
         );
+    }
+}
+
+/// X-trigram-switch: `search.trigram` off builds documents without
+/// `name_trigram` and refuses `/…/` searches; everything else answers as
+/// with it on. A flip on an existing index rewrites nothing when turned
+/// off, and backfills the grams when turned back on.
+#[cfg(test)]
+mod trigram_switch {
+    use std::path::Path;
+    use std::sync::Arc;
+
+    use lodestar_store::{Store, StoreConfig};
+
+    use super::*;
+    use crate::population::Availability;
+    use crate::{CancelToken, Error, Lease, Node, SearchIndex, Sort};
+
+    const HEAP: usize = 15 << 20;
+    const NOW: i64 = 1_800_000_000;
+
+    /// Names with grams in common and apart, one past the prefix (its
+    /// marker), and one too short for a gram.
+    fn names() -> Vec<String> {
+        let mut names: Vec<String> = [
+            "Big.Buck.Bunny.2008.1080p.mkv",
+            "Sintel.2010.720p.mkv",
+            "Tears.of.Steel.2012.2160p.mkv",
+            "Cosmos.Laundromat.2015.1080p.mkv",
+            "Elephants.Dream.2006.720p.mkv",
+            "ab",
+        ]
+        .map(str::to_owned)
+        .to_vec();
+        names.push(format!("{}.Spring.2019.1080p.mkv", "Open.Movie".repeat(12)));
+        names
+    }
+
+    fn store(dir: &Path) -> Store {
+        use lodestar_bencode::{OwnedValue, to_vec};
+        let mut store = Store::open(dir.join("s.db"), StoreConfig::default()).unwrap();
+        for name in names() {
+            let b = |s: &str| OwnedValue::Bytes(s.as_bytes().to_vec());
+            let raw = to_vec(&OwnedValue::Dict(
+                [
+                    ("length", OwnedValue::Int(1 << 20)),
+                    ("name", b(&name)),
+                    ("piece length", OwnedValue::Int(1 << 16)),
+                    ("pieces", OwnedValue::Bytes(vec![0; 20])),
+                ]
+                .into_iter()
+                .map(|(k, v)| (k.as_bytes().to_vec(), v))
+                .collect(),
+            ));
+            let info = lodestar_metainfo::Info::parse(&raw).unwrap();
+            store
+                .insert(&[lodestar_store::NewTorrent {
+                    info: &info,
+                    raw_info: Some(&raw),
+                    discovered_at: 1_700_000_000,
+                    metadata_at: 1_700_000_001,
+                    extra_flags: 0,
+                    source: lodestar_store::SourceId::new(0).unwrap(),
+                }])
+                .unwrap();
+        }
+        store
+    }
+
+    /// The index at `dir`, built to `search.trigram` = `on` and caught up
+    /// with `store` (a backfill included).
+    fn index(dir: &Path, store: &mut Store, on: bool) -> SearchIndex {
+        let index = SearchIndex::open(dir)
+            .unwrap()
+            .with_generations(trigram_generations(on))
+            .unwrap();
+        let mut w = index.writer(HEAP).unwrap();
+        while w.catch_up(store, 100).unwrap() > 0 {}
+        w.commit().unwrap();
+        drop(w);
+        index.refresh().unwrap();
+        index
+    }
+
+    /// `name_trigram` terms in live documents' segments.
+    fn grams(index: &SearchIndex) -> u64 {
+        let field = index.fields().name_trigram;
+        let (_, reader) = index.raw();
+        reader
+            .searcher()
+            .segment_readers()
+            .iter()
+            .map(|s| s.inverted_index(field).unwrap().terms().num_terms() as u64)
+            .sum()
+    }
+
+    fn q(text: &str) -> Node {
+        crate::parse(text).unwrap()
+    }
+
+    /// Every hit of `text`, by id and score, and the total.
+    fn hits(index: &SearchIndex, text: &str) -> (usize, Vec<(u64, f32)>) {
+        let r = index
+            .search_page(&index.query(&q(text), NOW), Sort::Relevance, 100, 0)
+            .unwrap();
+        (r.total, r.hits.iter().map(|h| (h.id, h.score)).collect())
+    }
+
+    fn lease(index: &Arc<SearchIndex>, text: &str) -> Result<Lease, Error> {
+        Lease::new(
+            index.clone(),
+            &q(text),
+            NOW,
+            Sort::Relevance,
+            &CancelToken::new(),
+        )
+    }
+
+    const PLAIN: &[&str] = &[
+        "",
+        "1080p",
+        "steel OR dream",
+        "bunny -2008",
+        "\"tears of steel\"",
+        "size:>100KB",
+        "open movie spring",
+    ];
+
+    #[test]
+    fn a_document_has_grams_only_while_the_producer_is_on() {
+        let (_, f) = crate::schema::build();
+        let tmp = tempfile::tempdir().unwrap();
+        let mut store = store(tmp.path());
+        // The long name: its grams and the marker.
+        let id = names().len() as i64;
+        let row = store.torrent(id).unwrap().unwrap();
+        let doc = TorrentDoc::new(&row, &store.files(id).unwrap().unwrap());
+        let on = doc.to_document_for(&f, &trigram_generations(true));
+        let off = doc.to_document_for(&f, &trigram_generations(false));
+        // On is what `to_document` writes; this build ships it on.
+        assert_eq!(on, doc.to_document(&f));
+        assert_eq!(trigram_generations(true), Generations::current());
+        assert!(on.get_first(f.name_trigram).is_some());
+        assert!(off.get_first(f.name_trigram).is_none());
+        // Every other value is the same, in the same order.
+        let mut rest = TantivyDocument::new();
+        for (field, v) in on.field_values() {
+            if field != f.name_trigram {
+                rest.add_field_value(field, v);
+            }
+        }
+        assert_eq!(rest, off);
+    }
+
+    #[test]
+    fn off_builds_no_grams_and_refuses_regex_with_its_reason() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut s = store(tmp.path());
+        let on = Arc::new(index(&tmp.path().join("on"), &mut s, true));
+        let off = Arc::new(index(&tmp.path().join("off"), &mut s, false));
+        assert_eq!(on.num_docs(), names().len() as u64);
+        assert_eq!(off.num_docs(), on.num_docs());
+        // Default on is as RX-1 shipped it: grams, the marker, regex.
+        assert!(!on.regex_off());
+        assert_eq!(on.availability("name_trigram"), Availability::Ready);
+        assert!(grams(&on) > 0);
+        let found = lease(&on, "/(bunny|steel)/").unwrap();
+        assert_eq!(found.total().value, 2);
+        // Off: not one gram, and every way a search compiles refuses it.
+        assert!(off.regex_off());
+        assert_eq!(off.availability("name_trigram"), Availability::NoProducer);
+        assert_eq!(grams(&off), 0);
+        assert!(matches!(
+            lease(&off, "/(bunny|steel)/"),
+            Err(Error::RegexOff)
+        ));
+        assert!(matches!(
+            lease(&off, "1080p (/bun+y/ OR dream)"),
+            Err(Error::RegexOff)
+        ));
+        let cancel = CancelToken::new();
+        assert!(matches!(
+            off.compile_cancelled(&q("/steel/"), NOW, 0, false, &cancel),
+            Err(Error::RegexOff)
+        ));
+        assert_eq!(
+            Error::RegexOff.to_string(),
+            "regex search is off on this server: its trigram index isn't built \
+             (search.trigram is off)"
+        );
+        assert_eq!(
+            format!("{:?}", crate::log_events::error(&Error::RegexOff)),
+            format!("{:?}", lodestar_log::Error::kind("regex_off"))
+        );
+        // Searches without a pattern answer exactly as with it on: the
+        // same torrents, order and scores.
+        for text in PLAIN {
+            assert_eq!(hits(&off, text), hits(&on, text), "{text:?}");
+            let (a, b) = (lease(&off, text).unwrap(), lease(&on, text).unwrap());
+            assert_eq!(a.total(), b.total(), "{text:?}");
+        }
+    }
+
+    #[test]
+    fn a_flip_off_rewrites_nothing_and_a_flip_on_backfills() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut s = store(tmp.path());
+        let dir = tmp.path().join("v");
+        let n = names().len() as u64;
+        let before = grams(&index(&dir, &mut s, true));
+        assert!(before > 0);
+        // Off on an index built with grams: nothing to walk, the grams
+        // already written stay unread, and regex is refused at once.
+        let off = SearchIndex::open(&dir)
+            .unwrap()
+            .with_generations(trigram_generations(false))
+            .unwrap();
+        assert_eq!(off.availability("name_trigram"), Availability::NoProducer);
+        let mut w = off.writer(HEAP).unwrap();
+        let c = w.catch_up_counted(&mut s, 100).unwrap();
+        assert_eq!(c.backfilled, 0, "turning it off rewrites nothing");
+        w.commit().unwrap();
+        drop(w);
+        off.refresh().unwrap();
+        assert_eq!(grams(&off), before);
+        let off = Arc::new(off);
+        assert!(matches!(lease(&off, "/steel/"), Err(Error::RegexOff)));
+        drop(off);
+        // Back on: the recorded generation 0 differs from this build's,
+        // so every torrent is walked again, and regex is answered.
+        let on = SearchIndex::open(&dir)
+            .unwrap()
+            .with_generations(trigram_generations(true))
+            .unwrap();
+        assert_eq!(
+            on.availability("name_trigram"),
+            Availability::Backfilling {
+                done: 0,
+                upto: n as i64
+            }
+        );
+        // While it backfills, a pattern verifies every name: answered.
+        let on = Arc::new(on);
+        assert_eq!(lease(&on, "/steel/").unwrap().total().value, 1);
+        let mut w = on.writer(HEAP).unwrap();
+        let c = w.catch_up_counted(&mut s, 100).unwrap();
+        assert_eq!(c.backfilled, n as usize);
+        w.commit().unwrap();
+        drop(w);
+        on.refresh().unwrap();
+        assert_eq!(on.availability("name_trigram"), Availability::Ready);
+        assert_eq!(on.num_docs(), n, "replaced, not duplicated");
+        assert_eq!(lease(&on, "/steel/").unwrap().total().value, 1);
+        // A fresh index built off, then turned on, ends with exactly the
+        // grams one built on has.
+        let fresh = tmp.path().join("fresh");
+        let built_off = index(&fresh, &mut s, false);
+        assert_eq!(grams(&built_off), 0);
+        drop(built_off);
+        let turned_on = index(&fresh, &mut s, true);
+        assert_eq!(turned_on.availability("name_trigram"), Availability::Ready);
+        assert_eq!(
+            grams(&turned_on),
+            grams(&index(&tmp.path().join("ref"), &mut s, true))
+        );
+    }
+
+    #[test]
+    fn an_alert_with_a_pattern_waits_while_off() {
+        use crate::{Due, PercolateLimits, percolate};
+        let tmp = tempfile::tempdir().unwrap();
+        let mut s = store(tmp.path());
+        let limits = PercolateLimits {
+            keep: 100,
+            max_range: 1_000,
+        };
+        let (pattern, plain) = (q("/steel/"), q("steel"));
+        let due = |query| Due {
+            id: 0,
+            watermark: 0,
+            query,
+            utc_offset: 0,
+            count_only: false,
+            stems: false,
+            stoppable: false,
+            hold_unresolved: false,
+        };
+        let run = |index: &SearchIndex| {
+            let dues = [
+                Due {
+                    id: 1,
+                    ..due(&pattern)
+                },
+                Due {
+                    id: 2,
+                    ..due(&plain)
+                },
+            ];
+            percolate(index, &dues, i64::MAX, limits, NOW, &CancelToken::new()).unwrap()
+        };
+        let matched = |p: &crate::Percolation| -> Vec<(i64, Vec<i64>)> {
+            p.matched
+                .iter()
+                .map(|m| (m.id, m.torrent_ids.clone()))
+                .collect()
+        };
+        // On: both match Tears of Steel (id 3).
+        let on = run(&index(&tmp.path().join("on"), &mut s, true));
+        assert_eq!(matched(&on), [(1, vec![3]), (2, vec![3])]);
+        // Off: the pattern isn't run (its watermark stays, so it catches
+        // up once turned back on); it's not a failure either.
+        let off_index = index(&tmp.path().join("off"), &mut s, false);
+        let off = run(&off_index);
+        assert_eq!(matched(&off), [(2, vec![3])]);
+        assert!(off.failed.is_empty() && !off.stopped);
+        // A one-torrent pass (a promoted torrent's) runs the pattern on
+        // that one name, whatever the watermarks given: second, so it
+        // compiles through the stoppable path too.
+        for (plain_first, id) in [(true, 3), (false, 3), (true, 2)] {
+            let (a, b) = (
+                Due {
+                    id: 1,
+                    ..due(&pattern)
+                },
+                Due {
+                    id: 2,
+                    ..due(&plain)
+                },
+            );
+            let dues = if plain_first { [b, a] } else { [a, b] };
+            let one =
+                crate::percolate_one(&off_index, &dues, id, NOW, &CancelToken::new()).unwrap();
+            assert!(one.failed.is_empty() && !one.stopped);
+            let hit = if id == 3 { vec![3] } else { vec![] };
+            let mut got = matched(&one);
+            got.sort();
+            assert_eq!(got, [(1, hit.clone()), (2, hit)], "{plain_first} {id}");
+        }
     }
 }

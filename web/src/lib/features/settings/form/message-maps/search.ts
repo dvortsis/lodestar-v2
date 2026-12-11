@@ -5,5 +5,8 @@ export const MESSAGES: Record<string, () => string> = {
 	settings_search_enabled_help: m.settings_search_enabled_help,
 	settings_search_enabled_label: m.settings_search_enabled_label,
 	settings_search_heap_mib_help: m.settings_search_heap_mib_help,
-	settings_search_heap_mib_label: m.settings_search_heap_mib_label
+	settings_search_heap_mib_label: m.settings_search_heap_mib_label,
+	settings_search_trigram_help: m.settings_search_trigram_help,
+	settings_search_trigram_keywords: m.settings_search_trigram_keywords,
+	settings_search_trigram_label: m.settings_search_trigram_label
 };
