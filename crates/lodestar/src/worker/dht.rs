@@ -26,6 +26,14 @@
 //!   find_node, get_peers with nodes and a token), stays routable, samples,
 //!   looks up and harvests as before. The coordinator's node serves as
 //!   it always has.
+//! - **With a crawl interface** (X-vpn-bind-worker; `dht.interface` or
+//!   `LODESTAR_DHT_INTERFACE`), the node's sockets are pinned to it by the
+//!   base's guard, as the main process's are (X-vpn-bind). No node starts
+//!   while the interface is down, and a running one stops (its state
+//!   saved) when it goes or comes back as a new link, so the next starts
+//!   on fresh sockets. A start whose sockets can't be pinned holds the
+//!   guard down (`bind_failed`) and is retried after the back-off; it
+//!   never falls back to an unpinned socket.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -33,6 +41,7 @@ use std::time::Duration;
 
 use lodestar_cluster::assign::{Intensity, ShardSpec};
 use lodestar_dht::node::{self as dht, Harvest, Node, Source, shard::Shard};
+use lodestar_network_policy::iface::{self, Down, Guard, State};
 use lodestar_pipeline::strategy;
 use lodestar_sources::{Found, PeerRequest};
 use tokio::sync::{mpsc, watch};
@@ -154,6 +163,7 @@ pub fn spawn(
             running,
             node: None,
             failing: None,
+            held: false,
         }
         .run(want, requests),
     );
@@ -167,6 +177,9 @@ struct Live {
     /// Paused for a lost session: stopped at this deadline.
     linger: Option<Instant>,
     started: Instant,
+    /// The crawl interface's generation the node's sockets were pinned
+    /// under; `None` without an interface.
+    generation: Option<u64>,
 }
 
 struct Driver {
@@ -180,6 +193,21 @@ struct Driver {
     /// streak, and again when the error changes; the rest are counted.
     /// Cleared by a start that works and by a target that isn't `Run`.
     failing: Option<std::io::ErrorKind>,
+    /// Whether this driver holds the crawl interface's guard down
+    /// (`bind_failed`) after a start whose sockets couldn't be pinned.
+    /// Released by a start that works, by the interface going, and by a
+    /// target that isn't `Run`.
+    held: bool,
+}
+
+/// Whether a node may start now, given the crawl interface's guard.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Gate {
+    /// It may, its sockets pinned under this generation (`None` without
+    /// an interface).
+    Open(Option<u64>),
+    /// The interface is down: no node, so no packet, until it's back.
+    Shut,
 }
 
 /// The back-off after a node stopped by itself: `prev` doubled while
@@ -204,13 +232,29 @@ impl Driver {
         let mut crash: Option<Duration> = None;
         let mut address = tokio::time::interval(ADDRESS_EVERY);
         address.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let mut vpn = self.base.guard.as_ref().map(|g| g.subscribe());
         loop {
             let target = *want.borrow_and_update();
+            // The crawl interface went, or came back as a new link: the
+            // node's sockets are stale, so it stops (its state saved).
+            if self.node.as_ref().is_some_and(|l| self.stale(l)) {
+                self.stop().await;
+            }
+            // Nothing to start: a hold on the interface ends at once, even
+            // in a back-off, since nothing is being pinned.
+            if !matches!(target, Desired::Run(_)) {
+                self.release();
+            }
             let due = retry.is_none_or(|(at, _)| Instant::now() >= at);
             if due && let Err(()) = self.follow(target).await {
                 let step = retry.map_or(RETRY_FIRST, |(_, s)| (s * 2).min(RETRY_MAX));
                 retry = Some((Instant::now() + step, step));
-            } else if self.node.is_some() || !matches!(target, Desired::Run(_)) {
+            } else if self.node.is_some()
+                || !matches!(target, Desired::Run(_))
+                || self.gate() == Gate::Shut
+            {
+                // Waiting for the interface is no failure to back off from:
+                // its next change wakes this loop.
                 retry = None;
             }
             let linger = self.node.as_ref().and_then(|l| l.linger);
@@ -246,9 +290,56 @@ impl Driver {
                 }
                 // No session came back in time.
                 () = sleep_until(linger) => self.stop().await,
+                // The crawl interface changed: looked at above.
+                () = vpn_changed(&mut vpn) => {}
             }
         }
         self.stop().await;
+        self.release();
+    }
+
+    /// The crawl interface's guard, if the base names one.
+    fn guard(&self) -> Option<&Arc<Guard>> {
+        self.base.guard.as_ref()
+    }
+
+    /// Whether a node may start now ([`Gate`]). Under this driver's own
+    /// hold, a start is tried again while the last check found the link
+    /// usable (its generation read before the start, so a link that
+    /// changes meanwhile makes the node stale at once); a link that went
+    /// meanwhile ends the hold.
+    fn gate(&mut self) -> Gate {
+        let Some(guard) = self.guard().cloned() else {
+            return Gate::Open(None);
+        };
+        if let State::Up { generation } = guard.state() {
+            return Gate::Open(Some(generation));
+        }
+        if self.held {
+            if guard.link_up() {
+                return Gate::Open(Some(guard.generation()));
+            }
+            self.release();
+        }
+        Gate::Shut
+    }
+
+    /// Whether `live`'s sockets are stale: its interface is no longer up
+    /// under the generation they were pinned under.
+    fn stale(&self, live: &Live) -> bool {
+        match (self.guard(), live.generation) {
+            (Some(g), Some(generation)) => g.state() != State::Up { generation },
+            _ => false,
+        }
+    }
+
+    /// Ends this driver's hold on the guard, if it has one.
+    fn release(&mut self) {
+        if std::mem::take(&mut self.held)
+            && let Some(g) = self.guard()
+        {
+            g.release();
+        }
     }
 
     /// Brings the node to `target`; `Err` when a start failed.
@@ -299,6 +390,9 @@ impl Driver {
             }
             (None, Desired::Run(t)) => t,
         };
+        let Gate::Open(generation) = self.gate() else {
+            return Ok(());
+        };
         // A decoded `ShardSpec` always makes a shard (WK-5 checks it).
         let shard = Shard::new(t.shard.prefixes(), t.shard.id_slots()).ok();
         let config = dht::Config {
@@ -309,9 +403,11 @@ impl Driver {
             ..self.base.clone()
         };
         let (tx, harvests) = mpsc::channel(HARVEST_QUEUE);
+        let guard = self.guard().cloned();
         match Node::start(config, Some(tx)).await {
             Ok(node) => {
                 self.failing = None;
+                self.release();
                 self.counts.starts.fetch_add(1, Ordering::Relaxed);
                 lodestar_log::log_event!(
                     crate::logging::events::WORKER_DHT_STARTED,
@@ -325,9 +421,35 @@ impl Driver {
                     harvests,
                     linger: None,
                     started: Instant::now(),
+                    generation,
                 });
                 self.running.send_replace(Some(t.shard));
                 Ok(())
+            }
+            // The interface went between the gate and the pin: wait for
+            // it again (its change wakes the loop).
+            Err(e) if guard.is_some() && iface::is_while_down(&e) => {
+                self.release();
+                Ok(())
+            }
+            // The interface is there but the sockets can't be pinned to it
+            // (Linux before 5.7 without `CAP_NET_RAW`): fail closed. The
+            // guard is held down, so the crawl reads "VPN down" through the
+            // retries instead of flapping up between them, as the main
+            // process's DHT does (X-vpn-bind).
+            Err(e) if guard.is_some() && iface::is_refused(&e) => {
+                self.counts.start_failures.fetch_add(1, Ordering::Relaxed);
+                if self.failing.replace(e.kind()) != Some(e.kind()) {
+                    lodestar_log::log_event!(
+                        lodestar_pipeline::log_events::VPN_PIN_FAILED,
+                        error = lodestar_log::Error::new(&e)
+                    );
+                }
+                if let Some(guard) = &guard {
+                    guard.hold(Down::BindFailed);
+                }
+                self.held = true;
+                Err(())
             }
             Err(e) => {
                 self.counts.start_failures.fetch_add(1, Ordering::Relaxed);
@@ -417,6 +539,20 @@ async fn harvest(node: &mut Option<Live>) -> Option<Harvest> {
     }
 }
 
+/// Returns when the crawl interface's state changes; never without one.
+async fn vpn_changed(vpn: &mut Option<watch::Receiver<State>>) {
+    match vpn {
+        Some(rx) => {
+            if rx.changed().await.is_err() {
+                // The guard is gone (the process is stopping): nothing
+                // changes any more.
+                *vpn = None;
+            }
+        }
+        None => std::future::pending().await,
+    }
+}
+
 async fn sleep_until(at: Option<Instant>) {
     match at {
         Some(at) => tokio::time::sleep_until(at).await,
@@ -433,10 +569,199 @@ pub fn dht_intensity(i: Intensity) -> dht::Intensity {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use lodestar_metainfo::InfoHash;
+    use lodestar_network_policy::iface::{Interface, Link};
+    #[cfg(any(target_os = "linux", windows))]
+    use std::sync::atomic::AtomicBool;
     use tokio::sync::oneshot;
+
+    /// Loopback as a link, for Windows, which binds its address and sets
+    /// its index (1) on each socket.
+    #[cfg(any(target_os = "linux", windows))]
+    fn loopback() -> Link {
+        Link {
+            index: Some(1),
+            addrs: vec!["127.0.0.1".parse().unwrap()],
+        }
+    }
+
+    /// A guard on loopback whose probe the test switches between up
+    /// (`lo`'s real check on Linux, loopback's link on Windows) and down
+    /// (missing), as the main process's VPN hold tests do. Checked once at
+    /// creation; after that only when the test calls `poll`.
+    #[cfg(any(target_os = "linux", windows))]
+    pub(crate) fn switched(up: bool) -> (Arc<Guard>, Arc<AtomicBool>) {
+        let on = Arc::new(AtomicBool::new(up));
+        let o = on.clone();
+        let guard = Guard::with_probe(Interface::parse("lo").unwrap(), move |i| {
+            if !o.load(Ordering::SeqCst) {
+                return Err(Down::Missing);
+            }
+            if cfg!(target_os = "linux") {
+                iface::check(i)
+            } else {
+                Ok(loopback())
+            }
+        });
+        (guard, on)
+    }
+
+    /// Flips a [`switched`] guard and checks it, off the async threads.
+    #[cfg(any(target_os = "linux", windows))]
+    pub(crate) async fn switch(guard: &Arc<Guard>, on: &AtomicBool, up: bool) {
+        on.store(up, Ordering::SeqCst);
+        let g = guard.clone();
+        let state = tokio::task::spawn_blocking(move || g.poll()).await.unwrap();
+        assert_eq!(state.is_up(), up, "{state:?}");
+    }
+
+    /// Waits up to 20 s for `what`, then fails with what it saw.
+    async fn until<T: std::fmt::Debug>(name: &str, mut what: impl FnMut() -> (bool, T)) -> T {
+        let start = Instant::now();
+        loop {
+            let (done, seen) = what();
+            if done {
+                return seen;
+            }
+            assert!(
+                start.elapsed() < Duration::from_secs(20),
+                "{name}: still {seen:?}"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    fn run_on(shard: ShardSpec) -> Desired {
+        Desired::Run(Want {
+            shard,
+            intensity: Intensity::Balanced,
+            sample_scale: 1,
+        })
+    }
+
+    /// X-vpn-bind-worker, fail closed: a crawl interface whose sockets
+    /// can't be pinned (a probe that wrongly says it's up: Linux has no
+    /// such device, Windows no index for it, other platforms pin nothing)
+    /// starts no node. The guard is held down as `bind_failed` through the
+    /// retries, and the bootstrap node, on loopback, never hears a packet.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_interface_that_cant_be_pinned_holds_the_crawl_and_sends_nothing() {
+        let bootstrap = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        bootstrap.set_nonblocking(true).unwrap();
+        let guard = Guard::with_probe(Interface::parse("lsnone0").unwrap(), |_| {
+            Ok(Link {
+                index: None,
+                addrs: vec!["127.0.0.1".parse().unwrap()],
+            })
+        });
+        assert!(guard.state().is_up(), "the probe says it's up");
+        let base = dht::Config {
+            bind: vec!["0.0.0.0:0".parse().unwrap()],
+            bootstrap: vec![bootstrap.local_addr().unwrap().to_string()],
+            state_path: None,
+            allow_private: true,
+            guard: Some(guard.clone()),
+            ..dht::Config::default()
+        };
+        let shard = ShardSpec::new(0..256, 0xff).unwrap();
+        let (want_tx, want) = watch::channel(run_on(shard));
+        let (finds, _rx) = mpsc::channel(4);
+        let (_requests, req_rx) = mpsc::channel(4);
+        let counts = Arc::new(DhtCounts::default());
+        let (task, running) = spawn(base, want, finds, req_rx, counts.clone(), LINGER);
+        // The first start and one retry after the back-off.
+        until("two refused starts", || {
+            let n = counts.start_failures.load(Ordering::Relaxed);
+            (n >= 2, n)
+        })
+        .await;
+        assert_eq!(guard.state(), State::Down(Down::BindFailed));
+        assert_eq!(counts.starts.load(Ordering::Relaxed), 0);
+        assert!(running.borrow().is_none());
+        let mut buf = [0u8; 2048];
+        let heard = bootstrap.recv_from(&mut buf);
+        assert!(
+            heard
+                .as_ref()
+                .is_err_and(|e| e.kind() == std::io::ErrorKind::WouldBlock),
+            "a packet went out unpinned: {heard:?}"
+        );
+        // Nothing to start any more: the hold ends with it.
+        want_tx.send_replace(Desired::Stop);
+        until("the hold released", || {
+            let s = guard.state();
+            (s.is_up(), s)
+        })
+        .await;
+        drop(want_tx);
+        tokio::time::timeout(Duration::from_secs(10), task)
+            .await
+            .expect("the task ends with its sender")
+            .unwrap();
+    }
+
+    /// X-vpn-bind-worker: a node pinned to the crawl interface (loopback
+    /// here) starts only while it's up, reaches its bootstrap node through
+    /// it, stops when it goes, and starts again on fresh sockets when it's
+    /// back. Never a node, so never a packet, while it's down.
+    #[cfg(any(target_os = "linux", windows))]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_pinned_node_follows_the_interface_down_and_back() {
+        let bootstrap = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let (guard, on) = switched(false);
+        let base = dht::Config {
+            bind: vec!["0.0.0.0:0".parse().unwrap()],
+            bootstrap: vec![bootstrap.local_addr().unwrap().to_string()],
+            state_path: None,
+            allow_private: true,
+            guard: Some(guard.clone()),
+            ..dht::Config::default()
+        };
+        let shard = ShardSpec::new(0..256, 0xff).unwrap();
+        let (_want_tx, want) = watch::channel(run_on(shard));
+        let (finds, _rx) = mpsc::channel(64);
+        let (_requests, req_rx) = mpsc::channel(4);
+        let counts = Arc::new(DhtCounts::default());
+        let (_task, mut running) = spawn(base, want, finds, req_rx, counts.clone(), LINGER);
+        // Down: waiting, not failing.
+        assert!(running.borrow().is_none());
+        assert_eq!(counts.start_failures.load(Ordering::Relaxed), 0);
+        switch(&guard, &on, true).await;
+        tokio::time::timeout(
+            Duration::from_secs(20),
+            running.wait_for(|r| *r == Some(shard)),
+        )
+        .await
+        .expect("a node once the interface is up")
+        .unwrap();
+        // That its sockets went through the pin is `lodestar_dht`'s own
+        // test (`vpn_bind`): `iface::pins()` is one count for the whole
+        // process, which another test's pin would raise too.
+        // Its first queries reach the bootstrap node through the interface.
+        let mut buf = [0u8; 2048];
+        tokio::time::timeout(Duration::from_secs(10), bootstrap.recv_from(&mut buf))
+            .await
+            .expect("the pinned node reached its bootstrap node")
+            .unwrap();
+        switch(&guard, &on, false).await;
+        tokio::time::timeout(Duration::from_secs(20), running.wait_for(Option::is_none))
+            .await
+            .expect("the node stops when the interface goes")
+            .unwrap();
+        assert_eq!(counts.stops.load(Ordering::Relaxed), 1);
+        switch(&guard, &on, true).await;
+        tokio::time::timeout(
+            Duration::from_secs(20),
+            running.wait_for(|r| *r == Some(shard)),
+        )
+        .await
+        .expect("a fresh node once it's back")
+        .unwrap();
+        assert_eq!(counts.starts.load(Ordering::Relaxed), 2);
+        assert_eq!(counts.start_failures.load(Ordering::Relaxed), 0);
+    }
 
     /// With no node, a pool request is refused at once (its admission
     /// closes), never held; and a closed `want` ends the task.
@@ -513,8 +838,10 @@ mod tests {
                 harvests,
                 linger: None,
                 started: Instant::now(),
+                generation: None,
             }),
             failing: None,
+            held: false,
         };
         let ask = PoolAsk {
             kind: AskKind::Arrival,
