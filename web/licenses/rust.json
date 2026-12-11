@@ -1065,7 +1065,7 @@
 		},
 		{
 			"name": "email-encoding",
-			"version": "0.4.3",
+			"version": "0.4.4",
 			"license": "MIT OR Apache-2.0",
 			"repository": "https://github.com/lettre/email-encoding",
 			"targets": [
@@ -2107,7 +2107,7 @@
 		},
 		{
 			"name": "lettre",
-			"version": "0.11.24",
+			"version": "0.11.26",
 			"license": "MIT",
 			"repository": "https://github.com/lettre/lettre",
 			"targets": [
