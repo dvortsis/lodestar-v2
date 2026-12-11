@@ -344,7 +344,11 @@
 </section>
 
 <style>
-	/* One list on screen at a time: this one below 1024 px, the shell's two-pane one from there up. */
+	/* One list on screen at a time: this one below 1024 px, the shell's two-pane one from there up.
+	   While a search shows its results instead of the list, the empty wrapper takes no space. */
+	.overview-nav:empty {
+		display: none;
+	}
 	@media (min-width: 1024px) {
 		.overview-nav {
 			display: none;
