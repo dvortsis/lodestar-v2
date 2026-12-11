@@ -471,6 +471,10 @@ pub struct Search {
     pub enabled: bool,
     /// Index writer heap.
     pub heap_mib: usize,
+    /// Build the trigram index `/…/` searches prefilter on (§8, RX-1).
+    /// Off is the low-resource mode: documents are built without it and
+    /// regex searches are refused (X-trigram-switch). On by default.
+    pub trigram: bool,
 }
 
 impl Default for Search {
@@ -478,6 +482,7 @@ impl Default for Search {
         Search {
             enabled: true,
             heap_mib: 256,
+            trigram: true,
         }
     }
 }
@@ -1364,6 +1369,24 @@ mod tests {
             ..Dht::default()
         };
         assert!(dht.crawl_interface().is_err());
+    }
+
+    /// X-trigram-switch: the trigram index is on unless `config.toml`
+    /// turns it off (low-resource mode off by default).
+    #[test]
+    fn the_trigram_index_is_on_unless_the_file_turns_it_off() {
+        assert!(Config::default().search.trigram);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(&path, "[search]\nheap_mib = 64\n").unwrap();
+        assert!(Config::load(Some(&path), no_env).unwrap().search.trigram);
+        std::fs::write(&path, "[search]\ntrigram = false\n").unwrap();
+        let c = Config::load(Some(&path), no_env).unwrap();
+        assert!(!c.search.trigram);
+        assert!(
+            c.search.enabled,
+            "the rest of the section keeps its defaults"
+        );
     }
 
     /// X-vpn-bind: `dht.interface` is checked at load (Linux's rules).

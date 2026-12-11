@@ -1576,6 +1576,11 @@ pub(crate) fn request_ast(ast: Option<Node>, q: Option<String>) -> ApiResult<Nod
     Ok(ast)
 }
 
+/// The reason a `/…/` term is refused while the trigram index is off.
+const REGEX_OFF: &str = "regex_off";
+const REGEX_OFF_MESSAGE: &str = "Searching with a /…/ pattern is off on this server. An admin \
+     can turn on Trigram index in the Search settings, then restart Lodestar.";
+
 pub(crate) fn search_error(e: SearchError) -> ApiError {
     match e {
         SearchError::LeaseExpired => ApiError::new(
@@ -1592,6 +1597,11 @@ pub(crate) fn search_error(e: SearchError) -> ApiError {
             "search_cancelled",
             "The search was cancelled.",
         ),
+        // `search.trigram` off (X-trigram-switch): a refused `/…/` term,
+        // with its stable reason as the parser's refusals give theirs.
+        SearchError::RegexOff => ApiError::bad_request("query_syntax", REGEX_OFF_MESSAGE)
+            .field("q")
+            .reason(REGEX_OFF),
         e => internal(e),
     }
 }

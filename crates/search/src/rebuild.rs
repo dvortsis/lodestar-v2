@@ -266,15 +266,19 @@ impl Rebuild {
         Rebuild::open_in(root, version, heap_bytes, SearchIndex::open)
     }
 
-    /// [`Rebuild::open`] as `config` sets it up: with its test faults.
+    /// [`Rebuild::open`] as `config` sets it up: with its test faults,
+    /// built to its generations (`search.trigram`).
     fn open_for(root: &Path, config: &ServingConfig) -> Result<Rebuild> {
         #[cfg(test)]
         if let Some(fault) = &config.build_write_fault {
             return Rebuild::open_in(root, config.version, config.live.heap_bytes, |d| {
-                SearchIndex::open_with_write_fault(d, fault.clone())
+                SearchIndex::open_with_write_fault(d, fault.clone())?
+                    .with_generations(config.generations())
             });
         }
-        Rebuild::open(root, config.version, config.live.heap_bytes)
+        Rebuild::open_in(root, config.version, config.live.heap_bytes, |d| {
+            SearchIndex::open(d)?.with_generations(config.generations())
+        })
     }
 
     fn open_in(
@@ -454,6 +458,12 @@ pub struct ServingConfig {
     pub leases: LeaseConfig,
     /// Applied to every index served, the one a rebuild swaps in too.
     pub ranking: Ranking,
+    /// `search.trigram`: whether the indexes served and built write the
+    /// trigram field `/…/` searches prefilter on. Off builds every
+    /// document without it and refuses regex searches
+    /// ([`crate::Error::RegexOff`]); see `doc::trigram_generations` for
+    /// what a flip does to an existing index (X-trigram-switch).
+    pub trigram: bool,
     /// The result cache's bounds ([`Serving::cache`]).
     pub cache: CacheConfig,
     /// Free space on the index's volume, checked before and during a
@@ -491,6 +501,13 @@ pub struct ServingConfig {
     pub(crate) hold_at_swap: Option<(Arc<AtomicBool>, Arc<AtomicBool>)>,
 }
 
+impl ServingConfig {
+    /// The generations every index served or built here is built to.
+    fn generations(&self) -> crate::Generations {
+        crate::doc::trigram_generations(self.trigram)
+    }
+}
+
 impl Default for ServingConfig {
     fn default() -> Self {
         ServingConfig {
@@ -500,6 +517,7 @@ impl Default for ServingConfig {
             version: IndexVersion::CURRENT,
             leases: LeaseConfig::default(),
             ranking: Ranking::default(),
+            trigram: true,
             cache: CacheConfig::default(),
             free_space: FreeSpace::default(),
             hold_before_finish: None,
@@ -726,7 +744,10 @@ impl Serving {
             }
             (SearchIndex::open(&final_dir)?, true)
         };
-        let serving = config.ranking.apply(serving);
+        let serving = config
+            .ranking
+            .apply(serving)
+            .with_generations(config.generations())?;
         // STORE-03: before the live indexer or a build takes another id.
         // A build in progress is checked too, when this start resumes it.
         let resumed = (from.is_some() && building.exists())
@@ -1238,7 +1259,10 @@ fn rebuild_and_swap(
         return Ok(None);
     }
     shared.set_phase(RebuildPhase::Swapping);
-    let new = config.ranking.apply(SearchIndex::open(&final_dir)?);
+    let new = config
+        .ranking
+        .apply(SearchIndex::open(&final_dir)?)
+        .with_generations(config.generations())?;
     // The old live indexer stops (committing) before the new index's
     // last catch-up, so everything readers could see in the old index is
     // in the new one when they move.

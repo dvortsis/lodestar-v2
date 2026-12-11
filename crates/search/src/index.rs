@@ -71,6 +71,10 @@ pub enum Error {
         need: u64,
         free: u64,
     },
+    /// A query with a `/…/` clause on an index built without its trigram
+    /// field (`search.trigram` off, X-trigram-switch): refused rather
+    /// than verified against every name.
+    RegexOff,
 }
 
 impl std::fmt::Display for Error {
@@ -99,6 +103,11 @@ impl std::fmt::Display for Error {
                  the disk that holds the index, then restart Lodestar to try again",
                 crate::space::bytes_text(*need),
                 crate::space::bytes_text(*free)
+            ),
+            Error::RegexOff => write!(
+                f,
+                "regex search is off on this server: its trigram index isn't built \
+                 (search.trigram is off)"
             ),
         }
     }
@@ -1022,7 +1031,9 @@ impl SearchIndex {
 
     /// Builds to these generations instead of this build's, for tests
     /// that play a producer shipping (and the bench that measures a
-    /// backfill). Set it before taking a writer or cloning the index.
+    /// backfill), and for `search.trigram` off
+    /// ([`crate::ServingConfig::trigram`]). Set it before taking a writer
+    /// or cloning the index.
     #[doc(hidden)]
     pub fn with_generations(mut self, generations: Generations) -> Result<SearchIndex> {
         let state = if self.read_only {
@@ -1047,6 +1058,12 @@ impl SearchIndex {
         ["file_bucket", "file_ext_bucket"]
             .iter()
             .all(|f| self.availability_at(f, snapshot) == Availability::Ready)
+    }
+
+    /// Whether `/…/` searches are refused here ([`Error::RegexOff`]): the
+    /// index is built without its trigram field (`search.trigram` off).
+    pub fn regex_off(&self) -> bool {
+        !crate::doc::trigram_producer(&self.generations)
     }
 
     /// How much of `field` this index can answer for (file-index fields
@@ -1476,8 +1493,13 @@ impl SearchIndex {
         })
     }
 
+    /// Infallible, so never refused: with `search.trigram` off a `/…/`
+    /// clause verifies every name, as on an index still backfilling its
+    /// grams. Searches compile through [`SearchIndex::compile_shared`],
+    /// which refuses it ([`Error::RegexOff`]).
     pub(crate) fn compile(&self, node: &Node, now: i64, utc_offset: i32, stems: bool) -> Compiled {
-        self.compile_cancelled(node, now, utc_offset, stems, &crate::CancelToken::new())
+        let cancel = crate::CancelToken::new();
+        self.compile_unrefused(node, now, utc_offset, stems, &cancel, None, None)
             .expect("uncancelled compilation preserves file-query fallback")
     }
 
@@ -1535,6 +1557,24 @@ impl SearchIndex {
     /// where the pattern is the same (see [`SearchIndex::compile_on_lease`]).
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn compile_shared(
+        &self,
+        node: &Node,
+        now: i64,
+        utc_offset: i32,
+        stems: bool,
+        cancel: &crate::CancelToken,
+        snapshot: Option<u64>,
+        regex_shared: Option<&crate::regex_verify::Shared>,
+    ) -> Result<Compiled> {
+        if self.regex_off() && node.regex_clauses() > 0 {
+            return Err(Error::RegexOff);
+        }
+        self.compile_unrefused(node, now, utc_offset, stems, cancel, snapshot, regex_shared)
+    }
+
+    /// [`SearchIndex::compile_shared`] without its `search.trigram` check.
+    #[allow(clippy::too_many_arguments)]
+    fn compile_unrefused(
         &self,
         node: &Node,
         now: i64,
@@ -2835,7 +2875,9 @@ impl Indexer {
                 if torrents_due {
                     torrents.writer.delete_term(term);
                     if let Some(doc) = doc {
-                        torrents.writer.add_document(doc.to_document(fields))?;
+                        torrents
+                            .writer
+                            .add_document(doc.to_document_for(fields, &self.index.generations))?;
                     }
                 }
             }
@@ -2934,7 +2976,8 @@ impl Indexer {
                 let w = &mut self.torrents.writer;
                 w.delete_term(Term::from_field_u64(fields.id, id as u64));
                 if let Some(t) = &t {
-                    w.add_document(torrent_doc(store, t, &mut self.sources)?.to_document(&fields))?;
+                    let doc = torrent_doc(store, t, &mut self.sources)?;
+                    w.add_document(doc.to_document_for(&fields, &self.index.generations))?;
                 }
             }
             if files {
@@ -2989,9 +3032,9 @@ impl Indexer {
                 if let Some(t) = &t {
                     let doc = torrent_doc(store, t, &mut self.sources)?;
                     class = Some(is_adult(&doc.enriched));
-                    self.torrents
-                        .writer
-                        .add_document(doc.to_document(&self.index.fields))?;
+                    self.torrents.writer.add_document(
+                        doc.to_document_for(&self.index.fields, &self.index.generations),
+                    )?;
                 }
                 self.torrents.last_id = id;
             }

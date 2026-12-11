@@ -612,11 +612,17 @@ fn matched_promoted(
         .chain(p.failed.iter().copied())
         .collect();
     regex_stopped.extend_from_slice(&p.regex_stopped);
+    // `search.trigram` off (X-trigram-switch): `percolate` passes over a
+    // `/…/` search, so it's held like one waiting for a backfill, and
+    // alerts once the setting is back on.
+    let regex_off = index.regex_off();
     held.extend(
         due.iter()
             .filter(|d| {
                 !ran.contains(&d.id)
-                    && (!d.query.population_fields().is_empty() || p.regex_stopped.contains(&d.id))
+                    && (!d.query.population_fields().is_empty()
+                        || p.regex_stopped.contains(&d.id)
+                        || (regex_off && d.query.has_regex()))
             })
             .map(|d| d.id),
     );
@@ -2003,6 +2009,39 @@ mod tests {
         assert!(s.store.promoted_due(i64::MAX, 10).unwrap().is_empty());
         let r = run(&mut s, NOW + REGEX_BACKOFF.0, &mut seen);
         assert_eq!(r.alerts, 0);
+    }
+
+    /// X-trigram-switch: with `search.trigram` off, a `/…/` search holds
+    /// a promoted row (the others' hits are recorded at once), and it
+    /// alerts once, after the setting is back on and the grams are in.
+    #[test]
+    fn a_pattern_holds_a_promoted_row_while_the_trigram_index_is_off() {
+        let (mut s, item, promo, even) = promo_setup();
+        let w = s.index.watermark().unwrap();
+        let pattern = save(&mut s.store, "pattern", "/promo/", w);
+        let off = lodestar_search::Generations::current().with("name_trigram", 0);
+        s.index = s.index.clone().with_generations(off).unwrap();
+        assert!(s.index.regex_off());
+        promote(&mut s.store, item, "Promo.Even", 0);
+        index_all(&s.index, &mut s.store);
+        let r = run(&mut s, w);
+        assert_eq!((r.promoted, r.promoted_held, r.alerts), (0, 1, 2));
+        assert_eq!(alert_ids(&s.store, promo), vec![item]);
+        assert_eq!(alert_ids(&s.store, even), vec![item]);
+        assert!(alert_ids(&s.store, pattern).is_empty());
+        assert_eq!(s.store.promoted_due(i64::MAX, 10).unwrap().len(), 1);
+        // Still off: held again, nothing new.
+        let r = run(&mut s, w);
+        assert_eq!((r.promoted, r.alerts), (0, 0));
+        // Back on: the grams are backfilled, and the row is done.
+        let on = lodestar_search::Generations::current();
+        s.index = s.index.clone().with_generations(on).unwrap();
+        assert!(!s.index.regex_off());
+        index_all(&s.index, &mut s.store);
+        let r = run(&mut s, w);
+        assert_eq!((r.promoted, r.alerts), (1, 1));
+        assert_eq!(alert_ids(&s.store, pattern), vec![item]);
+        assert!(s.store.promoted_due(i64::MAX, 10).unwrap().is_empty());
     }
 
     /// `Seen::held` stops growing at `HELD_CAP`; a row it already holds

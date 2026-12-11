@@ -183,6 +183,7 @@ pub fn percolate(
     let sig_complete = index
         .prefilter("payload_sig", &searcher, Box::new(EmptyQuery))
         .is_some();
+    let regex_off = index.regex_off();
     let mut ran = false;
     for d in due {
         // `sig:<info hash>` resolves its reference torrent through the
@@ -217,6 +218,12 @@ pub fn percolate(
                 saved_search = lodestar_log::Count(d.id.unsigned_abs())
             );
             out.failed.push(d.id);
+            continue;
+        }
+        // `search.trigram` off refuses `/…/` searches (X-trigram-switch):
+        // such a search isn't run, so it keeps its watermark and catches
+        // up once the switch is back on, as a held `sig:` search does.
+        if regex_off && query.regex_clauses() > 0 {
             continue;
         }
         let end = upto.min(d.watermark.saturating_add(limits.max_range.max(1)));

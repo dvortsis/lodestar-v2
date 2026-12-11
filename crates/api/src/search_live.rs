@@ -52,7 +52,7 @@ use crate::dto::events::{SearchLiveEvent, SearchLiveRegistration, SearchLiveRequ
 use crate::error::{ApiError, ApiResult, internal};
 use crate::events::{EventHub, session_of};
 use crate::extract::{Json, Path, Peer, same_origin_json};
-use crate::search::{AdultVisibility, Visibility, base_query, request_ast, tz_param};
+use crate::search::{AdultVisibility, Visibility, base_query, request_ast, search_error, tz_param};
 use crate::{ApiState, unix_now};
 
 /// How many live queries, for how long, and how often they're delivered.
@@ -687,7 +687,11 @@ pub(crate) async fn register(
     })
     .await
     .map_err(internal)?
-    .map_err(internal)?;
+    .map_err(|e| match e {
+        // `search.trigram` off: refused as `/search` refuses it.
+        lodestar_search::Error::RegexOff => search_error(e),
+        e => internal(e),
+    })?;
     match hub.live().insert(session, prepared, tz * 60, stems, since) {
         Ok(reg) => Ok(axum::Json(reg).into_response()),
         Err(LiveRefused::Full) => {
@@ -1516,9 +1520,17 @@ pub(crate) mod tests {
     }
 
     fn http() -> Http {
+        http_with(lodestar_search::Generations::current())
+    }
+
+    /// [`http`] over an index built to `generations`.
+    fn http_with(generations: lodestar_search::Generations) -> Http {
         let dir = tempfile::tempdir().unwrap();
         let mut store = corpus(dir.path());
-        let index = SearchIndex::in_memory().unwrap();
+        let index = SearchIndex::in_memory()
+            .unwrap()
+            .with_generations(generations)
+            .unwrap();
         let mut w = index.writer(15 << 20).unwrap();
         w.catch_up(&mut store, 100).unwrap();
         w.commit().unwrap();
@@ -1581,6 +1593,65 @@ pub(crate) mod tests {
             status,
             serde_json::from_slice(&bytes).unwrap_or(Value::Null),
         )
+    }
+
+    /// X-trigram-switch: with `search.trigram` off (`name_trigram` at
+    /// generation 0) every search endpoint refuses a `/…/` term with
+    /// `query_syntax`, reason `regex_off` and a message that says what to
+    /// do, registers nothing, and answers plain words as with it on.
+    #[tokio::test]
+    async fn a_pattern_is_refused_while_the_trigram_index_is_off() {
+        let off = lodestar_search::Generations::current().with("name_trigram", 0);
+        let (h, on) = (http_with(off), http());
+        let a = login(&h.auth);
+        for (method, uri, body) in [
+            ("POST", "/search", json!({"q": "/movie/"})),
+            ("GET", "/search?q=%2Fmovie%2F", Value::Null),
+            ("POST", "/search", json!({"q": "1080p (/mov+ie/ OR scene)"})),
+            ("POST", "/facets", json!({"q": "/movie/"})),
+            ("POST", "/search/live", json!({"q": "/movie/"})),
+        ] {
+            let (status, body) = call(&h, method, uri, &a, body).await;
+            let err = &body["error"];
+            assert_eq!(status, 400, "{method} {uri}: {body}");
+            assert_eq!(err["code"], "query_syntax", "{uri}");
+            assert_eq!(err["reason"], "regex_off", "{uri}");
+            assert_eq!(err["field"], "q", "{uri}");
+            assert_eq!(
+                err["message"],
+                "Searching with a /…/ pattern is off on this server. An admin can turn on \
+                 Trigram index in the Search settings, then restart Lodestar."
+            );
+        }
+        assert_eq!(
+            h.hub.live().len(),
+            0,
+            "a refused live query isn't registered"
+        );
+        // Plain words: the same answer as an index with trigrams.
+        let b = login(&on.auth);
+        for q in ["movie", "1080p -scene", "\"other movie\""] {
+            let (s_off, off) = call(&h, "POST", "/search", &a, json!({"q": q})).await;
+            let (s_on, on_body) = call(&on, "POST", "/search", &b, json!({"q": q})).await;
+            assert_eq!((s_off, s_on), (200, 200), "{q}: {off}");
+            let ids = |v: &Value| -> Vec<Value> {
+                v["hits"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|r| r["id"].clone())
+                    .collect()
+            };
+            assert_eq!(ids(&off), ids(&on_body), "{q}");
+            assert!(
+                q != "movie" || !ids(&off).is_empty(),
+                "the corpus has movies"
+            );
+            assert_eq!(off["total"], on_body["total"], "{q}");
+        }
+        // With it on, the pattern is answered.
+        let (status, body) = call(&on, "POST", "/search", &b, json!({"q": "/movie/"})).await;
+        assert_eq!(status, 200, "{body}");
     }
 
     #[tokio::test]
