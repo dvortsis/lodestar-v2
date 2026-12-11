@@ -11290,6 +11290,48 @@
       "merge": "ffae3495",
       "at": "2026-12-11T01:29Z",
       "by": "duet"
+    },
+    {
+      "pr": 1397,
+      "slice": "X-regex-percolate-scope",
+      "merge": "22cdf1e4",
+      "at": "2026-12-11T04:40Z",
+      "by": "duet"
+    },
+    {
+      "pr": 1396,
+      "slice": "M8-DOC-1",
+      "merge": "b7ad9322",
+      "at": "2026-12-11T04:40Z",
+      "by": "duet"
+    },
+    {
+      "pr": 1400,
+      "slice": "X-filter-budget-undecided",
+      "merge": "dca50fa5",
+      "at": "2026-12-11T06:52Z",
+      "by": "duet"
+    },
+    {
+      "pr": 1398,
+      "slice": "X-ctl-geometry",
+      "merge": "894c4d90",
+      "at": "2026-12-11T06:52Z",
+      "by": "duet"
+    },
+    {
+      "pr": 1399,
+      "slice": "M8-POL",
+      "merge": "dea1a6ee",
+      "at": "2026-12-11T08:37Z",
+      "by": "duet"
+    },
+    {
+      "pr": 1401,
+      "slice": "X-first-run",
+      "merge": "15b01f60",
+      "at": "2026-12-11T08:37Z",
+      "by": "duet"
     }
   ],
   "active_sessions": {
@@ -11610,27 +11652,39 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-10T03:40Z",
+    "updated": "2026-12-11T08:40Z",
     "items": [
       {
         "slot": 1,
-        "status": "idle",
-        "doing": "paused (owner, 2026-12-09T22:34Z: finish open slices, open no more); X-regex-percolate-scope parked unpushed (git stash on the builder's clone)"
+        "slice": "X-stream-client-key",
+        "role": "build",
+        "agent": "duet builder",
+        "doing": "#1402 open, green; fresh review",
+        "since": "2026-12-11T06:55Z"
       },
       {
         "slot": 2,
-        "status": "idle",
-        "doing": "paused (owner, 2026-12-09T22:34Z: finish open slices, open no more)"
+        "slice": "X-charts",
+        "role": "build",
+        "agent": "duet builder",
+        "doing": "size raise granted (runner call); PR next",
+        "since": "2026-12-11T06:55Z"
       },
       {
         "slot": 3,
-        "status": "idle",
-        "doing": "paused (owner, 2026-12-09T22:34Z: finish open slices, open no more)"
+        "slice": "X-trigram-switch",
+        "role": "build",
+        "agent": "duet builder",
+        "doing": "building",
+        "since": "2026-12-11T08:45Z"
       },
       {
         "slot": 4,
-        "status": "idle",
-        "doing": "paused (owner, 2026-12-09T22:34Z: finish open slices, open no more)"
+        "slice": "X-field-layout",
+        "role": "build",
+        "agent": "duet builder",
+        "doing": "building",
+        "since": "2026-12-11T08:45Z"
       },
       {
         "slot": 5,
