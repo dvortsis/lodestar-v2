@@ -1,4 +1,4 @@
-# X-first-run decisions
+# X-first-run decisions (#1401)
 
 From the UI review of 2026-11-13 (`docs/review/2026-11-13-ui-ux/04-plan-and-flow-review-moderate-user.md` U2, U4, U6, U7; `01-review.md` P9, P14), placed by `docs/decisions/2026-11-14-runner-ui-review-placement.md`, and DR-a-21 (`docs/review/v1/early/findings.md`). The nine wizard steps stay (§10.10.10). Every text follows the user-docs skill's voice and the guide's facts.
 
