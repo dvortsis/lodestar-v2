@@ -11,7 +11,6 @@
 	import IconRestart from '~icons/ph/arrows-clockwise-bold';
 	import IconMenu from '~icons/ph/dots-three-bold';
 	import IconFile from '~icons/ph/file-bold';
-	import IconInfo from '~icons/ph/info-bold';
 	import IconLock from '~icons/ph/lock-simple-bold';
 	import Control from './Control.svelte';
 	import LazyControl from './LazyControl.svelte';
@@ -34,10 +33,15 @@
 	const f = $derived(form.field(key));
 	const spec = $derived(f.spec);
 	const label = $derived(fieldLabel(spec));
-	// The set note (what a setting doesn't cover) joins the help while it holds a value, so it's
-	// read with the control like the rest of the help.
-	const setNote = $derived(fieldSetNote(key, f.value));
-	const help = $derived(setNote ? `${fieldHelp(spec) ?? ''} ${setNote}`.trim() : fieldHelp(spec));
+	// The set note (what a setting doesn't cover, while it holds a value) and the note (what the
+	// engine did to the field) join the help, in that order, so each is read with the control through
+	// the help's id, a field with no help included. zh puts no space after its full stop.
+	const help = $derived(
+		[fieldHelp(spec), fieldSetNote(key, f.value), f.note]
+			.filter(Boolean)
+			.join(' ')
+			.replace(/([。！？]) /g, '$1') || undefined
+	);
 	const choice = $derived(widgetFor(spec));
 	// A toggle carries its own label (the `Toggle` primitive), so it takes the label's place in the
 	// header, beside the marker and the menu: no empty label row (UI review P4). A switch field has
@@ -249,13 +253,6 @@
 
 	{#if f.conflict && Edit.part}
 		<Edit.part.FieldConflict {form} {key} />
-	{/if}
-
-	{#if f.note}
-		<p class="flex items-center gap-1 text-small">
-			<IconInfo class="size-(--icon-size-row) shrink-0 text-info" aria-hidden="true" />
-			{f.note}
-		</p>
 	{/if}
 
 	{#if f.pendingReset && Edit.part}
