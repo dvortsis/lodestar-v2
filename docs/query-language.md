@@ -54,6 +54,8 @@ In words: Lodestar reads your search first. If it can't, it shows an error that 
 
 The rest of this page is the precise reference: every field, operator and error. It describes what Lodestar does today, and it marks plans that aren't built yet. Every example in a code block on this page is checked by a test (`crates/search/tests/doc_examples.rs`) that runs it through the real parser. Blocks tagged `query` must parse. Blocks tagged `query-fail` must fail with the message shown after `=>`.
 
+**Version 1.0 (2026-12-11).** This reference matches the code on `main` at that date. Each section ends with a **Source** line naming the code that implements it and the tests that hold it. Where this page and the code disagree, the code is right and this page is the bug. The plan it implements is `docs/architecture.md` §8. How relevance ranking scores and orders results is in [`relevance.md`](relevance.md).
+
 - [The basics](#the-basics)
 - [Operators](#operators)
 - [Fields](#fields)
@@ -63,6 +65,8 @@ The rest of this page is the precise reference: every field, operator and error.
 - [Files inside torrents](#files-inside-torrents)
 - [Pasting a hash or magnet link](#pasting-a-hash-or-magnet-link)
 - [Same payload under another name](#same-payload-under-another-name)
+- [Finding a release by its catalogue ID](#finding-a-release-by-its-catalogue-id)
+- [Regular expressions](#regular-expressions)
 - [How results are ranked](#how-results-are-ranked)
 - [Plurals fallback](#plurals-fallback)
 - [Counts, pages and "reload"](#counts-pages-and-reload)
@@ -83,6 +87,8 @@ The rest of this page is the precise reference: every field, operator and error.
 big buck bunny res:2160p hdr:dv size:>20GB
 "big buck bunny" -cam year:2008 type:movie
 ```
+
+**Source:** the parser is `crates/search/src/query.rs` (`parse_with`, `lex`), and its AST compiles to index queries in `crates/search/src/compile.rs`. Case, accent and punctuation folding is the name tokenizer, `crates/search/src/tokenizer.rs` (unit tests `folding`, `release_names`, `camel_case_and_acronyms`, `cjk_bigrams`). An empty query parses to `Node::All` (`parse_with`).
 
 ## Operators
 
@@ -105,6 +111,7 @@ Details that trip people up:
 - **There is no `NOT` keyword.** Only `-` and `!` negate; `big NOT cam` searches for the three words `big`, `NOT` and `cam`. (`AND`, `OR` and `NEAR` must be capitals to count as operators.)
 - **NEAR** joins words and phrases, all in the same field, with one distance per chain: `a NEAR/3 b NEAR/3 c`. Bare `NEAR` means 5 (`a NEAR b` is `a NEAR/5 b`). The distance is 1–50, and a chain holds up to 16 words.
 - **Phrases** are checked against the name. Names keep word positions; folder and file paths inside torrents don't, so `path:"a b"` means "both words in the path", not "side by side". To match a phrase inside a file name, use `file:"…"`.
+- **Two negations cancel.** `--cam` is the same as `cam`.
 - Negation is exact. `-cam` only removes torrents that really contain `cam`, even when the plurals fallback widened the rest of the search.
 
 Examples that parse:
@@ -126,7 +133,10 @@ big NEAR buck NEAR bunny
 a NEAR/3 b NEAR/3 c
 comput*
 ~bnuny
+--cam
 ```
+
+**Source:** `crates/search/src/query.rs`: the lexer (`lex`: a `-` or `!` negates only before a term), the precedence (`Parser::or`, `and`, `near`, `unary`), NEAR's limits (`MAX_NEAR` 50, `MAX_NEAR_WORDS` 16) and `word` (prefix and fuzzy rules: fuzzy distance 1 under 6 letters, else 2). Unit test `words_phrases_and_operators`; behaviour in `crates/search/tests/query.rs` (`text_operators`). Phrases and NEAR run on the name (`phrase_field` in `crates/search/src/compile.rs`), and `file:"…"` on the file index (`crates/search/src/files.rs`). The negation rule is in `compile.rs` (`Node::Not` compiles with `f.exact()`, never the stem tier).
 
 ## Fields
 
@@ -152,6 +162,8 @@ path:"big buck"
 path:subs*
 ```
 
+**Source:** `FIELDS` in `crates/search/src/query.rs` lists every field name. `per_field` in `crates/search/src/compile.rs` maps the word fields to the index's `name`, `path` and `title` fields (`crates/search/src/schema.rs` describes each). `title:` covers the effective title and each alternative title, at most eight (`crates/search/tests/enrichment.rs`, `at_most_eight_titles_are_indexed_ranked`). A path keeps no word positions (`Fields::path`), which is why `path:"…"` means "both words".
+
 ### Facts about the release
 
 These are read from the name and the files, then stored in a normal form. Aliases work: `codec:x265` finds the same as `codec:h265`, and `res:4k` is `res:2160p`.
@@ -174,7 +186,16 @@ These are read from the name and the files, then stored in a normal form. Aliase
 | `junk:` | the junk score, 0–100: how likely the torrent is a lure (fake files, executables hidden in media, mismatched names) | `junk:<20` |
 | `ext:` | file extensions inside the torrent, with or without the dot | `ext:mkv,mp4` |
 
-A value Lodestar doesn't know for `type:`, `has:`, `resolved:` or `adult:` is an error that lists the valid ones.
+A value Lodestar doesn't know for `type:`, `has:`, `resolved:` or `adult:` is an error that lists the valid ones. These errors check the lists in the table:
+
+```query-fail
+type:cartoon => type: expects one of movie, tv, music, audiobook, ebook, comic, software, game, images, video, other, adult
+has:poster => has: expects one of bluray, dvd, cue, sfv, par2, multipart, steam, repack, sample, subs, proof, nfo, comics, photos
+resolved:plugin => resolved: expects one of files, folder, structure
+adult:cartoon => adult: expects one of scene, movie, photos, comics, game, vr, audio
+```
+
+For `res:`, `hdr:`, `codec:`, `audio:` and `lang:`, a value is read the way the release parser reads it in a name, so its aliases land on the stored form. A value the parser doesn't know is kept as written if it is plain letters, digits, `+`, `-` and `.`, and is an error otherwise. `group:` is kept as written, lowercased. A keyword value is at most 64 bytes.
 
 ```query
 type:movie,tv
@@ -201,6 +222,13 @@ ext:.FLAC
 adult:vr
 ```
 
+```query-fail
+codec:a$b => codec: can't read
+ext:mk_v => ext: expects extensions like mkv,mp4
+```
+
+**Source:** `tag_value` and `tag_help` in `crates/search/src/query.rs` (the lists come from `lodestar_classify`'s `ContentType::ALL`, `Structure::NAMED`, `ResolvedVia::ALL` and `AdultKind::ALL`; `MAX_TAG_BYTES` 64); unit tests `fields_and_values`, `enrichment_fields`, `a_bare_resolution_reads_as_its_p_form` and `stored_values_normalise_to_themselves`. `ext:` values are 1–10 letters or digits after any leading dots (`field_value`, `FieldKind::Ext`). Years, seasons and episodes index every number of a span (`Fields::year`, `season`, `episode` in `crates/search/src/schema.rs`).
+
 ### Yes/no fields
 
 Write `yes`, `no`, `true`, `false`, `1` or `0`.
@@ -217,6 +245,10 @@ flagged:yes
 demoted:yes
 ```
 
+```query-fail
+private:maybe => private: expects yes or no
+```
+
 | Field | Meaning |
 |---|---|
 | `private:` | the torrent is private: it only works through its own tracker, not the **DHT** (the shared address book BitTorrent computers use to find each other) |
@@ -230,6 +262,8 @@ demoted:yes
 | `demoted:` | pushed down by a filter rule |
 | `flagged:` | flagged by a filter rule |
 
+**Source:** `FieldKind::Flag` in `crates/search/src/query.rs` (`field_value` reads the six spellings; `partial:` is the index flag `files_partial`). The backfill window is 30 days (`crates/pipeline/src/lib.rs`, the `backfill` default).
+
 ### Excluding with `!` and `-`
 
 `!ext:exe` and `-ext:exe` mean the same: leave out torrents with an `.exe` file. This works for any field.
@@ -240,6 +274,8 @@ demoted:yes
 -type:adult
 ```
 
+**Source:** the lexer reads `!` and `-` alike (`lex` in `crates/search/src/query.rs`).
+
 ### Aliases
 
 `age:` is another name for `discovered:` (`age:<6h`).
@@ -249,6 +285,8 @@ age:<6h
 ```
 
 `s:` and `e:` are the season and episode fields. `magnet:` and `hash:` are covered [below](#pasting-a-hash-or-magnet-link).
+
+**Source:** `FIELDS` in `crates/search/src/query.rs` maps `age` to the same field as `discovered`.
 
 ## Sizes, counts and shares
 
@@ -293,6 +331,13 @@ files:1
 year:>=2015
 ```
 
+```query-fail
+files:1KB => can't read
+size:5..1 => range runs backwards
+```
+
+**Source:** `crates/search/src/query.rs`: `Units` (`Typed` for the search bar, links and the API; `Stored` for saved rules, `unless` queries, allow entries and alerts), `NumField::reads_typed_units` (only `size:` and `largest:`), `NumField::is_count` (no units on `files:`, `year:`, `s:`, `e:`, `junk:` and the swarm counts), and `range`. Unit tests `typed_units_count_in_thousands_on_size_and_largest`, `stored_reading_is_the_default_and_unchanged`, `stored_rule_size_under_1gb_still_matches_under_1gib`, `stored_text_means_the_same_to_every_parser`, `sizes_print_in_iec_units` and `typed_text_echoes_decimal_sizes`. Range edges against a full scan: `crates/search/tests/files.rs` (`size_ranges_match_a_scan_at_every_bucket_edge`). The API parses `q` with `Units::Typed` (`request_ast` in `crates/api/src/search.rs`).
+
 ### Shares of a torrent
 
 `cat:` measures what share of a torrent's **files** are of a kind, and `bytes:` what share of its **bytes**. The kinds are `video`, `audio`, `image`, `document`, `ebook`, `archive`, `disc`, `software`, `subtitle` and `other`.
@@ -317,6 +362,13 @@ bytes:video>90%
 bytes:software<=5%
 ```
 
+```query-fail
+cat:robots => cat: expects a category: video, audio, image, document, ebook, archive, disc, software, subtitle, other
+cat:video>=120% => cat: shares run 0–100%
+```
+
+**Source:** `share` in `crates/search/src/query.rs` (a bare kind means 1–100%; the kinds are `lodestar_classify::Category::ALL`). The index writes a share only when it isn't 0 (`cat_count` and `cat_bytes` in `crates/search/src/schema.rs`).
+
 ## Dates
 
 `discovered:` is when Lodestar first saw the torrent. `age:` is the same field.
@@ -331,7 +383,7 @@ bytes:software<=5%
 | `discovered:<2026-01-01` | **not supported**: `<` takes an age such as `<7d`. Write `discovered:..2025-12-31` instead |
 | `discovered:..2026-03-31`, `discovered:2026-01-01..` | open-ended |
 
-Ages use `m` or `min` (minutes), `h`, `d`, `w`, `mo` (30 days) and `y` (365 days): `30m`, `6h`, `7d`, `2w`, `3mo`, `1y`.
+Ages use `m` or `min` (minutes), `h`, `d`, `w`, `mo` (30 days) and `y` (365 days): `30m`, `6h`, `7d`, `2w`, `3mo`, `1y`. An age is at most 200 years.
 
 Ages stay relative. An alert with `discovered:<7d` always means "the last 7 days from now", not the week you created it. Dates are in UTC.
 
@@ -353,7 +405,10 @@ discovered:2026-01-01..
 discovered:<2026-01-01 => can't read
 discovered:soon => can't read
 discovered:2026-13-01 => can't read
+discovered:2026-03-31..2026-01-01 => range runs backwards
 ```
+
+**Source:** `date_range` and `duration` in `crates/search/src/query.rs` (the age units and the 200-year cap); an age is resolved against the search's clock each time it compiles (`resolve` in `crates/search/src/compile.rs`), so a saved search's age stays relative. Unit test `fields_and_values`.
 
 ## Swarm health
 
@@ -371,7 +426,7 @@ Lodestar asks public trackers and the DHT how many people share each torrent (a 
 - **Never scraped matches no range.** A torrent Lodestar hasn't scraped yet has no counts, which isn't the same as 0: `seeders:0` and `seeders:<5` leave it out too.
 - `seeders:`, `leechers:`, `trackers:` and `dht:` take plain numbers, with the same ranges as [sizes and counts](#sizes-counts-and-shares).
 - `seen:` takes ages and dates, the same as `discovered:`. "Seen" means the last time the torrent showed up in the DHT or answered a scrape.
-- `time:` is a time of day (`HH:MM`). A range can wrap past midnight, as in `22:00..02:00`. It reads the time in the zone the search names (`tz`, minutes east of UTC, in the API). Without one, the time is UTC. The app doesn't send your zone yet.
+- `time:` is a time of day (`HH:MM`) of the discovered date. A range can wrap past midnight, as in `22:00..02:00`. An hour alone covers the whole hour: `time:22` is 22:00 to 22:59. It reads the time in the zone the search names (`tz`, minutes east of UTC, −840 to 840, in the API). Without one, the time is UTC. The app doesn't send your zone yet.
 - A swarm a tracker exaggerates (fake seeding) doesn't count that tracker's numbers. If only the DHT is left, its estimate stands in.
 
 ```query
@@ -385,10 +440,18 @@ seen:>2w
 seen:2026-01-01..2026-03-31
 time:22:00..02:00
 time:09:00..17:30
+time:22
 seeders:>=5 | trackers:>=3
 ```
 
+```query-fail
+time:25:00 => time: expects a time of day or range like 22:00..02:00
+seeders:>=5x => can't read
+```
+
 You can also **sort** by `seeders`, `leechers`, `trackers` or `seen` (most first, or `+` for fewest first). Torrents never scraped always come last.
+
+**Source:** these fields read the store's hot columns, not the index (`NumField::is_hot` in `crates/search/src/query.rs`; `FastRange::Hot` and `FastRange::TimeOfDay`, which reads `discovered`, in `crates/search/src/filter.rs`). `time_range` parses `time:`, and `tz_param` in `crates/api/src/search.rs` checks `tz` (`bad_tz`). Tests in `crates/search/tests/query.rs`: `swarm_filters`, `time_of_day`, `lifted_swarm_clauses_match_clauses_in_the_query` and `swarm_sorts_put_never_scraped_last`. A never-scraped torrent holds the hot columns' `NEVER` value, which no range matches.
 
 ## Files inside torrents
 
@@ -415,6 +478,8 @@ file:(files:>3) => file:(…) takes
 - By default the file index is "smart": it covers every file of torrents with up to 1,000 files, and the larger files (5 MB or more) and non-"other" kinds of bigger packs. Small junk files in very large packs aren't searched here, though `path:` still covers them.
 - **An extension on its own is the exception.** `file:(ext:jpg)`, `file:(ext:jpg,png)` and `file:(ext:jpg | ext:png)` work like `ext:` and check every file, including hidden files and the small files the smart index leaves out. A torrent found only through such a file shows no matched files, and `-file:(ext:exe)` leaves out a torrent whose only `.exe` is hidden or one of those small files, too. Add a second condition, such as `file:(ext:jpg size:>1MB)`, and the clause asks about one file again, through the file index.
 
+**Source:** `file_clause_ok` in `crates/search/src/files.rs` decides what `file:(…)` takes (`file` in `crates/search/src/query.rs` reports the error); the smart mode's bounds are `SMART_ALL_FILES` (1,000) and `SMART_MIN_SIZE` (5 MiB) in the same file. The lone-extension case is `torrent_level` in `crates/search/src/compile.rs`. Tests: unit test `file_clauses` in `query.rs`, and `crates/search/tests/files.rs` (`one_atom_extension_clauses_cover_every_file_and_words_stay_on_the_file_index`, `size_ranges_match_a_scan_at_every_bucket_edge`).
+
 ## Pasting a hash or magnet link
 
 Paste a 40-character info hash or a magnet link in the box and you get that exact torrent.
@@ -429,6 +494,13 @@ hash:0123456789abcdef0123456789abcdef01234567
 - Only the `btih` hash is used. A magnet link without a 40-digit hex `btih` is an error.
 - `hash:` and `magnet:` can be written explicitly too. A 32-character base32 hash isn't read yet.
 - If the torrent is Adult and Adult is hidden, you get "not found" (see [Adult](#hidden-torrents-and-adult)).
+
+```query-fail
+hash:abc => hash: expects 40 hex digits
+magnet:?xt=urn:btih:abc => magnet link without a btih hash
+```
+
+**Source:** `bare_hash` and `FieldKind::Hash`/`FieldKind::Magnet` in `crates/search/src/query.rs` (a bare word is a hash only when it is exactly 40 hex digits, or a magnet link with such a `btih`); unit test `fields_and_values`. The Adult case is `load` in `crates/api/src/torrents.rs` (`404 adult_hidden`).
 
 ## Same payload under another name
 
@@ -450,6 +522,8 @@ A shortened signature is an error, so a typo never quietly finds nothing:
 ```query-fail
 sig:7a9f3c12 => use all 16 hex digits of a payload signature
 ```
+
+**Source:** `sig_value` and `SIG_DIGITS` (16) in `crates/search/src/query.rs`, unit test `sig_takes_a_signature_or_an_info_hash`; resolving a pasted hash is `SamePayload` in `crates/search/src/compile.rs`. The background fill and its "may be incomplete" report are tested in `crates/search/tests/payload_sig.rs` (`the_backfill_resumes_after_a_restart_and_reports_sig_partial_meanwhile`, `an_alert_waits_for_the_backfill_and_loses_no_clone`).
 
 ## Finding a release by its catalogue ID
 
@@ -489,7 +563,13 @@ An ID in the wrong form is an error:
 ```query-fail
 imdb:nm0000151 => expects an IMDb title id like tt0111161
 tmdb:abc => tmdb: expects a number
+mbid:abc => mbid: expects a MusicBrainz id (a UUID)
+olid:abc => olid: expects an Open Library id like OL123M or OL45W
+discogs:abc => discogs: expects a Discogs id like r123 or m45
+wikidata:abc => wikidata: expects a Wikidata item like Q42
 ```
+
+**Source:** `id_value` and `tag_help` in `crates/search/src/query.rs` (`TagKey::IDS` lists the eleven fields); `crates/search/tests/enrichment.rs` (`only_served_answers_are_indexed`, `identify_skips_adult_and_unrecorded_documents`, `at_most_eight_titles_are_indexed_ranked`, `id_fields_parse_print_and_stay_out_of_filter_rules`). A filter rule with one of these fields is refused with `provenance_in_rule` (`query` in `crates/api/src/filters.rs`, through `Node::mentions_provenance`).
 
 ## Regular expressions
 
@@ -512,13 +592,41 @@ show /s\d\de\d\d/
 - **All the patterns in one search share 2 seconds**, planning included. The facet counts and the "try removing" suggestions for that search reuse what the search already checked, so they agree with its count however much later they load. For those suggestions, a search that finds nothing also checks the names the words next to the pattern ruled out, within the same 2 seconds. If that doesn't fit, the search's own answer is unchanged, and a suggestion that needs those names shows no count. When the 2 seconds run out, the search stops and shows what it had found by then. The results page then says "Stopped after 2 s", and the count and the filter counts are marked "≈": the count can be too low, or too high when the pattern excludes (`-/x/`). Narrow the pattern for a full count. Lodestar checks only a few pattern searches at a time, about half your processor's cores (up to 4), so other work keeps running. While others are being checked, yours waits its turn, and that wait counts toward its 2 seconds.
 - **Alerts with a pattern** don't skip torrents when the pattern runs out of time. The alert check tries the same torrents again a minute later, then waits twice as long after each further stop, up to an hour, so their new matches arrive late. Other alerts aren't held up. If it keeps running out of time, the log says so once an hour: "An alert's regex ran out of time; its new matches wait for the next check" (the `search.percolate_regex_stopped` event). Narrow the pattern to fix it.
 - **Exports never come out short:** exporting a search whose pattern runs out of time fails with "This search took too long to check every /regex/ match". Narrow the pattern and export again.
-- Filter rules can't use patterns: a rule with `/…/` is refused when you save it.
+- Filter rules can't use patterns: a rule with `/…/` is refused when you save it (`provenance_in_rule`).
+- **Responses say when a pattern stopped.** A search response carries `stopped: true` and `stopped_after_secs` (the budget, 2), and its `total` counts only what was checked in time. That flag is separate from `total_approx`, which marks a sampled count. A facet that a stopped pattern cut short carries its own `stopped`.
+
+A pattern the checks refuse is a `query_syntax` error whose `reason` is one of these codes, and whose `start` and `end` mark the pattern. For the codes from the pattern itself (all but `regex_too_many`), the message also ends with the code in brackets. An empty `//` and a capitalised field before a pattern (`Name:/x/`) are ordinary parser errors with no `reason`:
+
+| Reason | Refused when | Limit |
+|---|---|---|
+| `regex_empty` | the pattern is empty (`//` is the parser's own "empty regex" error) | |
+| `regex_too_long` | the pattern is too long | 512 bytes |
+| `regex_syntax` | it isn't a valid pattern, including look-around and back-references | |
+| `regex_too_deep` | groups and classes nest too deep | 16 levels |
+| `regex_too_many_nodes` | it has too many parts | 256 syntax nodes |
+| `regex_repeat_too_large` | a repeat count is too big, or nested counts multiply past the limit | 100; product 1,000 |
+| `regex_alternation_too_wide` | one `\|` list has too many branches | 32 |
+| `regex_class_too_large` | its classes cost too much to fold for case, or one class is too big | 4,600,000 fold units; 4,096 ranges |
+| `regex_too_large` | its estimated compiled size is too big | 50,000 |
+| `regex_flag_not_allowed` | it sets a flag other than `i` (`m`, `s`, `x`, `u`, `U`, `R`) | |
+| `regex_too_many` | the search has a fifth pattern | 4 per search |
 
 ```query-fail
 /S0[1-9/ => regex_syntax
 /(?s)a/ => regex_flag_not_allowed
 /a1/ /a2/ /a3/ /a4/ /a5/ => at most 4 /regex/ terms
+/(?=a)b/ => regex_syntax
+/a{101}/ => regex_repeat_too_large
+/(a{50}){50}/ => regex_repeat_too_large
+/a|b|c|d|e|f|g|h|i|j|k|l|m|n|o|p|q|r|s|t|u|v|w|x|y|z|0|1|2|3|4|5|6/ => regex_alternation_too_wide
+/\p{Any}\p{Any}\p{Any}/ => regex_class_too_large
+/\w{70}/ => regex_too_large
+/((((((((((((((((((a))))))))))))))))))/ => regex_too_deep
+// => empty regex
+Name:/x/ => write name:/…/ in lowercase for a /regex/
 ```
+
+**Source:** the literal's edges are `regex_literal` in `crates/search/src/query.rs`, and the cap is `MAX_REGEX_CLAUSES` (4) there. The limits and reason codes are `crates/search/src/regex.rs` (`MAX_PATTERN_BYTES`, `MAX_DEPTH`, `MAX_AST_NODES`, `MAX_REPEAT`, `MAX_REPEAT_PRODUCT`, `MAX_ALTERNATION`, `MAX_FOLD_COST`, `MAX_CLASS_RANGES`, `MAX_COMPILED_WEIGHT`, `Reason::code`; patterns are case-insensitive by default, `CASE_INSENSITIVE`). The trigram prefilter and the verifier are `crates/search/src/regex_verify.rs`: the shared 2-second budget is `VERIFY_BUDGET`, and a name longer than 96 bytes always reaches the verifier, since the prefilter indexes only a name's first `TRIGRAM_PREFIX_BYTES` (`crates/search/src/doc.rs`). The concurrent-verify pool is `crates/search/src/regex_permit.rs` (half the cores, 1 to `MAX_PERMITS` 4). The alert retry is `REGEX_BACKOFF` (60 s doubling to 3,600 s) and `REGEX_WARN_EVERY` in `crates/lodestar/src/percolator.rs`. The response fields are `stopped` and `stopped_after_secs` in `crates/api/src/dto/search.rs` (`docs/decisions/2026-12-05-RX-2.md`). Tests: `crates/search/tests/regex.rs` (`bad_regexes_are_refused_with_their_code_and_place`, `slashes_delimit_a_regex_only_where_a_pattern_can_start_and_end`, `a_query_holds_at_most_four_regexes`, `every_clause_of_a_search_shares_one_regex_budget`, `a_stopped_verify_is_reported_and_answers_consistently`, `a_verify_with_no_permit_stops_at_once_and_is_reported`), `crates/search/tests/regex_plan.rs` (golden plans, and `the_worst_accepted_cases_are_cheap_and_one_more_step_is_refused`), the API's `too_many_regexes_give_their_reason` (`crates/api/src/search.rs`) and the percolator's `a_regex_stop_is_logged_at_most_hourly_and_backs_off`.
 
 ## How results are ranked
 
@@ -538,9 +646,14 @@ What this means for you:
 
 - Matches in the name or title tend to come before matches that only appear in a file path.
 - Within a group of 200, the order is exact. Between groups, it is approximate: a torrent that would score higher on the second step stays in its own group. Scrolling down never repeats or skips a row.
-- Text comes first: the factors only reorder results that match about equally well.
+- Text comes first: the factors are small next to the text score, so they mostly reorder results that match about equally well.
 - An administrator can change the factors in `config.toml` (`[ranking]`).
 - To see how a result's score was made, add `explain=1` to an API search (first page only). The response then has an `explain` block: for each result, its text score and every factor it was multiplied by.
+- The plan in `docs/architecture.md` §8 also names a phrase and proximity bonus, an exact-name bonus and a cap on file-only matches. **They aren't part of ranking yet**: `explain` reports them as null.
+
+The exact formula, every weight and default, the tie-break and the relevance gate that keeps ranking honest are in [`relevance.md`](relevance.md).
+
+**Source:** `crates/search/src/index.rs` (`RankWeights`, `Priors::apply`, `rerank`, `RERANK_WINDOW`), `crates/search/src/lease.rs` (the windows a cursor pages through) and `crates/search/src/explain.rs`; the sort names are `sort_param` in `crates/api/src/search.rs`.
 
 ## Plurals fallback
 
@@ -551,13 +664,17 @@ If your search finds **fewer than 10** torrents, Lodestar tries again, allowing 
 - It never widens a `-` exclusion.
 - If a search already finds 10 or more, the fallback never runs.
 
+**Source:** `STEM_FALLBACK_BELOW` (10) in `crates/search/src/index.rs`; the stemmer is `crates/search/src/stem.rs`, and `with_stem` in `crates/search/src/compile.rs` adds the stem as an alternative, scored as the constant `STEM_SCORE` (0.25, `crates/search/src/schema.rs`), for an unfielded or `title:` word only. Tests: `plurals_match_through_the_title_stem_as_a_fallback` in `crates/search/tests/index.rs`, and the stemmer's unit tests.
+
 ## Counts, pages and "reload"
 
 ### Counts
 
-- Up to 100,000 matches the count is exact: "1,284 results".
-- Above that, Lodestar samples the index and shows an estimate, marked with "≈" (for example "≈ 2.4M"). The estimate is typically within a percent or two for large result sets, and an index that is small enough is counted exactly.
-- You can ask for the exact number. The server counts every match with a 5-second limit; if it runs out of time, the estimate stays.
+- Up to 100,000 matches the count is always exact: "1,284 results".
+- Above that, Lodestar may sample the index and show an estimate, marked with "≈" (for example "≈ 2.4M"). A count is estimated only when the sample says there are more than 200,000 matches; below that it is counted exactly. The estimate's typical error is under 1% (about 0.9% at 200,000 matches, less above), and segments of up to 65,536 torrents are always counted whole.
+- You can ask for the exact number (`exact=1` in the API). The server counts every match with a 5-second limit; if it runs out of time, the estimate stays.
+
+**Source:** `crates/search/src/count.rs` (`EXACT_UP_TO`, `STRATA`, `SHARE`, `SAMPLE_ABOVE` and the tolerance in its header); `EXACT_BUDGET` (5 s) in `crates/search/src/lease.rs`. The search bench checks estimates against four standard deviations (`bench/src/bin/search-bench.rs`).
 
 ### Pages
 
@@ -574,13 +691,15 @@ That pinned version is kept for **10 minutes after you last used it**, and at mo
 
 Reload runs the search again from the top on the current index. The same search sent with a cursor from another query, sort or hidden setting is a different error ("That cursor belongs to another search").
 
-Paging by offset works to 10,000 results; paging with the cursor has no such limit.
+Paging by offset works to 10,000 results (past that, `400 window_too_deep`); paging with the cursor has no such limit. A page holds 50 results unless the API asks for up to 200.
+
+**Source:** `LeaseConfig` in `crates/search/src/lease.rs` (`ttl` 600 s, `max_age` 3,600 s, `max_leases` 1,024, `per_client` 64); cursors in `crates/search/src/cursor.rs`; `MAX_WINDOW` (10,000) and `MAX_LIMIT` (200) in `crates/api/src/search.rs`, with the `cursor_expired` and `bad_cursor` errors. Tests: `crates/search/tests/query.rs` (`relevance_pages_past_the_window_stay_consistent`, `reranked_pages_follow_the_full_order`) and `crates/search/src/lease/tests.rs`.
 
 ## Errors
 
 A search that can't be read isn't ignored or guessed at: you get an error with the part of the query it is about highlighted.
 
-- **Unknown field names:** `resolvd:files` says *unknown field resolvd: (did you mean resolved:?)* when the name is one typo from a real field. A word with a colon that isn't close to any field is searched as plain text (`re:zero` finds *Re:Zero*).
+- **Unknown field names:** `resolvd:files` says *unknown field resolvd: (did you mean resolved:?)* when the name has three letters or more and is one typo from a real field name of three letters or more. A word with a colon that isn't close to any field is searched as plain text (`re:zero` finds *Re:Zero*). So is a name with a capital letter or over 16 characters.
 - **A value that can't be read:** `size:big` → *can't read "big" as a number or range*. `type:cartoon` lists the types that exist.
 - **Ranges the wrong way round:** `size:5..1` → *range runs backwards*.
 - **Brackets and quotes:** `missing ')'`, `unexpected ')'`, `unclosed quote`, `empty parentheses`.
@@ -588,6 +707,40 @@ A search that can't be read isn't ignored or guessed at: you get an error with t
 - **Prefixes:** `prefixes need at least 2 letters`, `'*' only works at the end of a word`.
 - **Fuzzy:** `fuzzy terms need at least 3 letters`.
 - **Not built yet:** see the next-to-last section.
+
+### How an error arrives
+
+The API answers a query it can't read with `400` and the code `query_syntax`. The error names `q` as its `field`, gives the parser's `message`, and gives `start` and `end`, the byte range of the query the message is about. A refused `/…/` pattern also gives a `reason` ([the regex codes](#regular-expressions)). The same parser reads a filter rule's query, which a rule refuses with its own `query_syntax`, the message prefixed "The query doesn't parse:".
+
+### Every message the parser gives
+
+| Message | When | Example |
+|---|---|---|
+| `query longer than 2048 bytes` | the query is too long | unit test `limits` |
+| `more than 64 clauses` | over 64 words, phrases, fields and patterns; each word of a phrase inside NEAR counts | unit test `limits` |
+| `nested deeper than 16` | brackets inside brackets, 17 deep | below |
+| `query ends early` | the query ends after an operator | `big AND` |
+| `operator without a term before it` | `AND`, `OR`, `\|` or `NEAR` with nothing before it | `OR big` |
+| `unexpected ')'`, `missing ')'`, `empty parentheses`, `unclosed quote`, `empty phrase` | brackets and quotes | below |
+| `NEAR distance must be 1–50`, `NEAR joins words or phrases`, `NEAR terms must be in the same field`, `use one NEAR distance per chain`, `NEAR joins at most 16 words` | NEAR | below |
+| `unknown field X: (did you mean Y:?)` | a field name one typo from a real one | `resolvd:files` |
+| `X: needs a value` | a field with nothing after the colon | `size:` |
+| `prefixes need at least 2 letters`, `'*' only works at the end of a word` | prefixes | `c*`, `big*bunny` |
+| `fuzzy terms need at least 3 letters` | fuzzy words | `~ab` |
+| `can't read "…" as a number or range`, `can't read "…" as a date, range or age like <7d`, `range runs backwards` | numbers, sizes and dates | `size:big` |
+| `X: expects one of …` | `type:`, `has:`, `resolved:`, `adult:`, `network:` | `type:cartoon` |
+| `X: can't read "…"` | `res:`, `hdr:`, `codec:`, `audio:`, `lang:`; `group:` only past 64 bytes | `codec:a$b` |
+| `X: expects a number`, `X: expects an IMDb title id like tt0111161` and the other ID forms | catalogue IDs | `tmdb:abc` |
+| `X: expects extensions like mkv,mp4` | `ext:` | `ext:mk_v` |
+| `X: expects yes or no` | yes/no fields | `private:maybe` |
+| `hash: expects 40 hex digits`, `magnet link without a btih hash` | hashes | `hash:abc` |
+| `X: use all 16 hex digits of a payload signature, or paste an info hash (40 hex digits)` | `sig:` | `sig:7a9f3c12` |
+| `X: expects a category: …`, `X: shares run 0–100%` | `cat:`, `bytes:` | `cat:robots` |
+| `X: expects a time of day or range like 22:00..02:00` | `time:` | `time:25:00` |
+| `X: expects yes, no or imported`, `X: expects source ids like nyaa,dht …` | `verified:`, `source:` | `verified:maybe` |
+| `file:(…) takes words, phrases, name:, path:, ext: and size:` | another field inside `file:(…)` | `file:(files:>3)` |
+| `empty regex`, `write name:/…/ in lowercase for a /regex/`, `regex: … (<reason>)`, `Use at most 4 /regex/ terms in one search.` | patterns | [Regular expressions](#regular-expressions) |
+| `X: arrives with …` | a field the plan has but the code doesn't yet; no field uses it today | |
 
 Examples that fail:
 
@@ -604,9 +757,18 @@ c* => at least 2 letters
 big buck bunny) => unexpected ')'
 () => empty parentheses
 "big buck bunny => unclosed quote
+"" => empty phrase
 big NEAR/51 bunny => NEAR distance must be
 big NEAR (bunny | squirrel) => NEAR joins words
 big NEAR/3 bunny NEAR/4 buck => one NEAR distance
+name:big NEAR path:bunny => NEAR terms must be in the same field
+"a b c d e f g h i" NEAR "j k l m n o p q" => NEAR joins at most 16 words
+(((((((((((((((((a))))))))))))))))) => nested deeper than 16
+big AND => query ends early
+big | => query ends early
+OR big => operator without a term before it
+size: => size: needs a value
+source:a/b => source: expects source ids like nyaa,dht
 ```
 
 Searched as plain words instead (no error):
@@ -616,6 +778,30 @@ re:zero
 rs:1080p
 Size:>4GB
 ```
+
+### Other errors a search can return
+
+| Code | Status | When |
+|---|---|---|
+| `query_syntax` | 400 | the query can't be read (above) |
+| `repeated_parameter`, `bad_parameter` | 400 | a GET parameter sent twice, or a value of the wrong type |
+| `bad_json`, `bad_body` | 400 | a POST body that isn't JSON, or can't be read |
+| `q_and_ast` | 400 | both `q` and an AST were sent |
+| `invalid_ast` | 400 | an AST the parser could never produce |
+| `ast_needs_post` | 400 | an AST sent with GET |
+| `unknown_sort`, `unknown_collapse`, `bad_tz` | 400 | a `sort`, `collapse` or `tz` (−840 to 840) it doesn't know |
+| `cursor_and_offset`, `window_too_deep` | 400 | both `cursor` and `offset`, or `offset + limit` past 10,000 |
+| `bad_cursor` | 400 | a cursor this server didn't give out, or one from another search |
+| `cursor_expired` | 410 | the cursor's pinned results are gone ([reload](#why-results-can-say-reload)) |
+| `explain_first_page`, `explain_collapse` | 400 | `explain` with a cursor, an offset above 0 or `collapse=group` |
+| `search_timeout` | 503 | the search ran past 10 seconds |
+| `search_busy` | 503 | no search slot came free within 2 seconds; `Retry-After: 2` |
+| `search_cancelled`, `search_disabled` | 503 | the client went away, or search is turned off |
+| `adult_hidden` | 404 | a torrent's own page (`/torrents/{hash}`) for an Adult torrent while Adult is hidden |
+| `regex_stopped` | 422 | an export whose pattern ran out of time |
+| `provenance_in_rule` | 400 | a filter rule with `verified:`, `source:`, `network:`, `sig:`, a catalogue ID or a `/…/` pattern |
+
+**Source:** every message above is an `err(…)` or `ParseError` in `crates/search/src/query.rs` (limits `MAX_QUERY_BYTES`, `MAX_CLAUSES`, `MAX_DEPTH`); unit tests `helpful_errors` and `limits`, and the property test `most_generated_queries_parse` in `crates/search/tests/query_props.rs`. The API codes are in `crates/api/src/search.rs` (`parse_error`, `request_ast`, `sort_param`, `collapse_param`, `tz_param`, `search_timeout` with `SEARCH_BUDGET` 10 s, `search_busy` with `SEARCH_SLOT_WAIT` 2 s and `BUSY_RETRY`, `search_error`), `crates/api/src/extract.rs` (the request-level codes), `crates/api/src/torrents.rs` (`adult_hidden`), `crates/api/src/export.rs` (`regex_stopped`) and `crates/api/src/filters.rs` (`query`, `provenance_in_rule`). The OpenAPI document (`/openapi.json`) lists each route's codes.
 
 ## Where results come from
 
@@ -642,23 +828,27 @@ network:bt-i2p
 
 **Unchecked results are hidden by default.** Every search adds `verified:yes,imported` unless your query mentions `verified:` itself. So you see checked and imported results, and not ones that a source only reported. To include them, write `verified:yes,imported,no`. To see only them, write `verified:no`. A query that mentions `verified:` anywhere is left alone.
 
-Filter rules can't use `verified:`, `source:` or `network:`: a rule with one is refused when you save it.
+Filter rules can't use `verified:`, `source:` or `network:`: a rule with one is refused when you save it (`provenance_in_rule`).
 
 ```query-fail
 verified:maybe => verified: expects yes, no or imported
 network:web => network: expects one of bt, bt-i2p, ed2k, ipfs, usenet
 ```
 
+**Source:** `Verified`, `Network`, `source_value` (`MAX_SOURCE_BYTES` 32) and `Node::without_unverified` in `crates/search/src/query.rs`, unit tests `provenance_fields` and `unverified_items_are_hidden_unless_asked_for`; `base_query` in `crates/api/src/search.rs` adds the default; `crates/search/tests/provenance.rs` (`verified_no_finds_unverified_documents_only_when_asked`).
+
 ## Hidden torrents and Adult
 
 ### Hidden by filters
 
-Filter rules can hide torrents. The screen for writing rules, **Settings → Filters & Safety**, is **(planned)**. Hidden torrents are left out of search; this is the same as adding `hidden:no` to every search. Today, put `hidden:yes` in the query to see them. A **Hidden by filters** toggle in the results screen is also **(planned)**. A query that mentions `hidden:` anywhere is left alone, so `hidden:yes big` shows only hidden matches. `demoted:` and `flagged:` select torrents a rule pushed down or flagged.
+Filter rules can hide torrents. You write rules in **Settings → Filters & Safety**. Hidden torrents are left out of search; this is the same as adding `hidden:no` to every search. When a search's matches include hidden ones, the results toolbar says how many ("12 hidden by filters") with a **Show** button, which adds them to the results; the API's `hidden=true` does the same. To see only hidden torrents, put `hidden:yes` in the query. A query that mentions `hidden:` anywhere is left alone, so `hidden:yes big` shows only hidden matches. `demoted:` and `flagged:` select torrents a rule pushed down or flagged.
 
 ```query
 hidden:yes big
 hidden:yes
 ```
+
+**Source:** `Node::without_hidden` in `crates/search/src/query.rs`; `base_query` (with `Visibility::hidden`, the `hidden` parameter) and `POST /search/hidden` in `crates/api/src/search.rs`; the toolbar's count and **Show** are `web/src/lib/features/search/toolbar/ResultsToolbar.svelte`, and the screen is `web/src/lib/features/filters/screen.ts`.
 
 ### Adult
 
@@ -676,7 +866,7 @@ adult:scene
 -type:adult
 ```
 
-To show Adult, turn on **Show adult content** in the **Content** settings section. It needs a confirmation that you are 18 or older. The **Settings → Content** screen is **(planned)**. Until it exists, send the change to the settings API, with the confirmation in the same request:
+To show Adult, turn on **Show adult content** in **Settings → Appearance**, under **Adult content**. It needs a confirmation that you are 18 or older, and it applies to the whole server, not only to you. Through the API, send the change to the settings' `content` section, with the confirmation in the same request:
 
 ```text
 PATCH /settings/content
@@ -691,6 +881,8 @@ Without `"confirm_adult": true`, the server answers `422 adult_confirmation_requ
 > [!NOTE]
 > A torrent Lodestar hasn't classified yet (new imports, or a backfill still running) isn't hidden until it is. This is a known gap.
 
+**Source:** `base_query` and `asks_for_adult` in `crates/api/src/search.rs` (Adult is hidden by the stored `type:adult` tag, which is why an unclassified torrent shows; the notice is `SearchNotice::AdultHidden`); `load` in `crates/api/src/torrents.rs` (`adult_hidden`); the setting's confirmation in `crates/lodestar/src/settings/content.rs` (`adult_confirmation_required`); the toggle in `web/src/lib/features/appearance/AppearanceScreen.svelte`.
+
 ## Not available yet
 
 These are in the plan but don't work today. Each gives an error that says so, and none is silently ignored:
@@ -699,6 +891,8 @@ These are in the plan but don't work today. Each gives an error that says so, an
 |---|---|
 | `resolved:plugin` | not a value; use `files`, `folder` or `structure` |
 
+**Source:** `ResolvedVia::ALL` in `crates/classify/src/effective.rs` leaves out `Plugin`. No field in `FIELDS` (`crates/search/src/query.rs`) is a `FieldKind::Later` today.
+
 ## Limits
 
 - A query is at most 2,048 bytes, with at most 64 clauses and brackets nested 16 deep.
@@ -706,4 +900,6 @@ These are in the plan but don't work today. Each gives an error that says so, an
 - `file:` clauses are limited to the kinds listed above.
 - Quoted phrases can't be empty.
 - A search runs for at most 10 seconds. Past that it stops and says *This search took too long. Narrow it, then try again.* Many short prefixes ORed together (`ab* | cd* | …`) are the usual cause: use longer prefixes or add a word or filter.
-- Lodestar runs a few searches at a time. When they are all busy, a new one waits up to 2 seconds, then asks you to try again in a moment.
+- Lodestar runs a few searches at a time (8: twice its 4 search threads). When they are all busy, a new one waits up to 2 seconds, then asks you to try again in a moment.
+
+**Source:** `MAX_QUERY_BYTES`, `MAX_CLAUSES`, `MAX_DEPTH` and `MAX_TAG_BYTES` in `crates/search/src/query.rs` (unit test `limits`); `SEARCH_BUDGET`, `SEARCH_SLOTS` and `SEARCH_SLOT_WAIT` in `crates/api/src/search.rs`; `SEARCH_THREADS` in `crates/search/src/index.rs`.

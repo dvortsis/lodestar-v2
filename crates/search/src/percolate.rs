@@ -32,7 +32,9 @@
 //!   partial verify. It doesn't make [`Percolation::more`] true by
 //!   itself; a search the run's token cut mid-verify is also listed in
 //!   [`Percolation::regex_cut`], for callers that pace those entries
-//!   (live queries).
+//!   (live queries). Every search, a run's first and a promoted row's
+//!   included, verifies only the names in its range (r17,
+//!   X-regex-percolate-scope), before it's collected.
 //!
 //! No store writes here: the caller records the result in one
 //! transaction per range ([`lodestar_store::Store::record_percolation`]).
@@ -253,23 +255,25 @@ pub fn percolate(
             Bound::Included(term(end)),
         ));
         let q = BooleanQuery::new(vec![(Occur::Must, compiled.query), (Occur::Must, range)]);
-        // A stoppable search verifies its `/…/` clauses under the run's
-        // token, on the segments its range reads; the run's first, under
-        // its regex budget only, as it's verified while collected.
-        if let Some(token) = &scan_cancel {
-            let (after, upto) = (d.watermark, end);
-            let sealed = crate::regex_verify::seal_where(&q, &searcher, token, &|seg| {
-                may_hold(seg, after, upto).unwrap_or(true)
-            });
-            if sealed.is_err() {
-                // As a failed scan: it keeps its watermark.
-                lodestar_log::log_event!(
-                    crate::log_events::PERCOLATE_SEARCH_FAILED,
-                    saved_search = lodestar_log::Count(d.id.unsigned_abs())
-                );
-                out.failed.push(d.id);
-                continue;
-            }
+        // Every search verifies its `/…/` clauses before it's collected,
+        // on the segments its range reads and only within the range
+        // (r17): a stoppable one under the run's token; the run's first
+        // (a promoted row's first due too) under its regex budget only,
+        // with a token nothing cancels, so it stays whole as before.
+        let whole = CancelToken::new();
+        let seal_token = scan_cancel.as_ref().unwrap_or(&whole);
+        let (after, last) = (d.watermark, end);
+        let sealed = crate::regex_verify::seal_where(&q, &searcher, seal_token, &|seg| {
+            may_hold(seg, after, last).unwrap_or(true)
+        });
+        if sealed.is_err() {
+            // As a failed scan: it keeps its watermark.
+            lodestar_log::log_event!(
+                crate::log_events::PERCOLATE_SEARCH_FAILED,
+                saved_search = lodestar_log::Count(d.id.unsigned_abs())
+            );
+            out.failed.push(d.id);
+            continue;
         }
         let stopped = Arc::new(AtomicBool::new(false));
         let collector = PostFilter {

@@ -28,6 +28,15 @@ const CLASSES: Record<string, { bare?: RegExp; parts?: RegExp }> = {
 	tooltip: { bare: /^tooltip$/, parts: /^tooltip-.+$/ },
 	card: { bare: /^card$/, parts: /^card-.+$/ },
 	filter: { parts: /^filter-reset$/ },
+	// X-ctl-geometry. `loading` and `status` are also ordinary words in class expressions (a
+	// `loading` prop, `status-env` markers), so only daisyUI's own modifiers count for them.
+	aura: { bare: /^aura$/ },
+	skeleton: { bare: /^skeleton$/ },
+	label: { bare: /^label$/, parts: /^floating-label$/ },
+	loading: { parts: /^loading-(?:spinner|dots|ring|ball|bars|infinity|xs|sm|md|lg|xl)$/ },
+	status: {
+		parts: /^status-(?:primary|secondary|accent|neutral|info|success|warning|error|xs|sm|md|lg|xl)$/
+	},
 	// Excluded earlier because Tailwind matched the bare words (`footer` props, `--drawer-*` tokens);
 	// their own tokens (`drawer-width`, `menu-result`) are not daisyUI classes. Not checked.
 	menu: {},

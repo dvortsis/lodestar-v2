@@ -64,8 +64,8 @@
 	flex: none;
 	align-items: center;
 	justify-content: center;
-	width: calc(var(--spacing) * 6);
-	height: calc(var(--spacing) * 6);
+	width: var(--control-height-dense);
+	height: var(--control-height-dense);
 	border: 0;
 	border-radius: var(--radius-selector);
 	background: transparent;
@@ -108,7 +108,7 @@
 	gap: var(--spacing);
 }
 .fr-preset {
-	min-height: calc(var(--spacing) * 7);
+	min-height: var(--control-height-dense);
 	padding-inline: calc(var(--spacing) * 2);
 	border: var(--border) solid var(--color-field-border);
 	border-radius: var(--radius-selector);
@@ -154,6 +154,7 @@
 }
 @media (pointer: coarse) {
 	.fr-value,
+	.fr-preset,
 	.fr-date-input {
 		min-height: var(--target-min);
 	}
