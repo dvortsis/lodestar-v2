@@ -1,4 +1,4 @@
-# X-vpn-serve-env decisions (PR pending)
+# X-vpn-serve-env decisions (#1410)
 
 Follow-up from X-vpn-bind-worker (`2026-12-11-X-vpn-bind-worker.md`, #1407), under owner §2.85 (D8). `lodestar worker` reads `LODESTAR_DHT_INTERFACE`; `serve` didn't, and ignored it without a word, so someone who set it on the main container would believe the crawl pinned to the VPN when it crawled by any route (fail open). The runner's call (§2.26, §2.19): `serve` refuses to start while the variable is set, and names its own setting, so `serve` keeps one way to set the crawl interface (`crawler.interface`, X-vpn-bind-ui).
 
