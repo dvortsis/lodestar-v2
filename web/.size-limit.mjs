@@ -2267,7 +2267,10 @@ export default [
 	// gains the plain-http choice and its messages, and the cards load with the wizard's steps.
 	// X-welcome-network-step (runner §2.26): 58.62 -> 58.93 KB, measured 58,926 B (+314 B): the Network step
 	// sizes its answer and address lines with every text they can show, so the answer moves nothing below it.
-	entry('Wizard steps (on demand)', wizardLazy, '58.93 KB'),
+	// X-first-run (runner §2.26): 58.93 -> 60.91 KB, measured 60,901 B: the Network step's safety
+	// lead, the forwarding disclosure and the Done step's What happens next panel with its guide links; the
+	// bytes are their en and zh text. First view and Welcome unchanged.
+	entry('Wizard steps (on demand)', wizardLazy, '60.91 KB'),
 	// S-blocklists: the wizard's blocklist step, measured separately so the limit above stays.
 	entry('Blocklist wizard step (on demand)', blocklistStepLazy, '8.3 KB')
 	// Placeholders for later slices. Fill `path` from the manifest when the chunk exists:
