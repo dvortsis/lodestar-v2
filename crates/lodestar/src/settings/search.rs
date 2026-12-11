@@ -72,7 +72,9 @@ impl Section for Search {
             "trigram" if !self.trigram => Preview::default().warn(
                 "regex_refused",
                 "After the restart, searches with a /…/ pattern are refused, and alerts that \
-                 use one wait, until you turn this back on.",
+                 use one wait, until you turn this back on. Disk is saved on torrents indexed \
+                 from then on; the space already used comes back only after lodestar reindex \
+                 (server stopped).",
             ),
             "trigram" => Preview::default().warn(
                 "trigram_backfill",

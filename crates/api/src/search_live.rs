@@ -633,7 +633,7 @@ fn not_found() -> ApiError {
     request_body = SearchLiveRequest,
     responses(
         (status = 200, body = SearchLiveRegistration),
-        (status = 400, body = crate::dto::error::ErrorEnvelope, description = "`query_syntax` (with `start` and `end`), `q_and_ast`, `invalid_ast` or `bad_tz`."),
+        (status = 400, body = crate::dto::error::ErrorEnvelope, description = "`query_syntax` (with `start` and `end`, except with reason `regex_off`: a `/…/` term while the server's trigram index is off), `q_and_ast`, `invalid_ast` or `bad_tz`."),
         (status = 401, body = crate::dto::error::ErrorEnvelope, description = "No session (`login_required`)."),
         (status = 403, body = crate::dto::error::ErrorEnvelope, description = "`cross_origin`."),
         (status = 415, body = crate::dto::error::ErrorEnvelope, description = "`not_json`: send `Content-Type: application/json`."),

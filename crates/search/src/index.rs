@@ -1572,9 +1572,10 @@ impl SearchIndex {
         self.compile_unrefused(node, now, utc_offset, stems, cancel, snapshot, regex_shared)
     }
 
-    /// [`SearchIndex::compile_shared`] without its `search.trigram` check.
+    /// [`SearchIndex::compile_shared`] without its `search.trigram` check:
+    /// for a promoted torrent's one-name pass (`percolate_one`).
     #[allow(clippy::too_many_arguments)]
-    fn compile_unrefused(
+    pub(crate) fn compile_unrefused(
         &self,
         node: &Node,
         now: i64,

@@ -54,6 +54,7 @@ use lodestar_api::AdultVisibility;
 use lodestar_api::events::EventHub;
 use lodestar_search::{
     CancelToken, CommitHook, Due, Node, PercolateLimits, SearchHandle, SearchIndex, percolate,
+    percolate_one,
 };
 use lodestar_store::{Alert, PromotedDue, SearchHits, Store};
 use tokio::sync::{Notify, watch};
@@ -443,10 +444,6 @@ fn run_promoted(
             Some((s.id, s.watermark, s.ast.as_str(), alert_query(node)))
         })
         .collect();
-    let limits = PercolateLimits {
-        keep: 1,
-        max_range: 1,
-    };
     let mut hits: BTreeMap<i64, Vec<i64>> = BTreeMap::new();
     // The run's first row always finishes, whatever the forward run left
     // of the budget, so the queue moves however busy the runs are.
@@ -479,7 +476,6 @@ fn run_promoted(
             &parsed,
             row,
             only,
-            limits,
             now,
             token,
             &mut hits,
@@ -567,13 +563,14 @@ fn run_promoted(
 /// So is one whose `/…/` verify stopped at its regex budget (S8-12,
 /// [`lodestar_search::Percolation::regex_stopped`], added to
 /// `regex_stopped` for the caller to log): what it matched isn't known.
+/// A `/…/` search isn't held for `search.trigram` off: [`percolate_one`]
+/// runs it on the one name (X-trigram-switch).
 #[allow(clippy::too_many_arguments)]
 fn matched_promoted(
     index: &SearchIndex,
     searches: &[(i64, i64, &str, Node)],
     row: &PromotedDue,
     only: Option<&[i64]>,
-    limits: PercolateLimits,
     now: i64,
     cancel: &CancelToken,
     hits: &mut BTreeMap<i64, Vec<i64>>,
@@ -595,7 +592,7 @@ fn matched_promoted(
     if due.is_empty() {
         return Ok(Some(held));
     }
-    let p = percolate(index, &due, row.torrent_id, limits, now, cancel)?;
+    let p = percolate_one(index, &due, row.torrent_id, now, cancel)?;
     if p.stopped {
         return Ok(None);
     }
@@ -612,17 +609,14 @@ fn matched_promoted(
         .chain(p.failed.iter().copied())
         .collect();
     regex_stopped.extend_from_slice(&p.regex_stopped);
-    // `search.trigram` off (X-trigram-switch): `percolate` passes over a
-    // `/…/` search, so it's held like one waiting for a backfill, and
-    // alerts once the setting is back on.
-    let regex_off = index.regex_off();
+    // With `search.trigram` off a `/…/` search still runs here, on the
+    // one name (`percolate_one`, X-trigram-switch), so nothing is held
+    // for it: its frozen watermark never reaches this id again.
     held.extend(
         due.iter()
             .filter(|d| {
                 !ran.contains(&d.id)
-                    && (!d.query.population_fields().is_empty()
-                        || p.regex_stopped.contains(&d.id)
-                        || (regex_off && d.query.has_regex()))
+                    && (!d.query.population_fields().is_empty() || p.regex_stopped.contains(&d.id))
             })
             .map(|d| d.id),
     );
@@ -2011,11 +2005,13 @@ mod tests {
         assert_eq!(r.alerts, 0);
     }
 
-    /// X-trigram-switch: with `search.trigram` off, a `/…/` search holds
-    /// a promoted row (the others' hits are recorded at once), and it
-    /// alerts once, after the setting is back on and the grams are in.
+    /// X-trigram-switch: with `search.trigram` off, a `/…/` search's
+    /// forward run waits, but a promoted torrent's one-off pass runs it
+    /// on the one name. So the row is done at once, with every alert, and
+    /// nothing stays queued for as long as the setting is off; turned
+    /// back on, the pattern catches up on the rest and repeats nothing.
     #[test]
-    fn a_pattern_holds_a_promoted_row_while_the_trigram_index_is_off() {
+    fn a_pattern_alerts_on_a_promoted_row_while_the_trigram_index_is_off() {
         let (mut s, item, promo, even) = promo_setup();
         let w = s.index.watermark().unwrap();
         let pattern = save(&mut s.store, "pattern", "/promo/", w);
@@ -2025,23 +2021,22 @@ mod tests {
         promote(&mut s.store, item, "Promo.Even", 0);
         index_all(&s.index, &mut s.store);
         let r = run(&mut s, w);
-        assert_eq!((r.promoted, r.promoted_held, r.alerts), (0, 1, 2));
+        assert_eq!((r.promoted, r.promoted_held, r.alerts), (1, 0, 3));
         assert_eq!(alert_ids(&s.store, promo), vec![item]);
         assert_eq!(alert_ids(&s.store, even), vec![item]);
-        assert!(alert_ids(&s.store, pattern).is_empty());
-        assert_eq!(s.store.promoted_due(i64::MAX, 10).unwrap().len(), 1);
-        // Still off: held again, nothing new.
-        let r = run(&mut s, w);
-        assert_eq!((r.promoted, r.alerts), (0, 0));
-        // Back on: the grams are backfilled, and the row is done.
+        assert_eq!(alert_ids(&s.store, pattern), vec![item]);
+        assert!(s.store.promoted_due(i64::MAX, 10).unwrap().is_empty());
+        // The pattern's forward run is still passed over: its watermark
+        // stays where it was saved.
+        assert_eq!(s.store.saved_search(pattern).unwrap().unwrap().watermark, w);
+        // Back on: the grams are backfilled, and nothing alerts twice.
         let on = lodestar_search::Generations::current();
         s.index = s.index.clone().with_generations(on).unwrap();
         assert!(!s.index.regex_off());
         index_all(&s.index, &mut s.store);
         let r = run(&mut s, w);
-        assert_eq!((r.promoted, r.alerts), (1, 1));
+        assert_eq!((r.promoted, r.promoted_held, r.alerts), (0, 0, 0));
         assert_eq!(alert_ids(&s.store, pattern), vec![item]);
-        assert!(s.store.promoted_due(i64::MAX, 10).unwrap().is_empty());
     }
 
     /// `Seen::held` stops growing at `HELD_CAP`; a row it already holds
@@ -2233,7 +2228,6 @@ mod tests {
                 &parsed,
                 &row,
                 None,
-                limits,
                 NOW,
                 &CancelToken::new(),
                 &mut hits,

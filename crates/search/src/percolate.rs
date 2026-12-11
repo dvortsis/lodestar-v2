@@ -154,6 +154,11 @@ impl Percolation {
 /// runs once the backfill is done. It isn't counted as stopped, capped
 /// or failed: nothing is lost by waiting, and [`Percolation::more`]
 /// doesn't spin on it.
+///
+/// **`search.trigram` off** ([`SearchIndex::regex_off`],
+/// X-trigram-switch): a search with a `/…/` clause is passed over the
+/// same way, keeping its watermark, so it catches up once the setting is
+/// back on. [`percolate_one`] runs it instead.
 pub fn percolate(
     index: &SearchIndex,
     due: &[Due<'_>],
@@ -161,6 +166,51 @@ pub fn percolate(
     limits: PercolateLimits,
     now: i64,
     cancel: &CancelToken,
+) -> Result<Percolation> {
+    percolate_with(index, due, through, limits, now, cancel, false)
+}
+
+/// [`percolate`] over the one torrent `torrent_id` (a promoted torrent's
+/// one-off pass, SRC-2b): every entry runs over
+/// `(torrent_id - 1, torrent_id]`, whatever its watermark, and keeps at
+/// most one hit.
+///
+/// With `search.trigram` off, a `/…/` search runs here too, where
+/// [`percolate`] passes over it (X-trigram-switch): its verify reads one
+/// name, as cheap as the plain searches beside it, and a pass that
+/// records no watermark has no later range to catch up in. Held, it
+/// would keep the torrent's promotion queued for as long as the setting
+/// stays off.
+pub fn percolate_one(
+    index: &SearchIndex,
+    due: &[Due<'_>],
+    torrent_id: i64,
+    now: i64,
+    cancel: &CancelToken,
+) -> Result<Percolation> {
+    let limits = PercolateLimits {
+        keep: 1,
+        max_range: 1,
+    };
+    let due: Vec<Due<'_>> = due
+        .iter()
+        .map(|d| Due {
+            watermark: torrent_id - 1,
+            ..*d
+        })
+        .collect();
+    percolate_with(index, &due, torrent_id, limits, now, cancel, true)
+}
+
+/// [`percolate`], or [`percolate_one`] when `one`.
+fn percolate_with(
+    index: &SearchIndex,
+    due: &[Due<'_>],
+    through: i64,
+    limits: PercolateLimits,
+    now: i64,
+    cancel: &CancelToken,
+    one: bool,
 ) -> Result<Percolation> {
     let searcher = index.searcher();
     let mut snapshot_max = 0i64;
@@ -183,7 +233,9 @@ pub fn percolate(
     let sig_complete = index
         .prefilter("payload_sig", &searcher, Box::new(EmptyQuery))
         .is_some();
-    let regex_off = index.regex_off();
+    // A one-torrent pass runs a `/…/` search even while it's off (see
+    // `percolate_one`), compiled without the refusal searches get.
+    let regex_off = index.regex_off() && !one;
     let mut ran = false;
     for d in due {
         // `sig:<info hash>` resolves its reference torrent through the
@@ -245,7 +297,12 @@ pub fn percolate(
         ran = true;
         let compiled = match &scan_cancel {
             Some(token) => {
-                match index.compile_cancelled(query, now, d.utc_offset, d.stems, token) {
+                let compiled = if one {
+                    index.compile_unrefused(query, now, d.utc_offset, d.stems, token, None, None)
+                } else {
+                    index.compile_cancelled(query, now, d.utc_offset, d.stems, token)
+                };
+                match compiled {
                     Ok(compiled) => compiled,
                     // Not run: it keeps its watermark, as a stopped scan does.
                     Err(Error::Cancelled | Error::OutOfTime) => {

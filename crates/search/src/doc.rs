@@ -1313,8 +1313,32 @@ mod trigram_switch {
         assert_eq!(matched(&on), [(1, vec![3]), (2, vec![3])]);
         // Off: the pattern isn't run (its watermark stays, so it catches
         // up once turned back on); it's not a failure either.
-        let off = run(&index(&tmp.path().join("off"), &mut s, false));
+        let off_index = index(&tmp.path().join("off"), &mut s, false);
+        let off = run(&off_index);
         assert_eq!(matched(&off), [(2, vec![3])]);
         assert!(off.failed.is_empty() && !off.stopped);
+        // A one-torrent pass (a promoted torrent's) runs the pattern on
+        // that one name, whatever the watermarks given: second, so it
+        // compiles through the stoppable path too.
+        for (plain_first, id) in [(true, 3), (false, 3), (true, 2)] {
+            let (a, b) = (
+                Due {
+                    id: 1,
+                    ..due(&pattern)
+                },
+                Due {
+                    id: 2,
+                    ..due(&plain)
+                },
+            );
+            let dues = if plain_first { [b, a] } else { [a, b] };
+            let one =
+                crate::percolate_one(&off_index, &dues, id, NOW, &CancelToken::new()).unwrap();
+            assert!(one.failed.is_empty() && !one.stopped);
+            let hit = if id == 3 { vec![3] } else { vec![] };
+            let mut got = matched(&one);
+            got.sort();
+            assert_eq!(got, [(1, hit.clone()), (2, hit)], "{plain_first} {id}");
+        }
     }
 }

@@ -57,7 +57,7 @@
 	"settings_search_heap_mib_label": "索引内存预算",
 	"settings_search_heap_mib_help": "可用于构建搜索索引的内存。",
 	"settings_search_trigram_label": "三元组索引",
-	"settings_search_trigram_help": "构建 /…/ 模式搜索所用的索引。关闭可在低资源服务器上节省磁盘，但模式搜索会被拒绝。重新开启后会在后台重建，完成前模式搜索会较慢。",
+	"settings_search_trigram_help": "构建 /…/ 搜索的索引。关闭则拒绝此类搜索，仅对此后索引的种子省磁盘；已用空间需 lodestar reindex 释放。重开后在后台补建。",
 	"settings_search_trigram_keywords": "regex 正则 模式 低资源 磁盘",
 	"settings_group_data": "数据",
 	"settings_group_web_ui": "网页界面",
