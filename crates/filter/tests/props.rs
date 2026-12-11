@@ -714,19 +714,21 @@ const BUDGET_US: f64 = 50.0;
 /// How many torrents each pass of [`budget`] judges.
 const BUDGET_SET: usize = 512;
 
-/// The least time [`budget`] warms a case for before its seven timed
-/// passes, in seconds: one pass of a case at the budget, [`BUDGET_US`]
-/// × [`BUDGET_SET`] torrents, 25.6 ms (X-filter-budget-undecided).
+/// How long [`budget`] goes on warming a case after its first warm-up
+/// pass, at least, in seconds: one pass of a case at the budget,
+/// [`BUDGET_US`] × [`BUDGET_SET`] torrents, 25.6 ms
+/// (X-filter-budget-undecided).
 ///
-/// A case whose one pass takes at least that long warms for one pass, as
-/// every case did before. A shorter case keeps warming until that much
-/// time has gone. The always-adult find judged at commit from prepare's
-/// trail takes about 1 µs a torrent, half a millisecond a pass, and on
-/// `main`'s CI its passes after the one warm-up fell about 12% a pass
-/// through all seven (1.5 µs to 0.7 on an EPYC 9V45). Its third-fastest pass
-/// read 16-24% over its fastest, past [`DRIFT`], on every attempt, so no
-/// attempt could decide. The fall was the case's own warming, not the
-/// host's: the calibrations either side stayed within [`DRIFT`].
+/// The first warm-up pass also builds what a case builds once, such as the
+/// rule index, so its time doesn't count. A case at the budget or slower
+/// then warms for one more pass, and a faster case for as many passes as
+/// fit. The always-adult find judged at commit from prepare's trail takes
+/// about 1 µs a torrent, half a millisecond a pass. On `main`'s CI, after
+/// its one warm-up pass, its passes fell about 12% a pass through all
+/// seven timed ones (1.5 µs to 0.7 on an EPYC 9V45). Its third-fastest
+/// pass read 16-24% over its fastest, past [`DRIFT`], on every attempt,
+/// so no attempt could decide. The fall was the case's own warming, not
+/// the host's: the calibrations either side stayed within [`DRIFT`].
 const WARM_UP_S: f64 = BUDGET_US * 1e-6 * BUDGET_SET as f64;
 
 /// The most warm-up passes [`warm_up`] runs, so a pass that reads no time
@@ -734,17 +736,47 @@ const WARM_UP_S: f64 = BUDGET_US * 1e-6 * BUDGET_SET as f64;
 /// EPYC 9V45, warms for about 70 passes.
 const MAX_WARM_UP: usize = 1_000;
 
-/// Runs `pass`, which returns the seconds it took, until it has run at
-/// least once and for [`WARM_UP_S`] in all, or [`MAX_WARM_UP`] times.
-/// Returns how many passes it ran.
-fn warm_up(mut pass: impl FnMut() -> f64) -> usize {
+/// Runs `pass`, which judges `torrents` torrents and returns the µs per
+/// torrent it took: once, then until the passes after the first have
+/// taken [`WARM_UP_S`], or [`MAX_WARM_UP`] passes in all. Returns how many
+/// passes it ran.
+fn warm_up(torrents: usize, mut pass: impl FnMut() -> f64) -> usize {
+    pass();
     let mut spent = 0.0;
-    let mut passes = 0;
-    while passes < MAX_WARM_UP && (passes == 0 || spent < WARM_UP_S) {
-        spent += pass();
+    let mut passes = 1;
+    while passes < MAX_WARM_UP && spent < WARM_UP_S {
+        spent += pass() * 1e-6 * torrents as f64;
         passes += 1;
     }
     passes
+}
+
+#[test]
+fn the_warm_up_is_one_pass_and_then_one_at_the_budget() {
+    assert_eq!(BUDGET_SET, 512);
+    assert!((WARM_UP_S - 0.0256).abs() < 1e-12, "{WARM_UP_S}");
+    // A case at the budget, or slower, warms for one more pass.
+    assert_eq!(warm_up(BUDGET_SET, || BUDGET_US), 2);
+    assert_eq!(warm_up(BUDGET_SET, || 60.0), 2);
+    assert_eq!(warm_up(BUDGET_SET, || 1_000.0), 2);
+    // A faster one warms until 25.6 ms have gone after the first pass.
+    assert_eq!(warm_up(BUDGET_SET, || 30.0), 3);
+    assert_eq!(warm_up(BUDGET_SET, || 0.9), 57);
+    // The time is the torrents' µs, in seconds: half the torrents warm
+    // for twice the passes.
+    assert_eq!(warm_up(BUDGET_SET / 2, || 101.0), 2);
+    assert_eq!(warm_up(BUDGET_SET / 2, || 99.0), 3);
+    // A first pass that builds a rule index, however long it takes,
+    // doesn't count.
+    let mut first = true;
+    let warmed = warm_up(BUDGET_SET, || {
+        let per = if first { 1e6 } else { 0.9 };
+        first = false;
+        per
+    });
+    assert_eq!(warmed, 57);
+    // A pass that reads no time stops at the cap.
+    assert_eq!(warm_up(BUDGET_SET, || 0.0), MAX_WARM_UP);
 }
 
 /// `main`'s `filter budget` job on 2026-12-04 (an EPYC 9V45), attempt 2:
@@ -757,21 +789,6 @@ const STILL_WARMING: [f64; 7] = [1.5, 1.3, 1.2, 1.0, 0.9, 0.8, 0.7];
 /// above to within 0.05 µs.
 fn warming(k: usize) -> f64 {
     (1.7 * 0.88f64.powi(k as i32)).max(0.7)
-}
-
-#[test]
-fn the_warm_up_is_one_pass_at_the_budget() {
-    assert_eq!(BUDGET_SET, 512);
-    assert!((WARM_UP_S - 0.0256).abs() < 1e-12, "{WARM_UP_S}");
-    // A pass at the budget, or slower, warms once, as before.
-    assert_eq!(warm_up(|| WARM_UP_S), 1);
-    assert_eq!(warm_up(|| 0.030), 1);
-    assert_eq!(warm_up(|| 1.0), 1);
-    // A shorter one warms until 25.6 ms have gone.
-    assert_eq!(warm_up(|| 0.020), 2);
-    assert_eq!(warm_up(|| 0.0005), 52);
-    // A pass that reads no time stops at the cap.
-    assert_eq!(warm_up(|| 0.0), MAX_WARM_UP);
 }
 
 #[test]
@@ -788,12 +805,13 @@ fn a_case_still_warming_decides_once_warm() {
     assert!(t.spread > DRIFT, "{t:?}");
     let once = timing((1..8).map(warming).collect());
     assert!(once.spread > DRIFT, "{once:?}");
-    // Warmed for 25.6 ms first, its seven passes read alike.
+    // Warmed for a pass and 25.6 ms more first, its seven passes read
+    // alike.
     let mut k = 0;
-    let warmed = warm_up(|| {
-        let s = warming(k) * 1e-6 * BUDGET_SET as f64;
+    let warmed = warm_up(BUDGET_SET, || {
+        let per = warming(k);
         k += 1;
-        s
+        per
     });
     assert_eq!(warmed, k);
     assert!(warmed > 50, "{warmed} warm-up passes");
@@ -1827,7 +1845,7 @@ fn sigs_at_cap(items: &[Item]) -> std::sync::Arc<lodestar_filter::spam_sigs::Spa
 /// one side can hide. Each case decides on its third-fastest pass of
 /// seven, which noise can't make faster
 /// (`docs/decisions/2026-11-05-X-filter-budget-noise.md`), after a warm-up
-/// of at least one pass and 25.6 ms, so a case of a few hundred
+/// of one pass and then at least 25.6 ms more, so a case of a few hundred
 /// microseconds a pass is warm before it's timed ([`WARM_UP_S`],
 /// `docs/decisions/2026-12-11-X-filter-budget-undecided.md`). An attempt
 /// where every held case over budget had a pass more than 15% over its own
@@ -1927,13 +1945,13 @@ fn budget() {
             .collect::<Vec<_>>()
             .join(" ")
     };
-    // A warm-up of at least one pass (the first judgment also builds the
-    // rule index) and 25.6 ms ([`warm_up`]), then seven passes over the
-    // set. The third-fastest decides ([`Timing`]), so slowed passes on a
+    // A warm-up of one pass (the first judgment also builds the rule
+    // index) and then at least 25.6 ms more ([`warm_up`]), then seven
+    // passes over the set. The third-fastest decides ([`Timing`]), so slowed passes on a
     // shared runner don't; with how far it is above the fastest pass, so a
     // run of them is caught.
     let time = |what: &str, f: &dyn Fn(usize)| {
-        let warmed = warm_up(|| pass(f) * items.len() as f64 * 1e-6);
+        let warmed = warm_up(items.len(), || pass(f));
         let passes: Vec<f64> = (0..7).map(|_| pass(f)).collect();
         println!(
             "{what}: passes {} µs, after {warmed} warm-up {}",
