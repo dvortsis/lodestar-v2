@@ -170,7 +170,7 @@
 			</div>
 		{/each}
 	</fieldset>
-	<p class="text-muted-text">{m.wizard_packs_rules()}</p>
+	<p class="text-body text-muted-text">{m.wizard_packs_rules()}</p>
 	{#if problem}
 		<Banner
 			kind="error"

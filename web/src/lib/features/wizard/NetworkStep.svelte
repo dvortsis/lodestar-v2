@@ -1,5 +1,5 @@
 <script lang="ts">
-	// Step 3: is the DHT port reachable from outside (§10.10.10, §18.7)? Live from
+	// The Network check step: is the DHT port reachable from outside (§10.10.10, §18.7)? Live from
 	// `GET /network/check`, read until the server has an answer; Retest restarts the measurement.
 	import { getContext, onDestroy, onMount, type Snippet } from 'svelte';
 	import { m } from '$lib/paraglide/messages.js';
@@ -7,6 +7,7 @@
 	import Button from '$lib/ui/controls/Button.svelte';
 	import Banner from '$lib/ui/feedback/Banner.svelte';
 	import { createNetworkCheck } from './network.svelte';
+	import { VPN_GUIDE } from './guide';
 
 	const net = createNetworkCheck();
 	onMount(() => net.start());
@@ -54,7 +55,16 @@
 	});
 </script>
 
-<p class="text-body">{m.wizard_net_lead()}</p>
+<!-- Safety first (UI review U4): it works either way, what others see, and why a VPN is the safe choice. -->
+<p class="text-body font-semibold" data-testid="wizard-net-lead">{m.wizard_net_lead()}</p>
+<p class="text-body" data-testid="wizard-net-see">
+	{m.wizard_net_see()}
+	<!-- eslint-disable svelte/no-navigation-without-resolve -- an external https link to the user guide -->
+	<a class="link ls-focus" href={VPN_GUIDE} target="_blank" rel="noopener noreferrer"
+		>{m.wizard_net_vpn_guide()}<span class="sr-only"> {m.wizard_new_tab()}</span></a
+	>
+	<!-- eslint-enable svelte/no-navigation-without-resolve -->
+</p>
 <div class="sr-only" role="status" aria-live="polite">{verdict}</div>
 
 <div class="flex flex-col gap-3" data-testid="wizard-net">
@@ -127,10 +137,14 @@
 	<section class="flex flex-col gap-2">
 		<h3 class="text-body-lg font-semibold">{m.wizard_net_help_title()}</h3>
 		<ul class="list-disc ps-4 text-body">
-			<li>{m.wizard_net_help_forward()}</li>
-			<li>{m.wizard_net_help_vpn()}</li>
 			<li>{m.wizard_net_help_still()}</li>
+			<li>{m.wizard_net_help_vpn()}</li>
 		</ul>
+		<!-- Port forwarding is for those who know what it exposes, so it starts closed. -->
+		<details class="text-body" data-testid="wizard-net-forward">
+			<summary class="cursor-pointer font-medium">{m.wizard_net_help_know()}</summary>
+			<p class="mt-2">{m.wizard_net_help_forward()}</p>
+		</details>
 	</section>
 {/snippet}
 
