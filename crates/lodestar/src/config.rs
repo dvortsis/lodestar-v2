@@ -355,6 +355,48 @@ pub fn bind_allows_interface(bind: &[SocketAddr]) -> bool {
     bind.iter().all(|a| a.ip().is_unspecified())
 }
 
+/// X-vpn-serve-env: the crawl interface variable of `lodestar worker`
+/// (X-vpn-bind-worker). `serve` never reads it: its own setting is
+/// `crawler.interface` ([`Dht::interface`]).
+pub const WORKER_INTERFACE_ENV: &str = "LODESTAR_DHT_INTERFACE";
+
+/// Why `serve` won't start while [`WORKER_INTERFACE_ENV`] is set. The
+/// value is never quoted: it may not even be text.
+pub const SERVE_REFUSES_WORKER_INTERFACE: &str = "LODESTAR_DHT_INTERFACE is set, but only \
+     `lodestar worker` reads it: this server would ignore it and crawl by any route, so it \
+     won't start. Limit this server's crawl with its own setting, VPN interface in Settings → \
+     Crawler (crawler.interface): with Lodestar stopped, run `lodestar settings set \
+     crawler.interface wg0` with your interface's name, or set interface under [dht] in \
+     config.toml. Then remove LODESTAR_DHT_INTERFACE and start Lodestar again";
+
+/// X-vpn-serve-env: `serve` refuses to start while
+/// [`WORKER_INTERFACE_ENV`] is set to anything, so nobody takes the crawl
+/// for pinned when `serve` ignores the variable (fail closed).
+///
+/// - **Any value:** a name, an empty or blank one, or one that isn't
+///   valid Unicode (non-UTF-8 bytes on Unix, an unpaired surrogate on
+///   Windows). It's read with `var_os`, so such a value isn't taken for
+///   unset as `std::env::var(..).ok()` would take it.
+/// - **Blank too, unlike the worker** (which reads blank as unset, as
+///   `LODESTAR_TOKEN` and `LODESTAR_JOIN` do): blank isn't unset for every
+///   `LODESTAR_*` variable (`LODESTAR_HTTP_BIND` and `LODESTAR_DHT_PORT`
+///   refuse it, `LODESTAR_LOG` takes it), and on the main process it can
+///   only mean the variable was put on the wrong container.
+///
+/// Every `serve` start calls it before anything is bound: `main`'s `serve`
+/// (Linux and Docker, the Unix supervisor and its child, Windows' portable
+/// and hand-run) before its config is read, and the Windows service's
+/// serve role first thing. Other commands, `lodestar worker` among them,
+/// never call it.
+pub fn refuse_worker_interface(
+    var_os: impl Fn(&str) -> Option<std::ffi::OsString>,
+) -> Result<(), ConfigError> {
+    match var_os(WORKER_INTERFACE_ENV) {
+        None => Ok(()),
+        Some(_) => Err(ConfigError(SERVE_REFUSES_WORKER_INTERFACE.to_owned())),
+    }
+}
+
 /// Appended to every start refusal of the crawl interface: the value may
 /// be the one saved in the app.
 const RESET_SAVED_INTERFACE: &str = " (if it was saved in the app as the VPN interface, \
@@ -1437,6 +1479,71 @@ mod tests {
 
     fn no_env(_: &str) -> Option<String> {
         None
+    }
+
+    /// X-vpn-serve-env: `serve` refuses the worker's crawl interface
+    /// variable whatever its value (a name, empty, blank, or not valid
+    /// Unicode), naming its own setting; unset, it starts.
+    #[test]
+    fn serve_refuses_the_workers_crawl_interface_variable() {
+        use std::ffi::OsString;
+        // The variable the worker reads, by its own constant.
+        assert_eq!(WORKER_INTERFACE_ENV, crate::cli::worker::INTERFACE_ENV);
+        let with =
+            |key: &'static str, value: OsString| move |k: &str| (k == key).then(|| value.clone());
+        assert!(refuse_worker_interface(|_: &str| None).is_ok(), "unset");
+        assert!(
+            refuse_worker_interface(with("LODESTAR_DHT_PORT", "6881".into())).is_ok(),
+            "another variable"
+        );
+        #[cfg(unix)]
+        let undecodable = {
+            use std::os::unix::ffi::OsStrExt;
+            std::ffi::OsStr::from_bytes(b"wg\xff0").to_owned()
+        };
+        #[cfg(windows)]
+        let undecodable = {
+            use std::os::windows::ffi::OsStringExt;
+            // An unpaired surrogate.
+            OsString::from_wide(&[0x77, 0x67, 0xD800, 0x30])
+        };
+        assert!(undecodable.to_str().is_none());
+        for value in [
+            OsString::from("wg0"),
+            OsString::from("WireGuard Tunnel"),
+            OsString::from(""),
+            OsString::from("  "),
+            undecodable,
+        ] {
+            let e = refuse_worker_interface(with(WORKER_INTERFACE_ENV, value.clone()))
+                .expect_err(&format!("{value:?}"))
+                .0;
+            assert_eq!(e, SERVE_REFUSES_WORKER_INTERFACE);
+        }
+        // What it says: the variable, who reads it, and the server's own
+        // setting, where it is and how to set it with the app stopped. The
+        // value is never echoed.
+        for part in [
+            "LODESTAR_DHT_INTERFACE is set",
+            "`lodestar worker`",
+            "crawl by any route",
+            "VPN interface in Settings → Crawler (crawler.interface)",
+            "`lodestar settings set crawler.interface wg0`",
+            "[dht]",
+        ] {
+            assert!(SERVE_REFUSES_WORKER_INTERFACE.contains(part), "{part}");
+        }
+    }
+
+    /// Only `serve` refuses it: the config load every command shares
+    /// (`lodestar worker` and `lodestar settings` among them) ignores the
+    /// variable, and it never becomes the server's crawl interface.
+    #[test]
+    fn the_config_load_leaves_the_workers_variable_alone() {
+        let env = |k: &str| (k == WORKER_INTERFACE_ENV).then(|| "wg0".to_string());
+        let c = Config::load(None, env).unwrap();
+        assert_eq!(c.dht.interface, None);
+        assert!(c.dht.crawl_interface().unwrap().is_none());
     }
 
     #[test]

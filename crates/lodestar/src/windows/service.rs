@@ -1900,6 +1900,10 @@ mod scm {
     }
 
     fn serve(config: &Config, stop: watch::Receiver<bool>) -> Result<Ended, BoxError> {
+        // The worker's crawl interface variable, which `serve` doesn't read:
+        // refused before anything is bound, as a config error is
+        // (X-vpn-serve-env).
+        crate::config::refuse_worker_interface(|k| std::env::var_os(k))?;
         super::super::startup(config);
         let restart = crate::system::Restart::global();
         restart.set_service();

@@ -297,6 +297,7 @@ placement:
   - X-vpn-bind
   - X-vpn-bind-ui
   - X-vpn-bind-worker
+  - X-vpn-serve-env
   - X-vpn-bind-win
   - X-vpn-companions
   - X-vpn-bind-win-proof
