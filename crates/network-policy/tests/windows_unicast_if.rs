@@ -15,10 +15,17 @@
 //!   off this machine.
 //!
 //! Every case runs and is printed as one table row, with each
-//! interface's weak-host send and receive settings, before any assertion.
-//! The assertion at the end fails on every case whose expectation didn't
-//! hold: the controls must work, and the four cases that say the option
-//! decides must be blocked. The other cases are recorded only.
+//! interface's weak-host send, weak-host receive and forwarding settings,
+//! before any assertion. The assertion at the end fails on every case
+//! whose expectation didn't hold: the controls must work, and the four
+//! cases that say the option decides must be blocked. The other cases are
+//! recorded only.
+//!
+//! A second table, recorded only, separates "the bound address decides"
+//! from "loopback is special": it uses a second non-loopback interface
+//! (Hyper-V's "vEthernet" adapter, found by name; "veth" in the table)
+//! with the routed one, every destination off this machine. It's skipped
+//! with a printed reason where no such adapter is listed.
 //!
 //! No external network is needed: nothing listens at the documentation
 //! addresses. Every wait has a deadline of 10 s.
@@ -110,22 +117,24 @@ fn routed_source(v6: bool) -> Result<IpAddr, String> {
     Ok(ip)
 }
 
-/// Each interface's weak-host send and receive settings, read (not
-/// changed) through PowerShell, printed only.
-fn print_weak_host() {
-    let script = "Get-NetIPInterface | Sort-Object ifIndex, AddressFamily | \
-        Format-Table ifIndex, InterfaceAlias, AddressFamily, ConnectionState, \
-        WeakHostSend, WeakHostReceive, Forwarding -AutoSize | Out-String -Width 200";
+/// Runs a read-only PowerShell `script` and prints its output under
+/// `title`.
+fn print_powershell(title: &str, script: &str) {
     match std::process::Command::new("powershell")
         .args(["-NoProfile", "-NonInteractive", "-Command", script])
         .output()
     {
         Ok(out) => {
-            line("Interfaces (Get-NetIPInterface):");
+            line(&format!("{title}:"));
+            let mut any = false;
             for text in String::from_utf8_lossy(&out.stdout).lines() {
                 if !text.trim().is_empty() {
+                    any = true;
                     line(&format!("  {text}"));
                 }
+            }
+            if !any {
+                line("  (none)");
             }
             if !out.status.success() {
                 line(&format!(
@@ -135,11 +144,50 @@ fn print_weak_host() {
                 ));
             }
         }
-        Err(e) => line(&format!("Interfaces: Get-NetIPInterface didn't run: {e}")),
+        Err(e) => line(&format!("{title}: PowerShell didn't run: {e}")),
     }
 }
 
-/// Loopback and the other interface for one family, as the matrix uses
+/// Each interface's weak-host send, weak-host receive and forwarding
+/// settings, read (not changed) through `Get-NetIPInterface`, printed
+/// only. Forwarding on also makes Windows send weak-host.
+fn print_weak_host() {
+    print_powershell(
+        "Interfaces (Get-NetIPInterface)",
+        "Get-NetIPInterface | Sort-Object ifIndex, AddressFamily | \
+            Format-Table ifIndex, InterfaceAlias, AddressFamily, ConnectionState, \
+            WeakHostSend, WeakHostReceive, Forwarding -AutoSize | Out-String -Width 200",
+    );
+    print_powershell(
+        "Interfaces with weak-host send or forwarding enabled",
+        "Get-NetIPInterface | Where-Object { $_.WeakHostSend -eq 'Enabled' -or \
+            $_.Forwarding -eq 'Enabled' } | Sort-Object ifIndex, AddressFamily | \
+            Format-Table ifIndex, InterfaceAlias, AddressFamily, WeakHostSend, \
+            Forwarding -AutoSize | Out-String -Width 200",
+    );
+}
+
+/// The system's interface list as the test sees it: names, indexes and
+/// the kind of each address, without the address itself.
+fn print_entries() {
+    line("Interfaces (if-addrs, up, with an index):");
+    for e in entries() {
+        let kind = match e.ip {
+            ip if ip.is_loopback() => "loopback",
+            IpAddr::V6(ip) if ip.is_unicast_link_local() => "link-local",
+            _ => "unicast",
+        };
+        line(&format!(
+            "  index {:>3}  {:<4}  {:<10}  {:?}",
+            e.index,
+            family(e.ip.is_ipv6()),
+            kind,
+            e.name
+        ));
+    }
+}
+
+/// Loopback and the other interfaces for one family, as the matrices use
 /// them.
 struct Fam {
     v6: bool,
@@ -148,10 +196,33 @@ struct Fam {
     /// Whether `eth` is the interface the routing table uses off this
     /// machine (else the off-machine controls are recorded only).
     routed: bool,
+    /// The second table's interface: a "vEthernet" adapter other than
+    /// `eth`, or why there's none.
+    veth: Result<Entry, String>,
 }
 
 impl Fam {
     fn find(v6: bool) -> Result<Fam, String> {
+        let mut fam = Self::find_lo_eth(v6)?;
+        fam.veth = entries()
+            .into_iter()
+            .find(|e| {
+                e.ip.is_ipv6() == v6
+                    && !e.ip.is_loopback()
+                    && e.index != fam.lo.index
+                    && e.index != fam.eth.index
+                    && e.name.to_ascii_lowercase().contains("vethernet")
+            })
+            .ok_or_else(|| {
+                format!(
+                    "no {} address on a \"vEthernet\" adapter besides eth",
+                    family(v6)
+                )
+            });
+        Ok(fam)
+    }
+
+    fn find_lo_eth(v6: bool) -> Result<Fam, String> {
         let all = entries();
         let lo = all
             .iter()
@@ -169,6 +240,7 @@ impl Fam {
                 lo,
                 eth: eth.clone(),
                 routed: true,
+                veth: Err(String::new()),
             });
         }
         let why = match &routed {
@@ -189,13 +261,23 @@ impl Fam {
             lo,
             eth,
             routed: false,
+            veth: Err(String::new()),
         })
+    }
+
+    /// The second table's interface. Its cases are only built when there
+    /// is one.
+    fn veth(&self) -> &Entry {
+        self.veth
+            .as_ref()
+            .expect("the second table runs only with a vEthernet adapter")
     }
 
     fn entry(&self, role: Role) -> &Entry {
         match role {
             Role::Lo => &self.lo,
             Role::Eth => &self.eth,
+            Role::Veth => self.veth(),
         }
     }
 
@@ -206,6 +288,7 @@ impl Fam {
             Bind::Any => return unspecified(self.v6),
             Bind::Lo => &self.lo,
             Bind::Eth => &self.eth,
+            Bind::Veth => self.veth(),
         };
         match e.ip {
             IpAddr::V6(ip) if ip.is_unicast_link_local() => {
@@ -221,6 +304,8 @@ impl Fam {
             "lo"
         } else if ip == self.eth.ip {
             "eth"
+        } else if self.veth.as_ref().is_ok_and(|v| ip == v.ip) {
+            "veth"
         } else if ip.is_unspecified() {
             "any"
         } else {
@@ -233,12 +318,14 @@ impl Fam {
 enum Role {
     Lo,
     Eth,
+    Veth,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Bind {
     Lo,
     Eth,
+    Veth,
     Any,
 }
 
@@ -278,6 +365,10 @@ struct Case {
 impl Case {
     fn expect(&self, fam: &Fam) -> Expect {
         use {Bind as B, Dest as D, Role as R};
+        // The second table is recorded only.
+        if self.bind == B::Veth || self.opt == Some(R::Veth) {
+            return Expect::Observe;
+        }
         let e = match (self.bind, self.opt, self.dest) {
             // Controls: no option, or the option agreeing with the bind.
             (B::Lo | B::Any, None, D::Lo)
@@ -309,12 +400,14 @@ impl fmt::Display for Case {
         let bind = match self.bind {
             Bind::Lo => "lo",
             Bind::Eth => "eth",
+            Bind::Veth => "veth",
             Bind::Any => "any",
         };
         let opt = match self.opt {
             None => "none",
             Some(Role::Lo) => "lo",
             Some(Role::Eth) => "eth",
+            Some(Role::Veth) => "veth",
         };
         let dest = match self.dest {
             Dest::Lo => "loopback",
@@ -399,6 +492,7 @@ fn socket(fam: &Fam, case: &Case, ty: Type) -> Result<Socket, Outcome> {
         let ip = match case.bind {
             Bind::Lo => fam.lo.ip,
             Bind::Eth => fam.eth.ip,
+            Bind::Veth => fam.veth().ip,
             Bind::Any => fam.entry(role).ip,
         };
         let index = fam.entry(role).index;
@@ -586,12 +680,76 @@ fn cases() -> Vec<Case> {
     all
 }
 
+/// The second table: the routed interface and a second non-loopback one,
+/// every destination off this machine. With no loopback on either side,
+/// it shows whether a specific bound address still decides over the
+/// option, and whether the option decides on a wildcard bind.
+fn veth_cases() -> Vec<Case> {
+    let mut all = Vec::new();
+    for proto in [Proto::Udp, Proto::Tcp] {
+        for bind in [Bind::Eth, Bind::Veth, Bind::Any] {
+            for opt in [None, Some(Role::Eth), Some(Role::Veth)] {
+                all.push(Case {
+                    proto,
+                    bind,
+                    opt,
+                    dest: Dest::Off,
+                });
+            }
+        }
+    }
+    all
+}
+
+/// Runs `all` at once (the TCP dials off the machine may each wait the
+/// whole deadline), prints one row per case under `title`, and adds the
+/// rows that failed their expectation to `failed`.
+fn table(fam: &Fam, title: &str, all: &[Case], failed: &mut Vec<String>) {
+    let outcomes: Vec<Outcome> = std::thread::scope(|s| {
+        let handles: Vec<_> = all
+            .iter()
+            .map(|case| s.spawn(move || run(fam, case)))
+            .collect();
+        handles
+            .into_iter()
+            .map(|h| {
+                h.join()
+                    .unwrap_or_else(|_| Outcome::Broken("the case panicked".to_owned()))
+            })
+            .collect()
+    });
+    line(&format!("{} {title}", family(fam.v6)));
+    line(&format!(
+        "{} | proto bind opt   dest     | expect  | verdict | outcome",
+        family(fam.v6)
+    ));
+    for (case, outcome) in all.iter().zip(&outcomes) {
+        let expect = case.expect(fam);
+        let verdict = verdict(case, expect, outcome);
+        let mark = match verdict {
+            None => "-",
+            Some(true) => "ok",
+            Some(false) => "FAIL",
+        };
+        let expect = format!("{expect:?}");
+        let row = format!(
+            "{} | {case} | {expect:<7} | {mark:<7} | {outcome}",
+            family(fam.v6)
+        );
+        line(&row);
+        if verdict == Some(false) {
+            failed.push(row);
+        }
+    }
+}
+
 /// The whole matrix, both families: every case runs and is printed before
 /// the assertion.
 #[cfg(windows)]
 #[test]
 fn windows_what_keeps_a_pinned_socket_on_its_interface() {
     print_weak_host();
+    print_entries();
     let mut failed = Vec::new();
     let mut families = 0;
     for v6 in [false, true] {
@@ -616,44 +774,28 @@ fn windows_what_keeps_a_pinned_socket_on_its_interface() {
                 ""
             }
         ));
-        let all = cases();
-        // Every case at once: the TCP dials off the machine may each wait
-        // the whole deadline.
-        let fam = &fam;
-        let outcomes: Vec<Outcome> = std::thread::scope(|s| {
-            let handles: Vec<_> = all
-                .iter()
-                .map(|case| s.spawn(move || run(fam, case)))
-                .collect();
-            handles
-                .into_iter()
-                .map(|h| {
-                    h.join()
-                        .unwrap_or_else(|_| Outcome::Broken("the case panicked".to_owned()))
-                })
-                .collect()
-        });
-        line(&format!(
-            "{} | proto bind opt   dest     | expect  | verdict | outcome",
-            family(v6)
-        ));
-        for (case, outcome) in all.iter().zip(&outcomes) {
-            let expect = case.expect(fam);
-            let verdict = verdict(case, expect, outcome);
-            let mark = match verdict {
-                None => "-",
-                Some(true) => "ok",
-                Some(false) => "FAIL",
-            };
-            let expect = format!("{expect:?}");
-            let row = format!(
-                "{} | {case} | {expect:<7} | {mark:<7} | {outcome}",
-                family(v6)
-            );
-            line(&row);
-            if verdict == Some(false) {
-                failed.push(row);
+        table(
+            &fam,
+            "table 1: loopback and the routed interface",
+            &cases(),
+            &mut failed,
+        );
+        match &fam.veth {
+            Ok(veth) => {
+                line(&format!(
+                    "{}: veth is {:?}, index {}",
+                    family(v6),
+                    veth.name,
+                    veth.index
+                ));
+                table(
+                    &fam,
+                    "table 2 (recorded only): the routed interface and veth, off this machine",
+                    &veth_cases(),
+                    &mut failed,
+                );
             }
+            Err(why) => line(&format!("SKIP {} table 2: {why}", family(v6))),
         }
     }
     assert!(
