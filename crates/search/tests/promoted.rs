@@ -184,7 +184,8 @@ fn a_promoted_rows_first_due_verifies_a_regex_only_within_its_range() {
         store.insert(&batch).unwrap();
     };
     insert(&mut store, &["Earlier.Show".to_owned()]);
-    let index = SearchIndex::in_memory().unwrap();
+    // A pool of its own, so no other test's verify holds its permits.
+    let index = SearchIndex::in_memory().unwrap().with_regex_permits(2);
     let mut w = index.writer(15 << 20).unwrap();
     while w.catch_up(&mut store, 100).unwrap() > 0 {}
     w.commit().unwrap();

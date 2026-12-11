@@ -822,7 +822,8 @@ fn a_percolation_range_narrows_what_a_stoppable_search_verifies() {
 fn a_runs_first_search_verifies_only_within_its_range() {
     let _reset = Reset;
     let names: Vec<String> = (0..300).map(|i| format!("Show {i}")).collect();
-    let ix = index_of(&names);
+    // A pool of its own, so no other test's verify holds its permits.
+    let ix = index_of(&names).with_regex_permits(2);
     let node = parse("/show/").unwrap();
     let due = Due {
         id: 7,
@@ -875,7 +876,8 @@ fn percolation_results_are_those_of_verifying_every_candidate() {
             _ => format!("Other {i}"),
         })
         .collect();
-    let ix = index_in(&names, 3, false);
+    // A pool of its own, so no other test's verify holds its permits.
+    let ix = index_in(&names, 3, false).with_regex_permits(2);
     let queries: Vec<Node> = [
         "/show/",
         "/show 1\\d\\d/",
