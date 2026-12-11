@@ -14,6 +14,12 @@
 		value: string;
 		/** Accessible name of the group. */
 		label: string;
+		/**
+		 * The group is one control, 40 px (`--control-height`) or 32 px dense
+		 * (`--control-height-dense`). Its options are 32 px: inside the default group's 2 px inset,
+		 * or filling the dense group edge to edge, over its border (§10.2, review I23). They keep
+		 * the group's 8 px radius in both, so a dense option's corner stays inside the outline.
+		 */
 		dense?: boolean;
 		onchange?: (value: string) => void;
 		class?: string;
@@ -67,9 +73,9 @@
 <div
 	role="radiogroup"
 	aria-label={label}
-	class="inline-flex gap-0.5 rounded-field border border-field-border bg-base-100 p-0.5 {dense
+	class="inline-flex items-center gap-0.5 rounded-field border border-field-border bg-base-100 {dense
 		? 'min-h-(--control-height-dense)'
-		: 'min-h-(--control-height)'} {className}"
+		: 'min-h-(--control-height) p-0.5'} {className}"
 >
 	{#each options as option, i (option.value)}
 		<button
@@ -79,7 +85,7 @@
 			aria-checked={option.value === value}
 			disabled={option.disabled}
 			tabindex={option.value === tabbable ? 0 : -1}
-			class="rounded-selector px-3 text-body transition-colors duration-(--duration-fast) {option.value ===
+			class="-my-px min-h-(--control-height-dense) rounded-field px-3 text-body transition-colors {option.value ===
 			value
 				? 'border border-primary bg-selected font-medium text-base-content'
 				: 'border border-transparent text-muted-text hover:bg-hover'} disabled:opacity-60 {FOCUS_RING} {TARGET_MIN}"

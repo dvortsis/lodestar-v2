@@ -15,6 +15,21 @@ describe('Button', () => {
 		}
 	});
 
+	// Its type (14/20, or 12/16 dense, at weight 500; I19) is `.btn` in app.css, so no route pays for it in JS; the
+	// e2e spec ctl-geometry measures it.
+	it('is one of the two control heights: daisyUI md (40 px) or sm (32 px) (I23)', () => {
+		for (const dense of [false, true]) {
+			const { unmount } = render(Button, { dense, children: text('Save') });
+			const classes = screen.getByRole('button', { name: 'Save' }).classList;
+			expect(classes).toContain('btn');
+			// daisyUI's md button is 40 px and its sm 32 px (design-tokens.md §6); no other size.
+			expect(classes.contains('btn-sm')).toBe(dense);
+			for (const size of ['xs', 'md', 'lg', 'xl'])
+				expect(classes.contains(`btn-${size}`)).toBe(false);
+			unmount();
+		}
+	});
+
 	it('defaults to type=button and fires onclick', async () => {
 		const onclick = vi.fn();
 		render(Button, { onclick, children: text('Save') });
@@ -51,6 +66,16 @@ describe('IconButton', () => {
 		const button = screen.getByRole('button', { name: 'Close' });
 		expect(button.querySelector('[aria-hidden="true"]')).not.toBeNull();
 	});
+
+	it('is a 40 px square, or 32 px dense', () => {
+		for (const dense of [false, true]) {
+			const { unmount } = render(IconButton, { label: 'Close', dense, children: text('x') });
+			const classes = screen.getByRole('button', { name: 'Close' }).classList;
+			expect(classes).toContain('btn-square');
+			expect(classes.contains('btn-sm')).toBe(dense);
+			unmount();
+		}
+	});
 });
 
 describe('SegmentedControl', () => {
@@ -82,6 +107,30 @@ describe('SegmentedControl', () => {
 		expect(onchange).toHaveBeenLastCalledWith('c');
 		await fireEvent.keyDown(screen.getByRole('radio', { name: 'Gamma' }), { key: 'ArrowLeft' });
 		expect(onchange).toHaveBeenLastCalledWith('a');
+	});
+
+	it('is a 40 px group with 32 px options centred inside its inset (I23)', () => {
+		render(SegmentedControl, { options, value: 'a', label: 'Greek' });
+		const group = screen.getByRole('radiogroup', { name: 'Greek' }).classList;
+		expect(group).toContain('min-h-(--control-height)');
+		expect(group).toContain('p-0.5');
+		for (const radio of screen.getAllByRole('radio')) {
+			expect(radio.classList).toContain('min-h-(--control-height-dense)');
+			expect(radio.classList).toContain('text-body');
+		}
+	});
+
+	it('dense: a 32 px group whose 32 px options cover its border edge to edge (I23)', () => {
+		render(SegmentedControl, { options, value: 'a', label: 'Greek', dense: true });
+		const group = screen.getByRole('radiogroup', { name: 'Greek' }).classList;
+		expect(group).toContain('min-h-(--control-height-dense)');
+		expect(group).not.toContain('p-0.5');
+		for (const radio of screen.getAllByRole('radio')) {
+			expect(radio.classList).toContain('min-h-(--control-height-dense)');
+			// Over the group's 1 px border, top and bottom, so 32 px tall in a 32 px group.
+			expect(radio.classList).toContain('-my-px');
+			expect(radio.classList).toContain('rounded-field');
+		}
 	});
 
 	it('click selects; disabled options do not', async () => {

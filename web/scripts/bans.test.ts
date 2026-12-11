@@ -4,9 +4,12 @@ import { describe, expect, it } from 'vitest';
 import {
 	DEAD_BREAKPOINT,
 	UNWEIGHTED_ICON,
+	controlHeightLines,
 	findViolations,
+	isControlSelector,
 	isExempt,
 	noBannedLiterals,
+	offTokenHeight,
 	stripComments
 } from './bans.mjs';
 
@@ -189,6 +192,161 @@ describe('lint bans', () => {
 		expect(DEAD_BREAKPOINT.test('sm:grid-cols-2')).toBe(true);
 	});
 
+	it('refuses daisyUI control sizes other than the two heights (I23, 02 §4a)', () => {
+		for (const c of ['btn-xs', 'btn-lg', 'btn-xl', 'input-xs', 'input-lg', 'select-xl'])
+			expect(kinds(`<button class="btn ${c}">`)).toEqual(['height']);
+		expect(kinds("const size = dense ? 'btn-sm' : 'btn-lg';")).toEqual(['height']);
+		expect(kinds('<input class="file-input file-input-xs">')).toEqual(['height']);
+	});
+
+	it('refuses a height utility on a daisyUI control', () => {
+		expect(kinds('<button class="btn h-7">')).toEqual(['height']);
+		expect(kinds('<button class="btn btn-ghost min-h-6 px-2">')).toEqual(['height']);
+		expect(kinds('<button class="btn btn-square size-6">')).toEqual(['height']);
+		expect(kinds('<select class="select h-(--row-height-compact)">')).toEqual(['height']);
+		// 32 px is right, but only through the token or `btn-sm`.
+		expect(kinds('<button class="btn h-8">')).toEqual(['height']);
+	});
+
+	it('accepts the two control sizes and the control tokens', () => {
+		expect(kinds('<button class="btn btn-sm btn-primary">')).toEqual([]);
+		expect(kinds('<input class="input input-sm w-full">')).toEqual([]);
+		expect(kinds('<select class="select select-md">')).toEqual([]);
+		expect(kinds('<a class="btn min-h-(--control-height-dense)">')).toEqual([]);
+		expect(
+			kinds('<a class="btn h-(--control-height) pointer-coarse:min-h-(--target-min)">')
+		).toEqual([]);
+		// Not controls: a height on anything else, an icon in a row, a word that isn't a class.
+		expect(kinds('<div class="h-7 min-h-12">')).toEqual([]);
+		expect(kinds('<IconX class="size-4" />')).toEqual([]);
+		expect(kinds("const label = 'Select a size: lg';")).toEqual([]);
+		expect(kinds('<div class="btn-group h-full">')).toEqual([]);
+	});
+
+	it('reads a height utility only in the same class value as the control class', () => {
+		// A control and a height on different elements of one line, or a word that isn't a class.
+		expect(kinds('<button class="btn btn-ghost"><IconX class="size-4" /></button>')).toEqual([]);
+		expect(kinds('<div class="h-8"><button class="btn">')).toEqual([]);
+		expect(kinds('<p class="h-6">Type your input here</p>')).toEqual([]);
+		expect(kinds("const cls = kind === 'input' ? 'h-8' : 'h-6';")).toEqual([]);
+		expect(kinds('<span class="h-7">Select</span> <a class="btn">x</a>')).toEqual([]);
+		// The height in the control's own class value is still refused, beside a clean element.
+		expect(kinds('<div class="h-8"><button class="btn btn-ghost h-7">')).toEqual(['height']);
+		expect(kinds("const cls = dense ? 'btn size-6' : 'btn';")).toEqual(['height']);
+		expect(kinds('<input class="input {wide} h-9" />')).toEqual(['height']);
+		expect(kinds('.x { @apply btn h-7; }')).toEqual(['height']);
+	});
+
+	it('refuses a control rule in CSS whose height is not a control token', () => {
+		const css = [
+			'.fr-icon-button {',
+			'\twidth: calc(var(--spacing) * 6);',
+			'\theight: calc(var(--spacing) * 6);',
+			'}',
+			'.fr-preset { min-height: 28px; }',
+			'.ls-raw button { min-block-size: var(--row-height-compact); }',
+			".x [role='tab'] { block-size: 2.5rem; }",
+			'.rr-action {',
+			'\tmin-height: calc(var(--spacing) * 8);',
+			'}'
+		].join('\n');
+		expect(controlHeightLines(css)).toEqual([3, 5, 6, 7, 9]);
+		expect(findViolations(css, 'a.css').map((v) => v.line)).toEqual([3, 5, 6, 7, 9]);
+	});
+
+	it('follows nesting and at-rules to the rule that holds the height', () => {
+		const css = [
+			'@media (pointer: coarse) {',
+			'\t.tb-sort {',
+			'\t\t& .tb-button { height: calc(var(--spacing) * 9); }',
+			'\t\t.tb-icon { height: var(--icon-size-row); }',
+			'\t}',
+			'\tbutton:hover { min-height: 36px; }',
+			'}'
+		].join('\n');
+		expect(controlHeightLines(css)).toEqual([3, 6]);
+	});
+
+	it('reads the last declaration of a rule when it has no semicolon', () => {
+		const css = [
+			'.a-button { color: red; min-height: 28px }',
+			'.b-preset {',
+			'\theight: calc(var(--spacing) * 7)',
+			'}',
+			'.c-button { min-height: var(--control-height-dense) }'
+		].join('\n');
+		expect(controlHeightLines(css)).toEqual([1, 3]);
+	});
+
+	it('accepts the control tokens, keywords and non-controls in CSS', () => {
+		const css = [
+			'.a-button { min-height: var(--control-height-dense); }',
+			'.b-button { height: var(--control-height); }',
+			'@media (pointer: coarse) { .c-preset { min-height: var(--target-min); } }',
+			'.query input { height: var(--query-bar-height); }',
+			'.d-button { height: auto; min-height: 0; }',
+			'.sr button { height: 1px; }',
+			'.e-btn { min-block-size: var(--tb-rail-h, var(--control-height-dense)); }',
+			'.rr-action .rr-icon { height: var(--icon-size-row); }',
+			'.rr-actions { height: 100%; }',
+			'.fr-presets { min-height: calc(var(--spacing) * 7); }',
+			'.row { height: var(--row-height-compact); }',
+			'.fr-icon-button { width: calc(var(--spacing) * 6); }'
+		].join('\n');
+		expect(controlHeightLines(css)).toEqual([]);
+	});
+
+	it('reads only the style blocks of a Svelte file as CSS', () => {
+		const svelte = [
+			'<script>const x = { height: 5 }; button;</script>',
+			'<button class="ok">{#if a}b{/if}</button>',
+			'<style>',
+			'\t.my-button { min-height: calc(var(--spacing) * 6); }',
+			'</style>'
+		].join('\n');
+		expect(controlHeightLines(svelte, true)).toEqual([4]);
+		expect(findViolations(svelte, 'X.svelte')).toEqual([{ line: 4, kind: 'height' }]);
+		// A .ts file is never read as CSS.
+		expect(findViolations('const s = { button: 1 }; .x-button { height: 3px; }', 'a.ts')).toEqual(
+			[]
+		);
+	});
+
+	it('names a control by its selector subject, not its ancestors', () => {
+		expect(isControlSelector('.fr-preset')).toBe(true);
+		expect(isControlSelector('.ls-detail-raw button')).toBe(true);
+		expect(isControlSelector('a.btn:hover')).toBe(true);
+		expect(isControlSelector(".x > [role='radio']")).toBe(true);
+		expect(isControlSelector('.row, .fr-icon-button:hover')).toBe(true);
+		expect(isControlSelector('.rr-action .rr-icon')).toBe(false);
+		expect(isControlSelector('button > span')).toBe(false);
+		expect(isControlSelector('.rr-actions')).toBe(false);
+		expect(isControlSelector('.fr-presets')).toBe(false);
+	});
+
+	it('tells control-token heights from the rest', () => {
+		for (const v of [
+			'var(--control-height)',
+			'var(--control-height-dense)',
+			'var(--target-min)',
+			'var(--query-bar-height)',
+			'var(--control-height-dense) !important',
+			'auto',
+			'100%',
+			'var(--x-h)'
+		])
+			expect(offTokenHeight(v), v).toBe(false);
+		for (const v of [
+			'calc(var(--spacing) * 8)',
+			'28px',
+			'2rem',
+			'var(--row-height-compact)',
+			'var(--icon-size-row)',
+			'calc(var(--control-height) + 4px)'
+		])
+			expect(offTokenHeight(v), v).toBe(true);
+	});
+
 	it('exempts the theme module and generated files', () => {
 		expect(isExempt('src/lib/theme/riverstone.ts')).toBe(true);
 		expect(isExempt('src/lib/api/schema.d.ts')).toBe(true);
@@ -208,7 +366,8 @@ tester.run('no-banned-literals', noBannedLiterals, {
 		"import IconGear from '~icons/ph/gear-bold';",
 		"import IconStar from '~icons/ph/star-fill';",
 		"const c = 'grid medium:grid-cols-2';",
-		'const sizes = { sm: 1, md: 2 };'
+		'const sizes = { sm: 1, md: 2 };',
+		"const c = 'btn btn-sm min-h-(--control-height-dense)';"
 	],
 	invalid: [
 		{
@@ -223,6 +382,8 @@ tester.run('no-banned-literals', noBannedLiterals, {
 			code: "const c = 'grid sm:grid-cols-2';",
 			errors: reports(/compile to nothing here/)
 		},
-		{ code: 'const c = `p-4 max-md:p-2`;', errors: reports(/compile to nothing here/) }
+		{ code: 'const c = `p-4 max-md:p-2`;', errors: reports(/compile to nothing here/) },
+		{ code: "const c = 'btn btn-xs';", errors: reports(/Control height outside the two tokens/) },
+		{ code: 'const c = `btn h-7 ${x}`;', errors: reports(/Control height outside the two tokens/) }
 	]
 });

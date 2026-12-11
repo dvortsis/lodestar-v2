@@ -18,12 +18,64 @@
 	   prop, `--drawer-*` token names) and ships ~1.4 kB of their CSS. */
 	/* Also the components no class in src uses (X-first-view-headroom: ~4.7 kB off Search's first
 	   view). app-css-excludes.test.ts fails if a class of one of them appears in src. */
+	/* And aura, skeleton, label, loading and status (X-ctl-geometry): no class uses them, yet they
+	   came with the button and field components (`.aura:has(>.btn)`) or matched bare words in the
+	   source, ~800 B of the first view. */
 	exclude:
 		menu, modal, drawer, footer, countdown, steps, swap, stat, tab, collapse, join, kbd, list,
-		tooltip, card, filter;
+		tooltip, card, filter, aura, skeleton, label, loading, status;
 }
 @import './lib/theme/tokens.css';
 @import './lib/theme/critical.css';
+
+/* Motion (§10.2, design-tokens.md §9, review I22). Tailwind's `transition-*` utilities and daisyUI's
+   form controls take the hover token, so they run 150 ms (daisyUI's own were 200 to 400 ms) and
+   stop under `prefers-reduced-motion: reduce`, where every duration token is 0. In the utilities
+   layer, like the button type below: over daisyUI, under a `duration-*` a control names. */
+@theme {
+	--default-transition-duration: var(--duration-fast);
+}
+@layer utilities {
+	:where(.btn, .checkbox, .toggle, .radio, .range, .select, .input, .textarea),
+	:where(.checkbox, .toggle)::before,
+	:where(.toggle) > * {
+		transition-duration: var(--duration-fast);
+		transition-delay: 0s;
+	}
+}
+
+/* Buttons set type from the scale at weight 500 (§10.2, review I19): 14/20, and 12/16 dense, where
+   daisyUI's are 14 or 12 px semibold with Tailwind's 1.5 line height. Dense keeps its 12 px: a wider
+   label would push the results toolbar's controls past the widths its layout steps are tuned to. In
+   the utilities layer, over daisyUI's rules (nested below it) and under any utility a button names
+   (`text-small`), since `:where()` weighs nothing. */
+@layer utilities {
+	:where(.btn) {
+		font-size: var(--text-body);
+		line-height: var(--text-body--line-height);
+		font-weight: var(--font-weight-medium);
+	}
+	:where(.btn-sm) {
+		font-size: var(--text-caption);
+		line-height: var(--text-caption--line-height);
+	}
+}
+
+/* Icons are 16 px at least (§10.2, review I21). A Phosphor glyph is sized 1em or 1.2em of its
+   text, so in caption or small text it drew at 12 to 15.6 px. In the base layer: a `min-*`
+   utility on an icon still wins. */
+@layer base {
+	svg[viewBox='0 0 256 256'] {
+		min-width: var(--icon-size-row);
+		min-height: var(--icon-size-row);
+	}
+
+	/* Prose runs at most 70 characters a line (§10.2 manuscript column, review I24). In the base
+	   layer, so a paragraph that must span names a `max-w-*` utility. */
+	p {
+		max-inline-size: var(--prose-measure);
+	}
+}
 
 /* Touch targets (§10.2, §10.13): under a coarse pointer every standalone control is at least
    --target-min square. Links inside sentences are exempt (WCAG 2.5.8); link-styled controls opt in
