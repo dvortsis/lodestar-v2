@@ -15,6 +15,7 @@ vi.mock('$app/navigation', () => ({ goto }));
 
 import DiscoverPage from './DiscoverPage.svelte';
 import { group, hit, hash, newest, response, unavailable, type DiscoverResponse } from './testing';
+import { TYPES, type ContentType } from './tabs';
 
 beforeAll(() => stubLayout(720));
 
@@ -94,6 +95,57 @@ describe('tabs and URL state', () => {
 		mount('type=movie');
 		const link = await screen.findByTestId('discover-see-all');
 		expect(link.getAttribute('href')).toBe('/search?q=type%3Amovie&sort=-discovered');
+	});
+
+	describe('the current tab past the edge of a narrow strip (DR-a-17)', () => {
+		// jsdom has no layout: the strip is 320 px wide and each tab 70 px, one after another.
+		const scrollBy = vi.fn();
+		let rects: ReturnType<typeof vi.spyOn>;
+		beforeEach(() => {
+			scrollBy.mockReset();
+			Object.defineProperty(HTMLElement.prototype, 'scrollBy', {
+				configurable: true,
+				value: scrollBy
+			});
+			rects = vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (
+				this: Element
+			) {
+				const at = (left: number, width: number) => new DOMRect(left, 0, width, 44);
+				if (this.tagName === 'NAV') return at(0, 320);
+				const id = this.getAttribute('data-testid')?.replace('discover-tab-', '');
+				const i = [null, ...TYPES].indexOf(id === 'all' ? null : (id as ContentType));
+				return i >= 0 && id ? at(i * 70, 70) : at(0, 0);
+			});
+		});
+		afterEach(() => {
+			rects.mockRestore();
+			delete (HTMLElement.prototype as { scrollBy?: unknown }).scrollBy;
+		});
+
+		it('scrolls the strip so the tab shows whole and clear of the fade', async () => {
+			mount('type=other'); // the 12th tab: 770 to 840 px
+			await screen.findByTestId('discover-newest-total');
+			expect(scrollBy).toHaveBeenCalledTimes(1);
+			const fade =
+				parseFloat(
+					getComputedStyle(screen.getByRole('navigation', { name: 'Type' })).scrollPaddingInlineEnd
+				) || 0;
+			expect(scrollBy).toHaveBeenCalledWith({ left: 840 - 320 + fade });
+		});
+
+		it('scrolls to the Adult tab once it arrives with the settings answer', async () => {
+			settings = { fields: { show_adult: { value: true } } };
+			mount('type=adult'); // the 13th tab: 840 to 910 px
+			await screen.findByTestId('discover-tab-adult');
+			await waitFor(() => expect(scrollBy).toHaveBeenCalledTimes(1));
+			expect(scrollBy.mock.calls[0]![0].left).toBeGreaterThanOrEqual(910 - 320);
+		});
+
+		it('leaves the strip alone when the current tab is already in view', async () => {
+			mount('type=tv');
+			await screen.findByTestId('discover-newest-total');
+			expect(scrollBy).not.toHaveBeenCalled();
+		});
 	});
 });
 
