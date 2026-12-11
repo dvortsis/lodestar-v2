@@ -1633,7 +1633,9 @@ export default [
 	// X-alert-noun (runner grant, 2026-12-05): 35.75 KB → 35,844 B, measured 35,844 B (+94 B): DR-a-18's action row and the hidden notifications link.
 	// X-dra-results-rows (runner §2.26, 2026-12-06): 35,844 → 35,912 B, measured 35,912 B (+68 B, after one trim round): the shared row's
 	// narrow-tier actions rule (DR-a-10) and the seeders arrow before a never-scraped "—" (DR-a-11).
-	routeEntry('Alert route (own JS + CSS)', alertView, '35912 B'),
+	// X-ctl-geometry (runner §2.26, 2026-12-11): 35,912 → 35,932 B, measured 35,932 B (+20 B, after one trim round): the shared
+	// row's actions on the dense control token and 44 px tall under a coarse pointer (I23, P8).
+	routeEntry('Alert route (own JS + CSS)', alertView, '35932 B'),
 	routeEntry(
 		'Settings overview (own JS + CSS)',
 		own('/settings', { onDemand: [...settingsFirstView, ...settingsAbout] }),
@@ -2016,7 +2018,9 @@ export default [
 	// order after the card list's static import of the row actions, which this chunk shares.
 	// X-rowactions-arrowdown (builder §2.26, 2026-12-09): 45,222 → 45,268 B, measured 45,268 B (+46 B): ArrowDown on the
 	// row's menu placeholder opens the menu before its chunk loads.
-	entry('Search results (lazy)', resultsFirst, '45268 B'),
+	// X-ctl-geometry (runner §2.26, 2026-12-11): 45,268 → 45,286 B, measured 45,286 B (+18 B, after one trim round): the shared
+	// row's actions on the dense control token and 44 px tall under a coarse pointer (I23, P8).
+	entry('Search results (lazy)', resultsFirst, '45286 B'),
 	// RX-2 (runner §2.26): the query bar's lazy part (Live, the editor and the tokenizer, and what only
 	// they load), gated from now on at measured + 32 B: 22,517 B on main, 22,875 B with the pattern token,
 	// the caret-in-a-pattern check autocomplete and the error line share, and the held error (+358 B).

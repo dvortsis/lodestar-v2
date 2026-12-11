@@ -1,5 +1,6 @@
 // Fails on hex colour literals, Tailwind arbitrary values, off-ramp spacing steps, off-scale text sizes,
-// dead breakpoint variants and unweighted Phosphor icons in src/**/*.{svelte,ts,css}.
+// dead breakpoint variants, unweighted Phosphor icons and off-token control heights in
+// src/**/*.{svelte,ts,css}.
 // Exempt: src/lib/theme/** and generated files (see bans.mjs).
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, relative, sep } from 'node:path';
@@ -24,14 +25,16 @@ const messages = {
 	text: 'text size is off the §8 scale (caption, small, body, body-lg, title, display)',
 	breakpoint:
 		'sm:/md:/lg:/xl:/2xl: compile to nothing here; use the §7 variants (medium:, large:, x-large:, xx-large:, xxx-large:)',
-	icon: 'Phosphor icon without a weight; import the -bold glyph (-fill only for selected or on states)'
+	icon: 'Phosphor icon without a weight; import the -bold glyph (-fill only for selected or on states)',
+	height:
+		'control height outside the two tokens (design-tokens.md §6); use --control-height or --control-height-dense'
 };
 
 const failures = [];
 for (const path of walk(join(root, 'src'))) {
 	const file = relative(root, path).split(sep).join('/');
 	if (isExempt(file)) continue;
-	for (const { line, kind } of findViolations(readFileSync(path, 'utf8'))) {
+	for (const { line, kind } of findViolations(readFileSync(path, 'utf8'), file)) {
 		failures.push(`${file}:${line}: ${messages[kind]}`);
 	}
 }
