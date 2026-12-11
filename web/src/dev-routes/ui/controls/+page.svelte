@@ -68,8 +68,12 @@
 	</section>
 
 	<!-- Geometry checks (X-ctl-geometry, e2e/ctl-geometry.routes.test.ts): an icon in caption text
-	     with no size of its own, and a paragraph longer than the prose measure. -->
+	     with no size of its own, a paragraph longer than the prose measure, and a bare Tailwind
+	     transition utility (no duration of its own). -->
 	<section class="flex flex-col gap-2">
+		<span class="text-small transition-colors" data-testid="bare-transition"
+			>Bare transition utility</span
+		>
 		<span class="inline-flex items-center gap-1 text-caption" data-testid="caption-icon"
 			><IconInfo aria-hidden="true" />Caption with an unsized icon</span
 		>

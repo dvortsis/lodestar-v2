@@ -219,9 +219,11 @@
 	gap: calc(var(--spacing) * 2);
 	min-width: 0;
 }
+/* Tabular figures, so stacked cohort dates line up (review I24). */
 .ins-item-row > :first-child {
 	min-width: 0;
 	overflow-wrap: anywhere;
+	font-variant-numeric: tabular-nums;
 }
 .ins-num {
 	flex-shrink: 0;

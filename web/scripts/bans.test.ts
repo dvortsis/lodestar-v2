@@ -223,6 +223,20 @@ describe('lint bans', () => {
 		expect(kinds('<div class="btn-group h-full">')).toEqual([]);
 	});
 
+	it('reads a height utility only in the same class value as the control class', () => {
+		// A control and a height on different elements of one line, or a word that isn't a class.
+		expect(kinds('<button class="btn btn-ghost"><IconX class="size-4" /></button>')).toEqual([]);
+		expect(kinds('<div class="h-8"><button class="btn">')).toEqual([]);
+		expect(kinds('<p class="h-6">Type your input here</p>')).toEqual([]);
+		expect(kinds("const cls = kind === 'input' ? 'h-8' : 'h-6';")).toEqual([]);
+		expect(kinds('<span class="h-7">Select</span> <a class="btn">x</a>')).toEqual([]);
+		// The height in the control's own class value is still refused, beside a clean element.
+		expect(kinds('<div class="h-8"><button class="btn btn-ghost h-7">')).toEqual(['height']);
+		expect(kinds("const cls = dense ? 'btn size-6' : 'btn';")).toEqual(['height']);
+		expect(kinds('<input class="input {wide} h-9" />')).toEqual(['height']);
+		expect(kinds('.x { @apply btn h-7; }')).toEqual(['height']);
+	});
+
 	it('refuses a control rule in CSS whose height is not a control token', () => {
 		const css = [
 			'.fr-icon-button {',
@@ -251,6 +265,17 @@ describe('lint bans', () => {
 			'}'
 		].join('\n');
 		expect(controlHeightLines(css)).toEqual([3, 6]);
+	});
+
+	it('reads the last declaration of a rule when it has no semicolon', () => {
+		const css = [
+			'.a-button { color: red; min-height: 28px }',
+			'.b-preset {',
+			'\theight: calc(var(--spacing) * 7)',
+			'}',
+			'.c-button { min-height: var(--control-height-dense) }'
+		].join('\n');
+		expect(controlHeightLines(css)).toEqual([1, 3]);
 	});
 
 	it('accepts the control tokens, keywords and non-controls in CSS', () => {

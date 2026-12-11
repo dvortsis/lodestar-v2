@@ -85,7 +85,7 @@
 			aria-checked={option.value === value}
 			disabled={option.disabled}
 			tabindex={option.value === tabbable ? 0 : -1}
-			class="-my-px min-h-(--control-height-dense) rounded-field px-3 text-body transition-colors duration-(--duration-fast) {option.value ===
+			class="-my-px min-h-(--control-height-dense) rounded-field px-3 text-body transition-colors {option.value ===
 			value
 				? 'border border-primary bg-selected font-medium text-base-content'
 				: 'border border-transparent text-muted-text hover:bg-hover'} disabled:opacity-60 {FOCUS_RING} {TARGET_MIN}"

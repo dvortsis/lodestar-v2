@@ -103,13 +103,26 @@ const HEIGHT_UTILITY =
 /** The heights a control may name: the two control tokens, the coarse target and the query bar. */
 const CONTROL_TOKENS = /^--(?:control-height(?:-dense)?|target-min|query-bar-height)$/;
 
-/** Height utilities on a daisyUI control in `text` that aren't one of the control tokens. */
+/**
+ * Height utilities on a daisyUI control in `text`, one class value (a string literal's value), that
+ * aren't one of the control tokens.
+ */
 export function controlHeightUtilities(text) {
 	if (!CONTROL_CLASS.test(text)) return [];
 	return [...text.matchAll(HEIGHT_UTILITY)]
 		.filter((m) => !(m[1].startsWith('(') && CONTROL_TOKENS.test(m[1].slice(1, -1))))
 		.map((m) => m[0].trim());
 }
+
+/**
+ * The same check over a source line: only within one quoted value (or one `@apply`), so a control
+ * class and a height on different elements of the line (`<div class="h-8"><button class="btn">`),
+ * or a bare word (`Type your input here`), are not read as one class list.
+ */
+export const controlHeightInLine = (line) =>
+	[...line.matchAll(/"([^"]*)"|'([^']*)'|`([^`]*)`|@apply\s([^;]*)/g)].some(
+		(m) => controlHeightUtilities(m[1] ?? m[2] ?? m[3] ?? m[4]).length > 0
+	);
 
 /** A compound selector naming a control (the subject of a rule, its last compound). */
 const CONTROL_COMPOUND =
@@ -166,6 +179,26 @@ export function controlHeightLines(source, isSvelte = false) {
 		const stack = [];
 		let prelude = '';
 		let at = start;
+		// A declaration ends at `;`, or at the rule's `}` when it is the last one and has none.
+		const declaration = () => {
+			const decl = /^\s*([\w-]+)\s*:\s*([\s\S]*)$/.exec(prelude);
+			// The innermost rule's selector, with a nested `&` replaced by its parent's.
+			let selector = '';
+			for (const s of stack) {
+				if (!s || s.startsWith('@')) continue;
+				selector = s.includes('&') && selector ? s.replaceAll('&', selector) : s;
+			}
+			if (
+				decl &&
+				selector &&
+				HEIGHT_PROPERTY.test(decl[1]) &&
+				isControlSelector(selector) &&
+				offTokenHeight(decl[2])
+			) {
+				const offset = at + prelude.search(/\S/);
+				lines.push(text.slice(0, offset).split('\n').length);
+			}
+		};
 		for (let i = start; i < end; i++) {
 			const c = text[i];
 			if (c === '{') {
@@ -173,27 +206,12 @@ export function controlHeightLines(source, isSvelte = false) {
 				prelude = '';
 				at = i + 1;
 			} else if (c === '}') {
+				declaration();
 				stack.pop();
 				prelude = '';
 				at = i + 1;
 			} else if (c === ';') {
-				const decl = /^\s*([\w-]+)\s*:\s*([\s\S]*)$/.exec(prelude);
-				// The innermost rule's selector, with a nested `&` replaced by its parent's.
-				let selector = '';
-				for (const s of stack) {
-					if (!s || s.startsWith('@')) continue;
-					selector = s.includes('&') && selector ? s.replaceAll('&', selector) : s;
-				}
-				if (
-					decl &&
-					selector &&
-					HEIGHT_PROPERTY.test(decl[1]) &&
-					isControlSelector(selector) &&
-					offTokenHeight(decl[2])
-				) {
-					const offset = at + prelude.search(/\S/);
-					lines.push(text.slice(0, offset).split('\n').length);
-				}
+				declaration();
 				prelude = '';
 				at = i + 1;
 			} else prelude += c;
@@ -242,7 +260,7 @@ export function findViolations(source, file = '') {
 			if (OFF_SCALE_TEXT.test(line)) found.push({ line: i + 1, kind: 'text' });
 			if (DEAD_BREAKPOINT.test(line)) found.push({ line: i + 1, kind: 'breakpoint' });
 			if (UNWEIGHTED_ICON.test(line)) found.push({ line: i + 1, kind: 'icon' });
-			if (CONTROL_SIZE.test(line) || controlHeightUtilities(line).length)
+			if (CONTROL_SIZE.test(line) || controlHeightInLine(line))
 				found.push({ line: i + 1, kind: 'height' });
 		});
 	const css = file.endsWith('.css');

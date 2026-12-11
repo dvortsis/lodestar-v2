@@ -3,6 +3,7 @@
 // on the hover token (so they stop under reduced motion), a 16 px icon minimum, the prose measure,
 // and 44 px row actions on touch. Name ends in `routes.test.ts` so the `core` project runs it.
 import type { Locator, Page } from '@playwright/test';
+import { crawlerFixture, overviewFixture } from '../src/lib/features/insights/overview/fixtures';
 import { body, hits, row, server } from './search-results.fixtures';
 import { expect, test } from './support/test';
 
@@ -142,6 +143,26 @@ test.describe('controls on a fine pointer', () => {
 				expect(ms(duration), selector).toBe(150);
 			}
 		}
+		// Tailwind's own transition utilities take the token too (`--default-transition-duration`).
+		const bare = page.getByTestId('bare-transition');
+		await go('/dev/ui/controls');
+		expect(ms(await bare.evaluate((el) => getComputedStyle(el).transitionDuration))).toBe(150);
+	});
+
+	test('cohort dates use tabular figures, so stacked rows line up (I24)', async ({
+		page,
+		mock,
+		go
+	}) => {
+		mock.on('getInsightsOverview', overviewFixture());
+		mock.on('getCrawler', crawlerFixture());
+		await go('/insights');
+		const date = page
+			.getByTestId('insights-cohorts-scroller')
+			.locator('.ins-item-row > :first-child')
+			.first();
+		await expect(date).toBeVisible({ timeout: 10_000 });
+		await expect(date).toHaveCSS('font-variant-numeric', 'tabular-nums');
 	});
 });
 
@@ -168,6 +189,10 @@ test.describe('under reduced motion', () => {
 		// A segmented option uses Tailwind's transition utility with the hover token.
 		const option = page.getByRole('radio', { name: 'Compact' });
 		expect(ms(await option.evaluate((el) => getComputedStyle(el).transitionDuration))).toBe(0);
+		// A bare `transition-colors` has no duration of its own: Tailwind's default is 150 ms unless
+		// `--default-transition-duration` is the token, which is 0 here.
+		const bare = page.getByTestId('bare-transition');
+		expect(ms(await bare.evaluate((el) => getComputedStyle(el).transitionDuration))).toBe(0);
 	});
 });
 
