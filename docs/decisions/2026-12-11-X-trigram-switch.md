@@ -1,4 +1,4 @@
-# X-trigram-switch decisions
+# X-trigram-switch decisions (#1405)
 
 A `search.trigram` setting turns the trigram index off, for a low-resource install (runner records r16, from RX-1's Q10 (c)). It is on by default, so an install that leaves it alone builds and answers exactly as RX-1 shipped it.
 
