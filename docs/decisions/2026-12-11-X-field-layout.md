@@ -1,4 +1,4 @@
-# X-field-layout decisions
+# X-field-layout decisions (#1404)
 
 The Settings field layout from the UI review of 2026-11-13 (P4: "Boolean fields render an empty label row: a blank line with only the ⋯ menu, or a lone changed-dot"), deferred by X-settings-find because it cost about 100–120 B on every Settings first view (runner records r14). Done here at no size cost: no limit changed. §10.10.4's parts of a field are unchanged; only where a switch sits moved.
 
@@ -9,7 +9,8 @@ The Settings field layout from the UI review of 2026-11-13 (P4: "Boolean fields 
 - **The switch's wrapper is the field's control area** (`data-control`), as the control's row is for every other field. A link to the field (`#<key>`), the error summary and Settings find still focus the switch and never the menu beside it. A locked switch takes no focus, as before. Unit tests cover both.
 - **The switch moved from `Control.svelte` into `SettingField.svelte`,** so the field doesn't render one control in two places. `Control.svelte` now holds the text input only; the other controls still load on demand.
 - **Help and errors stay tied to the switch** (`aria-describedby` from the field), as they were.
-- **Automatic (`x-auto`) fields are unchanged:** their label row has a label, and the Automatic switch stays in the control area. No boolean setting has `x-auto`.
+- **The switch keeps the toggle primitive's own text style** (body size, regular weight), the style of every switch in the app, rather than the label row's small medium label. It's the control's own label, as before, and the primitive (`$lib/ui/fields/Toggle.svelte`) is outside this slice's owns; matching the label style would need a prop there.
+- **Automatic (`x-auto`) fields are unchanged:** their label row has a label, and the Automatic switch stays in the control area. No boolean setting has `x-auto` (the server's `Auto` is a number or a string), so a switch field has no Automatic switch; one that did would need its own layout, as the comment in `SettingField.svelte` says.
 
 ## How it pays for itself
 

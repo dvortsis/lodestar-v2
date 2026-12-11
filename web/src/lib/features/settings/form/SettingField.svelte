@@ -40,7 +40,9 @@
 	const help = $derived(setNote ? `${fieldHelp(spec) ?? ''} ${setNote}`.trim() : fieldHelp(spec));
 	const choice = $derived(widgetFor(spec));
 	// A toggle carries its own label (the `Toggle` primitive), so it takes the label's place in the
-	// header, beside the marker and the menu: no empty label row (UI review P4).
+	// header, beside the marker and the menu: no empty label row (UI review P4). A switch field has
+	// no control area, so no Automatic switch: no boolean carries `x-auto` (the server's `Auto` is
+	// a number or a string), and one that did would need its own layout here.
 	const ownLabel = $derived('builtin' in choice && choice.builtin === 'toggle');
 	const uid = $props.id();
 	const labelId = `${uid}-label`;

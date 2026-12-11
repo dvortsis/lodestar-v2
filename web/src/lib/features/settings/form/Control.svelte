@@ -15,7 +15,7 @@
 		widget: BuiltinWidget;
 		mono: boolean;
 		controlProps: FieldControlProps;
-		/** The field's label, for controls that carry their own (toggle, segmented, radio). */
+		/** The field's label, for controls that carry their own (segmented, radio, the lazy ones). */
 		label: string;
 		dense?: boolean;
 	}
