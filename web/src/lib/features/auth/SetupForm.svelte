@@ -47,6 +47,11 @@
 	let confirm = $state('');
 	let root = $state<HTMLDivElement>();
 
+	// The commands the guide gives (docs/user chapter 4), each cut to the newest token's line.
+	const WINDOWS_TOKEN =
+		"Get-Content -LiteralPath 'C:\\ProgramData\\Lodestar\\logs\\lodestar.log' | Select-String 'setup token' | Select-Object -Last 1";
+	const LINUX_TOKEN = "sudo journalctl -u lodestar --no-pager | grep 'setup token' | tail -n 1";
+
 	const labels: Record<Step, () => string> = {
 		legal: m.wizard_step_legal,
 		token: m.auth_setup_step_token,
@@ -228,23 +233,36 @@
 					/>
 				{/snippet}
 			</Field>
-			<details class="rounded-box border border-base-300 p-3 text-small text-base-content">
+			<FormAlert {form} />
+			<!-- Open from the start (UI review U2): finding the log is the hardest thing setup asks. -->
+			<details
+				open
+				class="rounded-box border border-base-300 p-3 text-small text-base-content"
+				data-testid="setup-token-where"
+			>
 				<summary class="cursor-pointer font-medium">{m.auth_token_where()}</summary>
+				<p class="mt-2">{m.auth_token_where_intro()}</p>
 				<ul class="mt-2 flex list-disc flex-col gap-1 pl-5">
+					<li>{m.auth_token_where_unraid()}</li>
 					<li>
 						{m.auth_token_where_docker()} <code class="font-mono">docker logs lodestar</code>
 					</li>
-					<li>{m.auth_token_where_unraid()}</li>
+					<li>
+						{m.auth_token_where_compose()}
+						<code class="font-mono">docker compose logs lodestar</code>
+					</li>
 					<li>
 						{m.auth_token_where_windows()}
-						<code class="font-mono">%ProgramData%\Lodestar\logs</code>
+						<code class="font-mono break-all">{WINDOWS_TOKEN}</code>
 					</li>
+					<li>{m.auth_token_where_portable()}</li>
 					<li>
-						{m.auth_token_where_linux()} <code class="font-mono">journalctl -u lodestar</code>
+						{m.auth_token_where_linux()}
+						<code class="font-mono break-all">{LINUX_TOKEN}</code>
 					</li>
 				</ul>
+				<p class="mt-2">{m.auth_token_where_private()}</p>
 			</details>
-			<FormAlert {form} />
 			<div class="flex flex-col-reverse gap-3 medium:flex-row medium:justify-between">
 				<Button variant="quiet" onclick={back} disabled={form.busy}>{m.auth_back()}</Button>
 				<Button

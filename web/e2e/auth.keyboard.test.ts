@@ -34,6 +34,10 @@ test('keyboard: first-run setup from the Legal Notice to /welcome', async ({
 	await expect(page).toHaveURL(/\/welcome/);
 	await expect(page.getByRole('heading', { level: 1, name: 'Finish setting up' })).toBeFocused();
 	await expect(page.getByRole('button', { name: 'Retest' })).toBeVisible();
+	// The Network step leads with what others can see and the VPN guide's link (UI review U4),
+	// then Retest.
+	await kbd.press('Tab');
+	await expect(page.getByRole('link', { name: /How to use a VPN/ })).toBeFocused();
 	await kbd.press('Tab');
 	await expect(page.getByRole('button', { name: 'Retest' })).toBeFocused();
 	expect(mock.calls('setup')[0]!.postDataJSON()).toEqual({
@@ -43,7 +47,7 @@ test('keyboard: first-run setup from the Legal Notice to /welcome', async ({
 	});
 });
 
-test('keyboard: the token help opens, and Back returns to the Legal Notice and keeps the token', async ({
+test('keyboard: the token help is open from the start and closes, and Back returns to the Legal Notice and keeps the token', async ({
 	page,
 	go,
 	mock,
@@ -56,9 +60,13 @@ test('keyboard: the token help opens, and Back returns to the Legal Notice and k
 	await kbd.tabTo(page.getByRole('button', { name: 'Continue' }));
 	await kbd.press('Enter');
 	await expect(page.getByLabel('Setup token')).toBeFocused();
+	// Open from the start (UI review U2); the summary still closes and reopens it.
+	await expect(page.getByText('docker logs lodestar', { exact: true })).toBeVisible();
 	await kbd.tabTo(page.getByText('Where to find the log'));
 	await kbd.press('Enter');
-	await expect(page.getByText('docker logs lodestar')).toBeVisible();
+	await expect(page.getByText('docker logs lodestar', { exact: true })).toBeHidden();
+	await kbd.press('Enter');
+	await expect(page.getByText('docker logs lodestar', { exact: true })).toBeVisible();
 	await kbd.tabTo(page.getByLabel('Setup token'), 20);
 	await page.keyboard.type('AB12-CD34-EF56-7890');
 	await kbd.press('Enter');
