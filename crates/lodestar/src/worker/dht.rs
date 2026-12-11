@@ -573,12 +573,13 @@ pub(crate) mod tests {
     use super::*;
     use lodestar_metainfo::InfoHash;
     use lodestar_network_policy::iface::{Interface, Link};
+    #[cfg(any(target_os = "linux", windows))]
     use std::sync::atomic::AtomicBool;
     use tokio::sync::oneshot;
 
     /// Loopback as a link, for Windows, which binds its address and sets
     /// its index (1) on each socket.
-    #[cfg(windows)]
+    #[cfg(any(target_os = "linux", windows))]
     fn loopback() -> Link {
         Link {
             index: Some(1),
@@ -598,11 +599,9 @@ pub(crate) mod tests {
             if !o.load(Ordering::SeqCst) {
                 return Err(Down::Missing);
             }
-            #[cfg(target_os = "linux")]
-            return iface::check(i);
-            #[cfg(windows)]
-            {
-                let _ = i;
+            if cfg!(target_os = "linux") {
+                iface::check(i)
+            } else {
                 Ok(loopback())
             }
         });

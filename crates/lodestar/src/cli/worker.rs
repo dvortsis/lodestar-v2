@@ -72,8 +72,8 @@ pub const INTERFACE_ENV: &str = "LODESTAR_DHT_INTERFACE";
 const INTERFACE_HELP: &str = "VPN interface: set LODESTAR_DHT_INTERFACE (or dht.interface in \
      this worker's config.toml) to a network interface's name, such as wg0 or tun0 (on Windows \
      the adapter's name), and the worker crawls only through it. While it's missing or down, \
-     crawling pauses (\"VPN down\" in the log) and nothing goes out by the normal route. The \
-     connection to the coordinator keeps its usual route.";
+     crawling pauses (the log says \"Crawling paused\") and nothing goes out by the normal \
+     route. The connection to the coordinator keeps its usual route.";
 
 /// What to tell the user to run to join again.
 const JOIN_AGAIN: &str = "make a new join token in Settings → Workers → Add worker, then run \
