@@ -11332,6 +11332,69 @@
       "merge": "15b01f60",
       "at": "2026-12-11T08:37Z",
       "by": "duet"
+    },
+    {
+      "pr": 1402,
+      "slice": "X-stream-client-key",
+      "merge": "c85360a5",
+      "at": "2026-12-11T11:50Z",
+      "by": "duet"
+    },
+    {
+      "pr": 1403,
+      "slice": "X-charts",
+      "merge": "4017f867",
+      "at": "2026-12-11T13:35Z",
+      "by": "duet"
+    },
+    {
+      "pr": 1404,
+      "slice": "X-field-layout",
+      "merge": "d0717b9d",
+      "at": "2026-12-11T13:35Z",
+      "by": "duet"
+    },
+    {
+      "pr": 1406,
+      "slice": "X-dra-discover-tabs",
+      "merge": "4080253c",
+      "at": "2026-12-11T17:00Z",
+      "by": "duet"
+    },
+    {
+      "pr": 1408,
+      "slice": "X-field-note-describedby",
+      "merge": "5ff04762",
+      "at": "2026-12-11T18:15Z",
+      "by": "duet"
+    },
+    {
+      "pr": 1407,
+      "slice": "X-vpn-bind-worker",
+      "merge": "908bc978",
+      "at": "2026-12-11T18:15Z",
+      "by": "duet"
+    },
+    {
+      "pr": 1405,
+      "slice": "X-trigram-switch",
+      "merge": "1bc84053",
+      "at": "2026-12-11T19:20Z",
+      "by": "duet"
+    },
+    {
+      "pr": 1410,
+      "slice": "X-vpn-serve-env",
+      "merge": "c8e223c4",
+      "at": "2026-12-11T21:36Z",
+      "by": "duet"
+    },
+    {
+      "pr": 1411,
+      "slice": "X-help-terms",
+      "merge": "963f4fa8",
+      "at": "2026-12-11T21:36Z",
+      "by": "duet"
     }
   ],
   "active_sessions": {
@@ -11652,86 +11715,41 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-11T08:40Z",
+    "updated": "2026-12-11T21:45Z",
     "items": [
       {
         "slot": 1,
-        "slice": "X-stream-client-key",
+        "slice": "X-vpn-bind-win-proof",
         "role": "build",
         "agent": "duet builder",
-        "doing": "#1402 open, green; fresh review",
-        "since": "2026-12-11T06:55Z"
+        "doing": "#1409 diagnostic round 2 (which setting keeps a pinned Windows socket on its interface)",
+        "since": "2026-12-11T19:30Z"
       },
       {
         "slot": 2,
-        "slice": "X-charts",
+        "slice": "X-vpn-worker-flag",
         "role": "build",
         "agent": "duet builder",
-        "doing": "size raise granted (runner call); PR next",
-        "since": "2026-12-11T06:55Z"
+        "doing": "building",
+        "since": "2026-12-11T21:45Z"
       },
       {
         "slot": 3,
-        "slice": "X-trigram-switch",
+        "slice": null,
         "role": "build",
         "agent": "duet builder",
-        "doing": "building",
-        "since": "2026-12-11T08:45Z"
+        "doing": "",
+        "status": "idle"
       },
       {
         "slot": 4,
-        "slice": "X-field-layout",
+        "slice": null,
         "role": "build",
         "agent": "duet builder",
-        "doing": "building",
-        "since": "2026-12-11T08:45Z"
-      },
-      {
-        "slot": 5,
-        "status": "idle",
-        "doing": "paused (owner, 2026-12-06); owner lifted 1-4 only on 2026-12-08"
-      },
-      {
-        "slot": 6,
-        "status": "idle",
-        "doing": "paused (owner, 2026-12-06); owner lifted 1-4 only on 2026-12-08"
+        "doing": "",
+        "status": "idle"
       }
-    ],
-    "compacted": "2026-11-15T05:18Z: owner asked (via the dashboard session) to reorganize; 26 archived/retired/idle rows dropped, active rows renumbered 1-4 (old 7->1, 15->2, 30->3, 32->4). Cloud-testing and the Fable slot are tracked in `extra`, not here (slices.yaml limits.extra_shared).",
-    "stand_in": "From 2026-11-24T06:19Z the owner's Claude Duet chat does the runner's work while the runner session is paused to save credit (owner: 'behave as the runner does'). One thread session per build slot claims and frees its own slot; a bookkeeping thread keeps state and the dashboard current. Slots stay at 4 (owner 06:26Z: 'You can leave it at 4 slots'). Ended 2026-11-27: the owner resumed the runner (owner-decisions \u00a72.84, PR #1130); the stand-in stays paused.",
-    "split": {
-      "rule": "owner 2026-11-28T21:44Z (via Duet chat, owner-allowed): Duet takes over four slots as runner slices wrap up, until runner runs 2 and Duet runs 4. Runner does not refill a freed slot until at 2; it marks it owner:duet and writes the next brief. Note: DUET-SLOTS.md.",
-      "runner_target": 2,
-      "duet_target": 4,
-      "handed": [
-        {
-          "slot": 5,
-          "at": "2026-11-28T22:02:51Z",
-          "freed_by": "X-ci-test-shard (#1189 merged 3fb5eed3)",
-          "slice": "M8-REL-2"
-        },
-        {
-          "slot": 3,
-          "at": "2026-11-28T22:27:00Z",
-          "slice": "X-flake-adult-visibility",
-          "freed_by": "X-row-rail (#1187 merged)"
-        },
-        {
-          "slot": 1,
-          "at": "2026-11-29T00:34:46Z",
-          "slice": "X-ci-fuzz-pack",
-          "freed_by": "X-flake-trio (#1195 merged ff21a094)"
-        },
-        {
-          "slot": 4,
-          "at": "2026-11-29T01:06:36Z",
-          "slice": "X-flake-pool-pause",
-          "freed_by": "X-help (#1192 merged 518469c7)"
-        }
-      ],
-      "since": "2026-11-28T21:45:57Z",
-      "reached": "2026-11-29T01:06:36Z"
-    }
+    ]
   },
   "soak_notes_r4": "h16.77 provisional fit 12.88 MiB/h [10.95,14.81] (h12-16.7, incomplete). Likely FAIL. Step up to 418-471 MiB band; collector CPU/h rising with corpus; mmap cache bounded. X-merge-policy prioritised; rc.4 path if fail.",
   "owner_actions": [
@@ -12694,6 +12712,11 @@
         "ref": "parked/X-junk-backoff",
         "sha": "2d745f7b",
         "state": "WIP; rebase over #898/#904 pool.rs; decisions file on branch"
+      },
+      {
+        "ref": "parked/X-dra-companions-nav",
+        "sha": "b0973d9e",
+        "state": "held at step 0 by the builder (runner call, \u00a72.26): DR-a-22 polish needs +43 B on every Settings first view and +309 B on Settings find; not worth first-view bytes for a polish item; flag to owner"
       }
     ]
   },
@@ -12975,6 +12998,18 @@
     "X-sampler-streak-collect-allowlist": "docs/soak/tools/linux/collect.py LABELLED: dht_sample_known, dht_sample_struck, dht_sample_streak_events_total{event} (runner's crawler path)",
     "X-alert-noun-rest": "remaining saved-search wording after #1381",
     "X-regex-percolate-scope": "percolate.rs: use the regex scope (r17 first search/promoted row 0), from #1382",
-    "X-shell-nav-cls": "back in queue; needs a machine with Chromium (none on the builder machine); see docs/decisions/2026-12-09-X-shell-nav-cls-revert.md"
+    "X-shell-nav-cls": "back in queue; needs a machine with Chromium (none on the builder machine); see docs/decisions/2026-12-09-X-shell-nav-cls-revert.md",
+    "X-vpn-worker-status": "worker reports a VPN-down pause to the coordinator: cluster protocol field, workers API/OpenAPI, Workers screen; from #1407",
+    "X-vpn-worker-flag": "lodestar worker --interface flag (WorkerArgs literals in cli/mod.rs, windows/service.rs); from #1407",
+    "X-vpn-node-id-reset": "saved BEP 42 node ids from an unpinned run go out through the VPN (weak link to the home address); serve and worker; from #1407 review",
+    "X-help-torznab-wording": "help popover torznab_key says \"Torznab scope\"; the app says Torznab access (Settings -> Outputs); hand to X-glossary-drift; from #1411 review",
+    "X-help-index-order": "/help term list: popover terms first splits related pairs (estimate/DHT estimate); an order list restores it; from #1411",
+    "X-unraid-no-empty-dht-interface": "packaging/unraid/validate.py refuses an empty LODESTAR_DHT_INTERFACE field in main templates (serve refuses blank); from #1410 review",
+    "X-svc-config-reason-log": "Windows service logs only the failure kind for config refusals; log the fixed reason; from #1410",
+    "X-trigram-switch-guide": "user-guide page and settings-reference entry for search.trigram; from #1405",
+    "X-percolate-off-preview": "trigram off preview: \"new alerts that use one wait\"; from #1405 re-review polish",
+    "X-discover-tabs-font-test": "unit test for the Discover strip font re-check skipping after a user scroll; Adult-tab re-run also should skip; from #1406 review",
+    "X-overview-order-narrow": "Settings Overview order below 1024 px (\u00a710.10, I12) owns settings/overview/** and SettingsShell; from #1404 review",
+    "X-flake-logs-390-contrast": "narrow-states Logs at 390 px axe colour-contrast on #logs-more-b, seen once on #1408 and passed on re-run; tell the runner"
   }
 }
