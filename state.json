@@ -11563,6 +11563,27 @@
       "merge": "d514f91e",
       "at": "2026-12-12T22:13Z",
       "by": "duet"
+    },
+    {
+      "pr": 1436,
+      "slice": "X-unraid-worker-detect",
+      "merge": "f39f2732",
+      "at": "2026-12-12T23:49Z",
+      "by": "duet"
+    },
+    {
+      "pr": 1439,
+      "slice": "X-guide-polish",
+      "merge": "b1c4044f",
+      "at": "2026-12-12T23:51Z",
+      "by": "duet"
+    },
+    {
+      "pr": 1440,
+      "slice": "X-test-guards",
+      "merge": "26c486f2",
+      "at": "2026-12-12T23:51Z",
+      "by": "duet"
     }
   ],
   "active_sessions": {
@@ -11883,7 +11904,7 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-12T22:20Z",
+    "updated": "2026-12-13T00:00Z",
     "items": [
       {
         "slot": 1,
@@ -11895,27 +11916,27 @@
       },
       {
         "slot": 2,
-        "slice": "X-unraid-worker-detect",
+        "slice": "X-aud-disk-free",
         "role": "build",
         "agent": "duet builder",
-        "doing": "#1436 review fix pushed (ExtraParams shell syntax); CI then merge",
-        "since": "2026-12-12T20:50Z"
+        "doing": "building",
+        "since": "2026-12-13T00:00Z"
       },
       {
         "slot": 3,
-        "slice": "X-guide-polish",
+        "slice": "X-aud-search-tz",
         "role": "build",
         "agent": "duet builder",
         "doing": "building",
-        "since": "2026-12-12T22:20Z"
+        "since": "2026-12-13T00:00Z"
       },
       {
         "slot": 4,
-        "slice": "X-test-guards",
+        "slice": "X-dra-companions-nav",
         "role": "build",
         "agent": "duet builder",
         "doing": "building",
-        "since": "2026-12-12T22:20Z"
+        "since": "2026-12-13T00:00Z"
       }
     ]
   },
@@ -13168,14 +13189,11 @@
     "X-glossary-vpn-down-workers": "docs/ui-glossary.md vpn_down: add Settings -> Workers as a place it appears; from #1420 review",
     "X-workers-drawer-headroom": "Workers drawer and dialogs chunk at 45.45 of 45.46 kB after #1420; next change needs a raise (runner's call)",
     "X-workers-vpn-icon": "Workers 'VPN down' uses the Paused icon; glossary says not Paused; optional distinct icon; from #1420 review",
-    "X-trigram-guide-polish": "in X-guide-polish",
     "X-vpn-exit-change": "same interface name, new VPN exit address: ids carry over until the address vote; no home link; recorded in X-vpn-node-id-reset decisions; revisit only if the owner wants",
     "X-vpn-guide-reason-row": "VPN guide reason table gains the host-model row once #1425 lands",
-    "X-upd-guide-polish": "in X-guide-polish",
     "X-vpn-down-help-text": "pipeline.vpn_down log event help still says only missing or down",
     "X-host-model-comment": "host_model.rs comment wording polish after #1425",
-    "X-vpn-logs-ip-marker": "in X-test-guards",
-    "X-overview-test-guard": "in X-test-guards",
-    "X-discover-scroll-flag": "optional: clear the sticky user-scroll flag when a new tab is shown, and a small tolerance on the scroll compare; from #1438 review; Discover route has 8 B of grant left"
+    "X-discover-scroll-flag": "optional: clear the sticky user-scroll flag when a new tab is shown, and a small tolerance on the scroll compare; from #1438 review; Discover route has 8 B of grant left",
+    "X-leak-check-octets": "optional: #1440 leak check could also match octets Debug form; or say \"any text form\"; from #1440 review polish"
   }
 }
