@@ -4239,11 +4239,18 @@ mod tests {
     fn a_workers_config_refusal_logs_the_workers_hint() {
         crate::test_log::install();
         let dir = tempfile::tempdir().unwrap();
+        // The log is the test binary's one capture, which every test
+        // writes to (`test_log`), so the values carry a string spelled so
+        // no other test logs it: the interface names (refused for the
+        // tab; accepted by both platforms' rules for the bind, which is
+        // then refused) and the bind's port.
+        let marker = "q7vpnlogs";
+        let bind = "192.0.2.5:47613";
         for toml in [
-            "[dht]\ninterface = \"bad\\tname\"\n",
-            "[dht]\ninterface = \"wg0\"\nbind = [\"192.0.2.5:6881\"]\n",
+            format!("[dht]\ninterface = \"{marker}\\tm\"\n"),
+            format!("[dht]\ninterface = \"{marker}-m\"\nbind = [\"{bind}\"]\n"),
         ] {
-            let why = load_error(toml, &[]).to_string();
+            let why = load_error(&toml, &[]).to_string();
             let as_serve = loaded_for(Role::Serve, Err(why.clone())).unwrap_err();
             assert_eq!(as_serve, why, "serve's is unchanged");
             let as_worker = loaded_for(Role::Worker, Err(why.clone())).unwrap_err();
@@ -4262,7 +4269,12 @@ mod tests {
             assert_eq!(format!("config: {reason}"), as_worker);
             log_failed(&*e, "worker", dir.path());
             assert!(!failed_lines(&format!("ConfigRefusal: {reason}")).is_empty());
-            assert!(!crate::test_log::text().contains("192.0.2.5"));
+            let log = crate::test_log::text();
+            let leaked: Vec<&str> = log
+                .lines()
+                .filter(|l| l.contains(marker) || l.contains(bind))
+                .collect();
+            assert!(leaked.is_empty(), "a value reached the log: {leaked:?}");
         }
         // A config error that isn't a crawl interface refusal is the same
         // for both roles.
