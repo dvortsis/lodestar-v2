@@ -98,6 +98,15 @@ pub const INSTALL_BLOCKED_OFF: &str = "install_blocked_off";
 /// why an MSI installs nothing automatically then (X-win-auto-install),
 /// and the helper's refusal of an automatic install it can't roll back.
 pub const ROLLBACK_UNAVAILABLE: &str = super::msi::NO_WAY_BACK;
+/// The update helper's refusal when it couldn't confirm which account owns
+/// some running processes, so it installed nothing (X-sec-S5-11-12): the
+/// code of a `refused` answer, or of a `copy_refused` one when its copy
+/// refused so.
+pub const OWNERS_UNCONFIRMED: &str = "owners_unconfirmed";
+/// The notice for that refusal, for a newer version: nothing was installed
+/// or changed, Install now can try again, and the Event Log entry gives
+/// the count (display only).
+pub const INSTALL_REFUSED_OWNERS: &str = "install_refused_owners";
 /// An automatic install's code when the service's stop came before the
 /// helper was started: not a failure, tried again at a later window.
 const STOPPING: &str = "stopping";
@@ -435,6 +444,14 @@ pub(super) enum Pending {
     Waiting,
     /// Unanswered, but older than [`REQUEST_FRESH`]: it doesn't count.
     Stale(super::msi::Request),
+}
+
+/// Whether the helper's answer is its refusal for owners it couldn't
+/// confirm, from the run itself (`refused`) or from its copy
+/// (`copy_refused`). Nothing ran either way.
+fn refused_for_owners(a: &super::msi::Answer) -> bool {
+    matches!(a.outcome.as_str(), "refused" | "copy_refused")
+        && a.code.as_deref() == Some(OWNERS_UNCONFIRMED)
 }
 
 /// Whether `updates\` holds a request the helper will still act on: no
@@ -1667,7 +1684,8 @@ impl Notifier {
         // The update helper's last answer, when it didn't install a newer
         // version (display only: this account can write that file too).
         // A blocked install (Windows wouldn't start the service; nothing
-        // changed, and the helper tries again) has its own words.
+        // changed, and the helper tries again) has its own words, and so
+        // does a refusal for owners it couldn't confirm (nothing ran).
         // Not after a rollback either: its own notice says what happened,
         // and `install_failed`'s would ask for the build that failed.
         let missed = super::msi::answer(&ctx.data_dir).filter(|a| {
@@ -1685,6 +1703,8 @@ impl Notifier {
                 INSTALL_BLOCKED_OFF.into()
             } else if retry {
                 INSTALL_BLOCKED.into()
+            } else if refused_for_owners(&a) {
+                INSTALL_REFUSED_OWNERS.into()
             } else {
                 "install_failed".into()
             });
@@ -3995,6 +4015,55 @@ mod tests {
             assert!(
                 !has(&n, "install_blocked") && !has(&n, "install_failed"),
                 "{n:?}"
+            );
+        }
+    }
+
+    /// The helper's refusal for owners it couldn't confirm, for a newer
+    /// version, has its own notice in place of `install_failed`, whether
+    /// the run itself refused (`refused`) or its copy did
+    /// (`copy_refused`); any other refusal, and that one for an older
+    /// version, keeps the notices it had.
+    #[tokio::test]
+    async fn a_refusal_for_unconfirmed_owners_has_its_own_notice() {
+        let e = Env::installing();
+        let updates = e.dir.path().join(super::super::msi::UPDATES);
+        std::fs::create_dir_all(&updates).unwrap();
+        let answer = |outcome: &str, code: Option<&str>, version: &str| {
+            let a = json!({"format": 1, "id": "ab".repeat(16), "version": version,
+                "outcome": outcome, "code": code, "at": 1});
+            std::fs::write(updates.join(super::super::msi::RESULT), a.to_string()).unwrap();
+            Env::notices(&e.status())
+                .iter()
+                .map(|n| n.to_string())
+                .collect::<Vec<_>>()
+        };
+        let has = |n: &[String], c: &str| n.iter().any(|x| x == c);
+        for outcome in ["refused", "copy_refused"] {
+            let n = answer(outcome, Some(OWNERS_UNCONFIRMED), "0.5.4");
+            assert!(
+                has(&n, INSTALL_REFUSED_OWNERS) && !has(&n, "install_failed"),
+                "{outcome}: {n:?}"
+            );
+        }
+        for (outcome, code) in [
+            ("refused", Some("service_processes")),
+            ("refused", None),
+            ("copy_refused", Some("helper_running")),
+            ("copy_refused", None),
+            ("install_failed", Some(OWNERS_UNCONFIRMED)),
+        ] {
+            let n = answer(outcome, code, "0.5.4");
+            assert!(
+                has(&n, "install_failed") && !has(&n, INSTALL_REFUSED_OWNERS),
+                "{outcome} {code:?}: {n:?}"
+            );
+        }
+        for outcome in ["refused", "copy_refused"] {
+            let n = answer(outcome, Some(OWNERS_UNCONFIRMED), "0.5.3");
+            assert!(
+                !has(&n, INSTALL_REFUSED_OWNERS) && !has(&n, "install_failed"),
+                "{outcome}: {n:?}"
             );
         }
     }

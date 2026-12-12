@@ -149,6 +149,10 @@
 			m.settings_updates_notice_install_blocked,
 			m.settings_updates_notice_install_blocked_off_body
 		],
+		install_refused_owners: [
+			m.settings_updates_notice_install_refused_owners,
+			m.settings_updates_notice_install_refused_owners_body
+		],
 		channel_unavailable: [
 			m.settings_updates_notice_channel_unavailable,
 			m.settings_updates_notice_channel_unavailable_body

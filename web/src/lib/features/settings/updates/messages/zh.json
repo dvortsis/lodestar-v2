@@ -105,6 +105,8 @@
 	"settings_updates_notice_install_blocked": "更新正在等待",
 	"settings_updates_notice_install_blocked_body": "安装结束时 Windows 未能启动 Lodestar 服务，因此更新没有安装，一切保持不变。下次 Windows 启动时，Lodestar 会再试一次，除非你先关闭或暂停更新。",
 	"settings_updates_notice_install_blocked_off_body": "安装结束时 Windows 未能启动 Lodestar 服务，因此更新没有安装，一切保持不变。即使更新已关闭，下次 Windows 启动时 Lodestar 仍会再试一次。要取消，请把更新设为“检查并通知”，再改回“关闭”。",
+	"settings_updates_notice_install_refused_owners": "Lodestar 没有安装此更新",
+	"settings_updates_notice_install_refused_owners_body": "没有安装或更改任何内容。安装前，Lodestar 会确认没有程序仍在以 Lodestar 服务的 Windows 账户运行。它无法确认部分正在运行的程序属于哪个账户，因此停止了安装。请选择“立即安装”再试一次。如果反复出现，请打开“事件查看器”，进入“Windows 日志 → 应用程序”，查找来源为 Lodestar update helper、事件 ID 为 900 的“错误”，其中有一条写明有多少个正在运行的程序无法确认。",
 	"settings_updates_notice_revoked_key": "使用已撤销的签名密钥安装",
 	"settings_updates_notice_revoked_key_body": "签署此版本的密钥已被撤销。一旦有新版本提供，请尽快安装。",
 	"settings_updates_notice_trust_damaged": "更新信任数据已损坏",
