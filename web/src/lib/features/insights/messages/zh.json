@@ -193,6 +193,8 @@
 	"insights_overview_vpn_reason_down": "{interface} 已关闭",
 	"insights_overview_vpn_reason_no_address": "{interface} 还没有地址",
 	"insights_overview_vpn_reason_bind_failed": "Lodestar 无法绑定到 {interface}，通常需要 Linux 5.7 或更高版本",
+	"insights_overview_vpn_reason_host_model": "某项 Windows 网络设置（弱主机发送或转发）可能让爬取流量绕过 VPN 发出",
+	"insights_overview_vpn_reason_host_model_unreadable": "Lodestar 无法读取 Windows 的网络设置",
 	"insights_overview_vpn_reason_unsupported": "此系统无法将爬取限制在单个接口上",
 	"insights_overview_vpn_reason_unknown": "{interface} 无法使用",
 	"insights_overview_intensity_low_effect": "对网络和磁盘较温和。新种子出现得较慢。",

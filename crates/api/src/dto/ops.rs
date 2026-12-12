@@ -44,8 +44,9 @@ pub struct CrawlerInterface {
     pub interface: String,
     #[schema(inline)]
     pub state: InterfaceState,
-    /// Why it's down: `missing`, `down`, `no_address`, `bind_failed` or
-    /// `unsupported`. Null while it's up.
+    /// Why it's down: `missing`, `down`, `no_address`, `bind_failed`,
+    /// `unsupported`, or on Windows `weak_host_send`, `forwarding` or
+    /// `host_model_unreadable`. Null while it's up.
     #[schema(required = true)]
     pub reason: Option<String>,
 }

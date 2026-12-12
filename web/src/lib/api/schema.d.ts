@@ -4681,7 +4681,7 @@ export interface components {
              *     absent or null while it's up or no interface is set. The status
              *     pill's "VPN down". Never the interface's name.
              */
-            vpn_down?: null | ("missing" | "down" | "no_address" | "bind_failed" | "unsupported");
+            vpn_down?: null | ("missing" | "down" | "no_address" | "bind_failed" | "unsupported" | "weak_host_send" | "forwarding" | "host_model_unreadable");
         };
         /**
          * @description X-vpn-bind: the network interface the crawl is limited to
@@ -4695,8 +4695,9 @@ export interface components {
         CrawlerInterface: {
             interface: string;
             /**
-             * @description Why it's down: `missing`, `down`, `no_address`, `bind_failed` or
-             *     `unsupported`. Null while it's up.
+             * @description Why it's down: `missing`, `down`, `no_address`, `bind_failed`,
+             *     `unsupported`, or on Windows `weak_host_send`, `forwarding` or
+             *     `host_model_unreadable`. Null while it's up.
              */
             reason: string | null;
             /**

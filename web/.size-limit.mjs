@@ -2257,7 +2257,10 @@ export default [
 		// X-charts (runner §2.26, flagged to the owner §2.19): 49.47 → 49.68 KB, measured 49,677 B (+207 B): the
 		// sorted loss bars, category-coloured segment bars, the funnel's single conversion note and the
 		// segments' adult-exclusion note (en and zh).
-		'49.68 KB'
+		// X-vpn-weak-host-check (runner §2.26, 2026-12-12T10:05Z): 49.68 KB → 49,920 B, measured 49,858 B
+		// (+181 B): the VPN-down reasons for Windows' weak-host send or forwarding and for an unreadable
+		// host model (en and zh) in `vpn.ts`; rounded up to 64 B.
+		'49920 B'
 	),
 	entry(
 		'Insights stage charts (uPlot, on demand)',
