@@ -11841,7 +11841,7 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-12T18:25Z",
+    "updated": "2026-12-12T19:05Z",
     "items": [
       {
         "slot": 1,
@@ -11869,7 +11869,11 @@
       },
       {
         "slot": 4,
-        "status": "idle"
+        "slice": "X-flake-logs-390-contrast",
+        "role": "build",
+        "agent": "duet builder",
+        "doing": "building (flake seen again on #1432)",
+        "since": "2026-12-12T19:05Z"
       }
     ]
   },
