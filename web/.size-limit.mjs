@@ -2026,7 +2026,9 @@ export default [
 	// row's menu placeholder opens the menu before its chunk loads.
 	// X-ctl-geometry (runner §2.26, 2026-12-11): 45,268 → 45,286 B, measured 45,286 B (+18 B, after one trim round): the shared
 	// row's actions on the dense control token and 44 px tall under a coarse pointer (I23, P8).
-	entry('Search results (lazy)', resultsFirst, '45286 B'),
+	// X-search-pattern-refused-message (runner §2.26, 2026-12-12): 45,286 → 45,489 B, measured 45,489 B (+203 B): the
+	// en and zh message that names the trigram setting when the API refuses a pattern search (`regex_off`).
+	entry('Search results (lazy)', resultsFirst, '45489 B'),
 	// RX-2 (runner §2.26): the query bar's lazy part (Live, the editor and the tokenizer, and what only
 	// they load), gated from now on at measured + 32 B: 22,517 B on main, 22,875 B with the pattern token,
 	// the caret-in-a-pattern check autocomplete and the error line share, and the held error (+358 B).

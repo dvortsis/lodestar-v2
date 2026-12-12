@@ -51,7 +51,7 @@ Apps that use [Torznab](glossary.md#torznab), such as Prowlarr, send words only,
    **Result:** Lodestar shows **Saved · applies after restart**.
 4. Restart Lodestar. On Unraid, select the **Lodestar** icon on the Docker tab, then **Restart**. With Compose, run `docker compose restart lodestar`. On Windows, see [Restart Lodestar yourself](04-install-on-windows-and-linux.md#restart-lodestar-yourself); on Linux, the service commands in [section 4.5](04-install-on-windows-and-linux.md#45-install-on-linux).
 
-   **Result:** other searches work as before. A pattern search on **Search** shows **Couldn't load torrents**: "Lodestar couldn't run this search. Change the query, then try again." An app that uses Lodestar's API gets a message that names the setting.
+   **Result:** other searches work as before. A pattern search on **Search** shows **Couldn't load torrents**: "Pattern searches are turned off in Settings → Search & ranking (Advanced → Trigram index). Other searches still work." An app that uses Lodestar's API gets a message that names the setting.
 5. Optional: to free the space the index already uses, [rebuild the search index](03-keep-lodestar-safe.md#rebuild-the-search-index). On Unraid, use the image tag you run in place of `0.5.1`. Lodestar must be stopped for it, and search results fill in again while the new index builds.
 
 Your alerts keep their text while the index is off. An alert with a pattern mostly waits until you turn the index back on. Then it catches up on the torrents found in the meantime. You can still create an alert with a pattern while the index is off: Lodestar accepts it, and it waits like the others.

@@ -858,6 +858,7 @@ placement:
   - RX-2
   - X-trigram-switch
   - X-trigram-switch-guide
+  - X-search-pattern-refused-message
   - X-regex-lazy-verify
   - X-regex-percolate-scope
   - X-regex-permit
@@ -1073,6 +1074,7 @@ placement:
   - X-sec-S8-42b
   - X-sec-S5-11-12
   - X-upd-notice-owners
+  - X-upd-notice-owners-guide
   - X-stream-client-key
   - X-sec-S5-03-10
   - X-sec-S5-02-04
