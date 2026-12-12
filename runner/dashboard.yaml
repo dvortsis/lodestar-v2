@@ -643,6 +643,7 @@ placement:
   - X-flake-scrape-udp-port
   - X-flake-companions-loopback
   - X-flake-overview-teardown
+  - X-flake-logs-390-contrast
   - X-flake-dht-bootstrap
   - X-dht-reply-ratio-resolved
   - X-ci-no-fail-fast
