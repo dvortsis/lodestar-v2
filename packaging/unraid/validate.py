@@ -21,6 +21,16 @@ TEMPLATES = {
     "lodestar-worker.xml": {"webui": False, "vars": {"LODESTAR_JOIN", "LODESTAR_TOKEN"}, "requires": "v0.6"},
 }
 NETWORK_CONTAINER = re.compile(r"--net(?:work)?[= ]container:(\S+)")
+# Only `lodestar worker` reads it. The main Lodestar (serve) refuses to start while it is set,
+# even empty (docs/decisions/2026-12-11-X-vpn-serve-env.md), and Unraid passes every declared
+# variable to the container, blank ones included.
+WORKER_INTERFACE = "LODESTAR_DHT_INTERFACE"
+WORKER_INTERFACE_HOWTO = (
+    "Remove it: no main template declares it, not even empty. The main Lodestar's crawl "
+    "interface is its own setting, VPN interface in Settings, Crawler (crawler.interface). On a "
+    "worker container a user adds it with Add another Path, Port, Variable, Label or Device: a "
+    "Variable with key LODESTAR_DHT_INTERFACE and the interface's name as its value, such as wg0."
+)
 
 
 def check(path: Path, rules: dict) -> list[str]:
@@ -89,6 +99,22 @@ def check(path: Path, rules: dict) -> list[str]:
         # on the Peers (TCP) port is fine: that port is mapped for the peer listener.)
         if "not used yet" in (c.get("Description") or "").lower():
             errors.append(f"Config {c.get('Name')!r} is described as not used yet; remove the field")
+    # A main template runs serve (PostArgs empty or serve); only the worker template runs `worker`.
+    post = (root.findtext("PostArgs") or "").split()
+    if post[:1] != ["worker"]:
+        for c in configs:
+            if (c.get("Target") or "").strip() != WORKER_INTERFACE:
+                continue
+            blank = not (c.get("Default") or "").strip() or not (c.text or "").strip()
+            errors.append(
+                f"Config {c.get('Name')!r} declares {WORKER_INTERFACE}"
+                f"{' with an empty value' if blank else ''}, but {path.name} runs the main Lodestar, "
+                f"which refuses to start while it is set, even empty, and Unraid passes every declared "
+                f"variable, blank ones included. {WORKER_INTERFACE_HOWTO}")
+        if WORKER_INTERFACE in extra:
+            errors.append(
+                f"ExtraParams sets {WORKER_INTERFACE}, but {path.name} runs the main Lodestar, which "
+                f"refuses to start while it is set, even empty. {WORKER_INTERFACE_HOWTO}")
     targets = {c.get("Target") for c in configs}
     for p in rules.get("ports", ()):
         if p not in targets:

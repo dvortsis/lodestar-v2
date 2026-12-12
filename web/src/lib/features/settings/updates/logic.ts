@@ -90,6 +90,7 @@ export const NOTICE_ORDER = [
 	'install_failed',
 	'install_blocked',
 	'install_blocked_off',
+	'install_refused_owners',
 	'manifest_lapsed',
 	'channel_unavailable',
 	'rollback_unavailable'
