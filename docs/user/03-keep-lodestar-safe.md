@@ -388,6 +388,28 @@ Lodestar can limit crawling to one interface on Windows and on Linux 5.7 or late
 > [!IMPORTANT]
 > **Lodestar's Linux service can't use VPN interface yet.** It shows the interface as missing, and crawling stays stopped. On Linux, use route A, or a system-wide VPN without **VPN interface**. Without it, only the VPN's own kill switch keeps crawling on the VPN, so turn that on in the VPN app. Lodestar run by hand (`lodestar serve`) can use **VPN interface**.
 
+#### On Windows, check that forwarding is off first (in this release)
+<!-- index: weak-host send; forwarding; Internet Connection Sharing; Get-NetIPInterface -->
+
+On Windows, **VPN interface** keeps crawl traffic on the VPN only while two Windows network settings stay off on every network connection:
+
+- **Weak-host send**, which lets a connection send packets that carry another connection's address.
+- **Forwarding**, which lets a connection pass packets on to other connections.
+
+Both are off by default. Some sharing features turn forwarding on, such as Internet Connection Sharing, which shares this computer's internet connection with other devices.
+
+1. From Start, open **PowerShell**.
+2. Run this command. It only reads the settings and changes nothing:
+
+    ```powershell
+    Get-NetIPInterface | Format-Table InterfaceAlias, AddressFamily, WeakHostSend, Forwarding
+    ```
+
+   **Result:** Every row says `Disabled` under both **WeakHostSend** and **Forwarding**. Go on to [Set the VPN interface](#set-the-vpn-interface).
+
+> [!WARNING]
+> If any row says `Enabled`, don't rely on **VPN interface** in this release. Turn off the feature that turned it on, such as Internet Connection Sharing, then run the check again. If you need that feature, use route A instead, or turn on your VPN app's own kill switch. The kill switch is then what keeps the crawl on the VPN. A later Lodestar version will pause the crawl by itself when either setting is on (planned).
+
 #### Set the VPN interface
 
 1. Connect your VPN.
