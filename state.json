@@ -11395,6 +11395,62 @@
       "merge": "963f4fa8",
       "at": "2026-12-11T21:36Z",
       "by": "duet"
+    },
+    {
+      "pr": 1412,
+      "slice": "X-vpn-worker-flag",
+      "merge": "83bf05e7",
+      "at": "2026-12-12T01:05Z",
+      "by": "duet"
+    },
+    {
+      "pr": 1413,
+      "slice": "X-overview-order-narrow",
+      "merge": "55eac9c7",
+      "at": "2026-12-12T01:05Z",
+      "by": "duet"
+    },
+    {
+      "pr": 1414,
+      "slice": "X-upd-notice-owners",
+      "merge": "0a307ca5",
+      "at": "2026-12-12T03:05Z",
+      "by": "duet"
+    },
+    {
+      "pr": 1416,
+      "slice": "X-unraid-no-empty-dht-interface",
+      "merge": "1ee6afff",
+      "at": "2026-12-12T03:20Z",
+      "by": "duet"
+    },
+    {
+      "pr": 1417,
+      "slice": "X-svc-config-reason-log",
+      "merge": "28ca45db",
+      "at": "2026-12-12T04:20Z",
+      "by": "duet"
+    },
+    {
+      "pr": 1418,
+      "slice": "X-vpn-node-id-reset",
+      "merge": "011a48da",
+      "at": "2026-12-12T05:45Z",
+      "by": "duet"
+    },
+    {
+      "pr": 1420,
+      "slice": "X-vpn-worker-status",
+      "merge": "51c56c12",
+      "at": "2026-12-12T05:50Z",
+      "by": "duet"
+    },
+    {
+      "pr": 1419,
+      "slice": "X-trigram-switch-guide",
+      "merge": "7fe49d76",
+      "at": "2026-12-12T05:50Z",
+      "by": "duet"
     }
   ],
   "active_sessions": {
@@ -11715,39 +11771,39 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-11T21:45Z",
+    "updated": "2026-12-12T05:55Z",
     "items": [
       {
         "slot": 1,
         "slice": "X-vpn-bind-win-proof",
         "role": "build",
         "agent": "duet builder",
-        "doing": "#1409 diagnostic round 2 (which setting keeps a pinned Windows socket on its interface)",
-        "since": "2026-12-11T19:30Z"
+        "doing": "held: #1409 draft, privacy finding, waiting on the owner's call",
+        "since": "2026-12-12T01:13Z"
       },
       {
         "slot": 2,
-        "slice": "X-vpn-worker-flag",
+        "slice": "X-vpn-logs",
         "role": "build",
         "agent": "duet builder",
         "doing": "building",
-        "since": "2026-12-11T21:45Z"
+        "since": "2026-12-12T05:55Z"
       },
       {
         "slot": 3,
-        "slice": null,
+        "slice": "X-search-pattern-refused-message",
         "role": "build",
         "agent": "duet builder",
-        "doing": "",
-        "status": "idle"
+        "doing": "building",
+        "since": "2026-12-12T05:55Z"
       },
       {
         "slot": 4,
-        "slice": null,
+        "slice": "X-upd-notice-owners-guide",
         "role": "build",
         "agent": "duet builder",
-        "doing": "",
-        "status": "idle"
+        "doing": "building",
+        "since": "2026-12-12T05:55Z"
       }
     ]
   },
@@ -12999,17 +13055,17 @@
     "X-alert-noun-rest": "remaining saved-search wording after #1381",
     "X-regex-percolate-scope": "percolate.rs: use the regex scope (r17 first search/promoted row 0), from #1382",
     "X-shell-nav-cls": "back in queue; needs a machine with Chromium (none on the builder machine); see docs/decisions/2026-12-09-X-shell-nav-cls-revert.md",
-    "X-vpn-worker-status": "worker reports a VPN-down pause to the coordinator: cluster protocol field, workers API/OpenAPI, Workers screen; from #1407",
-    "X-vpn-worker-flag": "lodestar worker --interface flag (WorkerArgs literals in cli/mod.rs, windows/service.rs); from #1407",
-    "X-vpn-node-id-reset": "saved BEP 42 node ids from an unpinned run go out through the VPN (weak link to the home address); serve and worker; from #1407 review",
     "X-help-torznab-wording": "help popover torznab_key says \"Torznab scope\"; the app says Torznab access (Settings -> Outputs); hand to X-glossary-drift; from #1411 review",
     "X-help-index-order": "/help term list: popover terms first splits related pairs (estimate/DHT estimate); an order list restores it; from #1411",
-    "X-unraid-no-empty-dht-interface": "packaging/unraid/validate.py refuses an empty LODESTAR_DHT_INTERFACE field in main templates (serve refuses blank); from #1410 review",
-    "X-svc-config-reason-log": "Windows service logs only the failure kind for config refusals; log the fixed reason; from #1410",
-    "X-trigram-switch-guide": "user-guide page and settings-reference entry for search.trigram; from #1405",
     "X-percolate-off-preview": "trigram off preview: \"new alerts that use one wait\"; from #1405 re-review polish",
-    "X-discover-tabs-font-test": "unit test for the Discover strip font re-check skipping after a user scroll; Adult-tab re-run also should skip; from #1406 review",
-    "X-overview-order-narrow": "Settings Overview order below 1024 px (\u00a710.10, I12) owns settings/overview/** and SettingsShell; from #1404 review",
-    "X-flake-logs-390-contrast": "narrow-states Logs at 390 px axe colour-contrast on #logs-more-b, seen once on #1408 and passed on re-run; tell the runner"
+    "X-flake-logs-390-contrast": "narrow-states Logs at 390 px axe colour-contrast on #logs-more-b, seen once on #1408 and passed on re-run; tell the runner",
+    "X-upd-notice-owners-slices-kind": "runner edit: runner/slices.yaml X-upd-notice-owners kind helper/sonnet -> core/opus (Windows updater code); notes: never beside other update/** slices; from #1414 review",
+    "X-upd-notice-polish": "decisions heading lacks (#1414); helper.rs Refusal::Busy literal -> win::OWNERS_UNCONFIRMED; for a later update-engine slice; from #1414 review",
+    "X-glossary-vpn-down-workers": "docs/ui-glossary.md vpn_down: add Settings -> Workers as a place it appears; from #1420 review",
+    "X-workers-drawer-headroom": "Workers drawer and dialogs chunk at 45.45 of 45.46 kB after #1420; next change needs a raise (runner's call)",
+    "X-workers-vpn-icon": "Workers 'VPN down' uses the Paused icon; glossary says not Paused; optional distinct icon; from #1420 review",
+    "X-unraid-worker-detect": "validate.py worker detection: first non-flag PostArgs arg (a '--config PATH worker' template is refused); 'empty value' wording when only Default is blank; from #1416 review",
+    "X-trigram-guide-polish": "05-use-lodestar.md: 'Lodestar reads Torznab searches as plain words'; from #1419 re-review",
+    "X-vpn-exit-change": "same interface name, new VPN exit address: ids carry over until the address vote; no home link; recorded in X-vpn-node-id-reset decisions; revisit only if the owner wants"
   }
 }
