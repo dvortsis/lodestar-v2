@@ -13,3 +13,6 @@ With `search.trigram` off, a pattern search is refused by the API with a message
 2. Show a specific message in plain words (en and zh): pattern searches are turned off in Settings → Search & ranking (Advanced → Trigram index), and other searches still work. Use the app's own labels (check the settings en.json). Status role and icon as the existing error banner does.
 3. Vitest cases that fail on main; size:ci within limits (report the delta; no raise unless needed, and then say why); update the one guide sentence to match.
 4. Web set: npm run check, npx vitest run, npm run build, npm run size:ci, and Playwright for any touched e2e spec.
+
+## Runner grant after step 0 (2026-12-12T06:10Z)
+§2.26 size call: 'Search results (lazy)' 45,286 -> 45,489 B (+203 B, en and zh message) is granted. `web/.size-limit.mjs` joins owns for that one entry, with the comment step 0 proposed. Record it in a decisions file (docs/decisions/2026-12-12-X-search-pattern-refused-message.md, also owned).

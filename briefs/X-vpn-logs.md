@@ -10,3 +10,6 @@
 2. **Worker refusal reason** (docs/decisions/2026-12-12-X-svc-config-reason-log.md follow-ups): the worker's own crawl-interface refusals (cli/worker.rs) log only their kind, and the worker's config refusal shows serve's "saved in the app" reset hint, which is wrong for a worker. Log the fixed reason text and give the worker its own correct hint (flag, variable or its config.toml). Never log the raw value; reuse the fixed-text approach #1417 used.
 3. Tests that fail on main for both; the logs catalog golden test passes; no change to when anything refuses or resets; no new unsafe or dependencies.
 4. Before-pushing set: cargo one at a time with CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0; run tests for touched crates locally (`-p lodestar-dht`, `-p lodestar`) rather than the whole workspace (CI runs it); the web set for the message files.
+
+## Runner grant after step 0 (2026-12-12T06:10Z)
+Owns widened: (a) `crates/dht/src/log_events.rs` (one entry, `dht.state_other_interface`); (b) `crates/lodestar/src/windows/service.rs` (`fixed_config_refusals`, its worker load mapping, tests); (c) `crates/lodestar/src/config.rs` (the hint constants and `crawl_interface`) and `crates/lodestar/src/main.rs` (the worker's config-load error mapping). Build all three items in one PR as step 0 proposed; record the grant in the decisions file.
