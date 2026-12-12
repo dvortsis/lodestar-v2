@@ -41,11 +41,11 @@ This is in **Settings → Crawler**, under **VPN**. v0.5.1 doesn't have it.
 
 ## Search settings (newer than v0.5.1)
 
-This is in **Settings → Search & ranking**, under **Index**, behind **Advanced**. v0.5.1 doesn't have it.
+This is in **Settings → Search & ranking**, behind **Advanced** below **Enable search**. v0.5.1 doesn't have it.
 
 | Setting (key) | Label | Default | Recommended | Notes |
 |---|---|---|---|---|
-| `search.trigram` (`trigram` under `[search]` in `config.toml`) | Trigram index | On | On, unless the server is short on disk and nobody uses pattern searches ([section 5.1](05-use-lodestar.md#keep-pattern-search-on-or-turn-it-off-to-save-disk-newer-than-v051)) | Builds the index that `/…/` pattern searches use. Off refuses pattern searches, holds alerts that use one until it's back on, and saves disk only on torrents indexed from then on; a search index rebuild frees the rest. Turned back on, it's added to every torrent in the background, and pattern searches are slower until that finishes. Applies after restart. No container variable. |
+| `search.trigram` (`trigram` under `[search]` in `config.toml`) | Trigram index | On | On, unless the server is short on disk and nobody uses pattern searches ([section 5.1](05-use-lodestar.md#keep-pattern-search-on-or-turn-it-off-to-save-disk-newer-than-v051)) | Builds the index that `/…/` pattern searches use. Off refuses pattern searches, mostly holds alerts that use one until it's back on (new ones are still accepted), and saves disk only on torrents indexed from then on; a search index rebuild frees the rest. Turned back on, it's added to every torrent in the background, and pattern searches are slower until that finishes. Applies after restart. No container variable. |
 
 ## Release scope
 
