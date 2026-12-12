@@ -456,6 +456,12 @@ pub enum Down {
     BindFailed,
     /// This platform can't pin a socket to an interface.
     Unsupported,
+    /// Windows: weak-host send or forwarding is on, or those settings
+    /// couldn't be read, so a pinned socket could leave by another route
+    /// ([`crate::host_model`]). Its code is the [`HostModel`]'s own.
+    ///
+    /// [`HostModel`]: crate::host_model::HostModel
+    HostModel(crate::host_model::HostModel),
 }
 
 impl Down {
@@ -466,6 +472,7 @@ impl Down {
             Down::NoAddress => "no_address",
             Down::BindFailed => "bind_failed",
             Down::Unsupported => "unsupported",
+            Down::HostModel(why) => why.code(),
         }
     }
 
@@ -893,6 +900,7 @@ impl Guard {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::host_model::HostModel;
     use std::sync::Mutex;
 
     #[test]
@@ -951,6 +959,9 @@ mod tests {
             Down::NoAddress,
             Down::BindFailed,
             Down::Unsupported,
+            Down::HostModel(HostModel::WeakHostSend),
+            Down::HostModel(HostModel::Forwarding),
+            Down::HostModel(HostModel::Unreadable),
         ]
         .map(Down::code)
         .into();
@@ -961,7 +972,10 @@ mod tests {
                 "down",
                 "no_address",
                 "bind_failed",
-                "unsupported"
+                "unsupported",
+                "weak_host_send",
+                "forwarding",
+                "host_model_unreadable",
             ]
         );
     }

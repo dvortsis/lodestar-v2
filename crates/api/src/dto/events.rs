@@ -158,6 +158,12 @@ pub enum VpnDown {
     NoAddress,
     BindFailed,
     Unsupported,
+    /// Windows: weak-host send is on (X-vpn-weak-host-check).
+    WeakHostSend,
+    /// Windows: forwarding is on.
+    Forwarding,
+    /// Windows: those two settings couldn't be read.
+    HostModelUnreadable,
 }
 
 impl VpnDown {
@@ -169,6 +175,9 @@ impl VpnDown {
             "no_address" => VpnDown::NoAddress,
             "bind_failed" => VpnDown::BindFailed,
             "unsupported" => VpnDown::Unsupported,
+            "weak_host_send" => VpnDown::WeakHostSend,
+            "forwarding" => VpnDown::Forwarding,
+            "host_model_unreadable" => VpnDown::HostModelUnreadable,
             _ => return None,
         })
     }
@@ -455,6 +464,9 @@ mod tests {
             "no_address",
             "bind_failed",
             "unsupported",
+            "weak_host_send",
+            "forwarding",
+            "host_model_unreadable",
         ] {
             let reason = VpnDown::from_code(code).unwrap();
             assert_eq!(serde_json::to_value(reason).unwrap(), code);

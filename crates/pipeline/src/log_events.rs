@@ -124,7 +124,8 @@ lodestar_log::catalogue! {
     /// missing or down, or a socket couldn't be pinned to it. Harvesting
     /// and fetching pause and the DHT node stops; nothing goes out by the
     /// normal route. `reason` is the API's code (`missing`, `down`,
-    /// `no_address`, `bind_failed`, `unsupported`).
+    /// `no_address`, `bind_failed`, `unsupported`, and on Windows
+    /// `weak_host_send`, `forwarding`, `host_model_unreadable`).
     VPN_DOWN {
         id: "pipeline.vpn_down",
         component: Pipeline,

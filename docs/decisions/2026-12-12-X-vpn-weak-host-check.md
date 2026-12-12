@@ -1,8 +1,12 @@
-# X-vpn-weak-host-check decisions (PR pending)
+# X-vpn-weak-host-check decisions (#1425)
 
 On Windows, a crawl pinned to an interface now pauses as "VPN down" while weak-host send or forwarding is enabled. With either setting on, Windows can send a packet from a socket bound to the VPN adapter's address, and pinned with `IP_UNICAST_IF` / `IPV6_UNICAST_IF`, by the default route instead (measured on CI's Windows runner by X-vpn-bind-win-proof, #1409).
 
 **The owner's decision (2026-12-12T07:33Z),** answering "How should Lodestar close the Windows VPN pinning gap?" (add the check / measure more first / docs only): "Build the check", then "Add the check". This is his yes to new Windows API code, an `unsafe` FFI call through `windows-sys`, for this check only.
+
+**The runner's grants (2026-12-12T08:55Z):**
+1. The owns widen for the distinct reason, as proposed at step 0: one `Down::HostModel(HostModel)` variant through `crates/lodestar/src/services.rs` (the exhaustive test), `crates/api/src/dto/events.rs` (`VpnDown`, `from_code`, its test) with `openapi.json` and `schema.d.ts` regenerated, `vpn.ts`, its test and the en and zh reason strings, and the reason lists in `docs/metrics.md`, `crates/api/src/dto/ops.rs` and `crates/pipeline/src/log_events.rs`, with the web size measure kept within its limits.
+2. The unsafe-code guard's `REVIEWED` entry for `host_model.rs` lands in this PR, since it can't land before the file. The owner merges this PR himself because it changes a guard file.
 
 **Supersedes** `2026-11-29-X-vpn-bind-win.md`'s claim, repeated in `iface.rs`'s module comment, that `IP_UNICAST_IF` closes the weak-host send path. It doesn't. The option stays, and this check is what closes that path now.
 
@@ -22,14 +26,9 @@ On Windows, a crawl pinned to an interface now pauses as "VPN down" while weak-h
    - The free `pin`, which looks the interface up itself, now goes through the same check on Windows.
    - **The window:** a setting turned on mid-crawl is seen at the guard's next poll, up to `CHECK_EVERY` later, as with an adapter whose link drops without a socket error. Until then, sockets already pinned keep sending. Hearing the change at once (`NotifyIpInterfaceChange`) would be a second FFI call, outside the owner's yes for this check.
    - Linux and other platforms are unchanged.
-   - **Stopped here: the distinct reason.** The fixed codes are defined (`HostModel::code`): `weak_host_send`, `forwarding` and `host_model_unreadable`. Making them `Down` reasons needs files outside this slice's owns, because `crates/lodestar/src/services.rs` matches every `Down` variant exhaustively so that each one reaches the status pill as itself. The files:
-     - `crates/lodestar/src/services.rs` (the test `every_vpn_reason_reaches_the_stream_as_itself`);
-     - `crates/api/src/dto/events.rs` (`VpnDown`, `from_code`, its test), with `web/src/lib/api/openapi.json` and `web/src/lib/api/schema.d.ts` regenerated;
-     - for the wording: `web/src/lib/features/insights/overview/vpn.ts`, its test, and the en and zh `insights_overview_vpn_reason_*` strings;
-     - the reason lists in `docs/metrics.md` (`crawler.interface`), `crates/api/src/dto/ops.rs` and `crates/pipeline/src/log_events.rs` (doc comments only).
-
-     The proposed shape is one variant, `Down::HostModel(HostModel)`, whose code is the `HostModel` code. Until the runner grants those files, each reason maps to `down` (`HostModel::down`). The crawl pauses all the same; only the logged reason and the status sentence are the general ones.
-4. **The unsafe-code guard needs** `"crates/network-policy/src/host_model.rs": 1` in `REVIEWED` (`.github/scripts/unsafe_policy.py`), which this PR doesn't edit. The count must match exactly and a listed file must exist, so the entry can't land on `main` before this file does: it lands with this PR, from the runner. Until then the `lint` job's unsafe-code check fails on this file, before fmt and clippy run, and `unsafe-policy-guard` (main's copy of the script) fails until both are on `main`.
+   - **The distinct reason: one `Down` variant, `Down::HostModel(HostModel)`.** Its code is the `HostModel` code: `weak_host_send`, `forwarding` or `host_model_unreadable`. `pipeline.vpn_down` logs it as its `reason`, `GET /crawler` gives it as `interface.reason`, and the `/events` crawler frame carries it as `vpn_down` (`VpnDown::WeakHostSend`, `Forwarding`, `HostModelUnreadable`). `services.rs`'s exhaustive test maps each one, and the reason lists in `docs/metrics.md`, `ops.rs` and `log_events.rs` name them.
+   - **The status sentence for them isn't in this PR.** Any wording grows the Insights overview's size measure past its limit, which had 11 bytes of headroom. Until it lands, the three codes read as the existing unknown-reason sentence ("VPN down: wg0 can't be used. …"), which `vpn.ts` already gives any code it doesn't know.
+4. **The unsafe-code guard:** `"crates/network-policy/src/host_model.rs": 1` in `REVIEWED` (`.github/scripts/unsafe_policy.py`). The count must match exactly and a listed file must exist, so the entry can't land on `main` before this file does; it lands in this PR. Because the PR changes a guard file, the owner merges it himself. `unsafe-policy-guard` runs `main`'s copy of the script, so it fails on this PR until both are on `main`. `.github/scripts/test_unsafe_policy.py` pins `REVIEWED` exactly (`test_reviewed_sites_and_exceptions_are_exactly_these`), so it needs the same entry; that line isn't in this PR yet, and until it is, the `lint` job's unsafe-code step fails on that test.
 5. **No new log event.** `pipeline.vpn_down` already logs the `Down` code as its `reason`.
 
 ## Tests
@@ -41,7 +40,8 @@ On Windows, a crawl pinned to an interface now pauses as "VPN down" while weak-h
   - a read error: down;
   - a table without a family the crawl uses: down;
   - another family's settings don't count, a disconnected interface's don't either;
-  - through a `Guard`: weak-host send on pauses, off resumes; forwarding on pauses, off resumes; a read error pauses, readable resumes.
+  - through a `Guard`: weak-host send on pauses, off resumes; forwarding on pauses, off resumes; a read error pauses, readable resumes; each pause gives its own reason (`Down::HostModel`).
+- **The reason codes:** `iface`'s `down_codes_are_stable` lists the three new codes, `services.rs`'s exhaustive test maps each to the stream's `vpn_down` as itself, and `events.rs`'s test round-trips them.
 - **Windows CI:**
   - the real table reads and has an IPv4 row (`windows_reads_the_ip_interface_table`);
   - the interface check and a pin that looks the interface up both read the host model: with a test's table on that thread, an adapter the check finds usable goes down while weak-host send or forwarding is on, a pin to it is refused, and it's usable again once both are off (`windows_check_and_pin_read_the_host_model`). It fails if Windows' check stops calling the host-model check.

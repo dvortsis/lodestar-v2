@@ -57,13 +57,6 @@ impl HostModel {
             HostModel::Unreadable => "host_model_unreadable",
         }
     }
-
-    /// The guard's down reason for it. Until `Down` has reasons of its own
-    /// for these, every one reads as `down`: the crawl pauses all the same
-    /// (the decisions file, step 0).
-    pub const fn down(self) -> Down {
-        Down::Down
-    }
 }
 
 /// Whether Windows' host model lets a socket pinned to `link` leave by
@@ -94,14 +87,14 @@ pub fn judge(link: &Link, rows: &io::Result<Vec<IpInterface>>) -> Result<(), Hos
 }
 
 /// `link`, if the host model ([`judge`]) over what `read` gives allows it;
-/// otherwise its down reason ([`HostModel::down`]). The guard's Windows
+/// otherwise its down reason ([`Down::HostModel`]). The guard's Windows
 /// check calls it with [`read`] on every poll, so turning the setting off
 /// brings the crawl back without a restart.
 pub fn checked(
     link: Link,
     read: impl FnOnce() -> io::Result<Vec<IpInterface>>,
 ) -> Result<Link, Down> {
-    judge(&link, &read()).map_err(HostModel::down)?;
+    judge(&link, &read()).map_err(Down::HostModel)?;
     Ok(link)
 }
 
@@ -248,7 +241,10 @@ mod tests {
                 Err(HostModel::WeakHostSend),
                 "IPv4 row {i}"
             );
-            assert_eq!(checked(v4_link(), || Ok(rows)), Err(Down::Down));
+            assert_eq!(
+                checked(v4_link(), || Ok(rows)),
+                Err(Down::HostModel(HostModel::WeakHostSend))
+            );
         }
     }
 
@@ -262,7 +258,10 @@ mod tests {
                 Err(HostModel::Forwarding),
                 "IPv4 row {i}"
             );
-            assert_eq!(checked(v4_link(), || Ok(rows)), Err(Down::Down));
+            assert_eq!(
+                checked(v4_link(), || Ok(rows)),
+                Err(Down::HostModel(HostModel::Forwarding))
+            );
         }
     }
 
@@ -278,7 +277,10 @@ mod tests {
     fn a_settings_read_error_is_down() {
         let e = || Err(io::Error::from(io::ErrorKind::PermissionDenied));
         assert_eq!(judge(&v4_link(), &e()), Err(HostModel::Unreadable));
-        assert_eq!(checked(v4_link(), e), Err(Down::Down));
+        assert_eq!(
+            checked(v4_link(), e),
+            Err(Down::HostModel(HostModel::Unreadable))
+        );
     }
 
     #[test]
@@ -347,19 +349,31 @@ mod tests {
         let mut weak = strong();
         weak[1].weak_host_send = true;
         set(Ok(weak));
-        assert_eq!(guard.poll(), State::Down(Down::Down), "weak-host send on");
+        assert_eq!(
+            guard.poll(),
+            State::Down(Down::HostModel(HostModel::WeakHostSend)),
+            "weak-host send on"
+        );
         set(Ok(strong()));
         assert_eq!(guard.poll(), State::Up { generation: 2 }, "off again: up");
 
         let mut fwd = strong();
         fwd[0].forwarding = true;
         set(Ok(fwd));
-        assert_eq!(guard.poll(), State::Down(Down::Down), "forwarding on");
+        assert_eq!(
+            guard.poll(),
+            State::Down(Down::HostModel(HostModel::Forwarding)),
+            "forwarding on"
+        );
         set(Ok(strong()));
         assert_eq!(guard.poll(), State::Up { generation: 3 }, "off again: up");
 
         set(Err(io::Error::from(io::ErrorKind::PermissionDenied)));
-        assert_eq!(guard.poll(), State::Down(Down::Down), "read error");
+        assert_eq!(
+            guard.poll(),
+            State::Down(Down::HostModel(HostModel::Unreadable)),
+            "read error"
+        );
         set(Ok(strong()));
         assert_eq!(guard.poll(), State::Up { generation: 4 }, "readable: up");
         assert_eq!(guard.trips(), 3);
@@ -396,7 +410,7 @@ mod tests {
                     .then_some((iface, link))
             })
             .expect("an adapter with an IPv4 address the check finds usable");
-        for (what, row) in [
+        for (what, row, why) in [
             (
                 "weak-host send",
                 IpInterface {
@@ -405,6 +419,7 @@ mod tests {
                     weak_host_send: true,
                     forwarding: false,
                 },
+                HostModel::WeakHostSend,
             ),
             (
                 "forwarding",
@@ -414,12 +429,13 @@ mod tests {
                     weak_host_send: false,
                     forwarding: true,
                 },
+                HostModel::Forwarding,
             ),
         ] {
             let mut rows = strong();
             rows[1] = row;
             fake(rows);
-            assert_eq!(check(&iface), Err(Down::Down), "{what}: {iface}");
+            assert_eq!(check(&iface), Err(Down::HostModel(why)), "{what}: {iface}");
             let socket =
                 socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::DGRAM, None).unwrap();
             let e = pin(&socket, &iface, "0.0.0.0:0".parse().unwrap()).unwrap_err();
