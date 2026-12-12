@@ -1,0 +1,26 @@
+# X-svc-config-reason-log decisions (#1417)
+
+Follow-up from X-vpn-serve-env (`2026-12-11-X-vpn-serve-env.md`, #1410), which left this gap as it found it: when the Windows service refuses to start on its config, `service.failed` carried only the failure kind (`serve` or `worker`), so someone reading `<data>\logs\lodestar.log` or the JSONL log couldn't tell what to fix. The console path (`config: <reason>` on stderr, through `cli::report`) already says it.
+
+## What the log now says
+- **A config refusal with a fixed text logs that text** in `service.failed`'s `error` field, as `ConfigRefusal: <reason>`, where `<reason>` is word for word what the console prints after `config: `. No new event, field or reason code: the existing `service.failed` event, its `error` field shown through `lodestar_log::Error::plain`, whose message is allowed only for types whose every message is a fixed text (`PlainError`).
+- **The fixed texts** (`windows/service.rs` `fixed_config_refusals`):
+  - `serve` refusing `LODESTAR_DHT_INTERFACE` (`config::SERVE_REFUSES_WORKER_INTERFACE`), for any value: a name, blank, empty or undecodable, since the refusal never names the value;
+  - `dht.interface` with a name this platform's rule refuses, and `dht.interface` with a specific `dht.bind` address (X-vpn-bind), each with its hint on resetting a value saved in the app. These two are made by the config's own check (`Dht::crawl_interface`) from made-up settings, so they read exactly as the console's and follow any change to its wording.
+- **Matched exactly, anywhere in the error's chain** (at most 16 deep), with or without the `config: ` that the service's load puts before its error. Only an exact match counts, so no other text in a message can come through: a message that begins or ends like a fixed reason, or carries anything more, is not one.
+
+## Untrusted values: left out
+- **A config error that carries a value or a path keeps the kind alone, as before** (`crate::failure_kind`: `serve`, `worker`, or the WAL and full-disk kinds). That covers a variable that doesn't parse (`LODESTAR_HTTP_BIND: can't parse "…"`), a TOML error (which can quote a line of `config.toml`), and a path. The console's own text has no escaping or truncation to reuse for these (it prints the message as it is), and the log's typed fields hide paths and values by design (§12.1), so the value is left out rather than escaped.
+- **A value can't reach the log through the fixed texts:** each is compared whole, and the two made from made-up settings hold none of them (`the_fixed_reasons_are_found_in_the_chain_and_hold_no_value`). Were the config's wording ever to add the value, a real refusal would no longer match exactly and would fall back to the kind.
+
+## Unchanged
+- **When the service refuses** is unchanged: the same checks, the same exit code (1) and SCM status. Only the log line's `error` value differs.
+- **The Event Log and the temp log** are unchanged. The service writes an Event Log note only for refusals before its data folder can be used (`Refusal`, `event_log_text`), and the Legal Notice's section 5 names exactly those; adding config refusals there would be a new note and a new reason, so it stays out of this slice.
+- **The worker role's own refusals** (its `LODESTAR_DHT_INTERFACE` checks in `cli/worker.rs`: a name its rule refuses, a specific `dht.bind` with one, a value that isn't text) keep their kind in `service.failed`. Their text already reaches the temp log beside the installer's log (`worker stopped`, X-worker-service-log). Their messages are fixed too, but they're built in private functions of `cli/worker.rs`, outside this slice, so the service can't make them from the worker's own code as it does the config's; copying them here would drift unseen. A follow-up that owns `cli/worker.rs` can expose them and add them to the list.
+- **The worker role's config load** logs the same text as `lodestar worker` prints, the hint on resetting a value saved in the app included, though a worker has no app settings. That hint is the console's already and is worded as a condition ("if it was saved in the app"); the follow-up above can drop it for the worker in both places.
+
+## Tests
+- `windows::service::tests::a_config_refusal_logs_its_reason`: `serve`'s refusal of the variable (a name and blank), and an invalid crawl interface and a specific `dht.bind` with one in the config file, loaded through the service's own load (`load_guarded`), each give a `service.failed` line with `ConfigRefusal: <the console's reason>`. It fails without the change (checked on this branch with `log_failed`'s match forced to the kind).
+- `a_config_error_with_a_value_logs_its_kind_only`: an unparsable `LODESTAR_HTTP_BIND` logs the kind, and its value appears nowhere in the log; near misses of a fixed text are not matched.
+- `the_fixed_reasons_are_found_in_the_chain_and_hold_no_value`: a refusal wrapped in another error is found, so is the bare config error that `Services::start` returns for a crawl interface saved in the app, and the made-up settings appear in no fixed text.
+- **Not proven in CI:** the scm path's call itself, which runs only under the Service Control Manager. It is one call to `log_failed`, the function these tests run, compiled on Windows CI.

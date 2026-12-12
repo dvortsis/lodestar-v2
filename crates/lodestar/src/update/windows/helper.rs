@@ -621,6 +621,9 @@ fn answer(
                 | Outcome::InstallerBusy { code, .. }
                 | Outcome::InstallBlocked { code, .. },
             ) => Some(code.to_string()),
+            // The copy's refusal for owners it couldn't confirm keeps its
+            // code, so the Updates screen words it (`install_refused_owners`).
+            Ok(Outcome::CopyRefused { why }) if why == win::OWNERS_UNCONFIRMED => Some(why.clone()),
             Ok(_) => None,
             Err(r) => Some(r.code().to_string()),
         },
@@ -5128,6 +5131,51 @@ mod tests {
         assert_eq!(next.calls(), ["manual", "start", "event"]);
     }
 
+    /// The copy's refusal for owners it couldn't confirm keeps its code in
+    /// the answer, as the run's own refusal does, so the Updates screen
+    /// names it; any other copy refusal answers with no code, as before.
+    #[test]
+    fn a_copy_refusal_for_unconfirmed_owners_keeps_its_code() {
+        let env = Env::new("0.6.0");
+        env.offer("0.7.0");
+        let hand = Fake {
+            hand_off: true,
+            ..Fake::default()
+        };
+        assert_eq!(env.run(&hand).unwrap(), Outcome::HandedOff);
+        let unread = Fake {
+            unread_owners: Some(2),
+            ..Fake::default()
+        };
+        assert_eq!(
+            as_copy(&env, &unread).unwrap_err().code(),
+            win::OWNERS_UNCONFIRMED
+        );
+        assert!(unread.ran.lock().unwrap().is_none(), "msiexec never ran");
+        let next = env.run(&Fake::default()).unwrap();
+        assert!(
+            matches!(&next, Outcome::CopyRefused { why } if why == win::OWNERS_UNCONFIRMED),
+            "{next:?}"
+        );
+        let a = env.answer();
+        assert_eq!(
+            (a.outcome.as_str(), a.version.as_str(), a.code.as_deref()),
+            ("copy_refused", "0.7.0", Some(win::OWNERS_UNCONFIRMED))
+        );
+
+        let env = Env::new("0.6.0");
+        env.offer("0.7.0");
+        assert_eq!(env.run(&hand).unwrap(), Outcome::HandedOff);
+        let name = rollback::read(&env.ctx).unwrap().unwrap().msi.unwrap().copy;
+        run_copy(&env.ctx, &Fake::default(), &name, &|| false).unwrap_err();
+        env.run(&Fake::default()).unwrap();
+        let a = env.answer();
+        assert_eq!(
+            (a.outcome.as_str(), a.code.as_deref()),
+            ("copy_refused", None)
+        );
+    }
+
     /// Copies that never answer are replaced only a few times; then the
     /// rollback halts with the recovery steps, starting nothing.
     #[test]
@@ -5940,8 +5988,14 @@ mod tests {
             unread_owners: Some(3),
             ..Fake::default()
         };
-        assert_eq!(refused(env.run(&fake)), "owners_unconfirmed");
+        assert_eq!(refused(env.run(&fake)), win::OWNERS_UNCONFIRMED);
         assert!(fake.ran.lock().unwrap().is_none());
+        // Answered with its code, which the Updates screen words.
+        let a = env.answer();
+        assert_eq!(
+            (a.outcome.as_str(), a.code.as_deref()),
+            ("refused", Some(win::OWNERS_UNCONFIRMED))
+        );
         assert_eq!(
             fake.events.lock().unwrap().as_slice(),
             [

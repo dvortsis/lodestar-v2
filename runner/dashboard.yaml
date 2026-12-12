@@ -300,6 +300,8 @@ placement:
   - X-vpn-bind-worker
   - X-vpn-serve-env
   - X-vpn-worker-flag
+  - X-unraid-no-empty-dht-interface
+  - X-svc-config-reason-log
   - X-vpn-node-id-reset
   - X-vpn-bind-win
   - X-vpn-companions

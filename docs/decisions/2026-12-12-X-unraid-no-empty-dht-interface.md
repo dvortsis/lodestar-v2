@@ -1,0 +1,8 @@
+# X-unraid-no-empty-dht-interface decisions
+
+Follow-up from X-vpn-serve-env (`2026-12-11-X-vpn-serve-env.md`, #1410): `serve` refuses to start while `LODESTAR_DHT_INTERFACE` is set, even blank, and Unraid passes every declared `Config` variable to the container, blank ones included. A main template that declared the variable would ship a Lodestar that can't start.
+
+- **At step 0 no template declares the variable** (`lodestar.xml`, `lodestar-gluetun.xml`, `lodestar-worker.xml`), so no template changes. A test keeps it that way for all three.
+- **`validate.py` refuses the variable on a main template, whatever its value.** The brief asked for the blank case; a filled-in default stops `serve` just the same (it refuses any value), so the check doesn't look at the value except to say "with an empty value" when the `Default` or the value is blank. It matches the `Config`'s `Target`, whatever its `Type`, and also refuses the variable named in `ExtraParams` (`-e LODESTAR_DHT_INTERFACE=`), the other way a template passes it.
+- **A main template is one whose `PostArgs` doesn't start with `worker`** (empty, or `serve`): read from the template, not from its rules entry, so a new template is covered without a new flag. The worker template may declare the variable, blank too: the worker reads blank as unset (X-vpn-bind-worker).
+- **How a user gets the option is in the validator's message only** (no user-guide edit in this slice): the main Lodestar's own setting, VPN interface in Settings, Crawler (`crawler.interface`), and on a worker container a Variable added with Unraid's Add another Path, Port, Variable, Label or Device. The message names the template.
