@@ -857,6 +857,7 @@ placement:
   - RX-2
   - X-trigram-switch
   - X-trigram-switch-guide
+  - X-search-pattern-refused-message
   - X-regex-lazy-verify
   - X-regex-percolate-scope
   - X-regex-permit
