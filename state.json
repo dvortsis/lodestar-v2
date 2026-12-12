@@ -11549,6 +11549,20 @@
       "merge": "2c518170",
       "at": "2026-12-12T21:15Z",
       "by": "duet"
+    },
+    {
+      "pr": 1437,
+      "slice": "X-help-term-polish",
+      "merge": "abd9408a",
+      "at": "2026-12-12T22:12Z",
+      "by": "duet"
+    },
+    {
+      "pr": 1438,
+      "slice": "X-discover-adult-arrival-scroll",
+      "merge": "d514f91e",
+      "at": "2026-12-12T22:13Z",
+      "by": "duet"
     }
   ],
   "active_sessions": {
@@ -11869,7 +11883,7 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-12T21:30Z",
+    "updated": "2026-12-12T22:20Z",
     "items": [
       {
         "slot": 1,
@@ -11884,24 +11898,24 @@
         "slice": "X-unraid-worker-detect",
         "role": "build",
         "agent": "duet builder",
-        "doing": "building",
-        "since": "2026-12-12T21:30Z"
+        "doing": "#1436 review fix pushed (ExtraParams shell syntax); CI then merge",
+        "since": "2026-12-12T20:50Z"
       },
       {
         "slot": 3,
-        "slice": "X-help-term-polish",
+        "slice": "X-guide-polish",
         "role": "build",
         "agent": "duet builder",
         "doing": "building",
-        "since": "2026-12-12T21:30Z"
+        "since": "2026-12-12T22:20Z"
       },
       {
         "slot": 4,
-        "slice": "X-discover-adult-arrival-scroll",
+        "slice": "X-test-guards",
         "role": "build",
         "agent": "duet builder",
         "doing": "building",
-        "since": "2026-12-12T21:30Z"
+        "since": "2026-12-12T22:20Z"
       }
     ]
   },
@@ -13147,23 +13161,21 @@
     "X-capacity-collect-allowlist": "docs/soak/tools/linux/collect.py LABELLED gains dht_peer_capacity_rejections_total{source} with a test_collect.py case (runner's crawler path; asked the runner)",
     "X-sampler-streak-collect-allowlist": "docs/soak/tools/linux/collect.py LABELLED: dht_sample_known, dht_sample_struck, dht_sample_streak_events_total{event} (runner's crawler path)",
     "X-shell-nav-cls": "back in queue; needs a machine with Chromium (none on the builder machine); see docs/decisions/2026-12-09-X-shell-nav-cls-revert.md",
-    "X-help-torznab-wording": "help popover torznab_key says \"Torznab scope\"; the app says Torznab access (Settings -> Outputs); hand to X-glossary-drift; from #1411 review",
-    "X-help-index-order": "/help term list: popover terms first splits related pairs (estimate/DHT estimate); an order list restores it; from #1411",
+    "X-help-index-order": "declined by the builder in #1437: about +70 B on the Help route with no headroom; the index search finds terms",
     "X-percolate-off-preview": "trigram off preview: \"new alerts that use one wait\"; from #1405 re-review polish",
     "X-upd-notice-owners-slices-kind": "runner edit: runner/slices.yaml X-upd-notice-owners kind helper/sonnet -> core/opus (Windows updater code); notes: never beside other update/** slices; from #1414 review",
     "X-upd-notice-polish": "decisions heading lacks (#1414); helper.rs Refusal::Busy literal -> win::OWNERS_UNCONFIRMED; for a later update-engine slice; from #1414 review",
     "X-glossary-vpn-down-workers": "docs/ui-glossary.md vpn_down: add Settings -> Workers as a place it appears; from #1420 review",
     "X-workers-drawer-headroom": "Workers drawer and dialogs chunk at 45.45 of 45.46 kB after #1420; next change needs a raise (runner's call)",
     "X-workers-vpn-icon": "Workers 'VPN down' uses the Paused icon; glossary says not Paused; optional distinct icon; from #1420 review",
-    "X-unraid-worker-detect": "validate.py worker detection: first non-flag PostArgs arg (a '--config PATH worker' template is refused); 'empty value' wording when only Default is blank; from #1416 review",
-    "X-trigram-guide-polish": "05-use-lodestar.md: 'Lodestar reads Torznab searches as plain words'; from #1419 re-review",
+    "X-trigram-guide-polish": "in X-guide-polish",
     "X-vpn-exit-change": "same interface name, new VPN exit address: ids carry over until the address vote; no home link; recorded in X-vpn-node-id-reset decisions; revisit only if the owner wants",
     "X-vpn-guide-reason-row": "VPN guide reason table gains the host-model row once #1425 lands",
-    "X-upd-guide-polish": "copy-path Error text in the update notice guide",
-    "X-discover-adult-arrival-scroll": "run after the Adult tab arrives still scrolls back a user-scrolled strip; gate on the user-scroll flag; Discover route has 0 B headroom",
+    "X-upd-guide-polish": "in X-guide-polish",
     "X-vpn-down-help-text": "pipeline.vpn_down log event help still says only missing or down",
     "X-host-model-comment": "host_model.rs comment wording polish after #1425",
-    "X-vpn-logs-ip-marker": "leak check matches ip:port; use an unused documentation address and match the ip alone",
-    "X-overview-test-guard": "OverviewScreen wait relies on screens without iconLoad; pin with a one-line guard"
+    "X-vpn-logs-ip-marker": "in X-test-guards",
+    "X-overview-test-guard": "in X-test-guards",
+    "X-discover-scroll-flag": "optional: clear the sticky user-scroll flag when a new tab is shown, and a small tolerance on the scroll compare; from #1438 review; Discover route has 8 B of grant left"
   }
 }
