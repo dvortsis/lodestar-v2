@@ -239,4 +239,53 @@ describe('ResultsPanel with a query', () => {
 			again.unmount();
 		}
 	});
+
+	// X-results-retry-regex-off: Retry can only fail again until the setting changes, so the banner
+	// offers it for every refusal but this one, with or without rows kept from the last query.
+	it('offers no Retry when pattern searches are off, and Retry for every other error', async () => {
+		const { ApiError } = await import('$lib/api/client');
+		const off = () => new ApiError(400, 'query_syntax', 'Anything.', { reason: 'regex_off' });
+		const banner = () => screen.getByTestId('results-error').closest('[role="alert"]')!;
+		const pattern = /^Pattern searches are turned off/;
+		// No rows: the refusal alone.
+		api.post.mockRejectedValue(off());
+		const first = render(ResultsPanel, { focusBar: () => {} });
+		await waitFor(
+			() => expect(screen.getByTestId('results-error').textContent).toMatch(pattern),
+			WAIT
+		);
+		expect(banner().querySelector('button')).toBeNull();
+		expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
+		first.unmount();
+		for (const err of [
+			new ApiError(400, 'query_syntax', 'Unexpected end of query.', { field: 'q' }),
+			new ApiError(400, 'query_syntax', 'x', { reason: 'something_else' }),
+			new ApiError(503, 'unavailable', 'down')
+		]) {
+			api.post.mockRejectedValue(err);
+			const again = render(ResultsPanel, { focusBar: () => {} });
+			await waitFor(() => expect(screen.getByTestId('results-error')).toBeTruthy(), WAIT);
+			expect(banner().querySelector('button')?.textContent?.trim()).toBe('Retry');
+			again.unmount();
+		}
+		// Rows kept from the last answer: the same banner above them, still without Retry.
+		api.post.mockResolvedValue(page([1, 2]));
+		render(ResultsPanel, { focusBar: () => {} });
+		await waitFor(() => expect(screen.getAllByRole('row')).toHaveLength(2), WAIT);
+		api.post.mockRejectedValue(off());
+		void results.reload();
+		await waitFor(
+			() => expect(screen.getByTestId('results-error').textContent).toMatch(pattern),
+			WAIT
+		);
+		expect(screen.getAllByRole('row')).toHaveLength(2);
+		expect(banner().querySelector('button')).toBeNull();
+		api.post.mockRejectedValue(new ApiError(503, 'unavailable', 'down'));
+		void results.reload();
+		await waitFor(
+			() => expect(banner().querySelector('button')?.textContent?.trim()).toBe('Retry'),
+			WAIT
+		);
+		expect(screen.getAllByRole('row')).toHaveLength(2);
+	});
 });
