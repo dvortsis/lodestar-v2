@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen } from '@testing-library/svelte';
+import { tick } from 'svelte';
 import type { Ast } from '$lib/state/search.svelte';
 import FacetRail from './FacetRail.svelte';
 import { response, term } from './fixtures';
@@ -291,5 +292,47 @@ describe('FacetRail', () => {
 			expect(screen.getByTestId('facet-type-movie-count').textContent).toContain('812');
 			again.unmount();
 		}
+	});
+
+	// X-facets-regex-off-settle: when the rail empties under a control that has focus, focus moves to
+	// the rail itself, not to the page.
+	describe('focus when the rail empties', () => {
+		const offError = async () => {
+			const { ApiError } = await import('$lib/api/client');
+			return new ApiError(400, 'query_syntax', 'Anything.', { reason: 'regex_off' });
+		};
+
+		it('moves from a refused Show more to the rail', async () => {
+			const view = render(FacetRail, props({ more: new Set(['ext']) }));
+			const more = screen.getByTestId('facet-ext-more');
+			more.focus();
+			expect(document.activeElement).toBe(more);
+			await view.rerender(props({ more: new Set(['ext']), error: await offError() }));
+			await tick();
+			expect(screen.queryByTestId('facet-ext-more')).toBeNull();
+			expect(document.activeElement).toBe(screen.getByTestId('facet-rail'));
+			view.unmount();
+		});
+
+		it('stays on the control while the rail keeps its counts, and leaves focus outside alone', async () => {
+			const { ApiError } = await import('$lib/api/client');
+			const view = render(FacetRail, props({ more: new Set(['ext']) }));
+			const more = screen.getByTestId('facet-ext-more');
+			more.focus();
+			await view.rerender(
+				props({ more: new Set(['ext']), error: new ApiError(503, 'unavailable', 'down') })
+			);
+			await tick();
+			expect(document.activeElement).toBe(more);
+			// Focus outside the rail: an emptying rail doesn't take it.
+			const outside = document.createElement('button');
+			document.body.append(outside);
+			outside.focus();
+			await view.rerender(props({ more: new Set(['ext']), error: await offError() }));
+			await tick();
+			expect(document.activeElement).toBe(outside);
+			outside.remove();
+			view.unmount();
+		});
 	});
 });
