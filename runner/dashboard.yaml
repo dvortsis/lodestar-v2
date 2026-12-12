@@ -2316,12 +2316,12 @@ owner_queue:
   when: Soon; the runner sends the map first
 - n: 68
   type: decision
-  action: 'Notifications: 1.0 shows alert channels whose only working action is "Send test" until X-notify-dispatch lands. The runner recommends that 1.0 ships delivery if X-notify-dispatch merges before the cut, and otherwise hides the channels and the "Get alerts on your phone" step until 1.1'
+  action: 'Notifications: 1.0 shows alert channels whose only working action is "Send test" until X-notify-dispatch lands. The runner recommends that 1.0 ships delivery if X-notify-dispatch merges before the cut, and otherwise hides the channels and the "Get alerts on your phone" step until 1.1. With no answer by the cut, they are hidden'
   unblocks: X-aud-inactive-cta's alerts part (audit 2026-12-12, F-008)
   when: Before the 1.0 cut
 - n: 69
   type: decision
-  action: 'Three planned features have no slice yet: the low-resource mode you set (owner-decisions §1.6.3), and scheduled backups and the off/all file-index modes from the architecture (§10, §8). 1.0 or 1.1? The runner recommends 1.1 for all three, with 1.0 documenting the command-line backup and its help text corrected (X-aud-backup-truthful, X-aud-inactive-cta). Moving the low-resource mode to 1.1 also takes its figures out of the 1.0 10M gate (G-v1-10m) and M8-PERF-1'
+  action: 'Three planned features are not built: the low-resource mode you set (owner-decisions §1.6.3; only its trigram switch exists, X-trigram-switch), and scheduled backups and the off/all file-index modes from the architecture (§10, §8). 1.0 or 1.1? The runner recommends 1.1 for all three, with 1.0 documenting the command-line backup and its help text corrected (X-aud-backup-truthful, X-aud-inactive-cta). Moving the low-resource mode to 1.1 also takes its figures out of the 1.0 10M gate (G-v1-10m) and M8-PERF-1'
   unblocks: Slices for them, or a recorded deferral (audit 2026-12-12, F-007, F-009)
   when: Before the 1.0 cut
 - n: 70
