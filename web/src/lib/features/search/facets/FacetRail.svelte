@@ -174,7 +174,9 @@
 {/snippet}
 
 <div class="fr" data-testid="facet-rail">
-	{#if error}
+	<!-- A pattern search refused because pattern searches are off (the API's stable code and reason):
+	     the results banner already names the setting, and Retry would fail again, so none here. -->
+	{#if error && !(error.code === 'query_syntax' && error.reason === 'regex_off')}
 		<Banner kind="error" title={m.search_facets_error()}>
 			<span data-testid="facet-error">{m.search_facets_error_body()}</span>
 			{#snippet action()}

@@ -247,4 +247,26 @@ describe('FacetRail', () => {
 		await fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
 		expect(onretry).toHaveBeenCalled();
 	});
+
+	// X-results-retry-regex-off: the results banner names the setting and offers no Retry, which
+	// could only fail again, so the rail adds no second banner for this refusal (runner, option 2).
+	it('shows no error banner when pattern searches are off, and one for every other error', async () => {
+		const { ApiError } = await import('$lib/api/client');
+		const off = new ApiError(400, 'query_syntax', 'Anything.', { reason: 'regex_off' });
+		const first = render(FacetRail, props({ data: null, error: off }));
+		expect(screen.queryByTestId('facet-error')).toBeNull();
+		expect(screen.queryByRole('alert')).toBeNull();
+		expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
+		first.unmount();
+		for (const err of [
+			new ApiError(400, 'query_syntax', 'Unexpected end of query.', { field: 'q' }),
+			new ApiError(400, 'query_syntax', 'x', { reason: 'something_else' }),
+			new ApiError(400, 'bad_request', 'x', { reason: 'regex_off' })
+		]) {
+			const again = render(FacetRail, props({ data: null, error: err }));
+			expect(screen.getByTestId('facet-error')).toBeTruthy();
+			expect(screen.getByRole('button', { name: 'Retry' })).toBeTruthy();
+			again.unmount();
+		}
+	});
 });
