@@ -641,6 +641,7 @@ placement:
   - X-flake-portable-restart-3
   - X-flake-scrape-udp-port
   - X-flake-companions-loopback
+  - X-flake-overview-teardown
   - X-flake-dht-bootstrap
   - X-dht-reply-ratio-resolved
   - X-ci-no-fail-fast
