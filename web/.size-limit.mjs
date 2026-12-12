@@ -2088,7 +2088,11 @@ export default [
 	// X-facets-regex-off-settle (runner §2.26 grant, 2026-12-12): 20,717 → 20,775 B, measured 20,775 B
 	// (+58 B): the facets store doesn't settle that refusal either, so the next request for the same
 	// query runs again, and focus on a control in the rail moves to the rail when the rail empties for it.
-	entry('Facet rail (lazy)', facetsLazy, '20775 B'),
+	// X-facetshost-resubmit (runner §2.26 grant, 2026-12-12): 20,775 → 20,843 B, measured 20,843 B
+	// (+68 B): a resubmit of the shown query asks again for counts refused that way, the rail focus
+	// lands on is a group named Filters with the token ring (also after a Retry before any counts),
+	// and the bottom sheet's Show N results shows no count for a refused staged query.
+	entry('Facet rail (lazy)', facetsLazy, '20843 B'),
 	// runner, 2026-10-31, S-search-5: +0.2 KB for the View and Select controls and their messages;
 	// still under the 45 KB per-view cap (§10.1).
 	// runner, 2026-10-31, X-build-stable-name (§2.26): SHA in version literal varies gzip ±few B; was 4,593–4,603 B on main

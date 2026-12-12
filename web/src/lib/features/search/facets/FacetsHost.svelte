@@ -7,7 +7,7 @@
 	// The rail's chunk, its counts and the sheet load only where the rail shows: below x-large, on
 	// the first open.
 	import { createPending } from './pending.svelte';
-	import { onMount } from 'svelte';
+	import { onMount, untrack } from 'svelte';
 	import Sliders from '~icons/ph/sliders-horizontal-bold';
 	import { formatCount } from '$lib/format';
 	import { currentLocale } from '$lib/i18n/locale.svelte';
@@ -79,6 +79,17 @@
 		const [ast, sort, hidden, , browse] = shown;
 		void live.load({ ast, sort, hidden, browse, lease: results.lease, limits });
 	});
+	// A resubmit of the shown query asks again for counts refused because pattern searches are off
+	// (the rail shows none, and no Retry). W5 parses it again, so its AST is new though the query
+	// isn't; the rows' query and lease don't move, so the effect above wouldn't run. Only W5's AST
+	// is read: the answer can't run this again.
+	$effect(() => {
+		const now = JSON.stringify(search.ast);
+		untrack(() => {
+			if (wanted && live.error?.reason === 'regex_off' && now === JSON.stringify(shown?.[0]))
+				void live.retry();
+		});
+	});
 
 	// What a click edits: the newest query, never the rows' (`shown` changes only when /search
 	// answers, so two quick clicks, or a click after a new query failed, would edit a stale one).
@@ -143,9 +154,12 @@
 	}
 
 	const count = $derived(chipClauses(search.ast).length);
+	// The staged query's counts once they're in: none while they load, or after the request failed
+	// (the counts it still holds are the last staged query's).
+	const settled = $derived(!preview.loading && !preview.error && preview.data);
 	const showLabel = $derived.by(() => {
-		const d = staging ? preview.data : live.data;
-		if (!d || (staging && preview.loading)) return m.search_facets_show_results({ count: '…' });
+		const d = staging ? settled : live.data;
+		if (!d) return m.search_facets_show_results({ count: '…' });
 		return d.total === 1 && !d.total_approx
 			? m.search_facets_show_results_one()
 			: m.search_facets_show_results({
@@ -153,7 +167,7 @@
 				});
 	});
 	// §10.13: a staged click's only feedback is this count, so it is said politely once it settles.
-	const said = $derived(staging && !preview.loading && preview.data ? showLabel : '');
+	const said = $derived(staging && settled ? showLabel : '');
 </script>
 
 {#snippet rail()}
