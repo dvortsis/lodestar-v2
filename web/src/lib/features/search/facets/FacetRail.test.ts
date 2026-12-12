@@ -317,6 +317,40 @@ describe('FacetRail', () => {
 			}
 		});
 
+		// X-facetshost-resubmit: the rail focus lands on is named, with the token focus ring.
+		it('lands on a group named Filters, with the token focus ring', async () => {
+			const view = render(FacetRail, props({ more: new Set(['ext']) }));
+			try {
+				screen.getByTestId('facet-ext-more').focus();
+				await view.rerender(props({ more: new Set(['ext']), error: await offError() }));
+				await tick();
+				const rail = screen.getByRole('group', { name: 'Filters' });
+				expect(document.activeElement).toBe(rail);
+				expect(rail.classList.contains('ls-focus')).toBe(true);
+			} finally {
+				view.unmount();
+			}
+		});
+
+		// X-facetshost-resubmit: Retry before any counts clears the error while its request is out, so
+		// the banner and its Retry go with nothing left in the rail.
+		it('moves from Retry to the rail when Retry goes before any counts', async () => {
+			const { ApiError } = await import('$lib/api/client');
+			const down = new ApiError(503, 'unavailable', 'down');
+			const view = render(FacetRail, props({ data: null, error: down }));
+			try {
+				const retry = screen.getByRole('button', { name: 'Retry' });
+				retry.focus();
+				expect(document.activeElement).toBe(retry);
+				await view.rerender(props({ data: null, error: null }));
+				await tick();
+				expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
+				expect(document.activeElement).toBe(screen.getByRole('group', { name: 'Filters' }));
+			} finally {
+				view.unmount();
+			}
+		});
+
 		it('stays on the control while the rail keeps its counts, and leaves focus outside alone', async () => {
 			const { ApiError } = await import('$lib/api/client');
 			const view = render(FacetRail, props({ more: new Set(['ext']) }));
