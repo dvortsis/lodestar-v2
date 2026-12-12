@@ -1072,6 +1072,7 @@ placement:
   - X-sec-S8-42b
   - X-sec-S5-11-12
   - X-upd-notice-owners
+  - X-upd-notice-owners-guide
   - X-stream-client-key
   - X-sec-S5-03-10
   - X-sec-S5-02-04
