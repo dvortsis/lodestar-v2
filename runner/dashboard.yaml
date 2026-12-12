@@ -310,6 +310,7 @@ placement:
   - X-vpn-bind-win-proof
   - D-vpn-guide
   - D-vpn-guide-followups
+  - D-vpn-weak-host-warning
 - ws: ws-filters
   match:
   - M-filters-dialogs
