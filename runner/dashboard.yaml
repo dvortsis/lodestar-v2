@@ -1051,6 +1051,7 @@ placement:
   - M8-DR-a
   - X-dra-*
   - X-discover-tabs-font-test
+  - X-discover-adult-arrival-scroll
   - X-shell-pill-width
   - X-first-view-headroom
 - ws: ws-m8-docs

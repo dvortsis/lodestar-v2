@@ -1602,6 +1602,8 @@ export default [
 	// runner §2.26, X-illustrations: §10.19 requires illustrations off for the toggle and Save-Data; the
 	// StateScene check costs ~80 B on this route.
 	// runner §2.26, X-discover-headroom: measured 42.4 KB after the keys moved on demand.
+	// runner §2.26, X-discover-adult-arrival-scroll: limit 35.35 → 35.366 KB (+16 B), the measured
+	// size (35349 → 35366 B, +17 B): the tab strip keeps a user's scroll when the Adult tab arrives.
 	// Don't import the key registry (`$lib/keys`) or `./commands` statically; j/k register after mount.
 	routeEntry(
 		'Discover route (own JS + CSS)',
@@ -1609,7 +1611,7 @@ export default [
 			onDemand: [/^chunk:keys$/, /features\/discover\/commands\.ts$/],
 			byChunk: true
 		}),
-		'35.35 KB'
+		'35.366 KB'
 	),
 	// Logs (S-logs-1): the live log's own JS + CSS, with the virtual list, the stream client and
 	// both languages' messages. Limit = measured + 10% (measured 35.97 KB).
