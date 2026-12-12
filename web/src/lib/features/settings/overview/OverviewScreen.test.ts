@@ -39,6 +39,8 @@ async function iconsLoaded(container: Element) {
 	const gear = render(IconGear).container.querySelector('svg')!.innerHTML;
 	const lists = [...container.querySelectorAll('nav')];
 	expect(lists).toHaveLength(2);
+	// With no such screen the wait below would pass at once and the teardown flake (#1431) return.
+	expect(screens.filter((s) => !s.icon).length).toBeGreaterThan(0);
 	await until(() => {
 		const gears = lists.flatMap((nav) => {
 			const links = [...nav.querySelectorAll('a')];

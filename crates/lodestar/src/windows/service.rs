@@ -4243,9 +4243,17 @@ mod tests {
         // writes to (`test_log`), so the values carry a string spelled so
         // no other test logs it: the interface names (refused for the
         // tab; accepted by both platforms' rules for the bind, which is
-        // then refused) and the bind's port.
+        // then refused) and the bind's address, a documentation one
+        // (RFC 5737) no other fixture uses.
         let marker = "q7vpnlogs";
-        let bind = "192.0.2.5:47613";
+        let ip = std::net::Ipv4Addr::new(198, 51, 100, 173);
+        let bind = format!("{ip}:47613");
+        // The address alone, in any form a line could hold it: the
+        // dotted quad (bare, with a port, in brackets, or v4-mapped as
+        // Rust prints it) and the v4-mapped address's last two groups in
+        // hex (`::ffff:c633:64ad`, compressed or not).
+        let [.., hi, lo] = ip.to_ipv6_mapped().segments();
+        let forms = [ip.to_string(), format!("{hi:x}:{lo:x}")];
         for toml in [
             format!("[dht]\ninterface = \"{marker}\\tm\"\n"),
             format!("[dht]\ninterface = \"{marker}-m\"\nbind = [\"{bind}\"]\n"),
@@ -4272,7 +4280,10 @@ mod tests {
             let log = crate::test_log::text();
             let leaked: Vec<&str> = log
                 .lines()
-                .filter(|l| l.contains(marker) || l.contains(bind))
+                .filter(|l| {
+                    let l = l.to_ascii_lowercase();
+                    l.contains(marker) || forms.iter().any(|f| l.contains(f.as_str()))
+                })
                 .collect();
             assert!(leaked.is_empty(), "a value reached the log: {leaked:?}");
         }
