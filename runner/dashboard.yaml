@@ -304,12 +304,14 @@ placement:
   - X-unraid-no-empty-dht-interface
   - X-svc-config-reason-log
   - X-vpn-node-id-reset
+  - X-vpn-logs
   - X-vpn-bind-win
   - X-vpn-companions
   - X-vpn-bind-win-proof
   - X-vpn-weak-host-check
   - D-vpn-guide
   - D-vpn-guide-followups
+  - D-vpn-weak-host-warning
 - ws: ws-filters
   match:
   - M-filters-dialogs

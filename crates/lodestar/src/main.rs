@@ -121,10 +121,15 @@ fn run() -> ExitCode {
     // the same checks as LODESTAR_DATA_DIR (it's passed to the drop as that
     // variable); `prepare` refuses what can't be checked the same way.
     let worker_data = match &command {
-        Command::Worker(a) => match cli::worker::prepare(a) {
-            Ok(d) => d,
-            Err(code) => return code,
-        },
+        Command::Worker(a) => {
+            // X-vpn-logs: its config's crawl interface refusal names the
+            // worker's own config.toml, not a value saved in the app.
+            config::load_for_worker();
+            match cli::worker::prepare(a) {
+                Ok(d) => d,
+                Err(code) => return code,
+            }
+        }
         _ => None,
     };
     let env = |k: &str| match (k, &worker_data) {
