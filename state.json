@@ -11869,7 +11869,7 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-12T21:15Z",
+    "updated": "2026-12-12T21:30Z",
     "items": [
       {
         "slot": 1,
@@ -11881,15 +11881,27 @@
       },
       {
         "slot": 2,
-        "status": "idle"
+        "slice": "X-unraid-worker-detect",
+        "role": "build",
+        "agent": "duet builder",
+        "doing": "building",
+        "since": "2026-12-12T21:30Z"
       },
       {
         "slot": 3,
-        "status": "idle"
+        "slice": "X-help-term-polish",
+        "role": "build",
+        "agent": "duet builder",
+        "doing": "building",
+        "since": "2026-12-12T21:30Z"
       },
       {
         "slot": 4,
-        "status": "idle"
+        "slice": "X-discover-adult-arrival-scroll",
+        "role": "build",
+        "agent": "duet builder",
+        "doing": "building",
+        "since": "2026-12-12T21:30Z"
       }
     ]
   },
@@ -13133,13 +13145,7 @@
   },
   "builder_followups": {
     "X-capacity-collect-allowlist": "docs/soak/tools/linux/collect.py LABELLED gains dht_peer_capacity_rejections_total{source} with a test_collect.py case (runner's crawler path; asked the runner)",
-    "X-capacity-source-by-pool-reason": "split capacity rejections by the pool's own reason (needs crates/sources plugin.rs PeerRequest, pool.rs, finders); from #1372 step 0",
-    "X-bt-count-heal": "the BitTorrent caps (cap_bt, cap_bt_source) trust kept counts as usenet did; same heal triggers; cost at the 2M cap is a \u00a72.26 call; from #1373",
-    "X-pia-region-id-check": "pia-login.sh: filter region ids in jq with the step's own region rule; one malformed US region now drops every region (fails closed); from #1370 review",
-    "X-rowactions-cards-arrowdown": "post-load ArrowDown on a Cards row menu (from #1377 review)",
     "X-sampler-streak-collect-allowlist": "docs/soak/tools/linux/collect.py LABELLED: dht_sample_known, dht_sample_struck, dht_sample_streak_events_total{event} (runner's crawler path)",
-    "X-alert-noun-rest": "remaining saved-search wording after #1381",
-    "X-regex-percolate-scope": "percolate.rs: use the regex scope (r17 first search/promoted row 0), from #1382",
     "X-shell-nav-cls": "back in queue; needs a machine with Chromium (none on the builder machine); see docs/decisions/2026-12-09-X-shell-nav-cls-revert.md",
     "X-help-torznab-wording": "help popover torznab_key says \"Torznab scope\"; the app says Torznab access (Settings -> Outputs); hand to X-glossary-drift; from #1411 review",
     "X-help-index-order": "/help term list: popover terms first splits related pairs (estimate/DHT estimate); an order list restores it; from #1411",
