@@ -13,3 +13,9 @@ Since #1422, a pattern search refused because `search.trigram` is off shows a sp
 2. Hide Retry for this refusal only; keep it for every other error. Where facets or live search show generic text for it, show nothing extra (no duplicate banner) or the same specific message, whichever the existing layout already does for other errors; report which.
 3. Vitest cases that fail on main; no fixed sleeps. size:ci within limits; report the delta. No limit raise without asking the builder first (stop and report).
 4. Web set: npm run check, npx vitest run, npm run build, npm run size:ci, and Playwright for any touched e2e spec.
+
+## Runner grant after step 0 (2026-12-12T13:40Z)
+§2.26 size calls, granted:
+- 'Search results (lazy)' 45,489 -> 45,524 B (+35 B): the results banner hides Retry for this refusal.
+- Facets: option 2 (no facets banner for this refusal; the results banner already explains it). 'Facet rail (lazy)' 20,669 -> 20,704 B (+35 B). Option 1 (+227 B) declined: the extra message repeats what the results banner says.
+`web/.size-limit.mjs` joins owns for those two entries only, each with a comment naming this slice. Record both calls in docs/decisions/2026-12-12-X-results-retry-regex-off.md (also owned). Use the measured values rounded up only as far as the existing entries' convention does.
