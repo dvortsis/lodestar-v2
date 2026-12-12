@@ -700,7 +700,7 @@
 	"settings_logging_ev_dht_bootstrap_names_skipped_n": "已跳过引导主机名",
 	"settings_logging_ev_dht_bootstrap_names_skipped_h": "爬取限定于一个网络接口时，不会查询主机名形式的 DHT 引导节点，因此会跳过它们。请用 IP 地址填写引导节点。",
 	"settings_logging_ev_dht_state_other_interface_n": "未沿用 DHT 状态",
-	"settings_logging_ev_dht_state_other_interface_h": "它是在另一 VPN 网络接口设置下保存的，因此 DHT 重新开始。更改该设置后只会发生一次。",
+	"settings_logging_ev_dht_state_other_interface_h": "它是在另一 VPN 网络接口设置下保存的，因此 DHT 重新开始。通常只在该设置更改或更新后出现一次。",
 	"settings_logging_ev_dht_bootstrap_unreachable_n": "无法连接 DHT 引导节点",
 	"settings_logging_ev_dht_bootstrap_unreachable_h": "无法连接用于启动 DHT 的节点。",
 	"settings_logging_ev_dht_restart_check_n": "DHT 重启检查",

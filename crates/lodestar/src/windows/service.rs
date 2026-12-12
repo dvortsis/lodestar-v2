@@ -4252,7 +4252,8 @@ mod tests {
                 "{as_worker}"
             );
             assert!(
-                as_worker.ends_with(crate::config::WORKER_INTERFACE_HINT),
+                as_worker.ends_with(crate::config::WORKER_INTERFACE_HINT)
+                    || as_worker.ends_with(crate::config::WORKER_BIND_HINT),
                 "{as_worker}"
             );
             assert!(!as_worker.contains("saved in the app"), "{as_worker}");

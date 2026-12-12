@@ -402,22 +402,28 @@ pub fn refuse_worker_interface(
 const RESET_SAVED_INTERFACE: &str = " (if it was saved in the app as the VPN interface, \
      `lodestar settings reset crawler.interface` removes it)";
 
-/// X-vpn-logs: `lodestar worker`'s hint in place of
+/// X-vpn-logs: `lodestar worker`'s hints in place of
 /// [`RESET_SAVED_INTERFACE`]. A worker has no settings saved in the app:
-/// its `dht.interface` is its own `config.toml`'s, and the load refuses a
-/// bad one there before `--interface` or `LODESTAR_DHT_INTERFACE` is read,
-/// so neither of those stands in for it.
-pub const WORKER_INTERFACE_HINT: &str = " (fix or remove interface under [dht] in this \
-     worker's config.toml: --interface and LODESTAR_DHT_INTERFACE don't stand in for a value \
-     there that's refused)";
+/// its `dht.interface` and `dht.bind` are its own config file's, and the
+/// load refuses them there before `LODESTAR_DHT_INTERFACE` (or the
+/// flag) is read. For a name the platform refuses: fix it or remove it.
+pub const WORKER_INTERFACE_HINT: &str =
+    " (fix or remove interface under [dht] in this worker's config file)";
+
+/// For a specific `dht.bind` with an interface: fix the address, and keep
+/// the interface, since removing it would crawl by any route.
+pub const WORKER_BIND_HINT: &str = " (fix bind under [dht] in this worker's config file, and \
+     keep interface so the crawl stays limited to it)";
 
 /// X-vpn-logs: a config refusal as `lodestar worker` gives it. A crawl
-/// interface refusal ([`Dht::crawl_interface`]) ends with
-/// [`WORKER_INTERFACE_HINT`] in place of the hint on resetting a value
+/// interface refusal ([`Dht::crawl_interface`]) ends with the worker's
+/// hint ([`WORKER_BIND_HINT`] for a specific `dht.bind`, else
+/// [`WORKER_INTERFACE_HINT`]) in place of the hint on resetting a value
 /// saved in the app; any other message is returned as it is. Only the
 /// hint changes: the refusal itself, and when it happens, are `serve`'s.
 pub fn for_worker(message: &str) -> String {
     match message.strip_suffix(RESET_SAVED_INTERFACE) {
+        Some(why) if why.ends_with(BIND_WITH_INTERFACE) => format!("{why}{WORKER_BIND_HINT}"),
         Some(why) => format!("{why}{WORKER_INTERFACE_HINT}"),
         None => message.to_owned(),
     }
@@ -429,9 +435,11 @@ static LOADS_FOR_WORKER: std::sync::OnceLock<()> = std::sync::OnceLock::new();
 /// X-vpn-logs: says, once and before the config is read, that this
 /// process is `lodestar worker` (`main`'s worker path), so
 /// [`Config::load`] words a crawl interface refusal for a worker
-/// ([`for_worker`]). The load and its message are the shared CLI's; this
-/// is the one place a worker's differs. The Windows service's worker
-/// maps its load's error itself (`windows::service::loaded_for`).
+/// ([`for_worker`]). The load and its message are the shared CLI's
+/// (`cli::run`), outside the worker's own code, so this flag stands in
+/// for the command there: every config this process loads is the
+/// worker's. The Windows service's worker never runs `main`'s worker
+/// path, so it maps its load's error itself (`windows::service::loaded_for`).
 pub fn load_for_worker() {
     let _ = LOADS_FOR_WORKER.set(());
 }
@@ -1534,17 +1542,22 @@ mod tests {
             .unwrap_err()
             .0
         };
-        for serve in [
-            refused("wg\n0", "0.0.0.0:6881"),
-            refused("wg0", "192.0.2.5:6881"),
+        for (serve, hint) in [
+            (refused("wg\n0", "0.0.0.0:6881"), WORKER_INTERFACE_HINT),
+            // The bind's hint never says to remove the interface.
+            (refused("wg0", "192.0.2.5:6881"), WORKER_BIND_HINT),
         ] {
             assert!(serve.ends_with(RESET_SAVED_INTERFACE), "{serve}");
             let worker = for_worker(&serve);
             let why = serve.strip_suffix(RESET_SAVED_INTERFACE).unwrap();
-            assert_eq!(worker, format!("{why}{WORKER_INTERFACE_HINT}"));
+            assert_eq!(worker, format!("{why}{hint}"));
             assert!(!worker.contains("saved in the app"), "{worker}");
             assert!(!worker.contains("lodestar settings"), "{worker}");
-            assert!(worker.contains("this worker's config.toml"), "{worker}");
+            assert!(
+                !worker.contains("--interface"),
+                "the service takes no flag: {worker}"
+            );
+            assert!(worker.contains("this worker's config file"), "{worker}");
             // As the services' load gives it, `config: ` first.
             assert_eq!(
                 for_worker(&format!("config: {serve}")),

@@ -700,7 +700,7 @@
 	"settings_logging_ev_dht_bootstrap_names_skipped_n": "Bootstrap names skipped",
 	"settings_logging_ev_dht_bootstrap_names_skipped_h": "With crawling limited to one network interface, DHT bootstrap entries that are host names aren't looked up, so they're skipped. Use IP addresses for bootstrap nodes.",
 	"settings_logging_ev_dht_state_other_interface_n": "DHT state not reused",
-	"settings_logging_ev_dht_state_other_interface_h": "It was saved with another VPN interface setting, so the DHT started fresh. This happens once after the setting changes.",
+	"settings_logging_ev_dht_state_other_interface_h": "It was saved with another VPN interface setting, so the DHT started fresh. Usually once, after that setting changes or an update.",
 	"settings_logging_ev_dht_bootstrap_unreachable_n": "DHT bootstrap unreachable",
 	"settings_logging_ev_dht_bootstrap_unreachable_h": "The nodes that start the DHT couldn't be reached.",
 	"settings_logging_ev_dht_restart_check_n": "DHT restart check",
