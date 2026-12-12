@@ -137,11 +137,19 @@ describe('FacetsHost: the bottom sheet’s Show N results', () => {
 	});
 
 	it.each([
-		['were refused (pattern searches off)', off],
-		['failed (a 503)', () => new ApiError(503, 'unavailable', 'down')]
+		[
+			'were refused (pattern searches off)',
+			off,
+			() => expect(screen.queryByTestId('facet-type-movie-count')).toBeNull()
+		],
+		[
+			'failed (a 503)',
+			() => new ApiError(503, 'unavailable', 'down'),
+			() => expect(screen.getByTestId('facet-error')).toBeTruthy()
+		]
 	])(
 		'shows no count when the shown query’s counts %s, not the last query’s',
-		async (_, failure) => {
+		async (_, failure, landed) => {
 			narrow();
 			post.mockResolvedValueOnce(response());
 			render(FacetsHost);
@@ -160,6 +168,8 @@ describe('FacetsHost: the bottom sheet’s Show N results', () => {
 			await fireEvent.click(screen.getByTestId('facet-open'));
 			await waitFor(() => expect(post).toHaveBeenCalledTimes(2), WAIT);
 			expect(bodies()[1]).toMatchObject({ ast: word('harbour'), lease: 'L2' });
+			// The failure has landed (not just the loading placeholder) before the label is read.
+			await waitFor(landed, WAIT);
 			await waitFor(
 				() => expect(screen.getByTestId('facet-show').textContent?.trim()).toBe('Show … results'),
 				WAIT
