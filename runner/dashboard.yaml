@@ -301,6 +301,7 @@ placement:
   - X-vpn-serve-env
   - X-vpn-worker-flag
   - X-unraid-no-empty-dht-interface
+  - X-svc-config-reason-log
   - X-vpn-bind-win
   - X-vpn-companions
   - X-vpn-bind-win-proof
