@@ -11910,6 +11910,13 @@ export interface components {
              *     one (a build older than 0.5.0's protocol minor 2).
              */
             version: string | null;
+            /**
+             * @description The worker said its VPN, the one network interface it crawls
+             *     through, is down: it stays connected but crawls nothing until the
+             *     interface is back. Its own word; false while it's offline, and for
+             *     a worker that never says (a build older than protocol minor 3).
+             */
+            vpn_down: boolean;
         };
         /** @description A worker's resource budget. 0 means no cap beyond the defaults. */
         WorkerBudget: {

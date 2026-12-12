@@ -334,6 +334,10 @@ struct SessionSlot {
     drain: mpsc::Sender<()>,
     /// The session sent its `About` (at most once).
     about: bool,
+    /// The worker's last word this session on its crawl interface
+    /// (`CrawlInterface`, minor 3): down. A session starts as up, and the
+    /// word goes with the session, so a disconnect clears it.
+    crawl_down: bool,
 }
 
 impl SessionSlot {
@@ -483,6 +487,11 @@ pub struct WorkerStatus {
     /// The app version the worker reported (`About`), kept after it
     /// disconnects; `None` for a worker that didn't report one.
     pub version: Option<String>,
+    /// The worker said its crawl interface (its VPN) is down
+    /// (`CrawlInterface`, minor 3), so it's connected but crawls nothing.
+    /// Only while connected: false once the session ends, and for a worker
+    /// that never says.
+    pub vpn_down: bool,
     pub stats: Stats,
     /// The public addresses the worker reported in `Hello` (at most
     /// `MAX_EXTERNAL_IPS`): a placement hint, its own word (WK-5).
@@ -1010,6 +1019,7 @@ impl ClusterServer {
                     last_seen_ms: s.last_seen_ms,
                     connected_since_ms: s.session.as_ref().map(|_| s.connected_ms),
                     version: s.version.clone(),
+                    vpn_down: s.session.as_ref().is_some_and(|slot| slot.crawl_down),
                     stats: s.stats,
                     external_ips: s.capabilities.external_ips.clone(),
                 }
@@ -1471,6 +1481,7 @@ impl ClusterServer {
                 stop: stop_tx,
                 drain: drain_tx,
                 about: false,
+                crawl_down: false,
             });
             state.identity = peer.identity.clone();
             state.last_seen_ms = now_ms;
@@ -1759,7 +1770,29 @@ impl ClusterServer {
                 self.reply(link, ToWorker::Reconciled(answer)).await
             }
             ToCoordinator::About { version } => self.about(peer, version),
+            ToCoordinator::CrawlInterface { down } => self.crawl_interface(peer, down),
         }
+    }
+
+    /// A worker's `CrawlInterface` (minor 3): kept on its session, as
+    /// often as it changes. Refused like any invalid frame from a worker
+    /// that said an older minor in `Hello`; a replaced session's is
+    /// ignored.
+    fn crawl_interface(&self, peer: &Peer, down: bool) -> Flow {
+        if peer.minor < MINOR_CRAWL_INTERFACE {
+            bump(&self.counters.protocol_errors);
+            return Flow::Stop(StopReason::Protocol);
+        }
+        let mut fleet = lock(&self.fleet);
+        if let Some(slot) = fleet
+            .workers
+            .get_mut(&peer.worker)
+            .and_then(|state| state.session.as_mut())
+            .filter(|s| s.id == peer.session)
+        {
+            slot.crawl_down = down;
+        }
+        Flow::Continue
     }
 
     /// A worker's `About` (minor 2). Refused like any invalid frame from a

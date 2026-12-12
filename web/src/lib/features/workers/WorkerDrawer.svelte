@@ -167,6 +167,8 @@
 				<p class="text-small text-muted-text">{m.workers_quarantined_help()}</p>
 			{:else if w.status === 'offline'}
 				<p class="text-small text-muted-text">{m.workers_offline_help()}</p>
+			{:else if w.vpn_down}
+				<p class="text-small text-muted-text">{m.workers_vpn_down_help()}</p>
 			{/if}
 			{#if w.clock_skewed && w.status !== 'offline'}
 				<Banner kind="warning">{m.workers_skew_help()}</Banner>

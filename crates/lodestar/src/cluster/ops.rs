@@ -644,6 +644,8 @@ impl Workers {
                 _ => StatusDto::Offline,
             },
             version: st.and_then(|s| s.version.clone()),
+            // The worker's word, and only while its session lasts.
+            vpn_down: st.is_some_and(|s| s.connected && s.vpn_down),
         }
     }
 
@@ -1934,6 +1936,40 @@ mod tests {
         let a = c.workers.placement().assignment(w).expect("planned");
         assert_eq!((a.pool_cap, a.dht), (1234, None));
         assert_eq!(a.budget.up_kbps, 1000);
+        c.stop().await;
+    }
+
+    /// X-vpn-worker-status: a worker that says its crawl interface (its
+    /// VPN) is down is listed with `vpn_down` until it says it's back, and
+    /// not once it disconnects; it stays online throughout.
+    #[tokio::test]
+    async fn a_worker_s_vpn_down_shows_while_it_is_connected() {
+        let dir = tempfile::tempdir().unwrap();
+        let c = coordinator(dir.path(), true).await;
+        let (creds, _) = c.join("w1").await;
+        let w = creds.worker();
+        let s = c.connect(&creds).await;
+        let online = c.wait_status(w, StatusDto::Online).await;
+        assert!(!online.vpn_down);
+        let said = |down: bool| {
+            let (c, h) = (&c, s.handle());
+            async move {
+                assert!(h.crawl_interface(down).await.unwrap(), "sent");
+                until("the list follows", || async move {
+                    let st = c.status(w).await;
+                    (st.as_ref().is_some_and(|st| st.vpn_down == down), st)
+                })
+                .await
+                .unwrap()
+            }
+        };
+        let down = said(true).await;
+        assert_eq!(down.status, StatusDto::Online, "still connected");
+        said(false).await;
+        said(true).await;
+        drop(s);
+        let offline = c.wait_status(w, StatusDto::Offline).await;
+        assert!(!offline.vpn_down, "cleared with the session");
         c.stop().await;
     }
 
