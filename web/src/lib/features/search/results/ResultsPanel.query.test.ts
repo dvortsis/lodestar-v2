@@ -146,6 +146,27 @@ describe('ResultsPanel with a query', () => {
 		await waitFor(() => expect(results.hits).toHaveLength(3), WAIT);
 	});
 
+	// X-results-regex-off-settle: pattern searches turned off after the first page. The footer says so
+	// as the results banner would, offers no Retry (it would fail again), and focus moves to the words.
+	it('a page refused because pattern searches are off says so, with no Retry', async () => {
+		const { ApiError } = await import('$lib/api/client');
+		api.post
+			.mockResolvedValueOnce(page([1, 2], { total: 9, next_cursor: 'c1' }))
+			.mockRejectedValueOnce(
+				new ApiError(400, 'query_syntax', 'Anything.', { reason: 'regex_off' })
+			);
+		render(ResultsPanel, { focusBar: () => {} });
+		const more = await screen.findByRole('button', { name: 'Load more torrents' }, WAIT);
+		more.focus();
+		more.click();
+		const words = await screen.findByText(/^Pattern searches are turned off/, {}, WAIT);
+		expect(words.closest('[role="alert"]')!.querySelector('button')).toBeNull();
+		expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
+		expect(screen.queryByText("Couldn't load more torrents")).toBeNull();
+		await waitFor(() => expect(document.activeElement).toBe(words), WAIT);
+		expect(screen.getAllByRole('row')).toHaveLength(2);
+	});
+
 	it('drops the old rows on unmount: a failed request after a remount shows none of them', async () => {
 		api.post.mockResolvedValue(page([1, 2]));
 		const first = render(ResultsPanel, { focusBar: () => {} });

@@ -269,4 +269,27 @@ describe('FacetRail', () => {
 			again.unmount();
 		}
 	});
+
+	// X-results-regex-off-settle: the counts the rail still holds are the last query's, so for this
+	// refusal it shows none of them; every other error keeps them under its banner.
+	it('shows no counts when pattern searches are off, and keeps them for every other error', async () => {
+		const { ApiError } = await import('$lib/api/client');
+		const off = new ApiError(400, 'query_syntax', 'Anything.', { reason: 'regex_off' });
+		const first = render(FacetRail, props({ error: off }));
+		expect(screen.queryByTestId('facet-type-movie-count')).toBeNull();
+		expect(screen.queryByTestId('facet-more')).toBeNull();
+		expect(screen.getByTestId('facet-rail').textContent?.trim()).toBe('');
+		first.unmount();
+		for (const err of [
+			null,
+			new ApiError(400, 'query_syntax', 'Unexpected end of query.', { field: 'q' }),
+			new ApiError(400, 'query_syntax', 'x', { reason: 'something_else' }),
+			new ApiError(400, 'bad_request', 'x', { reason: 'regex_off' }),
+			new ApiError(503, 'unavailable', 'down')
+		]) {
+			const again = render(FacetRail, props({ error: err }));
+			expect(screen.getByTestId('facet-type-movie-count').textContent).toContain('812');
+			again.unmount();
+		}
+	});
 });

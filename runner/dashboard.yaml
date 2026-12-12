@@ -862,6 +862,7 @@ placement:
   - X-trigram-switch-guide
   - X-search-pattern-refused-message
   - X-results-retry-regex-off
+  - X-results-regex-off-settle
   - X-regex-lazy-verify
   - X-regex-percolate-scope
   - X-regex-permit
