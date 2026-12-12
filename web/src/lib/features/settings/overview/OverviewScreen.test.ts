@@ -4,7 +4,9 @@
 // CSS (jsdom applies no media queries); the e2e spec `settings-overview-narrow.keyboard.test.ts`
 // checks that, with the Tab order, in a browser.
 import { expect, it, vi } from 'vitest';
-import { render } from '@testing-library/svelte';
+import { render, waitFor } from '@testing-library/svelte';
+import IconGear from '~icons/ph/gear-bold';
+import { screens } from '../shell/screens';
 import OverviewScreen from './OverviewScreen.svelte';
 import ShellWithOverview from './testing/ShellWithOverview.svelte';
 
@@ -26,8 +28,32 @@ vi.mock('../form/schema', () => ({
 const before = (a: Element, b: Element) =>
 	(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
 const titles = (nav: Element) => [...nav.querySelectorAll('a')].map((a) => a.textContent?.trim());
+const until = (check: () => void) => waitFor(check, { timeout: 10_000 });
 
-it('renders the shell list of screens between Start here and Changed from default', () => {
+// Once mounted, the shell imports find-keys.ts (the `/` key, through the keys registry, and the
+// icons in nav-icons.ts), and each screen's NavIcon imports its `iconLoad`. A test that ends with
+// one of those imports still loading leaves it to resolve after the file's environment is torn
+// down, which vitest reports as an EnvironmentTeardownError. The icons show when both are in:
+// every screen with no icon of its own has swapped the gear for its own icon, in each list.
+async function iconsLoaded(container: Element) {
+	const gear = render(IconGear).container.querySelector('svg')!.innerHTML;
+	const lists = [...container.querySelectorAll('nav')];
+	expect(lists).toHaveLength(2);
+	await until(() => {
+		const gears = lists.flatMap((nav) => {
+			const links = [...nav.querySelectorAll('a')];
+			expect(links).toHaveLength(screens.length);
+			// Each screen by its own link; a missing link or icon counts as one still loading.
+			const shown = (id: string) =>
+				links.find((a) => a.getAttribute('href') === `/settings/${id}`)?.querySelector('svg')
+					?.innerHTML ?? gear;
+			return screens.filter((s) => !s.icon && shown(s.id) === gear).map((s) => s.id);
+		});
+		expect(gears).toEqual([]);
+	});
+}
+
+it('renders the shell list of screens between Start here and Changed from default', async () => {
 	const { container } = render(ShellWithOverview);
 	const search = container.querySelector('input[type="search"]')!;
 	const attention = container.querySelector('#overview-attention')!;
@@ -44,6 +70,7 @@ it('renders the shell list of screens between Start here and Changed from defaul
 	// The same list as the two-pane one, every screen in navigation order.
 	expect(titles(here)).toEqual(titles(aside));
 	expect(titles(here).length).toBeGreaterThanOrEqual(10);
+	await iconsLoaded(container);
 });
 
 it('renders no list of its own outside the shell', () => {
