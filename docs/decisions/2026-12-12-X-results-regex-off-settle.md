@@ -1,4 +1,4 @@
-# X-results-regex-off-settle decisions
+# X-results-regex-off-settle decisions (#1429)
 
 Follow-up from the review of X-results-retry-regex-off (`docs/decisions/2026-12-12-X-results-retry-regex-off.md`). Since that slice the results banner offers no Retry when the API refuses a pattern search because `search.trigram` is off (code `query_syntax`, reason `regex_off`). But the results store treated every failed query as settled until Retry ran, so someone who stayed on Search while the setting was turned back on couldn't run the same query again without editing it or reloading the page. Architecture §10.14 (what happened, then what to do).
 

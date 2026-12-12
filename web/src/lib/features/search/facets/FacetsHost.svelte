@@ -154,11 +154,15 @@
 	}
 
 	const count = $derived(chipClauses(search.ast).length);
-	// The staged query's counts once they're in: none while they load, or after the request failed
-	// (the counts it still holds are the last staged query's).
-	const settled = $derived(!preview.loading && !preview.error && preview.data);
+	// The counted query's counts once they're in: none while they load, or after the request failed
+	// (the counts a store still holds then are its last query's: the last staged one, or for the live
+	// store the last shown one).
+	const settled = $derived.by(() => {
+		const c = staging ? preview : live;
+		return !c.loading && !c.error && c.data;
+	});
 	const showLabel = $derived.by(() => {
-		const d = staging ? settled : live.data;
+		const d = settled;
 		if (!d) return m.search_facets_show_results({ count: '…' });
 		return d.total === 1 && !d.total_approx
 			? m.search_facets_show_results_one()

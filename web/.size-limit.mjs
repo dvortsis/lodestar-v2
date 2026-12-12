@@ -2092,7 +2092,10 @@ export default [
 	// (+68 B): a resubmit of the shown query asks again for counts refused that way, the rail focus
 	// lands on is a group named Filters with the token ring (also after a Retry before any counts),
 	// and the bottom sheet's Show N results shows no count for a refused staged query.
-	entry('Facet rail (lazy)', facetsLazy, '20843 B'),
+	// X-facets-live-stale-count (runner §2.26 grant, 2026-12-12): 20,843 → 20,848 B, measured 20,848 B
+	// (+5 B): Show N results counts the live counts too only once they're in with no error, so it
+	// never shows another query's total.
+	entry('Facet rail (lazy)', facetsLazy, '20848 B'),
 	// runner, 2026-10-31, S-search-5: +0.2 KB for the View and Select controls and their messages;
 	// still under the 45 KB per-view cap (§10.1).
 	// runner, 2026-10-31, X-build-stable-name (§2.26): SHA in version literal varies gzip ±few B; was 4,593–4,603 B on main

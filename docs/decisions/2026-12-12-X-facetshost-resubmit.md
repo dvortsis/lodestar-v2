@@ -1,4 +1,4 @@
-# X-facetshost-resubmit decisions
+# X-facetshost-resubmit decisions (#1432)
 
 Follow-up from the review of X-facets-regex-off-settle (`docs/decisions/2026-12-12-X-facets-regex-off-settle.md`). That slice stopped the facets store from settling a pattern search refused because `search.trigram` is off (code `query_syntax`, reason `regex_off`), and moved focus to the rail when the rail empties for it. Four gaps were left: in the x-large rail a resubmit of the same query didn't ask again, the rail focus landed on had no name and the browser's own ring, focus on a Retry before any counts was lost, and the bottom sheet's "Show N results" kept the last staged query's count after the next one was refused. Architecture §10.4 (the rail), §10.13 (focus), §10.14 (what happened, then what to do).
 
