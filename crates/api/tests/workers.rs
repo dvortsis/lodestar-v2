@@ -65,6 +65,7 @@ fn worker(id: u32) -> Worker {
         connected_since: Some(1_700_000_000),
         display_name: None,
         version: None,
+        vpn_down: false,
         clock_skewed: false,
         cpu_permille: Some(150),
         dht: DhtPin::Auto,
@@ -508,6 +509,33 @@ async fn each_action_reaches_the_binary() {
         *f.fake.as_ref().unwrap().calls.lock().unwrap(),
         ["drain 3", "pause 3", "resume 3", "update 3", "revoke 3"]
     );
+}
+
+/// X-vpn-worker-status: a worker that says its VPN is down is listed
+/// with `vpn_down`, and every other one with it false.
+#[tokio::test]
+async fn the_list_says_which_workers_have_their_vpn_down() {
+    let f = fixture();
+    let cookie = session(&f);
+    let get = || req("GET", "/api/v1/workers", Some(&cookie), None);
+    let list = send(&f, get()).await;
+    assert_eq!(list.body["workers"][0]["vpn_down"], json!(false));
+    f.fake.as_ref().unwrap().workers.lock().unwrap().insert(
+        4,
+        Worker {
+            vpn_down: true,
+            ..worker(4)
+        },
+    );
+    let list = send(&f, get()).await;
+    assert_eq!(list.status, 200, "{}", list.text);
+    let down: Vec<_> = list.body["workers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|w| (w["id"].clone(), w["vpn_down"].clone()))
+        .collect();
+    assert_eq!(down, [(json!(3), json!(false)), (json!(4), json!(true))]);
 }
 
 #[tokio::test]

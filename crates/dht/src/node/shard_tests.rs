@@ -131,11 +131,13 @@ fn the_full_shard_is_no_shard() {
         ids: secure_id::virtual_ids(&public(), 4, &mut StdRng::seed_from_u64(1)),
         external_ip: Some(public()),
         nodes: vec![],
+        iface: None,
     };
     let saved_stale = State {
         ids: vec![NodeId([7; 20]); 3],
         external_ip: Some(public()),
         nodes: vec![],
+        iface: None,
     };
     for saved in [None, Some(&saved_public), Some(&saved_stale)] {
         for prefixes in [false, true] {
@@ -256,6 +258,7 @@ fn saved_ids_outside_the_shard_are_regenerated() {
         ids: secure_id::virtual_ids(&ip, 4, &mut StdRng::seed_from_u64(1)),
         external_ip: Some(ip),
         nodes: vec![],
+        iface: None,
     };
     let a = idle(Some(shard), false, 4, Some(&saved), 3);
     assert_eq!(a.ids.len(), 2);
@@ -301,6 +304,7 @@ fn saved_ids_outside_the_shard_are_regenerated() {
         ids: kept.ids.clone(),
         external_ip: Some("203.0.113.9".parse().unwrap()),
         nodes: vec![],
+        iface: None,
     };
     let d = idle(Some(shard), false, 4, Some(&other), 3);
     assert!(
@@ -321,6 +325,7 @@ fn without_a_public_address_saved_ids_wait_for_the_vote() {
             ids: vec![NodeId([9; 20]), NodeId([8; 20])],
             external_ip,
             nodes: vec![],
+            iface: None,
         };
         let mut a = idle(Some(shard), false, 4, Some(&saved), 6);
         assert_eq!(a.ids, [NodeId([9; 20])]);
@@ -369,6 +374,7 @@ fn the_vote_re_ids_kept_ids_that_repeat_a_slot() {
         ids: twice.clone(),
         external_ip: None,
         nodes: vec![],
+        iface: None,
     };
     let mut a = idle(Some(shard), false, 4, Some(&saved), 3);
     assert_eq!(a.ids, twice, "kept until the vote");
@@ -398,6 +404,7 @@ fn without_a_shard_ids_may_share_a_slot() {
         ids: ids.clone(),
         external_ip: None,
         nodes: vec![],
+        iface: None,
     };
     let mut a = idle(None, false, 16, Some(&saved), 3);
     vote_for(&mut a, ip);
@@ -497,7 +504,7 @@ proptest! {
         for ip in [IpAddr::from(v4.to_be_bytes()), IpAddr::from(v6.to_be_bytes())] {
             prop_assume!(!secure_id::is_exempt(&ip));
             // At start from a stale saved state, and on the re-id.
-            let stale = State { ids: vec![NodeId([0; 20])], external_ip: Some(ip), nodes: vec![] };
+            let stale = State { ids: vec![NodeId([0; 20])], external_ip: Some(ip), nodes: vec![], iface: None };
             let a = idle(Some(s1), false, want, Some(&stale), seed);
             let b = idle(Some(s2), false, want, Some(&stale), seed);
             let mut c = idle(Some(s1), false, want, None, seed);

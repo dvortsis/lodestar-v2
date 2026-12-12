@@ -57,6 +57,25 @@ describe('Workers screen: the list', () => {
 		expect(screen.getByTestId('workers-add')).toBeTruthy();
 	});
 
+	it('says VPN down, as icon and text, for a connected worker whose VPN is down', async () => {
+		setup(
+			list([
+				worker(1, { name: 'alpha', vpn_down: true }),
+				worker(2, { name: 'beta' }),
+				// Offline: its last word isn't shown (the server sends false then too).
+				worker(3, { name: 'gamma', status: 'offline', vpn_down: true })
+			])
+		);
+		const table = await screen.findByTestId('workers-table');
+		const row = (id: number) => table.querySelector(`tr[data-worker="${id}"]`)!;
+		const down = row(1).querySelector('[data-vpn-down]')!;
+		expect(text(down)).toBe('VPN down');
+		expect(down.querySelector('svg')).toBeTruthy();
+		expect(text(row(1))).toContain('Online');
+		expect(row(2).querySelector('[data-vpn-down]')).toBeNull();
+		expect(row(3).querySelector('[data-vpn-down]')).toBeNull();
+	});
+
 	it('shows cards instead of the table below 640 px, problems first', async () => {
 		wide = false;
 		setup(list([worker(1, { name: 'alpha' }), worker(2, { name: 'beta', status: 'offline' })]));
@@ -124,6 +143,20 @@ describe('Workers screen: the drawer', () => {
 			expect(document.activeElement).toBe(within(drawer).getByRole('button', { name: 'Resume' }))
 		);
 		expect(writes().map((w) => `${w.method} ${w.path}`)).toEqual(['POST /workers/1/pause']);
+	});
+
+	it('says the worker stopped crawling on its own while its VPN is down', async () => {
+		setup(list([worker(1, { name: 'alpha', vpn_down: true })]));
+		const drawer = await openDrawer('alpha');
+		expect(text(drawer.querySelector('[data-vpn-down]')!)).toBe('VPN down');
+		expect(within(drawer).getByText(/resumes when the VPN is back/)).toBeTruthy();
+	});
+
+	it('says nothing of a VPN for a worker whose VPN is up', async () => {
+		setup();
+		const drawer = await openDrawer('alpha');
+		expect(drawer.querySelector('[data-vpn-down]')).toBeNull();
+		expect(within(drawer).queryByText(/resumes when the VPN is back/)).toBeNull();
 	});
 
 	it('says why a refused action changed nothing', async () => {

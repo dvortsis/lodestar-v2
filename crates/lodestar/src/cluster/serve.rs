@@ -5523,6 +5523,7 @@ mod tests {
             last_seen_ms: 0,
             connected_since_ms: None,
             version: None,
+            vpn_down: false,
             stats: Default::default(),
             external_ips: Vec::new(),
         }];

@@ -158,6 +158,11 @@ pub struct Worker {
     /// one (a build older than 0.5.0's protocol minor 2).
     #[schema(required = true)]
     pub version: Option<String>,
+    /// The worker said its VPN, the one network interface it crawls
+    /// through, is down: it stays connected but crawls nothing until the
+    /// interface is back. Its own word; false while it's offline, and for
+    /// a worker that never says (a build older than protocol minor 3).
+    pub vpn_down: bool,
 }
 
 /// `GET /workers`.

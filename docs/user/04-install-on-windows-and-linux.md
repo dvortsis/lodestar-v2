@@ -364,7 +364,7 @@ Then restart Lodestar, because the change applies at the next start:
 - Linux: run `sudo systemctl restart lodestar`.
 
 ## 4.8 Keep Lodestar up to date on Windows
-<!-- index: updates; Windows update; Install now; install window; rollback; probation; Restart now; Event Viewer; update helper; previous.exe; signed list; event ID 901; An update can't be rolled back -->
+<!-- index: updates; Windows update; Install now; install window; rollback; probation; Restart now; Event Viewer; update helper; previous.exe; signed list; event ID 901; event ID 900; An update can't be rolled back; Lodestar didn't install the update -->
 
 > [!NOTE]
 > **(Newer than v0.5.1)** v0.5.1 has no in-app update engine. To update it, install the newer MSI over the old one by hand. For the portable ZIP, replace everything in its folder except `data`. Take a [backup](03-keep-lodestar-safe.md#37-back-up-and-restore) first. Everything in this section needs a newer version.
@@ -469,6 +469,25 @@ Sometimes Windows needs a restart to put the new files in place. Nothing asks yo
 ![The Updates screen with the status card showing 0.5.3 available and an Install now button](images/windows-update-status-illustration.svg)
 *Figure 4.3: The Updates status card. Illustration, not a live screenshot.*
 
+#### If the page says "Lodestar didn't install the update" (newer than v0.5.1)
+
+**Settings → Updates** shows this notice when the update helper stopped before it changed anything. Nothing was installed or changed, and Lodestar is still on the old version.
+
+Before it installs, the helper makes sure no program still runs under the Lodestar service's Windows account, `NT SERVICE\Lodestar`. For some running programs, it couldn't confirm which account owns them. It can't rule out that one of them is still Lodestar's, so it stopped.
+
+1. Select **Install now** to try again.
+   **Result:** the update installs as in the steps above, or the notice comes back.
+2. If the notice keeps coming back, open **Event Viewer**, then **Windows Logs → Application**. Look for an **Error** from the source **Lodestar update helper**, event ID 900, whose text reads like this:
+
+   ```text
+   Lodestar's update helper didn't install the update: the account that owns 2 running process(es) couldn't be confirmed.
+   ```
+
+   The number is how many running programs it couldn't confirm. Another Error 900 from the same source may sit beside it and name the refusal without a number. Read the one with the number.
+3. Include that event's text when you [ask for help](06-troubleshooting.md#63-get-help).
+
+Event ID 900 also marks a failed rollback (below). Its text says which step stopped, so the two don't look alike.
+
 ### Update the portable ZIP
 
 With **Install automatically**, these steps run without you inside the install window, while the console window is open. To update now, follow them yourself.
@@ -542,6 +561,7 @@ What to expect once a restart is offered:
 | Problem | What to do |
 |---|---|
 | **Install now** is missing or does nothing | The button shows only while a newer release is offered, it hasn't been skipped, and this install can update itself. If the last check is out of date, it refuses. Select **Check now**. For a service, the data folder must be `C:\ProgramData\Lodestar`. The portable folder must hold `lodestar.exe` with `data` beside it. The reason shows beside **Install automatically** under **How to update**. |
+| The page says "Lodestar didn't install the update" | The update helper couldn't confirm which account owns some running programs, so it installed nothing. Select **Install now** to try again. If it keeps happening, follow [the steps for this notice](#if-the-page-says-lodestar-didnt-install-the-update-newer-than-v051). |
 | The page says the update is waiting | Windows wouldn't start the service at the end of the install, so nothing changed. Lodestar tries again at the next Windows start unless you switch updates **Off** or pause them first. |
 | An update didn't install by itself | Open **Settings → Updates** and read the release's line. It shows when it installs, if it will. A release that needs manual steps, a level above **Which releases**, a pause, or **An update can't be rolled back** keeps it waiting for **Install now**. Check that the PC is on during the install window. |
 | The update rolled back | The failed version is skipped, so **Install now** refuses it. Keep running the old version and wait for the next release. Report the failure ([section 6.3](06-troubleshooting.md#63-get-help)), and don't install the failed build by hand. |

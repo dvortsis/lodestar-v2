@@ -287,6 +287,7 @@ placement:
   - X-settings-leave-guard-split
   - X-settings-find
   - X-field-layout
+  - X-overview-order-narrow
   - X-setup-token-boot
   - X-setup-token-nits
   - X-first-run
@@ -298,6 +299,11 @@ placement:
   - X-vpn-bind-ui
   - X-vpn-bind-worker
   - X-vpn-serve-env
+  - X-vpn-worker-flag
+  - X-vpn-worker-status
+  - X-unraid-no-empty-dht-interface
+  - X-svc-config-reason-log
+  - X-vpn-node-id-reset
   - X-vpn-bind-win
   - X-vpn-companions
   - X-vpn-bind-win-proof
@@ -852,6 +858,7 @@ placement:
   - RX-1
   - RX-2
   - X-trigram-switch
+  - X-trigram-switch-guide
   - X-regex-lazy-verify
   - X-regex-percolate-scope
   - X-regex-permit
@@ -1070,6 +1077,7 @@ placement:
   - X-sec-S8-42b
   - X-sec-S5-11-12
   - X-upd-notice-owners
+  - X-upd-notice-owners-guide
   - X-stream-client-key
   - X-sec-S5-03-10
   - X-sec-S5-02-04

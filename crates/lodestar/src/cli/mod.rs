@@ -849,6 +849,7 @@ mod tests {
                 data,
                 rotate_key: false,
                 join_only: false,
+                interface: None,
             })
         };
         let (c, _) =
@@ -1092,6 +1093,7 @@ mod tests {
             data: Some(service_dir.clone()),
             rotate_key: false,
             join_only: false,
+            interface: None,
         });
         assert!(refused(load_config(&worker, None, &install, &none, refuse)));
 

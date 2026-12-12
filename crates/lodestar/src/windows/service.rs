@@ -1140,6 +1140,7 @@ where
             data: None,
             rotate_key: false,
             join_only: false,
+            interface: None,
         })) => Role::Worker,
         _ => return None,
     };
@@ -1151,6 +1152,97 @@ where
 
 #[cfg(windows)]
 pub use scm::run_if_launched;
+
+/// A config refusal's reason as `service.failed` shows it
+/// (X-svc-config-reason-log): the console's own text, and only a text
+/// that's fixed, so no name, path or value reaches the log through it.
+/// [`config_refusal`] makes one only from [`fixed_config_refusals`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ConfigRefusal(&'static str);
+
+impl ConfigRefusal {
+    /// The reason, as the console prints it after `config: `.
+    #[cfg(test)]
+    pub const fn text(self) -> &'static str {
+        self.0
+    }
+}
+
+impl std::fmt::Display for ConfigRefusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.0)
+    }
+}
+
+/// Every message is one of [`fixed_config_refusals`]: a fixed text.
+impl lodestar_log::PlainError for ConfigRefusal {}
+
+/// The config refusals whose console text is fixed, so the service's log
+/// may show it: `serve` refusing the worker's crawl interface variable
+/// (X-vpn-serve-env), and the crawl interface refusals (a name this
+/// platform's rule refuses, a specific `dht.bind` address with an
+/// interface; X-vpn-bind), each with its hint on resetting a saved value.
+/// The last two are made by the config's own check from made-up settings,
+/// so they read exactly as the console's and follow any change to it. A
+/// refusal that carries a value never equals one of these, unless the
+/// value is the made-up one.
+fn fixed_config_refusals() -> &'static [String] {
+    static TEXTS: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+    TEXTS.get_or_init(|| {
+        let refused = |interface: &str, bind: &str| {
+            crate::config::Dht {
+                interface: Some(interface.to_owned()),
+                bind: bind.parse().into_iter().collect(),
+                ..crate::config::Dht::default()
+            }
+            .crawl_interface()
+            .err()
+            .map(|e| e.0)
+        };
+        let mut texts = vec![crate::config::SERVE_REFUSES_WORKER_INTERFACE.to_owned()];
+        // A newline is refused by Linux's rule and Windows' alike.
+        texts.extend(refused("wg\n0", "0.0.0.0:6881"));
+        texts.extend(refused("wg0", "127.0.0.1:6881"));
+        texts
+    })
+}
+
+/// The fixed reason of a config refusal anywhere in `e`'s chain (at most
+/// 16 deep, in case it loops), with or without the `config: ` that the
+/// service's load puts before its error ([`load_checked`]); `None` for
+/// any other failure, a config error that carries a value included. Only
+/// an exact match counts, so nothing else in a message can come through.
+pub fn config_refusal(e: &(dyn std::error::Error + 'static)) -> Option<ConfigRefusal> {
+    let fixed = fixed_config_refusals();
+    std::iter::successors(Some(e), |e| e.source())
+        .take(16)
+        .find_map(|e| {
+            let message = e.to_string();
+            let message = message.strip_prefix("config: ").unwrap_or(&message);
+            fixed
+                .iter()
+                .find(|f| f.as_str() == message)
+                .map(|f| ConfigRefusal(f.as_str()))
+        })
+}
+
+/// Logs `service.failed` for a serve or worker run that ended on `e`
+/// (`role`: `serve` or `worker`). A config refusal with a fixed text
+/// ([`config_refusal`]) shows that text, so someone reading the log file
+/// sees what to fix; anything else shows its kind only, as before
+/// ([`crate::failure_kind`]), since its message can name a path or value.
+pub fn log_failed(e: &(dyn std::error::Error + 'static), role: &'static str, data_dir: &Path) {
+    match config_refusal(e) {
+        Some(reason) => lodestar_log::log_event!(
+            crate::logging::events::SERVICE_FAILED,
+            error = lodestar_log::Error::plain(&reason)
+        ),
+        None => lodestar_log::log_event!(
+            crate::logging::events::SERVICE_FAILED,
+            error = lodestar_log::Error::kind(crate::failure_kind(e, role, Some(data_dir)))
+        ),
+    }
+}
 
 /// The Windows convention for an application's own error codes (the
 /// "customer" bit). Without it, the SCM's event 7024 looks a
@@ -1680,20 +1772,14 @@ mod scm {
                         // Its message can name a path: the kind only, or the
                         // store's WAL refusal (X-store-wal-nits) or a full
                         // disk under the data folder (X-diskfull-start-message)
-                        // by name.
+                        // by name, or a config refusal's fixed reason
+                        // (X-svc-config-reason-log).
                         Err(e) => {
-                            let kind = match role {
+                            let role = match role {
                                 super::Role::Serve => "serve",
                                 super::Role::Worker => "worker",
                             };
-                            lodestar_log::log_event!(
-                                crate::logging::events::SERVICE_FAILED,
-                                error = lodestar_log::Error::kind(crate::failure_kind(
-                                    &*e,
-                                    kind,
-                                    Some(&data_dir)
-                                ))
-                            );
+                            super::log_failed(&*e, role, &data_dir);
                             1
                         }
                     }
@@ -1978,6 +2064,7 @@ mod scm {
             data: None,
             rotate_key: false,
             join_only: false,
+            interface: None,
         };
         let mut stop = stop;
         let stopping = async move { stopped(&mut stop).await };
@@ -3952,5 +4039,158 @@ mod tests {
             default_data_dir(None),
             PathBuf::from(r"C:\ProgramData").join("Lodestar")
         );
+    }
+
+    /// The service's own load of `config_toml` (or the environment `env`)
+    /// as the scm path gets it: the config error, `config: ` and all.
+    fn load_error(config_toml: &str, env: &[(&str, &str)]) -> crate::services::BoxError {
+        let root = tempfile::tempdir().unwrap();
+        let svc = root.path().join("ProgramData").join("Lodestar");
+        std::fs::create_dir_all(&svc).unwrap();
+        let file = root.path().join("service.toml");
+        std::fs::write(&file, config_toml).unwrap();
+        let env: Vec<(String, String)> = env
+            .iter()
+            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+            .collect();
+        let get = |k: &str| env.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone());
+        match load_guarded(&svc, Some(file), get, || Ok(())) {
+            Ok((Err(why), _)) => why.into(),
+            other => panic!("the config loaded or was refused: {other:?}"),
+        }
+    }
+
+    /// The `service.failed` lines logged so far that hold `needle`.
+    fn failed_lines(needle: &str) -> Vec<String> {
+        crate::test_log::text()
+            .lines()
+            .filter(|l| l.contains(r#"event="service.failed""#) && l.contains(needle))
+            .map(str::to_owned)
+            .collect()
+    }
+
+    /// X-svc-config-reason-log: a config refusal's `service.failed` line
+    /// carries the console's reason, so the log file says what to fix:
+    /// `serve` refusing the worker's crawl interface variable (a name,
+    /// or blank), and a crawl interface in the config file that its rule
+    /// refuses or that a specific `dht.bind` address rules out, as the
+    /// service's load reports them.
+    #[test]
+    fn a_config_refusal_logs_its_reason() {
+        crate::test_log::install();
+        let dir = tempfile::tempdir().unwrap();
+        let serve = crate::config::SERVE_REFUSES_WORKER_INTERFACE;
+        for value in ["wg0", " "] {
+            let e: crate::services::BoxError =
+                crate::config::refuse_worker_interface(|_: &str| Some(value.into()))
+                    .unwrap_err()
+                    .into();
+            assert_eq!(config_refusal(&*e).map(ConfigRefusal::text), Some(serve));
+        }
+        let e: crate::services::BoxError =
+            crate::config::refuse_worker_interface(|_: &str| Some("wg0".into()))
+                .unwrap_err()
+                .into();
+        log_failed(&*e, "serve", dir.path());
+        let lines = failed_lines(serve);
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.contains(&format!("error=ConfigRefusal: {serve}"))),
+            "{lines:?}"
+        );
+
+        // Through the service's load: `config: ` before it, and no value.
+        let invalid = load_error("[dht]\ninterface = \"bad\\tname\"\n", &[]);
+        assert!(
+            invalid.to_string().starts_with("config: dht.interface: "),
+            "{invalid}"
+        );
+        let reason = config_refusal(&*invalid).expect("a fixed reason");
+        assert_eq!(format!("config: {reason}"), invalid.to_string());
+        log_failed(&*invalid, "serve", dir.path());
+        assert!(!failed_lines(&format!("ConfigRefusal: {reason}")).is_empty());
+
+        let bind = load_error(
+            "[dht]\ninterface = \"wg0\"\nbind = [\"192.0.2.5:6881\"]\n",
+            &[],
+        );
+        let reason = config_refusal(&*bind).expect("a fixed reason");
+        assert!(reason.text().contains(crate::config::BIND_WITH_INTERFACE));
+        assert_ne!(Some(reason), config_refusal(&*invalid));
+        log_failed(&*bind, "worker", dir.path());
+        assert!(!failed_lines(&format!("ConfigRefusal: {reason}")).is_empty());
+    }
+
+    /// A config error that carries a value (here an address that doesn't
+    /// parse) keeps the kind alone, as before: no value, no path. So does
+    /// any message that only begins or ends like a fixed reason.
+    #[test]
+    fn a_config_error_with_a_value_logs_its_kind_only() {
+        crate::test_log::install();
+        let dir = tempfile::tempdir().unwrap();
+        let value = "not-an-address-q7x3";
+        let e = load_error("", &[("LODESTAR_HTTP_BIND", value)]);
+        assert!(e.to_string().contains(value), "{e}");
+        assert_eq!(config_refusal(&*e), None);
+        log_failed(&*e, "worker", dir.path());
+        assert!(!crate::test_log::text().contains(value));
+        assert!(!failed_lines("error=worker").is_empty());
+
+        let serve = crate::config::SERVE_REFUSES_WORKER_INTERFACE;
+        for near in [
+            format!("{serve} wg0"),
+            format!("wg0 {serve}"),
+            format!("config: config: {serve}"),
+            serve.to_uppercase(),
+        ] {
+            let e: crate::services::BoxError = crate::config::ConfigError(near.clone()).into();
+            assert_eq!(config_refusal(&*e), None, "{near}");
+        }
+    }
+
+    /// A refusal is found wherever it sits in the chain, and the fixed
+    /// texts made from made-up settings carry none of those settings.
+    #[test]
+    fn the_fixed_reasons_are_found_in_the_chain_and_hold_no_value() {
+        #[derive(Debug)]
+        struct Wrapped(crate::config::ConfigError);
+        impl std::fmt::Display for Wrapped {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("starting the server")
+            }
+        }
+        impl std::error::Error for Wrapped {
+            fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+                Some(&self.0)
+            }
+        }
+        let serve = crate::config::SERVE_REFUSES_WORKER_INTERFACE;
+        let e: crate::services::BoxError =
+            Box::new(Wrapped(crate::config::ConfigError(serve.to_owned())));
+        assert_eq!(config_refusal(&*e).map(ConfigRefusal::text), Some(serve));
+        // As `Services::start` returns a crawl interface saved in the app
+        // that its rule refuses: the config's bare error, boxed by `?`,
+        // with no `config: ` before it.
+        let saved = crate::config::Dht {
+            interface: Some("saved\u{1}name".to_owned()),
+            ..crate::config::Dht::default()
+        }
+        .crawl_interface()
+        .unwrap_err();
+        let text = saved.to_string();
+        let e: crate::services::BoxError = saved.into();
+        assert_eq!(
+            config_refusal(&*e).map(ConfigRefusal::text),
+            Some(text.as_str())
+        );
+
+        let fixed = fixed_config_refusals();
+        assert_eq!(fixed.len(), 3, "{fixed:?}");
+        for text in &fixed[1..] {
+            assert!(text.starts_with("dht.interface: "), "{text}");
+            assert!(!text.contains("wg\n0") && !text.contains("wg0"), "{text}");
+            assert!(!text.contains("127.0.0.1"), "{text}");
+        }
     }
 }

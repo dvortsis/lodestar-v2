@@ -11531,7 +11531,12 @@ export interface components {
              *     again at the next boot unless updates are switched off or paused
              *     first; display only) and `install_blocked_off` (the same, while
              *     updates are already Off: switching to another mode and back to Off
-             *     cancels the retry; display only) and `rollback_unavailable` (an
+             *     cancels the retry; display only) and `install_refused_owners` (that
+             *     answer was the helper's refusal, by itself or its copy, because it
+             *     couldn't confirm which account owns some running processes: nothing
+             *     was installed or changed, Install now tries again, and the Windows
+             *     Event Log entry from the update helper gives their count; display
+             *     only) and `rollback_unavailable` (an
              *     update is offered, but a failed one couldn't be rolled back: the
              *     signed list has no installer for the running version and the update
              *     helper isn't known to keep one; display only), …
@@ -11905,6 +11910,13 @@ export interface components {
              *     one (a build older than 0.5.0's protocol minor 2).
              */
             version: string | null;
+            /**
+             * @description The worker said its VPN, the one network interface it crawls
+             *     through, is down: it stays connected but crawls nothing until the
+             *     interface is back. Its own word; false while it's offline, and for
+             *     a worker that never says (a build older than protocol minor 3).
+             */
+            vpn_down: boolean;
         };
         /** @description A worker's resource budget. 0 means no cap beyond the defaults. */
         WorkerBudget: {

@@ -1,5 +1,6 @@
 <script lang="ts">
-	// A worker's status as icon + text (§19.7), with "Clock off" beside it when its clock is skewed.
+	// A worker's status as icon + text (§19.7), with "Clock off" beside it when its clock is skewed and
+	// "VPN down" when it says its crawl interface is down (X-vpn-worker-status).
 	// The icon is decorative; the text carries the state.
 	import { m } from '$lib/paraglide/messages.js';
 	import { statusInk } from '$lib/ui/status';
@@ -27,6 +28,14 @@
 	<span class="inline-flex items-center gap-1">
 		<look.icon class="size-4 shrink-0 {look.ink}" aria-hidden="true" />{look.text()}
 	</span>
+	{#if w.vpn_down && w.status !== 'offline'}
+		<span class="inline-flex items-center gap-1" data-vpn-down>
+			<IconPaused
+				class="size-4 shrink-0 {statusInk.info}"
+				aria-hidden="true"
+			/>{m.workers_vpn_down()}
+		</span>
+	{/if}
 	{#if w.clock_skewed && w.status !== 'offline'}
 		<span class="inline-flex items-center gap-1" data-clock-off>
 			<IconClock

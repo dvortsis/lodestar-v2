@@ -39,6 +39,14 @@ This is in **Settings → Crawler**, under **VPN**. v0.5.1 doesn't have it.
 |---|---|---|---|---|
 | `crawler.interface` (`dht.interface` in `config.toml`) | VPN interface | Empty: any connection | Empty, unless you use a system-wide VPN, or want an extra check inside gluetun ([section 3.3](03-keep-lodestar-safe.md#33-use-a-vpn-optional)) | Limits crawling to one network interface, such as `wg0`, `tun0` or a Windows adapter's name. If it goes down, crawling stops (**VPN down**) and resumes when it's back. Applies after restart. No container variable. Windows, or Linux 5.7 or later; Lodestar's Linux service can't use it yet. A remote worker with it refuses to start. |
 
+## Search settings (newer than v0.5.1)
+
+This is in **Settings → Search & ranking**, behind **Advanced** below **Enable search**. v0.5.1 doesn't have it.
+
+| Setting (key) | Label | Default | Recommended | Notes |
+|---|---|---|---|---|
+| `search.trigram` (`trigram` under `[search]` in `config.toml`) | Trigram index | On | On, unless the server is short on disk and nobody uses pattern searches ([section 5.1](05-use-lodestar.md#keep-pattern-search-on-or-turn-it-off-to-save-disk-newer-than-v051)) | Builds the index that `/…/` pattern searches use. Off refuses pattern searches, mostly holds alerts that use one until it's back on (new ones are still accepted), and saves disk only on torrents indexed from then on; a search index rebuild frees the rest. Turned back on, it's added to every torrent in the background, and pattern searches are slower until that finishes. Applies after restart. No container variable. |
+
 ## Release scope
 
 This reference covers v0.5.1. The Sources screen, pack-version controls and safe-restart switch described in development notes are not available in this release.
