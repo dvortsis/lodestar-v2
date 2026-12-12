@@ -1,7 +1,7 @@
 # X-facets-live-stale-count (builder brief, 2026-12-12)
 
 **Slice:** X-facets-live-stale-count, follow-up from #1432 review (X-facetshost-resubmit). Helper slice, Opus worker. Fresh Opus review.
-**Branch:** `slice/X-facets-live-stale-count` from current `main` (after #1432 merges; the builder will say).
+**Branch:** `slice/X-facets-live-stale-count` from current `main`.
 **PR title (exact):** `X-facets-live-stale-count: The filter sheet's button never shows another search's count`
 **Owns:** `web/src/lib/features/search/facets/FacetsHost.svelte` and its tests (including `FacetsHost.test-double.svelte.ts`), the headings of `docs/decisions/2026-12-12-X-results-regex-off-settle.md`, `docs/decisions/2026-12-12-X-facets-regex-off-settle.md` and `docs/decisions/2026-12-12-X-facetshost-resubmit.md` (heading line only), and this slice's own `runner/slices.yaml` entry and `runner/dashboard.yaml` placement rule (steward §1 step 4; `cd tools/status-connector && npm test`).
 

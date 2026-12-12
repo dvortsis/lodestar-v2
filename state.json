@@ -11521,6 +11521,13 @@
       "merge": "f9b887c3",
       "at": "2026-12-12T18:20Z",
       "by": "duet"
+    },
+    {
+      "pr": 1432,
+      "slice": "X-facetshost-resubmit",
+      "merge": "26cbbccb",
+      "at": "2026-12-12T19:50Z",
+      "by": "duet"
     }
   ],
   "active_sessions": {
@@ -11841,7 +11848,7 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-12T19:05Z",
+    "updated": "2026-12-12T19:55Z",
     "items": [
       {
         "slot": 1,
@@ -11853,11 +11860,7 @@
       },
       {
         "slot": 2,
-        "slice": "X-facetshost-resubmit",
-        "role": "build",
-        "agent": "duet builder",
-        "doing": "#1432 reviewed; merged main in, CI running",
-        "since": "2026-12-12T17:20Z"
+        "status": "idle"
       },
       {
         "slot": 3,
@@ -11865,14 +11868,14 @@
         "role": "build",
         "agent": "duet builder",
         "doing": "building",
-        "since": "2026-12-12T18:25Z"
+        "since": "2026-12-12T19:55Z"
       },
       {
         "slot": 4,
         "slice": "X-flake-logs-390-contrast",
         "role": "build",
         "agent": "duet builder",
-        "doing": "building (flake seen again on #1432)",
+        "doing": "#1433 reviewed; merged main in, CI running",
         "since": "2026-12-12T19:05Z"
       }
     ]
@@ -13144,6 +13147,6 @@
     "X-host-model-comment": "host_model.rs comment wording polish after #1425",
     "X-vpn-logs-ip-marker": "leak check matches ip:port; use an unused documentation address and match the ip alone",
     "X-overview-test-guard": "OverviewScreen wait relies on screens without iconLoad; pin with a one-line guard",
-    "X-facets-live-stale-count": "sheet Show N results still uses live counts from the previous query after a live facets failure; decisions headings for #1429, #1430, #1432 lack PR numbers"
+    "X-narrow-states-record": "docs/decisions/2026-11-22-X-narrow-states.md still blames the first-enable fade; since DR-a-03 it is the restart after the chip click (#1433)"
   }
 }
