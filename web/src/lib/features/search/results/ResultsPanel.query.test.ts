@@ -199,4 +199,44 @@ describe('ResultsPanel with a query', () => {
 			WAIT
 		);
 	});
+
+	// X-trigram-switch: with `search.trigram` off the API refuses a `/…/` term as `query_syntax`
+	// with reason `regex_off`; the panel names the setting from that code, not the English message.
+	it('says pattern searches are off, and where, when the trigram index is off', async () => {
+		const { ApiError } = await import('$lib/api/client');
+		api.post.mockRejectedValue(
+			new ApiError(400, 'query_syntax', 'Anything the server says.', {
+				field: 'q',
+				reason: 'regex_off'
+			})
+		);
+		const first = render(ResultsPanel, { focusBar: () => {} });
+		await waitFor(
+			() =>
+				expect(screen.getByTestId('results-error').textContent).toBe(
+					'Pattern searches are turned off in Settings → Search & ranking (Advanced → Trigram index). Other searches still work.'
+				),
+			WAIT
+		);
+		// The error banner's role, its kind in words and its icon, as every other refusal.
+		const banner = screen.getByTestId('results-error').closest('[role="alert"]')!;
+		expect(banner.textContent).toMatch(/error/i);
+		expect(banner.querySelector('svg[aria-hidden="true"]')).toBeTruthy();
+		first.unmount();
+		// Any other syntax refusal, or another reason, keeps the generic advice.
+		for (const reason of [undefined, 'something_else']) {
+			api.post.mockRejectedValue(
+				new ApiError(400, 'query_syntax', 'Unexpected end of query.', { field: 'q', reason })
+			);
+			const again = render(ResultsPanel, { focusBar: () => {} });
+			await waitFor(
+				() =>
+					expect(screen.getByTestId('results-error').textContent).toBe(
+						"Lodestar couldn't run this search. Change the query, then try again."
+					),
+				WAIT
+			);
+			again.unmount();
+		}
+	});
 });
