@@ -1040,6 +1040,7 @@ placement:
   - M8-DR
   - M8-DR-a
   - X-dra-*
+  - X-discover-tabs-font-test
   - X-shell-pill-width
   - X-first-view-headroom
 - ws: ws-m8-docs
