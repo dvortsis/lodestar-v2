@@ -11528,6 +11528,27 @@
       "merge": "26cbbccb",
       "at": "2026-12-12T19:50Z",
       "by": "duet"
+    },
+    {
+      "pr": 1433,
+      "slice": "X-flake-logs-390-contrast",
+      "merge": "aa5bd9c0",
+      "at": "2026-12-12T21:10Z",
+      "by": "duet"
+    },
+    {
+      "pr": 1435,
+      "slice": "builder-records-b1",
+      "merge": "58ca6f69",
+      "at": "2026-12-12T21:10Z",
+      "by": "duet"
+    },
+    {
+      "pr": 1434,
+      "slice": "X-facets-live-stale-count",
+      "merge": "2c518170",
+      "at": "2026-12-12T21:15Z",
+      "by": "duet"
     }
   ],
   "active_sessions": {
@@ -11848,7 +11869,7 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-12T19:55Z",
+    "updated": "2026-12-12T21:15Z",
     "items": [
       {
         "slot": 1,
@@ -11864,19 +11885,11 @@
       },
       {
         "slot": 3,
-        "slice": "X-facets-live-stale-count",
-        "role": "build",
-        "agent": "duet builder",
-        "doing": "building",
-        "since": "2026-12-12T19:55Z"
+        "status": "idle"
       },
       {
         "slot": 4,
-        "slice": "X-flake-logs-390-contrast",
-        "role": "build",
-        "agent": "duet builder",
-        "doing": "#1433 reviewed; merged main in, CI running",
-        "since": "2026-12-12T19:05Z"
+        "status": "idle"
       }
     ]
   },
@@ -13131,7 +13144,6 @@
     "X-help-torznab-wording": "help popover torznab_key says \"Torznab scope\"; the app says Torznab access (Settings -> Outputs); hand to X-glossary-drift; from #1411 review",
     "X-help-index-order": "/help term list: popover terms first splits related pairs (estimate/DHT estimate); an order list restores it; from #1411",
     "X-percolate-off-preview": "trigram off preview: \"new alerts that use one wait\"; from #1405 re-review polish",
-    "X-flake-logs-390-contrast": "narrow-states Logs at 390 px axe colour-contrast on #logs-more-b, seen once on #1408 and passed on re-run; tell the runner",
     "X-upd-notice-owners-slices-kind": "runner edit: runner/slices.yaml X-upd-notice-owners kind helper/sonnet -> core/opus (Windows updater code); notes: never beside other update/** slices; from #1414 review",
     "X-upd-notice-polish": "decisions heading lacks (#1414); helper.rs Refusal::Busy literal -> win::OWNERS_UNCONFIRMED; for a later update-engine slice; from #1414 review",
     "X-glossary-vpn-down-workers": "docs/ui-glossary.md vpn_down: add Settings -> Workers as a place it appears; from #1420 review",
@@ -13146,7 +13158,6 @@
     "X-vpn-down-help-text": "pipeline.vpn_down log event help still says only missing or down",
     "X-host-model-comment": "host_model.rs comment wording polish after #1425",
     "X-vpn-logs-ip-marker": "leak check matches ip:port; use an unused documentation address and match the ip alone",
-    "X-overview-test-guard": "OverviewScreen wait relies on screens without iconLoad; pin with a one-line guard",
-    "X-narrow-states-record": "docs/decisions/2026-11-22-X-narrow-states.md still blames the first-enable fade; since DR-a-03 it is the restart after the chip click (#1433)"
+    "X-overview-test-guard": "OverviewScreen wait relies on screens without iconLoad; pin with a one-line guard"
   }
 }
